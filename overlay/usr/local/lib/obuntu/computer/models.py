@@ -24,6 +24,7 @@ for _lib in (
         sys.path.insert(0, str(_lib))
 
 import ai_providers as ap  # noqa: E402
+from . import waypilot_bin  # noqa: E402
 
 
 # Curated open-source Computer-Use & GUI-Grounding models, hardware-tiered.
@@ -357,12 +358,37 @@ def _fit_badge(entry: dict[str, Any], hw: dict[str, Any]) -> str:
     return "HEAVY"
 
 
+def _ollama_tag_candidates(tag: str) -> list[str]:
+    t = tag.strip()
+    if t.endswith(":latest"):
+        return [t, t[:-7]]
+    return [t, f"{t}:latest"]
+
+
+def _match_route_ollama_model(route_spec: str, tag: str) -> bool:
+    if not route_spec or route_spec == "auto":
+        return False
+    prov, mdl = ap.parse_target_spec(route_spec)
+    if prov not in (None, "ollama") or not mdl:
+        return False
+    return mdl in _ollama_tag_candidates(tag)
+
+
 def build_model_catalog_report(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     cfg = cfg or ap.load_policy()
     hw = detect_local_hardware()
-    installed_ollama = {m["name"] for m in ap.ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"))}
+    installed_ollama = {
+        m.get("name", "")
+        for m in ap.ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"))
+        if m.get("name")
+    }
     has_ollama = bool(shutil.which("ollama"))
     has_llama_server = bool(shutil.which("llama-server"))
+    has_waypilot = bool(waypilot_bin())
+    ucfg = ap.load_user_providers()
+    routes = ucfg.get("routes", {})
+    comp_route = str(routes.get("computer", "") or "")
+    grd_route = str(routes.get("grounder", "") or "")
 
     items: list[dict[str, Any]] = []
     for raw in COMPUTER_MODEL_CATALOG:
@@ -370,12 +396,22 @@ def build_model_catalog_report(cfg: dict[str, Any] | None = None) -> dict[str, A
         m["fit"] = _fit_badge(m, hw)
         if m["engine"] == "ollama":
             tag = m["pull"]
-            m["installed"] = tag in installed_ollama or f"{tag}:latest" in installed_ollama
+            cands = _ollama_tag_candidates(tag)
+            m["installed"] = any(c in installed_ollama for c in cands)
+            active_roles: list[str] = []
+            if _match_route_ollama_model(comp_route, tag):
+                active_roles.append("computer")
+            if _match_route_ollama_model(grd_route, tag):
+                active_roles.append("grounder")
+            m["active_roles"] = active_roles
+            m["active"] = bool(active_roles)
             m["install_cmd"] = f"ollama pull {tag}"
             m["hf_url"] = ""
         else:
             spec = f"{m['hf_repo']}:{m['quant']}"
             m["installed"] = False
+            m["active_roles"] = []
+            m["active"] = False
             m["install_cmd"] = f"llama-server -hf {spec} --host 127.0.0.1 --port 8080 --jinja"
             m["hf_url"] = f"https://huggingface.co/{m['hf_repo']}"
         items.append(m)
@@ -385,6 +421,11 @@ def build_model_catalog_report(cfg: dict[str, Any] | None = None) -> dict[str, A
         "tools": {
             "ollama": has_ollama,
             "llama_server": has_llama_server,
+            "waypilot_core": has_waypilot,
+        },
+        "routes": {
+            "computer": comp_route or "auto",
+            "grounder": grd_route or "auto",
         },
         "models": items,
     }
@@ -402,6 +443,52 @@ def lookup_catalog_model(query: str) -> dict[str, Any] | None:
         ):
             return dict(m)
     return None
+
+
+def _apply_ollama_routes(tag: str, entry: dict[str, Any] | None) -> list[str]:
+    ucfg = ap.load_user_providers()
+    routes = ucfg.setdefault("routes", {})
+    role = entry["role"] if entry else ("both" if ap.is_vision_model_name(tag) else "planner")
+    is_vis = bool(entry["vision"]) if entry else ap.is_vision_model_name(tag)
+    routed: list[str] = []
+    if role in ("planner", "both"):
+        routes["computer"] = f"ollama:{tag}"
+        routed.append("computer")
+    if is_vis:
+        routes["grounder"] = f"ollama:{tag}"
+        routes["vision"] = f"ollama:{tag}"
+        routed.extend(["grounder", "vision"])
+    ap.save_user_providers(ucfg)
+    return routed
+
+
+def use_installed_ollama(spec: str, cfg: dict[str, Any] | None = None) -> tuple[bool, str]:
+    """Instantly activates an already-pulled Ollama model without re-running `ollama pull`."""
+    raw = (spec or "").strip()
+    if raw.lower().startswith("ollama:"):
+        raw = raw[7:].strip()
+    norm = raw[:-7] if raw.endswith(":latest") else raw
+    entry = lookup_catalog_model(raw) or lookup_catalog_model(norm)
+    if entry and entry["engine"] != "ollama":
+        return False, f"'{entry['id']}' is a HuggingFace GGUF model — use `--serve {entry['id']}`."
+
+    tag = entry["pull"] if entry else raw
+    if not tag or ".." in tag or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,127}", tag):
+        return False, f"Invalid Ollama model tag: {spec!r}"
+
+    cfg = cfg or ap.load_policy()
+    installed = {
+        m.get("name", "")
+        for m in ap.ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"))
+        if m.get("name")
+    }
+    matched = next((c for c in _ollama_tag_candidates(tag) if c in installed), None)
+    if not matched:
+        hint = " (is the Ollama daemon running?)" if not installed else ""
+        return False, f"Ollama model '{tag}' is not installed{hint}. Run `obuntu-computer models --pull {entry['id'] if entry else tag}` first."
+
+    routed = _apply_ollama_routes(matched, entry)
+    return True, f"Activated '{matched}' ({', '.join(routed)} -> ollama:{matched})"
 
 
 def pull_and_route_ollama(spec: str, *, set_route: bool = True) -> tuple[bool, str]:
@@ -429,19 +516,7 @@ def pull_and_route_ollama(spec: str, *, set_route: bool = True) -> tuple[bool, s
     if not set_route:
         return True, f"Pulled Ollama model '{tag}'."
 
-    ucfg = ap.load_user_providers()
-    routes = ucfg.setdefault("routes", {})
-    role = entry["role"] if entry else ("both" if ap.is_vision_model_name(tag) else "planner")
-    is_vis = bool(entry["vision"]) if entry else ap.is_vision_model_name(tag)
-    routed: list[str] = []
-    if role in ("planner", "both"):
-        routes["computer"] = f"ollama:{tag}"
-        routed.append("computer")
-    if is_vis:
-        routes["grounder"] = f"ollama:{tag}"
-        routes["vision"] = f"ollama:{tag}"
-        routed.extend(["grounder", "vision"])
-    ap.save_user_providers(ucfg)
+    routed = _apply_ollama_routes(tag, entry)
     return True, f"Pulled '{tag}' and routed {', '.join(routed)} -> ollama:{tag}"
 
 
@@ -530,11 +605,11 @@ def print_catalog_table(report: dict[str, Any]) -> None:
 
     print("── 1-Click Native Ollama Models (auto-configures computer & grounder routes) ──")
     for idx, m in enumerate(ollama_models, 1):
-        inst = " [INSTALLED]" if m["installed"] else ""
+        badge = " [ACTIVE]" if m.get("active") else (" [INSTALLED]" if m["installed"] else "")
         vis = "vision+GUI" if m["vision"] else "text/AT-SPI"
         print(
             f"  {idx:2d}. {m['id']:17s} | {m['pull']:17s} | {m['size_gb']:4.1f} GB | "
-            f"{vis:11s} | {m['fit']:17s}{inst}"
+            f"{vis:11s} | {m['fit']:17s}{badge}"
         )
         print(f"      {m['name']} — {m['recommended_for']}")
 
@@ -549,6 +624,7 @@ def print_catalog_table(report: dict[str, Any]) -> None:
 
     print("\nQuick actions:")
     print("  Interactive picker:         obuntu-computer models --pick")
+    print("  Activate installed model:   obuntu-computer models --use qwen3-8b")
     print("  1-click Ollama install:     obuntu-computer models --pull qwen3-vl-8b   (or qwen3-vl-4b / qwen3-4b)")
     print("  Serve HF GUI specialist:    obuntu-computer models --serve gui-owl-1.5-8b   (or fara-7b / ui-tars-1.5-7b)")
     print("  Benchmark installed models: obuntu-computer bench --apply")

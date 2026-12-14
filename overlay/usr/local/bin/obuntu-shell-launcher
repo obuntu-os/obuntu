@@ -6,11 +6,21 @@ QS_CONFIG="/usr/share/obuntu/quickshell/shell.qml"
 USER_QS_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/obuntu/shell.qml"
 [[ -f "$USER_QS_CONFIG" ]] && QS_CONFIG="$USER_QS_CONFIG"
 
-# Pre-create 0700 Computer Control runtime dir + idle hud.json so Quickshell's FileView
+# Ensure XDG_RUNTIME_DIR is exported when /run/user/<uid> exists so Quickshell matches backend path
+if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "/run/user/$(id -u)" ]]; then
+  export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+fi
+if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then
+  CUA_DIR="${XDG_RUNTIME_DIR}/obuntu/computer"
+else
+  CUA_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/obuntu/computer-run"
+fi
+# Pre-create 0700 Computer Control runtime dir + 0600 idle hud.json so Quickshell's FileView
 # inotify watch attaches cleanly on fresh login (0 MB overhead until a session runs)
-CUA_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/obuntu/computer"
 mkdir -p -m 0700 "$CUA_DIR" 2>/dev/null || true
-[[ -f "${CUA_DIR}/hud.json" ]] || printf '{"active":false,"status":"idle","capturing":false}\n' > "${CUA_DIR}/hud.json"
+if [[ ! -f "${CUA_DIR}/hud.json" ]]; then
+  ( umask 077 && printf '{"active":false,"status":"idle","capturing":false}\n' > "${CUA_DIR}/hud.json" ) 2>/dev/null || true
+fi
 
 # Kill stale instances cleanly
 pkill -x quickshell 2>/dev/null || true

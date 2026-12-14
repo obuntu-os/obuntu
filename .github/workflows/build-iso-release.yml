@@ -1,28 +1,72 @@
 name: Auto-Build & Publish Multi-Arch Obuntu Single-File ISOs (amd64 + arm64)
 
 on:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: 'Release tag from Release Please (e.g. v1.1.0)'
+        required: false
+        type: string
+        default: ''
   push:
-    branches: [master]
     tags: ['v*']
   schedule:
-    # Weekly automatic ISO rebuild (Intel/AMD 64-bit + ARM 64-bit)
+    # Weekly automatic rolling ISO rebuild (Intel/AMD 64-bit + ARM 64-bit)
     - cron: '0 4 * * 1'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag (blank = auto "rolling" on master, or semver like v1.0.1)'
+        description: 'Release tag (blank = "rolling", or semver like v1.1.0)'
         required: false
+        type: string
         default: ''
 
 permissions:
   contents: write
 
 concurrency:
-  group: "obuntu-iso-release"
-  cancel-in-progress: true
+  group: "obuntu-iso-release-${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || 'rolling' }}"
+  cancel-in-progress: ${{ (inputs.release_tag || 'rolling') == 'rolling' && !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
+  resolve-ref:
+    runs-on: ubuntu-latest
+    outputs:
+      rel_tag: ${{ steps.resolve.outputs.rel_tag }}
+      checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
+    steps:
+      - name: Validate release tag and resolve exact checkout ref
+        id: resolve
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -n "${INPUT_RELEASE_TAG}" ]]; then
+            REL_TAG="${INPUT_RELEASE_TAG}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            REL_TAG="${GITHUB_REF_NAME}"
+          else
+            REL_TAG="rolling"
+          fi
+
+          if [[ ! "${REL_TAG}" =~ ^(rolling|v[0-9A-Za-z._+-]+)$ ]]; then
+            echo "ERROR: Invalid release tag '${REL_TAG}'" >&2
+            exit 1
+          fi
+
+          CHECKOUT_REF="${GITHUB_SHA}"
+          if [[ "${REL_TAG}" != "rolling" ]]; then
+            if git ls-remote --exit-code --tags "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/${REL_TAG}" >/dev/null 2>&1; then
+              CHECKOUT_REF="refs/tags/${REL_TAG}"
+            fi
+          fi
+
+          echo "rel_tag=${REL_TAG}" >> "$GITHUB_OUTPUT"
+          echo "checkout_ref=${CHECKOUT_REF}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${REL_TAG} -> checkout ref: ${CHECKOUT_REF}"
+
   build-quickshell:
+    needs: resolve-ref
     strategy:
       fail-fast: false
       matrix:
@@ -36,6 +80,8 @@ jobs:
       qs_tag: ${{ steps.qs.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-ref.outputs.checkout_ref }}
 
       - name: Resolve latest upstream Quickshell tag
         id: qs
@@ -60,10 +106,12 @@ jobs:
             build/debs/waypilot-core_*.deb
 
   build-and-release-isos:
-    needs: build-quickshell
+    needs: [resolve-ref, build-quickshell]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-ref.outputs.checkout_ref }}
 
       - name: Free disk space on GitHub runner for dual-arch ISO build
         run: |
@@ -95,7 +143,7 @@ jobs:
         run: |
           ./scripts/build-iso.sh arm64
           ./tests/verify-iso.sh arm64
-          rm -f build/cache/ubuntu-26.04.1-live-server-arm64.iso
+          rm -f build/cache/ubuntu-26.04.1-arm64.iso build/cache/ubuntu-26.04.1-live-server-arm64.iso
 
       - name: Prepare single-file multi-arch Release assets & SHA256SUMS
         id: prep
@@ -109,59 +157,73 @@ jobs:
           ARM64_SHA="$(awk '/obuntu-26\.04\.1-arm64\.iso$/{print $1}' build/release/SHA256SUMS)"
           AMD64_SIZE="$(ls -lh --si dist/obuntu-26.04.1-amd64.iso | awk '{print $5}')"
           ARM64_SIZE="$(ls -lh --si dist/obuntu-26.04.1-arm64.iso | awk '{print $5}')"
+          BUILD_SHA="$(git rev-parse HEAD)"
 
           echo "amd64_sha=${AMD64_SHA}" >> "$GITHUB_OUTPUT"
           echo "arm64_sha=${ARM64_SHA}" >> "$GITHUB_OUTPUT"
           echo "amd64_size=${AMD64_SIZE}" >> "$GITHUB_OUTPUT"
           echo "arm64_size=${ARM64_SIZE}" >> "$GITHUB_OUTPUT"
-
-          if [[ -n "${{ github.event.inputs.release_tag }}" ]]; then
-            REL_TAG="${{ github.event.inputs.release_tag }}"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            REL_TAG="${GITHUB_REF_NAME}"
-          else
-            REL_TAG="rolling"
-          fi
-          echo "tag=${REL_TAG}" >> "$GITHUB_OUTPUT"
+          echo "build_sha=${BUILD_SHA}" >> "$GITHUB_OUTPUT"
           ls -lh --si build/release/
           cat build/release/SHA256SUMS
 
       - name: Auto-publish / update GitHub Release with real amd64 & arm64 ISOs
         env:
           GH_TOKEN: ${{ github.token }}
-          REL_TAG: ${{ steps.prep.outputs.tag }}
+          REL_TAG: ${{ needs.resolve-ref.outputs.rel_tag }}
+          BUILD_SHA: ${{ steps.prep.outputs.build_sha }}
           AMD64_SHA: ${{ steps.prep.outputs.amd64_sha }}
           ARM64_SHA: ${{ steps.prep.outputs.arm64_sha }}
           AMD64_SIZE: ${{ steps.prep.outputs.amd64_size }}
           ARM64_SIZE: ${{ steps.prep.outputs.arm64_size }}
           QS_TAG: ${{ needs.build-quickshell.outputs.qs_tag }}
         run: |
+          EXISTING_BODY=""
+          RELEASE_EXISTS=0
+          if BODY_OUT="$(gh release view "${REL_TAG}" --json body -q .body 2>&1)"; then
+            RELEASE_EXISTS=1
+            if [[ "${REL_TAG}" != "rolling" ]]; then
+              EXISTING_BODY="${BODY_OUT}"
+            fi
+          elif [[ "${BODY_OUT}" != *"release not found"* ]]; then
+            echo "ERROR: Unexpected gh release view failure: ${BODY_OUT}" >&2
+            exit 1
+          fi
+          export EXISTING_BODY
+
           python3 - <<'PY'
-          import datetime, os, pathlib
+          import datetime, os, pathlib, re
           now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-          notes = f"""# Obuntu ({os.environ['REL_TAG']}) — Official Ubuntu 26.04.1 LTS (Slim Zero-GNOME Single ISOs — Intel/AMD 64-bit & ARM 64-bit)
+          iso_block = "\n".join(ln.lstrip() for ln in f"""<!-- obuntu-iso-assets:start -->
+          ## Direct-Download Multi-Arch ISOs (Official Ubuntu 26.04.1 LTS)
 
-          - **Built:** {now} from `{os.environ['GITHUB_SHA']}` (Quickshell `{os.environ['QS_TAG']}`)
-          - **Zero Splitting — Real Direct-Download ISOs:**
-            - **Intel & AMD 64-bit (`amd64` / x86_64):** `obuntu-26.04.1-amd64.iso` (**{os.environ['AMD64_SIZE']}**) — SHA256 `{os.environ['AMD64_SHA']}`
-            - **ARM 64-bit (`arm64` / aarch64):** `obuntu-26.04.1-arm64.iso` (**{os.environ['ARM64_SIZE']}**) — SHA256 `{os.environ['ARM64_SHA']}`
-          - **Zero GNOME Anywhere** — not in the ISO and permanently APT-pinned out (`/etc/apt/preferences.d/99-obuntu-no-gnome`).
-          - **100% Pure Official Ubuntu 26.04.1 LTS Packages & Identity** — untouched `/etc/os-release`, official Canonical signed kernel & UEFI Secure Boot, zero custom `obuntu-*` packages in `dpkg` (only `quickshell` & `waypilot-core`) for full **Qualys Cloud Agent** & **Cyber Essentials Plus v3.3.1** support.
-          - **Instant Multi-Arch Upstream APT Updates (`amd64` & `arm64`):** https://jordan-hall.github.io/obuntu/
+          - **Built:** {now} from `{os.environ['BUILD_SHA']}` (Quickshell `{os.environ['QS_TAG']}`)
+          - **Intel & AMD 64-bit (`amd64`):** `obuntu-26.04.1-amd64.iso` (**{os.environ['AMD64_SIZE']}**) — SHA256 `{os.environ['AMD64_SHA']}`
+          - **ARM 64-bit (`arm64`):** `obuntu-26.04.1-arm64.iso` (**{os.environ['ARM64_SIZE']}**) — SHA256 `{os.environ['ARM64_SHA']}`
+          - **Pure Official Ubuntu 26.04.1 LTS:** untouched `/etc/os-release`, official Canonical signed kernel & UEFI Secure Boot, zero GNOME, zero custom `obuntu-*` packages in `dpkg` (only signed `quickshell` & `waypilot-core`).
+          - **Multi-Arch Signed APT Repository:** https://jordan-hall.github.io/obuntu/
 
-          ## Verify & Flash
           ```bash
           sha256sum -c --ignore-missing SHA256SUMS
           ```
-          """
-          pathlib.Path("/tmp/release-notes.md").write_text("\n".join(ln.lstrip() for ln in notes.splitlines()) + "\n")
+          <!-- obuntu-iso-assets:end -->""".splitlines())
+
+          existing = os.environ.get("EXISTING_BODY", "").strip()
+          if existing:
+              existing = re.sub(
+                  r"<!-- obuntu-iso-assets:start -->[\s\S]*?<!-- obuntu-iso-assets:end -->\s*",
+                  "",
+                  existing,
+              ).strip()
+              final_notes = f"{iso_block}\n\n{existing}\n" if existing else f"{iso_block}\n"
+          else:
+              final_notes = f"{iso_block}\n"
+          pathlib.Path("/tmp/release-notes.md").write_text(final_notes, encoding="utf-8")
           PY
 
-          if gh release view "${REL_TAG}" >/dev/null 2>&1; then
-            gh release edit "${REL_TAG}" \
-              --title "Obuntu ${REL_TAG} — Official Ubuntu 26.04.1 LTS (amd64 ${AMD64_SIZE} & arm64 ${ARM64_SIZE} Zero-GNOME ISOs)" \
-              --notes-file /tmp/release-notes.md \
-              --latest
+          TITLE="Obuntu ${REL_TAG} — Official Ubuntu 26.04.1 LTS (amd64 ${AMD64_SIZE} & arm64 ${ARM64_SIZE})"
+          if [[ "${RELEASE_EXISTS}" -eq 1 ]]; then
+            # Upload assets BEFORE updating title/notes so release never advertises missing ISOs
             gh release upload "${REL_TAG}" --clobber \
               build/release/obuntu-26.04.1-amd64.iso \
               build/release/obuntu-26.04.1-arm64.iso \
@@ -169,12 +231,19 @@ jobs:
               build/release/obuntu-archive-keyring.gpg \
               build/release/obuntu-overlay.tar.gz \
               build/release/obuntu-overlay.tar.gz.asc
+            EDIT_ARGS=(--title "${TITLE}" --notes-file /tmp/release-notes.md)
+            if [[ "${REL_TAG}" == "rolling" ]]; then
+              EDIT_ARGS+=(--latest=false)
+            fi
+            gh release edit "${REL_TAG}" "${EDIT_ARGS[@]}"
           else
-            gh release create "${REL_TAG}" \
-              --target "${GITHUB_SHA}" \
-              --title "Obuntu ${REL_TAG} — Official Ubuntu 26.04.1 LTS (amd64 ${AMD64_SIZE} & arm64 ${ARM64_SIZE} Zero-GNOME ISOs)" \
-              --notes-file /tmp/release-notes.md \
-              --latest \
+            CREATE_ARGS=(--target "${BUILD_SHA}" --title "${TITLE}" --notes-file /tmp/release-notes.md)
+            if [[ "${REL_TAG}" == "rolling" ]]; then
+              CREATE_ARGS+=(--latest=false)
+            else
+              CREATE_ARGS+=(--latest)
+            fi
+            gh release create "${REL_TAG}" "${CREATE_ARGS[@]}" \
               build/release/obuntu-26.04.1-amd64.iso \
               build/release/obuntu-26.04.1-arm64.iso \
               build/release/SHA256SUMS \

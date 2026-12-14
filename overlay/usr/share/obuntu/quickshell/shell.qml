@@ -100,6 +100,46 @@ ShellRoot {
         onLoadFailed: root.trivyState = ({ installed: false, critical: 0, high: 0, medium: 0, low: 0, total: 0 })
     }
 
+    // Shared event-driven Computer Pilot HUD state (single FileView across all monitors; 0 idle CPU)
+    readonly property string pilotRuntimeDir: Quickshell.env("XDG_RUNTIME_DIR")
+        ? (Quickshell.env("XDG_RUNTIME_DIR") + "/obuntu/computer")
+        : ((Quickshell.env("XDG_STATE_HOME") || ((Quickshell.env("HOME") || "") + "/.local/state")) + "/obuntu/computer-run")
+    property var pilotState: ({ active: false, status: "idle", step: 0, max_steps: 0 })
+    property bool pilotWatchBroken: false
+
+    FileView {
+        id: pilotHudFile
+        path: root.pilotRuntimeDir + "/hud.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {
+            root.pilotWatchBroken = false;
+            try {
+                const s = JSON.parse(text());
+                if (s) {
+                    root.pilotState = {
+                        active: !!s.active,
+                        status: s.active ? (s.status || "active") : "idle",
+                        step: s.step || 0,
+                        max_steps: s.max_steps || 0
+                    };
+                }
+            } catch (e) {}
+        }
+        onLoadFailed: {
+            root.pilotState = ({ active: false, status: "idle", step: 0, max_steps: 0 });
+            root.pilotWatchBroken = true;
+        }
+    }
+
+    // Only runs when hud.json did not exist at startup so watch re-attaches once created
+    Timer {
+        interval: 5000
+        running: root.pilotWatchBroken
+        repeat: true
+        onTriggered: pilotHudFile.reload()
+    }
+
     // Razor-thin 24px Obuntu top bar on every monitor
     Variants {
         model: Quickshell.screens
@@ -110,6 +150,7 @@ ShellRoot {
             diagState: root.diagState
             monState: root.monState
             trivyState: root.trivyState
+            pilotState: root.pilotState
         }
     }
 

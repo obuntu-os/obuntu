@@ -1,0 +1,52 @@
+name: Release Please
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: "release-please-${{ github.ref }}"
+      cancel-in-progress: false
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      has_pat: ${{ steps.pat.outputs.has_pat }}
+    steps:
+      - name: Detect whether PAT triggers downstream tag workflows
+        id: pat
+        env:
+          RP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          if [[ -n "${RP_TOKEN}" ]]; then
+            echo "has_pat=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_pat=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # When using default GITHUB_TOKEN, tag pushes do not trigger on:push:tags workflows,
+  # so call build-iso-release.yml directly. If RELEASE_PLEASE_TOKEN (PAT) is configured,
+  # the tag push itself triggers build-iso-release.yml (avoiding a duplicate dual-arch build).
+  build-and-attach-isos:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' && needs.release-please.outputs.has_pat != 'true' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-iso-release.yml
+    with:
+      release_tag: ${{ needs.release-please.outputs.tag_name }}
+    secrets: inherit

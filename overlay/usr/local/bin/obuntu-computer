@@ -32,7 +32,7 @@ Usage:
   obuntu-computer macro {list|show <name>|record <name>|save-last <name>|play <name> [params...]|delete <name>}
   obuntu-computer annotate <x> <y> <w> <h> <label...> [--duration 4]
   obuntu-computer bench [targets...] [--apply] [--json]
-  obuntu-computer models [--pick] [--pull ID] [--serve ID] [--port 8080] [--json]
+  obuntu-computer models [--pick] [--use ID] [--pull ID] [--serve ID] [--port 8080] [--json]
   obuntu-computer stop
   obuntu-computer doctor [--json]
   obuntu-computer self-test
@@ -97,6 +97,7 @@ from computer.models import (  # noqa: E402
     print_catalog_table,
     pull_and_route_ollama,
     serve_hf_gui_model,
+    use_installed_ollama,
 )
 from computer.perception import (  # noqa: E402
     cleanup_state_files,
@@ -551,11 +552,13 @@ def cmd_self_test() -> int:
 
     # 6g. Curated open-source Computer-Use model catalog (Ollama + HuggingFace GGUF) & Rust core
     cat_rep = build_model_catalog_report()
-    assert len(cat_rep["models"]) >= 14
+    assert len(cat_rep["models"]) >= 14 and "waypilot_core" in cat_rep["tools"] and "routes" in cat_rep
     assert lookup_catalog_model("qwen3-vl-8b")["pull"] == "qwen3-vl:8b"
     assert lookup_catalog_model("gui-owl-1.5-8b")["hf_repo"] == "mradermacher/GUI-Owl-1.5-8B-Instruct-GGUF"
     assert lookup_catalog_model("fara-7b")["hf_repo"] == "bartowski/microsoft_Fara-7B-GGUF"
     assert lookup_catalog_model("ui-tars-1.5-7b")["hf_repo"] == "mradermacher/UI-TARS-1.5-7B-GGUF"
+    ok_bad_use, _ = use_installed_ollama("--insecure")
+    assert not ok_bad_use, "use_installed_ollama must reject leading flag injection"
     ok_srv_dry, msg_srv_dry = serve_hf_gui_model("gui-owl-1.5-8b", port=8080, dry_run=True)
     assert ok_srv_dry and "llama-server -hf mradermacher/GUI-Owl-1.5-8B-Instruct-GGUF:Q4_K_M" in msg_srv_dry
     wp_bin = waypilot_bin()
@@ -706,6 +709,7 @@ def main() -> int:
 
     p_mods = sub.add_parser("models", help="Browse, pull, or serve curated open-source computer-use models (Ollama & HuggingFace GGUF)")
     p_mods.add_argument("--pick", action="store_true", help="Interactive hardware-matched model picker")
+    p_mods.add_argument("--use", default="", help="Instantly activate an already-installed Ollama model for computer/grounder routes")
     p_mods.add_argument("--pull", default="", help="Pull an Ollama model by catalog ID or tag & auto-configure routes")
     p_mods.add_argument("--serve", default="", help="Serve a verified HuggingFace GUI-agent GGUF (+ mmproj) via loopback llama-server")
     p_mods.add_argument("--port", type=int, default=8080, help="Loopback port for --serve (default: 8080)")
@@ -738,13 +742,17 @@ def main() -> int:
         return cmd_voice(args)
     if cmd == "models":
         cfg = ap.load_policy()
+        if args.use:
+            ok, msg = use_installed_ollama(args.use, cfg)
+            print(msg, file=sys.stdout if ok else sys.stderr)
+            return 0 if ok else 1
         if args.pull:
             ok, msg = pull_and_route_ollama(args.pull, set_route=(not args.no_route))
-            print(msg)
+            print(msg, file=sys.stdout if ok else sys.stderr)
             return 0 if ok else 1
         if args.serve:
             ok, msg = serve_hf_gui_model(args.serve, port=args.port)
-            print(msg)
+            print(msg, file=sys.stdout if ok else sys.stderr)
             return 0 if ok else 1
         if args.pick:
             return interactive_pick_model(cfg)

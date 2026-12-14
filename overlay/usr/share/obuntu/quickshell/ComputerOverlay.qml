@@ -15,7 +15,7 @@ PanelWindow {
 
     readonly property string runtimeDir: Quickshell.env("XDG_RUNTIME_DIR")
         ? (Quickshell.env("XDG_RUNTIME_DIR") + "/obuntu/computer")
-        : ((Quickshell.env("HOME") || "") + "/.local/state/obuntu/computer-run")
+        : ((Quickshell.env("XDG_STATE_HOME") || ((Quickshell.env("HOME") || "") + "/.local/state")) + "/obuntu/computer-run")
     readonly property bool isPrimary: !Hyprland.focusedMonitor || !hud.screen || Hyprland.focusedMonitor.name === hud.screen.name
     property bool active: false
     property bool capturing: false

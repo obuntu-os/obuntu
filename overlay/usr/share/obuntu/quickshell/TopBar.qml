@@ -13,6 +13,7 @@ PanelWindow {
     required property var diagState
     required property var monState
     property var trivyState: ({})
+    property var pilotState: ({ active: false, status: "idle", step: 0, max_steps: 0 })
 
     anchors {
         top: true
@@ -29,6 +30,11 @@ PanelWindow {
     property bool dictateActive: false
     property bool aiLive: false
     property string awakeLabel: ""
+
+    readonly property string pilotStatus: (bar.pilotState && bar.pilotState.status) ? bar.pilotState.status : "idle"
+    readonly property int pilotStep: (bar.pilotState && bar.pilotState.step) ? bar.pilotState.step : 0
+    readonly property int pilotMaxSteps: (bar.pilotState && bar.pilotState.max_steps) ? bar.pilotState.max_steps : 0
+    readonly property bool pilotActive: !!(bar.pilotState && bar.pilotState.active) && (pilotStatus === "active" || pilotStatus === "guide" || pilotStatus === "paused" || pilotStatus === "confirm")
 
     readonly property int aiCount: (bar.monState.ai && bar.monState.ai.active_count) ? bar.monState.ai.active_count : 0
     readonly property int trivyCritHigh: ((bar.trivyState && bar.trivyState.critical) || 0) + ((bar.trivyState && bar.trivyState.high) || 0)
@@ -174,6 +180,57 @@ PanelWindow {
             }
         }
 
+        // Silent-until-active Computer Pilot indicator (stable-width wrapper prevents hover flicker / clock jump)
+        Item {
+            visible: bar.pilotActive
+            readonly property string baseLabel: {
+                const tag = bar.pilotStatus === "guide" ? "GUIDE"
+                    : (bar.pilotStatus === "confirm" ? "CONFIRM"
+                    : (bar.pilotStatus === "paused" ? "PAUSED" : "PILOT"));
+                return (bar.pilotStep > 0 && bar.pilotMaxSteps > 0)
+                    ? ("● " + tag + " " + bar.pilotStep + "/" + bar.pilotMaxSteps)
+                    : ("● " + tag);
+            }
+            TextMetrics {
+                id: pilotBaseMetrics
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                font.bold: true
+                text: parent.baseLabel
+            }
+            TextMetrics {
+                id: pilotStopMetrics
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                font.bold: true
+                text: "× STOP PILOT"
+            }
+            Layout.preferredWidth: Math.ceil(Math.max(pilotBaseMetrics.width, pilotStopMetrics.width)) + 2
+            Layout.preferredHeight: 24
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.left: parent.left
+                text: pilotMa.containsMouse ? "× STOP PILOT" : parent.baseLabel
+                color: {
+                    if (pilotMa.containsMouse) return bar.theme.red;
+                    if (bar.pilotStatus === "confirm" || bar.pilotStatus === "paused") return bar.theme.yellow;
+                    if (bar.pilotStatus === "guide") return bar.theme.green;
+                    return bar.theme.cyan;
+                }
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                font.bold: true
+            }
+            MouseArea {
+                id: pilotMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: Quickshell.execDetached(["obuntu-computer-esc", "--stop"])
+            }
+        }
+
         Item { Layout.fillWidth: true }
 
         // CENTRE: Bare crisp clock
@@ -214,22 +271,25 @@ PanelWindow {
                 }
             }
 
-            // Active AI / Local Model / Computer Pilot indicator (left: Super+A, right: AI Hub Super+Ctrl+X)
+            // Active AI / Local Model / Computer Pilot indicator
+            // Left: Ask/@ Pilot (Super+A) · Right: AI Hub (Super+Ctrl+X) · Middle: Voice Pilot (Super+Alt+V)
             Text {
-                text: (bar.aiLive || bar.aiCount > 0)
+                readonly property bool busy: bar.aiLive || bar.aiCount > 0 || bar.pilotActive
+                text: busy
                     ? ("✦ " + Math.max(1, bar.aiCount))
                     : "✦"
-                color: (bar.aiLive || bar.aiCount > 0) ? bar.theme.cyan : bar.theme.muted
+                color: busy ? bar.theme.cyan : bar.theme.muted
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
-                font.bold: (bar.aiLive || bar.aiCount > 0)
+                font.bold: busy
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                     onClicked: mouse => {
-                        if (mouse.button === Qt.RightButton) bar.runCmd("obuntu-ai panel");
-                        else bar.runCmd("obuntu-ai overlay");
+                        if (mouse.button === Qt.RightButton) Quickshell.execDetached(["obuntu-ai", "panel"]);
+                        else if (mouse.button === Qt.MiddleButton) Quickshell.execDetached(["obuntu-computer", "voice"]);
+                        else Quickshell.execDetached(["obuntu-ai", "overlay"]);
                     }
                 }
             }
