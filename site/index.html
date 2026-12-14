@@ -36,7 +36,7 @@
 
 <div class="wrap">
   <header class="hero">
-    <div class="pill-badge"><i></i>Ubuntu 26.04.1 LTS · Hyprland · Hardened defaults &amp; Btrfs rollback</div>
+    <div class="pill-badge"><i></i>Ubuntu 26.04.1 LTS · Hyprland · Zero-telemetry &amp; Btrfs rollback</div>
     <h1>Ubuntu, built for real work.<span class="sub-line">Fast desktop on top. Untouched LTS underneath.</span></h1>
     <p class="lede"><strong>Obuntu is a complete Ubuntu 26.04 LTS workstation, not a separate distro.</strong> You get Hyprland, a slim dock, GUI apps, local AI and bootable rollback out of the box. Canonical's Ubuntu base stays intact underneath so security scans pass straight away.</p>
     <div class="hero-actions">
@@ -65,14 +65,14 @@
     <div class="grid-3">
       <article class="card">
         <span class="card-k">01 · WORKSTATION</span>
-        <h3>Full GUI desktop, zero GNOME bloat</h3>
-        <p>Hyprland tiling and floating windows, a razor-thin bottom dock, Quickshell top bar, dark-themed Thunar, Brave, custom cursors and 16 coordinated themes.</p>
+        <h3>Full GUI desktop, zero desktop bloat</h3>
+        <p>Hyprland tiling and floating windows, a razor-thin bottom dock, Quickshell top bar, standalone Thunar, Brave, on-demand cursors and 16 coordinated themes. GNOME and XFCE sessions are stripped and APT-pinned out.</p>
         <a class="card-link" href="desktop/">Explore the desktop &amp; shortcuts →</a>
       </article>
       <article class="card">
         <span class="card-k">02 · GENUINE BASE</span>
         <h3>Locked-down Ubuntu 26.04 LTS</h3>
-        <p>Canonical packages and untouched <code>/etc/os-release</code> so vulnerability scanners see standard Ubuntu. Four-hour security patches, LUKS2, Secure Boot, and on-demand Trivy CVE scanning with a local dashboard.</p>
+        <p>Canonical packages and untouched <code>/etc/os-release</code> so vulnerability scanners see standard Ubuntu. Four-hour security patches, LUKS2, Secure Boot, zero-telemetry privacy defaults, and on-demand Trivy CVE scanning.</p>
         <a class="card-link" href="security/">Read the security baseline &amp; run checks →</a>
       </article>
       <article class="card">
@@ -121,6 +121,7 @@
           <tr><th scope="row">Security patch cadence</th><td class="us">Every 4 hours + firmware</td><td>Daily</td><td>Manual upgrade</td></tr>
           <tr><th scope="row">Hyprland + dock + 16 themes</th><td class="us">Ready on first boot</td><td>Stock GNOME</td><td>Build and maintain yourself</td></tr>
           <tr><th scope="row">Boot-menu OS rollback</th><td class="us">On by default (Btrfs)</td><td>Not set up</td><td>Hand-rolled</td></tr>
+          <tr><th scope="row">Telemetry &amp; phone-home</th><td class="us">Blocked &amp; APT-pinned out (<code>obuntu-privacy</code>)</td><td>Crash &amp; usage reporting on by default</td><td>Manual per app</td></tr>
           <tr><th scope="row">Vulnerability scanner &amp; dashboard</th><td class="us">Trivy + local HTML dashboard (0&nbsp;MB idle RAM)</td><td>Install and configure yourself</td><td>Install and configure yourself</td></tr>
           <tr><th scope="row">Hardening self-check</th><td class="us">Built in (<code>obuntu-diag</code>)</td><td>Check each setting by hand</td><td>Check each setting by hand</td></tr>
           <tr><th scope="row">AI privacy policy</th><td class="us">Local-only default</td><td>Not included</td><td>Up to you</td></tr>

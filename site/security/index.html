@@ -10,6 +10,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=Martian+Mono:wdth,wght@75..112.5,300..600&display=swap" rel="stylesheet">
 <meta name="color-scheme" content="dark">
+<script src="../coi-serviceworker.js"></script>
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
@@ -75,6 +76,11 @@
         <div class="check"><code>cat /etc/obuntu/ai-policy.toml</code><span class="btns"><button class="run" type="button" data-run="cat /etc/obuntu/ai-policy.toml">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
+        <h3>Does the OS phone home or collect telemetry?</h3>
+        <p>No. <code>obuntu-privacy</code> removes and APT-pins out Canonical crash and usage reporters, disables NetworkManager connectivity probes, applies privacy policies to Brave, Firefox, Chromium, Chrome, Edge and Vivaldi (while keeping Safe Browsing on), and sets 17 CLI/SDK opt-out variables. Re-enabling any telemetry requires passing an explicit warning gate.</p>
+        <div class="check"><code>obuntu-privacy status</code><span class="btns"><button class="run" type="button" data-run="obuntu-privacy status">Run</button><button class="copy" type="button">Copy</button></span></div>
+      </div>
+      <div class="row">
         <h3>Can I scan for CVEs locally without a heavy agent?</h3>
         <p>Yes. <code>obuntu-trivy</code> installs open-source Trivy on demand, builds a local HTML vulnerability dashboard, and can auto-patch fixable Critical and High CVEs through Ubuntu APT with a Btrfs snapshot first. Zero background daemon and 0&nbsp;MB idle RAM.</p>
         <div class="check"><code>obuntu-trivy scan</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
@@ -117,6 +123,31 @@ obuntu-trivy autopatch        # Btrfs snapshot + upgrade fixable Critical/High p
 obuntu-trivy mode boot        # or: on-demand (default), daily, boot-autopatch, daily-autopatch</pre><button class="copy" type="button" data-copy="trivy-cmds">Copy</button></div>
   </section>
 
+  <section class="sec" id="privacy">
+    <div class="sec-head">
+      <p class="eyebrow">Zero-Telemetry Privacy</p>
+      <h2>Silent by default. Explicit gate to turn tracking on.</h2>
+      <p class="intro"><code>obuntu-privacy</code> blocks telemetry across the OS, network stack, browsers and developer tools from boot one. Turning anything back on requires confirming a clear warning.</p>
+    </div>
+    <div class="grid-3">
+      <article class="card">
+        <span class="card-k">01 · OS &amp; NETWORK</span>
+        <h3>No OS reporters or probes</h3>
+        <p><code>apport</code>, <code>whoopsie</code>, <code>ubuntu-report</code>, <code>popularity-contest</code> and <code>kerneloops</code> are removed and APT-pinned out. <code>motd-news</code> and NetworkManager connectivity checks are disabled.</p>
+      </article>
+      <article class="card">
+        <span class="card-k">02 · BROWSERS</span>
+        <h3>Managed policies, Safe Browsing kept</h3>
+        <p>Ships managed privacy policies for Brave, Firefox, Chromium, Chrome, Edge and Vivaldi that strip vendor telemetry and sponsored clutter while leaving Safe Browsing malware protection on.</p>
+      </article>
+      <article class="card">
+        <span class="card-k">03 · DEV TOOLS &amp; AI</span>
+        <h3>17 SDK opt-outs + local AI</h3>
+        <p>Sets <code>DO_NOT_TRACK=1</code> and 17 developer CLI/SDK opt-outs globally in <code>/etc/environment.d/</code> and <code>/etc/profile.d/</code>. Cloud AI stays off by policy unless an admin changes it.</p>
+      </article>
+    </div>
+  </section>
+
   <section class="sec" id="live-verify">
     <div class="sec-head">
       <p class="eyebrow">Live Verification</p>
@@ -147,6 +178,7 @@ obuntu-trivy mode boot        # or: on-demand (default), daily, boot-autopatch, 
           <li><button type="button" data-run="cat /etc/os-release"><code>cat /etc/os-release</code><span>Untouched Canonical Ubuntu identity.</span></button></li>
           <li><button type="button" data-run="obuntu-diag"><code>obuntu-diag</code><span>Runs the built-in system and hardening self-check live.</span></button></li>
           <li><button type="button" data-run="obuntu-pkg list"><code>obuntu-pkg list</code><span>Signed catalogue of approved software.</span></button></li>
+          <li><button type="button" data-run="obuntu-privacy status"><code>obuntu-privacy status</code><span>Shows the zero-telemetry baseline across OS, browsers &amp; CLI.</span></button></li>
           <li><button type="button" data-run="cat /etc/obuntu/ai-policy.toml"><code>cat /etc/obuntu/ai-policy.toml</code><span>Local AI on. Cloud providers off.</span></button></li>
           <li><button type="button" data-run="ls /usr/local/bin/obuntu*"><code>ls /usr/local/bin/obuntu*</code><span>Every Obuntu script is plain text you can audit.</span></button></li>
         </ul>

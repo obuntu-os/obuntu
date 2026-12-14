@@ -30,9 +30,10 @@ Most Linux work laptops force a bad choice:
 2. **Security patches land in hours, not weeks.** Updates pull straight from `resolute-security` on a 4-hour timer, plus firmware through `fwupd`, with no delayed mirror in the middle.
 3. **Undo a bad update from the boot menu.** The installer defaults to encrypted Btrfs (`@` + `@home`), and Snapper takes snapshots before and after every `apt` change. If an update breaks a display or driver, reboot into the earlier snapshot from GRUB. Works with UEFI Secure Boot and LUKS2.
 4. **AI stays on your laptop by default.** Local Whisper dictation (`Alt+Space`, UK-keyboard safe), on-device diagnostics, and `obuntu-ai` benchmark the fastest model your hardware can run. Cloud APIs stay off and PII redaction stays on unless an admin changes [`ai-policy.toml`](overlay/etc/obuntu/ai-policy.toml). Coding agents get a read-only system view through `obuntu-mcp`, and `obuntu-ai-sandbox --offline` isolates untrusted AI tools from the network and `~/.ssh`.
-5. **Fast desktop, zero GNOME bloat.** Hyprland tiling and floating windows, a razor-thin bottom dock, one command menu (`Super+Space`), a shared Foot terminal server, zstd ZRAM, and 16 themes. GNOME is removed completely so you keep your RAM and shrink your patch surface.
-6. **On-demand Trivy CVE scanning & safe auto-patching.** `obuntu-trivy` installs open-source Trivy on demand with 0 MB idle RAM (no background daemon), opens a local HTML dashboard of Critical/High/Medium/Low CVEs, and can auto-patch fixable Critical and High packages via Ubuntu APT after taking a Btrfs pre-snapshot. Run on demand (default), on boot, or daily — with a silent-until-needed top bar alert.
-7. **Built-in hardening check.** `obuntu-diag` checks OS identity, pending patches, firewall, AppArmor, Secure Boot and disk encryption in one command so you can spot drift quickly.
+5. **Fast desktop, zero GNOME/XFCE bloat.** Hyprland tiling and floating windows, a razor-thin bottom dock, one command menu (`Super+Space`), lean on-demand cursors, a shared Foot terminal server, zstd ZRAM, and 16 themes. Legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out (keeping standalone Thunar) so you keep your RAM and shrink your patch surface.
+6. **Zero-telemetry privacy baseline.** `obuntu-privacy` strips and APT-pins out OS crash/usage reporters (`apport`, `whoopsie`, `ubuntu-report`, `popularity-contest`, `kerneloops`), disables `motd-news` and NetworkManager connectivity probes, applies managed privacy policies to Brave, Firefox, Chromium, Chrome, Edge and Vivaldi (keeping Safe Browsing on), and sets 17 CLI/SDK opt-outs — with an explicit warning gate to re-enable anything.
+7. **On-demand Trivy CVE scanning & safe auto-patching.** `obuntu-trivy` installs open-source Trivy on demand with 0 MB idle RAM (no background daemon), opens a local HTML dashboard of Critical/High/Medium/Low CVEs, and can auto-patch fixable Critical and High packages via Ubuntu APT after taking a Btrfs pre-snapshot. Run on demand (default), on boot, or daily — with a silent-until-needed top bar alert.
+8. **Built-in hardening check.** `obuntu-diag` checks OS identity, pending patches, privacy baseline, firewall, AppArmor, Secure Boot and disk encryption in one command so you can spot drift quickly.
 
 ## Who it's for
 
@@ -115,7 +116,7 @@ curl -fsSL https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/o
 No. It is genuine Ubuntu 26.04 LTS plus Obuntu's workstation scripts, desktop and hardening under `/usr/local/bin`, `/usr/share/obuntu` and `/etc/obuntu`. Support contracts, vulnerability scanner signatures and Ubuntu docs all still apply.
 
 **Can I still use snaps, printers and normal GUI apps?**
-Yes. `snapd`, Flatpak, CUPS, ModemManager, Brave and your normal Linux apps stay. Only stock GNOME and its bundled apps are removed.
+Yes. `snapd`, Flatpak, CUPS, ModemManager, Brave, standalone Thunar and your normal Linux apps stay. Only legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out.
 
 **Where did the desktop workflow come from?**
 It is built from scratch around keyboard-first Hyprland tiling, Quickshell, a 5-year Ubuntu LTS base, zero-telemetry privacy defaults, Btrfs rollback, and local AI tooling needed on real work machines. See [docs/ARCHITECTURE-AND-FEATURES.md](docs/ARCHITECTURE-AND-FEATURES.md).

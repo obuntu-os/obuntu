@@ -130,6 +130,15 @@ cp -a /in/overlay/usr/local/lib/. $R/usr/local/lib/
 mkdir -p $R/etc/obuntu $R/usr/share/obuntu
 cp -a /in/overlay/etc/obuntu/. $R/etc/obuntu/
 cp -a /in/overlay/usr/share/obuntu/. $R/usr/share/obuntu/
+# Zero-telemetry privacy policy files (so obuntu-privacy status works live in browser)
+for d in apt/preferences.d default NetworkManager/conf.d environment.d profile.d \
+         brave/policies/managed chromium/policies/managed firefox/policies \
+         opt/chrome/policies/managed opt/edge/policies/managed vivaldi/policies/managed; do
+  if [ -d "/in/overlay/etc/$d" ]; then
+    mkdir -p "$R/etc/$d"
+    cp -a "/in/overlay/etc/$d/." "$R/etc/$d/"
+  fi
+done
 cp -a /in/guest/. $R/
 echo obuntu > $R/etc/hostname
 printf "127.0.0.1 localhost\n127.0.1.1 obuntu\n::1 localhost ip6-localhost ip6-loopback\n" > $R/etc/hosts
