@@ -13,13 +13,15 @@ import hashlib
 import hmac
 import os
 import sys
+import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
-CHUNK_SIZE = 50 * 1024 * 1024  # 50 MiB parts (min 5 MiB, max 5 GiB)
+CHUNK_SIZE = 25 * 1024 * 1024  # 25 MiB parts (fast & resilient to transient resets)
+MAX_RETRIES = 4
 
 
 def _sign(key: bytes, msg: str) -> bytes:
@@ -124,15 +126,24 @@ def upload_multipart(bucket: str, key: str, file_path: Path, content_type: str, 
                 chunk = fh.read(CHUNK_SIZE)
                 if not chunk:
                     break
-                _, hdrs, _ = s3_request(
-                    "PUT",
-                    host,
-                    path,
-                    {"partNumber": str(part_num), "uploadId": upload_id},
-                    chunk,
-                    access_key,
-                    secret_key,
-                )
+                for attempt in range(1, MAX_RETRIES + 1):
+                    try:
+                        _, hdrs, _ = s3_request(
+                            "PUT",
+                            host,
+                            path,
+                            {"partNumber": str(part_num), "uploadId": upload_id},
+                            chunk,
+                            access_key,
+                            secret_key,
+                        )
+                        break
+                    except Exception as exc:
+                        if attempt == MAX_RETRIES:
+                            raise
+                        wait = 2 * attempt
+                        print(f"  part {part_num:2d} retry {attempt}/{MAX_RETRIES - 1} after {exc} (sleeping {wait}s)...", flush=True)
+                        time.sleep(wait)
                 etag = hdrs.get("etag", "").strip('"')
                 etags.append((part_num, etag))
                 uploaded += len(chunk)
