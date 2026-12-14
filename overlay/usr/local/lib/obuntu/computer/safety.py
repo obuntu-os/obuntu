@@ -8,8 +8,10 @@ Double-Escape is handled cleanly by Hyprland's non-consuming `bindn = , Escape`.
 from __future__ import annotations
 
 import datetime
+import fcntl
 import json
 import math
+import os
 import pathlib
 import re
 import shutil
@@ -25,8 +27,10 @@ from . import (
     COMPUTER_AUDIT_LOG,
     LAST_ESC_PATH,
     PAUSE_FLAG_PATH,
+    RUNTIME_DIR,
     TERMINAL_CLASSES,
     UIElement,
+    get_runtime_dir,
 )
 from .hypr_ipc import cursor_pos
 
@@ -245,28 +249,63 @@ class SessionA11yScope:
 
 def handle_escape_press() -> bool:
     """
-    Called by Hyprland's non-consuming Escape bind ONLY while `active` sentinel exists.
+    Fallback handler matching `obuntu-computer-esc` (flock-serialized millisecond epoch in `last-esc`).
     Two Escape presses within 600ms immediately halt the active session without `/dev/input` access!
     """
-    if not ACTIVE_FLAG_PATH.exists():
+    if not (ACTIVE_FLAG_PATH.is_file() and not ACTIVE_FLAG_PATH.is_symlink()):
         return False
-    now = time.time()
-    prev = 0.0
+    get_runtime_dir()
+    lock_path = RUNTIME_DIR / ".esc.lock"
+    fd_lock = None
     try:
-        if LAST_ESC_PATH.is_file():
-            prev = float(LAST_ESC_PATH.read_text().strip() or "0")
-    except Exception:
-        prev = 0.0
-    try:
-        LAST_ESC_PATH.write_text(f"{now:.3f}")
-    except Exception:
-        pass
-    if prev > 0 and (now - prev) <= 0.60:
-        LAST_ESC_PATH.unlink(missing_ok=True)
-        from .hud import trigger_global_stop
-        trigger_global_stop("Double-Escape (Esc Esc) emergency stop")
-        return True
-    return False
+        fd_lock = os.open(lock_path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            fcntl.flock(fd_lock, fcntl.LOCK_EX)
+        except Exception:
+            pass
+        if not (ACTIVE_FLAG_PATH.is_file() and not ACTIVE_FLAG_PATH.is_symlink()):
+            return False
+        now_ms = int(time.time() * 1000)
+        prev_ms = 0
+        try:
+            if LAST_ESC_PATH.is_file() and not LAST_ESC_PATH.is_symlink():
+                raw = LAST_ESC_PATH.read_text().strip()
+                if raw.isascii() and raw.isdigit():
+                    prev_ms = int(raw)
+                elif raw:
+                    prev_ms = int(float(raw) * 1000)
+        except Exception:
+            prev_ms = 0
+
+        if prev_ms > 0 and 0 <= (now_ms - prev_ms) <= 600:
+            LAST_ESC_PATH.unlink(missing_ok=True)
+            from .hud import trigger_global_stop
+            trigger_global_stop("Double-Escape (Esc Esc) emergency stop")
+            return True
+
+        tmp = LAST_ESC_PATH.with_suffix(f".{os.getpid()}.tmp")
+        try:
+            tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            try:
+                with os.fdopen(tfd, "w", encoding="utf-8") as f:
+                    f.write(f"{now_ms}\n")
+            except Exception:
+                tmp.unlink(missing_ok=True)
+                raise
+            os.replace(tmp, LAST_ESC_PATH)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+        return False
+    finally:
+        if fd_lock is not None:
+            try:
+                fcntl.flock(fd_lock, fcntl.LOCK_UN)
+            except Exception:
+                pass
+            try:
+                os.close(fd_lock)
+            except Exception:
+                pass
 
 
 class HumanOverrideMonitor:

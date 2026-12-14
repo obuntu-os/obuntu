@@ -12,6 +12,7 @@ import pathlib
 import secrets
 import shutil
 import subprocess
+import threading
 import time
 from typing import Any
 
@@ -29,8 +30,8 @@ from . import (
 
 def _atomic_write(path: pathlib.Path, data: dict[str, Any]) -> None:
     get_runtime_dir()
-    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(json.dumps(data, separators=(",", ":")))
@@ -63,6 +64,7 @@ class HudController:
         self.mode = mode  # active | guide
         self.active = False
         self._last_state: dict[str, Any] = {}
+        self._lock = threading.Lock()
 
     def update(
         self,
@@ -110,25 +112,27 @@ class HudController:
             "ripple": {"x": ripple[0], "y": ripple[1], "ts": time.time()} if ripple else None,
             "confirm": confirm,
         }
-        self._last_state = state
-        try:
-            _atomic_write(HUD_STATE_PATH, state)
-        except Exception:
-            pass
+        with self._lock:
+            self._last_state = state
+            try:
+                _atomic_write(HUD_STATE_PATH, state)
+            except Exception:
+                pass
 
     def hide_for_capture(self, hide: bool) -> None:
         """Briefly hides the HUD layer during grim capture so HUD boxes/text never leak into OCR/SoM."""
-        if not self._last_state or not _quickshell_running():
-            return
-        st = dict(self._last_state)
-        st["capturing"] = hide
-        st["ts"] = time.time()
-        try:
-            _atomic_write(HUD_STATE_PATH, st)
-            if hide:
-                time.sleep(0.05)
-        except Exception:
-            pass
+        with self._lock:
+            if not self._last_state or not _quickshell_running():
+                return
+            st = dict(self._last_state)
+            st["capturing"] = hide
+            st["ts"] = time.time()
+            try:
+                _atomic_write(HUD_STATE_PATH, st)
+            except Exception:
+                return
+        if hide:
+            time.sleep(0.05)
 
     def flash_and_clear(self, status: str, caption: str, hold_s: float = 1.4) -> None:
         self.update(status=status, caption=caption)
@@ -139,23 +143,24 @@ class HudController:
     def clear(self) -> None:
         self.active = False
         ACTIVE_FLAG_PATH.unlink(missing_ok=True)
-        try:
-            _atomic_write(HUD_STATE_PATH, {
-                "ts": time.time(),
-                "active": False,
-                "status": "idle",
-                "capturing": False,
-                "model": "",
-                "caption": "",
-                "step": 0,
-                "max_steps": 0,
-                "target": None,
-                "target_label": "",
-                "ripple": None,
-                "confirm": None,
-            })
-        except Exception:
-            pass
+        with self._lock:
+            try:
+                _atomic_write(HUD_STATE_PATH, {
+                    "ts": time.time(),
+                    "active": False,
+                    "status": "idle",
+                    "capturing": False,
+                    "model": "",
+                    "caption": "",
+                    "step": 0,
+                    "max_steps": 0,
+                    "target": None,
+                    "target_label": "",
+                    "ripple": None,
+                    "confirm": None,
+                })
+            except Exception:
+                pass
         CONFIRM_REQ_PATH.unlink(missing_ok=True)
         CONFIRM_RESP_PATH.unlink(missing_ok=True)
 

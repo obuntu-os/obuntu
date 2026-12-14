@@ -507,6 +507,38 @@ def cmd_self_test() -> int:
     finally:
         delete_macro(test_macro_name)
 
+    # 6f. Pure-bash Double-Escape & Emergency Stop handler (`obuntu-computer-esc`)
+    sib_esc = pathlib.Path(__file__).resolve().parent / "obuntu-computer-esc"
+    esc_bin = str(sib_esc) if sib_esc.is_file() else (shutil.which("obuntu-computer-esc") or "")
+    assert esc_bin and os.access(esc_bin, os.X_OK), f"obuntu-computer-esc missing or not executable: {esc_bin}"
+    with tempfile.TemporaryDirectory() as td:
+        env_esc = {**os.environ, "XDG_RUNTIME_DIR": td}
+        rdir = pathlib.Path(td) / "obuntu" / "computer"
+        # Idle before runtime dir even exists: clean silent no-op
+        r0 = subprocess.run([esc_bin], env=env_esc, capture_output=True, text=True, timeout=5)
+        assert r0.returncode == 0 and r0.stderr == "" and not rdir.exists()
+        # --stop creates dir & aborts cleanly even before rdir existed
+        rs0 = subprocess.run([esc_bin, "--stop"], env=env_esc, capture_output=True, text=True, timeout=5)
+        assert rs0.returncode == 0 and rs0.stderr == "" and (rdir / "abort").is_file()
+        assert json.loads((rdir / "abort").read_text())["reason"]
+        (rdir / "abort").unlink()
+        # Active session: stale (>600ms) or leading-zero/no-newline last-esc must NOT abort or print stderr
+        (rdir / "active").write_text("12345")
+        (rdir / "last-esc").write_text("08")
+        r1 = subprocess.run([esc_bin], env=env_esc, capture_output=True, text=True, timeout=5)
+        assert r1.returncode == 0 and r1.stderr == "" and not (rdir / "abort").exists()
+        # No-newline valid recent timestamp -> second Escape within 600ms MUST abort & clear last-esc + HUD
+        (rdir / "last-esc").write_text(str(int(time.time() * 1000)))
+        r2 = subprocess.run([esc_bin], env=env_esc, capture_output=True, text=True, timeout=5)
+        assert r2.returncode == 0 and r2.stderr == ""
+        assert (rdir / "abort").is_file() and not (rdir / "active").exists() and not (rdir / "last-esc").exists()
+        ab_obj = json.loads((rdir / "abort").read_text())
+        hud_obj = json.loads((rdir / "hud.json").read_text())
+        assert "Double-Escape" in ab_obj["reason"] and hud_obj["active"] is False and hud_obj["status"] == "idle"
+        # Unknown flag fails cleanly with rc=2
+        r_bad = subprocess.run([esc_bin, "--bogus"], env=env_esc, capture_output=True, text=True, timeout=5)
+        assert r_bad.returncode == 2
+
     # 7. End-to-end dry-run mock agent loop (2 steps -> done) + 3-streak unchanged auto-pause
     turns = iter([
         ('{"action":"click","element_id":"e2","say":"Clicking New pull request"}', "mock:local-8b"),

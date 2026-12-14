@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any
 
@@ -809,44 +810,104 @@ def observe_desktop(
     elements: list[UIElement] = []
     browser_tabs: list[dict[str, Any]] = []
 
-    # Tier 1a: Live Browser CDP DOM (STRICTLY Chromium-family windows matching an HTTP(S) CDP tab!)
-    if tier in ("auto", "atspi", "full"):
-        try:
-            from .browser_cdp import collect_cdp_elements, is_chromium_window
-            if is_chromium_window(str(active.get("class", ""))):
-                cdp_cap = max(20, max_elements - (15 if tier == "full" else 0))
-                cdp_els, cdp_meta = collect_cdp_elements(active, max_elements=min(45, cdp_cap), redact_pii=redact_pii)
-                if cdp_meta.get("url"):
-                    active["url"] = cdp_meta["url"]
-                if cdp_meta.get("tabs"):
-                    browser_tabs = [
-                        {"index": t["index"], "title": t["title"][:60], "url": t["url"][:90]}
-                        for t in cdp_meta["tabs"][:12]
-                    ]
-                if cdp_els:
-                    tiers.append("cdp")
-                    elements.extend(cdp_els)
-        except Exception:
-            pass
-
-    if tier in ("auto", "atspi", "full"):
-        atspi_els = collect_atspi_elements(active, max_elements=max_elements, redact_pii=redact_pii)
-        if atspi_els:
-            tiers.append("atspi")
-            for ael in atspi_els:
-                if elements and any(_rect_iou(ael.rect, prev.rect) > 0.65 for prev in elements):
-                    continue
-                elements.append(ael)
-
     if active.get("w", 0) > 40 and active.get("h", 0) > 40:
         cap_region = Rect(active["x"], active["y"], active["w"], active["h"])
     else:
         cap_region = focused_monitor_rect(monitors)
 
+    # When capture AND semantic walks are both needed (tier=full, or auto/atspi + SoM/dHash),
+    # run `grim` concurrently in a worker thread while CDP + AT-SPI2 I/O walks run on main!
+    eager_capture = (tier == "full") or (tier in ("auto", "atspi") and (need_som or need_dhash))
+    cap_result: list[tuple[str, Rect]] = []
+    cap_thread: threading.Thread | None = None
+    cap_lock = threading.Lock()
+    hud_hidden = False
+    abandoned = False
+
+    def _restore_hud() -> None:
+        nonlocal hud_hidden
+        with cap_lock:
+            if hud is not None and hud_hidden:
+                hud_hidden = False
+                hud.hide_for_capture(False)
+
+    def _capture_worker(region: Rect) -> None:
+        res = ("", region)
+        try:
+            res = capture_screenshot(region)
+        finally:
+            _restore_hud()
+            with cap_lock:
+                if abandoned:
+                    if res[0]:
+                        pathlib.Path(res[0]).unlink(missing_ok=True)
+                else:
+                    cap_result.append(res)
+
+    try:
+        if eager_capture:
+            if hud is not None:
+                with cap_lock:
+                    hud.hide_for_capture(True)
+                    hud_hidden = True
+            cap_thread = threading.Thread(target=_capture_worker, args=(cap_region,), name="obuntu-grim", daemon=True)
+            cap_thread.start()
+
+        # Tier 1a: Live Browser CDP DOM (STRICTLY Chromium-family windows matching an HTTP(S) CDP tab!)
+        if tier in ("auto", "atspi", "full"):
+            try:
+                from .browser_cdp import collect_cdp_elements, is_chromium_window
+                if is_chromium_window(str(active.get("class", ""))):
+                    cdp_cap = max(20, max_elements - (15 if tier == "full" else 0))
+                    cdp_els, cdp_meta = collect_cdp_elements(active, max_elements=min(45, cdp_cap), redact_pii=redact_pii)
+                    if cdp_meta.get("url"):
+                        active["url"] = cdp_meta["url"]
+                    if cdp_meta.get("tabs"):
+                        browser_tabs = [
+                            {"index": t["index"], "title": t["title"][:60], "url": t["url"][:90]}
+                            for t in cdp_meta["tabs"][:12]
+                        ]
+                    if cdp_els:
+                        tiers.append("cdp")
+                        elements.extend(cdp_els)
+            except Exception:
+                pass
+
+        if tier in ("auto", "atspi", "full"):
+            atspi_els = collect_atspi_elements(active, max_elements=max_elements, redact_pii=redact_pii)
+            if atspi_els:
+                tiers.append("atspi")
+                for ael in atspi_els:
+                    if elements and any(_rect_iou(ael.rect, prev.rect) > 0.65 for prev in elements):
+                        continue
+                    elements.append(ael)
+    except BaseException:
+        if cap_thread is not None:
+            cap_thread.join(timeout=4.5)
+        with cap_lock:
+            abandoned = True
+            for p_raw, _ in cap_result:
+                if p_raw:
+                    pathlib.Path(p_raw).unlink(missing_ok=True)
+            cap_result.clear()
+        _restore_hud()
+        raise
+    finally:
+        if cap_thread is not None:
+            cap_thread.join(timeout=4.5)
+            with cap_lock:
+                if cap_thread.is_alive():
+                    abandoned = True
+        _restore_hud()
+
     shot_path = ""
     dhash = ""
+    with cap_lock:
+        if cap_result:
+            shot_path, cap_region = cap_result[0]
+
     need_ocr = tier in ("ocr", "full") or (tier == "auto" and len(elements) < 8)
-    if need_ocr or need_som or need_dhash:
+    if (need_ocr or need_som or need_dhash) and not eager_capture:
         if hud is not None:
             hud.hide_for_capture(True)
         try:
@@ -854,9 +915,9 @@ def observe_desktop(
         finally:
             if hud is not None:
                 hud.hide_for_capture(False)
-        if shot_path:
-            _blackout_sensitive_rects(shot_path, cap_region, elements)
-            dhash = compute_dhash(shot_path)
+    if shot_path:
+        _blackout_sensitive_rects(shot_path, cap_region, elements)
+        dhash = compute_dhash(shot_path)
     if need_ocr and shot_path:
         ocr_els = collect_ocr_elements(shot_path, cap_region, elements, redact_pii=redact_pii)
         if ocr_els:

@@ -78,7 +78,7 @@ PanelWindow {
     }
 
     function emergencyStop() {
-        Quickshell.execDetached(["obuntu-computer", "stop"]);
+        Quickshell.execDetached(["obuntu-computer-esc", "--stop"]);
     }
 
     FileView {

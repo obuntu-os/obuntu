@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Ultra-fast (~5ms, zero-Python) Double-Escape & Emergency Stop handler
+# for Obuntu Computer Control.
+#
+# Usage:
+#   obuntu-computer-esc          # Called by Hyprland `bindn = , Escape` while active
+#   obuntu-computer-esc --stop   # Called by `Super+Shift+Escape` / HUD Stop for instant stop
+set -euo pipefail
+export LC_ALL=C
+umask 077
+
+mode="${1:-esc}"
+case "$mode" in
+  esc|--stop) ;;
+  *) echo "Usage: obuntu-computer-esc [--stop]" >&2; exit 2 ;;
+esac
+
+base="${XDG_RUNTIME_DIR:-}"
+if [[ -n "$base" && -d "$base" ]]; then
+  dir="${base}/obuntu/computer"
+elif [[ -d "/run/user/${UID}" ]]; then
+  dir="/run/user/${UID}/obuntu/computer"
+else
+  state_base="${XDG_STATE_HOME:-${HOME:+${HOME}/.local/state}}"
+  [[ -n "$state_base" ]] || exit 0
+  dir="${state_base}/obuntu/computer-run"
+fi
+
+# Zero-fork fast exit whenever no computer-control session is active
+if [[ "$mode" == "esc" ]]; then
+  [[ -f "${dir}/active" && ! -L "${dir}/active" ]] || exit 0
+fi
+
+_tmp=""
+trap '[[ -n "${_tmp:-}" ]] && rm -f -- "$_tmp"' EXIT
+
+atomic_write() {
+  local dest="$1" content="$2"
+  local tmp="${dest}.$$.tmp"
+  rm -f -- "$tmp"
+  _tmp="$tmp"
+  ( set -C; printf '%s' "$content" > "$tmp" )
+  mv -f -- "$tmp" "$dest"
+  _tmp=""
+}
+
+trigger_stop() {
+  local reason="$1"
+  local ts="${EPOCHREALTIME/,/.}"
+  [[ "$ts" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ts="0"
+
+  atomic_write "${dir}/abort" "$(printf '{"ts":%s,"reason":"%s"}\n' "$ts" "$reason")"
+  rm -f -- "${dir}/last-esc" "${dir}/pause" "${dir}/active" \
+           "${dir}/confirm.req.json" "${dir}/confirm.resp.json"
+  atomic_write "${dir}/hud.json" "$(printf '{"ts":%s,"active":false,"status":"idle","capturing":false,"model":"","caption":"","step":0,"max_steps":0,"target":null,"target_label":"","ripple":null,"confirm":null}' "$ts")"
+}
+
+mkdir -p "$dir"
+chmod 0700 "$dir" 2>/dev/null || true
+
+# Serialize concurrent Escape presses / Stop clicks so rapid double-taps never race
+exec 9>"${dir}/.esc.lock"
+flock -w 0.5 9 || true
+
+if [[ "$mode" == "--stop" ]]; then
+  trigger_stop "Emergency stop (Super+Shift+Escape)"
+  exit 0
+fi
+
+# Re-check active flag inside lock so triple-Escape never leaves a stale last-esc after stop
+[[ -f "${dir}/active" && ! -L "${dir}/active" ]] || exit 0
+
+# Millisecond timestamp using pure bash 5+ builtin $EPOCHREALTIME (base-10 forced via 10#)
+us="${EPOCHREALTIME/[.,]/}"
+raw_ms="${us%???}"
+[[ "$raw_ms" =~ ^[0-9]+$ ]] || exit 0
+now_ms=$(( 10#$raw_ms ))
+
+last_file="${dir}/last-esc"
+prev_ms=0
+if [[ -f "$last_file" && ! -L "$last_file" ]]; then
+  raw_prev=""
+  IFS= read -r raw_prev < "$last_file" 2>/dev/null || true
+  if [[ "$raw_prev" =~ ^[0-9]+$ ]]; then
+    prev_ms=$(( 10#$raw_prev ))
+  fi
+fi
+
+if (( prev_ms > 0 && now_ms >= prev_ms && (now_ms - prev_ms) <= 600 )); then
+  trigger_stop "Double-Escape (Esc Esc) emergency stop"
+else
+  atomic_write "$last_file" "${now_ms}"$'\n'
+fi
