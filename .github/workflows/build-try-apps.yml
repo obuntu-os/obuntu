@@ -1,0 +1,90 @@
+name: Build & Publish Native Try-Obuntu Apps (macOS & Windows)
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'apps/try-obuntu-macos/**'
+      - 'apps/try-obuntu-windows/**'
+      - 'scripts/try-obuntu.ps1'
+      - 'scripts/try-obuntu.sh'
+      - '.github/workflows/build-try-apps.yml'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: "try-obuntu-apps"
+  cancel-in-progress: false
+
+jobs:
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build native Apple Silicon Try Obuntu DMG (Virtualization.framework)
+        run: |
+          chmod +x apps/try-obuntu-macos/build.sh
+          ./apps/try-obuntu-macos/build.sh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: try-obuntu-macos
+          path: dist/Try-Obuntu-macOS-arm64.dmg
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build native Windows x64 Try Obuntu EXE (WHPX + QEMU)
+        shell: pwsh
+        run: ./apps/try-obuntu-windows/build.ps1 -OutDir dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: try-obuntu-windows
+          path: dist/Try-Obuntu-Windows-x64.exe
+
+  publish-try-apps:
+    needs: [build-macos, build-windows]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download built native Try Obuntu apps
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-apps
+          merge-multiple: true
+
+      - name: Prepare checksums & runner scripts
+        run: |
+          cp scripts/try-obuntu.ps1 scripts/try-obuntu.sh dist-apps/
+          (cd dist-apps && sha256sum Try-Obuntu-macOS-arm64.dmg Try-Obuntu-Windows-x64.exe try-obuntu.ps1 try-obuntu.sh > SHA256SUMS-try-apps)
+          ls -lh dist-apps/
+
+      - name: Upload Try Obuntu apps to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="rolling"
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Obuntu 26.04.1 LTS (${TAG})" --notes "Native Try Obuntu runners & single-file multi-arch ISOs."
+          fi
+          gh release upload "$TAG" \
+            dist-apps/Try-Obuntu-macOS-arm64.dmg \
+            dist-apps/Try-Obuntu-Windows-x64.exe \
+            dist-apps/try-obuntu.ps1 \
+            dist-apps/try-obuntu.sh \
+            dist-apps/SHA256SUMS-try-apps \
+            --clobber
