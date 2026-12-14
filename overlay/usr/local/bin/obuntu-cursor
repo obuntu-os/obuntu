@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# Obuntu Cursor Theme & Size Switcher (Auto dark/light, White, Black, Cobalt, Custom Ring)
+# Usage:
+#   obuntu-cursor menu
+#   obuntu-cursor set <auto|white|black|cobalt|ring>
+#   obuntu-cursor size <20|24|28|32>
+#   obuntu-cursor apply [dark|light]
+#   obuntu-cursor status
+set -euo pipefail
+source /usr/local/lib/obuntu/common.sh
+
+CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu"
+MODE_FILE="${CFG_DIR}/cursor-mode"
+SIZE_FILE="${CFG_DIR}/cursor-size"
+SHELL_JSON="${CFG_DIR}/current/shell.json"
+
+get_mode() {
+  cat "$MODE_FILE" 2>/dev/null || echo "auto"
+}
+
+get_size() {
+  cat "$SIZE_FILE" 2>/dev/null || echo "24"
+}
+
+get_appearance() {
+  if [[ -n "${1:-}" ]]; then
+    echo "$1"
+    return
+  fi
+  if [[ -f "$SHELL_JSON" ]] && command -v jq >/dev/null 2>&1; then
+    jq -r '.appearance // "dark"' "$SHELL_JSON" 2>/dev/null || echo "dark"
+  else
+    echo "dark"
+  fi
+}
+
+resolve_theme() {
+  local mode app
+  mode="$(get_mode)"
+  app="$(get_appearance "${1:-}")"
+  case "$mode" in
+    white)  echo "Obuntu-Cursor-White" ;;
+    black)  echo "Obuntu-Cursor-Black" ;;
+    cobalt) echo "Obuntu-Cursor-Cobalt" ;;
+    ring)   echo "Obuntu-Cursor-Ring" ;;
+    auto|*)
+      if [[ "$app" == "light" ]]; then
+        echo "Obuntu-Cursor-Black"
+      else
+        echo "Obuntu-Cursor-White"
+      fi
+      ;;
+  esac
+}
+
+update_gtk_ini() {
+  local ini="$1" theme="$2" size="$3"
+  mkdir -p "$(dirname "$ini")"
+  if [[ ! -f "$ini" ]]; then
+    printf '[Settings]\ngtk-cursor-theme-name=%s\ngtk-cursor-theme-size=%s\n' "$theme" "$size" > "$ini"
+    return
+  fi
+  if grep -q '^gtk-cursor-theme-name=' "$ini"; then
+    sed -i "s/^gtk-cursor-theme-name=.*/gtk-cursor-theme-name=${theme}/" "$ini"
+  else
+    printf 'gtk-cursor-theme-name=%s\n' "$theme" >> "$ini"
+  fi
+  if grep -q '^gtk-cursor-theme-size=' "$ini"; then
+    sed -i "s/^gtk-cursor-theme-size=.*/gtk-cursor-theme-size=${size}/" "$ini"
+  else
+    printf 'gtk-cursor-theme-size=%s\n' "$size" >> "$ini"
+  fi
+}
+
+apply_cursor() {
+  local app="${1:-}" theme size
+  theme="$(resolve_theme "$app")"
+  size="$(get_size)"
+
+  mkdir -p "${HOME}/.icons/default" "${CFG_DIR}/current"
+  printf '[Icon Theme]\nInherits=%s\n' "$theme" > "${HOME}/.icons/default/index.theme"
+  printf 'env = XCURSOR_THEME,%s\nenv = XCURSOR_SIZE,%s\nenv = HYPRCURSOR_THEME,%s\nenv = HYPRCURSOR_SIZE,%s\n' \
+    "$theme" "$size" "$theme" "$size" > "${CFG_DIR}/current/cursor.conf"
+
+  update_gtk_ini "${XDG_CONFIG_HOME:-$HOME/.config}/gtk-3.0/settings.ini" "$theme" "$size"
+  update_gtk_ini "${XDG_CONFIG_HOME:-$HOME/.config}/gtk-4.0/settings.ini" "$theme" "$size"
+
+  if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+    command -v hyprctl >/dev/null 2>&1 && hyprctl setcursor "$theme" "$size" >/dev/null 2>&1 || true
+    if command -v gsettings >/dev/null 2>&1; then
+      gsettings set org.gnome.desktop.interface cursor-theme "$theme" 2>/dev/null || true
+      gsettings set org.gnome.desktop.interface cursor-size "$size" 2>/dev/null || true
+    fi
+  fi
+}
+
+show_menu() {
+  local mode size cur
+  mode="$(get_mode)"
+  size="$(get_size)"
+  cur="$(resolve_theme)"
+  local items=(
+    "󰔎  Auto — Theme-Synced (White on dark, Black on light)"
+    "󰇀  White Cursor (White fill, obsidian outline)"
+    "󰇀  Black Cursor (Black fill, crisp white outline)"
+    "󰇀  Cobalt Cursor (Obuntu blue fill, white outline)"
+    "󰋽  Obuntu Ring (Custom hollow geometric reticle)"
+    "󰘖  Size: 20 px (Compact)"
+    "󰘖  Size: 24 px (Default)"
+    "󰘖  Size: 28 px (HiDPI)"
+    "󰘖  Size: 32 px (Large)"
+  )
+  if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v fuzzel >/dev/null 2>&1; then
+    local sel
+    sel="$(printf '%s\n' "${items[@]}" | fuzzel --dmenu --prompt="Cursor [${mode}: ${cur} ${size}px] ❯ " --width=58 --lines=9 || true)"
+    case "$sel" in
+      *"Auto"*)   "$0" set auto ;;
+      *"White"*)  "$0" set white ;;
+      *"Black"*)  "$0" set black ;;
+      *"Cobalt"*) "$0" set cobalt ;;
+      *"Ring"*)   "$0" set ring ;;
+      *"20 px"*)  "$0" size 20 ;;
+      *"24 px"*)  "$0" size 24 ;;
+      *"28 px"*)  "$0" size 28 ;;
+      *"32 px"*)  "$0" size 32 ;;
+    esac
+  else
+    "$0" status
+  fi
+}
+
+case "${1:-status}" in
+  set)
+    m="${2:?Usage: obuntu-cursor set <auto|white|black|cobalt|ring>}"
+    [[ "$m" == "auto" || "$m" == "white" || "$m" == "black" || "$m" == "cobalt" || "$m" == "ring" ]] || { echo "Invalid cursor mode: $m" >&2; exit 1; }
+    mkdir -p "$CFG_DIR"
+    echo "$m" > "$MODE_FILE"
+    apply_cursor
+    res="$(resolve_theme)"
+    echo "Cursor mode set to '${m}' (active: ${res}, $(get_size)px)"
+    obuntu_notify "Obuntu Cursor" "Mode: ${m} → ${res} ($(get_size)px)"
+    ;;
+  size)
+    s="${2:?Usage: obuntu-cursor size <20|24|28|32>}"
+    [[ "$s" =~ ^[0-9]+$ ]] || { echo "Size must be an integer" >&2; exit 1; }
+    mkdir -p "$CFG_DIR"
+    echo "$s" > "$SIZE_FILE"
+    apply_cursor
+    echo "Cursor size set to ${s}px"
+    obuntu_notify "Obuntu Cursor" "Size set to ${s}px"
+    ;;
+  apply)
+    apply_cursor "${2:-}"
+    ;;
+  status)
+    echo "Cursor Mode:   $(get_mode)"
+    echo "Active Theme:  $(resolve_theme) ($(get_size)px)"
+    echo "Available:     Obuntu-Cursor-White, Obuntu-Cursor-Black, Obuntu-Cursor-Cobalt, Obuntu-Cursor-Ring"
+    ;;
+  menu)
+    show_menu
+    ;;
+  *)
+    echo "Usage: obuntu-cursor {menu|set <auto|white|black|cobalt>|size <20|24|28|32>|apply [dark|light]|status}"
+    ;;
+esac

@@ -232,15 +232,33 @@ def apply_theme(name: str, reload_apps: bool = True):
         f'}}\n'
     )
 
-    # 12. GTK3/GTK4 CSS override
+    # 12. GTK3/GTK4 settings and CSS override
+    prefer_dark = "0" if meta.get("appearance") == "light" else "1"
     for gtk_ver in ("gtk-3.0", "gtk-4.0"):
         gdir = pathlib.Path.home() / ".config" / gtk_ver
         gdir.mkdir(parents=True, exist_ok=True)
+        (gdir / "settings.ini").write_text(
+            f"[Settings]\n"
+            f"gtk-application-prefer-dark-theme={prefer_dark}\n"
+            f"gtk-icon-theme-name=Adwaita\n"
+            f"gtk-font-name=Inter 10\n"
+        )
         (gdir / "gtk.css").write_text(
             f"@define-color window_bg_color {c['bg']};\n"
             f"@define-color window_fg_color {c['fg']};\n"
+            f"@define-color view_bg_color {c['surface']};\n"
+            f"@define-color view_fg_color {c['fg']};\n"
+            f"@define-color headerbar_bg_color {c['bg']};\n"
+            f"@define-color headerbar_fg_color {c['fg']};\n"
             f"@define-color accent_bg_color {c['accent']};\n"
             f"@define-color accent_fg_color {c['bg']};\n"
+            f"@define-color theme_bg_color {c['bg']};\n"
+            f"@define-color theme_base_color {c['surface']};\n"
+            f"@define-color theme_fg_color {c['fg']};\n"
+            f"@define-color theme_text_color {c['fg']};\n"
+            f"@define-color theme_selected_bg_color {c['accent']};\n"
+            f"@define-color theme_selected_fg_color {c['bg']};\n"
+            f"@define-color borders {c['border']};\n"
         )
 
     # 13. Wallpaper SVG (and PNG if rsvg-convert/magick present)
@@ -256,14 +274,13 @@ def apply_theme(name: str, reload_apps: bool = True):
     CUR_FILE.write_text(name + "\n")
 
     if reload_apps and os.environ.get("WAYLAND_DISPLAY"):
-        # GTK dark/light & Obuntu cursor preference
-        scheme = "prefer-light" if meta.get("appearance") == "light" else "prefer-dark"
+        # GTK dark/light & auto-synced Obuntu cursor preference (White on dark, Black on light, or user pick)
+        appearance = meta.get("appearance", "dark")
+        scheme = "prefer-light" if appearance == "light" else "prefer-dark"
         subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", scheme],
                        stderr=subprocess.DEVNULL, check=False)
-        subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "cursor-theme", "Obuntu-Cursor"],
-                       stderr=subprocess.DEVNULL, check=False)
-        subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "cursor-size", "24"],
-                       stderr=subprocess.DEVNULL, check=False)
+        if shutil.which("obuntu-cursor"):
+            subprocess.run(["obuntu-cursor", "apply", appearance], stderr=subprocess.DEVNULL, check=False)
         subprocess.run(["hyprctl", "reload"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         if bg_target.suffix == ".png":
             subprocess.run(["hyprctl", "hyprpaper", "unload", "all"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)

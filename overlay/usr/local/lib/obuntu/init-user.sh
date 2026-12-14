@@ -37,17 +37,13 @@ link_or_copy_default "/usr/share/obuntu/waybar/style.css" "${CFG}/waybar/style.c
 link_or_copy_default "/usr/share/obuntu/mako/config" "${CFG}/mako/config"
 link_or_copy_default "/usr/share/obuntu/fuzzel/fuzzel.ini" "${CFG}/fuzzel/fuzzel.ini"
 
-# Default Obuntu cursor theme for GTK3/GTK4/XWayland/Qt apps
-mkdir -p "${HOME}/.icons/default"
-if [[ ! -f "${HOME}/.icons/default/index.theme" ]]; then
-  printf '[Icon Theme]\nInherits=Obuntu-Cursor\n' > "${HOME}/.icons/default/index.theme"
+# Apply Obuntu dark/light cursor theme for GTK3/GTK4/XWayland/Qt/Hyprland
+if command -v obuntu-cursor >/dev/null 2>&1; then
+  obuntu-cursor apply || true
+else
+  mkdir -p "${HOME}/.icons/default"
+  [[ -f "${HOME}/.icons/default/index.theme" ]] || printf '[Icon Theme]\nInherits=Obuntu-Cursor-White\n' > "${HOME}/.icons/default/index.theme"
 fi
-for gtkv in gtk-3.0 gtk-4.0; do
-  mkdir -p "${CFG}/${gtkv}"
-  if [[ ! -f "${CFG}/${gtkv}/settings.ini" ]]; then
-    printf '[Settings]\ngtk-cursor-theme-name=Obuntu-Cursor\ngtk-cursor-theme-size=24\n' > "${CFG}/${gtkv}/settings.ini"
-  fi
-done
 
 # Initialise default theme if none active yet
 if [[ ! -f "${OBUNTU_USER_STATE}/current-theme" ]]; then

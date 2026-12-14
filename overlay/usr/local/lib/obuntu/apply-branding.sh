@@ -8,21 +8,26 @@ BRAND=/usr/share/obuntu/branding
 THEME_DIR=/usr/share/plymouth/themes/obuntu
 
 install -Dm0644 "$BRAND/obuntu-logo.svg" /usr/share/icons/hicolor/scalable/apps/obuntu.svg
+install -Dm0644 "$BRAND/obuntu-mark-white.svg" /usr/share/icons/hicolor/scalable/apps/obuntu-light.svg
+install -Dm0644 "$BRAND/obuntu-mark-dark.svg" /usr/share/icons/hicolor/scalable/apps/obuntu-dark.svg
 install -Dm0644 "$BRAND/obuntu-logo-512.png" /usr/share/icons/hicolor/512x512/apps/obuntu.png
 install -Dm0644 "$BRAND/obuntu-logo-128.png" /usr/share/icons/hicolor/128x128/apps/obuntu.png
 install -Dm0644 "$BRAND/obuntu-logo-512.png" /usr/share/pixmaps/obuntu-logo.png
 gtk-update-icon-cache -q /usr/share/icons/hicolor 2>/dev/null || true
 
-# Build Obuntu-coloured Bibata cursor theme (Obuntu-Cursor) from official Ubuntu bibata-cursor-theme
-if [[ -d /usr/share/icons/Bibata-Modern-Classic/cursors && -f /usr/local/lib/obuntu/build-obuntu-cursor.py ]]; then
+# Build all 4 selectable Obuntu cursor themes (White, Black, Cobalt from Bibata + Custom Ring)
+if [[ -f /usr/local/lib/obuntu/build-obuntu-cursor.py ]]; then
   PYTHONDONTWRITEBYTECODE=1 python3 /usr/local/lib/obuntu/build-obuntu-cursor.py \
     --src /usr/share/icons/Bibata-Modern-Classic \
-    --dst /usr/share/icons/Obuntu-Cursor
+    --out-base /usr/share/icons \
+    --variant all
   mkdir -p /usr/share/icons/default
-  printf '[Icon Theme]\nName=Default\nComment=Obuntu Default Cursor Theme\nInherits=Obuntu-Cursor\n' > /usr/share/icons/default/index.theme
-  update-alternatives --install /usr/share/icons/default/index.theme x-cursor-theme \
-    /usr/share/icons/Obuntu-Cursor/cursor.theme 200 >/dev/null 2>&1 || true
-  update-alternatives --set x-cursor-theme /usr/share/icons/Obuntu-Cursor/cursor.theme >/dev/null 2>&1 || true
+  printf '[Icon Theme]\nName=Default\nComment=Obuntu Default Cursor Theme\nInherits=Obuntu-Cursor-White\n' > /usr/share/icons/default/index.theme
+  if [[ -f /usr/share/icons/Obuntu-Cursor-White/cursor.theme ]]; then
+    update-alternatives --install /usr/share/icons/default/index.theme x-cursor-theme \
+      /usr/share/icons/Obuntu-Cursor-White/cursor.theme 200 >/dev/null 2>&1 || true
+    update-alternatives --set x-cursor-theme /usr/share/icons/Obuntu-Cursor-White/cursor.theme >/dev/null 2>&1 || true
+  fi
 fi
 
 # Boot splash: reuse Ubuntu's stock two-step spinner assets (throbber, LUKS lock/entry/bullet),

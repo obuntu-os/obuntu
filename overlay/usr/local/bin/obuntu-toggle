@@ -78,7 +78,18 @@ case "$action" in
       obuntu_notify "Inactive Opacity" "Opaque (1.0)"
     fi
     ;;
+  dock)
+    dock_flag="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock-hidden"
+    mkdir -p "$(dirname "$dock_flag")"
+    if [[ "$(cat "$dock_flag" 2>/dev/null || echo 0)" == "1" ]]; then
+      echo "0" > "$dock_flag"
+      obuntu_notify "Obuntu Dock" "Shown"
+    else
+      echo "1" > "$dock_flag"
+      obuntu_notify "Obuntu Dock" "Hidden (pure keyboard mode)"
+    fi
+    ;;
   *)
-    echo "Usage: obuntu-toggle {layout|nightlight|presentation|animations|gaps|opacity}"
+    echo "Usage: obuntu-toggle {layout|nightlight|presentation|animations|gaps|opacity|dock}"
     ;;
 esac

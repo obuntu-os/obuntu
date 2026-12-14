@@ -86,7 +86,7 @@ docker run --rm \
     obuntu-scaffold theme ci-theme --from nord && obuntu-theme-set --no-reload ci-theme && obuntu-theme-set --no-reload --rollback
     command -v podman-compose desktop-file-validate
     test -f /usr/share/icons/hicolor/scalable/apps/obuntu.svg && test -f /etc/xdg/fastfetch/config.jsonc
-    test -f /usr/share/icons/Obuntu-Cursor/cursors/left_ptr && grep -q "Obuntu-Cursor" /usr/share/icons/default/index.theme
+    test -f /usr/share/icons/Obuntu-Cursor-White/cursors/left_ptr && test -f /usr/share/icons/Obuntu-Cursor-Black/cursors/left_ptr && test -f /usr/share/icons/Obuntu-Cursor-Cobalt/cursors/left_ptr && test -f /usr/share/icons/Obuntu-Cursor-Ring/cursors/left_ptr && grep -q "Obuntu-Cursor-White" /usr/share/icons/default/index.theme && obuntu-cursor status >/dev/null
     test "$(readlink -f /usr/share/plymouth/themes/default.plymouth)" = /usr/share/plymouth/themes/obuntu/obuntu.plymouth
     test -f /usr/share/plymouth/themes/obuntu/throbber-0001.png && test -f /usr/share/plymouth/themes/obuntu/lock.png
     grep -q "^ID=ubuntu" /etc/os-release && grep -q "^NAME=\"Ubuntu\"" /etc/os-release
