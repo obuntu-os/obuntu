@@ -54,7 +54,7 @@
     <div class="sheet" id="sheet">
       <div class="row">
         <h3>Genuine Ubuntu base</h3>
-        <p>Official Ubuntu 26.04 LTS packages supported to 2031 with <code>/etc/os-release</code> untouched, so scanners match straight to Canonical Security Notices. The only extra package is <code>quickshell</code>, rebuilt daily and GPG-signed.</p>
+        <p>Official Ubuntu 26.04 LTS packages supported to 2031 with <code>/etc/os-release</code> untouched, so scanners match straight to Canonical Security Notices. The only extra packages are <code>quickshell</code> and <code>waypilot-core</code> (a zero-<code>unsafe</code> Rust Wayland helper), both GPG-signed with zero <code>obuntu-*</code> packages in <code>dpkg</code>.</p>
         <div class="check"><code>grep ^ID= /etc/os-release</code><span class="btns"><button class="run" type="button" data-run="grep -E '^(ID|VERSION)=' /etc/os-release">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
@@ -74,7 +74,7 @@
       </div>
       <div class="row">
         <h3>Local AI policy &amp; hard safety gates</h3>
-        <p>Local models and OpenWhisper stay on-device with cloud off and PII redaction on until an admin runs <code>sudo obuntu-ai policy hybrid</code>. Computer control has pointer-only confirmation on sensitive actions, loopback-only Browser CDP blocking <code>chrome-extension://</code> vaults, mid-action mouse takeover, and a 5&nbsp;ms <kbd>Esc</kbd> <kbd>Esc</kbd> kill switch.</p>
+        <p>Local models and OpenWhisper stay on-device with cloud off and PII redaction on until an admin runs <code>sudo obuntu-ai policy hybrid</code>. Computer control uses the zero-<code>unsafe</code> <code>waypilot-core</code> Rust accelerator with pointer-only confirmation on sensitive actions, loopback-only Browser CDP blocking <code>chrome-extension://</code> vaults, mid-action mouse takeover, and a sub-1&nbsp;ms <kbd>Esc</kbd> <kbd>Esc</kbd> kill switch.</p>
         <div class="check"><code>cat /etc/obuntu/ai-policy.toml</code><span class="btns"><button class="run" type="button" data-run="cat /etc/obuntu/ai-policy.toml">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">

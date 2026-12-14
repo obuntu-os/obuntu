@@ -163,8 +163,8 @@
       </article>
       <article class="cell hi">
         <span class="cell-k">COMPUTER CONTROL · SUPER+ALT+A</span>
-        <h3>Native Wayland mouse, Browser CDP &amp; Macros</h3>
-        <p>Pairs direct AT-SPI2 semantic actions with pure-Wayland virtual mouse control (glides, hover, drag-and-drop, right/double/triple click and scroll, zero <code>/dev/uinput</code>), loopback Browser CDP on <code>127.0.0.1</code> (Brave, Chromium, Chrome; blocks <code>chrome-extension://</code> vaults), reusable <code>{{param}}</code> semantic macros (<code>obuntu-computer macro</code>), constrained <code>element_id</code> grammar and a 5-case offline benchmark (<code>obuntu-computer bench</code>).</p>
+        <h3>Rust-accelerated Wayland control, CDP &amp; Macros</h3>
+        <p>Backed by <code>waypilot-core</code> (zero-<code>unsafe</code> Rust, 0&nbsp;MB idle RAM): pipelined AT-SPI2 semantic actions, pure-Wayland virtual pointer control (glides, hover, drag-and-drop, right/double/triple click and scroll, zero <code>/dev/uinput</code>), loopback Browser CDP on <code>127.0.0.1</code> (Brave, Chromium, Chrome; blocks <code>chrome-extension://</code> vaults), reusable <code>{{param}}</code> semantic macros, a hardware-tiered 16-model open-source picker (<code>obuntu-computer models --pick</code>) and a 5-case offline benchmark.</p>
       </article>
       <article class="cell">
         <span class="cell-k">OPENWHISPER VOICE</span>
@@ -173,8 +173,8 @@
       </article>
       <article class="cell">
         <span class="cell-k">HUMAN GATES &amp; MCP</span>
-        <h3>5 ms kill switch, Guide mode &amp; offline sandbox</h3>
-        <p>Sensitive actions (passwords, delete, send, pay, terminal commands) require pointer-only confirmation. Moving the physical mouse or double-tapping <kbd>Esc</kbd> <kbd>Esc</kbd> stops execution in ~5 ms. <code>obuntu-mcp</code> gives agents read-only system &amp; LLM hardware tools (<code>obuntu_llm_probe</code>, <code>obuntu_llm_plan</code>), or 17 gated computer/CDP/macro tools with <code>--computer</code>. Untrusted tools run in <code>obuntu-ai-sandbox --offline</code>.</p>
+        <h3>Sub-1 ms kill switch, Guide mode &amp; offline sandbox</h3>
+        <p>Sensitive actions (passwords, delete, send, pay, terminal commands) require pointer-only confirmation. Moving the physical mouse or double-tapping <kbd>Esc</kbd> <kbd>Esc</kbd> stops execution in under 1&nbsp;ms via <code>waypilot-core</code>. <code>obuntu-mcp</code> gives agents read-only system &amp; LLM hardware tools (<code>obuntu_llm_probe</code>, <code>obuntu_llm_plan</code>), or 17 gated computer/CDP/macro tools with <code>--computer</code>. Untrusted tools run in <code>obuntu-ai-sandbox --offline</code>.</p>
       </article>
     </div>
   </section>
@@ -234,7 +234,7 @@
           <tr data-cat="ai"><th scope="row">Computer control / Guide</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Alt</kbd> <kbd>A</kbd></td><td>Wayland automation or non-destructive Visual Co-Pilot Guide</td></tr>
           <tr data-cat="ai"><th scope="row">Voice computer pilot</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd> / <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd></td><td>Local OpenWhisper voice control (single turn or continuous loop)</td></tr>
           <tr data-cat="ai"><th scope="row">Live streaming dictation</th><td><kbd>Alt</kbd> <kbd>Space</kbd></td><td>AT-SPI2 field-aware OpenWhisper with live edits (skips passwords)</td></tr>
-          <tr data-cat="ai"><th scope="row">Emergency AI stop</th><td><kbd>Esc</kbd> <kbd>Esc</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Esc</kbd></td><td>~5 ms pure-bash kill switch (or move the physical mouse)</td></tr>
+          <tr data-cat="ai"><th scope="row">Emergency AI stop</th><td><kbd>Esc</kbd> <kbd>Esc</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Esc</kbd></td><td>Sub-1 ms Rust kill switch via <code>waypilot-core</code> (or move the physical mouse)</td></tr>
           <tr data-cat="dev"><th scope="row">Project repo switcher</th><td><kbd>Super</kbd> <kbd>P</kbd></td><td>Jump straight into any git repo in a named tmux session</td></tr>
           <tr data-cat="dev"><th scope="row">Remote phone dev mode</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>R</kbd></td><td>AC lid-closed keep-awake + Tailscale IP while screen lock stays on</td></tr>
           <tr data-cat="dev"><th scope="row">Redact clipboard PII</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd></td><td>Strips private keys, API tokens, JWTs, UK NI numbers and emails in place</td></tr>
