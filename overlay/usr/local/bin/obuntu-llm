@@ -422,6 +422,52 @@ def cmd_rpc_worker(args):
     os.execvp(cmd[0], cmd)
 
 
+def cmd_calibrate(args):
+    hw = le.probe_hardware(allow_wake_gpu=True, run_bench=False)
+    prof, _ = le.load_effective_profile(hw, explicit_profile=args.profile)
+    res = le.calibrate_model(hw, prof, args.model, apply_profile=args.apply)
+    if args.json:
+        print(json.dumps(res, indent=2))
+        return
+    print(f"=== Obuntu LLM Silicon Calibration ({res['machine_slug']}) ===")
+    print(f"Model:          {res['model']} (tier={res['tier']})")
+    for t in res["trials"]:
+        if "error" in t:
+            print(f"  - t={t['threads']:2d} mask={t['mask'] or 'all':18s} ERROR: {t['error']}")
+        else:
+            print(f"  - t={t['threads']:2d} mask={t['mask'] or 'all':18s} prefill={t['pp_tok_s']:7.1f} tok/s | decode={t['tg_tok_s']:6.2f} tok/s")
+    print(f"\nBest decode:    t={res['best_decode']['threads']} ({res['best_decode']['tg_tok_s']} tok/s)")
+    print(f"Best prefill:   t={res['best_prefill']['threads']} ({res['best_prefill']['pp_tok_s']} tok/s)")
+    if res.get("saved_profile"):
+        print(f"Updated profile: {res['saved_profile']}")
+
+
+def cmd_disk_plan(args):
+    hw = le.probe_hardware(allow_wake_gpu=False, run_bench=False)
+    dplan = le.build_disk_plan(hw)
+    if args.json:
+        print(json.dumps(dplan, indent=2))
+        return
+    print("=== Obuntu NVMe Fast Model Storage Plan (Dry-Run) ===")
+    for d in dplan["nvme_drives"]:
+        role = "ROOT" if d["is_root_disk"] else "SECONDARY"
+        flags = []
+        if d["has_luks"]:
+            flags.append("LUKS")
+        if d["has_exfat"]:
+            flags.append("exFAT (5x slow!)")
+        fstr = f" [{', '.join(flags)}]" if flags else ""
+        print(f"  - /dev/{d['controller']}n1 ({role}) | {d['model']} | root_port={d['pcie_root_port']} | {d['link_speed']} x{d['link_width']}{fstr}")
+        for mt in d["mounts"]:
+            print(f"      mount={mt['mountpoint']} fs={mt['fstype']} free={mt['free_gb']} GB")
+    print("\nRecommendations:")
+    for r in dplan["recommendations"]:
+        print(f"  * {r}")
+    print("\nSafe Commands:")
+    for c in dplan["example_commands"]:
+        print(f"  {c}")
+
+
 def cmd_self_test(args):
     res = le.run_self_test(test_native=not args.no_native)
     if args.json:
@@ -491,6 +537,15 @@ def main():
     p_bn.add_argument("--wake-gpu", action="store_true")
     p_bn.add_argument("--json", action="store_true")
 
+    p_cal = sub.add_parser("calibrate", help="Sweep llama-bench thread counts on a local GGUF and save calibrated profile")
+    p_cal.add_argument("model", help="Path to local .gguf file")
+    p_cal.add_argument("--profile", default=None)
+    p_cal.add_argument("--apply", action="store_true", help="Save winning decode/prefill threads into ~/.config/obuntu/llm-profiles/<slug>.toml")
+    p_cal.add_argument("--json", action="store_true")
+
+    p_dp = sub.add_parser("disk-plan", help="Inspect NVMe PCIe topology and print safe XFS fast-model partition plan")
+    p_dp.add_argument("--json", action="store_true")
+
     p_be = sub.add_parser("build-engine", help="Compile llama.cpp, ik_llama.cpp, xolotl, or rustingstrata with profile-tuned flags")
     p_be.add_argument("engine", choices=("llama.cpp", "ik_llama.cpp", "xolotl", "rustingstrata"))
     p_be.add_argument("--dir", default=None)
@@ -543,6 +598,10 @@ def main():
         cmd_serve(args)
     elif cmd == "bench":
         cmd_bench(args)
+    elif cmd == "calibrate":
+        cmd_calibrate(args)
+    elif cmd == "disk-plan":
+        cmd_disk_plan(args)
     elif cmd == "build-engine":
         cmd_build_engine(args)
     elif cmd == "offload-bundle":

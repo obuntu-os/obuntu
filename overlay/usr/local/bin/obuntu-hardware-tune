@@ -1,23 +1,115 @@
 #!/usr/bin/env bash
 # Obuntu Adaptive Hardware Tuner
-# Auto-detects CPU (Intel/AMD/ARM), GPU topology (Hybrid Optimus/RTX/iGPU),
-# Dell Precision 7680 & laptop battery thresholds, Thunderbolt 4, NVMe, and TPM2.
+# Auto-detects CPU (Intel/AMD/ARM), hybrid P/E topology, GPU topology (Hybrid Optimus/RTX/iGPU),
+# Dell Precision 7680 & laptop battery thresholds, Thunderbolt 4, NVMe IRQ affinity, LUKS2 NVMe
+# workqueue bypass, nvidia-powerd Dynamic Boost, and TPM2.
 set -euo pipefail
 
 VENDOR="$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null || echo Unknown)"
 MODEL="$(cat /sys/class/dmi/id/product_name 2>/dev/null || echo Unknown)"
 ARCH="$(uname -m)"
 
+pin_nvme_irqs_to_ecores() {
+  # On hybrid Intel CPUs (e.g. Raptor Lake 8P+12E), move NVMe MSI-X interrupts onto E-cores
+  # so P-cores run memory-bound LLM decode & interactive work with zero NVMe IRQ jitter.
+  local e_cpus=""
+  [[ -r /sys/devices/cpu_atom/cpus ]] && e_cpus="$(tr -d '[:space:]' < /sys/devices/cpu_atom/cpus 2>/dev/null || true)"
+  [[ -z "$e_cpus" ]] && return 0
+
+  local count=0 irq
+  while IFS= read -r irq; do
+    [[ -n "$irq" && -w "/proc/irq/${irq}/smp_affinity_list" ]] || continue
+    if echo "$e_cpus" > "/proc/irq/${irq}/smp_affinity_list" 2>/dev/null; then
+      count=$((count + 1))
+    fi
+  done < <(awk '/nvme[0-9]+q[0-9]+/{gsub(":", "", $1); print $1}' /proc/interrupts 2>/dev/null || true)
+
+  if [[ "$count" -gt 0 ]]; then
+    echo "[obuntu-hw] Pinned ${count} NVMe IRQ queues to E-cores (${e_cpus})."
+  fi
+}
+
+tune_luks_nvme_workqueues() {
+  # Eliminate dm-crypt read/write kernel workqueue latency on NVMe-backed LUKS2 volumes.
+  command -v cryptsetup >/dev/null 2>&1 || return 0
+  command -v lsblk >/dev/null 2>&1 || return 0
+  [[ "$(id -u)" -eq 0 ]] || return 0
+  [[ -f /.dockerenv ]] && return 0
+
+  local mapper dev status_out
+  for dev in /dev/mapper/*; do
+    [[ -b "$dev" ]] || continue
+    mapper="$(basename "$dev")"
+    [[ "$mapper" == "control" ]] && continue
+    status_out="$(cryptsetup status "$mapper" 2>/dev/null || true)"
+    echo "$status_out" | grep -qi "type:[[:space:]]*LUKS2" || continue
+    echo "$status_out" | grep -qi "/dev/nvme" || continue
+    if ! echo "$status_out" | grep -q "no_read_workqueue"; then
+      if cryptsetup refresh --perf-no_read_workqueue --perf-no_write_workqueue --persistent "$mapper" 2>/dev/null; then
+        echo "[obuntu-hw] Enabled LUKS2 NVMe bypass workqueues on ${mapper}."
+      fi
+    fi
+  done
+}
+
+enable_nvidia_powerd() {
+  # Enable NVIDIA Dynamic Boost daemon on supported RTX laptops when available
+  [[ "$(id -u)" -eq 0 ]] || return 0
+  [[ -d /run/systemd/system ]] || return 0
+  lspci 2>/dev/null | grep -qi "NVIDIA" || return 0
+  if systemctl list-unit-files nvidia-powerd.service >/dev/null 2>&1; then
+    systemctl enable --now nvidia-powerd.service >/dev/null 2>&1 || true
+  fi
+}
+
+set_llm_epp_mode() {
+  # During memory-bound LLM decode on shared-heatsink laptops, capping CPU EPP slightly
+  # (`balance_power`) preserves full DDR5 bandwidth while giving the RTX GPU extra thermal budget.
+  local mode="${1:-status}"
+  local target=""
+  case "$mode" in
+    on|decode) target="balance_power" ;;
+    off|normal) target="balance_performance" ;;
+    status)
+      local cur
+      cur="$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null || echo unavailable)"
+      echo "CPU EPP: ${cur}"
+      return 0
+      ;;
+    *)
+      echo "Usage: obuntu-hardware-tune llm-mode {on|off|status}" >&2
+      return 2
+      ;;
+  esac
+  local changed=0 f
+  for f in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
+    if [[ -w "$f" ]]; then
+      echo "$target" > "$f" 2>/dev/null && changed=$((changed + 1)) || true
+    fi
+  done
+  if [[ "$changed" -gt 0 ]]; then
+    echo "[obuntu-hw] Set CPU EPP -> ${target} across ${changed} logical CPUs."
+  else
+    echo "[obuntu-hw] CPU EPP not writable (requires root or intel_pstate HWP)." >&2
+  fi
+}
+
 show_profile() {
   echo "=== Obuntu Adaptive Hardware Profile ==="
   echo "Machine:      ${VENDOR} ${MODEL} (${ARCH})"
   echo "CPU:          $(awk -F: '/model name/{print $2; exit}' /proc/cpuinfo 2>/dev/null | sed 's/^ //' || uname -m)"
+  if [[ -r /sys/devices/cpu_core/cpus && -r /sys/devices/cpu_atom/cpus ]]; then
+    echo "Hybrid P/E:   P=$(cat /sys/devices/cpu_core/cpus) | E=$(cat /sys/devices/cpu_atom/cpus)"
+  fi
   echo "RAM:          $(free -h | awk '/Mem:/{print $2}')"
   echo "GPUs:"
   lspci 2>/dev/null | grep -iE 'vga|3d|display' | sed 's/^/  - /' || true
   echo "TPM 2.0:      $(test -e /dev/tpmrm0 && echo 'Present (/dev/tpmrm0)' || echo 'Not detected')"
   echo "Thunderbolt:  $(lspci 2>/dev/null | grep -qi thunderbolt && echo 'Present (bolt enabled)' || echo 'Not detected')"
   echo "NVMe TRIM:    $(systemctl is-enabled fstrim.timer 2>/dev/null || echo 'available')"
+  if [[ -r /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference ]]; then
+    echo "CPU EPP:      $(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null)"
+  fi
   if [[ -f /etc/obuntu/hardware.env ]]; then
     # shellcheck disable=SC1091
     source /etc/obuntu/hardware.env 2>/dev/null || true
@@ -53,11 +145,16 @@ EOF
     fi
   done
 
+  # Low-latency NVMe & RTX laptop tuning (gracefully skipped in containers or non-matching hosts)
+  pin_nvme_irqs_to_ecores
+  tune_luks_nvme_workqueues
+  enable_nvidia_powerd
+
   # Dell Precision 7680 dedicated profile marker (13850HX + RTX 2000 Ada + 1920x1200 eDP-1 + TB4)
   if [[ "$MODEL" == *"Precision 7680"* ]]; then
     echo "HW_PROFILE=\"dell-precision-7680\"" >> /etc/obuntu/hardware.env
     echo "HW_LLM_PROFILE=\"/etc/obuntu/llm-profiles/dell-precision-7680.toml\"" >> /etc/obuntu/hardware.env
-    echo "[obuntu-hw] Detected Dell Precision 7680 — enabled Raptor Lake thermald, hybrid Intel+RTX 2000 Ada RTD3 D3cold, Thunderbolt 4 bolt, Intel AX211 stability, NVMe none scheduler, 90% battery cap & fine-tuned LLM profile."
+    echo "[obuntu-hw] Detected Dell Precision 7680 — enabled Raptor Lake thermald, hybrid Intel+RTX 2000 Ada RTD3 D3cold, Dynamic Boost, NVMe E-core IRQ pinning, LUKS2 NVMe fast-path, Thunderbolt 4 bolt, Intel AX211 stability, 90% battery cap & fine-tuned LLM profile."
   else
     echo "HW_PROFILE=\"adaptive-generic\"" >> /etc/obuntu/hardware.env
     echo "HW_LLM_PROFILE=\"/etc/obuntu/llm-profiles/adaptive-generic.toml\"" >> /etc/obuntu/hardware.env
@@ -66,7 +163,8 @@ EOF
 }
 
 case "${1:-status}" in
-  apply)  apply_tuning ;;
-  status) show_profile ;;
-  *)      echo "Usage: obuntu-hardware-tune {status|apply}" ;;
+  apply)    apply_tuning ;;
+  status)   show_profile ;;
+  llm-mode) set_llm_epp_mode "${2:-status}" ;;
+  *)        echo "Usage: obuntu-hardware-tune {status|apply|llm-mode {on|off|status}}" ;;
 esac

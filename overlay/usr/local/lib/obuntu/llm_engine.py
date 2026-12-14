@@ -389,18 +389,21 @@ def _probe_storage() -> dict[str, Any]:
     nvme_links: dict[str, dict[str, Any]] = {}
     for d in sorted(pathlib.Path("/sys/class/nvme").glob("nvme*")):
         dev = (d / "device").resolve()
+        parent = dev.parent.name if dev.parent else ""
         model = _read_text(d / "model")
         speed = _read_text(dev / "current_link_speed")
         width = _read_text(dev / "current_link_width")
         nvme_links[d.name] = {
             "controller": d.name,
             "model": model,
+            "pcie_address": dev.name,
+            "pcie_root_port": parent,
             "link_speed": speed,
             "link_width": int(width) if width.isdigit() else 0,
         }
 
     mounts: list[dict[str, Any]] = []
-    rc, out, _ = _run_cmd(["lsblk", "-J", "-b", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL,TRAN,ROTA"])
+    rc, out, _ = _run_cmd(["lsblk", "-J", "-b", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MOUNTPOINTS,MODEL,TRAN,ROTA"])
     if rc == 0 and out:
         try:
             tree = json.loads(out)
@@ -414,7 +417,11 @@ def _probe_storage() -> dict[str, Any]:
                 model = (node.get("model") or anc_model or "").strip()
                 disk = name if ntype == "disk" else anc_disk
                 rota = bool(node.get("rota")) if node.get("rota") is not None else anc_rota
-                mp = node.get("mountpoint")
+                mps = [x for x in (node.get("mountpoints") or []) if x]
+                mp_single = node.get("mountpoint")
+                if mp_single and mp_single not in mps:
+                    mps.append(mp_single)
+                mp = "/" if "/" in mps else (mps[0] if mps else None)
                 if mp and mp not in ("[SWAP]", "/boot", "/boot/efi", "/recovery") and not mp.startswith("/snap"):
                     try:
                         st = os.statvfs(mp)
@@ -1899,6 +1906,157 @@ def build_offload_bundle(
     }
 
 
+def build_disk_plan(hw: dict[str, Any]) -> dict[str, Any]:
+    """
+    Inspects NVMe topology & mounts and produces a safe, non-destructive plan for
+    staging giant MoE/Engram GGUFs on an XFS large-folio partition (`noatime,nodiratime`).
+    """
+    ctrls = hw["storage"]["nvme_controllers"]
+    mounts = hw["storage"]["mounts"]
+    recs: list[str] = []
+    candidates: list[dict[str, Any]] = []
+
+    for c in ctrls:
+        ctrl_name = c["controller"]
+        linked = [m for m in mounts if m["disk"].startswith(ctrl_name)]
+        has_root = any(m["mountpoint"] == "/" for m in linked)
+        has_luks = any(m["encrypted_luks"] for m in linked)
+        has_exfat = any(m["fstype"] in ("exfat", "vfat", "ntfs", "fuseblk") for m in linked)
+        candidates.append({
+            "controller": ctrl_name,
+            "model": c["model"],
+            "pcie_root_port": c.get("pcie_root_port", ""),
+            "link_speed": c["link_speed"],
+            "link_width": c["link_width"],
+            "is_root_disk": has_root,
+            "has_luks": has_luks,
+            "has_exfat": has_exfat,
+            "mounts": [{"mountpoint": m["mountpoint"], "fstype": m["fstype"], "free_gb": m["free_gb"]} for m in linked],
+        })
+
+    secondary = [c for c in candidates if not c["is_root_disk"]]
+    if secondary:
+        best = secondary[0]
+        dev_hint = f"/dev/{best['controller']}n1"
+        recs.append(
+            f"Secondary internal NVMe detected: {dev_hint} ({best['model']}, root port {best['pcie_root_port']}). "
+            f"After installing Obuntu (and once Ventoy is no longer needed on that drive), format a dedicated XFS "
+            f"partition at /var/lib/obuntu-models for ~5x faster parallel MoE streaming than exFAT."
+        )
+        setup_commands = [
+            f"# Inspect partitions first (DESTRUCTIVE if you target the wrong disk!):",
+            f"lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL {dev_hint}",
+            f"# Example: format a dedicated partition (e.g. {dev_hint}p1) as XFS large-folio:",
+            f"sudo mkfs.xfs -f -L obuntu-models {dev_hint}p1",
+            f"sudo mkdir -p /var/lib/obuntu-models",
+            f"sudo mount -o noatime,nodiratime {dev_hint}p1 /var/lib/obuntu-models",
+            f"sudo chown $USER:$USER /var/lib/obuntu-models",
+            f"echo 'LABEL=obuntu-models /var/lib/obuntu-models xfs defaults,noatime,nodiratime,nofail 0 2' | sudo tee -a /etc/fstab",
+        ]
+    else:
+        recs.append("Single NVMe system: keep models on an ext4/XFS directory and ensure LUKS2 NVMe workqueue bypass is active (`sudo obuntu-hardware-tune apply`).")
+        setup_commands = [
+            "sudo obuntu-hardware-tune apply",
+            "mkdir -p ~/Models",
+        ]
+
+    if any(m["encrypted_luks"] and m["transport"] == "nvme" for m in mounts):
+        recs.append("LUKS2 on NVMe detected: `obuntu-hardware-tune apply` enables `--perf-no_read_workqueue --perf-no_write_workqueue --persistent` automatically on boot.")
+
+    return {
+        "nvme_drives": candidates,
+        "dual_nvme_available": len(ctrls) >= 2,
+        "recommendations": recs,
+        "example_commands": setup_commands,
+    }
+
+
+def calibrate_model(
+    hw: dict[str, Any],
+    profile: dict[str, Any],
+    model_path: str,
+    apply_profile: bool = False,
+) -> dict[str, Any]:
+    """
+    Runs llama-bench / ik-llama-bench thread-count & CPU-mask sweeps against a local GGUF,
+    records empirical tok/s to ~/.local/state/obuntu/llm-calibration.json, and optionally
+    updates ~/.config/obuntu/llm-profiles/<slug>.toml with the winning thread settings.
+    """
+    p = pathlib.Path(model_path).expanduser().resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"Calibration requires a local .gguf file: {p}")
+
+    bench_bin = hw["engines"].get("ik-llama-bench") or hw["engines"].get("llama-bench")
+    if not bench_bin:
+        raise RuntimeError("No llama-bench / ik-llama-bench binary found. Build one with: obuntu-llm build-engine ik_llama.cpp")
+
+    ana = inspect_gguf(str(p))
+    plan = plan_model(hw, profile, ana, ctx=4096)
+    c = profile["cpu"]
+    p_cores = c.get("p_cores") or hw["cpu"]["physical_cores"]
+    phys = hw["cpu"]["physical_cores"]
+    candidates = sorted(set(t for t in (p_cores, min(phys, p_cores + 4), phys) if t >= 1))
+
+    trials: list[dict[str, Any]] = []
+    best_tg = {"threads": p_cores, "tg_tok_s": 0.0, "pp_tok_s": 0.0}
+    best_pp = {"threads": phys, "pp_tok_s": 0.0}
+
+    for t in candidates:
+        mask_spec = c["p_core_cpus"] if (c.get("hybrid_pe") and t <= p_cores) else c.get("physical_cpus", "")
+        cmd = [
+            bench_bin, "-m", str(p),
+            "-ngl", str(plan["placement"]["gpu_layers"]),
+            "-t", str(t), "-p", "256", "-n", "64", "-r", "2", "-o", "json",
+        ]
+        if mask_spec and shutil.which("taskset"):
+            cmd = ["taskset", "-c", mask_spec] + cmd
+        rc, out, err = _run_cmd(cmd, timeout=300)
+        if rc != 0:
+            trials.append({"threads": t, "mask": mask_spec, "error": err[:200]})
+            continue
+        try:
+            rows = json.loads(out)
+            pp = max((float(r.get("avg_ts", 0.0)) for r in rows if int(r.get("n_prompt", 0)) > 0), default=0.0)
+            tg = max((float(r.get("avg_ts", 0.0)) for r in rows if int(r.get("n_gen", 0)) > 0), default=0.0)
+            rec = {"threads": t, "mask": mask_spec, "pp_tok_s": round(pp, 2), "tg_tok_s": round(tg, 2)}
+            trials.append(rec)
+            if tg > best_tg["tg_tok_s"]:
+                best_tg = rec
+            if pp > best_pp["pp_tok_s"]:
+                best_pp = rec
+        except Exception as e:
+            trials.append({"threads": t, "mask": mask_spec, "error": f"parse error: {e}"})
+
+    cal_record = {
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "machine_slug": hw["machine"]["slug"],
+        "model": str(p),
+        "tier": plan["tier"],
+        "predicted_tok_s_high": plan["roofline"].get("estimated_tok_s_high", 0.0),
+        "best_decode": best_tg,
+        "best_prefill": best_pp,
+        "trials": trials,
+    }
+    USER_STATE_DIR.mkdir(parents=True, exist_ok=True)
+    cal_file = USER_STATE_DIR / "llm-calibration.json"
+    cal_file.write_text(json.dumps(cal_record, indent=2) + "\n")
+
+    if apply_profile and best_tg["tg_tok_s"] > 0:
+        updated = copy.deepcopy(profile)
+        updated["profile_id"] = hw["machine"]["slug"]
+        updated["source"] = "calibrated"
+        updated["cpu"]["decode_threads"] = int(best_tg["threads"])
+        updated["cpu"]["prefill_threads"] = int(best_pp["threads"])
+        updated["cpu"]["p_core_cpus"] = ""
+        updated["cpu"]["physical_cpus"] = ""
+        updated["memory"]["ram_total_gib"] = 0.0
+        updated["gpu"]["vram_total_mib"] = 0
+        saved_path, _ = validate_and_save_profile(dump_profile_toml(updated), profile_id=hw["machine"]["slug"])
+        cal_record["saved_profile"] = str(saved_path)
+
+    return cal_record
+
+
 def render_rtd3_socket_units(serve_cmd: list[str], port: int, idle_sec: int) -> dict[str, str]:
     backend_port = port + 1
     cmd_str = " ".join(shlex.quote(x) for x in serve_cmd)
@@ -2101,6 +2259,9 @@ def run_self_test(test_native: bool = True) -> dict[str, Any]:
         bundle = build_offload_bundle(dell_hw, dell_prof, dell_prov, [ana_ds], include_paths=False)
         for mt in bundle["hardware"]["storage"]["mounts"]:
             assert mt["mountpoint"] == "<redacted-mount>"
+
+        dplan = build_disk_plan(hw)
+        assert "nvme_drives" in dplan and "example_commands" in dplan
 
     results["synthetic_plans"] = {
         "dense_8b": plan_dense["tier"],

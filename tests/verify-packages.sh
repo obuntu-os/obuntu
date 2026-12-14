@@ -131,7 +131,9 @@ docker run --rm \
     test -L ~/.claude/skills/obuntu-llm-tune
     test -f /etc/obuntu/llm-profiles/dell-precision-7680.toml
     test -f /etc/obuntu/llm-profiles/adaptive-generic.toml
+    test -f /etc/systemd/system/obuntu-hardware-tune.service
     obuntu-llm self-test
+    obuntu-llm disk-plan --json | jq -e ".nvme_drives and .example_commands" >/dev/null
     obuntu-llm probe --json | jq -e ".effective_profile.schema_version == 1 and .hardware.cpu.physical_cores >= 1" >/dev/null
 
     echo "[10/10] Verifying AI Diagnostics, CE+ Audit JSON & Assessor Evidence Bundle..."

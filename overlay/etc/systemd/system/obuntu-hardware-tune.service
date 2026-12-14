@@ -1,0 +1,12 @@
+[Unit]
+Description=Obuntu Adaptive Hardware & NVMe/LLM Boot Tuning
+After=local-fs.target multi-user.target
+ConditionVirtualization=!container
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/obuntu-hardware-tune apply
+RemainAfterExit=no
+
+[Install]
+WantedBy=multi-user.target

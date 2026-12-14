@@ -51,7 +51,13 @@ Use this skill whenever tuning local LLM performance on an Obuntu machine (this 
    obuntu-llm build-engine llama.cpp --dry-run
    obuntu-llm build-engine xolotl --dry-run
    ```
-5. **Emit or apply a machine-specific profile (or offload to another AI / remote machine)**:
+5. **Inspect NVMe XFS layout, calibrate real silicon tok/s, and use thermal EPP mode**:
+   ```bash
+   obuntu-llm disk-plan
+   obuntu-llm calibrate /var/lib/obuntu-models/model.gguf --apply
+   sudo obuntu-hardware-tune llm-mode on   # balance_power EPP during memory-bound decode
+   ```
+6. **Emit or apply a machine-specific profile (or offload to another AI / remote machine)**:
    ```bash
    obuntu-llm offload-bundle --bench --wake-gpu --out /tmp/machine-bundle.json
    obuntu-llm profile apply /tmp/tuned-profile.toml
