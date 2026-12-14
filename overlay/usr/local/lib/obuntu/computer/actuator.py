@@ -22,7 +22,9 @@ import subprocess
 import time
 from typing import Any
 
+from . import UIElement
 from .hypr_ipc import hypr_dispatch, hypr_request
+from .perception import atspi_invoke_click, atspi_set_text
 from .safety import HumanOverrideMonitor
 
 KEY_ALIASES = {
@@ -113,6 +115,88 @@ class WaylandActuator:
                 time.sleep(0.08)
         return True, f"clicked ({x}, {y}) [{btn}{', double' if double else ''}]"
 
+    def click_element(
+        self,
+        x: int,
+        y: int,
+        *,
+        el: UIElement | None = None,
+        button: str = "left",
+        double: bool = False,
+        expected_window_addr: str = "",
+    ) -> tuple[bool, str]:
+        """
+        Unified focus-safe click: tries direct AT-SPI2 semantic action for single left-clicks
+        first (immune to HiDPI/pixel drift), then seamlessly falls back to Wayland pointer click.
+        """
+        if not self.dry_run and self.window_changed(expected_window_addr):
+            return False, "active window changed before click — aborted safely"
+        if not self.dry_run and button == "left" and not double and el is not None and el.source == "atspi":
+            ok, msg = atspi_invoke_click(el)
+            if ok:
+                return True, msg
+        return self.click(x, y, button=button, double=double)
+
+    def type_into_element(
+        self,
+        text: str,
+        *,
+        target_pos: tuple[int, int] | None = None,
+        el: UIElement | None = None,
+        expected_window_addr: str = "",
+        submit: bool = False,
+    ) -> tuple[bool, str]:
+        """
+        Unified focus-safe text entry: tries direct AT-SPI2 EditableText with read-back
+        verification (plus focus confirmation before submit), safely clears partial mutations
+        before falling back to pointer click + `wtype`.
+        """
+        if not self.dry_run and self.window_changed(expected_window_addr):
+            return False, "active window changed before typing — aborted safely"
+
+        if target_pos is not None:
+            cx, cy = target_pos
+            if not self.dry_run and el is not None and el.source == "atspi" and el.editable and not el.sensitive:
+                st, msg, focused = atspi_set_text(el, text, focus=submit)
+                if st == "ok":
+                    if not submit:
+                        return True, msg
+                    if not focused:
+                        ok_c, msg_c = self.click(cx, cy)
+                        if not ok_c:
+                            return False, f"{msg}; could not focus for submit: {msg_c}"
+                        time.sleep(0.06)
+                    if self.window_changed(expected_window_addr):
+                        return False, "active window changed before submit — aborted safely"
+                    time.sleep(0.04)
+                    ok_ret, msg_ret = self.press_key("Return")
+                    if not ok_ret:
+                        return False, f"{msg}; submit Return failed: {msg_ret}"
+                    return True, f"{msg} + Return"
+                if st == "mutated":
+                    # Field partially mutated (e.g. autocomplete/maxlength) — clear before wtype to prevent double text!
+                    ok_c, msg_c = self.click(cx, cy)
+                    if not ok_c:
+                        return False, msg_c
+                    time.sleep(0.08)
+                    self.press_key("Ctrl+a")
+                    time.sleep(0.03)
+                    self.press_key("BackSpace")
+                    time.sleep(0.03)
+                else:
+                    ok_c, msg_c = self.click(cx, cy)
+                    if not ok_c:
+                        return False, msg_c
+                    time.sleep(0.1)
+            else:
+                ok_c, msg_c = self.click(cx, cy)
+                if not ok_c:
+                    return False, msg_c
+                if not self.dry_run:
+                    time.sleep(0.1)
+
+        return self.type_text(text, expected_window_addr=expected_window_addr, submit=submit)
+
     def scroll(self, direction: str = "down", amount: int = 4, pos: tuple[int, int] | None = None) -> tuple[bool, str]:
         if direction not in ("up", "down", "left", "right"):
             direction = "down"
@@ -140,7 +224,7 @@ class WaylandActuator:
         key_name = {"up": "Prior", "down": "Next", "left": "Left", "right": "Right"}.get(direction, "Next")
         return self.press_key(key_name)
 
-    def _window_changed(self, expected_window_addr: str) -> bool:
+    def window_changed(self, expected_window_addr: str) -> bool:
         if not expected_window_addr:
             return False
         aw = hypr_request("activewindow", as_json=True) or {}
@@ -158,19 +242,19 @@ class WaylandActuator:
             for offset in range(0, len(line), 32):
                 if self.monitor and self.monitor.aborted:
                     return False, "aborted during typing"
-                if self._window_changed(expected_window_addr):
+                if self.window_changed(expected_window_addr):
                     return False, "active window changed mid-typing — aborted safely"
                 chunk = line[offset:offset + 32]
                 r = subprocess.run(["wtype", "--", chunk], capture_output=True, text=True, timeout=4)
                 if r.returncode != 0:
                     return False, f"wtype failed: {(r.stderr or r.stdout).strip()}"
             if li + 1 < len(lines):
-                if self._window_changed(expected_window_addr):
+                if self.window_changed(expected_window_addr):
                     return False, "active window changed before newline — aborted safely"
                 subprocess.run(["wtype", "-k", "Return"], capture_output=True, timeout=2)
 
         if submit:
-            if self._window_changed(expected_window_addr):
+            if self.window_changed(expected_window_addr):
                 return False, "active window changed before submit — aborted safely"
             time.sleep(0.05)
             self.press_key("Return")

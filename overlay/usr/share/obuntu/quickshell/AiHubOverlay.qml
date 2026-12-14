@@ -436,10 +436,12 @@ PanelWindow {
                         model: [
                             { label: "Discover Latest Local Models", cmd: "obuntu-ai discover", title: "Discover Local Models" },
                             { label: "Benchmark Local Hardware", cmd: "obuntu-ai benchmark", title: "Benchmark Local Models" },
+                            { label: "Score Computer Pilot Models", cmd: "obuntu-computer bench --apply", title: "Computer Pilot Benchmark" },
                             { label: "Optimize Local Assistant + Pilot", cmd: "obuntu-ai setup-local", title: "Setup Local AI & Pilot" },
                             { label: "Run Claude Code on Local Ollama", cmd: "obuntu-ai agents local claude", title: "Local Claude Code (Ollama)" },
                             { label: "Sync MCP into All AI Agents", cmd: "obuntu-ai agents sync-mcp", title: "Sync Obuntu MCP" },
-                            { label: "Computer Control Self-Check", cmd: "obuntu-computer doctor", title: "Obuntu Computer Doctor" }
+                            { label: "Computer Control Self-Check", cmd: "obuntu-computer doctor", title: "Obuntu Computer Doctor" },
+                            { label: "Voice Pilot (OpenWhisper)", cmd: "obuntu-computer voice", title: "Voice Computer Pilot" }
                         ]
                         delegate: Rectangle {
                             required property var modelData

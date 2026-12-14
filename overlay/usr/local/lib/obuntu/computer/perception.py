@@ -338,6 +338,7 @@ def collect_atspi_elements(
                         editable=editable,
                         clickable=is_interactive,
                         score=score,
+                        _atspi_node=node,
                     ))
 
             nchild = min(node.get_child_count(), 80)
@@ -365,6 +366,137 @@ def collect_atspi_elements(
     for idx, el in enumerate(dedup, 1):
         el.id = f"e{idx}"
     return dedup
+
+
+PREFERRED_ATSPI_ACTIONS = ("click", "press", "activate", "jump", "toggle", "open")
+
+
+def _atspi_node_safe(node: Any) -> bool:
+    """
+    Verifies an AT-SPI2 node is live, visible, enabled (SENSITIVE), and NOT owned by Quickshell HUD.
+    Fails closed whenever state or application metadata cannot be inspected.
+    """
+    if node is None:
+        return False
+    try:
+        import gi  # type: ignore
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi  # type: ignore
+        states = node.get_state_set()
+        if states is None:
+            return False
+        if states.contains(Atspi.StateType.DEFUNCT):
+            return False
+        if not (states.contains(Atspi.StateType.SHOWING) and states.contains(Atspi.StateType.VISIBLE)):
+            return False
+        if not states.contains(Atspi.StateType.SENSITIVE):
+            return False
+        app = node.get_application()
+        if app is None:
+            return False
+        pid = int(app.get_process_id() or 0)
+        if pid > 0:
+            try:
+                if pathlib.Path(f"/proc/{pid}/comm").read_text().strip() == "quickshell":
+                    return False
+            except Exception:
+                pass
+        if "quickshell" in (app.get_name() or "").lower():
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def _atspi_grab_focus(node: Any) -> bool:
+    """Attempts semantic focus on an AT-SPI2 node and confirms FOCUSED state."""
+    try:
+        import gi  # type: ignore
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi  # type: ignore
+        comp = node.get_component_iface()
+        if comp is not None:
+            comp.grab_focus()
+        states = node.get_state_set()
+        return bool(states is not None and states.contains(Atspi.StateType.FOCUSED))
+    except Exception:
+        return False
+
+
+def atspi_invoke_click(el: UIElement | None) -> tuple[bool, str]:
+    """
+    Directly invokes a widget's semantic AT-SPI2 Action (click/press/activate/toggle)
+    without needing fragile pixel aim — ideal for weak models and HiDPI windows.
+    Returns (False, reason) whenever pointer click fallback should be used instead.
+    """
+    if el is None or el.source != "atspi" or el._atspi_node is None or el.sensitive:
+        return False, "no direct AT-SPI node"
+    node = el._atspi_node
+    if not _atspi_node_safe(node):
+        return False, "AT-SPI node stale or ineligible"
+    try:
+        act = node.get_action_iface()
+        if act is None:
+            return False, "no Action interface"
+        n = int(act.get_n_actions() or 0)
+        if n <= 0:
+            return False, "zero AT-SPI actions"
+        best_idx = -1
+        best_name = ""
+        best_rank = len(PREFERRED_ATSPI_ACTIONS) + 1
+        for i in range(min(n, 12)):
+            aname = (act.get_action_name(i) or "").strip().lower()
+            if aname in PREFERRED_ATSPI_ACTIONS:
+                rank = PREFERRED_ATSPI_ACTIONS.index(aname)
+                if rank < best_rank:
+                    best_rank = rank
+                    best_idx = i
+                    best_name = aname
+        if best_idx < 0:
+            return False, "no standard click/activate action"
+        if act.do_action(best_idx):
+            return True, f"AT-SPI {best_name} on {el.name} [{el.id}]"
+        return False, f"AT-SPI {best_name} returned false"
+    except Exception as e:
+        return False, f"AT-SPI invoke error: {e}"
+
+
+def atspi_set_text(el: UIElement | None, text: str, *, focus: bool = False) -> tuple[str, str, bool]:
+    """
+    Directly sets text in an AT-SPI2 EditableText field with strict read-back verification.
+    Returns (status, msg, focused):
+      - status == "ok": verified exact write; `focused` indicates whether node holds keyboard focus.
+      - status == "mutated": field buffer changed partially (e.g., autocomplete/maxlength) — caller
+        MUST clear/select-all before falling back to `wtype` to avoid double-typed text!
+      - status == "noop": field untouched; caller can safely click + `wtype`.
+    """
+    if el is None or el.source != "atspi" or el._atspi_node is None or not el.editable or el.sensitive:
+        return "noop", "not an AT-SPI editable field", False
+    if "\n" in (text or ""):
+        return "noop", "multiline text uses focus-checked wtype", False
+    clean = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text or "")
+    node = el._atspi_node
+    if not _atspi_node_safe(node):
+        return "noop", "AT-SPI node stale or ineligible", False
+    try:
+        et = node.get_editable_text_iface()
+        ti = node.get_text_iface()
+        if et is None or ti is None:
+            return "noop", "no EditableText/Text interface", False
+        before_n = int(ti.get_character_count() or 0)
+        before_val = ti.get_text(0, before_n) if before_n > 0 else ""
+        if not et.set_text_contents(clean):
+            return "noop", "set_text_contents returned false", False
+        # Read-back verification (many Chromium/GTK fields pretend success without mutating DOM!)
+        after_n = int(ti.get_character_count() or 0)
+        actual = ti.get_text(0, after_n) if after_n > 0 else ""
+        if actual != clean:
+            st = "mutated" if actual != before_val else "noop"
+            return st, "AT-SPI read-back mismatch", False
+        is_focused = _atspi_grab_focus(node) if focus else False
+        return "ok", f"AT-SPI set_text ({len(clean)} chars) in {el.name} [{el.id}]", is_focused
+    except Exception as e:
+        return "noop", f"AT-SPI set_text error: {e}", False
 
 
 # ---------------------------------------------------------------------------
@@ -656,6 +788,7 @@ def observe_desktop(
     *,
     tier: str = "auto",  # auto | atspi | ocr | full
     need_som: bool = False,
+    need_dhash: bool = False,
     include_grid: bool = False,
     som_out_path: str | None = None,
     redact_pii: bool = True,
@@ -680,7 +813,7 @@ def observe_desktop(
     shot_path = ""
     dhash = ""
     need_ocr = tier in ("ocr", "full") or (tier == "auto" and len(elements) < 8)
-    if need_ocr or need_som:
+    if need_ocr or need_som or need_dhash:
         if hud is not None:
             hud.hide_for_capture(True)
         try:
@@ -843,8 +976,32 @@ def resolve_target(
     return None
 
 
-def format_for_model(state: ScreenState, *, compact: bool = True, goal_hint: str = "") -> str:
+def select_model_elements(state: ScreenState, *, compact: bool = True, goal_hint: str = "") -> list[UIElement]:
+    """
+    Deterministic element selector shared by BOTH `format_for_model()` and `build_step_schema()`
+    so the constrained `element_id` GBNF enum is ALWAYS 100% synchronized with the prompt!
+    """
     max_els = 45 if compact else 75
+    els = list(state.elements)
+    if goal_hint and len(els) > max_els:
+        gtoks = set(re.findall(r"[a-z0-9]{3,}", goal_hint.lower()))
+        def rel_key(e: UIElement) -> tuple[int, float]:
+            etoks = set(re.findall(r"[a-z0-9]{3,}", f"{e.name} {e.role}".lower()))
+            return (-len(gtoks & etoks), -e.score)
+        els = sorted(els, key=rel_key)[:max_els]
+        els.sort(key=lambda e: (e.rect.y // 24, e.rect.x))
+    else:
+        els = els[:max_els]
+    return els
+
+
+def format_for_model(
+    state: ScreenState,
+    *,
+    compact: bool = True,
+    goal_hint: str = "",
+    elements: list[UIElement] | None = None,
+) -> str:
     lines: list[str] = ["<screen untrusted>"]
 
     aw = state.active_window
@@ -863,16 +1020,7 @@ def format_for_model(state: ScreenState, *, compact: bool = True, goal_hint: str
         ]
         lines.append("OPEN WINDOWS: " + " | ".join(win_brief))
 
-    els = list(state.elements)
-    if goal_hint and len(els) > max_els:
-        gtoks = set(re.findall(r"[a-z0-9]{3,}", goal_hint.lower()))
-        def rel_key(e: UIElement) -> tuple[int, float]:
-            etoks = set(re.findall(r"[a-z0-9]{3,}", f"{e.name} {e.role}".lower()))
-            return (-len(gtoks & etoks), -e.score)
-        els = sorted(els, key=rel_key)[:max_els]
-        els.sort(key=lambda e: (e.rect.y // 24, e.rect.x))
-    else:
-        els = els[:max_els]
+    els = list(elements) if elements is not None else select_model_elements(state, compact=compact, goal_hint=goal_hint)
 
     lines.append(f"PERCEPTION: {', '.join(state.tiers_used)} ({len(els)} elements)")
     if els:
@@ -897,6 +1045,13 @@ def format_for_model(state: ScreenState, *, compact: bool = True, goal_hint: str
 
     if state.clipboard_preview:
         lines.append(f"CLIPBOARD: \"{state.clipboard_preview[:70]}\"")
+    try:
+        from .recipes import list_recipes_for_window
+        recs = list_recipes_for_window(str(aw.get("class", "")))
+        if recs:
+            lines.append("RECIPES (1-step safe playbooks): " + ", ".join(recs[:12]))
+    except Exception:
+        pass
     lines.append("</screen>")
 
     return "\n".join(lines)

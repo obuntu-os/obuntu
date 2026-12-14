@@ -70,7 +70,7 @@ def read_failed_units():
 
 def read_ai_and_gpu_d3cold_safe():
     # Scan /proc for active AI coding agents without spawning pgrep
-    agent_names = {"claude", "codex", "gemini", "opencode", "copilot", "aider", "pi", "t3-code", "obuntu-computer"}
+    agent_names = {"agy", "claude", "codex", "gemini", "opencode", "cursor-agent", "kiro-cli", "copilot", "aider", "pi", "t3-code", "obuntu-computer"}
     active_agents = set()
     for p in pathlib.Path("/proc").iterdir():
         if not p.name.isdigit():

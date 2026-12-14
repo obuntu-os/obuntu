@@ -107,7 +107,7 @@ docker run --rm \
     obuntu-qualys-check
 
     echo "[9/10] Verifying Universal AI Hub, Subscriptions/APIs, Model-Agnostic Computer Control & MCP..."
-    obuntu-ai providers --json | jq -e ".policy.mode == \"local\" and (.providers | length >= 15)" >/dev/null
+    obuntu-ai providers --json | jq -e ".policy.mode == \"local\" and (.providers | length >= 20) and (.providers | map(.id) | index(\"antigravity-sub\") != null and index(\"opencode-zen\") != null and index(\"cursor-sub\") != null and index(\"kiro-sub\") != null and index(\"pi-sub\") != null)" >/dev/null
     obuntu-ai usage --json | jq -e ".requests_24h >= 0" >/dev/null
     obuntu-ai route >/dev/null
     obuntu-mcp --self-test
@@ -119,6 +119,7 @@ docker run --rm \
     test ! -f /etc/udev/rules.d/61-obuntu-uinput.rules
     test ! -f /etc/environment.d/99-obuntu-computer.conf
     test -L ~/.claude/skills/obuntu-computer-use
+    test -L ~/.gemini/config/skills/obuntu-computer-use
 
     echo "[10/10] Verifying AI Diagnostics, CE+ Audit JSON & Assessor Evidence Bundle..."
     obuntu-diag --json | jq -e ".os_pretty and .qualys_ready == true and (.checks | length >= 10)" >/dev/null

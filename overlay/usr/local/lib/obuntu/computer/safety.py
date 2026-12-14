@@ -19,7 +19,15 @@ import threading
 import time
 from typing import Any
 
-from . import ABORT_FLAG_PATH, ACTIVE_FLAG_PATH, COMPUTER_AUDIT_LOG, LAST_ESC_PATH, PAUSE_FLAG_PATH, UIElement
+from . import (
+    ABORT_FLAG_PATH,
+    ACTIVE_FLAG_PATH,
+    COMPUTER_AUDIT_LOG,
+    LAST_ESC_PATH,
+    PAUSE_FLAG_PATH,
+    TERMINAL_CLASSES,
+    UIElement,
+)
 from .hypr_ipc import cursor_pos
 
 for _lib in (
@@ -69,7 +77,14 @@ DANGEROUS_TEXT_PATTERNS = (
     r"(?i)\b(?:shutdown|reboot|poweroff|init\s+0)\b",
 )
 
-TERMINAL_CLASSES = ("foot", "ghostty", "kitty", "alacritty", "wezterm", "xterm", "konsole", "gnome-terminal")
+def _is_non_http_scheme(url: str) -> bool:
+    u = url.strip().lower()
+    if not u:
+        return False
+    if "://" in u and not u.startswith(("http://", "https://")):
+        return True
+    head = u.split("/", 1)[0]
+    return ":" in head and not u.startswith(("http://", "https://")) and not re.match(r"^[a-z0-9.-]+:\d+$", head)
 
 
 def classify_action_safety(
@@ -88,7 +103,7 @@ def classify_action_safety(
 
     for pat in SENSITIVE_WINDOW_PATTERNS:
         if re.search(pat, win_blob, re.IGNORECASE):
-            if action in ("click", "type", "key"):
+            if action in ("click", "type", "key", "recipe"):
                 return True, f"Sensitive window active ({win_title[:48] or win_class})"
 
     if target_element and (target_element.sensitive or "password" in target_element.role.lower()):
@@ -113,12 +128,26 @@ def classify_action_safety(
         if is_term and (params.get("submit") or "\n" in txt):
             return True, f"Executing terminal command in {win_class}: '{txt.splitlines()[0][:48]}'"
 
+    if action == "recipe":
+        rname = re.sub(r"[\s-]+", "_", str(params.get("target") or params.get("name") or "").strip().lower())
+        arg = str(params.get("text") or params.get("arg") or "")
+        is_term = any(t == win_class or win_class.startswith(t + ".") or win_class.startswith(t + "-") for t in TERMINAL_CLASSES)
+        if "\n" in arg or "\r" in arg:
+            return True, f"Multiline recipe argument in '{rname}'"
+        for pat in DANGEROUS_TEXT_PATTERNS:
+            if re.search(pat, arg):
+                return True, f"Potentially destructive recipe argument ('{arg[:48]}')"
+        if rname == "address_bar" and _is_non_http_scheme(arg):
+            return True, f"Non-HTTP URL scheme in address_bar recipe: '{arg[:48]}'"
+        # Gate any non-system recipe (or recipe carrying text) while a terminal window is focused!
+        from .recipes import RECIPES
+        spec = RECIPES.get(rname)
+        if is_term and ((spec is None or spec.get("group") != "system") or bool(arg.strip())):
+            return True, f"Recipe '{rname}' inside terminal window {win_class}"
+
     if action == "open_url":
         url = str(params.get("url") or params.get("text") or "").strip().lower()
-        # Allow http(s):// and bare domains (which open_url prefixes with https://); gate any other explicit scheme
-        if "://" in url and not url.startswith(("http://", "https://")):
-            return True, f"Non-HTTP URL scheme: '{url[:48]}'"
-        if ":" in url.split("/", 1)[0] and not url.startswith(("http://", "https://")) and not re.match(r"^[a-z0-9.-]+:\d+$", url.split("/", 1)[0]):
+        if _is_non_http_scheme(url):
             return True, f"Non-HTTP URL scheme: '{url[:48]}'"
 
     return False, ""

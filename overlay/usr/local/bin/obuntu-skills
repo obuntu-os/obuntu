@@ -10,6 +10,7 @@ TARGETS=(
   "${HOME}/.claude/skills"
   "${HOME}/.codex/skills"
   "${HOME}/.gemini/skills"
+  "${HOME}/.gemini/config/skills"
   "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills"
   "${HOME}/.agents/skills"
 )
@@ -35,7 +36,7 @@ sync_skills() {
       fi
     done
   done
-  [[ -n "$quiet" ]] || echo "Synced $(find "${SYS_SKILLS}" -mindepth 2 -maxdepth 2 -name SKILL.md | wc -l) Obuntu agent skills into ~/.claude/skills, ~/.codex/skills and ~/.agents/skills."
+  [[ -n "$quiet" ]] || echo "Synced $(find "${SYS_SKILLS}" -mindepth 2 -maxdepth 2 -name SKILL.md | wc -l) Obuntu agent skills into Claude, Codex, Gemini, Antigravity, OpenCode & ~/.agents/skills."
 }
 
 list_skills() {
@@ -48,7 +49,7 @@ list_skills() {
     printf "  %-22s %s\n" "$name" "$desc"
   done
   echo
-  echo "Synced into: ~/.claude/skills, ~/.codex/skills, ~/.agents/skills"
+  echo "Synced into: ~/.claude/skills, ~/.codex/skills, ~/.gemini/skills, ~/.gemini/config/skills, ~/.config/opencode/skills, ~/.agents/skills"
 }
 
 show_skill() {
@@ -74,11 +75,11 @@ description: Custom user skill for ${name}.
 ## Instructions
 - Describe what the agent should do, constraints, and verification steps here.
 EOF
-  for target in "${HOME}/.claude/skills" "${HOME}/.codex/skills"; do
+  for target in "${HOME}/.claude/skills" "${HOME}/.codex/skills" "${HOME}/.gemini/config/skills"; do
     mkdir -p "$target"
     [[ -e "${target}/${name}" ]] || ln -sfn "$dir" "${target}/${name}"
   done
-  echo "Created custom skill at ${dir}/SKILL.md (linked into Claude & Codex)"
+  echo "Created custom skill at ${dir}/SKILL.md (linked into Claude, Codex & Antigravity)"
 }
 
 case "${1:-list}" in

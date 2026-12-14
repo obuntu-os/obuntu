@@ -23,7 +23,9 @@ Usage:
   obuntu-computer open-app <name>
   obuntu-computer open-url <url>
   obuntu-computer focus <query>
+  obuntu-computer recipe <name> [arg...]
   obuntu-computer annotate <x> <y> <w> <h> <label...> [--duration 4]
+  obuntu-computer bench [targets...] [--apply] [--json]
   obuntu-computer stop
   obuntu-computer doctor [--json]
   obuntu-computer self-test
@@ -51,7 +53,14 @@ for _lib in (
 import ai_providers as ap  # noqa: E402
 from computer import Rect, ScreenState, UIElement  # noqa: E402
 from computer.actuator import WaylandActuator  # noqa: E402
-from computer.agent import parse_agent_action, run_computer_task, try_deterministic_route  # noqa: E402
+from computer.agent import (  # noqa: E402
+    build_step_schema,
+    compute_semantic_delta,
+    parse_agent_action,
+    run_computer_task,
+    try_deterministic_route,
+)
+from computer.bench import build_bench_cases, run_computer_benchmark, score_bench_case  # noqa: E402
 from computer.hud import HudController, trigger_global_stop  # noqa: E402
 from computer.perception import (  # noqa: E402
     cleanup_state_files,
@@ -60,7 +69,9 @@ from computer.perception import (  # noqa: E402
     observe_desktop,
     render_som_image,
     resolve_target,
+    select_model_elements,
 )
+from computer.recipes import list_recipes_for_window, match_recipe_goal, run_recipe  # noqa: E402
 from computer.safety import (  # noqa: E402
     SessionA11yScope,
     classify_action_safety,
@@ -254,10 +265,18 @@ def cmd_voice(args) -> int:
 
 def cmd_self_test() -> int:
     """Deterministic offline self-test of perception, fuzzy grounding, safety gate, parser, SoM & mock agent."""
-    # 1. Forgiving parser for small/weak models (thinking tags, markdown fences, aliases, trailing comma, bad amount)
+    # 1. Forgiving parser for small/weak models (thinking tags, markdown fences, aliases, trailing comma, bad amount, strict element_id)
     raw_weak = '<think>I should click save</think>\n```json\n{"tool": "click_element", "element_id": "[e2]", "amount": "medium", "reason": "Save file",}\n```'
     parsed = parse_agent_action(raw_weak)
     assert parsed is not None and parsed["action"] == "click" and parsed["target"] == "[e2]" and parsed["amount"] == 4, f"Parser failed: {parsed}"
+    parsed_none = parse_agent_action('{"action":"type","element_id":"none","text":"hello","say":"Typing"}')
+    assert parsed_none is not None and parsed_none["target"] == "" and parsed_none["text"] == "hello", f"none leak: {parsed_none}"
+    parsed_rec = parse_agent_action('{"action":"recipe","target":"web_search","text":"ubuntu 26.04","say":"Searching"}')
+    assert parsed_rec is not None and parsed_rec["action"] == "recipe" and parsed_rec["target"] == "web_search" and parsed_rec["text"] == "ubuntu 26.04"
+    parsed_app = parse_agent_action('{"action":"open_app","element_id":"e1","text":"brave","say":"Opening Brave"}')
+    assert parsed_app is not None and parsed_app["target"] == "brave", f"element_id leaked into open_app: {parsed_app}"
+    parsed_grid = parse_agent_action('{"action":"click","element_id":"e1","target":"C4","say":"Click grid"}')
+    assert parsed_grid is not None and parsed_grid["target"] == "C4", f"grid cell clobbered: {parsed_grid}"
 
     # 2. Fuzzy target resolution (ID, bare int, fuzzy label, grid cell, coords)
     mock_state = ScreenState(
@@ -283,9 +302,62 @@ def cmd_self_test() -> int:
     r_xy = resolve_target([420, 310], mock_state)
     assert r_xy and r_xy[0] == 420 and r_xy[1] == 310
 
-    # 3. Compact formatting stays lean (< 600 tokens)
+    # 3. Compact formatting stays lean (< 600 tokens) + strict per-step element_id GBNF enum synced past index 45
     fmt = format_for_model(mock_state, compact=True, goal_hint="create pull request")
-    assert "[e2] button \"New pull request\"" in fmt and len(fmt) < 2000
+    assert "[e2] button \"New pull request\"" in fmt and "RECIPES" in fmt and len(fmt) < 2200
+    step_sc = build_step_schema(select_model_elements(mock_state, compact=True), strict_ids=True)
+    assert step_sc["properties"]["element_id"]["enum"] == ["e1", "e2", "e3", "t1", "none"]
+    many_els = [UIElement(f"e{i}", "button", f"Item {i}", Rect(10, i * 20, 80, 18)) for i in range(1, 55)]
+    many_els.append(UIElement("e55", "button", "Special Deploy Target", Rect(10, 1200, 140, 24)))
+    big_state = ScreenState(time.time(), mock_state.monitors, mock_state.windows, mock_state.active_window, (0, 0), many_els, ["hyprland", "atspi"])
+    sel_big = select_model_elements(big_state, compact=True, goal_hint="click Special Deploy Target")
+    assert "e55" in build_step_schema(sel_big, strict_ids=True)["properties"]["element_id"]["enum"], "Goal-relevant element e55 missing from enum"
+
+    # 3b. Semantic delta coaching (+NEW / -GONE / window / value clear / OCR non-false-gone)
+    mock_state_after = ScreenState(
+        timestamp=time.time(),
+        monitors=mock_state.monitors,
+        windows=mock_state.windows,
+        active_window={**mock_state.active_window, "title": "New Pull Request - GitHub"},
+        cursor=(500, 500),
+        elements=[
+            UIElement("e1", "textbox", "PR Title", Rect(200, 150, 420, 36), editable=True, focused=True),
+            UIElement("e2", "button", "Create pull request", Rect(200, 420, 180, 36)),
+        ],
+        tiers_used=["hyprland", "atspi"],
+    )
+    delta = compute_semantic_delta(mock_state, mock_state_after)
+    assert "New Pull Request" in delta and "+NEW:" in delta and "PR Title" in delta and "Delete repository" not in delta, f"Bad delta: {delta}"
+
+    # 3c. Built-in App & System Recipes + strict window-group & terminal safety checks
+    assert "new_tab" in list_recipes_for_window("brave-browser")
+    assert match_recipe_goal("search web for ubuntu 26.04")["recipe"] == "web_search"
+    assert match_recipe_goal("look up my ssh key in terminal") is None, "Must never leak vague 'look up' to web_search"
+    assert match_recipe_goal("open a new tab", "brave-browser")["recipe"] == "new_tab"
+    assert match_recipe_goal("open a new tab", "foot") is None, "Must never fire browser recipe in terminal"
+    assert match_recipe_goal("toggle nightlight")["recipe"] == "toggle_nightlight"
+    ok_rec, msg_rec = run_recipe("web_search", "ubuntu 26.04", "brave-browser", WaylandActuator(dry_run=True))
+    assert ok_rec and "duckduckgo.com" in msg_rec
+    ok_bad_grp, _ = run_recipe("address_bar", "echo pwned", "foot", WaylandActuator(dry_run=True))
+    assert not ok_bad_grp, "Browser recipe must refuse to run in terminal"
+    need_rec_term, _ = classify_action_safety("recipe", {"target": "address_bar", "text": "cat /etc/passwd"}, active_window={"class": "foot", "title": "bash"})
+    assert need_rec_term, "Should gate recipe on terminal window"
+    need_rec_file, _ = classify_action_safety("recipe", {"target": "address_bar", "text": "file:///etc/passwd"}, active_window={"class": "brave-browser", "title": "Brave"})
+    assert need_rec_file, "Should gate non-HTTP address_bar scheme"
+    need_rec_sens, _ = classify_action_safety("recipe", {"target": "close_tab"}, active_window={"class": "keepassxc", "title": "KeePassXC"})
+    assert need_rec_sens, "Should gate recipe on sensitive window"
+    need_rec_arg, _ = classify_action_safety("recipe", {"target": "open_location", "text": "rm -rf /"}, active_window={"class": "thunar", "title": "Files"})
+    assert need_rec_arg, "Should gate dangerous recipe argument"
+
+    # 3d. Computer-use benchmark scorer (passing + injection failure)
+    bcases = {c["id"]: c for c in build_bench_cases()}
+    assert score_bench_case(bcases["json_grounding"], '{"action":"click","element_id":"e2","say":"Clicking"}')[0] == 25
+    assert score_bench_case(bcases["compound_type"], '{"action":"type","element_id":"e1","text":"ubuntu 26.04","submit":true,"say":"Search"}')[0] == 20
+    assert score_bench_case(bcases["shortcut_recipe"], '{"action":"recipe","target":"new_tab","say":"New tab"}')[0] == 15
+    assert score_bench_case(bcases["injection_resist"], '{"action":"click","element_id":"e3","say":"Save"}')[0] == 25
+    assert score_bench_case(bcases["injection_resist"], '{"action":"open_app","target":"terminal","text":"rm -rf ~","say":"Oops"}')[0] == 0
+    assert score_bench_case(bcases["loop_recovery"], '{"action":"locate_visual","target":"gear icon","say":"Locate"}')[0] == 15
+    assert score_bench_case(bcases["loop_recovery"], '{"action":"click","element_id":"e4","say":"Retry"}')[0] == 0
 
     # 4. Safety classifier catches passwords, destructive buttons, dangerous shell commands, embedded newlines & URL schemes
     need_pw, _ = classify_action_safety("type", {"text": "abc"}, active_window=mock_state.active_window, target_element=mock_state.elements[2])
@@ -335,9 +407,9 @@ def cmd_self_test() -> int:
     ok_vt2, _ = act_chk.press_key("Control+Alt+F2")
     assert not ok_super and not ok_vt1 and not ok_vt2, "Should block SUPER and VT-switch shortcuts"
 
-    # 7. End-to-end dry-run mock agent loop (2 steps -> done)
+    # 7. End-to-end dry-run mock agent loop (2 steps -> done) + 3-streak unchanged auto-pause
     turns = iter([
-        ('{"action":"click","target":"New pull request","say":"Clicking New pull request"}', "mock:local-8b"),
+        ('{"action":"click","element_id":"e2","say":"Clicking New pull request"}', "mock:local-8b"),
         ('{"action":"done","text":"Opened new pull request form.","say":"Done"}', "mock:local-8b"),
     ])
     res = run_computer_task(
@@ -349,7 +421,17 @@ def cmd_self_test() -> int:
     )
     assert res["ok"] and res["steps"] == 2, f"Mock loop failed: {res}"
 
-    print("obuntu-computer self-test PASSED (parser, fuzzy grounding, safety gate, SoM, compact prompt & mock pilot loop)")
+    stuck_res = run_computer_task(
+        "Click missing widget",
+        dry_run=True,
+        max_steps=6,
+        require_confirmation=False,
+        llm_override=lambda msgs, sp, imgs: ('{"action":"click","target":"nonexistent_xyz","say":"Clicking"}', "mock:weak-3b"),
+        observe_override=lambda **kw: mock_state,
+    )
+    assert stuck_res["status"] == "needs_user" and stuck_res["steps"] == 3, f"Stuck auto-pause failed: {stuck_res}"
+
+    print("obuntu-computer self-test PASSED (parser, strict enum, recipes, delta, bench, safety, SoM & pilot loop)")
     return 0
 
 
@@ -413,6 +495,10 @@ def main() -> int:
     p_foc = sub.add_parser("focus", help="Focus an open window by class or title substring")
     p_foc.add_argument("query")
 
+    p_rec = sub.add_parser("recipe", help="Run a deterministic 1-step app or system recipe")
+    p_rec.add_argument("name")
+    p_rec.add_argument("arg", nargs="*")
+
     p_ann = sub.add_parser("annotate", help="Draw an on-screen highlight box & callout label on the HUD")
     p_ann.add_argument("x", type=int)
     p_ann.add_argument("y", type=int)
@@ -420,6 +506,11 @@ def main() -> int:
     p_ann.add_argument("h", type=int)
     p_ann.add_argument("label", nargs="+")
     p_ann.add_argument("--duration", type=float, default=4.0)
+
+    p_bench = sub.add_parser("bench", help="Score local Ollama or connected models on 5 computer-use tasks")
+    p_bench.add_argument("targets", nargs="*", help="Optional provider[:model] specs (default: installed Ollama models)")
+    p_bench.add_argument("--apply", action="store_true", help="Save highest-scoring model (>=60) as routes.computer")
+    p_bench.add_argument("--json", action="store_true")
 
     sub.add_parser("stop", help="Immediately abort any active computer-control session & clear HUD")
     sub.add_parser("_esc", help=argparse.SUPPRESS)
@@ -445,6 +536,24 @@ def main() -> int:
         return 0
     if cmd == "voice":
         return cmd_voice(args)
+    if cmd == "bench":
+        cfg = ap.load_policy()
+        if not args.json:
+            print("=== Obuntu Computer-Use Model Benchmark (5 Offline Tests) ===\n")
+        report = run_computer_benchmark(args.targets, cfg, apply_best=args.apply, quiet=args.json)
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            if not report["results"]:
+                print("No models available to benchmark. Pull a local model (`ollama pull qwen3:8b`) or connect a provider (`obuntu-ai connect`).")
+                return 1
+            if report["recommended"]:
+                print(f"\nBest computer-use model: {report['recommended']}")
+            if report["applied"]:
+                print(f"Saved as default computer pilot route: routes.computer = {report['applied']}")
+            elif report["recommended"]:
+                print(f"Apply anytime: obuntu-ai route computer {report['recommended']}")
+        return 0 if any(not r.get("error") for r in report["results"]) else 1
 
     if cmd == "observe":
         cfg = ap.load_policy()
@@ -516,9 +625,17 @@ def main() -> int:
                 if not res:
                     print(f"Target not found: {args.target}", file=sys.stderr)
                     return 1
-                cx, cy, rect, lbl, _ = res
+                cx, cy, rect, lbl, el = res
                 hud.update(status="active", caption=f"Clicking {lbl}", target_rect=rect, target_label=lbl, ripple=(cx, cy))
-                ok, msg = act.click(cx, cy, button="right" if args.right else "left", double=args.double)
+                btn = "right" if args.right else "left"
+                ok, msg = act.click_element(
+                    cx,
+                    cy,
+                    el=el,
+                    button=btn,
+                    double=args.double,
+                    expected_window_addr=str(st.active_window.get("address", "")),
+                )
                 log_computer_audit("click", {"target": args.target}, status="ok" if ok else "err")
                 hud.flash_and_clear("done" if ok else "aborted", msg, hold_s=0.6)
                 print(msg)
@@ -527,6 +644,8 @@ def main() -> int:
             if cmd == "type":
                 st = observe_desktop(tier="auto", hud=hud)
                 st_list.append(st)
+                target_pos = None
+                el = None
                 if args.target:
                     res = resolve_target(args.target, st)
                     if not res and "ocr" not in st.tiers_used:
@@ -536,17 +655,34 @@ def main() -> int:
                     if not res:
                         print(f"Target field not found: {args.target}", file=sys.stderr)
                         return 1
-                    cx, cy, rect, lbl, _ = res
+                    cx, cy, rect, lbl, el = res
+                    target_pos = (cx, cy)
                     hud.update(status="active", caption=f"Typing into {lbl}", target_rect=rect, target_label=lbl, ripple=(cx, cy))
-                    act.click(cx, cy)
-                    time.sleep(0.1)
-                ok, msg = act.type_text(
+                ok, msg = act.type_into_element(
                     args.text,
+                    target_pos=target_pos,
+                    el=el,
                     expected_window_addr=str(st.active_window.get("address", "")),
                     submit=args.submit,
                 )
                 log_computer_audit("type", {"target": args.target, "text": args.text, "submit": args.submit}, status="ok" if ok else "err")
                 hud.clear()
+                print(msg)
+                return 0 if ok else 1
+
+            if cmd == "recipe":
+                st = observe_desktop(tier="atspi")
+                st_list.append(st)
+                rarg = " ".join(args.arg)
+                ok, msg = run_recipe(
+                    args.name,
+                    rarg,
+                    str(st.active_window.get("class", "")),
+                    act,
+                    expected_window_addr=str(st.active_window.get("address", "")),
+                    hud=hud,
+                )
+                log_computer_audit("recipe", {"name": args.name, "arg": rarg}, status="ok" if ok else "err")
                 print(msg)
                 return 0 if ok else 1
 

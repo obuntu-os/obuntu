@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import urllib.error
 import urllib.parse
@@ -121,6 +122,55 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "login_cmd": ["opencode", "auth", "login"],
         "auth_files": ["~/.local/share/opencode/auth.json", "~/.config/opencode/opencode.json"],
     },
+    "antigravity-sub": {
+        "kind": "subscription",
+        "protocol": "cli",
+        "cli": "agy",
+        "install_item": "antigravity",
+        "label": "Google Antigravity (via agy CLI login)",
+        "default_model": "auto",
+        "supports_vision": False,
+        "supports_json_schema": True,
+        "login_cmd": ["agy", "login"],
+        "auth_files": [],
+    },
+    "cursor-sub": {
+        "kind": "subscription",
+        "protocol": "cli",
+        "cli": "cursor-agent",
+        "fallback_cli": "agent",
+        "install_item": "cursor-cli",
+        "label": "Cursor Subscription (via cursor-agent CLI)",
+        "default_model": "auto",
+        "supports_vision": False,
+        "supports_json_schema": False,
+        "login_cmd": ["cursor-agent", "login"],
+        "auth_files": ["~/.cursor/auth.json", "~/.config/cursor/auth.json"],
+    },
+    "kiro-sub": {
+        "kind": "subscription",
+        "protocol": "cli",
+        "cli": "kiro-cli",
+        "install_item": "kiro-cli",
+        "label": "AWS Kiro Subscription (via kiro-cli)",
+        "default_model": "auto",
+        "supports_vision": False,
+        "supports_json_schema": False,
+        "login_cmd": ["kiro-cli", "login"],
+        "auth_files": ["~/.local/share/kiro-cli/data.sqlite3"],
+    },
+    "pi-sub": {
+        "kind": "subscription",
+        "protocol": "cli",
+        "cli": "pi",
+        "install_item": "pi-agent",
+        "label": "Pi Coding Agent (Multi-Provider CLI)",
+        "default_model": "auto",
+        "supports_vision": False,
+        "supports_json_schema": False,
+        "login_cmd": ["pi", "--help"],
+        "auth_files": ["~/.pi/agent/auth.json"],
+    },
     "copilot-sub": {
         "kind": "subscription",
         "protocol": "cli",
@@ -180,6 +230,17 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "supports_json_schema": True,
         "env_key": "OPENROUTER_API_KEY",
         "extra_headers": {"HTTP-Referer": "https://obuntu.local", "X-Title": "Obuntu AI"},
+    },
+    "opencode-zen": {
+        "kind": "cloud",
+        "protocol": "openai",
+        "label": "OpenCode Zen (Curated Multi-Model API)",
+        "default_url": "https://opencode.ai/zen/v1",
+        "default_model": "big-pickle",
+        "fast_model": "grok-code",
+        "supports_vision": False,
+        "supports_json_schema": True,
+        "env_key": "OPENCODE_API_KEY",
     },
     "xai": {
         "kind": "cloud",
@@ -553,6 +614,9 @@ def probe_local_openai(user_url: str = "") -> tuple[str, list[str]]:
     return "", []
 
 
+_CLI_AUTH_CACHE: dict[str, tuple[float, bool]] = {}
+
+
 def _sub_auth_detected(meta: dict[str, Any]) -> tuple[bool, bool]:
     """Returns (cli_installed, auth_likely_present)."""
     cli = meta.get("cli", "")
@@ -563,12 +627,30 @@ def _sub_auth_detected(meta: dict[str, Any]) -> tuple[bool, bool]:
     for p in meta.get("auth_files", []):
         if pathlib.Path(os.path.expanduser(p)).is_file():
             return True, True
-    # Check env var fallback for claude/codex/gemini CLIs
+    if cli == "agy":
+        # Fast local auth status check (`agy login --status` exits 0 if signed in), cached 30s per process
+        now = time.monotonic()
+        cached = _CLI_AUTH_CACHE.get("agy")
+        if cached is not None and (now - cached[0]) < 30.0:
+            return True, cached[1]
+        authed = False
+        try:
+            r = subprocess.run(["agy", "login", "--status"], capture_output=True, text=True, timeout=1.5)
+            authed = (r.returncode == 0)
+        except Exception:
+            authed = False
+        _CLI_AUTH_CACHE["agy"] = (now, authed)
+        return True, authed
+    # Check env var fallbacks for subscription CLIs
     if cli == "claude" and os.environ.get("ANTHROPIC_API_KEY"):
         return True, True
     if cli == "codex" and (os.environ.get("OPENAI_API_KEY") or os.environ.get("CODEX_API_KEY")):
         return True, True
     if cli == "gemini" and (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
+        return True, True
+    if cli == "cursor-agent" and os.environ.get("CURSOR_API_KEY"):
+        return True, True
+    if cli == "pi" and any(os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY")):
         return True, True
     return True, False
 
@@ -609,7 +691,7 @@ def policy_allows(provider_id: str, cfg: dict[str, Any], custom_url: str = "") -
     return True, "allowed"
 
 
-def inspect_all_providers(cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+def inspect_all_providers(cfg: dict[str, Any] | None = None, *, local_only: bool = False) -> list[dict[str, Any]]:
     cfg = cfg or load_policy()
     ucfg = load_user_providers()
     ollama_models = [m["name"] for m in ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"))]
@@ -619,8 +701,10 @@ def inspect_all_providers(cfg: dict[str, Any] | None = None) -> list[dict[str, A
 
     out = []
     for pid, meta in PROVIDER_CATALOG.items():
-        up = ucfg.get("providers", {}).get(pid, {})
         kind = meta["kind"]
+        if local_only and kind != "local":
+            continue
+        up = ucfg.get("providers", {}).get(pid, {})
         custom_url = up.get("base_url", meta.get("default_url", ""))
         allowed, policy_reason = policy_allows(pid, cfg, custom_url=custom_url)
 
@@ -792,7 +876,13 @@ def build_candidate_chain(
 
     ucfg = load_user_providers()
     routes = ucfg.get("routes", {})
-    status_list = providers_status if providers_status is not None else inspect_all_providers(cfg)
+    mode = str(cfg.get("mode", "local")).lower()
+    # In mode=local, avoid probing cloud keyrings / subscription CLI subprocesses on every step!
+    status_list = (
+        providers_status
+        if providers_status is not None
+        else inspect_all_providers(cfg, local_only=(mode == "local"))
+    )
     status_map = {p["id"]: p for p in status_list}
 
     # 2. User-configured route for this role, then 'default' route
@@ -805,7 +895,6 @@ def build_candidate_chain(
                 add(p, explicit_model or m or st["model"])
 
     # 3. Mode-based automatic ordering
-    mode = str(cfg.get("mode", "local")).lower()
     ready_local = [p for p in status_map.values() if p["kind"] == "local" and p["ready"]]
     ready_cloud = [p for p in status_map.values() if p["kind"] == "cloud" and p["ready"]]
     ready_subs = [p for p in status_map.values() if p["kind"] == "subscription" and p["ready"]]
@@ -1049,6 +1138,7 @@ def _call_gemini(
     gen_cfg: dict[str, Any] = {"temperature": temperature}
     if json_schema:
         gen_cfg["responseMimeType"] = "application/json"
+        gen_cfg["responseSchema"] = json_schema
 
     body: dict[str, Any] = {
         "contents": contents,
@@ -1058,7 +1148,14 @@ def _call_gemini(
         body["systemInstruction"] = {"parts": [{"text": system_prompt}]}
 
     url = f"{base_url.rstrip('/')}/models/{model}:generateContent"
-    data = _http_post_json(url, body, {"x-goog-api-key": api_key}, timeout=timeout)
+    try:
+        data = _http_post_json(url, body, {"x-goog-api-key": api_key}, timeout=timeout)
+    except RuntimeError as e:
+        if "responseSchema" in gen_cfg and ("400" in str(e) or "422" in str(e)):
+            gen_cfg.pop("responseSchema", None)
+            data = _http_post_json(url, body, {"x-goog-api-key": api_key}, timeout=timeout)
+        else:
+            raise
     cands = data.get("candidates") or []
     parts = (cands[0].get("content", {}).get("parts") or []) if cands else []
     text = "\n".join(p.get("text", "") for p in parts if isinstance(p, dict) and "text" in p).strip()
@@ -1133,12 +1230,74 @@ def _call_subscription_cli(
             text = raw
         return text, f"gemini-sub:{model or 'default'}"
 
+    if provider_id == "antigravity-sub":
+        # Use --mode plan + --disable-slash-commands so untrusted prompts cannot trigger file edits or commands
+        cmd = ["agy", "-p", "--mode", "plan", "--output-format", "json", "--disable-slash-commands"]
+        if model and model != "auto":
+            cmd.extend(["--model", model])
+        if json_schema:
+            cmd.extend(["--json-schema", json.dumps(json_schema)])
+        r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "agy CLI failed").strip()[:300])
+        raw = r.stdout.strip()
+        try:
+            obj = json.loads(raw)
+            res = obj.get("structured_output") or obj.get("result") or obj.get("response") or obj.get("text")
+            text = json.dumps(res) if isinstance(res, (dict, list)) else str(res or raw).strip()
+        except Exception:
+            text = raw
+        return text, f"antigravity-sub:{model or 'default'}"
+
+    if provider_id == "cursor-sub":
+        exe = shutil.which("cursor-agent") or shutil.which("agent")
+        if not exe:
+            raise RuntimeError("Cursor Agent CLI (`cursor-agent`) not installed.")
+        cmd = [exe, "-p", "--output-format", "json"]
+        if model and model != "auto":
+            cmd.extend(["--model", model])
+        r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "cursor-agent CLI failed").strip()[:300])
+        raw = r.stdout.strip()
+        try:
+            obj = json.loads(raw)
+            text = str(obj.get("result") or obj.get("text") or raw).strip()
+        except Exception:
+            text = raw
+        return text, f"cursor-sub:{model or 'default'}"
+
+    if provider_id == "kiro-sub":
+        # Never pass --trust-all-tools when completing untrusted prompts
+        cmd = ["kiro-cli", "chat", "--no-interactive"]
+        if model and model != "auto":
+            cmd.extend(["--model", model])
+        r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "kiro-cli failed").strip()[:300])
+        clean_out = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", r.stdout).strip()
+        return clean_out, f"kiro-sub:{model or 'default'}"
+
+    if provider_id == "pi-sub":
+        # --no-tools & --no-session keep single-shot completions strictly read-only and stateless
+        cmd = ["pi", "-p", "--no-tools", "--no-session"]
+        if model and model != "auto":
+            cmd.extend(["--model", model])
+        r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "pi CLI failed").strip()[:300])
+        return r.stdout.strip(), f"pi-sub:{model or 'default'}"
+
     if provider_id == "opencode-sub":
         cmd = ["opencode", "run"]
         if model and model != "auto":
             cmd.extend(["-m", model])
-        cmd.append(full_prompt)
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout)
+        if r.returncode != 0:
+            err_low = (r.stderr or r.stdout or "").lower()
+            # Only retry positional prompt if this opencode version rejects stdin-only invocation
+            if any(tok in err_low for tok in ("usage", "missing", "argument", "message", "prompt")):
+                r = subprocess.run([*cmd, "--", full_prompt], capture_output=True, text=True, timeout=timeout)
         if r.returncode != 0:
             raise RuntimeError((r.stderr or r.stdout or "opencode CLI failed").strip()[:300])
         return r.stdout.strip(), f"opencode-sub:{model or 'default'}"
@@ -1276,8 +1435,8 @@ def chat_complete(
     return (
         f"[AI unavailable: {err_summary}]\n"
         "Local AI:      obuntu-ai discover && ollama pull <model>\n"
-        "Connect API:   obuntu-ai connect anthropic|openai|gemini|openrouter|xai|groq\n"
-        "Subscription:  obuntu-ai connect claude-sub|codex-sub|gemini-sub|opencode-sub\n"
+        "Connect API:   obuntu-ai connect anthropic|openai|gemini|openrouter|opencode-zen|xai|groq\n"
+        "Subscription:  obuntu-ai connect antigravity-sub|claude-sub|codex-sub|gemini-sub|opencode-sub|cursor-sub|kiro-sub\n"
         "Enable cloud:  sudo obuntu-ai policy hybrid"
     ), "offline"
 
@@ -1390,15 +1549,25 @@ def sync_mcp_configs(include_computer: bool = True) -> list[str]:
     if shutil.which("claude") or (home / ".claude").exists() or (home / ".claude.json").is_file():
         upsert_json(home / ".claude.json", "mcpServers")
 
-    # Gemini CLI (~/.gemini/settings.json)
-    if shutil.which("gemini") or (home / ".gemini").exists():
+    # Gemini CLI (~/.gemini/settings.json) — never trigger solely on ~/.gemini/skills created by obuntu-skills
+    if shutil.which("gemini") or (home / ".gemini/oauth_creds.json").is_file() or (home / ".gemini/settings.json").is_file():
         (home / ".gemini").mkdir(parents=True, exist_ok=True)
         upsert_json(home / ".gemini/settings.json", "mcpServers")
 
+    # Antigravity (~/.gemini/config/mcp_config.json) — gate on agy binary or ~/.gemini/antigravity-cli
+    if shutil.which("agy") or (home / ".gemini/antigravity-cli").exists():
+        (home / ".gemini/config").mkdir(parents=True, exist_ok=True)
+        upsert_json(home / ".gemini/config/mcp_config.json", "mcpServers")
+
     # Cursor (~/.cursor/mcp.json)
-    if shutil.which("cursor") or (home / ".cursor").exists():
+    if shutil.which("cursor") or shutil.which("cursor-agent") or (home / ".cursor").exists():
         (home / ".cursor").mkdir(parents=True, exist_ok=True)
         upsert_json(home / ".cursor/mcp.json", "mcpServers")
+
+    # Kiro (~/.kiro/settings/mcp.json)
+    if shutil.which("kiro-cli") or (home / ".kiro").exists():
+        (home / ".kiro/settings").mkdir(parents=True, exist_ok=True)
+        upsert_json(home / ".kiro/settings/mcp.json", "mcpServers")
 
     # OpenCode (~/.config/opencode/opencode.json)
     oc_dir = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", home / ".config")) / "opencode"

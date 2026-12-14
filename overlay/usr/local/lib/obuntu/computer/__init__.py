@@ -43,6 +43,11 @@ CONFIRM_RESP_PATH = RUNTIME_DIR / "confirm.resp.json"
 USER_STATE_DIR = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")) / "obuntu"
 COMPUTER_AUDIT_LOG = USER_STATE_DIR / "computer-audit.jsonl"
 
+TERMINAL_CLASSES = (
+    "foot", "footclient", "ghostty", "kitty", "alacritty",
+    "wezterm", "xterm", "konsole", "gnome-terminal", "org.gnome.terminal",
+)
+
 
 @dataclasses.dataclass
 class Rect:
@@ -81,6 +86,7 @@ class UIElement:
     editable: bool = False
     clickable: bool = True
     score: float = 0.0
+    _atspi_node: Any = dataclasses.field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {

@@ -278,7 +278,7 @@ def cmd_providers(cfg: dict, as_json: bool = False):
                 badge = "[LOCKED] "
             else:
                 badge = "[--]     "
-            print(f"  {badge} {p['id']:14s} | model: {p['model']:26s} | {p['detail']}")
+            print(f"  {badge} {p['id']:16s} | model: {p['model']:26s} | {p['detail']}")
         print()
 
     print("── Task Routing ('Best Model for the Job') ──")
@@ -297,8 +297,8 @@ def cmd_connect(args, cfg: dict):
     pid = args.provider
     if not pid:
         print("=== Connect an AI Provider or Subscription ===")
-        print("Subscriptions (OAuth): claude-sub, codex-sub, gemini-sub, opencode-sub, copilot-sub")
-        print("Direct APIs:           anthropic, openai, gemini, openrouter, xai, groq, deepseek, mistral, fireworks, together, custom")
+        print("Subscriptions (OAuth): claude-sub, codex-sub, gemini-sub, antigravity-sub, opencode-sub, cursor-sub, kiro-sub, pi-sub, copilot-sub")
+        print("Direct APIs:           anthropic, openai, gemini, openrouter, opencode-zen, xai, groq, deepseek, mistral, fireworks, together, custom")
         print("Local engines:         ollama, local-openai")
         pid = input("\nProvider ID: ").strip().lower()
     if pid not in ap.PROVIDER_CATALOG:
@@ -328,14 +328,22 @@ def cmd_connect(args, cfg: dict):
 
     if meta["kind"] == "subscription":
         cli = meta["cli"]
-        if not shutil.which(cli) and not (meta.get("fallback_cli") and shutil.which(meta["fallback_cli"])):
+        fb = meta.get("fallback_cli", "")
+        if not shutil.which(cli) and not (fb and shutil.which(fb)):
             print(f"CLI '{cli}' is not installed yet.")
             ans = "y" if args.yes else input(f"Install via `obuntu-install-item {meta['install_item']}` now? [Y/n]: ").strip().lower()
             if ans in ("", "y", "yes"):
                 subprocess.run(["obuntu-install-item", meta["install_item"], "--inline"], check=False)
-        if shutil.which(meta["login_cmd"][0]):
-            print(f"Running subscription sign-in: {' '.join(meta['login_cmd'])}")
-            subprocess.run(meta["login_cmd"], check=False)
+        exe_installed = bool(shutil.which(cli) or (fb and shutil.which(fb)))
+        if not exe_installed:
+            print(f"CLI '{cli}' is still not installed on PATH. Install it first, then re-run `obuntu-ai connect {pid}`.")
+            return
+        login_cmd = list(meta["login_cmd"])
+        if not shutil.which(login_cmd[0]) and fb and shutil.which(fb):
+            login_cmd[0] = fb
+        if shutil.which(login_cmd[0]) and login_cmd != ["pi", "--help"]:
+            print(f"Running subscription sign-in: {' '.join(login_cmd)}")
+            subprocess.run(login_cmd, check=False)
         mdl = args.model or pcfg.get("model") or meta.get("default_model", "auto")
         pcfg["model"] = mdl
         pcfg["enabled"] = True
@@ -483,10 +491,13 @@ def cmd_policy(mode: str | None):
 def cmd_agents(args):
     sub = args.agent_cmd or "status"
     known = [
+        ("agy", "antigravity", "Google Antigravity CLI (Antigravity subscription, --json-schema)"),
         ("claude", "claude-code", "Claude Code (Claude Pro/Max, Anthropic API, or local Ollama)"),
         ("codex", "codex-cli", "OpenAI Codex CLI (ChatGPT Plus/Pro, OpenAI API, or local Ollama)"),
         ("gemini", "gemini-cli", "Google Gemini CLI (Google account or Gemini API)"),
         ("opencode", "opencode", "OpenCode (Multi-provider / Local / Zen)"),
+        ("cursor-agent", "cursor-cli", "Cursor Agent CLI (Cursor Pro/Business subscription)"),
+        ("kiro-cli", "kiro-cli", "AWS Kiro CLI (Kiro subscription)"),
         ("copilot", "copilot-cli", "GitHub Copilot CLI"),
         ("aider", "aider", "Aider (Git-native terminal coding agent)"),
         ("pi", "pi-agent", "Pi Coding Agent"),
@@ -498,7 +509,7 @@ def cmd_agents(args):
         for bin_name, item, desc in known:
             path = shutil.which(bin_name)
             st = f"[OK] {path}" if path else f"[--] install: obuntu-install-item {item}"
-            print(f"  {bin_name:10s} | {st:46s} | {desc}")
+            print(f"  {bin_name:14s} | {st:46s} | {desc}")
         print("\nRun agents 100% locally via Ollama:")
         print("  obuntu-ai agents local claude [model]")
         print("  obuntu-ai agents local codex  [model]")
@@ -529,7 +540,7 @@ def cmd_agents(args):
 
     if sub == "install":
         if not args.target_agent:
-            print("Usage: obuntu-ai agents install <claude-code|codex-cli|gemini-cli|opencode|copilot-cli|aider|pi-agent|ollama>", file=sys.stderr)
+            print("Usage: obuntu-ai agents install <antigravity|claude-code|codex-cli|gemini-cli|opencode|cursor-cli|kiro-cli|copilot-cli|aider|pi-agent|ollama>", file=sys.stderr)
             sys.exit(1)
         sys.exit(subprocess.call(["obuntu-install-item", args.target_agent, "--inline"]))
 
@@ -1029,7 +1040,7 @@ def cmd_scratchpad(cfg: dict):
     has_ai = any(c.get("workspace", {}).get("name") == "special:ai" for c in clients)
     if not has_ai:
         agent_cmd = "obuntu-ai panel"
-        for tool in ("claude", "codex", "opencode", "gemini", "aider"):
+        for tool in ("agy", "claude", "codex", "opencode", "gemini", "cursor-agent", "kiro-cli", "pi", "aider"):
             if shutil.which(tool):
                 agent_cmd = tool
                 break
@@ -1082,8 +1093,8 @@ def cmd_status(cfg: dict, as_json: bool = False):
     active_model = f"{default_chain[0][0]}:{default_chain[0][1] or 'auto'}" if default_chain else ap.resolve_ollama_model(cfg)
     computer_model = f"{computer_chain[0][0]}:{computer_chain[0][1] or 'auto'}" if computer_chain else None
 
-    agents = [t for t in ("claude", "codex", "gemini", "opencode", "copilot", "aider", "pi", "ollama", "t3-code") if shutil.which(t)]
-    running_agents = [t for t in ("claude", "codex", "gemini", "opencode", "aider") if _proc_running(t)]
+    agents = [t for t in ("agy", "claude", "codex", "gemini", "opencode", "cursor-agent", "kiro-cli", "copilot", "aider", "pi", "ollama", "t3-code") if shutil.which(t)]
+    running_agents = [t for t in ("agy", "claude", "codex", "gemini", "opencode", "cursor-agent", "kiro-cli", "copilot", "pi", "aider") if _proc_running(t)]
 
     data = {
         "mode": cfg.get("mode"),

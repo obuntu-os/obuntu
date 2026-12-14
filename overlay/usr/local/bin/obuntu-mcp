@@ -215,6 +215,19 @@ COMPUTER_TOOLS = [
         },
     },
     {
+        "name": "computer_recipe",
+        "description": "Run a safe 1-step deterministic desktop/app playbook (e.g. new_tab, reopen_tab, reload, back, find_in_page, web_search, open_location, new_folder, toggle_nightlight, toggle_dnd, clipboard_history, screenshot_region, wifi_settings).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Recipe name from RECIPES shown in computer_observe"},
+                "arg": {"type": "string", "description": "Optional text argument (e.g. search query, find text, folder name)"},
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "computer_stop",
         "description": "Clear the live HUD overlay and cleanly end the computer-control session.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -308,7 +321,14 @@ class ComputerSession:
     def call(self, name: str, args: dict) -> str:
         from computer import ABORT_FLAG_PATH
         from computer.agent import locate_visual_with_grounder
-        from computer.perception import cleanup_state_files, format_for_model, observe_desktop, resolve_target
+        from computer.hypr_ipc import hypr_request
+        from computer.perception import (
+            cleanup_state_files,
+            format_for_model,
+            observe_desktop,
+            resolve_target,
+        )
+        from computer.recipes import run_recipe
         from computer.safety import classify_action_safety, log_computer_audit
 
         full = ap.load_full_policy()
@@ -333,7 +353,7 @@ class ComputerSession:
         redact_pii = bool(ai_cfg.get("redact_pii", True))
 
         # Per-session explicit human consent gate on the first mutating MCP desktop action!
-        mutating_tools = {"computer_click", "computer_type", "computer_key", "computer_scroll", "computer_open_app", "computer_open_url"}
+        mutating_tools = {"computer_click", "computer_type", "computer_key", "computer_scroll", "computer_open_app", "computer_open_url", "computer_recipe"}
         if name in mutating_tools and not self._session_consented and cpol.get("require_confirmation", True):
             dec = self._confirm(
                 f"Allow MCP agent to control your desktop (first action: {name})",
@@ -360,16 +380,23 @@ class ComputerSession:
         if self._last_state is None:
             self._last_state = st
 
-        def check_safety(act_verb: str, params: dict, target_el=None) -> str | None:
+        def live_active_window() -> dict:
+            aw = hypr_request("activewindow", as_json=True)
+            if isinstance(aw, dict) and aw.get("address"):
+                return aw
+            return st.active_window
+
+        def check_safety(act_verb: str, params: dict, target_el=None, active_win: dict | None = None) -> str | None:
             if not cpol.get("require_confirmation", True):
                 return None
-            needs, reason = classify_action_safety(act_verb, params, active_window=st.active_window, target_element=target_el)
+            aw = active_win if active_win is not None else live_active_window()
+            needs, reason = classify_action_safety(act_verb, params, active_window=aw, target_element=target_el)
             if not needs:
                 return None
             summary = f"MCP {act_verb}: {params.get('target') or params.get('text') or params.get('url') or ''}"[:120]
             dec = self._confirm(summary, reason, target_rect=(target_el.rect if target_el else None))
             if dec != "approve":
-                log_computer_audit(act_verb, params, source="obuntu-mcp", status=f"user-{dec}", window=st.active_window.get("title", ""))
+                log_computer_audit(act_verb, params, source="obuntu-mcp", status=f"user-{dec}", window=aw.get("title", ""))
                 return f"Action {dec.upper()} by user at safety confirmation gate ({reason})."
             return None
 
@@ -384,13 +411,22 @@ class ComputerSession:
             if not res:
                 return f"Element '{tgt}' not found. Call computer_observe(tier='full') or computer_locate_visual."
             cx, cy, rect, lbl, el = res
-            blocked = check_safety("click", args, target_el=el)
+            live_win = live_active_window()
+            blocked = check_safety("click", args, target_el=el, active_win=live_win)
             if blocked:
                 return blocked
             cap = str(args.get("caption") or f"Clicking {lbl}")
             self._hud.update(status="active", caption=cap, target_rect=rect, target_label=lbl, ripple=(cx, cy))
-            ok, msg = self._act.click(cx, cy, button="right" if args.get("right") else "left", double=bool(args.get("double")))
-            log_computer_audit("click", args, source="obuntu-mcp", status="ok" if ok else "err", window=st.active_window.get("title", ""))
+            btn = "right" if args.get("right") else "left"
+            ok, msg = self._act.click_element(
+                cx,
+                cy,
+                el=el,
+                button=btn,
+                double=bool(args.get("double")),
+                expected_window_addr=str(st.active_window.get("address", "")),
+            )
+            log_computer_audit("click", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
             self._clear_last_state()
             return msg
 
@@ -408,33 +444,58 @@ class ComputerSession:
                 if not res:
                     return f"Target field '{tgt}' not found — refused to type blindly."
                 el = res[4]
-            blocked = check_safety("type", args, target_el=el)
+            live_win = live_active_window()
+            blocked = check_safety("type", args, target_el=el, active_win=live_win)
             if blocked:
                 return blocked
             cap = str(args.get("caption") or f"Typing into {tgt or 'focused field'}")
+            target_pos = None
             if res:
                 cx, cy, rect, lbl, _ = res
+                target_pos = (cx, cy)
                 self._hud.update(status="active", caption=cap, target_rect=rect, target_label=lbl, ripple=(cx, cy))
-                self._act.click(cx, cy)
-                time.sleep(0.1)
             else:
                 self._hud.update(status="active", caption=cap)
-            ok, msg = self._act.type_text(
+            expected_addr = str((st.active_window if res else live_win).get("address", ""))
+            ok, msg = self._act.type_into_element(
                 str(args.get("text", "")),
-                expected_window_addr=str(st.active_window.get("address", "")),
+                target_pos=target_pos,
+                el=el,
+                expected_window_addr=expected_addr,
                 submit=bool(args.get("submit")),
             )
-            log_computer_audit("type", args, source="obuntu-mcp", status="ok" if ok else "err", window=st.active_window.get("title", ""))
+            log_computer_audit("type", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
+            self._clear_last_state()
+            return msg
+
+        if name == "computer_recipe":
+            rname = str(args.get("name", ""))
+            rarg = str(args.get("arg", ""))
+            live_win = live_active_window()
+            blocked = check_safety("recipe", {"target": rname, "text": rarg}, active_win=live_win)
+            if blocked:
+                return blocked
+            self._hud.update(status="active", caption=f"Recipe: {rname}")
+            ok, msg = run_recipe(
+                rname,
+                rarg,
+                str(live_win.get("class", "")),
+                self._act,
+                expected_window_addr=str(live_win.get("address", "")),
+                hud=self._hud,
+            )
+            log_computer_audit("recipe", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
             self._clear_last_state()
             return msg
 
         if name == "computer_key":
-            blocked = check_safety("key", args)
+            live_win = live_active_window()
+            blocked = check_safety("key", args, active_win=live_win)
             if blocked:
                 return blocked
             self._hud.update(status="active", caption=str(args.get("caption") or f"Pressing {args.get('combo')}"))
             ok, msg = self._act.press_key(str(args.get("combo", "")))
-            log_computer_audit("key", args, source="obuntu-mcp", status="ok" if ok else "err", window=st.active_window.get("title", ""))
+            log_computer_audit("key", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
             self._clear_last_state()
             return msg
 

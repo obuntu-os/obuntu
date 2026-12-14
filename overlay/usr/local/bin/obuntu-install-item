@@ -44,6 +44,22 @@ install_action() {
       curl -fsSL https://opencode.ai/install | bash
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
+    antigravity)
+      echo "Installing Google Antigravity CLI (agy)..."
+      echo "Download or install from https://antigravity.google/docs/getting-started"
+      xdg-open https://antigravity.google/docs/getting-started 2>/dev/null || true
+      obuntu-ai agents sync-mcp 2>/dev/null || true
+      ;;
+    cursor-cli)
+      echo "Installing Cursor Agent CLI (cursor-agent)..."
+      curl -fsSL https://cursor.com/install | bash
+      obuntu-ai agents sync-mcp 2>/dev/null || true
+      ;;
+    kiro-cli)
+      echo "Installing AWS Kiro CLI (kiro-cli)..."
+      curl -fsSL https://cli.kiro.dev/install | bash
+      obuntu-ai agents sync-mcp 2>/dev/null || true
+      ;;
     copilot-cli)
       echo "Installing GitHub Copilot CLI..."
       command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
