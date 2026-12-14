@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Generate a multi-arch (amd64 + arm64) GPG-signed APT repository (Ubuntu 26.04 resolute)
-# shipping ONLY quickshell (all other software comes straight from official Ubuntu 26.04 LTS repos)
+# shipping ONLY quickshell & waypilot-core (all other software comes straight from official Ubuntu 26.04 LTS repos)
 # plus a signed overlay tarball for instant upstream config updates.
 set -euo pipefail
 
@@ -60,7 +60,18 @@ EOF
       /repo/dists/resolute/main/binary-amd64 \
       /repo/dists/resolute/main/binary-arm64
 
-    cp -a /debs/quickshell_*.deb /repo/pool/main/
+    shopt -s nullglob
+    qs_debs=(/debs/quickshell_*.deb)
+    wp_debs=(/debs/waypilot-core_*.deb)
+    if [[ ${#qs_debs[@]} -eq 0 ]]; then
+      echo "ERROR: no quickshell_*.deb packages found in /debs" >&2
+      exit 1
+    fi
+    if [[ ${#wp_debs[@]} -eq 0 ]]; then
+      echo "ERROR: no waypilot-core_*.deb packages found in /debs" >&2
+      exit 1
+    fi
+    cp -a "${qs_debs[@]}" "${wp_debs[@]}" /repo/pool/main/
 
     cd /repo
     apt-ftparchive --arch amd64 packages pool/main > dists/resolute/main/binary-amd64/Packages
@@ -76,7 +87,7 @@ APT::FTPArchive::Release {
   Codename "resolute";
   Architectures "amd64 arm64";
   Components "main";
-  Description "Obuntu Multi-Arch Signed Upstream APT Repository (Quickshell for Official Ubuntu 26.04 LTS)";
+  Description "Obuntu Multi-Arch Signed Upstream APT Repository (Quickshell & waypilot-core for Official Ubuntu 26.04 LTS)";
 };
 EOF
 

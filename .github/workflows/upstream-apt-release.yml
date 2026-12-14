@@ -53,11 +53,16 @@ jobs:
           QUICKSHELL_VERSION: ${{ steps.qs.outputs.tag }}
         run: ./scripts/build-quickshell-deb.sh
 
-      - name: Upload built quickshell (${{ matrix.arch }}) .deb
+      - name: Build waypilot-core Rust accelerator .deb natively (${{ matrix.arch }}) against official Ubuntu 26.04 LTS
+        run: ./scripts/build-waypilot-core-deb.sh
+
+      - name: Upload built quickshell & waypilot-core (${{ matrix.arch }}) .debs
         uses: actions/upload-artifact@v4
         with:
           name: quickshell-deb-${{ matrix.arch }}
-          path: build/debs/quickshell_*.deb
+          path: |
+            build/debs/quickshell_*.deb
+            build/debs/waypilot-core_*.deb
 
   verify-and-package:
     needs: build-quickshell
@@ -65,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download amd64 & arm64 quickshell .debs
+      - name: Download amd64 & arm64 quickshell & waypilot-core .debs
         uses: actions/download-artifact@v4
         with:
           pattern: quickshell-deb-*

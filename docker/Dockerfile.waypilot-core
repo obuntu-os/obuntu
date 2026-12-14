@@ -1,0 +1,50 @@
+# syntax=docker/dockerfile:1
+FROM ubuntu:26.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ARG WAYPILOT_VERSION=0.1.0
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    rustc \
+    cargo \
+    gcc \
+    libc6-dev \
+    dpkg-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src/waypilot-core
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+
+RUN cargo build --release --locked
+RUN /src/waypilot-core/target/release/waypilot-core --version \
+    && /src/waypilot-core/target/release/waypilot-core self-test
+
+RUN <<'SCRIPT'
+set -eux
+VER="${WAYPILOT_VERSION#v}"
+PKG_VER="${VER}-1obuntu1~26.04"
+ARCH="$(dpkg --print-architecture)"
+mkdir -p /pkg/usr/bin /pkg/DEBIAN /out /tmp/shlibs/debian
+install -m 0755 /src/waypilot-core/target/release/waypilot-core /pkg/usr/bin/waypilot-core
+printf 'Source: waypilot-core\n\nPackage: waypilot-core\nArchitecture: any\n' > /tmp/shlibs/debian/control
+SHLIBS="$(cd /tmp/shlibs && dpkg-shlibdeps -O /pkg/usr/bin/waypilot-core | sed 's/^shlibs:Depends=//')"
+cat > /pkg/DEBIAN/control <<EOF
+Package: waypilot-core
+Version: ${PKG_VER}
+Section: utils
+Priority: optional
+Architecture: ${ARCH}
+Maintainer: Obuntu Maintainers <security@obuntu.local>
+Depends: ${SHLIBS}
+Description: Zero-unsafe Rust Wayland & AT-SPI2 accelerator for Obuntu Computer Use
+ High-speed native Rust helper providing async pipelined AT-SPI2 tree walks,
+ direct zwlr_virtual_pointer_v1 mouse control with live Hyprland takeover
+ detection, PNG dHash and atomic sensitive-region blackout, and sub-2ms
+ flock-serialized Double-Escape emergency abort.
+EOF
+dpkg-deb --root-owner-group --build /pkg "/out/waypilot-core_${PKG_VER}_${ARCH}.deb"
+SCRIPT
+
+CMD ["sh", "-c", "rm -f /export/waypilot-core_*_$(dpkg --print-architecture).deb && cp -v /out/*.deb /export/"]

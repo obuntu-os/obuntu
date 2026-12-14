@@ -42,7 +42,7 @@ docker run --rm -e "ARCH=${ARCH}" -v "${DIST_DIR}:/dist:ro" ubuntu:26.04 bash -l
       || { echo "  [FAIL] Missing $p" >&2; exit 1; }
   done
 
-  echo "--- Embedded Signed APT Repo (quickshell ONLY) ---"
+  echo "--- Embedded Signed APT Repo (quickshell + waypilot-core) ---"
   xorriso -indev "/dist/obuntu-26.04.1-${ARCH}.iso" -ls /obuntu-repo/pool/main/ 2>/dev/null
   echo "=== SLIM SINGLE-FILE ZERO-GNOME ISO (${ARCH}) VERIFICATION PASSED ==="
 '

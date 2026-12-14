@@ -434,6 +434,7 @@ PanelWindow {
 
                     Repeater {
                         model: [
+                            { label: "Open-Source GUI Models (Ollama/HF)", cmd: "obuntu-computer models --pick", title: "Open-Source Computer-Use Models" },
                             { label: "Discover Latest Local Models", cmd: "obuntu-ai discover", title: "Discover Local Models" },
                             { label: "Benchmark Local Hardware", cmd: "obuntu-ai benchmark", title: "Benchmark Local Models" },
                             { label: "Score Computer Pilot Models", cmd: "obuntu-computer bench --apply", title: "Computer Pilot Benchmark" },
@@ -441,12 +442,13 @@ PanelWindow {
                             { label: "Run Claude Code on Local Ollama", cmd: "obuntu-ai agents local claude", title: "Local Claude Code (Ollama)" },
                             { label: "Sync MCP into All AI Agents", cmd: "obuntu-ai agents sync-mcp", title: "Sync Obuntu MCP" },
                             { label: "Computer Control Self-Check", cmd: "obuntu-computer doctor", title: "Obuntu Computer Doctor" },
-                            { label: "Voice Pilot (OpenWhisper)", cmd: "obuntu-computer voice", title: "Voice Computer Pilot" }
+                            { label: "Voice Pilot (OpenWhisper)", cmd: "obuntu-computer voice", title: "Voice Computer Pilot" },
+                            { label: "Launch CDP AI Browser", cmd: "obuntu-computer browser launch", title: "CDP AI Browser" }
                         ]
                         delegate: Rectangle {
                             required property var modelData
                             Layout.fillWidth: true
-                            height: 36
+                            height: 32
                             radius: 2
                             color: toolMa.containsMouse ? hub.theme.surface : "transparent"
                             border.color: hub.theme.border

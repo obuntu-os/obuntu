@@ -14,6 +14,7 @@ budget APIs) control any Linux desktop app with frontier-level accuracy:
 from __future__ import annotations
 
 import difflib
+import json
 import os
 import pathlib
 import re
@@ -25,7 +26,7 @@ import threading
 import time
 from typing import Any
 
-from . import Rect, ScreenState, UIElement, get_runtime_dir
+from . import Rect, ScreenState, UIElement, get_runtime_dir, waypilot_bin
 from .hypr_ipc import hypr_request
 
 for _lib in (
@@ -180,6 +181,70 @@ def _rect_iou(a: Rect, b: Rect) -> float:
 # Tier 1: Linux AT-SPI2 Semantic Accessibility Tree
 # ---------------------------------------------------------------------------
 
+def _collect_atspi_rust(
+    active_window: dict[str, Any],
+    *,
+    max_elements: int = 70,
+    budget_s: float = 1.0,
+    redact_pii: bool = True,
+) -> list[UIElement] | None:
+    wp = waypilot_bin()
+    if not wp:
+        return None
+    cmd = [
+        wp, "atspi-walk",
+        "--pid", str(int(active_window.get("pid", 0) or 0)),
+        "--class", str(active_window.get("class", "")),
+        "--title", str(active_window.get("title", "")),
+        "--win-x", str(int(active_window.get("x", 0) or 0)),
+        "--win-y", str(int(active_window.get("y", 0) or 0)),
+        "--win-w", str(int(active_window.get("w", 0) or 0)),
+        "--win-h", str(int(active_window.get("h", 0) or 0)),
+        "--max-elements", str(max_elements),
+        "--budget-ms", str(int(max(0.15, budget_s) * 1000)),
+    ]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=max(1.5, budget_s + 0.8))
+        if r.returncode != 0:
+            return None
+        raw = json.loads(r.stdout or "[]")
+        if not isinstance(raw, list):
+            return None
+    except Exception:
+        return None
+
+    out: list[UIElement] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        rc = item.get("rect") or {}
+        sens = bool(item.get("sensitive", False))
+        name = str(item.get("name", ""))
+        val = str(item.get("value", ""))
+        if redact_pii:
+            name = ap.redact_text(name)[:90]
+            if val and not sens:
+                val = ap.redact_text(val)[:90]
+        bus = str(item.get("bus_name", ""))
+        opath = str(item.get("object_path", ""))
+        out.append(UIElement(
+            id=str(item.get("id", f"e{len(out) + 1}")),
+            role=str(item.get("role", "widget")),
+            name=name or str(item.get("role", "widget")),
+            rect=Rect(int(rc.get("x", 0)), int(rc.get("y", 0)), int(rc.get("w", 0)), int(rc.get("h", 0))),
+            source="atspi",
+            value=val[:90],
+            focused=bool(item.get("focused", False)),
+            checked=item.get("checked"),
+            sensitive=sens,
+            editable=bool(item.get("editable", False)),
+            clickable=bool(item.get("clickable", True)),
+            score=float(item.get("score", 1.0)),
+            _atspi_ref=(bus, opath) if (bus and opath) else None,
+        ))
+    return out
+
+
 def collect_atspi_elements(
     active_window: dict[str, Any],
     *,
@@ -187,6 +252,15 @@ def collect_atspi_elements(
     budget_s: float = 1.0,
     redact_pii: bool = True,
 ) -> list[UIElement]:
+    rust_els = _collect_atspi_rust(
+        active_window,
+        max_elements=max_elements,
+        budget_s=budget_s,
+        redact_pii=redact_pii,
+    )
+    if rust_els is not None:
+        return rust_els
+
     try:
         import gi  # type: ignore
         gi.require_version("Atspi", "2.0")
@@ -434,7 +508,23 @@ def atspi_invoke_click(el: UIElement | None) -> tuple[bool, str]:
     without needing fragile pixel aim — ideal for weak models and HiDPI windows.
     Returns (False, reason) whenever pointer click fallback should be used instead.
     """
-    if el is None or el.source != "atspi" or el._atspi_node is None or el.sensitive:
+    if el is None or el.source != "atspi" or el.sensitive:
+        return False, "no direct AT-SPI node"
+    if el._atspi_ref is not None:
+        wp = waypilot_bin()
+        if wp:
+            bus, opath = el._atspi_ref
+            try:
+                r = subprocess.run(
+                    [wp, "atspi-click", "--bus", bus, "--path", opath],
+                    capture_output=True, text=True, timeout=2.0,
+                )
+                if r.returncode == 0:
+                    return True, f"{(r.stdout or 'AT-SPI(rust)').strip()} on {el.name} [{el.id}]"
+                return False, (r.stderr or r.stdout or "waypilot atspi-click failed").strip()
+            except Exception as e:
+                return False, f"waypilot atspi-click error: {e}"
+    if el._atspi_node is None:
         return False, "no direct AT-SPI node"
     node = el._atspi_node
     if not _atspi_node_safe(node):
@@ -475,11 +565,32 @@ def atspi_set_text(el: UIElement | None, text: str, *, focus: bool = False) -> t
         MUST clear/select-all before falling back to `wtype` to avoid double-typed text!
       - status == "noop": field untouched; caller can safely click + `wtype`.
     """
-    if el is None or el.source != "atspi" or el._atspi_node is None or not el.editable or el.sensitive:
+    if el is None or el.source != "atspi" or not el.editable or el.sensitive:
         return "noop", "not an AT-SPI editable field", False
-    if "\n" in (text or ""):
+    if "\n" in (text or "") or "\r" in (text or ""):
         return "noop", "multiline text uses focus-checked wtype", False
     clean = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text or "")
+    if el._atspi_ref is not None:
+        wp = waypilot_bin()
+        if wp:
+            bus, opath = el._atspi_ref
+            cmd = [wp, "atspi-set-text", "--bus", bus, "--path", opath, "--text", clean]
+            if focus:
+                cmd.append("--focus")
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=2.0)
+                if r.returncode == 0 and r.stdout.strip():
+                    d = json.loads(r.stdout)
+                    st = str(d.get("status", "noop"))
+                    if st not in ("ok", "mutated", "noop"):
+                        st = "noop"
+                    msg = str(d.get("msg", "AT-SPI(rust) set_text"))
+                    return st, f"{msg} in {el.name} [{el.id}]", bool(d.get("focused", False))
+            except Exception as e:
+                return "noop", f"waypilot atspi-set-text error: {e}", False
+            return "noop", "waypilot atspi-set-text failed", False
+    if el._atspi_node is None:
+        return "noop", "not an AT-SPI editable field", False
     node = el._atspi_node
     if not _atspi_node_safe(node):
         return "noop", "AT-SPI node stale or ineligible", False
@@ -532,6 +643,19 @@ def _blackout_sensitive_rects(image_path: str, origin: Rect, elements: list[UIEl
     sensitive = [e.rect for e in elements if e.sensitive]
     if not sensitive or not image_path or not pathlib.Path(image_path).is_file():
         return
+    wp = waypilot_bin()
+    if wp:
+        try:
+            cmd = [
+                wp, "blackout", image_path,
+                f"{origin.x},{origin.y},{origin.w},{origin.h}",
+                *[f"{r.x},{r.y},{r.w},{r.h}" for r in sensitive],
+            ]
+            r = subprocess.run(cmd, capture_output=True, timeout=2.5)
+            if r.returncode == 0:
+                return
+        except Exception:
+            pass
     try:
         from PIL import Image, ImageDraw  # type: ignore
         with Image.open(image_path) as im:
@@ -555,6 +679,15 @@ def _blackout_sensitive_rects(image_path: str, origin: Rect, elements: list[UIEl
 def compute_dhash(image_path: str) -> str:
     if not image_path or not pathlib.Path(image_path).is_file():
         return ""
+    wp = waypilot_bin()
+    if wp:
+        try:
+            r = subprocess.run([wp, "dhash", image_path], capture_output=True, text=True, timeout=2.0)
+            h = (r.stdout or "").strip().lower()
+            if r.returncode == 0 and len(h) == 16 and all(c in "0123456789abcdef" for c in h):
+                return h
+        except Exception:
+            pass
     try:
         from PIL import Image  # type: ignore
         with Image.open(image_path) as im:

@@ -37,7 +37,7 @@ docker run --rm \
       echo "FAIL: Custom obuntu-* packages found in dpkg!" >&2
       exit 1
     fi
-    echo "  [PASS] Zero custom obuntu-* packages in dpkg — only official Ubuntu packages + quickshell"
+    echo "  [PASS] Zero custom obuntu-* packages in dpkg — only official Ubuntu packages + quickshell & waypilot-core"
 
     echo "[4/10] Verifying GNOME & XFCE desktop bloat is completely excluded (keeping thunar/snapd/CUPS/browsers)..."
     for forbidden in gnome-shell gdm3 mutter ubuntu-desktop ubuntu-desktop-minimal xfce4-session xfwm4 xfdesktop4 xfce4-panel lightdm xubuntu-desktop xubuntu-core; do
@@ -52,13 +52,20 @@ docker run --rm \
     obuntu-monitor --json | jq -e ".memory.total_mb > 0 and .status" >/dev/null
     obuntu-mem status
 
-    echo "[5/10] Verifying compiled Quickshell binary & official Ubuntu Hyprland/Foot/Ghostty..."
+    echo "[5/10] Verifying compiled Quickshell + waypilot-core Rust binaries & official Ubuntu Hyprland/Foot/Ghostty..."
     command -v quickshell
     if ldd /usr/bin/quickshell | grep -q "not found"; then
       ldd /usr/bin/quickshell
       exit 1
     fi
     quickshell --version || true
+    command -v waypilot-core
+    if ldd /usr/bin/waypilot-core | grep -q "not found"; then
+      ldd /usr/bin/waypilot-core
+      exit 1
+    fi
+    waypilot-core --version
+    waypilot-core self-test
     command -v Hyprland
     command -v foot
     command -v ghostty
@@ -113,7 +120,8 @@ docker run --rm \
     obuntu-mcp --self-test
     obuntu-mcp --self-test --computer
     obuntu-computer self-test
-    obuntu-computer doctor --json | jq -e ".checks.atspi2_bindings == true and .checks.pillow_som == true and .checks.rapidfuzz == true and .checks.wtype == true and .checks.wlrctl == true and .checks.tesseract == true and .checks.secret_tool == true" >/dev/null
+    obuntu-computer doctor --json | jq -e ".checks.waypilot_core_rust == true and .checks.atspi2_bindings == true and .checks.pillow_som == true and .checks.rapidfuzz == true and .checks.wtype == true and .checks.wlrctl == true and .checks.tesseract == true and .checks.secret_tool == true" >/dev/null
+    obuntu-computer models --json | jq -e "(.models | length >= 14) and (.models | map(.id) | index(\"qwen3-vl-8b\") != null and index(\"gui-owl-1.5-8b\") != null and index(\"fara-7b\") != null and index(\"ui-tars-1.5-7b\") != null)" >/dev/null
     test -f /usr/share/obuntu/quickshell/ComputerOverlay.qml
     test -f /usr/share/obuntu/quickshell/AiHubOverlay.qml
     test ! -f /etc/udev/rules.d/61-obuntu-uinput.rules

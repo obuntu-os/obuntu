@@ -32,6 +32,7 @@ Usage:
   obuntu-computer macro {list|show <name>|record <name>|save-last <name>|play <name> [params...]|delete <name>}
   obuntu-computer annotate <x> <y> <w> <h> <label...> [--duration 4]
   obuntu-computer bench [targets...] [--apply] [--json]
+  obuntu-computer models [--pick] [--pull ID] [--serve ID] [--port 8080] [--json]
   obuntu-computer stop
   obuntu-computer doctor [--json]
   obuntu-computer self-test
@@ -57,7 +58,7 @@ for _lib in (
         sys.path.insert(0, str(_lib))
 
 import ai_providers as ap  # noqa: E402
-from computer import Rect, ScreenState, UIElement  # noqa: E402
+from computer import Rect, ScreenState, UIElement, waypilot_bin  # noqa: E402
 from computer.actuator import WaylandActuator  # noqa: E402
 from computer.agent import (  # noqa: E402
     build_step_schema,
@@ -88,6 +89,14 @@ from computer.macros import (  # noqa: E402
     save_macro,
     save_macro_from_last,
     slugify_macro_name,
+)
+from computer.models import (  # noqa: E402
+    build_model_catalog_report,
+    interactive_pick_model,
+    lookup_catalog_model,
+    print_catalog_table,
+    pull_and_route_ollama,
+    serve_hf_gui_model,
 )
 from computer.perception import (  # noqa: E402
     cleanup_state_files,
@@ -122,6 +131,7 @@ def cmd_doctor(as_json: bool = False) -> int:
     checks["tesseract"] = bool(shutil.which("tesseract"))
     checks["wl_clipboard"] = bool(shutil.which("wl-copy") and shutil.which("wl-paste"))
     checks["quickshell"] = bool(shutil.which("quickshell"))
+    checks["waypilot_core_rust"] = bool(waypilot_bin())
     checks["secret_tool"] = bool(shutil.which("secret-tool"))
     checks["busctl_a11y"] = bool(shutil.which("busctl"))
     checks["chromium_browser"] = bool(detect_chromium_browser())
@@ -179,7 +189,7 @@ def cmd_doctor(as_json: bool = False) -> int:
         tag = "[OK]" if v else "[--]"
         print(f"  {tag} {k}")
     if not chain:
-        print("\nNext step: Pull a local model (`ollama pull qwen3:8b && obuntu-ai setup-local`)")
+        print("\nNext step: Pick & pull an open-source computer-use model (`obuntu-computer models --pick`)")
         print("           or connect a subscription/API (`obuntu-ai connect`).")
     return 0
 
@@ -539,6 +549,24 @@ def cmd_self_test() -> int:
         r_bad = subprocess.run([esc_bin, "--bogus"], env=env_esc, capture_output=True, text=True, timeout=5)
         assert r_bad.returncode == 2
 
+    # 6g. Curated open-source Computer-Use model catalog (Ollama + HuggingFace GGUF) & Rust core
+    cat_rep = build_model_catalog_report()
+    assert len(cat_rep["models"]) >= 14
+    assert lookup_catalog_model("qwen3-vl-8b")["pull"] == "qwen3-vl:8b"
+    assert lookup_catalog_model("gui-owl-1.5-8b")["hf_repo"] == "mradermacher/GUI-Owl-1.5-8B-Instruct-GGUF"
+    assert lookup_catalog_model("fara-7b")["hf_repo"] == "bartowski/microsoft_Fara-7B-GGUF"
+    assert lookup_catalog_model("ui-tars-1.5-7b")["hf_repo"] == "mradermacher/UI-TARS-1.5-7B-GGUF"
+    ok_srv_dry, msg_srv_dry = serve_hf_gui_model("gui-owl-1.5-8b", port=8080, dry_run=True)
+    assert ok_srv_dry and "llama-server -hf mradermacher/GUI-Owl-1.5-8B-Instruct-GGUF:Q4_K_M" in msg_srv_dry
+    wp_bin = waypilot_bin()
+    if wp_bin:
+        r_wp = subprocess.run([wp_bin, "self-test"], capture_output=True, text=True, timeout=5)
+        assert r_wp.returncode == 0, f"waypilot-core self-test failed: {r_wp.stderr}"
+    ok_bad_tag, _ = pull_and_route_ollama("--insecure") if shutil.which("ollama") else (False, "")
+    assert not ok_bad_tag, "Must reject leading-dash Ollama tag"
+    ok_bad_hf, _ = serve_hf_gui_model("-h/evil", dry_run=True)
+    assert not ok_bad_hf, "Must reject leading-dash HF repo"
+
     # 7. End-to-end dry-run mock agent loop (2 steps -> done) + 3-streak unchanged auto-pause
     turns = iter([
         ('{"action":"click","element_id":"e2","say":"Clicking New pull request"}', "mock:local-8b"),
@@ -676,6 +704,14 @@ def main() -> int:
     p_bench.add_argument("--apply", action="store_true", help="Save highest-scoring model (>=60) as routes.computer")
     p_bench.add_argument("--json", action="store_true")
 
+    p_mods = sub.add_parser("models", help="Browse, pull, or serve curated open-source computer-use models (Ollama & HuggingFace GGUF)")
+    p_mods.add_argument("--pick", action="store_true", help="Interactive hardware-matched model picker")
+    p_mods.add_argument("--pull", default="", help="Pull an Ollama model by catalog ID or tag & auto-configure routes")
+    p_mods.add_argument("--serve", default="", help="Serve a verified HuggingFace GUI-agent GGUF (+ mmproj) via loopback llama-server")
+    p_mods.add_argument("--port", type=int, default=8080, help="Loopback port for --serve (default: 8080)")
+    p_mods.add_argument("--no-route", action="store_true", help="Do not update computer/grounder routes after --pull")
+    p_mods.add_argument("--json", action="store_true")
+
     sub.add_parser("stop", help="Immediately abort any active computer-control session & clear HUD")
     sub.add_parser("_esc", help=argparse.SUPPRESS)
 
@@ -700,6 +736,24 @@ def main() -> int:
         return 0
     if cmd == "voice":
         return cmd_voice(args)
+    if cmd == "models":
+        cfg = ap.load_policy()
+        if args.pull:
+            ok, msg = pull_and_route_ollama(args.pull, set_route=(not args.no_route))
+            print(msg)
+            return 0 if ok else 1
+        if args.serve:
+            ok, msg = serve_hf_gui_model(args.serve, port=args.port)
+            print(msg)
+            return 0 if ok else 1
+        if args.pick:
+            return interactive_pick_model(cfg)
+        rep = build_model_catalog_report(cfg)
+        if args.json:
+            print(json.dumps(rep, indent=2))
+        else:
+            print_catalog_table(rep)
+        return 0
     if cmd == "bench":
         cfg = ap.load_policy()
         if not args.json:

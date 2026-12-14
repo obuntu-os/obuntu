@@ -15,6 +15,15 @@ case "$mode" in
   *) echo "Usage: obuntu-computer-esc [--stop]" >&2; exit 2 ;;
 esac
 
+# Native zero-unsafe Rust fast path (~1ms, flock-serialized) with guaranteed bash fallback
+if [[ -f /usr/bin/waypilot-core && -x /usr/bin/waypilot-core ]]; then
+  if [[ "$mode" == "--stop" ]]; then
+    /usr/bin/waypilot-core esc --stop && exit 0
+  else
+    /usr/bin/waypilot-core esc && exit 0
+  fi
+fi
+
 base="${XDG_RUNTIME_DIR:-}"
 if [[ -n "$base" && -d "$base" ]]; then
   dir="${base}/obuntu/computer"

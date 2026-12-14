@@ -11,7 +11,16 @@ from __future__ import annotations
 import dataclasses
 import os
 import pathlib
+import shutil
 from typing import Any
+
+
+def waypilot_bin() -> str | None:
+    """Returns path to the native zero-unsafe Rust `waypilot-core` helper when installed."""
+    p = "/usr/bin/waypilot-core"
+    if os.path.isfile(p) and os.access(p, os.X_OK):
+        return p
+    return shutil.which("waypilot-core")
 
 
 def get_runtime_dir() -> pathlib.Path:
@@ -89,6 +98,7 @@ class UIElement:
     clickable: bool = True
     score: float = 0.0
     _atspi_node: Any = dataclasses.field(default=None, repr=False, compare=False)
+    _atspi_ref: tuple[str, str] | None = dataclasses.field(default=None, repr=False, compare=False)
     _cdp_meta: dict[str, Any] | None = dataclasses.field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:

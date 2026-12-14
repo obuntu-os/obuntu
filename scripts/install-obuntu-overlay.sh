@@ -44,7 +44,7 @@ Pin: release *
 Pin-Priority: -1
 EOF
 
-echo "[obuntu 2/7] Configuring GPG-signed Obuntu APT repo (quickshell only) + official Ubuntu universe..."
+echo "[obuntu 2/7] Configuring GPG-signed Obuntu APT repo (quickshell + waypilot-core) + official Ubuntu universe..."
 mkdir -p /etc/apt/keyrings /etc/obuntu /var/lib/obuntu /var/log/obuntu /run/obuntu
 
 if [[ -n "${LOCAL_REPO}" && -d "${LOCAL_REPO}" ]]; then
@@ -95,7 +95,7 @@ apt-get install -y --no-install-recommends \
   hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent \
   xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland \
   greetd tuigreet \
-  quickshell waybar mako-notifier fuzzel \
+  quickshell waypilot-core waybar mako-notifier fuzzel \
   foot ghostty neovim \
   bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq \
   grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg \
@@ -201,4 +201,4 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
 fi
 
 grep -q '^ID=ubuntu' /etc/os-release
-echo "[obuntu] Complete! Official Ubuntu 26.04.1 LTS preserved — zero GNOME, zero custom distro packages in dpkg (only quickshell)."
+echo "[obuntu] Complete! Official Ubuntu 26.04.1 LTS preserved — zero GNOME, zero custom distro packages in dpkg (only quickshell & waypilot-core)."

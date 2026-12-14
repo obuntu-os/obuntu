@@ -769,6 +769,18 @@ def inspect_all_providers(cfg: dict[str, Any] | None = None, *, local_only: bool
 # Smart Model Resolution & Task Routing ("Best Model for the Job")
 # ---------------------------------------------------------------------------
 
+VISION_MODEL_HINTS = (
+    "gui-owl", "ui-tars", "fara", "mai-ui", "holo2", "qwen3-vl", "qwen2.5vl",
+    "qwen2-vl", "gemma3", "gemma4", "llama3.2-vision", "minicpm-v",
+    "pixtral", "llava", "moondream", "vision", "vl",
+)
+
+
+def is_vision_model_name(name: str) -> bool:
+    low = (name or "").lower()
+    return any(hint in low for hint in VISION_MODEL_HINTS)
+
+
 def resolve_ollama_model(cfg: dict[str, Any], explicit: str | None = None, require_vision: bool = False, prefer_computer: bool = False) -> str | None:
     installed = ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"))
     names = [m["name"] for m in installed]
@@ -779,8 +791,7 @@ def resolve_ollama_model(cfg: dict[str, Any], explicit: str | None = None, requi
         pol_v = cfg.get("vision_model", "auto")
         if pol_v and pol_v != "auto" and (not names or pol_v in names):
             return pol_v
-        vision_hints = ("ui-tars", "qwen2.5vl", "qwen3-vl", "qwen2-vl", "gemma3", "gemma4", "llama3.2-vision", "minicpm-v", "pixtral", "llava", "moondream", "vision", "vl")
-        for hint in vision_hints:
+        for hint in VISION_MODEL_HINTS:
             for n in names:
                 if hint in n.lower():
                     return n

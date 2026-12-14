@@ -23,7 +23,7 @@ import subprocess
 import time
 from typing import Any
 
-from . import UIElement
+from . import UIElement, waypilot_bin
 from .browser_cdp import cdp_click_element, cdp_fill_element
 from .hypr_ipc import cursor_pos, hypr_dispatch, hypr_request
 from .perception import atspi_invoke_click, atspi_set_text
@@ -126,11 +126,13 @@ class WaylandActuator:
         return self._clamp_point(x, y, rects)
 
     def _check_human_takeover(self, expected_x: int, expected_y: int, label: str) -> bool:
-        """Detects physical user mouse movement even mid-glide or mid-drag (never masks takeover!)."""
-        if self.monitor is None or not self.monitor.enable_mouse_takeover:
+        """Detects abort or physical user mouse movement even mid-glide or mid-drag."""
+        if self.monitor is None:
             return False
         if self.monitor.aborted:
             return True
+        if not self.monitor.enable_mouse_takeover:
+            return False
         cur = cursor_pos()
         if cur is not None:
             dist = ((cur[0] - expected_x) ** 2 + (cur[1] - expected_y) ** 2) ** 0.5
@@ -238,6 +240,29 @@ class WaylandActuator:
         except Exception:
             pass
 
+        if self.monitor and self.monitor.aborted:
+            return False, "aborted during click"
+
+        wp = waypilot_bin()
+        if wp:
+            try:
+                r = subprocess.run(
+                    [wp, "pointer", "click", "--button", btn, "--count", str(clicks)],
+                    capture_output=True, text=True, timeout=2.5,
+                )
+                if r.returncode == 0:
+                    return True, f"clicked ({x}, {y}) [{kind_s}]"
+                err = (r.stderr or r.stdout).strip()
+                if "aborted" in err.lower():
+                    if self.monitor:
+                        self.monitor.trigger_abort(err)
+                    return False, err
+            except Exception:
+                pass
+
+        if self.monitor and self.monitor.aborted:
+            return False, "aborted during click"
+
         if not shutil.which("wlrctl"):
             return False, "wlrctl not installed and Wayland virtual pointer unavailable"
 
@@ -281,6 +306,46 @@ class WaylandActuator:
             return False, "active window changed after cursor move — aborted safely"
 
         btn = button if button in ("left", "right", "middle") else "left"
+
+        # Prefer zero-unsafe native Rust drag with Drop-guaranteed release & live takeover polling
+        wp = waypilot_bin()
+        if wp:
+            if self.monitor and self.monitor.aborted:
+                return False, "aborted before drag"
+            dur_ms = int(max(80, min(2000, round(float(duration_s) * 1000))))
+            cmd = [
+                wp, "pointer", "drag",
+                "--from", f"{sx},{sy}",
+                "--to", f"{ex},{ey}",
+                "--extent", f"{gx0},{gy0},{gw},{gh}",
+                "--button", btn,
+                "--duration-ms", str(dur_ms),
+            ]
+            if self.monitor and self.monitor.enable_mouse_takeover:
+                cmd.extend(["--watch-takeover", "--threshold-px", str(max(self.monitor.threshold_px, 16.0))])
+            if self.monitor:
+                self.monitor.suspend_mouse_takeover(True)
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=max(3.5, float(duration_s) + 2.5))
+            except Exception:
+                r = None
+            finally:
+                if self.monitor:
+                    self.monitor.suspend_mouse_takeover(False)
+            if self.monitor and self.monitor.aborted:
+                return False, self.monitor.reason or "aborted during drag (mouse button safely released)"
+            if r is not None:
+                if r.returncode == 0:
+                    return True, f"dragged ({sx}, {sy}) -> ({ex}, {ey}) [{btn}]"
+                err = (r.stderr or r.stdout).strip()
+                if "takeover" in err.lower() or "aborted" in err.lower():
+                    if self.monitor:
+                        self.monitor.trigger_abort(err)
+                    return False, err
+
+        if self.monitor and self.monitor.aborted:
+            return False, "aborted during drag"
+
         steps = max(10, min(32, int(max(abs(ex - sx), abs(ey - sy)) // 25) + 10))
         step_sleep = max(0.008, min(0.04, float(duration_s) / steps))
 
@@ -431,6 +496,20 @@ class WaylandActuator:
                     return True, f"scrolled {direction} ({amount})"
         except Exception:
             pass
+
+        wp = waypilot_bin()
+        if wp:
+            try:
+                dy = -amount if direction == "up" else (amount if direction == "down" else 0)
+                dx = -amount if direction == "left" else (amount if direction == "right" else 0)
+                r = subprocess.run(
+                    [wp, "pointer", "scroll", "--dy", str(dy), "--dx", str(dx)],
+                    capture_output=True, text=True, timeout=2.5,
+                )
+                if r.returncode == 0:
+                    return True, f"scrolled {direction} ({amount})"
+            except Exception:
+                pass
 
         if shutil.which("wlrctl"):
             # wlrctl pointer scroll <dy> <dx> (positive dy=down, positive dx=right)

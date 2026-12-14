@@ -740,18 +740,22 @@ def cmd_discover(as_json: bool = False):
         print("Offline or catalog unreachable — pull any Ollama or HuggingFace GGUF model directly:")
         print("  ollama pull <any-model>  or  ollama run hf.co/<org>/<repo-gguf>")
 
-    print("\nGreat local picks for Obuntu Computer Control (semantic AT-SPI/OCR works even WITHOUT vision!):")
+    print("\nCurated Open-Source Computer-Use & GUI-Grounding Picks (AT-SPI2 + CDP + OCR + Vision):")
     if hw["sweet_spot_b"] >= 14:
-        print("  Planner:  qwen3:14b or qwen2.5:14b   | Vision grounder: qwen2.5vl:7b or gemma3:12b")
+        print("  Ollama 1-click:  qwen3-vl:30b (30B-A3B MoE fast) / qwen3-vl:8b / qwen3:14b")
+        print("  HF GUI GGUF:     GUI-Owl-1.5-32B / GUI-Owl-1.5-8B / Fara-7B / UI-TARS-1.5-7B")
     elif hw["sweet_spot_b"] >= 7:
-        print("  Planner:  qwen3:8b or qwen2.5:7b     | Vision grounder: qwen2.5vl:3b or gemma3:4b")
+        print("  Ollama 1-click:  qwen3-vl:8b (best all-round) / qwen3:8b / qwen2.5vl:7b")
+        print("  HF GUI GGUF:     GUI-Owl-1.5-8B / Microsoft Fara-7B / UI-TARS-1.5-7B / MAI-UI-8B")
     else:
-        print("  Planner:  qwen3:4b or qwen2.5:3b     | Vision grounder: moondream or gemma3:4b")
+        print("  Ollama 1-click:  qwen3-vl:4b / qwen3-vl:2b / qwen3:4b (text-only AT-SPI planner)")
+        print("  HF GUI GGUF:     GUI-Owl-1.5-4B (Qwen3-VL backbone, 4–6 GB VRAM)")
 
     print("\nNext steps:")
-    print("  1. Pull ANY model:            ollama pull <model>")
-    print("  2. Benchmark on this PC:      obuntu-ai benchmark")
-    print("  3. Tune for system + pilot:   obuntu-ai setup-local")
+    print("  1. Interactive GUI model picker:  obuntu-computer models --pick")
+    print("  2. Pull ANY Ollama model:         ollama pull <model>")
+    print("  3. Benchmark on this PC:          obuntu-ai benchmark  |  obuntu-computer bench --apply")
+    print("  4. Tune for system + pilot:       obuntu-ai setup-local")
 
 
 def cmd_benchmark(models: list[str], cfg: dict):
@@ -893,16 +897,19 @@ def cmd_setup_local(cfg: dict):
     installed = [m["name"] for m in ap.ollama_list_models(cfg["ollama_url"]) if "embed" not in m["name"].lower()]
     if not installed:
         print("\nNo local Ollama models installed yet.")
-        if hw["sweet_spot_b"] >= 14:
-            rec, vis = "qwen3:14b", "qwen2.5vl:7b"
+        if hw["sweet_spot_b"] >= 20:
+            rec, vis = "qwen3-vl:30b", "qwen3-vl:8b"
+        elif hw["sweet_spot_b"] >= 14:
+            rec, vis = "qwen3:14b", "qwen3-vl:8b"
         elif hw["sweet_spot_b"] >= 7:
-            rec, vis = "qwen3:8b", "qwen2.5vl:3b"
+            rec, vis = "qwen3-vl:8b", "qwen3-vl:4b"
         else:
-            rec, vis = "qwen3:4b", "moondream"
-        print(f"Recommended for this hardware:")
-        print(f"  1. Fast text/computer-use model:  ollama pull {rec}")
-        print(f"  2. Optional visual grounder:      ollama pull {vis}")
-        print(f"Then re-run: obuntu-ai setup-local")
+            rec, vis = "qwen3:4b", "qwen3-vl:2b"
+        print("Recommended for this hardware:")
+        print(f"  1. 1-click computer-use picker:   obuntu-computer models --pick")
+        print(f"  2. Fast planner / vision model:   ollama pull {rec}")
+        print(f"  3. Lightweight vision grounder:   ollama pull {vis}")
+        print("Then re-run: obuntu-ai setup-local")
         return
 
     base = ap.resolve_ollama_model(cfg)
@@ -920,7 +927,7 @@ def cmd_setup_local(cfg: dict):
         print(f"Routed local vision grounder -> ollama:{vis}")
     else:
         print("\nNote: No local vision model installed (optional — semantic AT-SPI + OCR works without one!).")
-        print("For icon/canvas-heavy apps, optionally pull a small local grounder: ollama pull qwen2.5vl:3b")
+        print("For icon/canvas-heavy apps, pick a local open-source GUI model: obuntu-computer models --pick")
 
 
 # ---------------------------------------------------------------------------
