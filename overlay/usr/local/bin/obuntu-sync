@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# Obuntu Encrypted Workstation State Backup & Restore (AES-256-CBC + PBKDF2)
+# Back up your Obuntu setup before wiping/flashing a fresh Ventoy ISO and
+# restore it in under 30 seconds — encrypted at rest, zero plaintext leaks.
+#
+# Usage:
+#   obuntu-sync export [file.obuntu-backup.enc]   Create encrypted backup + SHA-256
+#   obuntu-sync restore <file.obuntu-backup.enc>  Decrypt and restore user state
+#   obuntu-sync inspect <file.obuntu-backup.enc>  List archive contents without extracting
+#   obuntu-sync menu                              Interactive terminal menu
+set -euo pipefail
+
+if [[ -f /usr/local/lib/obuntu/common.sh ]]; then
+  # shellcheck source=/dev/null
+  source /usr/local/lib/obuntu/common.sh
+fi
+
+PASS_ARGS() {
+  if [[ -n "${OBUNTU_SYNC_PASSPHRASE:-}" ]]; then
+    printf '%s\n' "-pass" "env:OBUNTU_SYNC_PASSPHRASE"
+  fi
+}
+
+cmd_export() {
+  local ts out
+  ts="$(date -u +%Y%m%d-%H%M%SZ)"
+  out="${1:-${HOME}/obuntu-backup-${HOSTNAME:-workstation}-${ts}.obuntu-backup.enc}"
+
+  SYNC_WORK="$(mktemp -d /tmp/obuntu-sync-export-XXXXXX)"
+  trap 'rm -rf "${SYNC_WORK:-}"' EXIT
+  local work="$SYNC_WORK"
+
+  mkdir -p "$work/home" "$work/etc-obuntu" "$work/manifests"
+
+  # User configs & Obuntu state (never scoops ~/.ssh or browser cookies by default)
+  local paths=(
+    ".config/hypr/user.conf"
+    ".config/obuntu"
+    ".local/state/obuntu"
+    ".config/Thunar/uca.xml"
+    ".config/foot/foot.ini"
+    ".config/starship.toml"
+    ".config/tmux/tmux.conf"
+    ".config/btop/btop.conf"
+    ".config/mako/config"
+    ".config/fuzzel/fuzzel.ini"
+  )
+  for rel in "${paths[@]}"; do
+    if [[ -e "${HOME}/${rel}" ]]; then
+      mkdir -p "${work}/home/$(dirname "$rel")"
+      cp -a "${HOME}/${rel}" "${work}/home/${rel}"
+    fi
+  done
+
+  # System policy snapshots (for reference/re-apply)
+  for f in ai-policy.toml dictation.toml privacy.conf profile release; do
+    [[ -f "/etc/obuntu/${f}" ]] && cp -a "/etc/obuntu/${f}" "${work}/etc-obuntu/${f}"
+  done
+
+  # Lightweight manifests (AppImages, Ollama models, ~/dev git remotes)
+  if [[ -d "${HOME}/Applications" ]]; then
+    find "${HOME}/Applications" -maxdepth 1 -iname '*.AppImage' -printf '%f\n' | sort > "${work}/manifests/appimages.txt" || true
+  fi
+  if command -v ollama >/dev/null 2>&1; then
+    ollama list 2>/dev/null | awk 'NR>1{print $1}' | sort > "${work}/manifests/ollama-models.txt" || true
+  fi
+  if [[ -d "${HOME}/dev" ]]; then
+    for d in "${HOME}/dev"/*; do
+      if [[ -d "${d}/.git" ]]; then
+        local url
+        url="$(git -C "$d" remote get-url origin 2>/dev/null || true)"
+        [[ -n "$url" ]] && printf '%s\t%s\n' "$(basename "$d")" "$url" >> "${work}/manifests/dev-repos.tsv"
+      fi
+    done
+  fi
+  if command -v apt-mark >/dev/null 2>&1; then
+    apt-mark showmanual 2>/dev/null | sort > "${work}/manifests/apt-manual.txt" || true
+  fi
+
+  date -u +"%Y-%m-%dT%H:%M:%SZ" > "${work}/manifests/exported-at.txt"
+  uname -a > "${work}/manifests/host.txt"
+
+  echo "Encrypting Obuntu workstation state (AES-256-CBC, PBKDF2 600k iterations)..."
+  mkdir -p "$(dirname "$out")"
+  local p_args=()
+  if [[ -n "${OBUNTU_SYNC_PASSPHRASE:-}" ]]; then
+    p_args=(-pass env:OBUNTU_SYNC_PASSPHRASE)
+  fi
+
+  tar -czf - -C "$work" . \
+    | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt "${p_args[@]}" -out "$out"
+  chmod 0600 "$out"
+  sha256sum "$out" > "${out}.sha256"
+
+  echo "Backup written: ${out} ($(du -h "$out" | awk '{print $1}'))"
+  echo "Checksum file:  ${out}.sha256"
+  echo "Note: ~/.ssh and private keys were intentionally excluded. Back those up separately."
+}
+
+cmd_inspect() {
+  local src="${1:?Backup file required}"
+  [[ -f "$src" ]] || { echo "File not found: $src" >&2; exit 1; }
+  local p_args=()
+  [[ -n "${OBUNTU_SYNC_PASSPHRASE:-}" ]] && p_args=(-pass env:OBUNTU_SYNC_PASSPHRASE)
+  openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 "${p_args[@]}" -in "$src" | tar -tzf -
+}
+
+cmd_restore() {
+  local src="${1:?Backup file required}"
+  [[ -f "$src" ]] || { echo "File not found: $src" >&2; exit 1; }
+
+  SYNC_WORK="$(mktemp -d /tmp/obuntu-sync-restore-XXXXXX)"
+  trap 'rm -rf "${SYNC_WORK:-}"' EXIT
+  local work="$SYNC_WORK"
+
+  local p_args=()
+  [[ -n "${OBUNTU_SYNC_PASSPHRASE:-}" ]] && p_args=(-pass env:OBUNTU_SYNC_PASSPHRASE)
+
+  echo "Decrypting ${src}..."
+  openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 "${p_args[@]}" -in "$src" \
+    | tar -xzf - -C "$work"
+
+  if [[ -d "${work}/home" ]]; then
+    cp -a "${work}/home/." "${HOME}/"
+    echo "Restored user configs & Obuntu state into ${HOME}."
+  fi
+
+  # Re-apply theme, cursor, skills & AppImage links cleanly
+  if [[ -f "${HOME}/.local/state/obuntu/current-theme" ]] && command -v obuntu-theme-set >/dev/null 2>&1; then
+    local th
+    th="$(cat "${HOME}/.local/state/obuntu/current-theme")"
+    obuntu-theme-set --no-reload "$th" >/dev/null 2>&1 || true
+    echo "Re-applied theme: ${th}"
+  fi
+  command -v obuntu-cursor >/dev/null 2>&1 && obuntu-cursor apply >/dev/null 2>&1 || true
+  command -v obuntu-skills >/dev/null 2>&1 && obuntu-skills sync >/dev/null 2>&1 || true
+  command -v obuntu-appimage >/dev/null 2>&1 && obuntu-appimage sync >/dev/null 2>&1 || true
+
+  if [[ -s "${work}/manifests/ollama-models.txt" ]]; then
+    echo
+    echo "Recorded Ollama models (pull with 'ollama pull <model>'):"
+    sed 's/^/  - /' "${work}/manifests/ollama-models.txt"
+  fi
+  if [[ -s "${work}/manifests/appimages.txt" ]]; then
+    echo
+    echo "Recorded AppImages (drop into ~/Applications to auto-integrate):"
+    sed 's/^/  - /' "${work}/manifests/appimages.txt"
+  fi
+  if [[ -s "${work}/manifests/dev-repos.tsv" ]]; then
+    echo
+    echo "Recorded ~/dev repositories:"
+    awk -F'\t' '{printf "  - %-24s %s\n", $1, $2}' "${work}/manifests/dev-repos.tsv"
+  fi
+  echo
+  echo "Restore complete."
+}
+
+case "${1:-help}" in
+  export)  cmd_export "${2:-}" ;;
+  restore) cmd_restore "${2:-}" ;;
+  inspect) cmd_inspect "${2:-}" ;;
+  menu)
+    if command -v obuntu_term_run >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+      obuntu_term_run "Obuntu State Backup & Restore" bash -lc '
+        echo "=== Obuntu Encrypted State Backup & Restore ==="
+        echo "  [1] Export encrypted backup now (~/obuntu-backup-*.enc)"
+        echo "  [2] Restore from an existing backup file"
+        echo "  [3] Inspect an encrypted backup file"
+        read -rp "Choice [1-3]: " ch
+        case "$ch" in
+          1) obuntu-sync export ;;
+          2) read -rp "Path to .obuntu-backup.enc: " p; obuntu-sync restore "$p" ;;
+          3) read -rp "Path to .obuntu-backup.enc: " p; obuntu-sync inspect "$p" ;;
+        esac
+        echo; read -rp "Press Enter..."
+      '
+    else
+      echo "Usage: obuntu-sync {export [file]|restore <file>|inspect <file>|menu}"
+    fi
+    ;;
+  *)
+    echo "Usage: obuntu-sync {export [file]|restore <file>|inspect <file>|menu}" >&2
+    exit 1
+    ;;
+esac

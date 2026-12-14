@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""
+Obuntu Instant Project Switcher (Super+P)
+Scans ~/dev, ~/Projects, ~/code, and ~/src for git repositories, shows live
+branch + dirty state + detected stack, and jumps straight into a persistent
+named tmux session in Foot/Ghostty (or launches your editor).
+"""
+import argparse
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+HOME = pathlib.Path.home()
+CFG_DIRS = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config"))) / "obuntu/project-dirs.conf"
+
+
+def scan_roots() -> list[pathlib.Path]:
+    roots = []
+    if CFG_DIRS.is_file():
+        for ln in CFG_DIRS.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = ln.strip()
+            if s and not s.startswith("#"):
+                p = pathlib.Path(s).expanduser()
+                if p.is_dir():
+                    roots.append(p)
+    if not roots:
+        for name in ("dev", "Projects", "code", "src"):
+            p = HOME / name
+            if p.is_dir():
+                roots.append(p)
+    return roots
+
+
+def detect_stack(repo: pathlib.Path) -> str:
+    tags = []
+    if (repo / "artisan").is_file() and (repo / "composer.json").is_file():
+        tags.append("Laravel")
+    elif (repo / "composer.json").is_file():
+        tags.append("PHP")
+    if (repo / "package.json").is_file():
+        tags.append("Node")
+    if (repo / "Cargo.toml").is_file():
+        tags.append("Rust")
+    if (repo / "go.mod").is_file():
+        tags.append("Go")
+    if (repo / "pyproject.toml").is_file() or (repo / "requirements.txt").is_file():
+        tags.append("Python")
+    if (repo / "Dockerfile").is_file() or (repo / "compose.yaml").is_file() or (repo / "docker-compose.yml").is_file():
+        tags.append("Container")
+    return "/".join(tags[:2]) if tags else "Git"
+
+
+def git_info(repo: pathlib.Path) -> tuple[str, bool]:
+    br = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"],
+        capture_output=True, text=True, timeout=2,
+    )
+    branch = br.stdout.strip() if br.returncode == 0 else "detached"
+    st = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain"],
+        capture_output=True, text=True, timeout=2,
+    )
+    dirty = bool(st.stdout.strip()) if st.returncode == 0 else False
+    return branch, dirty
+
+
+def discover_repos() -> list[dict]:
+    seen = set()
+    repos = []
+    for root in scan_roots():
+        candidates = []
+        if (root / ".git").exists():
+            candidates.append(root)
+        for child in sorted(root.iterdir()):
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            if (child / ".git").exists():
+                candidates.append(child)
+            else:
+                # 1 nested level (e.g. ~/dev/org/repo)
+                try:
+                    for sub in sorted(child.iterdir()):
+                        if sub.is_dir() and not sub.name.startswith(".") and (sub / ".git").exists():
+                            candidates.append(sub)
+                except PermissionError:
+                    pass
+        for repo in candidates:
+            rp = str(repo.resolve())
+            if rp in seen:
+                continue
+            seen.add(rp)
+            try:
+                branch, dirty = git_info(repo)
+            except Exception:
+                branch, dirty = "?", False
+            repos.append({
+                "name": repo.name,
+                "path": rp,
+                "rel": str(repo).replace(str(HOME), "~", 1),
+                "branch": branch,
+                "dirty": dirty,
+                "stack": detect_stack(repo),
+            })
+    repos.sort(key=lambda r: (not r["dirty"], r["name"].lower()))
+    return repos
+
+
+def open_repo(repo: dict, mode: str = "tmux"):
+    path = repo["path"]
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", repo["name"]).strip("-").lower() or "proj"
+
+    if mode == "editor":
+        for ed in ("code", "zed", "cursor"):
+            if shutil.which(ed):
+                subprocess.Popen([ed, path], start_new_session=True)
+                return
+
+    term_cmd = []
+    if shutil.which("footclient"):
+        term_cmd = ["footclient", "-D", path]
+    elif shutil.which("foot"):
+        term_cmd = ["foot", "-D", path]
+    elif shutil.which("ghostty"):
+        term_cmd = ["ghostty", f"--working-directory={path}"]
+
+    if shutil.which("tmux"):
+        inner = ["tmux", "new-session", "-A", "-s", slug, "-c", path]
+    else:
+        inner = [os.environ.get("SHELL", "/bin/bash")]
+
+    if os.environ.get("WAYLAND_DISPLAY") and term_cmd:
+        subprocess.Popen([*term_cmd, "-e", *inner], start_new_session=True)
+    else:
+        os.chdir(path)
+        os.execvp(inner[0], inner)
+
+
+def pick_repo(repos: list[dict]) -> dict | None:
+    if not repos:
+        print("No git repositories found under ~/dev, ~/Projects, ~/code, or ~/src.")
+        return None
+    lines = []
+    for r in repos:
+        mark = "*" if r["dirty"] else " "
+        lines.append(f"{r['name']:<24} [{r['branch']}{mark}]  ({r['stack']})  {r['rel']}")
+    payload = "\n".join(lines) + "\n"
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("fuzzel"):
+        cmd = ["fuzzel", "--dmenu", "--prompt=Project ❯ ", "--width=72", f"--lines={min(len(lines), 16)}"]
+    elif shutil.which("fzf"):
+        cmd = ["fzf", "--prompt=Project > ", "--height=60%", "--reverse"]
+    else:
+        for i, ln in enumerate(lines, 1):
+            print(f"  {i}) {ln}")
+        ans = input("Pick project [1]: ").strip() or "1"
+        return repos[int(ans) - 1]
+    res = subprocess.run(cmd, input=payload, text=True, capture_output=True)
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+    picked = res.stdout.strip()
+    for ln, r in zip(lines, repos):
+        if ln == picked:
+            return r
+    return None
+
+
+def main():
+    p = argparse.ArgumentParser(prog="obuntu-project", description="Instant repository switcher (Super+P)")
+    p.add_argument("cmd", nargs="?", default="pick", choices=["pick", "list"])
+    p.add_argument("--editor", action="store_true", help="Open in GUI code editor instead of terminal+tmux")
+    args = p.parse_args()
+
+    repos = discover_repos()
+    if args.cmd == "list":
+        for r in repos:
+            mark = "*" if r["dirty"] else " "
+            print(f"  {r['name']:<24} {r['branch'] + mark:<18} {r['stack']:<14} {r['rel']}")
+        return
+
+    chosen = pick_repo(repos)
+    if chosen:
+        open_repo(chosen, mode="editor" if args.editor else "tmux")
+
+
+if __name__ == "__main__":
+    main()

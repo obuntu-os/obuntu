@@ -83,11 +83,13 @@ def cmd_install():
         print(f"Trivy is already installed: {shutil.which('trivy')}")
         subprocess.run(["trivy", "--version"], check=False)
         return
-    print("=== Installing Aqua Security Trivy from Official GPG-Signed APT Repo ===")
+    print("=== Installing Aqua Security Trivy from Official Pinned GPG-Signed APT Repo ===")
     script = (
         "set -euo pipefail\n"
-        "curl -fsSL https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | tee /usr/share/keyrings/trivy.gpg >/dev/null\n"
-        "chmod 0644 /usr/share/keyrings/trivy.gpg\n"
+        "/usr/local/lib/obuntu/verify-gpg-key.sh "
+        "'https://aquasecurity.github.io/trivy-repo/deb/public.key' "
+        "'/usr/share/keyrings/trivy.gpg' "
+        "'825AD9036F7C850E6A6FED4935B8ACA44FD9CA9F' --dearmor\n"
         "echo 'deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main' > /etc/apt/sources.list.d/trivy.list\n"
         "apt-get update -qq\n"
         "apt-get install -y --no-install-recommends trivy\n"

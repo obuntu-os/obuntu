@@ -266,10 +266,12 @@ fi
 echo "[obuntu-customize] Installing selected official Ubuntu packages..."
 apt-get install -y --no-install-recommends "${PKGS[@]}"
 
-# Ensure at least one native Wayland browser is available if DESKTOP=1 and none installed yet
+# Ensure at least one native Wayland browser is available if DESKTOP=1 and none installed yet (pinned GPG fingerprint)
 if [[ "$OPT_DESKTOP" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1 && ! command -v firefox >/dev/null 2>&1 && ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
-  if curl -fsSL --connect-timeout 8 https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg \
-       -o /usr/share/keyrings/brave-browser-archive-keyring.gpg 2>/dev/null; then
+  if bash "${OVERLAY_SRC}/usr/local/lib/obuntu/verify-gpg-key.sh" \
+       "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" \
+       "/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
+       "DBF1A116C220B8C7164F98230686B78420038257" 2>/dev/null; then
     echo 'deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main' \
       > /etc/apt/sources.list.d/brave-browser-release.list
     apt-get update -qq && apt-get install -y --no-install-recommends brave-browser || true

@@ -152,6 +152,7 @@
         {"id": "def_power",   "icon": "󰁹", "label": "Power & Performance Modes",             "submenu": "setup.performance"},
         {"id": "def_cursor",  "icon": "󰇀", "label": "Cursor Theme & Size",                   "action": "obuntu-cursor menu"},
         {"id": "def_awake",   "icon": "󰅶", "label": "Keep-Awake Apps (AC / Lid)",            "action": "obuntu-awake menu"},
+        {"id": "def_sync",    "icon": "󰆓", "label": "Encrypted State Backup & Restore",      "action": "obuntu-sync menu"},
         {"id": "def_audio",   "icon": "󰕾", "label": "Audio Output & Input",                  "action": "obuntu-setup audio"},
         {"id": "def_bt",      "icon": "󰂯", "label": "Bluetooth",                             "action": "obuntu-setup bluetooth"},
         {"id": "def_disp",    "icon": "󰍹", "label": "Displays",                              "action": "obuntu-setup display"}
@@ -206,6 +207,7 @@
         {"id": "priv_net",    "icon": "󰖩", "label": "Toggle Ubuntu Connectivity Probe",      "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-privacy toggle network; echo; read -rp \"Press Enter...\"'"},
         {"id": "priv_brw",    "icon": "󰖟", "label": "Toggle Browser Telemetry Policies",     "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-privacy toggle browsers; echo; read -rp \"Press Enter...\"'"},
         {"id": "priv_cli",    "icon": "󰆍", "label": "Toggle CLI / SDK / AI Tool Opt-Outs",   "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-privacy toggle cli; echo; read -rp \"Press Enter...\"'"},
+        {"id": "priv_redact", "icon": "󰅌", "label": "Redact Secrets & PII in Clipboard",     "action": "obuntu-clipboard redact"},
         {"id": "priv_ai",     "icon": "✦", "label": "AI Data Boundary Policy (Local-Only)",  "action": "obuntu-setup ai-policy"}
       ]
     },
@@ -242,6 +244,7 @@
       "items": [
         {"id": "net_wifi",    "icon": "󰖩", "label": "Wi-Fi & VPN (nmtui)",    "action": "obuntu-setup network"},
         {"id": "net_ts",      "icon": "󰖂", "label": "Tailscale Mesh VPN",     "action": "obuntu-tailscale menu"},
+        {"id": "net_remote",  "icon": "󰄜", "label": "Remote Phone Dev Mode",  "action": "obuntu-remote menu"},
         {"id": "net_dns",     "icon": "󰇖", "label": "DNS (DHCP / CF / Quad9)","action": "obuntu-setup dns-select"},
         {"id": "net_host",    "icon": "󰒋", "label": "Hostname",               "action": "obuntu-setup hostname"},
         {"id": "net_qr",      "icon": "󰐲", "label": "Wi-Fi QR Code",          "action": "obuntu-setup wifi-qr"}
@@ -310,6 +313,7 @@
       "parent": "install",
       "items": [
         {"id": "dev_new",     "icon": "󰐕", "label": "New Project (App / Service / Plugin / Theme)", "action": "obuntu-scaffold menu"},
+        {"id": "dev_proj",    "icon": "󰉋", "label": "Jump to Repo Workspace (Super+P)",             "action": "obuntu-project"},
         {"id": "dev_skills",  "icon": "󰧑", "label": "AI Agent Skills (Sync & List)", "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-skills sync; echo; obuntu-skills list; echo; read -rp \"Press Enter...\"'"},
         {"id": "dev_env",     "icon": "󰨞", "label": "Dev Environment & Default AI Agent", "action": "obuntu-dev menu"},
         {"id": "dev_rust",    "icon": "󱘗", "label": "Rust (rustup / cargo)",   "action": "obuntu-install-item rust"},

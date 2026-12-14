@@ -240,7 +240,9 @@ def is_electron_appimage(path: pathlib.Path) -> bool:
 
 
 def add_appimage(src_str: str, move: bool = False, custom_name: str = "", quiet: bool = False) -> tuple[str, pathlib.Path, str]:
-    src = pathlib.Path(src_str).expanduser().resolve()
+    src_in = pathlib.Path(src_str).expanduser()
+    in_apps_dir = src_in.parent.resolve() == APPS_DIR.resolve()
+    src = src_in.resolve()
     if not src.is_file():
         raise FileNotFoundError(f"AppImage not found: {src}")
 
@@ -259,16 +261,18 @@ def add_appimage(src_str: str, move: bool = False, custom_name: str = "", quiet:
         if root is not None:
             meta = parse_embedded_desktop(root)
 
-        display_name = custom_name or meta.get("Name") or pretty_name_from_filename(src.name)
-        slug = slugify(custom_name or meta.get("Name") or src.name)
-        dst = APPS_DIR / f"{slug}.AppImage"
+        display_name = custom_name or meta.get("Name") or pretty_name_from_filename(src_in.name)
+        slug = slugify(custom_name or meta.get("Name") or src_in.name)
+        # Keep files (or symlinks) already in ~/Applications in place (no duplicate copy)
+        dst = (APPS_DIR / src_in.name) if in_apps_dir else (APPS_DIR / f"{slug}.AppImage")
 
-        if src != dst:
+        if not in_apps_dir and src != dst:
             if move:
                 shutil.move(str(src), str(dst))
             else:
                 shutil.copy2(str(src), str(dst))
-        dst.chmod(dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        if not dst.is_symlink():
+            dst.chmod(dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
         if root is not None:
             best_icon = pick_best_icon(root, meta.get("Icon", ""))
@@ -438,12 +442,13 @@ def sync_apps_dir():
     DESKTOP_DIR.mkdir(parents=True, exist_ok=True)
 
     existing = {item["slug"]: item for item in list_appimages()}
-    seen_files = set()
+    existing_by_bin = {str(pathlib.Path(item["binary"]).resolve()): item for item in existing.values() if item["exists"]}
 
     for app in sorted(APPS_DIR.iterdir()):
         if not app.is_file() or app.suffix.lower() != ".appimage":
             continue
-        seen_files.add(str(app.resolve()))
+        if str(app.resolve()) in existing_by_bin:
+            continue
         slug = slugify(app.name)
         item = existing.get(slug)
         if item is None or not pathlib.Path(item["binary"]).is_file():

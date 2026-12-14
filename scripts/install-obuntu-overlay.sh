@@ -111,10 +111,12 @@ apt-get install -y --no-install-recommends \
   git gh build-essential python3 python3-yaml python3-venv curl ca-certificates gnupg podman \
   podman-compose desktop-file-utils plymouth plymouth-theme-spinner
 
-# Install Brave Browser (official signed APT repo — amd64+arm64 .deb, native Wayland + WebApps, zero Snap chroot hang)
+# Install Brave Browser (official pinned-GPG signed APT repo — amd64+arm64 .deb, native Wayland + WebApps)
 if ! command -v brave-browser >/dev/null 2>&1; then
-  if curl -fsSL --connect-timeout 8 https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg \
-       -o /usr/share/keyrings/brave-browser-archive-keyring.gpg 2>/dev/null; then
+  if "${OVERLAY_SRC}/usr/local/lib/obuntu/verify-gpg-key.sh" \
+       "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" \
+       "/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
+       "DBF1A116C220B8C7164F98230686B78420038257" 2>/dev/null; then
     echo 'deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main' \
       > /etc/apt/sources.list.d/brave-browser-release.list
     apt-get update -qq && apt-get install -y --no-install-recommends brave-browser || true

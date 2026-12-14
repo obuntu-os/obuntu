@@ -83,6 +83,10 @@ docker run --rm \
     grep -q "obuntu-scaffold menu" /usr/share/obuntu/menu/obuntu-menu.json
     test -x /usr/local/bin/obuntu-appimage
     test -x /usr/local/bin/obuntu-privacy
+    test -x /usr/local/bin/obuntu-remote
+    test -x /usr/local/bin/obuntu-sync
+    test -x /usr/local/bin/obuntu-project
+    test -x /usr/local/lib/obuntu/verify-gpg-key.sh
     test -f /usr/share/applications/obuntu-appimage-handler.desktop
     test -f /etc/systemd/user/obuntu-appimage-watch.path
     dpkg-query -W --showformat="\${Status}" libfuse2t64 2>/dev/null | grep -q "install ok installed"

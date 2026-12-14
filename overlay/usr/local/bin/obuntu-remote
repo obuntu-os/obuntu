@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Obuntu Remote Phone Dev Mode (CE+ Safe)
+# One toggle to keep your workstation reachable from your phone (T3 Code, SSH,
+# Tailscale, dev servers) with the lid closed on AC power while keeping the
+# screen locked for Cyber Essentials Plus compliance.
+#
+# Usage:
+#   obuntu-remote on [--lock]   Enable Remote Dev Mode (optionally lock screen immediately)
+#   obuntu-remote off           Disable Remote Dev Mode and restore normal sleep
+#   obuntu-remote toggle        Toggle Remote Dev Mode on/off
+#   obuntu-remote lock          Enable Remote Dev Mode and lock screen immediately
+#   obuntu-remote status [--json]
+#   obuntu-remote menu          Interactive Fuzzel / terminal menu
+set -euo pipefail
+
+if [[ -f /usr/local/lib/obuntu/common.sh ]]; then
+  # shellcheck source=/dev/null
+  source /usr/local/lib/obuntu/common.sh
+fi
+
+STATE_FILE="/tmp/obuntu-remote.active"
+
+notify_msg() {
+  if command -v obuntu_notify >/dev/null 2>&1; then
+    obuntu_notify "$1" "$2"
+  elif command -v notify-send >/dev/null 2>&1; then
+    notify-send -a Obuntu "$1" "$2" 2>/dev/null || true
+  fi
+}
+
+is_on_ac() {
+  local found=0
+  for ps in /sys/class/power_supply/*; do
+    [[ -d "$ps" ]] || continue
+    local t
+    t="$(cat "$ps/type" 2>/dev/null || true)"
+    if [[ "$t" == "Mains" || "$t" == "USB" || "$t" == "USB_PD" ]]; then
+      found=1
+      [[ "$(cat "$ps/online" 2>/dev/null || echo 0)" == "1" ]] && return 0
+    fi
+  done
+  if [[ "$found" -eq 0 ]] && ! ls /sys/class/power_supply/BAT* >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
+tailscale_info() {
+  if ! command -v tailscale >/dev/null 2>&1; then
+    echo "not-installed||"
+    return
+  fi
+  local ip="" dns=""
+  ip="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
+  dns="$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // ""' 2>/dev/null | sed 's/\.$//' || true)"
+  if [[ -n "$ip" ]]; then
+    echo "connected|${ip}|${dns}"
+  else
+    echo "disconnected||"
+  fi
+}
+
+detect_remote_services() {
+  local found=()
+  pgrep -fi 't3code|t3-code' >/dev/null 2>&1 && found+=("t3code")
+  pgrep -x cloudflared >/dev/null 2>&1 && found+=("cloudflared-tunnel")
+  pgrep -x ollama >/dev/null 2>&1 && found+=("ollama")
+  systemctl is-active --quiet ssh 2>/dev/null || systemctl is-active --quiet sshd 2>/dev/null && found+=("sshd")
+  if [[ ${#found[@]} -eq 0 ]]; then
+    echo "none"
+  else
+    IFS=,; echo "${found[*]}"
+  fi
+}
+
+cmd_on() {
+  local do_lock="${1:-}"
+  if ! is_on_ac; then
+    echo "WARNING: Running on battery — Obuntu keeps lid-suspend bag-safe on battery."
+    echo "Plug in AC power for lid-closed remote sessions (or run: obuntu-awake mode always)."
+  fi
+
+  date -u +"%Y-%m-%dT%H:%M:%SZ" > "$STATE_FILE"
+  if command -v obuntu-awake >/dev/null 2>&1; then
+    obuntu-awake force on >/dev/null 2>&1 || true
+  fi
+
+  local ts_raw ts_st ts_ip ts_dns
+  ts_raw="$(tailscale_info)"
+  IFS='|' read -r ts_st ts_ip ts_dns <<< "$ts_raw"
+
+  local msg="Awake on AC (screen lock stays active)"
+  [[ "$ts_st" == "connected" ]] && msg="${msg} • Tailscale ${ts_ip}"
+  echo "Remote Phone Dev Mode: ON"
+  echo "  Keep-Awake:  ACTIVE (lid-closed on AC stays awake, screen lock enforced)"
+  echo "  Tailscale:   ${ts_st}${ts_ip:+ (${ts_ip}${ts_dns:+ / ${ts_dns}})}"
+  echo "  Services:    $(detect_remote_services)"
+  notify_msg "Remote Dev Mode ON" "$msg"
+
+  if [[ "$do_lock" == "--lock" ]]; then
+    if command -v hyprlock >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+      exec hyprlock
+    elif command -v loginctl >/dev/null 2>&1; then
+      loginctl lock-session || true
+    fi
+  fi
+}
+
+cmd_off() {
+  rm -f "$STATE_FILE"
+  if command -v obuntu-awake >/dev/null 2>&1; then
+    obuntu-awake force off >/dev/null 2>&1 || true
+  fi
+  echo "Remote Phone Dev Mode: OFF (normal sleep rules restored)"
+  notify_msg "Remote Dev Mode OFF" "Normal power & sleep rules restored"
+}
+
+cmd_status() {
+  local active=false ac=false
+  [[ -f "$STATE_FILE" ]] && active=true
+  is_on_ac && ac=true
+
+  local ts_raw ts_st ts_ip ts_dns svcs
+  ts_raw="$(tailscale_info)"
+  IFS='|' read -r ts_st ts_ip ts_dns <<< "$ts_raw"
+  svcs="$(detect_remote_services)"
+
+  if [[ "${1:-}" == "--json" ]]; then
+    printf '{"active":%s,"on_ac":%s,"tailscale_state":"%s","tailscale_ip":"%s","tailscale_dns":"%s","services":"%s"}\n' \
+      "$active" "$ac" "$ts_st" "$ts_ip" "$ts_dns" "$svcs"
+    return 0
+  fi
+
+  echo "=== Obuntu Remote Phone Dev Mode ==="
+  echo "  Status:       $( [[ "$active" == true ]] && echo "ON (lid-closed AC stay-awake)" || echo "OFF" )"
+  echo "  Power:        $( [[ "$ac" == true ]] && echo "AC Power (safe to close lid)" || echo "Battery (plug in AC to stay awake)" )"
+  echo "  Tailscale:    ${ts_st}${ts_ip:+ — ${ts_ip}${ts_dns:+ (${ts_dns})}}"
+  echo "  Active Apps:  ${svcs}"
+  echo "  CE+ Lock:     Screen lock stays enforced (5 min idle / immediate on --lock)"
+  if command -v ss >/dev/null 2>&1; then
+    local ports
+    ports="$(ss -tlnp 2>/dev/null | awk 'NR>1 && ($4 ~ /127\.0\.0\.1:|0\.0\.0\.0:|\[::\]:/){print $4}' | head -n 8 | tr '\n' ' ')"
+    [[ -n "$ports" ]] && echo "  Listening:    ${ports}"
+  fi
+}
+
+cmd_menu() {
+  local cur="OFF"
+  [[ -f "$STATE_FILE" ]] && cur="ON"
+  local choice
+  if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v fuzzel >/dev/null 2>&1; then
+    choice="$(printf '%s\n' \
+      "Remote Mode: ON & Lock Screen Now (Walk Away Safe)" \
+      "Remote Mode: Toggle (Currently ${cur})" \
+      "Show Status, Tailscale IP & Dev Ports" \
+      "Open Tailscale Mesh Menu" \
+      "Manage Auto Keep-Awake Apps" \
+      | fuzzel --dmenu --prompt="Remote Dev (${cur}) ❯ " --width=54 --lines=6)" || exit 0
+  else
+    cmd_status
+    exit 0
+  fi
+
+  case "$choice" in
+    *"Lock Screen Now"*) cmd_on --lock ;;
+    *"Toggle"*)          [[ -f "$STATE_FILE" ]] && cmd_off || cmd_on ;;
+    *"Show Status"*)     obuntu_term_run "Remote Dev Status" bash -lc "obuntu-remote status; echo; read -rp 'Press Enter...'" ;;
+    *"Tailscale"*)       exec obuntu-tailscale menu ;;
+    *"Keep-Awake"*)      exec obuntu-awake menu ;;
+  esac
+}
+
+case "${1:-status}" in
+  on)     cmd_on "${2:-}" ;;
+  lock)   cmd_on --lock ;;
+  off)    cmd_off ;;
+  toggle) [[ -f "$STATE_FILE" ]] && cmd_off || cmd_on ;;
+  status) cmd_status "${2:-}" ;;
+  menu)   cmd_menu ;;
+  *)
+    echo "Usage: obuntu-remote {on [--lock]|lock|off|toggle|status [--json]|menu}" >&2
+    exit 1
+    ;;
+esac

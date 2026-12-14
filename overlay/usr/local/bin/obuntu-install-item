@@ -36,26 +36,38 @@ install_action() {
       xdg-open https://t3.codes 2>/dev/null || true
       ;;
     1password)
-      echo "Adding official 1Password signed APT repository..."
-      curl -sS https://downloads.1password.com/linux/keys/1password.asc | sudo gpg --dearmor --output /usr/share/keyrings/1password-archive-keyring.gpg
+      echo "Adding official 1Password signed APT repository (pinned GPG fingerprint)..."
+      /usr/local/lib/obuntu/verify-gpg-key.sh \
+        "https://downloads.1password.com/linux/keys/1password.asc" \
+        "/usr/share/keyrings/1password-archive-keyring.gpg" \
+        "3FEF9748469ADBE15DA7CA80AC2D62742012EA22" --dearmor
       echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/1password-archive-keyring.gpg] https://downloads.1password.com/linux/debian/amd64 stable main' | sudo tee /etc/apt/sources.list.d/1password.list >/dev/null
       sudo apt-get update && sudo apt-get install -y 1password 1password-cli
       ;;
     vscode)
-      echo "Adding official Microsoft VS Code signed APT repository..."
-      curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor | sudo tee /usr/share/keyrings/packages.microsoft.gpg >/dev/null
+      echo "Adding official Microsoft VS Code signed APT repository (pinned GPG fingerprint)..."
+      /usr/local/lib/obuntu/verify-gpg-key.sh \
+        "https://packages.microsoft.com/keys/microsoft.asc" \
+        "/usr/share/keyrings/packages.microsoft.gpg" \
+        "BC528686B50D79E339D3721CEB3E94ADBE1229CF" --dearmor
       echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/packages.microsoft.gpg] https://packages.microsoft.com/repos/code stable main' | sudo tee /etc/apt/sources.list.d/vscode.list >/dev/null
       sudo apt-get update && sudo apt-get install -y code
       ;;
     google-chrome)
-      echo "Adding official Google Chrome signed APT repository..."
-      curl -fsSL https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor | sudo tee /usr/share/keyrings/google-chrome.gpg >/dev/null
-      echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] http://dl.google.com/linux/chrome/deb/ stable main' | sudo tee /etc/apt/sources.list.d/google-chrome.list >/dev/null
+      echo "Adding official Google Chrome signed APT repository (pinned GPG fingerprint)..."
+      /usr/local/lib/obuntu/verify-gpg-key.sh \
+        "https://dl.google.com/linux/linux_signing_key.pub" \
+        "/usr/share/keyrings/google-chrome.gpg" \
+        "EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796" --dearmor
+      echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main' | sudo tee /etc/apt/sources.list.d/google-chrome.list >/dev/null
       sudo apt-get update && sudo apt-get install -y google-chrome-stable
       ;;
     brave)
-      echo "Adding official Brave Browser signed APT repository..."
-      curl -fsSL https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg | sudo tee /usr/share/keyrings/brave-browser-archive-keyring.gpg >/dev/null
+      echo "Adding official Brave Browser signed APT repository (pinned GPG fingerprint)..."
+      /usr/local/lib/obuntu/verify-gpg-key.sh \
+        "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" \
+        "/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
+        "DBF1A116C220B8C7164F98230686B78420038257"
       echo 'deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main' | sudo tee /etc/apt/sources.list.d/brave-browser-release.list >/dev/null
       sudo apt-get update && sudo apt-get install -y brave-browser
       ;;

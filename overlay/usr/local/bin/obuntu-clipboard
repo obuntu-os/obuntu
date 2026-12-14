@@ -1,15 +1,70 @@
 #!/usr/bin/env bash
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+if [[ -f /usr/local/lib/obuntu/common.sh ]]; then
+  # shellcheck source=/dev/null
+  source /usr/local/lib/obuntu/common.sh
+fi
 
-if [[ "$(obuntu_profile)" == "enterprise" ]] && [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+if command -v obuntu_profile >/dev/null 2>&1 && [[ "$(obuntu_profile)" == "enterprise" ]] && [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
   export CLIPHIST_DB_PATH="${XDG_RUNTIME_DIR}/obuntu-cliphist.db"
 fi
+
+redact_stream() {
+  python3 -c '
+import re, sys
+
+text = sys.stdin.read()
+count = 0
+
+rules = [
+    (r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----", "[REDACTED_PRIVATE_KEY]"),
+    (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "[REDACTED_AWS_KEY]"),
+    (r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b", "[REDACTED_GH_TOKEN]"),
+    (r"\bgithub_pat_[A-Za-z0-9_]{20,}\b", "[REDACTED_GH_PAT]"),
+    (r"\bsk-ant-[A-Za-z0-9\-_]{20,}\b", "[REDACTED_ANTHROPIC_KEY]"),
+    (r"\bsk-(?:proj-|live-|test-)?[A-Za-z0-9\-_]{20,}\b", "[REDACTED_API_KEY]"),
+    (r"\b(?:rk|pk)_live_[A-Za-z0-9]{16,}\b", "[REDACTED_STRIPE_KEY]"),
+    (r"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b", "[REDACTED_SLACK_TOKEN]"),
+    (r"\bAIza[0-9A-Za-z\-_]{35}\b", "[REDACTED_GOOGLE_KEY]"),
+    (r"(?i)\b(Bearer\s+)[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\b", r"\1[REDACTED_JWT]"),
+    (r"\b((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|amqp)://[^:\s/@]+:)([^@\s/]+)(@)", r"\1[REDACTED_PASS]\3"),
+    (r"(?i)\b((?:api[_-]?key|secret(?:_key)?|access[_-]?token|auth[_-]?token|password|passwd|client[_-]?secret)\s*[:=]\s*[\"\x27]?)([^\s\"\x27,;]{6,})([\"\x27]?)", r"\1[REDACTED_SECRET]\3"),
+    (r"\b[A-CEGHJ-PR-TW-Z]{2}\s?\d{2}\s?\d{2}\s?\d{2}\s?[A-D]\b", "[REDACTED_UK_NINO]"),
+    (r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", "[REDACTED_EMAIL]"),
+    (r"\b(?!127\.0\.0\.1\b|0\.0\.0\.0\b)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b", "[REDACTED_IP]"),
+]
+
+for pat, repl in rules:
+    text, n = re.subn(pat, repl, text)
+    count += n
+
+sys.stdout.write(text)
+sys.stderr.write(f"{count}\n")
+'
+}
 
 case "${1:-pick}" in
   pick)
     sel="$(cliphist list | fuzzel --dmenu --prompt="Clipboard ❯ " --width=64 --lines=15)" || exit 0
     printf '%s' "$sel" | cliphist decode | wl-copy
+    ;;
+  redact)
+    if [[ "${2:-}" == "--stdin" ]]; then
+      redact_stream 2>/dev/null
+      exit 0
+    fi
+    if ! command -v wl-paste >/dev/null 2>&1 || ! command -v wl-copy >/dev/null 2>&1; then
+      echo "wl-clipboard is required (or pass --stdin)." >&2
+      exit 1
+    fi
+    tmp_out="$(mktemp /tmp/obuntu-clip-out-XXXXXX)"
+    tmp_cnt="$(mktemp /tmp/obuntu-clip-cnt-XXXXXX)"
+    trap 'rm -f "$tmp_out" "$tmp_cnt"' EXIT
+    wl-paste --no-newline 2>/dev/null | redact_stream >"$tmp_out" 2>"$tmp_cnt" || true
+    cnt="$(cat "$tmp_cnt" 2>/dev/null || echo 0)"
+    wl-copy < "$tmp_out"
+    obuntu_notify "Clipboard Redacted" "Stripped ${cnt} secret/PII match(es) locally"
+    echo "Clipboard redacted (${cnt} match(es) stripped)."
     ;;
   wipe)
     cliphist wipe 2>/dev/null || true
@@ -18,6 +73,6 @@ case "${1:-pick}" in
     obuntu_notify "Clipboard Wiped" "All clipboard history cleared (CE+)"
     ;;
   *)
-    echo "Usage: obuntu-clipboard {pick|wipe}"
+    echo "Usage: obuntu-clipboard {pick|redact [--stdin]|wipe}"
     ;;
 esac
