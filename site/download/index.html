@@ -57,17 +57,21 @@
       <article class="card" data-try-os="mac">
         <span class="card-k">MACOS · APPLE SILICON (M1–M5)</span>
         <h3>Native Swift App (<code>109&nbsp;KB</code>)</h3>
-        <p>Built straight on Apple's <code>Virtualization.framework</code> (macOS 14+) with zero Homebrew, UTM or QEMU needed. Retina VirtIO GPU, audio, SPICE clipboard, <code>~/ObuntuShared</code> folder and full <kbd>Super</kbd>/Command key capture.</p>
-        <p style="margin-top:8px"><a class="btn btn-sm" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg" download>Download macOS .dmg <span class="sz">109&nbsp;KB</span></a></p>
-        <p class="small" style="margin-top:4px">Ad-hoc signed: right-click → Open on first launch, or run <code>xattr -cr "/Applications/Try Obuntu.app"</code>.</p>
+        <p>Built on Apple's <code>Virtualization.framework</code> (macOS 14+) with zero UTM or QEMU needed. Retina VirtIO GPU, audio, SPICE clipboard, <code>~/ObuntuShared</code> and full <kbd>Super</kbd>/Command capture.</p>
+        <div class="term" style="margin-top:6px"><pre id="try-mac-brew">brew install --cask jordan-hall/obuntu/try-obuntu</pre><button class="copy" type="button" data-copy="try-mac-brew">Copy</button></div>
+        <p style="margin-top:6px"><a class="btn btn-sm" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg" download>Direct .dmg <span class="sz">109&nbsp;KB</span></a></p>
+        <p class="small">Homebrew strips quarantine automatically (zero Gatekeeper popup). Direct <code>.dmg</code>: right-click → Open.</p>
       </article>
       <article class="card" data-try-os="win">
         <span class="card-k">WINDOWS 10 / 11 · X64</span>
-        <h3>Native WHPX Runner (<code>20&nbsp;KB</code>)</h3>
-        <p>Tiny dark WinForms app using built-in .NET 4.8 (zero runtime downloads). Auto-installs QEMU via <code>winget</code> if missing, verifies the ISO and boots with WHPX hardware virtualisation and UEFI.</p>
-        <p style="margin-top:8px"><a class="btn btn-sm" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe" download>Download Windows .exe <span class="sz">20&nbsp;KB</span></a></p>
+        <h3>Desktop VM (WHPX) &amp; WSL2 (<code>20&nbsp;KB</code>)</h3>
+        <p>Built-in .NET 4.8 dark app (zero runtime downloads). Choose <strong>Boot Desktop VM</strong> (WHPX + UEFI + auto QEMU via <code>winget</code>) or <strong>Install in WSL2</strong> (Ubuntu 26.04.1 LTS + Obuntu CLI, AI, LLM &amp; privacy stack).</p>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">
+          <a class="btn btn-sm" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe" download>Download .exe <span class="sz">20&nbsp;KB</span></a>
+          <a class="btn btn-ghost btn-sm" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.msix" download>MSIX <span class="sz">20&nbsp;KB</span></a>
+        </div>
         <div class="term" style="margin-top:6px"><pre id="try-win-ps">irm https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.ps1 | iex</pre><button class="copy" type="button" data-copy="try-win-ps">Copy</button></div>
-        <p class="small">Inspectable PowerShell one-liner (SmartScreen-friendly alternative to the <code>.exe</code>).</p>
+        <p class="small">SmartScreen-friendly PowerShell one-liner (append <code>-WSL</code> for direct WSL2 install).</p>
       </article>
       <article class="card" data-try-os="linux">
         <span class="card-k">LINUX · X64 &amp; ARM64</span>
@@ -124,7 +128,7 @@
         <h3>Check SHA-256 sums before flashing</h3>
         <div class="term"><pre id="verify">curl -fLO https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button" data-copy="verify">Copy</button></div>
-        <p class="small"><a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS" download>SHA256SUMS (ISOs)</a> · <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS-try-apps" download>SHA256SUMS (Try apps)</a> · <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-overlay.tar.gz" download>overlay archive</a> · <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-overlay.tar.gz.asc" download>GPG signature</a> · <a href="../obuntu-archive-keyring.gpg" download>signing key</a></p>
+        <p class="small"><a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS" download>SHA256SUMS (ISOs)</a> · <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS-try-apps" download>SHA256SUMS (Try apps)</a> · <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-overlay.tar.gz" download>overlay archive</a> · <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-overlay.tar.gz.asc" download>GPG signature</a> · <a href="../obuntu-archive-keyring.gpg" download>signing key</a> · <a href="https://github.com/Jordan-Hall/obuntu/blob/master/docs/CODE-SIGNING-POLICY.md">Code Signing Policy</a> · <a href="https://github.com/Jordan-Hall/obuntu/blob/master/LICENSE">MIT License</a></p>
       </article>
       <article class="cell">
         <span class="cell-k">BOOTABLE USB</span>

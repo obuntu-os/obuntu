@@ -157,9 +157,9 @@
 
     <div class="bento bento-2">
       <article class="cell hi">
-        <span class="cell-k">UNIVERSAL AI HUB · SUPER+CTRL+X</span>
-        <h3>23 providers, one policy file</h3>
-        <p>Connects local engines (Ollama, llama-server, vLLM, LM Studio), keyring-backed APIs (including OpenCode Zen) and subscription CLIs (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kiro, Pi, OpenCode, GitHub Copilot). Includes task routing, automatic MCP/skill sync and local usage stats. Cloud stays off until you run <code>sudo obuntu-ai policy hybrid</code>.</p>
+        <span class="cell-k">UNIVERSAL AI HUB &amp; LLM TUNER · SUPER+CTRL+X</span>
+        <h3>23 providers + 4-tier <code>obuntu-llm</code> splitter</h3>
+        <p>Connects local engines (Ollama, llama-server, vLLM, LM Studio), keyring-backed APIs (including OpenCode Zen) and subscription CLIs (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kiro, Pi, OpenCode, GitHub Copilot). <code>obuntu-llm</code> (also <code>obuntu-ai llm</code>) profiles your CPU/GPU/NVMe, plans 4-tier VRAM → RAM → NVMe → LAN/Tailscale RPC GGUF splits, and builds optimised engines (<code>llama-cpp</code>, <code>xolotl</code>, <code>rustingstrata</code>). Cloud stays off until <code>sudo obuntu-ai policy hybrid</code>.</p>
       </article>
       <article class="cell hi">
         <span class="cell-k">COMPUTER CONTROL · SUPER+ALT+A</span>
@@ -174,7 +174,7 @@
       <article class="cell">
         <span class="cell-k">HUMAN GATES &amp; MCP</span>
         <h3>5 ms kill switch, Guide mode &amp; offline sandbox</h3>
-        <p>Sensitive actions (passwords, delete, send, pay, terminal commands) require pointer-only confirmation. Moving the physical mouse or double-tapping <kbd>Esc</kbd> <kbd>Esc</kbd> stops execution in ~5 ms. <code>obuntu-mcp</code> gives agents 6 read-only system tools, or 17 gated computer/CDP/macro tools with <code>--computer</code>. Untrusted tools run in <code>obuntu-ai-sandbox --offline</code>.</p>
+        <p>Sensitive actions (passwords, delete, send, pay, terminal commands) require pointer-only confirmation. Moving the physical mouse or double-tapping <kbd>Esc</kbd> <kbd>Esc</kbd> stops execution in ~5 ms. <code>obuntu-mcp</code> gives agents read-only system &amp; LLM hardware tools (<code>obuntu_llm_probe</code>, <code>obuntu_llm_plan</code>), or 17 gated computer/CDP/macro tools with <code>--computer</code>. Untrusted tools run in <code>obuntu-ai-sandbox --offline</code>.</p>
       </article>
     </div>
   </section>

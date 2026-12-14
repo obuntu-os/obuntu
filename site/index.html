@@ -152,8 +152,8 @@
           <div class="bento" style="border:0;border-radius:0">
             <article class="cell">
               <span class="cell-k">UNIVERSAL AI HUB · SUPER+CTRL+X</span>
-              <h3>23 providers. Local-only by default.</h3>
-              <p>Runs Ollama, llama-server, vLLM and LM Studio offline with PII redaction on. Opt into cloud APIs (keyring-backed) or subscription CLIs (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kiro, Pi, OpenCode, Copilot) with one admin command.</p>
+              <h3>23 providers + <code>obuntu-llm</code> hardware tuner.</h3>
+              <p>Runs Ollama, llama-server, vLLM and LM Studio offline with PII redaction on, plus <code>obuntu-llm</code> (4-tier VRAM → RAM → NVMe → Tailscale RPC GGUF splitter &amp; roofline planner). Opt into keyring APIs or subscription CLIs (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kiro, Pi, OpenCode, Copilot) with one admin command.</p>
             </article>
             <article class="cell">
               <span class="cell-k">OPENWHISPER VOICE</span>
@@ -253,22 +253,25 @@
         <div class="os-pane" role="tabpanel" data-panel="mac">
           <div class="os-specs">
             <span class="chip">Apple Silicon M1–M5</span>
-            <span class="chip">macOS 14+</span>
+            <span class="chip">Homebrew Tap</span>
             <span class="chip">109 KB Swift app</span>
           </div>
-          <p>Runs natively on Apple's <code>Virtualization.framework</code> — zero Homebrew, UTM or QEMU needed. Includes Retina VirtIO GPU, audio, clipboard sharing, <code>~/ObuntuShared</code> and real <kbd>Super</kbd>/Command capture.</p>
-          <div><a class="btn" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg" download>Download Try-Obuntu-macOS-arm64.dmg <span class="sz">109&nbsp;KB</span></a></div>
-          <p class="small">Ad-hoc signed: right-click → Open on first run, or <code>xattr -cr "/Applications/Try Obuntu.app"</code>.</p>
+          <p>Runs natively on Apple's <code>Virtualization.framework</code> (macOS 14+) — zero UTM or QEMU needed. Retina VirtIO GPU, audio, clipboard, <code>~/ObuntuShared</code> and real <kbd>Super</kbd>/Command capture.</p>
+          <div class="term"><pre id="home-mac-brew">brew install --cask jordan-hall/obuntu/try-obuntu</pre><button class="copy" type="button" data-copy="home-mac-brew">Copy</button></div>
+          <p class="small">Zero Gatekeeper popup via Homebrew, or <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg" download>download the 109&nbsp;KB .dmg directly</a>.</p>
         </div>
 
         <div class="os-pane" role="tabpanel" data-panel="win" hidden>
           <div class="os-specs">
-            <span class="chip">Windows 10/11 x64</span>
-            <span class="chip">WHPX + UEFI</span>
-            <span class="chip">20 KB native app</span>
+            <span class="chip">Desktop VM (WHPX)</span>
+            <span class="chip">WSL2 Mode</span>
+            <span class="chip">20 KB .exe / .msix</span>
           </div>
-          <p>Built on Windows' own .NET 4.8 with zero runtime downloads. Auto-installs QEMU via <code>winget</code> if missing and boots hardware-accelerated.</p>
-          <div><a class="btn" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe" download>Download Try-Obuntu-Windows-x64.exe <span class="sz">20&nbsp;KB</span></a></div>
+          <p>Choose <strong>Boot Desktop VM</strong> (WHPX + UEFI) or <strong>Install Obuntu in WSL2</strong> (official Ubuntu 26.04.1 LTS rootfs with Obuntu's CLI, AI, LLM, MCP and zero-telemetry stack).</p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px">
+            <a class="btn btn-sm" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe" download>Download .exe <span class="sz">20&nbsp;KB</span></a>
+            <a class="btn btn-ghost btn-sm" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.msix" download>MSIX <span class="sz">20&nbsp;KB</span></a>
+          </div>
           <div class="term"><pre id="home-win-ps">irm https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.ps1 | iex</pre><button class="copy" type="button" data-copy="home-win-ps">Copy</button></div>
         </div>
 
