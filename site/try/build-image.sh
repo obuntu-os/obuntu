@@ -223,7 +223,7 @@ mod.CURRENT_DIR = R / "home/user/.config/obuntu/current"
 mod.STATE_DIR = R / "home/user/.local/state/obuntu"
 mod.PREV_FILE = mod.STATE_DIR / "previous-theme"
 mod.CUR_FILE = mod.STATE_DIR / "current-theme"
-mod.apply_theme("crown-enterprise", reload_apps=False)
+mod.apply_theme("obuntu-obsidian", reload_apps=False)
 PY
   printf "[Icon Theme]\nInherits=Obuntu-Cursor-Drop\n" > $R/home/user/.icons/default/index.theme
   for g in gtk-3.0 gtk-4.0; do
