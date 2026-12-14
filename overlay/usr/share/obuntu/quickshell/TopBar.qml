@@ -5,7 +5,7 @@ import Quickshell.Io
 import QtQuick
 import QtQuick.Layouts
 
-// Razor-thin 24px flush edge-to-edge Omarchy Quattro top bar
+// Razor-thin 24px flush edge-to-edge Obuntu top bar
 // Zero pill boxes, pure monochrome Nerd Font glyphs, silent-until-needed status dots
 PanelWindow {
     id: bar
@@ -176,7 +176,7 @@ PanelWindow {
 
         Item { Layout.fillWidth: true }
 
-        // CENTRE: Bare crisp Omarchy clock
+        // CENTRE: Bare crisp clock
         Text {
             text: bar.clockText
             color: bar.theme.fg

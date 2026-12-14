@@ -7,12 +7,12 @@ Vulnerability scanners (**Qualys Cloud Agent / VMDR**, **Nessus**, **OpenVAS**) 
 - **Untouched Official OS Identity:** Obuntu never modifies `/etc/os-release` (`ID=ubuntu`, `VERSION_ID="26.04"`, `VERSION_CODENAME=resolute`).
 - **Zero Custom Distro Packages in `dpkg`:** Every desktop, terminal, security, capture, and developer tool (`hyprland`, `foot`, `ghostty`, `greetd`, `tuigreet`, `ufw`, `apparmor`, `auditd`, `fail2ban`, `unattended-upgrades`, `fwupd`, `neovim`, `thunar`, `tesseract-ocr`, etc.) is installed straight from **official Canonical Ubuntu 26.04 LTS repositories**.
 - **Single Upstream Compiled Package (`quickshell`):** Only `quickshell` (not yet in Ubuntu 26.04 universe) is installed from Obuntu's GPG-signed upstream APT repo ([https://jordan-hall.github.io/obuntu/](https://jordan-hall.github.io/obuntu/)), rebuilt daily against official Ubuntu 26.04 LTS Qt6 ABI.
-- **Complete GNOME Removal & APT Pin:** All GNOME packages (`gnome-shell`, `gdm3`, `mutter`, `ubuntu-desktop*`, `nautilus`, `libreoffice*`, `rhythmbox`, etc.) are purged during install and blocked from accidental reinstallation via `/etc/apt/preferences.d/99-obuntu-no-gnome`.
+- **Complete GNOME & XFCE Removal + APT Pin:** All GNOME and XFCE desktop session packages (`gnome-shell`, `gdm3`, `mutter`, `ubuntu-desktop*`, `xfce4-session`, `xfwm4`, `xfdesktop4`, `lightdm`, `xubuntu-desktop*`, `nautilus`, `libreoffice*`, `rhythmbox`, etc.) are purged during install and blocked from accidental reinstallation via `/etc/apt/preferences.d/99-obuntu-no-gnome`.
 - **Qualys Enrollment:** Run `obuntu-qualys-check --setup` (or via `Super + Ctrl + S` → *Qualys Cloud Agent Setup*).
 
 ## 2. Instant Upstream Security Updates (14-Day CE+ Patch SLA)
 
-Unlike Omarchy on Arch Linux (which uses a delayed mirror), Obuntu connects directly to official Ubuntu `resolute`, `resolute-updates`, and `resolute-security` repositories:
+Obuntu connects directly to official Ubuntu `resolute`, `resolute-updates`, and `resolute-security` repositories with zero mirror lag:
 
 - `obuntu-instant-update.timer` runs every **4 hours** (`apt-get update && unattended-upgrade -v`).
 - `fwupd` keeps UEFI/BIOS and peripheral firmware patched.

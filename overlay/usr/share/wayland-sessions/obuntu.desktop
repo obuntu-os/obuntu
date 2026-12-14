@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Obuntu (Hyprland)
-Comment=Omarchy-parity Wayland desktop on stripped-back Ubuntu 26.04 LTS
+Comment=Obuntu Hyprland Wayland desktop on stripped-back Ubuntu 26.04 LTS
 Exec=/usr/local/bin/obuntu-session
 Type=Application
 DesktopNames=Hyprland

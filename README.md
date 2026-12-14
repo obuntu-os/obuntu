@@ -118,7 +118,7 @@ No. It is genuine Ubuntu 26.04 LTS plus Obuntu's workstation scripts, desktop an
 Yes. `snapd`, Flatpak, CUPS, ModemManager, Brave and your normal Linux apps stay. Only stock GNOME and its bundled apps are removed.
 
 **Where did the desktop workflow come from?**
-The keyboard-first tiling layout builds on ideas from the Hyprland community, including Omarchy. Obuntu brings that speed to a 5-year Ubuntu LTS base and adds the security baseline, Btrfs rollback and local AI tooling needed on real work machines. See [docs/OMARCHY-PARITY-MATRIX.md](docs/OMARCHY-PARITY-MATRIX.md).
+It is built from scratch around keyboard-first Hyprland tiling, Quickshell, a 5-year Ubuntu LTS base, zero-telemetry privacy defaults, Btrfs rollback, and local AI tooling needed on real work machines. See [docs/ARCHITECTURE-AND-FEATURES.md](docs/ARCHITECTURE-AND-FEATURES.md).
 
 ## Repository layout
 
@@ -137,4 +137,4 @@ Build everything locally with `make all`.
 
 ## Disclaimer & Trademarks
 
-Obuntu is an independent, unofficial community project. It is not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Omarchy, Hyprland, Aqua Security (Trivy), or any other company, vendor, or project mentioned in this repository. All product names, logos, and trademarks belong to their respective owners.
+Obuntu is an independent, unofficial community project. It is not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Hyprland, Aqua Security (Trivy), or any other company, vendor, or project mentioned in this repository. All product names, logos, and trademarks belong to their respective owners.

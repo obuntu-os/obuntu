@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Omarchy Quick Actions Palette (Super + Ctrl + Alt + Space)
+# Obuntu Quick Actions Palette (Super + Ctrl + Alt + Space)
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 
@@ -16,7 +16,7 @@ pick() {
 choice="$(printf '%s\n' \
   "✦   AI Diagnostics & CE+ Health Triage       [Super+Ctrl+Alt+D]" \
   "🛡️  Security & Hardening Hub                 [Super+Ctrl+Alt+K]" \
-  "⚙️  Omarchy Setup Hub (Net/Audio/BT/FIDO2)   [Super+Ctrl+Alt+S]" \
+  "⚙️  Obuntu Setup Hub (Net/Audio/BT/FIDO2)    [Super+Ctrl+Alt+S]" \
   "⬆️  Instant Security Patch Check & Apply     [Super+Ctrl+Alt+U]" \
   "🔍  Qualys Cloud Agent Readiness Check" \
   "🎤  Toggle Local Voice Dictation             [Alt+Space]" \

@@ -167,7 +167,7 @@ def collect():
         {"id": "CE-08", "area": "Privilege", "name": "Passwordless Sudo Disabled",                         "pass": no_nopasswd is not False, "detail": sudo_detail},
         {"id": "QL-01", "area": "Qualys",    "name": "Qualys Cloud Agent OS/DPKG Compatibility",           "pass": qualys_ready,    "detail": f"Agent installed={qualys_installed}; Ubuntu ID intact={official_ubuntu}"},
         {"id": "PR-01", "area": "Privacy",   "name": "Zero-Telemetry Baseline (Canonical/Browsers/CLI)",   "pass": priv_all_blocked,"detail": priv_detail},
-        {"id": "DE-01", "area": "Desktop",   "name": "Omarchy Hyprland + Quickshell Stack Installed",      "pass": hypr_installed and qs_installed, "detail": f"Hyprland={hypr_installed}, Quickshell={qs_installed}"},
+        {"id": "DE-01", "area": "Desktop",   "name": "Obuntu Hyprland + Quickshell Stack Installed",       "pass": hypr_installed and qs_installed, "detail": f"Hyprland={hypr_installed}, Quickshell={qs_installed}"},
         {"id": "SY-01", "area": "Systemd",   "name": "Zero Failed Systemd Services",                       "pass": len(failed_units) == 0, "detail": "0 failed" if not failed_units else ", ".join(failed_units)},
     ]
 
@@ -227,7 +227,7 @@ def run_ai_triage(report: dict) -> str:
     payload_report = redact_report(report) if ai_cfg.get("redact_pii", True) else report
     prompt = (
         "You are Obuntu's Cyber Essentials Plus & Linux Desktop Diagnostics Assistant.\n"
-        "Review this redacted Ubuntu 26.04 LTS + Omarchy (Hyprland/Quickshell) diagnostic JSON.\n"
+        "Review this redacted Ubuntu 26.04 LTS + Obuntu (Hyprland/Quickshell) diagnostic JSON.\n"
         "Provide: (1) Executive CE+ & Qualys Readiness Verdict, (2) Prioritised Remediation Steps with exact commands, "
         "(3) Desktop/Hardware observations.\n\n"
         + json.dumps(payload_report, indent=2)
@@ -278,7 +278,7 @@ def run_ai_triage(report: dict) -> str:
     ]
     failing = [c for c in report["checks"] if not c["pass"]]
     if not failing:
-        lines.append("  ✓ All Cyber Essentials Plus, Qualys, and Omarchy desktop checks passed!")
+        lines.append("  ✓ All Cyber Essentials Plus, Qualys, privacy, and desktop checks passed!")
     else:
         fixes = {
             "OS-01": "Ensure base OS is official Ubuntu 26.04 LTS and /etc/os-release is unmodified.",

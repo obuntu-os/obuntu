@@ -17,7 +17,7 @@ sleep 1.5
 
 obuntu_term_run "Welcome to Obuntu 26.04 LTS" bash -lc '
   echo "================================================================"
-  echo "  Obuntu — Official Ubuntu 26.04.1 LTS (Zero-GNOME + Omarchy)"
+  echo "  Obuntu — Official Ubuntu 26.04.1 LTS (Zero-GNOME + Hyprland + CE+)"
   echo "================================================================"
   echo
   obuntu-hardware-tune status 2>/dev/null || true

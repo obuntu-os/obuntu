@@ -1,4 +1,4 @@
-# Obuntu Omarchy AI-First Shell Environment (sourced from ~/.bashrc)
+# Obuntu AI-First Shell Environment (sourced from ~/.bashrc)
 export EDITOR="nvim"
 export VISUAL="nvim"
 export PAGER="less -FRX"
@@ -7,7 +7,7 @@ export PAGER="less -FRX"
 command -v batcat >/dev/null 2>&1 && alias bat="batcat"
 command -v fdfind >/dev/null 2>&1 && alias fd="fdfind"
 
-# Omarchy ergonomic aliases
+# Obuntu ergonomic aliases
 if command -v eza >/dev/null 2>&1; then
   alias ls="eza --group-directories-first --icons=auto"
   alias ll="eza -lah --group-directories-first --icons=auto"

@@ -377,7 +377,7 @@
       "items": [
         {"id": "lrn_keys",    "icon": "󰌌", "label": "Keybindings (Super+K)",          "action": "obuntu-hotkeys"},
         {"id": "lrn_ceplus",  "icon": "󰒃", "label": "Cyber Essentials Plus & Qualys", "action": "obuntu-setup docs-ceplus"},
-        {"id": "lrn_omarchy", "icon": "󰧑", "label": "Omarchy Manual",                 "action": "xdg-open https://omarchy.org/manual/"},
+        {"id": "lrn_obuntu",  "icon": "󰧑", "label": "Obuntu Documentation",           "action": "xdg-open https://jordan-hall.github.io/obuntu/"},
         {"id": "lrn_hypr",    "icon": "󰖯", "label": "Hyprland Wiki",                  "action": "xdg-open https://wiki.hypr.land/"},
         {"id": "lrn_repo",    "icon": "󰊤", "label": "Obuntu GitHub Repository",      "action": "xdg-open https://github.com/Jordan-Hall/obuntu"}
       ]

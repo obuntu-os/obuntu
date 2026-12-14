@@ -4,13 +4,13 @@ source /usr/local/lib/obuntu/common.sh
 
 usage() {
   cat <<'EOF'
-Obuntu — Stripped-back Ubuntu 26.04 LTS + Omarchy Desktop + CE+ Security
+Obuntu — Stripped-back Ubuntu 26.04 LTS + Hyprland Desktop + CE+ Security
 
 Usage: obuntu <command> [args]
 
 Commands:
   about              Show Obuntu, Ubuntu OS, Qualys & CE+ status
-  menu [section]     Open Omarchy-style unified command menu
+  menu [section]     Open unified command menu
   quick-actions      Open Quick Actions palette (Super+Ctrl+Alt+Space)
   setup [module]     Open Setup menu (wifi, audio, bluetooth, display, keyboard, power, security, fido2, fingerprint, qualys)
   security [action]  Open Security & Cyber Essentials Plus suite
@@ -36,7 +36,7 @@ shift || true
 case "$cmd" in
   about)
     source /etc/obuntu/release
-    echo "${OBUNTU_NAME} ${OBUNTU_VERSION} (Omarchy ${OBUNTU_UPSTREAM_OMARCHY_PARITY} parity)"
+    echo "${OBUNTU_NAME} ${OBUNTU_VERSION} (${OBUNTU_BASE_OS})"
     echo "Base OS:    $(grep '^PRETTY_NAME=' /etc/os-release | cut -d= -f2- | tr -d '\"')"
     echo "Kernel:     $(uname -r)"
     echo "Profile:    $(obuntu_profile)"

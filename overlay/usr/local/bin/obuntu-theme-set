@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Obuntu Unified Theme Engine
-Single-source-of-truth palette registry (16 Omarchy + Crown Enterprise themes)
+Single-source-of-truth palette registry (16 Obuntu themes)
 that generates coordinated configs for Hyprland, Hyprlock, Quickshell, Waybar,
 Mako, Fuzzel, Foot, Ghostty, Starship, Btop, Tmux, Neovim, GTK, and wallpapers,
 with live hot-reload, cycling, preview, and rollback.

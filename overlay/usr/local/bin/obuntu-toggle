@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Omarchy desktop behaviour toggles (layout, nightlight, presentation/DND, animations, gaps, focus)
+# Obuntu desktop behaviour toggles (layout, nightlight, presentation/DND, animations, gaps, focus)
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 
@@ -62,7 +62,7 @@ case "$action" in
     cur="$(hyprctl getoption general:gaps_in -j 2>/dev/null | jq -r '.custom' | awk '{print $1}' || echo 5)"
     if [[ "$cur" == "0" ]]; then
       hyprctl --batch "keyword general:gaps_in 5 ; keyword general:gaps_out 10 ; keyword decoration:rounding 8" >/dev/null 2>&1 || true
-      obuntu_notify "Window Gaps" "Restored (Omarchy standard)"
+      obuntu_notify "Window Gaps" "Restored (default)"
     else
       hyprctl --batch "keyword general:gaps_in 0 ; keyword general:gaps_out 0 ; keyword decoration:rounding 0" >/dev/null 2>&1 || true
       obuntu_notify "Window Gaps" "Focus Mode (zero gaps)"

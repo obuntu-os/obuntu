@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Complete Omarchy Web Apps Manager (isolated browser profiles & desktop entries)
+# Obuntu Web Apps Manager (isolated browser profiles & desktop entries)
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 
@@ -15,8 +15,8 @@ declare -A PRESETS=(
   [claude]="Claude|https://claude.ai"
   [chatgpt]="ChatGPT|https://chatgpt.com"
   [deepseek]="DeepSeek|https://chat.deepseek.com"
-  [basecamp]="Basecamp|https://launchpad.37signals.com"
-  [hey]="HEY|https://app.hey.com"
+  [slack]="Slack|https://app.slack.com"
+  [linear]="Linear|https://linear.app"
   [zoom]="Zoom|https://app.zoom.us/wc"
   [whatsapp]="WhatsApp|https://web.whatsapp.com"
   [discord]="Discord|https://discord.com/app"

@@ -1,8 +1,8 @@
-name: Upstream Tracker (Ubuntu 26.04 LTS, Omarchy & Quickshell)
+name: Upstream Tracker (Ubuntu 26.04 LTS & Quickshell)
 
 on:
   schedule:
-    # Check upstream Ubuntu point releases, Omarchy & Quickshell every 6 hours
+    # Check upstream Ubuntu point releases & Quickshell tags every 6 hours
     - cron: '0 */6 * * *'
   workflow_dispatch:
 
@@ -16,27 +16,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check Ubuntu 26.04 LTS ISO, Omarchy & Quickshell upstreams
+      - name: Check Ubuntu 26.04 LTS ISO & Quickshell upstreams
         id: check
         run: |
-          OMARCHY_UPSTREAM="$(curl -fsSL https://raw.githubusercontent.com/basecamp/omarchy/master/version | tr -d '[:space:]')"
           QS_UPSTREAM="$(curl -fsSL https://api.github.com/repos/quickshell-mirror/quickshell/tags | jq -r '.[0].name')"
           UBUNTU_LATEST_ISO="$(curl -fsSL https://releases.ubuntu.com/26.04/SHA256SUMS | awk '/live-server-amd64\.iso$/{gsub(/^\*/,"",$2); print $2}' | sort -V | tail -n1)"
 
-          CUR_OMARCHY="$(awk -F= '/OBUNTU_UPSTREAM_OMARCHY_PARITY/{gsub(/"/,"",$2); print $2}' overlay/etc/obuntu/release)"
           CUR_ISO="$(awk -F= '/UBU_ISO_NAME|UBUNTU_ISO_NAME/{gsub(/"/,"",$2); print $2; exit}' scripts/build-iso.sh)"
 
-          echo "omarchy_upstream=${OMARCHY_UPSTREAM}" >> "$GITHUB_OUTPUT"
-          echo "omarchy_current=${CUR_OMARCHY}" >> "$GITHUB_OUTPUT"
           echo "qs_upstream=${QS_UPSTREAM}" >> "$GITHUB_OUTPUT"
           echo "ubuntu_iso_upstream=${UBUNTU_LATEST_ISO}" >> "$GITHUB_OUTPUT"
           echo "ubuntu_iso_current=${CUR_ISO}" >> "$GITHUB_OUTPUT"
 
-          echo "Omarchy: current=${CUR_OMARCHY} upstream=${OMARCHY_UPSTREAM}"
           echo "Quickshell latest: ${QS_UPSTREAM}"
           echo "Ubuntu 26.04 ISO: current=${CUR_ISO} upstream=${UBUNTU_LATEST_ISO}"
 
-          if [[ "$OMARCHY_UPSTREAM" != "$CUR_OMARCHY" || "$UBUNTU_LATEST_ISO" != "$CUR_ISO" ]]; then
+          if [[ "$UBUNTU_LATEST_ISO" != "$CUR_ISO" ]]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -47,15 +42,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TITLE="Upstream update available: Ubuntu=${{ steps.check.outputs.ubuntu_iso_upstream }} | Omarchy=${{ steps.check.outputs.omarchy_upstream }} | Quickshell=${{ steps.check.outputs.qs_upstream }}"
+          TITLE="Upstream update available: Ubuntu=${{ steps.check.outputs.ubuntu_iso_upstream }} | Quickshell=${{ steps.check.outputs.qs_upstream }}"
           EXISTING="$(gh issue list --state open --search "Upstream update available" --json number -q '.[0].number // empty')"
           BODY=$(cat <<EOF
-          Automated upstream monitor detected a new upstream release:
+          Automated upstream monitor detected a new Ubuntu 26.04 LTS point release:
           - **Ubuntu 26.04 LTS Server ISO:** \`${{ steps.check.outputs.ubuntu_iso_current }}\` → \`${{ steps.check.outputs.ubuntu_iso_upstream }}\`
-          - **Omarchy parity version:** \`${{ steps.check.outputs.omarchy_current }}\` → \`${{ steps.check.outputs.omarchy_upstream }}\`
           - **Quickshell latest tag:** \`${{ steps.check.outputs.qs_upstream }}\`
 
-          The daily APT workflow automatically rebuilds Quickshell against Ubuntu 26.04 LTS; review Omarchy changes and bump \`scripts/build-iso.sh\` if a new Ubuntu point release ISO is available.
+          The daily APT workflow automatically rebuilds Quickshell against Ubuntu 26.04 LTS. Bump \`scripts/build-iso.sh\` if a new Ubuntu point release ISO is available.
           EOF
           )
           if [[ -n "$EXISTING" ]]; then

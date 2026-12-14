@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Obuntu Unified Omarchy Command Menu (Super + Space)
-Renders the exact Omarchy Quattro menu hierarchy (Go... -> Apps, Appearance,
+Obuntu Unified Command Menu (Super + Space)
+Renders the Obuntu Go... command hierarchy (Apps, Appearance,
 Trigger, Setup, Install, Remove, Update, Learn, System) with breadcrumb
 navigation (<- Back) via Fuzzel / FZF or native Quickshell IPC.
 """
@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 
-MENU_FILE = pathlib.Path("/usr/share/obuntu/menu/omarchy-menu.json")
+MENU_FILE = pathlib.Path("/usr/share/obuntu/menu/obuntu-menu.json")
 QS_TRIGGER = pathlib.Path("/tmp/obuntu-qs-menu.trigger")
 
 

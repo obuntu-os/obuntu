@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Omarchy Media Transcoder (FFmpeg MP4 / WebM / GIF / MP3)
+# Obuntu Media Transcoder (FFmpeg MP4 / WebM / GIF / MP3)
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 

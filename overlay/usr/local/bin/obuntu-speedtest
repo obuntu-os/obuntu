@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Omarchy Speed Test (Network & Disk)
+# Obuntu Speed Test (Network & Disk)
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 

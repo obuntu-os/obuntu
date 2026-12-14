@@ -4,7 +4,7 @@ import Quickshell.Io
 import QtQuick
 import QtQuick.Layouts
 
-// Native Omarchy Quattro-style Command Palette Overlay (Go... / <- Setup... / <- Install...)
+// Native Obuntu Command Palette Overlay (Go... / <- Setup... / <- Install...)
 // Inline prefixes (0 MB extra daemon RAM):
 //   ? <question>   -> Instant Local AI (AiOverlay)
 //   ! <task>       -> Safe AI Shell Command (AiOverlay)
@@ -40,7 +40,7 @@ PanelWindow {
 
     FileView {
         id: menuJsonFile
-        path: "/usr/share/obuntu/menu/omarchy-menu.json"
+        path: "/usr/share/obuntu/menu/obuntu-menu.json"
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -224,7 +224,7 @@ PanelWindow {
         onClicked: overlay.open = false
     }
 
-    // Crisp Omarchy Quattro obsidian card (thin 1px border, sharp 2px radius)
+    // Crisp obsidian command card (thin 1px border, sharp 2px radius)
     Rectangle {
         id: card
         width: overlay.filePrefixActive ? 460 : 350

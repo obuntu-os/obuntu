@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Omarchy Share Menu (Taildrop Send/Receive, QR Code Clipboard, Quick Local Share)
+# Obuntu Share Menu (Taildrop Send/Receive, QR Code Clipboard, Quick Local Share)
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 

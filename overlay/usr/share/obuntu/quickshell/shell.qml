@@ -100,7 +100,7 @@ ShellRoot {
         onLoadFailed: root.trivyState = ({ installed: false, critical: 0, high: 0, medium: 0, low: 0, total: 0 })
     }
 
-    // Razor-thin 24px Omarchy Quattro top bar on every monitor
+    // Razor-thin 24px Obuntu top bar on every monitor
     Variants {
         model: Quickshell.screens
         TopBar {
@@ -123,7 +123,7 @@ ShellRoot {
         }
     }
 
-    // Native Omarchy Quattro Command Menu overlay (Super+Space; ? / ! hands off to AI)
+    // Native Obuntu Command Menu overlay (Super+Space; ? / ! hands off to AI)
     MenuOverlay {
         theme: root.theme
         onAskAiRequested: query => aiOverlay.openWithQuery(query)

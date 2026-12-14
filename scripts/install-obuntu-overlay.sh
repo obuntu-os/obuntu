@@ -4,7 +4,7 @@
 #   so Qualys Cloud Agent, VMDR, Nessus, and Cyber Essentials Plus scanners see official Ubuntu.
 # - ZERO GNOME anywhere (purges any GNOME packages & pins them out permanently via APT).
 # - Installs full Desktop hardware/driver stack (linux-firmware, ubuntu-drivers auto-detect for NVIDIA/AMD/Intel,
-#   Vulkan/VA-API, NetworkManager Wi-Fi/VPN, PipeWire audio, Bluetooth) + Hyprland + Quickshell + Omarchy.
+#   Vulkan/VA-API, NetworkManager Wi-Fi/VPN, PipeWire audio, Bluetooth) + Hyprland + Quickshell.
 set -euo pipefail
 
 OVERLAY_SRC="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/overlay}"
@@ -74,7 +74,7 @@ EOF
 command -v add-apt-repository >/dev/null 2>&1 && add-apt-repository -y universe || true
 apt-get update
 
-echo "[obuntu 3/7] Installing official Ubuntu 26.04 LTS desktop drivers, Hyprland, Omarchy tools & CE+ security + Quickshell..."
+echo "[obuntu 3/7] Installing official Ubuntu 26.04 LTS desktop drivers, Hyprland, desktop tools & CE+ security + Quickshell..."
 CPU_PKGS=()
 case "$(uname -m)" in
   x86_64)

@@ -6,7 +6,7 @@ import QtQuick
 import QtQuick.Shapes
 import QtQuick.Layouts
 
-// Omarchy-thin obsidian bottom command dock (36px, sharp 4px radius, monochrome glyphs, 2px active bar)
+// Razor-thin obsidian bottom command dock (36px, sharp 4px radius, monochrome glyphs, 2px active bar)
 // Zero Ubuntu candy-coloured tiles or GNOME 9-dot grid.
 // Hide/show live via `obuntu-toggle dock` (Appearance -> Dock Toggle).
 // Custom pins live in ~/.config/obuntu/dock.json ([{name, glyph, hint, cmd, appIds}]).

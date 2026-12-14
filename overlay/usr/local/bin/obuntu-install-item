@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ubuntu-native signed-repo installer backing Omarchy's "Install..." submenus
+# Ubuntu-native signed-repo installer backing Obuntu's "Install..." submenus
 # Respects Enterprise CE+ policy while supporting Tailscale, 1Password, VS Code,
 # Chrome, Brave, Ollama, Whisper, Claude Code, Codex CLI, Rust, .NET, Mise, etc.
 set -euo pipefail

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Complete Omarchy + Cyber Essentials Plus Security Hub
+# Complete Obuntu Cyber Essentials Plus Security Hub
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 

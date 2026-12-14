@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Complete Omarchy Setup Hub (Defaults, Plugins, Security, Git, Config,
+# Complete Obuntu Setup Hub (Defaults, Plugins, Security, Privacy, Git, Config,
 # Keyboard, Input, Region, Network + Tailscale/DNS/Hostname/Wi-Fi QR, Audio, BT, Display, Power)
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh

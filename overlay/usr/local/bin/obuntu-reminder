@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Omarchy Reminders (Set / Show / Clear via systemd-run user timers + notify-send)
+# Obuntu Reminders (Set / Show / Clear via systemd-run user timers + notify-send)
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 

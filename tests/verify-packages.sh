@@ -2,7 +2,7 @@
 # End-to-end verification inside a pristine official ubuntu:26.04 container:
 # Verifies pure official Ubuntu 26.04 LTS packages (ZERO custom obuntu-* packages in dpkg;
 # ONLY quickshell from signed repo), zero GNOME bloat, genuine Ubuntu /etc/os-release,
-# Quickshell + Hyprland + 16 themes + Omarchy menu + Tailscale + Qualys + CE+ AI diagnostics.
+# Quickshell + Hyprland + 16 themes + Obuntu menu + Tailscale + Qualys + CE+ AI diagnostics.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -73,14 +73,14 @@ docker run --rm \
     test -f ~/.config/obuntu/current/hyprland.conf
     test -f ~/.config/obuntu/current/foot-colors.ini
 
-    echo "[7/9] Verifying Omarchy Menu Tree, Tailscale, Hotkeys & Approved APT Catalogue..."
+    echo "[7/9] Verifying Obuntu Menu Tree, Tailscale, Hotkeys & Approved APT Catalogue..."
     obuntu-menu --dump | grep -q "\[setup.security\]"
     obuntu-menu --dump | grep -q "\[install.service\]"
     obuntu-menu --dump | grep -q "\[trigger.capture\]"
     command -v obuntu-tailscale
     test "$(obuntu-hotkeys --plain | wc -l)" -ge 50
     obuntu-pkg list | grep -q "thunar"
-    grep -q "obuntu-scaffold menu" /usr/share/obuntu/menu/omarchy-menu.json
+    grep -q "obuntu-scaffold menu" /usr/share/obuntu/menu/obuntu-menu.json
     obuntu-skills sync && test -L ~/.claude/skills/obuntu-make-app && obuntu-skills list | grep obuntu-make-service >/dev/null
     obuntu-scaffold service ci-probe --stack go --db postgres --dir /tmp/scaffold && test -f /tmp/scaffold/ci-probe/compose.yaml
     obuntu-scaffold theme ci-theme --from nord && obuntu-theme-set --no-reload ci-theme && obuntu-theme-set --no-reload --rollback

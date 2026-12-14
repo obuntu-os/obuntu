@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Obuntu Tailscale & Taildrop Integration (100% Omarchy parity on Ubuntu 26.04 LTS)
+# Obuntu Tailscale & Taildrop Integration on Ubuntu 26.04 LTS
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 
