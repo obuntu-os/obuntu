@@ -135,4 +135,6 @@ Build everything locally with `make all`.
 
 ---
 
-Obuntu is an independent community project and is not affiliated with or endorsed by Canonical Ltd. Ubuntu is a registered trademark of Canonical Ltd.
+## Disclaimer & Trademarks
+
+Obuntu is an independent, unofficial community project. It is not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Omarchy, Hyprland, Aqua Security (Trivy), or any other company, vendor, or project mentioned in this repository. All product names, logos, and trademarks belong to their respective owners.
