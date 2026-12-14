@@ -4,9 +4,9 @@
   <img src="site/obuntu-wordmark-light.svg" alt="Obuntu" height="64">
 </picture>
 
-**The AI-native Linux workstation.**
+**The modern Linux workstation.**
 
-Obuntu pairs a razor-thin Hyprland desktop, local-first AI that actually controls your OS, zero-telemetry privacy, and bootable GRUB rollback — all backed by genuine Ubuntu 26.04 LTS underneath.
+Obuntu brings together a razor-thin Hyprland desktop, zero-telemetry privacy, bootable GRUB rollback, built-in dev tools and optional local AI — all backed by genuine Ubuntu 26.04 LTS underneath.
 
 <img src="site/img/obuntu-desktop.png" alt="Obuntu desktop running Hyprland, Quickshell top bar, 36px obsidian dock, dark Thunar, Foot terminal and welcome notification" width="100%">
 
@@ -35,22 +35,22 @@ Checksums & signing: [SHA256SUMS-try-apps](https://github.com/Jordan-Hall/obuntu
 - **Thunar + Tailscale + drop-in AppImages:** Standalone Thunar with native `smb://`, `sftp://`, `davs://`, zip extraction and Tailscale peer browsing (`obuntu-connect`). Drop any `.AppImage` into `~/Applications` for automatic real SVG/PNG icon extraction, Electron/Wayland fixes and optional offline sandboxing (`obuntu-appimage`, 0 MB idle RAM).
 - **Normal Ubuntu apps stay:** `snapd`, Flatpak, CUPS, ModemManager, Brave, Foot, Ghostty and official Ubuntu hardware/NVIDIA drivers stay working.
 
-### 2. Local-first AI wired into Wayland
-- **Universal AI Hub (`Super+Ctrl+X`, `obuntu-ai`):** 23 providers across local engines (Ollama, llama-server, vLLM, LM Studio), keyring-backed APIs (including OpenCode Zen) and subscription CLIs (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kiro, Pi, OpenCode, GitHub Copilot) with task routing, automatic MCP/skill sync and local usage stats. Stays local-only with PII redaction on until you run `sudo obuntu-ai policy hybrid`.
-- **Universal LLM hardware profiler & 4-tier GGUF splitter (`obuntu-llm` / `obuntu-ai llm`):** Profiles CPU/GPU/NVMe with native C/C++ microbenchmarks, plans 4-tier VRAM → RAM → NVMe → LAN/Tailscale RPC GGUF splits, builds optimised engines (`llama-cpp`, `xolotl`, `rustingstrata`), and exposes read-only `obuntu_llm_probe` / `obuntu_llm_plan` MCP tools + `obuntu-llm-tune` agent skill.
-- **Model-agnostic Wayland computer control (`obuntu-computer`, `Super+Alt+A`):** Direct AT-SPI2 semantic actions, pure-Wayland virtual pointer control (smooth glides, hover, drag-and-drop, right/double/triple click, wheel scroll — zero `/dev/uinput` or daemons), loopback Browser CDP on `127.0.0.1` (Brave/Chromium/Chrome, blocks `chrome-extension://` vaults), reusable `{{param}}` semantic macros (`obuntu-computer macro`), deterministic recipes, constrained `element_id` grammar, local OCR and a 5-case offline benchmark (`obuntu-computer bench`).
-- **Hard human safety gates:** Pointer-only confirmation for sensitive actions (passwords, delete, send, pay, terminal commands), mid-action physical mouse takeover, ~5 ms pure-bash `Esc Esc` kill switch, non-destructive Visual Guide mode (`@@`), `obuntu-mcp` (6 read-only tools; 17 gated computer/CDP/macro tools with `--computer`), and `obuntu-ai-sandbox --offline`.
-- **Local OpenWhisper voice:** Voice Computer Pilot (`Super+Alt+V` single turn / `Super+Ctrl+Alt+V` continuous) plus AT-SPI2 field-aware live streaming dictation (`Alt+Space`) that revises words in place as you speak, refuses password fields, and supports spoken edits like *"scratch that"* or *"delete last sentence"*.
-
-### 3. Genuine Ubuntu base, zero telemetry & zero-RAM CVE scanning
+### 2. Genuine Ubuntu base, zero telemetry & zero-RAM CVE scanning
 - **Untouched Ubuntu 26.04 LTS:** Canonical packages and untouched `/etc/os-release` (supported to 2031) so vulnerability scanners match standard Ubuntu with no exceptions. Updates pull from `resolute-security` every 4 hours plus `fwupd`. Only extra package: `quickshell` (GPG-signed, rebuilt daily).
 - **Zero-telemetry baseline (`obuntu-privacy`):** Removes and APT-pins out `apport`, `whoopsie`, `ubuntu-report`, `popularity-contest` and `kerneloops`, disables connectivity probes, applies managed privacy policies to 6 browsers (keeping Safe Browsing on), and sets 17 CLI/SDK opt-outs.
 - **Trivy + live Canonical USN & CISA KEV (`obuntu-trivy`):** Cross-checks installed packages against Trivy, live Ubuntu Security Notices and CISA KEV at 0 MB idle RAM, opens a local HTML dashboard, and can autopatch fixable Critical/High CVEs after taking a Btrfs pre-snapshot (`on-demand`, `boot`, `daily`, `watch`, `always`).
 - **Locked down out of the box:** Canonical-signed UEFI Secure Boot, LUKS2 full-disk encryption (optional TPM 2.0 unlock), `ufw`, AppArmor, `auditd`, `fail2ban`, pinned 40-char GPG repo fingerprints over TLS 1.2+, RAM-only clipboard with local secret/UK-PII redaction (`Super+Ctrl+Shift+V`), and `obuntu-diag`.
 
-### 4. Bootable rollback & daily dev workflow
+### 3. Bootable rollback & daily dev workflow
 - **Whole-OS GRUB rollback:** Encrypted Btrfs (`@` + `@home`) with pre/post-`apt` Snapper snapshots. If an update breaks a display or driver, reboot into the earlier snapshot straight from GRUB.
 - **Built-in dev tools:** `obuntu-project` (`Super+P` git repo + named tmux switcher), `obuntu-remote` (`Super+Ctrl+Alt+R` lid-closed Tailscale dev mode with screen lock active), `obuntu-sync` (AES-256 encrypted config/manifest backup, never touches `~/.ssh`), `obuntu-scaffold` (offline project generator with `AGENTS.md` and rootless Podman), `tdl` and `fip`.
+
+### 4. Local AI, voice & computer control (optional, local by default)
+- **Universal AI Hub (`Super+Ctrl+X`, `obuntu-ai`):** 23 providers across local engines (Ollama, llama-server, vLLM, LM Studio), keyring-backed APIs (including OpenCode Zen) and subscription CLIs (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kiro, Pi, OpenCode, GitHub Copilot) with task routing, automatic MCP/skill sync and local usage stats. Stays local-only with PII redaction on until you run `sudo obuntu-ai policy hybrid`.
+- **Universal LLM hardware profiler & 4-tier GGUF splitter (`obuntu-llm` / `obuntu-ai llm`):** Profiles CPU/GPU/NVMe with native C/C++ microbenchmarks, plans 4-tier VRAM → RAM → NVMe → LAN/Tailscale RPC GGUF splits, builds optimised engines (`llama-cpp`, `xolotl`, `rustingstrata`), and exposes read-only `obuntu_llm_probe` / `obuntu_llm_plan` MCP tools + `obuntu-llm-tune` agent skill.
+- **Model-agnostic Wayland computer control (`obuntu-computer`, `Super+Alt+A`):** Direct AT-SPI2 semantic actions, pure-Wayland virtual pointer control (smooth glides, hover, drag-and-drop, right/double/triple click, wheel scroll — zero `/dev/uinput` or daemons), loopback Browser CDP on `127.0.0.1` (Brave/Chromium/Chrome, blocks `chrome-extension://` vaults), reusable `{{param}}` semantic macros (`obuntu-computer macro`), deterministic recipes, constrained `element_id` grammar, local OCR and a 5-case offline benchmark (`obuntu-computer bench`).
+- **Hard human safety gates:** Pointer-only confirmation for sensitive actions (passwords, delete, send, pay, terminal commands), mid-action physical mouse takeover, ~5 ms pure-bash `Esc Esc` kill switch, non-destructive Visual Guide mode (`@@`), `obuntu-mcp` (read-only system/LLM tools; 17 gated computer/CDP/macro tools with `--computer`), and `obuntu-ai-sandbox --offline`.
+- **Local OpenWhisper voice:** Voice Computer Pilot (`Super+Alt+V` single turn / `Super+Ctrl+Alt+V` continuous) plus AT-SPI2 field-aware live streaming dictation (`Alt+Space`) that revises words in place as you speak, refuses password fields, and supports spoken edits like *"scratch that"* or *"delete last sentence"*.
 
 ---
 
