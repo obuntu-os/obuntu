@@ -17,26 +17,59 @@
     });
   });
 
-  /* Architecture-aware direct ISO download links */
+  /* Generic accessible tab groups */
+  document.querySelectorAll("[data-tabs]").forEach(function(group){
+    var tabs = group.querySelectorAll('[role="tab"]');
+    var panels = group.querySelectorAll('[role="tabpanel"]');
+    function activate(id){
+      tabs.forEach(function(t){
+        var on = t.dataset.tab === id;
+        t.setAttribute("aria-selected", on ? "true" : "false");
+        t.tabIndex = on ? 0 : -1;
+      });
+      panels.forEach(function(p){
+        p.hidden = p.dataset.panel !== id;
+      });
+    }
+    tabs.forEach(function(t){
+      t.addEventListener("click", function(){ activate(t.dataset.tab); });
+    });
+  });
+
+  /* OS + architecture detection for ISO buttons and native Try runner tabs */
   (async function(){
+    var ua = navigator.userAgent;
+    var isMac = /Macintosh|Mac OS X/.test(ua) && !/iPhone|iPad/.test(ua);
+    var isWin = /Windows/i.test(ua);
+    var kind = isMac ? "mac" : "x86";
+    var osTab = isMac ? "mac" : (isWin ? "win" : "linux");
+
+    try {
+      var h = await (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues(["architecture"]));
+      if (h && h.architecture === "arm" && !isMac) kind = "arm";
+      if (h && h.architecture === "x86" && isMac) kind = "x86";
+    } catch (e) {}
+    if (/aarch64|arm64/i.test(ua) && kind === "x86") kind = "arm";
+
+    /* Auto-select visitor's OS in native Try Obuntu runner widget */
+    document.querySelectorAll('[data-tabs="os-runner"]').forEach(function(group){
+      var match = group.querySelector('[role="tab"][data-tab="' + osTab + '"]');
+      if (match) match.click();
+    });
+    var recRunner = document.querySelector('[data-try-os="' + osTab + '"]');
+    if (recRunner) recRunner.classList.add("featured");
+
     var hero = document.getElementById("dl-hero");
     var primary = document.getElementById("dl-primary");
     if (!hero && !primary) return;
+
     var D = "https://github.com/Jordan-Hall/obuntu/releases/latest/download/";
-    var ua = navigator.userAgent;
-    var kind = "x86";
-    if (/Macintosh|Mac OS X/.test(ua) && !/iPhone|iPad/.test(ua)) kind = "mac";
-    try {
-      var h = await (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues(["architecture"]));
-      if (h && h.architecture === "arm" && kind !== "mac") kind = "arm";
-      if (h && h.architecture === "x86" && kind === "mac") kind = "x86";
-    } catch (e) {}
-    if (/aarch64|arm64/i.test(ua) && kind === "x86") kind = "arm";
     var opts = {
-      x86: ["obuntu-26.04.1-amd64.iso", "Download for PC", "1.9", "For Intel and AMD machines. Pick another build below if you need a different platform."],
-      mac: ["obuntu-26.04.1-arm64.iso", "Download for Mac", "2.1", "ARM64 ISO for UTM, Parallels Desktop or VMware Fusion on Apple silicon."],
-      arm: ["obuntu-26.04.1-arm64.iso", "Download for ARM", "2.1", "For 64-bit UEFI ARM laptops and servers."]
+      x86: ["obuntu-26.04.1-amd64.iso", "Download ISO (PC)", "1.9", "Intel and AMD 64-bit ISO. Pick another build below if you need ARM64 or Apple silicon."],
+      mac: ["obuntu-26.04.1-arm64.iso", "Download ISO (Mac)", "2.1", "ARM64 ISO for Apple silicon VMs, or use the 109 KB native Mac Try app above."],
+      arm: ["obuntu-26.04.1-arm64.iso", "Download ISO (ARM64)", "2.1", "For 64-bit UEFI ARM laptops, servers and VMs."]
     }[kind];
+
     if (primary) {
       primary.href = D + opts[0];
       primary.innerHTML = opts[1] + ' <span class="sz">' + opts[2] + "&nbsp;GB</span>";

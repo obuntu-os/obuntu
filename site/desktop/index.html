@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Desktop &amp; Workflow — Obuntu</title>
-<meta name="description" content="Explore the Obuntu workstation desktop: Hyprland tiling, razor-thin bottom dock, Quickshell bar, open-tip droplet cursors, 16 coordinated themes, local AI and dev scaffolding.">
+<title>Desktop &amp; AI — Obuntu</title>
+<meta name="description" content="Hyprland tiling, 36px obsidian dock, 16 live themes, Universal AI Hub (23 providers), native Wayland computer control, Browser CDP, semantic macros and OpenWhisper voice dictation.">
 <link rel="icon" type="image/svg+xml" href="../obuntu-logo.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -23,8 +23,8 @@
           <li><a href="./" aria-current="page">Desktop</a></li>
           <li><a href="../security/">Security</a></li>
           <li><a href="../download/">Download</a></li>
-          <li><a href="../try/?boot=1">Try now</a></li>
           <li class="opt"><a href="https://github.com/Jordan-Hall/obuntu">GitHub</a></li>
+          <li><a class="nav-cta" href="../try/?boot=1">Try live</a></li>
         </ul>
       </div>
     </nav>
@@ -33,152 +33,227 @@
 
 <div class="wrap">
   <header class="page-head">
-    <p class="eyebrow">Desktop &amp; Workflow</p>
-    <h1>A real GUI desktop, built for speed.</h1>
-    <p class="lede">Obuntu strips and APT-pins out legacy GNOME and XFCE desktop sessions (keeping standalone Thunar) and replaces them with Hyprland, a 24px Quickshell top bar, a 36px monochrome dock, lean on-demand cursors and GUI apps that all follow one theme.</p>
+    <p class="eyebrow">Desktop &amp; AI</p>
+    <h1>Built for keyboard speed and local AI.</h1>
+    <p class="lede">Legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out. What stays is a fast Wayland workstation where every window, theme, voice command and AI agent works together.</p>
     <div class="page-actions">
-      <a class="btn" href="../try/?boot=1">Try the full desktop now</a>
-      <a class="btn btn-ghost" href="../download/">Download ISO</a>
+      <a class="btn" href="../download/#try-native">Try full-speed app</a>
+      <a class="btn btn-ghost" href="../try/?boot=1">Preview in browser</a>
     </div>
   </header>
 
   <section class="sec">
-    <figure class="showcase" style="margin:0">
+    <figure class="showcase">
       <div class="shot-wrap">
-        <img src="../img/obuntu-desktop.png" width="1920" height="1032" alt="Real screenshot of Obuntu desktop showing Quickshell bar, bottom dock, Thunar file manager, Foot terminal, droplet cursor and Mako notification">
+        <img src="../img/obuntu-desktop.png" width="1920" height="1032" alt="Real screenshot of Obuntu desktop showing Quickshell bar, 36px dock, dark Thunar, Foot terminal, open-tip droplet cursor and Mako notification">
       </div>
       <figcaption class="shot-bar">
-        <span><strong>Captured directly from Obuntu 26.04.1 LTS</strong> — zero mock-ups. Everything shown boots live in the browser.</span>
-        <a class="shot-launch" href="../try/?boot=1">Boot this desktop →</a>
+        <span><strong>Real capture from Obuntu 26.04.1 LTS</strong> — zero mock-ups.</span>
+        <a class="shot-launch" href="../try/?boot=1">Boot this desktop live →</a>
       </figcaption>
     </figure>
 
-    <div class="grid-3" style="margin-top:20px">
-      <article class="card">
-        <span class="card-k">TOP BAR &amp; DOCK</span>
-        <h3>Quickshell bar + 36px dock</h3>
-        <p>Workspaces, live clock, battery, network, keep-awake and AI telemetry sit in a 24px flush top bar. At the bottom, a slim obsidian dock pins your daily apps and hides cleanly with <code>obuntu-toggle dock</code>.</p>
+    <div class="bento bento-3" style="margin-top:18px">
+      <article class="cell">
+        <span class="cell-k">BAR &amp; DOCK</span>
+        <h3>Quickshell + 36px obsidian dock</h3>
+        <p>Workspaces, clock, battery, network, keep-awake and AI status sit in a 24px flush top bar. Pin daily apps in the slim bottom dock, or toggle it with <code>obuntu-toggle dock</code>.</p>
       </article>
-      <article class="card">
-        <span class="card-k">GUI APPS &amp; CURSORS</span>
-        <h3>Cohesive out of the box</h3>
-        <p>Standalone Thunar (with native <code>smb://</code>, <code>sftp://</code>, <code>davs://</code>, thumbnails, zip extraction and Tailscale peer browsing via <code>obuntu-connect</code>), Brave, Foot, media viewers and Mako notifications inherit the active theme automatically. Ships lean with the dark/light open-tip Droplet cursor set, and swaps White, Black or Cobalt cursors on demand without leaving unused themes on disk.</p>
+      <article class="cell">
+        <span class="cell-k">FILES, APPS &amp; CURSORS</span>
+        <h3>Thunar, Tailscale shares &amp; AppImages</h3>
+        <p>Standalone Thunar supports <code>smb://</code>, <code>sftp://</code>, <code>davs://</code>, zip extraction and Tailscale peer browsing (<code>obuntu-connect</code>). Drop any <code>.AppImage</code> into <code>~/Applications</code> for auto-extracted icons and Wayland fixes.</p>
       </article>
-      <article class="card">
-        <span class="card-k">HARDWARE</span>
+      <article class="cell">
+        <span class="cell-k">HARDWARE</span>
         <h3>Laptops, docks &amp; hybrid GPUs</h3>
-        <p>Ubuntu's driver manager handles NVIDIA and Wi-Fi. Hybrid-GPU laptops keep the discrete GPU asleep until needed, with Thunderbolt docking, lid handling, TPM 2.0 unlock and battery charge caps wired in.</p>
+        <p>Official Ubuntu drivers for NVIDIA and Wi-Fi. Hybrid-GPU laptops keep the discrete GPU asleep until needed, with Thunderbolt docking, lid handling, TPM 2.0 unlock and battery caps wired in.</p>
       </article>
     </div>
   </section>
 
   <section class="sec" id="themes">
     <div class="sec-head">
-      <p class="eyebrow">Themes</p>
-      <h2>Sixteen themes, switched in one step.</h2>
-      <p class="intro">Run <code>obuntu-theme-set</code> or pick from <code>Super+Space → Appearance</code>. Hyprland borders, Quickshell, dock, GTK3/GTK4 apps, Foot, Ghostty, Neovim, tmux, Mako, cursor and wallpaper all update together.</p>
+      <div class="sec-head-copy">
+        <p class="eyebrow">Live Themes</p>
+        <h2>Sixteen themes, switched in one step.</h2>
+        <p class="intro">Click a theme below to preview how Hyprland borders, Quickshell, dock, GTK, Foot, Ghostty and Neovim update together via <code>obuntu-theme-set</code>.</p>
+      </div>
     </div>
-    <div class="theme-grid">
-      <div class="swatch-card"><div class="swatch-bar"><i style="background:#1a1b26"></i><i style="background:#24283b"></i><i style="background:#7aa2f7"></i><i style="background:#bb9af7"></i><i style="background:#9ece6a"></i></div><div class="swatch-name">Tokyo Night <span>Dark</span></div></div>
-      <div class="swatch-card"><div class="swatch-bar"><i style="background:#0f172a"></i><i style="background:#1e293b"></i><i style="background:#38bdf8"></i><i style="background:#22c55e"></i><i style="background:#e2e8f0"></i></div><div class="swatch-name">Obuntu Obsidian <span>Dark</span></div></div>
-      <div class="swatch-card"><div class="swatch-bar"><i style="background:#282828"></i><i style="background:#3c3836"></i><i style="background:#fe8019"></i><i style="background:#b8bb26"></i><i style="background:#fabd2f"></i></div><div class="swatch-name">Gruvbox <span>Dark</span></div></div>
-      <div class="swatch-card"><div class="swatch-bar"><i style="background:#2e3440"></i><i style="background:#3b4252"></i><i style="background:#88c0d0"></i><i style="background:#81a1c1"></i><i style="background:#a3be8c"></i></div><div class="swatch-name">Nord <span>Dark</span></div></div>
-      <div class="swatch-card"><div class="swatch-bar"><i style="background:#2d353b"></i><i style="background:#343f44"></i><i style="background:#a7c080"></i><i style="background:#7fbbb3"></i><i style="background:#dbbc7f"></i></div><div class="swatch-name">Everforest <span>Dark</span></div></div>
-      <div class="swatch-card"><div class="swatch-bar"><i style="background:#1f1f28"></i><i style="background:#2a2a37"></i><i style="background:#7e9cd8"></i><i style="background:#957fb8"></i><i style="background:#dca561"></i></div><div class="swatch-name">Kanagawa <span>Dark</span></div></div>
-      <div class="swatch-card"><div class="swatch-bar"><i style="background:#faf4ed"></i><i style="background:#f2e9e1"></i><i style="background:#907aa9"></i><i style="background:#286983"></i><i style="background:#d7827e"></i></div><div class="swatch-name">Rosé Pine Dawn <span>Light</span></div></div>
-      <div class="swatch-card"><div class="swatch-bar"><i style="background:#1e1e2e"></i><i style="background:#313244"></i><i style="background:#cba6f7"></i><i style="background:#89b4fa"></i><i style="background:#a6e3a1"></i></div><div class="swatch-name">Catppuccin Mocha <span>Dark</span></div></div>
-    </div>
-  </section>
 
-  <section class="sec" id="keys">
-    <div class="sec-head">
-      <p class="eyebrow">Keyboard First</p>
-      <h2>One menu for everything.</h2>
-      <p class="intro">Every shortcut is read live from your config when you press <kbd>Super</kbd> <kbd>K</kbd>. Your own overrides live safely in <code>~/.config/hypr/user.conf</code>.</p>
-    </div>
-    <div class="cmp-wrap">
-      <table class="cmp">
-        <thead><tr><th scope="col">Action</th><th scope="col">Shortcut</th><th scope="col">What it opens</th></tr></thead>
-        <tbody>
-          <tr><th scope="row">Command menu</th><td><kbd>Super</kbd> <kbd>Space</kbd></td><td>Apps, themes, Wi-Fi, Tailscale, security, <code>=calc</code>, <code>/files</code>, <code>?ai</code>, <code>@do</code>, <code>@@guide</code>, <code>!cmd</code></td></tr>
-          <tr><th scope="row">Terminal</th><td><kbd>Super</kbd> <kbd>Return</kbd></td><td>Instant shared Foot terminal server</td></tr>
-          <tr><th scope="row">Close window</th><td><kbd>Super</kbd> <kbd>W</kbd></td><td>Closes the active window cleanly</td></tr>
-          <tr><th scope="row">Universal AI Hub</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>X</kbd></td><td>Local engines, direct APIs, subscription CLIs, task routing &amp; local usage stats</td></tr>
-          <tr><th scope="row">AI bar / scratchpad</th><td><kbd>Super</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>X</kbd></td><td>Ask AI, run desktop tasks (<code>@</code>), or open the AI scratchpad</td></tr>
-          <tr><th scope="row">AI computer control / Guide</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Alt</kbd> <kbd>A</kbd></td><td>Model-agnostic Wayland desktop automation or non-destructive Visual Co-Pilot Guide</td></tr>
-          <tr><th scope="row">Voice computer pilot</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd> / <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd></td><td>Local OpenWhisper voice control (single turn or continuous loop) with auto-VAD stop</td></tr>
-          <tr><th scope="row">Live streaming voice dictation</th><td><kbd>Alt</kbd> <kbd>Space</kbd></td><td>AT-SPI2 field-aware local OpenWhisper that streams &amp; revises live in any app (skips password fields, supports <em>"scratch that"</em> / <em>"new paragraph"</em>)</td></tr>
-          <tr><th scope="row">Emergency AI stop</th><td><kbd>Esc</kbd> <kbd>Esc</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Esc</kbd></td><td>Instant kill switch for active AI computer control (or move the physical mouse)</td></tr>
-          <tr><th scope="row">Instant project switcher</th><td><kbd>Super</kbd> <kbd>P</kbd></td><td>Scans your git repos with branch, dirty state and stack, opening a named tmux session</td></tr>
-          <tr><th scope="row">Remote phone dev mode</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>R</kbd></td><td>AC lid-closed keep-awake + Tailscale IP/MagicDNS while keeping screen lock active</td></tr>
-          <tr><th scope="row">Redact clipboard secrets &amp; PII</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd></td><td>Locally strips private keys, API tokens, JWTs, UK NI numbers and emails in place</td></tr>
-          <tr><th scope="row">Keep-Awake app picker</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>A</kbd></td><td>Keeps the laptop awake on AC for chosen apps while screen lock stays active</td></tr>
-          <tr><th scope="row">Scaffold project</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>N</kbd></td><td>Generates apps, services, Quickshell plugins or custom themes offline</td></tr>
-          <tr><th scope="row">Live shortcut cheat sheet</th><td><kbd>Super</kbd> <kbd>K</kbd></td><td>Lists every active binding parsed from your Hyprland config</td></tr>
-        </tbody>
-      </table>
+    <div class="theme-stage">
+      <div class="theme-list" id="theme-list" role="group" aria-label="Preview a theme">
+        <button class="theme-btn" type="button" aria-pressed="true" data-theme='{"name":"Obuntu Obsidian","bg":"#0f172a","surf":"#162033","fg":"#e2e8f0","acc":"#38bdf8","acc2":"#22c55e","rule":"#25344d"}'>
+          <div class="swatch-bar"><i style="background:#0f172a"></i><i style="background:#1e293b"></i><i style="background:#38bdf8"></i><i style="background:#22c55e"></i><i style="background:#e2e8f0"></i></div>
+          <div class="swatch-name">Obuntu Obsidian <span>Default</span></div>
+        </button>
+        <button class="theme-btn" type="button" aria-pressed="false" data-theme='{"name":"Tokyo Night","bg":"#1a1b26","surf":"#24283b","fg":"#c0caf5","acc":"#7aa2f7","acc2":"#9ece6a","rule":"#3b4261"}'>
+          <div class="swatch-bar"><i style="background:#1a1b26"></i><i style="background:#24283b"></i><i style="background:#7aa2f7"></i><i style="background:#bb9af7"></i><i style="background:#9ece6a"></i></div>
+          <div class="swatch-name">Tokyo Night <span>Dark</span></div>
+        </button>
+        <button class="theme-btn" type="button" aria-pressed="false" data-theme='{"name":"Gruvbox","bg":"#282828","surf":"#3c3836","fg":"#ebdbb2","acc":"#fe8019","acc2":"#b8bb26","rule":"#504945"}'>
+          <div class="swatch-bar"><i style="background:#282828"></i><i style="background:#3c3836"></i><i style="background:#fe8019"></i><i style="background:#b8bb26"></i><i style="background:#fabd2f"></i></div>
+          <div class="swatch-name">Gruvbox <span>Dark</span></div>
+        </button>
+        <button class="theme-btn" type="button" aria-pressed="false" data-theme='{"name":"Nord","bg":"#2e3440","surf":"#3b4252","fg":"#eceff4","acc":"#88c0d0","acc2":"#a3be8c","rule":"#4c566a"}'>
+          <div class="swatch-bar"><i style="background:#2e3440"></i><i style="background:#3b4252"></i><i style="background:#88c0d0"></i><i style="background:#81a1c1"></i><i style="background:#a3be8c"></i></div>
+          <div class="swatch-name">Nord <span>Dark</span></div>
+        </button>
+        <button class="theme-btn" type="button" aria-pressed="false" data-theme='{"name":"Everforest","bg":"#2d353b","surf":"#343f44","fg":"#d3c6aa","acc":"#a7c080","acc2":"#7fbbb3","rule":"#475258"}'>
+          <div class="swatch-bar"><i style="background:#2d353b"></i><i style="background:#343f44"></i><i style="background:#a7c080"></i><i style="background:#7fbbb3"></i><i style="background:#dbbc7f"></i></div>
+          <div class="swatch-name">Everforest <span>Dark</span></div>
+        </button>
+        <button class="theme-btn" type="button" aria-pressed="false" data-theme='{"name":"Kanagawa","bg":"#1f1f28","surf":"#2a2a37","fg":"#dcd7ba","acc":"#7e9cd8","acc2":"#98bb6c","rule":"#363646"}'>
+          <div class="swatch-bar"><i style="background:#1f1f28"></i><i style="background:#2a2a37"></i><i style="background:#7e9cd8"></i><i style="background:#957fb8"></i><i style="background:#dca561"></i></div>
+          <div class="swatch-name">Kanagawa <span>Dark</span></div>
+        </button>
+        <button class="theme-btn" type="button" aria-pressed="false" data-theme='{"name":"Catppuccin Mocha","bg":"#1e1e2e","surf":"#313244","fg":"#cdd6f4","acc":"#cba6f7","acc2":"#a6e3a1","rule":"#45475a"}'>
+          <div class="swatch-bar"><i style="background:#1e1e2e"></i><i style="background:#313244"></i><i style="background:#cba6f7"></i><i style="background:#89b4fa"></i><i style="background:#a6e3a1"></i></div>
+          <div class="swatch-name">Catppuccin <span>Dark</span></div>
+        </button>
+        <button class="theme-btn" type="button" aria-pressed="false" data-theme='{"name":"Rosé Pine Dawn","bg":"#faf4ed","surf":"#f2e9e1","fg":"#575279","acc":"#286983","acc2":"#56949f","rule":"#dfdad9"}'>
+          <div class="swatch-bar"><i style="background:#faf4ed"></i><i style="background:#f2e9e1"></i><i style="background:#907aa9"></i><i style="background:#286983"></i><i style="background:#d7827e"></i></div>
+          <div class="swatch-name">Rosé Pine Dawn <span>Light</span></div>
+        </button>
+      </div>
+
+      <div class="mini-desk" id="mini-desk" aria-live="polite">
+        <div class="mini-bar">
+          <div class="mini-ws"><b>1</b><span>2</span><span>3</span><span>4</span></div>
+          <span id="mini-name">Obuntu Obsidian</span>
+          <span>100% · Wi-Fi</span>
+        </div>
+        <div class="mini-wins">
+          <div class="mini-win">
+            <div class="wt">~/Projects (Thunar)</div>
+            <div>▸ api-service/</div>
+            <div>▸ obuntu-app/</div>
+            <div>▸ notes.md</div>
+            <div style="opacity:.65;margin-top:auto">sftp://devbox · Tailscale</div>
+          </div>
+          <div class="mini-win act">
+            <div class="wt">foot — zsh</div>
+            <div>$ obuntu-theme-set <span id="mini-slug">obuntu-obsidian</span></div>
+            <div class="ok">✓ Hyprland, Quickshell, GTK, Foot, Neovim</div>
+            <div>$ obuntu-diag</div>
+            <div class="ok">✓ Ubuntu 26.04.1 LTS · All checks passed</div>
+          </div>
+        </div>
+        <div class="mini-dock">
+          <i class="on">Go</i><i>&gt;_</i><i>Web</i><i>Files</i><i>AI</i><i>Setup</i>
+        </div>
+      </div>
     </div>
   </section>
 
   <section class="sec" id="ai-dev">
     <div class="sec-head">
-      <p class="eyebrow">AI Hub, Computer Control &amp; Dev Tooling</p>
-      <h2>Local-first AI that can actually use your desktop.</h2>
-      <p class="intro">Local models by default, direct API and subscription support when you opt in, model-agnostic Wayland computer control with strict human safety gates, and offline dev scaffolding.</p>
+      <div class="sec-head-copy">
+        <p class="eyebrow">AI Hub, Computer Control &amp; Voice</p>
+        <h2>Local-first AI wired into Wayland.</h2>
+        <p class="intro">Everything stays on your machine by default. Zero background daemons eating RAM when idle, and hard human override gates on every desktop action.</p>
+      </div>
     </div>
-    <div class="grid-2">
-      <article class="card">
-        <span class="card-k">UNIVERSAL AI HUB</span>
-        <h3><code>obuntu-ai</code> &amp; <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>X</kbd></h3>
-        <p>Connects 23 providers across local engines (Ollama, llama-server, vLLM, LM Studio), keyring-backed direct APIs (including OpenCode Zen), and subscription CLIs (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kiro, Pi, OpenCode, GitHub Copilot). Includes task routing, automatic MCP and skill sync, local usage stats, and <code>sudo obuntu-ai policy hybrid</code> when you want cloud opt-in.</p>
+
+    <div class="bento bento-2">
+      <article class="cell hi">
+        <span class="cell-k">UNIVERSAL AI HUB · SUPER+CTRL+X</span>
+        <h3>23 providers, one policy file</h3>
+        <p>Connects local engines (Ollama, llama-server, vLLM, LM Studio), keyring-backed APIs (including OpenCode Zen) and subscription CLIs (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kiro, Pi, OpenCode, GitHub Copilot). Includes task routing, automatic MCP/skill sync and local usage stats. Cloud stays off until you run <code>sudo obuntu-ai policy hybrid</code>.</p>
       </article>
-      <article class="card">
-        <span class="card-k">COMPUTER CONTROL</span>
-        <h3><code>obuntu-computer</code>, Browser CDP &amp; Macros</h3>
-        <p>Built so small local and text-only models work reliably: direct AT-SPI2 semantic actions, native Wayland pointer control (glides, hover, drag-and-drop, right/double/triple click and wheel scroll with zero <code>/dev/uinput</code> or daemons), loopback Browser CDP DOM and tab control on <code>127.0.0.1</code> (Brave, Chromium and Chrome, blocking <code>chrome-extension://</code> vaults), reusable semantic macros with <code>{{param}}</code> templates (<code>obuntu-computer macro</code>), deterministic recipes, constrained <code>element_id</code> grammar, local OCR and a 5-case offline benchmark (<code>obuntu-computer bench</code>). Runs at 0&nbsp;MB idle RAM with a live HUD, pointer-only confirmation for sensitive actions, mid-action physical mouse takeover, <kbd>Esc</kbd> <kbd>Esc</kbd> kill switch and non-destructive Guide mode (<code>@@</code>).</p>
+      <article class="cell hi">
+        <span class="cell-k">COMPUTER CONTROL · SUPER+ALT+A</span>
+        <h3>Native Wayland mouse, Browser CDP &amp; Macros</h3>
+        <p>Pairs direct AT-SPI2 semantic actions with pure-Wayland virtual mouse control (glides, hover, drag-and-drop, right/double/triple click and scroll, zero <code>/dev/uinput</code>), loopback Browser CDP on <code>127.0.0.1</code> (Brave, Chromium, Chrome; blocks <code>chrome-extension://</code> vaults), reusable <code>{{param}}</code> semantic macros (<code>obuntu-computer macro</code>), constrained <code>element_id</code> grammar and a 5-case offline benchmark (<code>obuntu-computer bench</code>).</p>
       </article>
-      <article class="card">
-        <span class="card-k">VOICE PILOT &amp; DICTATION</span>
-        <h3>Local OpenWhisper Voice Pilot &amp; Live Dictation</h3>
-        <p>Press <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd> (single turn) or <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd> (continuous loop) to drive desktop tasks, ask questions, or start visual guidance by voice with PipeWire silence detection. Press <kbd>Alt</kbd> <kbd>Space</kbd> in any text box (refuses password fields) to stream local OpenWhisper live with in-place refinement and spoken edits like <em>"scratch that"</em> or <em>"delete last sentence"</em>.</p>
+      <article class="cell">
+        <span class="cell-k">OPENWHISPER VOICE</span>
+        <h3>Voice Pilot &amp; live streaming dictation</h3>
+        <p><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd> (single turn) or <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd> (continuous) drives desktop tasks or Guide mode by voice with automatic silence stop. <kbd>Alt</kbd> <kbd>Space</kbd> streams local OpenWhisper live into any editable text field (skips password boxes) and revises words in place with spoken edits like <em>"scratch that"</em> or <em>"delete last sentence"</em>.</p>
       </article>
-      <article class="card">
-        <span class="card-k">AGENT SAFETY</span>
-        <h3><code>obuntu-mcp</code> &amp; offline sandbox</h3>
-        <p>Coding agents get 6 read-only system tools via <code>obuntu-mcp</code>, or 17 human-consented desktop control, browser CDP, recipe and macro tools via <code>obuntu-mcp --computer</code>. Untrusted AI tools run inside <code>obuntu-ai-sandbox --offline</code> with zero network access and no access to <code>~/.ssh</code>.</p>
+      <article class="cell">
+        <span class="cell-k">HUMAN GATES &amp; MCP</span>
+        <h3>5 ms kill switch, Guide mode &amp; offline sandbox</h3>
+        <p>Sensitive actions (passwords, delete, send, pay, terminal commands) require pointer-only confirmation. Moving the physical mouse or double-tapping <kbd>Esc</kbd> <kbd>Esc</kbd> stops execution in ~5 ms. <code>obuntu-mcp</code> gives agents 6 read-only system tools, or 17 gated computer/CDP/macro tools with <code>--computer</code>. Untrusted tools run in <code>obuntu-ai-sandbox --offline</code>.</p>
       </article>
-      <article class="card">
-        <span class="card-k">APPIMAGES</span>
-        <h3>Drop-in AppImages with real icons</h3>
-        <p><code>libfuse2t64</code> and <code>obuntu-appimage</code> are built in. Drop any <code>.AppImage</code> into <code>~/Applications</code>, double-click it, or right-click in Thunar to add it to the launcher with its real extracted icon — zero background RAM, Electron/Wayland fixes handled automatically, or run in an offline sandbox.</p>
+    </div>
+  </section>
+
+  <section class="sec" id="dev-tools">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Daily Dev Workflow</p>
+        <h2>Zero-friction developer tools built in.</h2>
+      </div>
+    </div>
+    <div class="bento bento-3">
+      <article class="cell">
+        <span class="cell-k">PROJECTS &amp; TMUX</span>
+        <h3><code>obuntu-project</code> &amp; <code>tdl</code></h3>
+        <p><kbd>Super</kbd> <kbd>P</kbd> scans your git repos with branch, dirty state and stack, opening a named persistent tmux session. <code>tdl</code> spins up a 3-pane editor / AI / shell layout; <code>fip</code> forwards remote ports over SSH.</p>
       </article>
-      <article class="card">
-        <span class="card-k">OFFLINE SCAFFOLDING</span>
+      <article class="cell">
+        <span class="cell-k">REMOTE &amp; SYNC</span>
+        <h3><code>obuntu-remote</code> &amp; <code>obuntu-sync</code></h3>
+        <p><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>R</kbd> toggles lid-closed Tailscale dev mode on AC while keeping screen lock active. <code>obuntu-sync</code> backs up and restores your workstation state with AES-256 encryption (never touches <code>~/.ssh</code>).</p>
+      </article>
+      <article class="cell">
+        <span class="cell-k">SCAFFOLDING</span>
         <h3><code>obuntu-scaffold</code></h3>
-        <p>Spins up Qt6/QML, Python, Rust, Go, Node, Laravel, Rails or .NET projects with tests, a <code>Makefile</code> and <code>AGENTS.md</code>. Services bind to <code>127.0.0.1</code> and use rootless Podman for databases.</p>
+        <p>Generates Qt6/QML, Python, Rust, Go, Node, Laravel, Rails or .NET projects offline with tests, a <code>Makefile</code> and <code>AGENTS.md</code>. Local services bind to <code>127.0.0.1</code> with rootless Podman.</p>
       </article>
-      <article class="card">
-        <span class="card-k">WORKFLOW &amp; SYNC</span>
-        <h3><code>obuntu-project</code>, <code>obuntu-remote</code> &amp; <code>obuntu-sync</code></h3>
-        <p>Jump straight into any repo with <kbd>Super</kbd> <kbd>P</kbd>, toggle lid-closed Tailscale dev mode with <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>R</kbd>, and export or restore your whole workstation state with AES-256 encryption via <code>obuntu-sync</code> (never touches <code>~/.ssh</code>).</p>
-      </article>
-      <article class="card">
-        <span class="card-k">TERMINAL WORKSPACE</span>
-        <h3><code>tdl</code> &amp; <code>fip</code></h3>
-        <p><code>tdl</code> opens a three-pane tmux layout (editor, AI agent, shell). <code>fip</code> forwards remote ports straight to <code>127.0.0.1</code> over SSH without remembering flags.</p>
-      </article>
+    </div>
+  </section>
+
+  <section class="sec" id="keys">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Keyboard First</p>
+        <h2>Every shortcut, filterable.</h2>
+        <p class="intro">Press <kbd>Super</kbd> <kbd>K</kbd> anytime inside Obuntu to inspect live bindings parsed straight from your config.</p>
+      </div>
+    </div>
+
+    <div class="tabs" id="key-filters" role="group" aria-label="Filter shortcuts">
+      <button class="tab" type="button" data-filter="all" aria-pressed="true">All</button>
+      <button class="tab" type="button" data-filter="core" aria-pressed="false">Core</button>
+      <button class="tab" type="button" data-filter="ai" aria-pressed="false">AI &amp; Voice</button>
+      <button class="tab" type="button" data-filter="dev" aria-pressed="false">Dev &amp; Privacy</button>
+    </div>
+
+    <div class="cmp-wrap">
+      <table class="cmp" id="key-table">
+        <thead><tr><th scope="col">Action</th><th scope="col">Shortcut</th><th scope="col">What it does</th></tr></thead>
+        <tbody>
+          <tr data-cat="core"><th scope="row">Command menu</th><td><kbd>Super</kbd> <kbd>Space</kbd></td><td>Apps, themes, Wi-Fi, Tailscale, <code>=calc</code>, <code>/files</code>, <code>?ai</code>, <code>@do</code>, <code>@@guide</code>, <code>!cmd</code></td></tr>
+          <tr data-cat="core"><th scope="row">Terminal</th><td><kbd>Super</kbd> <kbd>Return</kbd></td><td>Instant shared Foot terminal server</td></tr>
+          <tr data-cat="core"><th scope="row">Close window</th><td><kbd>Super</kbd> <kbd>W</kbd></td><td>Closes the active window cleanly</td></tr>
+          <tr data-cat="core"><th scope="row">Live cheat sheet</th><td><kbd>Super</kbd> <kbd>K</kbd></td><td>Reads every active shortcut from your Hyprland config</td></tr>
+          <tr data-cat="ai"><th scope="row">Universal AI Hub</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>X</kbd></td><td>23 providers, task routing, MCP/skill sync and local usage stats</td></tr>
+          <tr data-cat="ai"><th scope="row">AI bar / scratchpad</th><td><kbd>Super</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>X</kbd></td><td>Ask AI, run desktop tasks (<code>@</code>), or open the AI scratchpad</td></tr>
+          <tr data-cat="ai"><th scope="row">Computer control / Guide</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Alt</kbd> <kbd>A</kbd></td><td>Wayland automation or non-destructive Visual Co-Pilot Guide</td></tr>
+          <tr data-cat="ai"><th scope="row">Voice computer pilot</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd> / <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd></td><td>Local OpenWhisper voice control (single turn or continuous loop)</td></tr>
+          <tr data-cat="ai"><th scope="row">Live streaming dictation</th><td><kbd>Alt</kbd> <kbd>Space</kbd></td><td>AT-SPI2 field-aware OpenWhisper with live edits (skips passwords)</td></tr>
+          <tr data-cat="ai"><th scope="row">Emergency AI stop</th><td><kbd>Esc</kbd> <kbd>Esc</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Esc</kbd></td><td>~5 ms pure-bash kill switch (or move the physical mouse)</td></tr>
+          <tr data-cat="dev"><th scope="row">Project repo switcher</th><td><kbd>Super</kbd> <kbd>P</kbd></td><td>Jump straight into any git repo in a named tmux session</td></tr>
+          <tr data-cat="dev"><th scope="row">Remote phone dev mode</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>R</kbd></td><td>AC lid-closed keep-awake + Tailscale IP while screen lock stays on</td></tr>
+          <tr data-cat="dev"><th scope="row">Redact clipboard PII</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd></td><td>Strips private keys, API tokens, JWTs, UK NI numbers and emails in place</td></tr>
+          <tr data-cat="dev"><th scope="row">Keep-Awake picker</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>A</kbd></td><td>Prevents sleep on AC for chosen apps while keeping screen lock active</td></tr>
+          <tr data-cat="dev"><th scope="row">Scaffold project</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>N</kbd></td><td>Creates an app, service, Quickshell plugin or theme offline</td></tr>
+        </tbody>
+      </table>
     </div>
   </section>
 
   <section class="sec">
     <div class="cta-band">
       <div>
-        <h2>See how it feels before you install it.</h2>
-        <p>Boot the real Hyprland desktop, dock, Thunar and terminal straight in this browser.</p>
+        <h2>Next: see what is locked down underneath.</h2>
+        <p>Inspect the zero-telemetry baseline, Trivy + live USN/KEV scanning, live browser verification shell and GRUB rollback simulator.</p>
       </div>
       <div class="actions">
-        <a class="btn" href="../try/?boot=1">Try full desktop now</a>
-        <a class="btn btn-ghost" href="../security/">Next: Security &amp; rollback →</a>
+        <a class="btn" href="../security/">Security &amp; Rollback →</a>
+        <a class="btn btn-ghost" href="../download/#try-native">Try native app</a>
       </div>
     </div>
   </section>
@@ -190,10 +265,10 @@
     <div class="cols">
       <div class="links">
         <a href="../">Home</a>
-        <a href="./">Desktop</a>
+        <a href="./">Desktop &amp; AI</a>
         <a href="../security/">Security</a>
         <a href="../download/">Download</a>
-        <a href="../try/?boot=1">Try now</a>
+        <a href="../try/?boot=1">Try live</a>
         <a href="https://github.com/Jordan-Hall/obuntu">GitHub</a>
       </div>
       <div>Obuntu is an independent, unofficial project. It is not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Hyprland, Aqua Security (Trivy), or any other company or project mentioned on this site. All trademarks belong to their respective owners.</div>
@@ -202,5 +277,38 @@
 </footer>
 
 <script src="../theme.js"></script>
+<script>
+(function(){
+  /* Live theme previewer */
+  var desk = document.getElementById("mini-desk");
+  var nameEl = document.getElementById("mini-name");
+  var slugEl = document.getElementById("mini-slug");
+  var btns = document.querySelectorAll("#theme-list .theme-btn");
+  function apply(btn){
+    var t = JSON.parse(btn.dataset.theme);
+    desk.style.setProperty("--t-bg", t.bg);
+    desk.style.setProperty("--t-surf", t.surf);
+    desk.style.setProperty("--t-fg", t.fg);
+    desk.style.setProperty("--t-acc", t.acc);
+    desk.style.setProperty("--t-acc2", t.acc2);
+    desk.style.setProperty("--t-rule", t.rule);
+    nameEl.textContent = t.name;
+    slugEl.textContent = t.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    btns.forEach(function(b){ b.setAttribute("aria-pressed", b === btn ? "true" : "false"); });
+  }
+  btns.forEach(function(b){ b.addEventListener("click", function(){ apply(b); }); });
+
+  /* Shortcut filter pills */
+  var fbtns = document.querySelectorAll("#key-filters [data-filter]");
+  var rows = document.querySelectorAll("#key-table tbody tr");
+  fbtns.forEach(function(b){
+    b.addEventListener("click", function(){
+      var cat = b.dataset.filter;
+      fbtns.forEach(function(x){ x.setAttribute("aria-pressed", x === b ? "true" : "false"); });
+      rows.forEach(function(r){ r.hidden = (cat !== "all" && r.dataset.cat !== cat); });
+    });
+  });
+})();
+</script>
 </body>
 </html>

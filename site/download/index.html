@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Download &amp; Install — Obuntu</title>
-<meta name="description" content="Direct ISO downloads for Obuntu 26.04.1 LTS, full-speed native Try Obuntu desktop runners for macOS, Windows and Linux, plus one-command conversion for existing Ubuntu 26.04 installs.">
+<title>Download &amp; Try — Obuntu</title>
+<meta name="description" content="Try Obuntu at full native speed on macOS, Windows or Linux, boot live in your browser, download direct Ubuntu 26.04.1 ISOs, or convert an existing Ubuntu machine.">
 <link rel="icon" type="image/svg+xml" href="../obuntu-logo.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -23,8 +23,8 @@
           <li><a href="../desktop/">Desktop</a></li>
           <li><a href="../security/">Security</a></li>
           <li><a href="./" aria-current="page">Download</a></li>
-          <li><a href="../try/?boot=1">Try now</a></li>
           <li class="opt"><a href="https://github.com/Jordan-Hall/obuntu">GitHub</a></li>
+          <li><a class="nav-cta" href="../try/?boot=1">Try live</a></li>
         </ul>
       </div>
     </nav>
@@ -33,110 +33,130 @@
 
 <div class="wrap">
   <header class="page-head">
-    <p class="eyebrow">Direct Downloads</p>
-    <h1>Download Obuntu 26.04.1 LTS.</h1>
-    <p class="lede">Every download button starts the ISO straight away with no GitHub detour. Flash to USB, open in a VM, or convert an existing Ubuntu 26.04 machine in place.</p>
+    <p class="eyebrow">Download &amp; Try</p>
+    <h1>Try it in seconds, or flash straight to hardware.</h1>
+    <p class="lede">Start with a tiny native VM runner before touching your disk, or grab a direct single-file ISO for PC, Apple silicon or ARM64 — no GitHub detour.</p>
+    <div class="page-actions">
+      <a class="btn" href="#try-native">Native Try apps</a>
+      <a class="btn btn-ghost" href="#install">Direct ISOs</a>
+      <a class="btn btn-ghost" href="../try/?boot=1">Preview in browser</a>
+    </div>
   </header>
 
-  <section class="sec" id="install" style="padding-top:36px">
-    <div class="dl-hero-box">
-      <div>
-        <strong style="font-size:18px">Recommended for this machine</strong>
-        <p id="dl-hint">For Intel and AMD machines. Pick another build below if you need a different platform.</p>
+  <section class="sec" id="try-native">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">01 · Try Before Installing</p>
+        <h2>Full-speed native Try Obuntu apps.</h2>
+        <p class="intro">10–20× faster than the <a href="../try/?boot=1">browser preview</a>, with real <kbd>Super</kbd> key capture, audio and shared folders. Each runner downloads and SHA-256 verifies the official Obuntu ISO onto a thin 32&nbsp;GB sparse disk automatically.</p>
       </div>
-      <a class="btn" id="dl-primary" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-26.04.1-amd64.iso" download>Download for PC <span class="sz">1.9&nbsp;GB</span></a>
+      <a class="btn btn-ghost btn-sm" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS-try-apps" download>SHA256SUMS-try-apps</a>
     </div>
 
-    <ul class="dl" aria-label="All download options">
+    <div class="grid-3">
+      <article class="card" data-try-os="mac">
+        <span class="card-k">MACOS · APPLE SILICON (M1–M5)</span>
+        <h3>Native Swift App (<code>109&nbsp;KB</code>)</h3>
+        <p>Built straight on Apple's <code>Virtualization.framework</code> (macOS 14+) with zero Homebrew, UTM or QEMU needed. Retina VirtIO GPU, audio, SPICE clipboard, <code>~/ObuntuShared</code> folder and full <kbd>Super</kbd>/Command key capture.</p>
+        <p style="margin-top:8px"><a class="btn btn-sm" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg" download>Download macOS .dmg <span class="sz">109&nbsp;KB</span></a></p>
+        <p class="small" style="margin-top:4px">Ad-hoc signed: right-click → Open on first launch, or run <code>xattr -cr "/Applications/Try Obuntu.app"</code>.</p>
+      </article>
+      <article class="card" data-try-os="win">
+        <span class="card-k">WINDOWS 10 / 11 · X64</span>
+        <h3>Native WHPX Runner (<code>20&nbsp;KB</code>)</h3>
+        <p>Tiny dark WinForms app using built-in .NET 4.8 (zero runtime downloads). Auto-installs QEMU via <code>winget</code> if missing, verifies the ISO and boots with WHPX hardware virtualisation and UEFI.</p>
+        <p style="margin-top:8px"><a class="btn btn-sm" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe" download>Download Windows .exe <span class="sz">20&nbsp;KB</span></a></p>
+        <div class="term" style="margin-top:6px"><pre id="try-win-ps">irm https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.ps1 | iex</pre><button class="copy" type="button" data-copy="try-win-ps">Copy</button></div>
+        <p class="small">Inspectable PowerShell one-liner (SmartScreen-friendly alternative to the <code>.exe</code>).</p>
+      </article>
+      <article class="card" data-try-os="linux">
+        <span class="card-k">LINUX · X64 &amp; ARM64</span>
+        <h3>Native KVM + VirGL Script (<code>4&nbsp;KB</code>)</h3>
+        <p>Hardware-accelerated KVM + QEMU virtual machine with VirGL 3D GPU (<code>virtio-vga-gl</code>), OVMF UEFI firmware, PipeWire audio and automatic SHA-256 ISO verification.</p>
+        <div class="term" style="margin-top:8px"><pre id="try-linux-sh">curl -fsSL https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.sh | bash</pre><button class="copy" type="button" data-copy="try-linux-sh">Copy</button></div>
+        <p class="small" style="margin-top:auto"><a href="../try/?boot=1">Or boot instant browser preview →</a></p>
+      </article>
+    </div>
+  </section>
+
+  <section class="sec" id="install">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">02 · Install on Real Hardware</p>
+        <h2>Direct ISOs &amp; Ubuntu 26.04 converter.</h2>
+        <p class="intro">Flash to USB, drop onto Ventoy, or convert an existing Ubuntu 26.04 machine in place without losing your files.</p>
+      </div>
+    </div>
+
+    <div class="dl-hero-box">
+      <div>
+        <strong style="font-size:17px">Recommended ISO for this machine</strong>
+        <p id="dl-hint">Intel and AMD 64-bit ISO. Pick another build below if you need ARM64 or Apple silicon.</p>
+      </div>
+      <a class="btn" id="dl-primary" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-26.04.1-amd64.iso" download>Download ISO (PC) <span class="sz">1.9&nbsp;GB</span></a>
+    </div>
+
+    <ul class="dl" aria-label="All ISO and conversion options">
       <li data-arch="x86">
         <div><h3>PC or laptop (Intel / AMD)</h3><p>ThinkPads, Dell, Framework and custom desktops. Also works in VirtualBox, VMware, Hyper-V and GNOME Boxes.</p></div>
         <a class="getit" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-26.04.1-amd64.iso" download>Download amd64 ISO <span class="sz">1.9&nbsp;GB</span></a>
       </li>
       <li data-arch="mac">
-        <div><h3>Mac with Apple silicon (VM)</h3><p>M1 to M5 Macs. Use the <a href="#try-native">109&nbsp;KB Try Obuntu Mac app</a> below for one-click boot, or open this ISO directly in UTM, Parallels Desktop or VMware Fusion.</p></div>
+        <div><h3>Mac with Apple silicon (VM)</h3><p>M1 to M5 Macs. Use the <a href="#try-native">109&nbsp;KB Try Obuntu Mac app</a> above for one-click boot, or open this ISO directly in UTM, Parallels Desktop or VMware Fusion.</p></div>
         <a class="getit" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-26.04.1-arm64.iso" download>Download arm64 ISO <span class="sz">2.1&nbsp;GB</span></a>
       </li>
       <li data-arch="arm">
         <div><h3>ARM64 laptop or server</h3><p>Snapdragon X laptops, Ampere and Graviton machines, and other 64-bit UEFI ARM hardware.</p></div>
         <a class="getit" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-26.04.1-arm64.iso" download>Download arm64 ISO <span class="sz">2.1&nbsp;GB</span></a>
       </li>
-      <li>
+      <li id="convert-row">
         <div>
           <h3>Convert an existing Ubuntu 26.04 install</h3>
-          <p>Keep your files, browsers and Ubuntu identity. The interactive picker lets you toggle each part, or pass <code>--defaults</code> for unattended setup.</p>
+          <p>Keep your files, browsers, snaps and Ubuntu identity. The interactive picker lets you toggle each part, or pass <code>--defaults</code> for unattended setup.</p>
           <div class="term"><pre id="convert">curl -fsSL https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/obuntu-customize.sh | sudo bash</pre><button class="copy" type="button" data-copy="convert">Copy</button></div>
         </div>
       </li>
     </ul>
 
-    <div class="grid-2" style="margin-top:20px">
-      <article class="card">
-        <h3>Verify checksum</h3>
-        <p>Check the ISO against the published SHA-256 sums before flashing.</p>
+    <div class="bento bento-2" style="margin-top:16px">
+      <article class="cell">
+        <span class="cell-k">VERIFY</span>
+        <h3>Check SHA-256 sums before flashing</h3>
         <div class="term"><pre id="verify">curl -fLO https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button" data-copy="verify">Copy</button></div>
         <p class="small"><a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS" download>SHA256SUMS (ISOs)</a> · <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS-try-apps" download>SHA256SUMS (Try apps)</a> · <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-overlay.tar.gz" download>overlay archive</a> · <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-overlay.tar.gz.asc" download>GPG signature</a> · <a href="../obuntu-archive-keyring.gpg" download>signing key</a></p>
       </article>
-      <article class="card">
-        <h3>Make a bootable USB</h3>
+      <article class="cell">
+        <span class="cell-k">BOOTABLE USB</span>
+        <h3>Flash and keep Secure Boot on</h3>
         <p>Use any 4&nbsp;GB+ USB stick with <a href="https://etcher.balena.io/">balenaEtcher</a> (macOS, Windows, Linux), <a href="https://rufus.ie/">Rufus</a> (Windows), or drop the ISO onto a <a href="https://www.ventoy.net/">Ventoy</a> drive.</p>
-        <p>Leave UEFI Secure Boot on. The installer handles Wi-Fi, LUKS2 encryption and Btrfs snapshots from day one.</p>
-      </article>
-    </div>
-  </section>
-
-  <section class="sec" id="try-native">
-    <div class="sec-head">
-      <p class="eyebrow">Try Before Installing</p>
-      <h2>Full-speed native Try Obuntu apps.</h2>
-      <p class="intro">The <a href="../try/?boot=1">browser tab</a> is the instant zero-download preview. When you want 10–20× faster hardware-accelerated speed, real <kbd>Super</kbd> key capture, audio and shared folders before wiping a disk, run the tiny native VM launcher for your OS. Each one downloads and SHA-256 verifies the official Obuntu ISO onto a thin 32&nbsp;GB sparse disk automatically.</p>
-    </div>
-    <div class="grid-3">
-      <article class="card">
-        <span class="card-k">MACOS · APPLE SILICON (M1–M5)</span>
-        <h3>Native Swift App (<code>109&nbsp;KB</code>)</h3>
-        <p>Built straight on Apple's <code>Virtualization.framework</code> (macOS 14+) with zero Homebrew, UTM or QEMU needed. Full native speed with Retina VirtIO GPU, audio, SPICE clipboard, <code>~/ObuntuShared</code> folder and full <kbd>Super</kbd>/Command key capture.</p>
-        <p style="margin-top:12px"><a class="btn" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg" download style="padding:10px 16px;font-size:14px">Download macOS .dmg <span class="sz">109&nbsp;KB</span></a></p>
-        <p class="small" style="margin-top:10px">Ad-hoc signed: right-click → Open on first launch, or run <code>xattr -cr "/Applications/Try Obuntu.app"</code>.</p>
-      </article>
-      <article class="card">
-        <span class="card-k">WINDOWS 10 / 11 · X64</span>
-        <h3>Native WHPX Runner (<code>20&nbsp;KB</code>)</h3>
-        <p>Tiny dark WinForms app using built-in .NET 4.8 (zero runtime downloads). Auto-installs QEMU via <code>winget</code> if missing, verifies the ISO and boots with WHPX hardware virtualisation and UEFI.</p>
-        <p style="margin-top:12px"><a class="btn" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe" download style="padding:10px 16px;font-size:14px">Download Windows .exe <span class="sz">20&nbsp;KB</span></a></p>
-        <div class="term" style="margin-top:10px"><pre id="try-win-ps">irm https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.ps1 | iex</pre><button class="copy" type="button" data-copy="try-win-ps">Copy</button></div>
-        <p class="small" style="margin-top:8px">Inspectable PowerShell one-liner (SmartScreen-friendly alternative to the <code>.exe</code>).</p>
-      </article>
-      <article class="card">
-        <span class="card-k">LINUX · X64 &amp; ARM64</span>
-        <h3>Native KVM + VirGL Script (<code>4&nbsp;KB</code>)</h3>
-        <p>Hardware-accelerated KVM + QEMU virtual machine with VirGL 3D GPU (<code>virtio-vga-gl</code>), OVMF UEFI firmware, PipeWire audio and automatic SHA-256 ISO verification.</p>
-        <div class="term" style="margin-top:12px"><pre id="try-linux-sh">curl -fsSL https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.sh | bash</pre><button class="copy" type="button" data-copy="try-linux-sh">Copy</button></div>
-        <p class="small" style="margin-top:10px"><a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS-try-apps" download>Verify SHA256SUMS-try-apps</a> · <a href="../try/?boot=1">Or preview in browser →</a></p>
+        <p>Leave UEFI Secure Boot enabled. The installer sets up keyboard layout, Wi-Fi, LUKS2 encryption and Btrfs snapshots from day one.</p>
       </article>
     </div>
   </section>
 
   <section class="sec faq" id="faq">
     <div class="sec-head">
-      <p class="eyebrow">FAQ</p>
-      <h2>Straight answers.</h2>
+      <div class="sec-head-copy">
+        <p class="eyebrow">FAQ</p>
+        <h2>Straight answers.</h2>
+      </div>
     </div>
     <details>
-      <summary>Is the browser desktop really Ubuntu?</summary>
-      <p>Yes. It boots Canonical's Ubuntu Base 26.04.1 for 64-bit ARM with Hyprland, Quickshell, the bottom dock, Thunar and Foot on <a href="https://github.com/pithings/unkernel">unkernel</a> (a Linux kernel compiled to WebAssembly) and renders over WebGL. It runs locally on your machine and wipes itself when you close the tab.</p>
+      <summary>Should I use the browser preview or the native Try app?</summary>
+      <p>Use the <a href="../try/?boot=1">browser preview</a> for a zero-download quick look at the desktop. Use the <a href="#try-native">native Try Obuntu app</a> (109&nbsp;KB on Mac, 20&nbsp;KB on Windows, 4&nbsp;KB on Linux) when you want real hardware speed, audio, shared folders and full <kbd>Super</kbd> shortcuts.</p>
     </details>
     <details>
       <summary>Is Obuntu a separate Linux distro?</summary>
-      <p>No, and that is the point. It is genuine Ubuntu 26.04 LTS with Obuntu's desktop, scripts and hardening under <code>/usr/local/bin</code>, <code>/usr/share/obuntu</code> and <code>/etc/obuntu</code>. Ubuntu support contracts, vulnerability scanner signatures and docs all still apply.</p>
+      <p>No. It is genuine Ubuntu 26.04 LTS with Obuntu's desktop, AI tooling, privacy defaults and hardening under <code>/usr/local/bin</code>, <code>/usr/share/obuntu</code> and <code>/etc/obuntu</code>. Ubuntu support, vulnerability scanner signatures and docs all still apply.</p>
     </details>
     <details>
       <summary>Do snaps, AppImages, printers and normal GUI apps still work?</summary>
-      <p>Yes. Snapd, Flatpak, CUPS, ModemManager, Brave, standalone Thunar and standard Linux GUI apps all stay working. AppImages run out of the box too — drop one in <code>~/Applications</code> or right-click it in Thunar to add it to your launcher with its real extracted icon (<code>obuntu-appimage</code>). Only legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out.</p>
+      <p>Yes. Snapd, Flatpak, CUPS, ModemManager, Brave, standalone Thunar and standard Linux GUI apps all stay working. Drop any <code>.AppImage</code> into <code>~/Applications</code> or right-click it in Thunar to integrate it with its real extracted icon (<code>obuntu-appimage</code>). Only legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out.</p>
     </details>
     <details>
       <summary>Do I need an NVIDIA GPU for the local AI tools?</summary>
-      <p>No. Whisper dictation and <code>obuntu-ai</code> use a GPU when present and fall back to fast CPU models when not. Run <code>obuntu-ai benchmark</code> to see what fits your laptop.</p>
+      <p>No. OpenWhisper dictation, <code>obuntu-ai</code> and <code>obuntu-computer</code> use a GPU when present and fall back to fast CPU models when not. Run <code>obuntu-computer bench</code> or <code>obuntu-ai setup-local</code> to pick what fits your machine.</p>
     </details>
   </section>
 </div>
@@ -147,10 +167,10 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
     <div class="cols">
       <div class="links">
         <a href="../">Home</a>
-        <a href="../desktop/">Desktop</a>
+        <a href="../desktop/">Desktop &amp; AI</a>
         <a href="../security/">Security</a>
         <a href="./">Download</a>
-        <a href="../try/?boot=1">Try now</a>
+        <a href="../try/?boot=1">Try live</a>
         <a href="https://github.com/Jordan-Hall/obuntu">GitHub</a>
       </div>
       <div>Obuntu is an independent, unofficial project. It is not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Hyprland, Aqua Security (Trivy), or any other company or project mentioned on this site. All trademarks belong to their respective owners.</div>

@@ -14,14 +14,14 @@
 <style>
 :root{
   color-scheme:dark;
-  --bg:#0b0e12; --bar:#11151c; --ink:#eef2ef; --ink-2:#9ca7a1; --rule:#242b35;
-  --blue:#3354f5; --blue-ink:#ffffff; --moss:#72c491; --tile:#c8f560; --brick:#ef7d6b; --amber:#e0af68;
-  --boot-overlay:rgba(11,14,18,.82); --boot-card:rgba(17,21,28,.90);
+  --bg:#07090d; --bar:#0d1117; --ink:#f2f5f3; --ink-2:#95a2b2; --rule:#1d2532;
+  --accent:#c8f560; --accent-ink:#090d0a; --moss:#5eead4; --tile:#c8f560; --brick:#f87171; --amber:#fbbf24;
+  --boot-overlay:rgba(7,9,13,.84); --boot-card:rgba(13,17,23,.92);
 }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:Archivo,system-ui,sans-serif;font-variation-settings:"wdth" 100;overflow:hidden}
 a{color:inherit}
-:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .app{display:grid;grid-template-rows:auto 1fr;height:100dvh}
 .bar{display:flex;align-items:center;gap:10px 16px;padding:8px 16px;background:var(--bar);border-bottom:1px solid var(--rule);font-size:14px;min-height:48px}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
@@ -34,9 +34,9 @@ a{color:inherit}
 .status.busy i{background:var(--amber)}.status.on i{background:var(--moss)}.status.err i{background:var(--brick)}
 .status span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tools{display:flex;gap:8px;align-items:center}
-.tool{appearance:none;border:1px solid var(--rule);background:transparent;color:var(--ink);font:600 13px Archivo,sans-serif;padding:7px 12px;border-radius:999px;cursor:pointer;text-decoration:none;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+.tool{appearance:none;border:1px solid var(--rule);background:transparent;color:var(--ink);font:600 13px Archivo,sans-serif;padding:7px 12px;border-radius:8px;cursor:pointer;text-decoration:none;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
 .tool:hover{border-color:var(--ink-2)}
-.tool[aria-pressed="true"]{background:var(--blue);border-color:var(--blue);color:var(--blue-ink)}
+.tool[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .tool[disabled]{opacity:.45;cursor:default}
 .stage{position:relative;min-height:0;background:#0a0e16}
 canvas{display:block;width:100%;height:100%;cursor:default;touch-action:none}
@@ -47,12 +47,12 @@ canvas:focus{outline:none}
 .boot::before{content:"";position:absolute;inset:-20px;background:url("../img/obuntu-desktop.png") center/cover no-repeat;filter:blur(10px) saturate(1.1);opacity:.26;pointer-events:none}
 .boot::after{content:"";position:absolute;inset:0;background:radial-gradient(85% 75% at 50% 40%,transparent 0%,var(--boot-overlay) 75%);pointer-events:none}
 .boot[hidden]{display:none}
-.boot-card{position:relative;z-index:1;display:grid;justify-items:center;gap:20px;max-width:600px;padding:34px 36px;border-radius:20px;
-  background:var(--boot-card);border:1px solid var(--rule);backdrop-filter:blur(14px);box-shadow:0 30px 80px -30px rgba(0,0,0,.35)}
-.boot h1{margin:0;font-size:clamp(42px,7vw,76px);line-height:.95;font-weight:880;letter-spacing:-.03em;font-variation-settings:"wdth" 118}
-.boot h1 .sub{display:block;font-weight:650;font-size:.28em;letter-spacing:-.005em;color:var(--ink-2);font-variation-settings:"wdth" 96;margin-top:.6em}
-.go{appearance:none;border:0;background:var(--blue);color:var(--blue-ink);font:700 17px Archivo,sans-serif;padding:15px 30px;border-radius:999px;cursor:pointer;box-shadow:0 10px 30px -10px var(--blue)}
-.go:hover{filter:brightness(1.08)}
+.boot-card{position:relative;z-index:1;display:grid;justify-items:center;gap:18px;max-width:580px;padding:32px 34px;border-radius:14px;
+  background:var(--boot-card);border:1px solid #2c384b;backdrop-filter:blur(14px);box-shadow:0 36px 90px -30px rgba(0,0,0,.6)}
+.boot h1{margin:0;font-size:clamp(42px,7vw,74px);line-height:.95;font-weight:880;letter-spacing:-.035em;font-variation-settings:"wdth" 116}
+.boot h1 .sub{display:block;font-weight:620;font-size:.26em;letter-spacing:-.005em;color:var(--ink-2);font-variation-settings:"wdth" 96;margin-top:.6em}
+.go{appearance:none;border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);font:760 16px Archivo,sans-serif;padding:13px 26px;border-radius:8px;cursor:pointer;box-shadow:0 12px 34px -12px rgba(200,245,96,.4)}
+.go:hover{filter:brightness(1.06)}
 .steps{list-style:none;margin:0;padding:0;display:grid;gap:8px;font:500 13px "Martian Mono",monospace;font-variation-settings:"wdth" 87;color:var(--ink-2);text-align:left}
 .steps[hidden]{display:none}
 .steps li::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:10px;background:var(--rule);vertical-align:1px}
@@ -90,7 +90,7 @@ kbd{font:600 11.5px "Martian Mono",monospace;border:1px solid var(--rule);border
           <li data-step="boot">Boot Ubuntu 26.04.1 LTS</li>
           <li data-step="desktop">Stream Hyprland, Quickshell, dock &amp; Thunar</li>
         </ol>
-        <p id="progress-line" hidden style="font:500 12.5px 'Martian Mono',monospace;color:var(--blue);margin:-6px 0 0"></p>
+        <p id="progress-line" hidden style="font:500 12.5px 'Martian Mono',monospace;color:var(--accent);margin:-6px 0 0"></p>
         <p id="note"><strong>Instant zero-download preview.</strong> A Linux kernel compiled to WebAssembly boots Canonical's Ubuntu 26.04.1 with Hyprland, Quickshell, the bottom dock, Thunar and Foot locally in your tab. First cold boot streams ~60&nbsp;MB on demand (~15–45s).</p>
         <p style="font-size:13px"><strong>Want 10–20× faster native speed, audio &amp; real Super key?</strong> Grab the native Try Obuntu app: <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg" download>macOS (109&nbsp;KB)</a> · <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe" download>Windows (20&nbsp;KB)</a> · <a href="../download/#try-native" target="_top">Linux KVM &amp; PowerShell →</a></p>
         <div class="keys"><span><kbd>Super</kbd> <kbd>Space</kbd> menu</span><span><kbd>Super</kbd> <kbd>Return</kbd> terminal</span><span><kbd>Super</kbd> <kbd>W</kbd> close</span><span><kbd>Super</kbd> <kbd>K</kbd> all keys</span></div>

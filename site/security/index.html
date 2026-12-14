@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Security, Hardening &amp; Rollback — Obuntu</title>
-<meta name="description" content="How Obuntu keeps Canonical's Ubuntu 26.04 LTS identity intact, adds on-demand Trivy vulnerability scanning with a local dashboard and Btrfs-backed auto-patching, enforces LUKS2 + Secure Boot, and rolls back broken updates from GRUB.">
+<title>Security, Privacy &amp; Rollback — Obuntu</title>
+<meta name="description" content="Untouched Ubuntu 26.04 LTS underneath, zero-telemetry defaults, Trivy + live Canonical USN & CISA KEV CVE scanning, bootable Btrfs rollback, and a live verification shell in your browser.">
 <link rel="icon" type="image/svg+xml" href="../obuntu-logo.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -24,8 +24,8 @@
           <li><a href="../desktop/">Desktop</a></li>
           <li><a href="./" aria-current="page">Security</a></li>
           <li><a href="../download/">Download</a></li>
-          <li><a href="../try/?boot=1">Try now</a></li>
           <li class="opt"><a href="https://github.com/Jordan-Hall/obuntu">GitHub</a></li>
+          <li><a class="nav-cta" href="../try/?boot=1">Try live</a></li>
         </ul>
       </div>
     </nav>
@@ -34,60 +34,62 @@
 
 <div class="wrap">
   <header class="page-head">
-    <p class="eyebrow">Security &amp; Rollback</p>
-    <h1>Locked down out of the box. Still genuine Ubuntu.</h1>
-    <p class="lede">Obuntu does not rewrite Ubuntu's identity or swap out Canonical's signed boot chain. Vulnerability scanners recognise standard Ubuntu 26.04 LTS straight away, and you can verify every control with normal commands.</p>
+    <p class="eyebrow">Security, Privacy &amp; Rollback</p>
+    <h1>Private by default. Verifiable in plain commands.</h1>
+    <p class="lede">Obuntu keeps Canonical's official Ubuntu 26.04 LTS base, signed boot chain and <code>/etc/os-release</code> intact. Add zero-telemetry defaults, live CVE scanning, encrypted rollback and human-gated AI — all checkable live below.</p>
     <div class="page-actions">
-      <a class="btn" href="#live-verify">Run live checks in browser</a>
-      <a class="btn btn-ghost" href="../try/?boot=1">Try full desktop</a>
+      <a class="btn" href="#live-verify">Run live checks in this tab</a>
+      <a class="btn btn-ghost" href="#snapshots">Try GRUB rollback simulator</a>
     </div>
   </header>
 
   <section class="sec" id="sheet-sec">
     <div class="sec-head">
-      <p class="eyebrow">Security Baseline</p>
-      <h2>What IT and security teams ask first.</h2>
-      <p class="intro">Click <strong>Run</strong> on any row to run that exact command inside a real Ubuntu 26.04.1 machine below.</p>
+      <div class="sec-head-copy">
+        <p class="eyebrow">Security Baseline</p>
+        <h2>Verify every claim yourself.</h2>
+        <p class="intro">Click <strong>Run</strong> on any row to execute that command inside a real Ubuntu 26.04.1 machine below.</p>
+      </div>
     </div>
     <div class="sheet" id="sheet">
       <div class="row">
-        <h3>Is it still a supported OS?</h3>
-        <p>Yes. Genuine Ubuntu 26.04 LTS from Canonical's official archive, supported to 2031, with <code>/etc/os-release</code> untouched. The only extra package is <code>quickshell</code>, rebuilt daily and GPG-signed.</p>
+        <h3>Genuine Ubuntu base</h3>
+        <p>Official Ubuntu 26.04 LTS packages supported to 2031 with <code>/etc/os-release</code> untouched, so scanners match straight to Canonical Security Notices. The only extra package is <code>quickshell</code>, rebuilt daily and GPG-signed.</p>
         <div class="check"><code>grep ^ID= /etc/os-release</code><span class="btns"><button class="run" type="button" data-run="grep -E '^(ID|VERSION)=' /etc/os-release">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>How fast do security fixes land?</h3>
-        <p>Within hours. Updates pull straight from <code>resolute-security</code> on a 4-hour timer, plus firmware via <code>fwupd</code>, with no delayed third-party mirror in the middle.</p>
+        <h3>4-hour security patches</h3>
+        <p>Pulls straight from <code>resolute-security</code> every 4 hours plus firmware via <code>fwupd</code>, with no delayed third-party mirror in the middle.</p>
         <div class="check"><code>systemctl status obuntu-instant-update.timer</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Is the disk encrypted and the boot signed?</h3>
-        <p>Yes. LUKS2 full-disk encryption is enabled during install. UEFI Secure Boot uses Canonical's signed shim, GRUB2 and kernel with zero unsigned bootloaders.</p>
+        <h3>Encrypted disk &amp; signed boot</h3>
+        <p>LUKS2 full-disk encryption is configured during install, with optional 1-click TPM 2.0 PCR 0+7 unlock. UEFI Secure Boot uses Canonical's signed shim, GRUB2 and kernel.</p>
         <div class="check"><code>lsblk -f; mokutil --sb-state</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>What stops unapproved software?</h3>
-        <p>A signed approved-app catalogue replaces random PPAs, and every external APT repo verifies its exact 40-character GPG primary key fingerprint over TLS 1.2+ before installing a keyring. UFW denies inbound traffic, AppArmor enforces, and sudo always asks for a password.</p>
+        <h3>Pinned GPG repos &amp; catalogue</h3>
+        <p>A signed approved-app catalogue replaces random PPAs, and every external APT repo checks its exact 40-character GPG primary key fingerprint over TLS 1.2+ before installing a keyring. UFW denies inbound traffic and AppArmor enforces.</p>
         <div class="check"><code>obuntu-pkg list</code><span class="btns"><button class="run" type="button" data-run="obuntu-pkg list">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Where does the AI send work data — and how is computer control gated?</h3>
-        <p>Nowhere by default. Local models, Whisper voice pilot and diagnostics stay on your machine, cloud providers are off, and PII redaction is on unless you explicitly run <code>sudo obuntu-ai policy hybrid</code> (API keys live in the Secret Service keyring). AI computer control uses pure Wayland input with 0&nbsp;MB idle RAM, a pointer-only confirmation gate for sensitive actions (passwords, delete, send, pay, terminal commands), physical mouse takeover, an <kbd>Esc</kbd> <kbd>Esc</kbd> kill switch, and per-session human consent on <code>obuntu-mcp --computer</code>.</p>
+        <h3>Local AI policy &amp; hard safety gates</h3>
+        <p>Local models and OpenWhisper stay on-device with cloud off and PII redaction on until an admin runs <code>sudo obuntu-ai policy hybrid</code>. Computer control has pointer-only confirmation on sensitive actions, loopback-only Browser CDP blocking <code>chrome-extension://</code> vaults, mid-action mouse takeover, and a 5&nbsp;ms <kbd>Esc</kbd> <kbd>Esc</kbd> kill switch.</p>
         <div class="check"><code>cat /etc/obuntu/ai-policy.toml</code><span class="btns"><button class="run" type="button" data-run="cat /etc/obuntu/ai-policy.toml">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Does the OS phone home or collect telemetry?</h3>
-        <p>No. <code>obuntu-privacy</code> removes and APT-pins out Canonical crash and usage reporters, disables NetworkManager connectivity probes, applies privacy policies to Brave, Firefox, Chromium, Chrome, Edge and Vivaldi (while keeping Safe Browsing on), and sets 17 CLI/SDK opt-out variables. Re-enabling any telemetry requires passing an explicit warning gate.</p>
+        <h3>Zero-telemetry privacy baseline</h3>
+        <p><code>obuntu-privacy</code> removes and APT-pins out Canonical crash/usage reporters, disables NetworkManager connectivity probes, applies privacy policies to 6 browsers (keeping Safe Browsing on), and sets 17 CLI/SDK opt-outs.</p>
         <div class="check"><code>obuntu-privacy status</code><span class="btns"><button class="run" type="button" data-run="obuntu-privacy status">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Can I scan for CVEs locally without a heavy agent?</h3>
-        <p>Yes. <code>obuntu-trivy</code> combines open-source Trivy with live Canonical Ubuntu Security Notices (USN) and CISA Known Exploited Vulnerabilities (KEV) feeds, builds a local HTML dashboard, and can auto-patch fixable Critical and High CVEs through Ubuntu APT after a Btrfs pre-snapshot — with zero background daemon and 0&nbsp;MB idle RAM.</p>
+        <h3>Local CVE scanning &amp; autopatch</h3>
+        <p><code>obuntu-trivy</code> combines open-source Trivy with live Canonical Ubuntu Security Notices (USN) and CISA KEV feeds at 0&nbsp;MB idle RAM, opens a local HTML dashboard, and can autopatch fixable Critical/High CVEs after a Btrfs snapshot.</p>
         <div class="check"><code>obuntu-trivy scan</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Can I check the machine's hardening status quickly?</h3>
-        <p>Yes. <code>obuntu-diag</code> runs a built-in pass/fail self-check across OS identity, patches, firewall, AppArmor, Secure Boot and disk encryption so you can spot drift immediately.</p>
+        <h3>Instant hardening self-check</h3>
+        <p><code>obuntu-diag</code> runs a pass/fail check across OS identity, patches, privacy baseline, firewall, AppArmor, Secure Boot and encryption so you spot drift in seconds.</p>
         <div class="check"><code>obuntu-diag</code><span class="btns"><button class="run" type="button" data-run="obuntu-diag">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
     </div>
@@ -95,65 +97,95 @@
 
   <section class="sec" id="trivy">
     <div class="sec-head">
-      <p class="eyebrow">Vulnerability Scanning</p>
-      <h2>Trivy + live USN &amp; CISA KEV scanning, zero idle RAM.</h2>
-      <p class="intro">No always-on background agent eating memory. <code>obuntu-trivy</code> cross-checks your installed Ubuntu packages against open-source Trivy, Canonical's live Ubuntu Security Notices (USN), and CISA Known Exploited Vulnerabilities (KEV), then opens a clean local HTML dashboard.</p>
+      <div class="sec-head-copy">
+        <p class="eyebrow">CVE Scanning &amp; Privacy</p>
+        <h2>Zero-RAM scanning. Zero telemetry.</h2>
+        <p class="intro">No bloated background agent sitting in RAM, and no OS phone-home scripts left running behind your back.</p>
+      </div>
     </div>
-    <div class="grid-3">
-      <article class="card">
-        <span class="card-k">01 · LIVE FEEDS &amp; MODES</span>
-        <h3>On-demand, watch, or continuous</h3>
-        <p>Default is <code>on-demand</code> (0&nbsp;MB idle RAM). Switch to <code>boot</code>, <code>daily</code>, <code>watch</code> (30-min USN + CISA KEV polling + APT post-install hook), or <code>always</code> (hourly full Trivy + USN + KEV) with <code>obuntu-trivy mode</code>.</p>
-      </article>
-      <article class="card">
-        <span class="card-k">02 · LOCAL UI</span>
-        <h3>HTML dashboard with KEV &amp; USN badges</h3>
-        <p><code>obuntu-trivy dashboard</code> builds a static local report grouped by severity with a dedicated CISA KEV (actively exploited) filter, <code>USN LIVE</code> badges, and installed vs fixed versions. The top bar stays quiet unless a Critical or High CVE hits.</p>
-      </article>
-      <article class="card">
-        <span class="card-k">03 · SAFE AUTO-PATCH</span>
-        <h3>Snapshot first, then patch</h3>
-        <p><code>obuntu-trivy autopatch</code> takes a Btrfs Snapper pre-snapshot first, then runs <code>apt-get install --only-upgrade</code> strictly on packages with fixable Critical or High CVEs. Pair with <code>watch-autopatch</code> or <code>always-autopatch</code> for hands-free protection.</p>
-      </article>
-    </div>
-    <div class="term" style="margin-top:18px"><pre id="trivy-cmds">obuntu-trivy install             # install Trivy on demand (amd64 + arm64)
-obuntu-trivy feed-check          # live Canonical USN + CISA KEV check (works even before Trivy install)
+
+    <div data-tabs="sec-tools">
+      <div class="tabs" role="tablist" aria-label="Security tools">
+        <button class="tab" type="button" role="tab" data-tab="trivy" aria-selected="true"><span class="n">01</span> Trivy + Live USN &amp; KEV</button>
+        <button class="tab" type="button" role="tab" data-tab="privacy" aria-selected="false"><span class="n">02</span> Zero-Telemetry Privacy</button>
+        <button class="tab" type="button" role="tab" data-tab="defaults" aria-selected="false"><span class="n">03</span> Locked-Down Defaults</button>
+      </div>
+
+      <div class="panel" role="tabpanel" data-panel="trivy">
+        <div class="bento bento-3">
+          <article class="cell">
+            <span class="cell-k">LIVE FEEDS &amp; MODES</span>
+            <h3>On-demand, watch, or always</h3>
+            <p>Defaults to <code>on-demand</code> (0&nbsp;MB idle RAM). Switch to <code>boot</code>, <code>daily</code>, <code>watch</code> (30-min Canonical USN + CISA KEV poll + APT post-install hook), or <code>always</code> via <code>obuntu-trivy mode</code>.</p>
+          </article>
+          <article class="cell">
+            <span class="cell-k">LOCAL DASHBOARD</span>
+            <h3>HTML report with KEV &amp; USN badges</h3>
+            <p><code>obuntu-trivy dashboard</code> builds a local report grouped by severity with a CISA KEV (actively exploited) filter, <code>USN LIVE</code> badges, and installed vs fixed versions.</p>
+          </article>
+          <article class="cell hi">
+            <span class="cell-k">SAFE AUTO-PATCH</span>
+            <h3>Snapshot first, then patch</h3>
+            <p><code>obuntu-trivy autopatch</code> takes a Btrfs Snapper pre-snapshot before running <code>apt-get install --only-upgrade</code> strictly on fixable Critical and High CVEs.</p>
+          </article>
+        </div>
+        <div class="term" style="margin-top:14px"><pre id="trivy-cmds">obuntu-trivy install             # install Trivy on demand (amd64 + arm64)
+obuntu-trivy feed-check          # live Canonical USN + CISA KEV check (works even before Trivy)
 obuntu-trivy scan                # full Trivy + USN + KEV scan and report refresh
 obuntu-trivy dashboard           # open the local HTML CVE dashboard
 obuntu-trivy autopatch           # Btrfs snapshot + upgrade fixable Critical/High packages
 obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always (+ *-autopatch)</pre><button class="copy" type="button" data-copy="trivy-cmds">Copy</button></div>
-  </section>
+      </div>
 
-  <section class="sec" id="privacy">
-    <div class="sec-head">
-      <p class="eyebrow">Zero-Telemetry Privacy</p>
-      <h2>Silent by default. Explicit gate to turn tracking on.</h2>
-      <p class="intro"><code>obuntu-privacy</code> blocks telemetry across the OS, network stack, browsers and developer tools from boot one. Turning anything back on requires confirming a clear warning.</p>
-    </div>
-    <div class="grid-3">
-      <article class="card">
-        <span class="card-k">01 · OS &amp; NETWORK</span>
-        <h3>No OS reporters or probes</h3>
-        <p><code>apport</code>, <code>whoopsie</code>, <code>ubuntu-report</code>, <code>popularity-contest</code> and <code>kerneloops</code> are removed and APT-pinned out. <code>motd-news</code> and NetworkManager connectivity checks are disabled.</p>
-      </article>
-      <article class="card">
-        <span class="card-k">02 · BROWSERS</span>
-        <h3>Managed policies, Safe Browsing kept</h3>
-        <p>Ships managed privacy policies for Brave, Firefox, Chromium, Chrome, Edge and Vivaldi that strip vendor telemetry and sponsored clutter while leaving Safe Browsing malware protection on.</p>
-      </article>
-      <article class="card">
-        <span class="card-k">03 · DEV TOOLS &amp; AI</span>
-        <h3>17 SDK opt-outs + local AI</h3>
-        <p>Sets <code>DO_NOT_TRACK=1</code> and 17 developer CLI/SDK opt-outs globally in <code>/etc/environment.d/</code> and <code>/etc/profile.d/</code>. Cloud AI stays off by policy unless an admin changes it.</p>
-      </article>
+      <div class="panel" role="tabpanel" data-panel="privacy" hidden>
+        <div class="bento bento-3">
+          <article class="cell">
+            <span class="cell-k">OS &amp; NETWORK</span>
+            <h3>No crash reporters or probes</h3>
+            <p><code>apport</code>, <code>whoopsie</code>, <code>ubuntu-report</code>, <code>popularity-contest</code> and <code>kerneloops</code> are removed and APT-pinned out. <code>motd-news</code> and NetworkManager connectivity checks are disabled.</p>
+          </article>
+          <article class="cell">
+            <span class="cell-k">BROWSERS</span>
+            <h3>Managed policies, Safe Browsing kept</h3>
+            <p>Ships managed privacy policies for Brave, Firefox, Chromium, Chrome, Edge and Vivaldi that strip vendor telemetry and clutter while leaving Safe Browsing malware protection on.</p>
+          </article>
+          <article class="cell hi">
+            <span class="cell-k">DEV TOOLS &amp; EXPLICIT GATE</span>
+            <h3>17 SDK opt-outs + warning gate</h3>
+            <p>Sets <code>DO_NOT_TRACK=1</code> and 17 developer CLI/SDK opt-outs globally in <code>/etc/environment.d/</code>. Re-enabling any telemetry requires passing an explicit confirmation gate.</p>
+          </article>
+        </div>
+      </div>
+
+      <div class="panel" role="tabpanel" data-panel="defaults" hidden>
+        <div class="bento bento-3">
+          <article class="cell">
+            <span class="cell-k">NETWORK</span>
+            <h3>Firewall &amp; loopback services</h3>
+            <p><code>ufw</code> defaults to deny-incoming and allow-outgoing. <code>fail2ban</code> and <code>auditd</code> are enabled. Local dev services scaffolded by Obuntu bind to <code>127.0.0.1</code> only.</p>
+          </article>
+          <article class="cell">
+            <span class="cell-k">ACCESS &amp; CLIPBOARD</span>
+            <h3>Lock, RAM clipboard &amp; redaction</h3>
+            <p>No autologin, no passwordless sudo, <code>libpam-pwquality</code>, 5-minute Hyprlock screen lock, RAM-only clipboard, and <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd> to locally redact private keys, tokens, JWTs and UK PII in place.</p>
+          </article>
+          <article class="cell">
+            <span class="cell-k">ENCRYPTED SYNC</span>
+            <h3><code>obuntu-sync</code></h3>
+            <p>Exports and restores your configs, themes and manifests encrypted with AES-256-CBC + PBKDF2 600k iterations + SHA-256 checksum. Never scoops <code>~/.ssh</code>.</p>
+          </article>
+        </div>
+      </div>
     </div>
   </section>
 
   <section class="sec" id="live-verify">
     <div class="sec-head">
-      <p class="eyebrow">Live Verification</p>
-      <h2>Check the real image in this tab.</h2>
-      <p class="intro">Boots Canonical's Ubuntu 26.04.1 with Obuntu's tools locally via WebAssembly. Nothing you type leaves your machine.</p>
+      <div class="sec-head-copy">
+        <p class="eyebrow">Live Verification</p>
+        <h2>Inspect the real image in this tab.</h2>
+        <p class="intro">Boots Canonical's Ubuntu 26.04.1 with Obuntu's scripts locally via WebAssembly. Nothing you type leaves your machine.</p>
+      </div>
     </div>
     <div class="live">
       <div class="console">
@@ -165,7 +197,7 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
         <div class="screen" id="screen">
           <div class="poster" id="poster">
             <button class="power" type="button" data-boot aria-describedby="poster-note">
-              <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path d="M12 3v8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/></svg>
+              <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M12 3v8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/></svg>
               <span>Boot live check shell</span>
             </button>
             <p id="poster-note">Click any verification command on the right to boot automatically and run it against the real Ubuntu 26.04.1 image.</p>
@@ -179,7 +211,7 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
           <li><button type="button" data-run="cat /etc/os-release"><code>cat /etc/os-release</code><span>Untouched Canonical Ubuntu identity.</span></button></li>
           <li><button type="button" data-run="obuntu-diag"><code>obuntu-diag</code><span>Runs the built-in system and hardening self-check live.</span></button></li>
           <li><button type="button" data-run="obuntu-pkg list"><code>obuntu-pkg list</code><span>Signed catalogue of approved software.</span></button></li>
-          <li><button type="button" data-run="obuntu-privacy status"><code>obuntu-privacy status</code><span>Shows the zero-telemetry baseline across OS, browsers &amp; CLI.</span></button></li>
+          <li><button type="button" data-run="obuntu-privacy status"><code>obuntu-privacy status</code><span>Zero-telemetry baseline across OS, browsers &amp; CLI.</span></button></li>
           <li><button type="button" data-run="cat /etc/obuntu/ai-policy.toml"><code>cat /etc/obuntu/ai-policy.toml</code><span>Local AI on. Cloud providers off.</span></button></li>
           <li><button type="button" data-run="ls /usr/local/bin/obuntu*"><code>ls /usr/local/bin/obuntu*</code><span>Every Obuntu script is plain text you can audit.</span></button></li>
         </ul>
@@ -190,9 +222,11 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
 
   <section class="sec" id="snapshots">
     <div class="sec-head">
-      <p class="eyebrow">OS Rollback</p>
-      <h2>One reboot undoes a bad update.</h2>
-      <p class="intro">Obuntu installs on encrypted Btrfs and snapshots the system before and after every package change. Pick an earlier snapshot below to see how boot recovery works.</p>
+      <div class="sec-head-copy">
+        <p class="eyebrow">OS Rollback</p>
+        <h2>One reboot undoes a broken update.</h2>
+        <p class="intro">Obuntu installs on encrypted Btrfs and snapshots before and after every <code>apt</code> transaction. Click an earlier snapshot to see how GRUB recovery works.</p>
+      </div>
     </div>
     <div class="snap">
       <ol class="timeline" id="timeline">
@@ -203,27 +237,6 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
       <div class="grub mono" id="grub" aria-live="polite"></div>
     </div>
   </section>
-
-  <section class="sec">
-    <div class="sec-head">
-      <p class="eyebrow">Hardened Defaults</p>
-      <h2>What is locked down from boot one.</h2>
-    </div>
-    <div class="grid-3">
-      <article class="card">
-        <h3>Network &amp; Firewall</h3>
-        <p><code>ufw</code> defaults to deny-incoming and allow-outgoing. <code>fail2ban</code> and <code>auditd</code> are enabled. Local dev services scaffolded by Obuntu bind to <code>127.0.0.1</code> only.</p>
-      </article>
-      <article class="card">
-        <h3>Access, Clipboard &amp; Lock</h3>
-        <p>No autologin, no passwordless sudo, strong password quality via <code>libpam-pwquality</code>, automatic 5-minute Hyprlock screen lock, RAM-only clipboard, and <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd> to locally redact private keys, API tokens, JWTs and UK PII from your clipboard in place.</p>
-      </article>
-      <article class="card">
-        <h3>Boot, Rollback &amp; Encrypted Backup</h3>
-        <p>Canonical-signed UEFI Secure Boot chain, LUKS2 full-disk encryption with optional 1-click TPM 2.0 PCR 0+7 unlock, Btrfs Snapper rollback across every apt change, and AES-256 encrypted workstation backup via <code>obuntu-sync</code> (never scoops <code>~/.ssh</code>).</p>
-      </article>
-    </div>
-  </section>
 </div>
 
 <footer>
@@ -232,10 +245,10 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
     <div class="cols">
       <div class="links">
         <a href="../">Home</a>
-        <a href="../desktop/">Desktop</a>
+        <a href="../desktop/">Desktop &amp; AI</a>
         <a href="./">Security</a>
         <a href="../download/">Download</a>
-        <a href="../try/?boot=1">Try now</a>
+        <a href="../try/?boot=1">Try live</a>
         <a href="https://github.com/Jordan-Hall/obuntu">GitHub</a>
       </div>
       <div>Obuntu is an independent, unofficial project. It is not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Hyprland, Aqua Security (Trivy), or any other company or project mentioned on this site. All trademarks belong to their respective owners. Live verification powered by <a href="https://github.com/pithings/unkernel">unkernel</a> (GPL-2.0, MIT) and <a href="https://xtermjs.org">xterm.js</a> (MIT).</div>
@@ -303,9 +316,9 @@ async function boot() {
     const term = new X.Terminal({
       fontFamily: '"Martian Mono", ui-monospace, monospace', fontSize: 13, lineHeight: 1.25,
       cursorBlink: true, allowProposedApi: false, scrollback: 4000,
-      theme: { background: "#12151f", foreground: "#c0caf5", cursor: "#c0caf5", selectionBackground: "#33467c",
-        black: "#15161e", red: "#f7768e", green: "#9ece6a", yellow: "#e0af68", blue: "#7aa2f7", magenta: "#bb9af7", cyan: "#7dcfff", white: "#a9b1d6",
-        brightBlack: "#414868", brightRed: "#f7768e", brightGreen: "#9ece6a", brightYellow: "#e0af68", brightBlue: "#7aa2f7", brightMagenta: "#bb9af7", brightCyan: "#7dcfff", brightWhite: "#c0caf5" },
+      theme: { background: "#090c12", foreground: "#d6e0ee", cursor: "#c8f560", selectionBackground: "#25344d",
+        black: "#0d1117", red: "#f87171", green: "#c8f560", yellow: "#fbbf24", blue: "#38bdf8", magenta: "#c084fc", cyan: "#5eead4", white: "#d6e0ee",
+        brightBlack: "#4b5563", brightRed: "#fca5a5", brightGreen: "#d9f99d", brightYellow: "#fde68a", brightBlue: "#7dd3fc", brightMagenta: "#d8b4fe", brightCyan: "#99f6e4", brightWhite: "#f2f5f3" },
     });
     const fit = new Fit.FitAddon();
     term.loadAddon(fit);
