@@ -10,7 +10,7 @@ Obuntu brings together a razor-thin Hyprland desktop, zero-telemetry privacy, bo
 
 <img src="site/img/obuntu-desktop.png" alt="Obuntu desktop running Hyprland, Quickshell top bar, 36px obsidian dock, dark Thunar, Foot terminal and welcome notification" width="100%">
 
-**[Try Obuntu native (Mac · Win · Linux)](#try-obuntu-before-you-install)** · **[Boot Obuntu in your browser](https://jordan-hall.github.io/obuntu/try/?boot=1)** · **[Download Obuntu](https://jordan-hall.github.io/obuntu/download/)** · [Website](https://jordan-hall.github.io/obuntu/) · [Security](https://jordan-hall.github.io/obuntu/security/)
+**[Try Obuntu native (Mac · Win · Linux)](#try-obuntu-before-you-install)** · **[Boot Obuntu in your browser](https://obuntu-os.github.io/obuntu/try/?boot=1)** · **[Download Obuntu](https://obuntu-os.github.io/obuntu/download/)** · [Website](https://obuntu-os.github.io/obuntu/) · [Security](https://obuntu-os.github.io/obuntu/security/)
 
 ---
 
@@ -18,12 +18,12 @@ Obuntu brings together a razor-thin Hyprland desktop, zero-telemetry privacy, bo
 
 | How | Runner | What you get |
 |---|---|---|
-| **macOS (Apple Silicon M1–M5, macOS 14+)** | `brew install --cask jordan-hall/obuntu/try-obuntu` or [Try-Obuntu-macOS-arm64.dmg](https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg) (`109 KB`) | Native Swift + Apple `Virtualization.framework` (no UTM or QEMU needed). Homebrew strips quarantine automatically (zero Gatekeeper popup). Retina VirtIO GPU, audio, clipboard, `~/ObuntuShared` and real `Super`/Command capture. |
-| **Windows 10/11 (x64)** | [Try-Obuntu-Windows-x64.exe](https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe) (`20 KB`), [Try-Obuntu-Windows-x64.msix](https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.msix) (`20 KB`), or `irm https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.ps1 \| iex` | Built-in .NET 4.8 dark WinForms app (zero runtime downloads). Pick **Boot Desktop VM** (WHPX + UEFI + auto QEMU via `winget`) or **Install Obuntu in WSL2** (`-WSL` installs Canonical Ubuntu 26.04.1 LTS with Obuntu's CLI, AI, LLM, MCP and zero-telemetry stack). |
-| **Linux (x64 / ARM64)** | `curl -fsSL https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.sh \| bash` (`4 KB`) | Native KVM + QEMU hardware VM with VirGL 3D GPU (`virtio-vga-gl`), OVMF UEFI, PipeWire audio and SHA-256 verification. |
-| **Instant browser preview** | [Boot in this tab](https://jordan-hall.github.io/obuntu/try/?boot=1) | Zero-download WebAssembly Linux kernel booting real Ubuntu 26.04.1 with Hyprland, dock, Thunar and Foot locally over WebGL. |
+| **macOS (Apple Silicon M1–M5, macOS 14+)** | `brew install --cask obuntu-os/obuntu/try-obuntu` or [Try-Obuntu-macOS-arm64.dmg](https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg) (`109 KB`) | Native Swift + Apple `Virtualization.framework` (no UTM or QEMU needed). Homebrew strips quarantine automatically (zero Gatekeeper popup). Retina VirtIO GPU, audio, clipboard, `~/ObuntuShared` and real `Super`/Command capture. |
+| **Windows 10/11 (x64)** | [Try-Obuntu-Windows-x64.exe](https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe) (`20 KB`), [Try-Obuntu-Windows-x64.msix](https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.msix) (`20 KB`), or `irm https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.ps1 \| iex` | Built-in .NET 4.8 dark WinForms app (zero runtime downloads). Pick **Boot Desktop VM** (WHPX + UEFI + auto QEMU via `winget`) or **Install Obuntu in WSL2** (`-WSL` installs Canonical Ubuntu 26.04.1 LTS with Obuntu's CLI, AI, LLM, MCP and zero-telemetry stack). |
+| **Linux (x64 / ARM64)** | `curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.sh \| bash` (`4 KB`) | Native KVM + QEMU hardware VM with VirGL 3D GPU (`virtio-vga-gl`), OVMF UEFI, PipeWire audio and SHA-256 verification. |
+| **Instant browser preview** | [Boot in this tab](https://obuntu-os.github.io/obuntu/try/?boot=1) | Zero-download WebAssembly Linux kernel booting real Ubuntu 26.04.1 with Hyprland, dock, Thunar and Foot locally over WebGL. |
 
-Checksums & signing: [SHA256SUMS-try-apps](https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS-try-apps) · [Code Signing Policy](docs/CODE-SIGNING-POLICY.md) · [MIT License](LICENSE). Each desktop runner downloads and SHA-256 verifies the official Obuntu ISO onto a thin 32 GB sparse disk automatically.
+Checksums & signing: [SHA256SUMS-try-apps](https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS-try-apps) · [Code Signing Policy](docs/CODE-SIGNING-POLICY.md) · [MIT License](LICENSE). Each desktop runner downloads and SHA-256 verifies the official Obuntu ISO onto a thin 32 GB sparse disk automatically.
 
 ---
 
@@ -79,7 +79,7 @@ Checksums & signing: [SHA256SUMS-try-apps](https://github.com/Jordan-Hall/obuntu
 
 ### Fresh install (direct ISO download)
 
-Download a single-file ISO from [the download page](https://jordan-hall.github.io/obuntu/download/) or [GitHub Releases](https://github.com/Jordan-Hall/obuntu/releases), flash to USB or drop onto Ventoy, and boot with Secure Boot on:
+Download a single-file ISO from [the download page](https://obuntu-os.github.io/obuntu/download/) or [GitHub Releases](https://github.com/obuntu-os/obuntu/releases), flash to USB or drop onto Ventoy, and boot with Secure Boot on:
 
 | Platform | Image |
 |---|---|
@@ -91,7 +91,7 @@ Download a single-file ISO from [the download page](https://jordan-hall.github.i
 Adds Obuntu's GPG-signed APT repo and installs `obuntu-workstation` (`obuntu-core`, `obuntu-desktop`, `obuntu-security`, `obuntu-ai`, `quickshell`, `waypilot-core`) so `sudo apt upgrade` keeps Obuntu updated cleanly. Your files, browsers, snaps and Ubuntu identity stay intact — interactive picker by default, or pass `--defaults` for unattended setup:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/obuntu-customize.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/obuntu-customize.sh | sudo bash
 ```
 
 ---

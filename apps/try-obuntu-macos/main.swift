@@ -50,8 +50,8 @@ final class ObuntuDownloader: NSObject, URLSessionDownloadDelegate {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, VZVirtualMachineDelegate {
-    private let isoURL = URL(string: "https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-26.04.1-arm64.iso")!
-    private let sumsURL = URL(string: "https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS")!
+    private let isoURL = URL(string: "https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-26.04.1-arm64.iso")!
+    private let sumsURL = URL(string: "https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS")!
 
     private var window: NSWindow!
     private var vmView: VZVirtualMachineView!

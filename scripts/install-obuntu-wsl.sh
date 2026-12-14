@@ -5,8 +5,8 @@
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
-UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://jordan-hall.github.io/obuntu}"
-OBUNTU_REPO_TARBALL="${OBUNTU_REPO_TARBALL:-https://github.com/Jordan-Hall/obuntu/archive/refs/heads/master.tar.gz}"
+UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://obuntu-os.github.io/obuntu}"
+OBUNTU_REPO_TARBALL="${OBUNTU_REPO_TARBALL:-https://github.com/obuntu-os/obuntu/archive/refs/heads/master.tar.gz}"
 TARGET_USER="${1:-obuntu}"
 
 # Sanitize Linux username

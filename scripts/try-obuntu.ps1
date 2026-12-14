@@ -1,8 +1,8 @@
 ﻿# Try Obuntu on Windows 10/11 (x64) — Hardware-Accelerated WHPX + QEMU Runner & Native WSL2 Installer
 # Usage:
-#   Full Desktop VM:  irm https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.ps1 | iex
-#   Native WSL2:      & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.ps1))) -WSL
-#   Remove WSL2:      & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.ps1))) -UninstallWSL
+#   Full Desktop VM:  irm https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.ps1 | iex
+#   Native WSL2:      & ([scriptblock]::Create((irm https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.ps1))) -WSL
+#   Remove WSL2:      & ([scriptblock]::Create((irm https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.ps1))) -UninstallWSL
 param(
     [int]$RamMB = 4096,
     [int]$Cpus = [Math]::Max(2, [Math]::Min([int]($env:NUMBER_OF_PROCESSORS / 2), 6)),
@@ -26,7 +26,7 @@ if ($WSL) {
     $RootfsPath  = Join-Path $WslDir $RootfsName
     $RootfsUrl   = "https://releases.ubuntu.com/26.04/$RootfsName"
     $WslSumsUrl  = "https://releases.ubuntu.com/26.04/SHA256SUMS"
-    $ProvUrl     = "https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/install-obuntu-wsl.sh"
+    $ProvUrl     = "https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/install-obuntu-wsl.sh"
 
     New-Item -ItemType Directory -Force -Path $DistroDir | Out-Null
 
@@ -88,8 +88,8 @@ $DataDir  = Join-Path $env:LOCALAPPDATA "ObuntuVM"
 $IsoName  = "obuntu-26.04.1-amd64.iso"
 $IsoPath  = Join-Path $DataDir $IsoName
 $DiskPath = Join-Path $DataDir "obuntu-disk.qcow2"
-$IsoUrl   = "https://github.com/Jordan-Hall/obuntu/releases/latest/download/$IsoName"
-$SumsUrl  = "https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS"
+$IsoUrl   = "https://github.com/obuntu-os/obuntu/releases/latest/download/$IsoName"
+$SumsUrl  = "https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS"
 
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 

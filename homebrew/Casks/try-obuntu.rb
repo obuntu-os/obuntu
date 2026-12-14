@@ -4,11 +4,11 @@ cask "try-obuntu" do
   version :latest
   sha256 :no_check
 
-  url "https://github.com/Jordan-Hall/obuntu/releases/download/rolling/Try-Obuntu-macOS-arm64.dmg",
-      verified: "github.com/Jordan-Hall/obuntu/"
+  url "https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-macOS-arm64.dmg",
+      verified: "github.com/obuntu-os/obuntu/"
   name "Try Obuntu"
   desc "Native Apple Silicon Virtualization.framework runner for Obuntu 26.04.1 LTS"
-  homepage "https://jordan-hall.github.io/obuntu/"
+  homepage "https://obuntu-os.github.io/obuntu/"
 
   depends_on arch: :arm64
   depends_on macos: ">= :sonoma"

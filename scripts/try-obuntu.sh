@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Try Obuntu on Linux — Native Hardware-Accelerated KVM/QEMU VM (zero browser lag)
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.sh | bash
 # Options:
 #   OBUNTU_RAM_MB=6144 OBUNTU_CPUS=4 ./scripts/try-obuntu.sh [--reset] [--dry-run]
 set -euo pipefail
@@ -14,8 +14,8 @@ case "$ARCH_RAW" in
 esac
 
 ISO_NAME="obuntu-26.04.1-${ARCH}.iso"
-ISO_URL="https://github.com/Jordan-Hall/obuntu/releases/latest/download/${ISO_NAME}"
-SUMS_URL="https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS"
+ISO_URL="https://github.com/obuntu-os/obuntu/releases/latest/download/${ISO_NAME}"
+SUMS_URL="https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/obuntu-vm"
 ISO_PATH="${DATA_DIR}/${ISO_NAME}"
 DISK_PATH="${DATA_DIR}/obuntu-disk-${ARCH}.qcow2"

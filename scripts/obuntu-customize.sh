@@ -5,13 +5,13 @@
 #  longer needed and keeping genuine Ubuntu identity intact for Qualys & CE+.)
 #
 # Quick run (interactive checklist, Obuntu defaults pre-selected):
-#   curl -fsSL https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/obuntu-customize.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/obuntu-customize.sh | sudo bash
 #
 # Unattended run with Obuntu defaults:
-#   curl -fsSL https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/obuntu-customize.sh | sudo bash -s -- --defaults
+#   curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/obuntu-customize.sh | sudo bash -s -- --defaults
 set -euo pipefail
 
-UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://jordan-hall.github.io/obuntu}"
+UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://obuntu-os.github.io/obuntu}"
 AUTO_DEFAULTS=0
 for arg in "$@"; do
   case "$arg" in

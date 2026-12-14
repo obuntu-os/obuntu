@@ -330,7 +330,7 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
             f"Architecture: all\n"
             f"Installed-Size: {installed_kb}\n"
             f"Maintainer: Obuntu Maintainers <security@obuntu.local>\n"
-            f"Homepage: https://github.com/Jordan-Hall/obuntu\n"
+            f"Homepage: https://github.com/obuntu-os/obuntu\n"
             f"Depends: {meta['depends']}\n"
             f"Description: {meta['description']}\n"
         )

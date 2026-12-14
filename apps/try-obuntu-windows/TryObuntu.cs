@@ -15,15 +15,15 @@ namespace TryObuntu
 {
     public class MainForm : Form
     {
-        private const string IsoUrl = "https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-26.04.1-amd64.iso";
-        private const string SumsUrl = "https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS";
+        private const string IsoUrl = "https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-26.04.1-amd64.iso";
+        private const string SumsUrl = "https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS";
         private const string IsoFileName = "obuntu-26.04.1-amd64.iso";
 
         private const string WslDistroName = "Obuntu";
         private const string WslRootfsUrl = "https://releases.ubuntu.com/26.04/ubuntu-26.04.1-wsl-amd64.wsl";
         private const string WslSumsUrl = "https://releases.ubuntu.com/26.04/SHA256SUMS";
         private const string WslRootfsFile = "ubuntu-26.04.1-wsl-amd64.wsl";
-        private const string WslProvisionUrl = "https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/install-obuntu-wsl.sh";
+        private const string WslProvisionUrl = "https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/install-obuntu-wsl.sh";
 
         private readonly string _dataDir;
         private readonly string _isoPath;

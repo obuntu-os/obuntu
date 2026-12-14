@@ -63,7 +63,7 @@
     var primary = document.getElementById("dl-primary");
     if (!hero && !primary) return;
 
-    var D = "https://github.com/Jordan-Hall/obuntu/releases/latest/download/";
+    var D = "https://github.com/obuntu-os/obuntu/releases/latest/download/";
     var opts = {
       x86: ["obuntu-26.04.1-amd64.iso", "Download Obuntu (PC)", "1.9", "Obuntu Intel & AMD 64-bit ISO. Pick another build below if you need ARM64 or Apple silicon."],
       mac: ["obuntu-26.04.1-arm64.iso", "Download Obuntu (Mac)", "2.1", "Obuntu ARM64 ISO for Apple silicon VMs, or use the 109 KB native Try Obuntu Mac app above."],
