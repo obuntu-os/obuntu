@@ -4,9 +4,31 @@
 # at image build time so Hyprland launches immediately with minimal HTTP reads.
 set -e
 [ "$(id -u)" = 0 ] || exec sudo -n "$0" "$@"
-chmod 660 /dev/dri/card* /dev/input/event* 2>/dev/null || true
-chgrp video /dev/dri/card* 2>/dev/null || true
-chgrp input /dev/input/event* 2>/dev/null || true
+
+# Expose unkernel's kwinput evdev devices (keyboard, mouse, tablet) to
+# libinput/Aquamarine: ubuntu-base has no systemd-udevd running and no input
+# group, so seed /run/udev/data/c<major>:<minor> tags and grant access to
+# /dev/input/event* and /dev/dri/*.
+chmod 666 /dev/dri/card* /dev/dri/renderD* /dev/input/event* 2>/dev/null || true
+mkdir -p /run/udev/data
+seq=1
+for ev in /sys/class/input/event*; do
+  [ -e "$ev/uevent" ] || continue
+  major=$(sed -n 's/^MAJOR=//p' "$ev/uevent")
+  minor=$(sed -n 's/^MINOR=//p' "$ev/uevent")
+  name=$(cat "$ev/device/name" 2>/dev/null || true)
+  [ -n "$major" ] && [ -n "$minor" ] || continue
+  case "$name" in
+    *keyboard*|*Keyboard*)
+      printf 'I:%s\nE:ID_INPUT=1\nE:ID_INPUT_KEYBOARD=1\nE:ID_SEAT=seat0\nG:seat\n' "$seq" > "/run/udev/data/c${major}:${minor}"
+      ;;
+    *)
+      printf 'I:%s\nE:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_SEAT=seat0\nG:seat\n' "$seq" > "/run/udev/data/c${major}:${minor}"
+      ;;
+  esac
+  seq=$((seq + 1))
+done
+
 mkdir -p /run/user/1000 && chown 1000:1000 /run/user/1000 && chmod 700 /run/user/1000
 exec su -l user -c 'export XDG_RUNTIME_DIR=/run/user/1000 LIBSEAT_BACKEND=noop \
   XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_TYPE=wayland XDG_SESSION_DESKTOP=Hyprland \

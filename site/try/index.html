@@ -40,6 +40,7 @@ a{color:inherit}
 .tool[disabled]{opacity:.45;cursor:default}
 .stage{position:relative;min-height:0;background:#0a0e16}
 canvas{display:block;width:100%;height:100%;cursor:default;touch-action:none}
+canvas.live{cursor:none}
 canvas:focus{outline:none}
 .boot{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;padding:24px;text-align:center;
   background:var(--bg);overflow:hidden}
@@ -202,6 +203,7 @@ function draw() {
     shown = true;
     clearInterval(progressTimer);
     boot.hidden = true;
+    canvas.classList.add("live");
     step("desktop", "done");
     setStatus("Running: Ubuntu 26.04.1 LTS — loading wallpaper, dock & apps…", "on");
     setTimeout(() => setStatus("Running: Ubuntu 26.04.1 LTS with Hyprland", "on"), 8000);
@@ -227,25 +229,64 @@ canvas.addEventListener("keydown", (e) => key(e, true));
 canvas.addEventListener("keyup", (e) => key(e, false));
 canvas.addEventListener("blur", () => vm && vm.evdev.releaseAll());
 
+const BUTTON_BITS = [[1, 0x110], [4, 0x112], [2, 0x111]]; // left, middle, right
 function pos(e) {
   const r = canvas.getBoundingClientRect();
-  vm.evdev.moveTo((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+  if (!r.width || !r.height) return;
+  const nx = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+  const ny = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+  const px = Math.min(canvas.width - 1, Math.max(0, Math.floor(nx * canvas.width)));
+  const py = Math.min(canvas.height - 1, Math.max(0, Math.floor(ny * canvas.height)));
+  vm.evdev.moveTo((px + 0.5) / canvas.width, (py + 0.5) / canvas.height);
 }
-canvas.addEventListener("pointermove", (e) => { if (vm && shown) pos(e); });
+function syncButtons(e) {
+  for (const [bit, code] of BUTTON_BITS) vm.evdev.tabletButton(code, !!(e.buttons & bit));
+}
+function releaseButtons() {
+  if (!vm) return;
+  for (const [, code] of BUTTON_BITS) vm.evdev.tabletButton(code, false);
+}
+canvas.addEventListener("pointerenter", (e) => { if (vm && shown) pos(e); });
+canvas.addEventListener("pointermove", (e) => {
+  if (!vm || !shown) return;
+  pos(e);
+  if (e.pointerType !== "touch") syncButtons(e);
+});
 canvas.addEventListener("pointerdown", (e) => {
   if (!vm || !shown) return;
-  canvas.focus(); canvas.setPointerCapture(e.pointerId); pos(e);
-  const b = uk.domButtonToLinux(e.button); if (b !== undefined) vm.evdev.tabletButton(b, true);
+  canvas.focus();
+  try { canvas.setPointerCapture(e.pointerId); } catch {}
+  pos(e);
+  if (e.pointerType === "touch") {
+    vm.evdev.tabletButton(0x110, true);
+  } else {
+    syncButtons(e);
+    const b = uk.domButtonToLinux(e.button);
+    if (b !== undefined) vm.evdev.tabletButton(b, true);
+  }
   e.preventDefault();
 });
 canvas.addEventListener("pointerup", (e) => {
   if (!vm || !shown) return;
-  const b = uk.domButtonToLinux(e.button); if (b !== undefined) vm.evdev.tabletButton(b, false);
+  pos(e);
+  if (e.pointerType === "touch") {
+    vm.evdev.tabletButton(0x110, false);
+  } else {
+    const b = uk.domButtonToLinux(e.button);
+    if (b !== undefined) vm.evdev.tabletButton(b, false);
+    syncButtons(e);
+  }
+  try { if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); } catch {}
+});
+canvas.addEventListener("pointercancel", () => releaseButtons());
+window.addEventListener("pointerup", (e) => {
+  if (!vm || !shown) return;
+  if (e.pointerType !== "touch" && !e.buttons) releaseButtons();
 });
 canvas.addEventListener("wheel", (e) => {
   if (!vm || !shown) return;
   e.preventDefault();
-  vm.evdev.tabletWheel(e.deltaY > 0 ? -1 : 1);
+  if (e.deltaY) vm.evdev.tabletWheel(e.deltaY > 0 ? -1 : 1);
 }, { passive: false });
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
