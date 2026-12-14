@@ -13,6 +13,18 @@ install -Dm0644 "$BRAND/obuntu-logo-128.png" /usr/share/icons/hicolor/128x128/ap
 install -Dm0644 "$BRAND/obuntu-logo-512.png" /usr/share/pixmaps/obuntu-logo.png
 gtk-update-icon-cache -q /usr/share/icons/hicolor 2>/dev/null || true
 
+# Build Obuntu-coloured Bibata cursor theme (Obuntu-Cursor) from official Ubuntu bibata-cursor-theme
+if [[ -d /usr/share/icons/Bibata-Modern-Classic/cursors && -f /usr/local/lib/obuntu/build-obuntu-cursor.py ]]; then
+  PYTHONDONTWRITEBYTECODE=1 python3 /usr/local/lib/obuntu/build-obuntu-cursor.py \
+    --src /usr/share/icons/Bibata-Modern-Classic \
+    --dst /usr/share/icons/Obuntu-Cursor
+  mkdir -p /usr/share/icons/default
+  printf '[Icon Theme]\nName=Default\nComment=Obuntu Default Cursor Theme\nInherits=Obuntu-Cursor\n' > /usr/share/icons/default/index.theme
+  update-alternatives --install /usr/share/icons/default/index.theme x-cursor-theme \
+    /usr/share/icons/Obuntu-Cursor/cursor.theme 200 >/dev/null 2>&1 || true
+  update-alternatives --set x-cursor-theme /usr/share/icons/Obuntu-Cursor/cursor.theme >/dev/null 2>&1 || true
+fi
+
 # Boot splash: reuse Ubuntu's stock two-step spinner assets (throbber, LUKS lock/entry/bullet),
 # with our mark as the watermark. -n keeps our watermark.png.
 if [[ -d /usr/share/plymouth/themes/spinner && -f "$THEME_DIR/obuntu.plymouth" ]]; then

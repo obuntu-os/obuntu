@@ -94,7 +94,7 @@ apt-get install -y --no-install-recommends \
   foot ghostty neovim \
   bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq \
   grim slurp wf-recorder wl-clipboard cliphist wtype tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg \
-  thunar imv zathura mpv \
+  thunar imv zathura mpv librsvg2-bin librsvg2-common \
   fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome \
   ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality \
   btrfs-progs snapper \
@@ -104,7 +104,7 @@ apt-get install -y --no-install-recommends \
   libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin \
   gnome-keyring libpam-gnome-keyring bubblewrap \
   git gh build-essential python3 python3-yaml python3-venv curl ca-certificates gnupg podman \
-  podman-compose desktop-file-utils plymouth plymouth-theme-spinner
+  podman-compose desktop-file-utils plymouth plymouth-theme-spinner bibata-cursor-theme
 
 # Install Brave Browser (official signed APT repo — amd64+arm64 .deb, native Wayland + WebApps, zero Snap chroot hang)
 if ! command -v brave-browser >/dev/null 2>&1; then
@@ -133,7 +133,7 @@ chmod 0600 /etc/netplan/01-network-manager-all.yaml
 
 echo "[obuntu 5/7] Deploying clean Obuntu FHS overlay & applying adaptive hardware tuning..."
 cp -a "${OVERLAY_SRC}/." /
-chmod 0755 /usr/local/bin/obuntu* /usr/local/lib/obuntu/*.sh /etc/grub.d/41_obuntu_snapshots
+chmod 0755 /usr/local/bin/obuntu* /usr/local/lib/obuntu/*.sh /usr/local/lib/obuntu/*.py /etc/grub.d/41_obuntu_snapshots
 fc-cache -f /usr/local/share/fonts 2>/dev/null || true
 
 # Unlock headless secret-service keyring on greetd login (Wi-Fi / Chrome / VS Code / Git credentials)

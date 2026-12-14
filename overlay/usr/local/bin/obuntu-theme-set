@@ -68,6 +68,11 @@ def generate_wallpaper_svg(out_svg: pathlib.Path, meta: dict, c: dict):
     <circle cx="1920" cy="1080" r="680"/>
     <circle cx="1920" cy="1080" r="960"/>
   </g>
+  <!-- Subtle centered Obuntu tiling mark synced to active theme palette -->
+  <g transform="translate(1720 880) scale(6.25)" opacity="0.22">
+    <path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="{c['fg']}" stroke-width="7" stroke-linecap="round"/>
+    <rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="{c['accent2']}"/>
+  </g>
 </svg>
 '''
     out_svg.write_text(svg)
@@ -251,9 +256,13 @@ def apply_theme(name: str, reload_apps: bool = True):
     CUR_FILE.write_text(name + "\n")
 
     if reload_apps and os.environ.get("WAYLAND_DISPLAY"):
-        # GTK dark/light preference
+        # GTK dark/light & Obuntu cursor preference
         scheme = "prefer-light" if meta.get("appearance") == "light" else "prefer-dark"
         subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", scheme],
+                       stderr=subprocess.DEVNULL, check=False)
+        subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "cursor-theme", "Obuntu-Cursor"],
+                       stderr=subprocess.DEVNULL, check=False)
+        subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "cursor-size", "24"],
                        stderr=subprocess.DEVNULL, check=False)
         subprocess.run(["hyprctl", "reload"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         if bg_target.suffix == ".png":

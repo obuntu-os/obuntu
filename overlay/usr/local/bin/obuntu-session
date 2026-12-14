@@ -15,6 +15,8 @@ export SDL_VIDEODRIVER="wayland"
 export CLUTTER_BACKEND="wayland"
 export ELECTRON_OZONE_PLATFORM_HINT="auto"
 export OZONE_PLATFORM="wayland"
+export XCURSOR_THEME="Obuntu-Cursor"
+export XCURSOR_SIZE="24"
 export MALLOC_ARENA_MAX="2"
 
 # Smart GPU Topology Detection for Aquamarine / Hyprland 0.53+
