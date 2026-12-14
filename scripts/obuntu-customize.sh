@@ -162,7 +162,7 @@ if [[ "$OPT_STRIP_GNOME" -eq 1 ]]; then
   )
 fi
 if [[ "$OPT_STRIP_TELEMETRY" -eq 1 ]]; then
-  PURGE_PKGS+=(apport whoopsie ubuntu-report multipath-tools)
+  PURGE_PKGS+=(apport 'apport-*' whoopsie ubuntu-report popularity-contest kerneloops multipath-tools)
 fi
 if [[ ${#PURGE_PKGS[@]} -gt 0 ]]; then
   echo "[obuntu-customize] Removing unselected bloat packages (keeping snapd, CUPS & browsers)..."
@@ -286,6 +286,12 @@ if [[ "$OPT_HARDWARE" -eq 0 ]]; then
 fi
 if [[ "$OPT_CEPLUS" -eq 0 ]]; then
   rm -f /etc/sysctl.d/99-obuntu-ceplus.conf /etc/audit/rules.d/99-obuntu-ceplus.rules /etc/apt/apt.conf.d/51obuntu-instant-upgrades
+fi
+if [[ "$OPT_STRIP_TELEMETRY" -eq 1 ]]; then
+  /usr/local/bin/obuntu-privacy harden || true
+else
+  rm -f /etc/apt/preferences.d/99-obuntu-no-telemetry /etc/NetworkManager/conf.d/99-obuntu-privacy.conf \
+        /etc/environment.d/99-obuntu-privacy.conf /etc/profile.d/99-obuntu-privacy.sh
 fi
 
 # Configure greetd only when replacing GDM3 (keeping official GDM3 if user kept GNOME)

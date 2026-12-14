@@ -127,6 +127,19 @@ def collect():
     # Sudo check
     no_nopasswd, sudo_detail = check_passwordless_sudo()
 
+    # Zero-telemetry privacy baseline
+    rc_priv, out_priv, _ = run_cmd(["obuntu-privacy", "status", "--json"])
+    priv_all_blocked = False
+    priv_detail = "obuntu-privacy unavailable"
+    if rc_priv == 0 and out_priv.strip():
+        try:
+            pdata = json.loads(out_priv)
+            priv_all_blocked = bool(pdata.get("all_blocked"))
+            active = [k for k, v in pdata.items() if k != "all_blocked" and not v]
+            priv_detail = "Canonical, network probe, browser & CLI telemetry blocked" if priv_all_blocked else f"Enabled/unblocked: {', '.join(active)}"
+        except Exception:
+            pass
+
     # Desktop & Hardware checks
     hypr_installed = shutil.which("Hyprland") is not None
     qs_installed = shutil.which("quickshell") is not None
@@ -148,6 +161,7 @@ def collect():
         {"id": "CE-07", "area": "Storage",   "name": "LUKS2 Full-Disk Encryption Active",                  "pass": luks_active,     "detail": "LUKS2 active" if luks_active else "Not detected (VM/container/unencrypted)"},
         {"id": "CE-08", "area": "Privilege", "name": "Passwordless Sudo Disabled",                         "pass": no_nopasswd is not False, "detail": sudo_detail},
         {"id": "QL-01", "area": "Qualys",    "name": "Qualys Cloud Agent OS/DPKG Compatibility",           "pass": qualys_ready,    "detail": f"Agent installed={qualys_installed}; Ubuntu ID intact={official_ubuntu}"},
+        {"id": "PR-01", "area": "Privacy",   "name": "Zero-Telemetry Baseline (Canonical/Browsers/CLI)",   "pass": priv_all_blocked,"detail": priv_detail},
         {"id": "DE-01", "area": "Desktop",   "name": "Omarchy Hyprland + Quickshell Stack Installed",      "pass": hypr_installed and qs_installed, "detail": f"Hyprland={hypr_installed}, Quickshell={qs_installed}"},
         {"id": "SY-01", "area": "Systemd",   "name": "Zero Failed Systemd Services",                       "pass": len(failed_units) == 0, "detail": "0 failed" if not failed_units else ", ".join(failed_units)},
     ]
@@ -273,6 +287,7 @@ def run_ai_triage(report: dict) -> str:
             "CE-07": "Reinstall using the Obuntu Enterprise ISO profile with LUKS2 Full-Disk Encryption enabled.",
             "CE-08": "Remove NOPASSWD entries from /etc/sudoers and /etc/sudoers.d/.",
             "QL-01": "Install official Qualys Cloud Agent .deb via obuntu-setup qualys.",
+            "PR-01": "Enforce zero-telemetry baseline: sudo obuntu-privacy harden",
             "DE-01": "Reinstall desktop packages: sudo apt install -y hyprland quickshell foot greetd tuigreet",
             "SY-01": "Inspect failed units: systemctl --failed && journalctl -p err -b",
         }

@@ -30,7 +30,7 @@ apt-get purge -y \
   'gnome-control-center*' 'gnome-settings-daemon*' \
   'gnome-terminal*' gnome-text-editor 'nautilus*' 'yelp*' \
   'rhythmbox*' 'libreoffice*' 'thunderbird*' yaru-theme-gnome-shell \
-  apport whoopsie ubuntu-report multipath-tools 2>/dev/null || true
+  apport 'apport-*' whoopsie ubuntu-report popularity-contest kerneloops multipath-tools 2>/dev/null || true
 apt-get autoremove --purge -y 2>/dev/null || true
 
 cat > /etc/apt/preferences.d/99-obuntu-no-gnome <<'EOF'
@@ -147,6 +147,7 @@ fi
 
 /usr/local/bin/obuntu-hardware-tune apply || true
 /usr/local/bin/obuntu-recovery setup-btrfs || true
+/usr/local/bin/obuntu-privacy harden || true
 
 mkdir -p /etc/greetd
 if [[ -f /etc/greetd/config.toml && ! -f /etc/greetd/config.toml.ubuntu-orig ]]; then
@@ -175,7 +176,7 @@ echo "[obuntu 7/7] Enabling workstation, low-memory ZRAM/OOMD & security service
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   systemctl daemon-reload 2>/dev/null || true
   systemctl disable gdm3 gdm lightdm sddm systemd-networkd-wait-online \
-    multipathd apport whoopsie cloud-init cloud-config cloud-final 2>/dev/null || true
+    multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final 2>/dev/null || true
   systemctl enable NetworkManager greetd ufw apparmor auditd fail2ban systemd-oomd \
     thermald bolt fstrim.timer \
     obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer 2>/dev/null || true

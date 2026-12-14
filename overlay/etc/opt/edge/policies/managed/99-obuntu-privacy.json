@@ -1,0 +1,12 @@
+{
+  "MetricsReportingEnabled": false,
+  "DiagnosticData": 0,
+  "UrlKeyedAnonymizedDataCollectionEnabled": false,
+  "SafeBrowsingExtendedReportingEnabled": false,
+  "SearchSuggestEnabled": false,
+  "SpellCheckServiceEnabled": false,
+  "FeedbackSurveysEnabled": false,
+  "UserFeedbackAllowed": false,
+  "HubsSidebarEnabled": false,
+  "EdgeShoppingAssistantEnabled": false
+}

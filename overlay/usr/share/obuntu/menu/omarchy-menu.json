@@ -132,7 +132,8 @@
         {"id": "defaults",    "icon": "★", "label": "Defaults",    "submenu": "setup.defaults"},
         {"id": "performance", "icon": "⚡", "label": "Performance", "submenu": "setup.performance"},
         {"id": "plugins",     "icon": "󰐱", "label": "Plugins",     "action": "obuntu-setup plugins"},
-        {"id": "security",    "icon": "󰌋", "label": "Security",  "submenu": "setup.security"},
+        {"id": "security",    "icon": "󰌋", "label": "Security",    "submenu": "setup.security"},
+        {"id": "privacy",     "icon": "󰗹", "label": "Privacy",     "submenu": "setup.privacy"},
         {"id": "git",         "icon": "󰊤", "label": "Git",       "action": "obuntu-setup git"},
         {"id": "config",      "icon": "󰒓", "label": "Config",    "submenu": "setup.config"},
         {"id": "keyboard",    "icon": "󰌌", "label": "Keyboard",  "submenu": "setup.keyboard"},
@@ -181,6 +182,7 @@
         {"id": "sec_evid",    "icon": "󰈙", "label": "Export CE+ Assessor Evidence",   "action": "obuntu-security evidence"},
         {"id": "sec_qualys",  "icon": "󰍉", "label": "Qualys Cloud Agent Setup",       "action": "obuntu-setup qualys"},
         {"id": "sec_trivy",   "icon": "󰒃", "label": "Trivy CVE Scanner & Dashboard",  "action": "obuntu-trivy menu"},
+        {"id": "sec_priv",    "icon": "󰗹", "label": "Privacy & Zero-Telemetry",       "submenu": "setup.privacy"},
         {"id": "sec_ssh",     "icon": "󰣀", "label": "SSH (Keys / Agent / Server)",    "action": "obuntu-security ssh"},
         {"id": "sec_fp",      "icon": "󰈷", "label": "Fingerprint (fprintd + PAM)",    "action": "obuntu-setup fingerprint"},
         {"id": "sec_fido2",   "icon": "󰌋", "label": "Security Key (FIDO2 / YubiKey)", "action": "obuntu-setup fido2"},
@@ -192,6 +194,19 @@
         {"id": "sec_sudo",    "icon": "󰌾", "label": "Passwordless Sudo (CE+ Check)",  "action": "obuntu-security sudo"},
         {"id": "sec_login",   "icon": "󰍂", "label": "Passwordless Login (CE+ Check)", "action": "obuntu-security login"},
         {"id": "sec_usb",     "icon": "󱊟", "label": "USB Storage & Clipboard Policy", "action": "obuntu-security usb"}
+      ]
+    },
+    "setup.privacy": {
+      "title": "Privacy & Telemetry...",
+      "parent": "setup",
+      "items": [
+        {"id": "priv_status", "icon": "󰗹", "label": "Privacy & Telemetry Status",            "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-privacy status; echo; read -rp \"Press Enter...\"'"},
+        {"id": "priv_harden", "icon": "󰒃", "label": "Lock Down All Telemetry (Recommended)", "action": "footclient --app-id=obuntu-float -e bash -lc 'sudo obuntu-privacy harden; echo; obuntu-privacy status; echo; read -rp \"Press Enter...\"'"},
+        {"id": "priv_canon",  "icon": "󰌾", "label": "Toggle Canonical Crash/Usage Reports",  "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-privacy toggle canonical; echo; read -rp \"Press Enter...\"'"},
+        {"id": "priv_net",    "icon": "󰖩", "label": "Toggle Ubuntu Connectivity Probe",      "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-privacy toggle network; echo; read -rp \"Press Enter...\"'"},
+        {"id": "priv_brw",    "icon": "󰖟", "label": "Toggle Browser Telemetry Policies",     "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-privacy toggle browsers; echo; read -rp \"Press Enter...\"'"},
+        {"id": "priv_cli",    "icon": "󰆍", "label": "Toggle CLI / SDK / AI Tool Opt-Outs",   "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-privacy toggle cli; echo; read -rp \"Press Enter...\"'"},
+        {"id": "priv_ai",     "icon": "✦", "label": "AI Data Boundary Policy (Local-Only)",  "action": "obuntu-setup ai-policy"}
       ]
     },
     "setup.config": {

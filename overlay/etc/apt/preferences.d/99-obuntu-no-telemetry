@@ -1,0 +1,5 @@
+# Block Ubuntu crash-reporting and usage-telemetry packages from being pulled back in on upgrade.
+# Inspect or override via: obuntu-privacy status
+Package: apport apport-gtk apport-noui whoopsie ubuntu-report popularity-contest kerneloops
+Pin: release *
+Pin-Priority: -1

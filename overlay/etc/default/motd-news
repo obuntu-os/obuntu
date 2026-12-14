@@ -1,0 +1,2 @@
+# Disabled by Obuntu zero-telemetry default — stops motd.ubuntu.com phone-home
+ENABLED=0

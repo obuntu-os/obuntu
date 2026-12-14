@@ -1,0 +1,8 @@
+# Native COOP/COEP headers for Cloudflare Pages (ignored by GitHub Pages,
+# where coi-serviceworker.js provides the same isolation automatically).
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: credentialless
+
+/try/vendor/*
+  Cache-Control: public, max-age=31536000, immutable
