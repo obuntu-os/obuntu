@@ -1,8 +1,5 @@
-Obuntu, running in this browser tab.
-Ubuntu 26.04.1 LTS from Canonical's
-archive, plus the Obuntu tools, on a
-real Linux kernel built for WebAssembly.
-The full desktop is at /try on the site.
+Obuntu — Ubuntu 26.04.1 LTS running live in this browser tab.
+The full graphical desktop runs at /try on this site.
 
 Try:
   cat /etc/os-release

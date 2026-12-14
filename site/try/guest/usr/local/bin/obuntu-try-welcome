@@ -1,0 +1,9 @@
+#!/bin/sh
+# Browser demo only: the first screen. Files and a terminal float over the
+# wallpaper above the dock so the tab opens on a real GUI desktop.
+sleep 1
+thunar "$HOME" >/dev/null 2>&1 &
+sleep 1
+foot --app-id=obuntu-welcome bash -l >/dev/null 2>&1 &
+sleep 3
+notify-send -t 45000 -a Obuntu "Welcome to Obuntu" "Click the dock below, or press Super + Space for the menu."

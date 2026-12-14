@@ -76,6 +76,30 @@ ShellRoot {
         }
     }
 
+    // Live Trivy CVE summary (/run/obuntu/trivy.json — 0 MB idle, silent until Critical/High CVEs exist)
+    property var trivyState: ({
+        installed: false,
+        critical: 0,
+        high: 0,
+        medium: 0,
+        low: 0,
+        total: 0
+    })
+
+    FileView {
+        id: trivyFile
+        path: "/run/obuntu/trivy.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const parsed = JSON.parse(text());
+                if (parsed) root.trivyState = parsed;
+            } catch (e) {}
+        }
+        onLoadFailed: root.trivyState = ({ installed: false, critical: 0, high: 0, medium: 0, low: 0, total: 0 })
+    }
+
     // Razor-thin 24px Omarchy Quattro top bar on every monitor
     Variants {
         model: Quickshell.screens
@@ -85,6 +109,17 @@ ShellRoot {
             theme: root.theme
             diagState: root.diagState
             monState: root.monState
+            trivyState: root.trivyState
+        }
+    }
+
+    // Bottom dock with pinned apps on every monitor
+    Variants {
+        model: Quickshell.screens
+        Dock {
+            required property var modelData
+            screen: modelData
+            theme: root.theme
         }
     }
 

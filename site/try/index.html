@@ -3,76 +3,93 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Obuntu desktop, running in your browser</title>
-<meta name="description" content="Boot the real Obuntu desktop in a browser tab: Ubuntu 26.04.1 LTS with Hyprland, Quickshell and Foot, on a Linux kernel compiled to WebAssembly.">
-<meta name="color-scheme" content="dark">
+<title>Obuntu — Try the full desktop in your browser</title>
+<meta name="description" content="Boot the real Obuntu workstation in a browser tab: genuine Ubuntu 26.04.1 LTS with Hyprland, Quickshell top bar, slim dock, Thunar and Foot running locally via WebAssembly.">
+<link rel="icon" type="image/svg+xml" href="../obuntu-logo.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&family=Martian+Mono:wdth,wght@87,400..600&display=swap" rel="stylesheet">
+<meta name="color-scheme" content="dark">
 <style>
-:root{--bg:#0e1210;--bar:#151a17;--ink:#e4e8e0;--ink-2:#a3ada6;--rule:#2c352f;--blue:#8196ff;--blue-ink:#0c1030;--moss:#72c491;--brick:#ef7d6b;--amber:#e0af68}
+:root{
+  color-scheme:dark;
+  --bg:#0b0e12; --bar:#11151c; --ink:#eef2ef; --ink-2:#9ca7a1; --rule:#242b35;
+  --blue:#3354f5; --blue-ink:#ffffff; --moss:#72c491; --tile:#c8f560; --brick:#ef7d6b; --amber:#e0af68;
+  --boot-overlay:rgba(11,14,18,.82); --boot-card:rgba(17,21,28,.90);
+}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:Archivo,system-ui,sans-serif;font-variation-settings:"wdth" 100;overflow:hidden}
 a{color:inherit}
 :focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 .app{display:grid;grid-template-rows:auto 1fr;height:100dvh}
-.bar{display:flex;align-items:center;gap:10px 18px;padding:8px 14px;background:var(--bar);border-bottom:1px solid var(--rule);font-size:14px;min-height:46px}
-.word{font-weight:850;font-size:19px;letter-spacing:-.02em;text-decoration:none;font-variation-settings:"wdth" 125}
+.bar{display:flex;align-items:center;gap:10px 16px;padding:8px 16px;background:var(--bar);border-bottom:1px solid var(--rule);font-size:14px;min-height:48px}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.lockup{display:inline-flex;align-items:baseline}
+.lockup .mark{height:.76em;width:auto;margin-right:.015em;transform:translateY(.06em);color:currentColor;overflow:visible;flex:none}
+.lockup .mark .tile{fill:var(--tile)}
+.word{font-weight:850;font-size:21px;letter-spacing:-.025em;text-decoration:none;font-variation-settings:"wdth" 118;line-height:1}
 .status{display:flex;align-items:center;gap:8px;color:var(--ink-2);min-width:0;flex:1}
 .status i{width:8px;height:8px;border-radius:50%;background:var(--rule);flex:none}
 .status.busy i{background:var(--amber)}.status.on i{background:var(--moss)}.status.err i{background:var(--brick)}
 .status span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tools{display:flex;gap:8px;align-items:center}
-.tool{appearance:none;border:1px solid var(--rule);background:none;color:var(--ink);font:600 13px Archivo,sans-serif;padding:7px 12px;border-radius:999px;cursor:pointer;text-decoration:none;white-space:nowrap}
+.tool{appearance:none;border:1px solid var(--rule);background:transparent;color:var(--ink);font:600 13px Archivo,sans-serif;padding:7px 12px;border-radius:999px;cursor:pointer;text-decoration:none;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
 .tool:hover{border-color:var(--ink-2)}
 .tool[aria-pressed="true"]{background:var(--blue);border-color:var(--blue);color:var(--blue-ink)}
 .tool[disabled]{opacity:.45;cursor:default}
-.stage{position:relative;min-height:0;background:#000}
+.stage{position:relative;min-height:0;background:#0a0e16}
 canvas{display:block;width:100%;height:100%;cursor:default;touch-action:none}
 canvas:focus{outline:none}
-.boot{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:26px;padding:24px;text-align:center;
-  background:radial-gradient(90% 70% at 50% 35%,#1b2420 0%,var(--bg) 70%)}
+.boot{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;padding:24px;text-align:center;
+  background:var(--bg);overflow:hidden}
+.boot::before{content:"";position:absolute;inset:-20px;background:url("../img/obuntu-desktop.png") center/cover no-repeat;filter:blur(10px) saturate(1.1);opacity:.26;pointer-events:none}
+.boot::after{content:"";position:absolute;inset:0;background:radial-gradient(85% 75% at 50% 40%,transparent 0%,var(--boot-overlay) 75%);pointer-events:none}
 .boot[hidden]{display:none}
-.boot h1{margin:0;font-size:clamp(44px,8vw,104px);line-height:.9;font-weight:880;letter-spacing:-.035em;font-variation-settings:"wdth" 125}
-.boot h1 span{display:block;font-weight:760;font-size:.42em;letter-spacing:-.01em;color:var(--ink-2);font-variation-settings:"wdth" 75;margin-top:.35em}
-.go{appearance:none;border:0;background:var(--blue);color:var(--blue-ink);font:750 19px Archivo,sans-serif;padding:18px 34px;border-radius:999px;cursor:pointer}
+.boot-card{position:relative;z-index:1;display:grid;justify-items:center;gap:20px;max-width:600px;padding:34px 36px;border-radius:20px;
+  background:var(--boot-card);border:1px solid var(--rule);backdrop-filter:blur(14px);box-shadow:0 30px 80px -30px rgba(0,0,0,.35)}
+.boot h1{margin:0;font-size:clamp(42px,7vw,76px);line-height:.95;font-weight:880;letter-spacing:-.03em;font-variation-settings:"wdth" 118}
+.boot h1 .sub{display:block;font-weight:650;font-size:.28em;letter-spacing:-.005em;color:var(--ink-2);font-variation-settings:"wdth" 96;margin-top:.6em}
+.go{appearance:none;border:0;background:var(--blue);color:var(--blue-ink);font:700 17px Archivo,sans-serif;padding:15px 30px;border-radius:999px;cursor:pointer;box-shadow:0 10px 30px -10px var(--blue)}
 .go:hover{filter:brightness(1.08)}
 .steps{list-style:none;margin:0;padding:0;display:grid;gap:8px;font:500 13px "Martian Mono",monospace;font-variation-settings:"wdth" 87;color:var(--ink-2);text-align:left}
+.steps[hidden]{display:none}
 .steps li::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:10px;background:var(--rule);vertical-align:1px}
 .steps li.doing{color:var(--ink)}.steps li.doing::before{background:var(--amber)}
 .steps li.done::before{background:var(--moss)}
-.boot p{margin:0;max-width:56ch;color:var(--ink-2);line-height:1.55;font-size:15px}
+.boot p{margin:0;max-width:50ch;color:var(--ink-2);line-height:1.55;font-size:14.5px}
 .boot p strong{color:var(--ink)}
 .boot .err{color:var(--brick)}
-kbd{font:600 12px "Martian Mono",monospace;border:1px solid var(--rule);border-bottom-width:2px;border-radius:5px;padding:1px 6px;color:var(--ink)}
-.keys{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 18px;font-size:14px;color:var(--ink-2)}
-@media (max-width:720px){.hide-sm{display:none}}
+kbd{font:600 11.5px "Martian Mono",monospace;border:1px solid var(--rule);border-bottom-width:2px;border-radius:5px;padding:1px 6px;color:var(--ink);background:var(--bar)}
+.keys{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 16px;font-size:13.5px;color:var(--ink-2)}
+@media (max-width:720px){.hide-sm{display:none}.boot-card{padding:24px 20px}}
 @media (prefers-reduced-motion:no-preference){.steps li.doing::before{animation:pulse 1s ease-in-out infinite alternate}@keyframes pulse{to{opacity:.35}}}
 </style>
 </head>
 <body>
 <div class="app">
   <header class="bar">
-    <a class="word" href="../">obuntu</a>
+    <a class="word" href="../" target="_top"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></a>
     <div class="status" id="status" role="status"><i></i><span id="status-text">Ready to boot</span></div>
     <div class="tools">
       <button class="tool hide-sm" type="button" id="super" aria-pressed="false" disabled title="Hold Super for the next key you press">Super</button>
       <button class="tool" type="button" id="full" title="Full screen also lets the desktop use the Super key">Full screen</button>
-      <a class="tool hide-sm" href="../#install">Download</a>
+      <a class="tool hide-sm" href="../download/" target="_top">Download</a>
     </div>
   </header>
   <main class="stage" id="stage">
     <canvas id="screen" tabindex="0" aria-label="Obuntu desktop. Click to control it with the keyboard and mouse."></canvas>
     <section class="boot" id="boot">
-      <h1>Obuntu<span>the real desktop, in this tab</span></h1>
-      <button class="go" type="button" id="go">Boot the desktop</button>
-      <ol class="steps" id="steps" hidden>
-        <li data-step="kernel">Download the Linux kernel</li>
-        <li data-step="boot">Boot Ubuntu 26.04.1 LTS</li>
-        <li data-step="desktop">Start Hyprland and the Obuntu shell</li>
-      </ol>
-      <p id="note"><strong>This is not a video or a mock-up.</strong> A Linux kernel compiled to WebAssembly boots Canonical's Ubuntu with Obuntu's own Hyprland, Quickshell and Foot, and draws through your graphics card. It runs on your computer; nothing you type is sent anywhere. The first boot downloads about 60&nbsp;MB.</p>
-      <div class="keys"><span><kbd>Super</kbd> <kbd>Space</kbd> menu</span><span><kbd>Super</kbd> <kbd>Return</kbd> terminal</span><span><kbd>Super</kbd> <kbd>W</kbd> close</span><span><kbd>Super</kbd> <kbd>K</kbd> all keys</span></div>
+      <div class="boot-card">
+        <h1><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span><span class="sub">the full desktop, live in your browser</span></h1>
+        <button class="go" type="button" id="go">Boot the desktop</button>
+        <ol class="steps" id="steps" hidden>
+          <li data-step="kernel">Load the WebAssembly Linux kernel</li>
+          <li data-step="boot">Boot Ubuntu 26.04.1 LTS</li>
+          <li data-step="desktop">Start Hyprland, Quickshell, dock &amp; Thunar</li>
+        </ol>
+        <p id="note"><strong>Real Ubuntu, not a mock-up.</strong> A Linux kernel compiled to WebAssembly boots Canonical's Ubuntu 26.04.1 with Hyprland, Quickshell, the bottom dock, Thunar and Foot. Everything runs locally on your machine and disappears when you close the tab.</p>
+        <div class="keys"><span><kbd>Super</kbd> <kbd>Space</kbd> menu</span><span><kbd>Super</kbd> <kbd>Return</kbd> terminal</span><span><kbd>Super</kbd> <kbd>W</kbd> close</span><span><kbd>Super</kbd> <kbd>K</kbd> all keys</span></div>
+      </div>
     </section>
   </main>
 </div>
@@ -100,7 +117,6 @@ function fail(msg) {
 
 function size() {
   const r = stage.getBoundingClientRect();
-  // Even sizes keep the guest's scanout simple; cap so slow machines stay usable.
   const w = Math.max(640, Math.min(2560, Math.floor(r.width / 2) * 2));
   const h = Math.max(480, Math.min(1600, Math.floor(r.height / 2) * 2));
   return { width: w, height: h };
@@ -115,9 +131,9 @@ async function start() {
   setStatus("Downloading", "busy");
   try {
     uk = await import("./vendor/unkernel/web.mjs");
-  } catch (e) { console.error(e); return fail("The demo files did not load. Reload the page to try again."); }
+  } catch (e) { console.error(e); return fail("The demo files failed to load. Reload the page to try again."); }
   const support = await uk.checkSupport();
-  if (!support.ok) return fail("This browser cannot run the desktop yet. Use Chrome or Edge 137 or later, Firefox 153 or later, or Safari 27 or later.");
+  if (!support.ok) return fail("This browser cannot run the live desktop yet. Use Chrome or Edge 137+, Firefox 153+, or Safari 27+.");
   const d = size();
   canvas.width = d.width; canvas.height = d.height;
   try {
@@ -126,7 +142,7 @@ async function start() {
       gl: true, gpu: true, display: d,
     });
   } catch (e) { console.error(e); return fail("Linux could not start in this tab: " + (e && e.message || e)); }
-  globalThis.obuntu = vm; // for the curious, in devtools
+  globalThis.obuntu = vm;
   step("kernel", "done"); step("boot", "done"); step("desktop", "doing");
   setStatus("Starting the desktop", "busy");
   requestAnimationFrame(draw);
@@ -160,7 +176,6 @@ function draw() {
   requestAnimationFrame(draw);
 }
 
-/* keyboard */
 function key(e, down) {
   if (!vm || !shown) return;
   const code = uk.domCodeToLinux(e.code);
@@ -177,7 +192,6 @@ canvas.addEventListener("keydown", (e) => key(e, true));
 canvas.addEventListener("keyup", (e) => key(e, false));
 canvas.addEventListener("blur", () => vm && vm.evdev.releaseAll());
 
-/* pointer: an absolute tablet, so the guest cursor sits under the real one */
 function pos(e) {
   const r = canvas.getBoundingClientRect();
   vm.evdev.moveTo((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
@@ -200,8 +214,6 @@ canvas.addEventListener("wheel", (e) => {
 }, { passive: false });
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
-/* Super: browsers keep the Windows and Command keys for themselves. The
-   button latches Super for the next key; full screen asks for the keyboard. */
 superBtn.addEventListener("click", () => {
   superLatch = !superLatch;
   superBtn.setAttribute("aria-pressed", String(superLatch));

@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security, Hardening &amp; Rollback — Obuntu</title>
+<meta name="description" content="How Obuntu keeps Canonical's Ubuntu 26.04 LTS identity intact for vulnerability scanners, patches every 4 hours, enforces LUKS2 + Secure Boot, and rolls back broken updates from GRUB.">
+<link rel="icon" type="image/svg+xml" href="../obuntu-logo.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=Martian+Mono:wdth,wght@75..112.5,300..600&display=swap" rel="stylesheet">
+<meta name="color-scheme" content="dark">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+
+<div class="nav-wrap">
+  <div class="wrap">
+    <nav class="nav" aria-label="Main">
+      <a class="word" href="../"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></a>
+      <div class="nav-right">
+        <ul>
+          <li><a href="../desktop/">Desktop</a></li>
+          <li><a href="./" aria-current="page">Security</a></li>
+          <li><a href="../download/">Download</a></li>
+          <li><a href="../try/?boot=1">Try now</a></li>
+          <li class="opt"><a href="https://github.com/Jordan-Hall/obuntu">GitHub</a></li>
+        </ul>
+      </div>
+    </nav>
+  </div>
+</div>
+
+<div class="wrap">
+  <header class="page-head">
+    <p class="eyebrow">Security &amp; Rollback</p>
+    <h1>Locked down out of the box. Still genuine Ubuntu.</h1>
+    <p class="lede">Obuntu does not rewrite Ubuntu's identity or swap out Canonical's signed boot chain. Vulnerability scanners recognise standard Ubuntu 26.04 LTS straight away, and you can verify every control with normal commands.</p>
+    <div class="page-actions">
+      <a class="btn" href="#live-verify">Run live checks in browser</a>
+      <a class="btn btn-ghost" href="../try/?boot=1">Try full desktop</a>
+    </div>
+  </header>
+
+  <section class="sec" id="sheet-sec">
+    <div class="sec-head">
+      <p class="eyebrow">Security Baseline</p>
+      <h2>Six questions IT and security teams always ask.</h2>
+      <p class="intro">Click <strong>Run</strong> on any row to run that exact command inside a real Ubuntu 26.04.1 machine below.</p>
+    </div>
+    <div class="sheet" id="sheet">
+      <div class="row">
+        <h3>Is it still a supported OS?</h3>
+        <p>Yes. Genuine Ubuntu 26.04 LTS from Canonical's official archive, supported to 2031, with <code>/etc/os-release</code> untouched. The only extra package is <code>quickshell</code>, rebuilt daily and GPG-signed.</p>
+        <div class="check"><code>grep ^ID= /etc/os-release</code><span class="btns"><button class="run" type="button" data-run="grep -E '^(ID|VERSION)=' /etc/os-release">Run</button><button class="copy" type="button">Copy</button></span></div>
+      </div>
+      <div class="row">
+        <h3>How fast do security fixes land?</h3>
+        <p>Within hours. Updates pull straight from <code>resolute-security</code> on a 4-hour timer, plus firmware via <code>fwupd</code>, with no delayed third-party mirror in the middle.</p>
+        <div class="check"><code>systemctl status obuntu-instant-update.timer</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
+      </div>
+      <div class="row">
+        <h3>Is the disk encrypted and the boot signed?</h3>
+        <p>Yes. LUKS2 full-disk encryption is enabled during install. UEFI Secure Boot uses Canonical's signed shim, GRUB2 and kernel with zero unsigned bootloaders.</p>
+        <div class="check"><code>lsblk -f; mokutil --sb-state</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
+      </div>
+      <div class="row">
+        <h3>What stops unapproved software?</h3>
+        <p>A signed approved-app catalogue replaces random PPAs. UFW denies inbound traffic, AppArmor enforces, and sudo always asks for a password.</p>
+        <div class="check"><code>obuntu-pkg list</code><span class="btns"><button class="run" type="button" data-run="obuntu-pkg list">Run</button><button class="copy" type="button">Copy</button></span></div>
+      </div>
+      <div class="row">
+        <h3>Where does the AI send work data?</h3>
+        <p>Nowhere by default. Dictation and diagnostics run locally on your GPU or CPU. Cloud providers are off and PII redaction is on unless an admin changes the policy.</p>
+        <div class="check"><code>cat /etc/obuntu/ai-policy.toml</code><span class="btns"><button class="run" type="button" data-run="cat /etc/obuntu/ai-policy.toml">Run</button><button class="copy" type="button">Copy</button></span></div>
+      </div>
+      <div class="row">
+        <h3>Can I check the machine's hardening status quickly?</h3>
+        <p>Yes. <code>obuntu-diag</code> runs a built-in pass/fail self-check across OS identity, patches, firewall, AppArmor, Secure Boot and disk encryption so you can spot drift immediately.</p>
+        <div class="check"><code>obuntu-diag</code><span class="btns"><button class="run" type="button" data-run="obuntu-diag">Run</button><button class="copy" type="button">Copy</button></span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec" id="live-verify">
+    <div class="sec-head">
+      <p class="eyebrow">Live Verification</p>
+      <h2>Check the real image in this tab.</h2>
+      <p class="intro">Boots Canonical's Ubuntu 26.04.1 with Obuntu's tools locally via WebAssembly. Nothing you type leaves your machine.</p>
+    </div>
+    <div class="live">
+      <div class="console">
+        <div class="console-bar">
+          <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="console-title">user@obuntu — Ubuntu 26.04.1 LTS (live WebAssembly kernel)</span>
+          <span class="state" id="vm-state">Off</span>
+        </div>
+        <div class="screen" id="screen">
+          <div class="poster" id="poster">
+            <button class="power" type="button" data-boot aria-describedby="poster-note">
+              <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path d="M12 3v8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/></svg>
+              <span>Boot live check shell</span>
+            </button>
+            <p id="poster-note">Click any verification command on the right to boot automatically and run it against the real Ubuntu 26.04.1 image.</p>
+          </div>
+        </div>
+      </div>
+      <aside class="tryit">
+        <h3>Run a live check</h3>
+        <p>Every button runs inside the real machine on the left.</p>
+        <ul class="cmds">
+          <li><button type="button" data-run="cat /etc/os-release"><code>cat /etc/os-release</code><span>Untouched Canonical Ubuntu identity.</span></button></li>
+          <li><button type="button" data-run="obuntu-diag"><code>obuntu-diag</code><span>Runs the built-in system and hardening self-check live.</span></button></li>
+          <li><button type="button" data-run="obuntu-pkg list"><code>obuntu-pkg list</code><span>Signed catalogue of approved software.</span></button></li>
+          <li><button type="button" data-run="cat /etc/obuntu/ai-policy.toml"><code>cat /etc/obuntu/ai-policy.toml</code><span>Local AI on. Cloud providers off.</span></button></li>
+          <li><button type="button" data-run="ls /usr/local/bin/obuntu*"><code>ls /usr/local/bin/obuntu*</code><span>Every Obuntu script is plain text you can audit.</span></button></li>
+        </ul>
+        <p class="small">Hardware checks (UFW, LUKS2, Secure Boot) cannot exist inside a browser tab, so they fail here and pass on real hardware.</p>
+      </aside>
+    </div>
+  </section>
+
+  <section class="sec" id="snapshots">
+    <div class="sec-head">
+      <p class="eyebrow">OS Rollback</p>
+      <h2>One reboot undoes a bad update.</h2>
+      <p class="intro">Obuntu installs on encrypted Btrfs and snapshots the system before and after every package change. Pick an earlier snapshot below to see how boot recovery works.</p>
+    </div>
+    <div class="snap">
+      <ol class="timeline" id="timeline">
+        <li><button type="button" data-snap="40" aria-pressed="false"><span class="id">#40</span><span class="what">Installed docker.io</span><span class="when">Monday, 14:02</span></button></li>
+        <li><button type="button" data-snap="41" aria-pressed="false"><span class="id">#41</span><span class="what">Before upgrading 61 packages</span><span class="when">Tuesday, 09:12</span></button></li>
+        <li class="bad"><button type="button" data-snap="42" aria-pressed="true"><span class="id">#42</span><span class="what">After upgrading 61 packages</span><span class="when">Tuesday, 09:15 — External monitors stopped working.</span></button></li>
+      </ol>
+      <div class="grub mono" id="grub" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <div class="sec-head">
+      <p class="eyebrow">Hardened Defaults</p>
+      <h2>What is locked down from boot one.</h2>
+    </div>
+    <div class="grid-3">
+      <article class="card">
+        <h3>Network &amp; Firewall</h3>
+        <p><code>ufw</code> defaults to deny-incoming and allow-outgoing. <code>fail2ban</code> and <code>auditd</code> are enabled. Local dev services scaffolded by Obuntu bind to <code>127.0.0.1</code> only.</p>
+      </article>
+      <article class="card">
+        <h3>Access &amp; Lock</h3>
+        <p>No autologin, no passwordless sudo, strong password quality via <code>libpam-pwquality</code>, automatic 5-minute Hyprlock screen lock, and RAM-only clipboard with instant wipe.</p>
+      </article>
+      <article class="card">
+        <h3>Boot &amp; Storage</h3>
+        <p>Canonical-signed UEFI Secure Boot chain, LUKS2 full-disk encryption with optional 1-click TPM 2.0 PCR 0+7 unlock, and Btrfs Snapper rollback across every apt transaction.</p>
+      </article>
+    </div>
+  </section>
+</div>
+
+<footer>
+  <div class="wrap">
+    <p class="big"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></p>
+    <div class="cols">
+      <div class="links">
+        <a href="../">Home</a>
+        <a href="../desktop/">Desktop</a>
+        <a href="./">Security</a>
+        <a href="../download/">Download</a>
+        <a href="../try/?boot=1">Try now</a>
+        <a href="https://github.com/Jordan-Hall/obuntu">GitHub</a>
+      </div>
+      <div>An independent project, not affiliated with or endorsed by Canonical Ltd. Ubuntu is a registered trademark of Canonical Ltd. Live verification powered by <a href="https://github.com/pithings/unkernel">unkernel</a> (GPL-2.0, MIT) and <a href="https://xtermjs.org">xterm.js</a> (MIT).</div>
+    </div>
+  </div>
+</footer>
+
+<script src="../theme.js"></script>
+<script>
+(function(){
+  var ORDER = [42,41,40];
+  var SNAPS = {
+    40:["Obuntu snapshot #40  Mon 14:02  post-apt", "goodmsg", "Booted #40. Back on Monday afternoon before the upgrade, with Docker still installed."],
+    41:["Obuntu snapshot #41  Tue 09:12  pre-apt", "goodmsg", "Booted #41. Everything is back to 09:12 and your monitors work. Run obuntu-recovery os-rollback 41 to keep it."],
+    42:["Obuntu snapshot #42  Tue 09:15  post-apt", "badmsg", "This is the broken state. Pick an earlier snapshot on the left to boot back cleanly."]
+  };
+  function drawGrub(id){
+    var lines = ["Ubuntu", "Advanced options for Ubuntu"].concat(ORDER.map(function(n){ return SNAPS[n][0]; }));
+    var selLine = 2 + ORDER.indexOf(id);
+    var h = '<div class="head">GNU GRUB — Canonical-signed</div>';
+    lines.forEach(function(l, i){ h += '<div class="item' + (i === selLine ? " sel" : "") + '">' + (i === selLine ? "* " : "  ") + l + "</div>"; });
+    h += '<div class="msg ' + SNAPS[id][1] + '">' + SNAPS[id][2] + "</div>";
+    document.getElementById("grub").innerHTML = h;
+    document.querySelectorAll("#timeline button").forEach(function(b){ b.setAttribute("aria-pressed", +b.dataset.snap === id ? "true" : "false"); });
+  }
+  document.querySelectorAll("#timeline button").forEach(function(b){ b.addEventListener("click", function(){ drawGrub(+b.dataset.snap); }); });
+  drawGrub(42);
+})();
+</script>
+<script type="module">
+const $ = (s) => document.querySelector(s);
+const stateEl = $("#vm-state"), poster = $("#poster"), screenEl = $("#screen");
+let booting = null, shell = null, queue = [];
+
+function setState(text, cls) { stateEl.textContent = text; stateEl.className = "state" + (cls ? " " + cls : ""); }
+function posterMessage(html) { poster.hidden = false; poster.innerHTML = '<p class="why">' + html + '</p>'; }
+
+async function boot() {
+  if (booting) return booting;
+  booting = (async () => {
+    setState("Loading", "busy");
+    const base = new URL("../try/", location.href);
+    const link = document.createElement("link");
+    link.rel = "stylesheet"; link.href = new URL("vendor/xterm/xterm.css", base).href;
+    document.head.append(link);
+    let uk, X, Fit;
+    try {
+      [uk, X, Fit] = await Promise.all([
+        import(new URL("vendor/unkernel/web.mjs", base).href),
+        import(new URL("vendor/xterm/xterm.mjs", base).href),
+        import(new URL("vendor/xterm/addon-fit.mjs", base).href),
+      ]);
+    } catch (e) {
+      setState("Failed", "err");
+      posterMessage("The demo files failed to load. Reload the page to try again.");
+      throw e;
+    }
+    const support = await uk.checkSupport();
+    if (!support.ok) {
+      setState("Unsupported", "err");
+      posterMessage("This browser cannot run the demo yet. It needs Chrome/Edge 137+, Firefox 153+, or Safari 27+.");
+      throw new Error(support.problems.join("; "));
+    }
+    try { await document.fonts.load('13px "Martian Mono"'); } catch {}
+    const term = new X.Terminal({
+      fontFamily: '"Martian Mono", ui-monospace, monospace', fontSize: 13, lineHeight: 1.25,
+      cursorBlink: true, allowProposedApi: false, scrollback: 4000,
+      theme: { background: "#12151f", foreground: "#c0caf5", cursor: "#c0caf5", selectionBackground: "#33467c",
+        black: "#15161e", red: "#f7768e", green: "#9ece6a", yellow: "#e0af68", blue: "#7aa2f7", magenta: "#bb9af7", cyan: "#7dcfff", white: "#a9b1d6",
+        brightBlack: "#414868", brightRed: "#f7768e", brightGreen: "#9ece6a", brightYellow: "#e0af68", brightBlue: "#7aa2f7", brightMagenta: "#bb9af7", brightCyan: "#7dcfff", brightWhite: "#c0caf5" },
+    });
+    const fit = new Fit.FitAddon();
+    term.loadAddon(fit);
+    poster.hidden = true;
+    term.open(screenEl);
+    fit.fit();
+    term.write("\x1b[2mStarting Ubuntu 26.04.1 in this tab...\x1b[0m\r\n");
+    setState("Booting", "busy");
+    const vm = await uk.createKernel({ distro: new URL("obuntu-desktop.ext4", base).href });
+
+    async function spawn() {
+      shell = await vm.spawn(undefined, [], { cols: term.cols, rows: term.rows, term: "xterm-256color" });
+      setState("Running", "on");
+      const reader = shell.output.getReader();
+      (async () => { for (;;) { const { value, done } = await reader.read(); if (done) break; term.write(value); } })();
+      const pending = queue; queue = [];
+      for (const cmd of pending) shell.write(cmd + "\n");
+      shell.ended.then(() => { shell = null; term.write("\r\n\x1b[2mSession ended. Starting a new shell...\x1b[0m\r\n"); spawn(); });
+    }
+    term.onData((d) => shell && shell.write(d));
+    new ResizeObserver(() => { fit.fit(); shell && shell.resize(term.cols, term.rows); }).observe(screenEl);
+    await spawn();
+    term.focus();
+    return term;
+  })().catch((e) => { console.error(e); booting = null; if (stateEl.textContent === "Booting") { setState("Failed", "err"); } throw e; });
+  return booting;
+}
+
+function show() {
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  $("#live-verify").scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+}
+document.querySelectorAll("[data-boot]").forEach((b) => b.addEventListener("click", () => { show(); boot().catch(() => {}); }));
+document.querySelectorAll("[data-run]").forEach((b) => b.addEventListener("click", async () => {
+  const cmd = b.dataset.run;
+  show();
+  if (shell) { shell.write(cmd + "\n"); } else { queue.push(cmd); }
+  try { const term = await boot(); term.focus(); } catch {}
+}));
+</script>
+</body>
+</html>

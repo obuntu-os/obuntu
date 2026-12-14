@@ -1,26 +1,24 @@
 Obuntu in a browser tab
 =======================
 
-Everything here runs on your machine. Nothing you type leaves this tab,
-and closing it throws the whole system away.
+Everything here runs on your own machine. Nothing you type leaves this tab,
+and closing it throws the session away.
 
 Things to try
 -------------
-  cat /etc/os-release          Stock Ubuntu identity. Obuntu never edits it,
-                               so scanners such as Qualys report Ubuntu 26.04.
-  dpkg -l | head -30           Packages come from Canonical's archive.
-  obuntu-pkg list              The approved package catalogue: what people
-                               can install without asking IT.
+  cat /etc/os-release          Stock Ubuntu 26.04.1 LTS identity. Obuntu never
+                               rewrites it, so vulnerability scanners recognise
+                               standard Ubuntu straight away.
+  dpkg -l | head -30           Packages come from Canonical's official archive.
+  obuntu-pkg list              Signed list of approved software.
   cat /etc/obuntu/ai-policy.toml
-                               On-device AI by default, cloud providers off,
-                               PII redaction on.
-  obuntu-diag                  The Cyber Essentials Plus readiness check.
-  obuntu-diag --evidence       Writes the evidence folder an assessor asks for.
-  ls /usr/local/bin/obuntu*    Every Obuntu tool. Each is a readable script.
+                               Local AI on by default. Cloud providers off.
+  obuntu-diag                  Runs the built-in hardening self-check live.
+  ls /usr/local/bin/obuntu*    Every Obuntu tool is a script you can read.
 
-What this sandbox cannot show
------------------------------
-  A browser tab has no GPU, firewall, disk encryption, Secure Boot or
-  systemd, so the desktop does not run here and the security checks that
-  depend on them report FAIL or SKIP. On a real install they pass.
-  Install the ISO to see the desktop: https://jordan-hall.github.io/obuntu/
+What a browser tab cannot show
+------------------------------
+  The full Hyprland desktop, dock, Thunar and notifications run right here over
+  WebGL. Hardware controls that need a real laptop (UFW firewall, LUKS2 disk
+  encryption, UEFI Secure Boot and systemd) cannot run in a browser tab, so
+  those checks fail here and pass on a real install.

@@ -24,7 +24,14 @@ XTERM_VERSION="6.0.0"
 XTERM_FIT_VERSION="0.11.0"
 
 mkdir -p "$OUT/try/vendor" "$CACHE"
-cp "$ROOT_DIR/site/index.html" "$ROOT_DIR"/site/obuntu-logo.svg "$ROOT_DIR"/site/obuntu-logo-512.png "$OUT/"
+cp "$ROOT_DIR/site/index.html" "$ROOT_DIR/site/style.css" "$ROOT_DIR/site/theme.js" \
+  "$ROOT_DIR"/site/obuntu-logo.svg "$ROOT_DIR"/site/obuntu-logo-512.png \
+  "$ROOT_DIR"/site/obuntu-wordmark-light.svg "$ROOT_DIR"/site/obuntu-wordmark-dark.svg "$OUT/"
+for sub in desktop security download img; do
+  if [ -d "$ROOT_DIR/site/$sub" ]; then
+    rm -rf "$OUT/$sub" && cp -a "$ROOT_DIR/site/$sub" "$OUT/$sub"
+  fi
+done
 cp "$ROOT_DIR/site/try/index.html" "$OUT/try/index.html"
 
 fetch() { # name version -> extracted dir

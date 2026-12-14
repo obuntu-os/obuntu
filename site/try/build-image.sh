@@ -34,7 +34,8 @@ if [ "$DESKTOP" = 1 ]; then
   EXTRA_PACKAGES="$EXTRA_PACKAGES hyprland hyprpaper foot quickshell qt6-wayland qml6-module-qtquick-layouts
     qml6-module-qtquick-controls qml6-module-qtquick-shapes qml6-module-qtqml-workerscript qml6-module-qtquick-window
     libegl-mesa0 libgles2 libgl1-mesa-dri libgbm1 dbus dbus-user-session fontconfig fonts-inter fonts-jetbrains-mono fonts-noto-color-emoji
-    btop fastfetch starship bash-completion libglib2.0-bin wl-clipboard libnotify-bin"
+    btop fastfetch starship bash-completion libglib2.0-bin wl-clipboard libnotify-bin
+    librsvg2-bin librsvg2-common mako-notifier thunar adwaita-icon-theme shared-mime-info"
 fi
 UPSTREAM_APT="https://jordan-hall.github.io/obuntu"
 
@@ -64,7 +65,7 @@ docker run --rm --platform linux/amd64 \
   -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
   ubuntu:26.04 bash -euo pipefail -c '
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq && apt-get install -y -qq --no-install-recommends e2fsprogs ca-certificates python3 curl $( [ "$DESKTOP" = 1 ] && echo qemu-user ) >/dev/null
+apt-get update -qq && apt-get install -y -qq --no-install-recommends e2fsprogs ca-certificates python3 curl $( [ "$DESKTOP" = 1 ] && echo "qemu-user librsvg2-bin" ) >/dev/null
 
 R=/stage
 mkdir -p $R && tar -xzf /in/base.tar.gz -C $R
@@ -139,12 +140,22 @@ if [ "$DESKTOP" = 1 ]; then
   cp -a /in/overlay/etc/fonts/. $R/etc/fonts/ 2>/dev/null || true
   cp -a /in/overlay/etc/xdg/. $R/etc/xdg/ 2>/dev/null || true
   cp -a /in/overlay/usr/local/bin/. $R/usr/local/bin/
+  # Build the default Obuntu open-tip droplet cursor themes (dark + light)
+  if [ -f /in/overlay/usr/local/lib/obuntu/build-obuntu-cursor.py ]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 /in/overlay/usr/local/lib/obuntu/build-obuntu-cursor.py \
+      --out-base $R/usr/share/icons --variant drop
+    mkdir -p $R/usr/share/icons/default
+    printf "[Icon Theme]\nName=Default\nComment=Obuntu Default Cursor Theme\nInherits=Obuntu-Cursor-Drop\n" > $R/usr/share/icons/default/index.theme
+  fi
   # Build-time caches that postinst scripts would make, run under qemu.
   Q=$(command -v qemu-aarch64-static || command -v qemu-aarch64)
   cp "$Q" $R/qemu-aarch64
   chroot $R /qemu-aarch64 /sbin/ldconfig || true
   chroot $R /qemu-aarch64 /usr/bin/fc-cache -f >/dev/null 2>&1 || echo "fc-cache skipped" >&2
   chroot $R /qemu-aarch64 /usr/bin/glib-compile-schemas /usr/share/glib-2.0/schemas 2>/dev/null || true
+  chroot $R /qemu-aarch64 /usr/lib/aarch64-linux-gnu/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders --update-cache 2>/dev/null || true
+  chroot $R /qemu-aarch64 /usr/bin/gtk-update-icon-cache -f -t /usr/share/icons/Adwaita 2>/dev/null || true
+  chroot $R /qemu-aarch64 /usr/bin/update-mime-database /usr/share/mime 2>/dev/null || true
   rm -f $R/qemu-aarch64
 fi
 
@@ -154,8 +165,10 @@ echo "user:x:1000:" >> $R/etc/group
 echo "user:*:20000:0:99999:7:::" >> $R/etc/shadow
 echo "user:!::" >> $R/etc/gshadow
 for g in sudo users video render input; do sed -i "s/^\($g:[^:]*:[^:]*:\)\(.*\)$/\1\2,user/; s/:,user$/:user/" $R/etc/group; done
-mkdir -p $R/home/user && cp -a $R/etc/skel/. $R/home/user/
+mkdir -p $R/home/user/{Desktop,Documents,Downloads,Pictures,Projects} && cp -a $R/etc/skel/. $R/home/user/
 cp $R/etc/obuntu-try/README $R/home/user/README 2>/dev/null || true
+printf "# Obuntu Hardening Notes\n\n- Genuine Ubuntu 26.04.1 LTS (/etc/os-release untouched)\n- 4-hour resolute-security patch timer\n- LUKS2 + UEFI Secure Boot + Btrfs Snapper rollback\n" > $R/home/user/Documents/hardening-notes.md
+printf "# Demo workspace\nRun obuntu-scaffold to generate a new app, service, plugin or theme.\n" > $R/home/user/Projects/README.md
 chown -R 1000:1000 $R/home/user && chmod 700 $R/home/user
 
 # --- trim what a demo never reads ------------------------------------------

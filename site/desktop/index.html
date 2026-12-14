@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desktop &amp; Workflow — Obuntu</title>
+<meta name="description" content="Explore the Obuntu workstation desktop: Hyprland tiling, razor-thin bottom dock, Quickshell bar, open-tip droplet cursors, 16 coordinated themes, local AI and dev scaffolding.">
+<link rel="icon" type="image/svg+xml" href="../obuntu-logo.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=Martian+Mono:wdth,wght@75..112.5,300..600&display=swap" rel="stylesheet">
+<meta name="color-scheme" content="dark">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+
+<div class="nav-wrap">
+  <div class="wrap">
+    <nav class="nav" aria-label="Main">
+      <a class="word" href="../"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></a>
+      <div class="nav-right">
+        <ul>
+          <li><a href="./" aria-current="page">Desktop</a></li>
+          <li><a href="../security/">Security</a></li>
+          <li><a href="../download/">Download</a></li>
+          <li><a href="../try/?boot=1">Try now</a></li>
+          <li class="opt"><a href="https://github.com/Jordan-Hall/obuntu">GitHub</a></li>
+        </ul>
+      </div>
+    </nav>
+  </div>
+</div>
+
+<div class="wrap">
+  <header class="page-head">
+    <p class="eyebrow">Desktop &amp; Workflow</p>
+    <h1>A real GUI desktop, built for speed.</h1>
+    <p class="lede">Obuntu strips out GNOME bloat and replaces it with Hyprland, a 24px Quickshell top bar, a 36px monochrome dock, custom cursors and real GUI apps that all follow one theme.</p>
+    <div class="page-actions">
+      <a class="btn" href="../try/?boot=1">Try the full desktop now</a>
+      <a class="btn btn-ghost" href="../download/">Download ISO</a>
+    </div>
+  </header>
+
+  <section class="sec">
+    <figure class="showcase" style="margin:0">
+      <div class="shot-wrap">
+        <img src="../img/obuntu-desktop.png" width="1920" height="1032" alt="Real screenshot of Obuntu desktop showing Quickshell bar, bottom dock, Thunar file manager, Foot terminal, droplet cursor and Mako notification">
+      </div>
+      <figcaption class="shot-bar">
+        <span><strong>Captured directly from Obuntu 26.04.1 LTS</strong> — zero mock-ups. Everything shown boots live in the browser.</span>
+        <a class="shot-launch" href="../try/?boot=1">Boot this desktop →</a>
+      </figcaption>
+    </figure>
+
+    <div class="grid-3" style="margin-top:20px">
+      <article class="card">
+        <span class="card-k">TOP BAR &amp; DOCK</span>
+        <h3>Quickshell bar + 36px dock</h3>
+        <p>Workspaces, live clock, battery, network, keep-awake and AI telemetry sit in a 24px flush top bar. At the bottom, a slim obsidian dock pins your daily apps and hides cleanly with <code>obuntu-toggle dock</code>.</p>
+      </article>
+      <article class="card">
+        <span class="card-k">GUI APPS &amp; CURSORS</span>
+        <h3>Cohesive out of the box</h3>
+        <p>Thunar, Brave, Foot, media viewers and Mako notifications inherit the active theme automatically. The open-tip Droplet cursor switches between dark and light variants automatically, with White, Black and Cobalt pickers included.</p>
+      </article>
+      <article class="card">
+        <span class="card-k">HARDWARE</span>
+        <h3>Laptops, docks &amp; hybrid GPUs</h3>
+        <p>Ubuntu's driver manager handles NVIDIA and Wi-Fi. Hybrid-GPU laptops keep the discrete GPU asleep until needed, with Thunderbolt docking, lid handling, TPM 2.0 unlock and battery charge caps wired in.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="sec" id="themes">
+    <div class="sec-head">
+      <p class="eyebrow">Themes</p>
+      <h2>Sixteen themes, switched in one step.</h2>
+      <p class="intro">Run <code>obuntu-theme-set</code> or pick from <code>Super+Space → Appearance</code>. Hyprland borders, Quickshell, dock, GTK3/GTK4 apps, Foot, Ghostty, Neovim, tmux, Mako, cursor and wallpaper all update together.</p>
+    </div>
+    <div class="theme-grid">
+      <div class="swatch-card"><div class="swatch-bar"><i style="background:#1a1b26"></i><i style="background:#24283b"></i><i style="background:#7aa2f7"></i><i style="background:#bb9af7"></i><i style="background:#9ece6a"></i></div><div class="swatch-name">Tokyo Night <span>Dark</span></div></div>
+      <div class="swatch-card"><div class="swatch-bar"><i style="background:#0f172a"></i><i style="background:#1e293b"></i><i style="background:#38bdf8"></i><i style="background:#22c55e"></i><i style="background:#e2e8f0"></i></div><div class="swatch-name">Crown Enterprise <span>Dark</span></div></div>
+      <div class="swatch-card"><div class="swatch-bar"><i style="background:#282828"></i><i style="background:#3c3836"></i><i style="background:#fe8019"></i><i style="background:#b8bb26"></i><i style="background:#fabd2f"></i></div><div class="swatch-name">Gruvbox <span>Dark</span></div></div>
+      <div class="swatch-card"><div class="swatch-bar"><i style="background:#2e3440"></i><i style="background:#3b4252"></i><i style="background:#88c0d0"></i><i style="background:#81a1c1"></i><i style="background:#a3be8c"></i></div><div class="swatch-name">Nord <span>Dark</span></div></div>
+      <div class="swatch-card"><div class="swatch-bar"><i style="background:#2d353b"></i><i style="background:#343f44"></i><i style="background:#a7c080"></i><i style="background:#7fbbb3"></i><i style="background:#dbbc7f"></i></div><div class="swatch-name">Everforest <span>Dark</span></div></div>
+      <div class="swatch-card"><div class="swatch-bar"><i style="background:#1f1f28"></i><i style="background:#2a2a37"></i><i style="background:#7e9cd8"></i><i style="background:#957fb8"></i><i style="background:#dca561"></i></div><div class="swatch-name">Kanagawa <span>Dark</span></div></div>
+      <div class="swatch-card"><div class="swatch-bar"><i style="background:#faf4ed"></i><i style="background:#f2e9e1"></i><i style="background:#907aa9"></i><i style="background:#286983"></i><i style="background:#d7827e"></i></div><div class="swatch-name">Rosé Pine Dawn <span>Light</span></div></div>
+      <div class="swatch-card"><div class="swatch-bar"><i style="background:#1e1e2e"></i><i style="background:#313244"></i><i style="background:#cba6f7"></i><i style="background:#89b4fa"></i><i style="background:#a6e3a1"></i></div><div class="swatch-name">Catppuccin Mocha <span>Dark</span></div></div>
+    </div>
+  </section>
+
+  <section class="sec" id="keys">
+    <div class="sec-head">
+      <p class="eyebrow">Keyboard First</p>
+      <h2>One menu for everything.</h2>
+      <p class="intro">Every shortcut is read live from your config when you press <kbd>Super</kbd> <kbd>K</kbd>. Your own overrides live safely in <code>~/.config/hypr/user.conf</code>.</p>
+    </div>
+    <div class="cmp-wrap">
+      <table class="cmp">
+        <thead><tr><th scope="col">Action</th><th scope="col">Shortcut</th><th scope="col">What it opens</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Command menu</th><td><kbd>Super</kbd> <kbd>Space</kbd></td><td>Apps, themes, Wi-Fi, Tailscale, security, <code>=calc</code>, <code>/files</code>, <code>?ai</code>, <code>!cmd</code></td></tr>
+          <tr><th scope="row">Terminal</th><td><kbd>Super</kbd> <kbd>Return</kbd></td><td>Instant shared Foot terminal server</td></tr>
+          <tr><th scope="row">Close window</th><td><kbd>Super</kbd> <kbd>W</kbd></td><td>Closes the active window cleanly</td></tr>
+          <tr><th scope="row">Local AI bar / scratchpad</th><td><kbd>Super</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>X</kbd></td><td>On-device assistant and AI scratchpad</td></tr>
+          <tr><th scope="row">Offline voice dictation</th><td><kbd>Alt</kbd> <kbd>Space</kbd></td><td>Local Whisper speech-to-text, British English, UK AltGr-safe</td></tr>
+          <tr><th scope="row">Keep-Awake app picker</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>A</kbd></td><td>Keeps the laptop awake on AC for chosen apps while screen lock stays active</td></tr>
+          <tr><th scope="row">Scaffold project</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>N</kbd></td><td>Generates apps, services, Quickshell plugins or custom themes offline</td></tr>
+          <tr><th scope="row">Live shortcut cheat sheet</th><td><kbd>Super</kbd> <kbd>K</kbd></td><td>Lists every active binding parsed from your Hyprland config</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec" id="ai-dev">
+    <div class="sec-head">
+      <p class="eyebrow">Local AI &amp; Dev Tooling</p>
+      <h2>Built for developers who care where data goes.</h2>
+      <p class="intro">Local models by default, strict isolation for untrusted tools, and offline project scaffolding.</p>
+    </div>
+    <div class="grid-2">
+      <article class="card">
+        <span class="card-k">ON-DEVICE AI</span>
+        <h3><code>obuntu-ai</code> &amp; <code>obuntu-dictate</code></h3>
+        <p>Benchmarks your GPU or CPU to pick the fastest local model for diagnosing failed services, slow boots and hardening checks. Cloud providers stay off and PII redaction stays on unless an admin edits <code>/etc/obuntu/ai-policy.toml</code>.</p>
+      </article>
+      <article class="card">
+        <span class="card-k">AGENT SAFETY</span>
+        <h3><code>obuntu-mcp</code> &amp; offline sandbox</h3>
+        <p>Coding agents get a read-only view of system health via <code>obuntu-mcp</code>. Untrusted AI tools run inside <code>obuntu-ai-sandbox --offline</code> with zero network access and no access to <code>~/.ssh</code>.</p>
+      </article>
+      <article class="card">
+        <span class="card-k">OFFLINE SCAFFOLDING</span>
+        <h3><code>obuntu-scaffold</code></h3>
+        <p>Spins up Qt6/QML, Python, Rust, Go, Node, Laravel, Rails or .NET projects with tests, a <code>Makefile</code> and <code>AGENTS.md</code>. Services bind to <code>127.0.0.1</code> and use rootless Podman for databases.</p>
+      </article>
+      <article class="card">
+        <span class="card-k">TERMINAL WORKSPACE</span>
+        <h3><code>tdl</code> &amp; <code>fip</code></h3>
+        <p><code>tdl</code> opens a three-pane tmux layout (editor, AI agent, shell). <code>fip</code> forwards remote ports straight to <code>127.0.0.1</code> over SSH without remembering flags.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="sec">
+    <div class="cta-band">
+      <div>
+        <h2>See how it feels before you install it.</h2>
+        <p>Boot the real Hyprland desktop, dock, Thunar and terminal straight in this browser.</p>
+      </div>
+      <div class="actions">
+        <a class="btn" href="../try/?boot=1">Try full desktop now</a>
+        <a class="btn btn-ghost" href="../security/">Next: Security &amp; rollback →</a>
+      </div>
+    </div>
+  </section>
+</div>
+
+<footer>
+  <div class="wrap">
+    <p class="big"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></p>
+    <div class="cols">
+      <div class="links">
+        <a href="../">Home</a>
+        <a href="./">Desktop</a>
+        <a href="../security/">Security</a>
+        <a href="../download/">Download</a>
+        <a href="../try/?boot=1">Try now</a>
+        <a href="https://github.com/Jordan-Hall/obuntu">GitHub</a>
+      </div>
+      <div>An independent project, not affiliated with or endorsed by Canonical Ltd. Ubuntu is a registered trademark of Canonical Ltd.</div>
+    </div>
+  </div>
+</footer>
+
+<script src="../theme.js"></script>
+</body>
+</html>

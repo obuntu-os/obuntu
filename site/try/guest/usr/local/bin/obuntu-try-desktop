@@ -10,12 +10,26 @@ chgrp input /dev/input/event* 2>/dev/null || true
 mkdir -p /run/user/1000 && chown 1000:1000 /run/user/1000 && chmod 700 /run/user/1000
 exec su -l user -c 'export XDG_RUNTIME_DIR=/run/user/1000 LIBSEAT_BACKEND=noop
 # Normal Obuntu first-login setup, then two demo-only overrides: the canvas is
-# already sized in CSS pixels, so no 2x scaling, and open a welcome terminal.
+# already sized in CSS pixels, so no 2x scaling, and open the first screen.
 /usr/local/lib/obuntu/init-user.sh >/dev/null 2>&1 || true
 u=$HOME/.config/hypr/user.conf
 grep -q obuntu-try "$u" 2>/dev/null || cat >> "$u" <<CONF
 # obuntu-try: browser demo
 monitor = , preferred, auto, 1
-exec-once = sleep 2 && foot bash -l
+exec-once = obuntu-try-welcome
+windowrule {
+    name = try-files
+    match:class = ^(thunar|Thunar)$
+    float = yes
+    size = monitor_w*0.44 monitor_h*0.64
+    move = monitor_w*0.04 monitor_h*0.10
+}
+windowrule {
+    name = try-welcome
+    match:class = ^(obuntu-welcome)$
+    float = yes
+    size = monitor_w*0.46 monitor_h*0.64
+    move = monitor_w*0.50 monitor_h*0.16
+}
 CONF
 exec dbus-run-session obuntu-session > /tmp/obuntu-session.log 2>&1'

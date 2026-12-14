@@ -1,12 +1,11 @@
-Obuntu, running in this browser tab: Ubuntu 26.04.1 LTS from Canonical's
-archive with Obuntu's Hyprland, Quickshell and Foot, on a real Linux kernel
-built for WebAssembly. Your graphics card draws every frame.
+Obuntu — Ubuntu 26.04.1 LTS running live in your browser.
+Hyprland, Quickshell top bar, dock, Thunar and Foot on a real Linux kernel.
 
-  Super + Return   new terminal          Super + W   close window
-  Super + Space    Obuntu menu           Super + K   every shortcut
-  Super + 1 to 5   switch workspace      Super + F   full screen window
+  Super + Space    Command menu         Super + Return   New terminal
+  Super + W        Close window         Super + K        All shortcuts
+  Super + 1 to 5   Switch workspace     Super + F        Full screen window
 
-Your browser keeps the Super key for itself. Use the Super button at the top,
-or go full screen in Chrome or Edge to pass it through.
+Browsers keep the Super key for themselves. Use the Super button in the top
+bar, or switch to Full screen in Chrome or Edge to pass it straight through.
 
 Try:  obuntu-diag    fastfetch    btop    obuntu-theme-set --list
