@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""
+Obuntu Network, SMB/SFTP & Tailscale Server Browser (Thunar + GVFS Companion)
+- Auto-discovers online Tailscale peers on your tailnet and lets you browse
+  them over SFTP or SMB in Thunar, jump into SSH, or send files via Taildrop.
+- Adds & saves SMB / SFTP / WebDAV connections straight into Thunar's left
+  sidebar (~/.config/gtk-3.0/bookmarks) with keyring credential storage.
+- Works out of the box with gvfs-backends + gvfs-fuse + sshfs (~2 MB total).
+
+Usage:
+  obuntu-connect menu                 Interactive Fuzzel/TUI server & Tailscale picker
+  obuntu-connect peers [--json]       List discovered Tailscale servers
+  obuntu-connect bookmarks            List saved SMB/SFTP/WebDAV sidebar bookmarks
+  obuntu-connect add <uri> [label]    Save a network share to Thunar sidebar & open it
+  obuntu-connect open <uri>           Mount via GVFS (if available) & open in Thunar
+"""
+import argparse
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import urllib.parse
+
+HOME = pathlib.Path.home()
+BOOKMARKS_FILE = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config"))) / "gtk-3.0/bookmarks"
+
+
+def notify(title: str, body: str):
+    if shutil.which("notify-send") and (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+        subprocess.run(["notify-send", "-a", "Obuntu Connect", title, body], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def discover_tailscale_peers() -> list[dict]:
+    if not shutil.which("tailscale"):
+        return []
+    r = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=5)
+    if r.returncode != 0 or not r.stdout.strip():
+        return []
+    try:
+        data = json.loads(r.stdout)
+    except Exception:
+        return []
+    peers = []
+    for _, p in (data.get("Peer") or {}).items():
+        ips = p.get("TailscaleIPs") or []
+        ipv4 = next((ip for ip in ips if "." in ip), ips[0] if ips else "")
+        dns = (p.get("DNSName") or "").rstrip(".")
+        host = p.get("HostName") or (dns.split(".")[0] if dns else ipv4)
+        peers.append({
+            "host": host,
+            "dns": dns or ipv4,
+            "ip": ipv4,
+            "os": p.get("OS") or "unknown",
+            "online": bool(p.get("Online")),
+            "ssh": bool(p.get("SSH_HostKeys")),
+        })
+    peers.sort(key=lambda x: (not x["online"], x["host"].lower()))
+    return peers
+
+
+def read_network_bookmarks() -> list[tuple[str, str]]:
+    if not BOOKMARKS_FILE.is_file():
+        return []
+    out = []
+    for ln in BOOKMARKS_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        parts = s.split(" ", 1)
+        uri = parts[0]
+        label = parts[1].strip() if len(parts) > 1 else uri
+        if uri.startswith(("smb://", "sftp://", "ssh://", "dav://", "davs://", "ftp://", "nfs://")):
+            out.append((uri, label))
+    return out
+
+
+def save_bookmark(uri: str, label: str = "") -> str:
+    uri = uri.strip()
+    if "://" not in uri:
+        uri = f"smb://{uri}"
+    if not label:
+        parsed = urllib.parse.urlparse(uri)
+        host = parsed.hostname or uri
+        path = parsed.path.strip("/")
+        label = f"{host}/{path}" if path else host
+
+    BOOKMARKS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    lines = BOOKMARKS_FILE.read_text(encoding="utf-8", errors="ignore").splitlines() if BOOKMARKS_FILE.is_file() else []
+    if not any(ln.split(" ", 1)[0] == uri for ln in lines):
+        lines.append(f"{uri} {label}")
+        BOOKMARKS_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return label
+
+
+def open_uri_in_thunar(uri: str):
+    if shutil.which("gio"):
+        subprocess.run(["gio", "mount", uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if shutil.which("thunar"):
+        subprocess.Popen(["thunar", uri], start_new_session=True)
+    elif shutil.which("xdg-open"):
+        subprocess.Popen(["xdg-open", uri], start_new_session=True)
+    else:
+        print(f"Open URI: {uri}")
+
+
+def open_ssh_terminal(host: str):
+    term = ["footclient"] if shutil.which("footclient") else (["foot"] if shutil.which("foot") else [])
+    if os.environ.get("WAYLAND_DISPLAY") and term:
+        subprocess.Popen([*term, "-e", "bash", "-lc", f"ssh {host}; echo; read -rp 'Press Enter...'"], start_new_session=True)
+    else:
+        os.execvp("ssh", ["ssh", host])
+
+
+def pick(prompt: str, options: list[str]) -> str | None:
+    if not options:
+        return None
+    payload = "\n".join(options) + "\n"
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("fuzzel"):
+        cmd = ["fuzzel", "--dmenu", f"--prompt={prompt} ", "--width=68", f"--lines={min(len(options), 16)}"]
+    elif shutil.which("fzf"):
+        cmd = ["fzf", f"--prompt={prompt} ", "--height=60%", "--reverse"]
+    else:
+        for i, o in enumerate(options, 1):
+            print(f"  {i}) {o}")
+        try:
+            ans = input("Choice [1]: ").strip() or "1"
+            return options[int(ans) - 1]
+        except Exception:
+            return None
+    r = subprocess.run(cmd, input=payload, text=True, capture_output=True)
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def interactive_add():
+    term = ["footclient", "--app-id=obuntu-float"] if shutil.which("footclient") else (["foot"] if shutil.which("foot") else [])
+    wizard = r'''
+echo "=== Connect & Pin SMB / SFTP / WebDAV Server in Thunar ==="
+echo "Examples:"
+echo "  smb://192.168.1.10/media     (Windows / TrueNAS / Samba share)"
+echo "  sftp://user@my-server/home   (SSH / Tailscale server)"
+echo "  davs://cloud.example.com/dav (Nextcloud / WebDAV)"
+echo
+read -rp "Server URI: " uri
+[[ -n "$uri" ]] || exit 0
+read -rp "Sidebar label (optional): " label
+obuntu-connect add "$uri" "$label"
+echo "Pinned to Thunar sidebar and opened."
+sleep 1
+'''
+    if os.environ.get("WAYLAND_DISPLAY") and term:
+        subprocess.Popen([*term, "-e", "bash", "-lc", wizard], start_new_session=True)
+    else:
+        uri = input("Server URI (e.g. smb://host/share or sftp://user@host/): ").strip()
+        if uri:
+            label = input("Sidebar label (optional): ").strip()
+            lbl = save_bookmark(uri, label)
+            print(f"Saved '{lbl}' -> {uri} in {BOOKMARKS_FILE}")
+            open_uri_in_thunar(uri)
+
+
+def peer_actions(peer: dict):
+    target = peer["dns"] or peer["ip"]
+    choice = pick(
+        f"{peer['host']} ({peer['ip']}) >",
+        [
+            f"Browse Files over SFTP in Thunar (sftp://{target}/)",
+            f"Browse SMB Shares in Thunar (smb://{target}/)",
+            f"Open SSH Terminal (ssh {target})",
+            f"Pin SFTP Server to Thunar Sidebar",
+            f"Pin SMB Server to Thunar Sidebar",
+        ],
+    )
+    if not choice:
+        return
+    if "Browse Files over SFTP" in choice:
+        open_uri_in_thunar(f"sftp://{target}/")
+    elif "Browse SMB Shares" in choice:
+        open_uri_in_thunar(f"smb://{target}/")
+    elif "Open SSH Terminal" in choice:
+        open_ssh_terminal(target)
+    elif "Pin SFTP" in choice:
+        save_bookmark(f"sftp://{target}/", f"{peer['host']} (SFTP)")
+        notify("Pinned to Thunar", f"{peer['host']} (SFTP) added to sidebar")
+        open_uri_in_thunar(f"sftp://{target}/")
+    elif "Pin SMB" in choice:
+        save_bookmark(f"smb://{target}/", f"{peer['host']} (SMB)")
+        notify("Pinned to Thunar", f"{peer['host']} (SMB) added to sidebar")
+        open_uri_in_thunar(f"smb://{target}/")
+
+
+def cmd_menu():
+    peers = discover_tailscale_peers()
+    bms = read_network_bookmarks()
+
+    entries: list[tuple[str, str, object]] = [
+        ("+ Add & Pin SMB / SFTP / WebDAV Server to Thunar", "add", None),
+    ]
+    for uri, label in bms:
+        entries.append((f"[Saved] {label:<26} {uri}", "uri", uri))
+    for p in peers:
+        dot = "ONLINE " if p["online"] else "offline"
+        entries.append((f"[Tailscale {dot}] {p['host']:<20} ({p['os']})  {p['ip']}", "peer", p))
+    if not peers:
+        entries.append(("[Tailscale] Not connected — open Tailscale setup", "ts", None))
+
+    labels = [e[0] for e in entries]
+    chosen = pick("Connect & Browse Servers >", labels)
+    if not chosen:
+        return
+    for lbl, kind, payload in entries:
+        if lbl == chosen:
+            if kind == "add":
+                interactive_add()
+            elif kind == "uri":
+                open_uri_in_thunar(str(payload))
+            elif kind == "peer":
+                peer_actions(payload)  # type: ignore[arg-type]
+            elif kind == "ts" and shutil.which("obuntu-tailscale"):
+                subprocess.Popen(["obuntu-tailscale", "menu"], start_new_session=True)
+            return
+
+
+def main():
+    p = argparse.ArgumentParser(prog="obuntu-connect", description="Obuntu SMB/SFTP & Tailscale Server Browser")
+    sub = p.add_subparsers(dest="cmd")
+    sub.add_parser("menu")
+    pp = sub.add_parser("peers")
+    pp.add_argument("--json", action="store_true")
+    sub.add_parser("bookmarks")
+    pa = sub.add_parser("add")
+    pa.add_argument("uri")
+    pa.add_argument("label", nargs="?", default="")
+    pa.add_argument("--no-open", action="store_true")
+    po = sub.add_parser("open")
+    po.add_argument("uri")
+
+    args = p.parse_args()
+    c = args.cmd or "menu"
+    if c == "peers":
+        peers = discover_tailscale_peers()
+        if args.json:
+            print(json.dumps(peers, indent=2))
+        elif not peers:
+            print("No Tailscale peers detected (install/connect via: obuntu-tailscale menu).")
+        else:
+            for peer in peers:
+                st = "ONLINE" if peer["online"] else "offline"
+                print(f"  {peer['host']:<22} {st:<8} {peer['os']:<10} {peer['ip']:<16} {peer['dns']}")
+    elif c == "bookmarks":
+        bms = read_network_bookmarks()
+        if not bms:
+            print(f"No network bookmarks in {BOOKMARKS_FILE} yet. Add one with: obuntu-connect add smb://host/share")
+        else:
+            for uri, lbl in bms:
+                print(f"  {lbl:<28} {uri}")
+    elif c == "add":
+        lbl = save_bookmark(args.uri, args.label)
+        print(f"Pinned '{lbl}' ({args.uri}) to {BOOKMARKS_FILE}")
+        if not args.no_open:
+            open_uri_in_thunar(args.uri)
+    elif c == "open":
+        open_uri_in_thunar(args.uri)
+    else:
+        cmd_menu()
+
+
+if __name__ == "__main__":
+    main()
