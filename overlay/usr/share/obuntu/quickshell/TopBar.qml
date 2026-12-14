@@ -12,6 +12,7 @@ PanelWindow {
     required property var theme
     required property var diagState
     required property var monState
+    property var trivyState: ({})
 
     anchors {
         top: true
@@ -30,6 +31,7 @@ PanelWindow {
     property string awakeLabel: ""
 
     readonly property int aiCount: (bar.monState.ai && bar.monState.ai.active_count) ? bar.monState.ai.active_count : 0
+    readonly property int trivyCritHigh: ((bar.trivyState && bar.trivyState.critical) || 0) + ((bar.trivyState && bar.trivyState.high) || 0)
     readonly property bool hasAlert: (bar.monState.status && bar.monState.status !== "OK") || ((bar.diagState.pending_security || 0) > 0)
     readonly property int ramPct: Math.round((bar.monState.memory && bar.monState.memory.used_pct) || 0)
 
@@ -228,6 +230,25 @@ PanelWindow {
                     onClicked: mouse => {
                         if (mouse.button === Qt.RightButton) bar.runCmd("obuntu-ai scratchpad");
                         else bar.runCmd("obuntu-ai overlay");
+                    }
+                }
+            }
+
+            // Silent-until-needed Trivy CVE alert (only visible when Critical or High CVEs found)
+            Text {
+                visible: bar.trivyCritHigh > 0
+                text: "󰒃 " + bar.trivyCritHigh + " CVE"
+                color: ((bar.trivyState && bar.trivyState.critical) || 0) > 0 ? bar.theme.red : bar.theme.yellow
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                font.bold: true
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onClicked: mouse => {
+                        if (mouse.button === Qt.RightButton) bar.runCmd("obuntu-trivy menu");
+                        else bar.runCmd("obuntu-trivy dashboard");
                     }
                 }
             }

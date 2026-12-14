@@ -309,6 +309,9 @@ def export_evidence(report: dict):
     if rc == 0:
         (out_dir / "software-inventory.tsv").write_text(pkgs + "\n")
     shutil.copy2("/etc/os-release", out_dir / "os-release.txt")
+    for tp in (pathlib.Path("/var/log/obuntu/trivy-latest.json"), pathlib.Path("/var/log/obuntu/trivy-dashboard.html")):
+        if tp.is_file():
+            shutil.copy2(tp, out_dir / tp.name)
     print(f"Exported CE+ assessor evidence bundle to: {out_dir}")
 
 

@@ -1,0 +1,10 @@
+[Unit]
+Description=Obuntu Trivy Daily Vulnerability Scan Timer (Disabled by default; enable via obuntu-trivy mode daily)
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

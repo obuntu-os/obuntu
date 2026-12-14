@@ -230,7 +230,7 @@ if [[ "$OPT_DESKTOP" -eq 1 ]]; then
     fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
     power-profiles-daemon brightnessctl playerctl upower pciutils usbutils
     libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin
-    plymouth plymouth-theme-spinner bibata-cursor-theme
+    plymouth plymouth-theme-spinner
     gnome-keyring libpam-gnome-keyring
   )
   if [[ "$OPT_STRIP_GNOME" -eq 1 ]]; then

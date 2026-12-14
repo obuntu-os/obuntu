@@ -15,12 +15,12 @@ install -Dm0644 "$BRAND/obuntu-logo-128.png" /usr/share/icons/hicolor/128x128/ap
 install -Dm0644 "$BRAND/obuntu-logo-512.png" /usr/share/pixmaps/obuntu-logo.png
 gtk-update-icon-cache -q /usr/share/icons/hicolor 2>/dev/null || true
 
-# Build all 5 selectable Obuntu cursor themes (Drop Dark/Light default + Bibata White/Black/Cobalt)
+# Build ONLY the default Obuntu open-tip Droplet cursor set (~3 MB, zero bibata bloat by default).
+# Users can fetch White, Black or Cobalt on demand anytime via `obuntu-cursor` (Appearance -> Cursor).
 if [[ -f /usr/local/lib/obuntu/build-obuntu-cursor.py ]]; then
   PYTHONDONTWRITEBYTECODE=1 python3 /usr/local/lib/obuntu/build-obuntu-cursor.py \
-    --src /usr/share/icons/Bibata-Modern-Classic \
     --out-base /usr/share/icons \
-    --variant all
+    --variant drop
   mkdir -p /usr/share/icons/default
   printf '[Icon Theme]\nName=Default\nComment=Obuntu Default Cursor Theme\nInherits=Obuntu-Cursor-Drop\n' > /usr/share/icons/default/index.theme
   if [[ -f /usr/share/icons/Obuntu-Cursor-Drop/cursor.theme ]]; then

@@ -11,6 +11,7 @@ case "$act" in
   ai)       exec obuntu-diag --interactive ;;
   evidence) obuntu_term_run "CE+ Evidence Export" bash -lc "obuntu-diag --evidence; read -rp 'Press Enter...'" ;;
   qualys)   obuntu_term_run "Qualys Readiness" bash -lc "obuntu-qualys-check --setup; read -rp 'Press Enter...'" ;;
+  trivy)    exec obuntu-trivy menu ;;
   updates)  exec obuntu-update --interactive ;;
   firewall) obuntu_term_run "UFW Firewall" bash -lc "sudo ufw status verbose; read -rp 'Press Enter...'" ;;
   fde)      obuntu_term_run "LUKS2 & Secure Boot" bash -lc "echo '=== Secure Boot ==='; mokutil --sb-state 2>/dev/null || echo 'mokutil unavailable'; echo; echo '=== LUKS2 / Block Devices ==='; lsblk -o NAME,TYPE,FSTYPE,MOUNTPOINT,SIZE; read -rp 'Press Enter...'" ;;

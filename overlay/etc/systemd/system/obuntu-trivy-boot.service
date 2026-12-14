@@ -1,0 +1,14 @@
+[Unit]
+Description=Obuntu Trivy On-Boot Vulnerability Scan (Low Priority, Opt-In)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStartPre=/bin/sleep 90
+ExecStart=/usr/bin/env bash -lc 'mode="$(cat /etc/obuntu/trivy-mode 2>/dev/null || echo on-demand)"; if [[ "$mode" == "boot-autopatch" ]]; then /usr/local/bin/obuntu-trivy scan --autopatch; else /usr/local/bin/obuntu-trivy scan; fi'
+
+[Install]
+WantedBy=multi-user.target

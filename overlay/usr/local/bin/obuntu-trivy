@@ -1,0 +1,546 @@
+#!/usr/bin/env python3
+"""
+Obuntu Custom Trivy Vulnerability Scanner, Local HTML Dashboard & Safe Auto-Patcher
+- Installed on demand from Aqua Security's official GPG-signed Ubuntu APT repo (amd64 + arm64)
+- 0 MB idle RAM (pure CLI scanner + static local HTML dashboard; zero background daemon!)
+- Hooks into official Ubuntu APT (`apt-get install --only-upgrade`) with automatic Btrfs Snapper
+  pre-snapshot before patching Critical/High fixable CVEs.
+- Supports On-Demand Only (default), Start on Boot (low-priority, 90s delay), or Daily schedule.
+- Writes live summary to /run/obuntu/trivy.json for TopBar alert badge (silent when 0 Critical/High).
+
+Usage:
+  obuntu-trivy menu
+  obuntu-trivy install | remove
+  obuntu-trivy scan [--autopatch]
+  obuntu-trivy dashboard
+  obuntu-trivy autopatch
+  obuntu-trivy mode [on-demand|boot|boot-autopatch|daily|daily-autopatch]
+  obuntu-trivy status [--json]
+"""
+import argparse
+import datetime
+import html
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+RUN_JSON = pathlib.Path("/run/obuntu/trivy.json")
+LOG_DIR = pathlib.Path("/var/log/obuntu")
+LATEST_JSON = LOG_DIR / "trivy-latest.json"
+DASH_HTML = LOG_DIR / "trivy-dashboard.html"
+MODE_FILE = pathlib.Path("/etc/obuntu/trivy-mode")
+TRIVY_KEYRING = pathlib.Path("/usr/share/keyrings/trivy.gpg")
+TRIVY_LIST = pathlib.Path("/etc/apt/sources.list.d/trivy.list")
+
+FALLBACK_DIR = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")) / "obuntu/trivy"
+
+
+def get_mode() -> str:
+    if MODE_FILE.is_file():
+        return MODE_FILE.read_text().strip() or "on-demand"
+    return "on-demand"
+
+
+def is_installed() -> bool:
+    return shutil.which("trivy") is not None
+
+
+def sudo_prefix() -> list[str]:
+    return [] if os.geteuid() == 0 else ["sudo"]
+
+
+def write_safe(path: pathlib.Path, content: str, fallback_name: str) -> pathlib.Path:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        return path
+    except PermissionError:
+        FALLBACK_DIR.mkdir(parents=True, exist_ok=True)
+        fp = FALLBACK_DIR / fallback_name
+        fp.write_text(content)
+        return fp
+
+
+def read_latest_report_path() -> pathlib.Path | None:
+    for p in (LATEST_JSON, FALLBACK_DIR / "trivy-latest.json"):
+        if p.is_file():
+            return p
+    return None
+
+
+def read_dashboard_path() -> pathlib.Path | None:
+    for p in (DASH_HTML, FALLBACK_DIR / "trivy-dashboard.html"):
+        if p.is_file():
+            return p
+    return None
+
+
+def cmd_install():
+    if is_installed():
+        print(f"Trivy is already installed: {shutil.which('trivy')}")
+        subprocess.run(["trivy", "--version"], check=False)
+        return
+    print("=== Installing Aqua Security Trivy from Official GPG-Signed APT Repo ===")
+    script = (
+        "set -euo pipefail\n"
+        "curl -fsSL https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | tee /usr/share/keyrings/trivy.gpg >/dev/null\n"
+        "chmod 0644 /usr/share/keyrings/trivy.gpg\n"
+        "echo 'deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main' > /etc/apt/sources.list.d/trivy.list\n"
+        "apt-get update -qq\n"
+        "apt-get install -y --no-install-recommends trivy\n"
+    )
+    r = subprocess.run(sudo_prefix() + ["bash", "-c", script])
+    if r.returncode != 0:
+        sys.exit(r.returncode)
+    print("\nTrivy installed cleanly! Default schedule: on-demand (0 MB idle RAM).")
+    print("Run `obuntu-trivy scan` or `obuntu-trivy dashboard` anytime, or `obuntu-trivy mode boot` to scan on boot.")
+
+
+def cmd_remove():
+    print("=== Removing Trivy & Cleaning Cache / Timers ===")
+    script = (
+        "systemctl disable --now obuntu-trivy-boot.service obuntu-trivy-daily.timer 2>/dev/null || true\n"
+        "apt-get purge -y trivy 2>/dev/null || true\n"
+        "apt-get autoremove --purge -y 2>/dev/null || true\n"
+        "rm -f /etc/apt/sources.list.d/trivy.list /usr/share/keyrings/trivy.gpg /run/obuntu/trivy.json\n"
+        "rm -rf /root/.cache/trivy /var/cache/obuntu/trivy\n"
+    )
+    subprocess.run(sudo_prefix() + ["bash", "-c", script], check=False)
+    shutil.rmtree(pathlib.Path.home() / ".cache/trivy", ignore_errors=True)
+    print("Trivy removed cleanly.")
+
+
+def summarize_trivy(raw: dict) -> tuple[dict, list[dict]]:
+    counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
+    fixable_crit_high = set()
+    fixable_all = set()
+    vulns = []
+
+    for res in raw.get("Results") or []:
+        target = res.get("Target", "")
+        for v in res.get("Vulnerabilities") or []:
+            sev = (v.get("Severity") or "UNKNOWN").upper()
+            counts[sev] = counts.get(sev, 0) + 1
+            pkg = v.get("PkgName", "")
+            inst = v.get("InstalledVersion", "")
+            fixed = v.get("FixedVersion", "")
+            if fixed and pkg:
+                fixable_all.add(pkg)
+                if sev in ("CRITICAL", "HIGH"):
+                    fixable_crit_high.add(pkg)
+            vulns.append({
+                "id": v.get("VulnerabilityID", ""),
+                "severity": sev,
+                "pkg": pkg,
+                "installed": inst,
+                "fixed": fixed,
+                "title": (v.get("Title") or v.get("Description") or "")[:140],
+                "url": v.get("PrimaryURL", ""),
+                "target": target,
+            })
+
+    sev_rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "UNKNOWN": 4}
+    vulns.sort(key=lambda x: (sev_rank.get(x["severity"], 9), 0 if x["fixed"] else 1, x["pkg"]))
+
+    summary = {
+        "installed": True,
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "mode": get_mode(),
+        "critical": counts["CRITICAL"],
+        "high": counts["HIGH"],
+        "medium": counts["MEDIUM"],
+        "low": counts["LOW"],
+        "total": sum(counts.values()),
+        "fixable_critical_high_pkgs": sorted(fixable_crit_high),
+        "fixable_all_pkgs": sorted(fixable_all),
+        "ce_plus_sla": "ACTION REQUIRED" if (counts["CRITICAL"] > 0 or counts["HIGH"] > 0) else "PASS",
+    }
+    return summary, vulns
+
+
+def render_dashboard_html(summary: dict, vulns: list[dict]) -> str:
+    # Pull live Obuntu theme palette if available
+    colors = {
+        "bg": "#0b0f17", "surface": "#131a26", "fg": "#e6edf3", "muted": "#8b949e",
+        "accent": "#38bdf8", "accent2": "#c8f560", "border": "#263042",
+        "red": "#f43f5e", "yellow": "#f59e0b", "green": "#10b981",
+    }
+    shell_json = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", pathlib.Path.home() / ".config")) / "obuntu/current/shell.json"
+    if shell_json.is_file():
+        try:
+            colors.update(json.loads(shell_json.read_text()).get("colors", {}))
+        except Exception:
+            pass
+
+    fix_pkgs = summary.get("fixable_critical_high_pkgs", [])
+    patch_cmd = (
+        "sudo obuntu-trivy autopatch"
+        if fix_pkgs else
+        "# Zero fixable Critical/High CVEs — system is up to date!"
+    )
+
+    rows_html = []
+    for v in vulns[:500]:
+        sev = v["severity"]
+        badge_cls = f"sev-{sev.lower()}"
+        cve_link = (
+            f'<a href="{html.escape(v["url"])}" target="_blank" rel="noopener">{html.escape(v["id"])}</a>'
+            if v["url"] else html.escape(v["id"])
+        )
+        fix_str = html.escape(v["fixed"]) if v["fixed"] else '<span class="muted">upstream pending</span>'
+        rows_html.append(
+            f'<tr data-sev="{sev}" data-fix="{"1" if v["fixed"] else "0"}">'
+            f'<td><span class="badge {badge_cls}">{sev}</span></td>'
+            f'<td class="mono">{cve_link}</td>'
+            f'<td class="mono">{html.escape(v["pkg"])}</td>'
+            f'<td class="mono muted">{html.escape(v["installed"])}</td>'
+            f'<td class="mono fix">{fix_str}</td>'
+            f'<td>{html.escape(v["title"])}</td>'
+            f'</tr>'
+        )
+
+    if not rows_html:
+        rows_html.append('<tr><td colspan="6" class="empty">No vulnerabilities reported in the last Ubuntu OS package scan.</td></tr>')
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Obuntu Security — Trivy Vulnerability Dashboard</title>
+  <style>
+    :root {{
+      --bg:{colors['bg']}; --surface:{colors['surface']}; --fg:{colors['fg']};
+      --muted:{colors['muted']}; --accent:{colors['accent']}; --accent2:{colors['accent2']};
+      --border:{colors['border']}; --red:{colors['red']}; --yellow:{colors['yellow']}; --green:{colors['green']};
+    }}
+    * {{ box-sizing:border-box; }}
+    body {{ margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 "Inter",system-ui,sans-serif; padding:24px; }}
+    .wrap {{ max-width:1280px; margin:0 auto; }}
+    header {{ display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; border-bottom:1px solid var(--border); padding-bottom:16px; margin-bottom:20px; }}
+    h1 {{ margin:0; font-size:20px; letter-spacing:-0.02em; display:flex; align-items:center; gap:10px; }}
+    .pill {{ font:600 11px "JetBrains Mono",monospace; padding:4px 9px; border:1px solid var(--border); border-radius:3px; color:var(--muted); }}
+    .pill.pass {{ color:var(--green); border-color:var(--green); }}
+    .pill.warn {{ color:var(--red); border-color:var(--red); }}
+    .cards {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-bottom:20px; }}
+    .card {{ background:var(--surface); border:1px solid var(--border); border-radius:4px; padding:14px 16px; }}
+    .card .lbl {{ font:600 11px "JetBrains Mono",monospace; text-transform:uppercase; color:var(--muted); }}
+    .card .val {{ font:700 28px "JetBrains Mono",monospace; margin-top:4px; }}
+    .c-crit {{ color:var(--red); }} .c-high {{ color:#fb923c; }} .c-med {{ color:var(--yellow); }} .c-low {{ color:var(--accent); }} .c-ok {{ color:var(--green); }}
+    .bar {{ display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; background:var(--surface); border:1px solid var(--border); border-radius:4px; padding:12px 14px; margin-bottom:18px; }}
+    .cmd {{ font:12px "JetBrains Mono",monospace; color:var(--accent2); background:var(--bg); padding:6px 10px; border:1px solid var(--border); border-radius:3px; user-select:all; }}
+    .controls {{ display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; align-items:center; }}
+    input, button {{ font:12px "JetBrains Mono",monospace; background:var(--surface); color:var(--fg); border:1px solid var(--border); border-radius:3px; padding:7px 11px; }}
+    button {{ cursor:pointer; }} button:hover, button.active {{ border-color:var(--accent); color:var(--accent); }}
+    table {{ width:100%; border-collapse:collapse; background:var(--surface); border:1px solid var(--border); border-radius:4px; overflow:hidden; }}
+    th, td {{ text-align:left; padding:9px 11px; border-bottom:1px solid var(--border); vertical-align:top; }}
+    th {{ font:600 11px "JetBrains Mono",monospace; text-transform:uppercase; color:var(--muted); background:var(--bg); }}
+    .mono {{ font-family:"JetBrains Mono",monospace; font-size:12px; }}
+    .muted {{ color:var(--muted); }} .fix {{ color:var(--green); }}
+    .empty {{ text-align:center; padding:28px; color:var(--green); font-family:"JetBrains Mono",monospace; }}
+    a {{ color:var(--accent); text-decoration:none; }} a:hover {{ text-decoration:underline; }}
+    .badge {{ display:inline-block; font:700 10px "JetBrains Mono",monospace; padding:2px 6px; border-radius:2px; }}
+    .sev-critical {{ background:rgba(244,63,94,.18); color:#fb7185; border:1px solid rgba(244,63,94,.4); }}
+    .sev-high {{ background:rgba(251,146,60,.16); color:#fdba74; border:1px solid rgba(251,146,60,.4); }}
+    .sev-medium {{ background:rgba(245,158,11,.15); color:#fcd34d; border:1px solid rgba(245,158,11,.35); }}
+    .sev-low {{ background:rgba(56,189,248,.14); color:#7dd3fc; border:1px solid rgba(56,189,248,.35); }}
+    .sev-unknown {{ background:rgba(148,163,184,.14); color:#cbd5e1; }}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>◈ Obuntu Security — Trivy Vulnerability Dashboard</h1>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <span class="pill">Mode: {html.escape(summary['mode'])}</span>
+        <span class="pill">Scanned: {html.escape(summary['timestamp'][:19].replace('T', ' '))} UTC</span>
+        <span class="pill {'pass' if summary['ce_plus_sla']=='PASS' else 'warn'}">CE+ 14-Day SLA: {html.escape(summary['ce_plus_sla'])}</span>
+      </div>
+    </header>
+
+    <section class="cards">
+      <div class="card"><div class="lbl">Critical</div><div class="val c-crit">{summary['critical']}</div></div>
+      <div class="card"><div class="lbl">High</div><div class="val c-high">{summary['high']}</div></div>
+      <div class="card"><div class="lbl">Medium</div><div class="val c-med">{summary['medium']}</div></div>
+      <div class="card"><div class="lbl">Low</div><div class="val c-low">{summary['low']}</div></div>
+      <div class="card"><div class="lbl">Fixable Crit/High Pkgs</div><div class="val {'c-ok' if not fix_pkgs else 'c-crit'}">{len(fix_pkgs)}</div></div>
+    </section>
+
+    <section class="bar">
+      <div>
+        <strong>Safe Auto-Patch (takes Btrfs Snapper rollback snapshot first):</strong>
+        <div class="muted" style="font-size:12px;">Upgrades only official Ubuntu packages with fixed Critical/High CVEs. Zero daemon RAM.</div>
+      </div>
+      <code class="cmd">{html.escape(patch_cmd)}</code>
+    </section>
+
+    <section class="controls">
+      <input id="q" type="search" placeholder="Filter CVE, package, description..." oninput="filterRows()" style="min-width:260px;" />
+      <button class="active" onclick="setSev('ALL', this)">All ({summary['total']})</button>
+      <button onclick="setSev('CRITICAL', this)">Critical ({summary['critical']})</button>
+      <button onclick="setSev('HIGH', this)">High ({summary['high']})</button>
+      <button onclick="setSev('MEDIUM', this)">Medium ({summary['medium']})</button>
+      <button id="fixBtn" onclick="toggleFix(this)">Fixable Only</button>
+    </section>
+
+    <table>
+      <thead><tr><th>Severity</th><th>CVE</th><th>Ubuntu Package</th><th>Installed</th><th>Fixed In</th><th>Summary</th></tr></thead>
+      <tbody id="rows">{"".join(rows_html)}</tbody>
+    </table>
+  </div>
+  <script>
+    let curSev = "ALL", fixOnly = false;
+    function setSev(s, btn) {{
+      curSev = s;
+      document.querySelectorAll('.controls button:not(#fixBtn)').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      filterRows();
+    }}
+    function toggleFix(btn) {{ fixOnly = !fixOnly; btn.classList.toggle('active', fixOnly); filterRows(); }}
+    function filterRows() {{
+      const q = document.getElementById('q').value.toLowerCase();
+      document.querySelectorAll('#rows tr[data-sev]').forEach(tr => {{
+        const okSev = (curSev === "ALL" || tr.dataset.sev === curSev);
+        const okFix = (!fixOnly || tr.dataset.fix === "1");
+        const okQ = (!q || tr.textContent.toLowerCase().includes(q));
+        tr.style.display = (okSev && okFix && okQ) ? "" : "none";
+      }});
+    }}
+  </script>
+</body>
+</html>
+"""
+
+
+def cmd_scan(autopatch: bool = False):
+    if not is_installed():
+        print("Trivy is not installed yet. Install from Aqua Security official signed APT repo via: obuntu-trivy install")
+        sys.exit(1)
+
+    print("[obuntu-trivy] Scanning official Ubuntu OS packages against USN/CVE database...")
+    tmp_out = pathlib.Path("/tmp/obuntu-trivy-scan.json")
+    cmd = [
+        "trivy", "rootfs",
+        "--scanners", "vuln",
+        "--pkg-types", "os",
+        "--skip-dirs", "/proc,/sys,/dev,/run,/tmp,/var/lib/containers,/var/lib/docker,/home,/mnt,/media",
+        "--format", "json",
+        "--output", str(tmp_out),
+        "/",
+    ]
+    r = subprocess.run(cmd)
+    if r.returncode != 0 or not tmp_out.is_file():
+        print("Trivy scan failed.", file=sys.stderr)
+        sys.exit(r.returncode or 1)
+
+    raw_text = tmp_out.read_text()
+    tmp_out.unlink(missing_ok=True)
+    raw = json.loads(raw_text)
+    summary, vulns = summarize_trivy(raw)
+
+    report_path = write_safe(LATEST_JSON, raw_text, "trivy-latest.json")
+    write_safe(RUN_JSON, json.dumps(summary, indent=2) + "\n", "trivy-summary.json")
+    dash_path = write_safe(DASH_HTML, render_dashboard_html(summary, vulns), "trivy-dashboard.html")
+
+    print(
+        f"[obuntu-trivy] Complete: CRITICAL={summary['critical']} HIGH={summary['high']} "
+        f"MEDIUM={summary['medium']} LOW={summary['low']} | Fixable Crit/High pkgs={len(summary['fixable_critical_high_pkgs'])}"
+    )
+    print(f"  Report JSON: {report_path}")
+    print(f"  Dashboard:   {dash_path}")
+
+    if autopatch and summary["fixable_critical_high_pkgs"]:
+        cmd_autopatch()
+
+
+def cmd_autopatch():
+    rp = read_latest_report_path()
+    if not rp:
+        if not is_installed():
+            print("Trivy is not installed. Run: obuntu-trivy install")
+            sys.exit(1)
+        cmd_scan(autopatch=False)
+        rp = read_latest_report_path()
+    if not rp:
+        print("No Trivy scan report found.")
+        sys.exit(1)
+
+    summary, _ = summarize_trivy(json.loads(rp.read_text()))
+    pkgs = summary.get("fixable_critical_high_pkgs", [])
+    if not pkgs:
+        print("Zero fixable Critical/High CVEs to patch — system is already clean!")
+        return
+
+    print(f"[obuntu-trivy] Patching {len(pkgs)} official Ubuntu package(s) with fixed Critical/High CVEs:")
+    print("  " + " ".join(pkgs))
+
+    # Take a Btrfs Snapper rollback snapshot BEFORE patching (no-op on ext4)
+    if shutil.which("obuntu-recovery"):
+        subprocess.run(sudo_prefix() + ["obuntu-recovery", "os-snapshot", "pre-trivy-autopatch"], check=False)
+
+    env = os.environ.copy()
+    env["DEBIAN_FRONTEND"] = "noninteractive"
+    subprocess.run(sudo_prefix() + ["apt-get", "update", "-qq"], env=env, check=True)
+    subprocess.run(sudo_prefix() + ["apt-get", "install", "--only-upgrade", "-y", *pkgs], env=env, check=True)
+    print("[obuntu-trivy] Patched! Re-scanning to verify CVEs are cleared...")
+    cmd_scan(autopatch=False)
+
+
+def cmd_dashboard():
+    if not is_installed():
+        print("Trivy is not installed yet. Launching installer...")
+        cmd_install()
+        cmd_scan(autopatch=False)
+    dp = read_dashboard_path()
+    if not dp:
+        cmd_scan(autopatch=False)
+        dp = read_dashboard_path()
+    if not dp:
+        sys.exit(1)
+
+    url = f"file://{dp}"
+    if os.environ.get("WAYLAND_DISPLAY"):
+        for b in ("brave-browser", "chromium", "google-chrome"):
+            if shutil.which(b):
+                subprocess.Popen([b, f"--app={url}", "--class=obuntu-trivy-dashboard"])
+                return
+        if shutil.which("xdg-open"):
+            subprocess.Popen(["xdg-open", url])
+            return
+    print(f"Dashboard ready: {dp}")
+
+
+def cmd_mode(new_mode: str | None):
+    if not new_mode:
+        print(f"Trivy schedule mode: {get_mode()}")
+        return
+    valid = ("on-demand", "boot", "boot-autopatch", "daily", "daily-autopatch")
+    if new_mode not in valid:
+        print(f"Invalid mode '{new_mode}'. Valid: {', '.join(valid)}", file=sys.stderr)
+        sys.exit(1)
+
+    script = [
+        f"mkdir -p /etc/obuntu && echo '{new_mode}' > /etc/obuntu/trivy-mode",
+        "systemctl daemon-reload 2>/dev/null || true",
+        "systemctl disable --now obuntu-trivy-boot.service obuntu-trivy-daily.timer 2>/dev/null || true",
+    ]
+    if new_mode in ("boot", "boot-autopatch"):
+        script.append("systemctl enable obuntu-trivy-boot.service 2>/dev/null || true")
+    elif new_mode in ("daily", "daily-autopatch"):
+        script.append("systemctl enable --now obuntu-trivy-daily.timer 2>/dev/null || true")
+    subprocess.run(sudo_prefix() + ["bash", "-c", "\n".join(script)], check=False)
+    print(f"Trivy mode set to: {new_mode}")
+
+
+def cmd_status(as_json: bool = False):
+    state = {"installed": is_installed(), "mode": get_mode(), "critical": 0, "high": 0, "medium": 0, "low": 0, "total": 0}
+    for p in (RUN_JSON, FALLBACK_DIR / "trivy-summary.json"):
+        if p.is_file():
+            try:
+                state.update(json.loads(p.read_text()))
+                state["installed"] = is_installed()
+                state["mode"] = get_mode()
+                break
+            except Exception:
+                pass
+    if as_json:
+        print(json.dumps(state, indent=2))
+        return
+    print("=== Obuntu Trivy Vulnerability Scanner ===")
+    print(f"Installed: {'YES (' + (shutil.which('trivy') or '') + ')' if state['installed'] else 'NO (run: obuntu-trivy install)'}")
+    print(f"Schedule:  {state['mode']} (0 MB idle RAM)")
+    if state.get("timestamp"):
+        print(f"Last Scan: {state['timestamp']} | CE+ SLA: {state.get('ce_plus_sla', 'UNKNOWN')}")
+        print(f"CVEs:      CRITICAL={state['critical']}  HIGH={state['high']}  MEDIUM={state['medium']}  LOW={state['low']}")
+        pkgs = state.get("fixable_critical_high_pkgs", [])
+        if pkgs:
+            print(f"Fixable:   {', '.join(pkgs)}")
+
+
+def cmd_menu():
+    inst = is_installed()
+    mode = get_mode()
+    items = (
+        [
+            "󰒃  Open Custom Trivy Dashboard",
+            "󰍉  Run Vulnerability Scan Now",
+            "󰚰  Auto-Patch Fixable Critical/High CVEs (Btrfs Snapshot First)",
+            f"󰥔  Schedule Mode: {mode} (On-Demand / On Boot / Daily)",
+            "󰋼  Show Trivy Status & Summary",
+            "󰆴  Uninstall Trivy",
+        ]
+        if inst else
+        [
+            "󰆓  Install Trivy (Official Aqua Security Signed APT Repo)",
+            "󰋼  About Trivy (0 MB idle RAM, Custom Dashboard, Auto-Patch)",
+        ]
+    )
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("fuzzel"):
+        r = subprocess.run(
+            ["fuzzel", "--dmenu", f"--prompt=Trivy Security [{mode}] ❯ ", "--width=64", f"--lines={len(items)}"],
+            input="\n".join(items) + "\n", text=True, capture_output=True,
+        )
+        sel = r.stdout.strip()
+        if not sel:
+            return
+        if "Install Trivy" in sel:
+            subprocess.Popen(["bash", "-lc", "footclient --app-id=obuntu-float -e bash -lc 'obuntu-trivy install; echo; read -rp \"Press Enter...\"'"])
+        elif "Open Custom" in sel:
+            cmd_dashboard()
+        elif "Run Vulnerability Scan" in sel:
+            subprocess.Popen(["bash", "-lc", "footclient --app-id=obuntu-float -e bash -lc 'obuntu-trivy scan; echo; read -rp \"Press Enter...\"'"])
+        elif "Auto-Patch" in sel:
+            subprocess.Popen(["bash", "-lc", "footclient --app-id=obuntu-float -e bash -lc 'obuntu-trivy autopatch; echo; read -rp \"Press Enter...\"'"])
+        elif "Schedule Mode" in sel:
+            modes = ["on-demand", "boot", "boot-autopatch", "daily", "daily-autopatch"]
+            m = subprocess.run(["fuzzel", "--dmenu", "--prompt=Trivy Mode ❯ ", "--width=36", "--lines=5"], input="\n".join(modes) + "\n", text=True, capture_output=True).stdout.strip()
+            if m:
+                subprocess.Popen(["bash", "-lc", f"footclient --app-id=obuntu-float -e bash -lc 'obuntu-trivy mode {m}; sleep 1'"])
+        elif "Uninstall" in sel:
+            subprocess.Popen(["bash", "-lc", "footclient --app-id=obuntu-float -e bash -lc 'obuntu-trivy remove; echo; read -rp \"Press Enter...\"'"])
+        else:
+            subprocess.Popen(["bash", "-lc", "footclient --app-id=obuntu-float -e bash -lc 'obuntu-trivy status; echo; read -rp \"Press Enter...\"'"])
+    else:
+        cmd_status()
+
+
+def main():
+    p = argparse.ArgumentParser(description="Obuntu Trivy Vulnerability Scanner, Dashboard & Auto-Patcher")
+    sub = p.add_subparsers(dest="cmd")
+    sub.add_parser("install")
+    sub.add_parser("remove")
+    ps = sub.add_parser("scan")
+    ps.add_argument("--autopatch", action="store_true")
+    sub.add_parser("dashboard")
+    sub.add_parser("autopatch")
+    pm = sub.add_parser("mode")
+    pm.add_argument("value", nargs="?")
+    pst = sub.add_parser("status")
+    pst.add_argument("--json", action="store_true")
+    sub.add_parser("menu")
+
+    args = p.parse_args()
+    c = args.cmd or "menu"
+    if c == "install":
+        cmd_install()
+    elif c == "remove":
+        cmd_remove()
+    elif c == "scan":
+        cmd_scan(autopatch=args.autopatch)
+    elif c == "dashboard":
+        cmd_dashboard()
+    elif c == "autopatch":
+        cmd_autopatch()
+    elif c == "mode":
+        cmd_mode(args.value)
+    elif c == "status":
+        cmd_status(as_json=args.json)
+    else:
+        cmd_menu()
+
+
+if __name__ == "__main__":
+    main()

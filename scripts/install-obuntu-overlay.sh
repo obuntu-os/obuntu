@@ -104,7 +104,7 @@ apt-get install -y --no-install-recommends \
   libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin \
   gnome-keyring libpam-gnome-keyring bubblewrap \
   git gh build-essential python3 python3-yaml python3-venv curl ca-certificates gnupg podman \
-  podman-compose desktop-file-utils plymouth plymouth-theme-spinner bibata-cursor-theme
+  podman-compose desktop-file-utils plymouth plymouth-theme-spinner
 
 # Install Brave Browser (official signed APT repo — amd64+arm64 .deb, native Wayland + WebApps, zero Snap chroot hang)
 if ! command -v brave-browser >/dev/null 2>&1; then

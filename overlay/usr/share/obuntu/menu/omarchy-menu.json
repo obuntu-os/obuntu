@@ -180,6 +180,7 @@
         {"id": "sec_ai",      "icon": "✦", "label": "AI Security Diagnostics",        "action": "obuntu-diag --interactive"},
         {"id": "sec_evid",    "icon": "󰈙", "label": "Export CE+ Assessor Evidence",   "action": "obuntu-security evidence"},
         {"id": "sec_qualys",  "icon": "󰍉", "label": "Qualys Cloud Agent Setup",       "action": "obuntu-setup qualys"},
+        {"id": "sec_trivy",   "icon": "󰒃", "label": "Trivy CVE Scanner & Dashboard",  "action": "obuntu-trivy menu"},
         {"id": "sec_ssh",     "icon": "󰣀", "label": "SSH (Keys / Agent / Server)",    "action": "obuntu-security ssh"},
         {"id": "sec_fp",      "icon": "󰈷", "label": "Fingerprint (fprintd + PAM)",    "action": "obuntu-setup fingerprint"},
         {"id": "sec_fido2",   "icon": "󰌋", "label": "Security Key (FIDO2 / YubiKey)", "action": "obuntu-setup fido2"},
@@ -279,6 +280,7 @@
       "items": [
         {"id": "svc_ts",      "icon": "󰖂", "label": "Tailscale (Signed Official APT)", "action": "obuntu-tailscale install"},
         {"id": "svc_qualys",  "icon": "󰒃", "label": "Qualys Cloud Agent (Guide)",      "action": "obuntu-setup qualys"},
+        {"id": "svc_trivy",   "icon": "󰒃", "label": "Trivy CVE Scanner (Official APT)","action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-trivy install; echo; read -rp \"Press Enter...\"'"},
         {"id": "svc_kp",      "icon": "󰌋", "label": "KeePassXC Password Manager",      "action": "obuntu-install-item keepassxc"},
         {"id": "svc_1p",      "icon": "󰌋", "label": "1Password (Official Signed APT)", "action": "obuntu-install-item 1password"},
         {"id": "svc_remmina", "icon": "󰢹", "label": "Remmina Remote Desktop",          "action": "obuntu-install-item remmina"},

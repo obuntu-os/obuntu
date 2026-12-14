@@ -1,0 +1,9 @@
+[Unit]
+Description=Obuntu Trivy Daily Vulnerability Scan (Low Priority, Opt-In)
+After=network-online.target
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/usr/bin/env bash -lc 'mode="$(cat /etc/obuntu/trivy-mode 2>/dev/null || echo on-demand)"; if [[ "$mode" == "daily-autopatch" ]]; then /usr/local/bin/obuntu-trivy scan --autopatch; else /usr/local/bin/obuntu-trivy scan; fi'
