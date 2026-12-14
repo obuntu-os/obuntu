@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Security, Hardening &amp; Rollback — Obuntu</title>
-<meta name="description" content="How Obuntu keeps Canonical's Ubuntu 26.04 LTS identity intact for vulnerability scanners, patches every 4 hours, enforces LUKS2 + Secure Boot, and rolls back broken updates from GRUB.">
+<meta name="description" content="How Obuntu keeps Canonical's Ubuntu 26.04 LTS identity intact, adds on-demand Trivy vulnerability scanning with a local dashboard and Btrfs-backed auto-patching, enforces LUKS2 + Secure Boot, and rolls back broken updates from GRUB.">
 <link rel="icon" type="image/svg+xml" href="../obuntu-logo.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -45,7 +45,7 @@
   <section class="sec" id="sheet-sec">
     <div class="sec-head">
       <p class="eyebrow">Security Baseline</p>
-      <h2>Six questions IT and security teams always ask.</h2>
+      <h2>What IT and security teams ask first.</h2>
       <p class="intro">Click <strong>Run</strong> on any row to run that exact command inside a real Ubuntu 26.04.1 machine below.</p>
     </div>
     <div class="sheet" id="sheet">
@@ -75,11 +75,46 @@
         <div class="check"><code>cat /etc/obuntu/ai-policy.toml</code><span class="btns"><button class="run" type="button" data-run="cat /etc/obuntu/ai-policy.toml">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
+        <h3>Can I scan for CVEs locally without a heavy agent?</h3>
+        <p>Yes. <code>obuntu-trivy</code> installs open-source Trivy on demand, builds a local HTML vulnerability dashboard, and can auto-patch fixable Critical and High CVEs through Ubuntu APT with a Btrfs snapshot first. Zero background daemon and 0&nbsp;MB idle RAM.</p>
+        <div class="check"><code>obuntu-trivy scan</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
+      </div>
+      <div class="row">
         <h3>Can I check the machine's hardening status quickly?</h3>
         <p>Yes. <code>obuntu-diag</code> runs a built-in pass/fail self-check across OS identity, patches, firewall, AppArmor, Secure Boot and disk encryption so you can spot drift immediately.</p>
         <div class="check"><code>obuntu-diag</code><span class="btns"><button class="run" type="button" data-run="obuntu-diag">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
     </div>
+  </section>
+
+  <section class="sec" id="trivy">
+    <div class="sec-head">
+      <p class="eyebrow">Vulnerability Scanning</p>
+      <h2>Trivy scanning and local dashboard, zero idle RAM.</h2>
+      <p class="intro">No always-on background agent eating memory. <code>obuntu-trivy</code> installs open-source Trivy on demand, scans your Ubuntu packages, and opens a clean local HTML dashboard.</p>
+    </div>
+    <div class="grid-3">
+      <article class="card">
+        <span class="card-k">01 · ZERO BLOAT</span>
+        <h3>On-demand by default</h3>
+        <p>Runs only when you ask (<code>obuntu-trivy scan</code>), with 0&nbsp;MB idle RAM. Prefer automatic checks? Switch to low-priority boot scanning (90s delay) or daily runs with <code>obuntu-trivy mode</code>.</p>
+      </article>
+      <article class="card">
+        <span class="card-k">02 · LOCAL UI</span>
+        <h3>Built-in HTML dashboard</h3>
+        <p><code>obuntu-trivy dashboard</code> generates a static local report grouped by Critical, High, Medium and Low severity with installed vs fixed package versions. The top bar stays quiet unless a Critical or High CVE shows up.</p>
+      </article>
+      <article class="card">
+        <span class="card-k">03 · SAFE AUTO-PATCH</span>
+        <h3>Snapshot first, then patch</h3>
+        <p><code>obuntu-trivy autopatch</code> takes a Btrfs Snapper snapshot first, then runs <code>apt-get install --only-upgrade</code> strictly on packages with fixable Critical or High CVEs. If anything breaks, reboot back.</p>
+      </article>
+    </div>
+    <div class="term" style="margin-top:18px"><pre id="trivy-cmds">obuntu-trivy install          # install Trivy on demand (amd64 + arm64)
+obuntu-trivy scan             # scan installed packages and refresh report
+obuntu-trivy dashboard        # open the local HTML CVE dashboard
+obuntu-trivy autopatch        # Btrfs snapshot + upgrade fixable Critical/High packages
+obuntu-trivy mode boot        # or: on-demand (default), daily, boot-autopatch, daily-autopatch</pre><button class="copy" type="button" data-copy="trivy-cmds">Copy</button></div>
   </section>
 
   <section class="sec" id="live-verify">

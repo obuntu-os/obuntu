@@ -31,7 +31,8 @@ Most Linux work laptops force a bad choice:
 3. **Undo a bad update from the boot menu.** The installer defaults to encrypted Btrfs (`@` + `@home`), and Snapper takes snapshots before and after every `apt` change. If an update breaks a display or driver, reboot into the earlier snapshot from GRUB. Works with UEFI Secure Boot and LUKS2.
 4. **AI stays on your laptop by default.** Local Whisper dictation (`Alt+Space`, UK-keyboard safe), on-device diagnostics, and `obuntu-ai` benchmark the fastest model your hardware can run. Cloud APIs stay off and PII redaction stays on unless an admin changes [`ai-policy.toml`](overlay/etc/obuntu/ai-policy.toml). Coding agents get a read-only system view through `obuntu-mcp`, and `obuntu-ai-sandbox --offline` isolates untrusted AI tools from the network and `~/.ssh`.
 5. **Fast desktop, zero GNOME bloat.** Hyprland tiling and floating windows, a razor-thin bottom dock, one command menu (`Super+Space`), a shared Foot terminal server, zstd ZRAM, and 16 themes. GNOME is removed completely so you keep your RAM and shrink your patch surface.
-6. **Built-in hardening check.** `obuntu-diag` checks OS identity, pending patches, firewall, AppArmor, Secure Boot and disk encryption in one command so you can spot drift quickly.
+6. **On-demand Trivy CVE scanning & safe auto-patching.** `obuntu-trivy` installs open-source Trivy on demand with 0 MB idle RAM (no background daemon), opens a local HTML dashboard of Critical/High/Medium/Low CVEs, and can auto-patch fixable Critical and High packages via Ubuntu APT after taking a Btrfs pre-snapshot. Run on demand (default), on boot, or daily — with a silent-until-needed top bar alert.
+7. **Built-in hardening check.** `obuntu-diag` checks OS identity, pending patches, firewall, AppArmor, Secure Boot and disk encryption in one command so you can spot drift quickly.
 
 ## Who it's for
 
