@@ -4,7 +4,7 @@
   <img src="site/obuntu-wordmark-light.svg" alt="Obuntu" height="64">
 </picture>
 
-**The modern Linux workstation.**
+**Built for you. Approved for work.**
 
 Obuntu brings together a razor-thin Hyprland desktop, zero-telemetry privacy, bootable GRUB rollback, built-in dev tools and optional local AI — all backed by genuine Ubuntu 26.04 LTS underneath.
 
