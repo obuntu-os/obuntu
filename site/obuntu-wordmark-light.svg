@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 248 64" width="248" height="64" role="img" aria-label="Obuntu">
-  <g transform="translate(0, 6)">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 60" width="220" height="60" role="img" aria-label="Obuntu">
+  <g transform="translate(-10, -2.5)">
     <path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="#17201b" stroke-width="7" stroke-linecap="round"/>
     <rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="#2f6b47"/>
   </g>
-  <text x="53" y="54" fill="#17201b" font-family="Archivo, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="52" font-weight="800" letter-spacing="-1.6">buntu</text>
+  <text x="47" y="50" fill="#17201b" font-family="Archivo, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="52" font-weight="800" letter-spacing="-1.6">buntu</text>
 </svg>

@@ -21,7 +21,7 @@ code{font-size:.82em}
 
 /* wordmark: original Obuntu logo replaces the O on both dark and light mode */
 .lockup{display:inline-flex;align-items:baseline}
-.mark{height:.76em;width:auto;flex:none;color:currentColor;margin-right:.015em;transform:translateY(.06em);overflow:visible}
+.mark{height:.84em;width:auto;flex:none;color:currentColor;margin-right:-.01em;transform:translateY(.015em);overflow:visible}
 .mark .tile{fill:var(--tile)}
 
 /* nav */
