@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Obuntu Cursor Theme & Size Switcher (Auto dark/light, White, Black, Cobalt, Custom Ring)
+# Obuntu Cursor Theme & Size Switcher
+# Default: Auto Droplet (Obuntu-Cursor-Drop on dark themes, Obuntu-Cursor-Drop-Light on light themes)
+# Also includes: Bibata Auto (White/Black), White, Black (white outline), Cobalt
+#
 # Usage:
 #   obuntu-cursor menu
-#   obuntu-cursor set <auto|white|black|cobalt|ring>
+#   obuntu-cursor set <auto|drop|drop-light|bibata-auto|white|black|cobalt>
 #   obuntu-cursor size <20|24|28|32>
 #   obuntu-cursor apply [dark|light]
 #   obuntu-cursor status
@@ -39,16 +42,16 @@ resolve_theme() {
   mode="$(get_mode)"
   app="$(get_appearance "${1:-}")"
   case "$mode" in
-    white)  echo "Obuntu-Cursor-White" ;;
-    black)  echo "Obuntu-Cursor-Black" ;;
-    cobalt) echo "Obuntu-Cursor-Cobalt" ;;
-    ring)   echo "Obuntu-Cursor-Ring" ;;
+    drop)        echo "Obuntu-Cursor-Drop" ;;
+    drop-light)  echo "Obuntu-Cursor-Drop-Light" ;;
+    white)       echo "Obuntu-Cursor-White" ;;
+    black)       echo "Obuntu-Cursor-Black" ;;
+    cobalt)      echo "Obuntu-Cursor-Cobalt" ;;
+    bibata-auto)
+      if [[ "$app" == "light" ]]; then echo "Obuntu-Cursor-Black"; else echo "Obuntu-Cursor-White"; fi
+      ;;
     auto|*)
-      if [[ "$app" == "light" ]]; then
-        echo "Obuntu-Cursor-Black"
-      else
-        echo "Obuntu-Cursor-White"
-      fi
+      if [[ "$app" == "light" ]]; then echo "Obuntu-Cursor-Drop-Light"; else echo "Obuntu-Cursor-Drop"; fi
       ;;
   esac
 }
@@ -100,29 +103,31 @@ show_menu() {
   size="$(get_size)"
   cur="$(resolve_theme)"
   local items=(
-    "󰔎  Auto — Theme-Synced (White on dark, Black on light)"
+    "󰖌  Auto Droplet — Theme-Synced (Default: Teal/Blue dark ↔ Deep Blue light)"
+    "󰖌  Obuntu Droplet (Neon Teal → Cobalt)"
+    "󰖌  Obuntu Droplet Light (Deep Teal → Navy)"
+    "󰔎  Auto Bibata — Theme-Synced (White on dark ↔ Black on light)"
     "󰇀  White Cursor (White fill, obsidian outline)"
     "󰇀  Black Cursor (Black fill, crisp white outline)"
     "󰇀  Cobalt Cursor (Obuntu blue fill, white outline)"
-    "󰋽  Obuntu Ring (Custom hollow geometric reticle)"
-    "󰘖  Size: 20 px (Compact)"
-    "󰘖  Size: 24 px (Default)"
-    "󰘖  Size: 28 px (HiDPI)"
-    "󰘖  Size: 32 px (Large)"
+    "󰘖  Size: 20 px  |  24 px (Default)  |  28 px  |  32 px"
   )
   if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v fuzzel >/dev/null 2>&1; then
     local sel
-    sel="$(printf '%s\n' "${items[@]}" | fuzzel --dmenu --prompt="Cursor [${mode}: ${cur} ${size}px] ❯ " --width=58 --lines=9 || true)"
+    sel="$(printf '%s\n' "${items[@]}" | fuzzel --dmenu --prompt="Cursor [${mode}: ${cur} ${size}px] ❯ " --width=64 --lines=8 || true)"
     case "$sel" in
-      *"Auto"*)   "$0" set auto ;;
-      *"White"*)  "$0" set white ;;
-      *"Black"*)  "$0" set black ;;
-      *"Cobalt"*) "$0" set cobalt ;;
-      *"Ring"*)   "$0" set ring ;;
-      *"20 px"*)  "$0" size 20 ;;
-      *"24 px"*)  "$0" size 24 ;;
-      *"28 px"*)  "$0" size 28 ;;
-      *"32 px"*)  "$0" size 32 ;;
+      *"Auto Droplet"*)  "$0" set auto ;;
+      *"Droplet Light"*) "$0" set drop-light ;;
+      *"Obuntu Droplet"*) "$0" set drop ;;
+      *"Auto Bibata"*)   "$0" set bibata-auto ;;
+      *"White Cursor"*)  "$0" set white ;;
+      *"Black Cursor"*)  "$0" set black ;;
+      *"Cobalt Cursor"*) "$0" set cobalt ;;
+      *"Size:"*)
+        local sz
+        sz="$(printf '20\n24\n28\n32\n' | fuzzel --dmenu --prompt="Cursor Size (px) ❯ " --width=28 --lines=4 || true)"
+        [[ -n "$sz" ]] && "$0" size "$sz"
+        ;;
     esac
   else
     "$0" status
@@ -131,8 +136,11 @@ show_menu() {
 
 case "${1:-status}" in
   set)
-    m="${2:?Usage: obuntu-cursor set <auto|white|black|cobalt|ring>}"
-    [[ "$m" == "auto" || "$m" == "white" || "$m" == "black" || "$m" == "cobalt" || "$m" == "ring" ]] || { echo "Invalid cursor mode: $m" >&2; exit 1; }
+    m="${2:?Usage: obuntu-cursor set <auto|drop|drop-light|bibata-auto|white|black|cobalt>}"
+    case "$m" in
+      auto|drop|drop-light|bibata-auto|white|black|cobalt) ;;
+      *) echo "Invalid cursor mode: $m" >&2; exit 1 ;;
+    esac
     mkdir -p "$CFG_DIR"
     echo "$m" > "$MODE_FILE"
     apply_cursor
@@ -155,12 +163,12 @@ case "${1:-status}" in
   status)
     echo "Cursor Mode:   $(get_mode)"
     echo "Active Theme:  $(resolve_theme) ($(get_size)px)"
-    echo "Available:     Obuntu-Cursor-White, Obuntu-Cursor-Black, Obuntu-Cursor-Cobalt, Obuntu-Cursor-Ring"
+    echo "Available:     Obuntu-Cursor-Drop, Obuntu-Cursor-Drop-Light, Obuntu-Cursor-White, Obuntu-Cursor-Black, Obuntu-Cursor-Cobalt"
     ;;
   menu)
     show_menu
     ;;
   *)
-    echo "Usage: obuntu-cursor {menu|set <auto|white|black|cobalt>|size <20|24|28|32>|apply [dark|light]|status}"
+    echo "Usage: obuntu-cursor {menu|set <auto|drop|drop-light|bibata-auto|white|black|cobalt>|size <20|24|28|32>|apply [dark|light]|status}"
     ;;
 esac

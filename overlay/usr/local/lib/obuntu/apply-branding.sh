@@ -15,18 +15,18 @@ install -Dm0644 "$BRAND/obuntu-logo-128.png" /usr/share/icons/hicolor/128x128/ap
 install -Dm0644 "$BRAND/obuntu-logo-512.png" /usr/share/pixmaps/obuntu-logo.png
 gtk-update-icon-cache -q /usr/share/icons/hicolor 2>/dev/null || true
 
-# Build all 4 selectable Obuntu cursor themes (White, Black, Cobalt from Bibata + Custom Ring)
+# Build all 5 selectable Obuntu cursor themes (Drop Dark/Light default + Bibata White/Black/Cobalt)
 if [[ -f /usr/local/lib/obuntu/build-obuntu-cursor.py ]]; then
   PYTHONDONTWRITEBYTECODE=1 python3 /usr/local/lib/obuntu/build-obuntu-cursor.py \
     --src /usr/share/icons/Bibata-Modern-Classic \
     --out-base /usr/share/icons \
     --variant all
   mkdir -p /usr/share/icons/default
-  printf '[Icon Theme]\nName=Default\nComment=Obuntu Default Cursor Theme\nInherits=Obuntu-Cursor-White\n' > /usr/share/icons/default/index.theme
-  if [[ -f /usr/share/icons/Obuntu-Cursor-White/cursor.theme ]]; then
+  printf '[Icon Theme]\nName=Default\nComment=Obuntu Default Cursor Theme\nInherits=Obuntu-Cursor-Drop\n' > /usr/share/icons/default/index.theme
+  if [[ -f /usr/share/icons/Obuntu-Cursor-Drop/cursor.theme ]]; then
     update-alternatives --install /usr/share/icons/default/index.theme x-cursor-theme \
-      /usr/share/icons/Obuntu-Cursor-White/cursor.theme 200 >/dev/null 2>&1 || true
-    update-alternatives --set x-cursor-theme /usr/share/icons/Obuntu-Cursor-White/cursor.theme >/dev/null 2>&1 || true
+      /usr/share/icons/Obuntu-Cursor-Drop/cursor.theme 200 >/dev/null 2>&1 || true
+    update-alternatives --set x-cursor-theme /usr/share/icons/Obuntu-Cursor-Drop/cursor.theme >/dev/null 2>&1 || true
   fi
 fi
 

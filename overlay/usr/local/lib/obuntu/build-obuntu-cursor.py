@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Generate Obuntu's 4 selectable Xcursor themes (zero binary bloat in git, pure stdlib):
-  1. Obuntu-Cursor-White   : Bibata white body, deep obsidian outline, cobalt/lime accents
-  2. Obuntu-Cursor-Black   : Bibata jet-black body, crisp white outline, cobalt/lime accents
-  3. Obuntu-Cursor-Cobalt  : Bibata Obuntu cobalt (#2340e8) body, crisp white outline, lime accents
-  4. Obuntu-Cursor-Ring    : Full custom geometric hollow teardrop/ring cursor set (inspired by
-                             Hyprland's minimal reticle aesthetic, with crisp dark halo + cobalt/cyan
-                             ring + lime accent + animated spinner + all standard X11 cursor roles)
+Generate Obuntu's selectable Xcursor themes (zero binary bloat in git, pure Python stdlib + rsvg-convert):
+  1. Obuntu-Cursor-Drop        : Default (dark themes) — exact open-tip hollow mint-teal -> sky -> cobalt
+                                 droplet set (18 crisp SVG-rendered cursors at 24/32/48px + animated spinners)
+  2. Obuntu-Cursor-Drop-Light  : Default (light themes) — deep teal -> cobalt -> navy open-tip droplet set
+  3. Obuntu-Cursor-White       : Bibata crisp white body, dark obsidian outline, cobalt/lime accents
+  4. Obuntu-Cursor-Black       : Bibata jet-black body, crisp white outline, cobalt/lime accents
+  5. Obuntu-Cursor-Cobalt      : Bibata Obuntu cobalt (#2340e8) body, crisp white outline, lime accents
 """
 import argparse
 import math
@@ -14,19 +14,21 @@ import os
 import pathlib
 import shutil
 import struct
+import subprocess
+import tempfile
+import zlib
 
 XCUR_MAGIC = b"Xcur"
 IMAGE_TYPE = 0xFFFD0002
 
 OBUNTU_BLUE = (0x23, 0x40, 0xE8)
 OBUNTU_BLUE_DARK = (0x15, 0x26, 0x8F)
-OBUNTU_CYAN = (0x38, 0xBD, 0xF8)
 OBUNTU_LIME = (0xC8, 0xF5, 0x60)
 OBUNTU_WHITE = (0xF8, 0xFA, 0xFC)
 OBUNTU_BLACK = (0x0B, 0x0F, 0x17)
 OBUNTU_EDGE_DARK = (0x0D, 0x15, 0x2B)
 
-VARIANTS = {
+BIBATA_VARIANTS = {
     "white": {
         "name": "Obuntu-Cursor-White",
         "comment": "Crisp white Obuntu Bibata cursor with dark obsidian outline and cobalt/lime accents.",
@@ -51,6 +53,7 @@ VARIANTS = {
 }
 
 
+# ---------------- Bibata Xcursor recolouring ----------------
 def recolor_pixel(a: int, r: int, g: int, b: int, is_spinner: bool, spec: dict) -> tuple[int, int, int, int]:
     if a == 0:
         return 0, 0, 0, 0
@@ -111,7 +114,7 @@ def recolor_xcursor_bytes(data: bytes, name: str, spec: dict) -> bytes:
 
 
 def build_bibata_variant(src_dir: pathlib.Path, out_base: pathlib.Path, variant_key: str):
-    spec = VARIANTS[variant_key]
+    spec = BIBATA_VARIANTS[variant_key]
     src_cursors = src_dir / "cursors"
     if not src_cursors.is_dir():
         return
@@ -138,18 +141,76 @@ def build_bibata_variant(src_dir: pathlib.Path, out_base: pathlib.Path, variant_
     print(f"Built {spec['name']} ({nfiles} cursors, {nlinks} links)")
 
 
-# =====================================================================
-# Custom Procedural Geometric Hollow-Ring Cursor Set (Obuntu-Cursor-Ring)
-# Inspired by the sleek hollow teardrop/ring reticle seen in Hyprland
-# =====================================================================
+# ---------------- Pure-Python PNG -> Premultiplied BGRA Xcursor ----------------
+def decode_rgba_png_to_premul_bgra(png_bytes: bytes) -> tuple[int, int, bytes]:
+    """Decode standard 8-bit RGBA PNG (as output by rsvg-convert) to premultiplied BGRA for Xcursor."""
+    assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+    pos = 8
+    w = h = 0
+    idat = bytearray()
+    while pos < len(png_bytes):
+        length = struct.unpack_from(">I", png_bytes, pos)[0]
+        ctype = png_bytes[pos + 4 : pos + 8]
+        chunk = png_bytes[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if ctype == b"IHDR":
+            w, h, bit_depth, color_type = struct.unpack_from(">IIBB", chunk, 0)
+            assert bit_depth == 8 and color_type == 6, f"Unsupported PNG format: bd={bit_depth} ct={color_type}"
+        elif ctype == b"IDAT":
+            idat.extend(chunk)
+        elif ctype == b"IEND":
+            break
+
+    raw = zlib.decompress(bytes(idat))
+    stride = w * 4
+    recon = bytearray(h * stride)
+
+    def paeth(a, b, c):
+        p = a + b - c
+        pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+        return a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+
+    src_off = 0
+    for y in range(h):
+        ftype = raw[src_off]
+        src_off += 1
+        row_off = y * stride
+        prev_off = (y - 1) * stride
+        for x in range(stride):
+            v = raw[src_off + x]
+            a = recon[row_off + x - 4] if x >= 4 else 0
+            b = recon[prev_off + x] if y > 0 else 0
+            c = recon[prev_off + x - 4] if (y > 0 and x >= 4) else 0
+            if ftype == 1:
+                v = (v + a) & 0xFF
+            elif ftype == 2:
+                v = (v + b) & 0xFF
+            elif ftype == 3:
+                v = (v + ((a + b) >> 1)) & 0xFF
+            elif ftype == 4:
+                v = (v + paeth(a, b, c)) & 0xFF
+            recon[row_off + x] = v
+        src_off += stride
+
+    bgra = bytearray(w * h * 4)
+    for i in range(0, w * h * 4, 4):
+        r, g, b, a = recon[i], recon[i + 1], recon[i + 2], recon[i + 3]
+        if a == 255:
+            bgra[i], bgra[i + 1], bgra[i + 2], bgra[i + 3] = b, g, r, 255
+        elif a > 0:
+            af = a / 255.0
+            bgra[i] = min(a, int(round(b * af)))
+            bgra[i + 1] = min(a, int(round(g * af)))
+            bgra[i + 2] = min(a, int(round(r * af)))
+            bgra[i + 3] = a
+    return w, h, bytes(bgra)
+
+
 def write_xcursor_file(path: pathlib.Path, frames: list[tuple[int, int, int, int, int, bytes]]):
-    """Write an Xcursor file from frames: [(w, h, xhot, yhot, delay_ms, bgra_premul_bytes), ...]."""
     ntoc = len(frames)
     header_size = 16
-    toc_size = ntoc * 12
-    pos = header_size + toc_size
-    tocs = []
-    chunks = []
+    pos = header_size + ntoc * 12
+    tocs, chunks = [], []
     for w, h, xhot, yhot, delay, pixels in frames:
         tocs.append(struct.pack("<III", IMAGE_TYPE, w, pos))
         ch = struct.pack("<IIIIIIIII", 36, IMAGE_TYPE, w, 1, w, h, xhot, yhot, delay) + pixels
@@ -159,169 +220,170 @@ def write_xcursor_file(path: pathlib.Path, frames: list[tuple[int, int, int, int
     path.write_bytes(header + b"".join(tocs) + b"".join(chunks))
 
 
-def sdf_segment(px, py, ax, ay, bx, by):
-    vx, vy = bx - ax, by - ay
-    wx, wy = px - ax, py - ay
-    c1 = wx * vx + wy * vy
-    if c1 <= 0.0:
-        return math.hypot(px - ax, py - ay)
-    c2 = vx * vx + vy * vy
-    if c2 <= c1:
-        return math.hypot(px - bx, py - by)
-    t = c1 / c2
-    return math.hypot(px - (ax + t * vx), py - (ay + t * vy))
+# Exact open-tip tilted hollow droplet SVG path matching Hyprland screenshot (48x48 viewBox, tip ~13,9)
+DROPLET_PATH = (
+    "M 16.5 9.2 "
+    "C 24.5 13.5, 36.5 16.5, 37.5 27.0 "
+    "C 38.5 36.2, 31.5 42.5, 23.0 42.0 "
+    "C 14.2 41.5, 9.8 34.5, 11.2 24.5 "
+    "C 12.0 18.8, 12.6 15.0, 12.3 11.2"
+)
 
 
-def sdf_triangle(px, py, ax, ay, bx, by, cx, cy):
-    """Exact signed distance to a triangle (negative inside, positive outside)."""
-    e0x, e0y = bx - ax, by - ay
-    e1x, e1y = cx - bx, cy - by
-    e2x, e2y = ax - cx, ay - cy
-    d0 = sdf_segment(px, py, ax, ay, bx, by)
-    d1 = sdf_segment(px, py, bx, by, cx, cy)
-    d2 = sdf_segment(px, py, cx, cy, ax, ay)
-    d = min(d0, d1, d2)
-    s0 = e0x * (py - ay) - e0y * (px - ax)
-    s1 = e1x * (py - by) - e1y * (px - bx)
-    s2 = e2x * (py - cy) - e2y * (px - cx)
-    inside = (s0 >= 0 and s1 >= 0 and s2 >= 0) or (s0 <= 0 and s1 <= 0 and s2 <= 0)
-    return -d if inside else d
+def drop_svg(kind: str, palette: dict, angle: int = 0) -> tuple[str, tuple[float, float]]:
+    """Return (svg_string_48x48, (xhot_frac, yhot_frac)) for each desktop cursor role."""
+    defs = f"""<defs>
+      <linearGradient id="gMain" x1="85%" y1="5%" x2="15%" y2="95%">
+        <stop offset="0%" stop-color="{palette['c0']}"/>
+        <stop offset="52%" stop-color="{palette['c1']}"/>
+        <stop offset="100%" stop-color="{palette['c2']}"/>
+      </linearGradient>
+      <linearGradient id="gHand" x1="85%" y1="5%" x2="15%" y2="95%">
+        <stop offset="0%" stop-color="{palette['h0']}"/>
+        <stop offset="55%" stop-color="{palette['h1']}"/>
+        <stop offset="100%" stop-color="{palette['c2']}"/>
+      </linearGradient>
+      <linearGradient id="gRed" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#fb7185"/>
+        <stop offset="100%" stop-color="#e11d48"/>
+      </linearGradient>
+    </defs>"""
+
+    tip_hot = (13.0 / 48.0, 9.0 / 48.0)
+    mid_hot = (0.5, 0.5)
+
+    if kind == "left_ptr":
+        body = f'<path d="{DROPLET_PATH}" fill="none" stroke="url(#gMain)" stroke-width="3.6" stroke-linecap="round"/>'
+        hot = tip_hot
+    elif kind == "hand2":
+        body = (
+            f'<path d="{DROPLET_PATH}" fill="none" stroke="url(#gHand)" stroke-width="3.6" stroke-linecap="round"/>'
+            f'<circle cx="24" cy="29" r="3.0" fill="{palette["dot"]}"/>'
+        )
+        hot = tip_hot
+    elif kind == "grab":
+        body = '<circle cx="24" cy="24" r="11" fill="none" stroke="url(#gHand)" stroke-width="3.4"/>'
+        hot = mid_hot
+    elif kind == "grabbing":
+        body = (
+            '<circle cx="24" cy="24" r="9.5" fill="none" stroke="url(#gHand)" stroke-width="3.8"/>'
+            f'<circle cx="24" cy="24" r="3.2" fill="{palette["dot"]}"/>'
+        )
+        hot = mid_hot
+    elif kind == "xterm":
+        body = '<path d="M24 9 V39 M17 9 H31 M17 39 H31" fill="none" stroke="url(#gMain)" stroke-width="3.2" stroke-linecap="round"/>'
+        hot = mid_hot
+    elif kind == "vertical-text":
+        body = '<path d="M9 24 H39 M9 17 V31 M39 17 V31" fill="none" stroke="url(#gMain)" stroke-width="3.2" stroke-linecap="round"/>'
+        hot = mid_hot
+    elif kind == "watch":
+        body = (
+            f'<circle cx="24" cy="24" r="14" fill="none" stroke="{palette["track"]}" stroke-width="3.4"/>'
+            f'<g transform="rotate({angle} 24 24)">'
+            '<path d="M24 10 A14 14 0 1 1 11.5 30" fill="none" stroke="url(#gMain)" stroke-width="3.4" stroke-linecap="round"/>'
+            "</g>"
+        )
+        hot = mid_hot
+    elif kind == "left_ptr_watch":
+        body = (
+            f'<g transform="scale(0.76)"><path d="{DROPLET_PATH}" fill="none" stroke="url(#gMain)" stroke-width="3.8" stroke-linecap="round"/></g>'
+            f'<g transform="rotate({angle} 35 35)">'
+            '<path d="M35 28 A7 7 0 1 1 28 35" fill="none" stroke="url(#gHand)" stroke-width="2.9" stroke-linecap="round"/>'
+            "</g>"
+        )
+        hot = (10.0 / 48.0, 7.0 / 48.0)
+    elif kind == "move":
+        body = (
+            '<path d="M24 9 V39 M9 24 H39 M19 14 L24 9 L29 14 M19 34 L24 39 L29 34 M14 19 L9 24 L14 29 M34 19 L39 24 L34 29" '
+            'fill="none" stroke="url(#gMain)" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>'
+        )
+        hot = mid_hot
+    elif kind == "col-resize":
+        body = '<path d="M9 24 H39 M15 18 L9 24 L15 30 M33 18 L39 24 L33 30" fill="none" stroke="url(#gMain)" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"/>'
+        hot = mid_hot
+    elif kind == "row-resize":
+        body = '<path d="M24 9 V39 M18 15 L24 9 L30 15 M18 33 L24 39 L30 33" fill="none" stroke="url(#gMain)" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"/>'
+        hot = mid_hot
+    elif kind == "nwse-resize":
+        body = '<path d="M12 12 L36 36 M12 21 V12 H21 M36 27 V36 H27" fill="none" stroke="url(#gMain)" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"/>'
+        hot = mid_hot
+    elif kind == "nesw-resize":
+        body = '<path d="M36 12 L12 36 M27 12 H36 V21 M12 27 V36 H21" fill="none" stroke="url(#gMain)" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"/>'
+        hot = mid_hot
+    elif kind == "crosshair":
+        body = (
+            '<circle cx="24" cy="24" r="7" fill="none" stroke="url(#gMain)" stroke-width="2.7"/>'
+            '<path d="M24 8 V14 M24 34 V40 M8 24 H14 M34 24 H40" fill="none" stroke="url(#gMain)" stroke-width="2.7" stroke-linecap="round"/>'
+        )
+        hot = mid_hot
+    elif kind == "copy":
+        body = (
+            f'<g transform="scale(0.78)"><path d="{DROPLET_PATH}" fill="none" stroke="url(#gMain)" stroke-width="3.8" stroke-linecap="round"/></g>'
+            f'<path d="M34 28 V40 M28 34 H40" fill="none" stroke="{palette["plus"]}" stroke-width="3.2" stroke-linecap="round"/>'
+        )
+        hot = (10.0 / 48.0, 7.0 / 48.0)
+    elif kind == "not-allowed":
+        body = (
+            '<circle cx="24" cy="24" r="14" fill="none" stroke="url(#gRed)" stroke-width="3.4"/>'
+            '<path d="M14 14 L34 34" fill="none" stroke="url(#gRed)" stroke-width="3.4" stroke-linecap="round"/>'
+        )
+        hot = mid_hot
+    elif kind == "help":
+        body = (
+            f'<g transform="scale(0.76)"><path d="{DROPLET_PATH}" fill="none" stroke="url(#gMain)" stroke-width="3.8" stroke-linecap="round"/></g>'
+            f'<path d="M30 29 C30 26.5 36 26.5 36 29.5 C36 31.5 33 32 33 34" fill="none" stroke="{palette["dot"]}" stroke-width="2.8" stroke-linecap="round"/>'
+            f'<circle cx="33" cy="39" r="1.6" fill="{palette["dot"]}"/>'
+        )
+        hot = (10.0 / 48.0, 7.0 / 48.0)
+    elif kind == "zoom-in":
+        body = (
+            '<circle cx="21" cy="21" r="11" fill="none" stroke="url(#gMain)" stroke-width="3.1"/>'
+            '<path d="M29 29 L38 38" fill="none" stroke="url(#gMain)" stroke-width="3.4" stroke-linecap="round"/>'
+            f'<path d="M21 16 V26 M16 21 H26" fill="none" stroke="{palette["plus"]}" stroke-width="2.6" stroke-linecap="round"/>'
+        )
+        hot = (21.0 / 48.0, 21.0 / 48.0)
+    elif kind == "zoom-out":
+        body = (
+            '<circle cx="21" cy="21" r="11" fill="none" stroke="url(#gMain)" stroke-width="3.1"/>'
+            '<path d="M29 29 L38 38" fill="none" stroke="url(#gMain)" stroke-width="3.4" stroke-linecap="round"/>'
+            f'<path d="M16 21 H26" fill="none" stroke="{palette["plus"]}" stroke-width="2.6" stroke-linecap="round"/>'
+        )
+        hot = (21.0 / 48.0, 21.0 / 48.0)
+    elif kind == "context-menu":
+        body = (
+            f'<g transform="scale(0.76)"><path d="{DROPLET_PATH}" fill="none" stroke="url(#gMain)" stroke-width="3.8" stroke-linecap="round"/></g>'
+            f'<path d="M29 29 H39 M29 34 H39 M29 39 H36" fill="none" stroke="{palette["dot"]}" stroke-width="2.5" stroke-linecap="round"/>'
+        )
+        hot = (10.0 / 48.0, 7.0 / 48.0)
+    else:
+        body = f'<path d="{DROPLET_PATH}" fill="none" stroke="url(#gMain)" stroke-width="3.6" stroke-linecap="round"/>'
+        hot = tip_hot
+
+    svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">{defs}{body}</svg>'
+    return svg, hot
 
 
-def sdf_teardrop(nx, ny):
-    """Seamless hollow teardrop pointing sharply to top-left (0.14, 0.14) with round body."""
-    cx, cy, r = 0.50, 0.50, 0.26
-    tx, ty = 0.14, 0.14
-    dc = math.hypot(nx - cx, ny - cy) - r
-    # Exact tangent points from (tx, ty) to circle (cx, cy, r)
-    dx, dy = tx - cx, ty - cy
-    L = math.hypot(dx, dy)
-    ux, uy = dx / L, dy / L
-    px, py = -uy, ux
-    cos_a = r / L
-    sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
-    t1x, t1y = cx + r * (cos_a * ux + sin_a * px), cy + r * (cos_a * uy + sin_a * py)
-    t2x, t2y = cx + r * (cos_a * ux - sin_a * px), cy + r * (cos_a * uy - sin_a * py)
-    dt = sdf_triangle(nx, ny, tx, ty, t1x, t1y, t2x, t2y)
-    return min(dc, dt)
+def render_svg_to_bgra(svg_text: str, size: int, tmp_dir: pathlib.Path) -> tuple[int, int, bytes]:
+    svg_p = tmp_dir / "c.svg"
+    png_p = tmp_dir / "c.png"
+    svg_p.write_text(svg_text)
+    subprocess.run(["rsvg-convert", "-w", str(size), "-h", str(size), str(svg_p), "-o", str(png_p)], check=True)
+    return decode_rgba_png_to_premul_bgra(png_p.read_bytes())
 
 
-def render_ring_cursor(kind: str, size: int, phase: float = 0.0) -> tuple[int, int, int, int, bytes]:
-    buf = bytearray(size * size * 4)
-    # Default hotspots
-    xhot, yhot = size // 2, size // 2
-    if kind in ("left_ptr", "copy", "hand2"):
-        xhot = max(1, int(round(size * 0.14)))
-        yhot = max(1, int(round(size * 0.14)))
+def build_drop_theme(out_base: pathlib.Path, light_mode: bool = False):
+    if not shutil.which("rsvg-convert"):
+        print("Skipping Obuntu-Cursor-Drop (rsvg-convert not installed)")
+        return
 
-    stroke = max(1.6, size * 0.085)
-    halo = stroke + max(1.1, size * 0.055)
+    theme_name = "Obuntu-Cursor-Drop-Light" if light_mode else "Obuntu-Cursor-Drop"
+    palette = (
+        {"c0": "#008f8c", "c1": "#0066cc", "c2": "#1e3a8a", "h0": "#008f8c", "h1": "#16a34a", "dot": "#008f8c", "plus": "#16a34a", "track": "#cbd5e1"}
+        if light_mode else
+        {"c0": "#00f0c8", "c1": "#00b4ff", "c2": "#1d4ed8", "h0": "#c8f560", "h1": "#00e5b8", "dot": "#c8f560", "plus": "#c8f560", "track": "#1e293b"}
+    )
 
-    for y in range(size):
-        ny = (y + 0.5) / size
-        for x in range(size):
-            nx = (x + 0.5) / size
-            d_ring = 999.0
-            accent_hit = 0.0
-            primary_col = OBUNTU_CYAN
-
-            if kind == "left_ptr":
-                d_ring = abs(sdf_teardrop(nx, ny)) * size
-                # Subtle lime pinpoint near top-left tip inside ring
-                d_dot = math.hypot((nx - 0.50) * size, (ny - 0.50) * size) - max(1.2, size * 0.045)
-                if d_dot < 1.0:
-                    accent_hit = max(0.0, min(1.0, 0.5 - d_dot))
-            elif kind == "hand2":
-                d_ring = abs(sdf_teardrop(nx, ny)) * size
-                primary_col = OBUNTU_LIME
-                d_dot = math.hypot((nx - 0.50) * size, (ny - 0.50) * size) - max(1.8, size * 0.075)
-                if d_dot < 1.0:
-                    accent_hit = max(0.0, min(1.0, 0.5 - d_dot))
-            elif kind == "xterm":
-                d_v = sdf_segment(nx, ny, 0.5, 0.18, 0.5, 0.82) * size
-                d_t = sdf_segment(nx, ny, 0.36, 0.18, 0.64, 0.18) * size
-                d_b = sdf_segment(nx, ny, 0.36, 0.82, 0.64, 0.82) * size
-                d_ring = min(d_v, d_t, d_b)
-                primary_col = OBUNTU_WHITE
-            elif kind == "crosshair":
-                d_h = sdf_segment(nx, ny, 0.18, 0.5, 0.82, 0.5) * size
-                d_v = sdf_segment(nx, ny, 0.5, 0.18, 0.5, 0.82) * size
-                d_c = abs(math.hypot(nx - 0.5, ny - 0.5) - 0.16) * size
-                d_ring = min(d_h, d_v, d_c)
-            elif kind in ("col-resize", "row-resize", "nwse-resize", "nesw-resize"):
-                if kind == "col-resize":
-                    a, b = (0.18, 0.5), (0.82, 0.5)
-                elif kind == "row-resize":
-                    a, b = (0.5, 0.18), (0.5, 0.82)
-                elif kind == "nwse-resize":
-                    a, b = (0.22, 0.22), (0.78, 0.78)
-                else:
-                    a, b = (0.78, 0.22), (0.22, 0.78)
-                d_ring = sdf_segment(nx, ny, a[0], a[1], b[0], b[1]) * size
-                d_ends = min(math.hypot(nx - a[0], ny - a[1]), math.hypot(nx - b[0], ny - b[1])) * size - max(1.8, size * 0.07)
-                if d_ends < 1.0:
-                    accent_hit = max(0.0, min(1.0, 0.5 - d_ends))
-            elif kind == "move":
-                d_h = sdf_segment(nx, ny, 0.2, 0.5, 0.8, 0.5) * size
-                d_v = sdf_segment(nx, ny, 0.5, 0.2, 0.5, 0.8) * size
-                d_ring = min(d_h, d_v)
-                d_dot = math.hypot((nx - 0.5) * size, (ny - 0.5) * size) - max(2.0, size * 0.08)
-                if d_dot < 1.0:
-                    accent_hit = max(0.0, min(1.0, 0.5 - d_dot))
-            elif kind == "not-allowed":
-                d_c = abs(math.hypot(nx - 0.5, ny - 0.5) - 0.28) * size
-                d_s = sdf_segment(nx, ny, 0.30, 0.30, 0.70, 0.70) * size
-                d_ring = min(d_c, d_s)
-                primary_col = (0xF4, 0x3F, 0x5E)
-            elif kind == "watch":
-                ang = math.atan2(ny - 0.5, nx - 0.5)
-                diff = (ang - phase) % (2.0 * math.pi)
-                d_c = abs(math.hypot(nx - 0.5, ny - 0.5) - 0.28) * size
-                d_ring = d_c
-                primary_col = OBUNTU_LIME if diff < math.pi * 0.85 else OBUNTU_BLUE
-            elif kind == "copy":
-                d_ring = abs(sdf_teardrop(nx, ny)) * size
-                d_p = min(
-                    sdf_segment(nx, ny, 0.64, 0.72, 0.84, 0.72) * size,
-                    sdf_segment(nx, ny, 0.74, 0.62, 0.74, 0.82) * size,
-                )
-                if d_p < stroke:
-                    accent_hit = max(0.0, min(1.0, (stroke - d_p) + 0.5))
-
-            # Composite dark readability halo + bright geometric stroke + optional lime core
-            a_halo = max(0.0, min(1.0, (halo - d_ring) * 1.1))
-            a_main = max(0.0, min(1.0, (stroke - d_ring) * 1.1))
-
-            # Blend layers (straight -> premultiplied)
-            out_a = max(a_halo * 0.85, a_main, accent_hit)
-            if out_a <= 0.002:
-                continue
-
-            # Start with dark obsidian halo for light-background contrast
-            rr, gg, bb = OBUNTU_EDGE_DARK
-            if a_main > 0.0:
-                rr = rr * (1.0 - a_main) + primary_col[0] * a_main
-                gg = gg * (1.0 - a_main) + primary_col[1] * a_main
-                bb = bb * (1.0 - a_main) + primary_col[2] * a_main
-            if accent_hit > 0.0:
-                ac = OBUNTU_LIME if kind != "hand2" else OBUNTU_CYAN
-                rr = rr * (1.0 - accent_hit) + ac[0] * accent_hit
-                gg = gg * (1.0 - accent_hit) + ac[1] * accent_hit
-                bb = bb * (1.0 - accent_hit) + ac[2] * accent_hit
-
-            ai = min(255, max(0, int(round(out_a * 255))))
-            af = ai / 255.0
-            o = (y * size + x) * 4
-            buf[o] = min(ai, int(round(bb * af)))
-            buf[o + 1] = min(ai, int(round(gg * af)))
-            buf[o + 2] = min(ai, int(round(rr * af)))
-            buf[o + 3] = ai
-
-    return size, size, xhot, yhot, bytes(buf)
-
-
-def build_ring_theme(out_base: pathlib.Path):
-    dst_dir = out_base / "Obuntu-Cursor-Ring"
+    dst_dir = out_base / theme_name
     dst_cursors = dst_dir / "cursors"
     if dst_dir.exists() or dst_dir.is_symlink():
         dst_dir.unlink() if dst_dir.is_symlink() else shutil.rmtree(dst_dir)
@@ -329,65 +391,75 @@ def build_ring_theme(out_base: pathlib.Path):
 
     sizes = (24, 32, 48)
     static_kinds = [
-        "left_ptr", "hand2", "xterm", "crosshair", "move",
-        "col-resize", "row-resize", "nwse-resize", "nesw-resize",
-        "not-allowed", "copy",
+        "left_ptr", "hand2", "grab", "grabbing", "xterm", "vertical-text",
+        "move", "col-resize", "row-resize", "nwse-resize", "nesw-resize",
+        "crosshair", "copy", "not-allowed", "help", "zoom-in", "zoom-out", "context-menu",
     ]
-    for kind in static_kinds:
-        frames = []
-        for sz in sizes:
-            w, h, xh, yh, pix = render_ring_cursor(kind, sz)
-            frames.append((w, h, xh, yh, 50, pix))
-        write_xcursor_file(dst_cursors / kind, frames)
+    anim_kinds = ["watch", "left_ptr_watch"]
 
-    # Animated 8-frame watch / wait spinner
-    watch_frames = []
-    for sz in sizes:
-        for step in range(8):
-            w, h, xh, yh, pix = render_ring_cursor("watch", sz, phase=step * (2.0 * math.pi / 8.0))
-            watch_frames.append((w, h, xh, yh, 85, pix))
-    write_xcursor_file(dst_cursors / "watch", watch_frames)
+    with tempfile.TemporaryDirectory(prefix="obuntu-drop-") as td:
+        tmp = pathlib.Path(td)
+        for kind in static_kinds:
+            svg_txt, (xhf, yhf) = drop_svg(kind, palette)
+            frames = []
+            for sz in sizes:
+                w, h, bgra = render_svg_to_bgra(svg_txt, sz, tmp)
+                frames.append((w, h, max(1, int(round(sz * xhf))), max(1, int(round(sz * yhf))), 50, bgra))
+            write_xcursor_file(dst_cursors / kind, frames)
 
-    # Standard X11 / Wayland / CSS cursor aliases
+        for kind in anim_kinds:
+            frames = []
+            for sz in sizes:
+                for step in range(8):
+                    svg_txt, (xhf, yhf) = drop_svg(kind, palette, angle=step * 45)
+                    w, h, bgra = render_svg_to_bgra(svg_txt, sz, tmp)
+                    frames.append((w, h, max(1, int(round(sz * xhf))), max(1, int(round(sz * yhf))), 80, bgra))
+            write_xcursor_file(dst_cursors / kind, frames)
+
+    # Full X11 / Wayland / CSS / GTK / Qt / XWayland cursor aliases so nothing ever falls back
     aliases = {
-        "default": "left_ptr", "arrow": "left_ptr", "top_left_arrow": "left_ptr",
-        "pointer": "hand2", "pointing_hand": "hand2", "hand1": "hand2", "grab": "hand2", "grabbing": "hand2",
+        "default": "left_ptr", "arrow": "left_ptr", "top_left_arrow": "left_ptr", "left_arrow": "left_ptr",
+        "pointer": "hand2", "pointing_hand": "hand2", "hand1": "hand2", "e29285e634086352946a0e7090d73106": "hand2", "9d800788f1b08800ae810202380a0822": "hand2",
+        "openhand": "grab", "closedhand": "grabbing", "dnd-move": "grabbing", "dnd-none": "grabbing",
         "text": "xterm", "ibeam": "xterm",
-        "wait": "watch", "progress": "watch", "left_ptr_watch": "watch",
+        "wait": "watch", "0426c94ea35c87780ff01dc239897213": "watch",
+        "progress": "left_ptr_watch", "half-busy": "left_ptr_watch", "08e8e1c95fe2fc01f976f1e063a24ccd": "left_ptr_watch", "3ecb610c1bf2410f44200f48c40d3599": "left_ptr_watch",
         "all-scroll": "move", "fleur": "move", "size_all": "move",
-        "ew-resize": "col-resize", "sb_h_double_arrow": "col-resize", "w-resize": "col-resize", "e-resize": "col-resize", "size_hor": "col-resize",
-        "ns-resize": "row-resize", "sb_v_double_arrow": "row-resize", "n-resize": "row-resize", "s-resize": "row-resize", "size_ver": "row-resize",
-        "nw-resize": "nwse-resize", "se-resize": "nwse-resize", "size_fdiag": "nwse-resize",
-        "ne-resize": "nesw-resize", "sw-resize": "nesw-resize", "size_bdiag": "nesw-resize",
-        "no-drop": "not-allowed", "crossed_circle": "not-allowed", "forbidden": "not-allowed",
-        "plus": "copy", "dnd-copy": "copy", "alias": "copy", "link": "copy",
+        "ew-resize": "col-resize", "sb_h_double_arrow": "col-resize", "w-resize": "col-resize", "e-resize": "col-resize", "size_hor": "col-resize", "h_double_arrow": "col-resize", "split_h": "col-resize",
+        "ns-resize": "row-resize", "sb_v_double_arrow": "row-resize", "n-resize": "row-resize", "s-resize": "row-resize", "size_ver": "row-resize", "v_double_arrow": "row-resize", "split_v": "row-resize",
+        "nw-resize": "nwse-resize", "se-resize": "nwse-resize", "size_fdiag": "nwse-resize", "top_left_corner": "nwse-resize", "bottom_right_corner": "nwse-resize",
+        "ne-resize": "nesw-resize", "sw-resize": "nesw-resize", "size_bdiag": "nesw-resize", "top_right_corner": "nesw-resize", "bottom_left_corner": "nesw-resize",
+        "no-drop": "not-allowed", "crossed_circle": "not-allowed", "forbidden": "not-allowed", "circle": "not-allowed", "03b6e0fcb3499374a867c041f52298f0": "not-allowed",
+        "plus": "copy", "dnd-copy": "copy", "alias": "copy", "link": "copy", "dnd-link": "copy", "1081e37283d90000800003c07f3ef6bf": "copy",
         "cross": "crosshair", "tcross": "crosshair", "cell": "crosshair",
+        "question_arrow": "help", "whats_this": "help", "d9ce0ab605698f320427677b458ad60b": "help",
     }
     for link_name, target in aliases.items():
         os.symlink(target, dst_cursors / link_name)
 
     (dst_dir / "index.theme").write_text(
-        '[Icon Theme]\nName=Obuntu-Cursor-Ring\nComment=Custom Obuntu hollow geometric ring cursor set.\nInherits="hicolor"\n'
+        f'[Icon Theme]\nName={theme_name}\nComment=Obuntu open-tip teal-to-cobalt hollow droplet cursor set.\nInherits="hicolor"\n'
     )
-    (dst_dir / "cursor.theme").write_text('[Icon Theme]\nInherits="Obuntu-Cursor-Ring"\n')
-    print(f"Built Obuntu-Cursor-Ring ({len(static_kinds) + 1} custom cursors, {len(aliases)} aliases)")
+    (dst_dir / "cursor.theme").write_text(f'[Icon Theme]\nInherits="{theme_name}"\n')
+    print(f"Built {theme_name} ({len(static_kinds) + len(anim_kinds)} cursors, {len(aliases)} aliases)")
 
 
 def main():
-    p = argparse.ArgumentParser(description="Build Obuntu White, Black, Cobalt & Ring cursor themes")
+    p = argparse.ArgumentParser(description="Build Obuntu Drop (Dark/Light), White, Black & Cobalt cursor themes")
     p.add_argument("--src", default="/usr/share/icons/Bibata-Modern-Classic")
     p.add_argument("--out-base", default="/usr/share/icons")
-    p.add_argument("--variant", choices=["all", "white", "black", "cobalt", "ring"], default="all")
+    p.add_argument("--variant", choices=["all", "drop", "white", "black", "cobalt"], default="all")
     args = p.parse_args()
 
     src = pathlib.Path(args.src)
     out_base = pathlib.Path(args.out_base)
+    if args.variant in ("all", "drop"):
+        build_drop_theme(out_base, light_mode=False)
+        build_drop_theme(out_base, light_mode=True)
     if args.variant in ("all", "white", "black", "cobalt"):
         keys = ["white", "black", "cobalt"] if args.variant == "all" else [args.variant]
         for k in keys:
             build_bibata_variant(src, out_base, k)
-    if args.variant in ("all", "ring"):
-        build_ring_theme(out_base)
 
 
 if __name__ == "__main__":

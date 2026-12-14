@@ -20,7 +20,7 @@
       "parent": "root",
       "items": [
         {"id": "theme",       "icon": "󰏘", "label": "Theme (16 Themes)",   "action": "obuntu-menu themes"},
-        {"id": "cursor",      "icon": "󰇀", "label": "Cursor (Auto / White / Black / Cobalt / Ring)", "action": "obuntu-cursor menu"},
+        {"id": "cursor",      "icon": "󰇀", "label": "Cursor (Droplet / White / Black / Cobalt)", "action": "obuntu-cursor menu"},
         {"id": "dock",        "icon": "󰘔", "label": "Dock Toggle",         "action": "obuntu-toggle dock"},
         {"id": "theme_cycle", "icon": "󰑓", "label": "Cycle Next Theme",    "action": "obuntu-theme-set --cycle"},
         {"id": "theme_back",  "icon": "󰕌", "label": "Rollback Theme",      "action": "obuntu-theme-set --rollback"},
