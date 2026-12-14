@@ -36,7 +36,7 @@ Checksums & signing: [SHA256SUMS-try-apps](https://github.com/Jordan-Hall/obuntu
 - **Normal Ubuntu apps stay:** `snapd`, Flatpak, CUPS, ModemManager, Brave, Foot, Ghostty and official Ubuntu hardware/NVIDIA drivers stay working.
 
 ### 2. Genuine Ubuntu base, zero telemetry & zero-RAM CVE scanning
-- **Untouched Ubuntu 26.04 LTS:** Canonical packages and untouched `/etc/os-release` (supported to 2031) so vulnerability scanners match standard Ubuntu with no exceptions. Updates pull from `resolute-security` every 4 hours plus `fwupd`. Only extra packages in the GPG-signed APT repo: `quickshell` and `waypilot-core` (zero-`unsafe` Rust Wayland helper) — zero `obuntu-*` packages in `dpkg`.
+- **Untouched Ubuntu 26.04 LTS + GPG-signed `obuntu-*` APT packages:** Zero modified Ubuntu base packages and untouched `/etc/os-release` (supported to 2031) so vulnerability scanners match standard Ubuntu with no exceptions. Updates pull from `resolute-security` every 4 hours plus `fwupd`. Obuntu itself is maintained and upgraded cleanly via standard `sudo apt update && sudo apt upgrade` through 7 GPG-signed multi-arch APT packages: `obuntu-core`, `obuntu-desktop`, `obuntu-security`, `obuntu-ai`, `obuntu-workstation` (meta-package; WSL2 installs `obuntu-core obuntu-security obuntu-ai`), `quickshell` and `waypilot-core`.
 - **Zero-telemetry baseline (`obuntu-privacy`):** Removes and APT-pins out `apport`, `whoopsie`, `ubuntu-report`, `popularity-contest` and `kerneloops`, disables connectivity probes, applies managed privacy policies to 6 browsers (keeping Safe Browsing on), and sets 17 CLI/SDK opt-outs.
 - **Trivy + live Canonical USN & CISA KEV (`obuntu-trivy`):** Cross-checks installed packages against Trivy, live Ubuntu Security Notices and CISA KEV at 0 MB idle RAM, opens a local HTML dashboard, and can autopatch fixable Critical/High CVEs after taking a Btrfs pre-snapshot (`on-demand`, `boot`, `daily`, `watch`, `always`).
 - **Locked down out of the box:** Canonical-signed UEFI Secure Boot, LUKS2 full-disk encryption (optional TPM 2.0 unlock), `ufw`, AppArmor, `auditd`, `fail2ban`, pinned 40-char GPG repo fingerprints over TLS 1.2+, RAM-only clipboard with local secret/UK-PII redaction (`Super+Ctrl+Shift+V`), and `obuntu-diag`.
@@ -88,7 +88,7 @@ Download a single-file ISO from [the download page](https://jordan-hall.github.i
 
 ### Convert an existing Ubuntu 26.04 machine
 
-Keep your files, browsers, snaps and Ubuntu identity. Interactive picker by default, or pass `--defaults` for unattended setup:
+Adds Obuntu's GPG-signed APT repo and installs `obuntu-workstation` (`obuntu-core`, `obuntu-desktop`, `obuntu-security`, `obuntu-ai`, `quickshell`, `waypilot-core`) so `sudo apt upgrade` keeps Obuntu updated cleanly. Your files, browsers, snaps and Ubuntu identity stay intact — interactive picker by default, or pass `--defaults` for unattended setup:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/obuntu-customize.sh | sudo bash

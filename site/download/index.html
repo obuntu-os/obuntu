@@ -116,7 +116,7 @@
       <li id="convert-row">
         <div>
           <h3>Convert an existing Ubuntu 26.04 install</h3>
-          <p>Keep your files, browsers, snaps and Ubuntu identity. The interactive picker lets you toggle each part, or pass <code>--defaults</code> for unattended setup.</p>
+          <p>Adds Obuntu's GPG-signed APT repo and installs <code>obuntu-workstation</code> (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>quickshell</code> and <code>waypilot-core</code>) so <code>sudo apt upgrade</code> keeps everything current. Keep your files, browsers, snaps and Ubuntu identity — toggle each part interactively or pass <code>--defaults</code>.</p>
           <div class="term"><pre id="convert">curl -fsSL https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/obuntu-customize.sh | sudo bash</pre><button class="copy" type="button" data-copy="convert">Copy</button></div>
         </div>
       </li>
@@ -152,7 +152,7 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
     </details>
     <details>
       <summary>Is Obuntu a separate Linux distro?</summary>
-      <p>No. It is genuine Ubuntu 26.04 LTS with Obuntu's desktop, AI tooling, privacy defaults and hardening under <code>/usr/local/bin</code>, <code>/usr/share/obuntu</code> and <code>/etc/obuntu</code>. Ubuntu support, vulnerability scanner signatures and docs all still apply.</p>
+      <p>No. It is genuine Ubuntu 26.04 LTS with zero modified Ubuntu base packages. Obuntu ships cleanly as 7 GPG-signed APT packages (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>obuntu-workstation</code>, <code>quickshell</code> and <code>waypilot-core</code>), so <code>sudo apt upgrade</code> updates both Ubuntu and Obuntu while Ubuntu support, scanner signatures and docs all still apply.</p>
     </details>
     <details>
       <summary>Do snaps, AppImages, printers and normal GUI apps still work?</summary>

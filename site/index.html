@@ -171,7 +171,7 @@
           <article class="cell hi">
             <span class="cell-k">ZERO-TELEMETRY &amp; LIVE CVE SCANNING</span>
             <h3>Locked down on boot one. Verifiable in plain commands.</h3>
-            <p>Official Ubuntu packages and untouched <code>/etc/os-release</code> mean security scanners match straight to Canonical Security Notices. Updates pull from <code>resolute-security</code> every 4 hours, with LUKS2 encryption and Canonical-signed UEFI Secure Boot.</p>
+            <p>Zero modified Ubuntu base packages and untouched <code>/etc/os-release</code> mean security scanners match straight to Canonical Security Notices. Obuntu itself ships as 7 GPG-signed APT packages (<code>obuntu-workstation</code>, <code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>quickshell</code> and <code>waypilot-core</code>), updated via standard <code>sudo apt upgrade</code> alongside 4-hour <code>resolute-security</code> patches.</p>
             <ul class="specs">
               <li><strong><code>obuntu-privacy</code></strong><span>Strips &amp; APT-pins OS telemetry, enforces browser privacy policies, sets 17 SDK opt-outs.</span></li>
               <li><strong><code>obuntu-trivy</code></strong><span>Trivy + live Canonical USN &amp; CISA KEV feeds, local HTML dashboard, Btrfs-backed autopatch.</span></li>
@@ -318,7 +318,7 @@
       <table class="cmp">
         <thead><tr><th scope="col"><span class="vh">Feature</span></th><th scope="col" class="us">Obuntu</th><th scope="col">Stock Ubuntu 26.04</th><th scope="col">DIY Arch + Hyprland</th></tr></thead>
         <tbody>
-          <tr><th scope="row">OS base &amp; scanners</th><td class="us">Untouched Ubuntu 26.04 LTS (to 2031)</td><td>Ubuntu 26.04 LTS</td><td>Rolling, manual exceptions</td></tr>
+          <tr><th scope="row">OS base &amp; packages</th><td class="us">Untouched Ubuntu 26.04 LTS + 7 signed <code>obuntu-*</code> APT packages</td><td>Ubuntu 26.04 LTS</td><td>Rolling, manual exceptions</td></tr>
           <tr><th scope="row">Desktop</th><td class="us">Hyprland + 36px dock + 16 live themes</td><td>Stock GNOME</td><td>Build &amp; maintain yourself</td></tr>
           <tr><th scope="row">OS rollback</th><td class="us">Bootable Btrfs Snapper in GRUB</td><td>Not configured</td><td>Hand-rolled</td></tr>
           <tr><th scope="row">AI Hub &amp; computer control</th><td class="us">23 providers, Wayland control, CDP, macros &amp; voice (0 MB idle)</td><td>Not included</td><td>DIY setup</td></tr>
