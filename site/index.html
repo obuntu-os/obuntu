@@ -43,7 +43,7 @@
       <a class="btn" id="dl-hero" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-26.04.1-amd64.iso" download>Download for PC <span class="sz">1.9&nbsp;GB</span></a>
       <a class="btn btn-ghost" href="try/?boot=1">Try now in browser</a>
     </div>
-    <p class="hero-sublinks">Direct ISO download · <a href="download/">PC, Apple silicon Mac, ARM &amp; convert Ubuntu</a> · <a href="#try">Boot desktop below</a></p>
+    <p class="hero-sublinks">Direct ISO download · <a href="download/#try-native">Native Try apps (Mac / Win / Linux)</a> · <a href="download/">All ISOs &amp; convert Ubuntu</a> · <a href="#try">Preview below</a></p>
 
     <figure class="showcase" style="margin:0">
       <div class="shot-wrap">
@@ -95,14 +95,35 @@
         <div class="desk-cover" id="desk-cover">
           <div class="desk-cover-in">
             <h3>Boot the real Obuntu desktop right here</h3>
-            <p>Runs entirely on your own machine. Nothing you type leaves this tab, and closing it wipes the session.</p>
+            <p>Instant zero-download preview running locally in your tab. Nothing you type leaves this tab, and closing it wipes the session.</p>
             <div class="desk-cover-btns">
-              <button class="btn" type="button" id="boot-inline-desk">Try now — boot full desktop</button>
+              <button class="btn" type="button" id="boot-inline-desk">Try now — boot in browser</button>
               <a class="btn btn-ghost" href="try/?boot=1">Open full screen →</a>
             </div>
           </div>
         </div>
       </div>
+    </div>
+
+    <div class="grid-3" style="margin-top:20px">
+      <article class="card">
+        <span class="card-k">FULL-SPEED · MACOS (APPLE SILICON)</span>
+        <h3>Try Obuntu for Mac (<code>109&nbsp;KB</code>)</h3>
+        <p>10–20× faster than WebAssembly. Native Swift + Apple <code>Virtualization.framework</code> app with Retina VirtIO GPU, audio, shared folder and real <kbd>Super</kbd> key capture — no UTM or QEMU needed.</p>
+        <a class="card-link" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg" download>Download Try-Obuntu-macOS-arm64.dmg →</a>
+      </article>
+      <article class="card">
+        <span class="card-k">FULL-SPEED · WINDOWS 10/11 (X64)</span>
+        <h3>Try Obuntu for Windows (<code>20&nbsp;KB</code>)</h3>
+        <p>Tiny native dark runner using built-in .NET 4.8 and WHPX hardware virtualisation. Auto-installs QEMU via <code>winget</code> if needed, verifies the ISO and boots straight to the desktop.</p>
+        <a class="card-link" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe" download>Download .exe</a> · <a class="card-link" href="download/#try-native">PowerShell 1-liner →</a>
+      </article>
+      <article class="card">
+        <span class="card-k">FULL-SPEED · LINUX (KVM)</span>
+        <h3>Try Obuntu on Linux (<code>4&nbsp;KB</code>)</h3>
+        <p>One command boots a hardware-accelerated KVM + VirGL 3D VM with OVMF UEFI, PipeWire audio and SHA-256 ISO verification on x64 or ARM64.</p>
+        <a class="card-link" href="download/#try-native">Copy KVM command &amp; checksums →</a>
+      </article>
     </div>
   </section>
 

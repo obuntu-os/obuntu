@@ -10,7 +10,7 @@ Obuntu is a ready-to-run Ubuntu 26.04 LTS workstation, not a separate distro and
 
 <img src="site/img/obuntu-desktop.png" alt="Obuntu desktop running Hyprland, Quickshell top bar, bottom dock, Thunar file manager, Foot terminal and welcome notification" width="100%">
 
-**[Try the full desktop in your browser](https://jordan-hall.github.io/obuntu/try/?boot=1)** · **[Direct ISO downloads](https://jordan-hall.github.io/obuntu/download/)** · [Website](https://jordan-hall.github.io/obuntu/) · [Security](https://jordan-hall.github.io/obuntu/security/)
+**[Try in your browser](https://jordan-hall.github.io/obuntu/try/?boot=1)** · **[Full-speed Try apps (Mac / Win / Linux)](#try-before-you-install)** · **[Direct ISO downloads](https://jordan-hall.github.io/obuntu/download/)** · [Website](https://jordan-hall.github.io/obuntu/) · [Security](https://jordan-hall.github.io/obuntu/security/)
 
 ---
 
@@ -91,6 +91,17 @@ fip devbox 5432 8080                                  # forward remote ports to 
 Services bind to `127.0.0.1`, run unprivileged with capabilities dropped, and use rootless Podman for databases.
 
 ## Get started
+
+### Try before you install
+
+- **Instant zero-download preview:** [Boot the full desktop in your browser](https://jordan-hall.github.io/obuntu/try/?boot=1) (WebAssembly Linux kernel, runs locally in your tab).
+- **Full-speed native Try Obuntu runners (10–20× faster):** hardware-accelerated VM launchers with real `Super` key capture, audio and shared folders. Each runner downloads and SHA-256 verifies the official Obuntu ISO onto a thin 32 GB sparse disk automatically ([SHA256SUMS-try-apps](https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS-try-apps)):
+
+| Platform | Runner | Details |
+|---|---|---|
+| **macOS (Apple Silicon M1–M5, macOS 14+)** | [Try-Obuntu-macOS-arm64.dmg](https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg) (`109 KB`) | Native Swift + Apple `Virtualization.framework` (no Homebrew, UTM or QEMU needed). Retina VirtIO GPU, audio, SPICE clipboard, `~/ObuntuShared` and full `Super`/Command capture. First launch: right-click → Open (or `xattr -cr "/Applications/Try Obuntu.app"`). |
+| **Windows 10/11 (x64)** | [Try-Obuntu-Windows-x64.exe](https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe) (`20 KB`) or `irm https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.ps1 \| iex` | Built-in .NET 4.8 dark WinForms app (zero runtime downloads). Auto-installs QEMU via `winget` if absent and boots with WHPX hardware virtualisation and UEFI. |
+| **Linux (x64 / ARM64)** | `curl -fsSL https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.sh \| bash` (`4 KB`) | Native KVM + QEMU hardware VM with VirGL 3D GPU (`virtio-vga-gl`), OVMF UEFI, PipeWire audio and SHA-256 verification. |
 
 ### Fresh install (direct ISO download)
 

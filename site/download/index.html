@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Download &amp; Install — Obuntu</title>
-<meta name="description" content="Direct ISO downloads for Obuntu 26.04.1 LTS (PC amd64, Apple silicon Mac VM arm64, ARM64 hardware), plus one-command conversion for existing Ubuntu 26.04 installs.">
+<meta name="description" content="Direct ISO downloads for Obuntu 26.04.1 LTS, full-speed native Try Obuntu desktop runners for macOS, Windows and Linux, plus one-command conversion for existing Ubuntu 26.04 installs.">
 <link rel="icon" type="image/svg+xml" href="../obuntu-logo.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -53,7 +53,7 @@
         <a class="getit" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-26.04.1-amd64.iso" download>Download amd64 ISO <span class="sz">1.9&nbsp;GB</span></a>
       </li>
       <li data-arch="mac">
-        <div><h3>Mac with Apple silicon (VM)</h3><p>M1 to M5 Macs. Open the ISO straight in UTM, Parallels Desktop or VMware Fusion to boot the installer.</p></div>
+        <div><h3>Mac with Apple silicon (VM)</h3><p>M1 to M5 Macs. Use the <a href="#try-native">109&nbsp;KB Try Obuntu Mac app</a> below for one-click boot, or open this ISO directly in UTM, Parallels Desktop or VMware Fusion.</p></div>
         <a class="getit" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-26.04.1-arm64.iso" download>Download arm64 ISO <span class="sz">2.1&nbsp;GB</span></a>
       </li>
       <li data-arch="arm">
@@ -75,12 +75,44 @@
         <p>Check the ISO against the published SHA-256 sums before flashing.</p>
         <div class="term"><pre id="verify">curl -fLO https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button" data-copy="verify">Copy</button></div>
-        <p class="small"><a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS" download>SHA256SUMS</a> · <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-overlay.tar.gz" download>overlay archive</a> · <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-overlay.tar.gz.asc" download>GPG signature</a> · <a href="../obuntu-archive-keyring.gpg" download>signing key</a></p>
+        <p class="small"><a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS" download>SHA256SUMS (ISOs)</a> · <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS-try-apps" download>SHA256SUMS (Try apps)</a> · <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-overlay.tar.gz" download>overlay archive</a> · <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-overlay.tar.gz.asc" download>GPG signature</a> · <a href="../obuntu-archive-keyring.gpg" download>signing key</a></p>
       </article>
       <article class="card">
         <h3>Make a bootable USB</h3>
         <p>Use any 4&nbsp;GB+ USB stick with <a href="https://etcher.balena.io/">balenaEtcher</a> (macOS, Windows, Linux), <a href="https://rufus.ie/">Rufus</a> (Windows), or drop the ISO onto a <a href="https://www.ventoy.net/">Ventoy</a> drive.</p>
         <p>Leave UEFI Secure Boot on. The installer handles Wi-Fi, LUKS2 encryption and Btrfs snapshots from day one.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="sec" id="try-native">
+    <div class="sec-head">
+      <p class="eyebrow">Try Before Installing</p>
+      <h2>Full-speed native Try Obuntu apps.</h2>
+      <p class="intro">The <a href="../try/?boot=1">browser tab</a> is the instant zero-download preview. When you want 10–20× faster hardware-accelerated speed, real <kbd>Super</kbd> key capture, audio and shared folders before wiping a disk, run the tiny native VM launcher for your OS. Each one downloads and SHA-256 verifies the official Obuntu ISO onto a thin 32&nbsp;GB sparse disk automatically.</p>
+    </div>
+    <div class="grid-3">
+      <article class="card">
+        <span class="card-k">MACOS · APPLE SILICON (M1–M5)</span>
+        <h3>Native Swift App (<code>109&nbsp;KB</code>)</h3>
+        <p>Built straight on Apple's <code>Virtualization.framework</code> (macOS 14+) with zero Homebrew, UTM or QEMU needed. Full native speed with Retina VirtIO GPU, audio, SPICE clipboard, <code>~/ObuntuShared</code> folder and full <kbd>Super</kbd>/Command key capture.</p>
+        <p style="margin-top:12px"><a class="btn" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg" download style="padding:10px 16px;font-size:14px">Download macOS .dmg <span class="sz">109&nbsp;KB</span></a></p>
+        <p class="small" style="margin-top:10px">Ad-hoc signed: right-click → Open on first launch, or run <code>xattr -cr "/Applications/Try Obuntu.app"</code>.</p>
+      </article>
+      <article class="card">
+        <span class="card-k">WINDOWS 10 / 11 · X64</span>
+        <h3>Native WHPX Runner (<code>20&nbsp;KB</code>)</h3>
+        <p>Tiny dark WinForms app using built-in .NET 4.8 (zero runtime downloads). Auto-installs QEMU via <code>winget</code> if missing, verifies the ISO and boots with WHPX hardware virtualisation and UEFI.</p>
+        <p style="margin-top:12px"><a class="btn" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe" download style="padding:10px 16px;font-size:14px">Download Windows .exe <span class="sz">20&nbsp;KB</span></a></p>
+        <div class="term" style="margin-top:10px"><pre id="try-win-ps">irm https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.ps1 | iex</pre><button class="copy" type="button" data-copy="try-win-ps">Copy</button></div>
+        <p class="small" style="margin-top:8px">Inspectable PowerShell one-liner (SmartScreen-friendly alternative to the <code>.exe</code>).</p>
+      </article>
+      <article class="card">
+        <span class="card-k">LINUX · X64 &amp; ARM64</span>
+        <h3>Native KVM + VirGL Script (<code>4&nbsp;KB</code>)</h3>
+        <p>Hardware-accelerated KVM + QEMU virtual machine with VirGL 3D GPU (<code>virtio-vga-gl</code>), OVMF UEFI firmware, PipeWire audio and automatic SHA-256 ISO verification.</p>
+        <div class="term" style="margin-top:12px"><pre id="try-linux-sh">curl -fsSL https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/try-obuntu.sh | bash</pre><button class="copy" type="button" data-copy="try-linux-sh">Copy</button></div>
+        <p class="small" style="margin-top:10px"><a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS-try-apps" download>Verify SHA256SUMS-try-apps</a> · <a href="../try/?boot=1">Or preview in browser →</a></p>
       </article>
     </div>
   </section>
