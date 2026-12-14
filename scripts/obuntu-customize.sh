@@ -260,7 +260,7 @@ if [[ "$OPT_ROLLBACK" -eq 1 ]]; then
 fi
 
 if [[ "$OPT_AI_TOOLS" -eq 1 ]]; then
-  PKGS+=(bubblewrap)
+  PKGS+=(bubblewrap at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz wlrctl libsecret-tools python3-tomli-w)
 fi
 
 echo "[obuntu-customize] Installing selected official Ubuntu packages..."
@@ -280,7 +280,9 @@ fi
 
 # 4. Deploy Obuntu overlay cleanly & apply selected modules
 cp -a "${OVERLAY_SRC}/." /
-chmod 0755 /usr/local/bin/obuntu* /usr/local/lib/obuntu/*.sh /usr/local/lib/obuntu/*.py /etc/grub.d/41_obuntu_snapshots 2>/dev/null || true
+find /usr/local/bin /usr/local/lib/obuntu -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+chmod 0755 /usr/local/bin/obuntu* /usr/local/lib/obuntu/*.sh /usr/local/lib/obuntu/*.py /usr/local/lib/obuntu/computer /etc/grub.d/41_obuntu_snapshots 2>/dev/null || true
+chmod 0644 /usr/local/lib/obuntu/computer/*.py 2>/dev/null || true
 fc-cache -f /usr/local/share/fonts 2>/dev/null || true
 update-mime-database /usr/share/mime 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true

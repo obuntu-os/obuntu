@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
-# Obuntu Local OpenWhisper / faster-whisper / whisper.cpp / Voxtype Dictation (Alt+Space — UK AltGr safe)
-# Automatically uses ~/.local/share/obuntu/dictate-venv if installed, GPU CUDA when available, or CPU int8.
+# Obuntu Local OpenWhisper / faster-whisper / whisper.cpp / Voxtype Speech Engine
+# - Dictation hotkey: Alt+Space (UK AltGr-safe) — transcribes & types into focused window
+# - Voice Computer Pilot bridge: `obuntu-dictate capture` (auto silence-VAD) & `transcribe <wav>`
+# - Automatically uses ~/.local/share/obuntu/dictate-venv, GPU CUDA when available, or CPU int8.
+# - Honors ~/.config/obuntu/dictation-vocab.txt for custom technical terms (Hyprland, Quickshell, etc.)
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 
 PID_FILE="/tmp/obuntu-dictate.pid"
+CAP_PID_FILE="/tmp/obuntu-dictate-capture.pid"
 WAV_FILE="/tmp/obuntu-dictate.wav"
 VENV_PY="${HOME}/.local/share/obuntu/dictate-venv/bin/python3"
 MODEL_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dictation-model"
+VOCAB_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dictation-vocab.txt"
 
 get_model() {
   if [[ -f "$MODEL_CFG" ]]; then
@@ -25,6 +30,163 @@ python_bin() {
   else
     command -v python3
   fi
+}
+
+get_vocab_prompt() {
+  local base="Obuntu, Ubuntu, Hyprland, Quickshell, Wayland, Thunar, Foot, Brave, Tailscale, Btrfs, Snapper, Ollama, Claude, Codex, Gemini, OpenCode, GitHub."
+  if [[ -f "$VOCAB_FILE" ]]; then
+    local extra
+    extra="$(tr '\n' ' ' < "$VOCAB_FILE" | sed 's/  */ /g; s/^ //; s/ $//')"
+    [[ -n "$extra" ]] && base="${base} ${extra}"
+  fi
+  printf '%s' "$base"
+}
+
+transcribe_wav() {
+  local wav="${1:?WAV file required}"
+  [[ -s "$wav" ]] || return 0
+
+  local text="" py model_name vocab
+  py="$(python_bin)"
+  model_name="$(get_model)"
+  vocab="$(get_vocab_prompt)"
+
+  if command -v whisper-cli >/dev/null 2>&1; then
+    local ggml="${HOME}/.local/share/obuntu/whisper/ggml-${model_name}.bin"
+    [[ -f "$ggml" ]] || ggml="${HOME}/.local/share/obuntu/whisper/ggml-base.en.bin"
+    if [[ -f "$ggml" ]]; then
+      text="$(whisper-cli -m "$ggml" -l en -nt --prompt "$vocab" -f "$wav" 2>/dev/null | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')"
+    fi
+  elif "$py" -c "import faster_whisper" 2>/dev/null; then
+    text="$("$py" - "$wav" "$model_name" "$vocab" <<'PY'
+import sys
+from faster_whisper import WhisperModel
+wav, model_name, vocab = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    m = WhisperModel(model_name, device="auto", compute_type="auto")
+except Exception:
+    m = WhisperModel("base.en", device="cpu", compute_type="int8")
+segs, _ = m.transcribe(wav, language="en", vad_filter=True, initial_prompt=vocab)
+print(" ".join(s.text.strip() for s in segs))
+PY
+)"
+  elif "$py" -c "import whisper" 2>/dev/null; then
+    text="$("$py" - "$wav" "$model_name" "$vocab" <<'PY'
+import sys, whisper
+m = whisper.load_model(sys.argv[2])
+res = m.transcribe(sys.argv[1], language="en", initial_prompt=sys.argv[3])
+print((res.get("text") or "").strip())
+PY
+)"
+  fi
+
+  printf '%s' "$text"
+}
+
+capture_and_transcribe() {
+  # Auto silence-VAD speech capture via PipeWire (`pw-record`) + local OpenWhisper transcription.
+  # Zero extra pip dependencies; stops automatically ~1.2s after you finish speaking,
+  # or immediately if `obuntu-dictate capture-stop` is called (toggle hotkey!).
+  local silence_ms=1200 max_sec=18
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --silence-ms) silence_ms="${2:-1200}"; shift 2 ;;
+      --max-sec)    max_sec="${2:-18}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+
+  if ! command -v pw-record >/dev/null 2>&1; then
+    echo "ERROR: pw-record (PipeWire) not available" >&2
+    return 1
+  fi
+
+  local tmp_wav
+  tmp_wav="$(mktemp /tmp/obuntu-voice-cap-XXXXXX.wav)"
+  (
+    trap 'rm -f "$tmp_wav" "$CAP_PID_FILE"' EXIT INT TERM
+    python3 - "$tmp_wav" "$silence_ms" "$max_sec" "$CAP_PID_FILE" <<'PY'
+import array, math, os, pathlib, signal, subprocess, sys, time, wave
+
+out_wav = sys.argv[1]
+silence_ms = max(400, int(sys.argv[2]))
+max_sec = max(3, int(sys.argv[3]))
+pid_file = pathlib.Path(sys.argv[4])
+
+stop_flag = False
+def _stop(_sig, _frame):
+    global stop_flag
+    stop_flag = True
+
+signal.signal(signal.SIGINT, _stop)
+signal.signal(signal.SIGTERM, _stop)
+signal.signal(signal.SIGUSR1, _stop)
+
+pid_file.write_text(str(os.getpid()))
+
+rate = 16000
+chunk_ms = 100
+chunk_samples = rate * chunk_ms // 1000
+chunk_bytes = chunk_samples * 2  # s16le mono
+
+proc = subprocess.Popen(
+    ["pw-record", "--format=s16", f"--rate={rate}", "--channels=1", "-"],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.DEVNULL,
+)
+
+frames = []
+ambient_samples = []
+speech_started = False
+silent_ms = 0
+t0 = time.monotonic()
+
+try:
+    assert proc.stdout is not None
+    while not stop_flag and (time.monotonic() - t0) < max_sec:
+        buf = proc.stdout.read(chunk_bytes)
+        if not buf:
+            break
+        frames.append(buf)
+        if len(buf) < 4:
+            continue
+        samples = array.array("h")
+        samples.frombytes(buf[: (len(buf) // 2) * 2])
+        rms = math.sqrt(sum(s * s for s in samples) / max(1, len(samples)))
+
+        # Calibrate ambient noise floor over the first 0.4s (capped so immediate speech never poisons VAD!)
+        if len(ambient_samples) < 4:
+            ambient_samples.append(rms)
+            continue
+        noise_floor = min(1400.0, max(220.0, min(ambient_samples) * 2.2))
+
+        if rms >= noise_floor:
+            speech_started = True
+            silent_ms = 0
+        elif speech_started:
+            silent_ms += chunk_ms
+            if silent_ms >= silence_ms:
+                break
+finally:
+    proc.terminate()
+    try:
+        proc.wait(timeout=1.5)
+    except Exception:
+        proc.kill()
+    pid_file.unlink(missing_ok=True)
+
+if frames:
+    with wave.open(out_wav, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(b"".join(frames))
+PY
+
+  local text
+  text="$(transcribe_wav "$tmp_wav")"
+  printf '%s\n' "$text"
+  )
 }
 
 start_dictation() {
@@ -57,39 +219,10 @@ stop_and_transcribe() {
     return 0
   fi
 
-  local text="" py model_name
-  py="$(python_bin)"
+  local text="" model_name
   model_name="$(get_model)"
-
   if [[ -s "$WAV_FILE" ]]; then
-    if command -v whisper-cli >/dev/null 2>&1; then
-      local ggml="${HOME}/.local/share/obuntu/whisper/ggml-${model_name}.bin"
-      [[ -f "$ggml" ]] || ggml="${HOME}/.local/share/obuntu/whisper/ggml-base.en.bin"
-      if [[ -f "$ggml" ]]; then
-        text="$(whisper-cli -m "$ggml" -l en -nt -f "$WAV_FILE" 2>/dev/null | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')"
-      fi
-    elif "$py" -c "import faster_whisper" 2>/dev/null; then
-      text="$("$py" - "$WAV_FILE" "$model_name" <<'PY'
-import sys
-from faster_whisper import WhisperModel
-wav, model_name = sys.argv[1], sys.argv[2]
-try:
-    m = WhisperModel(model_name, device="auto", compute_type="auto")
-except Exception:
-    m = WhisperModel("base.en", device="cpu", compute_type="int8")
-segs, _ = m.transcribe(wav, language="en", vad_filter=True)
-print(" ".join(s.text.strip() for s in segs))
-PY
-)"
-    elif "$py" -c "import whisper" 2>/dev/null; then
-      text="$("$py" - "$WAV_FILE" "$model_name" <<'PY'
-import sys, whisper
-m = whisper.load_model(sys.argv[2])
-res = m.transcribe(sys.argv[1], language="en")
-print((res.get("text") or "").strip())
-PY
-)"
-    fi
+    text="$(transcribe_wav "$WAV_FILE")"
     rm -f "$WAV_FILE"
   fi
 
@@ -114,9 +247,28 @@ case "${1:-toggle}" in
       start_dictation
     fi
     ;;
+  transcribe)
+    shift
+    transcribe_wav "${1:?Usage: obuntu-dictate transcribe <wav-file>}"
+    printf '\n'
+    ;;
+  capture)
+    shift
+    capture_and_transcribe "$@"
+    ;;
+  capture-stop)
+    if [[ -f "$CAP_PID_FILE" ]]; then
+      kill -USR1 "$(cat "$CAP_PID_FILE")" 2>/dev/null || true
+    fi
+    ;;
+  capturing)
+    [[ -f "$CAP_PID_FILE" ]] && kill -0 "$(cat "$CAP_PID_FILE")" 2>/dev/null
+    ;;
   status)
     if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
       echo "active"
+    elif [[ -f "$CAP_PID_FILE" ]] && kill -0 "$(cat "$CAP_PID_FILE")" 2>/dev/null; then
+      echo "voice-pilot"
     else
       echo "idle ($(get_model))"
     fi
@@ -130,8 +282,8 @@ case "${1:-toggle}" in
     obuntu-install-item whisper
     ;;
   setup)
-    obuntu_term_run "AI Voice Dictation (OpenWhisper)" bash -lc '
-      echo "=== Obuntu Local OpenWhisper Voice Dictation (en-GB, AltGr-safe) ==="
+    obuntu_term_run "AI Voice Dictation & Speech (OpenWhisper)" bash -lc '
+      echo "=== Obuntu Local OpenWhisper Speech Engine (en-GB, AltGr-safe) ==="
       echo "Active model: $(obuntu-dictate status)"
       echo "Config: /etc/obuntu/dictation.toml"
       cat /etc/obuntu/dictation.toml
@@ -144,12 +296,17 @@ case "${1:-toggle}" in
       "$PY" -c "import faster_whisper" 2>/dev/null && echo "  [OK] faster-whisper ($PY)" || echo "  [--] faster-whisper (run: obuntu-dictate install)"
       "$PY" -c "import whisper" 2>/dev/null && echo "  [OK] openai-whisper ($PY)" || echo "  [--] openai-whisper (optional)"
       echo
+      echo "Hotkeys:"
+      echo "  Alt+Space     Dictate text into focused app"
+      echo "  Super+Alt+V   Voice Computer Pilot (auto silence-stop + live HUD!)"
+      echo
       echo "Switch models anytime (e.g. fast CPU vs RTX CUDA accuracy):"
       echo "  obuntu-dictate model base.en | small.en | distil-large-v3 | large-v3-turbo"
+      echo "Custom vocabulary: ~/.config/obuntu/dictation-vocab.txt"
       read -rp "Press Enter..."
     '
     ;;
   *)
-    echo "Usage: obuntu-dictate {toggle|start|stop|status|model <name>|install|setup}"
+    echo "Usage: obuntu-dictate {toggle|start|stop|transcribe <wav>|capture [--silence-ms N]|capture-stop|status|model <name>|install|setup}"
     ;;
 esac

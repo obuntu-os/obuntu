@@ -6,6 +6,12 @@ QS_CONFIG="/usr/share/obuntu/quickshell/shell.qml"
 USER_QS_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/obuntu/shell.qml"
 [[ -f "$USER_QS_CONFIG" ]] && QS_CONFIG="$USER_QS_CONFIG"
 
+# Pre-create 0700 Computer Control runtime dir + idle hud.json so Quickshell's FileView
+# inotify watch attaches cleanly on fresh login (0 MB overhead until a session runs)
+CUA_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/obuntu/computer"
+mkdir -p -m 0700 "$CUA_DIR" 2>/dev/null || true
+[[ -f "${CUA_DIR}/hud.json" ]] || printf '{"active":false,"status":"idle","capturing":false}\n' > "${CUA_DIR}/hud.json"
+
 # Kill stale instances cleanly
 pkill -x quickshell 2>/dev/null || true
 pkill -x waybar 2>/dev/null || true

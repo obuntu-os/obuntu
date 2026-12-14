@@ -1,0 +1,1424 @@
+#!/usr/bin/env python3
+"""
+Obuntu Universal AI Provider, Subscription, Keyring & Smart Routing Library
+- Zero heavy third-party SDK dependencies: pure Python stdlib HTTP/JSON + system keyring (`secret-tool`).
+- Supports ALL three provider classes seamlessly:
+    1. Local engines: Ollama (native + Anthropic/OpenAI local bridges), llama.cpp / vLLM / LM Studio
+    2. Direct Cloud APIs: Anthropic, OpenAI, Google Gemini, OpenRouter, xAI (Grok), Groq, DeepSeek,
+       Mistral, Fireworks, Together, and any custom OpenAI- or Anthropic-compatible endpoint
+    3. Subscription CLI / OAuth harnesses (no separate API key needed when logged in):
+       Claude Code (Claude Pro/Max), OpenAI Codex (ChatGPT Plus/Pro), Google Gemini CLI,
+       OpenCode, GitHub Copilot CLI
+- Smart task-based routing ("best model for the job"):
+    roles: default, fast, smart, code, vision, computer, grounder
+- Strict data-boundary enforcement via /etc/obuntu/ai-policy.toml + automatic PII redaction + audit log.
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+POLICY_PATH = pathlib.Path("/etc/obuntu/ai-policy.toml")
+USER_CFG_DIR = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", pathlib.Path.home() / ".config")) / "obuntu"
+USER_STATE_DIR = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")) / "obuntu"
+PROVIDERS_CFG_PATH = USER_CFG_DIR / "ai-providers.toml"
+FALLBACK_SECRETS_PATH = USER_CFG_DIR / ".ai-secrets.json"
+USER_MODEL_FILE = USER_CFG_DIR / "ai-model"
+BENCH_FILE = USER_STATE_DIR / "ai-benchmarks.json"
+AUDIT_LOG = USER_STATE_DIR / "ai-audit.jsonl"
+
+KEYRING_SERVICE = "obuntu-ai"
+
+TASK_ROLES = ("default", "fast", "smart", "code", "vision", "computer", "grounder")
+
+# Registry of all built-in providers (local, direct API, subscription CLI)
+PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
+    # --- Local (100% private, on-device, zero cloud egress) ---
+    "ollama": {
+        "kind": "local",
+        "protocol": "ollama",
+        "label": "Ollama (Local GPU/CPU)",
+        "default_url": "http://127.0.0.1:11434",
+        "default_model": "auto",
+        "supports_vision": True,
+        "supports_json_schema": True,
+        "env_key": "",
+        "docs": "https://ollama.com",
+    },
+    "local-openai": {
+        "kind": "local",
+        "protocol": "openai",
+        "label": "Local OpenAI-Compat (llama-server / vLLM / LM Studio)",
+        "default_url": "http://127.0.0.1:8080/v1",
+        "default_model": "default",
+        "supports_vision": True,
+        "supports_json_schema": True,
+        "env_key": "OBUNTU_LOCAL_API_KEY",
+        "probe_urls": [
+            "http://127.0.0.1:8080/v1",
+            "http://127.0.0.1:1234/v1",
+            "http://127.0.0.1:8000/v1",
+        ],
+    },
+    # --- Subscriptions (OAuth / CLI-backed — uses existing subscription directly!) ---
+    "claude-sub": {
+        "kind": "subscription",
+        "protocol": "cli",
+        "cli": "claude",
+        "install_item": "claude-code",
+        "label": "Claude Pro / Max (via Claude Code CLI)",
+        "default_model": "sonnet",
+        "supports_vision": False,
+        "supports_json_schema": False,
+        "login_cmd": ["claude", "auth", "login"],
+        "auth_files": ["~/.claude/.credentials.json", "~/.claude.json"],
+    },
+    "codex-sub": {
+        "kind": "subscription",
+        "protocol": "cli",
+        "cli": "codex",
+        "install_item": "codex-cli",
+        "label": "ChatGPT Plus / Pro (via Codex CLI)",
+        "default_model": "auto",
+        "supports_vision": False,
+        "supports_json_schema": False,
+        "login_cmd": ["codex", "login"],
+        "auth_files": ["~/.codex/auth.json", "~/.codex/config.toml"],
+    },
+    "gemini-sub": {
+        "kind": "subscription",
+        "protocol": "cli",
+        "cli": "gemini",
+        "install_item": "gemini-cli",
+        "label": "Google Gemini (via Gemini CLI login)",
+        "default_model": "auto",
+        "supports_vision": False,
+        "supports_json_schema": False,
+        "login_cmd": ["gemini"],
+        "auth_files": ["~/.gemini/oauth_creds.json", "~/.gemini/settings.json"],
+    },
+    "opencode-sub": {
+        "kind": "subscription",
+        "protocol": "cli",
+        "cli": "opencode",
+        "install_item": "opencode",
+        "label": "OpenCode (Multi-Provider / Local / Zen)",
+        "default_model": "auto",
+        "supports_vision": False,
+        "supports_json_schema": False,
+        "login_cmd": ["opencode", "auth", "login"],
+        "auth_files": ["~/.local/share/opencode/auth.json", "~/.config/opencode/opencode.json"],
+    },
+    "copilot-sub": {
+        "kind": "subscription",
+        "protocol": "cli",
+        "cli": "copilot",
+        "fallback_cli": "gh",
+        "install_item": "copilot-cli",
+        "label": "GitHub Copilot Subscription",
+        "default_model": "auto",
+        "supports_vision": False,
+        "supports_json_schema": False,
+        "login_cmd": ["gh", "auth", "login"],
+        "auth_files": ["~/.config/gh/hosts.yml", "~/.config/github-copilot/hosts.json"],
+    },
+    # --- Direct Cloud APIs (pure Python stdlib, keys in Secret Service keyring) ---
+    "anthropic": {
+        "kind": "cloud",
+        "protocol": "anthropic",
+        "label": "Anthropic API (Claude)",
+        "default_url": "https://api.anthropic.com/v1/messages",
+        "default_model": "claude-sonnet-4-5",
+        "fast_model": "claude-haiku-4-5",
+        "supports_vision": True,
+        "supports_json_schema": False,
+        "env_key": "ANTHROPIC_API_KEY",
+    },
+    "openai": {
+        "kind": "cloud",
+        "protocol": "openai",
+        "label": "OpenAI API (GPT)",
+        "default_url": "https://api.openai.com/v1",
+        "default_model": "gpt-4.1",
+        "fast_model": "gpt-4.1-mini",
+        "supports_vision": True,
+        "supports_json_schema": True,
+        "env_key": "OPENAI_API_KEY",
+    },
+    "gemini": {
+        "kind": "cloud",
+        "protocol": "gemini",
+        "label": "Google Gemini API",
+        "default_url": "https://generativelanguage.googleapis.com/v1beta",
+        "default_model": "gemini-2.5-flash",
+        "fast_model": "gemini-2.5-flash",
+        "supports_vision": True,
+        "supports_json_schema": True,
+        "env_key": "GEMINI_API_KEY",
+        "alt_env_keys": ["GOOGLE_API_KEY"],
+    },
+    "openrouter": {
+        "kind": "cloud",
+        "protocol": "openai",
+        "label": "OpenRouter (300+ Models & Free Tiers)",
+        "default_url": "https://openrouter.ai/api/v1",
+        "default_model": "anthropic/claude-sonnet-4.5",
+        "fast_model": "google/gemini-2.5-flash",
+        "supports_vision": True,
+        "supports_json_schema": True,
+        "env_key": "OPENROUTER_API_KEY",
+        "extra_headers": {"HTTP-Referer": "https://obuntu.local", "X-Title": "Obuntu AI"},
+    },
+    "xai": {
+        "kind": "cloud",
+        "protocol": "openai",
+        "label": "xAI API (Grok)",
+        "default_url": "https://api.x.ai/v1",
+        "default_model": "grok-3",
+        "fast_model": "grok-3-mini",
+        "supports_vision": True,
+        "supports_json_schema": True,
+        "env_key": "XAI_API_KEY",
+    },
+    "groq": {
+        "kind": "cloud",
+        "protocol": "openai",
+        "label": "Groq API (Ultra-Fast Open Models)",
+        "default_url": "https://api.groq.com/openai/v1",
+        "default_model": "llama-3.3-70b-versatile",
+        "fast_model": "llama-3.1-8b-instant",
+        "supports_vision": False,
+        "supports_json_schema": True,
+        "env_key": "GROQ_API_KEY",
+    },
+    "deepseek": {
+        "kind": "cloud",
+        "protocol": "openai",
+        "label": "DeepSeek API",
+        "default_url": "https://api.deepseek.com/v1",
+        "default_model": "deepseek-chat",
+        "fast_model": "deepseek-chat",
+        "supports_vision": False,
+        "supports_json_schema": False,
+        "env_key": "DEEPSEEK_API_KEY",
+    },
+    "mistral": {
+        "kind": "cloud",
+        "protocol": "openai",
+        "label": "Mistral API",
+        "default_url": "https://api.mistral.ai/v1",
+        "default_model": "mistral-large-latest",
+        "fast_model": "mistral-small-latest",
+        "supports_vision": True,
+        "supports_json_schema": True,
+        "env_key": "MISTRAL_API_KEY",
+    },
+    "fireworks": {
+        "kind": "cloud",
+        "protocol": "openai",
+        "label": "Fireworks AI API",
+        "default_url": "https://api.fireworks.ai/inference/v1",
+        "default_model": "accounts/fireworks/models/llama-v3p3-70b-instruct",
+        "supports_vision": False,
+        "supports_json_schema": True,
+        "env_key": "FIREWORKS_API_KEY",
+    },
+    "together": {
+        "kind": "cloud",
+        "protocol": "openai",
+        "label": "Together AI API",
+        "default_url": "https://api.together.xyz/v1",
+        "default_model": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        "supports_vision": False,
+        "supports_json_schema": True,
+        "env_key": "TOGETHER_API_KEY",
+    },
+    "custom": {
+        "kind": "cloud",
+        "protocol": "openai",
+        "label": "Custom OpenAI/Anthropic-Compatible Endpoint",
+        "default_url": "",
+        "default_model": "default",
+        "supports_vision": True,
+        "supports_json_schema": True,
+        "env_key": "OBUNTU_AI_API_KEY",
+    },
+}
+
+
+# ---------------------------------------------------------------------------
+# Policy, Redaction & Audit Helpers
+# ---------------------------------------------------------------------------
+
+def load_full_policy() -> dict[str, Any]:
+    ai = {
+        "mode": "local",
+        "backend": "auto",
+        "ollama_url": "http://127.0.0.1:11434",
+        "openai_compat_url": "",
+        "openai_compat_api_key_env": "OBUNTU_AI_API_KEY",
+        "model": "auto",
+        "ollama_model": "auto",
+        "vision_model": "auto",
+        "auto_unload_minutes": 5,
+        "redact_pii": True,
+        "allow_cloud_providers": False,
+        "allow_subscriptions": False,
+        "approved_cloud_providers": [],
+        "log_audit_trail": True,
+    }
+    computer = {
+        "enabled": True,
+        "require_confirmation": True,
+        "mouse_takeover": True,
+        "allow_cloud_screenshots": False,
+        "max_steps": 20,
+        "allow_mcp_control": True,
+    }
+    if POLICY_PATH.is_file():
+        try:
+            raw = tomllib.loads(POLICY_PATH.read_text())
+            ai.update(raw.get("ai", {}))
+            computer.update(raw.get("computer", {}))
+        except Exception:
+            pass
+    return {"ai": ai, "computer": computer}
+
+
+def load_policy() -> dict[str, Any]:
+    return load_full_policy()["ai"]
+
+
+def load_computer_policy() -> dict[str, Any]:
+    return load_full_policy()["computer"]
+
+
+def redact_text(text: str) -> str:
+    patterns = [
+        (r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----", "<REDACTED_PRIVATE_KEY>"),
+        (r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b", "<REDACTED_GH_TOKEN>"),
+        (r"\b(?:sk-ant-|sk-proj-|sk-or-|sk-)[A-Za-z0-9_-]{16,}\b", "<REDACTED_API_KEY>"),
+        (r"\bAIza[0-9A-Za-z_-]{30,}\b", "<REDACTED_GOOGLE_KEY>"),
+        (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "<REDACTED_AWS_KEY>"),
+        (r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "<REDACTED_EMAIL>"),
+        (r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b", "<REDACTED_IP>"),
+        (r"(?i)\b(password|passwd|secret|token|api[_-]?key|bearer)\s*[:=]\s*['\"]?[^\s'\"]{6,}", r"\1=<REDACTED>"),
+    ]
+    out = text
+    for pat, repl in patterns:
+        out = re.sub(pat, repl, out)
+    return out
+
+
+def audit_log(action: str, provider: str, model: str, chars_in: int, chars_out: int, cfg: dict[str, Any]) -> None:
+    if not cfg.get("log_audit_trail", True):
+        return
+    try:
+        USER_STATE_DIR.mkdir(parents=True, exist_ok=True)
+        with AUDIT_LOG.open("a") as f:
+            f.write(json.dumps({
+                "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "action": action,
+                "provider": provider,
+                "model": model,
+                "chars_in": chars_in,
+                "chars_out": chars_out,
+                "redacted": bool(cfg.get("redact_pii", True)),
+            }) + "\n")
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# User Provider Config (~/.config/obuntu/ai-providers.toml) & Secret Keyring
+# ---------------------------------------------------------------------------
+
+def load_user_providers() -> dict[str, Any]:
+    data: dict[str, Any] = {"routes": {}, "providers": {}}
+    if PROVIDERS_CFG_PATH.is_file():
+        try:
+            raw = tomllib.loads(PROVIDERS_CFG_PATH.read_text())
+            data["routes"] = dict(raw.get("routes", {}))
+            data["providers"] = {k: dict(v) for k, v in raw.get("providers", {}).items() if isinstance(v, dict)}
+        except Exception:
+            pass
+    return data
+
+
+def _toml_val(v: Any) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    if isinstance(v, list):
+        return "[" + ", ".join(_toml_val(x) for x in v) + "]"
+    s = str(v).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{s}"'
+
+
+def _sanitize_providers_data(data: dict[str, Any]) -> dict[str, Any]:
+    """Never serialize raw API keys, secrets, or tokens into plaintext TOML."""
+    clean_provs: dict[str, dict[str, Any]] = {}
+    for pid, pcfg in (data.get("providers") or {}).items():
+        if isinstance(pcfg, dict):
+            clean_provs[pid] = {k: v for k, v in pcfg.items() if k not in ("api_key", "secret", "token")}
+    return {
+        "routes": {k: v for k, v in (data.get("routes") or {}).items() if v},
+        "providers": clean_provs,
+    }
+
+
+def save_user_providers(data: dict[str, Any]) -> None:
+    USER_CFG_DIR.mkdir(parents=True, exist_ok=True)
+    clean = _sanitize_providers_data(data)
+    try:
+        import tomli_w  # type: ignore
+        PROVIDERS_CFG_PATH.write_text(tomli_w.dumps(clean))
+        return
+    except Exception:
+        pass
+
+    lines = [
+        "# Obuntu User AI Providers & Task Routing (API keys live in system keyring, never here!)",
+        "",
+        "[routes]",
+    ]
+    for k, v in sorted(clean["routes"].items()):
+        lines.append(f"{k} = {_toml_val(v)}")
+    lines.append("")
+    for pid, pcfg in sorted(clean["providers"].items()):
+        lines.append(f'[providers."{pid}"]')
+        for k, v in sorted(pcfg.items()):
+            lines.append(f"{k} = {_toml_val(v)}")
+        lines.append("")
+    PROVIDERS_CFG_PATH.write_text("\n".join(lines).rstrip() + "\n")
+
+
+def _keyring_available() -> bool:
+    return bool(shutil.which("secret-tool") and os.environ.get("DBUS_SESSION_BUS_ADDRESS"))
+
+
+def _write_fallback_secrets(sec: dict[str, str]) -> None:
+    USER_CFG_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = FALLBACK_SECRETS_PATH.with_suffix(f".{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(sec, indent=2) + "\n")
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    os.replace(tmp, FALLBACK_SECRETS_PATH)
+
+
+def get_api_key_with_source(provider_id: str) -> tuple[str, str]:
+    meta = PROVIDER_CATALOG.get(provider_id, {})
+    env_names = []
+    if meta.get("env_key"):
+        env_names.append(meta["env_key"])
+    env_names.extend(meta.get("alt_env_keys") or [])
+    for env_name in env_names:
+        val = os.environ.get(env_name, "").strip()
+        if val:
+            return val, "env"
+
+    if _keyring_available():
+        try:
+            r = subprocess.run(
+                ["secret-tool", "lookup", "service", KEYRING_SERVICE, "provider", provider_id],
+                capture_output=True, text=True, timeout=3,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip(), "keyring"
+        except Exception:
+            pass
+
+    if FALLBACK_SECRETS_PATH.is_file():
+        try:
+            sec = json.loads(FALLBACK_SECRETS_PATH.read_text())
+            val = str(sec.get(provider_id, "")).strip()
+            if val:
+                return val, "file-0600"
+        except Exception:
+            pass
+
+    return "", "none"
+
+
+def get_api_key(provider_id: str) -> str:
+    return get_api_key_with_source(provider_id)[0]
+
+
+def store_api_key(provider_id: str, api_key: str) -> str:
+    """Stores API key in system keyring (or atomic 0600 fallback if headless). Returns storage backend name."""
+    api_key = api_key.strip()
+    if not api_key:
+        return "none"
+    if _keyring_available():
+        try:
+            r = subprocess.run(
+                [
+                    "secret-tool", "store",
+                    f"--label=Obuntu AI ({provider_id})",
+                    "service", KEYRING_SERVICE,
+                    "provider", provider_id,
+                ],
+                input=api_key, text=True, capture_output=True, timeout=5,
+            )
+            if r.returncode == 0:
+                return "keyring"
+        except Exception:
+            pass
+
+    sec: dict[str, str] = {}
+    if FALLBACK_SECRETS_PATH.is_file():
+        try:
+            sec = json.loads(FALLBACK_SECRETS_PATH.read_text())
+        except Exception:
+            sec = {}
+    sec[provider_id] = api_key
+    _write_fallback_secrets(sec)
+    return "file-0600 (headless fallback — unlock keyring for encrypted Secret Service)"
+
+
+def delete_api_key(provider_id: str) -> None:
+    if _keyring_available():
+        try:
+            subprocess.run(
+                ["secret-tool", "clear", "service", KEYRING_SERVICE, "provider", provider_id],
+                capture_output=True, timeout=3,
+            )
+        except Exception:
+            pass
+    if FALLBACK_SECRETS_PATH.is_file():
+        try:
+            sec = json.loads(FALLBACK_SECRETS_PATH.read_text())
+            if provider_id in sec:
+                del sec[provider_id]
+                _write_fallback_secrets(sec)
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Provider Discovery, Auth Inspection & Policy Checks
+# ---------------------------------------------------------------------------
+
+def is_local_url(url: str) -> bool:
+    u = (url or "").strip()
+    if not u:
+        return False
+    try:
+        parsed = urllib.parse.urlparse(u)
+        return parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
+    except Exception:
+        return False
+
+
+def ollama_list_models(ollama_url: str = "http://127.0.0.1:11434") -> list[dict[str, Any]]:
+    try:
+        with urllib.request.urlopen(f"{ollama_url.rstrip('/')}/api/tags", timeout=2) as resp:
+            return json.loads(resp.read().decode()).get("models", [])
+    except Exception:
+        return []
+
+
+def probe_local_openai(user_url: str = "") -> tuple[str, list[str]]:
+    urls = []
+    if user_url:
+        urls.append(user_url.rstrip("/"))
+    for u in PROVIDER_CATALOG["local-openai"].get("probe_urls", []):
+        if u not in urls:
+            urls.append(u)
+    for base in urls:
+        try:
+            with urllib.request.urlopen(f"{base}/models", timeout=1.2) as resp:
+                data = json.loads(resp.read().decode())
+                models = [m.get("id", "") for m in data.get("data", []) if m.get("id")]
+                return base, models
+        except Exception:
+            pass
+    return "", []
+
+
+def _sub_auth_detected(meta: dict[str, Any]) -> tuple[bool, bool]:
+    """Returns (cli_installed, auth_likely_present)."""
+    cli = meta.get("cli", "")
+    fb = meta.get("fallback_cli", "")
+    installed = bool((cli and shutil.which(cli)) or (fb and shutil.which(fb)))
+    if not installed:
+        return False, False
+    for p in meta.get("auth_files", []):
+        if pathlib.Path(os.path.expanduser(p)).is_file():
+            return True, True
+    # Check env var fallback for claude/codex/gemini CLIs
+    if cli == "claude" and os.environ.get("ANTHROPIC_API_KEY"):
+        return True, True
+    if cli == "codex" and (os.environ.get("OPENAI_API_KEY") or os.environ.get("CODEX_API_KEY")):
+        return True, True
+    if cli == "gemini" and (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
+        return True, True
+    return True, False
+
+
+def policy_allows(provider_id: str, cfg: dict[str, Any], custom_url: str = "") -> tuple[bool, str]:
+    meta = PROVIDER_CATALOG.get(provider_id)
+    if not meta:
+        return False, f"Unknown provider: {provider_id}"
+    kind = meta["kind"]
+    if kind == "local":
+        return True, "local"
+    if provider_id == "custom" and is_local_url(custom_url):
+        return True, "local-custom"
+
+    mode = str(cfg.get("mode", "local")).lower()
+    if mode == "local":
+        return False, (
+            f"Blocked by /etc/obuntu/ai-policy.toml (mode=local). "
+            f"Enable hybrid mode with: sudo obuntu-ai policy hybrid"
+        )
+
+    if kind == "subscription":
+        if not (cfg.get("allow_subscriptions", False) or cfg.get("allow_cloud_providers", False)):
+            return False, (
+                f"Subscription provider '{provider_id}' blocked by policy (allow_subscriptions=false). "
+                f"Run: sudo obuntu-ai policy hybrid"
+            )
+    elif kind == "cloud":
+        if not cfg.get("allow_cloud_providers", False):
+            return False, (
+                f"Cloud API '{provider_id}' blocked by policy (allow_cloud_providers=false). "
+                f"Run: sudo obuntu-ai policy hybrid"
+            )
+
+    approved = cfg.get("approved_cloud_providers") or []
+    if approved and provider_id not in approved:
+        return False, f"Provider '{provider_id}' is not in approved_cloud_providers ({', '.join(approved)})."
+    return True, "allowed"
+
+
+def inspect_all_providers(cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    cfg = cfg or load_policy()
+    ucfg = load_user_providers()
+    ollama_models = [m["name"] for m in ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"))]
+    local_oai_cfg_url = (ucfg.get("providers", {}).get("local-openai", {}).get("base_url") or
+                         (cfg.get("openai_compat_url", "") if is_local_url(cfg.get("openai_compat_url", "")) else ""))
+    local_oai_url, local_oai_models = probe_local_openai(local_oai_cfg_url)
+
+    out = []
+    for pid, meta in PROVIDER_CATALOG.items():
+        up = ucfg.get("providers", {}).get(pid, {})
+        kind = meta["kind"]
+        custom_url = up.get("base_url", meta.get("default_url", ""))
+        allowed, policy_reason = policy_allows(pid, cfg, custom_url=custom_url)
+
+        configured = False
+        ready = False
+        detail = ""
+        models: list[str] = []
+
+        if pid == "ollama":
+            configured = bool(shutil.which("ollama") or ollama_models)
+            ready = bool(ollama_models)
+            models = ollama_models
+            detail = f"{len(ollama_models)} model(s)" if ollama_models else ("installed, pull a model" if shutil.which("ollama") else "not installed")
+        elif pid == "local-openai":
+            configured = bool(local_oai_url)
+            ready = bool(local_oai_url)
+            models = local_oai_models
+            detail = f"{local_oai_url} ({len(local_oai_models)} models)" if local_oai_url else "no local server on :8080/:1234/:8000"
+        elif kind == "subscription":
+            cli_ok, auth_ok = _sub_auth_detected(meta)
+            configured = cli_ok and (auth_ok or bool(up.get("enabled")))
+            ready = configured and allowed
+            if not cli_ok:
+                detail = f"CLI '{meta['cli']}' not installed (obuntu-install-item {meta['install_item']})"
+            elif auth_ok:
+                detail = "CLI installed & signed in"
+            else:
+                detail = f"CLI installed (run: {' '.join(meta['login_cmd'])})"
+        else:
+            key, src = get_api_key_with_source(pid)
+            has_url = bool(custom_url)
+            configured = bool(key and has_url)
+            ready = configured and allowed
+            if key:
+                detail = f"API key ({src})"
+                if pid == "custom" and not has_url:
+                    detail = "API key set, needs base_url"
+            else:
+                detail = f"not connected (obuntu-ai connect {pid})"
+
+        out.append({
+            "id": pid,
+            "kind": kind,
+            "protocol": meta["protocol"],
+            "label": meta["label"],
+            "model": up.get("model") or meta.get("default_model", "auto"),
+            "base_url": custom_url,
+            "configured": configured,
+            "policy_allowed": allowed,
+            "policy_reason": policy_reason,
+            "ready": ready,
+            "supports_vision": bool(meta.get("supports_vision", False)),
+            "supports_json_schema": bool(meta.get("supports_json_schema", False)),
+            "models": models[:12],
+            "detail": detail,
+        })
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Smart Model Resolution & Task Routing ("Best Model for the Job")
+# ---------------------------------------------------------------------------
+
+def resolve_ollama_model(cfg: dict[str, Any], explicit: str | None = None, require_vision: bool = False, prefer_computer: bool = False) -> str | None:
+    installed = ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"))
+    names = [m["name"] for m in installed]
+    if explicit and explicit != "auto":
+        return explicit
+
+    if require_vision:
+        pol_v = cfg.get("vision_model", "auto")
+        if pol_v and pol_v != "auto" and (not names or pol_v in names):
+            return pol_v
+        vision_hints = ("ui-tars", "qwen2.5vl", "qwen3-vl", "qwen2-vl", "gemma3", "gemma4", "llama3.2-vision", "minicpm-v", "pixtral", "llava", "moondream", "vision", "vl")
+        for hint in vision_hints:
+            for n in names:
+                if hint in n.lower():
+                    return n
+        return None
+
+    if prefer_computer:
+        for pref in ("obuntu-pilot:latest", "obuntu-pilot"):
+            if pref in names:
+                return pref
+
+    if USER_MODEL_FILE.is_file():
+        u = USER_MODEL_FILE.read_text().strip()
+        if u and (not names or u in names or f"{u}:latest" in names):
+            return u
+
+    pol_m = cfg.get("model", cfg.get("ollama_model", "auto"))
+    if pol_m and pol_m != "auto":
+        return pol_m
+
+    for pref in ("obuntu-sys:latest", "obuntu-sys"):
+        if pref in names:
+            return pref
+
+    if BENCH_FILE.is_file():
+        try:
+            best = json.loads(BENCH_FILE.read_text()).get("recommended")
+            if best and best in names:
+                return best
+        except Exception:
+            pass
+
+    # Prefer strong instruction/tool-following local models for computer/general tasks
+    tool_hints = ("qwen3", "qwen2.5", "gemma4", "gemma3", "llama3.3", "llama3.2", "mistral", "phi4", "deepseek", "glm")
+    for hint in tool_hints:
+        for n in names:
+            if hint in n.lower() and "embed" not in n.lower():
+                return n
+
+    for n in names:
+        if "embed" not in n.lower():
+            return n
+    return None
+
+
+def parse_target_spec(spec: str) -> tuple[str, str | None]:
+    """Parses 'anthropic:claude-sonnet-4-5', 'ollama:qwen3:8b', or 'claude-sub'."""
+    spec = (spec or "").strip()
+    if not spec:
+        return "", None
+    if spec in PROVIDER_CATALOG:
+        return spec, None
+    for pid in sorted(PROVIDER_CATALOG.keys(), key=len, reverse=True):
+        if spec.startswith(pid + ":"):
+            return pid, spec[len(pid) + 1:].strip() or None
+    # Bare model name -> assume ollama unless an explicit provider was set
+    return "ollama", spec
+
+
+def build_candidate_chain(
+    cfg: dict[str, Any],
+    role: str = "default",
+    explicit_provider: str | None = None,
+    explicit_model: str | None = None,
+    require_vision: bool = False,
+    providers_status: list[dict[str, Any]] | None = None,
+) -> list[tuple[str, str | None]]:
+    """
+    Returns ordered list of (provider_id, model_or_none) candidates respecting
+    policy mode (local / hybrid / cloud) and user task routes.
+    Short-circuits explicit provider/model overrides without invoking keyring/HTTP probes.
+    """
+    candidates: list[tuple[str, str | None]] = []
+
+    def add(pid: str, mdl: str | None) -> None:
+        if not pid or pid not in PROVIDER_CATALOG:
+            return
+        if require_vision and not PROVIDER_CATALOG[pid].get("supports_vision", False):
+            return
+        pair = (pid, mdl)
+        if pair not in candidates:
+            candidates.append(pair)
+
+    # 1. Explicit CLI overrides (zero unnecessary keyring/HTTP probing!)
+    if explicit_provider:
+        p, m = parse_target_spec(explicit_provider)
+        add(p, explicit_model or m)
+        return candidates
+
+    if explicit_model and ":" in explicit_model:
+        for pid in sorted(PROVIDER_CATALOG.keys(), key=len, reverse=True):
+            if explicit_model.startswith(pid + ":"):
+                add(pid, explicit_model[len(pid) + 1:].strip() or None)
+                return candidates
+
+    ucfg = load_user_providers()
+    routes = ucfg.get("routes", {})
+    status_list = providers_status if providers_status is not None else inspect_all_providers(cfg)
+    status_map = {p["id"]: p for p in status_list}
+
+    # 2. User-configured route for this role, then 'default' route
+    for rk in (role, "default"):
+        spec = routes.get(rk, "")
+        if spec:
+            p, m = parse_target_spec(spec)
+            st = status_map.get(p)
+            if st and st["ready"]:
+                add(p, explicit_model or m or st["model"])
+
+    # 3. Mode-based automatic ordering
+    mode = str(cfg.get("mode", "local")).lower()
+    ready_local = [p for p in status_map.values() if p["kind"] == "local" and p["ready"]]
+    ready_cloud = [p for p in status_map.values() if p["kind"] == "cloud" and p["ready"]]
+    ready_subs = [p for p in status_map.values() if p["kind"] == "subscription" and p["ready"]]
+
+    # Prefer smart/fast model variants when role == 'fast'
+    def pick_model(pinfo: dict[str, Any]) -> str | None:
+        if explicit_model:
+            return explicit_model
+        meta = PROVIDER_CATALOG[pinfo["id"]]
+        if role == "fast" and meta.get("fast_model") and not ucfg.get("providers", {}).get(pinfo["id"], {}).get("model"):
+            return meta["fast_model"]
+        return pinfo["model"]
+
+    if mode == "local":
+        for p in ready_local:
+            add(p["id"], pick_model(p))
+    elif mode == "cloud":
+        for p in ready_cloud + ready_subs + ready_local:
+            add(p["id"], pick_model(p))
+    else:
+        # hybrid: for smart/computer/code/vision prefer configured cloud/sub if ready, else local;
+        # for default/fast try local first if fast model installed, then cloud/sub!
+        if role in ("smart", "code", "vision", "computer"):
+            for p in ready_cloud + ready_subs + ready_local:
+                add(p["id"], pick_model(p))
+        else:
+            for p in ready_local + ready_cloud + ready_subs:
+                add(p["id"], pick_model(p))
+
+    # 4. Legacy policy openai_compat_url fallback
+    oai_url = cfg.get("openai_compat_url", "").strip()
+    if oai_url and ("custom", None) not in candidates:
+        allowed, _ = policy_allows("custom", cfg, custom_url=oai_url)
+        if allowed:
+            add("custom", explicit_model or "default")
+
+    return candidates
+
+
+# ---------------------------------------------------------------------------
+# Protocol Drivers (Pure Stdlib — Zero External SDK Dependencies)
+# ---------------------------------------------------------------------------
+
+def _http_post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: int = 90) -> dict[str, Any]:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", **headers},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read().decode("utf-8", errors="ignore")[:400]
+        except Exception:
+            pass
+        raise RuntimeError(f"HTTP {e.code}: {body or e.reason}") from e
+
+
+def _call_ollama(
+    messages: list[dict[str, str]],
+    system_prompt: str,
+    cfg: dict[str, Any],
+    model: str | None,
+    images_b64: list[str] | None,
+    json_schema: dict[str, Any] | None,
+    temperature: float,
+    timeout: int,
+    prefer_computer: bool = False,
+) -> tuple[str, str]:
+    chosen = resolve_ollama_model(cfg, explicit=model, require_vision=bool(images_b64), prefer_computer=prefer_computer)
+    if not chosen:
+        if images_b64:
+            raise RuntimeError("No local Ollama vision model installed (e.g. `ollama pull qwen2.5vl:3b` or `gemma3:4b`)")
+        raise RuntimeError("No local Ollama model installed (run `obuntu-ai discover` then `ollama pull <model>`)")
+
+    chat_msgs: list[dict[str, Any]] = []
+    if system_prompt:
+        chat_msgs.append({"role": "system", "content": system_prompt})
+    for idx, m in enumerate(messages):
+        item: dict[str, Any] = {"role": m["role"], "content": m["content"]}
+        if images_b64 and idx == len(messages) - 1 and m["role"] == "user":
+            item["images"] = images_b64
+        chat_msgs.append(item)
+
+    payload: dict[str, Any] = {
+        "model": chosen,
+        "messages": chat_msgs,
+        "stream": False,
+        "options": {"temperature": temperature},
+    }
+    if json_schema:
+        # Native Ollama GBNF grammar-constrained JSON output — guarantees valid JSON even on 3B-8B local models!
+        payload["format"] = json_schema
+
+    url = f"{cfg.get('ollama_url', 'http://127.0.0.1:11434').rstrip('/')}/api/chat"
+    data = _http_post_json(url, payload, {}, timeout=timeout)
+    ans = (data.get("message", {}).get("content") or data.get("response") or "").strip()
+    return ans, f"ollama:{chosen}"
+
+
+def _call_openai_compat(
+    provider_id: str,
+    base_url: str,
+    api_key: str,
+    messages: list[dict[str, str]],
+    system_prompt: str,
+    model: str,
+    images_b64: list[str] | None,
+    json_schema: dict[str, Any] | None,
+    temperature: float,
+    timeout: int,
+    extra_headers: dict[str, str] | None = None,
+) -> tuple[str, str]:
+    headers = dict(extra_headers or {})
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    oai_msgs: list[dict[str, Any]] = []
+    if system_prompt:
+        oai_msgs.append({"role": "system", "content": system_prompt})
+    for idx, m in enumerate(messages):
+        if images_b64 and idx == len(messages) - 1 and m["role"] == "user":
+            parts: list[dict[str, Any]] = [{"type": "text", "text": m["content"]}]
+            for img in images_b64:
+                parts.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img}"}})
+            oai_msgs.append({"role": "user", "content": parts})
+        else:
+            oai_msgs.append({"role": m["role"], "content": m["content"]})
+
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": oai_msgs,
+        "temperature": temperature,
+    }
+    if json_schema and PROVIDER_CATALOG.get(provider_id, {}).get("supports_json_schema", False):
+        body["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {"name": "obuntu_response", "strict": False, "schema": json_schema},
+        }
+    elif json_schema:
+        body["response_format"] = {"type": "json_object"}
+
+    url = base_url.rstrip("/")
+    if not url.endswith("/chat/completions"):
+        if not url.endswith("/v1") and "/v1/" not in url:
+            url += "/v1"
+        url += "/chat/completions"
+
+    try:
+        data = _http_post_json(url, body, headers, timeout=timeout)
+    except RuntimeError as e:
+        # Some OpenAI-compat servers reject response_format json_schema; cleanly retry plain
+        if "response_format" in body and ("400" in str(e) or "422" in str(e)):
+            body.pop("response_format", None)
+            data = _http_post_json(url, body, headers, timeout=timeout)
+        else:
+            raise
+
+    content = data["choices"][0]["message"]["content"]
+    if isinstance(content, list):
+        content = "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return str(content or "").strip(), f"{provider_id}:{model}"
+
+
+def _call_anthropic(
+    base_url: str,
+    api_key: str,
+    messages: list[dict[str, str]],
+    system_prompt: str,
+    model: str,
+    images_b64: list[str] | None,
+    json_schema: dict[str, Any] | None,
+    temperature: float,
+    timeout: int,
+) -> tuple[str, str]:
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+    }
+    sys_p = system_prompt
+    if json_schema:
+        sys_p = (sys_p + "\n\nRespond with ONLY valid JSON matching this schema (no markdown fences):\n" +
+                 json.dumps(json_schema)).strip()
+
+    ant_msgs: list[dict[str, Any]] = []
+    for idx, m in enumerate(messages):
+        if images_b64 and idx == len(messages) - 1 and m["role"] == "user":
+            parts: list[dict[str, Any]] = []
+            for img in images_b64:
+                parts.append({
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": "image/png", "data": img},
+                })
+            parts.append({"type": "text", "text": m["content"]})
+            ant_msgs.append({"role": "user", "content": parts})
+        else:
+            ant_msgs.append({"role": m["role"], "content": m["content"]})
+
+    body: dict[str, Any] = {
+        "model": model,
+        "max_tokens": 2048,
+        "temperature": temperature,
+        "messages": ant_msgs,
+    }
+    if sys_p:
+        body["system"] = sys_p
+
+    url = base_url.rstrip("/")
+    if not url.endswith("/messages"):
+        url += "/messages"
+    data = _http_post_json(url, body, headers, timeout=timeout)
+    blocks = data.get("content", [])
+    text = "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()
+    return text, f"anthropic:{model}"
+
+
+def _call_gemini(
+    base_url: str,
+    api_key: str,
+    messages: list[dict[str, str]],
+    system_prompt: str,
+    model: str,
+    images_b64: list[str] | None,
+    json_schema: dict[str, Any] | None,
+    temperature: float,
+    timeout: int,
+) -> tuple[str, str]:
+    contents: list[dict[str, Any]] = []
+    for idx, m in enumerate(messages):
+        role = "model" if m["role"] == "assistant" else "user"
+        parts: list[dict[str, Any]] = [{"text": m["content"]}]
+        if images_b64 and idx == len(messages) - 1 and role == "user":
+            for img in images_b64:
+                parts.append({"inlineData": {"mimeType": "image/png", "data": img}})
+        contents.append({"role": role, "parts": parts})
+
+    gen_cfg: dict[str, Any] = {"temperature": temperature}
+    if json_schema:
+        gen_cfg["responseMimeType"] = "application/json"
+
+    body: dict[str, Any] = {
+        "contents": contents,
+        "generationConfig": gen_cfg,
+    }
+    if system_prompt:
+        body["systemInstruction"] = {"parts": [{"text": system_prompt}]}
+
+    url = f"{base_url.rstrip('/')}/models/{model}:generateContent"
+    data = _http_post_json(url, body, {"x-goog-api-key": api_key}, timeout=timeout)
+    cands = data.get("candidates") or []
+    parts = (cands[0].get("content", {}).get("parts") or []) if cands else []
+    text = "\n".join(p.get("text", "") for p in parts if isinstance(p, dict) and "text" in p).strip()
+    return text, f"gemini:{model}"
+
+
+def _call_subscription_cli(
+    provider_id: str,
+    messages: list[dict[str, str]],
+    system_prompt: str,
+    model: str | None,
+    json_schema: dict[str, Any] | None,
+    timeout: int,
+) -> tuple[str, str]:
+    """
+    Invokes the user's logged-in subscription CLI (Claude Code, Codex, Gemini CLI, OpenCode, Copilot)
+    non-interactively — uses their existing subscription without needing a separate API key!
+    """
+    prompt_parts = []
+    if system_prompt:
+        prompt_parts.append(f"SYSTEM INSTRUCTIONS:\n{system_prompt}\n")
+    if json_schema:
+        prompt_parts.append(f"OUTPUT FORMAT: Return ONLY valid JSON matching:\n{json.dumps(json_schema)}\n")
+    for m in messages:
+        prefix = "USER" if m["role"] == "user" else "ASSISTANT"
+        prompt_parts.append(f"{prefix}:\n{m['content']}")
+    full_prompt = "\n\n".join(prompt_parts).strip()
+
+    if provider_id == "claude-sub":
+        cmd = ["claude", "-p", "--output-format", "json"]
+        if model and model != "auto":
+            cmd.extend(["--model", model])
+        r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "claude CLI failed").strip()[:300])
+        raw = r.stdout.strip()
+        try:
+            obj = json.loads(raw)
+            text = str(obj.get("result") or obj.get("text") or raw).strip()
+        except Exception:
+            text = raw
+        return text, f"claude-sub:{model or 'default'}"
+
+    if provider_id == "codex-sub":
+        fd, out_path = tempfile.mkstemp(prefix="obuntu-codex-", suffix=".txt")
+        os.close(fd)
+        try:
+            cmd = ["codex", "exec", "--output-last-message", out_path]
+            if model and model != "auto":
+                cmd.extend(["-m", model])
+            cmd.append("-")
+            r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout)
+            if r.returncode != 0:
+                raise RuntimeError((r.stderr or r.stdout or "codex CLI failed").strip()[:300])
+            text = pathlib.Path(out_path).read_text().strip() if pathlib.Path(out_path).is_file() else r.stdout.strip()
+            return text or r.stdout.strip(), f"codex-sub:{model or 'default'}"
+        finally:
+            pathlib.Path(out_path).unlink(missing_ok=True)
+
+    if provider_id == "gemini-sub":
+        cmd = ["gemini", "--output-format", "json"]
+        if model and model != "auto":
+            cmd.extend(["-m", model])
+        r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "gemini CLI failed").strip()[:300])
+        raw = r.stdout.strip()
+        try:
+            obj = json.loads(raw)
+            text = str(obj.get("response") or obj.get("text") or raw).strip()
+        except Exception:
+            text = raw
+        return text, f"gemini-sub:{model or 'default'}"
+
+    if provider_id == "opencode-sub":
+        cmd = ["opencode", "run"]
+        if model and model != "auto":
+            cmd.extend(["-m", model])
+        cmd.append(full_prompt)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "opencode CLI failed").strip()[:300])
+        return r.stdout.strip(), f"opencode-sub:{model or 'default'}"
+
+    if provider_id == "copilot-sub":
+        if shutil.which("copilot"):
+            cmd = ["copilot", "-p", full_prompt]
+        elif shutil.which("gh"):
+            cmd = ["gh", "copilot", "explain", full_prompt]
+        else:
+            raise RuntimeError("Neither `copilot` nor `gh` CLI is installed.")
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "copilot CLI failed").strip()[:300])
+        return r.stdout.strip(), "copilot-sub:default"
+
+    raise RuntimeError(f"Unsupported subscription CLI provider: {provider_id}")
+
+
+# ---------------------------------------------------------------------------
+# Unified Inference Entrypoint (with Fallback, PII Redaction & Audit Trail)
+# ---------------------------------------------------------------------------
+
+def chat_complete(
+    messages: list[dict[str, str]],
+    system_prompt: str = "",
+    cfg: dict[str, Any] | None = None,
+    *,
+    role: str = "default",
+    provider: str | None = None,
+    model: str | None = None,
+    images_b64: list[str] | None = None,
+    json_schema: dict[str, Any] | None = None,
+    temperature: float = 0.2,
+    timeout: int = 90,
+    task: str = "ask",
+) -> tuple[str, str]:
+    """
+    Universal inference across local Ollama, local OpenAI-compat, all major direct APIs,
+    and subscription CLIs. Respects /etc/obuntu/ai-policy.toml and automatically falls back.
+    Returns (response_text, backend_label).
+    """
+    cfg = cfg or load_policy()
+    ucfg = load_user_providers()
+    comp_pol = load_computer_policy()
+
+    # Apply PII redaction before sending to any backend when enabled
+    clean_msgs = []
+    for m in messages:
+        c = redact_text(m["content"]) if cfg.get("redact_pii", True) else m["content"]
+        clean_msgs.append({"role": m["role"], "content": c})
+    total_in = sum(len(m["content"]) for m in clean_msgs)
+
+    candidates = build_candidate_chain(
+        cfg,
+        role=role,
+        explicit_provider=provider,
+        explicit_model=model,
+        require_vision=bool(images_b64),
+    )
+
+    # Ensure Ollama is always tried last as offline fallback if nothing else is listed
+    if not candidates and not provider:
+        candidates = [("ollama", model)]
+
+    errors: list[str] = []
+    for pid, mdl in candidates:
+        meta = PROVIDER_CATALOG.get(pid, {})
+        up = ucfg.get("providers", {}).get(pid, {})
+        base_url = up.get("base_url") or (cfg.get("openai_compat_url", "") if pid == "custom" else meta.get("default_url", ""))
+
+        # Policy gate check
+        allowed, reason = policy_allows(pid, cfg, custom_url=base_url)
+        if not allowed:
+            errors.append(f"{pid}: {reason}")
+            continue
+
+        # Privacy gate: never send desktop screenshots to cloud unless explicitly allowed
+        if images_b64 and meta.get("kind") != "local" and task.startswith("computer") and not comp_pol.get("allow_cloud_screenshots", False):
+            errors.append(f"{pid}: cloud screenshots disabled by [computer].allow_cloud_screenshots=false")
+            continue
+
+        use_model = mdl or up.get("model") or meta.get("default_model") or "auto"
+        try:
+            if pid == "ollama":
+                ans, label = _call_ollama(
+                    clean_msgs, system_prompt, cfg, use_model, images_b64, json_schema,
+                    temperature, timeout, prefer_computer=(role == "computer"),
+                )
+            elif pid == "local-openai":
+                probe_url, probe_models = probe_local_openai(base_url)
+                if not probe_url:
+                    raise RuntimeError("no local OpenAI-compatible server reachable")
+                m_use = use_model if use_model not in ("auto", "default") else (probe_models[0] if probe_models else "default")
+                ans, label = _call_openai_compat(
+                    pid, probe_url, get_api_key(pid), clean_msgs, system_prompt, m_use,
+                    images_b64, json_schema, temperature, timeout,
+                )
+            elif meta.get("protocol") == "cli":
+                ans, label = _call_subscription_cli(pid, clean_msgs, system_prompt, use_model, json_schema, timeout)
+            elif meta.get("protocol") == "anthropic":
+                key = get_api_key(pid)
+                if not key:
+                    raise RuntimeError(f"missing API key (run: obuntu-ai connect {pid})")
+                ans, label = _call_anthropic(
+                    base_url, key, clean_msgs, system_prompt, use_model,
+                    images_b64, json_schema, temperature, timeout,
+                )
+            elif meta.get("protocol") == "gemini":
+                key = get_api_key(pid)
+                if not key:
+                    raise RuntimeError(f"missing API key (run: obuntu-ai connect {pid})")
+                ans, label = _call_gemini(
+                    base_url, key, clean_msgs, system_prompt, use_model,
+                    images_b64, json_schema, temperature, timeout,
+                )
+            else:
+                key = get_api_key(pid)
+                if not key and not is_local_url(base_url):
+                    raise RuntimeError(f"missing API key (run: obuntu-ai connect {pid})")
+                if not base_url:
+                    raise RuntimeError(f"missing base_url (run: obuntu-ai connect {pid})")
+                ans, label = _call_openai_compat(
+                    pid, base_url, key, clean_msgs, system_prompt, use_model,
+                    images_b64, json_schema, temperature, timeout,
+                    extra_headers=meta.get("extra_headers"),
+                )
+
+            audit_log(task, pid, label, total_in, len(ans), cfg)
+            return ans, label
+        except Exception as e:
+            errors.append(f"{pid}: {e}")
+
+    err_summary = "; ".join(errors) if errors else "No AI providers configured."
+    return (
+        f"[AI unavailable: {err_summary}]\n"
+        "Local AI:      obuntu-ai discover && ollama pull <model>\n"
+        "Connect API:   obuntu-ai connect anthropic|openai|gemini|openrouter|xai|groq\n"
+        "Subscription:  obuntu-ai connect claude-sub|codex-sub|gemini-sub|opencode-sub\n"
+        "Enable cloud:  sudo obuntu-ai policy hybrid"
+    ), "offline"
+
+
+# ---------------------------------------------------------------------------
+# Agent CLI Local-Ollama Bridge & Automatic MCP Registration
+# ---------------------------------------------------------------------------
+
+def run_agent_with_ollama(agent: str, model: str | None = None, extra_args: list[str] | None = None) -> int:
+    """
+    Launches Claude Code, Codex, or OpenCode directly against local Ollama
+    (using Ollama's native Anthropic /v1/messages & OpenAI /v1 endpoints) — 100% offline!
+    """
+    cfg = load_policy()
+    ollama_url = cfg.get("ollama_url", "http://127.0.0.1:11434").rstrip("/")
+    chosen = resolve_ollama_model(cfg, explicit=model)
+    if not chosen:
+        print("No local Ollama model installed. Run `obuntu-ai discover` then `ollama pull <model>`.", file=sys.stderr)
+        return 1
+
+    env = os.environ.copy()
+    extra = extra_args or []
+
+    if agent in ("claude", "claude-code"):
+        if not shutil.which("claude"):
+            print("Claude Code not installed. Install with: obuntu-install-item claude-code", file=sys.stderr)
+            return 1
+        env["ANTHROPIC_BASE_URL"] = ollama_url
+        env["ANTHROPIC_AUTH_TOKEN"] = "ollama"
+        env["ANTHROPIC_API_KEY"] = "ollama"
+        cmd = ["claude", "--model", chosen, *extra]
+        print(f"[obuntu-ai] Launching Claude Code locally via Ollama ({chosen} @ {ollama_url})")
+        return subprocess.call(cmd, env=env)
+
+    if agent in ("codex", "codex-cli"):
+        if not shutil.which("codex"):
+            print("Codex CLI not installed. Install with: obuntu-install-item codex-cli", file=sys.stderr)
+            return 1
+        env["OPENAI_BASE_URL"] = f"{ollama_url}/v1"
+        env["OPENAI_API_KEY"] = "ollama"
+        cmd = ["codex", "-m", chosen, *extra]
+        print(f"[obuntu-ai] Launching Codex CLI locally via Ollama ({chosen} @ {ollama_url}/v1)")
+        return subprocess.call(cmd, env=env)
+
+    if agent == "opencode":
+        if not shutil.which("opencode"):
+            print("OpenCode not installed. Install with: obuntu-install-item opencode", file=sys.stderr)
+            return 1
+        env["OPENAI_BASE_URL"] = f"{ollama_url}/v1"
+        env["OPENAI_API_KEY"] = "ollama"
+        cmd = ["opencode", *extra]
+        print(f"[obuntu-ai] Launching OpenCode locally via Ollama ({chosen} @ {ollama_url}/v1)")
+        return subprocess.call(cmd, env=env)
+
+    if agent == "aider":
+        if not shutil.which("aider"):
+            print("Aider not installed. Install with: obuntu-install-item aider", file=sys.stderr)
+            return 1
+        env["OLLAMA_API_BASE"] = ollama_url
+        cmd = ["aider", "--model", f"ollama_chat/{chosen}", *extra]
+        print(f"[obuntu-ai] Launching Aider locally via Ollama ({chosen})")
+        return subprocess.call(cmd, env=env)
+
+    print(f"Unsupported local-bridge agent: {agent} (use claude, codex, opencode, or aider)", file=sys.stderr)
+    return 1
+
+
+def sync_mcp_configs(include_computer: bool = True) -> list[str]:
+    """
+    Safely wires `obuntu-local` (and optionally `obuntu-computer`) MCP servers into
+    installed AI agent configs without clobbering existing user servers.
+    """
+    home = pathlib.Path.home()
+    updated: list[str] = []
+
+    mcp_entries: dict[str, dict[str, Any]] = {
+        "obuntu-local": {"command": "/usr/local/bin/obuntu-mcp", "args": []},
+    }
+    if include_computer:
+        mcp_entries["obuntu-computer"] = {"command": "/usr/local/bin/obuntu-mcp", "args": ["--computer"]}
+
+    def upsert_json(path: pathlib.Path, key: str = "mcpServers", opencode_fmt: bool = False) -> None:
+        if not path.parent.exists():
+            return
+        data: dict[str, Any] = {}
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text())
+            except Exception:
+                return
+        if not isinstance(data, dict):
+            return
+        bucket = data.setdefault(key, {})
+        if not isinstance(bucket, dict):
+            return
+        changed = False
+        for name, spec in mcp_entries.items():
+            target = (
+                {"type": "local", "command": [spec["command"], *spec["args"]], "enabled": True}
+                if opencode_fmt else spec
+            )
+            if bucket.get(name) != target:
+                bucket[name] = target
+                changed = True
+        if changed:
+            path.write_text(json.dumps(data, indent=2) + "\n")
+            updated.append(str(path))
+
+    # Claude Code (~/.claude.json)
+    if shutil.which("claude") or (home / ".claude").exists() or (home / ".claude.json").is_file():
+        upsert_json(home / ".claude.json", "mcpServers")
+
+    # Gemini CLI (~/.gemini/settings.json)
+    if shutil.which("gemini") or (home / ".gemini").exists():
+        (home / ".gemini").mkdir(parents=True, exist_ok=True)
+        upsert_json(home / ".gemini/settings.json", "mcpServers")
+
+    # Cursor (~/.cursor/mcp.json)
+    if shutil.which("cursor") or (home / ".cursor").exists():
+        (home / ".cursor").mkdir(parents=True, exist_ok=True)
+        upsert_json(home / ".cursor/mcp.json", "mcpServers")
+
+    # OpenCode (~/.config/opencode/opencode.json)
+    oc_dir = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", home / ".config")) / "opencode"
+    if shutil.which("opencode") or oc_dir.exists():
+        oc_dir.mkdir(parents=True, exist_ok=True)
+        upsert_json(oc_dir / "opencode.json", "mcp", opencode_fmt=True)
+
+    # Codex CLI (~/.codex/config.toml)
+    codex_dir = home / ".codex"
+    if shutil.which("codex") or codex_dir.exists():
+        codex_dir.mkdir(parents=True, exist_ok=True)
+        cpath = codex_dir / "config.toml"
+        existing = cpath.read_text() if cpath.is_file() else ""
+        added = []
+        if "[mcp_servers.obuntu-local]" not in existing:
+            added.append('\n[mcp_servers.obuntu-local]\ncommand = "/usr/local/bin/obuntu-mcp"\nargs = []\n')
+        if include_computer and "[mcp_servers.obuntu-computer]" not in existing:
+            added.append('\n[mcp_servers.obuntu-computer]\ncommand = "/usr/local/bin/obuntu-mcp"\nargs = ["--computer"]\n')
+        if added:
+            cpath.write_text(existing.rstrip() + "\n" + "".join(added))
+            updated.append(str(cpath))
+
+    return updated

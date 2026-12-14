@@ -150,9 +150,25 @@ ShellRoot {
         }
     }
 
-    // Native AI-First Obsidian Ask & Safe Command Overlay (Super+A)
+    // Native AI-First Obsidian Ask, Safe Command & Computer Control Overlay (Super+A)
     AiOverlay {
         id: aiOverlay
         theme: root.theme
+    }
+
+    // Native AI Hub Dashboard (Super+Ctrl+X — Providers, Subscriptions, APIs, Routing & Usage)
+    AiHubOverlay {
+        id: aiHubOverlay
+        theme: root.theme
+    }
+
+    // Transparent Click-Through Computer Control HUD on every monitor (0 CPU when idle)
+    Variants {
+        model: Quickshell.screens
+        ComputerOverlay {
+            required property var modelData
+            screen: modelData
+            theme: root.theme
+        }
     }
 }

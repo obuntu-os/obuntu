@@ -1,24 +1,40 @@
-# Obuntu AI Data Boundary, Pluggable Model & Local Inference Policy (CE+ aligned)
+# Obuntu AI Data Boundary, Universal Providers & Computer Control Policy
 [ai]
-# local  = 100% on-device inference only (default for Enterprise / Crown)
-# hybrid = local first, approved OpenAI-compatible / cloud providers when enabled
+# local  = 100% on-device inference only (Ollama / local OpenAI-compatible servers)
+# hybrid = local + connected subscriptions & direct APIs (respects approved_cloud_providers)
+# cloud  = prefer configured cloud/subscription routes first, fall back to local
 mode = "local"
 
-# backend: "auto" (prefers local Ollama, then openai_compat_url), "ollama", or "openai-compat"
+# backend: "auto" (uses routing table -> local/configured providers), "ollama", or "openai-compat"
 backend = "auto"
 ollama_url = "http://127.0.0.1:11434"
 openai_compat_url = ""
 openai_compat_api_key_env = "OBUNTU_AI_API_KEY"
 
-# "auto" picks ~/.config/obuntu/ai-model -> obuntu-sys -> fastest benchmarked/installed local model.
-# Never locked to a single model — use `obuntu-ai discover`, `obuntu-ai benchmark`, `obuntu-ai optimize`.
+# "auto" picks ~/.config/obuntu/ai-providers.toml -> ai-model -> obuntu-sys -> best local model.
+# Never locked to a single model — use `obuntu-ai discover`, `obuntu-ai providers`, `obuntu-ai route`.
 model = "auto"
 ollama_model = "auto"
 vision_model = "auto"
 
-# Hardware & privacy controls
+# Hardware, privacy & cloud/subscription boundary controls
 auto_unload_minutes = 5
 redact_pii = true
 allow_cloud_providers = false
+allow_subscriptions = false
 approved_cloud_providers = []
 log_audit_trail = true
+
+[computer]
+# Built-in hybrid semantic-first desktop control (AT-SPI2 + local OCR + optional Set-of-Mark vision)
+enabled = true
+# Require explicit human approval overlay before sensitive actions (passwords, delete, send, sudo, pay)
+require_confirmation = true
+# Instant physical mouse movement override (yields control immediately when user moves the mouse)
+mouse_takeover = true
+# Keep raw desktop screenshots local unless explicitly opted in (semantic text + OCR still work!)
+allow_cloud_screenshots = false
+# Maximum automated steps per single task run
+max_steps = 20
+# Allow external MCP clients (Claude Code, Codex, OpenCode, Gemini CLI, etc.) to invoke computer tools
+allow_mcp_control = true

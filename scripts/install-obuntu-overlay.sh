@@ -98,7 +98,8 @@ apt-get install -y --no-install-recommends \
   quickshell waybar mako-notifier fuzzel \
   foot ghostty neovim \
   bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq \
-  grim slurp wf-recorder wl-clipboard cliphist wtype tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg \
+  grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg \
+  at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w \
   thunar imv zathura mpv librsvg2-bin librsvg2-common \
   fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome \
   ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality \
@@ -140,7 +141,9 @@ chmod 0600 /etc/netplan/01-network-manager-all.yaml
 
 echo "[obuntu 5/7] Deploying clean Obuntu FHS overlay & applying adaptive hardware tuning..."
 cp -a "${OVERLAY_SRC}/." /
-chmod 0755 /usr/local/bin/obuntu* /usr/local/lib/obuntu/*.sh /usr/local/lib/obuntu/*.py /etc/grub.d/41_obuntu_snapshots
+find /usr/local/bin /usr/local/lib/obuntu -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+chmod 0755 /usr/local/bin/obuntu* /usr/local/lib/obuntu/*.sh /usr/local/lib/obuntu/*.py /usr/local/lib/obuntu/computer /etc/grub.d/41_obuntu_snapshots
+chmod 0644 /usr/local/lib/obuntu/computer/*.py
 fc-cache -f /usr/local/share/fonts 2>/dev/null || true
 update-mime-database /usr/share/mime 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true

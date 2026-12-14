@@ -23,7 +23,7 @@ PanelWindow {
     property var fileResults: []
 
     readonly property string trimmedQuery: overlay.query.trim()
-    readonly property bool aiPrefixActive: trimmedQuery.startsWith("?") || trimmedQuery.startsWith("!")
+    readonly property bool aiPrefixActive: trimmedQuery.startsWith("?") || trimmedQuery.startsWith("!") || trimmedQuery.startsWith("@")
     readonly property bool calcPrefixActive: trimmedQuery.startsWith("=")
     readonly property bool filePrefixActive: trimmedQuery.startsWith("/")
 
@@ -133,11 +133,15 @@ PanelWindow {
 
     function filteredItems() {
         const q = overlay.trimmedQuery;
-        if (q.startsWith("?") || q.startsWith("!")) {
+        if (q.startsWith("?") || q.startsWith("!") || q.startsWith("@")) {
+            const isGuide = q.startsWith("@@");
+            const isPilot = q.startsWith("@") && !isGuide;
+            const icon = isGuide ? "◈" : (isPilot ? "@" : (q.startsWith("!") ? "!" : "✦"));
+            const prefix = isGuide ? "Visual Guide: " : (isPilot ? "Computer Pilot: " : (q.startsWith("!") ? "AI Command: " : "Ask AI: "));
             return [{
                 id: "__ai__",
-                icon: q.startsWith("!") ? "!" : "✦",
-                label: (q.startsWith("!") ? "AI Command: " : "Ask Local AI: ") + (q.slice(1).trim() || "...")
+                icon: icon,
+                label: prefix + (q.replace(/^([?!]|@@?)/, "").trim() || "...")
             }];
         }
         if (q.startsWith("=")) {
@@ -370,7 +374,7 @@ PanelWindow {
             // Ultra-subtle footer hint for inline tools
             Text {
                 Layout.fillWidth: true
-                text: "? ai   ! cmd   = calc   / files"
+                text: "? ai   ! cmd   @ pilot   = calc   / files"
                 color: overlay.theme.muted
                 font.family: "JetBrains Mono"
                 font.pixelSize: 10

@@ -22,14 +22,44 @@ install_action() {
       echo "Local OpenWhisper installed! Press Alt+Space to dictate (switch model: obuntu-dictate model distil-large-v3)."
       ;;
     claude-code)
-      echo "Installing Claude Code CLI..."
+      echo "Installing Claude Code CLI (supports Claude Pro/Max subscription, Anthropic API, or local Ollama)..."
       command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
       sudo npm install -g @anthropic-ai/claude-code
+      obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     codex-cli)
-      echo "Installing OpenAI Codex CLI..."
+      echo "Installing OpenAI Codex CLI (supports ChatGPT Plus/Pro subscription, OpenAI API, or local Ollama)..."
       command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
       sudo npm install -g @openai/codex
+      obuntu-ai agents sync-mcp 2>/dev/null || true
+      ;;
+    gemini-cli)
+      echo "Installing Google Gemini CLI (supports Google account subscription or Gemini API)..."
+      command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
+      sudo npm install -g @google/gemini-cli
+      obuntu-ai agents sync-mcp 2>/dev/null || true
+      ;;
+    opencode)
+      echo "Installing OpenCode multi-provider CLI agent..."
+      curl -fsSL https://opencode.ai/install | bash
+      obuntu-ai agents sync-mcp 2>/dev/null || true
+      ;;
+    copilot-cli)
+      echo "Installing GitHub Copilot CLI..."
+      command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
+      sudo npm install -g @github/copilot || (command -v gh >/dev/null 2>&1 && gh extension install github/gh-copilot)
+      ;;
+    aider)
+      echo "Installing Aider terminal coding agent (supports all APIs + local Ollama)..."
+      python3 -m venv "${HOME}/.local/share/obuntu/aider-venv"
+      "${HOME}/.local/share/obuntu/aider-venv/bin/pip" install --upgrade pip aider-chat
+      mkdir -p "${HOME}/.local/bin"
+      ln -sf "${HOME}/.local/share/obuntu/aider-venv/bin/aider" "${HOME}/.local/bin/aider"
+      ;;
+    pi-agent)
+      echo "Installing Pi coding agent..."
+      command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
+      sudo npm install -g @mariozechner/pi-coding-agent
       ;;
     t3-code)
       echo "T3 Code Desktop: download signed .deb / AppImage from https://t3.codes"

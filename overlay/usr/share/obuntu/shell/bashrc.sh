@@ -22,6 +22,8 @@ alias ceplus="obuntu-diag --ai"
 alias tdl="obuntu-dev layout"          # tmux dev layout: editor | AI agent | shell
 alias fip="obuntu-dev forward"         # fip <host> <port...>: forward remote ports to 127.0.0.1
 alias new="obuntu-scaffold"            # new app|service|plugin|theme <name>
+alias pilot="obuntu-computer run"      # AI desktop control with live HUD & instant takeover
+alias guide="obuntu-computer guide"    # Visual Co-Pilot: on-screen highlights without moving mouse
 
 # AI-First zero-RAM shell helpers (invoke local/hybrid AI only when called)
 ai() {

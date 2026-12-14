@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
 """
-Obuntu Security-First Read-Only Local MCP Server (stdio JSON-RPC 2.0)
-Lets any MCP-compatible AI tool (Claude Code, Codex, T3 Code, Zed, Cursor, local Ollama MCP)
-inspect system health, CE+ security posture, hardware, Btrfs rollback snapshots, and redacted
-error logs WITHOUT shell execution privileges or access to secrets/SSH keys.
+Obuntu Security-First Local MCP Server (stdio JSON-RPC 2.0)
 
-- 0 MB idle RAM (spawned on-demand over stdio by the MCP client)
-- Strictly read-only tools only
-- Automatic PII/secret redaction on every response
-- Full audit trail logged to ~/.local/state/obuntu/ai-audit.jsonl
+Modes:
+  1. Default (`obuntu-mcp`): STRICTLY READ-ONLY system inspection tools (health, security,
+     hardware, Btrfs snapshots, redacted journal errors, AI inventory & providers).
+  2. Computer Control (`obuntu-mcp --computer`): Adds policy-gated, HUD-visualized,
+     semantic-first desktop control tools (AT-SPI2 + local OCR + Set-of-Mark + visual grounder)
+     so ANY external AI agent (Claude Code, Codex, OpenCode, Gemini CLI, T3 Code, Cursor,
+     local Ollama agents) gets effortless, safe, low-token computer control!
+
+Security guarantees:
+  - 0 MB idle RAM (spawned on-demand over stdio by the MCP client)
+  - Automatic PII/secret redaction on every response
+  - Computer tools require `[computer].enabled = true` AND `[computer].allow_mcp_control = true`
+  - Every computer action shows the live Quickshell HUD border/highlight, respects physical
+    mouse takeover & Double-Escape abort, and gates sensitive actions for human confirmation!
+  - Full audit trail in ~/.local/state/obuntu/ai-audit.jsonl & computer-audit.jsonl
 
 Usage:
-  obuntu-mcp                  # Start stdio MCP server
-  obuntu-mcp --print-config   # Print ready-to-paste MCP client JSON config
-  obuntu-mcp --self-test      # Run offline self-test of MCP handshake & tools/list
+  obuntu-mcp                              # Start read-only stdio MCP server
+  obuntu-mcp --computer                   # Start stdio MCP server WITH computer-control tools
+  obuntu-mcp --print-config [--computer]  # Print ready-to-paste MCP client JSON config
+  obuntu-mcp --self-test [--computer]     # Run offline self-test of MCP handshake & tools/list
 """
 import datetime
 import json
@@ -22,12 +31,22 @@ import pathlib
 import re
 import subprocess
 import sys
+import time
 
-SERVER_INFO = {"name": "obuntu-local", "version": "1.0.0"}
+for _lib in (
+    pathlib.Path("/usr/local/lib/obuntu"),
+    pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu",
+):
+    if _lib.is_dir() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+
+import ai_providers as ap  # noqa: E402
+
+SERVER_INFO = {"name": "obuntu-local", "version": "1.1.0"}
 PROTOCOL_VERSION = "2024-11-05"
 AUDIT_LOG = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")) / "obuntu/ai-audit.jsonl"
 
-TOOLS = [
+READONLY_TOOLS = [
     {
         "name": "obuntu_system_health",
         "description": "Read-only system health, RAM/ZRAM, disk, CPU load, failed units, and D3cold-safe dGPU state.",
@@ -35,7 +54,7 @@ TOOLS = [
     },
     {
         "name": "obuntu_security_audit",
-        "description": "Read-only Cyber Essentials Plus v3.3.1 & Qualys readiness status (PII-redacted).",
+        "description": "Read-only Obuntu security posture and hardening audit status (PII-redacted).",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
@@ -62,37 +81,161 @@ TOOLS = [
     },
     {
         "name": "obuntu_ai_models",
-        "description": "Read-only local offline AI model inventory, active model, hardware VRAM fit, and local benchmark scores.",
+        "description": "Read-only AI model, provider, subscription & routing inventory, hardware VRAM fit, and benchmarks.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+]
+
+COMPUTER_TOOLS = [
+    {
+        "name": "computer_observe",
+        "description": (
+            "Observe the live desktop without needing vision: returns active window, open windows, "
+            "and a compact numbered UI element map (e1, e2 from AT-SPI2 + t1, t2 from local OCR) "
+            "so you can click/type by ID or visible label instead of guessing pixels. PII-redacted."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tier": {"type": "string", "enum": ["auto", "atspi", "ocr", "full"], "default": "auto"},
+                "goal_hint": {"type": "string", "description": "Optional goal text to prioritize relevant elements"},
+                "include_som": {"type": "boolean", "default": False, "description": "Generate a Set-of-Mark annotated screenshot inside private 0700 runtime dir"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_click",
+        "description": "Click a UI element by ID ('e4', 't2'), fuzzy visible label ('Save'), grid cell ('C4'), or [x, y]. Shows live HUD highlight & respects human takeover/safety gates.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "Element ID (e.g. 'e4'), visible label (e.g. 'Settings'), grid ('C4'), or 'x,y'"},
+                "double": {"type": "boolean", "default": False},
+                "right": {"type": "boolean", "default": False},
+                "caption": {"type": "string", "description": "Short on-screen HUD caption explaining why you are clicking"},
+            },
+            "required": ["target"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_type",
+        "description": "Compound helper: optionally focuses target element first, types Unicode-safe text, and optionally presses Enter. Gates passwords & destructive terminal commands.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "target": {"type": "string", "description": "Optional element ID or visible label to focus before typing"},
+                "submit": {"type": "boolean", "default": False},
+                "caption": {"type": "string"},
+            },
+            "required": ["text"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_key",
+        "description": "Press a keyboard shortcut such as 'Ctrl+L', 'Ctrl+S', 'Ctrl+Shift+T', 'Return', 'Escape', 'Alt+Tab'.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "combo": {"type": "string"},
+                "caption": {"type": "string"},
+            },
+            "required": ["combo"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_scroll",
+        "description": "Scroll up, down, left, or right (optionally hovering a target element first).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "direction": {"type": "string", "enum": ["up", "down", "left", "right"], "default": "down"},
+                "amount": {"type": "integer", "minimum": 1, "maximum": 20, "default": 4},
+                "target": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_open_app",
+        "description": "Focus an already-running app window or launch it cleanly in 1 step (e.g. 'brave', 'terminal', 'files', 'vscode').",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_open_url",
+        "description": "Open an HTTP/HTTPS URL directly in the default browser in 1 step.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"url": {"type": "string"}},
+            "required": ["url"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_focus_window",
+        "description": "Switch workspace and focus an open window by class or title substring.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_annotate",
+        "description": "Draw a live non-destructive on-screen highlight box & callout label (Guide Mode) to show the user where to look or click without touching their mouse.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "Element ID or visible label to highlight"},
+                "label": {"type": "string", "description": "Callout text shown on screen"},
+                "duration_s": {"type": "number", "minimum": 0.5, "maximum": 15.0, "default": 4.0},
+            },
+            "required": ["target", "label"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_locate_visual",
+        "description": "Borrow Obuntu's local/hybrid vision grounder on a Set-of-Mark + Grid screenshot to find an unlabeled icon or canvas element — works even when you are a text-only model!",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"description": {"type": "string"}},
+            "required": ["description"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_stop",
+        "description": "Clear the live HUD overlay and cleanly end the computer-control session.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
 ]
 
 
 def redact(text: str) -> str:
-    patterns = [
-        (r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----", "<REDACTED_PRIVATE_KEY>"),
-        (r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b", "<REDACTED_GH_TOKEN>"),
-        (r"\bsk-[A-Za-z0-9_-]{20,}\b", "<REDACTED_API_KEY>"),
-        (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "<REDACTED_AWS_KEY>"),
-        (r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "<REDACTED_EMAIL>"),
-        (r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b", "<REDACTED_IP>"),
-        (r"(?i)\b(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*['\"]?[^\s'\"]{6,}", r"\1=<REDACTED>"),
-    ]
-    out = text
-    for pat, repl in patterns:
-        out = re.sub(pat, repl, out)
-    return out
+    return ap.redact_text(text)
 
 
 def log_audit(tool_name: str, args: dict):
     try:
         AUDIT_LOG.parent.mkdir(parents=True, exist_ok=True)
+        safe_args = {k: (ap.redact_text(v)[:200] if isinstance(v, str) else v) for k, v in (args or {}).items()}
         with AUDIT_LOG.open("a") as f:
             f.write(json.dumps({
                 "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "source": "obuntu-mcp",
                 "tool": tool_name,
-                "args": args,
+                "args": safe_args,
             }) + "\n")
     except Exception:
         pass
@@ -106,7 +249,263 @@ def run_ro(cmd: list[str], timeout: int = 8) -> str:
         return f"error: {e}"
 
 
-def call_tool(name: str, args: dict) -> str:
+class ComputerSession:
+    """Lazy-initialized on-demand computer session (0 MB RAM until a computer_* tool is actually called)."""
+
+    def __init__(self):
+        self._hud = None
+        self._act = None
+        self._a11y = None
+        self._monitor = None
+        self._last_state = None
+        self._session_consented = False
+
+    def _init(self, mouse_takeover: bool = True):
+        if self._hud is None:
+            from computer.actuator import WaylandActuator
+            from computer.hud import HudController, clear_control_flags
+            from computer.safety import HumanOverrideMonitor, SessionA11yScope
+            clear_control_flags()
+            self._a11y = SessionA11yScope()
+            self._a11y.__enter__()
+            self._hud = HudController(model_label="mcp-agent")
+            self._monitor = HumanOverrideMonitor(enable_mouse_takeover=mouse_takeover)
+            self._monitor.start()
+            self._act = WaylandActuator(monitor=self._monitor)
+
+    def _clear_last_state(self):
+        if self._last_state is not None:
+            from computer.perception import cleanup_state_files
+            cleanup_state_files(self._last_state)
+            self._last_state = None
+
+    def close(self):
+        self._clear_last_state()
+        if self._monitor is not None:
+            self._monitor.stop()
+            self._monitor = None
+        if self._act is not None:
+            self._act.close()
+            self._act = None
+        if self._hud is not None:
+            self._hud.clear()
+            self._hud = None
+        if self._a11y is not None:
+            self._a11y.__exit__(None, None, None)
+            self._a11y = None
+        self._session_consented = False
+
+    def _confirm(self, summary: str, reason: str, target_rect=None) -> str:
+        assert self._hud is not None
+        if self._monitor is not None:
+            self._monitor.suspend_mouse_takeover(True)
+        try:
+            return self._hud.request_confirmation(summary, reason, target_rect=target_rect)
+        finally:
+            if self._monitor is not None:
+                self._monitor.suspend_mouse_takeover(False)
+
+    def call(self, name: str, args: dict) -> str:
+        from computer import ABORT_FLAG_PATH
+        from computer.agent import locate_visual_with_grounder
+        from computer.perception import cleanup_state_files, format_for_model, observe_desktop, resolve_target
+        from computer.safety import classify_action_safety, log_computer_audit
+
+        full = ap.load_full_policy()
+        ai_cfg = full["ai"]
+        cpol = full["computer"]
+
+        if not cpol.get("enabled", True) or not cpol.get("allow_mcp_control", True):
+            return "BLOCKED by /etc/obuntu/ai-policy.toml ([computer].enabled / allow_mcp_control is false)."
+
+        if name == "computer_stop":
+            self.close()
+            ABORT_FLAG_PATH.unlink(missing_ok=True)
+            return "Cleared HUD and ended computer-control session."
+
+        if self._hud is not None and self._monitor is not None and self._monitor.aborted:
+            reason = self._monitor.reason
+            self.close()
+            return f"ABORTED ({reason}). Ask the user before resuming."
+
+        self._init(mouse_takeover=bool(cpol.get("mouse_takeover", True)))
+        assert self._hud is not None and self._act is not None
+        redact_pii = bool(ai_cfg.get("redact_pii", True))
+
+        # Per-session explicit human consent gate on the first mutating MCP desktop action!
+        mutating_tools = {"computer_click", "computer_type", "computer_key", "computer_scroll", "computer_open_app", "computer_open_url"}
+        if name in mutating_tools and not self._session_consented and cpol.get("require_confirmation", True):
+            dec = self._confirm(
+                f"Allow MCP agent to control your desktop (first action: {name})",
+                "New external MCP computer-control session consent",
+            )
+            if dec != "approve":
+                log_computer_audit("mcp_consent", {"first_tool": name}, source="obuntu-mcp", status=f"user-{dec}")
+                self.close()
+                return f"MCP computer-control session {dec.upper()} by user."
+            self._session_consented = True
+
+        if name == "computer_observe":
+            tier = str(args.get("tier", "auto"))
+            inc_som = bool(args.get("include_som", False))
+            self._clear_last_state()
+            st = observe_desktop(tier=tier, need_som=inc_som, redact_pii=redact_pii, hud=self._hud)
+            self._last_state = st
+            txt = format_for_model(st, compact=False, goal_hint=str(args.get("goal_hint", "")))
+            if st.som_image_path:
+                txt += f"\nSOM_IMAGE: {st.som_image_path}"
+            return txt
+
+        st = self._last_state or observe_desktop(tier="auto", redact_pii=redact_pii, hud=self._hud)
+        if self._last_state is None:
+            self._last_state = st
+
+        def check_safety(act_verb: str, params: dict, target_el=None) -> str | None:
+            if not cpol.get("require_confirmation", True):
+                return None
+            needs, reason = classify_action_safety(act_verb, params, active_window=st.active_window, target_element=target_el)
+            if not needs:
+                return None
+            summary = f"MCP {act_verb}: {params.get('target') or params.get('text') or params.get('url') or ''}"[:120]
+            dec = self._confirm(summary, reason, target_rect=(target_el.rect if target_el else None))
+            if dec != "approve":
+                log_computer_audit(act_verb, params, source="obuntu-mcp", status=f"user-{dec}", window=st.active_window.get("title", ""))
+                return f"Action {dec.upper()} by user at safety confirmation gate ({reason})."
+            return None
+
+        if name == "computer_click":
+            tgt = str(args.get("target", ""))
+            res = resolve_target(tgt, st)
+            if not res:
+                self._clear_last_state()
+                st = observe_desktop(tier="full", redact_pii=redact_pii, hud=self._hud)
+                self._last_state = st
+                res = resolve_target(tgt, st)
+            if not res:
+                return f"Element '{tgt}' not found. Call computer_observe(tier='full') or computer_locate_visual."
+            cx, cy, rect, lbl, el = res
+            blocked = check_safety("click", args, target_el=el)
+            if blocked:
+                return blocked
+            cap = str(args.get("caption") or f"Clicking {lbl}")
+            self._hud.update(status="active", caption=cap, target_rect=rect, target_label=lbl, ripple=(cx, cy))
+            ok, msg = self._act.click(cx, cy, button="right" if args.get("right") else "left", double=bool(args.get("double")))
+            log_computer_audit("click", args, source="obuntu-mcp", status="ok" if ok else "err", window=st.active_window.get("title", ""))
+            self._clear_last_state()
+            return msg
+
+        if name == "computer_type":
+            tgt = str(args.get("target") or "")
+            el = None
+            res = None
+            if tgt:
+                res = resolve_target(tgt, st)
+                if not res:
+                    self._clear_last_state()
+                    st = observe_desktop(tier="full", redact_pii=redact_pii, hud=self._hud)
+                    self._last_state = st
+                    res = resolve_target(tgt, st)
+                if not res:
+                    return f"Target field '{tgt}' not found — refused to type blindly."
+                el = res[4]
+            blocked = check_safety("type", args, target_el=el)
+            if blocked:
+                return blocked
+            cap = str(args.get("caption") or f"Typing into {tgt or 'focused field'}")
+            if res:
+                cx, cy, rect, lbl, _ = res
+                self._hud.update(status="active", caption=cap, target_rect=rect, target_label=lbl, ripple=(cx, cy))
+                self._act.click(cx, cy)
+                time.sleep(0.1)
+            else:
+                self._hud.update(status="active", caption=cap)
+            ok, msg = self._act.type_text(
+                str(args.get("text", "")),
+                expected_window_addr=str(st.active_window.get("address", "")),
+                submit=bool(args.get("submit")),
+            )
+            log_computer_audit("type", args, source="obuntu-mcp", status="ok" if ok else "err", window=st.active_window.get("title", ""))
+            self._clear_last_state()
+            return msg
+
+        if name == "computer_key":
+            blocked = check_safety("key", args)
+            if blocked:
+                return blocked
+            self._hud.update(status="active", caption=str(args.get("caption") or f"Pressing {args.get('combo')}"))
+            ok, msg = self._act.press_key(str(args.get("combo", "")))
+            log_computer_audit("key", args, source="obuntu-mcp", status="ok" if ok else "err", window=st.active_window.get("title", ""))
+            self._clear_last_state()
+            return msg
+
+        if name == "computer_scroll":
+            pos = None
+            if args.get("target"):
+                res = resolve_target(args["target"], st)
+                if res:
+                    pos = (res[0], res[1])
+            ok, msg = self._act.scroll(str(args.get("direction", "down")), int(args.get("amount", 4)), pos=pos)
+            self._clear_last_state()
+            return msg
+
+        if name == "computer_open_app":
+            self._hud.update(status="active", caption=f"Opening {args.get('name')}")
+            ok, msg = self._act.open_app(str(args.get("name", "")), st.windows)
+            log_computer_audit("open_app", args, source="obuntu-mcp", status="ok" if ok else "err")
+            self._clear_last_state()
+            return msg
+
+        if name == "computer_open_url":
+            blocked = check_safety("open_url", args)
+            if blocked:
+                return blocked
+            self._hud.update(status="active", caption=f"Opening {str(args.get('url', ''))[:50]}")
+            ok, msg = self._act.open_url(str(args.get("url", "")))
+            log_computer_audit("open_url", args, source="obuntu-mcp", status="ok" if ok else "err")
+            self._clear_last_state()
+            return msg
+
+        if name == "computer_focus_window":
+            st_f = observe_desktop(tier="atspi", redact_pii=redact_pii, hud=self._hud)
+            ok, msg = self._act.focus_window(str(args.get("query", "")), st_f.windows)
+            cleanup_state_files(st_f)
+            self._clear_last_state()
+            return msg
+
+        if name == "computer_annotate":
+            tgt = str(args.get("target", ""))
+            lbl = str(args.get("label", ""))
+            res = resolve_target(tgt, st)
+            if not res:
+                self._clear_last_state()
+                st = observe_desktop(tier="full", redact_pii=redact_pii, hud=self._hud)
+                self._last_state = st
+                res = resolve_target(tgt, st)
+            if not res:
+                return f"Could not find '{tgt}' to annotate."
+            _, _, rect, _, _ = res
+            self._hud.update(status="guide", caption=lbl, target_rect=rect, target_label=lbl)
+            time.sleep(max(0.5, min(float(args.get("duration_s", 4.0)), 15.0)))
+            self._hud.clear()
+            return f"Highlighted '{tgt}' on screen with caption '{lbl}'."
+
+        if name == "computer_locate_visual":
+            desc = str(args.get("description", ""))
+            self._clear_last_state()
+            st_full = observe_desktop(tier="full", need_som=False, redact_pii=redact_pii, hud=self._hud)
+            self._last_state = st_full
+            tgt_id, backend = locate_visual_with_grounder(desc, st_full, ai_cfg)
+            if tgt_id:
+                return f"Visual grounder ({backend}) located '{desc}' at target '{tgt_id}'. You can now call computer_click(target='{tgt_id}')."
+            return f"Visual grounder could not locate '{desc}': {backend}"
+
+        return f"Unknown computer tool: {name}"
+
+
+_SESSION = ComputerSession()
+
+
+def call_tool(name: str, args: dict, computer_enabled: bool = False) -> str:
     log_audit(name, args)
     if name == "obuntu_system_health":
         p = pathlib.Path("/run/obuntu/monitor.json")
@@ -128,35 +527,41 @@ def call_tool(name: str, args: dict) -> str:
             cmd.extend(["-u", unit])
         out = run_ro(cmd)
     elif name == "obuntu_ai_models":
-        out = run_ro(["obuntu-ai", "status", "--json"])
+        out = run_ro(["obuntu-ai", "providers", "--json"])
+    elif computer_enabled and name.startswith("computer_"):
+        return redact(_SESSION.call(name, args))
     else:
-        return f"Unknown read-only tool: {name}"
+        return f"Unknown or disabled tool: {name}"
     return redact(out)
 
 
-def handle_message(msg: dict) -> dict | None:
+def handle_message(msg: dict, computer_enabled: bool = False) -> dict | None:
     req_id = msg.get("id")
     method = msg.get("method", "")
     params = msg.get("params") or {}
+    tools = READONLY_TOOLS + COMPUTER_TOOLS if computer_enabled else READONLY_TOOLS
 
     if method == "initialize":
+        info = dict(SERVER_INFO)
+        if computer_enabled:
+            info["name"] = "obuntu-computer"
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
-                "serverInfo": SERVER_INFO,
+                "serverInfo": info,
             },
         }
     if method == "notifications/initialized":
         return None
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools}}
     if method == "tools/call":
         tname = params.get("name", "")
         targs = params.get("arguments") or {}
-        text = call_tool(tname, targs)
+        text = call_tool(tname, targs, computer_enabled=computer_enabled)
         return {
             "jsonrpc": "2.0",
             "id": req_id,
@@ -172,39 +577,52 @@ def handle_message(msg: dict) -> dict | None:
 
 
 def main():
+    computer_enabled = "--computer" in sys.argv
+
     if "--print-config" in sys.argv:
-        cfg = {
-            "mcpServers": {
-                "obuntu-local": {
-                    "command": "/usr/local/bin/obuntu-mcp",
-                    "args": [],
-                }
+        servers = {
+            "obuntu-local": {
+                "command": "/usr/local/bin/obuntu-mcp",
+                "args": [],
             }
         }
-        print(json.dumps(cfg, indent=2))
+        if computer_enabled:
+            servers["obuntu-computer"] = {
+                "command": "/usr/local/bin/obuntu-mcp",
+                "args": ["--computer"],
+            }
+        print(json.dumps({"mcpServers": servers}, indent=2))
         return
 
     if "--self-test" in sys.argv:
-        r1 = handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-        r2 = handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        r1 = handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, computer_enabled=False)
+        r2 = handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, computer_enabled=False)
         assert r1["result"]["serverInfo"]["name"] == "obuntu-local"
-        assert len(r2["result"]["tools"]) == 6
-        print(f"obuntu-mcp self-test PASSED ({len(r2['result']['tools'])} read-only tools registered)")
+        assert len(r2["result"]["tools"]) == len(READONLY_TOOLS)
+        if computer_enabled:
+            r3 = handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}}, computer_enabled=True)
+            assert len(r3["result"]["tools"]) == len(READONLY_TOOLS) + len(COMPUTER_TOOLS)
+            print(f"obuntu-mcp self-test PASSED ({len(READONLY_TOOLS)} read-only + {len(COMPUTER_TOOLS)} computer-control tools)")
+        else:
+            print(f"obuntu-mcp self-test PASSED ({len(r2['result']['tools'])} read-only tools registered)")
         return
 
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-            resp = handle_message(msg)
-            if resp is not None:
-                sys.stdout.write(json.dumps(resp) + "\n")
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+                resp = handle_message(msg, computer_enabled=computer_enabled)
+                if resp is not None:
+                    sys.stdout.write(json.dumps(resp) + "\n")
+                    sys.stdout.flush()
+            except Exception as e:
+                sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(e)}}) + "\n")
                 sys.stdout.flush()
-        except Exception as e:
-            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(e)}}) + "\n")
-            sys.stdout.flush()
+    finally:
+        _SESSION.close()
 
 
 if __name__ == "__main__":

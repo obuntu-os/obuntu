@@ -1,0 +1,338 @@
+"""
+Safety Classifier, Direct-Socket Physical Mouse Takeover (25 Hz, 12 px threshold),
+Per-Session AT-SPI2 Toggle, and Redacted Audit Trail for Obuntu Computer Control.
+
+Zero `input` group / zero `/dev/input/event*` access required!
+Double-Escape is handled cleanly by Hyprland's non-consuming `bindn = , Escape`.
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import math
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from typing import Any
+
+from . import ABORT_FLAG_PATH, ACTIVE_FLAG_PATH, COMPUTER_AUDIT_LOG, LAST_ESC_PATH, PAUSE_FLAG_PATH, UIElement
+from .hypr_ipc import cursor_pos
+
+for _lib in (
+    pathlib.Path("/usr/local/lib/obuntu"),
+    pathlib.Path(__file__).resolve().parent.parent,
+):
+    if _lib.is_dir() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+
+import ai_providers as ap  # noqa: E402
+
+SENSITIVE_WINDOW_PATTERNS = (
+    r"keepass",
+    r"1password",
+    r"bitwarden",
+    r"polkit",
+    r"pinentry",
+    r"passphrase",
+    r"ssh-askpass",
+    r"gpg",
+    r"bank",
+    r"checkout",
+    r"payment",
+    r"billing",
+    r"wallet",
+    r"password",
+    r"sign in|log in|login|authenticate",
+)
+
+SENSITIVE_BUTTON_PATTERNS = (
+    r"\b(delete|remove|erase|wipe|format|destroy|purge|uninstall|reset)\b",
+    r"\b(send|submit|post|publish|reply all|broadcast)\b",
+    r"\b(pay|purchase|buy now|place order|checkout|confirm order|transfer|wire)\b",
+    r"\b(shutdown|power off|reboot|restart|log out|format disk)\b",
+    r"\b(allow|grant|authorize|approve|confirm|trust)\b",
+)
+
+DANGEROUS_TEXT_PATTERNS = (
+    r"(?i)\brm\s+-[a-z]*r[a-z]*f",
+    r"(?i)\bsudo\b",
+    r"(?i)\bdd\s+if=",
+    r"(?i)\bmkfs\b",
+    r"(?i)\bcurl\b.*\|\s*(?:ba)?sh\b",
+    r"(?i)\bwget\b.*\|\s*(?:ba)?sh\b",
+    r"(?i)\bchmod\s+777\b",
+    r"(?i)>\s*/dev/(?:sd|nvme|vd|hd)",
+    r"(?i)\b(?:shutdown|reboot|poweroff|init\s+0)\b",
+)
+
+TERMINAL_CLASSES = ("foot", "ghostty", "kitty", "alacritty", "wezterm", "xterm", "konsole", "gnome-terminal")
+
+
+def classify_action_safety(
+    action: str,
+    params: dict[str, Any],
+    *,
+    active_window: dict[str, Any] | None = None,
+    target_element: UIElement | None = None,
+) -> tuple[bool, str]:
+    if action in ("observe", "done", "ask_user", "wait", "scroll", "focus_window", "annotate", "locate_visual"):
+        return False, ""
+
+    win_class = str((active_window or {}).get("class", "")).lower()
+    win_title = str((active_window or {}).get("title", "")).lower()
+    win_blob = f"{win_class} {win_title}"
+
+    for pat in SENSITIVE_WINDOW_PATTERNS:
+        if re.search(pat, win_blob, re.IGNORECASE):
+            if action in ("click", "type", "key"):
+                return True, f"Sensitive window active ({win_title[:48] or win_class})"
+
+    if target_element and (target_element.sensitive or "password" in target_element.role.lower()):
+        return True, f"Target field is sensitive/password ({target_element.name or target_element.role})"
+
+    if action == "click":
+        label = " ".join(filter(None, [
+            str(params.get("target", "")),
+            str(params.get("text", "")),
+            target_element.name if target_element else "",
+        ])).strip()
+        for pat in SENSITIVE_BUTTON_PATTERNS:
+            if re.search(pat, label, re.IGNORECASE):
+                return True, f"Irreversible or sensitive button ('{label[:48]}')"
+
+    if action == "type":
+        txt = str(params.get("text", ""))
+        is_term = any(t in win_class for t in TERMINAL_CLASSES)
+        for pat in DANGEROUS_TEXT_PATTERNS:
+            if re.search(pat, txt):
+                return True, f"Potentially destructive command text ('{txt[:48]}')"
+        if is_term and (params.get("submit") or "\n" in txt):
+            return True, f"Executing terminal command in {win_class}: '{txt.splitlines()[0][:48]}'"
+
+    if action == "open_url":
+        url = str(params.get("url") or params.get("text") or "").strip().lower()
+        # Allow http(s):// and bare domains (which open_url prefixes with https://); gate any other explicit scheme
+        if "://" in url and not url.startswith(("http://", "https://")):
+            return True, f"Non-HTTP URL scheme: '{url[:48]}'"
+        if ":" in url.split("/", 1)[0] and not url.startswith(("http://", "https://")) and not re.match(r"^[a-z0-9.-]+:\d+$", url.split("/", 1)[0]):
+            return True, f"Non-HTTP URL scheme: '{url[:48]}'"
+
+    return False, ""
+
+
+def log_computer_audit(
+    action: str,
+    params: dict[str, Any],
+    *,
+    source: str = "obuntu-computer",
+    model: str = "",
+    status: str = "ok",
+    window: str = "",
+    confirmed: bool = False,
+) -> None:
+    try:
+        COMPUTER_AUDIT_LOG.parent.mkdir(parents=True, exist_ok=True)
+        safe_params = {}
+        for k, v in (params or {}).items():
+            if isinstance(v, str):
+                safe_params[k] = ap.redact_text(v)[:200]
+            else:
+                safe_params[k] = v
+        with COMPUTER_AUDIT_LOG.open("a") as f:
+            f.write(json.dumps({
+                "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "source": source,
+                "model": model,
+                "action": action,
+                "params": safe_params,
+                "window": window[:120],
+                "confirmed": confirmed,
+                "status": status,
+            }) + "\n")
+    except Exception:
+        pass
+
+
+class SessionA11yScope:
+    """
+    Enables AT-SPI2 accessibility ONLY for the duration of a computer-control session
+    via `org.a11y.Status IsEnabled` (NOT ScreenReaderEnabled) and restores the prior
+    state on exit — preserving 0 MB / 0 CPU idle overhead!
+    """
+
+    def __init__(self) -> None:
+        self._prev: bool | None = None
+
+    def __enter__(self) -> "SessionA11yScope":
+        if not shutil.which("busctl"):
+            return self
+        try:
+            r = subprocess.run(
+                ["busctl", "--user", "get-property", "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status", "IsEnabled"],
+                capture_output=True, text=True, timeout=1.0,
+            )
+            if r.returncode == 0:
+                self._prev = "true" in r.stdout.lower()
+                if not self._prev:
+                    subprocess.run(
+                        ["busctl", "--user", "set-property", "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status", "IsEnabled", "b", "true"],
+                        capture_output=True, timeout=1.0,
+                    )
+        except Exception:
+            pass
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        if self._prev is False and shutil.which("busctl"):
+            try:
+                subprocess.run(
+                    ["busctl", "--user", "set-property", "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status", "IsEnabled", "b", "false"],
+                    capture_output=True, timeout=1.0,
+                )
+            except Exception:
+                pass
+
+
+def handle_escape_press() -> bool:
+    """
+    Called by Hyprland's non-consuming Escape bind ONLY while `active` sentinel exists.
+    Two Escape presses within 600ms immediately halt the active session without `/dev/input` access!
+    """
+    if not ACTIVE_FLAG_PATH.exists():
+        return False
+    now = time.time()
+    prev = 0.0
+    try:
+        if LAST_ESC_PATH.is_file():
+            prev = float(LAST_ESC_PATH.read_text().strip() or "0")
+    except Exception:
+        prev = 0.0
+    try:
+        LAST_ESC_PATH.write_text(f"{now:.3f}")
+    except Exception:
+        pass
+    if prev > 0 and (now - prev) <= 0.60:
+        LAST_ESC_PATH.unlink(missing_ok=True)
+        from .hud import trigger_global_stop
+        trigger_global_stop("Double-Escape (Esc Esc) emergency stop")
+        return True
+    return False
+
+
+class HumanOverrideMonitor:
+    """
+    Zero-fork, zero-privilege session watcher (0 MB idle RAM):
+      1. Watches 0700 $XDG_RUNTIME_DIR/obuntu/computer/abort (HUD Stop, Super+Shift+Esc, Esc Esc)
+      2. Polls Hyprland `j/cursorpos` over direct UNIX socket at ~25 Hz (12 px threshold)
+         from the very start of the session — any physical mouse movement instantly yields control!
+      3. Suspends mouse-takeover during pointer-only Confirmation dialogs & Pause states, and
+         re-syncs cursor baseline cleanly before resuming!
+    """
+
+    def __init__(self, *, enable_mouse_takeover: bool = True, threshold_px: float = 12.0):
+        self.enable_mouse_takeover = enable_mouse_takeover
+        self.threshold_px = threshold_px
+        self._stop_ev = threading.Event()
+        self._aborted = False
+        self._reason = ""
+        self._suspended = False
+        self._lock = threading.Lock()
+        self._ai_moving_until = 0.0
+        self._expected_pos: tuple[int, int] | None = None
+        self._thread: threading.Thread | None = None
+
+    @property
+    def aborted(self) -> bool:
+        if ABORT_FLAG_PATH.exists():
+            with self._lock:
+                if not self._aborted:
+                    self._aborted = True
+                    try:
+                        d = json.loads(ABORT_FLAG_PATH.read_text())
+                        self._reason = d.get("reason", "User stopped session")
+                    except Exception:
+                        self._reason = "User stopped session"
+        return self._aborted
+
+    @property
+    def reason(self) -> str:
+        _ = self.aborted
+        return self._reason
+
+    def is_paused(self) -> bool:
+        return PAUSE_FLAG_PATH.exists()
+
+    def suspend_mouse_takeover(self, suspended: bool) -> None:
+        """Temporarily disables mouse takeover while waiting for the user to click a HUD button."""
+        with self._lock:
+            self._suspended = suspended
+        if not suspended:
+            self.sync_cursor_baseline()
+
+    def trigger_abort(self, reason: str) -> None:
+        with self._lock:
+            if not self._aborted:
+                self._aborted = True
+                self._reason = reason
+        try:
+            ABORT_FLAG_PATH.write_text(json.dumps({"ts": time.time(), "reason": reason}) + "\n")
+        except Exception:
+            pass
+
+    def mark_ai_cursor_move(self, x: int, y: int, grace_s: float = 0.28) -> None:
+        with self._lock:
+            self._expected_pos = (x, y)
+            self._ai_moving_until = time.monotonic() + grace_s
+
+    def sync_cursor_baseline(self) -> None:
+        pos = cursor_pos()
+        if pos is not None:
+            with self._lock:
+                self._expected_pos = pos
+                self._ai_moving_until = time.monotonic() + 0.20
+
+    def start(self) -> None:
+        self.sync_cursor_baseline()
+        self._thread = threading.Thread(target=self._watch_loop, name="obuntu-cua-override", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_ev.set()
+        if self._thread is not None:
+            self._thread.join(timeout=0.35)
+            self._thread = None
+
+    def _watch_loop(self) -> None:
+        was_inactive = False
+        while not self._stop_ev.is_set():
+            if self.aborted:
+                return
+            with self._lock:
+                suspended = self._suspended
+            paused = self.is_paused()
+            if paused or suspended:
+                was_inactive = True
+                self._stop_ev.wait(0.05)
+                continue
+            if was_inactive:
+                # Re-sync cursor baseline cleanly when resuming from Pause or Confirmation dialog!
+                self.sync_cursor_baseline()
+                was_inactive = False
+
+            if self.enable_mouse_takeover:
+                now = time.monotonic()
+                with self._lock:
+                    exp = self._expected_pos
+                    grace = self._ai_moving_until
+                if exp is not None and now > grace:
+                    cur = cursor_pos()
+                    if cur is not None:
+                        dist = math.hypot(cur[0] - exp[0], cur[1] - exp[1])
+                        if dist >= self.threshold_px:
+                            self.trigger_abort(f"Physical mouse takeover ({int(dist)}px moved)")
+                            return
+            self._stop_ev.wait(0.04)  # ~25 Hz direct UNIX socket poll

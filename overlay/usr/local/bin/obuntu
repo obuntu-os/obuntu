@@ -25,7 +25,8 @@ Commands:
   diag [args]        Run system, CE+, Qualys & AI diagnostics (--ai, --json, --evidence)
   mem [status|trim]  Show live RAM / ZRAM footprint or trim caches
   dictate [args]     Control local AI voice dictation (toggle, start, stop, status, setup)
-  ai [args]          AI developer agents & local LLM controls
+  ai [args]          Universal AI hub (local models, subscriptions, direct APIs & routing)
+  computer [args]    Model-agnostic desktop computer control, live HUD & visual co-pilot
   capture [mode]     Screenshot, screen recording, OCR, colour picker
   webapp [args]      Create/manage isolated desktop web applications
   pkg [args]         Approved APT software catalogue (search, install, remove, list)
@@ -65,6 +66,7 @@ case "$cmd" in
   mem)           exec obuntu-mem "$@" ;;
   dictate)       exec obuntu-dictate "$@" ;;
   ai)            exec obuntu-ai "$@" ;;
+  computer)      exec obuntu-computer "$@" ;;
   capture)       exec obuntu-capture "$@" ;;
   webapp)        exec obuntu-webapp "$@" ;;
   pkg)           exec obuntu-pkg "$@" ;;

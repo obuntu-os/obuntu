@@ -18,14 +18,14 @@ cmd_agent() {
     [[ -f "$AGENT_FILE" ]] && cur="$(cat "$AGENT_FILE")"
     echo "Default AI coding agent: ${cur}"
     echo "Available CLIs:"
-    for a in claude codex opencode aider ollama; do
+    for a in claude codex gemini opencode copilot aider pi ollama; do
       command -v "$a" >/dev/null 2>&1 && echo "  [installed] $a" || echo "  [installable] $a"
     done
-    echo "Set with: obuntu-dev agent <auto|claude|codex|opencode|aider|ollama>"
+    echo "Set with: obuntu-dev agent <auto|claude|codex|gemini|opencode|copilot|aider|pi|ollama|local-claude|local-codex>"
     return 0
   fi
   case "$1" in
-    auto|claude|codex|opencode|aider|ollama) ;;
+    auto|claude|codex|gemini|opencode|copilot|aider|pi|ollama|local-claude|local-codex) ;;
     *) echo "Unknown agent: $1" >&2; exit 1 ;;
   esac
   echo "$1" > "$AGENT_FILE"
@@ -79,8 +79,10 @@ cmd_stacks() {
 agent_cmd() {
   local a=""
   [[ -f "$AGENT_FILE" ]] && a="$(cat "$AGENT_FILE")"
+  if [[ "$a" == "local-claude" ]]; then echo "obuntu-ai agents local claude"; return; fi
+  if [[ "$a" == "local-codex" ]]; then echo "obuntu-ai agents local codex"; return; fi
   if [[ -n "$a" && "$a" != "auto" ]] && command -v "$a" >/dev/null 2>&1; then echo "$a"; return; fi
-  for a in claude codex opencode aider; do
+  for a in claude codex opencode gemini aider pi; do
     command -v "$a" >/dev/null 2>&1 && { echo "$a"; return; }
   done
   if command -v ollama >/dev/null 2>&1; then

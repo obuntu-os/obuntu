@@ -1,0 +1,902 @@
+"""
+Tiered Hybrid Desktop Perception & Deterministic Grounding Engine for Obuntu.
+
+Designed specifically so small/local/text-only AI models (3B-14B Ollama, coding models,
+budget APIs) control any Linux desktop app with frontier-level accuracy:
+  - Tier 0: Direct Hyprland UNIX socket IPC (~0.5ms, zero forks)
+  - Tier 1: Linux AT-SPI2 semantic accessibility tree (strict timeout, drops Quickshell PID,
+    never falls back to unrelated background apps, skips MANAGES_DESCENDANTS/DEFUNCT)
+  - Tier 2: Dark-theme-aware Local Tesseract TSV OCR (auto-inverts dark themes, 2x upscale,
+    blacks out password-field rects before OCR, merges words into clickable phrases)
+  - Tier 3: Set-of-Mark (SoM) annotated screenshot + A1..H6 grid + 64-bit dHash diffing
+  - All transient PNGs live inside 0700 $XDG_RUNTIME_DIR/obuntu/computer/ with clean FD closing!
+"""
+from __future__ import annotations
+
+import difflib
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any
+
+from . import Rect, ScreenState, UIElement, get_runtime_dir
+from .hypr_ipc import hypr_request
+
+for _lib in (
+    pathlib.Path("/usr/local/lib/obuntu"),
+    pathlib.Path(__file__).resolve().parent.parent,
+):
+    if _lib.is_dir() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+
+import ai_providers as ap  # noqa: E402
+
+INTERACTIVE_ROLES = {
+    "push button", "toggle button", "radio button", "check box",
+    "menu item", "check menu item", "radio menu item", "menu", "menu bar",
+    "link", "text", "entry", "password text", "spin button", "combo box",
+    "page tab", "list item", "table cell", "tree item", "slider", "icon",
+    "document web", "terminal", "switch", "tab", "button",
+}
+
+ROLE_SHORT = {
+    "push button": "button",
+    "toggle button": "toggle",
+    "radio button": "radio",
+    "check box": "checkbox",
+    "menu item": "menuitem",
+    "check menu item": "menuitem",
+    "radio menu item": "menuitem",
+    "password text": "password",
+    "entry": "textbox",
+    "text": "textbox",
+    "spin button": "number",
+    "combo box": "dropdown",
+    "page tab": "tab",
+    "list item": "listitem",
+    "tree item": "treeitem",
+    "table cell": "cell",
+    "heading": "heading",
+    "label": "label",
+    "link": "link",
+    "static": "text",
+    "paragraph": "text",
+}
+
+EDITABLE_ROLES = {"text", "entry", "password text", "spin button", "combo box", "textbox", "password"}
+
+
+def _new_temp_png(prefix: str) -> str:
+    fd, path = tempfile.mkstemp(prefix=prefix, suffix=".png", dir=str(get_runtime_dir()))
+    os.close(fd)
+    return path
+
+
+def _quickshell_pids() -> set[int]:
+    """Returns PIDs of Quickshell so AT-SPI perception NEVER exposes HUD / confirm buttons to AI."""
+    pids: set[int] = set()
+    try:
+        for p in pathlib.Path("/proc").iterdir():
+            if not p.name.isdigit():
+                continue
+            try:
+                if (p / "comm").read_text().strip() == "quickshell":
+                    pids.add(int(p.name))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return pids
+
+
+def get_hyprland_context() -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], tuple[int, int]]:
+    monitors = hypr_request("monitors", as_json=True) or []
+    clients = hypr_request("clients", as_json=True) or []
+    active = hypr_request("activewindow", as_json=True) or {}
+    cpos = hypr_request("cursorpos", as_json=True) or {}
+    cursor = (int(cpos.get("x", 0)), int(cpos.get("y", 0))) if isinstance(cpos, dict) else (0, 0)
+
+    compact_mons = []
+    for m in monitors if isinstance(monitors, list) else []:
+        scale = float(m.get("scale", 1.0) or 1.0)
+        compact_mons.append({
+            "name": m.get("name", ""),
+            "x": int(m.get("x", 0)),
+            "y": int(m.get("y", 0)),
+            "w": int(round(int(m.get("width", 1920)) / scale)),
+            "h": int(round(int(m.get("height", 1080)) / scale)),
+            "scale": scale,
+            "focused": bool(m.get("focused", False)),
+        })
+
+    compact_wins = []
+    for c in clients if isinstance(clients, list) else []:
+        at = c.get("at") or [0, 0]
+        sz = c.get("size") or [0, 0]
+        ws = c.get("workspace") or {}
+        compact_wins.append({
+            "address": c.get("address", ""),
+            "class": c.get("class", ""),
+            "title": c.get("title", ""),
+            "pid": int(c.get("pid", 0) or 0),
+            "workspace": ws.get("name", str(ws.get("id", ""))),
+            "x": int(at[0]),
+            "y": int(at[1]),
+            "w": int(sz[0]),
+            "h": int(sz[1]),
+            "focused": bool(c.get("address") and c.get("address") == (active.get("address") if isinstance(active, dict) else "")),
+        })
+
+    at = (active.get("at") or [0, 0]) if isinstance(active, dict) else [0, 0]
+    sz = (active.get("size") or [0, 0]) if isinstance(active, dict) else [0, 0]
+    active_info = {
+        "address": active.get("address", ""),
+        "class": active.get("class", ""),
+        "title": active.get("title", ""),
+        "pid": int(active.get("pid", 0) or 0),
+        "workspace": (active.get("workspace") or {}).get("name", ""),
+        "x": int(at[0]),
+        "y": int(at[1]),
+        "w": int(sz[0]),
+        "h": int(sz[1]),
+    } if isinstance(active, dict) and active else {}
+
+    return compact_mons, compact_wins, active_info, cursor
+
+
+def focused_monitor_rect(monitors: list[dict[str, Any]]) -> Rect:
+    for m in monitors:
+        if m.get("focused"):
+            return Rect(m["x"], m["y"], m["w"], m["h"])
+    if monitors:
+        m = monitors[0]
+        return Rect(m["x"], m["y"], m["w"], m["h"])
+    return Rect(0, 0, 1920, 1080)
+
+
+def _rect_iou(a: Rect, b: Rect) -> float:
+    x1 = max(a.x, b.x)
+    y1 = max(a.y, b.y)
+    x2 = min(a.x + a.w, b.x + b.w)
+    y2 = min(a.y + a.h, b.y + b.h)
+    inter = max(0, x2 - x1) * max(0, y2 - y1)
+    if inter <= 0:
+        return 0.0
+    union = a.area + b.area - inter
+    return inter / max(1, union)
+
+
+# ---------------------------------------------------------------------------
+# Tier 1: Linux AT-SPI2 Semantic Accessibility Tree
+# ---------------------------------------------------------------------------
+
+def collect_atspi_elements(
+    active_window: dict[str, Any],
+    *,
+    max_elements: int = 70,
+    budget_s: float = 1.0,
+    redact_pii: bool = True,
+) -> list[UIElement]:
+    try:
+        import gi  # type: ignore
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi  # type: ignore
+        Atspi.set_timeout(400, 2000)
+    except Exception:
+        return []
+
+    deadline = time.monotonic() + budget_s
+    target_pid = int(active_window.get("pid", 0) or 0)
+    target_title = str(active_window.get("title", "")).lower()
+    target_class = str(active_window.get("class", "")).lower()
+    qs_pids = _quickshell_pids()
+
+    win_rect = None
+    if active_window.get("w", 0) > 20 and active_window.get("h", 0) > 20:
+        win_rect = Rect(active_window["x"], active_window["y"], active_window["w"], active_window["h"])
+
+    try:
+        desktop = Atspi.get_desktop(0)
+        if desktop is None:
+            return []
+        app_count = desktop.get_child_count()
+    except Exception:
+        return []
+
+    apps = []
+    for i in range(app_count):
+        if time.monotonic() > deadline:
+            break
+        try:
+            app = desktop.get_child_at_index(i)
+            if app is None:
+                continue
+            pid = 0
+            try:
+                pid = app.get_process_id()
+            except Exception:
+                pass
+            # Security invariant: NEVER expose Quickshell HUD / confirmation buttons to the agent!
+            if pid and pid in qs_pids:
+                continue
+            name = (app.get_name() or "").lower()
+            if "quickshell" in name:
+                continue
+            prio = 0
+            if target_pid and pid == target_pid:
+                prio = 3
+            elif target_class and (target_class in name or name in target_class):
+                prio = 2
+            elif target_title and name and name in target_title:
+                prio = 1
+            if prio > 0:
+                apps.append((prio, app))
+        except Exception:
+            continue
+
+    if not apps:
+        # Never walk unrelated background apps and fabricate active-window coordinates — let Tier 2 OCR handle it!
+        return []
+
+    apps.sort(key=lambda t: t[0], reverse=True)
+    top_apps = [a for _, a in apps[:2]]
+
+    found: list[UIElement] = []
+    visited = 0
+    max_nodes = 1200
+
+    def walk(node: Any, depth: int) -> None:
+        nonlocal visited
+        if visited >= max_nodes or len(found) >= max_elements * 2 or depth > 18 or time.monotonic() > deadline:
+            return
+        visited += 1
+        try:
+            states = node.get_state_set()
+            if states is not None:
+                if states.contains(Atspi.StateType.DEFUNCT):
+                    return
+                if depth > 1 and not (states.contains(Atspi.StateType.SHOWING) and states.contains(Atspi.StateType.VISIBLE)):
+                    return
+                if states.contains(Atspi.StateType.MANAGES_DESCENDANTS):
+                    return
+
+            role_raw = (node.get_role_name() or "").lower()
+            name = (node.get_name() or "").strip()
+            desc = ""
+            try:
+                desc = (node.get_description() or "").strip()
+            except Exception:
+                pass
+            label = name or desc
+
+            focused = bool(states and states.contains(Atspi.StateType.FOCUSED))
+            checked = None
+            if states and states.contains(Atspi.StateType.CHECKABLE):
+                checked = bool(states.contains(Atspi.StateType.CHECKED))
+            editable = role_raw in EDITABLE_ROLES or bool(states and states.contains(Atspi.StateType.EDITABLE))
+            sensitive = role_raw == "password text"
+
+            is_interactive = role_raw in INTERACTIVE_ROLES or editable or focused
+            is_useful_text = role_raw in ("heading", "label", "static", "paragraph") and bool(label) and len(label) <= 90
+
+            if is_interactive or is_useful_text:
+                rect = None
+                try:
+                    comp = node.get_component_iface()
+                    if comp is not None:
+                        ext = comp.get_extents(Atspi.CoordType.WINDOW)
+                        if ext.width > 3 and ext.height > 3:
+                            rx, ry, rw, rh = int(ext.x), int(ext.y), int(ext.width), int(ext.height)
+                            if win_rect:
+                                rx += win_rect.x
+                                ry += win_rect.y
+                            rect = Rect(rx, ry, rw, rh)
+                        else:
+                            ext_s = comp.get_extents(Atspi.CoordType.SCREEN)
+                            if ext_s.width > 3 and ext_s.height > 3 and ext_s.x > -5000 and ext_s.y > -5000:
+                                rect = Rect(int(ext_s.x), int(ext_s.y), int(ext_s.width), int(ext_s.height))
+                except Exception:
+                    pass
+
+                if rect is not None and (label or editable):
+                    val = ""
+                    if sensitive:
+                        val = "<HIDDEN_PASSWORD>"
+                    elif editable:
+                        try:
+                            ti = node.get_text_iface()
+                            if ti is not None:
+                                nchars = min(ti.get_character_count(), 120)
+                                if nchars > 0:
+                                    raw_val = ti.get_text(0, nchars)
+                                    val = ap.redact_text(raw_val) if redact_pii else raw_val
+                        except Exception:
+                            pass
+
+                    clean_label = (ap.redact_text(label) if redact_pii else label)[:90]
+                    short_role = ROLE_SHORT.get(role_raw, role_raw or "widget")
+                    score = 2.0 if is_interactive else 0.7
+                    if focused:
+                        score += 1.5
+                    if editable:
+                        score += 1.0
+                    found.append(UIElement(
+                        id="",
+                        role=short_role,
+                        name=clean_label or short_role,
+                        rect=rect,
+                        source="atspi",
+                        value=val[:90],
+                        focused=focused,
+                        checked=checked,
+                        sensitive=sensitive,
+                        editable=editable,
+                        clickable=is_interactive,
+                        score=score,
+                    ))
+
+            nchild = min(node.get_child_count(), 80)
+            for idx in range(nchild):
+                if visited >= max_nodes or time.monotonic() > deadline:
+                    break
+                ch = node.get_child_at_index(idx)
+                if ch is not None:
+                    walk(ch, depth + 1)
+        except Exception:
+            return
+
+    for app in top_apps:
+        walk(app, 0)
+
+    dedup: list[UIElement] = []
+    for el in sorted(found, key=lambda e: (-e.score, e.rect.y, e.rect.x)):
+        if any(_rect_iou(el.rect, prev.rect) > 0.8 and el.name == prev.name for prev in dedup):
+            continue
+        dedup.append(el)
+        if len(dedup) >= max_elements:
+            break
+
+    dedup.sort(key=lambda e: (e.rect.y // 24, e.rect.x))
+    for idx, el in enumerate(dedup, 1):
+        el.id = f"e{idx}"
+    return dedup
+
+
+# ---------------------------------------------------------------------------
+# Tier 2: Dark-Theme-Aware Local Tesseract TSV OCR + Password Redaction
+# ---------------------------------------------------------------------------
+
+def capture_screenshot(region: Rect | None = None, out_path: str | None = None) -> tuple[str, Rect]:
+    if not shutil.which("grim") or not os.environ.get("WAYLAND_DISPLAY"):
+        return "", region or Rect(0, 0, 1920, 1080)
+    if not out_path:
+        out_path = _new_temp_png("cap-")
+    cmd = ["grim"]
+    origin = region or Rect(0, 0, 1920, 1080)
+    if region and region.w > 10 and region.h > 10:
+        cmd.extend(["-g", f"{region.x},{region.y} {region.w}x{region.h}"])
+    cmd.append(out_path)
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=4)
+        if r.returncode == 0 and pathlib.Path(out_path).is_file():
+            return out_path, origin
+    except Exception:
+        pass
+    pathlib.Path(out_path).unlink(missing_ok=True)
+    return "", origin
+
+
+def _blackout_sensitive_rects(image_path: str, origin: Rect, elements: list[UIElement]) -> None:
+    sensitive = [e.rect for e in elements if e.sensitive]
+    if not sensitive or not image_path or not pathlib.Path(image_path).is_file():
+        return
+    try:
+        from PIL import Image, ImageDraw  # type: ignore
+        with Image.open(image_path) as im:
+            im = im.convert("RGB")
+            pw, ph = im.size
+            sx = pw / max(1, origin.w)
+            sy = ph / max(1, origin.h)
+            draw = ImageDraw.Draw(im)
+            for r in sensitive:
+                x1 = max(0, int((r.x - origin.x) * sx))
+                y1 = max(0, int((r.y - origin.y) * sy))
+                x2 = min(pw - 1, int((r.x + r.w - origin.x) * sx))
+                y2 = min(ph - 1, int((r.y + r.h - origin.y) * sy))
+                if x2 > x1 and y2 > y1:
+                    draw.rectangle([x1, y1, x2, y2], fill=(0, 0, 0))
+            im.save(image_path, format="PNG")
+    except Exception:
+        pass
+
+
+def compute_dhash(image_path: str) -> str:
+    if not image_path or not pathlib.Path(image_path).is_file():
+        return ""
+    try:
+        from PIL import Image  # type: ignore
+        with Image.open(image_path) as im:
+            g = im.convert("L").resize((9, 8))
+            px = list(g.getdata())
+        bits = 0
+        for row in range(8):
+            for col in range(8):
+                bits = (bits << 1) | (1 if px[row * 9 + col] > px[row * 9 + col + 1] else 0)
+        return f"{bits:016x}"
+    except Exception:
+        return ""
+
+
+def dhash_distance(h1: str, h2: str) -> int | None:
+    """Returns Hamming distance between two dHashes, or None if either hash is unavailable."""
+    if not h1 or not h2:
+        return None
+    try:
+        return (int(h1, 16) ^ int(h2, 16)).bit_count()
+    except Exception:
+        return None
+
+
+def collect_ocr_elements(
+    image_path: str,
+    origin: Rect,
+    existing: list[UIElement],
+    *,
+    max_elements: int = 45,
+    redact_pii: bool = True,
+) -> list[UIElement]:
+    if not image_path or not pathlib.Path(image_path).is_file() or not shutil.which("tesseract"):
+        return []
+
+    scale_x = 1.0
+    scale_y = 1.0
+    ocr_input_path = image_path
+    tmp_ocr = ""
+    try:
+        from PIL import Image, ImageOps, ImageStat  # type: ignore
+        with Image.open(image_path) as raw:
+            pw, ph = raw.size
+            gray = raw.convert("L")
+            if ImageStat.Stat(gray).mean[0] < 115:
+                gray = ImageOps.invert(gray)
+            gray = ImageOps.autocontrast(gray)
+            phys_scale = pw / max(1, origin.w)
+            up = 2 if phys_scale < 1.4 else 1
+            if up > 1:
+                gray = gray.resize((pw * up, ph * up), Image.Resampling.LANCZOS)
+            scale_x = origin.w / max(1, gray.width)
+            scale_y = origin.h / max(1, gray.height)
+            tmp_ocr = _new_temp_png("ocr-")
+            gray.save(tmp_ocr, format="PNG")
+            ocr_input_path = tmp_ocr
+    except Exception:
+        pass
+
+    env = dict(os.environ)
+    env["OMP_THREAD_LIMIT"] = "1"
+    try:
+        r = subprocess.run(
+            ["tesseract", ocr_input_path, "stdout", "-l", "eng", "--oem", "1", "--psm", "11", "tsv"],
+            capture_output=True, text=True, timeout=6, env=env,
+        )
+        if r.returncode != 0:
+            return []
+    except Exception:
+        return []
+    finally:
+        if tmp_ocr:
+            pathlib.Path(tmp_ocr).unlink(missing_ok=True)
+
+    lines: dict[tuple[int, int, int], list[dict[str, Any]]] = {}
+    for row_ln in r.stdout.splitlines()[1:]:
+        cols = row_ln.split("\t")
+        if len(cols) < 12:
+            continue
+        txt = cols[11].strip()
+        if not txt:
+            continue
+        try:
+            conf = float(cols[10])
+            if conf < 50:
+                continue
+            key = (int(cols[2]), int(cols[3]), int(cols[4]))
+            lines.setdefault(key, []).append({
+                "x": int(cols[6]),
+                "y": int(cols[7]),
+                "w": int(cols[8]),
+                "h": int(cols[9]),
+                "text": txt,
+            })
+        except ValueError:
+            continue
+
+    phrases: list[tuple[Rect, str]] = []
+    for words in lines.values():
+        words.sort(key=lambda w: w["x"])
+        cur_words: list[dict[str, Any]] = []
+        for w in words:
+            if not cur_words:
+                cur_words = [w]
+                continue
+            prev = cur_words[-1]
+            gap = w["x"] - (prev["x"] + prev["w"])
+            if gap > max(26, prev["h"] * 1.4):
+                phrases.append(_merge_words(cur_words, origin, scale_x, scale_y))
+                cur_words = [w]
+            else:
+                cur_words.append(w)
+        if cur_words:
+            phrases.append(_merge_words(cur_words, origin, scale_x, scale_y))
+
+    out: list[UIElement] = []
+    idx = 1
+    for rect, text in phrases:
+        if len(text) < 2 or rect.w < 6 or rect.h < 6:
+            continue
+        if any(_rect_iou(rect, e.rect) > 0.45 for e in existing):
+            continue
+        clean = (ap.redact_text(text) if redact_pii else text)[:80]
+        out.append(UIElement(
+            id=f"t{idx}",
+            role="text",
+            name=clean,
+            rect=rect,
+            source="ocr",
+            clickable=True,
+            score=1.0,
+        ))
+        idx += 1
+        if len(out) >= max_elements:
+            break
+    return out
+
+
+def _merge_words(words: list[dict[str, Any]], origin: Rect, sx: float, sy: float) -> tuple[Rect, str]:
+    x1 = min(w["x"] for w in words)
+    y1 = min(w["y"] for w in words)
+    x2 = max(w["x"] + w["w"] for w in words)
+    y2 = max(w["y"] + w["h"] for w in words)
+    rect = Rect(
+        origin.x + int(round(x1 * sx)),
+        origin.y + int(round(y1 * sy)),
+        max(8, int(round((x2 - x1) * sx))),
+        max(8, int(round((y2 - y1) * sy))),
+    )
+    return rect, " ".join(w["text"] for w in words)
+
+
+# ---------------------------------------------------------------------------
+# Tier 3: Set-of-Mark (SoM) Annotated Screenshot + A1..H6 Canvas Grid
+# ---------------------------------------------------------------------------
+
+def render_som_image(
+    screenshot_path: str,
+    origin: Rect,
+    elements: list[UIElement],
+    *,
+    out_path: str | None = None,
+    include_grid: bool = False,
+    max_width: int = 1280,
+) -> str:
+    if not screenshot_path or not pathlib.Path(screenshot_path).is_file():
+        return ""
+    try:
+        from PIL import Image, ImageDraw  # type: ignore
+    except Exception:
+        return screenshot_path
+
+    if not out_path:
+        out_path = _new_temp_png("som-")
+
+    with Image.open(screenshot_path) as raw:
+        im = raw.convert("RGB")
+        orig_w, orig_h = im.size
+        if orig_w > max_width:
+            ratio = max_width / orig_w
+            im = im.resize((max_width, max(1, int(orig_h * ratio))))
+        im_w, im_h = im.size
+        sx = im_w / max(1, origin.w)
+        sy = im_h / max(1, origin.h)
+
+        draw = ImageDraw.Draw(im)
+
+        if include_grid:
+            cols, rows = 8, 6
+            for c in range(1, cols):
+                gx = int(c * im_w / cols)
+                draw.line([(gx, 0), (gx, im_h)], fill=(120, 140, 170), width=1)
+            for r in range(1, rows):
+                gy = int(r * im_h / rows)
+                draw.line([(0, gy), (im_w, gy)], fill=(120, 140, 170), width=1)
+            for r in range(rows):
+                for c in range(cols):
+                    label = f"{chr(65 + c)}{r + 1}"
+                    lx = int((c + 0.04) * im_w / cols)
+                    ly = int((r + 0.04) * im_h / rows)
+                    draw.rectangle([lx, ly, lx + 22, ly + 13], fill=(15, 23, 42))
+                    draw.text((lx + 3, ly + 1), label, fill=(148, 163, 184))
+
+        for el in elements[:60]:
+            x1 = int(round((el.rect.x - origin.x) * sx))
+            y1 = int(round((el.rect.y - origin.y) * sy))
+            x2 = int(round((el.rect.x + el.rect.w - origin.x) * sx))
+            y2 = int(round((el.rect.y + el.rect.h - origin.y) * sy))
+            if x2 <= 0 or y2 <= 0 or x1 >= im_w or y1 >= im_h:
+                continue
+            x1, y1 = max(0, x1), max(0, y1)
+            x2, y2 = min(im_w - 1, x2), min(im_h - 1, y2)
+
+            if el.sensitive:
+                draw.rectangle([x1, y1, x2, y2], fill=(0, 0, 0), outline=(244, 63, 94), width=2)
+                continue
+
+            color = (56, 189, 248) if el.source == "atspi" else (245, 158, 11)
+            if el.editable:
+                color = (34, 197, 94)
+            draw.rectangle([x1, y1, x2, y2], outline=color, width=2)
+            tag_w = max(20, len(el.id) * 7 + 6)
+            ty1 = max(0, y1 - 14)
+            draw.rectangle([x1, ty1, min(im_w - 1, x1 + tag_w), ty1 + 14], fill=color)
+            draw.text((x1 + 3, ty1 + 1), el.id, fill=(11, 15, 23))
+
+        im.save(out_path, format="PNG", optimize=True)
+    return out_path
+
+
+# ---------------------------------------------------------------------------
+# Unified Observe Pipeline + Deterministic Fuzzy Target Resolution
+# ---------------------------------------------------------------------------
+
+def observe_desktop(
+    *,
+    tier: str = "auto",  # auto | atspi | ocr | full
+    need_som: bool = False,
+    include_grid: bool = False,
+    som_out_path: str | None = None,
+    redact_pii: bool = True,
+    max_elements: int = 65,
+    hud: Any = None,
+) -> ScreenState:
+    monitors, windows, active, cursor = get_hyprland_context()
+    tiers: list[str] = ["hyprland"]
+    elements: list[UIElement] = []
+
+    if tier in ("auto", "atspi", "full"):
+        atspi_els = collect_atspi_elements(active, max_elements=max_elements, redact_pii=redact_pii)
+        if atspi_els:
+            tiers.append("atspi")
+            elements.extend(atspi_els)
+
+    if active.get("w", 0) > 40 and active.get("h", 0) > 40:
+        cap_region = Rect(active["x"], active["y"], active["w"], active["h"])
+    else:
+        cap_region = focused_monitor_rect(monitors)
+
+    shot_path = ""
+    dhash = ""
+    need_ocr = tier in ("ocr", "full") or (tier == "auto" and len(elements) < 8)
+    if need_ocr or need_som:
+        if hud is not None:
+            hud.hide_for_capture(True)
+        try:
+            shot_path, cap_region = capture_screenshot(cap_region)
+        finally:
+            if hud is not None:
+                hud.hide_for_capture(False)
+        if shot_path:
+            _blackout_sensitive_rects(shot_path, cap_region, elements)
+            dhash = compute_dhash(shot_path)
+    if need_ocr and shot_path:
+        ocr_els = collect_ocr_elements(shot_path, cap_region, elements, redact_pii=redact_pii)
+        if ocr_els:
+            tiers.append("ocr")
+            elements.extend(ocr_els)
+
+    som_path = ""
+    if need_som and shot_path:
+        som_path = render_som_image(shot_path, cap_region, elements, out_path=som_out_path, include_grid=include_grid)
+        tiers.append("som")
+
+    clip_preview = ""
+    if shutil.which("wl-paste") and os.environ.get("WAYLAND_DISPLAY"):
+        try:
+            r = subprocess.run(["wl-paste", "--type", "text/plain", "--no-newline"], capture_output=True, text=True, timeout=0.6)
+            if r.returncode == 0 and r.stdout:
+                raw_c = r.stdout.strip()[:120]
+                clip_preview = ap.redact_text(raw_c) if redact_pii else raw_c
+        except Exception:
+            pass
+
+    return ScreenState(
+        timestamp=time.time(),
+        monitors=monitors,
+        windows=windows,
+        active_window=active,
+        cursor=cursor,
+        elements=elements[:max_elements],
+        tiers_used=tiers,
+        screenshot_path=shot_path,
+        som_image_path=som_path,
+        dhash=dhash,
+        clipboard_preview=clip_preview,
+    )
+
+
+def cleanup_state_files(state: ScreenState | None) -> None:
+    if state is None:
+        return
+    rdir = str(get_runtime_dir())
+    for p in (state.screenshot_path, state.som_image_path):
+        if p and p.startswith(rdir):
+            pathlib.Path(p).unlink(missing_ok=True)
+
+
+def resolve_grid_cell(cell: str, bounds: Rect) -> tuple[int, int, Rect] | None:
+    """Resolves grid:C4 or uppercase A1..H6 visual grid coordinates into exact screen coordinates."""
+    m = re.fullmatch(r"(?:grid:)([A-Ha-h])([1-6])|([A-H])([1-6])", cell.strip())
+    if not m:
+        return None
+    col_ch = m.group(1) or m.group(3)
+    row_ch = m.group(2) or m.group(4)
+    col = ord(col_ch.upper()) - ord("A")
+    row = int(row_ch) - 1
+    cw = bounds.w / 8.0
+    ch = bounds.h / 6.0
+    rx = bounds.x + int(round(col * cw))
+    ry = bounds.y + int(round(row * ch))
+    rect = Rect(rx, ry, max(10, int(round(cw))), max(10, int(round(ch))))
+    return rect.cx, rect.cy, rect
+
+
+def _fuzzy_ratio(a: str, b: str) -> float:
+    try:
+        from rapidfuzz import fuzz  # type: ignore
+        return max(fuzz.token_set_ratio(a, b), fuzz.ratio(a, b)) / 100.0
+    except Exception:
+        return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def resolve_target(
+    target: Any,
+    state: ScreenState,
+) -> tuple[int, int, Rect, str, UIElement | None] | None:
+    """
+    Deterministic target resolver:
+      1. Exact element ID ('e4', 't2', '[e4]', or bare integer '4' -> 'e4')
+      2. Raw coordinates ([x, y] or '420, 300')
+      3. Grid cell ('C4' or 'grid:C4')
+      4. Fuzzy semantic label match against AT-SPI + OCR elements
+    """
+    if target is None:
+        return None
+
+    if isinstance(target, (list, tuple)) and len(target) == 2:
+        try:
+            x, y = int(float(target[0])), int(float(target[1]))
+            return x, y, Rect(x - 16, y - 16, 32, 32), f"({x},{y})", None
+        except Exception:
+            return None
+
+    s = str(target).strip()
+    if not s:
+        return None
+    s_clean = s.strip("[]() ")
+
+    id_lookup = {e.id.lower(): e for e in state.elements}
+    low = s_clean.lower()
+    if low in id_lookup:
+        el = id_lookup[low]
+        return el.rect.cx, el.rect.cy, el.rect, f"{el.name} [{el.id}]", el
+    if low.isdigit():
+        for prefix in ("e", "t"):
+            cand = f"{prefix}{low}"
+            if cand in id_lookup:
+                el = id_lookup[cand]
+                return el.rect.cx, el.rect.cy, el.rect, f"{el.name} [{el.id}]", el
+
+    m_xy = re.fullmatch(r"(\d+)\s*[,\s]\s*(\d+)", s_clean)
+    if m_xy:
+        x, y = int(m_xy.group(1)), int(m_xy.group(2))
+        return x, y, Rect(x - 16, y - 16, 32, 32), f"({x},{y})", None
+
+    win = state.active_window
+    bounds = Rect(win["x"], win["y"], win["w"], win["h"]) if win.get("w", 0) > 20 else focused_monitor_rect(state.monitors)
+    grid = resolve_grid_cell(s_clean, bounds)
+    if grid:
+        cx, cy, r = grid
+        return cx, cy, r, f"grid {s_clean.upper()}", None
+
+    q_tokens = set(re.findall(r"[a-z0-9]+", low))
+    best_score = 0.0
+    best_el: UIElement | None = None
+    for el in state.elements:
+        en = el.name.lower()
+        er = el.role.lower()
+        if not en:
+            continue
+        score = 0.0
+        if low == en:
+            score = 1.0
+        elif low in en:
+            score = 0.85 + 0.1 * (len(low) / max(1, len(en)))
+        elif en in low:
+            score = 0.78
+        else:
+            e_tokens = set(re.findall(r"[a-z0-9]+", f"{en} {er}"))
+            overlap = len(q_tokens & e_tokens) / max(1, len(q_tokens)) if q_tokens else 0.0
+            fuzz_sc = _fuzzy_ratio(low, en)
+            score = max(overlap * 0.82, fuzz_sc * 0.80)
+        if el.clickable:
+            score += 0.05
+        if score > best_score:
+            best_score = score
+            best_el = el
+
+    if best_el is not None and best_score >= 0.48:
+        return best_el.rect.cx, best_el.rect.cy, best_el.rect, f"{best_el.name} [{best_el.id}]", best_el
+
+    return None
+
+
+def format_for_model(state: ScreenState, *, compact: bool = True, goal_hint: str = "") -> str:
+    max_els = 45 if compact else 75
+    lines: list[str] = ["<screen untrusted>"]
+
+    aw = state.active_window
+    if aw:
+        lines.append(
+            f"ACTIVE WINDOW: {aw.get('class', '?')} — \"{aw.get('title', '')[:80]}\" "
+            f"(ws:{aw.get('workspace', '?')}, rect:{aw.get('x', 0)},{aw.get('y', 0)} {aw.get('w', 0)}x{aw.get('h', 0)})"
+        )
+    else:
+        lines.append("ACTIVE WINDOW: none")
+
+    if state.windows:
+        win_brief = [
+            f"{w['class']}(\"{w['title'][:30]}\",ws:{w['workspace']})"
+            for w in state.windows[:8]
+        ]
+        lines.append("OPEN WINDOWS: " + " | ".join(win_brief))
+
+    els = list(state.elements)
+    if goal_hint and len(els) > max_els:
+        gtoks = set(re.findall(r"[a-z0-9]{3,}", goal_hint.lower()))
+        def rel_key(e: UIElement) -> tuple[int, float]:
+            etoks = set(re.findall(r"[a-z0-9]{3,}", f"{e.name} {e.role}".lower()))
+            return (-len(gtoks & etoks), -e.score)
+        els = sorted(els, key=rel_key)[:max_els]
+        els.sort(key=lambda e: (e.rect.y // 24, e.rect.x))
+    else:
+        els = els[:max_els]
+
+    lines.append(f"PERCEPTION: {', '.join(state.tiers_used)} ({len(els)} elements)")
+    if els:
+        lines.append("ELEMENTS (pick an ID like e1/t1 — NEVER guess pixel coords):")
+        for e in els:
+            flags = []
+            if e.focused:
+                flags.append("focused")
+            if e.editable:
+                flags.append("editable")
+            if e.checked is True:
+                flags.append("checked")
+            elif e.checked is False:
+                flags.append("unchecked")
+            if e.sensitive:
+                flags.append("SENSITIVE")
+            val_s = f' val="{e.value[:40]}"' if e.value else ""
+            flg_s = f" [{','.join(flags)}]" if flags else ""
+            lines.append(f"  [{e.id}] {e.role} \"{e.name[:64]}\"{val_s}{flg_s}")
+    else:
+        lines.append("ELEMENTS: (none exposed — use open_app, open_url, key shortcuts, or locate_visual)")
+
+    if state.clipboard_preview:
+        lines.append(f"CLIPBOARD: \"{state.clipboard_preview[:70]}\"")
+    lines.append("</screen>")
+
+    return "\n".join(lines)

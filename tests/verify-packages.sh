@@ -25,21 +25,21 @@ docker run --rm \
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
 
-    echo "[1/9] Running unified Obuntu provisioner on pristine official ubuntu:26.04..."
+    echo "[1/10] Running unified Obuntu provisioner on pristine official ubuntu:26.04..."
     /install-obuntu-overlay.sh /obuntu-overlay /obuntu-repo
 
-    echo "[2/9] Verifying official Ubuntu 26.04 LTS identity intact (Qualys Cloud Agent requirement)..."
+    echo "[2/10] Verifying official Ubuntu 26.04 LTS identity intact (Qualys Cloud Agent requirement)..."
     grep -q "^ID=ubuntu" /etc/os-release
     grep -q "^VERSION_ID=\"26.04\"" /etc/os-release
 
-    echo "[3/9] Verifying ZERO custom obuntu-* packages pollute dpkg (scanner sees pure Ubuntu)..."
+    echo "[3/10] Verifying ZERO custom obuntu-* packages pollute dpkg (scanner sees pure Ubuntu)..."
     if dpkg-query -W -f="\${Package}\n" "obuntu*" 2>/dev/null | grep -q .; then
       echo "FAIL: Custom obuntu-* packages found in dpkg!" >&2
       exit 1
     fi
     echo "  [PASS] Zero custom obuntu-* packages in dpkg — only official Ubuntu packages + quickshell"
 
-    echo "[4/9] Verifying GNOME & XFCE desktop bloat is completely excluded (keeping thunar/snapd/CUPS/browsers)..."
+    echo "[4/10] Verifying GNOME & XFCE desktop bloat is completely excluded (keeping thunar/snapd/CUPS/browsers)..."
     for forbidden in gnome-shell gdm3 mutter ubuntu-desktop ubuntu-desktop-minimal xfce4-session xfwm4 xfdesktop4 xfce4-panel lightdm xubuntu-desktop xubuntu-core; do
       if dpkg-query -W --showformat="\${Status}" "$forbidden" 2>/dev/null | grep -q "install ok installed"; then
         echo "FAIL: Forbidden legacy desktop package installed: $forbidden" >&2
@@ -52,7 +52,7 @@ docker run --rm \
     obuntu-monitor --json | jq -e ".memory.total_mb > 0 and .status" >/dev/null
     obuntu-mem status
 
-    echo "[5/9] Verifying compiled Quickshell binary & official Ubuntu Hyprland/Foot/Ghostty..."
+    echo "[5/10] Verifying compiled Quickshell binary & official Ubuntu Hyprland/Foot/Ghostty..."
     command -v quickshell
     if ldd /usr/bin/quickshell | grep -q "not found"; then
       ldd /usr/bin/quickshell
@@ -63,7 +63,7 @@ docker run --rm \
     command -v foot
     command -v ghostty
 
-    echo "[6/9] Verifying Theme Engine (16 themes) & User Init..."
+    echo "[6/10] Verifying Theme Engine (16 themes) & User Init..."
     /usr/local/lib/obuntu/init-user.sh
     test "$(obuntu-theme-set --list | wc -l)" -ge 16
     obuntu-theme-set --no-reload tokyo-night
@@ -73,7 +73,7 @@ docker run --rm \
     test -f ~/.config/obuntu/current/hyprland.conf
     test -f ~/.config/obuntu/current/foot-colors.ini
 
-    echo "[7/9] Verifying Obuntu Menu Tree, Tailscale, Hotkeys & Approved APT Catalogue..."
+    echo "[7/10] Verifying Obuntu Menu Tree, Tailscale, Hotkeys & Approved APT Catalogue..."
     obuntu-menu --dump | grep -q "\[setup.security\]"
     obuntu-menu --dump | grep -q "\[install.service\]"
     obuntu-menu --dump | grep -q "\[trigger.capture\]"
@@ -100,10 +100,24 @@ docker run --rm \
     test -f /usr/share/plymouth/themes/obuntu/throbber-0001.png && test -f /usr/share/plymouth/themes/obuntu/lock.png
     grep -q "^ID=ubuntu" /etc/os-release && grep -q "^NAME=\"Ubuntu\"" /etc/os-release
 
-    echo "[8/9] Verifying Qualys Cloud Agent readiness check..."
+    echo "[8/10] Verifying Qualys Cloud Agent readiness check..."
     obuntu-qualys-check
 
-    echo "[9/9] Verifying AI Diagnostics, CE+ Audit JSON & Assessor Evidence Bundle..."
+    echo "[9/10] Verifying Universal AI Hub, Subscriptions/APIs, Model-Agnostic Computer Control & MCP..."
+    obuntu-ai providers --json | jq -e ".policy.mode == \"local\" and (.providers | length >= 15)" >/dev/null
+    obuntu-ai usage --json | jq -e ".requests_24h >= 0" >/dev/null
+    obuntu-ai route >/dev/null
+    obuntu-mcp --self-test
+    obuntu-mcp --self-test --computer
+    obuntu-computer self-test
+    obuntu-computer doctor --json | jq -e ".checks.atspi2_bindings == true and .checks.pillow_som == true and .checks.rapidfuzz == true and .checks.wtype == true and .checks.wlrctl == true and .checks.tesseract == true and .checks.secret_tool == true" >/dev/null
+    test -f /usr/share/obuntu/quickshell/ComputerOverlay.qml
+    test -f /usr/share/obuntu/quickshell/AiHubOverlay.qml
+    test ! -f /etc/udev/rules.d/61-obuntu-uinput.rules
+    test ! -f /etc/environment.d/99-obuntu-computer.conf
+    test -L ~/.claude/skills/obuntu-computer-use
+
+    echo "[10/10] Verifying AI Diagnostics, CE+ Audit JSON & Assessor Evidence Bundle..."
     obuntu-diag --json | jq -e ".os_pretty and .qualys_ready == true and (.checks | length >= 10)" >/dev/null
     obuntu-diag --ai
     obuntu-diag --evidence

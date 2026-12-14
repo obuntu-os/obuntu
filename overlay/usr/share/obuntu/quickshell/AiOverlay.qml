@@ -12,6 +12,8 @@ PanelWindow {
     property bool open: false
     property bool loading: false
     property bool cmdMode: false
+    property bool computerMode: false
+    property bool guideMode: false
     property string query: ""
     property string answer: ""
     property string proposedCmd: ""
@@ -35,10 +37,12 @@ PanelWindow {
         aiOverlay.loading = false;
         aiOverlay.query = q;
         aiOverlay.cmdMode = q.startsWith("!");
+        aiOverlay.guideMode = q.startsWith("@@");
+        aiOverlay.computerMode = q.startsWith("@") && !aiOverlay.guideMode;
         aiOverlay.open = true;
-        promptInput.text = q;
+        promptInput.text = initial || "";
         promptInput.forceActiveFocus();
-        if (q.length > 1) {
+        if (q.length > 1 && !q.endsWith("@")) {
             submitQuery();
         }
     }
@@ -47,12 +51,25 @@ PanelWindow {
         let raw = promptInput.text.trim();
         if (!raw) return;
         aiOverlay.cmdMode = raw.startsWith("!");
+        aiOverlay.guideMode = raw.startsWith("@@");
+        aiOverlay.computerMode = raw.startsWith("@") && !aiOverlay.guideMode;
+
+        // @ <goal> -> autonomous Computer Pilot; @@ <goal> -> non-destructive Visual Guide
+        if (aiOverlay.guideMode || aiOverlay.computerMode) {
+            const goal = raw.replace(/^@@?/, "").trim();
+            if (!goal) return;
+            const subcmd = aiOverlay.guideMode ? "guide" : "run";
+            aiOverlay.open = false;
+            Quickshell.execDetached(["obuntu-computer", subcmd, goal]);
+            return;
+        }
+
         if (raw.startsWith("?") || raw.startsWith("!")) {
             raw = raw.slice(1).trim();
         }
         if (!raw) return;
         aiOverlay.loading = true;
-        aiOverlay.answer = "Thinking locally (PII redacted)...";
+        aiOverlay.answer = "Thinking (PII redacted)...";
         aiOverlay.proposedCmd = "";
         askProc.command = aiOverlay.cmdMode
             ? ["obuntu-ai", "ask", "--cmd", "--json", raw]
@@ -65,16 +82,15 @@ PanelWindow {
         const c = aiOverlay.proposedCmd;
         aiOverlay.open = false;
         Quickshell.execDetached([
-            "bash", "-lc",
-            "footclient --app-id=obuntu-float --title='Obuntu AI Command' -- bash -lc " +
-            JSON.stringify("echo '$ " + c + "'; echo; " + c + "; echo; read -rp 'Press Enter...'")
+            "footclient", "--app-id=obuntu-float", "--title=Obuntu AI Command",
+            "--", "bash", "-lc", "printf '$ %s\\n\\n' \"$1\"; eval \"$1\"; echo; read -rp 'Press Enter...'", "_", c
         ]);
     }
 
     function copyResult() {
         const txt = aiOverlay.proposedCmd || aiOverlay.answer;
         if (!txt) return;
-        Quickshell.execDetached(["bash", "-lc", "printf %s " + JSON.stringify(txt) + " | wl-copy"]);
+        Quickshell.execDetached(["wl-copy", "--", txt]);
     }
 
     FileView {
@@ -85,6 +101,7 @@ PanelWindow {
         onLoaded: {
             try {
                 const msg = JSON.parse(text());
+                if (msg && msg.ts && Math.abs((Date.now() / 1000) - msg.ts) > 5) return;
                 if (aiOverlay.open && (!msg.query || msg.query.length === 0)) {
                     aiOverlay.open = false;
                 } else {
@@ -140,8 +157,8 @@ PanelWindow {
                 spacing: 8
 
                 Text {
-                    text: aiOverlay.loading ? "◌" : (aiOverlay.cmdMode ? "!" : "✦")
-                    color: aiOverlay.theme.cyan
+                    text: aiOverlay.loading ? "◌" : (aiOverlay.guideMode ? "◈" : (aiOverlay.computerMode ? "@" : (aiOverlay.cmdMode ? "!" : "✦")))
+                    color: aiOverlay.guideMode ? aiOverlay.theme.green : aiOverlay.theme.cyan
                     font.family: "JetBrains Mono"
                     font.pixelSize: 15
                     font.bold: true
@@ -154,7 +171,12 @@ PanelWindow {
                     font.family: "JetBrains Mono"
                     font.pixelSize: 13
                     clip: true
-                    onTextChanged: aiOverlay.cmdMode = text.trim().startsWith("!")
+                    onTextChanged: {
+                        const t = text.trim();
+                        aiOverlay.cmdMode = t.startsWith("!");
+                        aiOverlay.guideMode = t.startsWith("@@");
+                        aiOverlay.computerMode = t.startsWith("@") && !aiOverlay.guideMode;
+                    }
                     Keys.onEscapePressed: aiOverlay.open = false
                     Keys.onReturnPressed: {
                         if (aiOverlay.proposedCmd && !aiOverlay.loading && text.trim() === aiOverlay.query) {
@@ -168,11 +190,28 @@ PanelWindow {
                     Text {
                         anchors.fill: parent
                         verticalAlignment: Text.AlignVCenter
-                        text: "Ask local AI...  (prefix ! for safe shell command)"
+                        text: "Ask AI...  (! cmd · @ control computer · @@ visual guide)"
                         color: aiOverlay.theme.muted
                         font.family: "JetBrains Mono"
                         font.pixelSize: 13
                         visible: promptInput.text.length === 0
+                    }
+                }
+
+                Text {
+                    text: "🎙"
+                    color: voiceMa.containsMouse ? aiOverlay.theme.cyan : aiOverlay.theme.muted
+                    font.family: "JetBrains Mono"
+                    font.pixelSize: 13
+                    MouseArea {
+                        id: voiceMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            aiOverlay.open = false;
+                            Quickshell.execDetached(["obuntu-computer", "voice"]);
+                        }
                     }
                 }
 

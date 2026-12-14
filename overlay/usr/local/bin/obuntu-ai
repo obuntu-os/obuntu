@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
 """
-Obuntu AI-First Engine, Live Model Discovery, Hardware Benchmarking & Hub
-- Model-agnostic: supports ANY Ollama model, ANY OpenAI-compatible local server
-  (llama.cpp server, vLLM, LM Studio), or approved hybrid endpoint.
-- Never hardcodes a stale model: queries live Ollama catalog & benchmarks on THIS hardware.
-- System-adapted Modelfile generator (`obuntu-ai optimize <base-model>`).
-- Zero-RAM idle footprint: respects OLLAMA_KEEP_ALIVE=5m and NEVER wakes a D3cold NVIDIA GPU
-  just to check status.
+Obuntu Universal AI Engine, Subscriptions & Direct API Hub, Model Discovery & Benchmarks
+- Supports ALL local engines (Ollama, llama-server, vLLM, LM Studio), ALL major direct APIs
+  (Anthropic, OpenAI, Gemini, OpenRouter, xAI, Groq, DeepSeek, Mistral, Fireworks, Together, Custom),
+  and ALL major subscription CLIs (Claude Code, Codex, Gemini CLI, OpenCode, GitHub Copilot).
+- API keys stored securely in system Secret Service keyring (`secret-tool`), never plaintext TOML.
+- Smart task-based routing (`default`, `fast`, `smart`, `code`, `vision`, `computer`, `grounder`).
+- Local-first data boundary via /etc/obuntu/ai-policy.toml + automatic PII redaction + audit trail.
+- Zero-RAM idle footprint: respects OLLAMA_KEEP_ALIVE=5m and NEVER wakes a D3cold NVIDIA GPU passively.
 
 Subcommands:
-  obuntu-ai ask [--cmd] [--model M] <prompt...>
+  obuntu-ai ask [--cmd] [--role R] [--provider P] [--model M] [--json] <prompt...>
+  obuntu-ai providers [--json]
+  obuntu-ai connect [provider] [--model M] [--url U] [--api-key-env E]
+  obuntu-ai disconnect <provider>
+  obuntu-ai route [role] [provider[:model]]
+  obuntu-ai policy [status|local|hybrid|cloud]
+  obuntu-ai agents [status|sync-mcp|local <agent> [model]]
+  obuntu-ai test [provider]
   obuntu-ai overlay [initial query]
   obuntu-ai selection
   obuntu-ai vision
@@ -17,7 +25,8 @@ Subcommands:
   obuntu-ai triage
   obuntu-ai discover [--json]
   obuntu-ai benchmark [model ...]
-  obuntu-ai optimize <base-model> [--name obuntu-sys]
+  obuntu-ai optimize <base-model> [--name obuntu-sys] [--role general|computer]
+  obuntu-ai setup-local
   obuntu-ai models
   obuntu-ai set-model <model>
   obuntu-ai status [--json]
@@ -26,6 +35,7 @@ Subcommands:
 import argparse
 import base64
 import datetime
+import getpass
 import html
 import json
 import os
@@ -37,76 +47,43 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
-import urllib.error
 import urllib.request
 
-POLICY_PATH = pathlib.Path("/etc/obuntu/ai-policy.toml")
-USER_CFG_DIR = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", pathlib.Path.home() / ".config")) / "obuntu"
-USER_STATE_DIR = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")) / "obuntu"
-USER_MODEL_FILE = USER_CFG_DIR / "ai-model"
-BENCH_FILE = USER_STATE_DIR / "ai-benchmarks.json"
-AUDIT_LOG = USER_STATE_DIR / "ai-audit.jsonl"
+# Allow running both from /usr/local/bin and directly from repo checkout
+for _lib in (
+    pathlib.Path("/usr/local/lib/obuntu"),
+    pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu",
+):
+    if _lib.is_dir() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+
+import ai_providers as ap  # noqa: E402
+
+POLICY_PATH = ap.POLICY_PATH
+USER_CFG_DIR = ap.USER_CFG_DIR
+USER_STATE_DIR = ap.USER_STATE_DIR
+USER_MODEL_FILE = ap.USER_MODEL_FILE
+BENCH_FILE = ap.BENCH_FILE
+AUDIT_LOG = ap.AUDIT_LOG
 QS_AI_TRIGGER = pathlib.Path("/tmp/obuntu-qs-ai.trigger")
+QS_HUB_TRIGGER = pathlib.Path("/tmp/obuntu-qs-ai-hub.trigger")
 ACTIVE_LOCK = pathlib.Path("/tmp/obuntu-ai-active.json")
+COMPUTER_AUDIT_LOG = USER_STATE_DIR / "computer-audit.jsonl"
 
 
-def load_policy() -> dict:
-    cfg = {
-        "mode": "local",
-        "backend": "auto",
-        "ollama_url": "http://127.0.0.1:11434",
-        "openai_compat_url": "",
-        "openai_compat_api_key_env": "OBUNTU_AI_API_KEY",
-        "model": "auto",
-        "ollama_model": "auto",
-        "vision_model": "auto",
-        "redact_pii": True,
-        "allow_cloud_providers": False,
-        "log_audit_trail": True,
-    }
-    if POLICY_PATH.is_file():
-        try:
-            data = tomllib.loads(POLICY_PATH.read_text()).get("ai", {})
-            cfg.update(data)
-        except Exception:
-            pass
-    return cfg
-
-
-def redact_text(text: str) -> str:
-    # Strip common secrets, tokens, emails, UK NI numbers, private keys, IPv4s
-    patterns = [
-        (r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----", "<REDACTED_PRIVATE_KEY>"),
-        (r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b", "<REDACTED_GH_TOKEN>"),
-        (r"\bsk-[A-Za-z0-9_-]{20,}\b", "<REDACTED_API_KEY>"),
-        (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "<REDACTED_AWS_KEY>"),
-        (r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "<REDACTED_EMAIL>"),
-        (r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b", "<REDACTED_IP>"),
-        (r"(?i)\b(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*['\"]?[^\s'\"]{6,}", r"\1=<REDACTED>"),
-    ]
-    out = text
-    for pat, repl in patterns:
-        out = re.sub(pat, repl, out)
-    return out
-
-
-def audit_log(action: str, model: str, chars_in: int, chars_out: int, cfg: dict):
-    if not cfg.get("log_audit_trail", True):
-        return
+def _proc_running(name: str) -> bool:
     try:
-        USER_STATE_DIR.mkdir(parents=True, exist_ok=True)
-        with AUDIT_LOG.open("a") as f:
-            f.write(json.dumps({
-                "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                "action": action,
-                "model": model,
-                "chars_in": chars_in,
-                "chars_out": chars_out,
-                "redacted": bool(cfg.get("redact_pii", True)),
-            }) + "\n")
+        for p in pathlib.Path("/proc").iterdir():
+            if not p.name.isdigit():
+                continue
+            try:
+                if (p / "comm").read_text().strip() == name:
+                    return True
+            except Exception:
+                pass
     except Exception:
         pass
+    return False
 
 
 def set_active(active: bool, task: str = "", model: str = ""):
@@ -141,7 +118,6 @@ def detect_hardware(allow_wake_gpu: bool = False) -> dict:
     vram_mb = 0
     gpu_state = "none"
 
-    # Check NVIDIA PCI runtime_status first so we NEVER wake a D3cold laptop dGPU during passive polls
     nvidia_suspended = False
     for dev in pathlib.Path("/sys/bus/pci/devices").glob("*"):
         try:
@@ -171,7 +147,6 @@ def detect_hardware(allow_wake_gpu: bool = False) -> dict:
     elif nvidia_suspended:
         gpu_name = "NVIDIA dGPU (D3cold sleeping — 0W)"
         gpu_state = "d3cold"
-        # Read cached VRAM if known
         cache = USER_STATE_DIR / "gpu-vram-mb"
         if cache.is_file():
             try:
@@ -189,7 +164,6 @@ def detect_hardware(allow_wake_gpu: bool = False) -> dict:
         except Exception:
             pass
 
-    # Fit tier calculation (dynamic based on exact VRAM & system RAM)
     vram_gb = round(vram_mb / 1024, 1) if vram_mb else 0.0
     if vram_gb >= 20:
         max_gpu_params = "24B–32B (Q4_K_M)"
@@ -223,14 +197,6 @@ def detect_hardware(allow_wake_gpu: bool = False) -> dict:
     }
 
 
-def ollama_list_models(ollama_url: str) -> list[dict]:
-    try:
-        with urllib.request.urlopen(f"{ollama_url.rstrip('/')}/api/tags", timeout=3) as resp:
-            return json.loads(resp.read().decode()).get("models", [])
-    except Exception:
-        return []
-
-
 def ollama_running_models(ollama_url: str) -> list[dict]:
     try:
         with urllib.request.urlopen(f"{ollama_url.rstrip('/')}/api/ps", timeout=2) as resp:
@@ -239,130 +205,446 @@ def ollama_running_models(ollama_url: str) -> list[dict]:
         return []
 
 
-def resolve_model(cfg: dict, explicit: str | None = None, require_vision: bool = False) -> tuple[str | None, list[dict]]:
-    installed = ollama_list_models(cfg["ollama_url"])
-    names = [m["name"] for m in installed]
+def infer(
+    prompt: str,
+    system_prompt: str,
+    cfg: dict,
+    model: str | None = None,
+    images_b64: list[str] | None = None,
+    task: str = "ask",
+    role: str = "default",
+    provider: str | None = None,
+) -> tuple[str, str]:
+    set_active(True, task, model or role)
+    try:
+        return ap.chat_complete(
+            [{"role": "user", "content": prompt}],
+            system_prompt=system_prompt,
+            cfg=cfg,
+            role=role,
+            provider=provider,
+            model=model,
+            images_b64=images_b64,
+            task=task,
+        )
+    finally:
+        set_active(False)
 
-    if explicit and explicit != "auto":
-        return explicit, installed
 
-    if require_vision:
-        pol_v = cfg.get("vision_model", "auto")
-        if pol_v and pol_v != "auto":
-            return pol_v, installed
-        for n in names:
-            if any(k in n.lower() for k in ("vision", "vl", "llava", "minicpm-v", "gemma3", "moondream", "pixtral")):
-                return n, installed
-        return None, installed
+# ---------------------------------------------------------------------------
+# Universal Providers, Subscriptions, Routing & Policy Commands
+# ---------------------------------------------------------------------------
 
-    # 1. Explicit user default (~/.config/obuntu/ai-model)
-    if USER_MODEL_FILE.is_file():
-        u = USER_MODEL_FILE.read_text().strip()
-        if u and (not names or u in names or f"{u}:latest" in names):
-            return u, installed
+def cmd_providers(cfg: dict, as_json: bool = False):
+    items = ap.inspect_all_providers(cfg)
+    ucfg = ap.load_user_providers()
+    routes = ucfg.get("routes", {})
+    payload = {
+        "policy": {
+            "mode": cfg.get("mode", "local"),
+            "allow_cloud_providers": bool(cfg.get("allow_cloud_providers", False)),
+            "allow_subscriptions": bool(cfg.get("allow_subscriptions", False)),
+            "redact_pii": bool(cfg.get("redact_pii", True)),
+        },
+        "routes": routes,
+        "providers": items,
+    }
+    if as_json:
+        print(json.dumps(payload, indent=2))
+        return
 
-    # 2. Policy model if explicitly set (not "auto")
-    pol_m = cfg.get("model", cfg.get("ollama_model", "auto"))
-    if pol_m and pol_m != "auto":
-        return pol_m, installed
+    print("=== Obuntu Universal AI Providers (Local + Subscriptions + Direct APIs) ===")
+    print(
+        f"Policy: mode={cfg.get('mode')} | cloud={cfg.get('allow_cloud_providers')} "
+        f"| subscriptions={cfg.get('allow_subscriptions')} | redact_pii={cfg.get('redact_pii')}"
+    )
+    if cfg.get("mode") == "local":
+        print("Tip: Running 100% local. Enable subscriptions/APIs anytime with: sudo obuntu-ai policy hybrid\n")
+    else:
+        print()
 
-    # 3. System-optimized Obuntu model if created
-    for pref in ("obuntu-sys:latest", "obuntu-sys"):
-        if pref in names:
-            return pref, installed
+    for group_title, kind in (
+        ("Local On-Device Engines", "local"),
+        ("Subscriptions (CLI / OAuth — Uses Existing Plan)", "subscription"),
+        ("Direct Cloud APIs (Keyring-Encrypted)", "cloud"),
+    ):
+        print(f"── {group_title} ──")
+        for p in items:
+            if p["kind"] != kind:
+                continue
+            if p["ready"]:
+                badge = "[READY]  "
+            elif p["configured"] and not p["policy_allowed"]:
+                badge = "[LOCKED] "
+            else:
+                badge = "[--]     "
+            print(f"  {badge} {p['id']:14s} | model: {p['model']:26s} | {p['detail']}")
+        print()
 
-    # 4. Best benchmarked model if still installed
+    print("── Task Routing ('Best Model for the Job') ──")
+    for role in ap.TASK_ROLES:
+        chain = ap.build_candidate_chain(cfg, role=role, require_vision=(role in ("vision", "grounder")), providers_status=items)
+        resolved = f"{chain[0][0]}:{chain[0][1] or 'auto'}" if chain else "none"
+        explicit = routes.get(role, "(auto)")
+        print(f"  {role:10s} -> configured: {explicit:28s} | active: {resolved}")
+    print("\nCommands:")
+    print("  obuntu-ai connect <provider>     Connect any subscription or API key (stored in keyring)")
+    print("  obuntu-ai route <role> <p:m>     Assign best model per task (fast|smart|code|vision|computer|grounder)")
+    print("  obuntu-ai agents local claude    Run Claude Code / Codex / OpenCode on local Ollama")
+
+
+def cmd_connect(args, cfg: dict):
+    pid = args.provider
+    if not pid:
+        print("=== Connect an AI Provider or Subscription ===")
+        print("Subscriptions (OAuth): claude-sub, codex-sub, gemini-sub, opencode-sub, copilot-sub")
+        print("Direct APIs:           anthropic, openai, gemini, openrouter, xai, groq, deepseek, mistral, fireworks, together, custom")
+        print("Local engines:         ollama, local-openai")
+        pid = input("\nProvider ID: ").strip().lower()
+    if pid not in ap.PROVIDER_CATALOG:
+        print(f"Unknown provider '{pid}'. Valid: {', '.join(ap.PROVIDER_CATALOG.keys())}", file=sys.stderr)
+        sys.exit(1)
+
+    meta = ap.PROVIDER_CATALOG[pid]
+    ucfg = ap.load_user_providers()
+    pcfg = ucfg["providers"].setdefault(pid, {})
+
+    if meta["kind"] == "local":
+        if pid == "ollama":
+            if not shutil.which("ollama"):
+                print("Installing Ollama...")
+                subprocess.run(["obuntu-install-item", "ollama", "--inline"], check=False)
+            print("Discovering optimal local models for your hardware...")
+            cmd_discover(as_json=False)
+            return
+        url = args.url or input(f"Local OpenAI-compatible URL [{pcfg.get('base_url') or meta['default_url']}]: ").strip() or pcfg.get("base_url") or meta["default_url"]
+        mdl = args.model or input(f"Default model [{pcfg.get('model') or 'default'}]: ").strip() or pcfg.get("model") or "default"
+        pcfg["base_url"] = url
+        pcfg["model"] = mdl
+        pcfg["enabled"] = True
+        ap.save_user_providers(ucfg)
+        print(f"Connected local provider '{pid}' ({url}, model={mdl}).")
+        return
+
+    if meta["kind"] == "subscription":
+        cli = meta["cli"]
+        if not shutil.which(cli) and not (meta.get("fallback_cli") and shutil.which(meta["fallback_cli"])):
+            print(f"CLI '{cli}' is not installed yet.")
+            ans = "y" if args.yes else input(f"Install via `obuntu-install-item {meta['install_item']}` now? [Y/n]: ").strip().lower()
+            if ans in ("", "y", "yes"):
+                subprocess.run(["obuntu-install-item", meta["install_item"], "--inline"], check=False)
+        if shutil.which(meta["login_cmd"][0]):
+            print(f"Running subscription sign-in: {' '.join(meta['login_cmd'])}")
+            subprocess.run(meta["login_cmd"], check=False)
+        mdl = args.model or pcfg.get("model") or meta.get("default_model", "auto")
+        pcfg["model"] = mdl
+        pcfg["enabled"] = True
+        ap.save_user_providers(ucfg)
+        print(f"Connected subscription provider '{pid}' (model={mdl}).")
+    else:
+        url = args.url or pcfg.get("base_url") or meta.get("default_url", "")
+        if pid == "custom" and not url:
+            url = input("Base URL (e.g. https://gateway.example.com/v1): ").strip()
+        if url:
+            pcfg["base_url"] = url
+
+        key = ""
+        if args.api_key_env:
+            key = os.environ.get(args.api_key_env, "").strip()
+        elif not args.non_interactive:
+            existing = ap.get_api_key(pid)
+            hint = " (press Enter to keep existing)" if existing else ""
+            entered = getpass.getpass(f"API Key for {meta['label']}{hint}: ").strip()
+            key = entered
+        if key:
+            where = ap.store_api_key(pid, key)
+            print(f"Stored API key securely in {where} (never written to plaintext TOML).")
+
+        default_m = pcfg.get("model") or meta.get("default_model", "default")
+        if args.model:
+            mdl = args.model
+        elif not args.non_interactive:
+            mdl = input(f"Default model [{default_m}]: ").strip() or default_m
+        else:
+            mdl = default_m
+        pcfg["model"] = mdl
+        pcfg["enabled"] = True
+        ap.save_user_providers(ucfg)
+        print(f"Connected API provider '{pid}' (model={mdl}).")
+
+    # Offer to enable hybrid policy if currently locked to local-only
+    if cfg.get("mode", "local") == "local" and not ap.is_local_url(pcfg.get("base_url", "")):
+        print("\nNote: /etc/obuntu/ai-policy.toml is currently in 'local' mode (cloud & subscriptions blocked).")
+        if args.yes or (not args.non_interactive and input("Switch policy to 'hybrid' now (requires sudo)? [Y/n]: ").strip().lower() in ("", "y", "yes")):
+            cmd_policy("hybrid")
+        else:
+            print("Enable later anytime with: sudo obuntu-ai policy hybrid")
+
+
+def cmd_disconnect(provider_id: str):
+    if provider_id not in ap.PROVIDER_CATALOG:
+        print(f"Unknown provider: {provider_id}", file=sys.stderr)
+        sys.exit(1)
+    ap.delete_api_key(provider_id)
+    ucfg = ap.load_user_providers()
+    ucfg.get("providers", {}).pop(provider_id, None)
+    for role, spec in list(ucfg.get("routes", {}).items()):
+        p, _ = ap.parse_target_spec(spec)
+        if p == provider_id:
+            ucfg["routes"].pop(role, None)
+    ap.save_user_providers(ucfg)
+    print(f"Disconnected '{provider_id}' and cleared stored keyring secret.")
+
+
+def cmd_route(role: str | None, target: str | None, cfg: dict):
+    ucfg = ap.load_user_providers()
+    routes = ucfg.setdefault("routes", {})
+    if not role:
+        items = ap.inspect_all_providers(cfg)
+        print("=== Obuntu AI Task Routes ('Best Model for the Job') ===")
+        for r in ap.TASK_ROLES:
+            chain = ap.build_candidate_chain(cfg, role=r, require_vision=(r in ("vision", "grounder")), providers_status=items)
+            active = f"{chain[0][0]}:{chain[0][1] or 'auto'}" if chain else "offline"
+            print(f"  {r:10s} = {routes.get(r, '(auto)'):28s}  -> active: {active}")
+        print("\nSet any role:   obuntu-ai route <role> <provider[:model]>")
+        print("Reset to auto:  obuntu-ai route <role> auto")
+        print("Examples:")
+        print("  obuntu-ai route fast ollama:qwen3:8b")
+        print("  obuntu-ai route smart claude-sub:opus")
+        print("  obuntu-ai route computer ollama:obuntu-pilot")
+        print("  obuntu-ai route grounder ollama:qwen2.5vl:3b")
+        return
+
+    if role not in ap.TASK_ROLES:
+        print(f"Unknown role '{role}'. Valid roles: {', '.join(ap.TASK_ROLES)}", file=sys.stderr)
+        sys.exit(1)
+
+    if not target:
+        print(routes.get(role, "auto"))
+        return
+
+    if target.lower() in ("auto", "clear", "none"):
+        routes.pop(role, None)
+        ap.save_user_providers(ucfg)
+        print(f"Reset route '{role}' to automatic selection.")
+        return
+
+    pid, mdl = ap.parse_target_spec(target)
+    if pid not in ap.PROVIDER_CATALOG:
+        print(f"Unknown provider in '{target}'.", file=sys.stderr)
+        sys.exit(1)
+    spec = f"{pid}:{mdl}" if mdl else pid
+    routes[role] = spec
+    ap.save_user_providers(ucfg)
+    print(f"Route '{role}' set to: {spec}")
+
+
+def cmd_policy(mode: str | None):
+    full = ap.load_full_policy()
+    if not mode or mode == "status":
+        print(f"=== Obuntu AI Policy ({POLICY_PATH}) ===")
+        print(json.dumps(full, indent=2))
+        return
+
+    mode = mode.lower()
+    if mode not in ("local", "hybrid", "cloud"):
+        print("Usage: obuntu-ai policy [status|local|hybrid|cloud]", file=sys.stderr)
+        sys.exit(1)
+
+    text = POLICY_PATH.read_text() if POLICY_PATH.is_file() else ""
+    allow_cloud = "true" if mode in ("hybrid", "cloud") else "false"
+    allow_subs = "true" if mode in ("hybrid", "cloud") else "false"
+
+    def set_kv_in_ai(src: str, key: str, val: str) -> str:
+        pat = rf"(?m)^({re.escape(key)}\s*=\s*).*$"
+        if re.search(pat, src):
+            return re.sub(pat, rf"\g<1>{val}", src, count=1)
+        # Insert cleanly under [ai] (never at EOF inside [computer]!)
+        ai_hdr = re.search(r"(?m)^\[ai\]\s*$", src)
+        if ai_hdr:
+            pos = ai_hdr.end()
+            return src[:pos] + f"\n{key} = {val}" + src[pos:]
+        return f"[ai]\n{key} = {val}\n" + src
+
+    updated = set_kv_in_ai(text, "mode", f'"{mode}"')
+    updated = set_kv_in_ai(updated, "allow_cloud_providers", allow_cloud)
+    updated = set_kv_in_ai(updated, "allow_subscriptions", allow_subs)
+
+    if os.geteuid() == 0:
+        POLICY_PATH.write_text(updated)
+    else:
+        r = subprocess.run(["sudo", "tee", str(POLICY_PATH)], input=updated, text=True, stdout=subprocess.DEVNULL)
+        if r.returncode != 0:
+            print("Failed to update /etc/obuntu/ai-policy.toml (sudo required).", file=sys.stderr)
+            sys.exit(r.returncode)
+    print(f"AI policy updated: mode={mode}, allow_cloud_providers={allow_cloud}, allow_subscriptions={allow_subs}")
+
+
+def cmd_agents(args):
+    sub = args.agent_cmd or "status"
+    known = [
+        ("claude", "claude-code", "Claude Code (Claude Pro/Max, Anthropic API, or local Ollama)"),
+        ("codex", "codex-cli", "OpenAI Codex CLI (ChatGPT Plus/Pro, OpenAI API, or local Ollama)"),
+        ("gemini", "gemini-cli", "Google Gemini CLI (Google account or Gemini API)"),
+        ("opencode", "opencode", "OpenCode (Multi-provider / Local / Zen)"),
+        ("copilot", "copilot-cli", "GitHub Copilot CLI"),
+        ("aider", "aider", "Aider (Git-native terminal coding agent)"),
+        ("pi", "pi-agent", "Pi Coding Agent"),
+        ("t3-code", "t3-code", "T3 Code Desktop Orchestrator"),
+        ("ollama", "ollama", "Ollama Local LLM Engine"),
+    ]
+    if sub == "status":
+        print("=== Obuntu AI Coding Agents & Subscription Harnesses ===")
+        for bin_name, item, desc in known:
+            path = shutil.which(bin_name)
+            st = f"[OK] {path}" if path else f"[--] install: obuntu-install-item {item}"
+            print(f"  {bin_name:10s} | {st:46s} | {desc}")
+        print("\nRun agents 100% locally via Ollama:")
+        print("  obuntu-ai agents local claude [model]")
+        print("  obuntu-ai agents local codex  [model]")
+        print("  obuntu-ai agents local opencode")
+        print("\nAuto-wire Obuntu MCP (system health + computer control) into all installed agents:")
+        print("  obuntu-ai agents sync-mcp")
+        return
+
+    if sub == "sync-mcp":
+        updated = ap.sync_mcp_configs(include_computer=not args.read_only)
+        if shutil.which("obuntu-skills"):
+            subprocess.run(["obuntu-skills", "sync"], check=False)
+        if updated:
+            print("Wired Obuntu MCP servers into:")
+            for p in updated:
+                print(f"  - {p}")
+        else:
+            print("No installed agent config directories found yet (or already up to date).")
+            print("You can print generic MCP JSON anytime with: obuntu-mcp --print-config --computer")
+        return
+
+    if sub == "local":
+        if not args.target_agent:
+            print("Usage: obuntu-ai agents local <claude|codex|opencode|aider> [model]", file=sys.stderr)
+            sys.exit(1)
+        rc = ap.run_agent_with_ollama(args.target_agent, model=args.target_model)
+        sys.exit(rc)
+
+    if sub == "install":
+        if not args.target_agent:
+            print("Usage: obuntu-ai agents install <claude-code|codex-cli|gemini-cli|opencode|copilot-cli|aider|pi-agent|ollama>", file=sys.stderr)
+            sys.exit(1)
+        sys.exit(subprocess.call(["obuntu-install-item", args.target_agent, "--inline"]))
+
+
+def cmd_test(provider_id: str | None, cfg: dict):
+    t0 = time.monotonic()
+    ans, backend = infer(
+        "Reply with exactly: OBUNTU_OK",
+        "You are a concise health probe.",
+        cfg,
+        provider=provider_id,
+        task="test",
+    )
+    dt = round(time.monotonic() - t0, 2)
+    print(f"Backend: {backend} ({dt}s)")
+    print(f"Reply:   {ans[:200]}")
+
+
+def compute_usage_summary(cfg: dict) -> dict:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    day_ago = now - datetime.timedelta(days=1)
+    week_ago = now - datetime.timedelta(days=7)
+
+    by_provider: dict[str, dict[str, int]] = {}
+    req_24h = 0
+    req_7d = 0
+    tok_24h = 0
+    tok_7d = 0
+
+    if AUDIT_LOG.is_file():
+        for ln in AUDIT_LOG.read_text(errors="ignore").splitlines()[-2000:]:
+            try:
+                row = json.loads(ln)
+                ts = datetime.datetime.fromisoformat(row["ts"])
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=datetime.timezone.utc)
+            except Exception:
+                continue
+            prov = row.get("provider") or str(row.get("model", "local")).split(":")[0]
+            est_tok = (int(row.get("chars_in", 0)) + int(row.get("chars_out", 0))) // 4
+            if ts >= week_ago:
+                req_7d += 1
+                tok_7d += est_tok
+                ent = by_provider.setdefault(prov, {"req_24h": 0, "req_7d": 0, "est_tokens_7d": 0})
+                ent["req_7d"] += 1
+                ent["est_tokens_7d"] += est_tok
+                if ts >= day_ago:
+                    req_24h += 1
+                    tok_24h += est_tok
+                    ent["req_24h"] += 1
+
+    comp_24h = 0
+    comp_7d = 0
+    if COMPUTER_AUDIT_LOG.is_file():
+        for ln in COMPUTER_AUDIT_LOG.read_text(errors="ignore").splitlines()[-2000:]:
+            try:
+                row = json.loads(ln)
+                ts = datetime.datetime.fromisoformat(row["ts"])
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=datetime.timezone.utc)
+            except Exception:
+                continue
+            if ts >= week_ago:
+                comp_7d += 1
+                if ts >= day_ago:
+                    comp_24h += 1
+
+    bench_top = None
     if BENCH_FILE.is_file():
         try:
             b = json.loads(BENCH_FILE.read_text())
-            best = b.get("recommended")
-            if best and best in names:
-                return best, installed
+            if b.get("results"):
+                bench_top = b["results"][0]
         except Exception:
             pass
 
-    # 5. Any installed Ollama model (prefer non-embedding)
-    for n in names:
-        if "embed" not in n.lower():
-            return n, installed
+    return {
+        "requests_24h": req_24h,
+        "requests_7d": req_7d,
+        "est_tokens_24h": tok_24h,
+        "est_tokens_7d": tok_7d,
+        "computer_actions_24h": comp_24h,
+        "computer_actions_7d": comp_7d,
+        "by_provider": by_provider,
+        "loaded_local_models": [m["name"] for m in ollama_running_models(cfg.get("ollama_url", "http://127.0.0.1:11434"))],
+        "top_local_benchmark": bench_top,
+    }
 
-    return None, installed
 
-
-def infer(prompt: str, system_prompt: str, cfg: dict, model: str | None = None, images_b64: list[str] | None = None, task: str = "ask") -> tuple[str, str]:
-    clean_prompt = redact_text(prompt) if cfg.get("redact_pii", True) else prompt
-    chosen_model, installed = resolve_model(cfg, explicit=model, require_vision=bool(images_b64))
-
-    # Try local Ollama first
-    if cfg.get("backend", "auto") in ("auto", "ollama") and chosen_model:
-        set_active(True, task, chosen_model)
-        try:
-            payload = {
-                "model": chosen_model,
-                "system": system_prompt,
-                "prompt": clean_prompt,
-                "stream": False,
-            }
-            if images_b64:
-                payload["images"] = images_b64
-            req = urllib.request.Request(
-                f"{cfg['ollama_url'].rstrip('/')}/api/generate",
-                data=json.dumps(payload).encode(),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=90) as resp:
-                data = json.loads(resp.read().decode())
-                ans = (data.get("response") or "").strip()
-                audit_log(task, chosen_model, len(clean_prompt), len(ans), cfg)
-                return ans, f"ollama:{chosen_model}"
-        except Exception as e:
-            err_ollama = str(e)
-        finally:
-            set_active(False)
+def cmd_usage(cfg: dict, as_json: bool = False):
+    u = compute_usage_summary(cfg)
+    if as_json:
+        print(json.dumps(u, indent=2))
+        return
+    print("=== Obuntu AI Usage & Activity (Local Audit Trail) ===")
+    print(f"Last 24h:  {u['requests_24h']} AI requests (~{u['est_tokens_24h']:,} est. tokens) | {u['computer_actions_24h']} computer actions")
+    print(f"Last 7d:   {u['requests_7d']} AI requests (~{u['est_tokens_7d']:,} est. tokens) | {u['computer_actions_7d']} computer actions")
+    if u["loaded_local_models"]:
+        print(f"Loaded Local Models: {', '.join(u['loaded_local_models'])}")
+    if u["top_local_benchmark"]:
+        b = u["top_local_benchmark"]
+        print(f"Fastest Local Model: {b['model']} ({b['gen_tok_s']} tok/s, Q={b['quality_score']}/100)")
+    if u["by_provider"]:
+        print("\nPer-Provider Breakdown (7d):")
+        for prov, stats in sorted(u["by_provider"].items(), key=lambda kv: kv[1]["req_7d"], reverse=True):
+            print(f"  - {prov:16s} 24h: {stats['req_24h']:4d} req | 7d: {stats['req_7d']:4d} req (~{stats['est_tokens_7d']:,} tok)")
     else:
-        err_ollama = "No local Ollama model running/installed"
+        print("\nNo AI usage recorded yet.")
 
-    # Try OpenAI-compatible local/hybrid endpoint (llama-server, vLLM, LM Studio, or approved cloud)
-    oai_url = cfg.get("openai_compat_url", "").rstrip("/")
-    if oai_url and (oai_url.startswith(("http://127.0.0.1", "http://localhost")) or (cfg.get("mode") == "hybrid" and cfg.get("allow_cloud_providers"))):
-        use_model = model or (USER_MODEL_FILE.read_text().strip() if USER_MODEL_FILE.is_file() else "default")
-        set_active(True, task, use_model)
-        try:
-            headers = {"Content-Type": "application/json"}
-            api_key = os.environ.get(cfg.get("openai_compat_api_key_env", "OBUNTU_AI_API_KEY"), "")
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            body = {
-                "model": use_model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": clean_prompt},
-                ],
-            }
-            req = urllib.request.Request(f"{oai_url}/v1/chat/completions", data=json.dumps(body).encode(), headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=90) as resp:
-                data = json.loads(resp.read().decode())
-                ans = data["choices"][0]["message"]["content"].strip()
-                audit_log(task, use_model, len(clean_prompt), len(ans), cfg)
-                return ans, f"openai-compat:{use_model}"
-        except Exception as e:
-            err_ollama = f"{err_ollama}; openai-compat: {e}"
-        finally:
-            set_active(False)
 
-    return (
-        f"[Local AI offline: {err_ollama}]\n"
-        "Run `obuntu-ai discover` to fetch the latest models for this hardware, pull any model with "
-        "`ollama pull <model>`, and run `obuntu-ai optimize <model>` to tune it for this machine."
-    ), "offline"
-
+# ---------------------------------------------------------------------------
+# Hardware Discovery, Benchmarks & System/Computer-Use Modelfile Optimizer
+# ---------------------------------------------------------------------------
 
 def discover_live_models(hw: dict) -> dict:
-    """
-    Fetches live latest models from Ollama's public catalog (sorted by popularity/newest)
-    and scores fit against THIS machine's actual VRAM & RAM. Never locks to static names!
-    """
     live = []
     sources_checked = []
 
@@ -373,7 +655,6 @@ def discover_live_models(hw: dict) -> dict:
             with urllib.request.urlopen(req, timeout=8) as resp:
                 page = resp.read().decode("utf-8", errors="ignore")
             sources_checked.append(url)
-            # Extract model cards from Ollama library HTML
             cards = re.findall(r'href="/library/([a-z0-9._-]+)"[^>]*>([\s\S]*?)</a>', page)
             seen = {m["name"] for m in live}
             for slug, inner in cards:
@@ -385,7 +666,6 @@ def discover_live_models(hw: dict) -> dict:
                 desc = re.sub(r'<[^>]+>', '', desc_m.group(1)).strip() if desc_m else ""
                 desc = html.unescape(re.sub(r'\s+', ' ', desc))[:110]
                 caps = re.findall(r'\b(vision|tools|thinking|embedding|code)\b', inner.lower())
-                # Hardware fit scoring
                 fit = "check tags"
                 for s in sizes:
                     if s.lower().endswith("b"):
@@ -449,18 +729,23 @@ def cmd_discover(as_json: bool = False):
         print("Offline or catalog unreachable — pull any Ollama or HuggingFace GGUF model directly:")
         print("  ollama pull <any-model>  or  ollama run hf.co/<org>/<repo-gguf>")
 
-    print("\nLive Benchmark Leaderboards (always check latest scores):")
-    for b in res["benchmark_references"]:
-        print(f"  - {b['name']}: {b['url']}")
+    print("\nGreat local picks for Obuntu Computer Control (semantic AT-SPI/OCR works even WITHOUT vision!):")
+    if hw["sweet_spot_b"] >= 14:
+        print("  Planner:  qwen3:14b or qwen2.5:14b   | Vision grounder: qwen2.5vl:7b or gemma3:12b")
+    elif hw["sweet_spot_b"] >= 7:
+        print("  Planner:  qwen3:8b or qwen2.5:7b     | Vision grounder: qwen2.5vl:3b or gemma3:4b")
+    else:
+        print("  Planner:  qwen3:4b or qwen2.5:3b     | Vision grounder: moondream or gemma3:4b")
+
     print("\nNext steps:")
-    print("  1. Pull ANY model:        ollama pull <model>")
-    print("  2. Benchmark on this PC:  obuntu-ai benchmark")
-    print("  3. Adapt to this system:  obuntu-ai optimize <model>")
+    print("  1. Pull ANY model:            ollama pull <model>")
+    print("  2. Benchmark on this PC:      obuntu-ai benchmark")
+    print("  3. Tune for system + pilot:   obuntu-ai setup-local")
 
 
 def cmd_benchmark(models: list[str], cfg: dict):
     hw = detect_hardware(allow_wake_gpu=True)
-    installed = [m["name"] for m in ollama_list_models(cfg["ollama_url"]) if "embed" not in m["name"].lower()]
+    installed = [m["name"] for m in ap.ollama_list_models(cfg["ollama_url"]) if "embed" not in m["name"].lower()]
     targets = models if models else installed
     if not targets:
         print("No local Ollama models installed yet. Run `obuntu-ai discover` then `ollama pull <model>`.")
@@ -529,49 +814,107 @@ def cmd_benchmark(models: list[str], cfg: dict):
     print(f"Adapt for PC:    obuntu-ai optimize {rec}")
 
 
-def cmd_optimize(base_model: str, alias_name: str, cfg: dict):
-    """Creates a hardware-adapted Ollama Modelfile from ANY base model."""
+def cmd_optimize(base_model: str, alias_name: str, role: str = "general"):
+    """Creates a hardware-adapted Ollama Modelfile from ANY base model (general or computer-use)."""
     hw = detect_hardware(allow_wake_gpu=True)
     if not shutil.which("ollama"):
         print("Ollama is not installed. Run `obuntu-install-item ollama` first.")
         sys.exit(1)
 
     if hw["vram_gb"] >= 16:
-        num_ctx = 32768
+        num_ctx = 32768 if role != "computer" else 16384
     elif hw["vram_gb"] >= 7:
-        num_ctx = 16384
+        num_ctx = 16384 if role != "computer" else 8192
     else:
         num_ctx = 8192
 
-    # Leave threads snappy on hybrid P/E CPUs (cap at physical/optimal thread count)
     num_thread = max(4, min(hw["cpus"] // 2, 12))
 
-    sys_prompt = (
-        f"You are Obuntu's local system assistant running on official Ubuntu 26.04 LTS "
-        f"with Hyprland, Quickshell, Foot terminal, and Cyber Essentials Plus security hardening. "
-        f"Host hardware: {hw['arch']}, {hw['cpus']} threads, {hw['ram_gb']} GiB RAM, GPU: {hw['gpu_name']} ({hw['vram_gb']} GiB VRAM). "
-        f"Be concise, accurate, and prefer standard Ubuntu APT / systemd / hyprctl / obuntu CLI tools. "
-        f"Never invent dangerous destructive commands without clear warnings."
-    )
+    if role == "computer":
+        temp = "0.1"
+        sys_prompt = (
+            "You are Obuntu Pilot, a precise desktop automation planner running locally on Ubuntu 26.04 LTS + Hyprland. "
+            "You receive a compact numbered element list (AT-SPI2 accessibility + local OCR). "
+            "NEVER guess pixel coordinates when an element ID (e1, e2, t1) or label exists. "
+            "Prefer 1-step compound actions: open_app, open_url, focus_window, type(target, text, submit=true), click(target), key(combo). "
+            "Always output ONLY valid JSON matching the requested action schema."
+        )
+    else:
+        temp = "0.2"
+        sys_prompt = (
+            f"You are Obuntu's local system assistant running on official Ubuntu 26.04 LTS "
+            f"with Hyprland, Quickshell, and Foot terminal. "
+            f"Host hardware: {hw['arch']}, {hw['cpus']} threads, {hw['ram_gb']} GiB RAM, GPU: {hw['gpu_name']} ({hw['vram_gb']} GiB VRAM). "
+            f"Be concise, accurate, and prefer standard Ubuntu APT / systemd / hyprctl / obuntu CLI tools. "
+            f"Never invent dangerous destructive commands without clear warnings."
+        )
 
     modelfile = (
         f"FROM {base_model}\n"
         f"PARAMETER num_ctx {num_ctx}\n"
         f"PARAMETER num_thread {num_thread}\n"
-        f"PARAMETER temperature 0.2\n"
+        f"PARAMETER temperature {temp}\n"
         f'SYSTEM """{sys_prompt}"""\n'
     )
 
     USER_CFG_DIR.mkdir(parents=True, exist_ok=True)
     mf_path = USER_CFG_DIR / f"Modelfile.{alias_name}"
     mf_path.write_text(modelfile)
-    print(f"Generated hardware-adapted Modelfile at {mf_path}:")
-    print(f"  Base model: {base_model} | num_ctx={num_ctx} | num_thread={num_thread}")
+    print(f"Generated hardware-adapted Modelfile ({role}) at {mf_path}:")
+    print(f"  Base model: {base_model} | num_ctx={num_ctx} | num_thread={num_thread} | temp={temp}")
     r = subprocess.run(["ollama", "create", alias_name, "-f", str(mf_path)])
     if r.returncode == 0:
-        USER_MODEL_FILE.write_text(f"{alias_name}:latest\n")
-        print(f"\nCreated & activated `{alias_name}` (adapted from `{base_model}` for this system).")
+        if role == "computer":
+            ucfg = ap.load_user_providers()
+            ucfg.setdefault("routes", {})["computer"] = f"ollama:{alias_name}:latest"
+            ap.save_user_providers(ucfg)
+            print(f"\nCreated & routed `{alias_name}` for local computer control (`obuntu-computer run ...`).")
+        else:
+            USER_MODEL_FILE.write_text(f"{alias_name}:latest\n")
+            print(f"\nCreated & activated `{alias_name}` (adapted from `{base_model}` for this system).")
 
+
+def cmd_setup_local(cfg: dict):
+    """One-command optimizer preparing local Ollama for BOTH assistant + fast computer control."""
+    hw = detect_hardware(allow_wake_gpu=True)
+    print("=== Obuntu Local AI & Computer Control Optimizer ===")
+    print(f"Hardware: {hw['arch']} | {hw['cpus']}T | {hw['ram_gb']} GiB RAM | {hw['gpu_name']} ({hw['vram_gb']} GiB VRAM)")
+    installed = [m["name"] for m in ap.ollama_list_models(cfg["ollama_url"]) if "embed" not in m["name"].lower()]
+    if not installed:
+        print("\nNo local Ollama models installed yet.")
+        if hw["sweet_spot_b"] >= 14:
+            rec, vis = "qwen3:14b", "qwen2.5vl:7b"
+        elif hw["sweet_spot_b"] >= 7:
+            rec, vis = "qwen3:8b", "qwen2.5vl:3b"
+        else:
+            rec, vis = "qwen3:4b", "moondream"
+        print(f"Recommended for this hardware:")
+        print(f"  1. Fast text/computer-use model:  ollama pull {rec}")
+        print(f"  2. Optional visual grounder:      ollama pull {vis}")
+        print(f"Then re-run: obuntu-ai setup-local")
+        return
+
+    base = ap.resolve_ollama_model(cfg)
+    if base:
+        print(f"\nTuning '{base}' -> 'obuntu-sys' (assistant) and 'obuntu-pilot' (deterministic computer control)...")
+        cmd_optimize(base, "obuntu-sys", role="general")
+        cmd_optimize(base, "obuntu-pilot", role="computer")
+
+    vis = ap.resolve_ollama_model(cfg, require_vision=True)
+    if vis:
+        ucfg = ap.load_user_providers()
+        ucfg.setdefault("routes", {})["grounder"] = f"ollama:{vis}"
+        ucfg.setdefault("routes", {})["vision"] = f"ollama:{vis}"
+        ap.save_user_providers(ucfg)
+        print(f"Routed local vision grounder -> ollama:{vis}")
+    else:
+        print("\nNote: No local vision model installed (optional — semantic AT-SPI + OCR works without one!).")
+        print("For icon/canvas-heavy apps, optionally pull a small local grounder: ollama pull qwen2.5vl:3b")
+
+
+# ---------------------------------------------------------------------------
+# Desktop UX Commands (Selection, Vision, Scratchpad, Triage, Status, Panel)
+# ---------------------------------------------------------------------------
 
 def cmd_selection(cfg: dict):
     text = ""
@@ -606,16 +949,21 @@ def cmd_selection(cfg: dict):
     else:
         choice = actions[0]
 
+    role = "code" if "code" in choice.lower() else "default"
     prompt = f"Task: {choice}\n\nInput:\n{text[:6000]}"
-    ans, backend = infer(prompt, "You are a concise, direct technical assistant. Return only the requested output.", cfg, task="selection")
+    ans, backend = infer(prompt, "You are a concise, direct technical assistant. Return only the requested output.", cfg, task="selection", role=role)
     if shutil.which("wl-copy"):
         subprocess.run(["wl-copy"], input=ans, text=True, check=False)
     subprocess.run(["notify-send", "-a", "Obuntu AI", f"Selection AI ({backend})", ans[:220]], check=False)
-    # Show full result in a slim floating Foot popup if long
     if os.environ.get("WAYLAND_DISPLAY"):
-        tmp = pathlib.Path(tempfile.mkstemp(prefix="obuntu-ai-sel-", suffix=".txt")[1])
+        fd, tmp_s = tempfile.mkstemp(prefix="obuntu-ai-sel-", suffix=".txt")
+        os.close(fd)
+        tmp = pathlib.Path(tmp_s)
         tmp.write_text(f"=== {choice} ({backend}) ===\n(Copied to clipboard)\n\n{ans}\n")
-        subprocess.Popen(["bash", "-lc", f"footclient --app-id=obuntu-float --title='Obuntu AI — {choice}' -- bash -lc 'cat \"{tmp}\"; rm -f \"{tmp}\"; echo; read -rp \"Press Enter...\"'"])
+        subprocess.Popen([
+            "footclient", "--app-id=obuntu-float", f"--title=Obuntu AI — {choice}",
+            "--", "bash", "-lc", 'cat "$1"; rm -f "$1"; echo; read -rp "Press Enter..."', "_", str(tmp),
+        ])
 
 
 def cmd_vision(cfg: dict):
@@ -626,34 +974,50 @@ def cmd_vision(cfg: dict):
     if r.returncode != 0 or not r.stdout.strip():
         return
     geom = r.stdout.strip()
-    img_path = pathlib.Path(tempfile.mkstemp(prefix="obuntu-ai-vis-", suffix=".png")[1])
+    fd_img, img_s = tempfile.mkstemp(prefix="obuntu-ai-vis-", suffix=".png")
+    os.close(fd_img)
+    img_path = pathlib.Path(img_s)
     subprocess.run(["grim", "-g", geom, str(img_path)], check=True)
 
-    vision_model, _ = resolve_model(cfg, require_vision=True)
-    if vision_model:
-        b64 = base64.b64encode(img_path.read_bytes()).decode()
+    b64 = base64.b64encode(img_path.read_bytes()).decode()
+    chain = ap.build_candidate_chain(cfg, role="vision", require_vision=True)
+    has_vision = False
+    for pid, mdl in chain:
+        if pid == "ollama":
+            if ap.resolve_ollama_model(cfg, explicit=mdl, require_vision=True):
+                has_vision = True
+                break
+        else:
+            has_vision = True
+            break
+
+    if has_vision:
         ans, backend = infer(
             "Explain what is shown in this screenshot concisely. If it is an error, give the exact root cause and fix. If it is a table/text, extract it cleanly.",
-            "You are Obuntu's local Screen Vision AI assistant.",
-            cfg, model=vision_model, images_b64=[b64], task="vision",
+            "You are Obuntu's Screen Vision AI assistant.",
+            cfg, images_b64=[b64], task="vision", role="vision",
         )
     else:
-        # Seamless offline fallback: local Tesseract OCR + local text LLM
         ocr = subprocess.run(["tesseract", str(img_path), "stdout", "-l", "eng", "--psm", "6"], capture_output=True, text=True).stdout.strip()
         if not ocr:
-            ans, backend = "No readable text detected and no local vision model installed. Pull any vision model via `obuntu-ai discover`.", "ocr"
+            ans, backend = "No readable text detected and no vision model configured. Pull a local vision model (`ollama pull qwen2.5vl:3b`) or connect a vision API.", "ocr"
         else:
             ans, backend = infer(
                 f"Explain this screen capture text concisely (root cause & fix if error, or clean summary):\n\n{ocr[:5000]}",
-                "You are Obuntu's local Screen OCR + AI assistant.",
-                cfg, task="vision-ocr",
+                "You are Obuntu's Screen OCR + AI assistant.",
+                cfg, task="vision-ocr", role="default",
             )
     img_path.unlink(missing_ok=True)
     if shutil.which("wl-copy"):
         subprocess.run(["wl-copy"], input=ans, text=True, check=False)
-    tmp = pathlib.Path(tempfile.mkstemp(prefix="obuntu-ai-vis-", suffix=".txt")[1])
+    fd_txt, txt_s = tempfile.mkstemp(prefix="obuntu-ai-vis-", suffix=".txt")
+    os.close(fd_txt)
+    tmp = pathlib.Path(txt_s)
     tmp.write_text(f"=== Screen AI ({backend}) ===\n(Copied to clipboard)\n\n{ans}\n")
-    subprocess.Popen(["bash", "-lc", f"footclient --app-id=obuntu-float --title='Obuntu Screen AI' -- bash -lc 'cat \"{tmp}\"; rm -f \"{tmp}\"; echo; read -rp \"Press Enter...\"'"])
+    subprocess.Popen([
+        "footclient", "--app-id=obuntu-float", "--title=Obuntu Screen AI",
+        "--", "bash", "-lc", 'cat "$1"; rm -f "$1"; echo; read -rp "Press Enter..."', "_", str(tmp),
+    ])
 
 
 def cmd_scratchpad(cfg: dict):
@@ -664,14 +1028,13 @@ def cmd_scratchpad(cfg: dict):
     clients = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True).stdout or "[]")
     has_ai = any(c.get("workspace", {}).get("name") == "special:ai" for c in clients)
     if not has_ai:
-        # Pick best available AI agent CLI, else open Obuntu AI Hub
         agent_cmd = "obuntu-ai panel"
-        for tool in ("claude", "codex", "aider"):
+        for tool in ("claude", "codex", "opencode", "gemini", "aider"):
             if shutil.which(tool):
                 agent_cmd = tool
                 break
         else:
-            m, _ = resolve_model(cfg)
+            m = ap.resolve_ollama_model(cfg)
             if m and shutil.which("ollama"):
                 agent_cmd = f"ollama run {m}"
         subprocess.Popen(["hyprctl", "dispatch", "exec", f"[workspace special:ai] footclient --app-id=obuntu-ai --title='Obuntu AI Workspace' -- bash -lc '{agent_cmd}; exec bash'"])
@@ -680,7 +1043,6 @@ def cmd_scratchpad(cfg: dict):
 
 
 def cmd_triage(cfg: dict):
-    """Proactive AI self-healing triage from /run/obuntu/monitor.json + diagnostics.json + failed unit logs."""
     mon = json.loads(pathlib.Path("/run/obuntu/monitor.json").read_text()) if pathlib.Path("/run/obuntu/monitor.json").is_file() else {}
     diag = json.loads(pathlib.Path("/run/obuntu/diagnostics.json").read_text()) if pathlib.Path("/run/obuntu/diagnostics.json").is_file() else {}
     failed = mon.get("failed_units", [])
@@ -692,36 +1054,43 @@ def cmd_triage(cfg: dict):
     payload = {"monitor": mon, "diagnostics_summary": {k: diag.get(k) for k in ("ce_status", "score_pct", "pending_security", "reboot_required")}, "failed_logs": logs}
     ans, backend = infer(
         "Give a 1-screen root-cause triage and exact safe copyable fix commands (never destructive) for this Obuntu system state:\n\n" + json.dumps(payload, indent=2),
-        "You are Obuntu's Cyber Essentials Plus & Linux SRE triage assistant.",
-        cfg, task="triage",
+        "You are Obuntu's Linux SRE & security triage assistant.",
+        cfg, task="triage", role="smart",
     )
     out = f"=== Obuntu AI System Triage ({backend}) ===\n\n{ans}\n"
     if os.environ.get("WAYLAND_DISPLAY") and sys.stdout.isatty() is False:
-        tmp = pathlib.Path(tempfile.mkstemp(prefix="obuntu-triage-", suffix=".txt")[1])
+        fd_tr, tr_s = tempfile.mkstemp(prefix="obuntu-triage-", suffix=".txt")
+        os.close(fd_tr)
+        tmp = pathlib.Path(tr_s)
         tmp.write_text(out)
-        subprocess.Popen(["bash", "-lc", f"footclient --app-id=obuntu-float --title='Obuntu AI Triage' -- bash -lc 'cat \"{tmp}\"; rm -f \"{tmp}\"; echo; read -rp \"Press Enter...\"'"])
+        subprocess.Popen([
+            "footclient", "--app-id=obuntu-float", "--title=Obuntu AI Triage",
+            "--", "bash", "-lc", 'cat "$1"; rm -f "$1"; echo; read -rp "Press Enter..."', "_", str(tmp),
+        ])
     else:
         print(out)
 
 
 def cmd_status(cfg: dict, as_json: bool = False):
     hw = detect_hardware(allow_wake_gpu=False)
-    installed = ollama_list_models(cfg["ollama_url"])
+    installed = ap.ollama_list_models(cfg["ollama_url"])
     running = ollama_running_models(cfg["ollama_url"])
-    active_model, _ = resolve_model(cfg)
-    agents = []
-    for tool in ("claude", "codex", "aider", "ollama", "t3-code"):
-        if shutil.which(tool):
-            agents.append(tool)
-    running_agents = []
-    for tool in ("claude", "codex", "aider"):
-        if subprocess.run(["pgrep", "-x", tool], stdout=subprocess.DEVNULL).returncode == 0:
-            running_agents.append(tool)
+    providers = ap.inspect_all_providers(cfg)
+    ready_providers = [p["id"] for p in providers if p["ready"]]
+    default_chain = ap.build_candidate_chain(cfg, role="default", providers_status=providers)
+    computer_chain = ap.build_candidate_chain(cfg, role="computer", providers_status=providers)
+    active_model = f"{default_chain[0][0]}:{default_chain[0][1] or 'auto'}" if default_chain else ap.resolve_ollama_model(cfg)
+    computer_model = f"{computer_chain[0][0]}:{computer_chain[0][1] or 'auto'}" if computer_chain else None
+
+    agents = [t for t in ("claude", "codex", "gemini", "opencode", "copilot", "aider", "pi", "ollama", "t3-code") if shutil.which(t)]
+    running_agents = [t for t in ("claude", "codex", "gemini", "opencode", "aider") if _proc_running(t)]
 
     data = {
         "mode": cfg.get("mode"),
         "backend": cfg.get("backend"),
         "active_model": active_model,
+        "computer_model": computer_model,
+        "ready_providers": ready_providers,
         "installed_models": [m["name"] for m in installed],
         "loaded_models": [m["name"] for m in running],
         "installed_agents": agents,
@@ -732,11 +1101,13 @@ def cmd_status(cfg: dict, as_json: bool = False):
         print(json.dumps(data, indent=2))
         return
 
-    print("=== Obuntu AI-First Hub & Telemetry ===")
-    print(f"Policy:       mode={cfg['mode']} | backend={cfg['backend']} | redact_pii={cfg['redact_pii']}")
-    print(f"Active Model: {active_model or 'none (run: obuntu-ai discover)'}")
-    print(f"Hardware:     {hw['arch']} | {hw['cpus']}T | {hw['ram_gb']} GiB RAM | {hw['gpu_name']}")
-    print(f"Ideal Fit:    {hw['max_gpu_params']}\n")
+    print("=== Obuntu Universal AI Hub & Telemetry ===")
+    print(f"Policy:         mode={cfg['mode']} | cloud={cfg.get('allow_cloud_providers')} | subs={cfg.get('allow_subscriptions')} | redact_pii={cfg['redact_pii']}")
+    print(f"Active Default: {active_model or 'none (run: obuntu-ai discover or obuntu-ai connect)'}")
+    print(f"Computer Pilot: {computer_model or 'none (run: obuntu-ai setup-local or obuntu-ai connect)'}")
+    print(f"Ready Backends: {', '.join(ready_providers) if ready_providers else 'none'}")
+    print(f"Hardware:       {hw['arch']} | {hw['cpus']}T | {hw['ram_gb']} GiB RAM | {hw['gpu_name']}")
+    print(f"Ideal Local:    {hw['max_gpu_params']}\n")
     print(f"Installed Local Models ({len(installed)}):")
     for m in installed:
         gb = round(m.get("size", 0) / (1024 ** 3), 1)
@@ -752,34 +1123,78 @@ def cmd_status(cfg: dict, as_json: bool = False):
             print(f"  - {r['model']:24s} {r['gen_tok_s']:6.1f} tok/s | TTFT {r['ttft_s']}s | Q={r['quality_score']}/100")
 
 
-def cmd_panel(cfg: dict):
+def cmd_panel(cfg: dict, force_tui: bool = False):
+    if not force_tui and os.environ.get("WAYLAND_DISPLAY") and _proc_running("quickshell"):
+        QS_HUB_TRIGGER.write_text(json.dumps({"toggle": True, "ts": time.time()}) + "\n")
+        return
+
     script = (
-        "obuntu-ai status; echo; "
-        "echo 'Actions: [d] Discover latest models  [b] Benchmark installed  [o] Optimize model for this PC  [s] Set default model  [t] AI System Triage  [q] Quit'; "
+        "obuntu-ai providers; echo; obuntu-ai usage; echo; "
+        "echo 'Actions: [c] Connect API/Sub  [r] Task Routes  [d] Discover Local  [b] Benchmark  [l] Setup Local Pilot  [m] Sync Agent MCP  [x] Computer Control  [t] AI Triage  [q] Quit'; "
         "read -rn1 -p 'Choice: ' ch; echo; echo; "
         "case \"$ch\" in "
+        "  c) obuntu-ai connect ;; "
+        "  r) obuntu-ai route ;; "
         "  d) obuntu-ai discover ;; "
         "  b) obuntu-ai benchmark ;; "
-        "  o) read -rp 'Base model to adapt (e.g. from ollama list): ' bm; [[ -n \"$bm\" ]] && obuntu-ai optimize \"$bm\" ;; "
-        "  s) read -rp 'Default model name: ' dm; [[ -n \"$dm\" ]] && obuntu-ai set-model \"$dm\" ;; "
+        "  l) obuntu-ai setup-local ;; "
+        "  m) obuntu-ai agents sync-mcp ;; "
+        "  x) read -rp 'Task for Obuntu Computer Pilot: ' goal; [[ -n \"$goal\" ]] && obuntu-computer run \"$goal\" ;; "
         "  t) obuntu-ai triage ;; "
         "esac; echo; read -rp 'Press Enter...'"
     )
     if os.environ.get("WAYLAND_DISPLAY"):
-        subprocess.Popen(["bash", "-lc", f"footclient --app-id=obuntu-float --title='Obuntu AI Hub' -- bash -lc '{script}'"])
+        subprocess.Popen(["footclient", "--app-id=obuntu-float", "--title=Obuntu AI Hub", "--", "bash", "-lc", script])
     else:
-        cmd_status(cfg)
+        cmd_providers(cfg)
+        print()
+        cmd_usage(cfg)
 
 
 def main():
-    p = argparse.ArgumentParser(description="Obuntu AI-First Engine & Hub")
+    p = argparse.ArgumentParser(description="Obuntu Universal AI Engine, Providers & Routing Hub")
     sub = p.add_subparsers(dest="cmd")
 
-    p_ask = sub.add_parser("ask", help="Query active local/hybrid AI (PII-redacted)")
+    p_ask = sub.add_parser("ask", help="Query active local, subscription, or API model (PII-redacted)")
     p_ask.add_argument("--cmd", action="store_true", help="Return a single safe shell command + 1-line explanation")
     p_ask.add_argument("--json", action="store_true")
+    p_ask.add_argument("--role", default="default", choices=ap.TASK_ROLES)
+    p_ask.add_argument("--provider", default=None)
     p_ask.add_argument("--model", default=None)
     p_ask.add_argument("prompt", nargs="+")
+
+    p_prov = sub.add_parser("providers", help="Show all local, subscription, and API providers + routing")
+    p_prov.add_argument("--json", action="store_true")
+
+    p_conn = sub.add_parser("connect", help="Connect any subscription CLI or direct API (keyring-backed)")
+    p_conn.add_argument("provider", nargs="?", default=None)
+    p_conn.add_argument("--model", default=None)
+    p_conn.add_argument("--url", default=None)
+    p_conn.add_argument("--api-key-env", default=None)
+    p_conn.add_argument("--non-interactive", action="store_true")
+    p_conn.add_argument("-y", "--yes", action="store_true")
+
+    p_disc_p = sub.add_parser("disconnect", help="Disconnect provider and clear keyring secret")
+    p_disc_p.add_argument("provider")
+
+    p_route = sub.add_parser("route", help="Inspect or set task-based model routes")
+    p_route.add_argument("role", nargs="?", default=None)
+    p_route.add_argument("target", nargs="?", default=None)
+
+    p_pol = sub.add_parser("policy", help="View or switch AI policy mode (local|hybrid|cloud)")
+    p_pol.add_argument("mode", nargs="?", default="status")
+
+    p_ag = sub.add_parser("agents", help="Manage AI coding CLIs, Ollama local bridges & MCP auto-wiring")
+    p_ag.add_argument("agent_cmd", nargs="?", default="status", choices=("status", "sync-mcp", "local", "install"))
+    p_ag.add_argument("target_agent", nargs="?", default=None)
+    p_ag.add_argument("target_model", nargs="?", default=None)
+    p_ag.add_argument("--read-only", action="store_true", help="For sync-mcp: wire read-only system MCP only")
+
+    p_test = sub.add_parser("test", help="Test connectivity & latency for active or named provider")
+    p_test.add_argument("provider", nargs="?", default=None)
+
+    p_use = sub.add_parser("usage", help="Show local AI & computer-control usage summary")
+    p_use.add_argument("--json", action="store_true")
 
     p_ov = sub.add_parser("overlay", help="Open native Quickshell AI overlay (Super+A)")
     p_ov.add_argument("query", nargs="*")
@@ -789,7 +1204,7 @@ def main():
     sub.add_parser("scratchpad", help="Toggle Hyprland AI scratchpad workspace (Super+X)")
     sub.add_parser("triage", help="Proactive AI root-cause triage of system alerts")
 
-    p_disc = sub.add_parser("discover", help="Fetch live latest models & score fit for this hardware")
+    p_disc = sub.add_parser("discover", help="Fetch live latest local models & score fit for this hardware")
     p_disc.add_argument("--json", action="store_true")
 
     p_bench = sub.add_parser("benchmark", help="Benchmark installed local models on this hardware")
@@ -798,6 +1213,9 @@ def main():
     p_opt = sub.add_parser("optimize", help="Create a hardware-adapted Ollama Modelfile from any base model")
     p_opt.add_argument("base_model")
     p_opt.add_argument("--name", default="obuntu-sys")
+    p_opt.add_argument("--role", default="general", choices=("general", "computer"))
+
+    sub.add_parser("setup-local", help="One-command optimizer for local Ollama assistant + computer control")
 
     sub.add_parser("models", help="List installed local models")
     p_set = sub.add_parser("set-model", help="Set default local/hybrid model")
@@ -805,10 +1223,11 @@ def main():
 
     p_st = sub.add_parser("status", help="Show AI status and telemetry")
     p_st.add_argument("--json", action="store_true")
-    sub.add_parser("panel", help="Interactive AI Hub")
+    p_pan = sub.add_parser("panel", help="Interactive AI Hub (Quickshell visual dashboard or terminal fallback)")
+    p_pan.add_argument("--tui", action="store_true", help="Open terminal AI Hub instead of Quickshell overlay")
 
     args = p.parse_args()
-    cfg = load_policy()
+    cfg = ap.load_policy()
     cmd = args.cmd or "panel"
 
     if cmd == "ask":
@@ -821,9 +1240,14 @@ def main():
                 "WHY: <brief one-line explanation>\n"
                 "No markdown fences."
             )
+            role = args.role if args.role != "default" else "fast"
         else:
-            sys_p = "You are Obuntu's concise local AI assistant on Ubuntu 26.04 LTS + Hyprland. Be direct and practical."
-        ans, backend = infer(q, sys_p, cfg, model=args.model, task="ask-cmd" if args.cmd else "ask")
+            sys_p = "You are Obuntu's concise AI assistant on Ubuntu 26.04 LTS + Hyprland. Be direct and practical."
+            role = args.role
+        ans, backend = infer(
+            q, sys_p, cfg, model=args.model, provider=args.provider,
+            role=role, task="ask-cmd" if args.cmd else "ask",
+        )
         if args.json:
             cmd_line = ""
             for ln in ans.splitlines():
@@ -833,9 +1257,25 @@ def main():
             print(json.dumps({"backend": backend, "response": ans, "command": cmd_line}))
         else:
             print(ans)
+    elif cmd == "providers":
+        cmd_providers(cfg, as_json=args.json)
+    elif cmd == "connect":
+        cmd_connect(args, cfg)
+    elif cmd == "disconnect":
+        cmd_disconnect(args.provider)
+    elif cmd == "route":
+        cmd_route(args.role, args.target, cfg)
+    elif cmd == "policy":
+        cmd_policy(args.mode)
+    elif cmd == "agents":
+        cmd_agents(args)
+    elif cmd == "test":
+        cmd_test(args.provider, cfg)
+    elif cmd == "usage":
+        cmd_usage(cfg, as_json=args.json)
     elif cmd == "overlay":
         init_q = " ".join(args.query)
-        if os.environ.get("WAYLAND_DISPLAY") and subprocess.run(["pgrep", "-x", "quickshell"], stdout=subprocess.DEVNULL).returncode == 0:
+        if os.environ.get("WAYLAND_DISPLAY") and _proc_running("quickshell"):
             QS_AI_TRIGGER.write_text(json.dumps({"query": init_q, "ts": time.time()}) + "\n")
         else:
             cmd_panel(cfg)
@@ -852,18 +1292,20 @@ def main():
     elif cmd == "benchmark":
         cmd_benchmark(args.models, cfg)
     elif cmd == "optimize":
-        cmd_optimize(args.base_model, args.name, cfg)
+        cmd_optimize(args.base_model, args.name, role=args.role)
+    elif cmd == "setup-local":
+        cmd_setup_local(cfg)
     elif cmd == "models":
-        for m in ollama_list_models(cfg["ollama_url"]):
+        for m in ap.ollama_list_models(cfg["ollama_url"]):
             print(m["name"])
     elif cmd == "set-model":
         USER_CFG_DIR.mkdir(parents=True, exist_ok=True)
         USER_MODEL_FILE.write_text(args.model.strip() + "\n")
-        print(f"Default Obuntu AI model set to: {args.model.strip()}")
+        print(f"Default Obuntu local AI model set to: {args.model.strip()}")
     elif cmd == "status":
         cmd_status(cfg, as_json=args.json)
     else:
-        cmd_panel(cfg)
+        cmd_panel(cfg, force_tui=getattr(args, "tui", False))
 
 
 if __name__ == "__main__":

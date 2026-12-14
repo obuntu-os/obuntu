@@ -53,7 +53,7 @@ PanelWindow {
             vol=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk '{if($3==\"[MUTED]\") print \"MUTE\"; else printf \"%d%%\", $2*100}');
             net=$(nmcli -t -f STATE,CONNECTION dev 2>/dev/null | awk -F: '$1==\"connected\"{print $2; exit}');
             bat=$(cat /sys/class/power_supply/BAT*/capacity 2>/dev/null | head -n1);
-            dic=$(test -f /tmp/obuntu-dictate.pid && echo 1 || echo 0);
+            dic=$( (test -f /tmp/obuntu-dictate.pid || test -f /tmp/obuntu-dictate-capture.pid) && echo 1 || echo 0);
             ail=$(test -f /tmp/obuntu-ai-active.json && echo 1 || echo 0);
             awk_lbl=$(cat /tmp/obuntu-awake.active 2>/dev/null | head -n1);
             printf '%s|%s|%s|%s|%s|%s' \"${vol:-}\" \"${net:-}\" \"${bat:-}\" \"$dic\" \"$ail\" \"${awk_lbl:-}\"
@@ -170,7 +170,7 @@ PanelWindow {
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
-                onClicked: bar.runCmd("obuntu-dictate stop")
+                onClicked: bar.runCmd("obuntu-dictate capture-stop; obuntu-dictate stop")
             }
         }
 
@@ -214,7 +214,7 @@ PanelWindow {
                 }
             }
 
-            // Active AI / Local Model indicator (lights up cyan when active, subtle click for Super+A)
+            // Active AI / Local Model / Computer Pilot indicator (left: Super+A, right: AI Hub Super+Ctrl+X)
             Text {
                 text: (bar.aiLive || bar.aiCount > 0)
                     ? ("✦ " + Math.max(1, bar.aiCount))
@@ -228,7 +228,7 @@ PanelWindow {
                     cursorShape: Qt.PointingHandCursor
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                     onClicked: mouse => {
-                        if (mouse.button === Qt.RightButton) bar.runCmd("obuntu-ai scratchpad");
+                        if (mouse.button === Qt.RightButton) bar.runCmd("obuntu-ai panel");
                         else bar.runCmd("obuntu-ai overlay");
                     }
                 }

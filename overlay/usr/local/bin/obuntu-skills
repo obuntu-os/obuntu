@@ -9,6 +9,8 @@ SYS_SKILLS="/usr/share/obuntu/skills"
 TARGETS=(
   "${HOME}/.claude/skills"
   "${HOME}/.codex/skills"
+  "${HOME}/.gemini/skills"
+  "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills"
   "${HOME}/.agents/skills"
 )
 

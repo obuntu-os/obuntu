@@ -1,0 +1,256 @@
+"""
+Live On-Screen HUD Controller for Obuntu Computer Control.
+Uses strict 0700 $XDG_RUNTIME_DIR/obuntu/computer/ with cryptographic 128-bit nonces.
+Supports transparent capture-hiding (so HUD overlays never pollute OCR or SoM captures)
+and fail-closed confirmation gates (never defaults Enter to Approve!).
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import secrets
+import shutil
+import subprocess
+import time
+from typing import Any
+
+from . import (
+    ABORT_FLAG_PATH,
+    ACTIVE_FLAG_PATH,
+    CONFIRM_REQ_PATH,
+    CONFIRM_RESP_PATH,
+    HUD_STATE_PATH,
+    PAUSE_FLAG_PATH,
+    Rect,
+    get_runtime_dir,
+)
+
+
+def _atomic_write(path: pathlib.Path, data: dict[str, Any]) -> None:
+    get_runtime_dir()
+    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, separators=(",", ":")))
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    os.replace(tmp, path)
+
+
+def _quickshell_running() -> bool:
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return False
+    try:
+        for p in pathlib.Path("/proc").iterdir():
+            if not p.name.isdigit():
+                continue
+            try:
+                if (p / "comm").read_text().strip() == "quickshell":
+                    return True
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return False
+
+
+class HudController:
+    def __init__(self, model_label: str = "local", mode: str = "active"):
+        self.model_label = model_label
+        self.mode = mode  # active | guide
+        self.active = False
+        self._last_state: dict[str, Any] = {}
+
+    def update(
+        self,
+        *,
+        status: str = "active",  # idle | active | guide | paused | confirm | done | aborted
+        caption: str = "",
+        step: int = 0,
+        max_steps: int = 0,
+        target_rect: Rect | dict[str, int] | None = None,
+        target_label: str = "",
+        ripple: tuple[int, int] | None = None,
+        capturing: bool = False,
+        confirm: dict[str, Any] | None = None,
+        model_label: str | None = None,
+    ) -> None:
+        if model_label:
+            self.model_label = model_label
+        self.active = status in ("active", "guide", "paused", "confirm")
+        if self.active:
+            try:
+                get_runtime_dir()
+                ACTIVE_FLAG_PATH.write_text(str(os.getpid()))
+            except Exception:
+                pass
+        else:
+            ACTIVE_FLAG_PATH.unlink(missing_ok=True)
+
+        rect_dict = None
+        if isinstance(target_rect, Rect):
+            rect_dict = target_rect.to_dict()
+        elif isinstance(target_rect, dict):
+            rect_dict = target_rect
+
+        state = {
+            "ts": time.time(),
+            "active": self.active,
+            "status": status,
+            "capturing": capturing,
+            "model": self.model_label,
+            "caption": caption[:160],
+            "step": step,
+            "max_steps": max_steps,
+            "target": rect_dict,
+            "target_label": target_label[:80],
+            "ripple": {"x": ripple[0], "y": ripple[1], "ts": time.time()} if ripple else None,
+            "confirm": confirm,
+        }
+        self._last_state = state
+        try:
+            _atomic_write(HUD_STATE_PATH, state)
+        except Exception:
+            pass
+
+    def hide_for_capture(self, hide: bool) -> None:
+        """Briefly hides the HUD layer during grim capture so HUD boxes/text never leak into OCR/SoM."""
+        if not self._last_state or not _quickshell_running():
+            return
+        st = dict(self._last_state)
+        st["capturing"] = hide
+        st["ts"] = time.time()
+        try:
+            _atomic_write(HUD_STATE_PATH, st)
+            if hide:
+                time.sleep(0.05)
+        except Exception:
+            pass
+
+    def flash_and_clear(self, status: str, caption: str, hold_s: float = 1.4) -> None:
+        self.update(status=status, caption=caption)
+        if _quickshell_running() and hold_s > 0:
+            time.sleep(min(hold_s, 3.0))
+        self.clear()
+
+    def clear(self) -> None:
+        self.active = False
+        ACTIVE_FLAG_PATH.unlink(missing_ok=True)
+        try:
+            _atomic_write(HUD_STATE_PATH, {
+                "ts": time.time(),
+                "active": False,
+                "status": "idle",
+                "capturing": False,
+                "model": "",
+                "caption": "",
+                "step": 0,
+                "max_steps": 0,
+                "target": None,
+                "target_label": "",
+                "ripple": None,
+                "confirm": None,
+            })
+        except Exception:
+            pass
+        CONFIRM_REQ_PATH.unlink(missing_ok=True)
+        CONFIRM_RESP_PATH.unlink(missing_ok=True)
+
+    def request_confirmation(self, summary: str, reason: str, target_rect: Rect | None = None, timeout_s: float = 40.0) -> str:
+        """
+        Fail-closed human confirmation gate using a 128-bit cryptographic nonce:
+          1. Native Quickshell ComputerOverlay card (pointer-only Approve, Esc=Abort)
+          2. Fuzzel dmenu fallback with 'Deny Action' as FIRST/default item (never Approve first!)
+          3. Interactive TTY prompt (default Deny)
+          4. Non-interactive -> Deny (fail-closed)
+        Returns: 'approve' | 'deny' | 'abort'
+        """
+        nonce = secrets.token_hex(16)
+        CONFIRM_RESP_PATH.unlink(missing_ok=True)
+
+        if _quickshell_running():
+            confirm_obj = {
+                "nonce": nonce,
+                "summary": summary[:160],
+                "reason": reason[:160],
+            }
+            try:
+                _atomic_write(CONFIRM_REQ_PATH, confirm_obj)
+            except Exception:
+                pass
+            self.update(
+                status="confirm",
+                caption=f"Confirmation required: {summary}",
+                target_rect=target_rect,
+                target_label="Confirm Action",
+                confirm=confirm_obj,
+            )
+            try:
+                deadline = time.monotonic() + timeout_s
+                while time.monotonic() < deadline:
+                    if ABORT_FLAG_PATH.exists():
+                        return "abort"
+                    if CONFIRM_RESP_PATH.is_file():
+                        try:
+                            resp = json.loads(CONFIRM_RESP_PATH.read_text())
+                            if resp.get("nonce") == nonce:
+                                dec = str(resp.get("decision", "deny")).lower()
+                                return dec if dec in ("approve", "deny", "abort") else "deny"
+                        except Exception:
+                            pass
+                    time.sleep(0.08)
+                return "deny"
+            finally:
+                CONFIRM_RESP_PATH.unlink(missing_ok=True)
+                CONFIRM_REQ_PATH.unlink(missing_ok=True)
+
+        if os.environ.get("WAYLAND_DISPLAY") and shutil.which("fuzzel"):
+            # Fail-closed: Deny is FIRST so a stray/injected Return never approves!
+            prompt_opts = "Deny Action\nTake Over / Abort\nApprove Once\n"
+            r = subprocess.run(
+                ["fuzzel", "--dmenu", f"--prompt=Confirm ({reason[:32]}) ❯ ", "--width=54", "--lines=3"],
+                input=prompt_opts, text=True, capture_output=True,
+            )
+            ch = r.stdout.strip().lower()
+            if ch == "approve once":
+                return "approve"
+            if "abort" in ch or "take over" in ch:
+                return "abort"
+            return "deny"
+
+        if os.isatty(0):
+            print(f"\n[SAFETY GATE] {reason}")
+            print(f"  Action: {summary}")
+            try:
+                ans = input("  [a]pprove once / [d]eny / [q]uit & take over? [d]: ").strip().lower()
+            except EOFError:
+                return "deny"
+            if ans in ("a", "y", "yes", "approve"):
+                return "approve"
+            if ans in ("q", "abort", "stop"):
+                return "abort"
+            return "deny"
+
+        return "deny"
+
+
+def trigger_global_stop(reason: str = "User stopped session") -> None:
+    try:
+        get_runtime_dir()
+        ABORT_FLAG_PATH.write_text(json.dumps({"ts": time.time(), "reason": reason}) + "\n")
+    except Exception:
+        pass
+    PAUSE_FLAG_PATH.unlink(missing_ok=True)
+    ACTIVE_FLAG_PATH.unlink(missing_ok=True)
+    HudController().clear()
+
+
+def clear_control_flags() -> None:
+    get_runtime_dir()
+    ABORT_FLAG_PATH.unlink(missing_ok=True)
+    PAUSE_FLAG_PATH.unlink(missing_ok=True)
+    CONFIRM_REQ_PATH.unlink(missing_ok=True)
+    CONFIRM_RESP_PATH.unlink(missing_ok=True)
