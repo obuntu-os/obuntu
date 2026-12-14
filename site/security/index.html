@@ -71,8 +71,8 @@
         <div class="check"><code>obuntu-pkg list</code><span class="btns"><button class="run" type="button" data-run="obuntu-pkg list">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Where does the AI send work data?</h3>
-        <p>Nowhere by default. Dictation and diagnostics run locally on your GPU or CPU. Cloud providers are off and PII redaction is on unless an admin changes the policy.</p>
+        <h3>Where does the AI send work data — and how is computer control gated?</h3>
+        <p>Nowhere by default. Local models, Whisper voice pilot and diagnostics stay on your machine, cloud providers are off, and PII redaction is on unless you explicitly run <code>sudo obuntu-ai policy hybrid</code> (API keys live in the Secret Service keyring). AI computer control uses pure Wayland input with 0&nbsp;MB idle RAM, a pointer-only confirmation gate for sensitive actions (passwords, delete, send, pay, terminal commands), physical mouse takeover, an <kbd>Esc</kbd> <kbd>Esc</kbd> kill switch, and per-session human consent on <code>obuntu-mcp --computer</code>.</p>
         <div class="check"><code>cat /etc/obuntu/ai-policy.toml</code><span class="btns"><button class="run" type="button" data-run="cat /etc/obuntu/ai-policy.toml">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">

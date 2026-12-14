@@ -29,7 +29,7 @@ Most Linux work laptops force a bad choice:
 1. **Vulnerability scanners see standard Ubuntu.** Every base package comes from Canonical's official archive and `/etc/os-release` stays untouched. Automated scans match straight to Ubuntu Security Notices with no manual exceptions. The only extra package is `quickshell`, rebuilt daily against Ubuntu's Qt6 and GPG-signed.
 2. **Security patches land in hours, not weeks.** Updates pull straight from `resolute-security` on a 4-hour timer, plus firmware through `fwupd`, with no delayed mirror in the middle.
 3. **Undo a bad update from the boot menu.** The installer defaults to encrypted Btrfs (`@` + `@home`), and Snapper takes snapshots before and after every `apt` change. If an update breaks a display or driver, reboot into the earlier snapshot from GRUB. Works with UEFI Secure Boot and LUKS2.
-4. **AI stays on your laptop by default.** Local Whisper dictation (`Alt+Space`, UK-keyboard safe), on-device diagnostics, and `obuntu-ai` benchmark the fastest model your hardware can run. Cloud APIs stay off and PII redaction stays on unless an admin changes [`ai-policy.toml`](overlay/etc/obuntu/ai-policy.toml). Coding agents get a read-only system view through `obuntu-mcp`, and `obuntu-ai-sandbox --offline` isolates untrusted AI tools from the network and `~/.ssh`.
+4. **Universal AI Hub, model-agnostic computer control & voice pilot — local by default.** `obuntu-ai` (`Super+Ctrl+X`) supports local engines (Ollama, llama-server, vLLM, LM Studio), direct APIs stored in the Secret Service keyring, and subscription CLIs with task-based routing and a local usage dashboard. Built-in Wayland computer control (`obuntu-computer`, `Super+Alt+A`, `@`/`@@` Guide mode) pairs Hyprland IPC, AT-SPI2 semantic IDs and local OCR so even small local or text-only models work reliably — with 0 MB idle RAM, a live click-through HUD, pointer-only confirmation for sensitive actions, physical mouse takeover, `Esc Esc` kill switch, and hands-free OpenWhisper Voice Pilot (`Super+Alt+V`). Cloud APIs stay off and PII redaction stays on unless you opt in (`sudo obuntu-ai policy hybrid`), coding agents connect via `obuntu-mcp` (`--computer` with human consent), and `obuntu-ai-sandbox --offline` isolates untrusted tools from the network and `~/.ssh`.
 5. **Fast desktop, zero GNOME/XFCE bloat.** Hyprland tiling and floating windows, a razor-thin bottom dock, one command menu (`Super+Space`), lean on-demand cursors, a shared Foot terminal server, zstd ZRAM, and 16 themes. Legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out (keeping standalone Thunar) so you keep your RAM and shrink your patch surface.
 6. **Zero-telemetry privacy baseline.** `obuntu-privacy` strips and APT-pins out OS crash/usage reporters (`apport`, `whoopsie`, `ubuntu-report`, `popularity-contest`, `kerneloops`), disables `motd-news` and NetworkManager connectivity probes, applies managed privacy policies to Brave, Firefox, Chromium, Chrome, Edge and Vivaldi (keeping Safe Browsing on), and sets 17 CLI/SDK opt-outs — with an explicit warning gate to re-enable anything.
 7. **Trivy + live Canonical USN & CISA KEV scanning with safe auto-patching.** `obuntu-trivy` combines open-source Trivy with live Ubuntu Security Notices (`ubuntu.com/security/notices.json`) and CISA Known Exploited Vulnerabilities (KEV) feeds with 0 MB idle RAM, opens a local HTML dashboard with KEV/USN badges, and can auto-patch fixable Critical and High packages via Ubuntu APT after taking a Btrfs pre-snapshot. Modes: `on-demand` (default), `boot`, `daily`, `watch` (30-min USN/KEV poll + APT hook), or `always` (plus `*-autopatch`).
@@ -59,16 +59,19 @@ See the full security baseline on the [Security page](https://jordan-hall.github
 
 | Action | Keys |
 |---|---|
-| Command menu (apps, settings, themes, install, Tailscale, security, `=calc`, `/files`, `?ai`, `!cmd`) | `Super+Space` |
+| Command menu (apps, settings, themes, install, Tailscale, security, `=calc`, `/files`, `?ai`, `@do`, `@@guide`, `!cmd`) | `Super+Space` |
 | Quick actions | `Super+Ctrl+Alt+Space` |
 | Terminal (shared Foot server) | `Super+Return` |
-| Local AI bar / AI scratchpad | `Super+A` / `Super+X` |
+| Universal AI Hub (local engines, APIs, CLIs, routing, usage) | `Super+Ctrl+X` |
+| AI bar / AI scratchpad | `Super+A` / `Super+X` |
+| Model-agnostic AI computer control / Visual Co-Pilot Guide (`@@`) | `Super+Alt+A` / `Super+Shift+Alt+A` |
+| Local OpenWhisper Voice Computer Pilot (single turn / continuous loop) | `Super+Alt+V` / `Super+Ctrl+Alt+V` |
+| Emergency AI computer-control kill switch | `Esc Esc` / `Super+Shift+Escape` |
 | Instant git repo switcher (branch, dirty state, named tmux workspace) | `Super+P` |
 | Remote phone dev mode (AC lid-closed keep-awake + Tailscale, screen lock stays on) | `Super+Ctrl+Alt+R` |
 | Local clipboard secret & UK-PII redaction | `Super+Ctrl+Shift+V` |
 | Keep-Awake app picker / drop zone (stays awake on AC, screen still locks) | `Super+Ctrl+Alt+A` / `Super+Shift+K` |
 | Voice dictation (OpenWhisper, UK AltGr-safe) | `Alt+Space` |
-| AI Hub, model discovery & benchmarks | `Super+Ctrl+X` |
 | Every shortcut, read live from your config | `Super+K` |
 | New app, service, plugin or theme (optionally handed to your AI agent) | `Super+Alt+N` |
 

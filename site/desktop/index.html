@@ -80,7 +80,7 @@
     </div>
     <div class="theme-grid">
       <div class="swatch-card"><div class="swatch-bar"><i style="background:#1a1b26"></i><i style="background:#24283b"></i><i style="background:#7aa2f7"></i><i style="background:#bb9af7"></i><i style="background:#9ece6a"></i></div><div class="swatch-name">Tokyo Night <span>Dark</span></div></div>
-      <div class="swatch-card"><div class="swatch-bar"><i style="background:#0f172a"></i><i style="background:#1e293b"></i><i style="background:#38bdf8"></i><i style="background:#22c55e"></i><i style="background:#e2e8f0"></i></div><div class="swatch-name">Crown Enterprise <span>Dark</span></div></div>
+      <div class="swatch-card"><div class="swatch-bar"><i style="background:#0f172a"></i><i style="background:#1e293b"></i><i style="background:#38bdf8"></i><i style="background:#22c55e"></i><i style="background:#e2e8f0"></i></div><div class="swatch-name">Obuntu Obsidian <span>Dark</span></div></div>
       <div class="swatch-card"><div class="swatch-bar"><i style="background:#282828"></i><i style="background:#3c3836"></i><i style="background:#fe8019"></i><i style="background:#b8bb26"></i><i style="background:#fabd2f"></i></div><div class="swatch-name">Gruvbox <span>Dark</span></div></div>
       <div class="swatch-card"><div class="swatch-bar"><i style="background:#2e3440"></i><i style="background:#3b4252"></i><i style="background:#88c0d0"></i><i style="background:#81a1c1"></i><i style="background:#a3be8c"></i></div><div class="swatch-name">Nord <span>Dark</span></div></div>
       <div class="swatch-card"><div class="swatch-bar"><i style="background:#2d353b"></i><i style="background:#343f44"></i><i style="background:#a7c080"></i><i style="background:#7fbbb3"></i><i style="background:#dbbc7f"></i></div><div class="swatch-name">Everforest <span>Dark</span></div></div>
@@ -100,11 +100,15 @@
       <table class="cmp">
         <thead><tr><th scope="col">Action</th><th scope="col">Shortcut</th><th scope="col">What it opens</th></tr></thead>
         <tbody>
-          <tr><th scope="row">Command menu</th><td><kbd>Super</kbd> <kbd>Space</kbd></td><td>Apps, themes, Wi-Fi, Tailscale, security, <code>=calc</code>, <code>/files</code>, <code>?ai</code>, <code>!cmd</code></td></tr>
+          <tr><th scope="row">Command menu</th><td><kbd>Super</kbd> <kbd>Space</kbd></td><td>Apps, themes, Wi-Fi, Tailscale, security, <code>=calc</code>, <code>/files</code>, <code>?ai</code>, <code>@do</code>, <code>@@guide</code>, <code>!cmd</code></td></tr>
           <tr><th scope="row">Terminal</th><td><kbd>Super</kbd> <kbd>Return</kbd></td><td>Instant shared Foot terminal server</td></tr>
           <tr><th scope="row">Close window</th><td><kbd>Super</kbd> <kbd>W</kbd></td><td>Closes the active window cleanly</td></tr>
-          <tr><th scope="row">Local AI bar / scratchpad</th><td><kbd>Super</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>X</kbd></td><td>On-device assistant and AI scratchpad</td></tr>
+          <tr><th scope="row">Universal AI Hub</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>X</kbd></td><td>Local engines, direct APIs, subscription CLIs, task routing &amp; local usage stats</td></tr>
+          <tr><th scope="row">AI bar / scratchpad</th><td><kbd>Super</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>X</kbd></td><td>Ask AI, run desktop tasks (<code>@</code>), or open the AI scratchpad</td></tr>
+          <tr><th scope="row">AI computer control / Guide</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Alt</kbd> <kbd>A</kbd></td><td>Model-agnostic Wayland desktop automation or non-destructive Visual Co-Pilot Guide</td></tr>
+          <tr><th scope="row">Voice computer pilot</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd> / <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd></td><td>Local OpenWhisper voice control (single turn or continuous loop) with auto-VAD stop</td></tr>
           <tr><th scope="row">Offline voice dictation</th><td><kbd>Alt</kbd> <kbd>Space</kbd></td><td>Local Whisper speech-to-text, British English, UK AltGr-safe</td></tr>
+          <tr><th scope="row">Emergency AI stop</th><td><kbd>Esc</kbd> <kbd>Esc</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Esc</kbd></td><td>Instant kill switch for active AI computer control (or move the physical mouse)</td></tr>
           <tr><th scope="row">Instant project switcher</th><td><kbd>Super</kbd> <kbd>P</kbd></td><td>Scans your git repos with branch, dirty state and stack, opening a named tmux session</td></tr>
           <tr><th scope="row">Remote phone dev mode</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>R</kbd></td><td>AC lid-closed keep-awake + Tailscale IP/MagicDNS while keeping screen lock active</td></tr>
           <tr><th scope="row">Redact clipboard secrets &amp; PII</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd></td><td>Locally strips private keys, API tokens, JWTs, UK NI numbers and emails in place</td></tr>
@@ -118,20 +122,30 @@
 
   <section class="sec" id="ai-dev">
     <div class="sec-head">
-      <p class="eyebrow">Local AI &amp; Dev Tooling</p>
-      <h2>Built for developers who care where data goes.</h2>
-      <p class="intro">Local models by default, strict isolation for untrusted tools, and offline project scaffolding.</p>
+      <p class="eyebrow">AI Hub, Computer Control &amp; Dev Tooling</p>
+      <h2>Local-first AI that can actually use your desktop.</h2>
+      <p class="intro">Local models by default, direct API and subscription support when you opt in, model-agnostic Wayland computer control with strict human safety gates, and offline dev scaffolding.</p>
     </div>
     <div class="grid-2">
       <article class="card">
-        <span class="card-k">ON-DEVICE AI</span>
-        <h3><code>obuntu-ai</code> &amp; <code>obuntu-dictate</code></h3>
-        <p>Benchmarks your GPU or CPU to pick the fastest local model for diagnosing failed services, slow boots and hardening checks. Cloud providers stay off and PII redaction stays on unless an admin edits <code>/etc/obuntu/ai-policy.toml</code>.</p>
+        <span class="card-k">UNIVERSAL AI HUB</span>
+        <h3><code>obuntu-ai</code> &amp; <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>X</kbd></h3>
+        <p>Connects local engines (Ollama, llama-server, vLLM, LM Studio), direct APIs stored in Secret Service keyring, and subscription CLIs (Claude Code, Codex, Gemini CLI, OpenCode, GitHub Copilot). Task routing, local usage dashboard, one-command local optimiser, and <code>sudo obuntu-ai policy hybrid</code> when you want cloud opt-in.</p>
+      </article>
+      <article class="card">
+        <span class="card-k">COMPUTER CONTROL</span>
+        <h3><code>obuntu-computer</code> &amp; Visual Guide</h3>
+        <p>Works even with small local and text-only models by pairing Hyprland IPC, AT-SPI2 semantic element IDs and local Tesseract OCR with pure-Wayland input (0&nbsp;MB idle RAM). Live HUD highlight boxes, pointer-only confirmation for sensitive actions, physical mouse takeover, <kbd>Esc</kbd> <kbd>Esc</kbd> kill switch, and non-destructive Guide mode (<code>@@</code>).</p>
+      </article>
+      <article class="card">
+        <span class="card-k">VOICE PILOT &amp; DICTATION</span>
+        <h3>Local OpenWhisper Voice Pilot</h3>
+        <p>Press <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd> (single turn) or <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd> (continuous loop) to drive desktop tasks, ask questions, or start visual guidance by voice — with automatic PipeWire silence detection and zero popup terminals. <kbd>Alt</kbd> <kbd>Space</kbd> dictates straight into any focused app.</p>
       </article>
       <article class="card">
         <span class="card-k">AGENT SAFETY</span>
         <h3><code>obuntu-mcp</code> &amp; offline sandbox</h3>
-        <p>Coding agents get a read-only view of system health via <code>obuntu-mcp</code>. Untrusted AI tools run inside <code>obuntu-ai-sandbox --offline</code> with zero network access and no access to <code>~/.ssh</code>.</p>
+        <p>Coding agents get a read-only system view via <code>obuntu-mcp</code>, or human-consented desktop control via <code>obuntu-mcp --computer</code>. Untrusted AI tools run inside <code>obuntu-ai-sandbox --offline</code> with zero network access and no access to <code>~/.ssh</code>.</p>
       </article>
       <article class="card">
         <span class="card-k">APPIMAGES</span>
