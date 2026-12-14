@@ -106,16 +106,46 @@ COMPUTER_TOOLS = [
     },
     {
         "name": "computer_click",
-        "description": "Click a UI element by ID ('e4', 't2'), fuzzy visible label ('Save'), grid cell ('C4'), or [x, y]. Shows live HUD highlight & respects human takeover/safety gates.",
+        "description": "Click a UI element by ID ('b1', 'e4', 't2'), fuzzy visible label ('Save'), grid cell ('C4'), or [x, y]. Supports left/right/middle and single/double/triple click with live HUD highlight & safety gates.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "target": {"type": "string", "description": "Element ID (e.g. 'e4'), visible label (e.g. 'Settings'), grid ('C4'), or 'x,y'"},
+                "target": {"type": "string", "description": "Element ID (e.g. 'b1', 'e4'), visible label (e.g. 'Settings'), grid ('C4'), or 'x,y'"},
                 "double": {"type": "boolean", "default": False},
+                "triple": {"type": "boolean", "default": False},
                 "right": {"type": "boolean", "default": False},
+                "middle": {"type": "boolean", "default": False},
                 "caption": {"type": "string", "description": "Short on-screen HUD caption explaining why you are clicking"},
             },
             "required": ["target"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_hover",
+        "description": "Smoothly move the Wayland mouse cursor onto a UI element without clicking (reveals hover dropdowns and tooltips).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "Element ID, visible label, grid cell, or 'x,y'"},
+                "caption": {"type": "string"},
+            },
+            "required": ["target"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_drag",
+        "description": "Native Wayland mouse drag-and-drop between two UI elements or coordinates (for sliders, files, cards, text selection, resizing).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "from_target": {"type": "string", "description": "Start element ID, visible label, grid cell, or 'x,y'"},
+                "to_target": {"type": "string", "description": "Destination element ID, visible label, grid cell, or 'x,y'"},
+                "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
+                "caption": {"type": "string"},
+            },
+            "required": ["from_target", "to_target"],
             "additionalProperties": False,
         },
     },
@@ -228,6 +258,39 @@ COMPUTER_TOOLS = [
         },
     },
     {
+        "name": "computer_extract_text",
+        "description": "Read full visible text and headings of the active browser page (via CDP DOM) or active desktop window (AT-SPI + OCR) in 1 step — PII-redacted, passwords hidden.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "computer_browser",
+        "description": "Control installed Chromium/Brave/Chrome browsers via local loopback CDP: check status, launch CDP browser, list open tabs, switch tabs, open/close tabs, or navigate.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["status", "launch", "tabs", "switch_tab", "open_tab", "close_tab", "navigate"]},
+                "query": {"type": "string", "description": "Tab index (#1) or title/URL substring for switch_tab/close_tab"},
+                "url": {"type": "string", "description": "HTTP/HTTPS URL for launch/open_tab/navigate"},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_macro",
+        "description": "List, inspect, save-last, or replay user-recorded semantic desktop macros (1-step deterministic multi-step workflows with full per-step safety gating).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "show", "play", "save_last"]},
+                "name": {"type": "string", "description": "Macro name for show/play/save_last"},
+                "params": {"type": "string", "description": "Optional parameters for play (e.g. 'repo=obuntu')"},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "computer_stop",
         "description": "Clear the live HUD overlay and cleanly end the computer-control session.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -321,15 +384,30 @@ class ComputerSession:
     def call(self, name: str, args: dict) -> str:
         from computer import ABORT_FLAG_PATH
         from computer.agent import locate_visual_with_grounder
+        from computer.browser_cdp import (
+            activate_tab,
+            cdp_navigate,
+            close_tab,
+            detect_chromium_browser,
+            discover_cdp_port,
+            find_active_tab,
+            is_chromium_window,
+            launch_cdp_browser,
+            list_tabs,
+            open_tab,
+        )
         from computer.hypr_ipc import hypr_request
+        from computer.macros import list_macro_names, load_macro, play_macro, save_macro_from_last
         from computer.perception import (
             cleanup_state_files,
+            extract_screen_text,
             format_for_model,
+            get_hyprland_context,
             observe_desktop,
             resolve_target,
         )
         from computer.recipes import run_recipe
-        from computer.safety import classify_action_safety, log_computer_audit
+        from computer.safety import classify_action_safety, is_sensitive_window, log_computer_audit
 
         full = ap.load_full_policy()
         ai_cfg = full["ai"]
@@ -353,8 +431,12 @@ class ComputerSession:
         redact_pii = bool(ai_cfg.get("redact_pii", True))
 
         # Per-session explicit human consent gate on the first mutating MCP desktop action!
-        mutating_tools = {"computer_click", "computer_type", "computer_key", "computer_scroll", "computer_open_app", "computer_open_url", "computer_recipe"}
-        if name in mutating_tools and not self._session_consented and cpol.get("require_confirmation", True):
+        is_mutating = (
+            name in {"computer_click", "computer_hover", "computer_drag", "computer_type", "computer_key", "computer_scroll", "computer_open_app", "computer_open_url", "computer_focus_window", "computer_recipe"}
+            or (name == "computer_browser" and str(args.get("action", "")) not in ("status", "tabs"))
+            or (name == "computer_macro" and str(args.get("action", "")) in ("play", "save_last"))
+        )
+        if is_mutating and not self._session_consented and cpol.get("require_confirmation", True):
             dec = self._confirm(
                 f"Allow MCP agent to control your desktop (first action: {name})",
                 "New external MCP computer-control session consent",
@@ -382,15 +464,22 @@ class ComputerSession:
 
         def live_active_window() -> dict:
             aw = hypr_request("activewindow", as_json=True)
-            if isinstance(aw, dict) and aw.get("address"):
-                return aw
-            return st.active_window
+            win = dict(aw) if isinstance(aw, dict) and aw.get("address") else dict(st.active_window)
+            if is_chromium_window(str(win.get("class", ""))):
+                port = discover_cdp_port()
+                if port is not None:
+                    tab = find_active_tab(win, list_tabs(port))
+                    if tab and tab.get("url"):
+                        win["url"] = tab["url"]
+            return win
 
-        def check_safety(act_verb: str, params: dict, target_el=None, active_win: dict | None = None) -> str | None:
+        def check_safety(act_verb: str, params: dict, target_el=None, dest_el=None, active_win: dict | None = None) -> str | None:
             if not cpol.get("require_confirmation", True):
                 return None
             aw = active_win if active_win is not None else live_active_window()
-            needs, reason = classify_action_safety(act_verb, params, active_window=aw, target_element=target_el)
+            needs, reason = classify_action_safety(
+                act_verb, params, active_window=aw, target_element=target_el, dest_element=dest_el,
+            )
             if not needs:
                 return None
             summary = f"MCP {act_verb}: {params.get('target') or params.get('text') or params.get('url') or ''}"[:120]
@@ -417,16 +506,67 @@ class ComputerSession:
                 return blocked
             cap = str(args.get("caption") or f"Clicking {lbl}")
             self._hud.update(status="active", caption=cap, target_rect=rect, target_label=lbl, ripple=(cx, cy))
-            btn = "right" if args.get("right") else "left"
+            btn = "right" if args.get("right") else ("middle" if args.get("middle") else "left")
             ok, msg = self._act.click_element(
                 cx,
                 cy,
                 el=el,
                 button=btn,
                 double=bool(args.get("double")),
+                triple=bool(args.get("triple")),
                 expected_window_addr=str(st.active_window.get("address", "")),
             )
             log_computer_audit("click", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
+            self._clear_last_state()
+            return msg
+
+        if name == "computer_hover":
+            tgt = str(args.get("target", ""))
+            res = resolve_target(tgt, st)
+            if not res:
+                self._clear_last_state()
+                st = observe_desktop(tier="full", redact_pii=redact_pii, hud=self._hud)
+                self._last_state = st
+                res = resolve_target(tgt, st)
+            if not res:
+                return f"Element '{tgt}' not found for hover."
+            cx, cy, rect, lbl, _ = res
+            self._hud.update(status="active", caption=str(args.get("caption") or f"Hovering {lbl}"), target_rect=rect, target_label=lbl)
+            ok, msg = self._act.hover(cx, cy)
+            log_computer_audit("hover", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_active_window().get("title", ""))
+            self._clear_last_state()
+            return msg
+
+        if name == "computer_drag":
+            t1 = str(args.get("from_target", ""))
+            t2 = str(args.get("to_target", ""))
+            r1 = resolve_target(t1, st)
+            r2 = resolve_target(t2, st)
+            if not r1 or not r2:
+                self._clear_last_state()
+                st = observe_desktop(tier="full", redact_pii=redact_pii, hud=self._hud)
+                self._last_state = st
+                r1 = resolve_target(t1, st)
+                r2 = resolve_target(t2, st)
+            if not r1 or not r2:
+                return f"Drag endpoints '{t1}' -> '{t2}' not found."
+            live_win = live_active_window()
+            blocked = check_safety(
+                "drag",
+                {"target": t1, "to_target": t2},
+                target_el=r1[4],
+                dest_el=r2[4],
+                active_win=live_win,
+            )
+            if blocked:
+                return blocked
+            self._hud.update(status="active", caption=str(args.get("caption") or f"Dragging {r1[3]} -> {r2[3]}"), target_rect=r2[2], target_label=r2[3], ripple=(r1[0], r1[1]))
+            ok, msg = self._act.drag(
+                r1[0], r1[1], r2[0], r2[1],
+                button=str(args.get("button", "left")),
+                expected_window_addr=str(st.active_window.get("address", "")),
+            )
+            log_computer_audit("drag", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
             self._clear_last_state()
             return msg
 
@@ -444,6 +584,8 @@ class ComputerSession:
                 if not res:
                     return f"Target field '{tgt}' not found — refused to type blindly."
                 el = res[4]
+            else:
+                el = next((e for e in st.elements if e.focused), None)
             live_win = live_active_window()
             blocked = check_safety("type", args, target_el=el, active_win=live_win)
             if blocked:
@@ -506,12 +648,14 @@ class ComputerSession:
                 if res:
                     pos = (res[0], res[1])
             ok, msg = self._act.scroll(str(args.get("direction", "down")), int(args.get("amount", 4)), pos=pos)
+            log_computer_audit("scroll", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_active_window().get("title", ""))
             self._clear_last_state()
             return msg
 
         if name == "computer_open_app":
+            _, wins_live, _, _ = get_hyprland_context()
             self._hud.update(status="active", caption=f"Opening {args.get('name')}")
-            ok, msg = self._act.open_app(str(args.get("name", "")), st.windows)
+            ok, msg = self._act.open_app(str(args.get("name", "")), wins_live)
             log_computer_audit("open_app", args, source="obuntu-mcp", status="ok" if ok else "err")
             self._clear_last_state()
             return msg
@@ -527,9 +671,9 @@ class ComputerSession:
             return msg
 
         if name == "computer_focus_window":
-            st_f = observe_desktop(tier="atspi", redact_pii=redact_pii, hud=self._hud)
-            ok, msg = self._act.focus_window(str(args.get("query", "")), st_f.windows)
-            cleanup_state_files(st_f)
+            _, wins_live, _, _ = get_hyprland_context()
+            ok, msg = self._act.focus_window(str(args.get("query", "")), wins_live)
+            log_computer_audit("focus_window", args, source="obuntu-mcp", status="ok" if ok else "err")
             self._clear_last_state()
             return msg
 
@@ -549,6 +693,113 @@ class ComputerSession:
             time.sleep(max(0.5, min(float(args.get("duration_s", 4.0)), 15.0)))
             self._hud.clear()
             return f"Highlighted '{tgt}' on screen with caption '{lbl}'."
+
+        if name == "computer_extract_text":
+            live_win = live_active_window()
+            blocked = check_safety("extract_text", {}, active_win=live_win)
+            if blocked:
+                return blocked
+            ok, txt = extract_screen_text(None, redact_pii=redact_pii, hud=self._hud)
+            log_computer_audit("extract_text", {}, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
+            return txt if ok else "No readable text found in active window."
+
+        if name == "computer_browser":
+            bact = str(args.get("action", "status"))
+            q = str(args.get("query", ""))
+            u = str(args.get("url", ""))
+            if bact == "status":
+                port = discover_cdp_port()
+                return json.dumps({"cdp_active": port is not None, "port": port, "installed_browser": detect_chromium_browser(), "tabs": len(list_tabs(port)) if port else 0}, indent=2)
+            if bact == "tabs":
+                tabs = list_tabs()
+                if not tabs:
+                    return "No CDP browser tabs active. Call computer_browser(action='launch') to open a CDP-enabled browser."
+                return "\n".join(f"#{t['index']} {t['title'][:60]} — {t['url'][:90]}" for t in tabs)
+            live_win = live_active_window()
+            if bact == "launch":
+                if u:
+                    blocked = check_safety("open_url", {"url": u}, active_win=live_win)
+                    if blocked:
+                        return blocked
+                self._hud.update(status="active", caption="Launching CDP browser")
+                ok, msg = launch_cdp_browser(u)
+                log_computer_audit("browser_launch", args, source="obuntu-mcp", status="ok" if ok else "err")
+                self._clear_last_state()
+                return msg
+            if bact == "switch_tab":
+                self._hud.update(status="active", caption=f"Switching tab: {q[:35]}")
+                ok, msg = activate_tab(q)
+                log_computer_audit("browser_switch_tab", args, source="obuntu-mcp", status="ok" if ok else "err")
+                self._clear_last_state()
+                return msg
+            if bact == "open_tab":
+                if u:
+                    blocked = check_safety("open_url", {"url": u}, active_win=live_win)
+                    if blocked:
+                        return blocked
+                self._hud.update(status="active", caption=f"Opening tab: {u[:40]}")
+                ok, msg = open_tab(u)
+                log_computer_audit("browser_open_tab", args, source="obuntu-mcp", status="ok" if ok else "err")
+                self._clear_last_state()
+                return msg
+            if bact == "close_tab":
+                sens_w, sens_lbl = is_sensitive_window(live_win)
+                if sens_w and cpol.get("require_confirmation", True):
+                    dec = self._confirm(f"MCP close_tab ({q or 'active'})", f"Sensitive window active ({sens_lbl})")
+                    if dec != "approve":
+                        log_computer_audit("browser_close_tab", args, source="obuntu-mcp", status=f"user-{dec}")
+                        return f"Action {dec.upper()} by user at safety confirmation gate."
+                self._hud.update(status="active", caption=f"Closing tab: {q[:35]}")
+                ok, msg = close_tab(q)
+                log_computer_audit("browser_close_tab", args, source="obuntu-mcp", status="ok" if ok else "err")
+                self._clear_last_state()
+                return msg
+            if bact == "navigate":
+                blocked = check_safety("open_url", {"url": u}, active_win=live_win)
+                if blocked:
+                    return blocked
+                sens_w, sens_lbl = is_sensitive_window(live_win)
+                if sens_w and cpol.get("require_confirmation", True):
+                    dec = self._confirm(f"MCP navigate to {u[:50]}", f"Sensitive window active ({sens_lbl})")
+                    if dec != "approve":
+                        log_computer_audit("browser_navigate", args, source="obuntu-mcp", status=f"user-{dec}")
+                        return f"Action {dec.upper()} by user at safety confirmation gate."
+                self._hud.update(status="active", caption=f"Navigating to {u[:40]}")
+                ok, msg = cdp_navigate(u, active_window=live_win)
+                log_computer_audit("browser_navigate", args, source="obuntu-mcp", status="ok" if ok else "err")
+                self._clear_last_state()
+                return msg
+            return f"Unknown browser action: {bact}"
+
+        if name == "computer_macro":
+            mact = str(args.get("action", "list"))
+            mname = str(args.get("name", ""))
+            mparams = str(args.get("params", ""))
+            if mact == "list":
+                names = list_macro_names()
+                return "Saved macros: " + ", ".join(names) if names else "No saved macros yet."
+            if mact == "show":
+                m = load_macro(mname)
+                return json.dumps(m, indent=2) if m else f"Macro '{mname}' not found."
+            if mact == "save_last":
+                ok, msg = save_macro_from_last(mname)
+                log_computer_audit("macro_save_last", args, source="obuntu-mcp", status="ok" if ok else "err")
+                return msg
+            if mact == "play":
+                ok, msg = play_macro(
+                    mname,
+                    mparams,
+                    actuator=self._act,
+                    hud=self._hud,
+                    monitor=self._monitor,
+                    confirm_enabled=bool(cpol.get("require_confirmation", True)),
+                    redact_pii=redact_pii,
+                    audit_source="obuntu-mcp",
+                )
+                log_computer_audit("macro_play", args, source="obuntu-mcp", status="ok" if ok else "err")
+                self._clear_last_state()
+                return msg
+            return f"Unknown macro action: {mact}"
 
         if name == "computer_locate_visual":
             desc = str(args.get("description", ""))

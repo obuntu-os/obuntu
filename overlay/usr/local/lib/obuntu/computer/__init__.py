@@ -40,6 +40,8 @@ PAUSE_FLAG_PATH = RUNTIME_DIR / "pause"
 LAST_ESC_PATH = RUNTIME_DIR / "last-esc"
 CONFIRM_REQ_PATH = RUNTIME_DIR / "confirm.req.json"
 CONFIRM_RESP_PATH = RUNTIME_DIR / "confirm.resp.json"
+CDP_PORT_PATH = RUNTIME_DIR / "cdp-port"
+LAST_RUN_PATH = RUNTIME_DIR / "last-run.json"
 USER_STATE_DIR = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")) / "obuntu"
 COMPUTER_AUDIT_LOG = USER_STATE_DIR / "computer-audit.jsonl"
 
@@ -78,7 +80,7 @@ class UIElement:
     role: str
     name: str
     rect: Rect
-    source: str = "atspi"  # atspi | ocr | window
+    source: str = "atspi"  # atspi | cdp | ocr | window
     value: str = ""
     focused: bool = False
     checked: bool | None = None
@@ -87,6 +89,7 @@ class UIElement:
     clickable: bool = True
     score: float = 0.0
     _atspi_node: Any = dataclasses.field(default=None, repr=False, compare=False)
+    _cdp_meta: dict[str, Any] | None = dataclasses.field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -122,10 +125,11 @@ class ScreenState:
     som_image_path: str = ""
     dhash: str = ""
     clipboard_preview: str = ""
+    browser_tabs: list[dict[str, Any]] = dataclasses.field(default_factory=list)
 
     def semantic_fingerprint(self) -> str:
-        """Stable AT-SPI + active window signature (unaffected by OCR/SoM tier differences)."""
+        """Stable semantic (AT-SPI + CDP) + active window signature (unaffected by OCR/SoM tier differences)."""
         win = f"{self.active_window.get('address', '')}|{self.active_window.get('class', '')}|{self.active_window.get('title', '')}"
-        atspi_els = [e for e in self.elements if e.source == "atspi"][:30]
-        el_sig = "|".join(f"{e.role}:{e.name[:24]}:{e.value[:16]}:{int(e.focused)}:{e.checked}" for e in atspi_els)
+        sem_els = [e for e in self.elements if e.source in ("atspi", "cdp")][:35]
+        el_sig = "|".join(f"{e.source}:{e.role}:{e.name[:24]}:{e.value[:16]}:{int(e.focused)}:{e.checked}" for e in sem_els)
         return f"{win}::{hash(el_sig)}"

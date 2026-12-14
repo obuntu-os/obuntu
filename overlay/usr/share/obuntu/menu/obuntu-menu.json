@@ -71,6 +71,8 @@
         {"id": "ai_loccl",    "icon": "󰆍", "label": "Run Claude Code on Local Ollama", "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-ai agents local claude; echo; read -rp \"Press Enter...\"'"},
         {"id": "ai_cua_doc",  "icon": "󰆾", "label": "Computer Control Self-Check",     "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-computer doctor; echo; read -rp \"Press Enter...\"'"},
         {"id": "ai_cua_bnc",  "icon": "󰓅", "label": "Benchmark Computer Pilot Models", "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-computer bench --apply; echo; read -rp \"Press Enter...\"'"},
+        {"id": "ai_cua_brw",  "icon": "󰖟", "label": "Launch CDP-Ready AI Browser",     "action": "obuntu-computer browser launch"},
+        {"id": "ai_cua_mac",  "icon": "󰑋", "label": "Record Semantic Desktop Macro",   "action": "footclient --app-id=obuntu-float -e bash -lc 'read -rp \"Macro name: \" n; [[ -n \"$n\" ]] && obuntu-computer macro record \"$n\"; echo; read -rp \"Press Enter...\"'"},
         {"id": "ai_syncmcp",  "icon": "󰒓", "label": "Sync MCP into All AI Agents",     "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-ai agents sync-mcp; echo; read -rp \"Press Enter...\"'"},
         {"id": "ai_disc",     "icon": "󰍉", "label": "Discover Latest Local Models",    "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-ai discover; echo; read -rp \"Press Enter...\"'"},
         {"id": "ai_bench",    "icon": "󰓅", "label": "Benchmark Local Models",          "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-ai benchmark; echo; read -rp \"Press Enter...\"'"},

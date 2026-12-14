@@ -87,33 +87,50 @@ def _is_non_http_scheme(url: str) -> bool:
     return ":" in head and not u.startswith(("http://", "https://")) and not re.match(r"^[a-z0-9.-]+:\d+$", head)
 
 
+def is_sensitive_window(active_window: dict[str, Any] | None) -> tuple[bool, str]:
+    """Returns (True, label) when the active window/tab matches password managers, banks, checkout, or auth dialogs."""
+    if not active_window:
+        return False, ""
+    win_class = str(active_window.get("class", "")).lower()
+    win_title = str(active_window.get("title", "")).lower()
+    win_url = str(active_window.get("url", "")).lower()
+    win_blob = f"{win_class} {win_title} {win_url}"
+    for pat in SENSITIVE_WINDOW_PATTERNS:
+        if re.search(pat, win_blob, re.IGNORECASE):
+            return True, (win_title[:48] or win_class)
+    return False, ""
+
+
 def classify_action_safety(
     action: str,
     params: dict[str, Any],
     *,
     active_window: dict[str, Any] | None = None,
     target_element: UIElement | None = None,
+    dest_element: UIElement | None = None,
 ) -> tuple[bool, str]:
-    if action in ("observe", "done", "ask_user", "wait", "scroll", "focus_window", "annotate", "locate_visual"):
+    if action in ("observe", "done", "ask_user", "wait", "scroll", "focus_window", "annotate", "locate_visual", "hover", "switch_tab", "macro"):
         return False, ""
 
     win_class = str((active_window or {}).get("class", "")).lower()
-    win_title = str((active_window or {}).get("title", "")).lower()
-    win_blob = f"{win_class} {win_title}"
+    sens_win, sens_lbl = is_sensitive_window(active_window)
+    if sens_win and action in ("click", "drag", "type", "key", "recipe", "extract_text"):
+        return True, f"Sensitive window active ({sens_lbl})"
 
-    for pat in SENSITIVE_WINDOW_PATTERNS:
-        if re.search(pat, win_blob, re.IGNORECASE):
-            if action in ("click", "type", "key", "recipe"):
-                return True, f"Sensitive window active ({win_title[:48] or win_class})"
+    if action == "extract_text":
+        return False, ""
 
-    if target_element and (target_element.sensitive or "password" in target_element.role.lower()):
-        return True, f"Target field is sensitive/password ({target_element.name or target_element.role})"
+    for el_chk in (target_element, dest_element):
+        if el_chk and (el_chk.sensitive or "password" in el_chk.role.lower()):
+            return True, f"Target field is sensitive/password ({el_chk.name or el_chk.role})"
 
-    if action == "click":
+    if action in ("click", "drag"):
         label = " ".join(filter(None, [
             str(params.get("target", "")),
+            str(params.get("to_target", "")),
             str(params.get("text", "")),
             target_element.name if target_element else "",
+            dest_element.name if dest_element else "",
         ])).strip()
         for pat in SENSITIVE_BUTTON_PATTERNS:
             if re.search(pat, label, re.IGNORECASE):

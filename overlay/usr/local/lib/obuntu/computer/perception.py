@@ -104,12 +104,16 @@ def get_hyprland_context() -> tuple[list[dict[str, Any]], list[dict[str, Any]], 
     compact_mons = []
     for m in monitors if isinstance(monitors, list) else []:
         scale = float(m.get("scale", 1.0) or 1.0)
+        raw_w = int(m.get("width", 1920))
+        raw_h = int(m.get("height", 1080))
+        if int(m.get("transform", 0) or 0) in (1, 3, 5, 7):
+            raw_w, raw_h = raw_h, raw_w
         compact_mons.append({
             "name": m.get("name", ""),
             "x": int(m.get("x", 0)),
             "y": int(m.get("y", 0)),
-            "w": int(round(int(m.get("width", 1920)) / scale)),
-            "h": int(round(int(m.get("height", 1080)) / scale)),
+            "w": int(round(raw_w / scale)),
+            "h": int(round(raw_h / scale)),
             "scale": scale,
             "focused": bool(m.get("focused", False)),
         })
@@ -767,7 +771,12 @@ def render_som_image(
                 draw.rectangle([x1, y1, x2, y2], fill=(0, 0, 0), outline=(244, 63, 94), width=2)
                 continue
 
-            color = (56, 189, 248) if el.source == "atspi" else (245, 158, 11)
+            if el.source == "cdp":
+                color = (168, 85, 247)
+            elif el.source == "atspi":
+                color = (56, 189, 248)
+            else:
+                color = (245, 158, 11)
             if el.editable:
                 color = (34, 197, 94)
             draw.rectangle([x1, y1, x2, y2], outline=color, width=2)
@@ -798,12 +807,36 @@ def observe_desktop(
     monitors, windows, active, cursor = get_hyprland_context()
     tiers: list[str] = ["hyprland"]
     elements: list[UIElement] = []
+    browser_tabs: list[dict[str, Any]] = []
+
+    # Tier 1a: Live Browser CDP DOM (STRICTLY Chromium-family windows matching an HTTP(S) CDP tab!)
+    if tier in ("auto", "atspi", "full"):
+        try:
+            from .browser_cdp import collect_cdp_elements, is_chromium_window
+            if is_chromium_window(str(active.get("class", ""))):
+                cdp_cap = max(20, max_elements - (15 if tier == "full" else 0))
+                cdp_els, cdp_meta = collect_cdp_elements(active, max_elements=min(45, cdp_cap), redact_pii=redact_pii)
+                if cdp_meta.get("url"):
+                    active["url"] = cdp_meta["url"]
+                if cdp_meta.get("tabs"):
+                    browser_tabs = [
+                        {"index": t["index"], "title": t["title"][:60], "url": t["url"][:90]}
+                        for t in cdp_meta["tabs"][:12]
+                    ]
+                if cdp_els:
+                    tiers.append("cdp")
+                    elements.extend(cdp_els)
+        except Exception:
+            pass
 
     if tier in ("auto", "atspi", "full"):
         atspi_els = collect_atspi_elements(active, max_elements=max_elements, redact_pii=redact_pii)
         if atspi_els:
             tiers.append("atspi")
-            elements.extend(atspi_els)
+            for ael in atspi_els:
+                if elements and any(_rect_iou(ael.rect, prev.rect) > 0.65 for prev in elements):
+                    continue
+                elements.append(ael)
 
     if active.get("w", 0) > 40 and active.get("h", 0) > 40:
         cap_region = Rect(active["x"], active["y"], active["w"], active["h"])
@@ -828,7 +861,9 @@ def observe_desktop(
         ocr_els = collect_ocr_elements(shot_path, cap_region, elements, redact_pii=redact_pii)
         if ocr_els:
             tiers.append("ocr")
-            elements.extend(ocr_els)
+            # Reserve slice for OCR on tier='full' so dense CDP+AT-SPI trees never drop OCR labels!
+            sem_cap = max(20, max_elements - min(20, len(ocr_els))) if len(elements) + len(ocr_els) > max_elements else max_elements
+            elements = elements[:sem_cap] + ocr_els[: max(0, max_elements - min(len(elements), sem_cap))]
 
     som_path = ""
     if need_som and shot_path:
@@ -857,6 +892,7 @@ def observe_desktop(
         som_image_path=som_path,
         dhash=dhash,
         clipboard_preview=clip_preview,
+        browser_tabs=browser_tabs,
     )
 
 
@@ -926,7 +962,7 @@ def resolve_target(
         el = id_lookup[low]
         return el.rect.cx, el.rect.cy, el.rect, f"{el.name} [{el.id}]", el
     if low.isdigit():
-        for prefix in ("e", "t"):
+        for prefix in ("b", "e", "t"):
             cand = f"{prefix}{low}"
             if cand in id_lookup:
                 el = id_lookup[cand]
@@ -976,6 +1012,130 @@ def resolve_target(
     return None
 
 
+def suggest_closest_elements(query: str, state: ScreenState, *, limit: int = 3) -> list[str]:
+    """
+    Returns top closest visible elements when a weak model misses a target, so the history
+    error message coaches it immediately ('Did you mean: [e4] "Save changes", ...?').
+    """
+    q = (query or "").strip().lower()
+    if not q or not state.elements:
+        return []
+    scored: list[tuple[float, UIElement]] = []
+    for el in state.elements:
+        if not el.name:
+            continue
+        sc = _fuzzy_ratio(q, el.name.lower())
+        if q in el.name.lower():
+            sc += 0.35
+        scored.append((sc, el))
+    scored.sort(key=lambda t: t[0], reverse=True)
+    return [f"[{el.id}] \"{el.name[:32]}\"" for sc, el in scored[:limit] if sc >= 0.25]
+
+
+def find_window_at(x: int, y: int, windows: list[dict[str, Any]], *, active_workspace: str = "") -> dict[str, Any] | None:
+    """Returns the window containing logical coordinates (x, y), preferring the active workspace."""
+    hits = [
+        w for w in windows
+        if w.get("w", 0) > 10 and w.get("h", 0) > 10
+        and w["x"] <= x <= w["x"] + w["w"] and w["y"] <= y <= w["y"] + w["h"]
+    ]
+    if not hits:
+        return None
+    if active_workspace:
+        same_ws = [w for w in hits if str(w.get("workspace", "")) == str(active_workspace)]
+        if same_ws:
+            hits = same_ws
+    # Prefer smallest containing window (floating/dialog over tiled backdrop)
+    hits.sort(key=lambda w: (w["w"] * w["h"]))
+    return hits[0]
+
+
+def observe_window(
+    target_win: dict[str, Any],
+    *,
+    redact_pii: bool = True,
+    max_elements: int = 65,
+) -> tuple[list[UIElement], str]:
+    """Observes a specific window (e.g., hovered window during macro recording) via CDP + AT-SPI + OCR."""
+    elements: list[UIElement] = []
+    try:
+        from .browser_cdp import collect_cdp_elements, is_chromium_window
+        if is_chromium_window(str(target_win.get("class", ""))):
+            cdp_els, cdp_meta = collect_cdp_elements(target_win, max_elements=45, redact_pii=redact_pii)
+            if cdp_meta.get("url"):
+                target_win["url"] = cdp_meta["url"]
+            elements.extend(cdp_els)
+    except Exception:
+        pass
+    atspi_els = collect_atspi_elements(target_win, max_elements=max_elements, redact_pii=redact_pii)
+    for ael in atspi_els:
+        if elements and any(_rect_iou(ael.rect, prev.rect) > 0.65 for prev in elements):
+            continue
+        elements.append(ael)
+    shot = ""
+    if target_win.get("w", 0) > 40 and target_win.get("h", 0) > 40:
+        reg = Rect(target_win["x"], target_win["y"], target_win["w"], target_win["h"])
+        shot, reg = capture_screenshot(reg)
+        if shot:
+            _blackout_sensitive_rects(shot, reg, elements)
+            elements.extend(collect_ocr_elements(shot, reg, elements, redact_pii=redact_pii))
+    return elements[:max_elements], shot
+
+
+def extract_screen_text(
+    state: ScreenState | None = None,
+    *,
+    redact_pii: bool = True,
+    max_chars: int = 3500,
+    hud: Any = None,
+) -> tuple[bool, str]:
+    """
+    1-step readable text extraction from the active window:
+      1. Live browser CDP DOM text (headings + body) if a Chromium-family window matches an HTTP(S) CDP tab
+      2. Else local AT-SPI2 + Tesseract OCR full-window read
+    Lets tiny text-only models read entire pages/dialogs cleanly in 1 step!
+    """
+    st = state
+    own_state = False
+    if st is None:
+        st = observe_desktop(tier="atspi", redact_pii=redact_pii, hud=hud)
+        own_state = True
+    try:
+        try:
+            from .browser_cdp import cdp_extract_page_text, is_chromium_window
+            if is_chromium_window(str(st.active_window.get("class", ""))):
+                ok_cdp, txt_cdp = cdp_extract_page_text(st.active_window, redact_pii=redact_pii, max_chars=max_chars)
+                if ok_cdp and txt_cdp.strip():
+                    return True, txt_cdp
+        except Exception:
+            pass
+
+        # Fallback: full AT-SPI + OCR capture of active window
+        full_st = observe_desktop(tier="full", redact_pii=redact_pii, hud=hud)
+        try:
+            lines: list[str] = []
+            aw = full_st.active_window or {}
+            if aw:
+                lines.append(f"WINDOW: {aw.get('class', '?')} — {aw.get('title', '')}")
+            seen: set[str] = set()
+            for el in full_st.elements:
+                if el.sensitive:
+                    continue
+                row = f"{el.name}" + (f" = {el.value}" if el.value else "")
+                if row and row not in seen:
+                    seen.add(row)
+                    lines.append(row)
+            out = "\n".join(lines).strip()
+            if redact_pii and out:
+                out = ap.redact_text(out)
+            return bool(out), out[:max_chars] or "(no readable text found in active window)"
+        finally:
+            cleanup_state_files(full_st)
+    finally:
+        if own_state:
+            cleanup_state_files(st)
+
+
 def select_model_elements(state: ScreenState, *, compact: bool = True, goal_hint: str = "") -> list[UIElement]:
     """
     Deterministic element selector shared by BOTH `format_for_model()` and `build_step_schema()`
@@ -1020,11 +1180,15 @@ def format_for_model(
         ]
         lines.append("OPEN WINDOWS: " + " | ".join(win_brief))
 
+    if state.browser_tabs:
+        tab_brief = [f"#{t['index']} \"{t['title'][:28]}\"" for t in state.browser_tabs[:6]]
+        lines.append("BROWSER TABS (CDP): " + " | ".join(tab_brief))
+
     els = list(elements) if elements is not None else select_model_elements(state, compact=compact, goal_hint=goal_hint)
 
     lines.append(f"PERCEPTION: {', '.join(state.tiers_used)} ({len(els)} elements)")
     if els:
-        lines.append("ELEMENTS (pick an ID like e1/t1 — NEVER guess pixel coords):")
+        lines.append("ELEMENTS (pick an ID like b1/e1/t1 — NEVER guess pixel coords):")
         for e in els:
             flags = []
             if e.focused:
@@ -1050,6 +1214,13 @@ def format_for_model(
         recs = list_recipes_for_window(str(aw.get("class", "")))
         if recs:
             lines.append("RECIPES (1-step safe playbooks): " + ", ".join(recs[:12]))
+    except Exception:
+        pass
+    try:
+        from .macros import list_macro_names
+        mnames = list_macro_names()
+        if mnames:
+            lines.append("MACROS (user-saved 1-step workflows): " + ", ".join(mnames[:10]))
     except Exception:
         pass
     lines.append("</screen>")

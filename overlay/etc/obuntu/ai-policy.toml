@@ -38,3 +38,5 @@ allow_cloud_screenshots = false
 max_steps = 20
 # Allow external MCP clients (Claude Code, Codex, OpenCode, Gemini CLI, etc.) to invoke computer tools
 allow_mcp_control = true
+# Local loopback Chrome DevTools Protocol bridge for Chromium/Brave/Chrome DOM + tabs ("auto" | "off")
+browser_cdp = "auto"

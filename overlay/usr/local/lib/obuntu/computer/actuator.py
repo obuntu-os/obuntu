@@ -3,8 +3,9 @@ Pure-Wayland, Zero-Daemon Input Actuator & Deterministic OS Helpers for Hyprland
 
 Security & CE+ design:
   - ZERO /dev/uinput, ZERO ydotoold, ZERO evdev, ZERO kernel-level TTY key injection!
-  - Pointer: direct Hyprland UNIX socket `movecursor X Y` + Wayland-native `wlrctl pointer click/scroll`
-    (`zwlr_virtual_pointer_v1`, scoped strictly to the Wayland compositor, 0 MB idle RAM).
+  - Pointer: direct Hyprland UNIX socket `movecursor X Y` + native pure-Wayland
+    `zwlr_virtual_pointer_v1` socket (clicks, drag-and-drop, scroll) with `wlrctl` fallback
+    (scoped strictly to the Wayland compositor, 0 MB idle RAM).
   - Text: native Wayland `wtype` (zwp_virtual_keyboard — UK `gb` & Unicode safe) in focus-verified
     32-char chunks, stripping ASCII control characters.
   - Keys: Hyprland `sendshortcut` targeted to active window; blocks SUPER, VT-switching, and
@@ -23,9 +24,11 @@ import time
 from typing import Any
 
 from . import UIElement
-from .hypr_ipc import hypr_dispatch, hypr_request
+from .browser_cdp import cdp_click_element, cdp_fill_element
+from .hypr_ipc import cursor_pos, hypr_dispatch, hypr_request
 from .perception import atspi_invoke_click, atspi_set_text
 from .safety import HumanOverrideMonitor
+from .wl_pointer import WaylandVirtualPointer
 
 KEY_ALIASES = {
     "enter": "Return",
@@ -82,38 +85,239 @@ class WaylandActuator:
     def close(self) -> None:
         pass
 
-    def move_cursor(self, x: int, y: int) -> tuple[bool, str]:
+    def _monitor_bounds(self) -> tuple[list[tuple[int, int, int, int]], tuple[int, int, int, int]]:
+        """Returns (monitor_rects, (min_x, min_y, total_w, total_h)), accounting for rotated monitors."""
+        mons = hypr_request("monitors", as_json=True)
+        if not isinstance(mons, list) or not mons:
+            return [(0, 0, 1919, 1079)], (0, 0, 1920, 1080)
+        rects: list[tuple[int, int, int, int]] = []
+        min_x = min_y = 10**9
+        max_x = max_y = -10**9
+        for m in mons:
+            scale = float(m.get("scale", 1.0) or 1.0)
+            mx = int(m.get("x", 0))
+            my = int(m.get("y", 0))
+            raw_w = int(m.get("width", 1920))
+            raw_h = int(m.get("height", 1080))
+            if int(m.get("transform", 0) or 0) in (1, 3, 5, 7):
+                raw_w, raw_h = raw_h, raw_w
+            mw = max(1, int(round(raw_w / scale)))
+            mh = max(1, int(round(raw_h / scale)))
+            rects.append((mx, my, mx + mw - 1, my + mh - 1))
+            min_x = min(min_x, mx)
+            min_y = min(min_y, my)
+            max_x = max(max_x, mx + mw)
+            max_y = max(max_y, my + mh)
+        return rects, (min_x, min_y, max(1, max_x - min_x), max(1, max_y - min_y))
+
+    @staticmethod
+    def _clamp_point(x: int, y: int, rects: list[tuple[int, int, int, int]]) -> tuple[int, int]:
+        for r in rects:
+            if r[0] <= x <= r[2] and r[1] <= y <= r[3]:
+                return int(x), int(y)
+        best = min(
+            rects,
+            key=lambda r: (max(r[0] - x, 0, x - r[2]) ** 2 + max(r[1] - y, 0, y - r[3]) ** 2),
+        )
+        return max(best[0], min(int(x), best[2])), max(best[1], min(int(y), best[3]))
+
+    def _clamp_to_monitors(self, x: int, y: int) -> tuple[int, int]:
+        rects, _ = self._monitor_bounds()
+        return self._clamp_point(x, y, rects)
+
+    def _check_human_takeover(self, expected_x: int, expected_y: int, label: str) -> bool:
+        """Detects physical user mouse movement even mid-glide or mid-drag (never masks takeover!)."""
+        if self.monitor is None or not self.monitor.enable_mouse_takeover:
+            return False
+        if self.monitor.aborted:
+            return True
+        cur = cursor_pos()
+        if cur is not None:
+            dist = ((cur[0] - expected_x) ** 2 + (cur[1] - expected_y) ** 2) ** 0.5
+            if dist >= max(self.monitor.threshold_px, 16.0):
+                self.monitor.trigger_abort(f"Physical mouse takeover during {label} ({int(dist)}px moved)")
+                return True
+        return False
+
+    def move_cursor(
+        self,
+        x: int,
+        y: int,
+        *,
+        smooth: bool = True,
+        mon_rects: list[tuple[int, int, int, int]] | None = None,
+    ) -> tuple[bool, str]:
         if self.dry_run:
             return True, f"[dry-run] move_cursor({x}, {y})"
+        rects = mon_rects if mon_rects is not None else self._monitor_bounds()[0]
+        tx, ty = self._clamp_point(x, y, rects)
+        start = cursor_pos() if smooth else None
+        if start is not None:
+            dx = tx - start[0]
+            dy = ty - start[1]
+            dist = (dx * dx + dy * dy) ** 0.5
+            if dist >= 36.0:
+                steps = max(4, min(9, int(dist // 140) + 4))
+                last_x, last_y = start[0], start[1]
+                for i in range(1, steps):
+                    if self._check_human_takeover(last_x, last_y, "cursor glide"):
+                        return False, "aborted during cursor move"
+                    t = i / steps
+                    # Smooth ease-out cubic trajectory so pointer glides visibly & naturally
+                    e = 1.0 - (1.0 - t) ** 3
+                    ix = int(round(start[0] + dx * e))
+                    iy = int(round(start[1] + dy * e))
+                    if self.monitor:
+                        self.monitor.mark_ai_cursor_move(ix, iy, grace_s=0.18)
+                    ok_step, _ = hypr_dispatch(f"movecursor {ix} {iy}")
+                    if ok_step:
+                        last_x, last_y = ix, iy
+                    time.sleep(0.008)
+                if self._check_human_takeover(last_x, last_y, "cursor glide"):
+                    return False, "aborted during cursor move"
+        if self.monitor and self.monitor.aborted:
+            return False, "aborted during cursor move"
         if self.monitor:
-            self.monitor.mark_ai_cursor_move(x, y, grace_s=0.35)
-        ok, _ = hypr_dispatch(f"movecursor {x} {y}")
+            self.monitor.mark_ai_cursor_move(tx, ty, grace_s=0.30)
+        ok, _ = hypr_dispatch(f"movecursor {tx} {ty}")
         if ok:
             time.sleep(0.03)
             if self.monitor:
-                self.monitor.mark_ai_cursor_move(x, y, grace_s=0.22)
-            return True, f"moved cursor to ({x}, {y})"
+                self.monitor.mark_ai_cursor_move(tx, ty, grace_s=0.20)
+            return True, f"moved cursor to ({tx}, {ty})"
+        if self.monitor:
+            self.monitor.sync_cursor_baseline()
         return False, "Hyprland movecursor failed (not running under Hyprland?)"
 
-    def click(self, x: int, y: int, *, button: str = "left", double: bool = False) -> tuple[bool, str]:
-        ok, msg = self.move_cursor(x, y)
+    def hover(self, x: int, y: int, *, hold_s: float = 0.35) -> tuple[bool, str]:
+        """Glides the cursor onto (x, y) without clicking to reveal hover menus/tooltips."""
+        ok, msg = self.move_cursor(x, y, smooth=True)
         if not ok:
             return False, msg
         if self.dry_run:
-            return True, f"[dry-run] click({x}, {y}, button={button}, double={double})"
+            return True, f"[dry-run] hover({x}, {y})"
+        time.sleep(max(0.05, min(float(hold_s), 2.0)))
+        return True, f"hovered ({x}, {y})"
+
+    def click(
+        self,
+        x: int,
+        y: int,
+        *,
+        button: str = "left",
+        double: bool = False,
+        triple: bool = False,
+        expected_window_addr: str = "",
+    ) -> tuple[bool, str]:
+        ok, msg = self.move_cursor(x, y, smooth=True)
+        if not ok:
+            return False, msg
+        clicks = 3 if triple else (2 if double else 1)
+        if self.dry_run:
+            return True, f"[dry-run] click({x}, {y}, button={button}, clicks={clicks})"
+        if self.window_changed(expected_window_addr):
+            return False, "active window changed after cursor move — aborted safely"
 
         btn = button if button in ("left", "right", "middle") else "left"
-        if not shutil.which("wlrctl"):
-            return False, "wlrctl not installed (install with: sudo apt install -y wlrctl)"
+        kind_s = f"{btn}, triple" if triple else (f"{btn}, double" if double else btn)
 
-        clicks = 2 if double else 1
+        # Prefer pure-Wayland virtual pointer socket (zero subprocess forks); fall back to wlrctl on error
+        try:
+            with WaylandVirtualPointer() as vp:
+                if vp.connect():
+                    for i in range(clicks):
+                        if self.monitor and self.monitor.aborted:
+                            return False, "aborted during click"
+                        vp.button(btn, True)
+                        time.sleep(0.02)
+                        vp.button(btn, False)
+                        vp.roundtrip()
+                        if i + 1 < clicks:
+                            time.sleep(0.07)
+                    return True, f"clicked ({x}, {y}) [{kind_s}]"
+        except Exception:
+            pass
+
+        if not shutil.which("wlrctl"):
+            return False, "wlrctl not installed and Wayland virtual pointer unavailable"
+
         for i in range(clicks):
             r = subprocess.run(["wlrctl", "pointer", "click", btn], capture_output=True, text=True, timeout=2.5)
             if r.returncode != 0:
                 return False, f"wlrctl pointer click failed: {(r.stderr or r.stdout).strip()}"
             if i + 1 < clicks:
                 time.sleep(0.08)
-        return True, f"clicked ({x}, {y}) [{btn}{', double' if double else ''}]"
+        return True, f"clicked ({x}, {y}) [{kind_s}]"
+
+    def drag(
+        self,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        *,
+        button: str = "left",
+        duration_s: float = 0.35,
+        expected_window_addr: str = "",
+    ) -> tuple[bool, str]:
+        """
+        Native pure-Wayland drag-and-drop (`zwlr_virtual_pointer_v1`):
+        clamps endpoints to monitors once, glides smoothly to (x1, y1), verifies window focus,
+        presses button, interpolates absolute logical motion (immune to libinput pointer accel!)
+        while checking human mouse takeover on EVERY step, and guarantees release on exit!
+        """
+        if self.dry_run:
+            return True, f"[dry-run] drag(({x1},{y1}) -> ({x2},{y2}), button={button})"
+        if self.window_changed(expected_window_addr):
+            return False, "active window changed before drag — aborted safely"
+
+        rects, (gx0, gy0, gw, gh) = self._monitor_bounds()
+        sx, sy = self._clamp_point(x1, y1, rects)
+        ex, ey = self._clamp_point(x2, y2, rects)
+        ok, msg = self.move_cursor(sx, sy, smooth=True, mon_rects=rects)
+        if not ok:
+            return False, msg
+        if self.window_changed(expected_window_addr):
+            return False, "active window changed after cursor move — aborted safely"
+
+        btn = button if button in ("left", "right", "middle") else "left"
+        steps = max(10, min(32, int(max(abs(ex - sx), abs(ey - sy)) // 25) + 10))
+        step_sleep = max(0.008, min(0.04, float(duration_s) / steps))
+
+        try:
+            with WaylandVirtualPointer() as vp:
+                if not vp.connect():
+                    return False, "Wayland zwlr_virtual_pointer_v1 unavailable for drag"
+                if self.monitor:
+                    self.monitor.mark_ai_cursor_move(sx, sy, grace_s=0.30)
+                vp.button(btn, True)
+                vp.roundtrip()
+                time.sleep(0.05)
+
+                last_x, last_y = sx, sy
+                for i in range(1, steps + 1):
+                    if self._check_human_takeover(last_x, last_y, "drag"):
+                        return False, "aborted during drag (mouse button safely released)"
+                    t = i / steps
+                    # Smoothstep ease-in-out curve for reliable drag threshold detection
+                    e = t * t * (3.0 - 2.0 * t)
+                    ix = int(round(sx + (ex - sx) * e))
+                    iy = int(round(sy + (ey - sy) * e))
+                    if self.monitor:
+                        self.monitor.mark_ai_cursor_move(ix, iy, grace_s=0.22)
+                    vp.motion_absolute(ix - gx0, iy - gy0, gw, gh)
+                    last_x, last_y = ix, iy
+                    time.sleep(step_sleep)
+
+                if self._check_human_takeover(last_x, last_y, "drag"):
+                    return False, "aborted during drag (mouse button safely released)"
+                vp.button(btn, False)
+                vp.roundtrip()
+                if self.monitor:
+                    self.monitor.mark_ai_cursor_move(ex, ey, grace_s=0.22)
+        except Exception as e:
+            return False, f"Wayland drag failed: {e}"
+        return True, f"dragged ({sx}, {sy}) -> ({ex}, {ey}) [{btn}]"
 
     def click_element(
         self,
@@ -123,19 +327,24 @@ class WaylandActuator:
         el: UIElement | None = None,
         button: str = "left",
         double: bool = False,
+        triple: bool = False,
         expected_window_addr: str = "",
     ) -> tuple[bool, str]:
         """
-        Unified focus-safe click: tries direct AT-SPI2 semantic action for single left-clicks
-        first (immune to HiDPI/pixel drift), then seamlessly falls back to Wayland pointer click.
+        Unified focus-safe click: tries direct CDP DOM or AT-SPI2 semantic action first
+        (immune to HiDPI/pixel drift), then seamlessly falls back to Wayland pointer click.
         """
         if not self.dry_run and self.window_changed(expected_window_addr):
             return False, "active window changed before click — aborted safely"
-        if not self.dry_run and button == "left" and not double and el is not None and el.source == "atspi":
+        if not self.dry_run and not triple and el is not None and el.source == "cdp" and button in ("left", "right"):
+            ok, msg = cdp_click_element(el, double=double, right=(button == "right"))
+            if ok:
+                return True, msg
+        if not self.dry_run and button == "left" and not double and not triple and el is not None and el.source == "atspi":
             ok, msg = atspi_invoke_click(el)
             if ok:
                 return True, msg
-        return self.click(x, y, button=button, double=double)
+        return self.click(x, y, button=button, double=double, triple=triple, expected_window_addr=expected_window_addr)
 
     def type_into_element(
         self,
@@ -147,15 +356,19 @@ class WaylandActuator:
         submit: bool = False,
     ) -> tuple[bool, str]:
         """
-        Unified focus-safe text entry: tries direct AT-SPI2 EditableText with read-back
-        verification (plus focus confirmation before submit), safely clears partial mutations
-        before falling back to pointer click + `wtype`.
+        Unified focus-safe text entry: tries direct CDP DOM fill (React/SPA safe) or AT-SPI2
+        EditableText with read-back verification (plus focus confirmation before submit), safely
+        clears partial mutations before falling back to pointer click + `wtype`.
         """
         if not self.dry_run and self.window_changed(expected_window_addr):
             return False, "active window changed before typing — aborted safely"
 
         if target_pos is not None:
             cx, cy = target_pos
+            if not self.dry_run and el is not None and el.source == "cdp" and el.editable and not el.sensitive:
+                ok_cdp, msg_cdp = cdp_fill_element(el, text, submit=submit)
+                if ok_cdp:
+                    return True, msg_cdp
             if not self.dry_run and el is not None and el.source == "atspi" and el.editable and not el.sensitive:
                 st, msg, focused = atspi_set_text(el, text, focus=submit)
                 if st == "ok":
@@ -201,10 +414,23 @@ class WaylandActuator:
         if direction not in ("up", "down", "left", "right"):
             direction = "down"
         if pos is not None:
-            self.move_cursor(pos[0], pos[1])
+            ok_m, msg_m = self.move_cursor(pos[0], pos[1], smooth=True)
+            if not ok_m:
+                return False, msg_m
         if self.dry_run:
             return True, f"[dry-run] scroll({direction}, {amount})"
         amount = max(1, min(int(amount), 15))
+
+        # Prefer pure-Wayland virtual pointer wheel scroll (zero forks), falling back to wlrctl
+        try:
+            with WaylandVirtualPointer() as vp:
+                if vp.connect():
+                    dy = -amount if direction == "up" else (amount if direction == "down" else 0)
+                    dx = -amount if direction == "left" else (amount if direction == "right" else 0)
+                    vp.scroll(dy_steps=dy, dx_steps=dx)
+                    return True, f"scrolled {direction} ({amount})"
+        except Exception:
+            pass
 
         if shutil.which("wlrctl"):
             # wlrctl pointer scroll <dy> <dx> (positive dy=down, positive dx=right)
@@ -401,6 +627,22 @@ class WaylandActuator:
             return False, f"blocked non-HTTP URL scheme: {u[:40]}"
         if self.dry_run:
             return True, f"[dry-run] open_url({u})"
+        # Route into active loopback CDP browser when it is focused or no competing non-CDP browser is focused
+        try:
+            from .browser_cdp import discover_cdp_port, is_chromium_window, open_tab
+            from .recipes import window_group
+            port = discover_cdp_port()
+            if port is not None:
+                aw = hypr_request("activewindow", as_json=True) or {}
+                cls = str(aw.get("class", "")) if isinstance(aw, dict) else ""
+                # Never hijack away from a focused non-Chromium browser (e.g. Firefox)
+                if window_group(cls) != "browser" or is_chromium_window(cls):
+                    ok_t, msg_t = open_tab(u, port=port)
+                    if ok_t:
+                        time.sleep(0.55)
+                        return True, msg_t
+        except Exception:
+            pass
         subprocess.Popen(["xdg-open", u], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(0.8)
         return True, f"opened URL {u}"

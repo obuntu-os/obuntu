@@ -347,6 +347,7 @@ def load_full_policy() -> dict[str, Any]:
         "allow_cloud_screenshots": False,
         "max_steps": 20,
         "allow_mcp_control": True,
+        "browser_cdp": "auto",
     }
     if POLICY_PATH.is_file():
         try:

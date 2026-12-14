@@ -25,13 +25,16 @@ import sys
 import time
 from typing import Any, Callable
 
-from . import Rect, ScreenState, UIElement
+from . import Rect, ScreenState, TERMINAL_CLASSES, UIElement
 from .actuator import WaylandActuator
+from .browser_cdp import activate_tab, discover_cdp_port
 from .hud import HudController, clear_control_flags
 from .hypr_ipc import hypr_dispatch, hypr_request
+from .macros import play_macro, save_last_run_trajectory, save_macro as save_user_macro
 from .perception import (
     cleanup_state_files,
     dhash_distance,
+    extract_screen_text,
     focused_monitor_rect,
     format_for_model,
     get_hyprland_context,
@@ -39,9 +42,10 @@ from .perception import (
     render_som_image,
     resolve_target,
     select_model_elements,
+    suggest_closest_elements,
 )
-from .recipes import match_recipe_goal, run_recipe
-from .safety import HumanOverrideMonitor, SessionA11yScope, classify_action_safety, log_computer_audit
+from .recipes import MULTISTEP_RE, match_recipe_goal, run_recipe
+from .safety import HumanOverrideMonitor, SessionA11yScope, classify_action_safety, is_sensitive_window, log_computer_audit
 
 for _lib in (
     pathlib.Path("/usr/local/lib/obuntu"),
@@ -56,11 +60,16 @@ ACTION_NAMES = (
     "open_app",
     "open_url",
     "focus_window",
+    "switch_tab",
     "recipe",
+    "macro",
     "click",
+    "hover",
+    "drag",
     "type",
     "key",
     "scroll",
+    "extract_text",
     "locate_visual",
     "wait",
     "ask_user",
@@ -71,12 +80,15 @@ ACTION_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "action": {"type": "string", "enum": list(ACTION_NAMES)},
-        "element_id": {"type": "string", "description": "Exact ID from ELEMENTS (e.g. e1, t1) for click/type/scroll, or 'none'"},
-        "target": {"type": "string", "description": "App name, recipe name, window query, grid cell (C4), or visual description"},
-        "text": {"type": "string", "description": "Text to type, URL to open, recipe arg, key combo (e.g. Ctrl+L), question, or summary"},
+        "element_id": {"type": "string", "description": "Exact ID from ELEMENTS (b1/e1/t1) for click/hover/drag/type/scroll, or 'none'"},
+        "target": {"type": "string", "description": "App name, recipe/macro name, tab query, window query, grid cell (C4), or visual description"},
+        "to_target": {"type": "string", "description": "Destination ID (e6/b3), label, or grid cell when action=drag"},
+        "text": {"type": "string", "description": "Text to type, URL, recipe/macro args, key combo (e.g. Ctrl+L), question, or summary"},
         "submit": {"type": "boolean", "description": "Press Enter after typing"},
         "double": {"type": "boolean", "description": "Double-click when action=click"},
+        "triple": {"type": "boolean", "description": "Triple-click (select line/paragraph) when action=click"},
         "right": {"type": "boolean", "description": "Right-click when action=click"},
+        "middle": {"type": "boolean", "description": "Middle-click (open link in new tab) when action=click"},
         "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
         "amount": {"type": "integer"},
         "say": {"type": "string", "description": "Short 4-10 word live HUD caption explaining this step to the user"},
@@ -93,8 +105,8 @@ COMMON_WEB_TLDS = (
 def build_step_schema(elements: list[UIElement], *, strict_ids: bool = True) -> dict[str, Any]:
     """
     Rebuilds a per-step JSON Schema constraining `element_id` to an exact enum of the
-    currently shown IDs + 'none'. Under Ollama GBNF / agy --json-schema / OpenAI json_schema,
-    even tiny 1.5B-4B models are mathematically prevented from hallucinating non-existent IDs!
+    currently shown IDs + 'none'. Keeps `to_target` as a compact string (avoiding
+    duplicating large enums in GBNF/responseSchema while still resolving IDs cleanly).
     """
     schema = json.loads(json.dumps(ACTION_SCHEMA))
     ids = list(dict.fromkeys(e.id for e in elements))
@@ -102,7 +114,7 @@ def build_step_schema(elements: list[UIElement], *, strict_ids: bool = True) -> 
         schema["properties"]["element_id"] = {
             "type": "string",
             "enum": ids + ["none"],
-            "description": "Pick an exact visible ID from ELEMENTS, or 'none' if action does not target a listed element",
+            "description": "Exact visible ID from ELEMENTS, or 'none' if not targeting a listed element",
         }
     elif ids:
         schema["properties"]["element_id"]["description"] = f"Visible IDs: {', '.join(ids[:20])} (or 'none')"
@@ -117,19 +129,24 @@ ACTIONS:
 - {"action":"open_app","target":"brave","say":"Opening Brave browser"}  (launches or focuses app in 1 step)
 - {"action":"open_url","text":"https://example.com","say":"Opening website"}  (fastest way to visit a URL)
 - {"action":"focus_window","target":"foot","say":"Switching to terminal"}
-- {"action":"recipe","target":"new_tab","say":"Opening new browser tab"}  (1-step playbook from RECIPES; pass arg in text for web_search/find_in_page/open_location)
-- {"action":"click","element_id":"e4","say":"Clicking Save button"}  (use exact element_id from ELEMENTS; optional double:true or right:true)
+- {"action":"switch_tab","target":"GitHub","say":"Switching browser tab"}  (switches open browser tab by #index or title)
+- {"action":"recipe","target":"new_tab","say":"Opening new browser tab"}  (1-step playbook from RECIPES; optional arg in text)
+- {"action":"macro","target":"daily-check","text":"repo=obuntu","say":"Running saved workflow"}  (1-step user macro from MACROS)
+- {"action":"click","element_id":"e4","say":"Clicking Save button"}  (use exact element_id from ELEMENTS; optional double/triple/right/middle:true)
+- {"action":"hover","element_id":"e3","say":"Hovering menu item"}  (moves mouse without clicking to open dropdowns/tooltips)
+- {"action":"drag","element_id":"e2","to_target":"e6","say":"Dragging item onto folder"}  (mouse drag-and-drop / sliders)
 - {"action":"type","element_id":"e1","text":"hello world","submit":true,"say":"Searching for hello world"}
 - {"action":"key","text":"Ctrl+L","say":"Focusing address bar"}  (ctrl/alt/shift combos, Return, Escape, Tab)
 - {"action":"scroll","direction":"down","amount":4,"say":"Scrolling down"}
+- {"action":"extract_text","say":"Reading full page text"}  (reads full visible webpage/window text in 1 step)
 - {"action":"locate_visual","target":"gear settings icon","say":"Looking for settings icon visually"}
 - {"action":"wait","say":"Waiting for UI to load"}
 - {"action":"ask_user","text":"Which account should I pick?","say":"Need your input"}
 - {"action":"done","text":"Opened GitHub pull requests.","say":"Task complete"}
 
 RULES:
-1. Prefer 1-step shortcuts: recipe for listed playbooks, open_url for websites, open_app for apps, type(element_id, text, submit=true) for search/forms.
-2. Put visible IDs (e1, e2, t1) in element_id. NEVER invent pixel coordinates or fake IDs.
+1. Prefer 1-step shortcuts: macro/recipe for listed workflows, open_url for websites, switch_tab for open browser tabs, open_app for apps, type(element_id, text, submit=true) for forms.
+2. Put visible IDs (b1, e1, t1) in element_id (and to_target for drag). NEVER invent pixel coordinates or fake IDs.
 3. If the goal is already satisfied on screen, immediately return action="done".
 4. Output ONLY valid JSON."""
 
@@ -185,7 +202,22 @@ def try_deterministic_route(goal: str, active_class: str = "") -> dict[str, Any]
         pct = max(0, min(100, int(m.group(1))))
         return {"kind": "volume", "arg": f"{pct}%", "say": f"Setting volume to {pct}%"}
 
-    # 5. Curated deterministic App & System Recipes
+    # 5. User-recorded macro ("run macro daily-check" / "play macro deploy with env=prod")
+    if not MULTISTEP_RE.search(raw):
+        m = re.fullmatch(r"(?:run|play|execute)\s+macro\s+([a-zA-Z0-9_-]+)(?:\s+(?:with\s+)?(.+))?", raw, flags=re.IGNORECASE)
+        if m:
+            mname = m.group(1).strip()
+            marg = (m.group(2) or "").strip()
+            return {"kind": "macro", "macro": mname, "arg": marg, "say": f"Running macro '{mname}'"}
+
+    # 6. Browser CDP tab switch ("switch to tab github" / "go to tab 2")
+    m = re.fullmatch(r"(?:switch to|go to|open)\s+tab\s+(.+)", raw, flags=re.IGNORECASE)
+    if m:
+        tq = m.group(1).strip()
+        if tq and tq.lower() not in ("next", "previous", "prev", "new"):
+            return {"kind": "switch_tab", "arg": tq, "say": f"Switching to tab '{tq[:30]}'"}
+
+    # 7. Curated deterministic App & System Recipes
     rec = match_recipe_goal(goal, active_class=active_class)
     if rec is not None:
         return {"kind": "recipe", "recipe": rec["recipe"], "arg": rec.get("arg", ""), "say": rec["say"]}
@@ -229,7 +261,14 @@ def parse_agent_action(raw: str) -> dict[str, Any] | None:
         "click_text": "click",
         "left_click": "click",
         "double_click": "click",
+        "triple_click": "click",
         "right_click": "click",
+        "middle_click": "click",
+        "mouse_move": "hover",
+        "move_mouse": "hover",
+        "move_cursor": "hover",
+        "drag_drop": "drag",
+        "drag_and_drop": "drag",
         "type_text": "type",
         "type_into": "type",
         "input": "type",
@@ -247,9 +286,16 @@ def parse_agent_action(raw: str) -> dict[str, Any] | None:
         "url": "open_url",
         "focus": "focus_window",
         "switch_window": "focus_window",
+        "tab": "switch_tab",
+        "browser_tab": "switch_tab",
+        "activate_tab": "switch_tab",
         "run_recipe": "recipe",
         "playbook": "recipe",
-        "macro": "recipe",
+        "run_macro": "macro",
+        "play_macro": "macro",
+        "read_page": "extract_text",
+        "read_screen": "extract_text",
+        "read_text": "extract_text",
         "find_visual": "locate_visual",
         "finish": "done",
         "complete": "done",
@@ -258,50 +304,66 @@ def parse_agent_action(raw: str) -> dict[str, Any] | None:
     }
     if act == "double_click":
         obj["double"] = True
+    elif act == "triple_click":
+        obj["triple"] = True
     elif act == "right_click":
         obj["right"] = True
+    elif act == "middle_click":
+        obj["middle"] = True
     act = act_aliases.get(act, act)
     if act not in ACTION_NAMES:
         return None
 
-    raw_el_id = obj.get("element_id")
-    el_id_str = str(raw_el_id).strip() if raw_el_id is not None else ""
-    if el_id_str.lower() in ("none", "null", "n/a"):
-        el_id_str = ""
+    def _clean_opt(val: Any) -> Any:
+        if isinstance(val, str) and val.strip().lower() in ("none", "null", "n/a"):
+            return ""
+        return val
 
-    target = obj.get("target")
-    if isinstance(target, str) and target.strip().lower() in ("none", "null", "n/a"):
-        target = ""
+    def _is_explicit_pos(val: Any) -> bool:
+        return (
+            isinstance(val, (list, tuple)) and len(val) == 2
+        ) or (
+            isinstance(val, str)
+            and bool(re.fullmatch(r"(?:grid:[A-Ha-h][1-6]|[A-H][1-6]|\d+\s*[,\s]\s*\d+)", val.strip()))
+        )
 
-    # Preserve explicit grid cell (C4 / grid:C4) or coordinate targets if supplied alongside element_id
-    target_is_explicit_pos = (
-        isinstance(target, (list, tuple)) and len(target) == 2
-    ) or (
-        isinstance(target, str)
-        and bool(re.fullmatch(r"(?:grid:[A-Ha-h][1-6]|[A-H][1-6]|\d+\s*[,\s]\s*\d+)", target.strip()))
-    )
+    el_id_str = str(_clean_opt(obj.get("element_id")) or "").strip()
+    to_el_id_str = str(_clean_opt(obj.get("to_element_id")) or "").strip()
 
-    # Prefer strict constrained `element_id` ONLY for element-targeting actions (never leak into open_app/recipe/done!)
-    if act in ("click", "type", "scroll") and el_id_str and not target_is_explicit_pos:
+    target = _clean_opt(obj.get("target"))
+    to_target: Any = ""
+    for tk in ("to_target", "destination", "dest", "to"):
+        if obj.get(tk) is not None:
+            cand_to = _clean_opt(obj.get(tk))
+            if cand_to:
+                to_target = cand_to
+                break
+
+    # Prefer strict constrained `element_id` ONLY for element-targeting actions (never leak into open_app/recipe/macro/done!)
+    if act in ("click", "hover", "drag", "type", "scroll") and el_id_str and not _is_explicit_pos(target):
         target = el_id_str
+    if act == "drag" and to_el_id_str and not _is_explicit_pos(to_target):
+        to_target = to_el_id_str
 
-    for k in ("recipe", "element", "id", "label", "app", "window", "query", "coordinates", "coord"):
+    for k in ("recipe", "macro", "element", "from", "from_target", "id", "label", "app", "window", "tab", "query", "coordinates", "coord"):
         if not target and obj.get(k) is not None:
-            cand = obj.get(k)
-            if isinstance(cand, str) and cand.strip().lower() in ("none", "null", "n/a"):
+            cand = _clean_opt(obj.get(k))
+            if not cand:
                 continue
             target = cand
             break
 
-    text = obj.get("text")
-    for k in ("value", "arg", "url", "combo", "key", "keys", "shortcut", "summary", "question", "message"):
-        if text is None and obj.get(k) is not None:
-            text = obj.get(k)
-            break
+    text = _clean_opt(obj.get("text"))
+    for k in ("value", "arg", "params", "url", "combo", "key", "keys", "shortcut", "summary", "question", "message"):
+        if not text and obj.get(k) is not None and not isinstance(obj.get(k), dict):
+            cand_t = _clean_opt(obj.get(k))
+            if cand_t:
+                text = cand_t
+                break
 
     if act in ("open_url", "key", "done", "ask_user") and not text and target:
         text, target = str(target), ""
-    if act in ("open_app", "focus_window", "click", "locate_visual", "recipe") and not target and text:
+    if act in ("open_app", "focus_window", "switch_tab", "click", "hover", "locate_visual", "recipe", "macro") and not target and text:
         target, text = str(text), ""
 
     try:
@@ -314,10 +376,13 @@ def parse_agent_action(raw: str) -> dict[str, Any] | None:
     return {
         "action": act,
         "target": target if isinstance(target, (list, tuple)) else str(target or "").strip(),
+        "to_target": to_target if isinstance(to_target, (list, tuple)) else str(to_target or "").strip(),
         "text": str(text or ""),
         "submit": bool(obj.get("submit") or obj.get("enter") or obj.get("press_enter")),
         "double": bool(obj.get("double")),
+        "triple": bool(obj.get("triple")),
         "right": bool(obj.get("right")),
+        "middle": bool(obj.get("middle")),
         "direction": str(obj.get("direction") or "down").lower(),
         "amount": amount,
         "say": say[:120],
@@ -370,7 +435,7 @@ def locate_visual_with_grounder(
     }
     prompt = (
         f"Find the UI element matching: \"{description}\".\n"
-        "Look at the numbered boxes (e1, e2, t1...) and the A1..H6 grid.\n"
+        "Look at the numbered boxes (b1, e1, t1...) and the A1..H6 grid.\n"
         "Return JSON with target set to the best badge ID (preferred) or grid cell (like C4), or 'none' if absent."
     )
     ans, backend = ap.chat_complete(
@@ -392,7 +457,7 @@ def locate_visual_with_grounder(
 
     obj = _try_json(ans)
     if not isinstance(obj, dict):
-        m = re.search(r"\b([et]\d+|[A-H][1-6])\b", ans)
+        m = re.search(r"\b([bet]\d+|[A-H][1-6])\b", ans)
         return (m.group(1), backend) if m else (None, f"grounder parse failed ({backend})")
     tgt = str(obj.get("target") or "").strip()
     if not tgt or tgt.lower() == "none":
@@ -489,6 +554,7 @@ def run_computer_task(
     max_steps: int | None = None,
     dry_run: bool = False,
     require_confirmation: bool | None = None,
+    save_macro: str | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
     llm_override: Callable[[list[dict[str, str]], str, list[str] | None], tuple[str, str]] | None = None,
     observe_override: Callable[..., ScreenState] | None = None,
@@ -520,6 +586,8 @@ def run_computer_task(
                 needs_c, _ = classify_action_safety("recipe", {"target": fast["recipe"], "text": fast.get("arg", "")}, active_window=aw0 if isinstance(aw0, dict) else None)
                 if needs_c:
                     skip_fast = True
+            if fast["kind"] == "switch_tab" and discover_cdp_port() is None:
+                skip_fast = True
             if not skip_fast:
                 hud.update(status="active", caption=fast["say"], step=1, max_steps=1, model_label="fast-router")
                 ok = False
@@ -531,6 +599,24 @@ def run_computer_task(
                     ok, detail = actuator.open_app(fast["arg"], wins0)
                 elif fast["kind"] == "workspace":
                     ok, detail = (True, f"[dry-run] workspace {fast['arg']}") if dry_run else hypr_dispatch(f"workspace {fast['arg']}")
+                elif fast["kind"] == "switch_tab":
+                    ok, detail = (True, f"[dry-run] switch_tab({fast['arg']})") if dry_run else activate_tab(fast["arg"])
+                elif fast["kind"] == "macro":
+                    with SessionA11yScope():
+                        monitor.start()
+                        try:
+                            ok, detail = play_macro(
+                                fast["macro"],
+                                fast.get("arg", ""),
+                                actuator=actuator,
+                                hud=hud,
+                                monitor=monitor,
+                                confirm_enabled=confirm_enabled,
+                                redact_pii=bool(ai_cfg.get("redact_pii", True)),
+                                observe_override=observe_override,
+                            )
+                        finally:
+                            monitor.stop()
                 elif fast["kind"] == "recipe":
                     ok, detail = run_recipe(
                         fast["recipe"],
@@ -553,7 +639,12 @@ def run_computer_task(
                         else:
                             r = subprocess.run(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", fast["arg"]], capture_output=True)
                         ok, detail = r.returncode == 0, fast["say"]
-                log_computer_audit(fast["kind"], {"arg": fast.get("arg", ""), "recipe": fast.get("recipe", "")}, model="fast-router", status="ok" if ok else "err")
+                log_computer_audit(
+                    fast["kind"],
+                    {"arg": fast.get("arg", ""), "recipe": fast.get("recipe", ""), "macro": fast.get("macro", "")},
+                    model="fast-router",
+                    status="ok" if ok else "err",
+                )
                 hud.flash_and_clear("done" if ok else "aborted", detail, hold_s=1.0)
                 return {"ok": ok, "status": "done" if ok else "error", "summary": detail, "steps": 1, "backend": "fast-router", "history": [detail]}
 
@@ -562,6 +653,7 @@ def run_computer_task(
             on_event(ev)
 
     history: list[str] = []
+    recorded_steps: list[dict[str, Any]] = []
     escalate_tier = "auto"
     no_change_streak = 0
     last_action_sig = ""
@@ -725,21 +817,40 @@ def run_computer_task(
                         hud.flash_and_clear("done", f"Question: {final_summary[:90]}", hold_s=2.0)
                         break
 
-                    # Resolve target (including OCR fallback) BEFORE safety classification!
+                    # Resolve target(s) (including single consistent OCR fallback) BEFORE safety classification!
                     resolved = None
+                    resolved_to = None
                     target_rect = None
                     target_el = None
-                    if act_name in ("click", "type", "scroll") and action["target"]:
-                        resolved = resolve_target(action["target"], state)
-                        if not resolved and "ocr" not in state.tiers_used:
-                            ocr_kw: dict[str, Any] = {"tier": "full", "redact_pii": bool(ai_cfg.get("redact_pii", True))}
-                            if observe_override is None:
-                                ocr_kw["hud"] = hud
-                            state_ocr = obs_fn(**ocr_kw)
-                            extra_states.append(state_ocr)
-                            resolved = resolve_target(action["target"], state_ocr)
-                        if resolved:
-                            _, _, target_rect, _, target_el = resolved
+                    dest_el = None
+                    active_state = state
+                    if act_name in ("click", "hover", "drag", "type", "scroll") and action["target"]:
+                        resolved = resolve_target(action["target"], active_state)
+                    if act_name == "drag" and action["to_target"]:
+                        resolved_to = resolve_target(action["to_target"], active_state)
+
+                    need_ocr_retry = (
+                        (act_name in ("click", "hover", "drag", "type", "scroll") and bool(action["target"]) and resolved is None)
+                        or (act_name == "drag" and bool(action["to_target"]) and resolved_to is None)
+                    )
+                    if need_ocr_retry and "ocr" not in active_state.tiers_used:
+                        ocr_kw: dict[str, Any] = {"tier": "full", "redact_pii": bool(ai_cfg.get("redact_pii", True))}
+                        if observe_override is None:
+                            ocr_kw["hud"] = hud
+                        state_ocr = obs_fn(**ocr_kw)
+                        extra_states.append(state_ocr)
+                        active_state = state_ocr
+                        if action["target"]:
+                            resolved = resolve_target(action["target"], active_state)
+                        if act_name == "drag" and action["to_target"]:
+                            resolved_to = resolve_target(action["to_target"], active_state)
+
+                    if resolved:
+                        _, _, target_rect, _, target_el = resolved
+                    elif act_name == "type":
+                        target_el = next((e for e in active_state.elements if e.focused), None)
+                    if resolved_to:
+                        dest_el = resolved_to[4]
 
                     if guide_only:
                         hud.update(
@@ -765,7 +876,11 @@ def run_computer_task(
                     confirmed = False
                     if confirm_enabled:
                         needs_conf, conf_reason = classify_action_safety(
-                            act_name, action, active_window=state.active_window, target_element=target_el,
+                            act_name,
+                            action,
+                            active_window=active_state.active_window,
+                            target_element=target_el,
+                            dest_element=dest_el,
                         )
                         if needs_conf:
                             summary = f"{act_name} {action['target'] or ''} {action['text'][:50]}".strip()
@@ -797,6 +912,9 @@ def run_computer_task(
                     elif act_name == "focus_window":
                         hud.update(status="active", caption=say, step=step, max_steps=steps_limit, model_label=backend_used)
                         ok, detail = actuator.focus_window(action["target"], state.windows)
+                    elif act_name == "switch_tab":
+                        hud.update(status="active", caption=say, step=step, max_steps=steps_limit, model_label=backend_used)
+                        ok, detail = (True, f"[dry-run] switch_tab({action['target']})") if dry_run else activate_tab(action["target"])
                     elif act_name == "recipe":
                         hud.update(status="active", caption=say, step=step, max_steps=steps_limit, model_label=backend_used)
                         ok, detail = run_recipe(
@@ -807,9 +925,23 @@ def run_computer_task(
                             expected_window_addr=str(state.active_window.get("address", "")),
                             hud=hud,
                         )
+                    elif act_name == "macro":
+                        hud.update(status="active", caption=say, step=step, max_steps=steps_limit, model_label=backend_used)
+                        ok, detail = play_macro(
+                            action["target"],
+                            action["text"],
+                            actuator=actuator,
+                            hud=hud,
+                            monitor=monitor,
+                            confirm_enabled=confirm_enabled,
+                            redact_pii=bool(ai_cfg.get("redact_pii", True)),
+                            observe_override=observe_override,
+                        )
                     elif act_name == "click":
                         if not resolved:
-                            ok, detail = False, f"target '{action['target']}' not found in elements"
+                            sugg = suggest_closest_elements(str(action["target"]), state)
+                            hint_s = f" — closest visible: {', '.join(sugg)}" if sugg else ""
+                            ok, detail = False, f"target '{action['target']}' not found{hint_s}"
                         else:
                             cx, cy, rect, lbl, target_el_res = resolved
                             hud.update(
@@ -822,18 +954,61 @@ def run_computer_task(
                                 ripple=(cx, cy),
                                 model_label=backend_used,
                             )
-                            btn = "right" if action["right"] else "left"
+                            btn = "right" if action["right"] else ("middle" if action["middle"] else "left")
                             ok, detail = actuator.click_element(
                                 cx,
                                 cy,
                                 el=target_el_res,
                                 button=btn,
                                 double=action["double"],
+                                triple=action["triple"],
+                                expected_window_addr=str(state.active_window.get("address", "")),
+                            )
+                    elif act_name == "hover":
+                        if not resolved:
+                            sugg = suggest_closest_elements(str(action["target"]), state)
+                            hint_s = f" — closest visible: {', '.join(sugg)}" if sugg else ""
+                            ok, detail = False, f"hover target '{action['target']}' not found{hint_s}"
+                        else:
+                            cx, cy, rect, lbl, _ = resolved
+                            hud.update(
+                                status="active",
+                                caption=say,
+                                step=step,
+                                max_steps=steps_limit,
+                                target_rect=rect,
+                                target_label=lbl,
+                                model_label=backend_used,
+                            )
+                            ok, detail = actuator.hover(cx, cy)
+                    elif act_name == "drag":
+                        if not resolved or not resolved_to:
+                            ok, detail = False, f"drag endpoints '{action['target']}' -> '{action['to_target']}' not found"
+                        else:
+                            hud.update(
+                                status="active",
+                                caption=say,
+                                step=step,
+                                max_steps=steps_limit,
+                                target_rect=resolved_to[2],
+                                target_label=f"{resolved[3]} -> {resolved_to[3]}",
+                                ripple=(resolved[0], resolved[1]),
+                                model_label=backend_used,
+                            )
+                            btn = "right" if action["right"] else ("middle" if action["middle"] else "left")
+                            ok, detail = actuator.drag(
+                                resolved[0],
+                                resolved[1],
+                                resolved_to[0],
+                                resolved_to[1],
+                                button=btn,
                                 expected_window_addr=str(state.active_window.get("address", "")),
                             )
                     elif act_name == "type":
                         if action["target"] and not resolved:
-                            ok, detail = False, f"target field '{action['target']}' not found — refused to type blindly"
+                            sugg = suggest_closest_elements(str(action["target"]), state)
+                            hint_s = f" — closest visible: {', '.join(sugg)}" if sugg else ""
+                            ok, detail = False, f"target field '{action['target']}' not found — refused to type blindly{hint_s}"
                         else:
                             target_pos = None
                             target_el_res = None
@@ -859,6 +1034,18 @@ def run_computer_task(
                                 expected_window_addr=str(state.active_window.get("address", "")),
                                 submit=action["submit"],
                             )
+                    elif act_name == "extract_text":
+                        hud.update(status="active", caption=say, step=step, max_steps=steps_limit, model_label=backend_used)
+                        if dry_run:
+                            ok, detail = True, "[dry-run] extracted page text"
+                        else:
+                            ok, txt_out = extract_screen_text(
+                                state,
+                                redact_pii=bool(ai_cfg.get("redact_pii", True)),
+                                max_chars=900,
+                                hud=hud if observe_override is None else None,
+                            )
+                            detail = f"EXTRACTED TEXT:\n{txt_out[:700]}" if ok else "no readable text found"
                     elif act_name == "key":
                         hud.update(status="active", caption=say, step=step, max_steps=steps_limit, model_label=backend_used)
                         ok, detail = actuator.press_key(action["text"])
@@ -894,13 +1081,46 @@ def run_computer_task(
                         window=state.active_window.get("title", ""), confirmed=confirmed,
                     )
 
+                    # Record durable semantic trajectory step (NEVER store passwords, terminal commands, or sensitive-window secrets!)
+                    if ok and not dry_run and llm_override is None and act_name in ("open_app", "open_url", "focus_window", "switch_tab", "recipe", "click", "hover", "drag", "type", "key", "scroll"):
+                        sens_win_rec, _ = is_sensitive_window(active_state.active_window)
+                        any_focused_sens = any(e.focused and e.sensitive for e in active_state.elements)
+                        win_cls_low = str(active_state.active_window.get("class", "")).lower()
+                        is_term_rec = any(t == win_cls_low or win_cls_low.startswith((t + ".", t + "-")) for t in TERMINAL_CLASSES)
+                        is_secret_step = (
+                            sens_win_rec
+                            or confirmed
+                            or (target_el is not None and target_el.sensitive)
+                            or (dest_el is not None and dest_el.sensitive)
+                            or (act_name == "type" and (any_focused_sens or is_term_rec))
+                        )
+                        if not is_secret_step:
+                            rec_st: dict[str, Any] = {"action": act_name}
+                            if resolved and resolved[4] is not None:
+                                rec_st["target"] = resolved[4].name
+                            elif action.get("target"):
+                                rec_st["target"] = action["target"]
+                            if resolved_to and resolved_to[4] is not None:
+                                rec_st["to_target"] = resolved_to[4].name
+                            elif action.get("to_target"):
+                                rec_st["to_target"] = action["to_target"]
+                            if action.get("text"):
+                                rec_st["text"] = ap.redact_text(action["text"]) if ai_cfg.get("redact_pii", True) else action["text"]
+                            for bk in ("submit", "double", "triple", "right", "middle"):
+                                if action.get(bk):
+                                    rec_st[bk] = True
+                            if act_name == "scroll":
+                                rec_st["direction"] = action["direction"]
+                                rec_st["amount"] = action["amount"]
+                            recorded_steps.append(rec_st)
+
                     # Accurate same-tier post-action change verification + rich semantic delta coaching!
                     action_sig = f"{act_name}:{action['target']}:{action['text'][:24]}"
                     delta_str = ""
-                    if not dry_run and act_name != "locate_visual":
+                    if not dry_run and act_name not in ("locate_visual", "extract_text", "macro"):
                         if act_name != "wait":
                             time.sleep(0.28)
-                        need_post_dhash = bool(state.dhash or not any(e.source == "atspi" for e in state.elements))
+                        need_post_dhash = bool(state.dhash or not any(e.source in ("atspi", "cdp") for e in state.elements))
                         post_kw: dict[str, Any] = {
                             "tier": "atspi",
                             "need_dhash": need_post_dhash,
@@ -919,9 +1139,13 @@ def run_computer_task(
                             or (d_dist is not None and d_dist >= 3)
                         )
                     else:
-                        changed = ok and act_name != "wait"
+                        changed = ok and act_name not in ("wait", "extract_text", "locate_visual")
 
-                    if ok and changed:
+                    if act_name in ("extract_text", "locate_visual"):
+                        # Read-only inspection never resets a prior stuck streak, and repeating it counts as stuck!
+                        if not ok or action_sig == last_action_sig:
+                            no_change_streak += 1
+                    elif ok and changed:
                         no_change_streak = 0
                         escalate_tier = "auto"
                     else:
@@ -933,11 +1157,12 @@ def run_computer_task(
                     status_tag = "OK" if ok else "FAIL"
                     if changed and delta_str:
                         chg_tag = f" | Δ {delta_str}"
-                    elif changed:
+                    elif changed or act_name in ("extract_text", "locate_visual"):
                         chg_tag = ""
                     else:
                         chg_tag = " (screen unchanged)"
-                    history.append(f"Step {step}: {act_name}({action['target'] or action['text'][:30]}) -> {status_tag}: {detail}{chg_tag}")
+                    hist_detail = detail[:550] if act_name == "extract_text" else detail[:220]
+                    history.append(f"Step {step}: {act_name}({action['target'] or action['text'][:30]}) -> {status_tag}: {hist_detail}{chg_tag}")
 
                     if no_change_streak >= 3 and step < steps_limit:
                         final_status = "needs_user"
@@ -957,6 +1182,12 @@ def run_computer_task(
             elif hud.active:
                 hud.clear()
 
+    macro_saved_msg = ""
+    if final_status == "done" and recorded_steps and not dry_run and llm_override is None:
+        save_last_run_trajectory(goal, recorded_steps)
+        if save_macro:
+            _, macro_saved_msg = save_user_macro(save_macro, recorded_steps, description=goal)
+
     return {
         "ok": final_status == "done",
         "status": final_status,
@@ -964,4 +1195,5 @@ def run_computer_task(
         "steps": steps_taken,
         "backend": backend_used,
         "history": history,
+        **({"macro_saved": macro_saved_msg} if macro_saved_msg else {}),
     }

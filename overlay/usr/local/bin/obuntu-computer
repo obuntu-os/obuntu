@@ -13,17 +13,23 @@ Features:
   - Guide mode (`obuntu-computer guide`) draws on-screen callouts without touching your mouse
 
 Usage:
-  obuntu-computer run [--provider P] [--model M] [--vision] [--max-steps N] [--dry-run] <goal...>
+  obuntu-computer run [--provider P] [--model M] [--vision] [--max-steps N] [--save-macro NAME] [--dry-run] <goal...>
   obuntu-computer guide [--provider P] [--model M] <goal...>
-  obuntu-computer voice [--guide] [--provider P] [--model M]
+  obuntu-computer voice [--guide] [--live] [--speak] [--provider P] [--model M]
   obuntu-computer observe [--tier auto|atspi|ocr|full] [--som PATH] [--grid] [--json]
-  obuntu-computer click <target> [--double] [--right]
+  obuntu-computer read [--json]
+  obuntu-computer click <target> [--double|--triple] [--right|--middle]
+  obuntu-computer hover <target>
+  obuntu-computer drag <from_target> <to_target> [--button left|right|middle]
+  obuntu-computer scroll <up|down|left|right> [--amount N] [--target T]
   obuntu-computer type <text> [--target T] [--submit]
   obuntu-computer key <combo>
   obuntu-computer open-app <name>
   obuntu-computer open-url <url>
   obuntu-computer focus <query>
   obuntu-computer recipe <name> [arg...]
+  obuntu-computer browser {status|launch [url]|tabs|tab <q>|open <url>|close <q>|enable|disable}
+  obuntu-computer macro {list|show <name>|record <name>|save-last <name>|play <name> [params...]|delete <name>}
   obuntu-computer annotate <x> <y> <w> <h> <label...> [--duration 4]
   obuntu-computer bench [targets...] [--apply] [--json]
   obuntu-computer stop
@@ -61,23 +67,49 @@ from computer.agent import (  # noqa: E402
     try_deterministic_route,
 )
 from computer.bench import build_bench_cases, run_computer_benchmark, score_bench_case  # noqa: E402
-from computer.hud import HudController, trigger_global_stop  # noqa: E402
+from computer.browser_cdp import (  # noqa: E402
+    activate_tab,
+    close_tab,
+    detect_chromium_browser,
+    discover_cdp_port,
+    find_active_tab,
+    launch_cdp_browser,
+    list_tabs,
+    open_tab,
+    set_browser_cdp_opt_in,
+)
+from computer.hud import HudController, clear_control_flags, trigger_global_stop  # noqa: E402
+from computer.macros import (  # noqa: E402
+    delete_macro,
+    list_macro_names,
+    load_macro,
+    play_macro,
+    record_macro_interactive,
+    save_macro,
+    save_macro_from_last,
+    slugify_macro_name,
+)
 from computer.perception import (  # noqa: E402
     cleanup_state_files,
     dhash_distance,
+    extract_screen_text,
     format_for_model,
+    get_hyprland_context,
     observe_desktop,
     render_som_image,
     resolve_target,
     select_model_elements,
+    suggest_closest_elements,
 )
 from computer.recipes import list_recipes_for_window, match_recipe_goal, run_recipe  # noqa: E402
 from computer.safety import (  # noqa: E402
+    HumanOverrideMonitor,
     SessionA11yScope,
     classify_action_safety,
     handle_escape_press,
     log_computer_audit,
 )
+from computer.wl_pointer import WaylandVirtualPointer, _wl_fixed, _wl_msg, _wl_str  # noqa: E402
 
 
 def cmd_doctor(as_json: bool = False) -> int:
@@ -92,6 +124,14 @@ def cmd_doctor(as_json: bool = False) -> int:
     checks["quickshell"] = bool(shutil.which("quickshell"))
     checks["secret_tool"] = bool(shutil.which("secret-tool"))
     checks["busctl_a11y"] = bool(shutil.which("busctl"))
+    checks["chromium_browser"] = bool(detect_chromium_browser())
+    cdp_port = discover_cdp_port()
+    checks["browser_cdp_active"] = cdp_port is not None
+    vp_ok = False
+    if os.environ.get("WAYLAND_DISPLAY"):
+        with WaylandVirtualPointer(timeout_s=0.4) as vp:
+            vp_ok = vp.connect()
+    checks["wayland_virtual_pointer"] = vp_ok
 
     try:
         import gi  # type: ignore
@@ -123,6 +163,8 @@ def cmd_doctor(as_json: bool = False) -> int:
         "ai_mode": pol["ai"].get("mode"),
         "active_computer_backend": f"{chain[0][0]}:{chain[0][1] or 'auto'}" if chain else "none",
         "active_vision_grounder": f"{ground_chain[0][0]}:{ground_chain[0][1] or 'auto'}" if ground_chain else "none (optional — AT-SPI+OCR works text-only!)",
+        "browser_cdp_port": cdp_port,
+        "saved_macros": list_macro_names(),
         "checks": checks,
     }
     if as_json:
@@ -277,6 +319,12 @@ def cmd_self_test() -> int:
     assert parsed_app is not None and parsed_app["target"] == "brave", f"element_id leaked into open_app: {parsed_app}"
     parsed_grid = parse_agent_action('{"action":"click","element_id":"e1","target":"C4","say":"Click grid"}')
     assert parsed_grid is not None and parsed_grid["target"] == "C4", f"grid cell clobbered: {parsed_grid}"
+    parsed_drag = parse_agent_action('{"action":"drag","element_id":"e1","to_element_id":"e2","say":"Dragging"}')
+    assert parsed_drag is not None and parsed_drag["action"] == "drag" and parsed_drag["target"] == "e1" and parsed_drag["to_target"] == "e2"
+    parsed_mid = parse_agent_action('{"action":"middle_click","element_id":"e2","say":"Open in new tab"}')
+    assert parsed_mid is not None and parsed_mid["action"] == "click" and parsed_mid["middle"] is True
+    parsed_mac = parse_agent_action('{"action":"run_macro","target":"daily","text":"repo=obuntu","say":"Macro"}')
+    assert parsed_mac is not None and parsed_mac["action"] == "macro" and parsed_mac["target"] == "daily" and parsed_mac["text"] == "repo=obuntu"
 
     # 2. Fuzzy target resolution (ID, bare int, fuzzy label, grid cell, coords)
     mock_state = ScreenState(
@@ -407,6 +455,58 @@ def cmd_self_test() -> int:
     ok_vt2, _ = act_chk.press_key("Control+Alt+F2")
     assert not ok_super and not ok_vt1 and not ok_vt2, "Should block SUPER and VT-switch shortcuts"
 
+    # 6c. Pure-stdlib Wayland virtual pointer wire encoding + full mouse primitives (hover/drag/triple/middle)
+    assert len(_wl_str("zwlr_virtual_pointer_manager_v1")) % 4 == 0
+    assert len(_wl_msg(1, 0, b"\x00\x00\x00\x00")) == 12
+    assert _wl_fixed(1.5) == 384 and _wl_fixed(-2.0) == -512
+    act_dry = WaylandActuator(dry_run=True)
+    assert act_dry.hover(100, 200)[0]
+    assert act_dry.drag(100, 200, 400, 500)[0]
+    assert "clicks=3" in act_dry.click(100, 200, triple=True)[1]
+    assert "middle" in act_dry.click(100, 200, button="middle")[1]
+    assert suggest_closest_elements("pull req", mock_state)
+
+    # 6d. Browser CDP safety guards & tab matching (zero network)
+    from computer.browser_cdp import _LoopbackWebSocket, _is_safe_http_url, is_chromium_window
+    assert _is_safe_http_url("https://github.com") and not _is_safe_http_url("file:///etc/passwd") and not _is_safe_http_url("chrome-extension://abc/popup.html") and not _is_safe_http_url("javascript:alert(1)")
+    assert is_chromium_window("brave-browser") and not is_chromium_window("firefox") and not is_chromium_window("zen")
+    try:
+        _LoopbackWebSocket("ws://evil.example.com:9222/devtools/page/1")
+        raise AssertionError("Must reject non-loopback CDP WebSocket")
+    except ValueError:
+        pass
+    tabs_sample = [{"index": 1, "id": "a", "title": "Docs", "url": "https://docs.example.com", "ws": ""}, {"index": 2, "id": "b", "title": "GitHub", "url": "https://github.com", "ws": ""}]
+    matched_tab = find_active_tab({"title": "GitHub - Brave - Profile 1"}, tabs_sample)
+    assert matched_tab is not None and matched_tab["id"] == "b"
+    assert find_active_tab({"title": "Unrelated Bank Window - Brave"}, tabs_sample) is None, "Must never fall back to background tab"
+    need_ext_bank, _ = classify_action_safety("extract_text", {}, active_window={"class": "brave-browser", "title": "Online Banking - Brave"})
+    assert need_ext_bank, "extract_text must gate on sensitive window"
+    need_ext_ok, _ = classify_action_safety("extract_text", {}, active_window={"class": "brave-browser", "title": "Ubuntu Docs - Brave"})
+    assert not need_ext_ok, "extract_text should allow normal docs window"
+    assert try_deterministic_route("run macro foo and then click bar") is None, "Must not swallow multi-step goals into macro args"
+
+    # 6e. Semantic Macro Engine (slug path-traversal guard, parameterized dry-run replay, missing-param error, safety gate)
+    assert slugify_macro_name("../../etc/passwd") == "etc-passwd"
+    assert try_deterministic_route("run macro daily-check with repo=obuntu")["kind"] == "macro"
+    test_macro_name = f"selftest-{os.getpid()}"
+    try:
+        ok_sv, _ = save_macro(test_macro_name, [
+            {"action": "click", "target": "New pull request"},
+            {"action": "type", "target": "Search or jump to...", "text": "{{query}}", "submit": True},
+        ], description="Self-test macro")
+        assert ok_sv and load_macro(test_macro_name) is not None
+        ok_miss, msg_miss = play_macro(test_macro_name, "", actuator=act_dry, confirm_enabled=False, observe_override=lambda **kw: mock_state)
+        assert not ok_miss and "missing required parameter" in msg_miss
+        ok_pl, msg_pl = play_macro(test_macro_name, "query=ubuntu", actuator=act_dry, confirm_enabled=False, observe_override=lambda **kw: mock_state)
+        assert ok_pl and "2/2" in msg_pl, f"Macro replay failed: {msg_pl}"
+        # Safety gate must refuse sensitive step when HUD is unavailable
+        ok_sv_s, _ = save_macro(test_macro_name, [{"action": "click", "target": "Delete repository"}])
+        assert ok_sv_s
+        ok_blk, msg_blk = play_macro(test_macro_name, "", actuator=act_dry, hud=None, confirm_enabled=True, observe_override=lambda **kw: mock_state)
+        assert not ok_blk and "requires confirmation" in msg_blk, f"Macro safety gate failed: {msg_blk}"
+    finally:
+        delete_macro(test_macro_name)
+
     # 7. End-to-end dry-run mock agent loop (2 steps -> done) + 3-streak unchanged auto-pause
     turns = iter([
         ('{"action":"click","element_id":"e2","say":"Clicking New pull request"}', "mock:local-8b"),
@@ -431,7 +531,7 @@ def cmd_self_test() -> int:
     )
     assert stuck_res["status"] == "needs_user" and stuck_res["steps"] == 3, f"Stuck auto-pause failed: {stuck_res}"
 
-    print("obuntu-computer self-test PASSED (parser, strict enum, recipes, delta, bench, safety, SoM & pilot loop)")
+    print("obuntu-computer self-test PASSED (parser, strict enum, mouse/drag, CDP, macros, recipes, delta, bench, safety, SoM & pilot loop)")
     return 0
 
 
@@ -446,6 +546,7 @@ def main() -> int:
     p_run.add_argument("--max-steps", type=int, default=None)
     p_run.add_argument("--dry-run", action="store_true")
     p_run.add_argument("--no-confirm", action="store_true")
+    p_run.add_argument("--save-macro", default=None, help="Save successful semantic steps as a reusable macro")
     p_run.add_argument("--json", action="store_true")
     p_run.add_argument("goal", nargs="+")
 
@@ -473,10 +574,41 @@ def main() -> int:
     p_obs.add_argument("--grid", action="store_true", help="Overlay A1..H6 visual grid on SoM image")
     p_obs.add_argument("--json", action="store_true")
 
-    p_clk = sub.add_parser("click", help="Click element ID (e4), fuzzy visible label, grid cell, or x,y")
+    p_clk = sub.add_parser("click", help="Click element ID (b1/e4/t1), fuzzy visible label, grid cell, or x,y")
     p_clk.add_argument("target")
     p_clk.add_argument("--double", action="store_true")
+    p_clk.add_argument("--triple", action="store_true")
     p_clk.add_argument("--right", action="store_true")
+    p_clk.add_argument("--middle", action="store_true")
+
+    p_hov = sub.add_parser("hover", help="Glide mouse cursor onto target without clicking (reveals menus/tooltips)")
+    p_hov.add_argument("target")
+
+    p_drg = sub.add_parser("drag", help="Native Wayland drag-and-drop between two targets")
+    p_drg.add_argument("from_target")
+    p_drg.add_argument("to_target")
+    p_drg.add_argument("--button", default="left", choices=("left", "right", "middle"))
+
+    p_scr = sub.add_parser("scroll", help="Scroll up, down, left, or right")
+    p_scr.add_argument("direction", choices=("up", "down", "left", "right"))
+    p_scr.add_argument("--amount", type=int, default=4)
+    p_scr.add_argument("--target", default="")
+
+    p_rd = sub.add_parser("read", help="Read full text of active webpage (CDP) or active window (AT-SPI + OCR)")
+    p_rd.add_argument("--json", action="store_true")
+
+    p_brw = sub.add_parser("browser", help="Control installed browsers via loopback CDP (launch, tabs, switch, open, close, enable/disable)")
+    p_brw.add_argument("browser_cmd", nargs="?", default="status", choices=("status", "launch", "tabs", "tab", "open", "close", "enable", "disable"))
+    p_brw.add_argument("arg", nargs="*")
+    p_brw.add_argument("--json", action="store_true")
+
+    p_mac = sub.add_parser("macro", help="Record, save, list, and replay semantic multi-step workflows")
+    p_mac.add_argument("macro_cmd", nargs="?", default="list", choices=("list", "show", "record", "save-last", "play", "delete"))
+    p_mac.add_argument("name", nargs="?", default="")
+    p_mac.add_argument("params", nargs="*")
+    p_mac.add_argument("--desc", default="")
+    p_mac.add_argument("--dry-run", action="store_true")
+    p_mac.add_argument("--no-confirm", action="store_true")
 
     p_typ = sub.add_parser("type", help="Type text (optionally clicking target first and pressing Enter)")
     p_typ.add_argument("text")
@@ -555,6 +687,129 @@ def main() -> int:
                 print(f"Apply anytime: obuntu-ai route computer {report['recommended']}")
         return 0 if any(not r.get("error") for r in report["results"]) else 1
 
+    if cmd == "browser":
+        bcmd = args.browser_cmd
+        barg = " ".join(args.arg).strip()
+        if bcmd == "enable":
+            print(set_browser_cdp_opt_in(True))
+            return 0
+        if bcmd == "disable":
+            print(set_browser_cdp_opt_in(False))
+            return 0
+        if bcmd == "launch":
+            ok, msg = launch_cdp_browser(barg)
+            print(msg)
+            return 0 if ok else 1
+        port = discover_cdp_port()
+        if bcmd == "status":
+            tabs = list_tabs(port) if port else []
+            info = {"cdp_active": port is not None, "port": port, "installed_browser": detect_chromium_browser(), "tabs": len(tabs)}
+            if args.json:
+                print(json.dumps(info, indent=2))
+            else:
+                print(f"CDP active:        {info['cdp_active']}" + (f" (127.0.0.1:{port}, {len(tabs)} tabs)" if port else ""))
+                print(f"Chromium browser:  {info['installed_browser'] or 'none (Firefox uses AT-SPI2 + OCR)'}")
+                if not port:
+                    print("Launch CDP browser: obuntu-computer browser launch [url]")
+                    print("Auto-enable on `obuntu-launch browser`: obuntu-computer browser enable")
+            return 0
+        if bcmd == "tabs":
+            tabs = list_tabs(port)
+            if args.json:
+                print(json.dumps(tabs, indent=2))
+            elif not tabs:
+                print("No CDP tabs found (start with `obuntu-computer browser launch`).")
+            else:
+                for t in tabs:
+                    print(f"  #{t['index']:2d}  {t['title'][:52]:52s}  {t['url'][:70]}")
+            return 0
+        if bcmd == "tab":
+            ok, msg = activate_tab(barg, port=port)
+            print(msg)
+            return 0 if ok else 1
+        if bcmd == "open":
+            ok, msg = open_tab(barg, port=port)
+            print(msg)
+            return 0 if ok else 1
+        if bcmd == "close":
+            ok, msg = close_tab(barg, port=port)
+            print(msg)
+            return 0 if ok else 1
+        return 1
+
+    if cmd == "macro":
+        mcmd = args.macro_cmd
+        if mcmd == "list":
+            names = list_macro_names()
+            if not names:
+                print("No saved macros yet. Record one with `obuntu-computer macro record <name>` or save your last run with `obuntu-computer macro save-last <name>`.")
+                return 0
+            print("=== Obuntu Saved Semantic Macros ===")
+            for nm in names:
+                m = load_macro(nm) or {}
+                ps = f" params={m.get('params')}" if m.get("params") else ""
+                print(f"  - {nm:20s} ({len(m.get('steps') or [])} steps{ps})  {m.get('description', '')}")
+            return 0
+        if not args.name:
+            print(f"Usage: obuntu-computer macro {mcmd} <name>", file=sys.stderr)
+            return 1
+        if mcmd == "show":
+            m = load_macro(args.name)
+            if not m:
+                print(f"Macro '{args.name}' not found.", file=sys.stderr)
+                return 1
+            print(json.dumps(m, indent=2))
+            return 0
+        if mcmd == "delete":
+            ok, msg = delete_macro(args.name)
+            print(msg)
+            return 0 if ok else 1
+        if mcmd == "save-last":
+            ok, msg = save_macro_from_last(args.name, description=args.desc)
+            print(msg)
+            return 0 if ok else 1
+        if mcmd == "record":
+            with SessionA11yScope():
+                ok, msg = record_macro_interactive(args.name, description=args.desc)
+            print(msg)
+            return 0 if ok else 1
+        if mcmd == "play":
+            pol = ap.load_full_policy()
+            confirm_en = False if args.no_confirm else bool(pol["computer"].get("require_confirmation", True))
+            clear_control_flags()
+            hud_m = HudController(model_label=f"macro:{args.name}")
+            mon_m = HumanOverrideMonitor(enable_mouse_takeover=bool(pol["computer"].get("mouse_takeover", True)) and not args.dry_run)
+            act_m = WaylandActuator(monitor=mon_m, dry_run=args.dry_run)
+            with SessionA11yScope():
+                mon_m.start()
+                try:
+                    ok, msg = play_macro(
+                        args.name,
+                        " ".join(args.params),
+                        actuator=act_m,
+                        hud=hud_m,
+                        monitor=mon_m,
+                        confirm_enabled=confirm_en,
+                        redact_pii=bool(pol["ai"].get("redact_pii", True)),
+                    )
+                    hud_m.flash_and_clear("done" if ok else "aborted", msg, hold_s=1.2)
+                finally:
+                    mon_m.stop()
+                    act_m.close()
+            print(msg)
+            return 0 if ok else 1
+        return 1
+
+    if cmd == "read":
+        cfg = ap.load_policy()
+        with SessionA11yScope():
+            ok, txt = extract_screen_text(redact_pii=bool(cfg.get("redact_pii", True)))
+        if args.json:
+            print(json.dumps({"ok": ok, "text": txt}, indent=2))
+        else:
+            print(txt)
+        return 0 if ok else 1
+
     if cmd == "observe":
         cfg = ap.load_policy()
         with SessionA11yScope():
@@ -600,12 +855,15 @@ def main() -> int:
             max_steps=args.max_steps,
             dry_run=getattr(args, "dry_run", False),
             require_confirmation=(False if getattr(args, "no_confirm", False) else None),
+            save_macro=getattr(args, "save_macro", None),
             on_event=on_ev,
         )
         if args.json:
             print(json.dumps(res, indent=2))
         else:
             print(f"\n[{res['status'].upper()}] {res['summary']} ({res['steps']} step(s), {res['backend']})")
+            if res.get("macro_saved"):
+                print(f"Macro: {res['macro_saved']}")
         return 0 if res["ok"] else 1
 
     # Direct one-shot primitives
@@ -627,17 +885,68 @@ def main() -> int:
                     return 1
                 cx, cy, rect, lbl, el = res
                 hud.update(status="active", caption=f"Clicking {lbl}", target_rect=rect, target_label=lbl, ripple=(cx, cy))
-                btn = "right" if args.right else "left"
+                btn = "right" if args.right else ("middle" if args.middle else "left")
                 ok, msg = act.click_element(
                     cx,
                     cy,
                     el=el,
                     button=btn,
                     double=args.double,
+                    triple=args.triple,
                     expected_window_addr=str(st.active_window.get("address", "")),
                 )
                 log_computer_audit("click", {"target": args.target}, status="ok" if ok else "err")
                 hud.flash_and_clear("done" if ok else "aborted", msg, hold_s=0.6)
+                print(msg)
+                return 0 if ok else 1
+
+            if cmd == "hover":
+                st = observe_desktop(tier="auto", hud=hud)
+                st_list.append(st)
+                res = resolve_target(args.target, st)
+                if not res and "ocr" not in st.tiers_used:
+                    st = observe_desktop(tier="full", hud=hud)
+                    st_list.append(st)
+                    res = resolve_target(args.target, st)
+                if not res:
+                    print(f"Target not found: {args.target}", file=sys.stderr)
+                    return 1
+                cx, cy, rect, lbl, _ = res
+                hud.update(status="active", caption=f"Hovering {lbl}", target_rect=rect, target_label=lbl)
+                ok, msg = act.hover(cx, cy)
+                hud.clear()
+                print(msg)
+                return 0 if ok else 1
+
+            if cmd == "drag":
+                st = observe_desktop(tier="auto", hud=hud)
+                st_list.append(st)
+                r1 = resolve_target(args.from_target, st)
+                r2 = resolve_target(args.to_target, st)
+                if (not r1 or not r2) and "ocr" not in st.tiers_used:
+                    st = observe_desktop(tier="full", hud=hud)
+                    st_list.append(st)
+                    r1 = resolve_target(args.from_target, st)
+                    r2 = resolve_target(args.to_target, st)
+                if not r1 or not r2:
+                    print(f"Drag endpoints not found: {args.from_target} -> {args.to_target}", file=sys.stderr)
+                    return 1
+                hud.update(status="active", caption=f"Dragging {r1[3]} -> {r2[3]}", target_rect=r2[2], target_label=r2[3], ripple=(r1[0], r1[1]))
+                ok, msg = act.drag(r1[0], r1[1], r2[0], r2[1], button=args.button, expected_window_addr=str(st.active_window.get("address", "")))
+                log_computer_audit("drag", {"from": args.from_target, "to": args.to_target}, status="ok" if ok else "err")
+                hud.flash_and_clear("done" if ok else "aborted", msg, hold_s=0.6)
+                print(msg)
+                return 0 if ok else 1
+
+            if cmd == "scroll":
+                pos = None
+                if args.target:
+                    st = observe_desktop(tier="auto", hud=hud)
+                    st_list.append(st)
+                    res = resolve_target(args.target, st)
+                    if res:
+                        pos = (res[0], res[1])
+                ok, msg = act.scroll(args.direction, args.amount, pos=pos)
                 print(msg)
                 return 0 if ok else 1
 
@@ -671,15 +980,14 @@ def main() -> int:
                 return 0 if ok else 1
 
             if cmd == "recipe":
-                st = observe_desktop(tier="atspi")
-                st_list.append(st)
+                _, _, aw_live, _ = get_hyprland_context()
                 rarg = " ".join(args.arg)
                 ok, msg = run_recipe(
                     args.name,
                     rarg,
-                    str(st.active_window.get("class", "")),
+                    str(aw_live.get("class", "")),
                     act,
-                    expected_window_addr=str(st.active_window.get("address", "")),
+                    expected_window_addr=str(aw_live.get("address", "")),
                     hud=hud,
                 )
                 log_computer_audit("recipe", {"name": args.name, "arg": rarg}, status="ok" if ok else "err")
@@ -693,9 +1001,8 @@ def main() -> int:
                 return 0 if ok else 1
 
             if cmd == "open-app":
-                st = observe_desktop(tier="atspi")
-                st_list.append(st)
-                ok, msg = act.open_app(args.name, st.windows)
+                _, wins_live, _, _ = get_hyprland_context()
+                ok, msg = act.open_app(args.name, wins_live)
                 log_computer_audit("open_app", {"name": args.name}, status="ok" if ok else "err")
                 print(msg)
                 return 0 if ok else 1
@@ -707,9 +1014,8 @@ def main() -> int:
                 return 0 if ok else 1
 
             if cmd == "focus":
-                st = observe_desktop(tier="atspi")
-                st_list.append(st)
-                ok, msg = act.focus_window(args.query, st.windows)
+                _, wins_live, _, _ = get_hyprland_context()
+                ok, msg = act.focus_window(args.query, wins_live)
                 print(msg)
                 return 0 if ok else 1
 

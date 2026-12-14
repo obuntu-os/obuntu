@@ -5,8 +5,31 @@ set -euo pipefail
 target="${1:-}"
 case "$target" in
   browser)
-    for b in brave-browser chromium google-chrome firefox; do
-      command -v "$b" >/dev/null 2>&1 && exec "$b"
+    cdp_on=0
+    cdp_port="${OBUNTU_CDP_PORT:-9222}"
+    if [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/browser-cdp-enabled" ]] \
+      && [[ "$cdp_port" =~ ^[0-9]+$ ]] && (( cdp_port >= 1024 && cdp_port <= 65535 )); then
+      # Respect /etc/obuntu/ai-policy.toml ([computer].enabled & browser_cdp != "off")
+      if ! grep -Eq '^[[:space:]]*browser_cdp[[:space:]]*=[[:space:]]*"off"' /etc/obuntu/ai-policy.toml 2>/dev/null \
+        && ! grep -Eq '^[[:space:]]*enabled[[:space:]]*=[[:space:]]*false' /etc/obuntu/ai-policy.toml 2>/dev/null; then
+        cdp_on=1
+      fi
+    fi
+    for b in brave-browser chromium chromium-browser google-chrome-stable google-chrome firefox; do
+      if command -v "$b" >/dev/null 2>&1; then
+        if [[ "$b" != "firefox" && "$cdp_on" -eq 1 ]]; then
+          cdp_prof="${XDG_DATA_HOME:-$HOME/.local/share}/obuntu/browser-cdp-profile"
+          mkdir -p "$cdp_prof"
+          chmod 0700 "$cdp_prof" 2>/dev/null || true
+          if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+            mkdir -p "${XDG_RUNTIME_DIR}/obuntu/computer"
+            chmod 0700 "${XDG_RUNTIME_DIR}/obuntu/computer" 2>/dev/null || true
+            printf '%s\n' "$cdp_port" > "${XDG_RUNTIME_DIR}/obuntu/computer/cdp-port" 2>/dev/null || true
+          fi
+          exec "$b" --remote-debugging-port="$cdp_port" --remote-debugging-address=127.0.0.1 --user-data-dir="$cdp_prof" --force-renderer-accessibility
+        fi
+        exec "$b"
+      fi
     done
     exec xdg-open https://ubuntu.com
     ;;
