@@ -1,15 +1,25 @@
 /*
- * avx_vnni_iq1_gemv.hpp — Reference AVX2 + AVX-VNNI (vpdpbusd) Low-Bit LUT GEMV Microkernel
+ * avx_vnni_iq1_gemv.hpp — Reference Planar 2-Bit LUT GEMV Microkernel (AVX-VNNI / AVX-512 VNNI / AVX2)
  *
- * Targets x86_64 CPUs with AVX2 + AVX-VNNI (such as Intel 12th/13th/14th Gen
- * Raptor Lake i7-13850HX, which lack AVX-512) as well as AVX-512 VNNI hosts.
+ * Note: This is a repacked planar 2-bit LUT kernel (4 codes per weight byte), NOT a raw
+ * GGML IQ1_S/IQ1_M grid-codebook decoder (for raw IQ1/IQ2/IQ*_K GGUFs on AVX2, prefer
+ * ik_llama.cpp's native row-interleaved _R4 kernels).
  *
- * Demonstrates fused 2-bit/nibble LUT unpack via `vpshufb` + int8 dot-product
- * accumulation via `vpdpbusd` (`_mm256_dpbusd_epi32`) with software prefetching,
- * suitable for repacked offline low-bit MoE expert tiles.
+ * Layout contract:
+ *   - `n_bytes` MUST be a multiple of 32 (128 weights per planar 32-byte tile).
+ *   - Within each 32-byte weight tile `w[0..31]`:
+ *       bits [1:0] pair with act[0..31]
+ *       bits [3:2] pair with act[32..63]
+ *       bits [5:4] pair with act[64..95]
+ *       bits [7:6] pair with act[96..127]
+ *   - `lut4[0..3]` entries must satisfy |lut4[k]| <= 63 so the non-VNNI AVX2 `maddubs`
+ *     int16 intermediate path never saturates (even with uint8 activations up to 255).
+ *   - Supports BOTH AVX-VNNI (`__AVXVNNI__`, e.g. Intel Raptor Lake) AND AVX-512 VNNI+VL
+ *     (`__AVX512VNNI__ && __AVX512VL__`, e.g. Ice Lake / Zen 4 / Zen 5).
  */
 #pragma once
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 
@@ -19,22 +29,14 @@
 
 namespace obuntu_llm {
 
-/*
- * Computes dot product of `n_bytes * 4` 2-bit signed weights packed 4 per byte
- * (2-bit code -> signed int8 LUT in `lut4[4]`, shifted by +128 or symmetric)
- * against quantized uint8 activations `act_u8` with zero-point offset handled
- * externally via `sum_w * act_zero`.
- *
- * Note: requires `n_bytes` to be a multiple of 8 (32 weights per iteration).
- */
 inline int32_t dot_2bit_lut_u8_block(
     const uint8_t *packed_w2,
     const uint8_t *act_u8,
     size_t n_bytes,
     const int8_t lut4[4]
 ) {
+    assert((n_bytes % 32) == 0 && "dot_2bit_lut_u8_block requires n_bytes to be a multiple of 32");
 #if defined(__AVX2__)
-    /* Build 16-entry nibble LUT for lower and upper 2-bit pairs */
     alignas(32) int8_t lut_lo[32];
     alignas(32) int8_t lut_hi[32];
     for (int i = 0; i < 16; ++i) {
@@ -45,13 +47,13 @@ inline int32_t dot_2bit_lut_u8_block(
     const __m256i v_lut_hi = _mm256_load_si256(reinterpret_cast<const __m256i *>(lut_hi));
     const __m256i mask_lo = _mm256_set1_epi8(0x03);
     const __m256i mask_nib = _mm256_set1_epi8(0x0F);
-    __m256i acc = _mm256_setzero_si256();
-#if !defined(__AVXVNNI__)
+    __m256i acc0 = _mm256_setzero_si256();
+    __m256i acc1 = _mm256_setzero_si256();
+#if !(defined(__AVXVNNI__) || (defined(__AVX512VNNI__) && defined(__AVX512VL__)))
     const __m256i ones = _mm256_set1_epi16(1);
 #endif
 
-    size_t i = 0;
-    for (; i + 32 <= n_bytes; i += 32) {
+    for (size_t i = 0; i < n_bytes; i += 32) {
         _mm_prefetch(reinterpret_cast<const char *>(packed_w2 + i + 128), _MM_HINT_T0);
         _mm_prefetch(reinterpret_cast<const char *>(act_u8 + (i + 128) * 4), _MM_HINT_T0);
 
@@ -68,37 +70,26 @@ inline int32_t dot_2bit_lut_u8_block(
         __m256i a2 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a_ptr + 64));
         __m256i a3 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a_ptr + 96));
 
-#if defined(__AVXVNNI__)
-        acc = _mm256_dpbusd_epi32(acc, a0, w0);
-        acc = _mm256_dpbusd_epi32(acc, a1, w1);
-        acc = _mm256_dpbusd_epi32(acc, a2, w2);
-        acc = _mm256_dpbusd_epi32(acc, a3, w3);
+#if defined(__AVXVNNI__) || (defined(__AVX512VNNI__) && defined(__AVX512VL__))
+        acc0 = _mm256_dpbusd_epi32(acc0, a0, w0);
+        acc1 = _mm256_dpbusd_epi32(acc1, a1, w1);
+        acc0 = _mm256_dpbusd_epi32(acc0, a2, w2);
+        acc1 = _mm256_dpbusd_epi32(acc1, a3, w3);
 #else
-        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(a0, w0), ones));
-        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(a1, w1), ones));
-        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(a2, w2), ones));
-        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(a3, w3), ones));
+        acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(_mm256_maddubs_epi16(a0, w0), ones));
+        acc1 = _mm256_add_epi32(acc1, _mm256_madd_epi16(_mm256_maddubs_epi16(a1, w1), ones));
+        acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(_mm256_maddubs_epi16(a2, w2), ones));
+        acc1 = _mm256_add_epi32(acc1, _mm256_madd_epi16(_mm256_maddubs_epi16(a3, w3), ones));
 #endif
     }
 
+    __m256i acc = _mm256_add_epi32(acc0, acc1);
     int32_t tmp[8];
     _mm256_storeu_si256(reinterpret_cast<__m256i *>(tmp), acc);
-    int32_t sum = tmp[0] + tmp[1] + tmp[2] + tmp[3] + tmp[4] + tmp[5] + tmp[6] + tmp[7];
-
-    /* Tail (matches interleaved planar layout within each 32-byte tile) */
-    for (; i < n_bytes; ++i) {
-        uint8_t b = packed_w2[i];
-        sum += static_cast<int32_t>(act_u8[i * 4 + 0]) * static_cast<int32_t>(lut4[(b >> 0) & 3]);
-        sum += static_cast<int32_t>(act_u8[i * 4 + 1]) * static_cast<int32_t>(lut4[(b >> 2) & 3]);
-        sum += static_cast<int32_t>(act_u8[i * 4 + 2]) * static_cast<int32_t>(lut4[(b >> 4) & 3]);
-        sum += static_cast<int32_t>(act_u8[i * 4 + 3]) * static_cast<int32_t>(lut4[(b >> 6) & 3]);
-    }
-    return sum;
+    return tmp[0] + tmp[1] + tmp[2] + tmp[3] + tmp[4] + tmp[5] + tmp[6] + tmp[7];
 #else
-    /* Portable scalar reference for planar-32 tile layout */
     int32_t sum = 0;
-    size_t i = 0;
-    for (; i + 32 <= n_bytes; i += 32) {
+    for (size_t i = 0; i < n_bytes; i += 32) {
         const uint8_t *a_ptr = act_u8 + i * 4;
         for (size_t j = 0; j < 32; ++j) {
             uint8_t b = packed_w2[i + j];
@@ -107,13 +98,6 @@ inline int32_t dot_2bit_lut_u8_block(
             sum += static_cast<int32_t>(a_ptr[64 + j]) * static_cast<int32_t>(lut4[(b >> 4) & 3]);
             sum += static_cast<int32_t>(a_ptr[96 + j]) * static_cast<int32_t>(lut4[(b >> 6) & 3]);
         }
-    }
-    for (; i < n_bytes; ++i) {
-        uint8_t b = packed_w2[i];
-        sum += static_cast<int32_t>(act_u8[i * 4 + 0]) * static_cast<int32_t>(lut4[(b >> 0) & 3]);
-        sum += static_cast<int32_t>(act_u8[i * 4 + 1]) * static_cast<int32_t>(lut4[(b >> 2) & 3]);
-        sum += static_cast<int32_t>(act_u8[i * 4 + 2]) * static_cast<int32_t>(lut4[(b >> 4) & 3]);
-        sum += static_cast<int32_t>(act_u8[i * 4 + 3]) * static_cast<int32_t>(lut4[(b >> 6) & 3]);
     }
     return sum;
 #endif

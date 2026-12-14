@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
 obuntu-llm — Universal Model-Agnostic LLM Splitter, Hardware Profiler & AI-Delegatable Tuner
-- Works across ALL GGUF models (dense, MoE, sparse Engram/PLE, multimodal, LoRA, draft).
+- Works across ALL GGUF models (dense, MoE, hybrid SSM/SWA, MLA, sparse Engram/PLE, LoRA).
 - Automatically resolves machine-specific profiles (e.g. dell-precision-7680.toml) or
   adaptive-generic.toml + user/AI overrides in ~/.config/obuntu/llm-profiles/.
-- Splits any model cleanly across 4 tiers: VRAM -> RAM -> NVMe SSD(s) -> LAN/Tailscale RPC peers.
-- Offloads hardware tuning to any local or remote AI agent via `offload-bundle` / `delegate-tune`.
-- Preserves Obuntu's NVIDIA RTD3 D3cold 0 W idle power behavior.
+- Splits any model across 4 tiers: VRAM -> RAM -> NVMe SSD(s) -> LAN/Tailscale RPC peers.
+- Supports llama.cpp, ik_llama.cpp (preferred for AVX2 hybrid MoE), Xolotl/Strata, RustingStrata.
+- Supports systemd-socket-proxyd RTD3 D3cold idle exit so Optimus RTX GPUs drop back to 0 W idle.
 """
 from __future__ import annotations
 
@@ -19,8 +19,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import time
-import tomllib
 
 for _lib in (
     pathlib.Path("/usr/local/lib/obuntu"),
@@ -32,11 +30,20 @@ for _lib in (
 import llm_engine as le  # noqa: E402
 
 
+def _default_tailscale_ip() -> str:
+    if shutil.which("tailscale"):
+        rc, out, _ = le._run_cmd(["tailscale", "ip", "-4"], timeout=3)
+        if rc == 0 and out:
+            return out.splitlines()[0].strip()
+    return "127.0.0.1"
+
+
 def cmd_probe(args):
     hw = le.probe_hardware(
         allow_wake_gpu=args.wake_gpu,
         run_bench=args.bench,
         bench_disk_dir=args.disk_dir,
+        bench_read_file=args.read_file,
     )
     prof, prov = le.load_effective_profile(hw, explicit_profile=args.profile)
     payload = {"hardware": hw, "provenance": prov, "effective_profile": prof}
@@ -51,16 +58,18 @@ def cmd_probe(args):
     print("=== Obuntu Universal LLM Hardware Probe ===")
     print(f"Machine:        {hw['machine']['vendor']} {hw['machine']['product']} (slug={hw['machine']['slug']})")
     print(f"Active Profile: {prov['effective_profile_id']}  [{' -> '.join(prov['layers'])}]")
-    pe = f"hybrid {c['p_cores']}P+{c['e_cores']}E (P={c['p_core_cpus']})" if c["hybrid_pe"] else f"{c['physical_cores']} physical"
+    pe = f"hybrid {c['p_cores']}P+{c['e_cores']}E (P={c['p_core_cpus']}, src={c['hybrid_source']})" if c["hybrid_pe"] else f"{c['physical_cores']} physical"
     print(f"CPU:            {c['model']} ({c['arch']}, {pe}, {c['logical_threads']}T)")
     print(f"SIMD:           {', '.join(c['simd']) or 'baseline'} | AVX-512={c['has_avx512']} AVX-VNNI={c['has_avx_vnni']} AMX={c['has_amx']}")
     print(f"Memory:         {m['total_gib']} GiB total ({m['available_gib']} GiB avail) | Swap {m['swap_gib']} GiB")
     rebar = f"ReBAR ON (BAR1={g['bar1_total_mib']} MiB)" if g["rebar_enabled"] else f"ReBAR off/unknown (BAR1={g['bar1_total_mib']} MiB)"
-    print(f"GPU:            {g['name']} | backend={g['backend']} | VRAM={g['vram_total_mib']} MiB ({g['state']}) | {rebar}")
+    print(f"GPU:            {g['name']} | backend={g['backend']} | VRAM={g['vram_free_mib']}/{g['vram_total_mib']} MiB free ({g['state']}) | {rebar}")
     if g["pcie_gen"]:
         print(f"GPU PCIe:       Gen{g['pcie_gen']} x{g['pcie_width']} | sm_{g['cuda_arch']} | nvcc={g['nvcc_available']}")
-    print(f"Kernel:         {k['release']} | io_uring={k['io_uring']} | PCI_P2PDMA={k['pci_p2pdma']} | headers={k['linux_headers']} | SecureBoot={k['secure_boot']}")
-    print(f"Engines:        {', '.join(sorted(hw['engines'].keys())) or 'none installed (run: obuntu-llm build-engine llama.cpp|xolotl|rustingstrata)'}")
+    if hw["power"]["on_ac"] is not None:
+        print(f"Power:          {'AC Mains' if hw['power']['on_ac'] else 'Battery (throttled)'}")
+    print(f"Kernel:         {k['release']} | io_uring={k['io_uring']} | P2PDMA_ready={k['p2pdma_ready']} (cfg={k['pci_p2pdma_config']}) | headers={k['linux_headers']} | SecureBoot={k['secure_boot']}")
+    print(f"Engines:        {', '.join(sorted(hw['engines'].keys())) or 'none installed (run: obuntu-llm build-engine ik_llama.cpp|llama.cpp|xolotl)'}")
     if hw["storage"]["mounts"]:
         print("\nStorage Mounts:")
         for mt in hw["storage"]["mounts"]:
@@ -75,11 +84,12 @@ def cmd_probe(args):
                 print(f"      WARN: {w}")
     if hw["bench"].get("available"):
         b = hw["bench"]
+        pin_s = "pinned" if b.get("pcore_pinned") else "unpinned"
         print("\nNative Microbenchmark:")
-        print(f"  RAM Read BW:  {b['ram_read_gbps_all']} GB/s (all {b['max_threads']}T) | {b['ram_read_gbps_pcore']} GB/s ({b['pcore_threads']} P-core T)")
-        print(f"  SIMD INT8:    {b['simd_int8_gops_all']} GOPS ({b['simd_isa']}, all) | {b['simd_int8_gops_pcore']} GOPS (P-cores)")
+        print(f"  RAM Read BW:  {b['ram_read_gbps_all']} GB/s (all {b['max_threads']}T) | {b['ram_read_gbps_pcore']} GB/s ({b['pcore_threads']} P-core T, {pin_s})")
+        print(f"  SIMD INT8:    {b['simd_int8_gops_all']} GOPS ({b['simd_isa']}, all) | {b['simd_int8_gops_pcore']} GOPS (P-cores, {pin_s})")
         if b["disk_tested"]:
-            print(f"  Disk Read:    1T={b['disk_read_gbps_1t']} GB/s | 4T={b['disk_read_gbps_4t']} GB/s | 8T={b['disk_read_gbps_8t']} GB/s (O_DIRECT={b['disk_odirect']})")
+            print(f"  Disk Read:    1T={b['disk_read_gbps_1t']} | 4T={b['disk_read_gbps_4t']} | 8T={b['disk_read_gbps_8t']} | rand16K={b.get('disk_rand16k_gbps_8t', 0)} GB/s (O_DIRECT={b['disk_odirect']})")
 
 
 def cmd_profile(args):
@@ -113,6 +123,10 @@ def cmd_profile(args):
         prof["profile_id"] = slug
         prof["source"] = "auto-probed"
         prof["description"] = f"Auto-probed profile for {hw['machine']['vendor']} {hw['machine']['product']} ({hw['cpu']['model']}, {hw['gpu']['name']})"
+        prof["cpu"]["p_core_cpus"] = ""
+        prof["cpu"]["physical_cpus"] = ""
+        prof["memory"]["ram_total_gib"] = 0.0
+        prof["gpu"]["vram_total_mib"] = 0
         out_path, _ = le.validate_and_save_profile(le.dump_profile_toml(prof), profile_id=slug)
         print(f"Saved machine profile to {out_path}")
         return
@@ -140,17 +154,17 @@ def cmd_inspect(args):
     kind = "MoE" + (" + Sparse Lookup (Engram/PLE)" if ana["has_sparse_lookup"] else "") if ana["is_moe"] else "Dense"
     print(f"=== GGUF Anatomy: {ana['source']} ===")
     print(f"Architecture:   {ana['architecture']} ({kind}) | ~{ana['params_b']}B params | {ana['shard_count']} shard(s)")
-    print(f"Layers/Heads:   {ana['n_layers']} layers | embd={ana['n_embd']} | heads={ana['n_heads']} (kv={ana['n_kv_heads']}) | max_ctx={ana['max_context']}")
+    print(f"Layers/Heads:   {ana['n_layers']} layers | embd={ana['n_embd']} | heads={ana['n_heads']} (kv={ana['n_kv_heads']}) | swa={ana['sliding_window']} | max_ctx={ana['max_context']}")
     if ana["is_moe"]:
         print(f"MoE Experts:    {ana['n_experts']} routed ({ana['n_experts_used']} active/tok, ~{ana['per_expert_mb']} MB/expert) + {ana['n_shared_experts']} shared")
-    print(f"\nSize Breakdown (GB):")
+    print("\nSize Breakdown (GB):")
     print(f"  Total:          {sz['total']:7.3f} GB  (non-sparse: {sz['non_sparse']:.3f} GB)")
     print(f"  Dense Backbone: {sz['dense_total']:7.3f} GB  (attn={sz['dense_attn']:.2f}, ffn/shexp={sz['dense_ffn']:.2f}, embd={sz['token_embd']:.2f}, out={sz['output_head']:.2f}, misc={sz['norms_misc']:.2f})")
     if ana["is_moe"]:
         print(f"  Routed Experts: {sz['routed_moe']:7.3f} GB  (active/tok={ana['active_moe_gb_per_tok']:.3f} GB)")
     if ana["has_sparse_lookup"]:
         print(f"  Sparse Lookup:  {sz['sparse_lookup']:7.3f} GB  (Engram/PLE — sparse random reads, SSD-friendly)")
-    print(f"  Active / Token: {ana['active_gb_per_tok']:7.3f} GB  | KV (FP16): {ana['kv_bytes_per_tok_fp16']} B/tok")
+    print(f"  Active / Token: {ana['active_gb_per_tok']:7.3f} GB  | KV (FP16@8K): {ana['kv_bytes_per_tok_fp16']} B/tok")
     print(f"  Quant Mix (GB): {ana['quant_breakdown_gb']}")
     if ana.get("available_quant_sets"):
         print("\nAvailable Quant Sets in Repo (GB):")
@@ -183,18 +197,17 @@ def cmd_plan(args):
 
     pl = plan["placement"]
     rf = plan["roofline"]
+    kv = plan["kv_cache"]
     print(f"=== Obuntu 4-Tier Split Plan ({prov['effective_profile_id']}) ===")
     print(f"Model:          {ana['source']} ({ana['architecture']}, {ana['sizes_gb']['total']} GB)")
     print(f"Fit Tier:       {plan['tier']}  | Recommended Engine: {plan['recommended_engine']}  | Mode: {plan['speed_mode']}")
-    print(f"Context / KV:   ctx={plan['context_length']} | kv={plan['kv_cache_type']} ({pl['vram_kv_gb']} GB)")
+    print(f"Context / KV:   ctx={plan['context_length']} | K={kv['k']} V={kv['v']} ({kv['gb']} GB) | spec_decode_rec={plan['speculative_recommended']}")
     print("\nTier Placement:")
-    print(f"  Tier 0 VRAM:  {pl['vram_dense_gb']:.2f} GB dense + {pl['vram_kv_gb']:.3f} GB KV | gpu_layers={pl['gpu_layers']} | gpu_moe_layers={pl['gpu_moe_layers']} (usable {pl['vram_usable_gb']:.2f} GB)")
-    if pl["token_embd_on_cpu"]:
-        print("                (token_embd offloaded to RAM to fit dense backbone in VRAM)")
+    print(f"  Tier 0 VRAM:  {pl['vram_dense_gb']:.2f} GB dense + {pl['vram_kv_gb']:.3f} GB KV | gpu_layers={pl['gpu_layers']} | gpu_moe_layers={pl['gpu_moe_layers']}/{pl['gpu_moe_layers'] + pl['cpu_moe_layers']} (usable {pl['vram_usable_gb']:.2f} GB)")
     print(f"  Tier 1 RAM:   {pl['ram_moe_cache_gb']:.2f} GB MoE cache + {pl['ram_engram_cache_gb']:.2f} GB Engram/PLE cache (usable {pl['ram_usable_gb']:.2f} GB)")
-    print(f"  Tier 2 NVMe:  {pl['ssd_moe_overflow_gb']:.2f} GB cold MoE overflow + {pl['ssd_sparse_lookup_gb']:.2f} GB sparse lookup | mount={pl['best_storage_mount']}")
+    print(f"  Tier 2 NVMe:  {pl['ssd_moe_overflow_gb']:.2f} GB cold MoE overflow + {pl['ssd_sparse_lookup_gb']:.2f} GB sparse lookup | mount={pl['storage_mount']}")
     if pl["rpc_peers"]:
-        print(f"  Tier 3 RPC:   {', '.join(pl['rpc_peers'])}")
+        print(f"  Tier 3 RPC:   {', '.join(pl['rpc_peers'])} (tensor_split={pl['tensor_split']})")
     print("\nRoofline Estimate:")
     for k, v in rf.items():
         print(f"  {k:26s}: {v}")
@@ -206,7 +219,7 @@ def cmd_plan(args):
         print("\nWarnings:")
         for w in plan["warnings"]:
             print(f"  ! {w}")
-    print("\nUniversal llama.cpp Command:")
+    print(f"\nUniversal {plan['recommended_engine'] if plan['recommended_engine'] in ('llama.cpp', 'ik_llama.cpp') else 'llama.cpp'} Command:")
     print(f"  {plan['commands']['llama_cpp_shell']}")
     if plan["tier"] == "vram-ram-nvme-moe":
         print("\nSSD-Streaming Xolotl/Strata Command:")
@@ -216,7 +229,14 @@ def cmd_plan(args):
 def cmd_serve(args):
     hw = le.probe_hardware(allow_wake_gpu=True, run_bench=False)
     prof, prov = le.load_effective_profile(hw, explicit_profile=args.profile)
-    ana = le.inspect_gguf(args.target)
+    ana = le.inspect_gguf(args.target, quant_hint=args.quant)
+    if not ana.get("is_local"):
+        print(
+            f"Cannot serve remote HuggingFace URL directly ({ana['source']}).\n"
+            f"Download the GGUF shards locally first (e.g. `hf download ...`), then run `obuntu-llm serve <local-shard-1.gguf>`.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     peers = [p.strip() for p in (args.peers or "").split(",") if p.strip()]
     plan = le.plan_model(
         hw, prof, ana,
@@ -235,12 +255,21 @@ def cmd_serve(args):
     else:
         cmd = list(plan["commands"]["llama_cpp"])
         env = dict(os.environ)
-        # Apply custom port / host
-        for i, tok in enumerate(cmd):
-            if tok == "--port" and i + 1 < len(cmd):
-                cmd[i + 1] = str(args.port)
-            elif tok == "--host" and i + 1 < len(cmd):
-                cmd[i + 1] = args.host
+
+    target_port = args.port + 1 if args.emit_systemd_rtd3 else args.port
+    for i, tok in enumerate(cmd):
+        if tok == "--port" and i + 1 < len(cmd):
+            cmd[i + 1] = str(target_port)
+        elif tok == "--host" and i + 1 < len(cmd):
+            cmd[i + 1] = args.host
+
+    if args.emit_systemd_rtd3:
+        idle_sec = int(prof["gpu"].get("rtd3_d3cold_idle_sec", 300))
+        units = le.render_rtd3_socket_units(cmd, port=args.port, idle_sec=idle_sec)
+        for uname, body in units.items():
+            print(f"# --- ~/.config/systemd/user/{uname} ---")
+            print(body)
+        return
 
     print(f"[obuntu-llm] Profile: {prov['effective_profile_id']} | Tier: {plan['tier']} | Engine: {use_engine}")
     for w in plan["warnings"]:
@@ -261,7 +290,7 @@ def cmd_serve(args):
 
 
 def cmd_bench(args):
-    hw = le.probe_hardware(allow_wake_gpu=args.wake_gpu, run_bench=True, bench_disk_dir=args.disk_dir)
+    hw = le.probe_hardware(allow_wake_gpu=args.wake_gpu, run_bench=True, bench_disk_dir=args.disk_dir, bench_read_file=args.read_file)
     if args.json:
         print(json.dumps(hw["bench"], indent=2))
         return
@@ -269,12 +298,13 @@ def cmd_bench(args):
     if not b.get("available"):
         print(f"Native benchmark unavailable: {b.get('reason')}", file=sys.stderr)
         sys.exit(1)
+    pin_s = "pinned" if b.get("pcore_pinned") else "unpinned"
     print("=== Obuntu Native Hardware Roofline Benchmark ===")
     print(f"SIMD ISA:       {b['simd_isa']}")
-    print(f"RAM Read BW:    {b['ram_read_gbps_all']} GB/s (all {b['max_threads']}T) | {b['ram_read_gbps_pcore']} GB/s ({b['pcore_threads']} P-core T)")
-    print(f"SIMD INT8:      {b['simd_int8_gops_all']} GOPS (all) | {b['simd_int8_gops_pcore']} GOPS (P-cores)")
+    print(f"RAM Read BW:    {b['ram_read_gbps_all']} GB/s (all {b['max_threads']}T) | {b['ram_read_gbps_pcore']} GB/s ({b['pcore_threads']} P-core T, {pin_s})")
+    print(f"SIMD INT8:      {b['simd_int8_gops_all']} GOPS (all) | {b['simd_int8_gops_pcore']} GOPS (P-cores, {pin_s})")
     if b["disk_tested"]:
-        print(f"Disk Read BW:   1T={b['disk_read_gbps_1t']} GB/s | 4T={b['disk_read_gbps_4t']} GB/s | 8T={b['disk_read_gbps_8t']} GB/s (O_DIRECT={b['disk_odirect']})")
+        print(f"Disk Read BW:   1T={b['disk_read_gbps_1t']} | 4T={b['disk_read_gbps_4t']} | 8T={b['disk_read_gbps_8t']} | rand16K={b.get('disk_rand16k_gbps_8t', 0)} GB/s (O_DIRECT={b['disk_odirect']})")
 
 
 def cmd_build_engine(args):
@@ -282,11 +312,11 @@ def cmd_build_engine(args):
     prof, prov = le.load_effective_profile(hw, explicit_profile=args.profile)
     default_dir = pathlib.Path.home() / ".local/share/obuntu/llm-engines" / args.engine
     target_dir = pathlib.Path(args.dir) if args.dir else default_dir
-    recipe = le.build_engine_recipe(args.engine, prof, target_dir)
+    recipe = le.build_engine_recipe(args.engine, prof, target_dir, portable=args.portable)
     if args.json:
         print(json.dumps({"profile": prov["effective_profile_id"], "recipe": recipe}, indent=2))
         return
-    print(f"=== Build Recipe: {args.engine} (profile={prov['effective_profile_id']}) ===")
+    print(f"=== Build Recipe: {args.engine} (profile={prov['effective_profile_id']}, portable={args.portable}) ===")
     for i, st in enumerate(recipe["steps"], 1):
         print(f"  [{i}] {st}")
     if args.dry_run:
@@ -300,12 +330,10 @@ def cmd_build_engine(args):
 
 
 def cmd_offload_bundle(args):
-    hw = le.probe_hardware(allow_wake_gpu=args.wake_gpu, run_bench=args.bench, bench_disk_dir=args.disk_dir)
+    hw = le.probe_hardware(allow_wake_gpu=args.wake_gpu, run_bench=args.bench, bench_disk_dir=args.disk_dir, bench_read_file=args.read_file)
     prof, prov = le.load_effective_profile(hw, explicit_profile=args.profile)
-    models = []
-    for m in args.models or []:
-        models.append(le.inspect_gguf(m))
-    bundle = le.build_offload_bundle(hw, prof, prov, model_anatomies=models)
+    models = [le.inspect_gguf(m) for m in (args.models or [])]
+    bundle = le.build_offload_bundle(hw, prof, prov, model_anatomies=models, include_paths=args.include_paths)
     txt = json.dumps(bundle, indent=2)
     if args.out:
         outp = pathlib.Path(args.out).expanduser()
@@ -317,15 +345,8 @@ def cmd_offload_bundle(args):
 
 
 def cmd_delegate_tune(args):
-    """
-    Offloads machine-profile tuning to any configured AI provider/agent (via `obuntu-ai`),
-    locally or on a remote Linux host over SSH (`--host user@machine`).
-    """
     if args.host:
-        rc, out, err = le._run_cmd(
-            ["ssh", args.host, "obuntu-llm offload-bundle --bench --wake-gpu"],
-            timeout=120,
-        )
+        rc, out, err = le._run_cmd(["ssh", args.host, "obuntu-llm offload-bundle --bench --wake-gpu"], timeout=120)
         if rc != 0:
             print(f"Remote probe over SSH failed ({args.host}): {err}", file=sys.stderr)
             sys.exit(1)
@@ -334,12 +355,12 @@ def cmd_delegate_tune(args):
         hw = le.probe_hardware(allow_wake_gpu=True, run_bench=True, bench_disk_dir=args.disk_dir)
         prof, prov = le.load_effective_profile(hw, explicit_profile=args.profile)
         models = [le.inspect_gguf(m) for m in (args.models or [])]
-        bundle = le.build_offload_bundle(hw, prof, prov, model_anatomies=models)
+        bundle = le.build_offload_bundle(hw, prof, prov, model_anatomies=models, include_paths=False)
 
     prompt = (
         "Generate an optimized Obuntu LLM hardware profile TOML (schema_version = 1) for the target machine below.\n"
-        "Output ONLY valid TOML (no markdown code fences, no commentary). Tune CPU hybrid P/E threads & affinity, "
-        "RAM reserve, GPU VRAM/ReBAR/KV defaults, storage warnings/P2P flags, MoE SSD-miss pruning, and compiler flags.\n\n"
+        "Output ONLY valid TOML (no markdown code fences, no commentary). Tune CPU hybrid P/E threads, "
+        "RAM reserve, GPU VRAM/ReBAR/KV defaults, storage flags, MoE engine preference, and compiler flags.\n\n"
         + json.dumps(bundle, indent=2)
     )
     cmd = ["obuntu-ai", "ask", "--role", "code"]
@@ -356,7 +377,6 @@ def cmd_delegate_tune(args):
         sys.exit(r.returncode)
 
     raw = r.stdout.strip()
-    # Strip accidental markdown fences if model emitted them
     if raw.startswith("```"):
         lines = raw.splitlines()
         if lines and lines[0].startswith("```"):
@@ -384,8 +404,13 @@ def cmd_delegate_tune(args):
 
 
 def cmd_rpc_worker(args):
+    host = args.host or _default_tailscale_ip()
+    if host == "0.0.0.0":
+        print("WARN: rpc-server is unauthenticated; prefer binding to your Tailscale IP instead of 0.0.0.0!", file=sys.stderr)
     rpc_bin = shutil.which("rpc-server") or str(pathlib.Path.home() / ".local/bin/rpc-server")
-    cmd = [rpc_bin, "--host", args.host, "--port", str(args.port)]
+    cmd = [rpc_bin, "--host", host, "--port", str(args.port)]
+    if args.cache:
+        cmd.append("-c")
     if args.mem_mb:
         cmd.extend(["--mem", str(args.mem_mb)])
     print(f"[obuntu-llm] RPC offload worker command: {' '.join(shlex.quote(x) for x in cmd)}")
@@ -410,35 +435,36 @@ def main():
     sub = p.add_subparsers(dest="cmd")
 
     p_pr = sub.add_parser("probe", help="Inspect CPU P/E topology, SIMD, RAM, GPU ReBAR, NVMe/LUKS/exFAT, kernel P2P")
-    p_pr.add_argument("--wake-gpu", action="store_true", help="Allow waking a D3cold sleeping NVIDIA GPU")
-    p_pr.add_argument("--bench", action="store_true", help="Run native C roofline microbenchmark")
-    p_pr.add_argument("--disk-dir", default=None, help="Directory to test parallel O_DIRECT read bandwidth")
-    p_pr.add_argument("--profile", default=None, help="Override hardware profile id")
+    p_pr.add_argument("--wake-gpu", action="store_true")
+    p_pr.add_argument("--bench", action="store_true")
+    p_pr.add_argument("--disk-dir", default=None)
+    p_pr.add_argument("--read-file", default=None, help="Existing large file for O_DIRECT seq + random 16K read benchmark")
+    p_pr.add_argument("--profile", default=None)
     p_pr.add_argument("--json", action="store_true")
 
     p_pf = sub.add_parser("profile", help="List, show, auto-init, or apply hardware profiles")
     p_pf.add_argument("action", nargs="?", default="show", choices=("list", "show", "init", "apply"))
-    p_pf.add_argument("file", nargs="?", default=None, help="TOML file path (or '-' for stdin) for 'apply'")
-    p_pf.add_argument("--name", default=None, help="Explicit profile slug")
+    p_pf.add_argument("file", nargs="?", default=None)
+    p_pf.add_argument("--name", default=None)
     p_pf.add_argument("--disk-dir", default=None)
     p_pf.add_argument("--wake-gpu", action="store_true")
     p_pf.add_argument("--json", action="store_true")
 
     p_in = sub.add_parser("inspect", help="Inspect any local GGUF/shards or remote HuggingFace repo anatomy")
-    p_in.add_argument("target", help="Local .gguf / directory, or HuggingFace URL / owner/repo")
-    p_in.add_argument("--quant", default=None, help="Quant selector for multi-quant HF repos (e.g. IQ1_M, IQ2_XXS)")
+    p_in.add_argument("target")
+    p_in.add_argument("--quant", default=None)
     p_in.add_argument("--json", action="store_true")
 
     p_pl = sub.add_parser("plan", help="Compute optimal 4-tier VRAM/RAM/NVMe/RPC split & roofline estimate for ANY model")
-    p_pl.add_argument("target", help="Local .gguf / directory, or HuggingFace URL / owner/repo")
+    p_pl.add_argument("target")
     p_pl.add_argument("--quant", default=None)
     p_pl.add_argument("--ctx", type=int, default=8192)
     p_pl.add_argument("--lora", default=None)
     p_pl.add_argument("--vision", action="store_true")
     p_pl.add_argument("--speed", default="balanced", choices=("balanced", "fast", "max"))
-    p_pl.add_argument("--engine", default="auto", choices=("auto", "llama.cpp", "xolotl", "rustingstrata"))
-    p_pl.add_argument("--peers", default=None, help="Comma-separated LAN/Tailscale RPC peers (host:port,...)")
-    p_pl.add_argument("--model-dir", default=None, help="Target storage directory to check filesystem/space")
+    p_pl.add_argument("--engine", default="auto", choices=("auto", "llama.cpp", "ik_llama.cpp", "xolotl", "rustingstrata"))
+    p_pl.add_argument("--peers", default=None)
+    p_pl.add_argument("--model-dir", default=None)
     p_pl.add_argument("--profile", default=None)
     p_pl.add_argument("--wake-gpu", action="store_true")
     p_pl.add_argument("--bench", action="store_true")
@@ -446,50 +472,57 @@ def main():
 
     p_sv = sub.add_parser("serve", help="Launch OpenAI-compatible local server using optimal hardware split plan")
     p_sv.add_argument("target")
+    p_sv.add_argument("--quant", default=None)
     p_sv.add_argument("--ctx", type=int, default=8192)
     p_sv.add_argument("--lora", default=None)
     p_sv.add_argument("--vision", action="store_true")
     p_sv.add_argument("--speed", default="balanced", choices=("balanced", "fast", "max"))
-    p_sv.add_argument("--engine", default="auto", choices=("auto", "llama.cpp", "xolotl", "rustingstrata"))
+    p_sv.add_argument("--engine", default="auto", choices=("auto", "llama.cpp", "ik_llama.cpp", "xolotl", "rustingstrata"))
     p_sv.add_argument("--peers", default=None)
     p_sv.add_argument("--profile", default=None)
     p_sv.add_argument("--host", default="127.0.0.1")
     p_sv.add_argument("--port", type=int, default=8080)
+    p_sv.add_argument("--emit-systemd-rtd3", action="store_true", help="Print systemd-socket-proxyd user units for 0 W RTD3 D3cold idle exit")
     p_sv.add_argument("--dry-run", action="store_true")
 
     p_bn = sub.add_parser("bench", help="Run native C RAM/SIMD/NVMe roofline microbenchmark")
     p_bn.add_argument("--disk-dir", default=None)
+    p_bn.add_argument("--read-file", default=None)
     p_bn.add_argument("--wake-gpu", action="store_true")
     p_bn.add_argument("--json", action="store_true")
 
-    p_be = sub.add_parser("build-engine", help="Compile llama.cpp, xolotl, or rustingstrata with profile-tuned flags")
-    p_be.add_argument("engine", choices=("llama.cpp", "xolotl", "rustingstrata"))
+    p_be = sub.add_parser("build-engine", help="Compile llama.cpp, ik_llama.cpp, xolotl, or rustingstrata with profile-tuned flags")
+    p_be.add_argument("engine", choices=("llama.cpp", "ik_llama.cpp", "xolotl", "rustingstrata"))
     p_be.add_argument("--dir", default=None)
     p_be.add_argument("--profile", default=None)
+    p_be.add_argument("--portable", action="store_true", help="Build portable multi-variant binary (GGML_BACKEND_DL + CPU_ALL_VARIANTS)")
     p_be.add_argument("--dry-run", action="store_true")
     p_be.add_argument("--json", action="store_true")
 
-    p_ob = sub.add_parser("offload-bundle", help="Emit portable JSON hardware+model bundle for another AI to tune")
+    p_ob = sub.add_parser("offload-bundle", help="Emit redacted portable JSON hardware+model bundle for another AI to tune")
     p_ob.add_argument("--models", nargs="*", default=[])
     p_ob.add_argument("--bench", action="store_true")
     p_ob.add_argument("--wake-gpu", action="store_true")
     p_ob.add_argument("--disk-dir", default=None)
+    p_ob.add_argument("--read-file", default=None)
+    p_ob.add_argument("--include-paths", action="store_true", help="Include unredacted local mount paths and peer IPs")
     p_ob.add_argument("--profile", default=None)
     p_ob.add_argument("--out", default=None)
 
     p_dt = sub.add_parser("delegate-tune", help="Delegate hardware profile tuning to an AI agent (local or remote SSH host)")
-    p_dt.add_argument("--provider", default=None, help="obuntu-ai provider (e.g. claude-sub, codex-sub, gemini-sub, openrouter)")
+    p_dt.add_argument("--provider", default=None)
     p_dt.add_argument("--model", default=None)
-    p_dt.add_argument("--host", default=None, help="Optional remote SSH host (user@host) to probe and tune")
+    p_dt.add_argument("--host", default=None)
     p_dt.add_argument("--models", nargs="*", default=[])
     p_dt.add_argument("--disk-dir", default=None)
     p_dt.add_argument("--profile", default=None)
-    p_dt.add_argument("--apply", action="store_true", help="Validate & save the AI-generated profile automatically")
+    p_dt.add_argument("--apply", action="store_true")
 
-    p_rw = sub.add_parser("rpc-worker", help="Run a LAN/Tailscale RPC worker so another Obuntu machine can offload layers here")
-    p_rw.add_argument("--host", default="0.0.0.0")
+    p_rw = sub.add_parser("rpc-worker", help="Run a Tailscale/loopback RPC worker (with local tensor cache) for layer offload")
+    p_rw.add_argument("--host", default=None, help="Bind IP (defaults to Tailscale IPv4 if present, else 127.0.0.1)")
     p_rw.add_argument("--port", type=int, default=50052)
     p_rw.add_argument("--mem-mb", type=int, default=0)
+    p_rw.add_argument("--no-cache", dest="cache", action="store_false", default=True)
     p_rw.add_argument("--dry-run", action="store_true")
 
     p_st = sub.add_parser("self-test", help="Run offline self-test of profiles, GGUF parser, 4-tier splitter & native C++ headers")

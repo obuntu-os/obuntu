@@ -38,13 +38,16 @@ Use this skill whenever tuning local LLM performance on an Obuntu machine (this 
    obuntu-llm plan AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF --quant IQ1_M --speed fast --json
    ```
 3. **Check critical bottlenecks**:
-   - **Never stream MoE/Engram models off `exfat` or `ntfs`** (Linux exFAT serializes parallel reads — ~5x slower). Prefer unencrypted `ext4`/`xfs` on internal NVMe.
-   - On tight VRAM (<= 8 GiB, e.g. RTX 2000 Ada), keep `offload_token_embd_when_tight = true` and `disable_vision_when_tight = true` so the dense backbone stays 100% in VRAM.
-   - On hybrid P/E CPUs (e.g. Intel 13th/14th Gen HX), pin threads via `taskset` to physical cores and avoid HT oversubscription on low-bit CPU GEMVs.
-   - If `CONFIG_PCI_P2PDMA=y` + Resizable BAR (`bar1_mib >= vram_total_mib`) are present on Linux with an NVIDIA Ada/Blackwell/Ampere GPU + NVMe, test `Xolotl Direct` NVMe->VRAM P2P DMA.
+   - **Never stream MoE/Engram models off `exfat` or `ntfs`** (Linux exFAT serializes parallel reads — ~5x slower). Prefer unencrypted **XFS** or **ext4** on a CPU-attached NVMe (e.g. `nvme0n1` on Dell Precision 7680). On LUKS drives, enable `cryptsetup refresh --perf-no_read_workqueue --perf-no_write_workqueue --persistent`.
+   - **Prefer `ik_llama.cpp`** for `vram-ram-moe` / AVX2 hosts (fused MoE, row-interleaved `_R4` IQ1/IQ2 kernels, large `-b 2048 -ub 2048` hybrid prefill, `--mlock` with `--no-mmap`).
+   - **Asymmetric KV cache** (`-ctk q8_0 -ctv q4_0` with `-fa on`) beats symmetric `q4_0` on tight VRAM.
+   - **Speculative decoding** helps `full-vram` and dense models, NOT CPU/SSD MoE (verifying K drafts touches ~K*k experts).
+   - **RTD3 D3cold 0 W idle**: use `obuntu-llm serve <model> --emit-systemd-rtd3` (`systemd-socket-proxyd --exit-idle-time=300s`) so an idle server releases its CUDA context.
+   - **P2PDMA caveat**: client Intel host bridges (like Raptor Lake `0xa729`) are not on Linux's `pci_p2pdma` whitelist; default P2P OFF and rely on batched `io_uring` + `O_DIRECT` into hugepage pinned RAM (`cudaHostRegister`).
    - Avoid applying rank-1 uncensored LoRAs directly on top of 1-bit `IQ1_M` (MMLU drops sharply); prefer pre-baked uncensored weights or `IQ2_XXS`/`Q2_K` + LoRA.
 4. **Compile the optimal engine for this machine**:
    ```bash
+   obuntu-llm build-engine ik_llama.cpp --dry-run
    obuntu-llm build-engine llama.cpp --dry-run
    obuntu-llm build-engine xolotl --dry-run
    ```
@@ -55,5 +58,5 @@ Use this skill whenever tuning local LLM performance on an Obuntu machine (this 
    obuntu-llm delegate-tune --host user@other-box --apply
    ```
 6. **Multi-machine LAN/Tailscale RPC offloading**:
-   - On the helper machine: `obuntu-llm rpc-worker --host 0.0.0.0 --port 50052`
-   - On the client laptop: `obuntu-llm serve model.gguf --peers <tailscale-ip>:50052`
+   - Prefer request-level routing to a bigger OpenAI-compat endpoint when a model fits on that machine.
+   - For layer-splitting across machines: on the helper run `obuntu-llm rpc-worker` (defaults to Tailscale IPv4 + `-c` local tensor cache, never unauthenticated `0.0.0.0`); on the client run `obuntu-llm serve model.gguf --peers <tailscale-ip>:50052`.

@@ -1,13 +1,14 @@
 # Obuntu LLM Hardware Profile — Dell Precision 7680 (Fine-Tuned)
-# Matched automatically when DMI product_name contains "Precision 7680"
-# (13th Gen Intel Core i7-13850HX + NVIDIA RTX 2000 Ada 8 GB + 62 GiB DDR5 + Dual PCIe 4.0 NVMe)
+# Matched automatically when DMI product_name contains "Precision 7680".
+# Hardware-volatile fields (RAM size, CPU masks, free VRAM) are derived live on every probe
+# so BIOS HT/E-core toggles or RAM upgrades never go stale; this profile stores verified
+# architecture tuning knobs and ratios for the Dell Precision 7680 platform.
 #
 # User/AI overrides belong in ~/.config/obuntu/llm-profiles/dell-precision-7680.toml
-# Never hand-edit system files directly unless building an Obuntu image.
 
 schema_version = 1
 profile_id = "dell-precision-7680"
-description = "Fine-tuned profile for Dell Precision 7680 (i7-13850HX 8P+12E AVX-VNNI, RTX 2000 Ada 8 GiB ReBAR, 62 GiB DDR5, Dual Gen4 NVMe)"
+description = "Fine-tuned profile for Dell Precision 7680 (Raptor Lake HX AVX-VNNI, RTX Ada sm_89 ReBAR, DDR5, Dual Gen4 NVMe)"
 source = "hand-tuned"
 
 [match]
@@ -17,85 +18,103 @@ gpu_name_contains = ["RTX 2000 Ada", "RTX 3500 Ada", "RTX 4000 Ada", "RTX 5000 A
 
 [cpu]
 arch = "x86_64"
+# Derived live via /sys/devices/cpu_core/cpus & cpu_atom/cpus (0 = auto)
 hybrid_pe = true
-p_cores = 8
-e_cores = 12
-p_core_cpus = "0,2,4,6,8,10,12,14"
-physical_cpus = "0,2,4,6,8,10,12,14,16-27"
+p_cores = 0
+e_cores = 0
+p_core_cpus = ""
+physical_cpus = ""
 pe_work_ratio = 2.0
-# Decode: 1 thread per physical core on P-cores (8) for pure VRAM+RAM tight loops,
-# or 16 physical (8 P + 8 E) for large CPU-resident MoE GEMVs without HT contention.
-decode_threads = 16
+# Measured on Dell Precision 7680 i7-13850HX: 8 pinned P-cores hit 70.4 GB/s DDR5 + 1.19 TOPS AVX-VNNI
+# vs 53.7 GB/s when mixing E-cores + HT! Pin decode strictly to the 8 physical P-cores.
+decode_threads = 8
 decode_pcore_only_threads = 8
 prefill_threads = 20
-simd = ["avx2", "avx_vnni", "fma", "f16c"]
+simd = []
 has_avx512 = false
 has_amx = false
-use_taskset = true
+use_cpu_mask = true
 
 [memory]
-ram_total_gib = 62.0
-ram_reserve_gib = 10.0
-measured_read_gbps = 60.35
-measured_pcore_read_gbps = 45.92
+# 0.0 = live MemTotal/MemAvailable (handles 32/64/128 GB RAM upgrades automatically)
+ram_total_gib = 0.0
+ram_reserve_gib = 8.0
+measured_read_gbps = 70.4
+measured_pcore_read_gbps = 70.4
 hugepages_preferred = true
 mlock_policy = "auto"
 
 [gpu]
 backend = "cuda"
-name = "NVIDIA RTX 2000 Ada Generation Laptop GPU"
+name = "auto"
 cuda_arch = "89"
-vram_total_mib = 8188
+vram_total_mib = 0
 vram_reserve_mib = 600
 rebar_enabled = true
-bar1_mib = 8192
+bar1_mib = 0
 pcie_gen = 4
 pcie_width = 8
-pcie_bw_gbps = 14.0
+pcie_bw_gbps = 13.0
 vram_bw_gbps = 256.0
-# Preserve Obuntu's 0 W RTD3 D3cold idle battery behavior on hybrid Optimus laptops
+# Preserve Obuntu's 0 W RTD3 D3cold idle battery behavior via systemd-socket-proxyd
 rtd3_d3cold_idle_sec = 300
 flash_attention = true
-# Tight-VRAM (<=8 GiB) optimization: keep 1-row token_embd lookup in RAM & skip vision tower when dense weights exceed 75% VRAM
-offload_token_embd_when_tight = true
 disable_vision_when_tight = true
 
 [storage]
 # Dual PCIe Gen4 x4 NVMe slots on Dell Precision 7680:
-#   - Any secondary unencrypted PCIe 4.0 NVMe formatted ext4/xfs is preferred for giant SSD-streaming models (~6 GB/s)
-#   - Avoid exFAT/NTFS (~5x slower due to serialized parallel reads) and note LUKS2 root adds AES-XTS overhead
+#   - nvme0n1 (00:1a.0) is CPU-attached Gen4 x4 (fastest — format XFS/ext4 for giant models, NEVER exFAT)
+#   - nvme1n1 (00:1b.4) sits behind PCH/DMI (LUKS root)
+# Note: Intel client host bridge 0xa729 is not on Linux's pci_p2pdma whitelist, so P2PDMA defaults OFF;
+# use batched io_uring + O_DIRECT into pinned hugepage buffers instead (or opt-in after selftest).
 preferred_models_dir = ""
 avoid_filesystems = ["exfat", "vfat", "fuseblk", "ntfs"]
 warn_on_luks = true
+luks_bw_factor = 0.85
 expected_nvme_read_gbps = 6.0
-dual_nvme_stripe_gbps = 10.5
+dual_nvme_stripe_gbps = 10.0
 io_uring = true
 o_direct = true
-p2pdma_candidate = true
-p2p_slots = 16
+p2pdma_candidate = false
+p2p_slots = 0
 
 [moe]
-# Universal MoE + sparse lookup (Engram / PLE) streaming policy
-expert_cache_ram_fraction = 0.88
+# Universal MoE + sparse lookup (Engram / PLE) policy
+preferred_moe_engine = "ik_llama.cpp"
+expert_cache_ram_fraction = 0.85
 engram_ram_cache_mb = 1536
 engram_o_direct = true
-# Static speed-mode expert caps (used by engines supporting --experts N, e.g. Xolotl/Strata)
-static_experts_balanced = 0
-static_experts_fast = -1
-# Cache-aware SSD-miss pruning (for patched engines supporting OBUNTU_MOE_MISS_TAU)
+hybrid_batch_size = 2048
+hybrid_ubatch_size = 2048
+# Cache-aware SSD-miss pruning (requires patched engine; bounded by max_dropped_mass)
 ssd_miss_prune_enabled = true
 ssd_miss_prune_min_experts = 4
 ssd_miss_prune_tau = 0.08
+ssd_miss_max_dropped_mass = 0.15
 lookahead_layers = 2
-prompt_lookup_spec = true
-kv_cache_default = "q8_0"
-kv_cache_tight = "q4_0"
+# Speculative decoding helps full-vram/dense, NOT CPU/SSD MoE (verifying K drafts touches ~K*k experts)
+prompt_lookup_spec_dense = true
+prompt_lookup_spec_moe = false
+# Asymmetric KV fallback: K is far more sensitive than V
+kv_cache_k_default = "q8_0"
+kv_cache_v_default = "q8_0"
+kv_cache_k_tight = "q8_0"
+kv_cache_v_tight = "q4_0"
 
 [build]
-# Compiler & CMake tuning flags for building engines directly on this laptop
 cflags = "-O3 -march=raptorlake -mavx2 -mavxvnni -mfma -mf16c"
 cmake_cuda_architectures = "89"
 llama_cpp_cmake_flags = [
+  "-DGGML_CUDA=ON",
+  "-DGGML_CUDA_FA_ALL_QUANTS=ON",
+  "-DGGML_AVX2=ON",
+  "-DGGML_AVX_VNNI=ON",
+  "-DGGML_FMA=ON",
+  "-DGGML_F16C=ON",
+  "-DGGML_NATIVE=ON",
+  "-DGGML_RPC=ON",
+]
+ik_llama_cpp_cmake_flags = [
   "-DGGML_CUDA=ON",
   "-DGGML_CUDA_FA_ALL_QUANTS=ON",
   "-DGGML_AVX2=ON",

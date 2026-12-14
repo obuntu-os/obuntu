@@ -19,6 +19,22 @@ install_action() {
       echo "Building profile-tuned llama.cpp (with RPC & hardware SIMD/GPU flags) via obuntu-llm..."
       obuntu-llm build-engine llama.cpp
       ;;
+    ik-llama-cpp)
+      echo "Building profile-tuned ik_llama.cpp (fast AVX2 hybrid MoE & _R4 IQ kernels) via obuntu-llm..."
+      obuntu-llm build-engine ik_llama.cpp
+      ;;
+    xolotl)
+      echo "Building profile-tuned Xolotl/Strata SSD-streaming MoE engine via obuntu-llm..."
+      obuntu-llm build-engine xolotl
+      ;;
+    rustingstrata)
+      echo "Building profile-tuned RustingStrata GGUF engine via obuntu-llm..."
+      obuntu-llm build-engine rustingstrata
+      ;;
+    llama-cpp)
+      echo "Building profile-tuned llama.cpp (with RPC & hardware SIMD/GPU flags) via obuntu-llm..."
+      obuntu-llm build-engine llama.cpp
+      ;;
     xolotl)
       echo "Building profile-tuned Xolotl/Strata SSD-streaming MoE engine via obuntu-llm..."
       obuntu-llm build-engine xolotl

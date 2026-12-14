@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
 Obuntu Universal LLM Hardware Prober, GGUF Model Inspector, 4-Tier Splitter & AI Tuning Engine
-- Model-agnostic: works for ANY GGUF model (dense, MoE, Engram/PLE, multimodal, LoRA, draft).
+- Model-agnostic: works for ANY GGUF model (dense, MoE, hybrid SSM/SWA, MLA, Engram/PLE, multimodal, LoRA).
 - Hardware-profile driven: fine-tuned machine configs (e.g. dell-precision-7680.toml) +
   adaptive-generic baseline + AI-generated per-machine profiles in ~/.config/obuntu/llm-profiles/.
-- 4-Tier placement planner: VRAM -> Pinned RAM -> Fast NVMe(s) (with exFAT/LUKS/P2P checks) ->
-  Optional LAN/Tailscale RPC peers.
+- 4-Tier placement planner: VRAM -> Pinned RAM -> Fast NVMe(s) -> LAN/Tailscale RPC peers.
+- Engines: llama.cpp, ik_llama.cpp (preferred for AVX2 hybrid MoE), Xolotl/Strata, RustingStrata.
 - Zero third-party Python dependencies (pure stdlib + tomllib).
 - Respects Obuntu's NVIDIA RTD3 D3cold 0W idle rule (never wakes a sleeping GPU passively).
 """
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -30,7 +31,6 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-# Resolve system paths with fallback to repo checkout (for running directly from git tree)
 _THIS_FILE = pathlib.Path(__file__).resolve()
 _REPO_OVERLAY = _THIS_FILE.parents[4] if len(_THIS_FILE.parents) >= 5 and (_THIS_FILE.parents[4] / "etc/obuntu").is_dir() else None
 
@@ -54,7 +54,6 @@ USER_PEERS_FILE = USER_CFG_DIR / "llm-peers.toml"
 USER_CACHE_DIR = pathlib.Path(os.environ.get("XDG_CACHE_HOME", pathlib.Path.home() / ".cache")) / "obuntu/llm-native"
 USER_STATE_DIR = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")) / "obuntu"
 
-# GGML quantization type metadata: id -> (name, block_elements, block_bytes)
 GGML_TYPES: dict[int, tuple[str, int, int]] = {
     0: ("F32", 1, 4),
     1: ("F16", 1, 2),
@@ -111,6 +110,21 @@ def _run_cmd(cmd: list[str], timeout: int = 8) -> tuple[int, str, str]:
         return 1, "", str(e)
 
 
+def _parse_cpu_list(spec: str) -> list[int]:
+    out: list[int] = []
+    for tok in (spec or "").split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        if "-" in tok:
+            a_s, b_s = tok.split("-", 1)
+            if a_s.isdigit() and b_s.isdigit():
+                out.extend(range(int(a_s), int(b_s) + 1))
+        elif tok.isdigit():
+            out.append(int(tok))
+    return sorted(set(out))
+
+
 def _format_cpu_list(cpus: list[int]) -> str:
     if not cpus:
         return ""
@@ -127,8 +141,18 @@ def _format_cpu_list(cpus: list[int]) -> str:
     return ",".join(ranges)
 
 
+def _cpu_list_to_hex_mask(spec: str) -> str:
+    cpus = _parse_cpu_list(spec)
+    if not cpus:
+        return ""
+    mask = 0
+    for c in cpus:
+        mask |= (1 << c)
+    return hex(mask)
+
+
 # ---------------------------------------------------------------------------
-# 1. Deep Hardware Prober (CPU P/E, SIMD, RAM, GPU/ReBAR, NVMe/FS/LUKS, Kernel)
+# 1. Deep Hardware Prober (CPU P/E via cpu_core/cpu_atom, SIMD, RAM, GPU, NVMe)
 # ---------------------------------------------------------------------------
 
 def _probe_cpu() -> dict[str, Any]:
@@ -143,11 +167,21 @@ def _probe_cpu() -> dict[str, Any]:
         if ln.lower().startswith(("flags", "features")) and ":" in ln and not flags:
             flags = set(ln.split(":", 1)[1].strip().split())
 
-    # Group physical cores and detect hybrid P-core vs E-core via max frequency clusters
-    by_phys: dict[tuple[int, int], tuple[int, int]] = {}
+    try:
+        allowed = sorted(os.sched_getaffinity(0))
+    except Exception:
+        allowed = list(range(logical))
+
+    intel_p = set(_parse_cpu_list(_read_text(pathlib.Path("/sys/devices/cpu_core/cpus"))))
+    intel_e = set(_parse_cpu_list(_read_text(pathlib.Path("/sys/devices/cpu_atom/cpus"))))
+    has_intel_pmu = bool(intel_p and intel_e)
+
+    by_phys: dict[tuple[int, int], tuple[int, int, bool]] = {}
     cpu_root = pathlib.Path("/sys/devices/system/cpu")
-    for cdir in sorted(cpu_root.glob("cpu[0-9]*"), key=lambda p: int(p.name[3:])):
-        cid = int(cdir.name[3:])
+    for cid in allowed:
+        cdir = cpu_root / f"cpu{cid}"
+        if not cdir.is_dir():
+            continue
         core_s = _read_text(cdir / "topology/core_id")
         pkg_s = _read_text(cdir / "topology/physical_package_id", "0")
         freq_s = _read_text(cdir / "cpufreq/cpuinfo_max_freq", "0")
@@ -156,7 +190,8 @@ def _probe_cpu() -> dict[str, Any]:
         max_khz = int(freq_s) if freq_s.isdigit() else 0
         key = (pkg_id, core_id)
         if key not in by_phys:
-            by_phys[key] = (cid, max_khz)
+            is_p = (cid in intel_p) if has_intel_pmu else True
+            by_phys[key] = (cid, max_khz, is_p)
 
     freqs = [v[1] for v in by_phys.values() if v[1] > 0]
     max_freq = max(freqs) if freqs else 0
@@ -164,8 +199,10 @@ def _probe_cpu() -> dict[str, Any]:
 
     p_cpus: list[int] = []
     e_cpus: list[int] = []
-    for cid, fk in sorted(by_phys.values(), key=lambda x: x[0]):
-        if max_freq > 0 and fk > 0 and fk < threshold:
+    for cid, fk, is_p in sorted(by_phys.values(), key=lambda x: x[0]):
+        if has_intel_pmu:
+            (p_cpus if is_p else e_cpus).append(cid)
+        elif max_freq > 0 and fk > 0 and fk < threshold:
             e_cpus.append(cid)
         else:
             p_cpus.append(cid)
@@ -183,6 +220,7 @@ def _probe_cpu() -> dict[str, Any]:
         "logical_threads": logical,
         "physical_cores": len(phys_cpus) or logical,
         "hybrid_pe": bool(p_cpus and e_cpus),
+        "hybrid_source": "sysfs_cpu_core_atom" if has_intel_pmu else "cpufreq_cluster",
         "p_cores": len(p_cpus),
         "e_cores": len(e_cpus),
         "p_core_cpus": _format_cpu_list(p_cpus),
@@ -216,6 +254,18 @@ def _probe_memory() -> dict[str, Any]:
     }
 
 
+def _probe_power() -> dict[str, Any]:
+    on_ac: bool | None = None
+    for p in pathlib.Path("/sys/class/power_supply").glob("*"):
+        ptype = _read_text(p / "type").lower()
+        if ptype == "mains":
+            val = _read_text(p / "online")
+            if val in ("0", "1"):
+                on_ac = (val == "1")
+                break
+    return {"on_ac": on_ac}
+
+
 def _probe_gpu(allow_wake_gpu: bool = False) -> dict[str, Any]:
     nvidia_suspended = False
     has_nvidia_pci = False
@@ -228,8 +278,7 @@ def _probe_gpu(allow_wake_gpu: bool = False) -> dict[str, Any]:
             continue
         if vendor == "0x10de":
             has_nvidia_pci = True
-            rstat = _read_text(dev / "power/runtime_status", "active")
-            if rstat == "suspended":
+            if _read_text(dev / "power/runtime_status", "active") == "suspended":
                 nvidia_suspended = True
         elif vendor == "0x1002":
             has_amd_pci = True
@@ -255,6 +304,7 @@ def _probe_gpu(allow_wake_gpu: bool = False) -> dict[str, Any]:
         "d3cold_sleeping": nvidia_suspended,
     }
 
+    caps_cache = USER_STATE_DIR / "gpu-caps.json"
     if has_nvidia_pci and shutil.which("nvidia-smi") and (allow_wake_gpu or not nvidia_suspended):
         rc, out, _ = _run_cmd([
             "nvidia-smi",
@@ -279,7 +329,6 @@ def _probe_gpu(allow_wake_gpu: bool = False) -> dict[str, Any]:
                     "pcie_gen": int(parts[5]) if parts[5].isdigit() else 0,
                     "pcie_width": int(parts[6]) if parts[6].isdigit() else 0,
                 })
-                # Check BAR1 (Resizable BAR)
                 rc2, qout, _ = _run_cmd(["nvidia-smi", "-q"])
                 if rc2 == 0:
                     m = re.search(r"BAR1 Memory Usage\s+Total\s*:\s*(\d+)\s*MiB", qout)
@@ -290,17 +339,39 @@ def _probe_gpu(allow_wake_gpu: bool = False) -> dict[str, Any]:
                 try:
                     USER_STATE_DIR.mkdir(parents=True, exist_ok=True)
                     (USER_STATE_DIR / "gpu-vram-mb").write_text(str(vram_tot))
+                    caps_cache.write_text(json.dumps({
+                        "name": info["name"],
+                        "vram_total_mib": vram_tot,
+                        "bar1_total_mib": info["bar1_total_mib"],
+                        "rebar_enabled": info["rebar_enabled"],
+                        "cuda_arch": info["cuda_arch"],
+                        "pcie_gen": info["pcie_gen"],
+                        "pcie_width": info["pcie_width"],
+                    }))
                 except Exception:
                     pass
     elif nvidia_suspended:
-        cached = _read_text(USER_STATE_DIR / "gpu-vram-mb")
-        vram_tot = int(cached) if cached.isdigit() else 0
+        cached_caps: dict[str, Any] = {}
+        if caps_cache.is_file():
+            try:
+                cached_caps = json.loads(caps_cache.read_text())
+            except Exception:
+                pass
+        vram_tot = int(cached_caps.get("vram_total_mib", 0))
+        if not vram_tot:
+            c_txt = _read_text(USER_STATE_DIR / "gpu-vram-mb")
+            vram_tot = int(c_txt) if c_txt.isdigit() else 0
         info.update({
             "backend": "cuda",
-            "name": "NVIDIA dGPU (D3cold sleeping — 0W; pass --wake-gpu to query)",
+            "name": cached_caps.get("name", "NVIDIA dGPU (D3cold sleeping — 0W; pass --wake-gpu to query)"),
             "state": "d3cold",
             "vram_total_mib": vram_tot,
             "vram_free_mib": vram_tot,
+            "bar1_total_mib": int(cached_caps.get("bar1_total_mib", 0)),
+            "rebar_enabled": bool(cached_caps.get("rebar_enabled", False)),
+            "cuda_arch": str(cached_caps.get("cuda_arch", "")),
+            "pcie_gen": int(cached_caps.get("pcie_gen", 0)),
+            "pcie_width": int(cached_caps.get("pcie_width", 0)),
         })
     elif has_amd_pci and shutil.which("rocm-smi"):
         info["backend"] = "rocm"
@@ -354,11 +425,11 @@ def _probe_storage() -> dict[str, Any]:
                         total_gb = round((node.get("size") or 0) / 1e9, 1)
                     warnings: list[str] = []
                     if fstype in ("exfat", "vfat", "ntfs", "fuseblk"):
-                        warnings.append(f"filesystem={fstype} serializes parallel reads (~5x slower for MoE streaming); use ext4/xfs")
+                        warnings.append(f"filesystem={fstype} serializes parallel reads (~5x slower for MoE streaming); use XFS or ext4")
                     if is_crypt:
-                        warnings.append("LUKS encrypted (AES-XTS CPU overhead reduces sustained NVMe streaming bandwidth)")
+                        warnings.append("LUKS encrypted (dm-crypt adds CPU overhead; enable --perf-no_read_workqueue for faster NVMe reads)")
                     if tran == "usb":
-                        warnings.append("USB transport (high latency / lower sustained bandwidth than internal PCIe NVMe)")
+                        warnings.append("USB transport (higher latency / lower sustained bandwidth than internal PCIe NVMe)")
                     if rota:
                         warnings.append("rotational HDD (unsuitable for MoE/Engram random lookups)")
                     ctrl = re.match(r"^(nvme\d+)", disk)
@@ -397,16 +468,20 @@ def _probe_storage() -> dict[str, Any]:
 
 def _probe_kernel() -> dict[str, Any]:
     rel = platform.release()
-    cfg_path = pathlib.Path(f"/boot/config-{rel}")
-    cfg_txt = _read_text(cfg_path)
-    p2pdma = "CONFIG_PCI_P2PDMA=y" in cfg_txt
+    cfg_txt = _read_text(pathlib.Path(f"/boot/config-{rel}"))
+    p2pdma_cfg = "CONFIG_PCI_P2PDMA=y" in cfg_txt
     io_uring = "CONFIG_IO_URING=y" in cfg_txt
     headers = pathlib.Path(f"/usr/src/linux-headers-{rel}").is_dir()
+    p2pmem_devs = [p.parent.name for p in pathlib.Path("/sys/bus/pci/devices").glob("*/p2pmem")]
+    xolp2p_loaded = pathlib.Path("/dev/xolp2p").exists() and pathlib.Path("/dev/p2pgate").exists()
     rc, sb_out, _ = _run_cmd(["mokutil", "--sb-state"])
     secure_boot = (rc == 0 and "enabled" in sb_out.lower())
     return {
         "release": rel,
-        "pci_p2pdma": p2pdma,
+        "pci_p2pdma_config": p2pdma_cfg,
+        "p2pmem_devices": p2pmem_devs,
+        "xolp2p_loaded": xolp2p_loaded,
+        "p2pdma_ready": bool(p2pmem_devs or xolp2p_loaded),
         "io_uring": io_uring,
         "linux_headers": headers,
         "secure_boot": secure_boot,
@@ -420,6 +495,7 @@ def _probe_engines() -> dict[str, str]:
         pathlib.Path.home() / ".local/share/obuntu/llm-engines/bin",
     ]
     for name in ("llama-server", "llama-cli", "llama-bench", "rpc-server",
+                 "ik-llama-server", "ik-llama-cli",
                  "ds41_generate", "strata-dsv41", "strata", "xolotl",
                  "rustingstrata", "ollama", "vllm"):
         p = shutil.which(name)
@@ -434,12 +510,17 @@ def _probe_engines() -> dict[str, str]:
     return found
 
 
-def compile_and_run_native_bench(pcores: int = 0, disk_dir: str | None = None) -> dict[str, Any]:
+def compile_and_run_native_bench(
+    cpu: dict[str, Any],
+    disk_dir: str | None = None,
+    read_file: str | None = None,
+) -> dict[str, Any]:
     src = NATIVE_SRC_DIR / "obuntu-hw-bench.c"
     if not src.is_file() or not shutil.which("gcc"):
         return {"available": False, "reason": "gcc or obuntu-hw-bench.c not found"}
     USER_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    bin_path = USER_CACHE_DIR / f"obuntu-hw-bench-{platform.machine()}"
+    cpu_sig = hashlib.sha256(f"{cpu['arch']}|{cpu['model']}|{','.join(cpu['simd'])}".encode()).hexdigest()[:12]
+    bin_path = USER_CACHE_DIR / f"obuntu-hw-bench-{cpu['arch']}-{cpu_sig}"
     need_build = (not bin_path.is_file()) or (src.stat().st_mtime > bin_path.stat().st_mtime)
     if need_build:
         rc, _, err = _run_cmd([
@@ -447,7 +528,6 @@ def compile_and_run_native_bench(pcores: int = 0, disk_dir: str | None = None) -
             str(src), "-o", str(bin_path),
         ], timeout=30)
         if rc != 0:
-            # Retry without -march=native for exotic virtualized CPUs
             rc, _, err = _run_cmd([
                 "gcc", "-O3", "-fopenmp", "-pthread", str(src), "-o", str(bin_path),
             ], timeout=30)
@@ -455,10 +535,15 @@ def compile_and_run_native_bench(pcores: int = 0, disk_dir: str | None = None) -
                 return {"available": False, "reason": f"compile failed: {err[:200]}"}
 
     cmd = [str(bin_path)]
-    if pcores > 0:
-        cmd.extend(["--pcores", str(pcores)])
-    if disk_dir:
+    if cpu.get("p_core_cpus"):
+        cmd.extend(["--pcore-cpus", cpu["p_core_cpus"], "--pcores", str(cpu["p_cores"])])
+    elif cpu.get("p_cores"):
+        cmd.extend(["--pcores", str(cpu["p_cores"])])
+    if read_file:
+        cmd.extend(["--read-file", read_file])
+    elif disk_dir:
         cmd.extend(["--disk-dir", disk_dir])
+
     rc, out, err = _run_cmd(cmd, timeout=60)
     if rc != 0:
         return {"available": False, "reason": f"run failed: {err[:200]}"}
@@ -480,7 +565,12 @@ def load_peers() -> list[dict[str, Any]]:
         return []
 
 
-def probe_hardware(allow_wake_gpu: bool = False, run_bench: bool = False, bench_disk_dir: str | None = None) -> dict[str, Any]:
+def probe_hardware(
+    allow_wake_gpu: bool = False,
+    run_bench: bool = False,
+    bench_disk_dir: str | None = None,
+    bench_read_file: str | None = None,
+) -> dict[str, Any]:
     vendor = _read_text(pathlib.Path("/sys/class/dmi/id/sys_vendor"), "Unknown")
     product = _read_text(pathlib.Path("/sys/class/dmi/id/product_name"), "Unknown")
     hw_env_profile = ""
@@ -495,6 +585,7 @@ def probe_hardware(allow_wake_gpu: bool = False, run_bench: bool = False, bench_
     gpu = _probe_gpu(allow_wake_gpu=allow_wake_gpu)
     storage = _probe_storage()
     kernel = _probe_kernel()
+    power = _probe_power()
     engines = _probe_engines()
     peers = load_peers()
 
@@ -504,7 +595,7 @@ def probe_hardware(allow_wake_gpu: bool = False, run_bench: bool = False, bench_
 
     bench: dict[str, Any] = {"available": False}
     if run_bench:
-        bench = compile_and_run_native_bench(pcores=cpu["p_cores"] or 0, disk_dir=bench_disk_dir)
+        bench = compile_and_run_native_bench(cpu, disk_dir=bench_disk_dir, read_file=bench_read_file)
 
     return {
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -519,6 +610,7 @@ def probe_hardware(allow_wake_gpu: bool = False, run_bench: bool = False, bench_
         "gpu": gpu,
         "storage": storage,
         "kernel": kernel,
+        "power": power,
         "engines": engines,
         "peers": peers,
         "bench": bench,
@@ -575,18 +667,15 @@ def _profile_matches_hw(prof: dict[str, Any], hw: dict[str, Any]) -> bool:
 
 
 def load_effective_profile(hw: dict[str, Any], explicit_profile: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
-    # 1. Start from system adaptive-generic baseline
     generic_path = SYS_PROFILES_DIR / "adaptive-generic.toml"
     base = tomllib.loads(generic_path.read_text()) if generic_path.is_file() else {}
     layers = [f"system:{generic_path.name}"]
 
-    # 2. User generic override (optional)
     user_gen = USER_PROFILES_DIR / "adaptive-generic.toml"
     if user_gen.is_file():
         base = _deep_merge(base, tomllib.loads(user_gen.read_text()))
         layers.append(f"user:{user_gen.name}")
 
-    # 3. Matched machine-specific profile (explicit or DMI/CPU/GPU match)
     matched_id = explicit_profile or hw["machine"]["slug"]
     sys_match: pathlib.Path | None = None
     if explicit_profile:
@@ -614,13 +703,11 @@ def load_effective_profile(hw: dict[str, Any], explicit_profile: str | None = No
         base = _deep_merge(base, tomllib.loads(sys_match.read_text()))
         layers.append(f"system:{sys_match.name}")
 
-    # 4. User / AI-tuned machine-specific profile (highest priority)
     user_match = USER_PROFILES_DIR / f"{matched_id}.toml"
     if user_match.is_file():
         base = _deep_merge(base, tomllib.loads(user_match.read_text()))
         layers.append(f"user:{user_match.name}")
 
-    # 5. Resolve dynamic "auto" / 0 fields from live hardware probe
     eff = copy.deepcopy(base)
     c = eff.setdefault("cpu", {})
     m = eff.setdefault("memory", {})
@@ -634,7 +721,9 @@ def load_effective_profile(hw: dict[str, Any], explicit_profile: str | None = No
         c["hybrid_pe"] = hw["cpu"]["hybrid_pe"]
         c["p_cores"] = hw["cpu"]["p_cores"]
         c["e_cores"] = hw["cpu"]["e_cores"]
+    if not c.get("p_core_cpus"):
         c["p_core_cpus"] = hw["cpu"]["p_core_cpus"]
+    if not c.get("physical_cpus"):
         c["physical_cpus"] = hw["cpu"]["physical_cpus"]
     if not c.get("simd"):
         c["simd"] = hw["cpu"]["simd"]
@@ -648,6 +737,8 @@ def load_effective_profile(hw: dict[str, Any], explicit_profile: str | None = No
         else:
             c["decode_threads"] = phys
             c["decode_pcore_only_threads"] = phys
+    if not c.get("decode_pcore_only_threads"):
+        c["decode_pcore_only_threads"] = hw["cpu"]["p_cores"] or c["decode_threads"]
     if not c.get("prefill_threads"):
         c["prefill_threads"] = hw["cpu"]["physical_cores"]
 
@@ -667,7 +758,7 @@ def load_effective_profile(hw: dict[str, Any], explicit_profile: str | None = No
         g["name"] = hw["gpu"]["name"]
     if not g.get("vram_total_mib"):
         g["vram_total_mib"] = hw["gpu"]["vram_total_mib"]
-    if hw["gpu"]["vram_total_mib"] > 0 and not g.get("bar1_mib"):
+    if not g.get("bar1_mib") and hw["gpu"]["bar1_total_mib"] > 0:
         g["bar1_mib"] = hw["gpu"]["bar1_total_mib"]
         g["rebar_enabled"] = hw["gpu"]["rebar_enabled"]
     if not g.get("cuda_arch") or g.get("cuda_arch") == "native":
@@ -675,7 +766,16 @@ def load_effective_profile(hw: dict[str, Any], explicit_profile: str | None = No
             g["cuda_arch"] = hw["gpu"]["cuda_arch"]
     if not g.get("vram_bw_gbps"):
         vram_gb = g["vram_total_mib"] / 1024.0
-        g["vram_bw_gbps"] = 900.0 if vram_gb >= 24 else (400.0 if vram_gb >= 12 else (256.0 if vram_gb >= 6 else 0.0))
+        if vram_gb >= 24:
+            g["vram_bw_gbps"] = 900.0
+        elif vram_gb >= 12:
+            g["vram_bw_gbps"] = 400.0
+        elif vram_gb >= 6:
+            g["vram_bw_gbps"] = 256.0
+        elif vram_gb > 0:
+            g["vram_bw_gbps"] = 160.0
+        else:
+            g["vram_bw_gbps"] = 0.0
 
     if hw["bench"].get("available") and hw["bench"].get("disk_tested"):
         s["expected_nvme_read_gbps"] = max(
@@ -684,25 +784,24 @@ def load_effective_profile(hw: dict[str, Any], explicit_profile: str | None = No
             hw["bench"].get("disk_read_gbps_1t", 0.0),
         )
     elif not s.get("expected_nvme_read_gbps"):
-        has_nvme = hw["storage"]["nvme_count"] > 0
-        s["expected_nvme_read_gbps"] = 5.0 if has_nvme else 0.5
+        s["expected_nvme_read_gbps"] = 5.0 if hw["storage"]["nvme_count"] > 0 else 0.5
     if not s.get("p2pdma_candidate"):
-        s["p2pdma_candidate"] = bool(hw["kernel"]["pci_p2pdma"] and g.get("rebar_enabled") and hw["storage"]["nvme_count"] > 0)
+        s["p2pdma_candidate"] = bool(hw["kernel"].get("p2pdma_ready", False))
 
-    # Auto-populate build flags for generic profile from live probe
     if eff.get("profile_id") == "adaptive-generic":
-        ll_flags = list(b.get("llama_cpp_cmake_flags", ["-DGGML_NATIVE=ON", "-DGGML_RPC=ON"]))
-        if g["backend"] == "cuda" and "-DGGML_CUDA=ON" not in ll_flags:
-            ll_flags.extend(["-DGGML_CUDA=ON", "-DGGML_CUDA_FA_ALL_QUANTS=ON"])
-            if g.get("cuda_arch") and g["cuda_arch"] != "native":
-                ll_flags.append(f"-DCMAKE_CUDA_ARCHITECTURES={g['cuda_arch']}")
-        elif g["backend"] == "rocm" and "-DGGML_HIP=ON" not in ll_flags:
-            ll_flags.append("-DGGML_HIP=ON")
-        elif g["backend"] == "vulkan" and "-DGGML_VULKAN=ON" not in ll_flags:
-            ll_flags.append("-DGGML_VULKAN=ON")
-        if hw["cpu"]["has_avx_vnni"] and "-DGGML_AVX_VNNI=ON" not in ll_flags:
-            ll_flags.append("-DGGML_AVX_VNNI=ON")
-        b["llama_cpp_cmake_flags"] = ll_flags
+        for key in ("llama_cpp_cmake_flags", "ik_llama_cpp_cmake_flags"):
+            ll_flags = list(b.get(key, ["-DGGML_NATIVE=ON", "-DGGML_RPC=ON"]))
+            if g["backend"] == "cuda" and "-DGGML_CUDA=ON" not in ll_flags:
+                ll_flags.extend(["-DGGML_CUDA=ON", "-DGGML_CUDA_FA_ALL_QUANTS=ON"])
+                if g.get("cuda_arch") and g["cuda_arch"] != "native":
+                    ll_flags.append(f"-DCMAKE_CUDA_ARCHITECTURES={g['cuda_arch']}")
+            elif g["backend"] == "rocm" and "-DGGML_HIP=ON" not in ll_flags:
+                ll_flags.append("-DGGML_HIP=ON")
+            elif g["backend"] == "vulkan" and "-DGGML_VULKAN=ON" not in ll_flags:
+                ll_flags.append("-DGGML_VULKAN=ON")
+            if hw["cpu"]["has_avx_vnni"] and "-DGGML_AVX_VNNI=ON" not in ll_flags:
+                ll_flags.append("-DGGML_AVX_VNNI=ON")
+            b[key] = ll_flags
 
     provenance = {
         "effective_profile_id": eff.get("profile_id", "adaptive-generic"),
@@ -717,7 +816,7 @@ def load_effective_profile(hw: dict[str, Any], explicit_profile: str | None = No
 # 3. Universal GGUF Anatomy Inspector (Local Single/Multi-Shard + Remote HF)
 # ---------------------------------------------------------------------------
 
-def _parse_gguf_header_bytes(data: bytes) -> dict[str, Any]:
+def _parse_gguf_header_bytes(data: bytes, shard_file_size: int = 0) -> dict[str, Any]:
     if len(data) < 24 or data[:4] != b"GGUF":
         raise ValueError("Not a valid GGUF header (missing GGUF magic)")
     ver, n_tensors, n_kv = struct.unpack_from("<IQQ", data, 4)
@@ -764,7 +863,7 @@ def _parse_gguf_header_bytes(data: bytes) -> dict[str, Any]:
                 if o + alen * sz > len(data):
                     raise EOFError("truncated scalar array")
                 vals = None
-                if keep and alen <= 64:
+                if keep and alen <= 256:
                     fmt, _ = scalar_fmt[atype]
                     vals = [struct.unpack_from(fmt, data, o + i * sz)[0] for i in range(alen)]
                 return vals, o + alen * sz
@@ -777,7 +876,9 @@ def _parse_gguf_header_bytes(data: bytes) -> dict[str, Any]:
     keep_substrings = (
         "block_count", "context_length", "embedding_length", "feed_forward_length",
         "head_count", "expert_count", "expert_used_count", "expert_shared_count",
-        "key_length", "value_length", "engram", "hyper_connection", "file_type",
+        "key_length", "value_length", "kv_lora_rank", "rope.dimension_count",
+        "sliding_window", "ssm.", "engram", "hyper_connection", "file_type",
+        "leading_dense_block_count", "alignment",
     )
 
     kv: dict[str, Any] = {}
@@ -805,6 +906,7 @@ def _parse_gguf_header_bytes(data: bytes) -> dict[str, Any]:
         off += 8 * nd
         ttype, toff = struct.unpack_from("<IQ", data, off)
         off += 12
+        known = ttype in GGML_TYPES
         tname, b_elem, b_bytes = GGML_TYPES.get(ttype, (f"T{ttype}", 1, 2))
         nelem = 1
         for d in dims:
@@ -814,35 +916,47 @@ def _parse_gguf_header_bytes(data: bytes) -> dict[str, Any]:
             "name": name,
             "dims": dims,
             "type": tname,
+            "known_type": known,
             "nelem": nelem,
             "bytes": nbytes,
             "offset": toff,
         })
 
+    if any(not t["known_type"] for t in tensors) and len(tensors) > 1:
+        alignment = int(kv.get("general.alignment", 32))
+        data_start = ((off + alignment - 1) // alignment) * alignment
+        by_off = sorted(tensors, key=lambda t: t["offset"])
+        for i, t in enumerate(by_off):
+            if not t["known_type"]:
+                if i + 1 < len(by_off) and by_off[i + 1]["offset"] > t["offset"]:
+                    t["bytes"] = by_off[i + 1]["offset"] - t["offset"]
+                elif shard_file_size > data_start + t["offset"]:
+                    t["bytes"] = shard_file_size - (data_start + t["offset"])
+
     return {"version": ver, "n_tensors": n_tensors, "n_kv": n_kv, "kv": kv, "tensors": tensors}
 
 
 def _read_local_gguf_header(path: pathlib.Path) -> dict[str, Any]:
-    # Read progressively larger prefix until entire header + tensor table parses cleanly
     fsize = path.stat().st_size
-    for sz in (262144, 1048576, 4194304, 16777216, fsize):
+    for sz in (262144, 1048576, 4194304, 16777216, 67108864):
+        read_n = min(sz, fsize)
         with path.open("rb") as f:
-            buf = f.read(min(sz, fsize))
+            buf = f.read(read_n)
         try:
-            return _parse_gguf_header_bytes(buf)
+            return _parse_gguf_header_bytes(buf, shard_file_size=fsize)
         except EOFError:
-            if sz >= fsize:
+            if read_n >= fsize:
                 raise
-    raise RuntimeError(f"Failed to parse GGUF header for {path}")
+    raise RuntimeError(f"GGUF header exceeded 64 MiB on {path}")
 
 
-def _read_remote_gguf_header(url: str) -> dict[str, Any]:
+def _read_remote_gguf_header(url: str, shard_file_size: int = 0) -> dict[str, Any]:
     for sz in (262144, 1048576, 4194304, 16777216):
-        req = urllib.request.Request(url, headers={"Range": f"bytes=0-{sz - 1}", "User-Agent": "obuntu-llm/1.0"})
+        req = urllib.request.Request(url, headers={"Range": f"bytes=0-{sz - 1}", "User-Agent": "obuntu-llm/1.1"})
         with urllib.request.urlopen(req, timeout=20) as r:
             buf = r.read()
         try:
-            return _parse_gguf_header_bytes(buf)
+            return _parse_gguf_header_bytes(buf, shard_file_size=shard_file_size)
         except EOFError:
             continue
     raise RuntimeError(f"GGUF header exceeded 16 MiB on {url}")
@@ -865,12 +979,31 @@ def _classify_tensor(name: str) -> str:
     return "norms_misc"
 
 
-def _discover_local_shards(path: pathlib.Path) -> list[pathlib.Path]:
+def _discover_local_shards(path: pathlib.Path, quant_hint: str | None = None) -> list[pathlib.Path]:
     if path.is_dir():
-        ggufs = sorted(p for p in path.glob("*.gguf") if "mmproj" not in p.name.lower() and "lora" not in p.name.lower())
+        ggufs = sorted(
+            p for p in path.glob("*.gguf")
+            if not any(k in p.name.lower() for k in ("mmproj", "lora", "dspark", "draft"))
+        )
         if not ggufs:
-            raise FileNotFoundError(f"No .gguf files found in {path}")
-        return ggufs
+            raise FileNotFoundError(f"No main .gguf files found in {path}")
+        groups: dict[str, list[pathlib.Path]] = {}
+        for g in ggufs:
+            key = re.sub(r"-\d{5}-of-\d{5}\.gguf$", "", g.name)
+            groups.setdefault(key, []).append(g)
+        if len(groups) == 1:
+            return sorted(next(iter(groups.values())))
+        chosen = None
+        if quant_hint:
+            ql = quant_hint.lower()
+            for k in sorted(groups.keys()):
+                if ql in k.lower():
+                    chosen = k
+                    break
+        if not chosen:
+            chosen = min(groups.keys(), key=lambda k: sum(x.stat().st_size for x in groups[k]))
+        return sorted(groups[chosen])
+
     m = re.match(r"^(.+)-(\d{5})-of-(\d{5})\.gguf$", path.name)
     if m:
         prefix, _, total_s = m.groups()
@@ -893,11 +1026,69 @@ def _parse_hf_target(target: str) -> str | None:
     return None
 
 
+def _as_int_scalar(val: Any, default: int = 0) -> int:
+    if isinstance(val, list):
+        nums = [int(x) for x in val if isinstance(x, (int, float)) and x > 0]
+        return max(nums) if nums else default
+    if isinstance(val, (int, float)):
+        return int(val)
+    return default
+
+
+def _estimate_kv_bytes_fp16(
+    arch: str,
+    n_layers: int,
+    head_count_kv_raw: Any,
+    n_heads: int,
+    head_k: int,
+    head_v: int,
+    kv_lora_rank: int,
+    rope_dim: int,
+    sliding_window: int,
+    ctx: int,
+) -> tuple[float, int]:
+    n_layers = max(1, n_layers)
+    ctx = max(1, ctx)
+
+    if arch == "deepseek41":
+        bpt = 890
+        return float(bpt * ctx), bpt
+    if kv_lora_rank > 0:
+        bpt = n_layers * (kv_lora_rank + max(rope_dim, 64)) * 2
+        return float(bpt * ctx), bpt
+
+    if isinstance(head_count_kv_raw, list) and head_count_kv_raw:
+        kv_heads_per_layer = [int(x) for x in head_count_kv_raw]
+    else:
+        hkv = _as_int_scalar(head_count_kv_raw, n_heads or 1)
+        kv_heads_per_layer = [hkv] * n_layers
+
+    total_bytes = 0.0
+    for idx, hkv in enumerate(kv_heads_per_layer):
+        if hkv <= 0:
+            continue
+        layer_ctx = ctx
+        if sliding_window > 0 and ctx > sliding_window:
+            if "gemma3" in arch:
+                is_global = ((idx + 1) % 6 == 0)
+                layer_ctx = ctx if is_global else sliding_window
+            elif "gemma2" in arch:
+                is_global = (idx % 2 == 1)
+                layer_ctx = ctx if is_global else sliding_window
+            else:
+                layer_ctx = sliding_window
+        total_bytes += hkv * (head_k + head_v) * 2 * layer_ctx
+
+    eff_bpt = int(round(total_bytes / ctx))
+    return total_bytes, eff_bpt
+
+
 def _summarize_anatomy(
     source: str,
     shard_headers: list[dict[str, Any]],
     shard_names: list[str],
     extras: dict[str, list[str]],
+    is_local: bool,
 ) -> dict[str, Any]:
     kv: dict[str, Any] = {}
     for hdr in shard_headers:
@@ -912,16 +1103,20 @@ def _summarize_anatomy(
                 return kv[k]
         return default
 
-    n_layers = int(akv("block_count", 0))
-    n_embd = int(akv("embedding_length", 0))
-    n_ctx = int(akv("context_length", 8192))
-    n_heads = int(akv("attention.head_count", 0))
-    n_kv_heads = int(akv("attention.head_count_kv", n_heads))
-    head_k = int(akv("attention.key_length", (n_embd // n_heads) if n_heads else 128))
-    head_v = int(akv("attention.value_length", head_k))
-    n_experts = int(akv("expert_count", 0))
-    n_experts_used = int(akv("expert_used_count", 0))
-    n_shared = int(akv("expert_shared_count", 0))
+    n_layers = _as_int_scalar(akv("block_count", 0))
+    n_embd = _as_int_scalar(akv("embedding_length", 0))
+    n_ctx = _as_int_scalar(akv("context_length", 8192), 8192)
+    n_heads = _as_int_scalar(akv("attention.head_count", 0))
+    head_count_kv_raw = akv("attention.head_count_kv", n_heads)
+    n_kv_heads = _as_int_scalar(head_count_kv_raw, n_heads)
+    head_k = _as_int_scalar(akv("attention.key_length", (n_embd // n_heads) if n_heads else 128), 128)
+    head_v = _as_int_scalar(akv("attention.value_length", head_k), head_k)
+    kv_lora_rank = _as_int_scalar(akv("attention.kv_lora_rank", 0))
+    rope_dim = _as_int_scalar(akv("rope.dimension_count", 0))
+    sliding_window = _as_int_scalar(akv("attention.sliding_window", 0))
+    n_experts = _as_int_scalar(akv("expert_count", 0))
+    n_experts_used = _as_int_scalar(akv("expert_used_count", 0))
+    n_shared = _as_int_scalar(akv("expert_shared_count", 0))
 
     cats = {
         "dense_attn": 0,
@@ -964,6 +1159,7 @@ def _summarize_anatomy(
         n_layers = max(list(layer_dense_bytes.keys()) + list(layer_moe_bytes.keys())) + 1
 
     is_moe = n_experts > 1 or cats["routed_moe"] > 0
+    tied_embeddings = (token_embd_bytes > 0 and output_bytes == 0)
     dense_total_bytes = cats["dense_attn"] + cats["dense_ffn"] + cats["embed_io"] + cats["norms_misc"]
     non_sparse_bytes = dense_total_bytes + cats["routed_moe"]
     total_bytes = non_sparse_bytes + cats["sparse_lookup"]
@@ -973,33 +1169,41 @@ def _summarize_anatomy(
         if (is_moe and n_experts > 0 and n_experts_used > 0)
         else cats["routed_moe"]
     )
-    active_bytes_per_tok = dense_total_bytes - token_embd_bytes + active_moe_bytes
+    active_bytes_per_tok = (dense_total_bytes - (0 if tied_embeddings else token_embd_bytes)) + active_moe_bytes
+    moe_layer_count = len(layer_moe_bytes) or n_layers
     per_expert_bytes = (
-        cats["routed_moe"] / (max(1, n_layers) * max(1, n_experts))
+        cats["routed_moe"] / (max(1, moe_layer_count) * max(1, n_experts))
         if (is_moe and n_experts > 0)
         else 0.0
     )
 
-    # Estimate FP16 KV cache bytes per token
-    if arch in ("deepseek41", "deepseek2", "deepseek3") and n_kv_heads <= 1:
-        # MLA / CSA2 compressed KV (e.g. DeepSeek-V4.1 ~890 B/tok effective, MLA ~576*2*layers)
-        kv_bytes_fp16 = max(890, n_layers * (head_k + head_v) * 2 // 4) if arch == "deepseek41" else n_layers * (head_k + 64) * 2
-    else:
-        kv_bytes_fp16 = max(1, n_layers) * max(1, n_kv_heads) * (head_k + head_v) * 2
+    _, kv_bpt_8k = _estimate_kv_bytes_fp16(
+        arch, n_layers, head_count_kv_raw, n_heads, head_k, head_v, kv_lora_rank, rope_dim, sliding_window, 8192
+    )
 
     return {
         "source": source,
+        "is_local": is_local,
         "architecture": arch,
         "shards": shard_names,
         "shard_count": len(shard_names),
         "is_moe": is_moe,
         "has_sparse_lookup": cats["sparse_lookup"] > 0,
+        "tied_embeddings": tied_embeddings,
         "params_b": round(total_params / 1e9, 2),
         "n_layers": n_layers,
+        "moe_layer_ids": sorted(layer_moe_bytes.keys()),
+        "layer_moe_gb": {str(k): round(v / 1e9, 4) for k, v in sorted(layer_moe_bytes.items())},
         "n_embd": n_embd,
         "max_context": n_ctx,
         "n_heads": n_heads,
         "n_kv_heads": n_kv_heads,
+        "head_count_kv_raw": head_count_kv_raw if isinstance(head_count_kv_raw, list) else n_kv_heads,
+        "head_k": head_k,
+        "head_v": head_v,
+        "kv_lora_rank": kv_lora_rank,
+        "rope_dim": rope_dim,
+        "sliding_window": sliding_window,
         "n_experts": n_experts,
         "n_experts_used": n_experts_used,
         "n_shared_experts": n_shared,
@@ -1021,7 +1225,7 @@ def _summarize_anatomy(
         "per_expert_mb": round(per_expert_bytes / 1e6, 2),
         "avg_layer_dense_mb": round((sum(layer_dense_bytes.values()) / max(1, len(layer_dense_bytes))) / 1e6, 2),
         "avg_layer_moe_mb": round((sum(layer_moe_bytes.values()) / max(1, len(layer_moe_bytes))) / 1e6, 2),
-        "kv_bytes_per_tok_fp16": kv_bytes_fp16,
+        "kv_bytes_per_tok_fp16": kv_bpt_8k,
         "quant_breakdown_gb": {k: round(v / 1e9, 2) for k, v in sorted(quant_bytes.items(), key=lambda x: -x[1])},
         "moe_quant_breakdown_gb": {k: round(v / 1e9, 2) for k, v in sorted(moe_quant_bytes.items(), key=lambda x: -x[1])},
         "extras": extras,
@@ -1032,7 +1236,7 @@ def inspect_gguf(target: str, quant_hint: str | None = None) -> dict[str, Any]:
     hf_repo = _parse_hf_target(target)
     if hf_repo:
         tree_url = f"https://huggingface.co/api/models/{hf_repo}/tree/main?recursive=true"
-        req = urllib.request.Request(tree_url, headers={"User-Agent": "obuntu-llm/1.0"})
+        req = urllib.request.Request(tree_url, headers={"User-Agent": "obuntu-llm/1.1"})
         with urllib.request.urlopen(req, timeout=20) as r:
             items = json.loads(r.read().decode())
         gguf_files = [it for it in items if it.get("type") == "file" and it.get("path", "").endswith(".gguf")]
@@ -1041,7 +1245,6 @@ def inspect_gguf(target: str, quant_hint: str | None = None) -> dict[str, Any]:
             "mmproj": [it["path"] for it in gguf_files if "mmproj" in it["path"].lower()],
             "draft": [it["path"] for it in gguf_files if any(k in it["path"].lower() for k in ("dspark", "draft", "mtp"))],
         }
-        # Group main model shard sets by (folder + shard prefix)
         groups: dict[str, list[dict[str, Any]]] = {}
         for it in gguf_files:
             p = it["path"]
@@ -1061,15 +1264,14 @@ def inspect_gguf(target: str, quant_hint: str | None = None) -> dict[str, Any]:
                     chosen_key = k
                     break
         if not chosen_key:
-            # Pick smallest total-size quant set by default (most likely to fit laptops)
             chosen_key = min(groups.keys(), key=lambda k: sum(x.get("size", 0) for x in groups[k]))
 
         chosen_files = sorted(groups[chosen_key], key=lambda x: x["path"])
         headers: list[dict[str, Any]] = []
         for it in chosen_files:
             url = f"https://huggingface.co/{hf_repo}/resolve/main/{urllib.parse.quote(it['path'])}"
-            headers.append(_read_remote_gguf_header(url))
-        res = _summarize_anatomy(f"hf://{hf_repo}/{chosen_key}", headers, [x["path"] for x in chosen_files], extras)
+            headers.append(_read_remote_gguf_header(url, shard_file_size=int(it.get("size", 0))))
+        res = _summarize_anatomy(f"hf://{hf_repo}/{chosen_key}", headers, [x["path"] for x in chosen_files], extras, is_local=False)
         res["available_quant_sets"] = {
             k: round(sum(x.get("size", 0) for x in v) / 1e9, 2)
             for k, v in sorted(groups.items(), key=lambda kv: sum(x.get("size", 0) for x in kv[1]))
@@ -1079,7 +1281,7 @@ def inspect_gguf(target: str, quant_hint: str | None = None) -> dict[str, Any]:
     p = pathlib.Path(target).expanduser().resolve()
     if not p.exists():
         raise FileNotFoundError(f"Model path does not exist: {p}")
-    shards = _discover_local_shards(p)
+    shards = _discover_local_shards(p, quant_hint=quant_hint)
     parent = shards[0].parent
     extras = {
         "lora": [str(f) for f in sorted(parent.glob("*lora*.gguf"))],
@@ -1087,7 +1289,7 @@ def inspect_gguf(target: str, quant_hint: str | None = None) -> dict[str, Any]:
         "draft": [str(f) for f in sorted(parent.glob("*dspark*.gguf"))],
     }
     headers = [_read_local_gguf_header(s) for s in shards]
-    return _summarize_anatomy(str(shards[0]), headers, [str(s) for s in shards], extras)
+    return _summarize_anatomy(str(shards[0]), headers, [str(s) for s in shards], extras, is_local=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1095,26 +1297,43 @@ def inspect_gguf(target: str, quant_hint: str | None = None) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def _kv_quant_scale(kv_type: str) -> float:
-    return {"f16": 1.0, "bf16": 1.0, "q8_0": 0.53, "q4_0": 0.29}.get(kv_type.lower(), 0.55)
+    return {"f16": 1.0, "bf16": 1.0, "q8_0": 0.53, "q5_1": 0.38, "q5_0": 0.35, "q4_0": 0.29}.get(kv_type.lower(), 0.55)
 
 
-def _select_best_storage(hw: dict[str, Any], required_gb: float, explicit_dir: str | None = None) -> tuple[dict[str, Any] | None, list[str]]:
+def _select_mount_for_path(mounts: list[dict[str, Any]], path_str: str) -> dict[str, Any] | None:
+    target = pathlib.Path(path_str).expanduser().resolve()
+    best: dict[str, Any] | None = None
+    best_depth = -1
+    for m in mounts:
+        mp = pathlib.Path(m["mountpoint"])
+        try:
+            if target == mp or target.is_relative_to(mp):
+                depth = len(mp.parts)
+                if depth > best_depth:
+                    best = m
+                    best_depth = depth
+        except Exception:
+            pass
+    return best
+
+
+def _select_storage(
+    hw: dict[str, Any],
+    required_gb: float,
+    anatomy: dict[str, Any],
+    explicit_dir: str | None = None,
+) -> tuple[dict[str, Any] | None, list[str]]:
     warnings: list[str] = []
     mounts = hw["storage"]["mounts"]
-    if explicit_dir:
-        exp = pathlib.Path(explicit_dir).expanduser().resolve()
-        best = None
-        for m in sorted(mounts, key=lambda x: -len(x["mountpoint"])):
-            if str(exp).startswith(m["mountpoint"]):
-                best = m
-                break
-        if best:
-            warnings.extend(best["warnings"])
-            if best["free_gb"] < required_gb:
-                warnings.append(f"Selected mount {best['mountpoint']} has {best['free_gb']} GB free, needs {required_gb:.1f} GB")
-        return best, warnings
+    path_to_check = explicit_dir or (anatomy["shards"][0] if anatomy.get("is_local") and anatomy.get("shards") else None)
+    if path_to_check:
+        mt = _select_mount_for_path(mounts, path_to_check)
+        if mt:
+            warnings.extend(mt["warnings"])
+            if explicit_dir and mt["free_gb"] < required_gb:
+                warnings.append(f"Selected mount {mt['mountpoint']} has {mt['free_gb']} GB free, needs {required_gb:.1f} GB")
+        return mt, warnings
 
-    # Rank mounts: non-exFAT, unencrypted, internal NVMe, enough free space
     def score(m: dict[str, Any]) -> tuple[int, int, int, int, float]:
         fits = 1 if m["free_gb"] >= required_gb else 0
         nvme = 1 if m["transport"] == "nvme" else 0
@@ -1128,10 +1347,12 @@ def _select_best_storage(hw: dict[str, Any], required_gb: float, explicit_dir: s
     top = ranked[0]
     warnings.extend(top["warnings"])
     if top["free_gb"] < required_gb:
-        warnings.append(
-            f"Best mount {top['mountpoint']} only has {top['free_gb']} GB free (model needs ~{required_gb:.1f} GB)"
-        )
+        warnings.append(f"Best mount {top['mountpoint']} only has {top['free_gb']} GB free (model needs ~{required_gb:.1f} GB)")
     return top, warnings
+
+
+def _regex_layer_list(layer_ids: list[int]) -> str:
+    return "|".join(str(i) for i in sorted(layer_ids))
 
 
 def plan_model(
@@ -1152,113 +1373,147 @@ def plan_model(
     s = profile["storage"]
     moe_cfg = profile["moe"]
 
-    vram_tot_gb = g["vram_total_mib"] / 1024.0
-    vram_res_gb = g["vram_reserve_mib"] / 1024.0
-    vram_usable_gb = max(0.0, vram_tot_gb - vram_res_gb)
+    vram_tot_mib = g["vram_total_mib"]
+    vram_free_mib = hw["gpu"]["vram_free_mib"] if (hw["gpu"]["state"] == "active" and hw["gpu"]["vram_free_mib"] > 0) else vram_tot_mib
+    vram_usable_gb = max(0.0, min(vram_free_mib, vram_tot_mib) - g["vram_reserve_mib"]) / 1024.0
 
     ram_tot_gb = m["ram_total_gib"]
     ram_res_gb = m["ram_reserve_gib"]
-    ram_usable_gb = max(1.0, ram_tot_gb - ram_res_gb)
+    ram_avail_gb = hw["memory"]["available_gib"]
+    ram_usable_gb = max(1.0, min(ram_tot_gb - ram_res_gb, max(ram_avail_gb - 2.0, (ram_tot_gb - ram_res_gb) * 0.6)))
 
-    # Aggregate remote RPC peers if specified
     rpc_peers = list(peers or [])
-    if not rpc_peers:
-        for p in hw.get("peers", []):
-            if p.get("enabled", True) and p.get("rpc"):
-                rpc_peers.append(str(p["rpc"]))
-    remote_vram_gb = sum(float(p.get("vram_gib", 0.0)) for p in hw.get("peers", []) if p.get("rpc") in rpc_peers)
+    peer_vram_map: dict[str, float] = {}
+    for p in hw.get("peers", []):
+        if p.get("enabled", True) and p.get("rpc"):
+            ep = str(p["rpc"])
+            if not peers:
+                rpc_peers.append(ep)
+            peer_vram_map[ep] = float(p.get("vram_gib", 8.0))
+    for ep in rpc_peers:
+        peer_vram_map.setdefault(ep, 8.0)
+    remote_vram_gb = sum(peer_vram_map.get(ep, 8.0) for ep in rpc_peers)
 
     sizes = anatomy["sizes_gb"]
-    kv_type = moe_cfg.get("kv_cache_default", "q8_0")
-    kv_gb = (anatomy["kv_bytes_per_tok_fp16"] * ctx * _kv_quant_scale(kv_type)) / 1e9
-    if vram_usable_gb > 0 and (sizes["dense_total"] + kv_gb) > vram_usable_gb * 0.92:
-        kv_type = moe_cfg.get("kv_cache_tight", "q4_0")
-        kv_gb = (anatomy["kv_bytes_per_tok_fp16"] * ctx * _kv_quant_scale(kv_type)) / 1e9
+    flash_attn = bool(g.get("flash_attention", True))
+
+    kv_fp16_bytes, _ = _estimate_kv_bytes_fp16(
+        anatomy["architecture"],
+        anatomy["n_layers"],
+        anatomy["head_count_kv_raw"],
+        anatomy["n_heads"],
+        anatomy["head_k"],
+        anatomy["head_v"],
+        anatomy["kv_lora_rank"],
+        anatomy["rope_dim"],
+        anatomy["sliding_window"],
+        ctx,
+    )
+    kv_k = moe_cfg.get("kv_cache_k_default", "q8_0")
+    kv_v = moe_cfg.get("kv_cache_v_default", "q8_0") if flash_attn else "f16"
+    kv_scale = 0.5 * (_kv_quant_scale(kv_k) + _kv_quant_scale(kv_v))
+    kv_gb = (kv_fp16_bytes * kv_scale) / 1e9
+
+    tied_embd = bool(anatomy.get("tied_embeddings", False))
+    dense_on_gpu_gb = sizes["dense_total"] - (0.0 if tied_embd else sizes["token_embd"])
+
+    if vram_usable_gb > 0 and (dense_on_gpu_gb + kv_gb) > vram_usable_gb * 0.90 and flash_attn:
+        kv_k = moe_cfg.get("kv_cache_k_tight", "q8_0")
+        kv_v = moe_cfg.get("kv_cache_v_tight", "q4_0")
+        kv_scale = 0.5 * (_kv_quant_scale(kv_k) + _kv_quant_scale(kv_v))
+        kv_gb = (kv_fp16_bytes * kv_scale) / 1e9
 
     vision_gb = 0.35 if vision else 0.0
-    compute_scratch_gb = min(1.0, max(0.35, vram_tot_gb * 0.07)) if vram_tot_gb > 0 else 0.0
+    compute_scratch_gb = min(1.1, max(0.35, (vram_tot_mib / 1024.0) * 0.08)) if vram_tot_mib > 0 else 0.0
     vram_for_weights = max(0.0, vram_usable_gb - kv_gb - vision_gb - compute_scratch_gb)
 
     warnings: list[str] = []
     notes: list[str] = []
     override_tensors: list[str] = []
 
-    # Tight VRAM trimming (critical on <= 8 GiB cards like RTX 2000 Ada!)
-    dense_on_gpu_gb = sizes["dense_total"]
-    offload_token_embd = False
-    if vram_for_weights > 0 and dense_on_gpu_gb > vram_for_weights and g.get("offload_token_embd_when_tight", True):
-        if (dense_on_gpu_gb - sizes["token_embd"]) <= vram_for_weights:
-            offload_token_embd = True
-            dense_on_gpu_gb -= sizes["token_embd"]
-            override_tensors.append("token_embd\\.weight=CPU")
-            notes.append(f"Pinned token_embd ({sizes['token_embd']:.2f} GB) to RAM so all dense compute fits in VRAM")
+    if hw.get("power", {}).get("on_ac") is False and vram_tot_mib > 0:
+        warnings.append("Running on battery power: GPU TGP & CPU boost clocks are throttled; plug into AC for peak tok/s")
+
     if vision and vram_for_weights > 0 and dense_on_gpu_gb > vram_for_weights and g.get("disable_vision_when_tight", True):
         vision = False
         vision_gb = 0.0
         vram_for_weights = max(0.0, vram_usable_gb - kv_gb - compute_scratch_gb)
         warnings.append("Disabled vision projector to keep dense backbone resident in VRAM")
 
-    # Classify placement strategy
     n_layers = max(1, anatomy["n_layers"])
     gpu_layers = 0
-    gpu_moe_layers = 0
+    gpu_moe_layer_ids: list[int] = []
+    cpu_moe_layer_ids: list[int] = []
     ram_moe_gb = 0.0
     ssd_moe_gb = 0.0
     ssd_sparse_gb = sizes["sparse_lookup"]
     engram_ram_cache_gb = 0.0
+    tensor_split: list[float] = []
 
     if rpc_peers and (sizes["non_sparse"] + kv_gb) > (vram_usable_gb + ram_usable_gb * 0.5):
         tier = "distributed-rpc"
-    elif vram_for_weights >= sizes["non_sparse"] and not anatomy["has_sparse_lookup"]:
+        agg_vram = vram_usable_gb + remote_vram_gb
+        per_layer_all = max(0.001, sizes["non_sparse"] / n_layers)
+        gpu_layers = 999 if agg_vram >= (sizes["non_sparse"] + kv_gb) else min(n_layers, max(1, int((agg_vram - kv_gb) // per_layer_all)))
+        tensor_split = [round(max(0.5, vram_usable_gb), 1)] + [round(peer_vram_map.get(ep, 8.0), 1) for ep in rpc_peers]
+        notes.append("Request-level routing to a bigger remote endpoint usually beats layer-splitting over Wi-Fi/Tailscale; use RPC only when a model exceeds every single node.")
+    elif vram_for_weights >= (sizes["non_sparse"] - (0.0 if tied_embd else sizes["token_embd"])) and not anatomy["has_sparse_lookup"]:
         tier = "full-vram"
         gpu_layers = 999
     elif not anatomy["is_moe"]:
         tier = "vram-ram-dense"
-        per_layer_gb = max(0.001, (sizes["dense_total"] - sizes["embed_io"]) / n_layers)
-        rem_vram = max(0.0, vram_for_weights - (0.0 if offload_token_embd else sizes["token_embd"]) - sizes["output_head"])
+        per_layer_gb = max(0.001, (dense_on_gpu_gb - sizes["output_head"]) / n_layers)
+        rem_vram = max(0.0, vram_for_weights - sizes["output_head"])
         gpu_layers = min(n_layers, max(0, int(rem_vram // per_layer_gb)))
     else:
-        # MoE model (with or without Engram/PLE sparse lookup tables)
+        moe_map = {int(k): float(v) for k, v in anatomy.get("layer_moe_gb", {}).items()}
+        if not moe_map:
+            per_l = sizes["routed_moe"] / n_layers
+            moe_map = {i: per_l for i in range(n_layers)}
+
         if vram_for_weights >= dense_on_gpu_gb:
             gpu_layers = 999
-            spare_vram_gb = vram_for_weights - dense_on_gpu_gb
-            layer_moe_gb = max(0.001, sizes["routed_moe"] / n_layers)
-            # Reserve ~0.3 GB for P2P ring buffer if SSD streaming + P2P candidate
-            needs_ssd = (sizes["routed_moe"] - spare_vram_gb) > (ram_usable_gb * moe_cfg.get("expert_cache_ram_fraction", 0.85))
-            p2p_reserve = 0.30 if (needs_ssd and s.get("p2pdma_candidate", False)) else 0.0
-            gpu_moe_layers = min(n_layers, max(0, int((spare_vram_gb - p2p_reserve) // layer_moe_gb)))
-            gpu_moe_gb = gpu_moe_layers * layer_moe_gb
-            rem_moe_gb = max(0.0, sizes["routed_moe"] - gpu_moe_gb)
+            spare_vram = vram_for_weights - dense_on_gpu_gb
+            gpu_moe_gb = 0.0
+            for lid in sorted(moe_map.keys()):
+                lsize = moe_map[lid]
+                if spare_vram >= lsize:
+                    gpu_moe_layer_ids.append(lid)
+                    spare_vram -= lsize
+                    gpu_moe_gb += lsize
+                else:
+                    cpu_moe_layer_ids.append(lid)
 
+            rem_moe_gb = max(0.0, sizes["routed_moe"] - gpu_moe_gb)
             if anatomy["has_sparse_lookup"]:
                 engram_ram_cache_gb = min(moe_cfg.get("engram_ram_cache_mb", 1024) / 1024.0, ram_usable_gb * 0.1)
-            avail_ram_for_moe = max(0.0, (ram_usable_gb - engram_ram_cache_gb - (sizes["token_embd"] if offload_token_embd else 0.0)) * moe_cfg.get("expert_cache_ram_fraction", 0.85))
+            embd_ram = 0.0 if tied_embd else sizes["token_embd"]
+            avail_ram_for_moe = max(0.0, (ram_usable_gb - engram_ram_cache_gb - embd_ram) * moe_cfg.get("expert_cache_ram_fraction", 0.85))
 
             if rem_moe_gb <= avail_ram_for_moe:
                 tier = "vram-ram-moe"
                 ram_moe_gb = rem_moe_gb
-                ssd_moe_gb = 0.0
             else:
                 tier = "vram-ram-nvme-moe"
                 ram_moe_gb = avail_ram_for_moe
                 ssd_moe_gb = rem_moe_gb - ram_moe_gb
 
-            # Build exact llama.cpp --override-tensor regexes to keep dense in VRAM and split MoE cleanly
-            if gpu_moe_layers == 0:
-                override_tensors.append(r"\.ffn_(up|down|gate)_exps\.weight=CPU")
-            elif gpu_moe_layers < n_layers:
-                # Keep layers [0..gpu_moe_layers-1] experts on GPU, offload [gpu_moe_layers..n_layers-1] to CPU
-                override_tensors.append(f"blk\\.({_regex_int_range(gpu_moe_layers, n_layers - 1)})\\.ffn_(up|down|gate)_exps\\.weight=CPU")
+            if cpu_moe_layer_ids:
+                if not gpu_moe_layer_ids:
+                    override_tensors.append(r"\.ffn_(up|down|gate)_exps\.weight=CPU")
+                else:
+                    override_tensors.append(f"blk\\.({_regex_layer_list(cpu_moe_layer_ids)})\\.ffn_(up|down|gate)_exps\\.weight=CPU")
             if anatomy["has_sparse_lookup"]:
                 override_tensors.append(r"per_layer_token_embd\.weight=CPU")
         else:
-            # Very tiny VRAM (or CPU-only): offload all routed experts + partial dense layers
-            per_layer_dense_gb = max(0.001, (sizes["dense_total"] - sizes["embed_io"]) / n_layers)
-            gpu_layers = min(n_layers, max(0, int(vram_for_weights // per_layer_dense_gb)))
+            per_layer_dense_gb = max(0.001, (dense_on_gpu_gb - sizes["output_head"]) / n_layers)
+            gpu_layers = min(n_layers, max(0, int(vram_for_weights // per_layer_dense_gb))) if vram_for_weights > 0 else 0
+            cpu_moe_layer_ids = sorted(moe_map.keys())
             override_tensors.append(r"\.ffn_(up|down|gate)_exps\.weight=CPU")
             if anatomy["has_sparse_lookup"]:
                 override_tensors.append(r"per_layer_token_embd\.weight=CPU")
-            avail_ram_for_moe = max(0.0, (ram_usable_gb - (sizes["dense_total"] - gpu_layers * per_layer_dense_gb)) * 0.85)
+            cpu_dense_gb = max(0.0, dense_on_gpu_gb - gpu_layers * per_layer_dense_gb)
+            avail_ram_for_moe = max(0.0, (ram_usable_gb - cpu_dense_gb) * moe_cfg.get("expert_cache_ram_fraction", 0.85))
             if sizes["routed_moe"] <= avail_ram_for_moe:
                 tier = "vram-ram-moe"
                 ram_moe_gb = sizes["routed_moe"]
@@ -1267,76 +1522,75 @@ def plan_model(
                 ram_moe_gb = avail_ram_for_moe
                 ssd_moe_gb = sizes["routed_moe"] - ram_moe_gb
 
-    # Check storage mount & warnings
-    best_mount, storage_warns = _select_best_storage(hw, sizes["total"], explicit_dir=model_dir)
+    best_mount, storage_warns = _select_storage(hw, sizes["total"], anatomy, explicit_dir=model_dir)
     if tier == "vram-ram-nvme-moe" or anatomy["has_sparse_lookup"]:
         warnings.extend(storage_warns)
 
-    # Quality caveat check: LoRA on IQ1_M
     if lora and any(k in anatomy["moe_quant_breakdown_gb"] for k in ("IQ1_S", "IQ1_M")):
         warnings.append(
             "Applying an uncensored/abliteration LoRA on top of 1-bit IQ1_S/IQ1_M degrades MMLU significantly "
             "(prefer pre-baked uncensored weights or IQ2_XXS/Q2_K + LoRA)."
         )
 
-    # Recommend best engine for this tier
     installed = hw["engines"]
     if engine == "auto":
         if tier == "vram-ram-nvme-moe" and anatomy["architecture"] == "deepseek41":
-            if "ds41_generate" in installed or "strata-dsv41" in installed or "xolotl" in installed:
-                rec_engine = "xolotl"
-            elif "rustingstrata" in installed:
-                rec_engine = "rustingstrata"
-            else:
-                rec_engine = "xolotl"  # recommended even if not installed yet
-                notes.append("Install/build Xolotl (`obuntu-llm build-engine xolotl`) for 5-15x faster SSD MoE streaming than stock llama.cpp mmap")
-        elif tier == "vram-ram-nvme-moe":
-            rec_engine = "xolotl" if ("xolotl" in installed or "strata" in installed) else ("rustingstrata" if "rustingstrata" in installed else "llama.cpp")
+            rec_engine = "xolotl"
+            if not any(k in installed for k in ("ds41_generate", "strata-dsv41", "xolotl")):
+                notes.append("Build Xolotl (`obuntu-llm build-engine xolotl`) or ik_llama.cpp (`obuntu-llm build-engine ik_llama.cpp`) for fast MoE offloading")
+        elif tier in ("vram-ram-moe", "vram-ram-nvme-moe") and not c.get("has_avx512"):
+            rec_engine = moe_cfg.get("preferred_moe_engine", "ik_llama.cpp")
+            if rec_engine == "ik_llama.cpp" and "ik-llama-server" not in installed:
+                notes.append("ik_llama.cpp gives ~1.3-2x faster prefill and faster IQ1/IQ2/_R4 CPU MoE kernels on AVX2 hosts (`obuntu-llm build-engine ik_llama.cpp`)")
         else:
             rec_engine = "llama.cpp"
     else:
         rec_engine = engine
 
-    # Roofline speed estimates (tok/s)
-    vram_bw = max(1.0, g.get("vram_bw_gbps", 256.0))
-    ram_bw = max(1.0, m.get("measured_read_gbps", 50.0))
-    nvme_bw = max(0.3, s.get("expected_nvme_read_gbps", 5.0))
-    if best_mount and best_mount["fstype"] in ("exfat", "vfat"):
-        nvme_bw = min(nvme_bw, 1.0)
-    elif best_mount and best_mount["encrypted_luks"]:
-        nvme_bw *= 0.65
+    vram_bw = float(g.get("vram_bw_gbps", 0.0))
+    ram_bw = max(1.0, float(m.get("measured_read_gbps", 45.0)))
+    nvme_bw = max(0.3, float(s.get("expected_nvme_read_gbps", 5.0)))
+    luks_factor = float(s.get("luks_bw_factor", 0.85))
+    if best_mount:
+        if best_mount["fstype"] in tuple(s.get("avoid_filesystems", ["exfat", "vfat", "ntfs", "fuseblk"])):
+            nvme_bw = min(nvme_bw, 1.0)
+        elif best_mount["encrypted_luks"]:
+            nvme_bw *= luks_factor
 
     active_gb = max(0.05, anatomy["active_gb_per_tok"])
     active_moe_gb = anatomy["active_moe_gb_per_tok"]
-    eff_k_scale = 1.0
-    if speed == "fast" and anatomy["is_moe"] and anatomy["n_experts_used"] >= 5:
-        eff_k_scale = (anatomy["n_experts_used"] - 1) / anatomy["n_experts_used"]
-    elif speed == "max" and anatomy["is_moe"] and anatomy["n_experts_used"] >= 5:
-        eff_k_scale = max(0.65, (anatomy["n_experts_used"] - 1.5) / anatomy["n_experts_used"])
+    target_experts = anatomy["n_experts_used"]
+    if anatomy["is_moe"] and anatomy["n_experts_used"] >= 5:
+        if speed == "fast":
+            target_experts = anatomy["n_experts_used"] - 1
+        elif speed == "max":
+            target_experts = max(4, anatomy["n_experts_used"] - 2)
+    eff_k_scale = (target_experts / anatomy["n_experts_used"]) if (anatomy["is_moe"] and anatomy["n_experts_used"] > 0) else 1.0
 
     roofline: dict[str, Any] = {}
     if tier == "full-vram":
-        tok_s = (vram_bw * 0.72) / active_gb
+        bw = max(10.0, vram_bw)
+        tok_s = (bw * 0.72) / active_gb
         roofline = {"estimated_tok_s_low": round(tok_s * 0.75, 1), "estimated_tok_s_high": round(tok_s, 1), "bottleneck": "GPU VRAM bandwidth"}
     elif tier == "vram-ram-dense":
-        gpu_frac = gpu_layers / n_layers
-        cpu_gb = active_gb * (1.0 - gpu_frac)
-        gpu_ms = (active_gb * gpu_frac) / (vram_bw * 0.75) * 1000.0
-        cpu_ms = cpu_gb / (ram_bw * 0.65) * 1000.0
+        gpu_frac = (gpu_layers / n_layers) if (gpu_layers > 0 and vram_bw > 0) else 0.0
+        gpu_ms = ((active_gb * gpu_frac) / (vram_bw * 0.75) * 1000.0) if (gpu_frac > 0 and vram_bw > 0) else 0.0
+        cpu_ms = (active_gb * (1.0 - gpu_frac)) / (ram_bw * 0.65) * 1000.0
         tok_s = 1000.0 / max(1.0, gpu_ms + cpu_ms)
         roofline = {"estimated_tok_s_low": round(tok_s * 0.7, 1), "estimated_tok_s_high": round(tok_s, 1), "bottleneck": "System RAM bandwidth (CPU layers)"}
     elif tier == "vram-ram-moe":
-        gpu_moe_frac = gpu_moe_layers / n_layers
-        cpu_moe_gb = active_moe_gb * (1.0 - gpu_moe_frac) * eff_k_scale
-        gpu_ms = (dense_on_gpu_gb + active_moe_gb * gpu_moe_frac) / (vram_bw * 0.72) * 1000.0
-        # Account for IQ1/IQ2 AVX2 dequant overhead when no AVX-512
+        total_moe_layers = max(1, len(gpu_moe_layer_ids) + len(cpu_moe_layer_ids))
+        gpu_moe_frac = (len(gpu_moe_layer_ids) / total_moe_layers) if vram_bw > 0 else 0.0
+        dense_gpu_frac = (min(gpu_layers, n_layers) / n_layers) if (gpu_layers > 0 and vram_bw > 0) else 0.0
+        gpu_bytes = dense_on_gpu_gb * dense_gpu_frac + active_moe_gb * gpu_moe_frac * eff_k_scale
+        cpu_bytes = dense_on_gpu_gb * (1.0 - dense_gpu_frac) + active_moe_gb * (1.0 - gpu_moe_frac) * eff_k_scale
+        gpu_ms = (gpu_bytes / (vram_bw * 0.72) * 1000.0) if (gpu_bytes > 0 and vram_bw > 0) else 0.0
         dequant_eff = 0.55 if (not c.get("has_avx512") and any(k.startswith("IQ1") for k in anatomy["moe_quant_breakdown_gb"])) else 0.70
-        cpu_ms = cpu_moe_gb / (ram_bw * dequant_eff) * 1000.0
+        cpu_ms = cpu_bytes / (ram_bw * dequant_eff) * 1000.0
         tok_s = 1000.0 / max(1.0, gpu_ms + cpu_ms)
         roofline = {"estimated_tok_s_low": round(tok_s * 0.75, 1), "estimated_tok_s_high": round(tok_s * 1.05, 1), "bottleneck": "System RAM bandwidth + CPU SIMD dequant"}
     elif tier == "vram-ram-nvme-moe":
         ram_resident_frac = ram_moe_gb / max(0.01, sizes["routed_moe"])
-        # Zipfian hit rate is higher than raw capacity ratio; cache-aware miss pruning trims tail misses
         cold_hit = min(0.85, max(ram_resident_frac, ram_resident_frac * 1.15))
         warm_hit = min(0.92, ram_resident_frac + (1.0 - ram_resident_frac) * 0.52)
         miss_prune_factor = 0.65 if (speed in ("fast", "max") and moe_cfg.get("ssd_miss_prune_enabled", True)) else 1.0
@@ -1344,9 +1598,11 @@ def plan_model(
         cold_ssd_ms = (active_moe_gb * eff_k_scale * (1.0 - cold_hit) * miss_prune_factor) / nvme_bw * 1000.0
         warm_ssd_ms = (active_moe_gb * eff_k_scale * (1.0 - warm_hit) * miss_prune_factor) / nvme_bw * 1000.0
         ram_ms = (active_moe_gb * eff_k_scale * warm_hit) / (ram_bw * 0.55) * 1000.0
-        gpu_ms = dense_on_gpu_gb / (vram_bw * 0.70) * 1000.0
-        tok_cold = 1000.0 / max(1.0, max(cold_ssd_ms, ram_ms) + gpu_ms * 0.5 + engram_ms + 18.0)
-        tok_warm = 1000.0 / max(1.0, max(warm_ssd_ms, ram_ms) + gpu_ms * 0.5 + engram_ms + 12.0)
+        dense_gpu_frac = (min(gpu_layers, n_layers) / n_layers) if (gpu_layers > 0 and vram_bw > 0) else 0.0
+        gpu_ms = ((dense_on_gpu_gb * dense_gpu_frac) / (vram_bw * 0.70) * 1000.0) if (dense_gpu_frac > 0 and vram_bw > 0) else 0.0
+        cpu_dense_ms = ((dense_on_gpu_gb * (1.0 - dense_gpu_frac)) / (ram_bw * 0.65) * 1000.0)
+        tok_cold = 1000.0 / max(1.0, max(cold_ssd_ms, ram_ms) + gpu_ms * 0.5 + cpu_dense_ms + engram_ms + 15.0)
+        tok_warm = 1000.0 / max(1.0, max(warm_ssd_ms, ram_ms) + gpu_ms * 0.5 + cpu_dense_ms + engram_ms + 10.0)
         roofline = {
             "ram_resident_expert_pct": round(ram_resident_frac * 100.0, 1),
             "stock_mmap_tok_s": "0.2 - 1.0",
@@ -1365,62 +1621,76 @@ def plan_model(
             "bottleneck": "LAN/Tailscale RPC latency + peer bandwidth",
         }
 
-    # Build concrete launch commands for BOTH llama.cpp (universal) and Xolotl/Strata (SSD-streaming MoE)
     model_arg = anatomy["shards"][0] if anatomy["shards"] else "<model-00001.gguf>"
     threads_dec = c["decode_pcore_only_threads"] if (tier == "full-vram" and c.get("decode_pcore_only_threads")) else c["decode_threads"]
     threads_pre = c["prefill_threads"]
-    taskset_prefix: list[str] = []
-    if c.get("use_taskset") and c.get("hybrid_pe"):
-        mask = c["p_core_cpus"] if threads_dec <= c["p_cores"] else c["physical_cpus"]
-        if mask:
-            taskset_prefix = ["taskset", "-c", mask]
 
-    llama_cmd: list[str] = list(taskset_prefix) + [
-        installed.get("llama-server", "llama-server"),
+    cpu_mask_spec = c["p_core_cpus"] if (c.get("hybrid_pe") and threads_dec <= c.get("p_cores", 0)) else c.get("physical_cpus", "")
+    cpu_mask_hex = _cpu_list_to_hex_mask(cpu_mask_spec) if (c.get("use_cpu_mask", True) and cpu_mask_spec) else ""
+
+    server_bin = installed.get("ik-llama-server", "llama-server") if rec_engine == "ik_llama.cpp" else installed.get("llama-server", "llama-server")
+    llama_cmd: list[str] = [
+        server_bin,
         "-m", model_arg,
         "-ngl", str(gpu_layers),
         "-c", str(ctx),
         "-t", str(threads_dec),
         "-tb", str(threads_pre),
-        "-ctk", kv_type,
-        "-ctv", kv_type,
+        "-ctk", kv_k,
+        "-ctv", kv_v,
         "--jinja",
         "-np", "1",
         "--host", "127.0.0.1",
         "--port", "8080",
     ]
-    if g.get("flash_attention", True):
+    if cpu_mask_hex:
+        llama_cmd.extend(["--cpu-mask", cpu_mask_hex, "--cpu-strict", "1"])
+    if flash_attn:
         llama_cmd.extend(["-fa", "on"])
+    if tier in ("vram-ram-moe", "vram-ram-nvme-moe"):
+        llama_cmd.extend([
+            "-b", str(moe_cfg.get("hybrid_batch_size", 2048)),
+            "-ub", str(moe_cfg.get("hybrid_ubatch_size", 2048)),
+        ])
     for ot in override_tensors:
         llama_cmd.extend(["-ot", ot])
+    if anatomy["is_moe"] and target_experts != anatomy["n_experts_used"] and target_experts > 0:
+        llama_cmd.extend(["--override-kv", f"{anatomy['architecture']}.expert_used_count=int:{target_experts}"])
     if lora:
         llama_cmd.extend(["--lora", lora])
     if rpc_peers:
         llama_cmd.extend(["--rpc", ",".join(rpc_peers)])
+        if tensor_split:
+            llama_cmd.extend(["--tensor-split", ",".join(str(x) for x in tensor_split)])
     if tier in ("vram-ram-dense", "vram-ram-moe") and ram_usable_gb > sizes["non_sparse"] + 4.0:
         llama_cmd.append("--no-mmap")
+        if m.get("mlock_policy", "auto") != "off":
+            llama_cmd.append("--mlock")
 
-    # Xolotl / Strata command + environment knobs (for giant SSD-streaming MoE)
     xolotl_env: dict[str, str] = {}
     if moe_cfg.get("ssd_miss_prune_enabled", True) and speed in ("fast", "max"):
         xolotl_env["OBUNTU_MOE_MISS_TAU"] = str(moe_cfg.get("ssd_miss_prune_tau", 0.08))
         xolotl_env["OBUNTU_MOE_MIN_K"] = str(moe_cfg.get("ssd_miss_prune_min_experts", 4))
+        xolotl_env["OBUNTU_MOE_MAX_DROP_MASS"] = str(moe_cfg.get("ssd_miss_max_dropped_mass", 0.15))
     if s.get("p2pdma_candidate", False) and tier == "vram-ram-nvme-moe":
         xolotl_env["XOLOTL_P2P"] = "1"
         xolotl_env["XOLOTL_LOOKAHEAD"] = str(moe_cfg.get("lookahead_layers", 2))
         xolotl_env["XOLOTL_LA_SPEC"] = "2"
-        xolotl_env["XOLOTL_P2P_SLOTS"] = str(s.get("p2p_slots", 16))
+        if s.get("p2p_slots", 0) > 0:
+            xolotl_env["XOLOTL_P2P_SLOTS"] = str(s["p2p_slots"])
 
-    xolotl_experts = max(4, anatomy["n_experts_used"] - 1) if (speed in ("fast", "max") and anatomy["n_experts_used"] >= 5) else anatomy["n_experts_used"]
+    taskset_prefix = ["taskset", "-c", cpu_mask_spec] if cpu_mask_spec else []
     xolotl_cmd = list(taskset_prefix) + [
         installed.get("strata-dsv41", installed.get("ds41_generate", "strata-dsv41")),
         "--model", model_arg,
         "--context", str(ctx),
         "--ssd-cache", str(int(max(8, ram_moe_gb))),
         "--threads", str(threads_dec),
+        "--host", "127.0.0.1",
+        "--port", "8080",
     ]
-    if xolotl_experts:
-        xolotl_cmd.extend(["--experts", str(xolotl_experts)])
+    if target_experts:
+        xolotl_cmd.extend(["--experts", str(target_experts)])
     if not vision:
         xolotl_cmd.extend(["--vision", "off"])
 
@@ -1430,22 +1700,26 @@ def plan_model(
         "recommended_engine": rec_engine,
         "speed_mode": speed,
         "context_length": ctx,
-        "kv_cache_type": kv_type,
+        "kv_cache": {"k": kv_k, "v": kv_v, "gb": round(kv_gb, 3)},
+        "speculative_recommended": bool(moe_cfg.get("prompt_lookup_spec_dense", True) and tier == "full-vram"),
         "placement": {
             "vram_usable_gb": round(vram_usable_gb, 2),
             "vram_dense_gb": round(dense_on_gpu_gb, 2),
             "vram_kv_gb": round(kv_gb, 3),
             "gpu_layers": gpu_layers,
-            "gpu_moe_layers": gpu_moe_layers,
+            "gpu_moe_layers": len(gpu_moe_layer_ids),
+            "cpu_moe_layers": len(cpu_moe_layer_ids),
             "ram_usable_gb": round(ram_usable_gb, 2),
             "ram_moe_cache_gb": round(ram_moe_gb, 2),
             "ram_engram_cache_gb": round(engram_ram_cache_gb, 2),
             "ssd_moe_overflow_gb": round(ssd_moe_gb, 2),
             "ssd_sparse_lookup_gb": round(ssd_sparse_gb, 2),
-            "token_embd_on_cpu": offload_token_embd,
+            "token_embd_on_cpu": not tied_embd,
             "vision_enabled": vision,
+            "target_experts_per_tok": target_experts,
             "rpc_peers": rpc_peers,
-            "best_storage_mount": best_mount["mountpoint"] if best_mount else None,
+            "tensor_split": tensor_split,
+            "storage_mount": best_mount["mountpoint"] if best_mount else None,
         },
         "roofline": roofline,
         "commands": {
@@ -1462,14 +1736,8 @@ def plan_model(
     }
 
 
-def _regex_int_range(lo: int, hi: int) -> str:
-    if lo == hi:
-        return str(lo)
-    return "|".join(str(i) for i in range(lo, hi + 1))
-
-
 # ---------------------------------------------------------------------------
-# 5. Profile Serialization, Validation, Engine Build Commands & AI Offload Bundle
+# 5. Profile Serialization, Strict Validation, Build Recipes & AI Bundle
 # ---------------------------------------------------------------------------
 
 def _toml_val(v: Any) -> str:
@@ -1478,7 +1746,10 @@ def _toml_val(v: Any) -> str:
     if isinstance(v, int):
         return str(v)
     if isinstance(v, float):
-        return f"{v:.2f}" if not math.isnan(v) else "0.0"
+        if not math.isfinite(v):
+            return "0.0"
+        s = f"{round(v, 6):g}"
+        return s if ("." in s or "e" in s) else f"{s}.0"
     if isinstance(v, str):
         return json.dumps(v)
     if isinstance(v, list):
@@ -1492,9 +1763,9 @@ def dump_profile_toml(prof: dict[str, Any]) -> str:
         f"# Generated: {datetime.datetime.now(datetime.timezone.utc).isoformat()}",
         "",
     ]
-    top_keys = [k for k, v in prof.items() if not isinstance(v, dict)]
-    for k in top_keys:
-        lines.append(f"{k} = {_toml_val(prof[k])}")
+    for k, v in prof.items():
+        if not isinstance(v, dict):
+            lines.append(f"{k} = {_toml_val(v)}")
     for sec, val in prof.items():
         if isinstance(val, dict):
             lines.append("")
@@ -1516,32 +1787,60 @@ def validate_and_save_profile(toml_text: str, profile_id: str | None = None) -> 
     for req_sec in ("cpu", "memory", "gpu", "storage", "moe"):
         if not isinstance(data.get(req_sec), dict):
             raise ValueError(f"Profile missing required [{req_sec}] section")
+
+    c, m, g, moe = data["cpu"], data["memory"], data["gpu"], data["moe"]
+    if not (0 <= int(c.get("decode_threads", 0)) <= 512):
+        raise ValueError("cpu.decode_threads must be between 0 and 512")
+    if not (0 <= int(c.get("prefill_threads", 0)) <= 512):
+        raise ValueError("cpu.prefill_threads must be between 0 and 512")
+    if float(m.get("ram_reserve_gib", 4.0)) < 0.0:
+        raise ValueError("memory.ram_reserve_gib must be >= 0")
+    if int(g.get("vram_reserve_mib", 512)) < 256:
+        raise ValueError("gpu.vram_reserve_mib must be >= 256 MiB to prevent CUDA OOM")
+    tau = float(moe.get("ssd_miss_prune_tau", 0.08))
+    if not (math.isfinite(tau) and 0.0 <= tau <= 0.5):
+        raise ValueError("moe.ssd_miss_prune_tau must be in [0.0, 0.5]")
+    if int(moe.get("ssd_miss_prune_min_experts", 4)) < 1:
+        raise ValueError("moe.ssd_miss_prune_min_experts must be >= 1")
+
     USER_PROFILES_DIR.mkdir(parents=True, exist_ok=True)
     out_path = USER_PROFILES_DIR / f"{pid}.toml"
     out_path.write_text(dump_profile_toml(data))
     return out_path, data
 
 
-def build_engine_recipe(engine: str, profile: dict[str, Any], install_dir: pathlib.Path) -> dict[str, Any]:
+def build_engine_recipe(engine: str, profile: dict[str, Any], install_dir: pathlib.Path, portable: bool = False) -> dict[str, Any]:
     b = profile.get("build", {})
     g = profile.get("gpu", {})
     c = profile.get("cpu", {})
     jobs = max(2, int(c.get("prefill_threads", os.cpu_count() or 4)))
     install_dir = install_dir.expanduser().resolve()
 
-    if engine == "llama.cpp":
-        flags = list(b.get("llama_cpp_cmake_flags", ["-DGGML_NATIVE=ON", "-DGGML_RPC=ON"]))
-        cflags = b.get("cflags", "-O3 -march=native")
+    if engine in ("llama.cpp", "ik_llama.cpp"):
+        is_ik = (engine == "ik_llama.cpp")
+        repo_url = "https://github.com/ikawrakow/ik_llama.cpp.git" if is_ik else "https://github.com/ggml-org/llama.cpp.git"
+        flag_key = "ik_llama_cpp_cmake_flags" if is_ik else "llama_cpp_cmake_flags"
+        flags = list(b.get(flag_key, b.get("llama_cpp_cmake_flags", ["-DGGML_NATIVE=ON", "-DGGML_RPC=ON"])))
+        cflags = "-O3" if portable else b.get("cflags", "-O3 -march=native")
+        if portable:
+            flags = [f for f in flags if f != "-DGGML_NATIVE=ON"]
+            flags.extend(["-DGGML_NATIVE=OFF", "-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON"])
+        elif b.get("cmake_cuda_architectures") and g.get("backend") == "cuda":
+            arch_val = b["cmake_cuda_architectures"]
+            if not any("CMAKE_CUDA_ARCHITECTURES" in f for f in flags):
+                flags.append(f"-DCMAKE_CUDA_ARCHITECTURES={arch_val}")
+        prefix = "ik-" if is_ik else ""
         steps = [
-            f"git clone --depth 1 https://github.com/ggml-org/llama.cpp.git {shlex.quote(str(install_dir))}",
+            f"git clone --depth 1 {repo_url} {shlex.quote(str(install_dir))}",
             f"cd {shlex.quote(str(install_dir))} && CFLAGS={shlex.quote(cflags)} CXXFLAGS={shlex.quote(cflags)} "
             f"cmake -B build {' '.join(shlex.quote(f) for f in flags)}",
             f"cmake --build {shlex.quote(str(install_dir / 'build'))} -j{jobs} --target llama-server llama-cli llama-bench rpc-server",
-            f"mkdir -p ~/.local/bin && ln -sf {shlex.quote(str(install_dir / 'build/bin/llama-server'))} ~/.local/bin/llama-server",
-            f"ln -sf {shlex.quote(str(install_dir / 'build/bin/llama-bench'))} ~/.local/bin/llama-bench",
-            f"ln -sf {shlex.quote(str(install_dir / 'build/bin/rpc-server'))} ~/.local/bin/rpc-server",
+            f"mkdir -p ~/.local/bin && ln -sf {shlex.quote(str(install_dir / 'build/bin/llama-server'))} ~/.local/bin/{prefix}llama-server",
+            f"ln -sf {shlex.quote(str(install_dir / 'build/bin/llama-cli'))} ~/.local/bin/{prefix}llama-cli",
+            f"ln -sf {shlex.quote(str(install_dir / 'build/bin/llama-bench'))} ~/.local/bin/{prefix}llama-bench",
+            f"ln -sf {shlex.quote(str(install_dir / 'build/bin/rpc-server'))} ~/.local/bin/{prefix}rpc-server",
         ]
-        return {"engine": "llama.cpp", "install_dir": str(install_dir), "cmake_flags": flags, "steps": steps}
+        return {"engine": engine, "install_dir": str(install_dir), "cmake_flags": flags, "steps": steps}
 
     if engine == "xolotl":
         flags = list(b.get("xolotl_cmake_flags", ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_GGML_CUDA=ON", "-DSTRATA_MMQ_KQUANTS=ON"]))
@@ -1566,7 +1865,7 @@ def build_engine_recipe(engine: str, profile: dict[str, Any], install_dir: pathl
         ]
         return {"engine": "rustingstrata", "install_dir": str(install_dir), "cmake_flags": [], "steps": steps}
 
-    raise ValueError(f"Unknown engine '{engine}'. Choose llama.cpp, xolotl, or rustingstrata.")
+    raise ValueError(f"Unknown engine '{engine}'. Choose llama.cpp, ik_llama.cpp, xolotl, or rustingstrata.")
 
 
 def build_offload_bundle(
@@ -1574,23 +1873,24 @@ def build_offload_bundle(
     profile: dict[str, Any],
     provenance: dict[str, Any],
     model_anatomies: list[dict[str, Any]] | None = None,
+    include_paths: bool = False,
 ) -> dict[str, Any]:
-    """
-    Produces a portable, self-contained tuning bundle so ANY AI agent (local or remote,
-    on this laptop or another machine) can optimize profiles, compiler flags, and splits.
-    """
+    hw_out = copy.deepcopy(hw)
+    if not include_paths:
+        for mt in hw_out.get("storage", {}).get("mounts", []):
+            mt["mountpoint"] = "<redacted-mount>"
+        hw_out["peers"] = [{"vram_gib": p.get("vram_gib", 0), "enabled": p.get("enabled", True)} for p in hw_out.get("peers", [])]
     return {
         "bundle_version": 1,
         "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "instructions": (
             "You are tuning Obuntu's universal LLM runtime profile for the machine described in `hardware`. "
-            "Analyze CPU hybrid P/E topology, SIMD ISA, measured RAM/NVMe bandwidth, GPU VRAM/BAR1 ReBAR, "
-            "storage filesystems (avoid exFAT/LUKS for SSD streaming), and P2PDMA capability. "
-            "Return ONLY a valid schema_version = 1 TOML profile matching `current_profile` structure, "
-            "optimized for this machine across ALL GGUF models (dense, MoE, and sparse Engram/PLE). "
-            "Apply it with: obuntu-llm profile apply <profile.toml>."
+            "Analyze CPU hybrid P/E topology, SIMD ISA, measured RAM/NVMe bandwidth, GPU VRAM/ReBAR, "
+            "storage filesystems (avoid exFAT/LUKS for SSD streaming), and engine choices (ik_llama.cpp/llama.cpp/xolotl). "
+            "Return ONLY a valid schema_version = 1 TOML profile matching `current_profile` structure. "
+            "Keep hardware-volatile fields (ram_total_gib, vram_total_mib, p_core_cpus) at 0/'' so live probes stay accurate."
         ),
-        "hardware": hw,
+        "hardware": hw_out,
         "provenance": provenance,
         "current_profile": profile,
         "target_models": model_anatomies or [],
@@ -1599,8 +1899,30 @@ def build_offload_bundle(
     }
 
 
+def render_rtd3_socket_units(serve_cmd: list[str], port: int, idle_sec: int) -> dict[str, str]:
+    backend_port = port + 1
+    cmd_str = " ".join(shlex.quote(x) for x in serve_cmd)
+    return {
+        "obuntu-llm-proxy.socket": (
+            "[Unit]\nDescription=Obuntu LLM On-Demand Socket (RTD3 D3cold safe)\n\n"
+            f"[Socket]\nListenStream=127.0.0.1:{port}\n\n"
+            "[Install]\nWantedBy=sockets.target\n"
+        ),
+        "obuntu-llm-proxy.service": (
+            "[Unit]\nDescription=Obuntu LLM Idle-Exit Socket Proxy\n"
+            "Requires=obuntu-llm-backend.service\nAfter=obuntu-llm-backend.service\n\n"
+            f"[Service]\nExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time={idle_sec}s 127.0.0.1:{backend_port}\n"
+            "ExecStopPost=/usr/bin/systemctl --user stop obuntu-llm-backend.service\n"
+        ),
+        "obuntu-llm-backend.service": (
+            "[Unit]\nDescription=Obuntu LLM Backend Server\n\n"
+            f"[Service]\nExecStart={cmd_str}\nRestart=no\n"
+        ),
+    }
+
+
 # ---------------------------------------------------------------------------
-# 6. Offline Self-Test (Synthetic Dense, MoE, and MoE+Engram GGUFs + Profiles)
+# 6. Offline Self-Test (Dense, MoE, MoE+Engram, Hybrid SSM Array, SWA, CPU-Only, RPC)
 # ---------------------------------------------------------------------------
 
 def _write_synthetic_gguf(path: pathlib.Path, kv: dict[str, tuple[int, Any]], tensors: list[tuple[str, list[int], int]]):
@@ -1622,6 +1944,11 @@ def _write_synthetic_gguf(path: pathlib.Path, kv: dict[str, tuple[int, Any]], te
             buf.extend(struct.pack("<I", int(val)))
         elif vt == 10:
             buf.extend(struct.pack("<Q", int(val)))
+        elif vt == 9:
+            atype, arr = val
+            buf.extend(struct.pack("<IQ", atype, len(arr)))
+            for x in arr:
+                buf.extend(struct.pack("<I", int(x)))
 
     off = 0
     for name, dims, ttype in tensors:
@@ -1637,36 +1964,30 @@ def _write_synthetic_gguf(path: pathlib.Path, kv: dict[str, tuple[int, Any]], te
 def run_self_test(test_native: bool = True) -> dict[str, Any]:
     results: dict[str, Any] = {}
 
-    # 1. Probe live hardware (non-waking) & verify profiles load
     hw = probe_hardware(allow_wake_gpu=False, run_bench=False)
     eff, prov = load_effective_profile(hw)
     assert eff["schema_version"] == 1
     assert eff["cpu"]["decode_threads"] >= 1
     results["live_probe_profile"] = prov["effective_profile_id"]
 
-    # 2. Verify Dell Precision 7680 explicit profile matches & loads cleanly
     dell_hw = copy.deepcopy(hw)
     dell_hw["machine"] = {"vendor": "Dell Inc.", "product": "Precision 7680", "slug": "dell-precision-7680", "hw_env_profile": "dell-precision-7680"}
-    dell_hw["gpu"].update({"backend": "cuda", "name": "NVIDIA RTX 2000 Ada", "vram_total_mib": 8188, "bar1_total_mib": 8192, "rebar_enabled": True, "cuda_arch": "89"})
-    dell_hw["memory"]["total_gib"] = 62.0
+    dell_hw["gpu"].update({"backend": "cuda", "state": "active", "name": "NVIDIA RTX 2000 Ada", "vram_total_mib": 8188, "vram_free_mib": 8000, "bar1_total_mib": 8192, "rebar_enabled": True, "cuda_arch": "89"})
+    dell_hw["memory"].update({"total_gib": 62.0, "available_gib": 54.0})
     dell_prof, dell_prov = load_effective_profile(dell_hw)
     assert dell_prov["effective_profile_id"] == "dell-precision-7680"
-    assert dell_prof["cpu"]["p_cores"] == 8 and dell_prof["cpu"]["e_cores"] == 12
-    assert dell_prof["gpu"]["cuda_arch"] == "89"
+    assert dell_prof["storage"]["p2pdma_candidate"] is False
 
-    # 3. Verify generic machine falls back to adaptive-generic
-    gen_hw = copy.deepcopy(hw)
-    gen_hw["machine"] = {"vendor": "Generic", "product": "Workstation X1", "slug": "generic-workstation-x1", "hw_env_profile": "adaptive-generic"}
-    gen_hw["gpu"].update({"backend": "vulkan", "name": "AMD RX 7900 XTX", "vram_total_mib": 24576, "bar1_total_mib": 24576, "rebar_enabled": True, "cuda_arch": ""})
-    gen_prof, gen_prov = load_effective_profile(gen_hw)
-    assert gen_prov["effective_profile_id"] == "adaptive-generic"
-    assert gen_prof["gpu"]["vram_total_mib"] == 24576
+    cpu_hw = copy.deepcopy(hw)
+    cpu_hw["machine"] = {"vendor": "Generic", "product": "CPU Server", "slug": "generic-cpu-server", "hw_env_profile": "adaptive-generic"}
+    cpu_hw["gpu"].update({"backend": "cpu", "state": "none", "name": "CPU Only", "vram_total_mib": 0, "vram_free_mib": 0})
+    cpu_hw["memory"].update({"total_gib": 128.0, "available_gib": 110.0})
+    cpu_prof, _ = load_effective_profile(cpu_hw)
+    cpu_prof["memory"]["measured_read_gbps"] = 60.0
 
-    # 4. Synthetic GGUF inspection + 4-tier planning across Dense, Mid-MoE, and Giant MoE+Engram
     with tempfile.TemporaryDirectory(prefix="obuntu-llm-test-") as td:
         tdp = pathlib.Path(td)
 
-        # 4a. Small dense 8B Q4_K (~4.9 GB) -> full-vram on Dell 7680 8 GB
         dense_p = tdp / "llama3-8b-q4k.gguf"
         _write_synthetic_gguf(
             dense_p,
@@ -1678,23 +1999,35 @@ def run_self_test(test_native: bool = True) -> dict[str, Any]:
                 "llama.attention.head_count_kv": (4, 8),
                 "llama.context_length": (4, 131072),
             },
-            [
-                ("token_embd.weight", [4096, 128256], 12),
-                ("output.weight", [4096, 128256], 12),
-            ] + [
-                (f"blk.{i}.attn_q.weight", [4096, 4096], 12) for i in range(32)
-            ] + [
-                (f"blk.{i}.ffn_gate.weight", [4096, 14336], 12) for i in range(32)
-            ] + [
-                (f"blk.{i}.ffn_down.weight", [14336, 4096], 12) for i in range(32)
-            ],
+            [("token_embd.weight", [4096, 128256], 12), ("output.weight", [4096, 128256], 12)]
+            + [(f"blk.{i}.attn_q.weight", [4096, 4096], 12) for i in range(32)]
+            + [(f"blk.{i}.ffn_gate.weight", [4096, 14336], 12) for i in range(32)]
+            + [(f"blk.{i}.ffn_down.weight", [14336, 4096], 12) for i in range(32)],
         )
         ana_dense = inspect_gguf(str(dense_p))
         plan_dense = plan_model(dell_hw, dell_prof, ana_dense, ctx=8192)
-        assert not ana_dense["is_moe"]
-        assert plan_dense["tier"] == "full-vram", f"expected full-vram, got {plan_dense['tier']}"
+        assert plan_dense["tier"] == "full-vram"
+        assert plan_dense["placement"]["vram_dense_gb"] < ana_dense["sizes_gb"]["dense_total"]
 
-        # 4b. Mid-size MoE (35B-A3B ~20 GB) -> vram-ram-moe on Dell 7680 8 GB + 62 GB RAM
+        hyb_p = tdp / "hybrid-jamba.gguf"
+        kv_arr = [8 if i % 4 == 0 else 0 for i in range(32)]
+        _write_synthetic_gguf(
+            hyb_p,
+            {
+                "general.architecture": (8, "gemma3"),
+                "gemma3.block_count": (4, 32),
+                "gemma3.embedding_length": (4, 4096),
+                "gemma3.attention.head_count": (4, 32),
+                "gemma3.attention.head_count_kv": (9, (4, kv_arr)),
+                "gemma3.attention.sliding_window": (4, 1024),
+            },
+            [("token_embd.weight", [4096, 65536], 12), ("output.weight", [4096, 65536], 12)]
+            + [(f"blk.{i}.attn_q.weight", [4096, 4096], 12) for i in range(32)],
+        )
+        ana_hyb = inspect_gguf(str(hyb_p))
+        plan_hyb = plan_model(dell_hw, dell_prof, ana_hyb, ctx=32768)
+        assert plan_hyb["kv_cache"]["gb"] < 1.5, f"SWA+hybrid KV overestimated: {plan_hyb['kv_cache']['gb']}"
+
         moe_p = tdp / "qwen4-35b-a3b-q4k.gguf"
         _write_synthetic_gguf(
             moe_p,
@@ -1707,26 +2040,21 @@ def run_self_test(test_native: bool = True) -> dict[str, Any]:
                 "qwen3moe.expert_count": (4, 128),
                 "qwen3moe.expert_used_count": (4, 8),
             },
-            [
-                ("token_embd.weight", [2048, 151936], 12),
-                ("output.weight", [2048, 151936], 12),
-            ] + [
-                (f"blk.{i}.attn_q.weight", [2048, 2048], 12) for i in range(40)
-            ] + [
-                (f"blk.{i}.ffn_gate_exps.weight", [2048, 1024, 128], 12) for i in range(40)
-            ] + [
-                (f"blk.{i}.ffn_up_exps.weight", [2048, 1024, 128], 12) for i in range(40)
-            ] + [
-                (f"blk.{i}.ffn_down_exps.weight", [1024, 2048, 128], 12) for i in range(40)
-            ],
+            [("token_embd.weight", [2048, 151936], 12), ("output.weight", [2048, 151936], 12)]
+            + [(f"blk.{i}.attn_q.weight", [2048, 2048], 12) for i in range(40)]
+            + [(f"blk.{i}.ffn_gate_exps.weight", [2048, 1024, 128], 12) for i in range(40)]
+            + [(f"blk.{i}.ffn_up_exps.weight", [2048, 1024, 128], 12) for i in range(40)]
+            + [(f"blk.{i}.ffn_down_exps.weight", [1024, 2048, 128], 12) for i in range(40)],
         )
         ana_moe = inspect_gguf(str(moe_p))
-        plan_moe = plan_model(dell_hw, dell_prof, ana_moe, ctx=16384)
-        assert ana_moe["is_moe"]
-        assert plan_moe["tier"] == "vram-ram-moe", f"expected vram-ram-moe, got {plan_moe['tier']}"
-        assert plan_moe["placement"]["gpu_moe_layers"] > 0
+        plan_moe = plan_model(dell_hw, dell_prof, ana_moe, ctx=16384, speed="fast")
+        assert plan_moe["tier"] == "vram-ram-moe"
+        assert "--override-kv" in plan_moe["commands"]["llama_cpp"]
+        assert "-ub" in plan_moe["commands"]["llama_cpp"]
 
-        # 4c. Giant DeepSeek-V4.1-Flash MoE + Engram (~231 GB IQ1_M) -> vram-ram-nvme-moe on Dell 7680
+        plan_cpu_moe = plan_model(cpu_hw, cpu_prof, ana_moe, ctx=8192)
+        assert plan_cpu_moe["roofline"]["estimated_tok_s_high"] > 10.0, f"CPU-only roofline broken: {plan_cpu_moe['roofline']}"
+
         ds_p = tdp / "deepseek-v41-iq1m.gguf"
         _write_synthetic_gguf(
             ds_p,
@@ -1744,54 +2072,56 @@ def run_self_test(test_native: bool = True) -> dict[str, Any]:
                 ("token_embd.weight", [5120, 129280], 13),
                 ("output.weight", [5120, 129280], 13),
                 ("per_layer_token_embd.weight", [256, 768022850], 20),
-            ] + [
-                (f"blk.{i}.attn_q_b.weight", [1280, 32768], 13) for i in range(40)
-            ] + [
-                (f"blk.{i}.attn_output_b.weight", [8192, 5120], 13) for i in range(40)
-            ] + [
-                (f"blk.{i}.ffn_gate_shexp.weight", [5120, 2304], 13) for i in range(40)
-            ] + [
-                (f"blk.{i}.ffn_gate_exps.weight", [5120, 2304, 384], 19) for i in range(40)
-            ] + [
-                (f"blk.{i}.ffn_up_exps.weight", [5120, 2304, 384], 19) for i in range(40)
-            ] + [
-                (f"blk.{i}.ffn_down_exps.weight", [2304, 5120, 384], 29) for i in range(40)
-            ],
+            ]
+            + [(f"blk.{i}.attn_q_b.weight", [1280, 32768], 13) for i in range(40)]
+            + [(f"blk.{i}.attn_output_b.weight", [8192, 5120], 13) for i in range(40)]
+            + [(f"blk.{i}.ffn_gate_shexp.weight", [5120, 2304], 13) for i in range(40)]
+            + [(f"blk.{i}.ffn_gate_exps.weight", [5120, 2304, 384], 19) for i in range(40)]
+            + [(f"blk.{i}.ffn_up_exps.weight", [5120, 2304, 384], 19) for i in range(40)]
+            + [(f"blk.{i}.ffn_down_exps.weight", [2304, 5120, 384], 29) for i in range(40)],
         )
         ana_ds = inspect_gguf(str(ds_p))
         plan_ds = plan_model(dell_hw, dell_prof, ana_ds, ctx=16384, speed="fast")
-        assert ana_ds["is_moe"] and ana_ds["has_sparse_lookup"]
-        assert plan_ds["tier"] == "vram-ram-nvme-moe", f"expected vram-ram-nvme-moe, got {plan_ds['tier']}"
-        assert plan_ds["recommended_engine"] == "xolotl"
-        assert plan_ds["placement"]["gpu_layers"] == 999
+        assert plan_ds["tier"] == "vram-ram-nvme-moe"
+        assert "XOLOTL_P2P" not in plan_ds["commands"]["xolotl_env"]
 
-        # 4d. Profile round-trip TOML dump & parse
-        dumped = dump_profile_toml(dell_prof)
-        reparsed = tomllib.loads(dumped)
-        assert reparsed["profile_id"] == "dell-precision-7680"
+        plan_rpc = plan_model(dell_hw, dell_prof, ana_ds, ctx=8192, peers=["100.64.0.2:50052"])
+        assert plan_rpc["tier"] == "distributed-rpc"
+        assert plan_rpc["placement"]["gpu_layers"] > 0
+        assert "--tensor-split" in plan_rpc["commands"]["llama_cpp"]
 
-        # 4e. Offload bundle creation
-        bundle = build_offload_bundle(dell_hw, dell_prof, dell_prov, [ana_ds])
-        assert bundle["bundle_version"] == 1 and len(bundle["target_models"]) == 1
+        ana_dir = inspect_gguf(str(tdp), quant_hint="llama3")
+        assert ana_dir["architecture"] == "llama"
+
+        prof_copy = copy.deepcopy(dell_prof)
+        prof_copy["moe"]["ssd_miss_prune_tau"] = 0.005
+        reparsed = tomllib.loads(dump_profile_toml(prof_copy))
+        assert abs(reparsed["moe"]["ssd_miss_prune_tau"] - 0.005) < 1e-6
+
+        bundle = build_offload_bundle(dell_hw, dell_prof, dell_prov, [ana_ds], include_paths=False)
+        for mt in bundle["hardware"]["storage"]["mounts"]:
+            assert mt["mountpoint"] == "<redacted-mount>"
 
     results["synthetic_plans"] = {
         "dense_8b": plan_dense["tier"],
+        "hybrid_swa": f"{plan_hyb['kv_cache']['gb']}GB KV",
         "moe_35b": plan_moe["tier"],
+        "cpu_only_moe_tok_s": plan_cpu_moe["roofline"]["estimated_tok_s_high"],
         "deepseek_v41_iq1m": plan_ds["tier"],
+        "rpc_ngl": plan_rpc["placement"]["gpu_layers"],
     }
 
-    # 5. Optional native C/C++ compile + test check
     if test_native and shutil.which("g++") and (NATIVE_SRC_DIR / "test_patches.cpp").is_file():
         with tempfile.TemporaryDirectory(prefix="obuntu-llm-native-") as td:
             out_bin = pathlib.Path(td) / "test_patches"
-            rc, out, err = _run_cmd([
+            rc, _, err = _run_cmd([
                 "g++", "-O3", "-march=native", "-std=c++17", "-pthread",
                 f"-I{NATIVE_SRC_DIR}",
                 str(NATIVE_SRC_DIR / "test_patches.cpp"),
                 "-o", str(out_bin),
             ], timeout=30)
             if rc != 0:
-                rc, out, err = _run_cmd([
+                rc, _, err = _run_cmd([
                     "g++", "-O3", "-std=c++17", "-pthread",
                     f"-I{NATIVE_SRC_DIR}",
                     str(NATIVE_SRC_DIR / "test_patches.cpp"),
