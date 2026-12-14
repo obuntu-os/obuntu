@@ -1,8 +1,24 @@
-# Native COOP/COEP headers for Cloudflare Pages (ignored by GitHub Pages,
-# where coi-serviceworker.js provides the same isolation automatically).
+# Native COOP/COEP + security & caching headers for Cloudflare Pages (obuntu.dev)
 /*
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Embedder-Policy: credentialless
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
+/img/*
+  Cache-Control: public, max-age=604800
 
 /try/vendor/*
   Cache-Control: public, max-age=31536000, immutable
+
+/sitemap.xml
+  Content-Type: application/xml; charset=utf-8
+  Cache-Control: public, max-age=3600
+
+/robots.txt
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=3600
+
+/site.webmanifest
+  Content-Type: application/manifest+json; charset=utf-8
+  Cache-Control: public, max-age=86400

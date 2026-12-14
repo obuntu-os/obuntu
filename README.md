@@ -10,7 +10,7 @@ Obuntu brings together a razor-thin Hyprland desktop, zero-telemetry privacy, bo
 
 <img src="site/img/obuntu-desktop.png" alt="Obuntu desktop running Hyprland, Quickshell top bar, 36px obsidian dock, dark Thunar, Foot terminal and welcome notification" width="100%">
 
-**[Try Obuntu native (Mac · Win · Linux)](#try-obuntu-before-you-install)** · **[Boot Obuntu in your browser](https://obuntu.dev/try/?boot=1)** · **[Download Obuntu](https://obuntu.dev/download/)** · [Website](https://obuntu.dev/) · [Security](https://obuntu.dev/security/)
+**[Try Obuntu native (Mac · Win · Linux)](#try-obuntu-before-you-install)** · **[Boot Obuntu in your browser](https://obuntu.dev/try/?boot=1)** · **[Download Obuntu](https://obuntu.dev/download/)** · [Make a share card](https://obuntu.dev/share/) · [Website](https://obuntu.dev/) · [Security](https://obuntu.dev/security/)
 
 ---
 

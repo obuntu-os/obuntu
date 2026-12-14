@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Share Obuntu — Make your "I'm using Obuntu" card</title>
+<meta name="description" content="Create a custom 1200x630 'I'm using Obuntu' or 'Just installed Obuntu' share card in your browser — zero tracking, instant PNG download for X, LinkedIn, Bluesky, Reddit and Discord.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+<meta name="theme-color" content="#07090d">
+<meta name="author" content="Obuntu Contributors">
+<meta name="application-name" content="Obuntu">
+<link rel="canonical" href="https://obuntu.dev/share/">
+<link rel="manifest" href="../site.webmanifest">
+<link rel="icon" type="image/svg+xml" href="../obuntu-logo.svg">
+<link rel="apple-touch-icon" href="../obuntu-logo-512.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Obuntu">
+<meta property="og:locale" content="en_GB">
+<meta property="og:url" content="https://obuntu.dev/share/">
+<meta property="og:title" content="Make your Obuntu share card — Obuntu">
+<meta property="og:description" content="Just installed or running Obuntu? Generate a crisp 1200x630 share card locally in your browser and post it in one click.">
+<meta property="og:image" content="https://obuntu.dev/img/og-card.png">
+<meta property="og:image:secure_url" content="https://obuntu.dev/img/og-card.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Obuntu — Built for you. Approved for work.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Make your Obuntu share card — Obuntu">
+<meta name="twitter:description" content="Just installed or running Obuntu? Generate a crisp 1200x630 share card locally in your browser and post it in one click.">
+<meta name="twitter:image" content="https://obuntu.dev/img/og-card.png">
+<meta name="twitter:image:alt" content="Obuntu — Built for you. Approved for work.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=Martian+Mono:wdth,wght@75..112.5,300..600&display=swap" rel="stylesheet">
+<meta name="color-scheme" content="dark">
+<link rel="stylesheet" href="../style.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebPage",
+  "name": "Share Obuntu — Card Creator",
+  "url": "https://obuntu.dev/share/",
+  "description": "Generate a custom 1200x630 'I'm using Obuntu' or 'Just installed Obuntu' share card locally in your browser.",
+  "isPartOf": { "@type": "WebSite", "name": "Obuntu", "url": "https://obuntu.dev/" },
+  "breadcrumb": {
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      { "@type": "ListItem", "position": 1, "name": "Home", "item": "https://obuntu.dev/" },
+      { "@type": "ListItem", "position": 2, "name": "Share", "item": "https://obuntu.dev/share/" }
+    ]
+  }
+}
+</script>
+</head>
+<body>
+
+<div class="nav-wrap">
+  <div class="wrap">
+    <nav class="nav" aria-label="Main">
+      <a class="word" href="../"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></a>
+      <div class="nav-right">
+        <ul>
+          <li><a href="../desktop/">Desktop</a></li>
+          <li><a href="../security/">Security</a></li>
+          <li><a href="../download/">Download</a></li>
+          <li class="opt"><a href="https://github.com/obuntu-os/obuntu">GitHub</a></li>
+          <li><a class="nav-cta" href="../try/?boot=1">Try live</a></li>
+        </ul>
+      </div>
+    </nav>
+  </div>
+</div>
+
+<div class="wrap">
+  <header class="page-head">
+    <p class="eyebrow">Spread the word</p>
+    <h1 id="page-h1">Make your Obuntu card.</h1>
+    <p class="lede" id="page-lede">Type your name, pick your theme, and download a crisp 1200×630 PNG for X, LinkedIn, Bluesky, Reddit or Discord. Rendered 100% locally in your browser — zero servers and zero tracking.</p>
+  </header>
+
+  <section class="sec" style="padding-top:34px">
+    <div class="studio">
+      <div class="studio-form">
+        <div class="field">
+          <label for="f-name">Your name or @handle (optional)</label>
+          <input id="f-name" type="text" maxlength="32" placeholder="e.g. Jordan or @jordan" autocomplete="off">
+        </div>
+
+        <div class="field">
+          <label>Message</label>
+          <div class="pill-row" id="mode-pills" role="group" aria-label="Card message">
+            <button class="pill-opt" type="button" data-mode="using" aria-pressed="true">I'm using Obuntu</button>
+            <button class="pill-opt" type="button" data-mode="installed" aria-pressed="false">Just installed Obuntu</button>
+            <button class="pill-opt" type="button" data-mode="switched" aria-pressed="false">Switched to Obuntu</button>
+            <button class="pill-opt" type="button" data-mode="tried" aria-pressed="false">Just tried Obuntu</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="f-hw">Machine / setup (optional)</label>
+          <input id="f-hw" type="text" maxlength="40" placeholder="e.g. ThinkPad X1, Framework 13, Mac M4, WSL2" autocomplete="off">
+        </div>
+
+        <div class="field">
+          <label>Card theme</label>
+          <div class="pill-row" id="theme-pills" role="group" aria-label="Card theme">
+            <button class="pill-opt" type="button" data-theme="obsidian" aria-pressed="true">Obuntu Lime</button>
+            <button class="pill-opt" type="button" data-theme="tokyo" aria-pressed="false">Tokyo Night</button>
+            <button class="pill-opt" type="button" data-theme="gruvbox" aria-pressed="false">Gruvbox</button>
+            <button class="pill-opt" type="button" data-theme="nord" aria-pressed="false">Nord</button>
+            <button class="pill-opt" type="button" data-theme="catppuccin" aria-pressed="false">Catppuccin</button>
+            <button class="pill-opt" type="button" data-theme="everforest" aria-pressed="false">Everforest</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="f-post">Ready-to-post caption (editable)</label>
+          <textarea id="f-post"></textarea>
+        </div>
+      </div>
+
+      <div class="studio-preview">
+        <div class="card-canvas-wrap">
+          <canvas id="card-canvas" width="1200" height="630" aria-label="Live preview of your custom Obuntu social share card"></canvas>
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+          <button class="btn" type="button" id="btn-download">Download PNG (1200×630)</button>
+          <button class="btn btn-ghost" type="button" id="btn-native-share">Share card</button>
+          <button class="btn btn-ghost" type="button" id="btn-copy-post">Copy post text</button>
+        </div>
+
+        <div class="share-btns" id="social-intents">
+          <a class="sbtn" id="sh-x" target="_blank" rel="noopener">Post on X</a>
+          <a class="sbtn" id="sh-bsky" target="_blank" rel="noopener">Bluesky</a>
+          <a class="sbtn" id="sh-li" target="_blank" rel="noopener">LinkedIn</a>
+          <a class="sbtn" id="sh-reddit" target="_blank" rel="noopener">Reddit</a>
+          <a class="sbtn" id="sh-hn" target="_blank" rel="noopener">Hacker News</a>
+          <button class="sbtn" type="button" id="btn-copy-url">Copy share link</button>
+        </div>
+        <p class="small">Tip: attach the downloaded PNG directly when posting to X, LinkedIn, Bluesky, Reddit (<code>r/linux</code>, <code>r/unixporn</code>, <code>r/ubuntu</code>) or Discord — image posts get far more reach than plain links.</p>
+      </div>
+    </div>
+  </section>
+</div>
+
+<footer>
+  <div class="wrap">
+    <p class="big"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></p>
+    <div class="cols">
+      <div class="links">
+        <a href="../">Home</a>
+        <a href="../desktop/">Desktop</a>
+        <a href="../security/">Security</a>
+        <a href="../download/">Download</a>
+        <a href="./">Share</a>
+        <a href="../try/?boot=1">Try live</a>
+        <a href="https://github.com/obuntu-os/obuntu">GitHub</a>
+      </div>
+      <div>Obuntu is an independent, unofficial project. It is not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Hyprland, Aqua Security (Trivy), or any other company or project mentioned on this site. All trademarks belong to their respective owners.</div>
+    </div>
+  </div>
+</footer>
+
+<script src="../theme.js"></script>
+<script>
+(function(){
+  "use strict";
+  var THEMES = {
+    obsidian:   { bg1:"#07090d", bg2:"#0c121d", glow:"rgba(200,245,96,.16)", glow2:"rgba(56,189,248,.12)", ink:"#f2f5f3", muted:"#95a2b2", tile:"#c8f560", accent:"#c8f560", border:"#263348", chipBg:"#111722" },
+    tokyo:      { bg1:"#13141d", bg2:"#1a1b26", glow:"rgba(122,162,247,.18)", glow2:"rgba(187,154,247,.14)", ink:"#e6ecff", muted:"#9aa5ce", tile:"#9ece6a", accent:"#7aa2f7", border:"#333b59", chipBg:"#1f2335" },
+    gruvbox:    { bg1:"#1d2021", bg2:"#282828", glow:"rgba(254,128,25,.16)", glow2:"rgba(184,187,38,.12)", ink:"#fbf1c7", muted:"#bdae93", tile:"#b8bb26", accent:"#fe8019", border:"#49423e", chipBg:"#32302f" },
+    nord:       { bg1:"#242933", bg2:"#2e3440", glow:"rgba(136,192,208,.18)", glow2:"rgba(163,190,140,.13)", ink:"#eceff4", muted:"#b8c2d1", tile:"#a3be8c", accent:"#88c0d0", border:"#434c5e", chipBg:"#353c4a" },
+    catppuccin: { bg1:"#181825", bg2:"#1e1e2e", glow:"rgba(203,166,247,.17)", glow2:"rgba(166,227,161,.12)", ink:"#cdd6f4", muted:"#a6adc8", tile:"#a6e3a1", accent:"#cba6f7", border:"#3c3e54", chipBg:"#26263a" },
+    everforest: { bg1:"#232a2e", bg2:"#2d353b", glow:"rgba(167,192,128,.16)", glow2:"rgba(127,187,179,.12)", ink:"#d3c6aa", muted:"#9da9a0", tile:"#a7c080", accent:"#a7c080", border:"#475258", chipBg:"#343f44" }
+  };
+
+  var state = { name: "", mode: "using", hw: "", theme: "obsidian", postEdited: false };
+  var canvas = document.getElementById("card-canvas");
+  var ctx = canvas.getContext("2d");
+  var nameInput = document.getElementById("f-name");
+  var hwInput = document.getElementById("f-hw");
+  var postInput = document.getElementById("f-post");
+
+  var desktopImg = new Image();
+  desktopImg.src = "../img/obuntu-desktop.png";
+  desktopImg.onload = draw;
+
+  /* Read optional URL parameters (used by obuntu-first-boot on fresh installs) */
+  var params = new URLSearchParams(location.search);
+  if (params.get("name")) { state.name = params.get("name").trim().slice(0, 32); nameInput.value = state.name; }
+  if (params.get("hw")) { state.hw = params.get("hw").trim().slice(0, 40); hwInput.value = state.hw; }
+  if (params.get("mode") && ["using","installed","switched","tried"].indexOf(params.get("mode")) >= 0) {
+    state.mode = params.get("mode");
+    if (state.mode === "installed") {
+      document.getElementById("page-h1").textContent = "Welcome to Obuntu — share your install.";
+      document.getElementById("page-lede").textContent = "Your card is ready below. Tweak your name, machine or theme, download the PNG, and help spread the word — 100% local, zero tracking.";
+    }
+  }
+  if (params.get("theme") && THEMES[params.get("theme")]) { state.theme = params.get("theme"); }
+
+  function headlineParts() {
+    var who = state.name.trim();
+    if (state.mode === "installed") return who ? [who, "just installed Obuntu."] : ["I just installed", "Obuntu."];
+    if (state.mode === "switched")  return who ? [who, "switched to Obuntu."]     : ["I switched to", "Obuntu."];
+    if (state.mode === "tried")     return who ? [who, "just tried Obuntu."]     : ["I just tried", "Obuntu."];
+    return who ? [who, "is using Obuntu."] : ["I'm using", "Obuntu."];
+  }
+
+  function defaultPost() {
+    var hw = state.hw.trim();
+    var onHw = hw ? " on " + hw : "";
+    var lead =
+      state.mode === "installed" ? "Just installed Obuntu" + onHw + " — " :
+      state.mode === "switched"  ? "Switched to Obuntu" + onHw + " — " :
+      state.mode === "tried"     ? "Just tried Obuntu" + onHw + " — " :
+                                   "Running Obuntu" + onHw + " — ";
+    return lead + "Hyprland, zero telemetry, bootable GRUB rollback and optional local AI on genuine Ubuntu 26.04 LTS.\n\nTry it native or live in your browser: https://obuntu.dev";
+  }
+
+  function rrect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawObuntuMark(x, y, size, strokeColor, tileColor) {
+    /* viewBox="11 10 43 44" -> ring center (30,35) r=15 stroke=7; tile (38.5,11.5) 14x14 rx=3.5 */
+    var s = size / 44;
+    ctx.save();
+    ctx.translate(x - 11 * s, y - 10 * s);
+    ctx.scale(s, s);
+    ctx.beginPath();
+    ctx.arc(30, 35, 15, 0, Math.PI * 1.5, false);
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 7;
+    ctx.lineCap = "round";
+    ctx.stroke();
+    ctx.fillStyle = tileColor;
+    rrect(38.5, 11.5, 14, 14, 3.5);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function draw() {
+    var t = THEMES[state.theme] || THEMES.obsidian;
+    var W = 1200, H = 630;
+
+    /* Background */
+    var bg = ctx.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, t.bg1);
+    bg.addColorStop(1, t.bg2);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    var g1 = ctx.createRadialGradient(170, 90, 10, 170, 90, 520);
+    g1.addColorStop(0, t.glow); g1.addColorStop(1, "transparent");
+    ctx.fillStyle = g1; ctx.fillRect(0, 0, W, H);
+
+    var g2 = ctx.createRadialGradient(1040, 540, 10, 1040, 540, 480);
+    g2.addColorStop(0, t.glow2); g2.addColorStop(1, "transparent");
+    ctx.fillStyle = g2; ctx.fillRect(0, 0, W, H);
+
+    /* Subtle outer frame */
+    rrect(16, 16, W - 32, H - 32, 16);
+    ctx.strokeStyle = "rgba(255,255,255,0.08)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    /* Right side: framed real Obuntu desktop capture */
+    if (desktopImg.complete && desktopImg.naturalWidth > 0) {
+      var fx = 612, fy = 78, fw = 680, fh = Math.round(fw * (desktopImg.naturalHeight / desktopImg.naturalWidth));
+      ctx.save();
+      ctx.shadowColor = "rgba(0,0,0,0.72)";
+      ctx.shadowBlur = 44;
+      ctx.shadowOffsetY = 20;
+      rrect(fx, fy, fw, fh, 14);
+      ctx.fillStyle = t.chipBg;
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      rrect(fx + 6, fy + 6, fw - 12, fh - 12, 9);
+      ctx.clip();
+      ctx.drawImage(desktopImg, fx + 6, fy + 6, fw - 12, fh - 12);
+      ctx.restore();
+
+      rrect(fx, fy, fw, fh, 14);
+      ctx.strokeStyle = t.border;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    /* Left side: Obuntu wordmark lockup */
+    var lx = 58;
+    var badgeLabel =
+      state.mode === "installed" ? "FRESH INSTALL · UBUNTU 26.04 LTS" :
+      state.mode === "switched"  ? "SWITCHED TO OBUNTU · 26.04 LTS" :
+      state.mode === "tried"     ? "TRIED LIVE · UBUNTU 26.04 LTS" :
+                                   "RUNNING DAILY · UBUNTU 26.04 LTS";
+
+    ctx.fillStyle = t.accent;
+    rrect(lx, 68, 9, 9, 2);
+    ctx.fill();
+    ctx.font = '600 13.5px "Martian Mono", monospace';
+    ctx.fillStyle = t.accent;
+    ctx.fillText(badgeLabel, lx + 18, 77);
+
+    /* Brand lockup (<logo>buntu) */
+    drawObuntuMark(lx, 114, 52, t.ink, t.tile);
+    ctx.font = '850 60px Archivo, system-ui, sans-serif';
+    ctx.fillStyle = t.ink;
+    ctx.fillText("buntu", lx + 51, 165);
+
+    /* Dynamic personalized statement */
+    var parts = headlineParts();
+    ctx.font = '820 46px Archivo, system-ui, sans-serif';
+    var line1 = parts[0], line2 = parts[1];
+    /* Auto-fit long names cleanly inside 515px column */
+    var fs = 46;
+    while (fs > 26 && Math.max(ctx.measureText(line1).width, ctx.measureText(line2).width) > 515) {
+      fs -= 2;
+      ctx.font = '820 ' + fs + 'px Archivo, system-ui, sans-serif';
+    }
+    ctx.fillStyle = t.ink;
+    ctx.fillText(line1, lx, 260);
+    ctx.fillStyle = t.accent;
+    ctx.fillText(line2, lx, 260 + Math.round(fs * 1.15));
+
+    /* Tagline */
+    ctx.font = '650 22px Archivo, system-ui, sans-serif';
+    ctx.fillStyle = t.muted;
+    ctx.fillText("Built for you. Approved for work.", lx, 366);
+
+    /* Chips: optional hardware + core pillars */
+    var chips = [];
+    if (state.hw.trim()) chips.push({ text: state.hw.trim(), hi: true });
+    chips.push({ text: "Hyprland", hi: !state.hw.trim() });
+    chips.push({ text: "Zero telemetry", hi: false });
+    chips.push({ text: "GRUB rollback", hi: false });
+    chips.push({ text: "Local AI", hi: false });
+
+    ctx.font = '500 13.5px "Martian Mono", monospace';
+    var cx = lx, cy = 408;
+    chips.forEach(function(c){
+      var tw = ctx.measureText(c.text).width;
+      var cw = tw + 24, ch = 34;
+      if (cx + cw > 580) { cx = lx; cy += 44; }
+      rrect(cx, cy, cw, ch, 7);
+      ctx.fillStyle = c.hi ? "rgba(200,245,96,0.10)" : t.chipBg;
+      ctx.fill();
+      ctx.strokeStyle = c.hi ? t.accent : t.border;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = c.hi ? t.accent : t.ink;
+      ctx.fillText(c.text, cx + 12, cy + 22);
+      cx += cw + 10;
+    });
+
+    /* Footer divider + obuntu.dev */
+    ctx.beginPath();
+    ctx.moveTo(lx, 528);
+    ctx.lineTo(568, 528);
+    ctx.strokeStyle = t.border;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.font = '600 18px "Martian Mono", monospace';
+    ctx.fillStyle = t.accent;
+    ctx.fillText("obuntu.dev", lx, 566);
+
+    ctx.font = '600 14px Archivo, system-ui, sans-serif';
+    ctx.fillStyle = t.muted;
+    ctx.fillText("Try native or in your browser", 374, 565);
+  }
+
+  function syncShareLinks() {
+    var text = postInput.value.trim() || defaultPost();
+    var shareUrl = new URL("https://obuntu.dev/");
+    var pageUrl = new URL(location.href);
+    pageUrl.search = "";
+    if (state.mode !== "using") pageUrl.searchParams.set("mode", state.mode);
+    if (state.name.trim()) pageUrl.searchParams.set("name", state.name.trim());
+    if (state.hw.trim()) pageUrl.searchParams.set("hw", state.hw.trim());
+    if (state.theme !== "obsidian") pageUrl.searchParams.set("theme", state.theme);
+
+    document.getElementById("sh-x").href = "https://x.com/intent/tweet?text=" + encodeURIComponent(text);
+    document.getElementById("sh-bsky").href = "https://bsky.app/intent/compose?text=" + encodeURIComponent(text);
+    document.getElementById("sh-li").href = "https://www.linkedin.com/sharing/share-offsite/?url=" + encodeURIComponent(shareUrl.href);
+    document.getElementById("sh-reddit").href = "https://www.reddit.com/submit?url=" + encodeURIComponent(shareUrl.href) + "&title=" + encodeURIComponent(headlineParts().join(" ") + " — Built for you. Approved for work.");
+    document.getElementById("sh-hn").href = "https://news.ycombinator.com/submitlink?u=" + encodeURIComponent(shareUrl.href) + "&t=" + encodeURIComponent("Obuntu — Built for you. Approved for work.");
+    document.getElementById("btn-copy-url").dataset.url = pageUrl.href;
+  }
+
+  function refresh() {
+    if (!state.postEdited) postInput.value = defaultPost();
+    draw();
+    syncShareLinks();
+  }
+
+  function wirePills(id, key, attr) {
+    var btns = document.querySelectorAll("#" + id + " .pill-opt");
+    btns.forEach(function(b){
+      b.setAttribute("aria-pressed", b.dataset[attr] === state[key] ? "true" : "false");
+      b.addEventListener("click", function(){
+        state[key] = b.dataset[attr];
+        btns.forEach(function(x){ x.setAttribute("aria-pressed", x === b ? "true" : "false"); });
+        refresh();
+      });
+    });
+  }
+  wirePills("mode-pills", "mode", "mode");
+  wirePills("theme-pills", "theme", "theme");
+
+  nameInput.addEventListener("input", function(){ state.name = nameInput.value; refresh(); });
+  hwInput.addEventListener("input", function(){ state.hw = hwInput.value; refresh(); });
+  postInput.addEventListener("input", function(){ state.postEdited = true; syncShareLinks(); });
+
+  function downloadPng() {
+    var slug = (state.name.trim() || "obuntu").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "obuntu";
+    var a = document.createElement("a");
+    a.download = "obuntu-" + state.mode + "-" + slug + ".png";
+    a.href = canvas.toDataURL("image/png");
+    a.click();
+  }
+  document.getElementById("btn-download").addEventListener("click", downloadPng);
+
+  document.getElementById("btn-native-share").addEventListener("click", async function(){
+    var text = postInput.value.trim() || defaultPost();
+    if (navigator.share) {
+      try {
+        var blob = await new Promise(function(res){ canvas.toBlob(res, "image/png"); });
+        var file = blob ? new File([blob], "obuntu-card.png", { type: "image/png" }) : null;
+        if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: "Obuntu", text: text, url: "https://obuntu.dev", files: [file] });
+          return;
+        }
+        await navigator.share({ title: "Obuntu", text: text, url: "https://obuntu.dev" });
+        return;
+      } catch (e) { if (e && e.name === "AbortError") return; }
+    }
+    downloadPng();
+  });
+
+  function flashBtn(btn, label) {
+    var orig = btn.textContent;
+    btn.textContent = label;
+    btn.classList.add("done");
+    setTimeout(function(){ btn.textContent = orig; btn.classList.remove("done"); }, 1600);
+  }
+  document.getElementById("btn-copy-post").addEventListener("click", function(){
+    var btn = this;
+    navigator.clipboard && navigator.clipboard.writeText(postInput.value).then(function(){ flashBtn(btn, "Copied post"); });
+  });
+  document.getElementById("btn-copy-url").addEventListener("click", function(){
+    var btn = this;
+    navigator.clipboard && navigator.clipboard.writeText(btn.dataset.url || location.href).then(function(){ flashBtn(btn, "Copied link"); });
+  });
+
+  refresh();
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(draw);
+})();
+</script>
+</body>
+</html>

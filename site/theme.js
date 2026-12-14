@@ -17,6 +17,34 @@
     });
   });
 
+  /* Zero-tracking Share & Copy Page Link buttons */
+  document.querySelectorAll("[data-share-page]").forEach(function(b){
+    b.addEventListener("click", function(){
+      var url = (document.querySelector('link[rel="canonical"]') || {}).href || location.href;
+      var title = document.title;
+      var desc = (document.querySelector('meta[name="description"]') || {}).content || "Obuntu — Built for you. Approved for work.";
+      if (navigator.share) {
+        navigator.share({ title: title, text: desc, url: url }).catch(function(){});
+      } else if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(function(){
+          var o = b.textContent; b.textContent = "Copied link"; b.classList.add("done");
+          setTimeout(function(){ b.textContent = o; b.classList.remove("done"); }, 1600);
+        }, function(){});
+      }
+    });
+  });
+  document.querySelectorAll("[data-copy-page]").forEach(function(b){
+    b.addEventListener("click", function(){
+      var url = (document.querySelector('link[rel="canonical"]') || {}).href || location.href;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(function(){
+          var o = b.textContent; b.textContent = "Copied"; b.classList.add("done");
+          setTimeout(function(){ b.textContent = o; b.classList.remove("done"); }, 1600);
+        }, function(){});
+      }
+    });
+  });
+
   /* Generic accessible tab groups */
   document.querySelectorAll("[data-tabs]").forEach(function(group){
     var tabs = group.querySelectorAll('[role="tab"]');

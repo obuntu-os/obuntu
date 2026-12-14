@@ -4,14 +4,55 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Security, Privacy &amp; Rollback — Obuntu</title>
-<meta name="description" content="Untouched Ubuntu 26.04 LTS underneath, zero-telemetry defaults, Trivy + live Canonical USN & CISA KEV CVE scanning, bootable Btrfs rollback, and a live verification shell in your browser.">
+<meta name="description" content="Untouched Ubuntu 26.04 LTS underneath, 7 GPG-signed APT packages, zero-telemetry defaults, Trivy + live Canonical USN & CISA KEV CVE scanning, bootable Btrfs rollback, and a live verification shell in your browser.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+<meta name="theme-color" content="#07090d">
+<meta name="author" content="Obuntu Contributors">
+<meta name="application-name" content="Obuntu">
+<link rel="canonical" href="https://obuntu.dev/security/">
+<link rel="manifest" href="../site.webmanifest">
 <link rel="icon" type="image/svg+xml" href="../obuntu-logo.svg">
+<link rel="apple-touch-icon" href="../obuntu-logo-512.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Obuntu">
+<meta property="og:locale" content="en_GB">
+<meta property="og:url" content="https://obuntu.dev/security/">
+<meta property="og:title" content="Obuntu Security, Privacy &amp; Bootable Rollback">
+<meta property="og:description" content="Zero modified Ubuntu base packages, 7 GPG-signed APT packages, zero-telemetry defaults, live Trivy + USN/KEV scanning and bootable GRUB Btrfs rollback. Verify live in your browser.">
+<meta property="og:image" content="https://obuntu.dev/img/og-card.png">
+<meta property="og:image:secure_url" content="https://obuntu.dev/img/og-card.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Obuntu — Built for you. Approved for work.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Obuntu Security, Privacy &amp; Bootable Rollback">
+<meta name="twitter:description" content="Zero-telemetry defaults, Trivy + live USN/KEV scanning, 7 GPG-signed APT packages and bootable GRUB rollback on genuine Ubuntu 26.04 LTS.">
+<meta name="twitter:image" content="https://obuntu.dev/img/og-card.png">
+<meta name="twitter:image:alt" content="Obuntu — Built for you. Approved for work.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=Martian+Mono:wdth,wght@75..112.5,300..600&display=swap" rel="stylesheet">
 <meta name="color-scheme" content="dark">
 <script src="../coi-serviceworker.js"></script>
 <link rel="stylesheet" href="../style.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebPage",
+  "name": "Security, Privacy & Rollback — Obuntu",
+  "url": "https://obuntu.dev/security/",
+  "description": "Zero-telemetry defaults, Trivy + live Canonical USN & CISA KEV scanning, bootable Btrfs rollback and live browser verification on genuine Ubuntu 26.04 LTS.",
+  "isPartOf": { "@type": "WebSite", "name": "Obuntu", "url": "https://obuntu.dev/" },
+  "breadcrumb": {
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      { "@type": "ListItem", "position": 1, "name": "Home", "item": "https://obuntu.dev/" },
+      { "@type": "ListItem", "position": 2, "name": "Security", "item": "https://obuntu.dev/security/" }
+    ]
+  }
+}
+</script>
 </head>
 <body>
 
@@ -241,6 +282,14 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
 
 <footer>
   <div class="wrap">
+    <div class="share-strip">
+      <div class="share-strip-copy"><strong>Sending this to your IT or security team?</strong> Copy the direct link or share this verification sheet.</div>
+      <div class="share-btns">
+        <a class="sbtn hi" href="../share/">Make your card</a>
+        <button class="sbtn" type="button" data-share-page>Share</button>
+        <button class="sbtn" type="button" data-copy-page>Copy link</button>
+      </div>
+    </div>
     <p class="big"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></p>
     <div class="cols">
       <div class="links">
@@ -248,6 +297,7 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
         <a href="../desktop/">Desktop &amp; AI</a>
         <a href="./">Security</a>
         <a href="../download/">Download</a>
+        <a href="../share/">Share</a>
         <a href="../try/?boot=1">Try live</a>
         <a href="https://github.com/obuntu-os/obuntu">GitHub</a>
       </div>
