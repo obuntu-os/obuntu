@@ -1,0 +1,2 @@
+// Trigger lightweight CVE re-check after APT package changes when watch/always mode is enabled
+DPkg::Post-Invoke { "if [ -x /usr/local/bin/obuntu-trivy ] && grep -qE '^(watch|always)' /etc/obuntu/trivy-mode 2>/dev/null && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl start --no-block obuntu-trivy-watch.service 2>/dev/null || true; fi"; };

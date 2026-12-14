@@ -1,0 +1,10 @@
+[Unit]
+Description=Obuntu Live New-CVE Feed Watcher (Canonical USN + CISA KEV -> Trivy)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/bin/bash -lc 'mode="$(cat /etc/obuntu/trivy-mode 2>/dev/null || echo on-demand)"; [[ "$mode" == watch* || "$mode" == always* ]] || exit 0; args=(feed-check --trigger-scan); [[ "$mode" == *-autopatch ]] && args+=(--autopatch); exec /usr/local/bin/obuntu-trivy "${args[@]}"'
