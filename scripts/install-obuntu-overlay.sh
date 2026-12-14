@@ -100,7 +100,7 @@ apt-get install -y --no-install-recommends \
   bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq \
   grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg \
   at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w \
-  thunar imv zathura mpv librsvg2-bin librsvg2-common \
+  thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common \
   fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome \
   ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality \
   btrfs-progs snapper \

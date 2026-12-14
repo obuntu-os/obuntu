@@ -64,7 +64,7 @@ fi
 if [[ ! -f "${OBUNTU_USER_STATE}/current-theme" ]]; then
   if command -v obuntu-theme-set >/dev/null 2>&1; then
     default_theme="tokyo-night"
-    [[ "$(obuntu_profile)" == "enterprise" ]] && default_theme="crown-enterprise"
+    [[ "$(obuntu_profile)" == "enterprise" ]] && default_theme="obuntu-obsidian"
     obuntu-theme-set --no-reload "$default_theme" || true
   fi
 fi

@@ -8,6 +8,7 @@ set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 
 PID_FILE="/tmp/obuntu-dictate.pid"
+LIVE_PID_FILE="${XDG_RUNTIME_DIR:-/tmp}/obuntu/dictate-live.pid"
 CAP_PID_FILE="/tmp/obuntu-dictate-capture.pid"
 WAV_FILE="/tmp/obuntu-dictate.wav"
 VENV_PY="${HOME}/.local/share/obuntu/dictate-venv/bin/python3"
@@ -237,12 +238,52 @@ stop_and_transcribe() {
   fi
 }
 
+start_live_dictation() {
+  if [[ -f "$LIVE_PID_FILE" ]] && kill -0 "$(cat "$LIVE_PID_FILE")" 2>/dev/null; then
+    return 0
+  fi
+  local py
+  py="$(python_bin)"
+  mkdir -p "$(dirname "$LIVE_PID_FILE")"
+  nohup "$py" /usr/local/lib/obuntu/dictate_live.py live >/tmp/obuntu-dictate-live.log 2>&1 &
+}
+
+stop_live_dictation() {
+  if [[ -f "$LIVE_PID_FILE" ]] && kill -0 "$(cat "$LIVE_PID_FILE")" 2>/dev/null; then
+    kill -USR1 "$(cat "$LIVE_PID_FILE")" 2>/dev/null || true
+    return 0
+  fi
+  return 1
+}
+
 case "${1:-toggle}" in
-  start)  start_dictation ;;
-  stop)   stop_and_transcribe ;;
+  start)
+    if [[ -f /usr/local/lib/obuntu/dictate_live.py ]] && ! command -v voxtype >/dev/null 2>&1; then
+      start_live_dictation
+    else
+      start_dictation
+    fi
+    ;;
+  stop)
+    stop_live_dictation || stop_and_transcribe
+    ;;
+  live)
+    if stop_live_dictation; then
+      exit 0
+    fi
+    start_live_dictation
+    ;;
+  focus-check)
+    shift
+    exec "$(python_bin)" /usr/local/lib/obuntu/dictate_live.py focus-check "$@"
+    ;;
   toggle)
-    if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+    if stop_live_dictation; then
+      exit 0
+    elif [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
       stop_and_transcribe
+    elif [[ -f /usr/local/lib/obuntu/dictate_live.py ]] && ! command -v voxtype >/dev/null 2>&1; then
+      start_live_dictation
     else
       start_dictation
     fi
@@ -265,7 +306,9 @@ case "${1:-toggle}" in
     [[ -f "$CAP_PID_FILE" ]] && kill -0 "$(cat "$CAP_PID_FILE")" 2>/dev/null
     ;;
   status)
-    if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+    if [[ -f "$LIVE_PID_FILE" ]] && kill -0 "$(cat "$LIVE_PID_FILE")" 2>/dev/null; then
+      echo "live-streaming"
+    elif [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
       echo "active"
     elif [[ -f "$CAP_PID_FILE" ]] && kill -0 "$(cat "$CAP_PID_FILE")" 2>/dev/null; then
       echo "voice-pilot"

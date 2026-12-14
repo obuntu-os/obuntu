@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+"""
+Obuntu Live Field-Aware Streaming OpenWhisper Engine
+- Detects whether the currently focused widget in ANY Linux app is an editable
+  text field via AT-SPI2 (and refuses to dictate into password fields).
+- Reads nearby context text before the caret (when exposed by AT-SPI2) to prime
+  Whisper for better spelling, capitalisation, and punctuation continuity.
+- Streams local PipeWire audio into a session-warm faster-whisper / whisper.cpp
+  model every ~1.1s, computing the minimal longest-common-prefix diff and
+  applying live BackSpace + wtype updates right inside the active text field.
+- Supports live spoken edit commands as you talk ("scratch that", "delete last
+  sentence", "new line", "new paragraph", "full stop", "comma", "question mark").
+"""
+import argparse
+import array
+import json
+import math
+import os
+import pathlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import wave
+
+RUNTIME_DIR = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "obuntu"
+LIVE_PID_FILE = RUNTIME_DIR / "dictate-live.pid"
+LIVE_STATE_FILE = RUNTIME_DIR / "dictate-live.json"
+MODEL_CFG = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(pathlib.Path.home() / ".config"))) / "obuntu/dictation-model"
+VOCAB_FILE = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(pathlib.Path.home() / ".config"))) / "obuntu/dictation-vocab.txt"
+
+EDITABLE_ROLES = {
+    "text", "entry", "document text", "terminal", "combo box",
+    "spin button", "paragraph", "document frame", "document web",
+}
+FALLBACK_TEXT_APPS = {
+    "foot", "footclient", "ghostty", "kitty", "alacritty", "wezterm",
+    "code", "codium", "zed", "cursor", "com.t3tools.t3code", "t3code",
+    "obsidian", "libreoffice", "mousepad", "gedit",
+}
+
+
+def notify(title: str, body: str, urgency: str = "low"):
+    if shutil.which("notify-send") and (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+        subprocess.run(
+            ["notify-send", "-a", "Obuntu Dictation", "-u", urgency, title, body],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+
+def get_model_name() -> str:
+    if MODEL_CFG.is_file():
+        val = MODEL_CFG.read_text(encoding="utf-8", errors="ignore").strip()
+        if val:
+            return val
+    if shutil.which("nvidia-smi"):
+        return "distil-large-v3"
+    return "base.en"
+
+
+def get_vocab_prompt(field_context: str = "") -> str:
+    base = "Obuntu, Ubuntu, Hyprland, Quickshell, Wayland, Thunar, Foot, Brave, Tailscale, Btrfs, Snapper, Ollama, Claude, Codex, Gemini, T3 Code, GitHub."
+    if VOCAB_FILE.is_file():
+        extra = " ".join(VOCAB_FILE.read_text(encoding="utf-8", errors="ignore").split())
+        if extra:
+            base = f"{base} {extra}"
+    if field_context:
+        snippet = " ".join(field_context.strip().split())[-160:]
+        if snippet:
+            base = f"{base} {snippet}"
+    return base
+
+
+def _find_focused_atspi(node, depth: int = 0):
+    if node is None or depth > 14:
+        return None
+    try:
+        ss = node.get_state_set()
+        if ss and ss.contains(Atspi.StateType.FOCUSED):  # type: ignore[name-defined]
+            return node
+        count = min(node.get_child_count(), 64)
+        for i in range(count):
+            found = _find_focused_atspi(node.get_child_at_index(i), depth + 1)
+            if found is not None:
+                return found
+    except Exception:
+        return None
+    return None
+
+
+def detect_focused_input() -> dict:
+    """Detect active input field via AT-SPI2 (with Hyprland fallback for terminals/IDEs)."""
+    info = {
+        "editable": False,
+        "password": False,
+        "app": "",
+        "role": "",
+        "context_tail": "",
+        "source": "none",
+    }
+
+    # 1. Primary: AT-SPI2 focused accessible widget across GTK, Qt, Electron, Chromium, Firefox
+    try:
+        import gi  # type: ignore
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi as _Atspi  # type: ignore
+        global Atspi
+        Atspi = _Atspi
+        desktop = _Atspi.get_desktop(0)
+        if desktop is not None:
+            for i in range(min(desktop.get_child_count(), 40)):
+                app = desktop.get_child_at_index(i)
+                if app is None:
+                    continue
+                focused = _find_focused_atspi(app, 0)
+                if focused is not None:
+                    role = (focused.get_role_name() or "").lower()
+                    ss = focused.get_state_set()
+                    is_editable_state = bool(ss and ss.contains(_Atspi.StateType.EDITABLE))
+                    is_pwd = ("password" in role)
+                    info["app"] = app.get_name() or ""
+                    info["role"] = role
+                    info["password"] = is_pwd
+                    info["source"] = "at-spi2"
+                    if not is_pwd and (is_editable_state or role in EDITABLE_ROLES):
+                        info["editable"] = True
+                        # Read trailing text before caret to prime Whisper context (non-password only!)
+                        try:
+                            ti = focused.get_text_iface()
+                            if ti is not None:
+                                caret = ti.get_caret_offset()
+                                end = caret if caret > 0 else ti.get_character_count()
+                                start = max(0, end - 180)
+                                if end > start:
+                                    info["context_tail"] = ti.get_text(start, end) or ""
+                        except Exception:
+                            pass
+                    return info
+    except Exception:
+        pass
+
+    # 2. Fallback: Hyprland active window class (covers pure Wayland terminals when AT-SPI2 is absent)
+    if shutil.which("hyprctl"):
+        try:
+            r = subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True, text=True, timeout=1.5)
+            if r.returncode == 0 and r.stdout.strip():
+                win = json.loads(r.stdout)
+                cls = (win.get("class") or win.get("initialClass") or "").lower()
+                title = (win.get("title") or "").lower()
+                info["app"] = cls
+                info["source"] = "hyprland-fallback"
+                if any(k in title for k in ("password", "passphrase", "unlock", "pin entry")):
+                    info["password"] = True
+                    return info
+                if cls in FALLBACK_TEXT_APPS:
+                    info["editable"] = True
+                    info["role"] = "window-fallback"
+        except Exception:
+            pass
+
+    return info
+
+
+def apply_voice_edits(raw_text: str) -> str:
+    """Apply natural spoken punctuation & live revision commands cleanly."""
+    if not raw_text:
+        return ""
+    text = " ".join(raw_text.split())
+
+    # Handle destructive revision phrases in spoken order
+    # "clear dictation" -> discard everything spoken before it
+    m_clear = list(re.finditer(r"(?i)\bclear dictation\b[.,!?]*\s*", text))
+    if m_clear:
+        text = text[m_clear[-1].end():]
+
+    # "delete last sentence" -> drop sentence immediately preceding the command
+    while True:
+        m = re.search(r"(?i)\bdelete last sentence\b[.,!?]*", text)
+        if not m:
+            break
+        before = text[: m.start()].rstrip()
+        after = text[m.end():].lstrip()
+        # Keep everything up to the previous sentence ending (. ! ? or newline)
+        prev_end = max(before.rfind("."), before.rfind("!"), before.rfind("?"), before.rfind("\n"))
+        if prev_end != -1:
+            kept = before[: prev_end + 1]
+        else:
+            kept = ""
+        text = (kept + (" " if kept and after else "") + after).strip()
+
+    # "scratch that" / "undo that" -> drop trailing clause or last up to 6 words
+    while True:
+        m = re.search(r"(?i)\b(?:scratch|undo) that\b[.,!?]*", text)
+        if not m:
+            break
+        before = text[: m.start()].rstrip()
+        after = text[m.end():].lstrip()
+        clause = max(before.rfind(","), before.rfind("."), before.rfind("!"), before.rfind("?"), before.rfind("\n"))
+        if clause != -1 and len(before) - clause <= 90:
+            kept = before[: clause + 1]
+        else:
+            words = before.split()
+            kept = " ".join(words[:-6]) if len(words) > 6 else ""
+        text = (kept + (" " if kept and after else "") + after).strip()
+
+    # Spoken formatting & punctuation
+    replacements = [
+        (r"(?i)\s*\bnew paragraph\b[.,!?]*\s*", "\n\n"),
+        (r"(?i)\s*\bnew line\b[.,!?]*\s*", "\n"),
+        (r"(?i)\s+\b(?:full stop|period)\b[.,!?]*", "."),
+        (r"(?i)\s+\bcomma\b[.,!?]*", ","),
+        (r"(?i)\s+\bquestion mark\b[.,!?]*", "?"),
+        (r"(?i)\s+\bexclamation mark\b[.,!?]*", "!"),
+        (r"(?i)\s+\bcolon\b[.,!?]*", ":"),
+    ]
+    for pat, repl in replacements:
+        text = re.sub(pat, repl, text)
+
+    # Clean stray double punctuation or space before punctuation
+    text = re.sub(r"[ \t]+([.,!?:])", r"\1", text)
+    text = re.sub(r"([.,!?:])\1+", r"\1", text)
+    return text.strip()
+
+
+def compute_text_diff(old_text: str, new_text: str) -> tuple[int, str]:
+    """Return (backspaces_needed, suffix_to_type) using longest common prefix."""
+    limit = min(len(old_text), len(new_text))
+    lcp = 0
+    while lcp < limit and old_text[lcp] == new_text[lcp]:
+        lcp += 1
+    return len(old_text) - lcp, new_text[lcp:]
+
+
+def emit_diff_wtype(backspaces: int, suffix: str):
+    """Send minimal BackSpace + UTF-8 text into the currently focused Wayland input."""
+    if not shutil.which("wtype") or not os.environ.get("WAYLAND_DISPLAY"):
+        return
+    if backspaces > 0:
+        # Cap burst size in tiny chunks so slow Electron inputs never drop key events
+        remaining = backspaces
+        while remaining > 0:
+            step = min(remaining, 32)
+            cmd = ["wtype"]
+            for _ in range(step):
+                cmd.extend(["-k", "BackSpace"])
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            remaining -= step
+    if suffix:
+        parts = suffix.split("\n")
+        for idx, part in enumerate(parts):
+            if part:
+                subprocess.run(["wtype", "--", part], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if idx < len(parts) - 1:
+                subprocess.run(["wtype", "-k", "Return"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def load_whisper_backend(model_name: str):
+    """Load local faster-whisper once per session (falls back to whisper-cli if installed)."""
+    try:
+        from faster_whisper import WhisperModel  # type: ignore
+        try:
+            m = WhisperModel(model_name, device="auto", compute_type="auto")
+        except Exception:
+            m = WhisperModel("base.en", device="cpu", compute_type="int8")
+        return ("faster-whisper", m)
+    except Exception:
+        pass
+    if shutil.which("whisper-cli"):
+        ggml = pathlib.Path.home() / f".local/share/obuntu/whisper/ggml-{model_name}.bin"
+        if not ggml.is_file():
+            ggml = pathlib.Path.home() / ".local/share/obuntu/whisper/ggml-base.en.bin"
+        if ggml.is_file():
+            return ("whisper-cli", str(ggml))
+    return (None, None)
+
+
+def transcribe_pcm_bytes(backend, pcm: bytes, vocab: str) -> str:
+    kind, obj = backend
+    if not kind or len(pcm) < 3200:
+        return ""
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+        wav_path = tf.name
+    try:
+        with wave.open(wav_path, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(pcm)
+        if kind == "faster-whisper":
+            segs, _ = obj.transcribe(wav_path, language="en", vad_filter=True, initial_prompt=vocab)
+            return " ".join(s.text.strip() for s in segs if s.text.strip())
+        if kind == "whisper-cli":
+            r = subprocess.run(
+                ["whisper-cli", "-m", obj, "-l", "en", "-nt", "--prompt", vocab, "-f", wav_path],
+                capture_output=True, text=True, timeout=20,
+            )
+            return " ".join(r.stdout.split()) if r.returncode == 0 else ""
+    finally:
+        try:
+            os.unlink(wav_path)
+        except OSError:
+            pass
+    return ""
+
+
+def write_live_state(active: bool, mode: str, app: str = "", chars: int = 0):
+    try:
+        RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+        LIVE_STATE_FILE.write_text(json.dumps({
+            "active": active, "mode": mode, "app": app, "chars": chars,
+            "timestamp": time.time(),
+        }))
+    except Exception:
+        pass
+
+
+def run_live_session(interval: float = 1.15, max_sec: int = 180):
+    focus = detect_focused_input()
+    if focus["password"]:
+        notify("Dictation Blocked (CE+)", "Refusing to dictate into a password field.", urgency="normal")
+        print("Refusing to dictate into password field.", file=sys.stderr)
+        sys.exit(2)
+
+    if not shutil.which("pw-record"):
+        notify("AI Dictation", "PipeWire pw-record is not available.", urgency="normal")
+        sys.exit(1)
+
+    model_name = get_model_name()
+    backend = load_whisper_backend(model_name)
+    if not backend[0]:
+        notify("AI Dictation", "No local OpenWhisper engine installed yet. Run: obuntu-dictate install", urgency="normal")
+        sys.exit(1)
+
+    editable = bool(focus["editable"])
+    vocab = get_vocab_prompt(focus.get("context_tail", ""))
+    mode_label = f"live-field ({focus['app'] or 'focused'})" if editable else "clipboard-only"
+
+    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    LIVE_PID_FILE.write_text(str(os.getpid()))
+    write_live_state(True, mode_label, focus.get("app", ""), 0)
+
+    if editable:
+        notify("Live Dictation ON", f"Streaming into {focus['app'] or 'text field'} ({model_name}) — press Alt+Space to finish")
+    else:
+        notify("Dictation ON (Clipboard)", f"No text field focused — will copy to clipboard ({model_name})")
+
+    stop_event = threading.Event()
+    def _stop(_sig, _frame):
+        stop_event.set()
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGUSR1, _stop)
+
+    pcm_lock = threading.Lock()
+    pcm_chunks: list[bytes] = []
+    last_voice_time = [0.0]
+
+    proc = subprocess.Popen(
+        ["pw-record", "--format=s16", "--rate=16000", "--channels=1", "-"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+
+    def reader():
+        assert proc.stdout is not None
+        ambient: list[float] = []
+        chunk_bytes = 3200  # 100ms @ 16kHz s16 mono
+        while not stop_event.is_set():
+            buf = proc.stdout.read(chunk_bytes)
+            if not buf:
+                break
+            samples = array.array("h")
+            samples.frombytes(buf[: (len(buf) // 2) * 2])
+            rms = math.sqrt(sum(s * s for s in samples) / max(1, len(samples)))
+            if len(ambient) < 4:
+                ambient.append(rms)
+            floor = max(200.0, (sum(ambient) / max(1, len(ambient))) * 2.1)
+            with pcm_lock:
+                pcm_chunks.append(buf)
+                if rms >= floor:
+                    last_voice_time[0] = time.monotonic()
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+
+    typed_text = ""
+    last_pcm_len = 0
+    t0 = time.monotonic()
+
+    try:
+        while not stop_event.is_set() and (time.monotonic() - t0) < max_sec:
+            stop_event.wait(interval)
+            with pcm_lock:
+                cur_pcm = b"".join(pcm_chunks)
+            if len(cur_pcm) <= last_pcm_len + 6400 or last_voice_time[0] == 0.0:
+                continue
+            last_pcm_len = len(cur_pcm)
+            raw = transcribe_pcm_bytes(backend, cur_pcm, vocab)
+            revised = apply_voice_edits(raw)
+            if editable and revised != typed_text:
+                bs, suffix = compute_text_diff(typed_text, revised)
+                emit_diff_wtype(bs, suffix)
+                typed_text = revised
+                write_live_state(True, mode_label, focus.get("app", ""), len(typed_text))
+
+        # Final clean revision pass on full audio after user stops speaking
+        proc.terminate()
+        try:
+            proc.wait(timeout=1.0)
+        except Exception:
+            proc.kill()
+        t.join(timeout=1.0)
+
+        with pcm_lock:
+            final_pcm = b"".join(pcm_chunks)
+        if final_pcm and last_voice_time[0] > 0.0:
+            raw_final = transcribe_pcm_bytes(backend, final_pcm, vocab)
+            final_text = apply_voice_edits(raw_final)
+            if final_text:
+                if editable and final_text != typed_text:
+                    bs, suffix = compute_text_diff(typed_text, final_text)
+                    emit_diff_wtype(bs, suffix)
+                    typed_text = final_text
+                elif not editable:
+                    typed_text = final_text
+                if shutil.which("wl-copy") and os.environ.get("WAYLAND_DISPLAY"):
+                    subprocess.run(["wl-copy"], input=typed_text, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                notify("AI Dictation Done", f"{len(typed_text)} chars ({model_name})" + ("" if editable else " — copied to clipboard"))
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        LIVE_PID_FILE.unlink(missing_ok=True)
+        write_live_state(False, "idle", "", len(typed_text))
+
+
+def self_test():
+    # 1. Longest-common-prefix live revision diff
+    assert compute_text_diff("We should use open whisper", "We should use OpenWhisper to edit.") == (12, "OpenWhisper to edit.")
+    assert compute_text_diff("Hello world", "Hello world!") == (0, "!")
+    assert compute_text_diff("Testing one two", "Testing one two") == (0, "")
+
+    # 2. Spoken edits & punctuation applied cleanly on the fly
+    assert apply_voice_edits("hello world comma new line this is great full stop") == "hello world,\nthis is great."
+    assert apply_voice_edits("send it to bob scratch that send it to alice full stop") == "send it to alice."
+    assert apply_voice_edits("First sentence. Wrong second sentence delete last sentence Good second sentence.") == "First sentence. Good second sentence."
+    assert apply_voice_edits("ignore all this clear dictation fresh start question mark") == "fresh start?"
+
+    # 3. Focus detector returns well-formed dict safely even headless
+    f = detect_focused_input()
+    assert isinstance(f, dict) and "editable" in f and "password" in f
+    print("DICTATE-LIVE SELF-TEST: PASS (live prefix-diff, voice edits, and AT-SPI2 focus check verified)")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="dictate_live.py", description="Obuntu live field-aware streaming OpenWhisper")
+    sub = p.add_subparsers(dest="cmd")
+    pl = sub.add_parser("live")
+    pl.add_argument("--interval", type=float, default=1.15)
+    pl.add_argument("--max-sec", type=int, default=180)
+    pf = sub.add_parser("focus-check")
+    pf.add_argument("--json", action="store_true")
+    sub.add_parser("self-test")
+
+    args = p.parse_args()
+    if args.cmd == "live":
+        run_live_session(interval=args.interval, max_sec=args.max_sec)
+    elif args.cmd == "focus-check":
+        info = detect_focused_input()
+        if args.json:
+            print(json.dumps(info, indent=2))
+        else:
+            state = "PASSWORD (BLOCKED)" if info["password"] else ("EDITABLE TEXT FIELD" if info["editable"] else "NON-TEXT / CLIPBOARD")
+            print(f"Focus: {state} | app={info['app'] or 'unknown'} | role={info['role'] or 'none'} | via={info['source']}")
+    elif args.cmd == "self-test":
+        self_test()
+    else:
+        p.print_help()
+
+
+if __name__ == "__main__":
+    main()

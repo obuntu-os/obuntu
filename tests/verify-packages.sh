@@ -67,7 +67,7 @@ docker run --rm \
     /usr/local/lib/obuntu/init-user.sh
     test "$(obuntu-theme-set --list | wc -l)" -ge 16
     obuntu-theme-set --no-reload tokyo-night
-    obuntu-theme-set --no-reload crown-enterprise
+    obuntu-theme-set --no-reload obuntu-obsidian
     obuntu-theme-set --no-reload --rollback
     test -f ~/.config/obuntu/current/shell.json
     test -f ~/.config/obuntu/current/hyprland.conf
@@ -86,7 +86,10 @@ docker run --rm \
     test -x /usr/local/bin/obuntu-remote
     test -x /usr/local/bin/obuntu-sync
     test -x /usr/local/bin/obuntu-project
+    test -x /usr/local/bin/obuntu-connect
     test -x /usr/local/lib/obuntu/verify-gpg-key.sh
+    python3 /usr/local/lib/obuntu/dictate_live.py self-test
+    dpkg-query -W --showformat="\${Status}" gvfs-backends 2>/dev/null | grep -q "install ok installed"
     test -f /usr/share/applications/obuntu-appimage-handler.desktop
     test -f /etc/systemd/user/obuntu-appimage-watch.path
     dpkg-query -W --showformat="\${Status}" libfuse2t64 2>/dev/null | grep -q "install ok installed"

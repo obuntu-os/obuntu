@@ -231,7 +231,7 @@ if [[ "$OPT_DESKTOP" -eq 1 ]]; then
     quickshell waybar mako-notifier fuzzel foot ghostty neovim
     bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv
     grim slurp wf-recorder wl-clipboard cliphist wtype tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg
-    thunar imv zathura mpv librsvg2-bin librsvg2-common
+    thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common
     fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
     power-profiles-daemon brightnessctl playerctl upower pciutils usbutils
     libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin
