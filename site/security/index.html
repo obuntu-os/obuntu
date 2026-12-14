@@ -82,7 +82,7 @@
       </div>
       <div class="row">
         <h3>Can I scan for CVEs locally without a heavy agent?</h3>
-        <p>Yes. <code>obuntu-trivy</code> installs open-source Trivy on demand, builds a local HTML vulnerability dashboard, and can auto-patch fixable Critical and High CVEs through Ubuntu APT with a Btrfs snapshot first. Zero background daemon and 0&nbsp;MB idle RAM.</p>
+        <p>Yes. <code>obuntu-trivy</code> combines open-source Trivy with live Canonical Ubuntu Security Notices (USN) and CISA Known Exploited Vulnerabilities (KEV) feeds, builds a local HTML dashboard, and can auto-patch fixable Critical and High CVEs through Ubuntu APT after a Btrfs pre-snapshot — with zero background daemon and 0&nbsp;MB idle RAM.</p>
         <div class="check"><code>obuntu-trivy scan</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
@@ -96,31 +96,32 @@
   <section class="sec" id="trivy">
     <div class="sec-head">
       <p class="eyebrow">Vulnerability Scanning</p>
-      <h2>Trivy scanning and local dashboard, zero idle RAM.</h2>
-      <p class="intro">No always-on background agent eating memory. <code>obuntu-trivy</code> installs open-source Trivy on demand, scans your Ubuntu packages, and opens a clean local HTML dashboard.</p>
+      <h2>Trivy + live USN &amp; CISA KEV scanning, zero idle RAM.</h2>
+      <p class="intro">No always-on background agent eating memory. <code>obuntu-trivy</code> cross-checks your installed Ubuntu packages against open-source Trivy, Canonical's live Ubuntu Security Notices (USN), and CISA Known Exploited Vulnerabilities (KEV), then opens a clean local HTML dashboard.</p>
     </div>
     <div class="grid-3">
       <article class="card">
-        <span class="card-k">01 · ZERO BLOAT</span>
-        <h3>On-demand by default</h3>
-        <p>Runs only when you ask (<code>obuntu-trivy scan</code>), with 0&nbsp;MB idle RAM. Prefer automatic checks? Switch to low-priority boot scanning (90s delay) or daily runs with <code>obuntu-trivy mode</code>.</p>
+        <span class="card-k">01 · LIVE FEEDS &amp; MODES</span>
+        <h3>On-demand, watch, or continuous</h3>
+        <p>Default is <code>on-demand</code> (0&nbsp;MB idle RAM). Switch to <code>boot</code>, <code>daily</code>, <code>watch</code> (30-min USN + CISA KEV polling + APT post-install hook), or <code>always</code> (hourly full Trivy + USN + KEV) with <code>obuntu-trivy mode</code>.</p>
       </article>
       <article class="card">
         <span class="card-k">02 · LOCAL UI</span>
-        <h3>Built-in HTML dashboard</h3>
-        <p><code>obuntu-trivy dashboard</code> generates a static local report grouped by Critical, High, Medium and Low severity with installed vs fixed package versions. The top bar stays quiet unless a Critical or High CVE shows up.</p>
+        <h3>HTML dashboard with KEV &amp; USN badges</h3>
+        <p><code>obuntu-trivy dashboard</code> builds a static local report grouped by severity with a dedicated CISA KEV (actively exploited) filter, <code>USN LIVE</code> badges, and installed vs fixed versions. The top bar stays quiet unless a Critical or High CVE hits.</p>
       </article>
       <article class="card">
         <span class="card-k">03 · SAFE AUTO-PATCH</span>
         <h3>Snapshot first, then patch</h3>
-        <p><code>obuntu-trivy autopatch</code> takes a Btrfs Snapper snapshot first, then runs <code>apt-get install --only-upgrade</code> strictly on packages with fixable Critical or High CVEs. If anything breaks, reboot back.</p>
+        <p><code>obuntu-trivy autopatch</code> takes a Btrfs Snapper pre-snapshot first, then runs <code>apt-get install --only-upgrade</code> strictly on packages with fixable Critical or High CVEs. Pair with <code>watch-autopatch</code> or <code>always-autopatch</code> for hands-free protection.</p>
       </article>
     </div>
-    <div class="term" style="margin-top:18px"><pre id="trivy-cmds">obuntu-trivy install          # install Trivy on demand (amd64 + arm64)
-obuntu-trivy scan             # scan installed packages and refresh report
-obuntu-trivy dashboard        # open the local HTML CVE dashboard
-obuntu-trivy autopatch        # Btrfs snapshot + upgrade fixable Critical/High packages
-obuntu-trivy mode boot        # or: on-demand (default), daily, boot-autopatch, daily-autopatch</pre><button class="copy" type="button" data-copy="trivy-cmds">Copy</button></div>
+    <div class="term" style="margin-top:18px"><pre id="trivy-cmds">obuntu-trivy install             # install Trivy on demand (amd64 + arm64)
+obuntu-trivy feed-check          # live Canonical USN + CISA KEV check (works even before Trivy install)
+obuntu-trivy scan                # full Trivy + USN + KEV scan and report refresh
+obuntu-trivy dashboard           # open the local HTML CVE dashboard
+obuntu-trivy autopatch           # Btrfs snapshot + upgrade fixable Critical/High packages
+obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always (+ *-autopatch)</pre><button class="copy" type="button" data-copy="trivy-cmds">Copy</button></div>
   </section>
 
   <section class="sec" id="privacy">

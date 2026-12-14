@@ -178,6 +178,60 @@ mkdir -p $R/home/user/{Desktop,Documents,Downloads,Pictures,Projects} && cp -a $
 cp $R/etc/obuntu-try/README $R/home/user/README 2>/dev/null || true
 printf "# Obuntu Hardening Notes\n\n- Genuine Ubuntu 26.04.1 LTS (/etc/os-release untouched)\n- 4-hour resolute-security patch timer\n- LUKS2 + UEFI Secure Boot + Btrfs Snapper rollback\n" > $R/home/user/Documents/hardening-notes.md
 printf "# Demo workspace\nRun obuntu-scaffold to generate a new app, service, plugin or theme.\n" > $R/home/user/Projects/README.md
+if [ "$DESKTOP" = 1 ]; then
+  # Pre-bake user configs, theme files, wallpaper PNG, and cursor links at build time
+  # so the browser tab never spends HTTP round-trips running python3/rsvg-convert on boot.
+  mkdir -p $R/home/user/.config/{hypr,foot,mako,obuntu/current,gtk-3.0,gtk-4.0,btop/themes} \
+           $R/home/user/.local/state/obuntu $R/home/user/.icons/default
+  cp -a $R/usr/share/obuntu/hypr/hyprpaper.conf $R/home/user/.config/hypr/hyprpaper.conf
+  cp -a $R/usr/share/obuntu/foot/foot.ini $R/home/user/.config/foot/foot.ini
+  cp -a $R/usr/share/obuntu/starship/starship.toml $R/home/user/.config/starship.toml
+  cp -a $R/usr/share/obuntu/mako/config $R/home/user/.config/mako/config
+  # Use a browser-tuned hyprland.conf that skips non-browser daemons (polkit, hypridle, hardware-init, skills sync)
+  grep -vE "^exec-once = (dbus-update-activation|systemctl --user|/usr/lib/polkit|obuntu-cursor|hypridle|obuntu-clipboard-daemon|obuntu-hardware-init|obuntu-first-boot|obuntu-skills)" \
+    $R/usr/share/obuntu/hypr/hyprland.conf > $R/home/user/.config/hypr/hyprland.conf
+  cat > $R/home/user/.config/hypr/user.conf <<CONF
+# obuntu-try: browser demo
+monitor = , preferred, auto, 1
+exec-once = obuntu-try-welcome
+windowrule {
+    name = try-files
+    match:class = ^(thunar|Thunar)$
+    float = yes
+    size = monitor_w*0.44 monitor_h*0.64
+    move = monitor_w*0.04 monitor_h*0.10
+}
+windowrule {
+    name = try-welcome
+    match:class = ^(obuntu-welcome)$
+    float = yes
+    size = monitor_w*0.46 monitor_h*0.64
+    move = monitor_w*0.50 monitor_h*0.16
+}
+CONF
+  # Generate default theme configs + 1920x1080 wallpaper PNG on the fast build host
+  HOME=$R/home/user python3 - "$R" <<PY
+import importlib.machinery, importlib.util, pathlib, sys
+R = pathlib.Path(sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("ots", str(R / "usr/local/bin/obuntu-theme-set"))
+spec = importlib.util.spec_from_loader("ots", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+mod.THEMES_DIR = R / "usr/share/obuntu/themes"
+mod.USER_THEMES_DIR = R / "home/user/.config/obuntu/themes"
+mod.CURRENT_DIR = R / "home/user/.config/obuntu/current"
+mod.STATE_DIR = R / "home/user/.local/state/obuntu"
+mod.PREV_FILE = mod.STATE_DIR / "previous-theme"
+mod.CUR_FILE = mod.STATE_DIR / "current-theme"
+mod.apply_theme("crown-enterprise", reload_apps=False)
+PY
+  printf "[Icon Theme]\nInherits=Obuntu-Cursor-Drop\n" > $R/home/user/.icons/default/index.theme
+  for g in gtk-3.0 gtk-4.0; do
+    printf "gtk-cursor-theme-name=Obuntu-Cursor-Drop\ngtk-cursor-theme-size=24\n" >> $R/home/user/.config/$g/settings.ini
+  done
+  printf "\n# Obuntu shell environment\n[ -f /usr/share/obuntu/shell/bashrc.sh ] && source /usr/share/obuntu/shell/bashrc.sh\n" >> $R/home/user/.bashrc
+  echo "1.0.0" > $R/home/user/.local/state/obuntu/initialized-version
+fi
 chown -R 1000:1000 $R/home/user && chmod 700 $R/home/user
 
 # --- trim what a demo never reads ------------------------------------------

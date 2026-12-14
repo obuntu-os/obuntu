@@ -86,9 +86,10 @@ kbd{font:600 11.5px "Martian Mono",monospace;border:1px solid var(--rule);border
         <ol class="steps" id="steps" hidden>
           <li data-step="kernel">Load the WebAssembly Linux kernel</li>
           <li data-step="boot">Boot Ubuntu 26.04.1 LTS</li>
-          <li data-step="desktop">Start Hyprland, Quickshell, dock &amp; Thunar</li>
+          <li data-step="desktop">Stream Hyprland, Quickshell, dock &amp; Thunar</li>
         </ol>
-        <p id="note"><strong>Real Ubuntu, not a mock-up.</strong> A Linux kernel compiled to WebAssembly boots Canonical's Ubuntu 26.04.1 with Hyprland, Quickshell, the bottom dock, Thunar and Foot. Everything runs locally on your machine and disappears when you close the tab.</p>
+        <p id="progress-line" hidden style="font:500 12.5px 'Martian Mono',monospace;color:var(--blue);margin:-6px 0 0"></p>
+        <p id="note"><strong>Real Ubuntu, not a mock-up.</strong> A Linux kernel compiled to WebAssembly boots Canonical's Ubuntu 26.04.1 with Hyprland, Quickshell, the bottom dock, Thunar and Foot. First cold boot streams ~60&nbsp;MB on demand and takes ~15–45 seconds depending on connection speed. Everything runs locally on your machine.</p>
         <div class="keys"><span><kbd>Super</kbd> <kbd>Space</kbd> menu</span><span><kbd>Super</kbd> <kbd>Return</kbd> terminal</span><span><kbd>Super</kbd> <kbd>W</kbd> close</span><span><kbd>Super</kbd> <kbd>K</kbd> all keys</span></div>
         <p style="font-size:12.5px;opacity:.72">Independent, unofficial project — not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Hyprland, Aqua Security, or any other company or project.</p>
       </div>
@@ -103,6 +104,34 @@ const superBtn = $("#super");
 const ctx = canvas.getContext("2d", { alpha: false });
 const KEY_LEFTMETA = 125;
 let vm = null, uk = null, started = false, shown = false, superLatch = false;
+let streamedBytes = 0, bootStartedAt = 0, progressTimer = 0;
+
+if (typeof PerformanceObserver !== "undefined") {
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        if (e.name && e.name.includes("obuntu-desktop.ext4")) {
+          const sz = e.transferSize || e.encodedBodySize || 0;
+          if (sz > 0 && sz < 50 * 1024 * 1024) streamedBytes += sz;
+        }
+      }
+    }).observe({ type: "resource", buffered: false });
+  } catch {}
+}
+
+function updateProgress() {
+  if (shown || !bootStartedAt) return;
+  const sec = Math.floor((Date.now() - bootStartedAt) / 1000);
+  const mb = (streamedBytes / (1024 * 1024)).toFixed(1);
+  const line = $("#progress-line");
+  if (line) {
+    line.hidden = false;
+    line.textContent = streamedBytes > 0
+      ? `Streaming live Ubuntu image: ${mb} MB · ${sec}s`
+      : `Starting Linux kernel… ${sec}s`;
+  }
+  setStatus(streamedBytes > 0 ? `Streaming desktop (${mb} MB · ${sec}s)` : `Starting desktop (${sec}s)`, "busy");
+}
 
 function setStatus(text, cls) { statusText.textContent = text; statusEl.className = "status" + (cls ? " " + cls : ""); }
 function step(name, state) {
@@ -127,10 +156,12 @@ function size() {
 async function start() {
   if (started) return;
   started = true;
+  bootStartedAt = Date.now();
   $("#go").hidden = true;
   $("#steps").hidden = false;
+  progressTimer = setInterval(updateProgress, 500);
+  updateProgress();
   step("kernel", "doing");
-  setStatus("Downloading", "busy");
   try {
     uk = await import("./vendor/unkernel/web.mjs");
   } catch (e) { console.error(e); return fail("The demo files failed to load. Reload the page to try again."); }
@@ -169,9 +200,11 @@ function draw() {
   const drawn = g ? g.drawFrame(ctx) : null;
   if (drawn && !shown) {
     shown = true;
+    clearInterval(progressTimer);
     boot.hidden = true;
     step("desktop", "done");
-    setStatus("Running: Ubuntu 26.04.1 LTS with Hyprland", "on");
+    setStatus("Running: Ubuntu 26.04.1 LTS — loading wallpaper, dock & apps…", "on");
+    setTimeout(() => setStatus("Running: Ubuntu 26.04.1 LTS with Hyprland", "on"), 8000);
     superBtn.disabled = false;
     canvas.focus();
   }
