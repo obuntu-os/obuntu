@@ -115,8 +115,8 @@ curl -fsSL https://raw.githubusercontent.com/Jordan-Hall/obuntu/master/scripts/o
 **Is Obuntu a separate Linux distribution?**
 No. It is genuine Ubuntu 26.04 LTS plus Obuntu's workstation scripts, desktop and hardening under `/usr/local/bin`, `/usr/share/obuntu` and `/etc/obuntu`. Support contracts, vulnerability scanner signatures and Ubuntu docs all still apply.
 
-**Can I still use snaps, printers and normal GUI apps?**
-Yes. `snapd`, Flatpak, CUPS, ModemManager, Brave, standalone Thunar and your normal Linux apps stay. Only legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out.
+**Can I still use snaps, AppImages, printers and normal GUI apps?**
+Yes. `snapd`, Flatpak, CUPS, ModemManager, Brave, standalone Thunar and your normal Linux apps stay. AppImages work out of the box with `libfuse2t64` and `obuntu-appimage`: drop any `.AppImage` into `~/Applications`, double-click it, or right-click in Thunar to integrate it with its real extracted SVG/PNG icon (zero idle RAM via `systemd --user` path watcher, plus Electron/Wayland fixes and optional offline sandboxing). Only legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out.
 
 **Where did the desktop workflow come from?**
 It is built from scratch around keyboard-first Hyprland tiling, Quickshell, a 5-year Ubuntu LTS base, zero-telemetry privacy defaults, Btrfs rollback, and local AI tooling needed on real work machines. See [docs/ARCHITECTURE-AND-FEATURES.md](docs/ARCHITECTURE-AND-FEATURES.md).

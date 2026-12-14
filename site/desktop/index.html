@@ -131,6 +131,11 @@
         <p>Coding agents get a read-only view of system health via <code>obuntu-mcp</code>. Untrusted AI tools run inside <code>obuntu-ai-sandbox --offline</code> with zero network access and no access to <code>~/.ssh</code>.</p>
       </article>
       <article class="card">
+        <span class="card-k">APPIMAGES</span>
+        <h3>Drop-in AppImages with real icons</h3>
+        <p><code>libfuse2t64</code> and <code>obuntu-appimage</code> are built in. Drop any <code>.AppImage</code> into <code>~/Applications</code>, double-click it, or right-click in Thunar to add it to the launcher with its real extracted icon — zero background RAM, Electron/Wayland fixes handled automatically, or run in an offline sandbox.</p>
+      </article>
+      <article class="card">
         <span class="card-k">OFFLINE SCAFFOLDING</span>
         <h3><code>obuntu-scaffold</code></h3>
         <p>Spins up Qt6/QML, Python, Rust, Go, Node, Laravel, Rails or .NET projects with tests, a <code>Makefile</code> and <code>AGENTS.md</code>. Services bind to <code>127.0.0.1</code> and use rootless Podman for databases.</p>
