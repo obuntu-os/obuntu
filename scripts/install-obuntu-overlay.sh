@@ -148,9 +148,15 @@ fc-cache -f /usr/local/share/fonts 2>/dev/null || true
 update-mime-database /usr/share/mime 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
 
-# Unlock headless secret-service keyring on greetd login (Wi-Fi / Chrome / VS Code / Git credentials)
-if [[ -f /etc/pam.d/greetd ]] && ! grep -q "pam_gnome_keyring.so" /etc/pam.d/greetd; then
-  printf '\n-auth      optional     pam_gnome_keyring.so\n-session   optional     pam_gnome_keyring.so auto_start\n' >> /etc/pam.d/greetd
+# Ensure greetd PAM opens a systemd-logind seat (required by libseat/Aquamarine for baremetal /dev/input/event* & DRM)
+# and unlocks the headless secret-service keyring on login.
+if [[ -f /etc/pam.d/greetd ]]; then
+  if ! grep -q "pam_systemd.so" /etc/pam.d/greetd && ! grep -q "@include common-session" /etc/pam.d/greetd; then
+    printf '\nsession    optional     pam_systemd.so\n' >> /etc/pam.d/greetd
+  fi
+  if ! grep -q "pam_gnome_keyring.so" /etc/pam.d/greetd; then
+    printf '\n-auth      optional     pam_gnome_keyring.so\n-session   optional     pam_gnome_keyring.so auto_start\n' >> /etc/pam.d/greetd
+  fi
 fi
 
 # Obuntu branding: our own boot splash + icon instead of the Ubuntu logo.

@@ -310,8 +310,13 @@ if [[ "$OPT_DESKTOP" -eq 1 && "$OPT_STRIP_GNOME" -eq 1 ]]; then
   mkdir -p /etc/greetd
   [[ -f /etc/greetd/config.toml && ! -f /etc/greetd/config.toml.ubuntu-orig ]] && cp -a /etc/greetd/config.toml /etc/greetd/config.toml.ubuntu-orig
   cp /usr/share/obuntu/greetd/config.toml /etc/greetd/config.toml
-  if [[ -f /etc/pam.d/greetd ]] && ! grep -q "pam_gnome_keyring.so" /etc/pam.d/greetd; then
-    printf '\n-auth      optional     pam_gnome_keyring.so\n-session   optional     pam_gnome_keyring.so auto_start\n' >> /etc/pam.d/greetd
+  if [[ -f /etc/pam.d/greetd ]]; then
+    if ! grep -q "pam_systemd.so" /etc/pam.d/greetd && ! grep -q "@include common-session" /etc/pam.d/greetd; then
+      printf '\nsession    optional     pam_systemd.so\n' >> /etc/pam.d/greetd
+    fi
+    if ! grep -q "pam_gnome_keyring.so" /etc/pam.d/greetd; then
+      printf '\n-auth      optional     pam_gnome_keyring.so\n-session   optional     pam_gnome_keyring.so auto_start\n' >> /etc/pam.d/greetd
+    fi
   fi
 fi
 

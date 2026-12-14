@@ -88,7 +88,31 @@ case "$mod" in
     obuntu_term_run "Memory & ZRAM Footprint" bash -lc "obuntu-mem status; echo; read -rp 'Trim page cache now? [y/N]: ' yn; [[ \"\$yn\" =~ ^[Yy]$ ]] && obuntu-mem trim; read -rp 'Press Enter...'"
     ;;
   keyboard)
-    obuntu_term_run "Keyboard Setup" bash -lc "localectl status; echo; read -rp 'XKB layout (default gb, preserves AltGr): ' lay; lay=\${lay:-gb}; sudo localectl set-keymap \"\$lay\" || true; hyprctl keyword input:kb_layout \"\$lay\" 2>/dev/null || true; read -rp 'Press Enter...'"
+    obuntu_term_run "Keyboard Setup" bash -lc '
+      localectl status 2>/dev/null || true
+      echo
+      cur_lay="$(awk -F= "/^XKBLAYOUT=/{gsub(/\"/,\"\",\$2); print \$2}" /etc/default/keyboard 2>/dev/null || echo gb)"
+      echo "Current system layout: ${cur_lay:-gb} (examples: gb, us, de, fr, es)"
+      read -rp "XKB layout [${cur_lay:-gb}]: " lay
+      lay="${lay:-${cur_lay:-gb}}"
+      read -rp "XKB variant (blank = default, preserves AltGr): " var
+      read -rp "XKB options (blank = none, e.g. ctrl:nocaps): " opt
+      sudo localectl set-x11-keymap "$lay" "" "$var" "$opt" 2>/dev/null || sudo localectl set-keymap "$lay" 2>/dev/null || true
+      mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+      cat > "${XDG_CONFIG_HOME:-$HOME/.config}/hypr/keyboard.conf" <<EOF
+# auto-synced from /etc/default/keyboard (edit via obuntu-setup keyboard or override in user.conf)
+input {
+    kb_layout = ${lay}
+    kb_variant = ${var}
+    kb_options = ${opt}
+}
+EOF
+      hyprctl keyword input:kb_layout "$lay" 2>/dev/null || true
+      hyprctl keyword input:kb_variant "$var" 2>/dev/null || true
+      hyprctl keyword input:kb_options "$opt" 2>/dev/null || true
+      echo "Applied layout=${lay} across console, tuigreet, Hyprland, and wtype."
+      read -rp "Press Enter..."
+    '
     ;;
   locale)
     obuntu_term_run "Region & Locale" bash -lc "localectl status; echo; timedatectl status; read -rp 'Press Enter...'"

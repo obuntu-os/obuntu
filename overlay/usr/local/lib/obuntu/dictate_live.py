@@ -92,7 +92,44 @@ def _find_focused_atspi(node, depth: int = 0):
     return None
 
 
-def detect_focused_input() -> dict:
+def _atspi_bus_reachable() -> bool:
+    """Confirm AT-SPI2 / D-Bus session bus is actually reachable before touching libatspi.
+    Prevents libdbind g_error() SIGABRT (exit 134) in headless CI, containers, or TTYs.
+    """
+    addr = os.environ.get("AT_SPI_BUS_ADDRESS") or os.environ.get("DBUS_SESSION_BUS_ADDRESS") or ""
+    if addr:
+        if addr.startswith("unix:path="):
+            sock = addr[len("unix:path="):].split(",", 1)[0]
+            if not os.path.exists(sock):
+                return False
+    else:
+        rt = os.environ.get("XDG_RUNTIME_DIR", "")
+        if not rt:
+            return False
+        bus_sock = os.path.join(rt, "bus")
+        atspi_dir = os.path.join(rt, "at-spi")
+        if not (os.path.exists(bus_sock) or os.path.isdir(atspi_dir)):
+            return False
+
+    # Lightweight non-aborting D-Bus probe when gdbus is available
+    if shutil.which("gdbus"):
+        try:
+            r = subprocess.run(
+                [
+                    "gdbus", "call", "--session",
+                    "--dest", "org.a11y.Bus",
+                    "--object-path", "/org/a11y/bus",
+                    "--method", "org.a11y.Bus.GetAddress",
+                ],
+                capture_output=True, text=True, timeout=1.0,
+            )
+            return r.returncode == 0 and bool(r.stdout.strip())
+        except Exception:
+            return False
+    return bool(addr)
+
+
+def detect_focused_input(allow_atspi: bool = True) -> dict:
     """Detect active input field via AT-SPI2 (with Hyprland fallback for terminals/IDEs)."""
     info = {
         "editable": False,
@@ -104,44 +141,45 @@ def detect_focused_input() -> dict:
     }
 
     # 1. Primary: AT-SPI2 focused accessible widget across GTK, Qt, Electron, Chromium, Firefox
-    try:
-        import gi  # type: ignore
-        gi.require_version("Atspi", "2.0")
-        from gi.repository import Atspi as _Atspi  # type: ignore
-        global Atspi
-        Atspi = _Atspi
-        desktop = _Atspi.get_desktop(0)
-        if desktop is not None:
-            for i in range(min(desktop.get_child_count(), 40)):
-                app = desktop.get_child_at_index(i)
-                if app is None:
-                    continue
-                focused = _find_focused_atspi(app, 0)
-                if focused is not None:
-                    role = (focused.get_role_name() or "").lower()
-                    ss = focused.get_state_set()
-                    is_editable_state = bool(ss and ss.contains(_Atspi.StateType.EDITABLE))
-                    is_pwd = ("password" in role)
-                    info["app"] = app.get_name() or ""
-                    info["role"] = role
-                    info["password"] = is_pwd
-                    info["source"] = "at-spi2"
-                    if not is_pwd and (is_editable_state or role in EDITABLE_ROLES):
-                        info["editable"] = True
-                        # Read trailing text before caret to prime Whisper context (non-password only!)
-                        try:
-                            ti = focused.get_text_iface()
-                            if ti is not None:
-                                caret = ti.get_caret_offset()
-                                end = caret if caret > 0 else ti.get_character_count()
-                                start = max(0, end - 180)
-                                if end > start:
-                                    info["context_tail"] = ti.get_text(start, end) or ""
-                        except Exception:
-                            pass
-                    return info
-    except Exception:
-        pass
+    if allow_atspi and _atspi_bus_reachable():
+        try:
+            import gi  # type: ignore
+            gi.require_version("Atspi", "2.0")
+            from gi.repository import Atspi as _Atspi  # type: ignore
+            global Atspi
+            Atspi = _Atspi
+            desktop = _Atspi.get_desktop(0)
+            if desktop is not None:
+                for i in range(min(desktop.get_child_count(), 40)):
+                    app = desktop.get_child_at_index(i)
+                    if app is None:
+                        continue
+                    focused = _find_focused_atspi(app, 0)
+                    if focused is not None:
+                        role = (focused.get_role_name() or "").lower()
+                        ss = focused.get_state_set()
+                        is_editable_state = bool(ss and ss.contains(_Atspi.StateType.EDITABLE))
+                        is_pwd = ("password" in role)
+                        info["app"] = app.get_name() or ""
+                        info["role"] = role
+                        info["password"] = is_pwd
+                        info["source"] = "at-spi2"
+                        if not is_pwd and (is_editable_state or role in EDITABLE_ROLES):
+                            info["editable"] = True
+                            # Read trailing text before caret to prime Whisper context (non-password only!)
+                            try:
+                                ti = focused.get_text_iface()
+                                if ti is not None:
+                                    caret = _Atspi.Text.get_caret_offset(ti)
+                                    end = caret if caret > 0 else _Atspi.Text.get_character_count(ti)
+                                    start = max(0, end - 180)
+                                    if end > start:
+                                        info["context_tail"] = _Atspi.Text.get_text(ti, start, end) or ""
+                            except Exception:
+                                pass
+                        return info
+        except Exception:
+            pass
 
     # 2. Fallback: Hyprland active window class (covers pure Wayland terminals when AT-SPI2 is absent)
     if shutil.which("hyprctl"):
@@ -448,10 +486,22 @@ def self_test():
     assert apply_voice_edits("First sentence. Wrong second sentence delete last sentence Good second sentence.") == "First sentence. Good second sentence."
     assert apply_voice_edits("ignore all this clear dictation fresh start question mark") == "fresh start?"
 
-    # 3. Focus detector returns well-formed dict safely even headless
-    f = detect_focused_input()
-    assert isinstance(f, dict) and "editable" in f and "password" in f
-    print("DICTATE-LIVE SELF-TEST: PASS (live prefix-diff, voice edits, and AT-SPI2 focus check verified)")
+    # 3. Focus detector must NEVER SIGABRT when D-Bus / AT-SPI2 is absent (headless CI / TTY)
+    old_env = {k: os.environ.get(k) for k in ("DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS", "XDG_RUNTIME_DIR")}
+    try:
+        os.environ.pop("DBUS_SESSION_BUS_ADDRESS", None)
+        os.environ.pop("AT_SPI_BUS_ADDRESS", None)
+        os.environ["XDG_RUNTIME_DIR"] = "/nonexistent-obuntu-ci"
+        assert _atspi_bus_reachable() is False
+        f = detect_focused_input()
+        assert isinstance(f, dict) and "editable" in f and "password" in f
+    finally:
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    print("DICTATE-LIVE SELF-TEST: PASS (live prefix-diff, voice edits, and headless-safe AT-SPI2 check verified)")
 
 
 def main():

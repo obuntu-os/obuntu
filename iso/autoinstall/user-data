@@ -8,8 +8,9 @@ autoinstall:
   keyboard:
     layout: gb
   # Opinionated Obuntu defaults: Btrfs (@ + @home) pre-selected for Snapper + GRUB2 OS rollback.
-  # Keeps network, storage (confirm target NVMe + enter your LUKS2 passphrase) & identity interactive.
+  # Keeps keyboard (pre-filled gb, selectable for US/ISO/ANSI), network, storage (NVMe + LUKS2) & identity interactive.
   interactive-sections:
+    - keyboard
     - network
     - storage
     - identity

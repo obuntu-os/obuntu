@@ -19,6 +19,21 @@ export XCURSOR_THEME="Obuntu-Cursor-Drop"
 export XCURSOR_SIZE="24"
 export MALLOC_ARENA_MAX="2"
 
+# Propagate baremetal /etc/default/keyboard layout into Wayland, Hyprland & wtype
+if [[ -f /etc/default/keyboard ]]; then
+  # shellcheck source=/dev/null
+  source /etc/default/keyboard 2>/dev/null || true
+  [[ -n "${XKBLAYOUT:-}" ]] && export XKB_DEFAULT_LAYOUT="${XKBLAYOUT}"
+  [[ -n "${XKBVARIANT:-}" ]] && export XKB_DEFAULT_VARIANT="${XKBVARIANT}"
+  [[ -n "${XKBOPTIONS:-}" ]] && export XKB_DEFAULT_OPTIONS="${XKBOPTIONS}"
+fi
+export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-gb}"
+
+# Ensure XDG_RUNTIME_DIR exists cleanly under greetd/logind seats
+if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "/run/user/$(id -u)" ]]; then
+  export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+fi
+
 # Smart GPU Topology Detection for Aquamarine / Hyprland 0.53+
 IGPU_CARDS=()
 IGPU_VENDORS=()

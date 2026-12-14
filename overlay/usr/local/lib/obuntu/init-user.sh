@@ -27,6 +27,26 @@ if [[ ! -f "${CFG}/hypr/user.conf" ]]; then
 EOF
 fi
 
+# Sync system keyboard layout (/etc/default/keyboard) into Hyprland so UK/US/ISO/ANSI baremetal keyboards work cleanly
+if [[ ! -f "${CFG}/hypr/keyboard.conf" ]] || grep -q '^# auto-synced from /etc/default/keyboard' "${CFG}/hypr/keyboard.conf" 2>/dev/null; then
+  k_lay="gb"; k_var=""; k_opt=""
+  if [[ -f /etc/default/keyboard ]]; then
+    # shellcheck source=/dev/null
+    source /etc/default/keyboard 2>/dev/null || true
+    [[ -n "${XKBLAYOUT:-}" ]] && k_lay="${XKBLAYOUT}"
+    k_var="${XKBVARIANT:-}"
+    k_opt="${XKBOPTIONS:-}"
+  fi
+  cat > "${CFG}/hypr/keyboard.conf" <<EOF
+# auto-synced from /etc/default/keyboard (edit via obuntu-setup keyboard or override in user.conf)
+input {
+    kb_layout = ${k_lay}
+    kb_variant = ${k_var}
+    kb_options = ${k_opt}
+}
+EOF
+fi
+
 # Foot, Starship, Tmux, Btop, Fuzzel, Mako, Waybar defaults
 link_or_copy_default "/usr/share/obuntu/foot/foot.ini" "${CFG}/foot/foot.ini"
 link_or_copy_default "/usr/share/obuntu/starship/starship.toml" "${CFG}/starship.toml"
