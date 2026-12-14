@@ -39,10 +39,10 @@ docker run --rm \
     fi
     echo "  [PASS] Zero custom obuntu-* packages in dpkg — only official Ubuntu packages + quickshell"
 
-    echo "[4/9] Verifying GNOME bloat is completely excluded (keeping snapd/CUPS/browsers supported)..."
-    for forbidden in gnome-shell gdm3 mutter ubuntu-desktop ubuntu-desktop-minimal; do
+    echo "[4/9] Verifying GNOME & XFCE desktop bloat is completely excluded (keeping thunar/snapd/CUPS/browsers)..."
+    for forbidden in gnome-shell gdm3 mutter ubuntu-desktop ubuntu-desktop-minimal xfce4-session xfwm4 xfdesktop4 xfce4-panel lightdm xubuntu-desktop xubuntu-core; do
       if dpkg-query -W --showformat="\${Status}" "$forbidden" 2>/dev/null | grep -q "install ok installed"; then
-        echo "FAIL: Forbidden GNOME package installed: $forbidden" >&2
+        echo "FAIL: Forbidden legacy desktop package installed: $forbidden" >&2
         exit 1
       fi
     done

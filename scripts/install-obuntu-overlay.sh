@@ -23,18 +23,23 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 
-echo "[obuntu 1/7] Stripping GNOME desktop bloat & telemetry (keeping snapd, CUPS & browsers intact)..."
+echo "[obuntu 1/7] Stripping GNOME & XFCE desktop bloat + telemetry (keeping thunar, snapd, CUPS & browsers intact)..."
 apt-get purge -y \
   'ubuntu-desktop*' ubuntu-session \
   'gnome-shell*' 'gnome-session*' gdm3 'mutter*' \
   'gnome-control-center*' 'gnome-settings-daemon*' \
   'gnome-terminal*' gnome-text-editor 'nautilus*' 'yelp*' \
+  'xubuntu-desktop*' xubuntu-core \
+  xfce4 xfce4-session xfce4-panel xfce4-settings xfce4-terminal \
+  xfce4-appfinder xfce4-power-manager xfce4-screenshooter xfce4-taskmanager \
+  xfce4-notifyd xfce4-screensaver xfce4-whiskermenu-plugin xfce4-pulseaudio-plugin \
+  xfwm4 xfdesktop4 lightdm lightdm-gtk-greeter mousepad parole ristretto \
   'rhythmbox*' 'libreoffice*' 'thunderbird*' yaru-theme-gnome-shell \
   apport 'apport-*' whoopsie ubuntu-report popularity-contest kerneloops multipath-tools 2>/dev/null || true
 apt-get autoremove --purge -y 2>/dev/null || true
 
 cat > /etc/apt/preferences.d/99-obuntu-no-gnome <<'EOF'
-Package: ubuntu-desktop ubuntu-desktop-minimal ubuntu-session gnome-shell gdm3 mutter
+Package: ubuntu-desktop ubuntu-desktop-minimal ubuntu-session gnome-shell gdm3 mutter xubuntu-desktop xubuntu-desktop-minimal xubuntu-core xfce4 xfce4-session xfce4-panel xfwm4 xfdesktop4 lightdm
 Pin: release *
 Pin-Priority: -1
 EOF

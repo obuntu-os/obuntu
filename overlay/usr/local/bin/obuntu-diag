@@ -59,11 +59,16 @@ def count_pending_security_updates():
 
 
 def check_gnome_excluded():
-    for pkg in ("gnome-shell", "gdm3", "mutter", "ubuntu-desktop", "ubuntu-desktop-minimal"):
+    forbidden = (
+        "gnome-shell", "gdm3", "mutter", "ubuntu-desktop", "ubuntu-desktop-minimal",
+        "xfce4-session", "xfwm4", "xfdesktop4", "xfce4-panel", "lightdm",
+        "xubuntu-desktop", "xubuntu-desktop-minimal", "xubuntu-core",
+    )
+    for pkg in forbidden:
         rc, out, _ = run_cmd(["dpkg-query", "-W", "-f=${Status}\n", pkg])
         if rc == 0 and "install ok installed" in out:
             return False, f"{pkg} detected"
-    return True, "GNOME completely absent"
+    return True, "GNOME and XFCE sessions completely absent"
 
 
 def check_passwordless_sudo():
@@ -151,7 +156,7 @@ def collect():
 
     checks = [
         {"id": "OS-01", "area": "Qualys/OS", "name": "Genuine Official Ubuntu 26.04 LTS (/etc/os-release)", "pass": official_ubuntu, "detail": osr.get("PRETTY_NAME", "Unknown")},
-        {"id": "OS-02", "area": "Minimal",   "name": "GNOME Desktop Completely Stripped",                  "pass": gnome_stripped,  "detail": gnome_detail},
+        {"id": "OS-02", "area": "Minimal",   "name": "GNOME & XFCE Desktops Completely Stripped",        "pass": gnome_stripped,  "detail": gnome_detail},
         {"id": "CE-01", "area": "Updates",   "name": "Direct Upstream Ubuntu Security Repos (No Delay)",   "pass": instant_upstream,"detail": "Direct Ubuntu archive/security configured" if instant_upstream else "Check APT sources"},
         {"id": "CE-02", "area": "Updates",   "name": "Unattended Security Upgrades Active",                "pass": ua_enabled,      "detail": "Enabled (4h instant sync)" if ua_enabled else "Disabled"},
         {"id": "CE-03", "area": "Updates",   "name": "Zero Pending Security Patches (14-day CE+ SLA)",     "pass": sec_upd == 0,    "detail": f"{sec_upd} security / {total_upd} total pending; reboot_required={reboot_req}"},
@@ -277,7 +282,7 @@ def run_ai_triage(report: dict) -> str:
     else:
         fixes = {
             "OS-01": "Ensure base OS is official Ubuntu 26.04 LTS and /etc/os-release is unmodified.",
-            "OS-02": "Remove GNOME bloat: sudo apt purge -y gnome-shell gdm3 ubuntu-desktop && sudo apt autoremove -y",
+            "OS-02": "Remove GNOME/XFCE bloat: sudo apt purge -y gnome-shell gdm3 ubuntu-desktop xfce4-session xfwm4 xfdesktop4 xfce4-panel lightdm xubuntu-desktop && sudo apt autoremove -y",
             "CE-01": "Verify official Ubuntu APT mirrors in /etc/apt/sources.list.d/ubuntu.sources",
             "CE-02": "Enable automatic updates: sudo dpkg-reconfigure -f noninteractive unattended-upgrades",
             "CE-03": "Apply instant security patches now: obuntu-update --now",

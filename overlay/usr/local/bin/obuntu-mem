@@ -16,6 +16,8 @@ case "${1:-status}" in
     echo "--- Footprint Hygiene ---"
     dpkg-query -W -f='${Status}\n' gnome-shell 2>/dev/null | grep -q "install ok installed" \
       && echo "  [WARN] gnome-shell installed" || echo "  [PASS] GNOME absent (0 MB overhead)"
+    dpkg-query -W -f='${Status}\n' xfce4-session 2>/dev/null | grep -q "install ok installed" \
+      && echo "  [WARN] xfce4-session installed" || echo "  [PASS] XFCE desktop absent (0 MB overhead)"
     pgrep -x foot >/dev/null 2>&1 && echo "  [PASS] Foot server active (shared ~2-4 MB per terminal)" || true
     ;;
   trim)

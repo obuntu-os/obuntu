@@ -9,7 +9,7 @@ Obuntu is genuine **Ubuntu 26.04.1 LTS** with GNOME stripped out and a thin Hypr
 
 ## Hard Safety Rules (Never Break These)
 1. **Never edit `/etc/os-release`, `/etc/lsb-release`, or Canonical's signed kernel.** Qualys Guard and Cyber Essentials Plus rely on official Ubuntu identity.
-2. **Never install GNOME packages (`gnome-shell`, `gdm3`, `mutter`, `ubuntu-desktop`).** They are APT-pinned out in `/etc/apt/preferences.d/99-obuntu-no-gnome`.
+2. **Never install GNOME or XFCE desktop sessions (`gnome-shell`, `gdm3`, `mutter`, `ubuntu-desktop`, `xfce4-session`, `xfwm4`, `xfdesktop4`, `xfce4-panel`, `lightdm`, `xubuntu-desktop`).** They are APT-pinned out in `/etc/apt/preferences.d/99-obuntu-no-gnome` (keeping standalone `thunar` intact).
 3. **Always put user overrides in `~/.config/`, never overwrite `/usr/share/obuntu/`.**
    - Hyprland overrides: `~/.config/hypr/user.conf` (reload with `hyprctl reload`)
    - Quickshell user plugins: `~/.config/quickshell/obuntu/plugins/`

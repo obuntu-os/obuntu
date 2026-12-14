@@ -68,7 +68,7 @@ run_selector() {
       --checklist "Space = toggle, Enter = apply. Obuntu's full stack is selected by default.\nUnchecking GNOME keeps official GNOME alongside Obuntu; checking it strips GNOME bloat." \
       22 78 10 \
       "DESKTOP"         "Obuntu Desktop (Hyprland, Quickshell, Nerd Fonts, 16 themes, Keep-Awake)" ON \
-      "STRIP_GNOME"     "Uninstall GNOME desktop bloat & switch login to greetd/tuigreet" ON \
+      "STRIP_GNOME"     "Uninstall GNOME & XFCE desktop bloat & switch login to greetd/tuigreet" ON \
       "STRIP_TELEMETRY" "Uninstall Ubuntu telemetry & SAN bloat (apport, whoopsie, multipath)" ON \
       "CEPLUS"          "Cyber Essentials Plus hardening + 4h instant security updates" ON \
       "HARDWARE"        "Adaptive hardware & low-RAM tuning (hybrid GPU RTD3, ZRAM, OOMD)" ON \
@@ -109,7 +109,7 @@ run_selector() {
   (Obuntu defaults pre-selected; snapd, CUPS, browsers & OS ID kept)
 ======================================================================
   1) [$(mark $OPT_DESKTOP)] Obuntu Desktop (Hyprland + Quickshell + Nerd Fonts + 16 themes + Keep-Awake)
-  2) [$(mark $OPT_STRIP_GNOME)] Uninstall GNOME desktop bloat & switch to greetd/tuigreet
+  2) [$(mark $OPT_STRIP_GNOME)] Uninstall GNOME & XFCE desktop bloat & switch to greetd/tuigreet
   3) [$(mark $OPT_STRIP_TELEMETRY)] Uninstall telemetry & SAN bloat (apport, whoopsie, multipath)
   4) [$(mark $OPT_CEPLUS)] Cyber Essentials Plus hardening + 4h instant security updates
   5) [$(mark $OPT_HARDWARE)] Adaptive hardware & low-RAM tuning (hybrid GPU RTD3, ZRAM, OOMD)
@@ -158,6 +158,11 @@ if [[ "$OPT_STRIP_GNOME" -eq 1 ]]; then
     'gnome-shell*' 'gnome-session*' gdm3 'mutter*'
     'gnome-control-center*' 'gnome-settings-daemon*'
     'gnome-terminal*' gnome-text-editor 'nautilus*' 'yelp*'
+    'xubuntu-desktop*' xubuntu-core
+    xfce4 xfce4-session xfce4-panel xfce4-settings xfce4-terminal
+    xfce4-appfinder xfce4-power-manager xfce4-screenshooter xfce4-taskmanager
+    xfce4-notifyd xfce4-screensaver xfce4-whiskermenu-plugin xfce4-pulseaudio-plugin
+    xfwm4 xfdesktop4 lightdm lightdm-gtk-greeter mousepad parole ristretto
     'rhythmbox*' 'libreoffice*' 'thunderbird*' yaru-theme-gnome-shell
   )
 fi
@@ -172,7 +177,7 @@ fi
 
 if [[ "$OPT_STRIP_GNOME" -eq 1 ]]; then
   cat > /etc/apt/preferences.d/99-obuntu-no-gnome <<'EOF'
-Package: ubuntu-desktop ubuntu-desktop-minimal ubuntu-session gnome-shell gdm3 mutter
+Package: ubuntu-desktop ubuntu-desktop-minimal ubuntu-session gnome-shell gdm3 mutter xubuntu-desktop xubuntu-desktop-minimal xubuntu-core xfce4 xfce4-session xfce4-panel xfwm4 xfdesktop4 lightdm
 Pin: release *
 Pin-Priority: -1
 EOF

@@ -58,7 +58,7 @@ case "$act" in
   sudo)     obuntu_term_run "Passwordless Sudo Check (CE+)" bash -lc "echo 'Checking /etc/sudoers* for NOPASSWD...'; sudo grep -rn 'NOPASSWD' /etc/sudoers /etc/sudoers.d/ 2>/dev/null || echo 'PASS: Passwordless sudo is disabled (CE+ compliant).'; echo; getent group sudo; read -rp 'Press Enter...'" ;;
   login)    obuntu_term_run "Passwordless Login Check (CE+)" bash -lc "echo 'Checking greetd & PAM for autologin...'; grep -rn 'initial_session' /etc/greetd/ 2>/dev/null || echo 'PASS: Passwordless autologin is disabled (CE+ compliant).'; read -rp 'Press Enter...'" ;;
   usb)      obuntu_term_run "USB & Clipboard Policy" bash -lc "cat /etc/obuntu/policies/usb-policy.conf 2>/dev/null || true; echo; lsusb 2>/dev/null || true; read -rp 'Press Enter...'" ;;
-  purge-gnome) obuntu_term_run "Purge GNOME Bloat" bash -lc "sudo apt-get purge -y ubuntu-desktop ubuntu-desktop-minimal ubuntu-session gnome-shell gdm3 gnome-control-center nautilus || true; sudo apt-get autoremove --purge -y; read -rp 'Press Enter...'" ;;
+  purge-gnome) obuntu_term_run "Purge GNOME & XFCE Bloat" bash -lc "sudo apt-get purge -y ubuntu-desktop ubuntu-desktop-minimal ubuntu-session gnome-shell gdm3 gnome-control-center nautilus xubuntu-desktop xubuntu-core xfce4 xfce4-session xfce4-panel xfwm4 xfdesktop4 lightdm || true; sudo apt-get autoremove --purge -y; read -rp 'Press Enter...'" ;;
   lock)     hyprlock ;;
   wipe)     obuntu-clipboard wipe; obuntu-capture purge; obuntu_notify "CE+ Hygiene" "Clipboard and temporary captures cleared" ;;
 esac
