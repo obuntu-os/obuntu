@@ -139,7 +139,7 @@ def parse_embedded_desktop(root: pathlib.Path) -> dict:
         cp = configparser.ConfigParser(interpolation=None, strict=False)
         cp.optionxform = str
         try:
-            cp.read(df, encoding="utf-8", errors="ignore")
+            cp.read_string(df.read_text(encoding="utf-8", errors="ignore"))
         except Exception:
             continue
         if "Desktop Entry" in cp:
@@ -382,7 +382,7 @@ def list_appimages() -> list[dict]:
         for df in sorted(DESKTOP_DIR.glob("obuntu-appimage-*.desktop")):
             cp = configparser.ConfigParser(interpolation=None, strict=False)
             cp.optionxform = str
-            cp.read(df, encoding="utf-8", errors="ignore")
+            cp.read_string(df.read_text(encoding="utf-8", errors="ignore"))
             if "Desktop Entry" not in cp:
                 continue
             sec = cp["Desktop Entry"]
@@ -406,7 +406,7 @@ def remove_appimage(slug: str, keep_binary: bool = False):
     if df.is_file():
         cp = configparser.ConfigParser(interpolation=None, strict=False)
         cp.optionxform = str
-        cp.read(df, encoding="utf-8", errors="ignore")
+        cp.read_string(df.read_text(encoding="utf-8", errors="ignore"))
         if "Desktop Entry" in cp:
             p = cp["Desktop Entry"].get("X-Obuntu-AppImage", "")
             if p:
