@@ -1,0 +1,356 @@
+#!/usr/bin/env bash
+# Builds the 5 GPG-signable Obuntu Debian packages (Architecture: all) directly from overlay/:
+#   - obuntu-core        : base CLI, hardware tuning, memory/ZRAM, recovery, sync, project, appimage, connect
+#   - obuntu-desktop     : Hyprland/Quickshell QML, 16 themes, cursors, Plymouth splash, menu, hotkeys, greetd
+#   - obuntu-security    : obuntu-privacy, obuntu-trivy, obuntu-diag, qualys-check, telemetry pins, CE+ hardening
+#   - obuntu-ai          : obuntu-ai, obuntu-llm, obuntu-mcp, obuntu-computer*, obuntu-dictate, skills, llm-native
+#   - obuntu-workstation : meta-package pulling in all four (sudo apt install obuntu-workstation)
+#
+# Preserves 100% genuine Ubuntu 26.04 LTS /etc/os-release and never overwrites official Ubuntu base files.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OVERLAY_DIR="${ROOT_DIR}/overlay"
+OUT_DIR="${1:-${ROOT_DIR}/build/debs}"
+
+# Monotonically increasing version tied to git commit count (or CI run number on shallow clones)
+# so `apt upgrade` always detects and installs newer Obuntu releases automatically.
+REV_COUNT="$(git -C "${ROOT_DIR}" rev-list --count HEAD 2>/dev/null || echo 1)"
+if [[ "${REV_COUNT}" -le 1 && -n "${GITHUB_RUN_NUMBER:-}" ]]; then
+  REV_COUNT="${GITHUB_RUN_NUMBER}"
+fi
+PKG_VERSION="${OBUNTU_PKG_VERSION:-26.04.1+r${REV_COUNT}~26.04}"
+
+mkdir -p "${OUT_DIR}"
+# Remove any stale obuntu-*.deb before rebuilding
+rm -f "${OUT_DIR}"/obuntu-*.deb
+
+python3 - "${OVERLAY_DIR}" "${OUT_DIR}" "${PKG_VERSION}" <<'PY'
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+overlay_dir = Path(sys.argv[1]).resolve()
+out_dir = Path(sys.argv[2]).resolve()
+version = sys.argv[3]
+
+# Files owned by official Ubuntu base packages (handled safely in obuntu-security.postinst instead)
+POSTINST_MANAGED = {
+    "etc/default/motd-news",
+    "etc/default/apport",
+}
+
+def classify(rel: str) -> str | None:
+    if rel in POSTINST_MANAGED:
+        return None
+
+    # --- obuntu-ai ---
+    ai_exact = {
+        "etc/obuntu/ai-policy.toml",
+        "etc/obuntu/dictation.toml",
+        "usr/local/bin/obuntu-ai",
+        "usr/local/bin/obuntu-ai-sandbox",
+        "usr/local/bin/obuntu-computer",
+        "usr/local/bin/obuntu-computer-esc",
+        "usr/local/bin/obuntu-dictate",
+        "usr/local/bin/obuntu-llm",
+        "usr/local/bin/obuntu-mcp",
+        "usr/local/bin/obuntu-skills",
+        "usr/local/lib/obuntu/ai_providers.py",
+        "usr/local/lib/obuntu/dictate_live.py",
+        "usr/local/lib/obuntu/llm_engine.py",
+    }
+    ai_prefixes = (
+        "etc/obuntu/llm-profiles/",
+        "usr/local/lib/obuntu/computer/",
+        "usr/share/obuntu/llm-native/",
+        "usr/share/obuntu/skills/",
+    )
+    if rel in ai_exact or rel.startswith(ai_prefixes):
+        return "obuntu-ai"
+
+    # --- obuntu-security ---
+    sec_exact = {
+        "etc/apt/apt.conf.d/51obuntu-instant-upgrades",
+        "etc/apt/apt.conf.d/52obuntu-auto-upgrades",
+        "etc/apt/apt.conf.d/85obuntu-trivy-watch",
+        "etc/apt/preferences.d/99-obuntu-no-telemetry",
+        "etc/audit/rules.d/99-obuntu-ceplus.rules",
+        "etc/environment.d/99-obuntu-privacy.conf",
+        "etc/firefox/policies/policies.json",
+        "etc/NetworkManager/conf.d/99-obuntu-privacy.conf",
+        "etc/obuntu/policies/usb-policy.conf",
+        "etc/obuntu/privacy.conf",
+        "etc/profile.d/99-obuntu-privacy.sh",
+        "etc/sysctl.d/99-obuntu-ceplus.conf",
+        "etc/systemd/system/obuntu-diagnostics.service",
+        "etc/systemd/system/obuntu-diagnostics.timer",
+        "etc/systemd/system/obuntu-instant-update.service",
+        "etc/systemd/system/obuntu-instant-update.timer",
+        "etc/systemd/system/obuntu-trivy-always.service",
+        "etc/systemd/system/obuntu-trivy-always.timer",
+        "etc/systemd/system/obuntu-trivy-boot.service",
+        "etc/systemd/system/obuntu-trivy-daily.service",
+        "etc/systemd/system/obuntu-trivy-daily.timer",
+        "etc/systemd/system/obuntu-trivy-watch.service",
+        "etc/systemd/system/obuntu-trivy-watch.timer",
+        "usr/local/bin/obuntu-clipboard",
+        "usr/local/bin/obuntu-clipboard-daemon",
+        "usr/local/bin/obuntu-diag",
+        "usr/local/bin/obuntu-privacy",
+        "usr/local/bin/obuntu-qualys-check",
+        "usr/local/bin/obuntu-security",
+        "usr/local/bin/obuntu-trivy",
+    }
+    sec_prefixes = (
+        "etc/brave/policies/",
+        "etc/chromium/policies/",
+        "etc/opt/chrome/policies/",
+        "etc/opt/edge/policies/",
+        "etc/vivaldi/policies/",
+    )
+    if rel in sec_exact or rel.startswith(sec_prefixes):
+        return "obuntu-security"
+
+    # --- obuntu-desktop ---
+    desk_exact = {
+        "etc/default/grub.d/50-obuntu-splash.cfg",
+        "etc/fonts/conf.d/65-obuntu-fonts.conf",
+        "etc/fonts/conf.d/65-obuntu-nerdfonts.conf",
+        "etc/systemd/user/obuntu-appimage-watch.path",
+        "etc/systemd/user/obuntu-appimage-watch.service",
+        "usr/local/bin/obuntu-appimage",
+        "usr/local/bin/obuntu-awake",
+        "usr/local/bin/obuntu-capture",
+        "usr/local/bin/obuntu-connect",
+        "usr/local/bin/obuntu-cursor",
+        "usr/local/bin/obuntu-first-boot",
+        "usr/local/bin/obuntu-hotkeys",
+        "usr/local/bin/obuntu-launch",
+        "usr/local/bin/obuntu-menu",
+        "usr/local/bin/obuntu-osd",
+        "usr/local/bin/obuntu-quick-actions",
+        "usr/local/bin/obuntu-reminder",
+        "usr/local/bin/obuntu-session",
+        "usr/local/bin/obuntu-setup",
+        "usr/local/bin/obuntu-share",
+        "usr/local/bin/obuntu-shell-launcher",
+        "usr/local/bin/obuntu-theme-set",
+        "usr/local/bin/obuntu-toggle",
+        "usr/local/bin/obuntu-transcode",
+        "usr/local/bin/obuntu-webapp",
+        "usr/local/lib/obuntu/apply-branding.sh",
+        "usr/local/lib/obuntu/build-obuntu-cursor.py",
+        "usr/local/lib/obuntu/init-user.sh",
+        "usr/share/applications/obuntu-appimage-handler.desktop",
+        "usr/share/mime/packages/obuntu-appimage.xml",
+        "usr/share/wayland-sessions/obuntu.desktop",
+    }
+    desk_prefixes = (
+        "usr/local/share/fonts/",
+        "usr/share/icons/",
+        "usr/share/plymouth/",
+        "usr/share/obuntu/branding/",
+        "usr/share/obuntu/foot/",
+        "usr/share/obuntu/fuzzel/",
+        "usr/share/obuntu/greetd/",
+        "usr/share/obuntu/hypr/",
+        "usr/share/obuntu/mako/",
+        "usr/share/obuntu/menu/",
+        "usr/share/obuntu/quickshell/",
+        "usr/share/obuntu/themes/",
+        "usr/share/obuntu/thunar/",
+        "usr/share/obuntu/waybar/",
+    )
+    if rel in desk_exact or rel.startswith(desk_prefixes):
+        return "obuntu-desktop"
+
+    # --- obuntu-core (default catch-all for remaining base CLI, hardware, memory, shell configs) ---
+    return "obuntu-core"
+
+PACKAGES = {
+    "obuntu-core": {
+        "depends": "bash, python3, jq, curl",
+        "description": "Obuntu core CLI, adaptive hardware tuning, ZRAM/OOMD memory & recovery tools\n"
+                       " Genuine Ubuntu 26.04 LTS userland utilities maintained via Obuntu signed APT.",
+        "postinst": """#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl enable obuntu-hardware-tune.service 2>/dev/null || true
+  fi
+fi
+exit 0
+""",
+    },
+    "obuntu-desktop": {
+        "depends": f"obuntu-core (= {version}), quickshell",
+        "description": "Obuntu Hyprland + Quickshell desktop shell, 16 themes, cursors & Plymouth splash\n"
+                       " Zero-GNOME, zero-XFCE Wayland desktop layer for genuine Ubuntu 26.04 LTS.",
+        "postinst": """#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+  fc-cache -f /usr/local/share/fonts 2>/dev/null || true
+  update-mime-database /usr/share/mime 2>/dev/null || true
+  update-desktop-database /usr/share/applications 2>/dev/null || true
+  if [ -x /usr/local/lib/obuntu/apply-branding.sh ]; then
+    /usr/local/lib/obuntu/apply-branding.sh || true
+  fi
+fi
+exit 0
+""",
+    },
+    "obuntu-security": {
+        "depends": f"obuntu-core (= {version}), python3, jq",
+        "description": "Obuntu zero-telemetry privacy controls, Trivy/USN/KEV scanner & CE+ diagnostics\n"
+                       " Enforces zero Canonical/browser/CLI telemetry and Cyber Essentials Plus checks.",
+        "postinst": """#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+  if [ -f /etc/default/motd-news ]; then
+    sed -i 's/^ENABLED=.*/ENABLED=0/' /etc/default/motd-news || true
+  fi
+  if [ -d /etc/default ] && [ ! -f /etc/default/apport ]; then
+    printf 'enabled=0\\n' > /etc/default/apport
+  fi
+  if command -v sysctl >/dev/null 2>&1; then
+    sysctl --system >/dev/null 2>&1 || true
+  fi
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload 2>/dev/null || true
+  fi
+fi
+exit 0
+""",
+    },
+    "obuntu-ai": {
+        "depends": f"obuntu-core (= {version}), waypilot-core, python3",
+        "description": "Obuntu local AI hub, obuntu-llm 4-tier GGUF splitter, MCP server & Wayland computer control\n"
+                       " Includes hardware-tuned LLM profiles, native C/C++ microbench, OpenWhisper & skills.",
+        "postinst": """#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+  find /usr/local/lib/obuntu -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+fi
+exit 0
+""",
+    },
+    "obuntu-workstation": {
+        "depends": (
+            f"obuntu-core (= {version}), "
+            f"obuntu-desktop (= {version}), "
+            f"obuntu-security (= {version}), "
+            f"obuntu-ai (= {version})"
+        ),
+        "description": "Obuntu complete workstation metapackage (core, desktop, security, AI)\n"
+                       " Installs the full Obuntu workstation suite on genuine Ubuntu 26.04 LTS.",
+        "postinst": None,
+    },
+}
+
+buckets: dict[str, list[Path]] = {name: [] for name in PACKAGES}
+total_files = 0
+skipped_postinst = 0
+
+for root, dirs, files in os.walk(overlay_dir):
+    # Skip __pycache__ directories cleanly
+    dirs[:] = [d for d in dirs if d != "__pycache__"]
+    for fname in sorted(files):
+        if fname.endswith(".pyc"):
+            continue
+        p = Path(root) / fname
+        rel = p.relative_to(overlay_dir).as_posix()
+        pkg = classify(rel)
+        if pkg is None:
+            skipped_postinst += 1
+            continue
+        buckets[pkg].append(p)
+        total_files += 1
+
+# Also pick up any symlinks to directories if present
+for root, dirs, _ in os.walk(overlay_dir):
+    for dname in list(dirs):
+        p = Path(root) / dname
+        if p.is_symlink():
+            dirs.remove(dname)
+            rel = p.relative_to(overlay_dir).as_posix()
+            pkg = classify(rel)
+            if pkg is not None:
+                buckets[pkg].append(p)
+                total_files += 1
+
+assert total_files > 100, f"Unexpectedly few overlay files ({total_files})"
+
+with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
+    td_path = Path(td)
+    for pkg_name, meta in PACKAGES.items():
+        pkg_root = td_path / pkg_name
+        debian_dir = pkg_root / "DEBIAN"
+        debian_dir.mkdir(parents=True)
+
+        conffiles: list[str] = []
+        installed_bytes = 0
+
+        for src in buckets[pkg_name]:
+            rel = src.relative_to(overlay_dir)
+            dst = pkg_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if src.is_symlink():
+                os.symlink(os.readlink(src), dst)
+            else:
+                shutil.copy2(src, dst)
+                rel_s = rel.as_posix()
+                # Normalize permissions cleanly
+                if (
+                    rel_s.startswith("usr/local/bin/obuntu")
+                    or rel_s == "etc/grub.d/41_obuntu_snapshots"
+                    or (rel_s.startswith("usr/local/lib/obuntu/") and rel_s.count("/") == 4 and (rel_s.endswith(".sh") or rel_s.endswith(".py")))
+                ):
+                    os.chmod(dst, 0o755)
+                elif rel_s.startswith("usr/local/lib/obuntu/computer/") and rel_s.endswith(".py"):
+                    os.chmod(dst, 0o644)
+                else:
+                    mode = stat.S_IMODE(src.stat().st_mode)
+                    os.chmod(dst, 0o755 if (mode & 0o111) else 0o644)
+                installed_bytes += src.stat().st_size
+                if rel_s.startswith("etc/"):
+                    conffiles.append("/" + rel_s)
+
+        installed_kb = max(1, (installed_bytes + 1023) // 1024)
+        control = (
+            f"Package: {pkg_name}\n"
+            f"Version: {version}\n"
+            f"Section: admin\n"
+            f"Priority: optional\n"
+            f"Architecture: all\n"
+            f"Installed-Size: {installed_kb}\n"
+            f"Maintainer: Obuntu Maintainers <security@obuntu.local>\n"
+            f"Homepage: https://github.com/Jordan-Hall/obuntu\n"
+            f"Depends: {meta['depends']}\n"
+            f"Description: {meta['description']}\n"
+        )
+        (debian_dir / "control").write_text(control, encoding="utf-8")
+
+        if conffiles:
+            (debian_dir / "conffiles").write_text("\n".join(sorted(conffiles)) + "\n", encoding="utf-8")
+
+        if meta["postinst"]:
+            pi = debian_dir / "postinst"
+            pi.write_text(meta["postinst"], encoding="utf-8")
+            os.chmod(pi, 0o755)
+
+        out_deb = out_dir / f"{pkg_name}_{version}_all.deb"
+        subprocess.run(
+            ["dpkg-deb", "--root-owner-group", "--build", str(pkg_root), str(out_deb)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        print(f"  [deb] {out_deb.name:48s} ({len(buckets[pkg_name]):3d} files, {out_deb.stat().st_size // 1024:4d} KiB)")
+
+print(f"[obuntu-debs] Built 5 signed-ready packages from {total_files} overlay files ({skipped_postinst} managed via postinst).")
+PY

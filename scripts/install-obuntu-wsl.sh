@@ -5,6 +5,7 @@
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
+UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://jordan-hall.github.io/obuntu}"
 OBUNTU_REPO_TARBALL="${OBUNTU_REPO_TARBALL:-https://github.com/Jordan-Hall/obuntu/archive/refs/heads/master.tar.gz}"
 TARGET_USER="${1:-obuntu}"
 
@@ -38,38 +39,45 @@ apt-get install -y --no-install-recommends \
 # Install starship prompt if available in Ubuntu universe (or official binary fallback)
 apt-get install -y --no-install-recommends starship 2>/dev/null || true
 
-echo "[obuntu-wsl 3/5] Deploying Obuntu CLI, AI, LLM, MCP & Security overlay..."
-TMPDIR="$(mktemp -d)"
-trap 'rm -rf "$TMPDIR"' EXIT
-curl -fsSL "$OBUNTU_REPO_TARBALL" -o "$TMPDIR/obuntu.tar.gz"
-tar -xzf "$TMPDIR/obuntu.tar.gz" -C "$TMPDIR"
-SRC_DIR="$(find "$TMPDIR" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
-
-if [[ ! -d "${SRC_DIR}/overlay" ]]; then
-  echo "FAIL: Obuntu overlay directory missing in archive" >&2
-  exit 1
+echo "[obuntu-wsl 3/5] Configuring GPG-signed Obuntu APT repo & installing obuntu-core, obuntu-security & obuntu-ai..."
+mkdir -p /etc/apt/keyrings
+if curl -fsSL "${UPSTREAM_APT_URI}/obuntu-archive-keyring.gpg" -o /etc/apt/keyrings/obuntu-archive-keyring.gpg; then
+  chmod 0644 /etc/apt/keyrings/obuntu-archive-keyring.gpg
+  cat > /etc/apt/sources.list.d/obuntu-upstream.sources <<EOF
+Types: deb
+URIs: ${UPSTREAM_APT_URI}
+Suites: resolute
+Components: main
+Signed-By: /etc/apt/keyrings/obuntu-archive-keyring.gpg
+EOF
+  apt-get update -qq || true
 fi
 
-# Install CLI tools, libraries, skills, LLM profiles & privacy/env defaults without desktop WM units
-install -d -m 0755 /usr/local/bin /usr/local/lib/obuntu /usr/share/obuntu /etc/obuntu/llm-profiles /etc/profile.d /etc/xdg/fastfetch
-cp -a "${SRC_DIR}/overlay/usr/local/bin/." /usr/local/bin/
-cp -a "${SRC_DIR}/overlay/usr/local/lib/obuntu/." /usr/local/lib/obuntu/
-if [[ -d "${SRC_DIR}/overlay/usr/share/obuntu/skills" ]]; then
-  cp -a "${SRC_DIR}/overlay/usr/share/obuntu/skills" /usr/share/obuntu/
+if apt-cache show obuntu-core obuntu-security obuntu-ai >/dev/null 2>&1; then
+  apt-get install -y --no-install-recommends obuntu-core obuntu-security obuntu-ai
+else
+  echo "[obuntu-wsl] APT packages not yet mirrored; installing directly from master archive..."
+  TMPDIR="$(mktemp -d)"
+  trap 'rm -rf "$TMPDIR"' EXIT
+  curl -fsSL "$OBUNTU_REPO_TARBALL" -o "$TMPDIR/obuntu.tar.gz"
+  tar -xzf "$TMPDIR/obuntu.tar.gz" -C "$TMPDIR"
+  SRC_DIR="$(find "$TMPDIR" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
+
+  if [[ ! -d "${SRC_DIR}/overlay" ]]; then
+    echo "FAIL: Obuntu overlay directory missing in archive" >&2
+    exit 1
+  fi
+
+  install -d -m 0755 /usr/local/bin /usr/local/lib/obuntu /usr/share/obuntu /etc/obuntu/llm-profiles /etc/profile.d /etc/xdg/fastfetch
+  cp -a "${SRC_DIR}/overlay/usr/local/bin/." /usr/local/bin/
+  cp -a "${SRC_DIR}/overlay/usr/local/lib/obuntu/." /usr/local/lib/obuntu/
+  [[ -d "${SRC_DIR}/overlay/usr/share/obuntu/skills" ]] && cp -a "${SRC_DIR}/overlay/usr/share/obuntu/skills" /usr/share/obuntu/
+  [[ -d "${SRC_DIR}/overlay/usr/share/obuntu/llm-native" ]] && cp -a "${SRC_DIR}/overlay/usr/share/obuntu/llm-native" /usr/share/obuntu/
+  [[ -d "${SRC_DIR}/overlay/etc/obuntu/llm-profiles" ]] && cp -a "${SRC_DIR}/overlay/etc/obuntu/llm-profiles/." /etc/obuntu/llm-profiles/
+  [[ -f "${SRC_DIR}/overlay/etc/profile.d/99-obuntu-privacy.sh" ]] && cp -a "${SRC_DIR}/overlay/etc/profile.d/99-obuntu-privacy.sh" /etc/profile.d/
+  [[ -f "${SRC_DIR}/overlay/etc/xdg/fastfetch/config.jsonc" ]] && cp -a "${SRC_DIR}/overlay/etc/xdg/fastfetch/config.jsonc" /etc/xdg/fastfetch/
+  chmod 0755 /usr/local/bin/obuntu* /usr/local/lib/obuntu/*.sh /usr/local/lib/obuntu/*.py 2>/dev/null || true
 fi
-if [[ -d "${SRC_DIR}/overlay/usr/share/obuntu/llm-native" ]]; then
-  cp -a "${SRC_DIR}/overlay/usr/share/obuntu/llm-native" /usr/share/obuntu/
-fi
-if [[ -d "${SRC_DIR}/overlay/etc/obuntu/llm-profiles" ]]; then
-  cp -a "${SRC_DIR}/overlay/etc/obuntu/llm-profiles/." /etc/obuntu/llm-profiles/
-fi
-if [[ -f "${SRC_DIR}/overlay/etc/profile.d/90-obuntu-privacy.sh" ]]; then
-  cp -a "${SRC_DIR}/overlay/etc/profile.d/90-obuntu-privacy.sh" /etc/profile.d/
-fi
-if [[ -f "${SRC_DIR}/overlay/etc/xdg/fastfetch/config.jsonc" ]]; then
-  cp -a "${SRC_DIR}/overlay/etc/xdg/fastfetch/config.jsonc" /etc/xdg/fastfetch/
-fi
-chmod 0755 /usr/local/bin/obuntu* /usr/local/lib/obuntu/*.sh /usr/local/lib/obuntu/*.py 2>/dev/null || true
 
 cat > /etc/obuntu/release <<'EOF'
 OBUNTU_NAME="Obuntu"

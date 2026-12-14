@@ -202,29 +202,17 @@ Components: main
 Signed-By: /etc/apt/keyrings/obuntu-archive-keyring.gpg
 EOF
 
-OVERLAY_SRC=""
-if [[ -n "$SCRIPT_DIR" && -d "${SCRIPT_DIR}/../overlay/usr/local/bin" ]]; then
-  OVERLAY_SRC="${SCRIPT_DIR}/../overlay"
-  echo "[obuntu-customize] Using local overlay from ${OVERLAY_SRC}"
-else
-  echo "[obuntu-customize] Downloading & GPG-verifying obuntu-overlay.tar.gz..."
-  curl -fsSL "${UPSTREAM_APT_URI}/obuntu-overlay.tar.gz" -o "${WORK_TMP}/obuntu-overlay.tar.gz"
-  curl -fsSL "${UPSTREAM_APT_URI}/obuntu-overlay.tar.gz.asc" -o "${WORK_TMP}/obuntu-overlay.tar.gz.asc"
-  gpg --no-default-keyring --keyring /etc/apt/keyrings/obuntu-archive-keyring.gpg \
-    --verify "${WORK_TMP}/obuntu-overlay.tar.gz.asc" "${WORK_TMP}/obuntu-overlay.tar.gz"
-  mkdir -p "${WORK_TMP}/overlay"
-  tar -xzf "${WORK_TMP}/obuntu-overlay.tar.gz" -C "${WORK_TMP}/overlay"
-  OVERLAY_SRC="${WORK_TMP}/overlay"
-fi
+# Configure Obuntu GPG-signed APT repo (supports real apt upgrade for all obuntu-* packages)
 
-# 3. Install selected official Ubuntu 26.04 packages (+ signed quickshell when DESKTOP=1)
+# 3. Install selected official Ubuntu 26.04 packages + GPG-signed Obuntu APT packages
 command -v add-apt-repository >/dev/null 2>&1 && add-apt-repository -y universe || true
 apt-get update
 
-PKGS=(git python3 python3-yaml python3-venv jq)
+PKGS=(git python3 python3-yaml python3-venv jq obuntu-core)
 
 if [[ "$OPT_DESKTOP" -eq 1 ]]; then
   PKGS+=(
+    obuntu-desktop
     network-manager wpasupplicant pipewire pipewire-pulse wireplumber libspa-0.2-bluetooth bluez
     hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
@@ -241,6 +229,10 @@ if [[ "$OPT_DESKTOP" -eq 1 ]]; then
   if [[ "$OPT_STRIP_GNOME" -eq 1 ]]; then
     PKGS+=(greetd tuigreet)
   fi
+fi
+
+if [[ "$OPT_CEPLUS" -eq 1 || "$OPT_STRIP_TELEMETRY" -eq 1 ]]; then
+  PKGS+=(obuntu-security)
 fi
 
 if [[ "$OPT_CEPLUS" -eq 1 ]]; then
@@ -260,15 +252,15 @@ if [[ "$OPT_ROLLBACK" -eq 1 ]]; then
 fi
 
 if [[ "$OPT_AI_TOOLS" -eq 1 ]]; then
-  PKGS+=(waypilot-core bubblewrap at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz wlrctl libsecret-tools python3-tomli-w)
+  PKGS+=(obuntu-ai waypilot-core bubblewrap at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz wlrctl libsecret-tools python3-tomli-w)
 fi
 
-echo "[obuntu-customize] Installing selected official Ubuntu packages..."
+echo "[obuntu-customize] Installing selected official Ubuntu & signed Obuntu APT packages..."
 apt-get install -y --no-install-recommends "${PKGS[@]}"
 
 # Ensure at least one native Wayland browser is available if DESKTOP=1 and none installed yet (pinned GPG fingerprint)
 if [[ "$OPT_DESKTOP" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1 && ! command -v firefox >/dev/null 2>&1 && ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
-  if bash "${OVERLAY_SRC}/usr/local/lib/obuntu/verify-gpg-key.sh" \
+  if /usr/local/lib/obuntu/verify-gpg-key.sh \
        "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" \
        "/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
        "DBF1A116C220B8C7164F98230686B78420038257" 2>/dev/null; then
@@ -278,11 +270,8 @@ if [[ "$OPT_DESKTOP" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1 && !
   fi
 fi
 
-# 4. Deploy Obuntu overlay cleanly & apply selected modules
-cp -a "${OVERLAY_SRC}/." /
+# 4. Finalise selected Obuntu modules (all Obuntu files are managed cleanly via dpkg/APT)
 find /usr/local/bin /usr/local/lib/obuntu -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
-chmod 0755 /usr/local/bin/obuntu* /usr/local/lib/obuntu/*.sh /usr/local/lib/obuntu/*.py /usr/local/lib/obuntu/computer /etc/grub.d/41_obuntu_snapshots 2>/dev/null || true
-chmod 0644 /usr/local/lib/obuntu/computer/*.py 2>/dev/null || true
 fc-cache -f /usr/local/share/fonts 2>/dev/null || true
 update-mime-database /usr/share/mime 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true

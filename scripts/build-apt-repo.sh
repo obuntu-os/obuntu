@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Generate a multi-arch (amd64 + arm64) GPG-signed APT repository (Ubuntu 26.04 resolute)
-# shipping ONLY quickshell & waypilot-core (all other software comes straight from official Ubuntu 26.04 LTS repos)
-# plus a signed overlay tarball for instant upstream config updates.
+# shipping Obuntu's own APT packages (obuntu-core, obuntu-desktop, obuntu-security, obuntu-ai,
+# obuntu-workstation) plus compiled quickshell & waypilot-core. All base OS & security packages
+# stay 100% genuine official Ubuntu 26.04 LTS.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -9,7 +10,10 @@ DEBS_DIR="${ROOT_DIR}/build/debs"
 REPO_DIR="${ROOT_DIR}/build/apt-repo"
 KEY_DIR="${ROOT_DIR}/build/gpg"
 
-mkdir -p "${REPO_DIR}" "${KEY_DIR}"
+mkdir -p "${REPO_DIR}" "${KEY_DIR}" "${DEBS_DIR}"
+
+# Build the 5 signed-ready obuntu-* Debian packages directly from overlay/
+"${ROOT_DIR}/scripts/build-obuntu-debs.sh" "${DEBS_DIR}"
 
 tar -czf "${REPO_DIR}/obuntu-overlay.tar.gz" -C "${ROOT_DIR}" overlay
 
@@ -63,6 +67,7 @@ EOF
     shopt -s nullglob
     qs_debs=(/debs/quickshell_*.deb)
     wp_debs=(/debs/waypilot-core_*.deb)
+    ob_debs=(/debs/obuntu-*.deb)
     if [[ ${#qs_debs[@]} -eq 0 ]]; then
       echo "ERROR: no quickshell_*.deb packages found in /debs" >&2
       exit 1
@@ -71,7 +76,11 @@ EOF
       echo "ERROR: no waypilot-core_*.deb packages found in /debs" >&2
       exit 1
     fi
-    cp -a "${qs_debs[@]}" "${wp_debs[@]}" /repo/pool/main/
+    if [[ ${#ob_debs[@]} -lt 5 ]]; then
+      echo "ERROR: expected 5 obuntu-*.deb packages in /debs, found ${#ob_debs[@]}" >&2
+      exit 1
+    fi
+    cp -a "${qs_debs[@]}" "${wp_debs[@]}" "${ob_debs[@]}" /repo/pool/main/
 
     cd /repo
     apt-ftparchive --arch amd64 packages pool/main > dists/resolute/main/binary-amd64/Packages
@@ -87,7 +96,7 @@ APT::FTPArchive::Release {
   Codename "resolute";
   Architectures "amd64 arm64";
   Components "main";
-  Description "Obuntu Multi-Arch Signed Upstream APT Repository (Quickshell & waypilot-core for Official Ubuntu 26.04 LTS)";
+  Description "Obuntu Multi-Arch Signed Upstream APT Repository (obuntu-* workstation packages, Quickshell & waypilot-core for Official Ubuntu 26.04 LTS)";
 };
 EOF
 

@@ -44,7 +44,7 @@ Pin: release *
 Pin-Priority: -1
 EOF
 
-echo "[obuntu 2/7] Configuring GPG-signed Obuntu APT repo (quickshell + waypilot-core) + official Ubuntu universe..."
+echo "[obuntu 2/7] Configuring GPG-signed Obuntu APT repo (obuntu-*, quickshell, waypilot-core) + official Ubuntu universe..."
 mkdir -p /etc/apt/keyrings /etc/obuntu /var/lib/obuntu /var/log/obuntu /run/obuntu
 
 if [[ -n "${LOCAL_REPO}" && -d "${LOCAL_REPO}" ]]; then
@@ -74,7 +74,7 @@ EOF
 command -v add-apt-repository >/dev/null 2>&1 && add-apt-repository -y universe || true
 apt-get update
 
-echo "[obuntu 3/7] Installing official Ubuntu 26.04 LTS desktop drivers, Hyprland, desktop tools & CE+ security + Quickshell..."
+echo "[obuntu 3/7] Installing official Ubuntu 26.04 LTS desktop drivers, Hyprland, desktop tools & CE+ security + Obuntu APT packages..."
 CPU_PKGS=()
 case "$(uname -m)" in
   x86_64)
@@ -95,7 +95,7 @@ apt-get install -y --no-install-recommends \
   hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent \
   xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland \
   greetd tuigreet \
-  quickshell waypilot-core waybar mako-notifier fuzzel \
+  quickshell waypilot-core obuntu-workstation waybar mako-notifier fuzzel \
   foot ghostty neovim \
   bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq \
   grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg \
@@ -114,7 +114,7 @@ apt-get install -y --no-install-recommends \
 
 # Install Brave Browser (official pinned-GPG signed APT repo — amd64+arm64 .deb, native Wayland + WebApps)
 if ! command -v brave-browser >/dev/null 2>&1; then
-  if "${OVERLAY_SRC}/usr/local/lib/obuntu/verify-gpg-key.sh" \
+  if /usr/local/lib/obuntu/verify-gpg-key.sh \
        "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" \
        "/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
        "DBF1A116C220B8C7164F98230686B78420038257" 2>/dev/null; then
@@ -139,11 +139,8 @@ network:
 EOF
 chmod 0600 /etc/netplan/01-network-manager-all.yaml
 
-echo "[obuntu 5/7] Deploying clean Obuntu FHS overlay & applying adaptive hardware tuning..."
-cp -a "${OVERLAY_SRC}/." /
+echo "[obuntu 5/7] Finalising Obuntu package integration & applying adaptive hardware tuning..."
 find /usr/local/bin /usr/local/lib/obuntu -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
-chmod 0755 /usr/local/bin/obuntu* /usr/local/lib/obuntu/*.sh /usr/local/lib/obuntu/*.py /usr/local/lib/obuntu/computer /etc/grub.d/41_obuntu_snapshots
-chmod 0644 /usr/local/lib/obuntu/computer/*.py
 fc-cache -f /usr/local/share/fonts 2>/dev/null || true
 update-mime-database /usr/share/mime 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
@@ -201,4 +198,4 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
 fi
 
 grep -q '^ID=ubuntu' /etc/os-release
-echo "[obuntu] Complete! Official Ubuntu 26.04.1 LTS preserved — zero GNOME, zero custom distro packages in dpkg (only quickshell & waypilot-core)."
+echo "[obuntu] Complete! Official Ubuntu 26.04.1 LTS preserved — zero GNOME/XFCE, managed cleanly via signed obuntu-* APT packages."

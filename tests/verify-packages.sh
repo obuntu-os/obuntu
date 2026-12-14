@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end verification inside a pristine official ubuntu:26.04 container:
-# Verifies pure official Ubuntu 26.04 LTS packages (ZERO custom obuntu-* packages in dpkg;
-# ONLY quickshell from signed repo), zero GNOME bloat, genuine Ubuntu /etc/os-release,
-# Quickshell + Hyprland + 16 themes + Obuntu menu + Tailscale + Qualys + CE+ AI diagnostics.
+# Verifies genuine Ubuntu 26.04 LTS base + signed Obuntu APT packages (obuntu-core, obuntu-desktop,
+# obuntu-security, obuntu-ai, obuntu-workstation, quickshell, waypilot-core), zero GNOME/XFCE bloat,
+# untouched /etc/os-release, Quickshell + Hyprland + 16 themes + Obuntu menu + Tailscale + Qualys + CE+ AI diagnostics.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,12 +32,24 @@ docker run --rm \
     grep -q "^ID=ubuntu" /etc/os-release
     grep -q "^VERSION_ID=\"26.04\"" /etc/os-release
 
-    echo "[3/10] Verifying ZERO custom obuntu-* packages pollute dpkg (scanner sees pure Ubuntu)..."
-    if dpkg-query -W -f="\${Package}\n" "obuntu*" 2>/dev/null | grep -q .; then
-      echo "FAIL: Custom obuntu-* packages found in dpkg!" >&2
-      exit 1
-    fi
-    echo "  [PASS] Zero custom obuntu-* packages in dpkg — only official Ubuntu packages + quickshell & waypilot-core"
+    echo "[3/10] Verifying GPG-signed Obuntu APT packages in dpkg (with genuine untouched Ubuntu base)..."
+    for obpkg in obuntu-core obuntu-desktop obuntu-security obuntu-ai obuntu-workstation quickshell waypilot-core; do
+      if ! dpkg-query -W --showformat="\${Status}" "$obpkg" 2>/dev/null | grep -q "install ok installed"; then
+        echo "FAIL: Required signed Obuntu package not installed: $obpkg" >&2
+        exit 1
+      fi
+    done
+    dpkg -S /usr/local/bin/obuntu-hardware-tune | grep -q "^obuntu-core:"
+    dpkg -S /usr/share/obuntu/quickshell/shell.qml | grep -q "^obuntu-desktop:"
+    dpkg -S /usr/local/bin/obuntu-trivy | grep -q "^obuntu-security:"
+    dpkg -S /usr/local/bin/obuntu-llm | grep -q "^obuntu-ai:"
+    for basepkg in base-files libc6 openssl systemd; do
+      if dpkg-query -W -f="\${Version}\n" "$basepkg" 2>/dev/null | grep -qi "obuntu"; then
+        echo "FAIL: Official Ubuntu base package was modified: $basepkg" >&2
+        exit 1
+      fi
+    done
+    echo "  [PASS] All 7 signed Obuntu APT packages installed with clean dpkg ownership & untouched Ubuntu base"
 
     echo "[4/10] Verifying GNOME & XFCE desktop bloat is completely excluded (keeping thunar/snapd/CUPS/browsers)..."
     for forbidden in gnome-shell gdm3 mutter ubuntu-desktop ubuntu-desktop-minimal xfce4-session xfwm4 xfdesktop4 xfce4-panel lightdm xubuntu-desktop xubuntu-core; do
