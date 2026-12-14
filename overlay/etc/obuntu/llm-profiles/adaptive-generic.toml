@@ -1,0 +1,97 @@
+# Obuntu LLM Hardware Profile — Adaptive Generic Baseline
+# Used automatically on any machine without a dedicated hardware profile.
+# Values set to 0 or "auto" are resolved live from `obuntu-llm probe` (and optional `obuntu-hw-bench`).
+#
+# To generate a fine-tuned machine-specific profile (manually or via an AI agent):
+#   obuntu-llm probe --bench --wake-gpu --json
+#   obuntu-llm profile init          # creates ~/.config/obuntu/llm-profiles/<machine-slug>.toml
+#   obuntu-llm delegate-tune         # hands off probing + tuning to an AI agent
+
+schema_version = 1
+profile_id = "adaptive-generic"
+description = "Universal auto-adapting LLM runtime profile for any Linux x86_64 or arm64 machine (CUDA, ROCm, Vulkan, or CPU)"
+source = "adaptive-generic"
+
+[match]
+dmi_product_contains = []
+cpu_model_contains = []
+gpu_name_contains = []
+
+[cpu]
+arch = "auto"
+hybrid_pe = false
+p_cores = 0
+e_cores = 0
+p_core_cpus = ""
+physical_cpus = ""
+pe_work_ratio = 1.5
+# 0 = auto-derived from live physical core count (prefers physical cores over HT)
+decode_threads = 0
+decode_pcore_only_threads = 0
+prefill_threads = 0
+simd = []
+has_avx512 = false
+has_amx = false
+use_taskset = true
+
+[memory]
+ram_total_gib = 0.0
+# Reserve max(4 GiB, 15% of total RAM) automatically when 0.0
+ram_reserve_gib = 0.0
+measured_read_gbps = 0.0
+measured_pcore_read_gbps = 0.0
+hugepages_preferred = true
+mlock_policy = "auto"
+
+[gpu]
+backend = "auto"
+name = "auto"
+cuda_arch = "native"
+vram_total_mib = 0
+vram_reserve_mib = 640
+rebar_enabled = false
+bar1_mib = 0
+pcie_gen = 0
+pcie_width = 0
+pcie_bw_gbps = 0.0
+vram_bw_gbps = 0.0
+rtd3_d3cold_idle_sec = 300
+flash_attention = true
+offload_token_embd_when_tight = true
+disable_vision_when_tight = true
+
+[storage]
+preferred_models_dir = ""
+avoid_filesystems = ["exfat", "vfat", "fuseblk", "ntfs"]
+warn_on_luks = true
+expected_nvme_read_gbps = 0.0
+dual_nvme_stripe_gbps = 0.0
+io_uring = true
+o_direct = true
+p2pdma_candidate = false
+p2p_slots = 8
+
+[moe]
+expert_cache_ram_fraction = 0.85
+engram_ram_cache_mb = 1024
+engram_o_direct = true
+static_experts_balanced = 0
+static_experts_fast = -1
+ssd_miss_prune_enabled = true
+ssd_miss_prune_min_experts = 4
+ssd_miss_prune_tau = 0.08
+lookahead_layers = 1
+prompt_lookup_spec = true
+kv_cache_default = "q8_0"
+kv_cache_tight = "q4_0"
+
+[build]
+cflags = "-O3 -march=native"
+cmake_cuda_architectures = "native"
+llama_cpp_cmake_flags = [
+  "-DGGML_NATIVE=ON",
+  "-DGGML_RPC=ON",
+]
+xolotl_cmake_flags = [
+  "-DSTRATA_MMQ_KQUANTS=ON",
+]

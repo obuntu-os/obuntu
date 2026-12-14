@@ -84,6 +84,33 @@ READONLY_TOOLS = [
         "description": "Read-only AI model, provider, subscription & routing inventory, hardware VRAM fit, and benchmarks.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
+    {
+        "name": "obuntu_llm_probe",
+        "description": "Read-only deep LLM hardware probe (CPU P/E topology, SIMD, RAM, GPU ReBAR/D3cold, NVMe/exFAT/LUKS, kernel P2PDMA, active machine profile).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "bench": {"type": "boolean", "default": False, "description": "Run native C RAM/SIMD roofline microbenchmark"},
+                "wake_gpu": {"type": "boolean", "default": False, "description": "Allow waking a sleeping D3cold NVIDIA GPU"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "obuntu_llm_plan",
+        "description": "Read-only universal 4-tier (VRAM/RAM/NVMe/RPC) model split plan & roofline speed estimate for any local GGUF or HuggingFace GGUF repo.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "Local .gguf path/dir or HuggingFace URL / owner/repo"},
+                "quant": {"type": "string", "description": "Optional quant selector for multi-quant HF repos (e.g. IQ1_M, IQ2_XXS)"},
+                "ctx": {"type": "integer", "minimum": 512, "maximum": 1048576, "default": 8192},
+                "speed": {"type": "string", "enum": ["balanced", "fast", "max"], "default": "balanced"},
+            },
+            "required": ["target"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 COMPUTER_TOOLS = [
@@ -840,6 +867,28 @@ def call_tool(name: str, args: dict, computer_enabled: bool = False) -> str:
         out = run_ro(cmd)
     elif name == "obuntu_ai_models":
         out = run_ro(["obuntu-ai", "providers", "--json"])
+    elif name == "obuntu_llm_probe":
+        cmd = ["obuntu-llm", "probe", "--json"]
+        if args.get("bench"):
+            cmd.append("--bench")
+        if args.get("wake_gpu"):
+            cmd.append("--wake-gpu")
+        out = run_ro(cmd, timeout=45 if args.get("bench") else 12)
+    elif name == "obuntu_llm_plan":
+        target = str(args.get("target", "")).strip()
+        if not target or len(target) > 300:
+            return "Invalid target path or repo."
+        ctx = max(512, min(int(args.get("ctx", 8192)), 1048576))
+        speed = str(args.get("speed", "balanced"))
+        if speed not in ("balanced", "fast", "max"):
+            speed = "balanced"
+        cmd = ["obuntu-llm", "plan", target, "--ctx", str(ctx), "--speed", speed, "--json"]
+        quant = str(args.get("quant", "")).strip()
+        if quant:
+            if not re.fullmatch(r"[A-Za-z0-9._/-]{1,64}", quant):
+                return "Invalid quant selector."
+            cmd.extend(["--quant", quant])
+        out = run_ro(cmd, timeout=30)
     elif computer_enabled and name.startswith("computer_"):
         return redact(_SESSION.call(name, args))
     else:

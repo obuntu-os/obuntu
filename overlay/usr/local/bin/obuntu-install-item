@@ -15,6 +15,18 @@ install_action() {
       echo "Discover latest models for your hardware: obuntu-ai discover"
       echo "Pull any model & adapt it to this PC:     ollama pull <model> && obuntu-ai optimize <model>"
       ;;
+    llama-cpp)
+      echo "Building profile-tuned llama.cpp (with RPC & hardware SIMD/GPU flags) via obuntu-llm..."
+      obuntu-llm build-engine llama.cpp
+      ;;
+    xolotl)
+      echo "Building profile-tuned Xolotl/Strata SSD-streaming MoE engine via obuntu-llm..."
+      obuntu-llm build-engine xolotl
+      ;;
+    rustingstrata)
+      echo "Building profile-tuned RustingStrata GGUF engine via obuntu-llm..."
+      obuntu-llm build-engine rustingstrata
+      ;;
     whisper)
       echo "Installing local offline OpenWhisper (faster-whisper) voice dictation (en-GB)..."
       python3 -m venv "${HOME}/.local/share/obuntu/dictate-venv"

@@ -1226,6 +1226,9 @@ def main():
     p_opt.add_argument("--name", default="obuntu-sys")
     p_opt.add_argument("--role", default="general", choices=("general", "computer"))
 
+    p_llm = sub.add_parser("llm", help="Universal GGUF model splitter, hardware profiler & AI tuner (delegates to obuntu-llm)")
+    p_llm.add_argument("llm_args", nargs=argparse.REMAINDER)
+
     sub.add_parser("setup-local", help="One-command optimizer for local Ollama assistant + computer control")
 
     sub.add_parser("models", help="List installed local models")
@@ -1304,6 +1307,9 @@ def main():
         cmd_benchmark(args.models, cfg)
     elif cmd == "optimize":
         cmd_optimize(args.base_model, args.name, role=args.role)
+    elif cmd == "llm":
+        llm_bin = shutil.which("obuntu-llm") or str(pathlib.Path(__file__).resolve().with_name("obuntu-llm"))
+        os.execvp(llm_bin, [llm_bin, *args.llm_args])
     elif cmd == "setup-local":
         cmd_setup_local(cfg)
     elif cmd == "models":

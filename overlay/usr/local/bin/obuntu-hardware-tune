@@ -18,6 +18,12 @@ show_profile() {
   echo "TPM 2.0:      $(test -e /dev/tpmrm0 && echo 'Present (/dev/tpmrm0)' || echo 'Not detected')"
   echo "Thunderbolt:  $(lspci 2>/dev/null | grep -qi thunderbolt && echo 'Present (bolt enabled)' || echo 'Not detected')"
   echo "NVMe TRIM:    $(systemctl is-enabled fstrim.timer 2>/dev/null || echo 'available')"
+  if [[ -f /etc/obuntu/hardware.env ]]; then
+    # shellcheck disable=SC1091
+    source /etc/obuntu/hardware.env 2>/dev/null || true
+    [[ -n "${HW_PROFILE:-}" ]] && echo "HW Profile:   ${HW_PROFILE}"
+    [[ -n "${HW_LLM_PROFILE:-}" ]] && echo "LLM Profile:  ${HW_LLM_PROFILE}"
+  fi
   if ls /sys/class/power_supply/BAT*/charge_control_end_threshold >/dev/null 2>&1; then
     echo "Battery Cap:  $(cat /sys/class/power_supply/BAT*/charge_control_end_threshold 2>/dev/null | head -n1)%"
   fi
@@ -50,10 +56,12 @@ EOF
   # Dell Precision 7680 dedicated profile marker (13850HX + RTX 2000 Ada + 1920x1200 eDP-1 + TB4)
   if [[ "$MODEL" == *"Precision 7680"* ]]; then
     echo "HW_PROFILE=\"dell-precision-7680\"" >> /etc/obuntu/hardware.env
-    echo "[obuntu-hw] Detected Dell Precision 7680 — enabled Raptor Lake thermald, hybrid Intel+RTX 2000 Ada RTD3 D3cold, Thunderbolt 4 bolt, Intel AX211 stability, NVMe none scheduler & 90% battery cap."
+    echo "HW_LLM_PROFILE=\"/etc/obuntu/llm-profiles/dell-precision-7680.toml\"" >> /etc/obuntu/hardware.env
+    echo "[obuntu-hw] Detected Dell Precision 7680 — enabled Raptor Lake thermald, hybrid Intel+RTX 2000 Ada RTD3 D3cold, Thunderbolt 4 bolt, Intel AX211 stability, NVMe none scheduler, 90% battery cap & fine-tuned LLM profile."
   else
     echo "HW_PROFILE=\"adaptive-generic\"" >> /etc/obuntu/hardware.env
-    echo "[obuntu-hw] Applied adaptive hardware profile for ${VENDOR} ${MODEL} (${ARCH})."
+    echo "HW_LLM_PROFILE=\"/etc/obuntu/llm-profiles/adaptive-generic.toml\"" >> /etc/obuntu/hardware.env
+    echo "[obuntu-hw] Applied adaptive hardware & LLM profile for ${VENDOR} ${MODEL} (${ARCH})."
   fi
 }
 
