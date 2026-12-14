@@ -105,11 +105,19 @@ pre code,.check code,.cmds code{background:none;padding:0;color:inherit}
 .kicker i{width:7px;height:7px;border-radius:2px;background:var(--accent);display:inline-block;flex:none}
 h1{
   margin:0;
-  font-weight:880;line-height:.98;letter-spacing:-.038em;
-  font-size:clamp(40px,6.2vw,76px);
+  font-weight:880;line-height:.96;letter-spacing:-.038em;
+  font-size:clamp(40px,6.2vw,74px);
   font-variation-settings:"wdth" 112;
 }
+h1.brand-hero{font-size:clamp(54px,8.2vw,104px);line-height:.92;letter-spacing:-.042em;font-variation-settings:"wdth" 118}
 h1 .dim{color:var(--ink-2);font-weight:760}
+.hero-tag{
+  margin:14px 0 0;
+  font-weight:780;line-height:1.12;letter-spacing:-.025em;
+  font-size:clamp(22px,2.8vw,34px);color:var(--ink-2);
+  font-variation-settings:"wdth" 106;
+}
+.hero-tag strong{color:var(--ink);font-weight:820}
 .hero-side{display:flex;flex-direction:column;gap:18px;padding-bottom:4px}
 .lede{margin:0;font-size:clamp(16px,1.45vw,18px);line-height:1.56;color:var(--ink-2);max-width:54ch}
 .lede strong{color:var(--ink);font-weight:660}

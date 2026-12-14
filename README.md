@@ -1,20 +1,20 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="site/obuntu-wordmark-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="site/obuntu-wordmark-light.svg">
-  <img src="site/obuntu-wordmark-light.svg" alt="Obuntu" height="52">
+  <img src="site/obuntu-wordmark-light.svg" alt="Obuntu" height="64">
 </picture>
 
-**Ubuntu, rebuilt for now.**
+**The AI-native Linux workstation.**
 
-Real Ubuntu 26.04 LTS underneath. A razor-thin Hyprland desktop, local-first AI that actually controls your OS, zero-telemetry privacy, and bootable GRUB rollback on top.
+Obuntu pairs a razor-thin Hyprland desktop, local-first AI that actually controls your OS, zero-telemetry privacy, and bootable GRUB rollback — all backed by genuine Ubuntu 26.04 LTS underneath.
 
 <img src="site/img/obuntu-desktop.png" alt="Obuntu desktop running Hyprland, Quickshell top bar, 36px obsidian dock, dark Thunar, Foot terminal and welcome notification" width="100%">
 
-**[Try native (Mac 109 KB · Win 20 KB · Linux)](#try-before-you-install)** · **[Try live in your browser](https://jordan-hall.github.io/obuntu/try/?boot=1)** · **[Direct ISOs](https://jordan-hall.github.io/obuntu/download/)** · [Website](https://jordan-hall.github.io/obuntu/) · [Security](https://jordan-hall.github.io/obuntu/security/)
+**[Try Obuntu native (Mac · Win · Linux)](#try-obuntu-before-you-install)** · **[Boot Obuntu in your browser](https://jordan-hall.github.io/obuntu/try/?boot=1)** · **[Download Obuntu](https://jordan-hall.github.io/obuntu/download/)** · [Website](https://jordan-hall.github.io/obuntu/) · [Security](https://jordan-hall.github.io/obuntu/security/)
 
 ---
 
-## Try before you install
+## Try Obuntu before you install
 
 | How | Runner | What you get |
 |---|---|---|
