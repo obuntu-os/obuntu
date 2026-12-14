@@ -173,8 +173,11 @@ async function start() {
   const d = size();
   canvas.width = d.width; canvas.height = d.height;
   try {
+    const distroUrl = /^(localhost|127\.0\.0\.1)$/.test(location.hostname)
+      ? new URL("obuntu-desktop.ext4", location.href).href
+      : "https://assets.obuntu.dev/obuntu-desktop.ext4";
     vm = await uk.createKernel({
-      distro: new URL("obuntu-desktop.ext4", location.href).href,
+      distro: distroUrl,
       gl: true, gpu: true, display: d,
     });
   } catch (e) { console.error(e); return fail("Linux could not start in this tab: " + (e && e.message || e)); }

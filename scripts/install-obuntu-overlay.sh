@@ -9,7 +9,7 @@ set -euo pipefail
 
 OVERLAY_SRC="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/overlay}"
 LOCAL_REPO="${2:-}"
-UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://obuntu-os.github.io/obuntu}"
+UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://obuntu.dev}"
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "Please run as root (sudo $0 ...)" >&2

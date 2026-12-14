@@ -201,7 +201,7 @@ jobs:
           - **Intel & AMD 64-bit (`amd64`):** `obuntu-26.04.1-amd64.iso` (**{os.environ['AMD64_SIZE']}**) — SHA256 `{os.environ['AMD64_SHA']}`
           - **ARM 64-bit (`arm64`):** `obuntu-26.04.1-arm64.iso` (**{os.environ['ARM64_SIZE']}**) — SHA256 `{os.environ['ARM64_SHA']}`
           - **Pure Official Ubuntu 26.04.1 LTS:** untouched `/etc/os-release`, official Canonical signed kernel & UEFI Secure Boot, zero GNOME, zero custom `obuntu-*` packages in `dpkg` (only signed `quickshell` & `waypilot-core`).
-          - **Multi-Arch Signed APT Repository:** https://obuntu-os.github.io/obuntu/
+          - **Multi-Arch Signed APT Repository:** https://obuntu.dev/
 
           ```bash
           sha256sum -c --ignore-missing SHA256SUMS

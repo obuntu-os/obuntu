@@ -327,7 +327,10 @@ async function boot() {
     fit.fit();
     term.write("\x1b[2mStarting Ubuntu 26.04.1 in this tab...\x1b[0m\r\n");
     setState("Booting", "busy");
-    const vm = await uk.createKernel({ distro: new URL("obuntu-desktop.ext4", base).href });
+    const distroUrl = /^(localhost|127\.0\.0\.1)$/.test(location.hostname)
+      ? new URL("obuntu-desktop.ext4", base).href
+      : "https://assets.obuntu.dev/obuntu-desktop.ext4";
+    const vm = await uk.createKernel({ distro: distroUrl });
 
     async function spawn() {
       shell = await vm.spawn(undefined, [], { cols: term.cols, rows: term.rows, term: "xterm-256color" });

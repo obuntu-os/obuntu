@@ -8,7 +8,7 @@ cask "try-obuntu" do
       verified: "github.com/obuntu-os/obuntu/"
   name "Try Obuntu"
   desc "Native Apple Silicon Virtualization.framework runner for Obuntu 26.04.1 LTS"
-  homepage "https://obuntu-os.github.io/obuntu/"
+  homepage "https://obuntu.dev/"
 
   depends_on arch: :arm64
   depends_on macos: ">= :sonoma"

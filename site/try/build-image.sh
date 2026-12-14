@@ -37,7 +37,7 @@ if [ "$DESKTOP" = 1 ]; then
     btop fastfetch starship bash-completion libglib2.0-bin wl-clipboard libnotify-bin
     librsvg2-bin librsvg2-common mako-notifier thunar adwaita-icon-theme shared-mime-info"
 fi
-UPSTREAM_APT="https://obuntu-os.github.io/obuntu"
+UPSTREAM_APT="https://obuntu.dev"
 
 mkdir -p "$OUT_DIR" "$CACHE"
 

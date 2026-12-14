@@ -11,7 +11,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/obuntu-customize.sh | sudo bash -s -- --defaults
 set -euo pipefail
 
-UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://obuntu-os.github.io/obuntu}"
+UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://obuntu.dev}"
 AUTO_DEFAULTS=0
 for arg in "$@"; do
   case "$arg" in
