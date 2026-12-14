@@ -1,3 +1,5 @@
+<img src="site/obuntu-logo.svg" alt="" width="72" height="72">
+
 # Obuntu
 
 **Get Linux approved at work.**
@@ -61,6 +63,22 @@ The full control mapping is in [docs/CYBER-ESSENTIALS-PLUS-AND-QUALYS.md](docs/C
 | Voice dictation (OpenWhisper, UK AltGr-safe) | `Alt+Space` |
 | AI Hub, live model discovery & benchmarks | `Super+Ctrl+X` |
 | Every shortcut, read live from your config | `Super+K` |
+| New app, service, plugin or theme (optionally handed to your AI agent) | `Super+Alt+N` |
+
+## Build things on it
+
+`obuntu-scaffold` sets up new projects offline. Each one comes with tests, an `AGENTS.md` (also linked as `CLAUDE.md`) and a `Makefile`. Add `--ai "what to build"` to open your default coding agent in the new project with the matching Obuntu skill already loaded.
+
+```bash
+obuntu-scaffold app notes --stack qml                 # Qt6/QML, python, rust or webapp; appears in the launcher straight away
+obuntu-scaffold service api --stack go --db postgres  # fastapi, go, node, rust, laravel, rails or dotnet
+obuntu-scaffold plugin cpu-temp                       # Quickshell widget, loaded automatically by the bar
+obuntu-scaffold theme midnight --from nord            # live theme for Hyprland, Quickshell, Foot, Mako, tmux and Neovim
+tdl                                                   # tmux workspace: editor | AI agent | shell
+fip devbox 5432 8080                                  # forward remote ports to 127.0.0.1 over SSH
+```
+
+Services bind to `127.0.0.1`, run as a non-root user with all capabilities dropped, and use rootless Podman for their databases. Eight Obuntu agent skills (`obuntu-skills list`) are linked into Claude Code, Codex and `~/.agents/skills` at every login, and any skills you write yourself are left untouched.
 
 ## Get started
 

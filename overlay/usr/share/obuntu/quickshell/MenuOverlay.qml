@@ -273,12 +273,11 @@ PanelWindow {
                         }
                     }
                     Keys.onEscapePressed: overlay.open = false
-                    Keys.onBackspacePressed: event => {
-                        if (text.length === 0) {
+                    // Keys has no backspacePressed signal; catch it in onPressed.
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Backspace && text.length === 0) {
                             overlay.goBack();
                             event.accepted = true;
-                        } else {
-                            event.accepted = false;
                         }
                     }
                     Keys.onUpPressed: {

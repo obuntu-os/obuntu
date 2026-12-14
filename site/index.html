@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Obuntu: get Linux approved at work</title>
 <meta name="description" content="Obuntu is genuine Ubuntu 26.04 LTS that passes the security review, with a tiling keyboard-first desktop, on-device AI and an undo button for the whole OS. Boot it in your browser.">
+<link rel="icon" type="image/svg+xml" href="obuntu-logo.svg">
+<link rel="apple-touch-icon" href="obuntu-logo-512.png">
+<meta property="og:image" content="obuntu-logo-512.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=Martian+Mono:wdth,wght@75..112.5,300..600&display=swap" rel="stylesheet">
@@ -40,7 +43,9 @@ code{font-size:.82em}
 
 /* nav */
 .nav{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:22px 0}
-.word{font-weight:850;font-size:24px;letter-spacing:-.02em;text-decoration:none;font-variation-settings:var(--wide)}
+.word{display:inline-flex;align-items:center;gap:9px;font-weight:850;font-size:24px;letter-spacing:-.02em;text-decoration:none;font-variation-settings:var(--wide)}
+.mark{width:1.15em;height:1.15em;color:var(--blue);flex:none}.mark .tile{fill:var(--moss)}
+footer .big{display:flex;align-items:center;gap:.12em}footer .mark{color:var(--paper)}
 .nav ul{display:flex;gap:26px;list-style:none;margin:0;padding:0;font-size:15px}
 .nav ul a{text-decoration:none;color:var(--ink-2)}.nav ul a:hover{color:var(--ink)}
 @media(max-width:640px){.nav li.opt{display:none}}
@@ -180,6 +185,25 @@ button.btn{border:0;cursor:pointer;font-family:inherit}
 .cmp thead .us{color:var(--blue);font-size:17px;font-weight:800;font-variation-settings:var(--wide);border-radius:12px 12px 0 0;padding-top:14px}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 
+/* downloads */
+.dl-main{display:flex;flex-wrap:wrap;align-items:center;gap:14px 24px;margin:8px 0 36px}
+.btn-big{font-size:19px;padding:19px 30px}
+.sz{font-weight:500;opacity:.75;margin-left:6px;font-size:.85em}
+.dl{list-style:none;margin:0;padding:0;border-top:2px solid var(--ink)}
+.dl>li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px 32px;align-items:start;padding:22px 0;border-bottom:1px solid var(--rule)}
+.dl>li.rec{background:var(--paper-2);margin:0 -16px;padding:22px 16px;border-radius:14px}
+.dl h3{margin:0 0 6px;font-size:21px}
+.dl p{margin:0;color:var(--ink-2);max-width:62ch}
+.dl .term{margin-top:14px}
+.getit{display:inline-flex;align-items:baseline;white-space:nowrap;border:2px solid var(--ink);color:var(--ink);text-decoration:none;font-weight:700;padding:11px 18px;border-radius:999px}
+.getit:hover{background:var(--ink);color:var(--paper)}
+.rec .getit{background:var(--blue);border-color:var(--blue);color:var(--blue-ink)}
+@media(max-width:640px){.dl>li{grid-template-columns:1fr}}
+.after{display:grid;gap:32px 56px;margin-top:48px}
+@media(min-width:900px){.after{grid-template-columns:1fr 1fr}}
+.after h3{margin:0 0 8px;font-size:21px}
+.after p{color:var(--ink-2)}
+
 /* sections */
 .sec{padding:clamp(80px,11vw,140px) 0 0}
 h2{font-weight:820;font-size:clamp(32px,4.6vw,60px);line-height:1;letter-spacing:-.02em;margin:0 0 22px;max-width:18ch;font-variation-settings:"wdth" 112}
@@ -272,7 +296,7 @@ footer .links{display:flex;gap:22px;flex-wrap:wrap}
 
 <div class="wrap">
   <nav class="nav" aria-label="Main">
-    <a class="word" href="#">obuntu</a>
+    <a class="word" href="#" aria-label="Obuntu home"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>obuntu</a>
     <ul>
       <li><a href="#try">Try it</a></li>
       <li class="opt"><a href="#security">Security</a></li>
@@ -287,8 +311,8 @@ footer .links{display:flex;gap:22px;flex-wrap:wrap}
     <div class="hero-foot">
       <p class="lede"><strong>Obuntu is genuine Ubuntu 26.04 LTS, so the security review says yes.</strong> Then it gives you the desktop you would have built yourself: tiling windows, everything on the keyboard, AI that never leaves the laptop, and an undo button for the whole OS.</p>
       <div class="actions">
-        <button class="btn" type="button" data-boot>Boot it in this tab</button>
-        <a class="textlink" href="https://github.com/Jordan-Hall/obuntu/releases">Download the ISO</a>
+        <a class="btn" href="try/">Boot the desktop in your browser</a>
+        <a class="textlink" href="#install" id="dl-hero">Download <span class="sz">1.9&nbsp;GB</span></a>
       </div>
     </div>
 
@@ -305,7 +329,7 @@ footer .links{display:flex;gap:22px;flex-wrap:wrap}
               <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path d="M12 3v8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/></svg>
               <span>Boot Obuntu</span>
             </button>
-            <p id="poster-note">A real Linux kernel, compiled to WebAssembly, boots Canonical's Ubuntu 26.04.1 with the Obuntu tools. It runs on your computer and nothing you type is sent anywhere. The first boot downloads about 20&nbsp;MB.</p>
+            <p id="poster-note">A real Linux kernel, compiled to WebAssembly, boots Canonical's Ubuntu 26.04.1 with the Obuntu tools. It runs on your computer and nothing you type is sent anywhere. The first boot downloads about 30&nbsp;MB.</p>
           </div>
         </div>
       </div>
@@ -319,7 +343,7 @@ footer .links{display:flex;gap:22px;flex-wrap:wrap}
           <li><button type="button" data-run="cat /etc/obuntu/ai-policy.toml"><code>cat /etc/obuntu/ai-policy.toml</code><span>AI stays local. Cloud is off by policy.</span></button></li>
           <li><button type="button" data-run="ls /usr/local/bin/obuntu*"><code>ls /usr/local/bin/obuntu*</code><span>Every Obuntu tool is a script you can read.</span></button></li>
         </ul>
-        <p class="small">A browser tab has no GPU, firewall or disk encryption, so checks that need them fail here and pass on a real install. The desktop needs real hardware too; there is a simulation of it further down.</p>
+        <p class="small">A browser tab has no firewall or disk encryption, so checks that need them fail here and pass on a real install. The whole desktop runs in your browser too: <a href="try/">boot the desktop</a>.</p>
       </aside>
     </div>
   </header>
@@ -383,7 +407,7 @@ footer .links{display:flex;gap:22px;flex-wrap:wrap}
 
   <section class="sec" id="desktop">
     <h2>And the desktop you wanted Linux for.</h2>
-    <p class="intro">Tiling windows that arrange themselves, one menu for everything and sixteen themes. A browser cannot run a Wayland desktop, so this one is a simulation. Click it and use the keys.</p>
+    <p class="intro">Tiling windows that arrange themselves, one menu for everything and sixteen themes. This quick tour works on any device; click it and use the keys. On a computer, <a href="try/">boot the real desktop</a> in your browser: Hyprland, the Obuntu bar and Foot, drawn by your graphics card.</p>
     <div class="demo">
       <div class="viewswitch" role="group" aria-label="Choose a view of the same machine">
         <button type="button" id="v-you" aria-pressed="true">Your view</button>
@@ -440,7 +464,7 @@ Cyber Essentials Plus    <span class="ok">v3.3.1 controls</span></pre>
         </div>
         <div class="swatches" id="swatches" role="group" aria-label="Theme"></div>
       </div>
-      <p class="note">Click the desktop and use the keys without Super, or use the buttons. Window contents are example output.</p>
+      <p class="note">Click the tour and use the keys without Super, or use the buttons. Window contents are example output. The <a href="try/">real desktop</a> runs the actual software.</p>
     </div>
   </section>
 
@@ -500,24 +524,43 @@ Cyber Essentials Plus    <span class="ok">v3.3.1 controls</span></pre>
   </section>
 
   <section class="sec" id="install">
-    <h2>Two ways to get it.</h2>
-    <div class="install">
+    <h2>Download Obuntu.</h2>
+    <p class="intro">One image installs everything. Write it to a USB stick, or open it in a virtual machine to try the full desktop first.</p>
+    <div class="dl-main">
+      <a class="btn btn-big" id="dl-primary" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-26.04.1-amd64.iso" download>Download for PC <span class="sz">1.9&nbsp;GB</span></a>
+      <p class="small" id="dl-hint">For Intel and AMD computers. Not sure? Pick from the list below.</p>
+    </div>
+    <ul class="dl" aria-label="All downloads">
+      <li data-arch="x86">
+        <div><h3>PC or laptop with Intel or AMD</h3><p>Most Windows laptops and desktops, ThinkPads, Dell, Framework. Also VirtualBox, VMware, Hyper-V and GNOME Boxes on those machines.</p></div>
+        <a class="getit" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-26.04.1-amd64.iso" download>amd64 ISO <span class="sz">1.9&nbsp;GB</span></a>
+      </li>
+      <li data-arch="mac">
+        <div><h3>Mac with Apple silicon, in a virtual machine</h3><p>M1 to M5 Macs. Open the image in UTM, Parallels Desktop or VMware Fusion; it boots straight into the installer.</p></div>
+        <a class="getit" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-26.04.1-arm64.iso" download>arm64 ISO <span class="sz">2.1&nbsp;GB</span></a>
+      </li>
+      <li data-arch="arm">
+        <div><h3>ARM laptop or server</h3><p>Snapdragon X laptops, Ampere and Graviton servers, and other 64-bit ARM machines with UEFI.</p></div>
+        <a class="getit" href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-26.04.1-arm64.iso" download>arm64 ISO <span class="sz">2.1&nbsp;GB</span></a>
+      </li>
+      <li>
+        <div><h3>Already running Ubuntu 26.04</h3><p>Convert in place. Keeps your files and your Ubuntu identity, adds the Obuntu desktop and security settings, then removes GNOME.</p>
+          <div class="term"><pre id="convert">git clone https://github.com/Jordan-Hall/obuntu.git
+cd obuntu
+sudo ./scripts/install-obuntu-overlay.sh</pre><button class="copy" type="button" data-copy="convert">Copy</button></div></div>
+      </li>
+    </ul>
+    <div class="after">
       <div>
-        <h3>Install from USB</h3>
-        <p>Download a single 1.9 GB image, write it to a USB stick or add it to Ventoy, and boot with Secure Boot on. The installer sets up Wi-Fi, encryption and your account. Storage defaults to Btrfs, so snapshots work from day one.</p>
-        <ul class="iso">
-          <li><span>Intel and AMD 64-bit</span><code>obuntu-26.04.1-amd64.iso</code></li>
-          <li><span>ARM 64-bit</span><code>obuntu-26.04.1-arm64.iso</code></li>
-        </ul>
-        <a class="btn" href="https://github.com/Jordan-Hall/obuntu/releases">Download from GitHub Releases</a>
+        <h3>Check the download</h3>
+        <p>Compare against the published checksums before you install.</p>
+        <div class="term"><pre id="verify">curl -fLO https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button" data-copy="verify">Copy</button></div>
+        <p class="small"><a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/SHA256SUMS" download>SHA256SUMS</a>, <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-overlay.tar.gz" download>overlay archive</a> and <a href="https://github.com/Jordan-Hall/obuntu/releases/latest/download/obuntu-overlay.tar.gz.asc" download>its signature</a>, <a href="obuntu-archive-keyring.gpg" download>signing key</a>, <a href="dists/resolute/InRelease">APT InRelease</a>.</p>
       </div>
       <div>
-        <h3>Convert Ubuntu 26.04</h3>
-        <p>Keeps your files and your Ubuntu identity. Adds the Obuntu desktop and security settings, then removes GNOME.</p>
-        <div class="term"><pre id="convert">git clone https://github.com/Jordan-Hall/obuntu.git
-cd obuntu
-sudo ./scripts/install-obuntu-overlay.sh</pre><button class="copy" type="button" data-copy="convert">Copy</button></div>
-        <p class="small" style="margin-top:18px">The signed package repository lives on this site: <a href="obuntu-archive-keyring.gpg">signing key</a>, <a href="dists/resolute/InRelease">InRelease</a>, <a href="obuntu-overlay.tar.gz">overlay archive</a>.</p>
+        <h3>Make a USB stick</h3>
+        <p>Use a stick of 4&nbsp;GB or more. <a href="https://etcher.balena.io/">balenaEtcher</a> works on Windows, macOS and Linux; <a href="https://rufus.ie/">Rufus</a> on Windows; or copy the ISO to a <a href="https://www.ventoy.net/">Ventoy</a> stick. Boot from it with Secure Boot on. The installer sets up Wi-Fi, encryption and your account, and storage defaults to Btrfs so snapshots work from day one.</p>
       </div>
     </div>
   </section>
@@ -526,7 +569,7 @@ sudo ./scripts/install-obuntu-overlay.sh</pre><button class="copy" type="button"
     <h2>Questions.</h2>
     <details>
       <summary>Is the browser demo really Ubuntu?</summary>
-      <p>Yes. It boots Canonical's Ubuntu Base 26.04.1 for 64-bit ARM, with the Obuntu command-line tools added, on <a href="https://github.com/pithings/unkernel">unkernel</a>, a Linux kernel compiled to WebAssembly. It runs entirely in your browser and is thrown away when you close the tab. It has no systemd, GPU, firewall or disk encryption, so the checks that need them fail there and pass on a real install.</p>
+      <p>Yes. It boots Canonical's Ubuntu Base 26.04.1 for 64-bit ARM, with Obuntu's Hyprland desktop, Quickshell bar, Foot terminal and command-line tools added, on <a href="https://github.com/pithings/unkernel">unkernel</a>, a Linux kernel compiled to WebAssembly. Mesa draws the desktop through your browser's WebGL. It runs entirely on your computer and is thrown away when you close the tab. It has no systemd, firewall or disk encryption, so the checks that need them fail there and pass on a real install.</p>
     </details>
     <details>
       <summary>Is Obuntu a new Linux distribution?</summary>
@@ -549,11 +592,11 @@ sudo ./scripts/install-obuntu-overlay.sh</pre><button class="copy" type="button"
 
 <footer>
   <div class="wrap">
-    <p class="big">obuntu</p>
+    <p class="big"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>obuntu</p>
     <div class="cols">
       <div class="links">
         <a href="https://github.com/Jordan-Hall/obuntu">Source on GitHub</a>
-        <a href="https://github.com/Jordan-Hall/obuntu/releases">Releases</a>
+        <a href="#install">Downloads</a>
         <a href="https://github.com/Jordan-Hall/obuntu/blob/master/docs/CYBER-ESSENTIALS-PLUS-AND-QUALYS.md">CE+ and Qualys guide</a>
       </div>
       <div>An independent project, not affiliated with or endorsed by Canonical Ltd. Ubuntu is a registered trademark of Canonical Ltd. The browser demo runs on <a href="https://github.com/pithings/unkernel">unkernel</a> (GPL-2.0, MIT) and <a href="https://xtermjs.org">xterm.js</a> (MIT); their licences ship alongside them in <code>try/vendor/</code>.</div>
@@ -868,7 +911,7 @@ async function boot() {
     fit.fit();
     term.write("\x1b[2mStarting Linux in this tab...\x1b[0m\r\n");
     setState("Booting", "busy");
-    const vm = await uk.createKernel({ distro: new URL("obuntu.ext4", base).href });
+    const vm = await uk.createKernel({ distro: new URL("obuntu-desktop.ext4", base).href });
 
     async function spawn() {
       shell = await vm.spawn(undefined, [], { cols: term.cols, rows: term.rows, term: "xterm-256color" });
@@ -900,6 +943,33 @@ document.querySelectorAll("[data-run]").forEach((b) => b.addEventListener("click
   if (shell) { shell.write(cmd + "\n"); } else { queue.push(cmd); }
   try { const term = await boot(); term.focus(); } catch {}
 }));
+
+/* downloads: recommend the image for this computer */
+(async () => {
+  const D = "https://github.com/Jordan-Hall/obuntu/releases/latest/download/";
+  const ua = navigator.userAgent;
+  let kind = "x86";
+  if (/Macintosh|Mac OS X/.test(ua) && !/iPhone|iPad/.test(ua)) kind = "mac";
+  try {
+    const h = await navigator.userAgentData?.getHighEntropyValues(["architecture"]);
+    if (h && h.architecture === "arm" && kind !== "mac") kind = "arm";
+    if (h && h.architecture === "x86" && kind === "mac") kind = "x86";
+  } catch {}
+  if (/aarch64|arm64/i.test(ua) && kind === "x86") kind = "arm";
+  const opts = {
+    x86: ["obuntu-26.04.1-amd64.iso", "Download for PC", "1.9", "For Intel and AMD computers. Not sure? Pick from the list below."],
+    mac: ["obuntu-26.04.1-arm64.iso", "Download for Mac", "2.1", "The ARM image, for a virtual machine on Apple silicon. Not sure? Pick from the list below."],
+    arm: ["obuntu-26.04.1-arm64.iso", "Download for ARM", "2.1", "For 64-bit ARM computers. Not sure? Pick from the list below."],
+  }[kind];
+  const p = $("#dl-primary");
+  p.href = D + opts[0];
+  p.innerHTML = opts[1] + ' <span class="sz">' + opts[2] + "&nbsp;GB</span>";
+  $("#dl-hint").textContent = opts[3];
+  const hero = $("#dl-hero");
+  hero.href = D + opts[0]; hero.setAttribute("download", "");
+  hero.innerHTML = opts[1] + ' <span class="sz">' + opts[2] + "&nbsp;GB</span>";
+  document.querySelector('.dl li[data-arch="' + kind + '"]')?.classList.add("rec");
+})();
 </script>
 </body>
 </html>

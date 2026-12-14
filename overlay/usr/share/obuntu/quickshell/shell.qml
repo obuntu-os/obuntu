@@ -94,6 +94,27 @@ ShellRoot {
         onAskAiRequested: query => aiOverlay.openWithQuery(query)
     }
 
+    // User plugins: ~/.config/quickshell/obuntu/plugins/<name>/shell.qml (from `obuntu-scaffold plugin`).
+    // Scanned once per shell start (obuntu-shell-launcher reloads); `touch <plugin>/disabled` skips one.
+    property var pluginPaths: []
+
+    Process {
+        running: true
+        command: ["bash", "-c", "d=\"${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/obuntu/plugins\"; for p in \"$d\"/*/shell.qml; do [ -f \"$p\" ] && [ ! -e \"${p%/shell.qml}/disabled\" ] && echo \"$p\"; done; true"]
+        stdout: StdioCollector {
+            onStreamFinished: root.pluginPaths = this.text.trim().split("\n").filter(s => s.length > 0)
+        }
+    }
+
+    Variants {
+        model: root.pluginPaths
+        LazyLoader {
+            required property var modelData
+            source: "file://" + modelData
+            active: true
+        }
+    }
+
     // Native AI-First Obsidian Ask & Safe Command Overlay (Super+A)
     AiOverlay {
         id: aiOverlay

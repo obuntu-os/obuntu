@@ -2,8 +2,7 @@ Obuntu, running in this browser tab.
 Ubuntu 26.04.1 LTS from Canonical's
 archive, plus the Obuntu tools, on a
 real Linux kernel built for WebAssembly.
-Terminal only: the desktop needs real
-hardware.
+The full desktop is at /try on the site.
 
 Try:
   cat /etc/os-release

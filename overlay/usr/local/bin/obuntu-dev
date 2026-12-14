@@ -1,26 +1,139 @@
 #!/usr/bin/env bash
+# Obuntu Dev Environment, Default AI Agent & Disposable Rootless DB Controller
+# Usage:
+#   obuntu-dev agent [auto|claude|codex|opencode|aider|ollama]
+#   obuntu-dev db <start|stop|status> <postgres|redis>
+#   obuntu-dev layout [dir]            (alias: tdl)  tmux: editor | AI agent | shell
+#   obuntu-dev forward <host> <port...> (alias: fip)  SSH-forward remote ports to 127.0.0.1
+#   obuntu-dev stacks
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
 
-case "${1:-menu}" in
-  menu)
-    obuntu_term_run "Obuntu Development Environment" bash -lc '
-      echo "=== Obuntu Managed Development Environment ==="
-      for c in git gh nvim gcc clang python3 go rustc cargo dotnet node docker podman kubectl; do
-        if command -v "$c" >/dev/null 2>&1; then
-          printf "  [OK] %-10s %s\n" "$c" "$("$c" --version 2>/dev/null | head -n1)"
-        else
-          printf "  [--] %-10s (install via obuntu-pkg or managed runtime)\n" "$c"
-        fi
-      done
-      echo
-      echo "Approved APT dev packages: obuntu-pkg search Dev"
-      read -rp "Press Enter..."
-    '
-    ;;
-  status)
-    for c in git gh nvim gcc python3 go docker podman; do
-      command -v "$c" >/dev/null 2>&1 && echo "$c: installed" || echo "$c: absent"
+CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu"
+AGENT_FILE="${CFG_DIR}/default-agent"
+
+cmd_agent() {
+  mkdir -p "$CFG_DIR"
+  if [[ -z "${1:-}" ]]; then
+    local cur="auto"
+    [[ -f "$AGENT_FILE" ]] && cur="$(cat "$AGENT_FILE")"
+    echo "Default AI coding agent: ${cur}"
+    echo "Available CLIs:"
+    for a in claude codex opencode aider ollama; do
+      command -v "$a" >/dev/null 2>&1 && echo "  [installed] $a" || echo "  [installable] $a"
     done
+    echo "Set with: obuntu-dev agent <auto|claude|codex|opencode|aider|ollama>"
+    return 0
+  fi
+  case "$1" in
+    auto|claude|codex|opencode|aider|ollama) ;;
+    *) echo "Unknown agent: $1" >&2; exit 1 ;;
+  esac
+  echo "$1" > "$AGENT_FILE"
+  echo "Default Obuntu AI coding agent set to: $1"
+}
+
+cmd_db() {
+  local action="${1:-status}" db="${2:-all}"
+  command -v podman >/dev/null 2>&1 || { echo "podman required (sudo apt install -y podman)" >&2; exit 1; }
+  case "$action" in
+    start)
+      case "$db" in
+        postgres)
+          podman start obuntu-dev-pg 2>/dev/null || \
+            podman run -d --name obuntu-dev-pg -p 127.0.0.1:5432:5432 \
+              -e POSTGRES_USER=dev -e POSTGRES_PASSWORD=dev -e POSTGRES_DB=dev \
+              docker.io/library/postgres:17-alpine
+          echo "Postgres 17 listening on 127.0.0.1:5432 (user=dev pass=dev db=dev)"
+          ;;
+        redis)
+          podman start obuntu-dev-redis 2>/dev/null || \
+            podman run -d --name obuntu-dev-redis -p 127.0.0.1:6379:6379 \
+              docker.io/library/redis:7-alpine
+          echo "Redis 7 listening on 127.0.0.1:6379"
+          ;;
+        *) echo "Usage: obuntu-dev db start <postgres|redis>" >&2; exit 1 ;;
+      esac
+      ;;
+    stop)
+      [[ "$db" == "postgres" || "$db" == "all" ]] && podman stop obuntu-dev-pg 2>/dev/null || true
+      [[ "$db" == "redis" || "$db" == "all" ]] && podman stop obuntu-dev-redis 2>/dev/null || true
+      echo "Stopped local dev database container(s) — 0 MB idle RAM."
+      ;;
+    status)
+      podman ps -a --filter "name=obuntu-dev-" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+      ;;
+  esac
+}
+
+cmd_stacks() {
+  echo "=== Obuntu Installed Dev Runtimes & Tools ==="
+  for t in python3 node npm go rustc cargo php ruby dotnet mise podman docker gh tmux nvim; do
+    if command -v "$t" >/dev/null 2>&1; then
+      printf "  [OK] %-10s %s\n" "$t" "$(command -v "$t")"
+    else
+      printf "  [--] %-10s (Install -> Development)\n" "$t"
+    fi
+  done
+}
+
+agent_cmd() {
+  local a=""
+  [[ -f "$AGENT_FILE" ]] && a="$(cat "$AGENT_FILE")"
+  if [[ -n "$a" && "$a" != "auto" ]] && command -v "$a" >/dev/null 2>&1; then echo "$a"; return; fi
+  for a in claude codex opencode aider; do
+    command -v "$a" >/dev/null 2>&1 && { echo "$a"; return; }
+  done
+  if command -v ollama >/dev/null 2>&1; then
+    echo "ollama run $(cat "${CFG_DIR}/ai-model" 2>/dev/null || echo obuntu-sys)"
+  else
+    echo "echo 'No AI coding agent installed: Go... -> Install -> AI, then obuntu-dev agent <name>'"
+  fi
+}
+
+cmd_layout() {
+  local dir="${1:-$PWD}"
+  dir="$(cd "$dir" && pwd)"
+  command -v tmux >/dev/null 2>&1 || { echo "tmux required (sudo apt install -y tmux)" >&2; exit 1; }
+  local name
+  name="$(basename "$dir" | tr -c 'a-zA-Z0-9_-\n' '-')"
+  if ! tmux has-session -t "=$name" 2>/dev/null; then
+    tmux new-session -d -s "$name" -c "$dir" -n dev "${EDITOR:-nvim} ."
+    tmux split-window -h -t "$name:dev" -c "$dir" -l 35% "$(agent_cmd); exec bash"
+    tmux split-window -v -t "$name:dev.0" -c "$dir" -l 25%
+    tmux select-pane -t "$name:dev.0"
+  fi
+  if [[ -n "${TMUX:-}" ]]; then tmux switch-client -t "$name"; else exec tmux attach -t "$name"; fi
+}
+
+cmd_forward() {
+  local host="${1:?Usage: obuntu-dev forward <host> <port> [port...]}"; shift
+  [[ $# -gt 0 ]] || { echo "Give at least one port" >&2; exit 1; }
+  local args=() p
+  for p in "$@"; do
+    [[ "$p" =~ ^[0-9]+$ ]] || { echo "Bad port: $p" >&2; exit 1; }
+    args+=(-L "127.0.0.1:${p}:127.0.0.1:${p}")
+  done
+  echo "Forwarding ${*} from ${host} to 127.0.0.1 (Ctrl+C to stop)"
+  exec ssh -N -o ExitOnForwardFailure=yes "${args[@]}" "$host"
+}
+
+cmd_menu() {
+  source /usr/local/lib/obuntu/common.sh
+  obuntu_term_run "Obuntu Development" bash -lc '
+    obuntu-dev stacks; echo; obuntu-dev agent; echo; obuntu-scaffold stacks; echo
+    echo "New project: obuntu-scaffold menu (Super+Alt+N)   Workspace: tdl   Port forward: fip <host> <port>"
+    read -rp "Press Enter..."'
+}
+
+case "${1:-stacks}" in
+  agent)   cmd_agent "${2:-}" ;;
+  db)      cmd_db "${2:-status}" "${3:-all}" ;;
+  layout)  cmd_layout "${2:-$PWD}" ;;
+  forward) shift; cmd_forward "$@" ;;
+  stacks|status) cmd_stacks ;;
+  menu)    cmd_menu ;;
+  *)
+    echo "Usage: obuntu-dev {agent [name]|db <start|stop|status> <postgres|redis>|layout [dir]|forward <host> <port...>|stacks|menu}"
+    exit 1
     ;;
 esac

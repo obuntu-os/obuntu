@@ -230,6 +230,7 @@ if [[ "$OPT_DESKTOP" -eq 1 ]]; then
     fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
     power-profiles-daemon brightnessctl playerctl upower pciutils usbutils
     libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin
+    plymouth plymouth-theme-spinner
     gnome-keyring libpam-gnome-keyring
   )
   if [[ "$OPT_STRIP_GNOME" -eq 1 ]]; then
@@ -274,6 +275,7 @@ fi
 cp -a "${OVERLAY_SRC}/." /
 chmod 0755 /usr/local/bin/obuntu* /usr/local/lib/obuntu/*.sh /etc/grub.d/41_obuntu_snapshots 2>/dev/null || true
 fc-cache -f /usr/local/share/fonts 2>/dev/null || true
+[[ -x /usr/local/lib/obuntu/apply-branding.sh ]] && /usr/local/lib/obuntu/apply-branding.sh || true
 
 # Clean up unselected config hooks if user opted out
 if [[ "$OPT_ROLLBACK" -eq 0 ]]; then

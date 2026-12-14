@@ -1,0 +1,786 @@
+#!/usr/bin/env python3
+"""
+Obuntu App, Plugin, Backend Service & Theme Scaffolder.
+Works 100% offline (pure stdlib) and hands off to the default AI coding agent
+pre-loaded with the matching Obuntu skill.
+
+Usage:
+  obuntu-scaffold app <name> [--stack qml|python|rust|webapp] [--dir PATH] [--ai "prompt"]
+  obuntu-scaffold service <name> [--stack fastapi|go|node|rust|laravel|rails|dotnet]
+                                 [--db none|postgres|redis|sqlite] [--dir PATH] [--ai "prompt"]
+  obuntu-scaffold plugin <name> [--ai "prompt"]
+  obuntu-scaffold theme <name> [--from <existing-theme>]
+  obuntu-scaffold agent <skill> <prompt...>
+  obuntu-scaffold stacks
+  obuntu-scaffold menu
+"""
+import argparse
+import json
+import os
+import pathlib
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tomllib
+
+HOME = pathlib.Path.home()
+CFG_DIR = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))
+DATA_DIR = pathlib.Path(os.environ.get("XDG_DATA_HOME", HOME / ".local/share"))
+SYS_SKILLS = pathlib.Path("/usr/share/obuntu/skills")
+SYS_THEMES = pathlib.Path("/usr/share/obuntu/themes")
+USER_THEMES = CFG_DIR / "obuntu/themes"
+PLUGIN_DIR = CFG_DIR / "quickshell/obuntu/plugins"
+
+APP_STACKS = ["qml", "python", "rust", "webapp"]
+SERVICE_STACKS = ["fastapi", "go", "node", "rust", "laravel", "rails", "dotnet"]
+DBS = ["none", "postgres", "redis", "sqlite"]
+
+DEFAULT_THEME = {
+    "bg": "#0b0f17", "surface": "#161d2b", "fg": "#e6edf3", "muted": "#7d8590",
+    "accent": "#38bdf8", "accent2": "#22c55e", "border": "#263042", "red": "#f43f5e",
+    "green": "#10b981", "yellow": "#f59e0b", "cyan": "#06b6d4",
+}
+
+
+def slugify(name: str) -> str:
+    s = re.sub(r"[^a-z0-9-]+", "-", name.strip().lower()).strip("-")
+    if not s or not s[0].isalpha():
+        raise SystemExit(f"Invalid name {name!r}: use letters, digits and dashes, starting with a letter.")
+    return s
+
+
+def make_executable(p: pathlib.Path):
+    p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def write(p: pathlib.Path, text: str, exe: bool = False):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    if exe:
+        make_executable(p)
+
+
+def prepare_root(root: pathlib.Path, force: bool):
+    if root.exists() and any(root.iterdir()) and not force:
+        raise SystemExit(f"{root} already exists and is not empty (use --force to scaffold into it).")
+    root.mkdir(parents=True, exist_ok=True)
+
+
+def git_init(root: pathlib.Path):
+    if shutil.which("git") and not (root / ".git").exists():
+        subprocess.run(["git", "init", "-q", "-b", "master", str(root)], check=False)
+
+
+def write_agents_md(root: pathlib.Path, title: str, skills: list[str], notes: list[str]):
+    lines = [f"# {title}", "", "## Obuntu agent skills", ""]
+    for s in skills:
+        lines.append(f"- `{s}` ({SYS_SKILLS / s / 'SKILL.md'})")
+    lines += ["", "## Project rules", ""] + [f"- {n}" for n in notes] + [
+        "- Never commit `.env`, keys or certificates.",
+        "- Run untrusted code with `obuntu-ai-sandbox --offline <cmd>`.",
+        "- Run `make test` (or the stack's test command) before declaring work done.",
+        "",
+    ]
+    write(root / "AGENTS.md", "\n".join(lines))
+    claude_md = root / "CLAUDE.md"
+    if not claude_md.exists():
+        claude_md.symlink_to("AGENTS.md")
+
+
+def write_desktop_entry(slug: str, title: str, exec_cmd: str, categories: str):
+    desk = DATA_DIR / "applications" / f"{slug}.desktop"
+    write(desk, (
+        "[Desktop Entry]\n"
+        f"Name={title}\n"
+        f"Exec={exec_cmd}\n"
+        "Type=Application\n"
+        "Terminal=false\n"
+        f"Categories={categories}\n"
+        f"StartupWMClass={slug}\n"
+    ))
+    if shutil.which("desktop-file-validate"):
+        subprocess.run(["desktop-file-validate", str(desk)], check=False)
+    return desk
+
+
+THEME_QML = """    FileView {{
+        path: Quickshell.env("HOME") + "/.config/obuntu/current/shell.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {{
+            try {{
+                const p = JSON.parse(text());
+                if (p && p.colors) {id}.theme = p.colors;
+            }} catch (e) {{}}
+        }}
+    }}
+"""
+
+
+# ---------------------------------------------------------------------------
+# Desktop apps
+# ---------------------------------------------------------------------------
+def scaffold_app(name, stack, base_dir, force=False, categories="Utility;"):
+    slug = slugify(name)
+    root = base_dir / slug
+    prepare_root(root, force)
+    bin_path = HOME / ".local/bin" / slug
+    test_cmd = "true"
+
+    if stack == "qml":
+        write(root / "shell.qml", f"""import Quickshell
+import Quickshell.Io
+import QtQuick
+import QtQuick.Layouts
+
+// {slug}: native Obuntu Qt6/QML app, live-synced with the active Obuntu theme.
+FloatingWindow {{
+    id: win
+    title: "{slug}"
+    implicitWidth: 640
+    implicitHeight: 420
+    color: win.theme.bg
+
+    property var theme: ({DEFAULT_THEME!r})
+
+{THEME_QML.format(id="win")}
+    Rectangle {{
+        anchors.fill: parent
+        color: win.theme.bg
+        border.color: win.theme.border
+        border.width: 1
+        focus: true
+        Keys.onEscapePressed: Qt.quit()
+
+        ColumnLayout {{
+            anchors.fill: parent
+            anchors.margins: 16
+            spacing: 12
+
+            Text {{
+                text: "{slug}"
+                color: win.theme.accent
+                font.family: "JetBrains Mono"
+                font.pixelSize: 18
+                font.bold: true
+            }}
+            Text {{
+                text: "Live-themed Obuntu app. Esc closes."
+                color: win.theme.muted
+                font.family: "JetBrains Mono"
+                font.pixelSize: 12
+            }}
+            Item {{ Layout.fillHeight: true }}
+        }}
+    }}
+}}
+""".replace("'", '"'))
+        write(bin_path, f"#!/usr/bin/env bash\nexec quickshell -p {shlex.quote(str(root))} \"$@\"\n", exe=True)
+        test_cmd = "qmllint shell.qml 2>/dev/null || true"
+    elif stack == "python":
+        write(root / f"{slug.replace('-', '_')}.py", f'''#!/usr/bin/env python3
+"""{slug}: Obuntu Python app that reads the live Obuntu theme tokens."""
+import json
+import pathlib
+
+THEME_FILE = pathlib.Path.home() / ".config/obuntu/current/shell.json"
+DEFAULT = {DEFAULT_THEME!r}
+
+
+def load_theme() -> dict:
+    try:
+        return {{**DEFAULT, **json.loads(THEME_FILE.read_text()).get("colors", {{}})}}
+    except (OSError, ValueError):
+        return dict(DEFAULT)
+
+
+def main() -> None:
+    theme = load_theme()
+    print(f"{slug} ready (accent={{theme['accent']}})")
+
+
+if __name__ == "__main__":
+    main()
+''', exe=True)
+        write(root / "tests/test_app.py", f'''import importlib.util, pathlib
+
+spec = importlib.util.spec_from_file_location("app", pathlib.Path(__file__).parents[1] / "{slug.replace('-', '_')}.py")
+app = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(app)
+
+
+def test_theme_has_accent():
+    assert app.load_theme()["accent"].startswith("#")
+''')
+        write(bin_path, f"#!/usr/bin/env bash\nexec footclient --app-id={slug} -- python3 {shlex.quote(str(root / (slug.replace('-', '_') + '.py')))} \"$@\"\n", exe=True)
+        test_cmd = "python3 -m pytest -q"
+    elif stack == "rust":
+        write(root / "Cargo.toml", f'[package]\nname = "{slug}"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n')
+        write(root / "src/main.rs", f'fn main() {{\n    println!("{slug} ready on Obuntu");\n}}\n\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn it_runs() {{}}\n}}\n')
+        write(bin_path, f"#!/usr/bin/env bash\nexec {shlex.quote(str(root / 'target/release' / slug))} \"$@\"\n", exe=True)
+        test_cmd = "cargo test && cargo build --release"
+    elif stack == "webapp":
+        write(root / "index.html", f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+  <title>{slug}</title>
+  <style>
+    body {{ background:#0b0f17; color:#e6edf3; font-family:"JetBrains Mono",monospace; margin:2rem; }}
+    h1 {{ color:#38bdf8; font-size:1.2rem; }}
+  </style>
+</head>
+<body>
+  <h1>{slug}</h1>
+  <p>Offline-first Obuntu WebApp. No network by default (see the CSP).</p>
+</body>
+</html>
+""")
+        write(bin_path, (
+            "#!/usr/bin/env bash\n"
+            "for b in brave-browser chromium google-chrome; do command -v \"$b\" >/dev/null && "
+            f"exec \"$b\" --app=file://{root}/index.html --class={slug} --user-data-dir=\"$HOME/.local/share/obuntu/webapps/{slug}\"; done\n"
+            "echo 'No Chromium-based browser installed (Go... -> Install -> Browser)' >&2; exit 1\n"
+        ), exe=True)
+    else:
+        raise SystemExit(f"Unknown app stack {stack}")
+
+    write(root / ".gitignore", "__pycache__/\n.venv/\ntarget/\n.env\n")
+    write(root / "Makefile", f".PHONY: test run\n\ntest:\n\t{test_cmd}\n\nrun:\n\t{bin_path}\n")
+    write_agents_md(root, f"{slug} (Obuntu desktop app, {stack})", ["obuntu-make-app", "obuntu"], [
+        "Read live theme tokens from `~/.config/obuntu/current/shell.json` and follow theme changes.",
+        f"Launcher: `~/.local/share/applications/{slug}.desktop`; entrypoint: `{bin_path}`.",
+        "Keyboard-first: Esc closes, `/` focuses search, j/k or arrows navigate.",
+    ])
+    desk = write_desktop_entry(slug, slug, str(bin_path), categories)
+    git_init(root)
+    print(f"Scaffolded {stack} desktop app: {root}")
+    print(f"  Launcher:   {desk}")
+    print(f"  Entrypoint: {bin_path}")
+    print(f"  Workspace:  cd {root} && tdl")
+    return root
+
+
+# ---------------------------------------------------------------------------
+# Quickshell plugins (auto-loaded by the main Obuntu shell)
+# ---------------------------------------------------------------------------
+def scaffold_plugin(name, force=False):
+    slug = slugify(name)
+    root = PLUGIN_DIR / slug
+    prepare_root(root, force)
+    write(root / "shell.qml", f"""import Quickshell
+import Quickshell.Wayland
+import Quickshell.Io
+import QtQuick
+
+// Obuntu Quickshell plugin: {slug}
+// Auto-loaded by the Obuntu shell from ~/.config/quickshell/obuntu/plugins/.
+// Preview alone: quickshell -p {root}
+PanelWindow {{
+    id: plugin
+    anchors {{ top: true; right: true }}
+    margins {{ top: 28; right: 12 }}
+    implicitWidth: 240
+    implicitHeight: 32
+    color: "transparent"
+    exclusionMode: ExclusionMode.Ignore
+
+    property var theme: ({DEFAULT_THEME!r})
+
+{THEME_QML.format(id="plugin")}
+    Rectangle {{
+        anchors.fill: parent
+        radius: 0
+        color: plugin.theme.bg
+        border.color: plugin.theme.border
+        border.width: 1
+
+        Text {{
+            anchors.centerIn: parent
+            text: "\\u25c8 {slug}"
+            color: plugin.theme.accent
+            font.family: "JetBrains Mono"
+            font.pixelSize: 12
+        }}
+    }}
+}}
+""".replace("'", '"'))
+    write_agents_md(root, f"{slug} (Obuntu Quickshell plugin)", ["obuntu-make-plugin", "obuntu"], [
+        "Poll no faster than every 5000 ms; never call nvidia-smi on a timer (read /run/obuntu/monitor.json).",
+        "Reload the main shell with `obuntu-shell-launcher` to pick up changes.",
+        "Disable without deleting: `touch disabled` in this folder.",
+    ])
+    print(f"Scaffolded Quickshell plugin: {root}")
+    print(f"  Preview: quickshell -p {root}")
+    print("  Live:    obuntu-shell-launcher   (the main shell auto-loads every plugin)")
+    return root
+
+
+# ---------------------------------------------------------------------------
+# Backend services
+# ---------------------------------------------------------------------------
+def scaffold_service(name, stack, db, base_dir, force=False):
+    slug = slugify(name)
+    root = base_dir / slug
+    prepare_root(root, force)
+    env_lines = [f"APP_NAME={slug}", "APP_HOST=127.0.0.1", "APP_PORT=8080"]
+    if db == "postgres":
+        env_lines.append("DATABASE_URL=postgres://app:change-me@127.0.0.1:5432/app")
+    elif db == "redis":
+        env_lines.append("REDIS_URL=redis://127.0.0.1:6379/0")
+    elif db == "sqlite":
+        env_lines.append("DATABASE_URL=sqlite:///./data.sqlite3")
+    write(root / ".env.example", "\n".join(env_lines) + "\n")
+    write(root / ".gitignore", ".env\n.env.*\n!.env.example\n__pycache__/\n.venv/\nnode_modules/\ntarget/\nbin/\nobj/\nvendor/\n*.sqlite3\n")
+    bootstrap = ""
+
+    if stack == "fastapi":
+        write(root / "app.py", f'''import os
+
+from fastapi import FastAPI
+
+app = FastAPI(title="{slug}")
+
+
+@app.get("/healthz")
+def healthz():
+    return {{"status": "ok", "service": "{slug}"}}
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host=os.environ.get("APP_HOST", "127.0.0.1"), port=int(os.environ.get("APP_PORT", "8080")))
+''')
+        write(root / "requirements.txt", "fastapi>=0.115\nuvicorn[standard]>=0.32\npytest>=8.0\nhttpx>=0.27\n")
+        write(root / "tests/test_health.py",
+              "from fastapi.testclient import TestClient\n\nfrom app import app\n\n\n"
+              "def test_healthz():\n    r = TestClient(app).get('/healthz')\n    assert r.status_code == 200\n    assert r.json()['status'] == 'ok'\n")
+        containerfile = (
+            "FROM docker.io/library/python:3.12-slim\n"
+            "RUN useradd -u 10001 -m appuser\nWORKDIR /app\n"
+            "COPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\nCOPY . .\n"
+            "USER 10001\nEXPOSE 8080\nCMD [\"python\", \"app.py\"]\n"
+        )
+        dev_cmd = "test -d .venv || python3 -m venv .venv\n\t.venv/bin/pip install -q -r requirements.txt\n\t.venv/bin/uvicorn app:app --reload --host 127.0.0.1 --port 8080"
+        test_cmd = "test -d .venv || (python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt)\n\t.venv/bin/pytest -q"
+    elif stack == "go":
+        write(root / "go.mod", f"module {slug}\n\ngo 1.22\n")
+        write(root / "main.go", f"""package main
+
+import (
+\t"encoding/json"
+\t"log"
+\t"net/http"
+\t"os"
+)
+
+func env(k, d string) string {{
+\tif v := os.Getenv(k); v != "" {{
+\t\treturn v
+\t}}
+\treturn d
+}}
+
+func routes() *http.ServeMux {{
+\tmux := http.NewServeMux()
+\tmux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {{
+\t\tw.Header().Set("Content-Type", "application/json")
+\t\t_ = json.NewEncoder(w).Encode(map[string]string{{"status": "ok", "service": "{slug}"}})
+\t}})
+\treturn mux
+}}
+
+func main() {{
+\taddr := env("APP_HOST", "127.0.0.1") + ":" + env("APP_PORT", "8080")
+\tlog.Println("{slug} listening on http://" + addr)
+\tlog.Fatal(http.ListenAndServe(addr, routes()))
+}}
+""")
+        write(root / "main_test.go", """package main
+
+import (
+\t"net/http"
+\t"net/http/httptest"
+\t"testing"
+)
+
+func TestHealthz(t *testing.T) {
+\trec := httptest.NewRecorder()
+\troutes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+\tif rec.Code != http.StatusOK {
+\t\tt.Fatalf("status %d", rec.Code)
+\t}
+}
+""")
+        containerfile = (
+            "FROM docker.io/library/golang:1.23-alpine AS build\nWORKDIR /src\nCOPY . .\nRUN CGO_ENABLED=0 go build -o /out/server .\n"
+            "FROM gcr.io/distroless/static:nonroot\nCOPY --from=build /out/server /server\nUSER 65532:65532\nEXPOSE 8080\nENTRYPOINT [\"/server\"]\n"
+        )
+        dev_cmd = "go run ."
+        test_cmd = "go test ./..."
+    elif stack == "node":
+        write(root / "package.json", f"""{{
+  "name": "{slug}",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {{
+    "dev": "node --watch server.mjs",
+    "start": "node server.mjs",
+    "test": "node --test"
+  }}
+}}
+""")
+        write(root / "server.mjs", f"""import http from "node:http";
+
+export const server = http.createServer((req, res) => {{
+  if (req.url === "/healthz") {{
+    res.writeHead(200, {{ "content-type": "application/json" }});
+    res.end(JSON.stringify({{ status: "ok", service: "{slug}" }}));
+    return;
+  }}
+  res.writeHead(404);
+  res.end("not found");
+}});
+
+if (import.meta.url === `file://${{process.argv[1]}}`) {{
+  const host = process.env.APP_HOST ?? "127.0.0.1";
+  const port = Number(process.env.APP_PORT ?? 8080);
+  server.listen(port, host, () => console.log(`{slug} listening on http://${{host}}:${{port}}`));
+}}
+""")
+        write(root / "test/health.test.mjs", """import { test } from "node:test";
+import assert from "node:assert/strict";
+import { server } from "../server.mjs";
+
+test("healthz", async () => {
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  const res = await fetch(`http://127.0.0.1:${port}/healthz`);
+  assert.equal(res.status, 200);
+  server.close();
+});
+""")
+        containerfile = (
+            "FROM docker.io/library/node:22-alpine\nWORKDIR /app\nCOPY package.json server.mjs ./\n"
+            "USER node\nEXPOSE 8080\nCMD [\"node\", \"server.mjs\"]\n"
+        )
+        dev_cmd = "npm run dev"
+        test_cmd = "npm test"
+    elif stack == "rust":
+        write(root / "Cargo.toml", f'[package]\nname = "{slug}"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n')
+        write(root / "src/main.rs", f"""use std::io::{{BufRead, BufReader, Write}};
+use std::net::TcpListener;
+
+fn response(path: &str) -> String {{
+    let (status, body) = if path == "/healthz" {{
+        ("200 OK", r#"{{"status":"ok","service":"{slug}"}}"#)
+    }} else {{
+        ("404 Not Found", r#"{{"error":"not found"}}"#)
+    }};
+    format!("HTTP/1.1 {{status}}\\r\\nContent-Type: application/json\\r\\nContent-Length: {{}}\\r\\nConnection: close\\r\\n\\r\\n{{body}}", body.len())
+}}
+
+fn main() {{
+    let host = std::env::var("APP_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    let port = std::env::var("APP_PORT").unwrap_or_else(|_| "8080".into());
+    let listener = TcpListener::bind(format!("{{host}}:{{port}}")).expect("bind");
+    println!("{slug} listening on http://{{host}}:{{port}}");
+    for mut stream in listener.incoming().flatten() {{
+        let mut line = String::new();
+        let _ = BufReader::new(&stream).read_line(&mut line);
+        let path = line.split_whitespace().nth(1).unwrap_or("/");
+        let _ = stream.write_all(response(path).as_bytes());
+    }}
+}}
+
+#[cfg(test)]
+mod tests {{
+    #[test]
+    fn healthz_ok() {{
+        assert!(super::response("/healthz").starts_with("HTTP/1.1 200"));
+    }}
+}}
+""")
+        containerfile = (
+            "FROM docker.io/library/rust:1-alpine AS build\nWORKDIR /src\nCOPY . .\nRUN cargo build --release\n"
+            f"FROM gcr.io/distroless/static:nonroot\nCOPY --from=build /src/target/release/{slug} /server\nUSER 65532:65532\nEXPOSE 8080\nENTRYPOINT [\"/server\"]\n"
+        )
+        dev_cmd = "cargo run"
+        test_cmd = "cargo test"
+    else:
+        # Framework stacks: generate the real framework into a temp dir, then merge
+        # it in without clobbering the Obuntu files (AGENTS.md, compose.yaml, ...).
+        create = {
+            "laravel": f'composer create-project laravel/laravel "$$tmp/{slug}"',
+            "rails": f'rails new "$$tmp/{slug}" --database={"postgresql" if db == "postgres" else "sqlite3"} --skip-git',
+            "dotnet": f'dotnet new webapi -n {slug} -o "$$tmp/{slug}"',
+        }[stack]
+        bootstrap = f'tmp="$$(mktemp -d)" && {create} && cp -an "$$tmp/{slug}/." . && rm -rf "$$tmp"'
+        dev_cmd = {
+            "laravel": "php artisan serve --host=127.0.0.1 --port=8080",
+            "rails": "bin/rails server -b 127.0.0.1 -p 8080",
+            "dotnet": "dotnet watch run --urls http://127.0.0.1:8080",
+        }[stack]
+        test_cmd = {"laravel": "php artisan test", "rails": "bin/rails test", "dotnet": "dotnet test"}[stack]
+        containerfile = {
+            "laravel": "FROM docker.io/library/php:8.3-cli\nRUN useradd -u 10001 -m app\nWORKDIR /app\nCOPY . .\nUSER 10001\nEXPOSE 8080\nCMD [\"php\", \"artisan\", \"serve\", \"--host=0.0.0.0\", \"--port=8080\"]\n",
+            "rails": "FROM docker.io/library/ruby:3.3-slim\nRUN useradd -u 10001 -m app\nWORKDIR /app\nCOPY . .\nRUN bundle install\nUSER 10001\nEXPOSE 8080\nCMD [\"bin/rails\", \"server\", \"-b\", \"0.0.0.0\", \"-p\", \"8080\"]\n",
+            "dotnet": f"FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build\nWORKDIR /src\nCOPY . .\nRUN dotnet publish -c Release -o /out\nFROM mcr.microsoft.com/dotnet/aspnet:8.0\nWORKDIR /app\nCOPY --from=build /out .\nUSER 10001\nENV ASPNETCORE_URLS=http://0.0.0.0:8080\nEXPOSE 8080\nENTRYPOINT [\"dotnet\", \"{slug}.dll\"]\n",
+        }[stack]
+
+    write(root / "Containerfile", containerfile)
+
+    compose = ["services:", "  app:", "    build: .", "    env_file: [.env.example]", "    environment:",
+               "      APP_HOST: 0.0.0.0"]
+    if db == "postgres":
+        compose.append("      DATABASE_URL: postgres://app:change-me@postgres:5432/app")
+    elif db == "redis":
+        compose.append("      REDIS_URL: redis://redis:6379/0")
+    compose += ["    ports:", '      - "127.0.0.1:8080:8080"',
+                "    security_opt: [no-new-privileges:true]", "    cap_drop: [ALL]"]
+    if not bootstrap:
+        # Framework stacks (Laravel/Rails) write to storage/ and tmp/, so only lock down the simple ones.
+        compose += ["    read_only: true", "    tmpfs: [/tmp]"]
+    if db == "postgres":
+        compose += ["    depends_on: [postgres]",
+                    "  postgres:", "    image: docker.io/library/postgres:17-alpine",
+                    "    environment:", "      POSTGRES_USER: app", "      POSTGRES_PASSWORD: change-me", "      POSTGRES_DB: app",
+                    "    ports:", '      - "127.0.0.1:5432:5432"', "    volumes: [pgdata:/var/lib/postgresql/data]",
+                    "volumes:", "  pgdata: {}"]
+    elif db == "redis":
+        compose += ["    depends_on: [redis]",
+                    "  redis:", "    image: docker.io/library/redis:7-alpine",
+                    "    ports:", '      - "127.0.0.1:6379:6379"']
+    write(root / "compose.yaml", "\n".join(compose) + "\n")
+
+    make = [".PHONY: dev test up down db" + (" bootstrap" if bootstrap else ""), ""]
+    if bootstrap:
+        make += ["bootstrap:", f"\t{bootstrap}", ""]
+    make += ["dev:", f"\t{dev_cmd}", "", "test:", f"\t{test_cmd}", "",
+             "up:", "\tpodman compose up -d --build", "", "down:", "\tpodman compose down", ""]
+    if db in ("postgres", "redis"):
+        make += ["db:", f"\tpodman compose up -d {db}", ""]
+    else:
+        make += ["db:", "\t@echo 'No container database for this service'", ""]
+    write(root / "Makefile", "\n".join(make))
+
+    write_agents_md(root, f"{slug} (Obuntu backend service, {stack}, db={db})",
+                    ["obuntu-make-service", "obuntu-security-ceplus", "obuntu"], [
+        "Bind dev listeners to 127.0.0.1; containers bind 0.0.0.0 only behind the 127.0.0.1 port map in compose.yaml.",
+        "Containers run as non-root with read-only root FS, no-new-privileges and all capabilities dropped.",
+        "Keep the `/healthz` endpoint and its test passing.",
+    ] + (["Run `make bootstrap` once to generate the framework, then `make dev`."] if bootstrap else []))
+    git_init(root)
+    print(f"Scaffolded {stack} backend service (db={db}): {root}")
+    if bootstrap:
+        print(f"  Generate:  cd {root} && make bootstrap")
+    print(f"  Dev:       cd {root} && make dev     (tests: make test, containers: make up)")
+    print(f"  Workspace: cd {root} && tdl")
+    return root
+
+
+# ---------------------------------------------------------------------------
+# Themes (same layout as /usr/share/obuntu/themes/<name>/)
+# ---------------------------------------------------------------------------
+def scaffold_theme(name, base=None, force=False):
+    slug = slugify(name)
+    root = USER_THEMES / slug
+    colors = dict(DEFAULT_THEME)
+    appearance = "dark"
+    if base:
+        for d in (USER_THEMES / base, SYS_THEMES / base):
+            if (d / "colors.toml").is_file():
+                colors.update(tomllib.loads((d / "colors.toml").read_text())["colors"])
+                appearance = tomllib.loads((d / "theme.toml").read_text())["theme"].get("appearance", "dark")
+                break
+        else:
+            raise SystemExit(f"Base theme {base!r} not found (see: obuntu-theme-set --list)")
+    prepare_root(root, force)
+    write(root / "theme.toml", f'[theme]\nname = "{slug}"\ndisplay_name = {json.dumps(name.strip())}\nappearance = "{appearance}"\n')
+    write(root / "colors.toml", "[colors]\n" + "".join(f'{k} = "{v}"\n' for k, v in colors.items()))
+    print(f"Scaffolded Obuntu theme: {root}")
+    print(f"  Edit:     {root / 'colors.toml'}")
+    print(f"  Activate: obuntu-theme-set {slug}    (undo: obuntu-theme-set --rollback)")
+    return root
+
+
+# ---------------------------------------------------------------------------
+# AI agent hand-off
+# ---------------------------------------------------------------------------
+def pick_agent():
+    agent_cfg = CFG_DIR / "obuntu/default-agent"
+    agent = agent_cfg.read_text().strip() if agent_cfg.is_file() else ""
+    if agent and agent != "auto" and shutil.which(agent):
+        return agent
+    for cand in ("claude", "codex", "opencode", "aider", "ollama"):
+        if shutil.which(cand):
+            return cand
+    return ""
+
+
+def launch_agent(skill, prompt, cwd=None):
+    skill_file = SYS_SKILLS / skill / "SKILL.md"
+    if not skill_file.is_file():
+        user_skill = HOME / ".agents/skills" / skill / "SKILL.md"
+        if not user_skill.is_file():
+            raise SystemExit(f"Unknown skill {skill!r} (see: obuntu-skills list)")
+        skill_file = user_skill
+    agent = pick_agent()
+    if not agent:
+        raise SystemExit("No AI coding CLI found. Install one via Go... -> Install -> AI, "
+                         "then pick it with: obuntu-dev agent <name>")
+    if cwd:
+        os.chdir(cwd)
+    subprocess.run(["obuntu-skills", "sync", "--quiet"], check=False)
+    full = f"Use the Obuntu skill `{skill}` ({skill_file}) and the AGENTS.md in this folder if present. Task: {prompt}"
+    if agent == "aider":
+        os.execvp("aider", ["aider", "--message", full])
+    if agent == "ollama":
+        model_file = CFG_DIR / "obuntu/ai-model"
+        m = model_file.read_text().strip() if model_file.is_file() else "obuntu-sys"
+        os.execvp("ollama", ["ollama", "run", m, full + "\n\n" + skill_file.read_text()])
+    os.execvp(agent, [agent, full])
+
+
+# ---------------------------------------------------------------------------
+# Interactive launcher (Super+Alt+N / Go... -> Install -> Development)
+# ---------------------------------------------------------------------------
+MENU = [
+    ("app", "󰀻  New desktop app (Qt6/QML, Python, Rust, WebApp)"),
+    ("service", "󰆼  New backend service (FastAPI, Go, Node, Rust, Laravel, Rails, .NET)"),
+    ("plugin", "󰐱  New Quickshell plugin (bar / overlay widget)"),
+    ("theme", "󰏘  New theme (fork an existing one)"),
+    ("agent", "✦  Build something with the default AI agent + Obuntu skill"),
+    ("skills", "󰧑  List & sync Obuntu agent skills"),
+]
+
+MENU_CMDS = {
+    "app": """read -rp 'App name: ' n
+read -rp 'Stack [qml/python/rust/webapp] (qml): ' s
+read -rp 'Describe it for the AI agent (blank = scaffold only): ' p
+if [[ -n "$p" ]]; then obuntu-scaffold app "$n" --stack "${s:-qml}" --ai "$p"; else obuntu-scaffold app "$n" --stack "${s:-qml}"; fi""",
+    "service": """read -rp 'Service name: ' n
+read -rp 'Stack [fastapi/go/node/rust/laravel/rails/dotnet] (fastapi): ' s
+read -rp 'Database [none/postgres/redis/sqlite] (none): ' d
+read -rp 'Describe it for the AI agent (blank = scaffold only): ' p
+if [[ -n "$p" ]]; then obuntu-scaffold service "$n" --stack "${s:-fastapi}" --db "${d:-none}" --ai "$p"; else obuntu-scaffold service "$n" --stack "${s:-fastapi}" --db "${d:-none}"; fi""",
+    "plugin": """read -rp 'Plugin name: ' n
+obuntu-scaffold plugin "$n\"""",
+    "theme": """obuntu-theme-set --list | tr '\\n' ' '; echo
+read -rp 'New theme name: ' n
+read -rp 'Start from theme (blank = default): ' b
+if [[ -n "$b" ]]; then obuntu-scaffold theme "$n" --from "$b"; else obuntu-scaffold theme "$n"; fi""",
+    "agent": """obuntu-skills list
+read -rp 'Skill (obuntu-make-app): ' sk
+read -rp 'What should the agent build? ' pr
+cd "$HOME/dev" 2>/dev/null || cd "$HOME"
+exec obuntu-scaffold agent "${sk:-obuntu-make-app}" "$pr\"""",
+    "skills": "obuntu-skills sync && echo && obuntu-skills list",
+}
+
+
+def interactive_menu():
+    labels = [label for _, label in MENU]
+    choice = None
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("fuzzel"):
+        r = subprocess.run(["fuzzel", "--dmenu", "--prompt=New ❯ ", "--width=70", f"--lines={len(MENU)}"],
+                           input="\n".join(labels) + "\n", text=True, capture_output=True)
+        sel = r.stdout.strip()
+        choice = next((k for k, label in MENU if label == sel), None)
+        if not choice:
+            return
+        script = MENU_CMDS[choice] + "\necho; read -rp 'Press Enter...'"
+        term = ["footclient"] if shutil.which("footclient") else ["foot"]
+        os.execvp(term[0], term + ["--app-id=obuntu-float", "--title=Obuntu New Project", "--", "bash", "-lc", script])
+    for i, label in enumerate(labels, 1):
+        print(f"  [{i}] {label}")
+    ans = input("Choice: ").strip()
+    if ans.isdigit() and 1 <= int(ans) <= len(MENU):
+        os.execvp("bash", ["bash", "-lc", MENU_CMDS[MENU[int(ans) - 1][0]]])
+
+
+def print_stacks():
+    req = {
+        "qml": ["quickshell"], "python": ["python3"], "rust": ["cargo"], "webapp": ["brave-browser"],
+        "fastapi": ["python3"], "go": ["go"], "node": ["node", "npm"], "laravel": ["php", "composer"],
+        "rails": ["ruby", "rails"], "dotnet": ["dotnet"],
+    }
+    print("Desktop app stacks:   " + ", ".join(APP_STACKS))
+    print("Backend service stacks: " + ", ".join(SERVICE_STACKS) + "   (--db " + "|".join(DBS) + ")")
+    print()
+    for stack, tools in req.items():
+        missing = [t for t in tools if not shutil.which(t)]
+        state = "ready" if not missing else "needs " + ", ".join(missing) + " (Go... -> Install -> Development)"
+        print(f"  {stack:<8} {state}")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="obuntu-scaffold", description="Obuntu app, service, plugin & theme scaffolder")
+    sub = p.add_subparsers(dest="cmd")
+
+    pa = sub.add_parser("app", help="Native Obuntu desktop app")
+    pa.add_argument("name")
+    pa.add_argument("--stack", choices=APP_STACKS, default="qml")
+    pa.add_argument("--dir", default=str(HOME / "dev"))
+    pa.add_argument("--game", action="store_true", help="Register under Categories=Game;")
+    pa.add_argument("--ai", metavar="PROMPT", help="Hand off to the default AI agent after scaffolding")
+    pa.add_argument("--force", action="store_true")
+
+    ps = sub.add_parser("service", help="CE+-hardened backend service")
+    ps.add_argument("name")
+    ps.add_argument("--stack", choices=SERVICE_STACKS, default="fastapi")
+    ps.add_argument("--db", choices=DBS, default="none")
+    ps.add_argument("--dir", default=str(HOME / "dev"))
+    ps.add_argument("--ai", metavar="PROMPT")
+    ps.add_argument("--force", action="store_true")
+
+    pp = sub.add_parser("plugin", help="Quickshell plugin (auto-loaded by the Obuntu shell)")
+    pp.add_argument("name")
+    pp.add_argument("--ai", metavar="PROMPT")
+    pp.add_argument("--force", action="store_true")
+
+    pt = sub.add_parser("theme", help="Obuntu theme (colors.toml + theme.toml)")
+    pt.add_argument("name")
+    pt.add_argument("--from", dest="base", help="Copy the palette of an existing theme")
+    pt.add_argument("--force", action="store_true")
+
+    pg = sub.add_parser("agent", help="Launch the default AI agent pre-loaded with an Obuntu skill")
+    pg.add_argument("skill")
+    pg.add_argument("prompt", nargs="+")
+
+    sub.add_parser("stacks", help="Show stacks and which toolchains are installed")
+    sub.add_parser("menu", help="Interactive launcher")
+
+    a = p.parse_args()
+    if a.cmd == "app":
+        root = scaffold_app(a.name, a.stack, pathlib.Path(a.dir).expanduser(), a.force,
+                            "Game;" if a.game else "Utility;")
+        if a.ai:
+            launch_agent("obuntu-make-game" if a.game else "obuntu-make-app", a.ai, root)
+    elif a.cmd == "service":
+        root = scaffold_service(a.name, a.stack, a.db, pathlib.Path(a.dir).expanduser(), a.force)
+        if a.ai:
+            launch_agent("obuntu-make-service", a.ai, root)
+    elif a.cmd == "plugin":
+        root = scaffold_plugin(a.name, a.force)
+        if a.ai:
+            launch_agent("obuntu-make-plugin", a.ai, root)
+    elif a.cmd == "theme":
+        scaffold_theme(a.name, a.base, a.force)
+    elif a.cmd == "agent":
+        launch_agent(a.skill, " ".join(a.prompt))
+    elif a.cmd == "stacks":
+        print_stacks()
+    else:
+        interactive_menu()
+
+
+if __name__ == "__main__":
+    main()

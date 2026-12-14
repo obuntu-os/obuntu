@@ -1,0 +1,21 @@
+#!/bin/sh
+# Browser demo only: start the Obuntu desktop on unkernel's virtio-gpu
+# display. There is no logind or greetd in the tab, so libseat opens the
+# DRM and input devices directly (the user is in video, render and input).
+set -e
+[ "$(id -u)" = 0 ] || exec sudo -n "$0" "$@"
+chmod 660 /dev/dri/card* /dev/input/event* 2>/dev/null || true
+chgrp video /dev/dri/card* 2>/dev/null || true
+chgrp input /dev/input/event* 2>/dev/null || true
+mkdir -p /run/user/1000 && chown 1000:1000 /run/user/1000 && chmod 700 /run/user/1000
+exec su -l user -c 'export XDG_RUNTIME_DIR=/run/user/1000 LIBSEAT_BACKEND=noop
+# Normal Obuntu first-login setup, then two demo-only overrides: the canvas is
+# already sized in CSS pixels, so no 2x scaling, and open a welcome terminal.
+/usr/local/lib/obuntu/init-user.sh >/dev/null 2>&1 || true
+u=$HOME/.config/hypr/user.conf
+grep -q obuntu-try "$u" 2>/dev/null || cat >> "$u" <<CONF
+# obuntu-try: browser demo
+monitor = , preferred, auto, 1
+exec-once = sleep 2 && foot bash -l
+CONF
+exec dbus-run-session obuntu-session > /tmp/obuntu-session.log 2>&1'

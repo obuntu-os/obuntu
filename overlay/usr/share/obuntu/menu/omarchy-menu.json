@@ -288,6 +288,9 @@
       "title": "Install Development...",
       "parent": "install",
       "items": [
+        {"id": "dev_new",     "icon": "󰐕", "label": "New Project (App / Service / Plugin / Theme)", "action": "obuntu-scaffold menu"},
+        {"id": "dev_skills",  "icon": "󰧑", "label": "AI Agent Skills (Sync & List)", "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-skills sync; echo; obuntu-skills list; echo; read -rp \"Press Enter...\"'"},
+        {"id": "dev_env",     "icon": "󰨞", "label": "Dev Environment & Default AI Agent", "action": "obuntu-dev menu"},
         {"id": "dev_rust",    "icon": "󱘗", "label": "Rust (rustup / cargo)",   "action": "obuntu-install-item rust"},
         {"id": "dev_dotnet",  "icon": "󰪮", "label": ".NET SDK (Ubuntu APT)",   "action": "obuntu-install-item dotnet"},
         {"id": "dev_go",      "icon": "󰟓", "label": "Go (golang-go)",          "action": "obuntu-install-item golang-go"},

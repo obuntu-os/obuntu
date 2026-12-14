@@ -103,7 +103,8 @@ apt-get install -y --no-install-recommends \
   systemd-zram-generator systemd-oomd \
   libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin \
   gnome-keyring libpam-gnome-keyring bubblewrap \
-  git gh build-essential python3 python3-yaml python3-venv curl ca-certificates gnupg podman
+  git gh build-essential python3 python3-yaml python3-venv curl ca-certificates gnupg podman \
+  podman-compose desktop-file-utils plymouth plymouth-theme-spinner
 
 # Install Brave Browser (official signed APT repo — amd64+arm64 .deb, native Wayland + WebApps, zero Snap chroot hang)
 if ! command -v brave-browser >/dev/null 2>&1; then
@@ -139,6 +140,10 @@ fc-cache -f /usr/local/share/fonts 2>/dev/null || true
 if [[ -f /etc/pam.d/greetd ]] && ! grep -q "pam_gnome_keyring.so" /etc/pam.d/greetd; then
   printf '\n-auth      optional     pam_gnome_keyring.so\n-session   optional     pam_gnome_keyring.so auto_start\n' >> /etc/pam.d/greetd
 fi
+
+# Obuntu branding: our own boot splash + icon instead of the Ubuntu logo.
+# /etc/os-release, lsb-release and the EFI/GRUB distributor stay genuine Ubuntu (Qualys/CE+ and Secure Boot).
+/usr/local/lib/obuntu/apply-branding.sh || true
 
 /usr/local/bin/obuntu-hardware-tune apply || true
 /usr/local/bin/obuntu-recovery setup-btrfs || true

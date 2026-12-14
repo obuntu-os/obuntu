@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Obuntu Multi-Agent Skills Manager
+# Syncs built-in Obuntu skills (/usr/share/obuntu/skills/*) cleanly via symlinks into
+# Claude Code (~/.claude/skills), Codex (~/.codex/skills), and universal ~/.agents/skills
+# without ever overwriting user-authored custom skills.
+set -euo pipefail
+
+SYS_SKILLS="/usr/share/obuntu/skills"
+TARGETS=(
+  "${HOME}/.claude/skills"
+  "${HOME}/.codex/skills"
+  "${HOME}/.agents/skills"
+)
+
+sync_skills() {
+  local quiet="${1:-}"
+  [[ -d "$SYS_SKILLS" ]] || { [[ -n "$quiet" ]] || echo "No system skills directory at ${SYS_SKILLS}"; exit 0; }
+  local target sdir name dst link
+  for target in "${TARGETS[@]}"; do
+    mkdir -p "$target"
+    # Drop links to Obuntu skills that no longer ship (never touches user-authored skills)
+    for link in "$target"/*; do
+      [[ -L "$link" ]] || continue
+      [[ "$(readlink "$link")" == "${SYS_SKILLS}/"* && ! -e "$link" ]] && rm -f "$link"
+    done
+    for sdir in "${SYS_SKILLS}"/*; do
+      [[ -f "${sdir}/SKILL.md" ]] || continue
+      name="$(basename "$sdir")"
+      dst="${target}/${name}"
+      # Only create or refresh our own symlinks; a real dir/file means the user owns that name
+      if [[ -L "$dst" || ! -e "$dst" ]]; then
+        ln -sfn "$sdir" "$dst"
+      fi
+    done
+  done
+  [[ -n "$quiet" ]] || echo "Synced $(find "${SYS_SKILLS}" -mindepth 2 -maxdepth 2 -name SKILL.md | wc -l) Obuntu agent skills into ~/.claude/skills, ~/.codex/skills and ~/.agents/skills."
+}
+
+list_skills() {
+  echo "=== Obuntu Built-in AI Agent Skills (${SYS_SKILLS}) ==="
+  for sdir in "${SYS_SKILLS}"/*; do
+    [[ -f "${sdir}/SKILL.md" ]] || continue
+    local name desc
+    name="$(basename "$sdir")"
+    desc="$(sed -n 's/^description:[[:space:]]*//p' "${sdir}/SKILL.md" | head -n1)"
+    printf "  %-22s %s\n" "$name" "$desc"
+  done
+  echo
+  echo "Synced into: ~/.claude/skills, ~/.codex/skills, ~/.agents/skills"
+}
+
+show_skill() {
+  local name="${1:?Usage: obuntu-skills show <skill-name>}"
+  local f="${SYS_SKILLS}/${name}/SKILL.md"
+  [[ -f "$f" ]] || f="${HOME}/.agents/skills/${name}/SKILL.md"
+  [[ -f "$f" ]] || { echo "Skill not found: ${name}" >&2; exit 1; }
+  cat "$f"
+}
+
+new_skill() {
+  local name="${1:?Usage: obuntu-skills new <skill-name>}"
+  local dir="${HOME}/.agents/skills/${name}"
+  mkdir -p "$dir"
+  cat > "${dir}/SKILL.md" <<EOF
+---
+name: ${name}
+description: Custom user skill for ${name}.
+---
+
+# ${name}
+
+## Instructions
+- Describe what the agent should do, constraints, and verification steps here.
+EOF
+  for target in "${HOME}/.claude/skills" "${HOME}/.codex/skills"; do
+    mkdir -p "$target"
+    [[ -e "${target}/${name}" ]] || ln -sfn "$dir" "${target}/${name}"
+  done
+  echo "Created custom skill at ${dir}/SKILL.md (linked into Claude & Codex)"
+}
+
+case "${1:-list}" in
+  sync) [[ "${2:-}" == "--quiet" ]] && sync_skills quiet || sync_skills ;;
+  list) list_skills ;;
+  show) show_skill "${2:-}" ;;
+  new)  new_skill "${2:-}" ;;
+  *)
+    echo "Usage: obuntu-skills {list|sync [--quiet]|show <name>|new <name>}"
+    exit 1
+    ;;
+esac

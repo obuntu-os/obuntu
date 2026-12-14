@@ -5,10 +5,12 @@
 # can boot it in a browser tab.
 #
 #   site/try/build-image.sh            -> build/try/obuntu.ext4
+#   DESKTOP=1 site/try/build-image.sh  -> build/try/obuntu-desktop.ext4
 #
-# Nothing here runs arm64 code: packages are unpacked with dpkg-deb inside an
+# Packages are unpacked with dpkg-deb inside an
 # amd64 Ubuntu container (root, so ownership and setuid bits are right) and
-# registered in dpkg's status file. The unkernel init glue (kw-init and
+# registered in dpkg's status file (DESKTOP=1 then runs ldconfig and fc-cache
+# under qemu-user). The unkernel init glue (kw-init and
 # friends, GPL-2.0-or-later) is taken from a pinned unkernel commit.
 set -euo pipefail
 
@@ -22,7 +24,19 @@ UNKERNEL_REPO="https://github.com/pithings/unkernel.git"
 UNKERNEL_COMMIT="294f21348e98458a950cb2638f836e27114c7e22"
 # Small on purpose: the browser fetches only what it reads, but every
 # package is more to download. python3 runs obuntu-diag and obuntu-mcp.
-EXTRA_PACKAGES="python3 sudo procps less nano jq"
+EXTRA_PACKAGES="${EXTRA_PACKAGES:-python3 sudo procps less nano jq}"
+IMAGE="${IMAGE:-obuntu}"
+# DESKTOP=1 adds the real Obuntu desktop (Hyprland, Quickshell, Foot) for
+# unkernel's virtio-gpu display: Mesa renders through the page's WebGL2.
+DESKTOP="${DESKTOP:-0}"
+if [ "$DESKTOP" = 1 ]; then
+  IMAGE="${IMAGE/#obuntu/obuntu-desktop}"
+  EXTRA_PACKAGES="$EXTRA_PACKAGES hyprland hyprpaper foot quickshell qt6-wayland qml6-module-qtquick-layouts
+    qml6-module-qtquick-controls qml6-module-qtquick-shapes qml6-module-qtqml-workerscript qml6-module-qtquick-window
+    libegl-mesa0 libgles2 libgl1-mesa-dri libgbm1 dbus dbus-user-session fontconfig fonts-inter fonts-jetbrains-mono fonts-noto-color-emoji
+    btop fastfetch starship bash-completion libglib2.0-bin wl-clipboard libnotify-bin"
+fi
+UPSTREAM_APT="https://jordan-hall.github.io/obuntu"
 
 mkdir -p "$OUT_DIR" "$CACHE"
 
@@ -46,11 +60,11 @@ docker run --rm --platform linux/amd64 \
   -v "$ROOT_DIR/overlay:/in/overlay:ro" \
   -v "$ROOT_DIR/site/try/guest:/in/guest:ro" \
   -v "$OUT_DIR:/out" \
-  -e EXTRA_PACKAGES="$EXTRA_PACKAGES" \
+  -e EXTRA_PACKAGES="$EXTRA_PACKAGES" -e IMAGE="$IMAGE" -e DESKTOP="$DESKTOP" -e UPSTREAM_APT="$UPSTREAM_APT" \
   -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
   ubuntu:26.04 bash -euo pipefail -c '
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq && apt-get install -y -qq --no-install-recommends e2fsprogs ca-certificates python3 >/dev/null
+apt-get update -qq && apt-get install -y -qq --no-install-recommends e2fsprogs ca-certificates python3 curl $( [ "$DESKTOP" = 1 ] && echo qemu-user ) >/dev/null
 
 R=/stage
 mkdir -p $R && tar -xzf /in/base.tar.gz -C $R
@@ -58,6 +72,13 @@ mkdir -p $R && tar -xzf /in/base.tar.gz -C $R
 # --- extra packages: resolve against the arm64 root, unpack, register -------
 A=(-o Dir=$R -o APT::Architecture=arm64 -o "APT::Architectures::=arm64" -o Debug::NoLocking=1
    -o Dir::State::status=$R/var/lib/dpkg/status -o APT::Sandbox::User=root)
+if [ "$DESKTOP" = 1 ]; then
+  # Quickshell is the one package Obuntu builds itself (signed, from this site).
+  mkdir -p $R/etc/apt/keyrings
+  curl -fsSL "$UPSTREAM_APT/obuntu-archive-keyring.gpg" -o $R/etc/apt/keyrings/obuntu-archive-keyring.gpg
+  printf "Types: deb\nURIs: %s\nSuites: resolute\nComponents: main\nSigned-By: %s\n" "$UPSTREAM_APT" \
+    $R/etc/apt/keyrings/obuntu-archive-keyring.gpg > $R/etc/apt/sources.list.d/obuntu-upstream.sources
+fi
 apt-get "${A[@]}" -qq update
 apt-get "${A[@]}" -y -qq --download-only --no-install-recommends install $EXTRA_PACKAGES
 python3 - "$R" <<"PY"
@@ -102,7 +123,7 @@ echo obuntu > $R/usr/lib/kw-distro
 echo "obuntu-26.04.1-$(date -u +%Y%m%d)" > $R/usr/lib/kw-image
 echo "[ -r /usr/lib/kw/shrc ] && . /usr/lib/kw/shrc" >> $R/etc/bash.bashrc
 
-# --- the Obuntu overlay (command line only: no desktop in a browser tab) ----
+# --- the Obuntu overlay ------------------------------------------------------
 cp -a /in/overlay/usr/local/bin/obuntu* $R/usr/local/bin/
 cp -a /in/overlay/usr/local/lib/. $R/usr/local/lib/
 mkdir -p $R/etc/obuntu $R/usr/share/obuntu
@@ -112,12 +133,27 @@ cp -a /in/guest/. $R/
 echo obuntu > $R/etc/hostname
 printf "127.0.0.1 localhost\n127.0.1.1 obuntu\n::1 localhost ip6-localhost ip6-loopback\n" > $R/etc/hosts
 
+if [ "$DESKTOP" = 1 ]; then
+  sed -i "s#$R/etc/apt/keyrings#/etc/apt/keyrings#" $R/etc/apt/sources.list.d/obuntu-upstream.sources
+  cp -a /in/overlay/usr/local/share/. $R/usr/local/share/
+  cp -a /in/overlay/etc/fonts/. $R/etc/fonts/ 2>/dev/null || true
+  cp -a /in/overlay/etc/xdg/. $R/etc/xdg/ 2>/dev/null || true
+  cp -a /in/overlay/usr/local/bin/. $R/usr/local/bin/
+  # Build-time caches that postinst scripts would make, run under qemu.
+  Q=$(command -v qemu-aarch64-static || command -v qemu-aarch64)
+  cp "$Q" $R/qemu-aarch64
+  chroot $R /qemu-aarch64 /sbin/ldconfig || true
+  chroot $R /qemu-aarch64 /usr/bin/fc-cache -f >/dev/null 2>&1 || echo "fc-cache skipped" >&2
+  chroot $R /qemu-aarch64 /usr/bin/glib-compile-schemas /usr/share/glib-2.0/schemas 2>/dev/null || true
+  rm -f $R/qemu-aarch64
+fi
+
 # --- the user account (uid 1000, passwordless sudo) -------------------------
 echo "user:x:1000:1000:Obuntu:/home/user:/bin/bash" >> $R/etc/passwd
 echo "user:x:1000:" >> $R/etc/group
 echo "user:*:20000:0:99999:7:::" >> $R/etc/shadow
 echo "user:!::" >> $R/etc/gshadow
-for g in sudo users; do sed -i "s/^\($g:[^:]*:[^:]*:\)\(.*\)$/\1\2,user/; s/:,user$/:user/" $R/etc/group; done
+for g in sudo users video render input; do sed -i "s/^\($g:[^:]*:[^:]*:\)\(.*\)$/\1\2,user/; s/:,user$/:user/" $R/etc/group; done
 mkdir -p $R/home/user && cp -a $R/etc/skel/. $R/home/user/
 cp $R/etc/obuntu-try/README $R/home/user/README 2>/dev/null || true
 chown -R 1000:1000 $R/home/user && chmod 700 $R/home/user
@@ -127,12 +163,12 @@ rm -rf $R/usr/share/doc/* $R/usr/share/man/* $R/usr/share/info/* $R/var/lib/apt/
 find $R/usr/share/locale -mindepth 1 -maxdepth 1 ! -name "en*" -exec rm -rf {} +
 
 kb=$(du -sk $R | cut -f1)
-size=$(( kb * 115 / 100 / 1024 + 48 ))M
-rm -f /out/obuntu.ext4
-mke2fs -q -t ext4 -L kwroot -m 0 -O ^has_journal -E root_owner=0:0 -d $R /out/obuntu.ext4 $size
-e2fsck -fy /out/obuntu.ext4 >/dev/null || true
-resize2fs -M /out/obuntu.ext4 >/dev/null 2>&1 || true
-chown $HOST_UID:$HOST_GID /out/obuntu.ext4
-ls -la /out/obuntu.ext4
+size=$(( kb * 105 / 100 / 1024 + 64 ))M
+rm -f /out/$IMAGE.ext4
+mke2fs -q -t ext4 -L kwroot -m 0 -O ^has_journal -E root_owner=0:0 -d $R /out/$IMAGE.ext4 $size
+e2fsck -fy /out/$IMAGE.ext4 >/dev/null || true
+resize2fs -M /out/$IMAGE.ext4 >/dev/null 2>&1 || true
+chown $HOST_UID:$HOST_GID /out/$IMAGE.ext4
+ls -la /out/$IMAGE.ext4
 '
-sha256sum "$OUT_DIR/obuntu.ext4" | tee "$OUT_DIR/obuntu.ext4.sha256"
+sha256sum "$OUT_DIR/$IMAGE.ext4" | tee "$OUT_DIR/$IMAGE.ext4.sha256"

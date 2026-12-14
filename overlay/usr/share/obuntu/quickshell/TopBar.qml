@@ -90,13 +90,25 @@ PanelWindow {
         anchors.rightMargin: 10
         spacing: 12
 
-        // LEFT: Minimal Obuntu glyph + dynamic Workspaces (1-5 default, 6-10 when focused)
-        Text {
-            text: "◈"
-            color: menuMa.containsMouse ? bar.theme.cyan : bar.theme.accent
-            font.family: "JetBrains Mono"
-            font.pixelSize: 13
-            font.bold: true
+        // LEFT: Obuntu mark (ring + tiled window, drawn in theme colours) + dynamic Workspaces
+        Canvas {
+            id: logoMark
+            Layout.preferredWidth: 15
+            Layout.preferredHeight: 15
+            property color ink: menuMa.containsMouse ? bar.theme.cyan : bar.theme.accent
+            onInkChanged: requestPaint()
+            onPaint: {
+                const c = getContext("2d"), s = width / 64;
+                c.reset();
+                c.strokeStyle = ink; c.fillStyle = ink;
+                c.lineWidth = 7 * s; c.lineCap = "round";
+                c.beginPath();
+                c.arc(30 * s, 35 * s, 15 * s, 0, 1.5 * Math.PI, false);
+                c.stroke();
+                c.beginPath();
+                c.roundedRect(38.5 * s, 11.5 * s, 14 * s, 14 * s, 3.5 * s, 3.5 * s);
+                c.fill();
+            }
             MouseArea {
                 id: menuMa
                 anchors.fill: parent

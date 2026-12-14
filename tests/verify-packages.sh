@@ -80,6 +80,15 @@ docker run --rm \
     command -v obuntu-tailscale
     test "$(obuntu-hotkeys --plain | wc -l)" -ge 50
     obuntu-pkg list | grep -q "thunar"
+    grep -q "obuntu-scaffold menu" /usr/share/obuntu/menu/omarchy-menu.json
+    obuntu-skills sync && test -L ~/.claude/skills/obuntu-make-app && obuntu-skills list | grep obuntu-make-service >/dev/null
+    obuntu-scaffold service ci-probe --stack go --db postgres --dir /tmp/scaffold && test -f /tmp/scaffold/ci-probe/compose.yaml
+    obuntu-scaffold theme ci-theme --from nord && obuntu-theme-set --no-reload ci-theme && obuntu-theme-set --no-reload --rollback
+    command -v podman-compose desktop-file-validate
+    test -f /usr/share/icons/hicolor/scalable/apps/obuntu.svg && test -f /etc/xdg/fastfetch/config.jsonc
+    test "$(readlink -f /usr/share/plymouth/themes/default.plymouth)" = /usr/share/plymouth/themes/obuntu/obuntu.plymouth
+    test -f /usr/share/plymouth/themes/obuntu/throbber-0001.png && test -f /usr/share/plymouth/themes/obuntu/lock.png
+    grep -q "^ID=ubuntu" /etc/os-release && grep -q "^NAME=\"Ubuntu\"" /etc/os-release
 
     echo "[8/9] Verifying Qualys Cloud Agent readiness check..."
     obuntu-qualys-check

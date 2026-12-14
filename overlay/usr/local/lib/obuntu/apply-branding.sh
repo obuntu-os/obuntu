@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Apply Obuntu branding: icon, boot splash (Plymouth) and quiet-splash kernel args.
+# Never touches /etc/os-release, lsb-release, base-files or GRUB_DISTRIBUTOR, so scanners
+# (Qualys, CE+) still see genuine Ubuntu and the signed shim keeps finding /EFI/ubuntu.
+set -euo pipefail
+
+BRAND=/usr/share/obuntu/branding
+THEME_DIR=/usr/share/plymouth/themes/obuntu
+
+install -Dm0644 "$BRAND/obuntu-logo.svg" /usr/share/icons/hicolor/scalable/apps/obuntu.svg
+install -Dm0644 "$BRAND/obuntu-logo-512.png" /usr/share/icons/hicolor/512x512/apps/obuntu.png
+install -Dm0644 "$BRAND/obuntu-logo-128.png" /usr/share/icons/hicolor/128x128/apps/obuntu.png
+install -Dm0644 "$BRAND/obuntu-logo-512.png" /usr/share/pixmaps/obuntu-logo.png
+gtk-update-icon-cache -q /usr/share/icons/hicolor 2>/dev/null || true
+
+# Boot splash: reuse Ubuntu's stock two-step spinner assets (throbber, LUKS lock/entry/bullet),
+# with our mark as the watermark. -n keeps our watermark.png.
+if [[ -d /usr/share/plymouth/themes/spinner && -f "$THEME_DIR/obuntu.plymouth" ]]; then
+  cp -n /usr/share/plymouth/themes/spinner/*.png "$THEME_DIR/" 2>/dev/null || true
+  update-alternatives --install /usr/share/plymouth/themes/default.plymouth default.plymouth \
+    "$THEME_DIR/obuntu.plymouth" 200 >/dev/null
+  update-alternatives --set default.plymouth "$THEME_DIR/obuntu.plymouth" >/dev/null
+  if ls /boot/vmlinuz-* >/dev/null 2>&1 && command -v update-initramfs >/dev/null 2>&1; then
+    update-initramfs -u -k all >/dev/null 2>&1 || true
+  fi
+fi
+
+if [[ -d /boot/grub ]] && command -v update-grub >/dev/null 2>&1; then
+  update-grub >/dev/null 2>&1 || true
+fi
+echo "Obuntu branding applied."

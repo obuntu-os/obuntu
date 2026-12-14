@@ -1,0 +1,18 @@
+// Obuntu system-wide fastfetch: Obuntu mark; the OS line still reads genuine Ubuntu 26.04 LTS.
+{
+  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
+  "logo": {
+    "type": "file",
+    "source": "/usr/share/obuntu/branding/obuntu.ascii",
+    "color": { "1": "blue", "2": "green" },
+    "padding": { "top": 1, "right": 3 }
+  },
+  "display": { "separator": "  " },
+  "modules": [
+    { "type": "custom", "format": "\u001b[1mObuntu\u001b[0m  official Ubuntu base, hardened desktop" },
+    "separator",
+    "os", "kernel", "uptime", "packages", "shell", "wm", "terminal",
+    "cpu", "gpu", "memory", "disk", "battery",
+    "break", "colors"
+  ]
+}
