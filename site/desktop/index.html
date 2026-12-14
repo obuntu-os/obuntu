@@ -62,7 +62,7 @@
       <article class="card">
         <span class="card-k">GUI APPS &amp; CURSORS</span>
         <h3>Cohesive out of the box</h3>
-        <p>Standalone Thunar (with built-in SMB/SFTP and Tailscale peer browsing via <code>obuntu-connect</code>), Brave, Foot, media viewers and Mako notifications inherit the active theme automatically. Ships lean with the dark/light open-tip Droplet cursor set, and swaps White, Black or Cobalt cursors on demand without leaving unused themes on disk.</p>
+        <p>Standalone Thunar (with native <code>smb://</code>, <code>sftp://</code>, <code>davs://</code>, thumbnails, zip extraction and Tailscale peer browsing via <code>obuntu-connect</code>), Brave, Foot, media viewers and Mako notifications inherit the active theme automatically. Ships lean with the dark/light open-tip Droplet cursor set, and swaps White, Black or Cobalt cursors on demand without leaving unused themes on disk.</p>
       </article>
       <article class="card">
         <span class="card-k">HARDWARE</span>
@@ -107,7 +107,7 @@
           <tr><th scope="row">AI bar / scratchpad</th><td><kbd>Super</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>X</kbd></td><td>Ask AI, run desktop tasks (<code>@</code>), or open the AI scratchpad</td></tr>
           <tr><th scope="row">AI computer control / Guide</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Alt</kbd> <kbd>A</kbd></td><td>Model-agnostic Wayland desktop automation or non-destructive Visual Co-Pilot Guide</td></tr>
           <tr><th scope="row">Voice computer pilot</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd> / <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd></td><td>Local OpenWhisper voice control (single turn or continuous loop) with auto-VAD stop</td></tr>
-          <tr><th scope="row">Offline voice dictation</th><td><kbd>Alt</kbd> <kbd>Space</kbd></td><td>Local Whisper speech-to-text, British English, UK AltGr-safe</td></tr>
+          <tr><th scope="row">Live streaming voice dictation</th><td><kbd>Alt</kbd> <kbd>Space</kbd></td><td>AT-SPI2 field-aware local OpenWhisper that streams &amp; revises live in any app (skips password fields, supports <em>"scratch that"</em> / <em>"new paragraph"</em>)</td></tr>
           <tr><th scope="row">Emergency AI stop</th><td><kbd>Esc</kbd> <kbd>Esc</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Esc</kbd></td><td>Instant kill switch for active AI computer control (or move the physical mouse)</td></tr>
           <tr><th scope="row">Instant project switcher</th><td><kbd>Super</kbd> <kbd>P</kbd></td><td>Scans your git repos with branch, dirty state and stack, opening a named tmux session</td></tr>
           <tr><th scope="row">Remote phone dev mode</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>R</kbd></td><td>AC lid-closed keep-awake + Tailscale IP/MagicDNS while keeping screen lock active</td></tr>
@@ -139,8 +139,8 @@
       </article>
       <article class="card">
         <span class="card-k">VOICE PILOT &amp; DICTATION</span>
-        <h3>Local OpenWhisper Voice Pilot</h3>
-        <p>Press <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd> (single turn) or <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd> (continuous loop) to drive desktop tasks, ask questions, or start visual guidance by voice — with automatic PipeWire silence detection and zero popup terminals. <kbd>Alt</kbd> <kbd>Space</kbd> dictates straight into any focused app.</p>
+        <h3>Local OpenWhisper Voice Pilot &amp; Live Dictation</h3>
+        <p>Press <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd> (single turn) or <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd> (continuous loop) to drive desktop tasks, ask questions, or start visual guidance by voice with PipeWire silence detection. Press <kbd>Alt</kbd> <kbd>Space</kbd> in any text box (refuses password fields) to stream local OpenWhisper live with in-place refinement and spoken edits like <em>"scratch that"</em> or <em>"delete last sentence"</em>.</p>
       </article>
       <article class="card">
         <span class="card-k">AGENT SAFETY</span>
