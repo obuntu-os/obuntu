@@ -190,6 +190,12 @@ if [ "$DESKTOP" = 1 ]; then
   # Use a browser-tuned hyprland.conf that skips non-browser daemons (polkit, hypridle, hardware-init, skills sync)
   grep -vE "^exec-once = (dbus-update-activation|systemctl --user|/usr/lib/polkit|obuntu-cursor|hypridle|obuntu-clipboard-daemon|obuntu-hardware-init|obuntu-first-boot|obuntu-skills)" \
     $R/usr/share/obuntu/hypr/hyprland.conf > $R/home/user/.config/hypr/hyprland.conf
+  cat > $R/home/user/.config/hypr/keyboard.conf <<CONF
+# obuntu-try: pre-baked keyboard config (sourced by hyprland.conf)
+input {
+    kb_layout = gb
+}
+CONF
   cat > $R/home/user/.config/hypr/user.conf <<CONF
 # obuntu-try: browser demo
 monitor = , preferred, auto, 1
