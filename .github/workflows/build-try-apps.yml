@@ -8,6 +8,9 @@ on:
       - 'apps/try-obuntu-windows/**'
       - 'scripts/try-obuntu.ps1'
       - 'scripts/try-obuntu.sh'
+      - 'scripts/install-obuntu-wsl.sh'
+      - 'homebrew/**'
+      - 'docs/CODE-SIGNING-POLICY.md'
       - '.github/workflows/build-try-apps.yml'
     tags:
       - 'v*'
@@ -38,35 +41,107 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
+    outputs:
+      exe-artifact-id: ${{ steps.upload-exe.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build native Windows x64 Try Obuntu EXE (WHPX + QEMU)
+      - name: Build native Windows x64 Try Obuntu EXE (WHPX + WSL2) and Microsoft Store MSIX
         shell: pwsh
-        run: ./apps/try-obuntu-windows/build.ps1 -OutDir dist
+        env:
+          MS_STORE_IDENTITY: ${{ vars.MS_STORE_IDENTITY }}
+          MS_STORE_PUBLISHER: ${{ vars.MS_STORE_PUBLISHER }}
+          MS_STORE_PUBLISHER_NAME: ${{ vars.MS_STORE_PUBLISHER_NAME }}
+        run: |
+          $argsList = @{ OutDir = "dist" }
+          if ($env:MS_STORE_IDENTITY) { $argsList.StoreIdentity = $env:MS_STORE_IDENTITY }
+          if ($env:MS_STORE_PUBLISHER) { $argsList.StorePublisher = $env:MS_STORE_PUBLISHER }
+          if ($env:MS_STORE_PUBLISHER_NAME) { $argsList.StorePublisherDisplayName = $env:MS_STORE_PUBLISHER_NAME }
+          ./apps/try-obuntu-windows/build.ps1 @argsList
+
+      - name: Upload Windows EXE artifact (SignPath-verifiable origin)
+        id: upload-exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: try-obuntu-windows-exe
+          path: dist/Try-Obuntu-Windows-x64.exe
+
+      - name: Upload Microsoft Store MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: try-obuntu-windows-msix
+          path: dist/Try-Obuntu-Windows-x64.msix
+
+  sign-windows:
+    needs: [build-windows]
+    if: vars.SIGNPATH_ORGANIZATION_ID != '' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sign Try-Obuntu-Windows-x64.exe via SignPath Foundation
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'obuntu' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ needs.build-windows.outputs.exe-artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-windows
 
       - uses: actions/upload-artifact@v4
         with:
-          name: try-obuntu-windows
-          path: dist/Try-Obuntu-Windows-x64.exe
+          name: try-obuntu-windows-signed
+          path: signed-windows/Try-Obuntu-Windows-x64.exe
 
   publish-try-apps:
-    needs: [build-macos, build-windows]
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [build-macos, build-windows, sign-windows]
+    if: |
+      always() &&
+      needs.build-macos.result == 'success' &&
+      needs.build-windows.result == 'success' &&
+      (needs.sign-windows.result == 'success' || needs.sign-windows.result == 'skipped') &&
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download built native Try Obuntu apps
+      - name: Download macOS DMG
         uses: actions/download-artifact@v4
         with:
+          name: try-obuntu-macos
           path: dist-apps
-          merge-multiple: true
+
+      - name: Download unsigned Windows EXE (fallback before SignPath is enabled)
+        if: needs.sign-windows.result == 'skipped'
+        uses: actions/download-artifact@v4
+        with:
+          name: try-obuntu-windows-exe
+          path: dist-apps
+
+      - name: Download SignPath-signed Windows EXE
+        if: needs.sign-windows.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: try-obuntu-windows-signed
+          path: dist-apps
+
+      - name: Download Microsoft Store MSIX
+        uses: actions/download-artifact@v4
+        with:
+          name: try-obuntu-windows-msix
+          path: dist-apps
 
       - name: Prepare checksums & runner scripts
         run: |
-          cp scripts/try-obuntu.ps1 scripts/try-obuntu.sh dist-apps/
-          (cd dist-apps && sha256sum Try-Obuntu-macOS-arm64.dmg Try-Obuntu-Windows-x64.exe try-obuntu.ps1 try-obuntu.sh > SHA256SUMS-try-apps)
+          cp scripts/try-obuntu.ps1 scripts/try-obuntu.sh scripts/install-obuntu-wsl.sh dist-apps/
+          (cd dist-apps && sha256sum \
+            Try-Obuntu-macOS-arm64.dmg \
+            Try-Obuntu-Windows-x64.exe \
+            Try-Obuntu-Windows-x64.msix \
+            try-obuntu.ps1 \
+            try-obuntu.sh \
+            install-obuntu-wsl.sh > SHA256SUMS-try-apps)
           ls -lh dist-apps/
 
       - name: Upload Try Obuntu apps to GitHub Release
@@ -79,12 +154,14 @@ jobs:
             TAG="rolling"
           fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Obuntu 26.04.1 LTS (${TAG})" --notes "Native Try Obuntu runners & single-file multi-arch ISOs."
+            gh release create "$TAG" --title "Obuntu 26.04.1 LTS (${TAG})" --notes "Native Try Obuntu runners (macOS DMG, Windows EXE + Microsoft Store MSIX + WSL2) & single-file multi-arch ISOs."
           fi
           gh release upload "$TAG" \
             dist-apps/Try-Obuntu-macOS-arm64.dmg \
             dist-apps/Try-Obuntu-Windows-x64.exe \
+            dist-apps/Try-Obuntu-Windows-x64.msix \
             dist-apps/try-obuntu.ps1 \
             dist-apps/try-obuntu.sh \
+            dist-apps/install-obuntu-wsl.sh \
             dist-apps/SHA256SUMS-try-apps \
             --clobber
