@@ -49,8 +49,9 @@ Every control uses standard Ubuntu components you can check with normal commands
 - LUKS2 full-disk encryption set up in the installer
 - `ufw` deny-incoming, AppArmor enforcing, `auditd` and `fail2ban`
 - 5-minute screen lock, no passwordless sudo, no autologin
-- A signed catalogue of approved software (`obuntu-pkg`) instead of random PPAs
-- RAM-only clipboard with one-key wipe
+- A signed catalogue of approved software (`obuntu-pkg`) with pinned 40-char GPG primary key fingerprints over TLS 1.2+
+- RAM-only clipboard with one-key wipe and local secret/UK-PII redaction (`Super+Ctrl+Shift+V`)
+- AES-256 encrypted workstation backup & restore (`obuntu-sync`, excludes `~/.ssh`)
 
 See the full security baseline on the [Security page](https://jordan-hall.github.io/obuntu/security/).
 
@@ -62,6 +63,9 @@ See the full security baseline on the [Security page](https://jordan-hall.github
 | Quick actions | `Super+Ctrl+Alt+Space` |
 | Terminal (shared Foot server) | `Super+Return` |
 | Local AI bar / AI scratchpad | `Super+A` / `Super+X` |
+| Instant git repo switcher (branch, dirty state, named tmux workspace) | `Super+P` |
+| Remote phone dev mode (AC lid-closed keep-awake + Tailscale, screen lock stays on) | `Super+Ctrl+Alt+R` |
+| Local clipboard secret & UK-PII redaction | `Super+Ctrl+Shift+V` |
 | Keep-Awake app picker / drop zone (stays awake on AC, screen still locks) | `Super+Ctrl+Alt+A` / `Super+Shift+K` |
 | Voice dictation (OpenWhisper, UK AltGr-safe) | `Alt+Space` |
 | AI Hub, model discovery & benchmarks | `Super+Ctrl+X` |

@@ -67,7 +67,7 @@
       </div>
       <div class="row">
         <h3>What stops unapproved software?</h3>
-        <p>A signed approved-app catalogue replaces random PPAs. UFW denies inbound traffic, AppArmor enforces, and sudo always asks for a password.</p>
+        <p>A signed approved-app catalogue replaces random PPAs, and every external APT repo verifies its exact 40-character GPG primary key fingerprint over TLS 1.2+ before installing a keyring. UFW denies inbound traffic, AppArmor enforces, and sudo always asks for a password.</p>
         <div class="check"><code>obuntu-pkg list</code><span class="btns"><button class="run" type="button" data-run="obuntu-pkg list">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
@@ -214,12 +214,12 @@ obuntu-trivy mode boot        # or: on-demand (default), daily, boot-autopatch, 
         <p><code>ufw</code> defaults to deny-incoming and allow-outgoing. <code>fail2ban</code> and <code>auditd</code> are enabled. Local dev services scaffolded by Obuntu bind to <code>127.0.0.1</code> only.</p>
       </article>
       <article class="card">
-        <h3>Access &amp; Lock</h3>
-        <p>No autologin, no passwordless sudo, strong password quality via <code>libpam-pwquality</code>, automatic 5-minute Hyprlock screen lock, and RAM-only clipboard with instant wipe.</p>
+        <h3>Access, Clipboard &amp; Lock</h3>
+        <p>No autologin, no passwordless sudo, strong password quality via <code>libpam-pwquality</code>, automatic 5-minute Hyprlock screen lock, RAM-only clipboard, and <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd> to locally redact private keys, API tokens, JWTs and UK PII from your clipboard in place.</p>
       </article>
       <article class="card">
-        <h3>Boot &amp; Storage</h3>
-        <p>Canonical-signed UEFI Secure Boot chain, LUKS2 full-disk encryption with optional 1-click TPM 2.0 PCR 0+7 unlock, and Btrfs Snapper rollback across every apt transaction.</p>
+        <h3>Boot, Rollback &amp; Encrypted Backup</h3>
+        <p>Canonical-signed UEFI Secure Boot chain, LUKS2 full-disk encryption with optional 1-click TPM 2.0 PCR 0+7 unlock, Btrfs Snapper rollback across every apt change, and AES-256 encrypted workstation backup via <code>obuntu-sync</code> (never scoops <code>~/.ssh</code>).</p>
       </article>
     </div>
   </section>

@@ -105,6 +105,9 @@
           <tr><th scope="row">Close window</th><td><kbd>Super</kbd> <kbd>W</kbd></td><td>Closes the active window cleanly</td></tr>
           <tr><th scope="row">Local AI bar / scratchpad</th><td><kbd>Super</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>X</kbd></td><td>On-device assistant and AI scratchpad</td></tr>
           <tr><th scope="row">Offline voice dictation</th><td><kbd>Alt</kbd> <kbd>Space</kbd></td><td>Local Whisper speech-to-text, British English, UK AltGr-safe</td></tr>
+          <tr><th scope="row">Instant project switcher</th><td><kbd>Super</kbd> <kbd>P</kbd></td><td>Scans your git repos with branch, dirty state and stack, opening a named tmux session</td></tr>
+          <tr><th scope="row">Remote phone dev mode</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>R</kbd></td><td>AC lid-closed keep-awake + Tailscale IP/MagicDNS while keeping screen lock active</td></tr>
+          <tr><th scope="row">Redact clipboard secrets &amp; PII</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd></td><td>Locally strips private keys, API tokens, JWTs, UK NI numbers and emails in place</td></tr>
           <tr><th scope="row">Keep-Awake app picker</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>A</kbd></td><td>Keeps the laptop awake on AC for chosen apps while screen lock stays active</td></tr>
           <tr><th scope="row">Scaffold project</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>N</kbd></td><td>Generates apps, services, Quickshell plugins or custom themes offline</td></tr>
           <tr><th scope="row">Live shortcut cheat sheet</th><td><kbd>Super</kbd> <kbd>K</kbd></td><td>Lists every active binding parsed from your Hyprland config</td></tr>
@@ -139,6 +142,11 @@
         <span class="card-k">OFFLINE SCAFFOLDING</span>
         <h3><code>obuntu-scaffold</code></h3>
         <p>Spins up Qt6/QML, Python, Rust, Go, Node, Laravel, Rails or .NET projects with tests, a <code>Makefile</code> and <code>AGENTS.md</code>. Services bind to <code>127.0.0.1</code> and use rootless Podman for databases.</p>
+      </article>
+      <article class="card">
+        <span class="card-k">WORKFLOW &amp; SYNC</span>
+        <h3><code>obuntu-project</code>, <code>obuntu-remote</code> &amp; <code>obuntu-sync</code></h3>
+        <p>Jump straight into any repo with <kbd>Super</kbd> <kbd>P</kbd>, toggle lid-closed Tailscale dev mode with <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>R</kbd>, and export or restore your whole workstation state with AES-256 encryption via <code>obuntu-sync</code> (never touches <code>~/.ssh</code>).</p>
       </article>
       <article class="card">
         <span class="card-k">TERMINAL WORKSPACE</span>
