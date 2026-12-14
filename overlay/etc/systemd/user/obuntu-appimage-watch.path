@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch ~/Applications for dropped or removed AppImages
+
+[Path]
+PathChanged=%h/Applications
+MakeDirectory=yes
+
+[Install]
+WantedBy=default.target

@@ -236,7 +236,7 @@ if [[ "$OPT_DESKTOP" -eq 1 ]]; then
     power-profiles-daemon brightnessctl playerctl upower pciutils usbutils
     libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin
     plymouth plymouth-theme-spinner
-    gnome-keyring libpam-gnome-keyring
+    gnome-keyring libpam-gnome-keyring libfuse2t64 squashfs-tools
   )
   if [[ "$OPT_STRIP_GNOME" -eq 1 ]]; then
     PKGS+=(greetd tuigreet)
@@ -280,6 +280,8 @@ fi
 cp -a "${OVERLAY_SRC}/." /
 chmod 0755 /usr/local/bin/obuntu* /usr/local/lib/obuntu/*.sh /usr/local/lib/obuntu/*.py /etc/grub.d/41_obuntu_snapshots 2>/dev/null || true
 fc-cache -f /usr/local/share/fonts 2>/dev/null || true
+update-mime-database /usr/share/mime 2>/dev/null || true
+update-desktop-database /usr/share/applications 2>/dev/null || true
 [[ -x /usr/local/lib/obuntu/apply-branding.sh ]] && /usr/local/lib/obuntu/apply-branding.sh || true
 
 # Clean up unselected config hooks if user opted out

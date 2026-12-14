@@ -252,6 +252,7 @@
       "parent": "root",
       "items": [
         {"id": "inst_pkg",    "icon": "󰏗", "label": "Package (Approved APT)", "action": "obuntu-pkg interactive-install"},
+        {"id": "inst_appimg", "icon": "󰣆", "label": "AppImage (Quick Add + Icon)", "action": "obuntu-appimage pick-add"},
         {"id": "inst_ai",     "icon": "󰚩", "label": "AI",                     "submenu": "install.ai"},
         {"id": "inst_cli",    "icon": "󰆍", "label": "CLI",                    "submenu": "install.cli"},
         {"id": "inst_svc",    "icon": "󰆦", "label": "Service",                "submenu": "install.service"},
@@ -354,6 +355,7 @@
       "parent": "root",
       "items": [
         {"id": "rem_pkg",     "icon": "󰆴", "label": "Package (APT Remove)",  "action": "obuntu-pkg interactive-remove"},
+        {"id": "rem_appimg",  "icon": "󰣆", "label": "AppImage",              "action": "obuntu-appimage pick-remove"},
         {"id": "rem_ts",      "icon": "󰖂", "label": "Tailscale",             "action": "obuntu-tailscale remove"},
         {"id": "rem_wa",      "icon": "󰀻", "label": "Web App",               "action": "obuntu-webapp remove"},
         {"id": "rem_gnome",   "icon": "󰃢", "label": "Purge Any GNOME Bloat", "action": "obuntu-security purge-gnome"}

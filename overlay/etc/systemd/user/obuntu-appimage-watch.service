@@ -1,0 +1,6 @@
+[Unit]
+Description=Auto-integrate AppImages in ~/Applications with real icons
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/obuntu-appimage sync

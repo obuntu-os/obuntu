@@ -81,6 +81,11 @@ docker run --rm \
     test "$(obuntu-hotkeys --plain | wc -l)" -ge 50
     obuntu-pkg list | grep -q "thunar"
     grep -q "obuntu-scaffold menu" /usr/share/obuntu/menu/obuntu-menu.json
+    test -x /usr/local/bin/obuntu-appimage
+    test -x /usr/local/bin/obuntu-privacy
+    test -f /usr/share/applications/obuntu-appimage-handler.desktop
+    test -f /etc/systemd/user/obuntu-appimage-watch.path
+    dpkg-query -W --showformat="\${Status}" libfuse2t64 2>/dev/null | grep -q "install ok installed"
     obuntu-skills sync && test -L ~/.claude/skills/obuntu-make-app && obuntu-skills list | grep obuntu-make-service >/dev/null
     obuntu-scaffold service ci-probe --stack go --db postgres --dir /tmp/scaffold && test -f /tmp/scaffold/ci-probe/compose.yaml
     obuntu-scaffold theme ci-theme --from nord && obuntu-theme-set --no-reload ci-theme && obuntu-theme-set --no-reload --rollback

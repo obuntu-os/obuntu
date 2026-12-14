@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<actions>
+<action>
+	<icon>utilities-terminal</icon>
+	<name>Open Terminal Here</name>
+	<submenu></submenu>
+	<unique-id>obuntu-open-terminal</unique-id>
+	<command>foot -D %f</command>
+	<description>Open Foot terminal in this directory</description>
+	<range></range>
+	<patterns>*</patterns>
+	<directories/>
+</action>
+<action>
+	<icon>list-add</icon>
+	<name>Add AppImage to Applications (with Icon)</name>
+	<submenu></submenu>
+	<unique-id>obuntu-add-appimage</unique-id>
+	<command>/usr/local/bin/obuntu-appimage add --move %f</command>
+	<description>Move into ~/Applications, extract real icon and .desktop entry</description>
+	<range>1</range>
+	<patterns>*.AppImage;*.appimage</patterns>
+	<other-files/>
+</action>
+<action>
+	<icon>security-high</icon>
+	<name>Run AppImage in Offline Sandbox</name>
+	<submenu></submenu>
+	<unique-id>obuntu-sandbox-appimage</unique-id>
+	<command>/usr/local/bin/obuntu-appimage run --sandbox %f</command>
+	<description>Run AppImage with no network access and hidden SSH/cloud credentials</description>
+	<range>1</range>
+	<patterns>*.AppImage;*.appimage</patterns>
+	<other-files/>
+</action>
+</actions>

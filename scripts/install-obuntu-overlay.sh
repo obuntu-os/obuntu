@@ -107,7 +107,7 @@ apt-get install -y --no-install-recommends \
   power-profiles-daemon brightnessctl playerctl upower pciutils usbutils \
   systemd-zram-generator systemd-oomd \
   libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin \
-  gnome-keyring libpam-gnome-keyring bubblewrap \
+  gnome-keyring libpam-gnome-keyring bubblewrap libfuse2t64 squashfs-tools \
   git gh build-essential python3 python3-yaml python3-venv curl ca-certificates gnupg podman \
   podman-compose desktop-file-utils plymouth plymouth-theme-spinner
 
@@ -140,6 +140,8 @@ echo "[obuntu 5/7] Deploying clean Obuntu FHS overlay & applying adaptive hardwa
 cp -a "${OVERLAY_SRC}/." /
 chmod 0755 /usr/local/bin/obuntu* /usr/local/lib/obuntu/*.sh /usr/local/lib/obuntu/*.py /etc/grub.d/41_obuntu_snapshots
 fc-cache -f /usr/local/share/fonts 2>/dev/null || true
+update-mime-database /usr/share/mime 2>/dev/null || true
+update-desktop-database /usr/share/applications 2>/dev/null || true
 
 # Unlock headless secret-service keyring on greetd login (Wi-Fi / Chrome / VS Code / Git credentials)
 if [[ -f /etc/pam.d/greetd ]] && ! grep -q "pam_gnome_keyring.so" /etc/pam.d/greetd; then

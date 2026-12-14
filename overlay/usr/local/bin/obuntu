@@ -14,6 +14,8 @@ Commands:
   quick-actions      Open Quick Actions palette (Super+Ctrl+Alt+Space)
   setup [module]     Open Setup menu (wifi, audio, bluetooth, display, keyboard, power, security, fido2, fingerprint, qualys)
   security [action]  Open Security & Cyber Essentials Plus suite
+  privacy [action]   Manage zero-telemetry privacy shields (status, harden, toggle)
+  appimage [args]    Add, run, sync or remove AppImages with automatic icon extraction
   theme [args]       List, set, toggle, preview or rollback themes
   update [args]      Run instant upstream security & desktop updates
   diag [args]        Run system, CE+, Qualys & AI diagnostics (--ai, --json, --evidence)
@@ -47,6 +49,8 @@ case "$cmd" in
   quick-actions) exec obuntu-quick-actions "$@" ;;
   setup)         exec obuntu-setup "$@" ;;
   security)      exec obuntu-security "$@" ;;
+  privacy)       exec obuntu-privacy "$@" ;;
+  appimage)      exec obuntu-appimage "$@" ;;
   theme)         exec obuntu-theme-set "$@" ;;
   update)        exec obuntu-update "$@" ;;
   diag)          exec obuntu-diag "$@" ;;

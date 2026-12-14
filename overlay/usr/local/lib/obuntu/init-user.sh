@@ -36,6 +36,21 @@ link_or_copy_default "/usr/share/obuntu/waybar/config.jsonc" "${CFG}/waybar/conf
 link_or_copy_default "/usr/share/obuntu/waybar/style.css" "${CFG}/waybar/style.css"
 link_or_copy_default "/usr/share/obuntu/mako/config" "${CFG}/mako/config"
 link_or_copy_default "/usr/share/obuntu/fuzzel/fuzzel.ini" "${CFG}/fuzzel/fuzzel.ini"
+link_or_copy_default "/usr/share/obuntu/thunar/uca.xml" "${CFG}/Thunar/uca.xml"
+
+# Ensure ~/Applications exists, register AppImage double-click handler & zero-RAM PathChanged watcher
+mkdir -p "${HOME}/Applications"
+if command -v xdg-mime >/dev/null 2>&1; then
+  xdg-mime default obuntu-appimage-handler.desktop application/vnd.appimage 2>/dev/null || true
+  xdg-mime default obuntu-appimage-handler.desktop application/x-iso9660-appimage 2>/dev/null || true
+fi
+if command -v systemctl >/dev/null 2>&1 && [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+  systemctl --user daemon-reload 2>/dev/null || true
+  systemctl --user enable --now obuntu-appimage-watch.path 2>/dev/null || true
+fi
+if command -v obuntu-appimage >/dev/null 2>&1; then
+  obuntu-appimage sync >/dev/null 2>&1 || true
+fi
 
 # Apply Obuntu dark/light cursor theme for GTK3/GTK4/XWayland/Qt/Hyprland
 if command -v obuntu-cursor >/dev/null 2>&1; then

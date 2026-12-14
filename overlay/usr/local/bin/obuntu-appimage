@@ -1,0 +1,613 @@
+#!/usr/bin/env python3
+"""
+Obuntu AppImage Manager — effortless AppImage integration with real icon extraction.
+
+Features:
+  - Safe zero-execution icon + .desktop extraction via unsquashfs offset scan
+    (falls back to --appimage-extract only when SquashFS header isn't located).
+  - Moves/copies AppImages into ~/Applications/, installs real embedded SVG/PNG
+    icons + ~/.local/share/applications/obuntu-appimage-<slug>.desktop.
+  - Handles Ubuntu 26.04 AppArmor unprivileged userns restriction for Electron
+    AppImages cleanly, plus native Wayland hints and FUSE fallback.
+  - Zero-RAM systemd --user PathChanged watcher auto-integrates any .AppImage
+    dropped into ~/Applications/ and cleans up deleted ones.
+"""
+import argparse
+import configparser
+import ctypes.util
+import os
+import pathlib
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+HOME = pathlib.Path.home()
+APPS_DIR = HOME / "Applications"
+DESKTOP_DIR = pathlib.Path(os.environ.get("XDG_DATA_HOME", str(HOME / ".local/share"))) / "applications"
+ICONS_DIR = pathlib.Path(os.environ.get("XDG_DATA_HOME", str(HOME / ".local/share"))) / "obuntu/appimage-icons"
+HICOLOR_DIR = pathlib.Path(os.environ.get("XDG_DATA_HOME", str(HOME / ".local/share"))) / "icons/hicolor"
+
+
+def notify(title: str, body: str, icon: str = "application-x-executable"):
+    if shutil.which("notify-send"):
+        subprocess.run(
+            ["notify-send", "-a", "Obuntu", "-i", icon, title, body],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def slugify(name: str) -> str:
+    s = re.sub(r"\.appimage$", "", name, flags=re.IGNORECASE)
+    # Strip trailing version/arch noise for clean stable slugs (e.g. T3-Code-0.1.4-x86_64 -> t3-code)
+    s = re.sub(r"[-_ ]+(v?\d+\.\d+[\w.\-+]*)$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"[-_ ]+(x86_64|amd64|arm64|aarch64|linux|appimage)$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"[-_ ]+(v?\d+\.\d+[\w.\-+]*)$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", s).strip("-").lower()
+    return s or "appimage"
+
+
+def pretty_name_from_filename(filename: str) -> str:
+    s = re.sub(r"\.appimage$", "", filename, flags=re.IGNORECASE)
+    s = re.sub(r"[-_ ]+(v?\d+\.\d+[\w.\-+]*|x86_64|amd64|arm64|aarch64|linux)$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"[-_]+", " ", s).strip()
+    return s or filename
+
+
+def find_squashfs_offset(path: pathlib.Path) -> int | None:
+    """Locate Type-2 AppImage SquashFS superblock offset safely without executing the file."""
+    data_size = path.stat().st_size
+    scan_limit = min(data_size, 4 * 1024 * 1024)
+    with path.open("rb") as f:
+        buf = f.read(scan_limit)
+    # AppImage Type 2 ELF header ends before 'hsqs' (little-endian SquashFS magic)
+    start = 4096
+    while True:
+        idx = buf.find(b"hsqs", start)
+        if idx == -1:
+            return None
+        # Basic sanity check: SquashFS version 4.0 has s_major==4 (bytes 28..30) and s_minor==0 (bytes 30..32)
+        if idx + 32 <= len(buf):
+            major = int.from_bytes(buf[idx + 28 : idx + 30], "little")
+            minor = int.from_bytes(buf[idx + 30 : idx + 32], "little")
+            if major == 4 and minor == 0:
+                return idx
+        start = idx + 4
+
+
+def extract_metadata_tree(appimage: pathlib.Path, tmpdir: pathlib.Path) -> pathlib.Path | None:
+    """Extract only desktop + icon metadata (preferring unsquashfs for zero-exec safety)."""
+    root = tmpdir / "squashfs-root"
+    offset = find_squashfs_offset(appimage)
+    if offset is not None and shutil.which("unsquashfs"):
+        # First list files inside SquashFS so we only unpack .desktop, .DirIcon, and icon images
+        res = subprocess.run(
+            ["unsquashfs", "-o", str(offset), "-l", str(appimage)],
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+        if res.returncode == 0:
+            wanted = []
+            for raw in res.stdout.splitlines():
+                line = raw.strip()
+                if not line.startswith("squashfs-root/"):
+                    continue
+                rel = line[len("squashfs-root/") :]
+                low = rel.lower()
+                if (
+                    rel == ".DirIcon"
+                    or (low.endswith(".desktop") and (rel.count("/") == 0 or "applications/" in low))
+                    or (low.endswith((".svg", ".png", ".xpm")) and (rel.count("/") <= 1 or "icons/" in low or "pixmaps/" in low))
+                ):
+                    wanted.append(rel)
+            if wanted:
+                # Cap extraction list so giant icon packs don't slow us down
+                wanted = wanted[:120]
+                ext = subprocess.run(
+                    ["unsquashfs", "-o", str(offset), "-f", "-d", str(root), str(appimage), *wanted],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                )
+                if ext.returncode == 0 and root.is_dir():
+                    return root
+
+    # Fallback: run --appimage-extract for only top-level desktop/icon globs
+    env = os.environ.copy()
+    env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
+    for pattern in ("*.desktop", ".DirIcon", "*.svg", "*.png", "usr/share/icons/*", "usr/share/applications/*.desktop"):
+        subprocess.run(
+            [str(appimage), "--appimage-extract", pattern],
+            cwd=str(tmpdir),
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=25,
+        )
+    return root if root.is_dir() else None
+
+
+def parse_embedded_desktop(root: pathlib.Path) -> dict:
+    candidates = sorted(root.glob("*.desktop")) + sorted(root.glob("usr/share/applications/*.desktop"))
+    for df in candidates:
+        if not df.is_file():
+            continue
+        cp = configparser.ConfigParser(interpolation=None, strict=False)
+        cp.optionxform = str
+        try:
+            cp.read(df, encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        if "Desktop Entry" in cp:
+            sec = cp["Desktop Entry"]
+            return {
+                "Name": sec.get("Name", "").strip(),
+                "Comment": sec.get("Comment", "").strip(),
+                "GenericName": sec.get("GenericName", "").strip(),
+                "Categories": sec.get("Categories", "").strip(),
+                "Icon": sec.get("Icon", "").strip(),
+                "StartupWMClass": sec.get("StartupWMClass", "").strip(),
+                "MimeType": sec.get("MimeType", "").strip(),
+                "Terminal": sec.get("Terminal", "false").strip(),
+            }
+    return {}
+
+
+def resolve_safe(root: pathlib.Path, p: pathlib.Path) -> pathlib.Path | None:
+    """Follow symlinks safely inside extracted root."""
+    cur = p
+    for _ in range(8):
+        if cur.is_symlink():
+            target = os.readlink(cur)
+            if os.path.isabs(target):
+                cur = root / target.lstrip("/")
+            else:
+                cur = cur.parent / target
+        else:
+            break
+    if cur.is_file() and cur.stat().st_size > 0:
+        return cur
+    return None
+
+
+def icon_score(path: pathlib.Path, icon_hint: str) -> tuple[int, int, int]:
+    """Higher score wins: matches Icon= hint, prefers SVG or largest PNG."""
+    low = path.name.lower()
+    stem = path.stem.lower()
+    hint_match = 1 if (icon_hint and (stem == icon_hint.lower() or icon_hint.lower() in stem)) else 0
+    if low.endswith(".svg"):
+        return (hint_match, 3, 10000)
+    if low.endswith(".png"):
+        m = re.search(r"(\d+)x\1", str(path))
+        dim = int(m.group(1)) if m else min(512, max(64, path.stat().st_size // 64))
+        return (hint_match, 2, dim)
+    return (hint_match, 1, path.stat().st_size)
+
+
+def pick_best_icon(root: pathlib.Path, icon_hint: str) -> pathlib.Path | None:
+    candidates: list[pathlib.Path] = []
+    dir_icon = resolve_safe(root, root / ".DirIcon")
+    if dir_icon is not None:
+        candidates.append(dir_icon)
+
+    for ext in ("*.svg", "*.png", "*.xpm"):
+        for p in root.rglob(ext):
+            rp = resolve_safe(root, p)
+            if rp is not None and rp not in candidates:
+                candidates.append(rp)
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: icon_score(p, icon_hint), reverse=True)
+    return candidates[0]
+
+
+def detect_icon_ext(path: pathlib.Path) -> str:
+    head = path.read_bytes()[:64]
+    if head.startswith(b"\x89PNG"):
+        return ".png"
+    if b"<svg" in head.lower() or path.suffix.lower() == ".svg":
+        return ".svg"
+    if head.startswith(b"/* XPM"):
+        return ".xpm"
+    return path.suffix.lower() or ".png"
+
+
+def refresh_desktop_caches():
+    if shutil.which("update-desktop-database"):
+        subprocess.run(["update-desktop-database", str(DESKTOP_DIR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if shutil.which("gtk-update-icon-cache") and HICOLOR_DIR.is_dir():
+        subprocess.run(["gtk-update-icon-cache", "-f", "-t", str(HICOLOR_DIR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def is_electron_appimage(path: pathlib.Path) -> bool:
+    """Fast header/string heuristic for Electron/Chromium AppImages affected by Ubuntu userns AppArmor."""
+    offset = find_squashfs_offset(path)
+    if offset is not None and shutil.which("unsquashfs"):
+        res = subprocess.run(
+            ["unsquashfs", "-o", str(offset), "-l", str(path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode == 0 and ("chrome-sandbox" in res.stdout or "libffmpeg.so" in res.stdout or "resources/app.asar" in res.stdout):
+            return True
+    return False
+
+
+def add_appimage(src_str: str, move: bool = False, custom_name: str = "", quiet: bool = False) -> tuple[str, pathlib.Path, str]:
+    src = pathlib.Path(src_str).expanduser().resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"AppImage not found: {src}")
+
+    APPS_DIR.mkdir(parents=True, exist_ok=True)
+    DESKTOP_DIR.mkdir(parents=True, exist_ok=True)
+    ICONS_DIR.mkdir(parents=True, exist_ok=True)
+
+    # Make source executable for fallback extraction if needed
+    src.chmod(src.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    meta = {}
+    icon_dest: pathlib.Path | None = None
+    with tempfile.TemporaryDirectory(prefix="obuntu-appimage-") as td:
+        tmp = pathlib.Path(td)
+        root = extract_metadata_tree(src, tmp)
+        if root is not None:
+            meta = parse_embedded_desktop(root)
+
+        display_name = custom_name or meta.get("Name") or pretty_name_from_filename(src.name)
+        slug = slugify(custom_name or meta.get("Name") or src.name)
+        dst = APPS_DIR / f"{slug}.AppImage"
+
+        if src != dst:
+            if move:
+                shutil.move(str(src), str(dst))
+            else:
+                shutil.copy2(str(src), str(dst))
+        dst.chmod(dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+        if root is not None:
+            best_icon = pick_best_icon(root, meta.get("Icon", ""))
+            if best_icon is not None:
+                ext = detect_icon_ext(best_icon)
+                icon_dest = ICONS_DIR / f"{slug}{ext}"
+                shutil.copy2(str(best_icon), str(icon_dest))
+                # Also place in hicolor theme dir so icon-theme lookups resolve it
+                sub = "scalable/apps" if ext == ".svg" else "256x256/apps"
+                hi = HICOLOR_DIR / sub
+                hi.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(str(best_icon), str(hi / f"obuntu-appimage-{slug}{ext}"))
+
+    icon_field = str(icon_dest) if icon_dest else "application-x-executable"
+    categories = meta.get("Categories") or "Utility;Application;"
+    if not categories.endswith(";"):
+        categories += ";"
+    comment = meta.get("Comment") or meta.get("GenericName") or f"{display_name} (AppImage)"
+    wm_class = meta.get("StartupWMClass") or ""
+    mime_type = meta.get("MimeType") or ""
+    terminal = meta.get("Terminal", "false").lower() == "true"
+
+    desktop_lines = [
+        "[Desktop Entry]",
+        "Type=Application",
+        f"Name={display_name}",
+        f"Comment={comment}",
+        f"Exec=/usr/local/bin/obuntu-appimage run {slug} %U",
+        f"TryExec={dst}",
+        f"Icon={icon_field}",
+        f"Categories={categories}",
+        f"Terminal={'true' if terminal else 'false'}",
+        f"X-Obuntu-AppImage={dst}",
+        f"X-Obuntu-AppImage-Slug={slug}",
+    ]
+    if wm_class:
+        desktop_lines.append(f"StartupWMClass={wm_class}")
+    if mime_type:
+        desktop_lines.append(f"MimeType={mime_type}")
+
+    desktop_file = DESKTOP_DIR / f"obuntu-appimage-{slug}.desktop"
+    desktop_file.write_text("\n".join(desktop_lines) + "\n", encoding="utf-8")
+    desktop_file.chmod(0o644)
+    refresh_desktop_caches()
+
+    if not quiet:
+        print(f"Added:   {display_name}")
+        print(f"Slug:    {slug}")
+        print(f"Binary:  {dst}")
+        print(f"Desktop: {desktop_file}")
+        print(f"Icon:    {icon_field}")
+        notify("Added to Applications", f"{display_name} is now in Go... -> Apps", icon_field)
+
+    return slug, dst, display_name
+
+
+def resolve_appimage(target: str) -> pathlib.Path:
+    p = pathlib.Path(target).expanduser()
+    if p.is_file():
+        return p.resolve()
+    cand = APPS_DIR / f"{target}.AppImage"
+    if cand.is_file():
+        return cand
+    for f in APPS_DIR.glob("*.AppImage"):
+        if slugify(f.name) == target.lower() or f.stem.lower() == target.lower():
+            return f
+    raise FileNotFoundError(f"AppImage '{target}' not found in {APPS_DIR}")
+
+
+def run_appimage(target: str, extra_args: list[str], sandbox: bool = False):
+    app = resolve_appimage(target)
+    app.chmod(app.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    env = os.environ.copy()
+    env.setdefault("ELECTRON_OZONE_PLATFORM_HINT", "auto")
+    env.setdefault("NIXOS_OZONE_WL", "1")
+    env.setdefault("QT_QPA_PLATFORM", "wayland;xcb")
+
+    # Auto-fallback to extract-and-run if FUSE2 or /dev/fuse isn't available
+    fuse_ok = os.path.exists("/dev/fuse") and (
+        ctypes.util.find_library("fuse") is not None
+        or pathlib.Path("/lib/x86_64-linux-gnu/libfuse.so.2").exists()
+        or pathlib.Path("/usr/lib/x86_64-linux-gnu/libfuse.so.2").exists()
+        or pathlib.Path("/lib/aarch64-linux-gnu/libfuse.so.2").exists()
+        or pathlib.Path("/usr/lib/aarch64-linux-gnu/libfuse.so.2").exists()
+    )
+    if not fuse_ok:
+        env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
+
+    cmd = [str(app), *extra_args]
+
+    # Ubuntu 26.04 restricts unprivileged userns via AppArmor, breaking Electron's internal sandbox
+    userns_restricted = False
+    sysctl_p = pathlib.Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+    if sysctl_p.is_file():
+        try:
+            userns_restricted = sysctl_p.read_text().strip() == "1"
+        except Exception:
+            pass
+    if userns_restricted and "--no-sandbox" not in extra_args and is_electron_appimage(app):
+        cmd.append("--no-sandbox")
+
+    if sandbox and shutil.which("obuntu-ai-sandbox"):
+        os.execvpe("obuntu-ai-sandbox", ["obuntu-ai-sandbox", "--offline", "--", *cmd], env)
+    os.execvpe(cmd[0], cmd, env)
+
+
+def list_appimages() -> list[dict]:
+    items = []
+    if DESKTOP_DIR.is_dir():
+        for df in sorted(DESKTOP_DIR.glob("obuntu-appimage-*.desktop")):
+            cp = configparser.ConfigParser(interpolation=None, strict=False)
+            cp.optionxform = str
+            cp.read(df, encoding="utf-8", errors="ignore")
+            if "Desktop Entry" not in cp:
+                continue
+            sec = cp["Desktop Entry"]
+            slug = sec.get("X-Obuntu-AppImage-Slug") or df.stem.replace("obuntu-appimage-", "", 1)
+            bin_path = pathlib.Path(sec.get("X-Obuntu-AppImage") or sec.get("TryExec") or "")
+            items.append({
+                "slug": slug,
+                "name": sec.get("Name", slug),
+                "binary": str(bin_path),
+                "exists": bin_path.is_file(),
+                "icon": sec.get("Icon", ""),
+                "desktop": str(df),
+            })
+    return items
+
+
+def remove_appimage(slug: str, keep_binary: bool = False):
+    removed_any = False
+    df = DESKTOP_DIR / f"obuntu-appimage-{slug}.desktop"
+    bin_path = APPS_DIR / f"{slug}.AppImage"
+    if df.is_file():
+        cp = configparser.ConfigParser(interpolation=None, strict=False)
+        cp.optionxform = str
+        cp.read(df, encoding="utf-8", errors="ignore")
+        if "Desktop Entry" in cp:
+            p = cp["Desktop Entry"].get("X-Obuntu-AppImage", "")
+            if p:
+                bin_path = pathlib.Path(p)
+        df.unlink()
+        removed_any = True
+
+    if not keep_binary and bin_path.is_file():
+        bin_path.unlink()
+        removed_any = True
+
+    for p in list(ICONS_DIR.glob(f"{slug}.*")) + list(HICOLOR_DIR.glob(f"*/apps/obuntu-appimage-{slug}.*")):
+        if p.is_file():
+            p.unlink()
+            removed_any = True
+
+    refresh_desktop_caches()
+    if removed_any:
+        print(f"Removed AppImage '{slug}' cleanly (binary, .desktop entry, and icons).")
+        notify("Removed AppImage", f"{slug} removed from Applications")
+    else:
+        print(f"No integrated AppImage found for '{slug}'.", file=sys.stderr)
+        sys.exit(1)
+
+
+def sync_apps_dir():
+    """Auto-integrate any .AppImage dropped into ~/Applications and prune dead entries."""
+    APPS_DIR.mkdir(parents=True, exist_ok=True)
+    DESKTOP_DIR.mkdir(parents=True, exist_ok=True)
+
+    existing = {item["slug"]: item for item in list_appimages()}
+    seen_files = set()
+
+    for app in sorted(APPS_DIR.iterdir()):
+        if not app.is_file() or app.suffix.lower() != ".appimage":
+            continue
+        seen_files.add(str(app.resolve()))
+        slug = slugify(app.name)
+        item = existing.get(slug)
+        if item is None or not pathlib.Path(item["binary"]).is_file():
+            try:
+                add_appimage(str(app), move=False, quiet=False)
+            except Exception as e:
+                print(f"Warning: failed to integrate {app.name}: {e}", file=sys.stderr)
+
+    # Prune orphaned entries whose .AppImage was deleted from ~/Applications
+    for slug, item in existing.items():
+        if not pathlib.Path(item["binary"]).is_file():
+            remove_appimage(slug, keep_binary=True)
+
+
+def pick_option(prompt: str, options: list[str]) -> str | None:
+    if not options:
+        return None
+    payload = "\n".join(options) + "\n"
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("fuzzel"):
+        cmd = ["fuzzel", "--dmenu", f"--prompt={prompt} ", "--width=54", f"--lines={min(len(options), 14)}"]
+    elif shutil.which("fzf"):
+        cmd = ["fzf", f"--prompt={prompt} ", "--height=50%", "--reverse"]
+    else:
+        for i, o in enumerate(options, 1):
+            print(f"  {i}) {o}")
+        try:
+            ans = input("Choice [1]: ").strip() or "1"
+            return options[int(ans) - 1]
+        except Exception:
+            return None
+    res = subprocess.run(cmd, input=payload, text=True, capture_output=True)
+    return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else None
+
+
+def quick_handler(path_str: str):
+    p = pathlib.Path(path_str).expanduser().resolve()
+    if not p.is_file():
+        notify("AppImage Error", f"File not found: {path_str}")
+        sys.exit(1)
+
+    # If already installed inside ~/Applications, just run it
+    if p.parent == APPS_DIR.resolve():
+        slug = slugify(p.name)
+        if not (DESKTOP_DIR / f"obuntu-appimage-{slug}.desktop").is_file():
+            add_appimage(str(p), move=False, quiet=True)
+        run_appimage(str(p), [])
+        return
+
+    choice = pick_option(
+        f"{p.name} >",
+        [
+            "Add to Applications (with icon) & Launch",
+            "Add to Applications (with icon) Only",
+            "Run Once (Keep in Current Folder)",
+            "Run Once in Offline Sandbox (No Network / No SSH Keys)",
+        ],
+    )
+    if not choice:
+        return
+    if choice.startswith("Add to Applications (with icon) & Launch"):
+        slug, dst, _ = add_appimage(str(p), move=True)
+        run_appimage(str(dst), [])
+    elif choice.startswith("Add to Applications (with icon) Only"):
+        add_appimage(str(p), move=True)
+    elif choice.startswith("Run Once in Offline Sandbox"):
+        run_appimage(str(p), [], sandbox=True)
+    elif choice.startswith("Run Once"):
+        run_appimage(str(p), [])
+
+
+def pick_add():
+    found = []
+    for d in (HOME / "Downloads", HOME / "Desktop", APPS_DIR):
+        if d.is_dir():
+            for f in sorted(d.iterdir()):
+                if f.is_file() and f.suffix.lower() == ".appimage":
+                    found.append(str(f))
+    if not found:
+        msg = "No .AppImage files found in ~/Downloads, ~/Desktop, or ~/Applications."
+        print(msg)
+        notify("Obuntu AppImage", msg)
+        return
+    chosen = pick_option("Add AppImage >", found)
+    if chosen:
+        quick_handler(chosen)
+
+
+def pick_remove():
+    items = list_appimages()
+    if not items:
+        msg = "No integrated AppImages to remove."
+        print(msg)
+        notify("Obuntu AppImage", msg)
+        return
+    labels = [f"{it['name']}  [{it['slug']}]" for it in items]
+    chosen = pick_option("Remove AppImage >", labels)
+    if not chosen:
+        return
+    m = re.search(r"\[([^\]]+)\]$", chosen)
+    if m:
+        remove_appimage(m.group(1))
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="obuntu-appimage", description="Obuntu AppImage manager with real icon extraction")
+    sub = parser.add_subparsers(dest="cmd")
+
+    p_add = sub.add_parser("add", help="Integrate an AppImage into Applications with its real icon")
+    p_add.add_argument("file", help="Path to .AppImage file")
+    p_add.add_argument("--move", action="store_true", help="Move into ~/Applications instead of copying")
+    p_add.add_argument("--name", default="", help="Override application display name")
+    p_add.add_argument("--launch", action="store_true", help="Launch immediately after adding")
+
+    p_run = sub.add_parser("run", help="Run an AppImage by slug or path (Wayland + Ubuntu userns aware)")
+    p_run.add_argument("target", help="AppImage slug or file path")
+    p_run.add_argument("--sandbox", action="store_true", help="Run inside offline Bubblewrap sandbox")
+    p_run.add_argument("args", nargs=argparse.REMAINDER)
+
+    p_quick = sub.add_parser("quick", help="Double-click handler: 1-click Add & Launch or Run Once")
+    p_quick.add_argument("file", help="Path to .AppImage file")
+
+    sub.add_parser("sync", help="Auto-integrate ~/Applications/*.AppImage and prune deleted ones")
+    sub.add_parser("list", help="List integrated AppImages")
+    sub.add_parser("pick-add", help="Pick an AppImage from ~/Downloads or ~/Desktop to add")
+    sub.add_parser("pick-remove", help="Pick an integrated AppImage to remove")
+
+    p_rm = sub.add_parser("remove", help="Remove an integrated AppImage by slug")
+    p_rm.add_argument("slug", help="AppImage slug")
+
+    p_upd = sub.add_parser("update", help="Replace an existing AppImage in place")
+    p_upd.add_argument("slug", help="Existing AppImage slug")
+    p_upd.add_argument("file", help="Path to new .AppImage file")
+
+    args = parser.parse_args()
+    if args.cmd == "add":
+        slug, dst, _ = add_appimage(args.file, move=args.move, custom_name=args.name)
+        if args.launch:
+            run_appimage(str(dst), [])
+    elif args.cmd == "run":
+        extra = args.args[1:] if args.args and args.args[0] == "--" else args.args
+        run_appimage(args.target, extra, sandbox=args.sandbox)
+    elif args.cmd == "quick":
+        quick_handler(args.file)
+    elif args.cmd == "sync":
+        sync_apps_dir()
+    elif args.cmd == "list":
+        items = list_appimages()
+        if not items:
+            print(f"No integrated AppImages yet. Drop .AppImage files into {APPS_DIR} or run: obuntu-appimage add <file>")
+            return
+        for it in items:
+            st = "OK" if it["exists"] else "MISSING"
+            print(f"  {it['name']:<26} slug={it['slug']:<18} [{st}]  icon={it['icon']}")
+    elif args.cmd == "pick-add":
+        pick_add()
+    elif args.cmd == "pick-remove":
+        pick_remove()
+    elif args.cmd == "remove":
+        remove_appimage(args.slug)
+    elif args.cmd == "update":
+        add_appimage(args.file, move=True, custom_name=args.slug)
+    else:
+        parser.print_help()
+
+
+if __name__ == "__main__":
+    main()
