@@ -53,6 +53,8 @@ Scope {
         if (section === "perf") { perfConfirm = ""; perfProc.running = true; }
         if (section === "calendar") calOffset = 0;
         if (section === "titlebars") tbProc.running = true;
+        if (section === "display") { qp.keepLeft = 0; dispProc.running = true; nightProc.running = true; }
+        if (section === "appearance") themeProc.running = true;
         if (section === "tailscale" || section === "share") tsProc.running = true;
         if (section === "voice") voiceProc.running = true;
         if (section !== "share") qrPath = "";
@@ -613,6 +615,62 @@ Scope {
         tbSet.running = true;
     }
 
+    // ---------- Displays (obuntu-display) ----------
+    property var disp: ({ monitors: [], can_revert: false })
+    property string dispSel: ""
+    property int keepLeft: 0              // seconds left to confirm a risky change
+    property bool nightOn: false
+    readonly property var dispCur: {
+        const ms = qp.disp.monitors || [];
+        return ms.find(m => m.name === qp.dispSel) || ms[0] || null;
+    }
+    Process {
+        id: dispProc
+        command: ["obuntu-display", "state"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    qp.disp = JSON.parse(this.text);
+                    const ms = qp.disp.monitors || [];
+                    if (!ms.find(m => m.name === qp.dispSel)) qp.dispSel = ms.length ? ms[0].name : "";
+                } catch (e) {}
+            }
+        }
+    }
+    Process {
+        id: nightProc
+        command: ["sh", "-c", "pgrep -x wlsunset >/dev/null || pgrep -x hyprsunset >/dev/null || pgrep -x gammastep >/dev/null && echo 1 || echo 0"]
+        stdout: StdioCollector { onStreamFinished: qp.nightOn = this.text.trim() === "1" }
+    }
+    Process { id: dispSet; onExited: dispRefresh.restart() }
+    Timer { id: dispRefresh; interval: 400; onTriggered: { dispProc.running = true; nightProc.running = true; } }
+    function dispRun(args, risky) {
+        dispSet.command = ["obuntu-display"].concat(args);
+        dispSet.running = true;
+        if (risky) qp.keepLeft = 15;
+    }
+    Timer {
+        interval: 1000; repeat: true; running: qp.keepLeft > 0
+        onTriggered: { qp.keepLeft -= 1; if (qp.keepLeft === 0) qp.dispRun(["revert"], false); }
+    }
+
+    // ---------- Appearance (obuntu-theme-set) ----------
+    property var themes: []
+    property string themeBusy: ""
+    readonly property var curTheme: qp.themes.find(t => t.current) || null
+    readonly property string mode: qp.curTheme ? qp.curTheme.appearance : "dark"
+    Process {
+        id: themeProc
+        command: ["obuntu-theme-set", "--list", "--json"]
+        stdout: StdioCollector { onStreamFinished: { try { qp.themes = JSON.parse(this.text); } catch (e) {} qp.themeBusy = ""; } }
+    }
+    Process { id: themeSet; onExited: themeProc.running = true }
+    function applyTheme(args, busy) {
+        qp.themeBusy = busy;
+        themeSet.command = ["obuntu-theme-set"].concat(args);
+        themeSet.running = true;
+    }
+
     // ---------- Calendar ----------
     property int calOffset: 0
     property date calNow: new Date()
@@ -654,7 +712,7 @@ Scope {
             left: qp.anchorX < 0 ? win.sw - win.implicitWidth - 8
                 : Math.max(8, Math.min(win.sw - win.implicitWidth - 8, Math.round(qp.anchorX - win.implicitWidth / 2)))
         }
-        implicitWidth: qp.section === "session" ? 440 : qp.section === "calendar" ? 300 : qp.section === "perf" ? 380 : 340
+        implicitWidth: qp.section === "session" ? 440 : qp.section === "calendar" ? 300 : (qp.section === "perf" || qp.section === "display" || qp.section === "appearance") ? 380 : 340
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
@@ -1572,6 +1630,225 @@ Scope {
                         text: "Keys: Super+F fullscreen · Super+T float · Super+Shift+arrows swap · drag a window edge to resize"
                         color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10
                     }
+                }
+
+                // ===== Displays =====
+                ColumnLayout {
+                    id: dispCol
+                    visible: qp.section === "display"
+                    Layout.fillWidth: true
+                    spacing: 4
+                    readonly property var m: qp.dispCur
+                    readonly property var ms: qp.disp.monitors || []
+                    readonly property var res: {
+                        const seen = [], out = [];
+                        for (const md of (m ? m.modes : [])) {
+                            const k = md.w + "x" + md.h;
+                            if (seen.indexOf(k) < 0) { seen.push(k); out.push({ value: k, label: md.w + " × " + md.h }); }
+                        }
+                        return out.slice(0, 8);
+                    }
+                    readonly property string curRes: m ? (m.width + "x" + m.height) : ""
+                    readonly property var rates: m ? m.modes.filter(md => (md.w + "x" + md.h) === curRes).map(md => ({ value: md.id, label: Math.round(md.hz) + " Hz" })) : []
+
+                    Title { text: "Displays" }
+
+                    // Layout map: click a screen to choose it
+                    Item {
+                        id: map
+                        visible: dispCol.ms.length > 1
+                        Layout.fillWidth: true
+                        implicitHeight: 110
+                        readonly property var box: {
+                            let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+                            for (const d of dispCol.ms) {
+                                const w = (d.rotate % 180 ? d.height : d.width) / d.scale, h = (d.rotate % 180 ? d.width : d.height) / d.scale;
+                                x0 = Math.min(x0, d.x); y0 = Math.min(y0, d.y); x1 = Math.max(x1, d.x + w); y1 = Math.max(y1, d.y + h);
+                            }
+                            const k = Math.min((map.width - 20) / Math.max(1, x1 - x0), (map.height - 16) / Math.max(1, y1 - y0));
+                            return { x0: x0, y0: y0, k: k, ox: (map.width - (x1 - x0) * k) / 2, oy: (map.height - (y1 - y0) * k) / 2 };
+                        }
+                        Repeater {
+                            model: dispCol.ms
+                            delegate: Rectangle {
+                                required property var modelData
+                                required property int index
+                                readonly property bool sel: qp.dispCur && qp.dispCur.name === modelData.name
+                                x: map.box.ox + (modelData.x - map.box.x0) * map.box.k
+                                y: map.box.oy + (modelData.y - map.box.y0) * map.box.k
+                                width: Math.max(30, (modelData.rotate % 180 ? modelData.height : modelData.width) / modelData.scale * map.box.k - 3)
+                                height: Math.max(20, (modelData.rotate % 180 ? modelData.width : modelData.height) / modelData.scale * map.box.k - 3)
+                                radius: 6
+                                opacity: modelData.enabled ? 1 : 0.45
+                                color: sel ? Qt.rgba(Qt.color(qp.theme.accent).r, Qt.color(qp.theme.accent).g, Qt.color(qp.theme.accent).b, 0.22) : qp.theme.surface
+                                border.width: sel ? 2 : 1
+                                border.color: sel ? qp.theme.accent : qp.theme.border
+                                Text { anchors.centerIn: parent; text: index + 1; color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 16; font.bold: true }
+                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: qp.dispSel = modelData.name }
+                            }
+                        }
+                    }
+
+                    // Screen name + on/off
+                    SwitchRow {
+                        visible: !!dispCol.m
+                        text: dispCol.m ? ((dispCol.ms.length > 1 ? (dispCol.ms.indexOf(dispCol.m) + 1) + ". " : "") + (dispCol.m.builtin ? "Built-in screen" : dispCol.m.label)) : ""
+                        sub: dispCol.m ? (dispCol.m.width + " × " + dispCol.m.height + " · " + Math.round(dispCol.m.refresh) + " Hz · " + Math.round(dispCol.m.scale * 100) + "%" + (dispCol.m.builtin ? "" : " · " + dispCol.m.name)) : ""
+                        checked: !!dispCol.m && dispCol.m.enabled
+                        onToggled: qp.dispRun(["set", dispCol.m.name, dispCol.m.enabled ? "--off" : "--on"], dispCol.m.enabled)
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        visible: !!dispCol.m && dispCol.m.enabled
+
+                        // Where this screen sits (only with more than one)
+                        Label { visible: dispCol.ms.length > 1; text: "Position" }
+                        Choice {
+                            visible: dispCol.ms.length > 1
+                            readonly property string other: { const o = dispCol.ms.find(d => dispCol.m && d.name !== dispCol.m.name && d.enabled); return o ? o.name : ""; }
+                            options: [{ value: "left", label: "Left" }, { value: "right", label: "Right" }, { value: "above", label: "Above" }, { value: "below", label: "Below" }, { value: "mirror", label: "Mirror" }]
+                            value: dispCol.m && dispCol.m.mirror ? "mirror" : ""
+                            onPicked: v => {
+                                if (!other) return;
+                                if (v === "mirror") qp.dispRun(["set", dispCol.m.name, "--mirror", other], true);
+                                else qp.dispRun(["place", dispCol.m.name, v, other], false);
+                            }
+                        }
+
+                        Label { text: "Scale" }
+                        Choice {
+                            options: (dispCol.m ? dispCol.m.scales : []).filter(s => [1, 1.25, 1.5, 1.6, 1.75, 2, 2.5, 3].indexOf(s) >= 0).slice(0, 5)
+                                     .map(s => ({ value: String(s), label: Math.round(s * 100) + "%" }))
+                            value: dispCol.m ? String(dispCol.m.scale) : ""
+                            onPicked: v => qp.dispRun(["set", dispCol.m.name, "--scale", v], true)
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: dispCol.m ? ("Looks like " + Math.round(dispCol.m.width / dispCol.m.scale) + " × " + Math.round(dispCol.m.height / dispCol.m.scale) + ". Bigger % = bigger text and windows.") : ""
+                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                        }
+
+                        Label { text: "Resolution" }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Repeater {
+                                model: dispCol.res
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    readonly property bool on: modelData.value === dispCol.curRes
+                                    implicitWidth: rTxt.implicitWidth + 20; implicitHeight: 28; radius: 8
+                                    color: on ? Qt.rgba(Qt.color(qp.theme.accent).r, Qt.color(qp.theme.accent).g, Qt.color(qp.theme.accent).b, 0.18) : (rMa.containsMouse ? qp.theme.surface : "transparent")
+                                    border.width: 1; border.color: on ? qp.theme.accent : qp.theme.border
+                                    Text { id: rTxt; anchors.centerIn: parent; text: modelData.label + (index === 0 ? " (best)" : ""); color: parent.on ? qp.theme.fg : qp.theme.muted; font.family: "Inter"; font.pixelSize: 11; font.bold: parent.on }
+                                    required property int index
+                                    MouseArea {
+                                        id: rMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                        onClicked: { const md = dispCol.m.modes.find(x => (x.w + "x" + x.h) === modelData.value); if (md) qp.dispRun(["set", dispCol.m.name, "--mode", md.id], true); }
+                                    }
+                                }
+                            }
+                        }
+
+                        Label { visible: dispCol.rates.length > 1; text: "Refresh rate" }
+                        Choice {
+                            visible: dispCol.rates.length > 1
+                            options: dispCol.rates.slice(0, 5)
+                            value: { const r = dispCol.rates.find(x => Math.abs(parseFloat(x.value.split("@")[1]) - (dispCol.m ? dispCol.m.refresh : 0)) < 0.6); return r ? r.value : ""; }
+                            onPicked: v => qp.dispRun(["set", dispCol.m.name, "--mode", v], true)
+                        }
+
+                        Label { text: "Rotation" }
+                        Choice {
+                            options: [{ value: "0", label: "Normal" }, { value: "90", label: "90°" }, { value: "180", label: "180°" }, { value: "270", label: "270°" }]
+                            value: dispCol.m ? String(dispCol.m.rotate) : "0"
+                            onPicked: v => qp.dispRun(["set", dispCol.m.name, "--rotate", v], true)
+                        }
+                    }
+
+                    // Keep-or-revert bar after a change that could leave the screen unusable
+                    Rectangle {
+                        visible: qp.keepLeft > 0
+                        Layout.fillWidth: true
+                        Layout.topMargin: 6
+                        implicitHeight: 44
+                        radius: 8
+                        color: Qt.rgba(Qt.color(qp.theme.yellow).r, Qt.color(qp.theme.yellow).g, Qt.color(qp.theme.yellow).b, 0.14)
+                        border.width: 1; border.color: qp.theme.yellow
+                        RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 6; spacing: 6
+                            Text { Layout.fillWidth: true; text: "Keep these settings? Undoing in " + qp.keepLeft + "s"; color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 11; wrapMode: Text.WordWrap }
+                            ObButton { implicitHeight: 28; kind: "ghost"; text: "Undo"; onClicked: { qp.keepLeft = 0; qp.dispRun(["revert"], false); } }
+                            ObButton { implicitHeight: 28; kind: "primary"; text: "Keep"; onClicked: qp.keepLeft = 0 }
+                        }
+                    }
+
+                    Sep {}
+                    SwitchRow {
+                        text: "Night light"
+                        sub: "Warmer colours, easier on the eyes in the evening"
+                        checked: qp.nightOn
+                        onToggled: { qp.nightOn = !qp.nightOn; qp.run("obuntu-toggle nightlight"); dispRefresh.restart(); }
+                    }
+                    Btn { icon: "󰏘"; label: "Appearance: dark & light, themes"; onClicked: qp.section = "appearance" }
+                }
+
+                // ===== Appearance =====
+                ColumnLayout {
+                    visible: qp.section === "appearance"
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Title { text: "Appearance" }
+                    Label { text: "Mode" }
+                    Choice {
+                        options: [{ value: "dark", label: "󰖔  Dark" }, { value: "light", label: "󰖨  Light" }]
+                        value: qp.mode
+                        onPicked: v => { if (v !== qp.mode) qp.applyTheme(["--mode", v], v); }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qp.themeBusy !== "" ? "Applying…" : ("Theme: " + (qp.curTheme ? qp.curTheme.display_name : "") + ". Switching mode brings back your last " + (qp.mode === "dark" ? "light" : "dark") + " theme.")
+                        color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                    }
+                    Label { text: (qp.mode === "dark" ? "Dark" : "Light") + " themes" }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: 3
+                        rowSpacing: 6
+                        columnSpacing: 6
+                        Repeater {
+                            model: qp.themes.filter(t => t.appearance === qp.mode)
+                            delegate: Rectangle {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: 52
+                                radius: 8
+                                color: modelData.colors.bg
+                                border.width: modelData.current ? 2 : 1
+                                border.color: modelData.current ? qp.theme.accent : (tMa.containsMouse ? qp.theme.muted : qp.theme.border)
+                                Row {
+                                    x: 8; y: 8; spacing: 4
+                                    Repeater {
+                                        model: ["accent", "accent2", "green", "yellow", "red"]
+                                        Rectangle { required property string modelData; width: 10; height: 10; radius: 5; color: parent.parent.modelData.colors[modelData] || "transparent" }
+                                    }
+                                }
+                                Text {
+                                    x: 8; y: 28; width: parent.width - 16
+                                    text: modelData.display_name
+                                    elide: Text.ElideRight
+                                    color: modelData.colors.fg
+                                    font.family: "Inter"; font.pixelSize: 10; font.bold: modelData.current
+                                }
+                                MouseArea { id: tMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (!modelData.current) qp.applyTheme([modelData.name], modelData.name) }
+                            }
+                        }
+                    }
+                    Sep {}
+                    Btn { icon: "󰍹"; label: "Displays & scaling"; onClicked: qp.section = "display" }
+                    Btn { icon: "󰖯"; label: "Window title bars & moving"; onClicked: qp.section = "titlebars" }
                 }
 
                 // ===== Calendar =====

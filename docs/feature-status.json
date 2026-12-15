@@ -38,6 +38,27 @@
       "verified": "Every panel opens and its controls work, including lock, suspend, log out, restart and shut down."
     },
     {
+      "id": "display-settings",
+      "name": "Display & scaling settings",
+      "description": "Panel for each screen: scale (100–300%), resolution, refresh rate, rotation, position next to another screen or mirroring, on/off and night light. Risky changes undo themselves after 15 seconds unless you click Keep. Remembered per screen, so docks and projectors keep their settings.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "appearance-mode",
+      "name": "Dark / light mode and theme picker",
+      "description": "Appearance panel with a Dark/Light switch (brings back your last theme of that kind) and a visual grid of the 25 themes.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "native-forms",
+      "name": "Native forms instead of terminal prompts",
+      "description": "Settings and setup questions open as Obuntu forms (text, password, choices, switches) instead of a terminal.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
       "id": "launcher",
       "name": "Launcher (Super+Space)",
       "description": "Search apps, settings and actions, with a calculator and file search. Also on Super+Alt+Space.",

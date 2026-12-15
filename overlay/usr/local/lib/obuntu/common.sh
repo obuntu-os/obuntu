@@ -38,6 +38,28 @@ obuntu_panel_run() {
   qs -p "$cfg" ipc call panel run "$1" "$2" >/dev/null 2>&1
 }
 
+# Native GUI prompts (obuntu-form); return 2 when no Obuntu shell is running.
+#   v="$(obuntu_ask "Title" "Label" [default] [placeholder])" || exit 0
+#   obuntu_confirm "Delete this?" "It can't be undone." "Delete" || exit 0
+#   choice="$(obuntu_choose "Title" "Text" "opt1" "opt2" ...)" || exit 0
+obuntu_ask() {
+  local spec
+  spec="$(python3 -c 'import json,sys; t,l,v,p=(sys.argv[1:]+["","",""])[:4]; print(json.dumps({"title":t,"ok":"OK","fields":[{"id":"v","type":"text","label":l,"value":v,"placeholder":p}]}))' "$@")"
+  obuntu-form --get v "$spec"
+}
+obuntu_ask_secret() {
+  local spec
+  spec="$(python3 -c 'import json,sys; t,l=(sys.argv[1:]+[""])[:2]; print(json.dumps({"title":t,"icon":"󰌾","ok":"OK","fields":[{"id":"v","type":"password","label":l}]}))' "$@")"
+  obuntu-form --get v "$spec"
+}
+obuntu_confirm() { obuntu-form --confirm "$1" "${2:-}" "${3:-OK}"; }
+obuntu_info() { obuntu-form --info "$1" "${2:-}"; }
+obuntu_choose() {
+  local spec
+  spec="$(python3 -c 'import json,sys; t,x=sys.argv[1:3]; print(json.dumps({"title":t,"text":x,"ok":"Choose","fields":[{"id":"v","type":"choice","options":sys.argv[3:]}]}))' "$@")"
+  obuntu-form --get v "$spec"
+}
+
 obuntu_panel() {
   [[ -n "${WAYLAND_DISPLAY:-}" ]] || return 1
   command -v qs >/dev/null 2>&1 || return 1

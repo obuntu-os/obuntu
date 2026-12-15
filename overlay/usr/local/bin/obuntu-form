@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""obuntu-form: ask the user something in a native Obuntu form instead of a terminal.
+
+  obuntu-form '<json spec>'            prints {"ok": true, "values": {...}} (exit 0)
+                                       or {"ok": false} on cancel (exit 1)
+  obuntu-form --get <id> '<spec>'      prints just that field's value (exit 1 on cancel)
+  obuntu-form --confirm "Title" "Text" [OK label]   exit 0 = OK, 1 = cancel
+  obuntu-form --info "Title" "Text"    an OK-only message
+
+Spec: {"title", "text", "icon", "ok", "cancel", "danger",
+       "fields": [{"id", "type": text|password|number|choice|toggle|info,
+                   "label", "value", "options": ["a", {"value","label","hint"}],
+                   "placeholder", "help"}]}
+Exit 2 when no Obuntu shell is running (callers may fall back to zenity or a terminal).
+"""
+import base64
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+
+CFG = "/usr/share/obuntu/quickshell/shell.qml"
+
+
+def shell_cfg() -> str:
+    user = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(pathlib.Path.home() / ".config"))) / "quickshell/obuntu/shell.qml"
+    return str(user) if user.is_file() else CFG
+
+
+def ask(spec: dict, timeout: int = 1800) -> dict | None:
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return None
+    rt = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / "obuntu"
+    rt.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, path = tempfile.mkstemp(prefix="form-", suffix=".json", dir=rt)
+    os.close(fd)
+    os.unlink(path)
+    spec = dict(spec, result=path)
+    r = subprocess.run(["qs", "-p", shell_cfg(), "ipc", "call", "form", "ask",
+                        "b64:" + base64.b64encode(json.dumps(spec).encode()).decode()],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if r.returncode != 0:
+        return None
+    end = time.monotonic() + timeout
+    p = pathlib.Path(path)
+    while time.monotonic() < end:
+        if p.exists():
+            try:
+                out = json.loads(p.read_text())
+            except Exception:
+                time.sleep(0.05)
+                continue
+            p.unlink(missing_ok=True)
+            return out
+        time.sleep(0.1)
+    subprocess.run(["qs", "-p", shell_cfg(), "ipc", "call", "form", "cancel"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return {"ok": False}
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    get = None
+    if argv[0] == "--confirm":
+        spec = {"title": argv[1], "text": argv[2] if len(argv) > 2 else "", "ok": argv[3] if len(argv) > 3 else "OK"}
+    elif argv[0] == "--info":
+        spec = {"title": argv[1], "text": argv[2] if len(argv) > 2 else "", "ok": "OK", "cancel": ""}
+    else:
+        if argv[0] == "--get":
+            get, argv = argv[1], argv[2:]
+        spec = json.loads(argv[0])
+    out = ask(spec)
+    if out is None:
+        return 2
+    if get is not None:
+        if not out.get("ok"):
+            return 1
+        v = out.get("values", {}).get(get, "")
+        print(("true" if v else "false") if isinstance(v, bool) else v)
+        return 0
+    if argv[0] not in ("--confirm", "--info"):
+        print(json.dumps(out))
+    return 0 if out.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -19,6 +19,9 @@
       "title": "Appearance...",
       "parent": "root",
       "items": [
+        {"id": "look",        "icon": "󰔎", "label": "Dark / Light Mode & Themes", "action": "obuntu-setup appearance"},
+        {"id": "mode_toggle", "icon": "󰖨", "label": "Switch Dark ↔ Light",  "action": "obuntu-theme-set --mode toggle"},
+        {"id": "displays",    "icon": "󰍹", "label": "Displays, Scaling & Resolution", "action": "obuntu-setup display"},
         {"id": "theme",       "icon": "󰏘", "label": "Theme (25 Themes + 10 Art)", "action": "obuntu-menu themes"},
         {"id": "cursor",      "icon": "󰇀", "label": "Cursor (Droplet / White / Black / Cobalt)", "action": "obuntu-cursor menu"},
         {"id": "dock",        "icon": "󰘔", "label": "Dock Toggle",         "action": "obuntu-toggle dock"},
@@ -125,7 +128,7 @@
       "parent": "trigger",
       "items": [
         {"id": "hw_gpu",      "icon": "󰢮", "label": "GPU & Driver Status",    "action": "obuntu-setup gpu"},
-        {"id": "hw_disp",     "icon": "󰍹", "label": "Displays & Scaling",     "action": "obuntu-setup display"},
+        {"id": "hw_disp",     "icon": "󰍹", "label": "Displays, Scaling & Resolution", "action": "obuntu-setup display"},
         {"id": "hw_audio",    "icon": "󰕾", "label": "Audio (PipeWire)",       "action": "obuntu-setup audio"},
         {"id": "hw_bt",       "icon": "󰂯", "label": "Bluetooth Devices",      "action": "obuntu-setup bluetooth"},
         {"id": "hw_power",    "icon": "󰁹", "label": "Battery & Power",        "action": "obuntu-setup power"},

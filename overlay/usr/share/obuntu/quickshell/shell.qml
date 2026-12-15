@@ -200,6 +200,9 @@ ShellRoot {
         }
     }
 
+    // Native forms for scripts (obuntu-form): replaces terminal prompts
+    FormOverlay {}
+
     // Voice typing pill above the dock (Alt+Space / obuntu-dictate)
     DictateHud {}
 

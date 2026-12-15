@@ -351,6 +351,47 @@ def apply_theme(name: str, reload_apps: bool = True):
     print(f"Applied Obuntu theme: {name} ({meta.get('display_name', name)})")
 
 
+# ---- Dark / light mode: remembers your favourite theme of each kind ----
+PAIRS = {"catppuccin": "catppuccin-latte", "rose-pine": "rose-pine-dawn"}
+DEFAULT_FOR = {"dark": "obuntu-obsidian", "light": "catppuccin-latte"}
+
+
+def theme_info(name: str) -> dict:
+    tdir, meta, c = load_theme(name)
+    return {"name": name, "display_name": meta.get("display_name", name),
+            "appearance": meta.get("appearance", "dark"),
+            "colors": {k: c.get(k) for k in ("bg", "surface", "fg", "muted", "accent", "accent2", "red", "green", "yellow")},
+            "wallpaper": str(next(iter(sorted(tdir.glob("wallpaper.*"))), "")) if tdir else ""}
+
+
+def remember_mode_choice(name: str):
+    try:
+        mode = theme_info(name)["appearance"]
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        (STATE_DIR / f"theme-{mode}").write_text(name + "\n")
+    except Exception:
+        pass
+
+
+def theme_for_mode(mode: str) -> str:
+    themes = list_themes()
+    cur = CUR_FILE.read_text().strip() if CUR_FILE.is_file() else ""
+    if cur in themes and theme_info(cur)["appearance"] == mode:
+        return cur
+    # Same family first (Catppuccin <-> Latte), then your last pick of that kind
+    for d, l in PAIRS.items():
+        if mode == "light" and cur == d and l in themes:
+            return l
+        if mode == "dark" and cur == l and d in themes:
+            return d
+    last = STATE_DIR / f"theme-{mode}"
+    if last.is_file() and last.read_text().strip() in themes:
+        return last.read_text().strip()
+    if DEFAULT_FOR[mode] in themes:
+        return DEFAULT_FOR[mode]
+    return next(t for t in themes if theme_info(t)["appearance"] == mode)
+
+
 def main():
     p = argparse.ArgumentParser(description="Obuntu Unified Theme Engine")
     p.add_argument("theme", nargs="?", help="Theme name to apply")
@@ -359,7 +400,31 @@ def main():
     p.add_argument("--cycle", action="store_true", help="Cycle to next theme")
     p.add_argument("--rollback", action="store_true", help="Rollback to previous theme")
     p.add_argument("--no-reload", action="store_true", help="Generate files without reloading desktop")
+    p.add_argument("--json", action="store_true", help="With --list: themes with names, appearance and colours")
+    p.add_argument("--mode", choices=["dark", "light", "toggle"], help="Switch to your dark or light theme")
     args = p.parse_args()
+
+    if args.mode:
+        mode = args.mode
+        if mode == "toggle":
+            cur = CUR_FILE.read_text().strip() if CUR_FILE.is_file() else ""
+            mode = "dark" if cur in list_themes() and theme_info(cur)["appearance"] == "light" else "light"
+        name = theme_for_mode(mode)
+        apply_theme(name, reload_apps=not args.no_reload)
+        remember_mode_choice(name)
+        return
+    if args.list and args.json:
+        cur = CUR_FILE.read_text().strip() if CUR_FILE.is_file() else ""
+        out = []
+        for t in list_themes():
+            try:
+                i = theme_info(t)
+            except Exception:
+                continue
+            i["current"] = t == cur
+            out.append(i)
+        print(json.dumps(out))
+        return
 
     themes = list(list_themes().keys())
     if args.list:
@@ -385,6 +450,7 @@ def main():
         p.print_help()
         return
     apply_theme(args.theme, reload_apps=not args.no_reload)
+    remember_mode_choice(args.theme)
 
 
 if __name__ == "__main__":

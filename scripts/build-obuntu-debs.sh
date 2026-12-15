@@ -165,6 +165,8 @@ def classify(rel: str) -> str | None:
         "usr/share/applications/obuntu-deb-install.desktop",
         "usr/share/applications/zen.desktop",
         "usr/local/bin/obuntu-zen",
+        "usr/local/bin/obuntu-display",
+        "usr/local/bin/obuntu-form",
         "etc/systemd/user/obuntu-tailscale-places.service",
         "etc/systemd/user/obuntu-tailscale-places.timer",
         "usr/local/bin/obuntu-deb-install",
