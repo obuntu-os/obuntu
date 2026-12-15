@@ -650,11 +650,24 @@ class WaylandActuator:
             return False, f"no open window matching '{query}'"
         if self.dry_run:
             return True, f"[dry-run] focus_window({best['class']})"
-        if best.get("address"):
-            ok, _ = hypr_dispatch(f"focuswindow address:{best['address']}")
-            if ok:
-                time.sleep(0.15)
-                return True, f"focused {best['class']} (\"{best['title'][:40]}\")"
+        addr = best.get("address")
+        if addr:
+            # Hyprland answers "ok" even when something steals focus straight back, so check
+            # what is really active instead of trusting the dispatch (a false "ok" made Pilot loop).
+            thief = ""
+            for _attempt in range(2):
+                ok, _ = hypr_dispatch(f"focuswindow address:{addr}")
+                if not ok:
+                    break
+                for _ in range(6):
+                    time.sleep(0.05)
+                    aw = hypr_request("activewindow", as_json=True) or {}
+                    if isinstance(aw, dict) and aw.get("address") == addr:
+                        return True, f"focused {best['class']} (\"{best['title'][:40]}\")"
+                    thief = str(aw.get("class", "") if isinstance(aw, dict) else "")
+            if thief:
+                return False, (f"'{best['class']}' was focused but '{thief}' took focus straight back; "
+                               "do not retry focus_window, click inside the target window instead")
         return False, f"failed to focus '{query}'"
 
     def open_app(self, name: str, windows: list[dict[str, Any]]) -> tuple[bool, str]:

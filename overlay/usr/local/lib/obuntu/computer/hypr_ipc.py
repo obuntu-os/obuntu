@@ -74,6 +74,46 @@ def hypr_dispatch(args: str, timeout: float = 1.0) -> tuple[bool, str]:
     return False, str(res or "hyprland dispatch failed")
 
 
+def get_option_int(name: str) -> int | None:
+    """Current integer value of a Hyprland option (e.g. misc:focus_on_activate), or None."""
+    d = hypr_request(f"getoption {name}", as_json=True)
+    if isinstance(d, dict) and isinstance(d.get("int"), int):
+        return int(d["int"])
+    return None
+
+
+def set_keyword(name: str, value: str) -> bool:
+    """Runtime-only option change (not written to any config file; reverts on reload)."""
+    res = hypr_request(f"keyword {name} {value}", as_json=False)
+    return isinstance(res, str) and res.strip().lower().startswith("ok")
+
+
+class HoldFocus:
+    """While Pilot drives the desktop, stop other apps (a terminal bell, a chat ping) from
+    stealing focus through xdg-activation. Restores the person's setting afterwards."""
+
+    OPTION = "misc:focus_on_activate"
+
+    def __init__(self) -> None:
+        self.saved: int | None = None
+
+    def __enter__(self) -> "HoldFocus":
+        try:
+            self.saved = get_option_int(self.OPTION)
+            if self.saved:
+                set_keyword(self.OPTION, "false")
+        except Exception:
+            self.saved = None
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        if self.saved:
+            try:
+                set_keyword(self.OPTION, "true")
+            except Exception:
+                pass
+
+
 def cursor_pos() -> tuple[int, int] | None:
     d = hypr_request("cursorpos", as_json=True, timeout=0.35)
     if isinstance(d, dict) and "x" in d and "y" in d:

@@ -27,7 +27,7 @@ from typing import Any, Callable
 
 from . import PAUSE_FLAG_PATH, RUNTIME_DIR, Rect, ScreenState, UIElement, control, get_runtime_dir
 from .browser_cdp import activate_tab
-from .hypr_ipc import hypr_dispatch, hypr_request
+from .hypr_ipc import HoldFocus, hypr_dispatch, hypr_request
 from .macros import play_macro
 from .perception import (
     _blackout_sensitive_rects,
@@ -69,6 +69,10 @@ REMIND_AFTER_S = 15 * 60   # a gentle reminder only: nothing resumes or stops on
 LIVE_STATUSES = ("running", "paused", "needs_you", "needs_foreground", "handoff")
 MAX_HANDOFFS = 8          # per task; stops a confused page from bouncing control back and forth
 STUCK_TURNS = 2           # turns in a row with a failed action before Pilot asks the person
+REPEAT_NUDGE = 3          # same action on the same window this many times: tell the model it changed nothing
+REPEAT_HANDOFF = 5        # ...and this many: hand control to the person instead of burning steps
+EXTEND_STEPS = 20         # "Keep going" at the step limit adds this many steps
+MAX_EXTENSIONS = 3
 SPECIAL_WS = "special:pilot"
 
 
@@ -495,6 +499,11 @@ def run_native_task(
     handoffs_seen: set[tuple[str, str]] = set()
     handoff_count = 0
     stuck_turns = 0
+    last_sig: tuple[str, ...] | None = None
+    repeat_count = 0
+    empty_turns = 0
+    extensions = 0
+    hold = None if background else HoldFocus()
 
     def hand_off(kind: str, reason: str, step: int, key: str = "") -> bool:
         """Pause and show "Something needs you". Returns False when this exact situation was already handed off."""
@@ -511,11 +520,27 @@ def run_native_task(
         return True
 
     try:
+        if hold is not None and not dry_run and observe_override is None:
+            hold.__enter__()
         hud.update(status="active", caption=f"Starting: {goal[:90]}", step=0, max_steps=steps_limit, model_label=be.tag)
         if not wait_for_control(monitor, hud, task, 0, steps_limit, sleep):
             final_status, final_summary = "aborted", f"Stopped: {monitor.reason or 'stopped while waiting for control'}"
         step = 0 if final_status != "aborted" else steps_limit
-        while step < steps_limit:
+        while True:
+            if step >= steps_limit:
+                # Out of steps but not finished: ask instead of silently giving up.
+                if final_status == "max_steps":
+                    final_summary = f"Reached the step limit ({steps_limit}) before finishing."
+                if final_status != "max_steps" or stopped() or extensions >= MAX_EXTENSIONS or dry_run:
+                    break
+                answer = _ask_user(f"I've used {steps_limit} steps and I'm not finished. Keep going? (yes / no)",
+                                   hud, task, monitor, step, steps_limit, sleep)
+                if not answer or not answer.strip().lower().startswith(("y", "ok", "keep", "go", "continue", "sure")):
+                    break
+                extensions += 1
+                steps_limit += EXTEND_STEPS
+                task.update(max_steps=steps_limit)
+                session.history.append(f"The user said keep going: {answer[:120]}")
             step += 1
             if stopped():
                 break
@@ -646,6 +671,17 @@ def run_native_task(
                                      for a in res.actions[i + 1:]]
                         break
                 session.record(outcomes)
+                aw_key = str((state.active_window or {}).get("address") or (state.active_window or {}).get("title") or "")
+                sig = tuple([aw_key] + [f"{a.kind}|{a.target}|{a.text}|{a.x}|{a.y}" for a in res.actions])
+                repeat_count = repeat_count + 1 if sig == last_sig else 1
+                last_sig = sig
+                if repeat_count >= REPEAT_HANDOFF and res.actions and not stop_all and not monitor.is_paused():
+                    repeat_count = 0
+                    hand_off("stuck", "Pilot kept repeating the same step without the screen changing. "
+                             "Sort it out on screen, then Continue.", step)
+                elif repeat_count >= REPEAT_NUDGE and res.actions:
+                    session.history.append(f"Note: you have done '{res.actions[0].caption()}' {repeat_count} times "
+                                           "and the screen did not change. Do something different, or ask_user.")
                 failed = [o for o in outcomes if not o.ok and not o.skipped and "declined" not in o.detail
                           and not o.detail.startswith("Not executed")]
                 stuck_turns = stuck_turns + 1 if failed else 0
@@ -655,8 +691,15 @@ def run_native_task(
                 if stop_all:
                     final_status, final_summary = "aborted", "Stopped at the approval card."
                     break
-                if session.steps == gen:  # defensive: provider did not advance
-                    break
+                if session.steps == gen:  # provider returned nothing to do: retry, never stop silently
+                    empty_turns += 1
+                    session.history.append("Your last reply had no action. Reply with exactly one action, "
+                                           "or done / ask_user.")
+                    if empty_turns >= 3:
+                        final_status, final_summary = "error", "The model stopped giving actions before the task was finished."
+                        break
+                    continue
+                empty_turns = 0
                 if not dry_run and not monitor.is_paused():
                     sleep(0.25)
             finally:
@@ -667,6 +710,8 @@ def run_native_task(
         if stopped() and final_status not in ("done",):
             final_status, final_summary = "aborted", f"Stopped: {monitor.reason}"
     finally:
+        if hold is not None:
+            hold.__exit__(None, None, None)
         task.finish(final_status, final_summary)
         control.release(control.PILOT)
         hud.extra = {}

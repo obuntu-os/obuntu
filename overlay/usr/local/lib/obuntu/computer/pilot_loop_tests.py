@@ -346,6 +346,41 @@ class NativeLoopTests(unittest.TestCase):
         self.assertIn("stuck", seen["reasons"][0])
         self.assertEqual(res["status"], "done")
 
+    def test_repeating_the_same_step_is_nudged_then_handed_off(self):
+        # A step that "succeeds" but changes nothing (focus stolen straight back) must not burn every step.
+        seen_prompts = []
+
+        def complete(m, s, sc):
+            seen_prompts.append(m[0]["content"])
+            if len(seen_prompts) > 5:
+                return '{"action":"done","text":"ok","say":"Done"}', "ollama:qwen3"
+            return '{"action":"focus_window","target":"firefox","say":"Switch"}', "ollama:qwen3"
+        seen, th = self._auto_continue()
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False), steps=12)
+        th.join(2)
+        self.assertTrue(any("did not change" in p for p in seen_prompts[3:]))
+        self.assertIn("repeating", seen.get("reasons", [""])[0])
+        self.assertEqual(res["status"], "done")
+
+    def test_step_limit_asks_to_keep_going(self):
+        n = {"i": 0}
+
+        def complete(m, s, sc):
+            n["i"] += 1
+            if n["i"] > 3:
+                return '{"action":"done","text":"finished","say":"Done"}', "ollama:qwen3"
+            return '{"action":"scroll","direction":"down","say":"Scroll %d"}' % n["i"], "ollama:qwen3"
+        threading.Timer(0.2, lambda: PL.reply("yes keep going")).start()
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False), steps=2)
+        self.assertEqual(res["status"], "done")
+
+    def test_step_limit_no_stops_with_clear_message(self):
+        complete = lambda m, s, sc: ('{"action":"scroll","direction":"down","say":"Scroll"}', "ollama:qwen3")
+        threading.Timer(0.2, lambda: PL.reply("no")).start()
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False), steps=2)
+        self.assertEqual(res["status"], "max_steps")
+        self.assertIn("step limit (2)", res["summary"])
+
     def test_routine_steps_do_not_ask(self):
         replies = iter(['{"action":"click","element_id":"e1","say":"Focus search"}',
                         '{"action":"type","element_id":"e1","text":"invoices","say":"Search"}',
@@ -356,6 +391,30 @@ class NativeLoopTests(unittest.TestCase):
                             st=st, pol=policy(mode="local", shots=False))
         self.assertEqual(res["status"], "done")
         self.assertEqual(len(hud.confirms), 1)                  # typing on a sign-in page still asks; the click didn't
+
+
+class FocusVerifyTests(unittest.TestCase):
+    """focus_window trusts what Hyprland reports as active, not the dispatch's "ok"."""
+    WINS = [{"address": "0xa", "class": "ladybird", "title": "Chat"},
+            {"address": "0xb", "class": "ghostty", "title": "Terminal"}]
+
+    def _run(self, active_after):
+        from computer import actuator as A
+        act = A.WaylandActuator.__new__(A.WaylandActuator)
+        act.dry_run = False
+        with unittest.mock.patch.object(A, "hypr_dispatch", return_value=(True, "ok")), \
+             unittest.mock.patch.object(A, "hypr_request", return_value={"address": active_after, "class":
+                                        "ladybird" if active_after == "0xa" else "ghostty"}), \
+             unittest.mock.patch.object(A.time, "sleep", lambda s: None):
+            return A.WaylandActuator.focus_window(act, "ladybird", self.WINS)
+
+    def test_real_focus_is_ok(self):
+        self.assertTrue(self._run("0xa")[0])
+
+    def test_stolen_focus_is_reported_not_ok(self):
+        ok, msg = self._run("0xb")
+        self.assertFalse(ok)
+        self.assertIn("took focus straight back", msg)
 
 
 class HandoffDetectTests(unittest.TestCase):
