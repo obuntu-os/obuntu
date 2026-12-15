@@ -102,6 +102,22 @@ class RouterHookTests(unittest.TestCase):
         self.assertIn(r["action"]["type"], ("ask", "agent"))
 
 
+class PilotFastRouteTests(unittest.TestCase):
+    """Pilot's zero-AI fast route asks S1 last, and never for multi-step goals."""
+
+    def test_command_kind_and_multistep_guard(self):
+        from computer import agent
+        act = {"type": "quick", "argv": ["obuntu-osd", "brightness", "up"], "say": "Brightness up", "via": "s1",
+               "action_id": "os.brightness"}
+        with unittest.mock.patch.object(s1, "suggest", lambda t: act):
+            r = agent.try_deterministic_route("make the screen brighter")
+            self.assertEqual(r["kind"], "command")
+            self.assertEqual(r["argv"], act["argv"])
+            self.assertIsNone(agent.try_deterministic_route("open my mail and then reply to the last message"))
+        with unittest.mock.patch.object(s1, "suggest", lambda t: None):
+            self.assertIsNone(agent.try_deterministic_route("make the screen brighter"))
+
+
 class ProcessTests(unittest.TestCase):
     """The persistent `obuntu-s1 serve` plumbing, with a fake binary."""
 

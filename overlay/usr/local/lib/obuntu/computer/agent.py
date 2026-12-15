@@ -295,6 +295,18 @@ def try_deterministic_route(goal: str, active_class: str = "") -> dict[str, Any]
     if rec is not None:
         return {"kind": "recipe", "recipe": rec["recipe"], "arg": rec.get("arg", ""), "say": rec["say"]}
 
+    # 8. Obuntu's on-device command model (Experimental, ~2 ms): one known, safe Obuntu action that it
+    #    is confident about with every detail understood. Never for anything that sounds multi-step.
+    if not MULTISTEP_RE.search(raw) and not re.search(r"\b(?:and|then|after|before|also|afterwards)\b|[,;]", low):
+        try:
+            from voice import s1 as _s1  # type: ignore
+            act = _s1.suggest(raw)
+        except Exception:  # noqa: BLE001
+            act = None
+        if act and act.get("argv"):
+            return {"kind": "command", "argv": list(act["argv"]), "arg": " ".join(act["argv"])[:120],
+                    "say": str(act.get("say") or "Done")[:80], "action_id": act.get("action_id", "")}
+
     return None
 
 
@@ -1012,6 +1024,16 @@ def run_computer_task(
                             expected_window_addr=str(aw0_dict.get("address", "")),
                             hud=hud,
                         )
+                    elif fast["kind"] == "command":
+                        if dry_run:
+                            ok, detail = True, f"[dry-run] {fast['arg']}"
+                        else:
+                            try:
+                                r = subprocess.run(fast["argv"], capture_output=True, text=True, timeout=20)
+                                ok = r.returncode == 0
+                                detail = fast["say"] if ok else (r.stderr or r.stdout or "command failed").strip()[:160]
+                            except (OSError, subprocess.TimeoutExpired) as e:
+                                ok, detail = False, f"{fast['say']}: {e}"[:160]
                     elif fast["kind"] == "volume":
                         if dry_run:
                             ok, detail = True, f"[dry-run] volume {fast['arg']}"
@@ -1029,8 +1051,9 @@ def run_computer_task(
                             ok, detail = r.returncode == 0, fast["say"]
                     log_computer_audit(
                         fast["kind"],
-                        {"arg": fast.get("arg", ""), "recipe": fast.get("recipe", ""), "macro": fast.get("macro", "")},
-                        model="fast-router",
+                        {"arg": fast.get("arg", ""), "recipe": fast.get("recipe", ""), "macro": fast.get("macro", ""),
+                         **({"action_id": fast["action_id"]} if fast.get("action_id") else {})},
+                        model="s1" if fast["kind"] == "command" else "fast-router",
                         status="ok" if ok else "err",
                         window=str(aw0_dict.get("title", "")),
                         confirmed=fast_confirmed,
