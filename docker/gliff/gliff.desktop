@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Remote Desktop (Gliff)
+GenericName=Remote Desktop Client
+Comment=See and use another Hyprland computer's desktop over ssh (experimental)
+Exec=sh -c "command -v obuntu-connect >/dev/null && exec obuntu-connect remote || exec gliff"
+Icon=gliff
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=remote;desktop;ssh;hyprland;gliff;tailscale;
+StartupWMClass=gliff
+Actions=gliff-window;
+
+[Desktop Action gliff-window]
+Name=Open Gliff (all machines)
+Exec=gliff

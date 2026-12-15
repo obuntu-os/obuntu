@@ -48,8 +48,8 @@ RELEASE_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]
 
 mkdir -p "${OUT_DIR}"
 # Remove any stale obuntu-*.deb before rebuilding (not obuntu-ai-studio / obuntu-s1: those are
-# built separately by build-ai-studio-deb.sh and land in the same folder)
-find "${OUT_DIR}" -maxdepth 1 -name 'obuntu-*.deb' ! -name 'obuntu-ai-studio_*' ! -name 'obuntu-s1_*' -delete
+# built separately by build-ai-studio-deb.sh / build-gliff-deb.sh and land in the same folder)
+find "${OUT_DIR}" -maxdepth 1 -name 'obuntu-*.deb' ! -name 'obuntu-ai-studio_*' ! -name 'obuntu-s1_*' ! -name 'obuntu-gliff_*' -delete
 
 python3 - "${OVERLAY_DIR}" "${OUT_DIR}" "${PKG_VERSION}" "${TRACKED_LIST}" "${RELEASE_VERSION}" <<'PY'
 import os

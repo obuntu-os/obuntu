@@ -14,6 +14,7 @@ iso: repo
 test:
 	./tests/test-installer.sh
 	./tests/test-launch-terminal.sh
+	./tests/test-connect-remote.sh
 	./tests/test-security-backports.sh
 	./tests/verify-packages.sh
 	./tests/verify-iso.sh

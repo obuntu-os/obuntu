@@ -15,6 +15,9 @@ Usage:
   obuntu-connect open <uri>           Mount via GVFS (if available) & open in Thunar
   obuntu-connect connect              Connect to a computer (SMB/SFTP) in a simple form
   obuntu-connect sync [--quiet]       Put every tailnet PC that shares files in Thunar's sidebar
+  obuntu-connect remote [user@host] [--headless|--mirror] [--dry-run]
+                                      Remote desktop (Gliff, optional, Experimental): see and use
+                                      another Hyprland PC's desktop over ssh, from a form
 """
 import argparse
 import concurrent.futures
@@ -22,6 +25,7 @@ import json
 import socket
 import os
 import pathlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -249,7 +253,9 @@ def form_connect() -> bool:
                 {"value": "auto", "label": "Automatic", "hint": "SMB for Windows, SSH for Linux/Mac"},
                 {"value": "smb", "label": "Shared folders (SMB)", "hint": "Windows, NAS, Samba"},
                 {"value": "sftp", "label": "SSH / SFTP", "hint": "Linux and macOS"},
-                {"value": "ssh", "label": "Terminal (SSH)", "hint": "a shell on that computer"}]},
+                {"value": "ssh", "label": "Terminal (SSH)", "hint": "a shell on that computer"},
+                {"value": "remote", "label": "Remote desktop (Gliff)",
+                 "hint": "see and use its desktop; Hyprland on both computers"}]},
             {"id": "share", "type": "text", "label": "Share name (optional)",
              "placeholder": "leave empty to see every share"},
             {"id": "user", "type": "text", "label": "User name (optional)",
@@ -291,6 +297,9 @@ def form_connect() -> bool:
     if v.get("kind") == "ssh":
         open_ssh_terminal(f"{user}@{host}" if user else host)
         return True
+    if v.get("kind") == "remote":
+        remote_desktop(f"{user}@{host}" if user else host)
+        return True
     if v.get("kind") == "sftp":
         who = f"{user}@" if user else ""
         uri = f"sftp://{who}{host.strip('/')}/{share.strip('/')}"
@@ -304,6 +313,102 @@ def form_connect() -> bool:
         save_bookmark(uri, label)
     open_uri_in_thunar(uri)
     return True
+
+
+# ---------------------------------------------------------------- remote desktop (Gliff)
+GLIFF_PKG = "obuntu-gliff"
+REMOTE_ABOUT = ("Gliff shows another computer's Hyprland desktop in a window here, over ssh only "
+                "(no open ports, no accounts). It needs Hyprland running on both computers and "
+                "Gliff installed on that computer too. Experimental.")
+REMOTE_OTHER_END = ("On the other computer: if it runs Obuntu, open Super+Space → Install → Service → "
+                    "Remote Desktop (Gliff). On another Hyprland system, install gliff from its project "
+                    "page (github.com/omacom/gliff). It must accept ssh from this computer with a key "
+                    "or Tailscale SSH, because there is no password box.")
+
+
+def _valid_target(target: str) -> bool:
+    """user@host or host: no spaces, nothing ssh could read as an option."""
+    return bool(target) and not target.startswith("-") and not any(c.isspace() for c in target) \
+        and all(c.isalnum() or c in "@.-_:[]%" for c in target)
+
+
+def gliff_argv(target: str, headless: bool = False) -> list[str]:
+    argv = ["gliff"]
+    if headless:
+        argv.append("--headless")
+    return argv + [target]
+
+
+def remote_desktop(target: str = "", headless: bool | None = None, dry: bool = False) -> int:
+    """Remote desktop to another Hyprland PC with Gliff. With no target (or no shell to ask
+    with), asks in a form: computer (tailnet names or an address), user, private screen."""
+    gui = not sys.stdin.isatty() and bool(os.environ.get("WAYLAND_DISPLAY")) and bool(shutil.which("obuntu-form"))
+    if not target or headless is None:
+        if not gui:
+            if not target:
+                print("Usage: obuntu-connect remote [user@]host [--headless]", file=sys.stderr)
+                return 2
+            headless = bool(headless)
+        else:
+            peers = [p for p in discover_tailscale_peers() if p["os"] in ("linux", "unknown")]
+            opts = [{"value": f"peer:{p['host']}", "label": p["host"],
+                     "hint": "online" if p["online"] else "offline"} for p in peers]
+            opts.append({"value": "other", "label": "Another computer…", "hint": "type its name or IP below"})
+            pre_user, _, pre_host = target.rpartition("@")
+            first = next((o["value"] for o in opts if pre_host and o["value"] == f"peer:{pre_host}"),
+                         "other" if pre_host else opts[0]["value"])
+            fields = [
+                {"id": "about", "type": "info", "value": REMOTE_ABOUT},
+                {"id": "pc", "type": "choice", "label": "Computer", "value": first, "options": opts},
+                {"id": "addr", "type": "text", "label": "Name or IP (for Another computer)",
+                 "value": pre_host if first == "other" else "", "placeholder": "192.168.1.20  or  my-pc.local"},
+                {"id": "user", "type": "text", "label": "User name on that computer (optional)", "value": pre_user,
+                 "help": "Leave empty to use the same user name as here."},
+                {"id": "headless", "type": "toggle", "label": "Private screen", "value": bool(headless),
+                 "help": "A screen only you see, sized to this window. Off: mirror the screen in use there."},
+                {"id": "other_end", "type": "info", "label": "Install on that computer too", "value": REMOTE_OTHER_END},
+            ]
+            if not shutil.which("gliff"):
+                fields.insert(1, {"id": "missing", "type": "info", "label": "Not installed here yet",
+                                  "value": "Connect installs Gliff on this computer first (Obuntu's package, about a 5 MB download)."})
+            spec = {"title": "Remote desktop", "icon": "󰢹", "ok": "Connect", "fields": fields}
+            r = subprocess.run(["obuntu-form", json.dumps(spec)], capture_output=True, text=True)
+            if r.returncode != 0:
+                return 0 if r.returncode != 2 else 2
+            try:
+                v = json.loads(r.stdout).get("values", {})
+            except ValueError:
+                return 1
+            pc = str(v.get("pc") or "")
+            if pc.startswith("peer:"):
+                peer = next((p for p in peers if p["host"] == pc[5:]), None)
+                host = (peer["dns"] or peer["ip"]) if peer else pc[5:]
+            else:
+                host = str(v.get("addr", "")).strip()
+            user = str(v.get("user", "")).strip()
+            target = f"{user}@{host}" if user and host else host
+            headless = bool(v.get("headless"))
+    if not _valid_target(target):
+        notify("Remote desktop", "Type the computer's name or IP address (and a user name if needed).")
+        return 2
+    argv = gliff_argv(target, bool(headless))
+    if dry:
+        print("would run: " + " ".join(argv))
+        return 0
+    if not shutil.which("gliff"):
+        # Installs Obuntu's package with progress in the top bar, then connects
+        then = shlex.join(["obuntu-connect", "remote", target, "--headless" if headless else "--mirror"])
+        if shutil.which("obuntu-need"):
+            rc = subprocess.run(["obuntu-need", "gliff", GLIFF_PKG, "Remote desktop", "--then", then]).returncode
+            if rc != 0:
+                return 0 if rc == 3 else rc
+        if not shutil.which("gliff"):
+            notify("Remote desktop", "Gliff isn't installed. Install it from Super+Space → Install → Service.")
+            return 1
+    subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    notify("Remote desktop", f"Connecting to {target}… It needs Hyprland and Gliff on that computer too.")
+    return 0
 
 
 def form_add() -> bool:
@@ -450,6 +555,12 @@ def main():
     po = sub.add_parser("open")
     po.add_argument("uri")
     sub.add_parser("connect")
+    pr = sub.add_parser("remote")
+    pr.add_argument("target", nargs="?", default="")
+    pr.add_argument("--headless", dest="headless", action="store_true", default=None)
+    pr.add_argument("--mirror", dest="headless", action="store_false",
+                    help="mirror the screen in use there (the default)")
+    pr.add_argument("--dry-run", action="store_true")
     ps = sub.add_parser("sync")
     ps.add_argument("--quiet", action="store_true")
 
@@ -484,6 +595,8 @@ def main():
             cmd_menu()
     elif c == "sync":
         sync_tailscale_places(args.quiet)
+    elif c == "remote":
+        sys.exit(remote_desktop(args.target, args.headless, args.dry_run))
     else:
         cmd_menu()
 

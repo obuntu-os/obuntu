@@ -59,6 +59,9 @@ jobs:
       - name: Build obuntu-ai-studio (optional Rust + GPUI "Obuntu AI" window) + obuntu-s1 (on-device command model runner) .debs natively (${{ matrix.arch }})
         run: ./scripts/build-ai-studio-deb.sh
 
+      - name: Build obuntu-gliff (optional Gliff remote desktop, pinned upstream tag; amd64 only) .deb
+        run: ./scripts/build-gliff-deb.sh
+
       - name: Upload built quickshell & waypilot-core (${{ matrix.arch }}) .debs
         uses: actions/upload-artifact@v4
         with:
@@ -68,6 +71,7 @@ jobs:
             build/debs/waypilot-core_*.deb
             build/debs/obuntu-ai-studio_*.deb
             build/debs/obuntu-s1_*.deb
+            build/debs/obuntu-gliff_*.deb
 
   verify-and-package:
     needs: build-quickshell

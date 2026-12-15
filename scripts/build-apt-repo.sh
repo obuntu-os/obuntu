@@ -87,6 +87,10 @@ EOF
     if [[ ${#as_debs[@]} -eq 0 ]]; then
       echo "WARNING: no obuntu-ai-studio_*.deb in /debs; the optional Obuntu AI window will not be in this repo" >&2
     fi
+    gl_debs=(/debs/obuntu-gliff_*.deb)   # optional Gliff remote desktop (amd64 only)
+    if [[ ${#gl_debs[@]} -eq 0 ]]; then
+      echo "WARNING: no obuntu-gliff_*.deb in /debs; the optional Gliff remote desktop will not be in this repo" >&2
+    fi
     s1_debs=(/debs/obuntu-s1_*.deb)
     if [[ ${#s1_debs[@]} -eq 0 ]]; then
       echo "WARNING: no obuntu-s1_*.deb in /debs; the on-device command model runner will not be in this repo" >&2
