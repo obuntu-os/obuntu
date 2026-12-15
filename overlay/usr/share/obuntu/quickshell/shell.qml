@@ -163,6 +163,16 @@ ShellRoot {
         monState: root.monState
     }
 
+    // Right-click the empty desktop for theme, display and dock settings
+    Variants {
+        model: Quickshell.screens
+        DesktopMenu {
+            required property var modelData
+            screen: modelData
+            panel: quickPanel
+        }
+    }
+
     // Bottom dock with pinned apps on every monitor
     Variants {
         model: Quickshell.screens
