@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Offline tests for ai_usage + ai_orchestrator (synthetic data only).
+
+Run:  python3 /usr/local/lib/obuntu/ai_usage_tests.py
+Uses a throwaway HOME/XDG dirs; never reads real logs, never calls a provider.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import time
+import unittest
+
+_TMP = tempfile.mkdtemp(prefix="obuntu-usage-tests-")
+os.environ.update(HOME=_TMP, XDG_STATE_HOME=f"{_TMP}/state", XDG_CACHE_HOME=f"{_TMP}/cache",
+                  XDG_CONFIG_HOME=f"{_TMP}/config", XDG_RUNTIME_DIR=f"{_TMP}/run")
+pathlib.Path(f"{_TMP}/run").mkdir(parents=True)
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import ai_usage as au  # noqa: E402
+import ai_orchestrator as ao  # noqa: E402
+
+NOW = time.time()
+
+
+def prov(pid, kind, ready=True, signed_in=True, installed=True, vision=False, model="auto", models=None,
+         allowed=True):
+    return {"id": pid, "kind": kind, "ready": ready, "signed_in": signed_in, "installed": installed,
+            "configured": ready, "policy_allowed": allowed, "policy_reason": "" if allowed else "blocked",
+            "supports_vision": vision, "model": model, "models": models or []}
+
+
+def use(pid, rem=None, limited=False, exact=True, unlimited=False, windows=None, recent_fails=0):
+    p = {"id": pid, "remaining_pct": rem, "exact": exact, "unlimited": unlimited,
+         "windows": windows or [], "obuntu": {"recent_fails": recent_fails}}
+    if limited:
+        p["rate_limited"] = {"until": au.iso(NOW + 600), "reason": "test limit", "resets_in": 600}
+    return p
+
+
+STATUS = [
+    prov("claude-sub", "subscription", model="sonnet"),
+    prov("codex-sub", "subscription", model="gpt-5-codex"),
+    prov("gemini-sub", "subscription", model="gemini-2.5-pro"),
+    prov("ollama", "local", vision=True, models=["qwen3:4b", "qwen3:14b", "qwen2.5vl:7b"]),
+]
+HYBRID = {"mode": "hybrid"}
+
+
+def snap(*ps):
+    return {"providers": list(ps)}
+
+
+class Orchestrator(unittest.TestCase):
+    def pick(self, job="coding", usage=None, policy=HYBRID, routes=None, status=None, tokens=0, **kw):
+        return ao.choose(job, tokens, providers_status=status or STATUS, usage=usage or snap(),
+                         policy=policy, routes=routes or {}, **kw)
+
+    def test_healthy_prefers_strong_cloud_for_coding(self):
+        r = self.pick(usage=snap(use("claude-sub", 80), use("codex-sub", 90), use("gemini-sub", 95)))
+        self.assertIn(r["provider"], ("claude-sub", "codex-sub"))
+
+    def test_user_route_wins(self):
+        r = self.pick(routes={"code": "gemini-sub:gemini-2.5-pro"},
+                      usage=snap(use("claude-sub", 80), use("codex-sub", 90), use("gemini-sub", 95)))
+        self.assertEqual(r["provider"], "gemini-sub")
+        self.assertIn("route", r["reason"])
+
+    def test_low_quota_avoided(self):
+        r = self.pick(usage=snap(use("claude-sub", 6), use("codex-sub", 90), use("gemini-sub", 95)))
+        self.assertNotEqual(r["provider"], "claude-sub")
+        last = [a for a in r["alternatives"] if a["provider"] == "claude-sub"]
+        self.assertTrue(last and last[0]["last_resort"])
+
+    def test_low_quota_route_still_avoided(self):
+        r = self.pick(routes={"code": "claude-sub"},
+                      usage=snap(use("claude-sub", 5), use("codex-sub", 60), use("gemini-sub", 95)))
+        self.assertNotEqual(r["provider"], "claude-sub")
+
+    def test_rate_limited_excluded(self):
+        r = self.pick(usage=snap(use("claude-sub", 50, limited=True), use("codex-sub", 50, limited=True),
+                                 use("gemini-sub", 90)))
+        self.assertEqual(r["provider"], "gemini-sub")
+        whys = {e["provider"]: e["why"] for e in r["excluded"]}
+        self.assertIn("rate-limited", whys["claude-sub"])
+
+    def test_all_cloud_low_prefers_local(self):
+        r = self.pick(usage=snap(use("claude-sub", 15), use("codex-sub", 12), use("gemini-sub", 20)))
+        self.assertEqual(r["provider"], "ollama")
+        self.assertIn("cloud quota low", r["reason"])
+
+    def test_local_only_policy(self):
+        r = self.pick(policy={"mode": "local"}, usage=snap(use("claude-sub", 100)))
+        self.assertEqual(r["provider"], "ollama")
+        self.assertTrue(all(e["why"] == "policy is local-only"
+                            for e in r["excluded"] if e["provider"].endswith("-sub")))
+
+    def test_signed_out_and_not_installed(self):
+        st = [prov("claude-sub", "subscription", ready=False, signed_in=False),
+              prov("codex-sub", "subscription", ready=False, installed=False),
+              prov("gemini-sub", "subscription", model="gemini-2.5-pro")]
+        r = self.pick(status=st, usage=snap(use("gemini-sub", 70)))
+        self.assertEqual(r["provider"], "gemini-sub")
+        whys = {e["provider"]: e["why"] for e in r["excluded"]}
+        self.assertEqual(whys["claude-sub"], "not signed in")
+        self.assertEqual(whys["codex-sub"], "CLI not installed")
+
+    def test_nothing_usable(self):
+        st = [prov("claude-sub", "subscription", ready=False, signed_in=False)]
+        r = self.pick(status=st, policy={"mode": "local"})
+        self.assertIsNone(r["provider"])
+        self.assertIn("no usable model", r["reason"])
+
+    def test_vision_needs_vision(self):
+        r = self.pick(job="vision", usage=snap(use("claude-sub", 90)))
+        self.assertEqual(r["provider"], "ollama")
+        self.assertEqual(r["model"], "qwen2.5vl:7b")
+
+    def test_fast_job_local_small_model(self):
+        r = self.pick(job="fast", usage=snap(use("claude-sub", 90), use("codex-sub", 90), use("gemini-sub", 90)))
+        self.assertEqual(r["provider"], "ollama")
+        self.assertEqual(r["model"], "qwen3:4b")
+
+    def test_scoped_window_blocks_that_model_only(self):
+        w = [{"label": "Weekly (Opus)", "scope": "Opus", "remaining_pct": 2}]
+        st = [prov("claude-sub", "subscription", model="opus"), prov("codex-sub", "subscription", model="gpt-5")]
+        r = self.pick(status=st, usage=snap(use("claude-sub", 80, windows=w), use("codex-sub", 70)))
+        self.assertEqual(r["provider"], "codex-sub")
+        st[0]["model"] = "sonnet"
+        r = self.pick(status=st, usage=snap(use("claude-sub", 80, windows=w), use("codex-sub", 70)))
+        self.assertEqual(r["provider"], "claude-sub")
+
+    def test_recent_failures_penalised(self):
+        st = [prov("claude-sub", "subscription"), prov("codex-sub", "subscription")]
+        r = self.pick(status=st, usage=snap(use("claude-sub", 90, recent_fails=3), use("codex-sub", 90)))
+        self.assertEqual(r["provider"], "codex-sub")
+
+    def test_rank_candidates_moves_limited_last(self):
+        s = {"providers": [au._finish(dict(au._base("claude-sub", "c", "subscription"), available=True,
+                                           rate_limited={"until": au.iso(NOW + 60), "reason": "x",
+                                                         "resets_in": 60}))]}
+        order, notes = ao.rank_candidates([("claude-sub", None), ("ollama", None)], usage=s)
+        self.assertEqual(order[0][0], "ollama")
+        self.assertTrue(notes)
+
+
+class Fallback(unittest.TestCase):
+    def test_switch_on_rate_limit_then_success(self):
+        calls = []
+
+        def call(pid, model):
+            calls.append(pid)
+            if len(calls) == 1:
+                raise RuntimeError("HTTP 429: rate_limit_error, retry-after: 120")
+            return "ok", {"in_tokens": 10, "out_tokens": 5}
+
+        st = [prov("claude-sub", "subscription"), prov("codex-sub", "subscription")]
+        text, sess = ao.run("coding", call, 100, providers_status=st, policy=HYBRID, routes={},
+                            usage=snap(use("claude-sub", 90), use("codex-sub", 80)))
+        self.assertEqual(text, "ok")
+        self.assertEqual(sess["switches"], 1)
+        self.assertEqual(sess["status"], "done")
+        self.assertEqual(sess["provider"], calls[1])
+        lim = au.active_limits()
+        self.assertIn(calls[0], lim)
+        self.assertGreater(lim[calls[0]]["until"], NOW + 60)
+        self.assertEqual(ao.get_session(sess["id"])["switches"], 1)
+        au.clear_limited(calls[0])
+
+    def test_no_switch_on_plain_error_and_only_one_retry(self):
+        n = {"c": 0}
+
+        def bad(pid, model):
+            n["c"] += 1
+            raise RuntimeError("usage limit reached")
+
+        st = [prov("claude-sub", "subscription"), prov("codex-sub", "subscription"),
+              prov("gemini-sub", "subscription")]
+        with self.assertRaises(RuntimeError):
+            ao.run("coding", bad, providers_status=st, policy=HYBRID, routes={},
+                   usage=snap(use("claude-sub", 90), use("codex-sub", 80), use("gemini-sub", 80)))
+        self.assertEqual(n["c"], 2)                      # first try + one switch
+        for p in ("claude-sub", "codex-sub", "gemini-sub"):
+            au.clear_limited(p)
+
+        def bug(pid, model):
+            n["c"] += 1
+            raise ValueError("bad json in answer")
+
+        n["c"] = 0
+        with self.assertRaises(ValueError):
+            ao.run("coding", bug, providers_status=st, policy=HYBRID, routes={}, usage=snap())
+        self.assertEqual(n["c"], 1)
+
+
+class Usage(unittest.TestCase):
+    def test_classify(self):
+        self.assertEqual(au.classify_error("Error 429 Too Many Requests"), "rate_limit")
+        self.assertEqual(au.classify_error("You exceeded your current quota"), "quota")
+        self.assertEqual(au.classify_error("Claude AI usage limit reached|1797350000"), "rate_limit")
+        self.assertEqual(au.classify_error("RESOURCE_EXHAUSTED"), "rate_limit")
+        self.assertEqual(au.classify_error("401 Unauthorized"), "auth")
+        self.assertEqual(au.classify_error("overloaded_error"), "overloaded")
+        self.assertEqual(au.classify_error("weird"), "other")
+        self.assertAlmostEqual(au.parse_retry_after("limit reached|1797350000"), 1797350000)
+        self.assertAlmostEqual(au.parse_retry_after("Please try again in 2m30s") - time.time(), 150, delta=3)
+
+    def test_record_and_stats(self):
+        au.record("anthropic", "claude-x", 100, 50, 1200, True, "smart")
+        au.record("anthropic", "claude-x", 0, 0, 300, False, "smart", error="secret prompt text 500 boom")
+        raw = au.USAGE_LOG.read_text()
+        self.assertNotIn("secret prompt", raw)            # error text is never stored
+        st = au._obuntu_stats(au.read_log(), "anthropic")
+        self.assertEqual(st["calls_today"], 2)
+        self.assertEqual(st["fails_today"], 1)
+        self.assertEqual(st["in_today"], 100)
+
+    def test_window_rollover_and_levels(self):
+        w = au._window("five_hour", "5-hour", 95, NOW - 10, 300, True, "t", NOW - 4000)
+        self.assertEqual(w["used_pct"], 0.0)
+        self.assertFalse(w["exact"])
+        self.assertEqual(au.level_for(8), "crit")
+        self.assertEqual(au.level_for(20), "warn")
+        self.assertEqual(au.level_for(60), "ok")
+
+    def test_codex_rollout_parse(self):
+        d = pathlib.Path(_TMP) / ".codex/sessions/2026/12/15"
+        d.mkdir(parents=True, exist_ok=True)
+        ts = au.iso(NOW - 60)
+        lines = [
+            {"timestamp": ts, "type": "turn_context", "payload": {"model": "gpt-5-codex", "cwd": "/x"}},
+            {"timestamp": ts, "type": "event_msg", "payload": {
+                "type": "token_count",
+                "info": {"last_token_usage": {"input_tokens": 1000, "cached_input_tokens": 400,
+                                              "output_tokens": 200}},
+                "rate_limits": {"primary": {"used_percent": 42.0, "window_minutes": 300, "resets_in_seconds": 3600},
+                                "secondary": {"used_percent": 91.5, "window_minutes": 10080,
+                                              "resets_at": int(NOW + 86400)}}}},
+        ]
+        (d / "rollout-test.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+        p = au.collect_codex({}, au._Index(), [])
+        self.assertTrue(p["exact"])
+        self.assertAlmostEqual(p["remaining_pct"], 8.5)
+        self.assertEqual(p["level"], "crit")
+        self.assertEqual(p["tokens"]["today"]["in"] + p["tokens"]["today"]["cache_read"], 1000)
+        ok, why = au.can_run("codex-sub", 0, {"providers": [p]})
+        self.assertFalse(ok)
+
+    def test_claude_cached_utilisation(self):
+        home = pathlib.Path(_TMP)
+        (home / ".claude/projects/p").mkdir(parents=True, exist_ok=True)
+        (home / ".claude/.credentials.json").write_text(json.dumps(
+            {"claudeAiOauth": {"subscriptionType": "max", "rateLimitTier": "default_claude_max_20x"}}))
+        (home / ".claude.json").write_text(json.dumps({"cachedUsageUtilization": {
+            "fetchedAtMs": int(NOW * 1000), "utilization": {"limits": [
+                {"kind": "session", "group": "session", "percent_precise": 81.0,
+                 "resets_at": au.iso(NOW + 3600)},
+                {"kind": "weekly_all", "group": "weekly", "percent_precise": 40.0,
+                 "resets_at": au.iso(NOW + 5 * 86400)}]}}}))
+        msg = {"type": "assistant", "timestamp": au.iso(NOW - 120), "requestId": "r1",
+               "message": {"id": "m1", "model": "claude-sonnet-x", "content": [{"type": "text", "text": "PRIVATE"}],
+                           "usage": {"input_tokens": 10, "output_tokens": 20, "cache_read_input_tokens": 1000,
+                                     "cache_creation_input_tokens": 30}}}
+        (home / ".claude/projects/p/s.jsonl").write_text(json.dumps(msg) + "\n" + json.dumps(msg) + "\n")
+        p = au.collect_claude({}, au._Index(), [])
+        self.assertEqual(p["plan"], "max20")
+        self.assertAlmostEqual(p["remaining_pct"], 19.0)
+        self.assertEqual(p["level"], "warn")
+        self.assertEqual(p["tokens"]["today"]["requests"], 1)       # streamed duplicates de-duplicated
+        self.assertEqual(p["tokens"]["block"]["total"], 60)
+        self.assertNotIn("PRIVATE", json.dumps(p))
+        self.assertNotIn("PRIVATE", au.INDEX_FILE.read_text() if au.INDEX_FILE.exists() else "")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

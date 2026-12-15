@@ -73,7 +73,8 @@
         {"id": "reminder",    "icon": "󰃰", "label": "Reminder",               "submenu": "trigger.reminder"},
         {"id": "transcode",   "icon": "󰕧", "label": "Transcode Media",        "action": "obuntu-transcode"},
         {"id": "hardware",    "icon": "󰍛", "label": "Hardware",               "submenu": "trigger.hardware"},
-        {"id": "speedtest",   "icon": "󰓅", "label": "Speed Test",             "submenu": "trigger.speedtest"}
+        {"id": "speedtest",   "icon": "󰓅", "label": "Speed Test",             "submenu": "trigger.speedtest"},
+        {"id": "voice_models", "icon": "󰗋", "label": "Voice Models (Dictation / Cleanup / Assistant)", "action": "obuntu-voice-models"}
       ]
     },
     "trigger.ai": {
@@ -188,7 +189,8 @@
         {"id": "keyboard",    "icon": "󰌌", "label": "Keyboard",  "submenu": "setup.keyboard"},
         {"id": "input",       "icon": "󰍽", "label": "Input",     "action": "obuntu-setup input"},
         {"id": "region",      "icon": "󰗊", "label": "Region",    "submenu": "setup.region"},
-        {"id": "network",     "icon": "󰛳", "label": "Network",   "submenu": "setup.network"}
+        {"id": "network",     "icon": "󰛳", "label": "Network",   "submenu": "setup.network"},
+        {"id": "def_voice_models", "icon": "󰗋", "label": "Set Up Recommended Voice Models", "action": "obuntu-voice-models setup --panel"}
       ]
     },
     "setup.defaults": {

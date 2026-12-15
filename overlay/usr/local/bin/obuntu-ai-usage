@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""
+obuntu-ai-usage: AI token usage, quota left and model routing for every provider.
+
+  obuntu-ai-usage [--json] [--fresh]       table: provider, model, used today / window, left, resets in
+  obuntu-ai-usage --watch [SECS]           refresh the table every SECS seconds (default 30)
+  obuntu-ai-usage bar --json               compact summary for the top bar (tightest provider)
+  obuntu-ai-usage can-run PROVIDER [--tokens N] [--json]   exit 0 = go, 1 = avoid
+  obuntu-ai-usage route JOB [--tokens N] [--explain] [--json]
+                                           which model Obuntu would pick for a job and why
+                                           (jobs: fast chat smart deep coding vision computer summarize)
+  obuntu-ai-usage sessions [--json] [--limit N]   recent AI tasks (harness records)
+  obuntu-ai-usage session ID [--json]      one task with its events
+  obuntu-ai-usage record --provider P [--model M] [--in N] [--out N] [--ms N] [--job J] [--fail ERROR]
+                                           log a call made from a shell script
+  obuntu-ai-usage limited PROVIDER [--minutes N | --clear]   mark / clear a rate limit by hand
+
+Reads local logs only (Claude Code, Codex, Gemini CLI, Obuntu's own call log); no
+network calls to AI providers. Estimates are marked "est.".
+Settings: ~/.config/obuntu/ai-usage.toml (plan, thresholds, budgets).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import sys
+import time
+
+# Prefer the lib next to this script (repo checkout or /usr/local), then the installed one.
+for _i, _lib in enumerate((pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu",
+                           pathlib.Path("/usr/local/lib/obuntu"))):
+    if _lib.is_dir() and str(_lib) not in sys.path:
+        sys.path.insert(_i, str(_lib))
+
+import ai_usage as au  # noqa: E402
+
+COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def c(text: str, code: str) -> str:
+    return f"\033[{code}m{text}\033[0m" if COLOR else text
+
+
+LEVEL_COLOR = {"ok": "32", "warn": "33", "crit": "31", "none": "2"}
+
+
+def gauge(pct: float | None, width: int = 10) -> str:
+    if pct is None:
+        return " " * width
+    n = int(round(max(0.0, min(100.0, pct)) / 100 * width))
+    return "█" * n + "░" * (width - n)
+
+
+def _eff(w: dict | None) -> float | None:
+    if not w or w.get("remaining_pct") is None:
+        return None
+    return min(w["remaining_pct"], w.get("remaining_now_est", 100.0))
+
+
+def render_table(snap: dict) -> str:
+    rows = [("PROVIDER", "MODEL (today)", "TODAY", "WINDOW", "LEFT", "", "RESETS IN", "SOURCE")]
+    notes = []
+    for p in snap["providers"]:
+        tok = (p.get("tokens") or {}).get("today") or {}
+        top_model = next(iter(p.get("models") or {}), "") or "-"
+        if p.get("unlimited"):
+            lm = p.get("loaded_models") or []
+            top_model = ", ".join(m["name"] for m in lm[:2]) if lm else ("idle" if p.get("available") else "stopped")
+            m = p.get("machine") or {}
+            g = m.get("gpu") or {}
+            load = f"RAM {((m.get('ram_total_mb') or 0) - (m.get('ram_available_mb') or 0)) / 1024:.1f}/" \
+                   f"{(m.get('ram_total_mb') or 0) / 1024:.0f}G"
+            if g:
+                load += " GPU asleep" if g.get("asleep") else (f" GPU {g.get('util_pct', '?')}%" +
+                                                              (f" {g['vram_used_mb']}M" if g.get("vram_used_mb") else ""))
+            ob = p.get("obuntu") or {}
+            rows.append((p["short"], top_model[:28], f"{ob.get('calls_today', 0)} calls", "unlimited",
+                         "∞" if p.get("available") else "-", "", "-", load))
+            continue
+        used = au.fmt_tokens(tok.get("total")) + (f" / {tok.get('requests')} req" if tok.get("requests") else "")
+        if not tok and p.get("obuntu"):
+            used = f"{p['obuntu']['calls_today']} calls"
+        wins = [w for w in p.get("windows") or [] if not w.get("scope")] or [None]
+        for i, w in enumerate(wins):
+            left = "-" if not w or w.get("remaining_pct") is None else f"{w['remaining_pct']:.0f}%"
+            if w and not w.get("exact") and left != "-":
+                left += " est."
+            lvl = au.level_for(w.get("remaining_pct")) if w else "none"
+            src = (w or {}).get("source", "")
+            if w and w.get("remaining_now_est") is not None:
+                src += f" said {left}"
+                left = f"~{w['remaining_now_est']:.0f}% est."
+                lvl = au.level_for(w["remaining_now_est"])
+            if w and w.get("age_secs") and w["age_secs"] > 600:
+                src += f", {au.fmt_duration(w['age_secs'])} ago"
+            rows.append((
+                p["short"] if i == 0 else "", top_model[:28] if i == 0 else "", used if i == 0 else "",
+                (w or {}).get("label", "-"), c(left, LEVEL_COLOR[lvl]), c(gauge(_eff(w)), LEVEL_COLOR[lvl]),
+                au.fmt_duration((w or {}).get("resets_in")) if w else "-", src[:48]))
+        for w in p.get("windows") or []:
+            if w.get("scope"):
+                notes.append(f"{p['short']}: {w['label']} {w['remaining_pct']:.0f}% left "
+                             f"(resets in {au.fmt_duration(w.get('resets_in'))})")
+        if p.get("rate_limited"):
+            rl = p["rate_limited"]
+            notes.append(c(f"{p['short']}: RATE-LIMITED, {rl['reason']}; resets in "
+                           f"{au.fmt_duration(rl.get('resets_in'))}", "31"))
+        for n in p.get("notes") or []:
+            notes.append(f"{p['short']}: {n}")
+    widths = [max(len(_strip(r[i])) for r in rows) for i in range(len(rows[0]))]
+    out = []
+    for j, r in enumerate(rows):
+        line = "  ".join(cell + " " * (widths[i] - len(_strip(cell))) for i, cell in enumerate(r)).rstrip()
+        out.append(c(line, "1") if j == 0 else line)
+    w = snap.get("worst")
+    if w:
+        out.append("")
+        out.append(f"Tightest: {w['short']} {w['remaining_pct']:.0f}% left ({w.get('window')}), "
+                   f"resets in {au.fmt_duration(w.get('resets_in'))}")
+    if notes:
+        out.append("")
+        out.extend("  " + n for n in notes)
+    return "\n".join(out)
+
+
+def _strip(s: str) -> str:
+    import re
+    return re.sub(r"\033\[[0-9;]*m", "", s)
+
+
+def cmd_table(a) -> int:
+    if a.watch is not None:
+        try:
+            while True:
+                snap = au.snapshot(fresh=True)
+                sys.stdout.write("\033[H\033[2J" if COLOR else "\n")
+                print(time.strftime("%H:%M:%S"), "AI usage (Ctrl+C to stop)\n")
+                print(render_table(snap))
+                sys.stdout.flush()
+                time.sleep(max(5, a.watch))
+        except KeyboardInterrupt:
+            return 0
+    snap = au.snapshot(fresh=a.fresh)
+    print(json.dumps(snap, indent=2) if a.json else render_table(snap))
+    return 0
+
+
+def cmd_bar(a) -> int:
+    s = au.bar_summary(au.snapshot(fresh=a.fresh))
+    if a.json:
+        print(json.dumps(s, separators=(",", ":")))
+    else:
+        print(s["text"] or "-", s.get("short", ""), s.get("resets_in_text", ""))
+    return 0
+
+
+def cmd_can_run(a) -> int:
+    ok, why = au.can_run(a.provider, a.tokens)
+    if a.json:
+        print(json.dumps({"provider": a.provider, "ok": ok, "reason": why}))
+    else:
+        print(("yes: " if ok else "no: ") + why)
+    return 0 if ok else 1
+
+
+def cmd_route(a) -> int:
+    import ai_orchestrator as ao
+    kw = {}
+    if a.explain:
+        # Inspect every provider (not just local ones) so --explain can say why each was skipped.
+        st = ao.gather_state(local_only=False)
+        kw = {"providers_status": st["providers"], "policy": st["policy"], "routes": st["routes"]}
+    pick = ao.choose(a.job, a.tokens, **kw)
+    if a.json:
+        print(json.dumps(pick, indent=2))
+        return 0 if pick["provider"] else 1
+    if not pick["provider"]:
+        print(f"{pick['job']} -> no usable model")
+        for e in pick["excluded"]:
+            print(f"    {e['provider']}: {e['why']}")
+        return 1
+    print(f"{pick['job']} -> {pick['provider']}:{pick['model']}")
+    print(f"  why: {pick['reason']}")
+    if a.explain:
+        print(f"  policy mode: {pick['mode']}   route role: {pick['role']}   est. tokens: {a.tokens or 0}")
+        if pick["alternatives"]:
+            print("  next best (used automatically on a quota / rate-limit error):")
+            for alt in pick["alternatives"][:6]:
+                tag = " [last resort]" if alt.get("last_resort") else ""
+                print(f"    {alt['score']:>6}  {alt['provider']}:{alt['model']}  {', '.join(alt['notes'])}{tag}")
+        if pick["excluded"]:
+            print("  not used:")
+            for e in pick["excluded"]:
+                print(f"    {e['provider']}: {e['why']}")
+    return 0
+
+
+def cmd_sessions(a) -> int:
+    import ai_orchestrator as ao
+    ss = ao.list_sessions(a.limit)
+    if a.json:
+        print(json.dumps([{k: v for k, v in s.items() if k != "events"} for s in ss], indent=2))
+        return 0
+    if not ss:
+        print("No AI tasks recorded yet.")
+        return 0
+    print(c(f"{'ID':<24} {'JOB':<9} {'STATUS':<8} {'MODEL':<30} {'SW':>2} {'TOKENS':>8} {'TIME':>7}", "1"))
+    for s in ss:
+        tok = (s.get("tokens") or {})
+        model = f"{s.get('provider') or '-'}:{s.get('model') or '-'}"
+        print(f"{s['id']:<24} {s.get('job', ''):<9} {s.get('status', ''):<8} {model[:30]:<30} "
+              f"{s.get('switches', 0):>2} {au.fmt_tokens((tok.get('in') or 0) + (tok.get('out') or 0)):>8} "
+              f"{(s.get('ms') or 0) / 1000:>6.1f}s")
+    return 0
+
+
+def cmd_session(a) -> int:
+    import ai_orchestrator as ao
+    s = ao.get_session(a.id)
+    if not s:
+        print(f"No session {a.id}", file=sys.stderr)
+        return 1
+    if a.json:
+        print(json.dumps(s, indent=2))
+        return 0
+    print(f"{s['id']}  job={s['job']}  status={s['status']}  model={s.get('provider')}:{s.get('model')}")
+    print(f"  {s.get('reason', '')}")
+    for e in s.get("events") or []:
+        extra = {k: v for k, v in e.items() if k not in ("at", "kind") and v not in (None, "")}
+        print(f"  {e['at']}  {e['kind']:<8} {json.dumps(extra)}")
+    return 0
+
+
+def cmd_record(a) -> int:
+    au.record(a.provider, a.model, a.in_tokens, a.out_tokens, a.ms, ok=not a.fail, job=a.job,
+              error=a.fail or None, estimated=a.estimated, source=a.source)
+    return 0
+
+
+def cmd_limited(a) -> int:
+    if a.clear:
+        au.clear_limited(a.provider)
+        print(f"{a.provider}: rate limit cleared")
+    else:
+        au.mark_limited(a.provider, until=time.time() + a.minutes * 60, reason="manual")
+        print(f"{a.provider}: marked limited for {a.minutes} min")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="obuntu-ai-usage", description="AI usage, quota left and model routing.")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--fresh", action="store_true", help="ignore the 20 s snapshot cache")
+    ap.add_argument("--watch", nargs="?", type=int, const=30, default=None, metavar="SECS")
+    sub = ap.add_subparsers(dest="cmd")
+
+    b = sub.add_parser("bar")
+    b.add_argument("--json", action="store_true")
+    b.add_argument("--fresh", action="store_true")
+    b.set_defaults(fn=cmd_bar)
+
+    cr = sub.add_parser("can-run")
+    cr.add_argument("provider")
+    cr.add_argument("--tokens", type=int, default=0)
+    cr.add_argument("--json", action="store_true")
+    cr.set_defaults(fn=cmd_can_run)
+
+    r = sub.add_parser("route")
+    r.add_argument("job")
+    r.add_argument("--tokens", type=int, default=0)
+    r.add_argument("--explain", action="store_true")
+    r.add_argument("--json", action="store_true")
+    r.set_defaults(fn=cmd_route)
+
+    s = sub.add_parser("sessions")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--limit", type=int, default=20)
+    s.set_defaults(fn=cmd_sessions)
+
+    s1 = sub.add_parser("session")
+    s1.add_argument("id")
+    s1.add_argument("--json", action="store_true")
+    s1.set_defaults(fn=cmd_session)
+
+    rec = sub.add_parser("record")
+    rec.add_argument("--provider", required=True)
+    rec.add_argument("--model", default="")
+    rec.add_argument("--in", dest="in_tokens", type=int, default=0)
+    rec.add_argument("--out", dest="out_tokens", type=int, default=0)
+    rec.add_argument("--ms", type=int, default=0)
+    rec.add_argument("--job", default="")
+    rec.add_argument("--fail", default="", metavar="ERROR", help="error text (only its kind is stored)")
+    rec.add_argument("--exact", dest="estimated", action="store_false", help="token counts are exact")
+    rec.add_argument("--source", default="script")
+    rec.set_defaults(fn=cmd_record)
+
+    li = sub.add_parser("limited")
+    li.add_argument("provider")
+    li.add_argument("--minutes", type=int, default=15)
+    li.add_argument("--clear", action="store_true")
+    li.set_defaults(fn=cmd_limited)
+
+    a = ap.parse_args(argv)
+    if not a.cmd:
+        return cmd_table(a)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        sys.exit(0)

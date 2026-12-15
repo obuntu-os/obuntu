@@ -850,6 +850,20 @@
       "description": "Performance shows each app once by what it really is (Zen, Brave, a web app…), with its processes (tabs, GPU, network…) one click away, and memory counted without double-counting shared pages.",
       "area": "Desktop",
       "status": "experimental"
+    },
+    {
+      "id": "voice-model-finder",
+      "name": "Voice model finder (dictation, cleanup, assistant)",
+      "description": "Picks the best local speech, cleanup and assistant models for this PC (RAM, NVIDIA/AMD/Intel GPU memory, processor, battery, language) so all three fit together, and downloads them with resume and checksum checks. Reuses identical models already downloaded by OpenWhispr, Hugging Face or Ollama instead of downloading twice.",
+      "area": "Voice",
+      "status": "experimental"
+    },
+    {
+      "id": "voice-gpu-placement",
+      "name": "GPU placement for voice models",
+      "description": "Runs the cleanup and assistant models on the dedicated GPU through Vulkan, keeps them off the integrated GPU, budgets GPU memory so they load together, and falls back to the processor on battery.",
+      "area": "Voice",
+      "status": "experimental"
     }
   ]
 }
