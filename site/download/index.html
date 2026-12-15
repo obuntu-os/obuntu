@@ -209,6 +209,21 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
     </div>
   </section>
 
+  <section class="sec" id="installed-share">
+    <div class="cta-band">
+      <div style="flex:1 1 320px">
+        <p class="eyebrow" style="margin:0 0 8px">Just installed Obuntu?</p>
+        <h2>Make your "Just installed" card in 5 seconds.</h2>
+        <p>Type your name below to generate a 1200x630 PNG card for X, LinkedIn, Bluesky or Discord. 100% local in your browser with zero tracking.</p>
+        <div class="share-inline-row" style="margin-top:14px">
+          <label class="vh" for="dl-name">Your name or handle</label>
+          <input id="dl-name" type="text" maxlength="40" placeholder="Your name or @handle (optional)" autocomplete="off">
+          <a class="btn" id="dl-card-link" href="../share/?mode=installed">Make my card →</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section class="sec faq" id="faq">
     <div class="sec-head">
       <div class="sec-head-copy">
@@ -262,5 +277,18 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
 </footer>
 
 <script src="../theme.js"></script>
+<script>
+(function(){
+  var inp = document.getElementById("dl-name");
+  var link = document.getElementById("dl-card-link");
+  if (!inp || !link) return;
+  inp.addEventListener("input", function(){
+    var n = (inp.value || "").trim();
+    var q = new URLSearchParams({ mode: "installed" });
+    if (n) q.set("name", n);
+    link.href = "../share/?" + q.toString();
+  });
+})();
+</script>
 </body>
 </html>

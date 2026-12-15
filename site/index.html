@@ -380,6 +380,49 @@
     </div>
   </section>
 
+  <section class="sec" id="share">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Spread the word</p>
+        <h2>Help people find Obuntu.</h2>
+        <p class="intro">Obuntu is free, open source, and independent. Type your name to preview a 1200x630 share card, or post a quick link straight from here with zero tracking.</p>
+      </div>
+    </div>
+
+    <div class="share-home">
+      <div class="mini-card" aria-live="polite">
+        <span class="mini-card-k"><i></i><span id="hs-kicker">USING OBUNTU</span></span>
+        <div class="word" style="font-size:20px"><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></div>
+        <h3 class="mini-card-h" id="hs-head">I'm using Obuntu.</h3>
+        <p class="mini-card-sub">Built for you. Approved for work.</p>
+        <div class="mini-card-foot">
+          <b>obuntu.dev</b>
+          <span>Ubuntu 26.04 LTS · Hyprland · Rollback</span>
+        </div>
+      </div>
+
+      <div class="share-home-ctrl">
+        <div class="pill-row" role="group" aria-label="Card mode">
+          <button class="pill-opt" type="button" data-hs-mode="using" aria-pressed="true">I'm using Obuntu</button>
+          <button class="pill-opt" type="button" data-hs-mode="installed" aria-pressed="false">Just installed Obuntu</button>
+        </div>
+        <div class="share-inline-row">
+          <label class="vh" for="hs-name">Your name or handle</label>
+          <input id="hs-name" type="text" maxlength="40" placeholder="Your name or @handle (optional)" autocomplete="off">
+          <a class="btn" id="hs-studio" href="share/">Download PNG card →</a>
+        </div>
+        <div class="share-btns">
+          <button class="sbtn hi" type="button" id="hs-copy-post">Copy post</button>
+          <a class="sbtn" id="hs-x" href="https://x.com/intent/tweet?text=I%27m%20using%20Obuntu.%20Built%20for%20you.%20Approved%20for%20work.%20https%3A%2F%2Fobuntu.dev" target="_blank" rel="noopener">Post on X</a>
+          <a class="sbtn" id="hs-bsky" href="https://bsky.app/intent/compose?text=I%27m%20using%20Obuntu.%20Built%20for%20you.%20Approved%20for%20work.%20https%3A%2F%2Fobuntu.dev" target="_blank" rel="noopener">Bluesky</a>
+          <a class="sbtn" href="https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fobuntu.dev%2F" target="_blank" rel="noopener">LinkedIn</a>
+          <a class="sbtn" href="https://www.reddit.com/submit?url=https%3A%2F%2Fobuntu.dev%2F&amp;title=Obuntu%3A%20Built%20for%20you.%20Approved%20for%20work." target="_blank" rel="noopener">Reddit</a>
+          <button class="sbtn" type="button" data-copy-page>Copy link</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section class="sec">
     <div class="cta-band">
       <div>
@@ -438,6 +481,57 @@ document.getElementById("boot-inline-desk").addEventListener("click", function()
   f.allowFullscreen = true;
   stage.appendChild(f);
 });
+
+(function(){
+  var mode = "using";
+  var nameIn = document.getElementById("hs-name");
+  var headEl = document.getElementById("hs-head");
+  var kickEl = document.getElementById("hs-kicker");
+  var studio = document.getElementById("hs-studio");
+  var xLink = document.getElementById("hs-x");
+  var bskyLink = document.getElementById("hs-bsky");
+  var copyBtn = document.getElementById("hs-copy-post");
+  var mBtns = document.querySelectorAll("[data-hs-mode]");
+
+  function buildPost(n) {
+    var lead = mode === "installed"
+      ? (n ? n + " just installed Obuntu." : "Just installed Obuntu.")
+      : (n ? n + " is using Obuntu." : "I'm using Obuntu.");
+    return lead + " Built for you. Approved for work. Hyprland, zero telemetry, GRUB rollback and optional local AI on Ubuntu 26.04 LTS: https://obuntu.dev";
+  }
+
+  function sync() {
+    var n = (nameIn.value || "").trim();
+    kickEl.textContent = mode === "installed" ? "JUST INSTALLED OBUNTU" : "USING OBUNTU";
+    headEl.textContent = mode === "installed"
+      ? (n ? n + " just installed Obuntu." : "I just installed Obuntu.")
+      : (n ? n + " is using Obuntu." : "I'm using Obuntu.");
+    var q = new URLSearchParams();
+    q.set("mode", mode);
+    if (n) q.set("name", n);
+    studio.href = "share/?" + q.toString();
+    var post = buildPost(n);
+    xLink.href = "https://x.com/intent/tweet?text=" + encodeURIComponent(post);
+    bskyLink.href = "https://bsky.app/intent/compose?text=" + encodeURIComponent(post);
+  }
+
+  mBtns.forEach(function(b){
+    b.addEventListener("click", function(){
+      mode = b.dataset.hsMode;
+      mBtns.forEach(function(x){ x.setAttribute("aria-pressed", String(x === b)); });
+      sync();
+    });
+  });
+  nameIn.addEventListener("input", sync);
+  copyBtn.addEventListener("click", function(){
+    var post = buildPost((nameIn.value || "").trim());
+    if (navigator.clipboard) navigator.clipboard.writeText(post).catch(function(){});
+    copyBtn.textContent = "Copied post";
+    copyBtn.classList.add("done");
+    setTimeout(function(){ copyBtn.textContent = "Copy post"; copyBtn.classList.remove("done"); }, 1800);
+  });
+  sync();
+})();
 </script>
 </body>
 </html>
