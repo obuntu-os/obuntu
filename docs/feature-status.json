@@ -132,7 +132,7 @@
     {
       "id": "thunar-remote",
       "name": "Thunar with network shares",
-      "description": "smb://, sftp://, davs://, zip extraction and Tailscale peer browsing (obuntu-connect).",
+      "description": "smb://, sftp://, davs:// and zip extraction. Tailscale machines that share files (SMB on Windows, SSH/SFTP on Linux and macOS) appear in the sidebar automatically and stay up to date.",
       "area": "Apps",
       "status": "experimental"
     },

@@ -58,7 +58,7 @@ Test machine: Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realt
 | Desktop | Screenshots, recording, OCR and QR | Grim, Slurp, wf-recorder, Hyprpicker, local Tesseract OCR and QR scanning. | Experimental |  |
 | Desktop | Laptop and hybrid-GPU tuning | Discrete GPU kept asleep until needed, Thunderbolt docks, lid handling and battery charge caps. | Experimental |  |
 | Apps | Web apps (Teams and others) | Web apps in isolated browser profiles with their own icons, matched to their windows in the dock. | Tested | 2026-12-15 on Dell Precision 7680: Teams and other web apps open with their icons and are matched to their windows in the dock. |
-| Apps | Thunar with network shares | smb://, sftp://, davs://, zip extraction and Tailscale peer browsing (obuntu-connect). | Experimental |  |
+| Apps | Thunar with network shares | smb://, sftp://, davs:// and zip extraction. Tailscale machines that share files (SMB on Windows, SSH/SFTP on Linux and macOS) appear in the sidebar automatically and stay up to date. | Experimental |  |
 | Apps | Drop-in AppImages | Drop a .AppImage into ~/Applications and obuntu-appimage adds it to the launcher with its real icon. | Experimental |  |
 | Apps | Install downloaded .deb files | Double-click a .deb (or Super+Space › Install › .deb File) to see what it is, confirm, and install it with its dependencies; progress shows in the top-bar panel. | Experimental |  |
 | Apps | Snaps, Flatpak and printing | snapd, Flatpak, CUPS, ModemManager, Brave, Foot and Ghostty stay installed and usable. | Experimental |  |

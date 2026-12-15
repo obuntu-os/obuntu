@@ -163,6 +163,8 @@ def classify(rel: str) -> str | None:
         "usr/local/lib/obuntu/network-handover.sh",
         "usr/share/applications/obuntu-appimage-handler.desktop",
         "usr/share/applications/obuntu-deb-install.desktop",
+        "etc/systemd/user/obuntu-tailscale-places.service",
+        "etc/systemd/user/obuntu-tailscale-places.timer",
         "usr/local/bin/obuntu-deb-install",
         "usr/share/mime/packages/obuntu-appimage.xml",
         "usr/share/wayland-sessions/obuntu.desktop",

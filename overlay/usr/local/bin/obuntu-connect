@@ -13,9 +13,12 @@ Usage:
   obuntu-connect bookmarks            List saved SMB/SFTP/WebDAV sidebar bookmarks
   obuntu-connect add <uri> [label]    Save a network share to Thunar sidebar & open it
   obuntu-connect open <uri>           Mount via GVFS (if available) & open in Thunar
+  obuntu-connect sync [--quiet]       Put every tailnet PC that shares files in Thunar's sidebar
 """
 import argparse
+import concurrent.futures
 import json
+import socket
 import os
 import pathlib
 import shutil
@@ -92,6 +95,72 @@ def save_bookmark(uri: str, label: str = "") -> str:
         lines.append(f"{uri} {label}")
         BOOKMARKS_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return label
+
+
+# ---- Tailscale machines in Thunar's sidebar (kept up to date by obuntu-connect sync) ----
+TS_PREFIX = "Tailscale · "
+TS_CACHE = pathlib.Path(os.environ.get("XDG_CACHE_HOME", str(HOME / ".cache"))) / "obuntu/tailscale-places.json"
+
+
+def _port_open(ip: str, port: int, timeout: float = 0.8) -> bool:
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _peer_place(peer: dict) -> str | None:
+    """The URI a peer's files are reachable at: SMB for Windows/NAS shares, else SFTP."""
+    if not peer["online"] or not peer["ip"]:
+        return None
+    target = peer["dns"] or peer["ip"]
+    smb = _port_open(peer["ip"], 445)
+    ssh = peer["ssh"] or _port_open(peer["ip"], 22)
+    if peer["os"] == "windows" and smb:
+        return f"smb://{target}/"
+    if ssh:
+        return f"sftp://{target}/"
+    if smb:
+        return f"smb://{target}/"
+    return None
+
+
+def sync_tailscale_places(quiet: bool = False) -> list[tuple[str, str]]:
+    """Rewrite the Tailscale entries of the GTK bookmarks (Thunar's sidebar).
+
+    Machines seen sharing files stay listed while offline (remembered in a cache),
+    so the sidebar doesn't jump around; other bookmarks are never touched."""
+    peers = discover_tailscale_peers()
+    try:
+        known = json.loads(TS_CACHE.read_text()) if TS_CACHE.is_file() else {}
+    except Exception:
+        known = {}
+    live = {p["host"]: p for p in peers}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        found = dict(zip([p["host"] for p in peers], ex.map(_peer_place, peers)))
+    for host, uri in found.items():
+        if uri:
+            known[host] = uri
+    # Forget machines that left the tailnet
+    known = {h: u for h, u in known.items() if h in live}
+    TS_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    TS_CACHE.write_text(json.dumps(known, indent=1))
+
+    places = sorted(((u, f"{TS_PREFIX}{h}") for h, u in known.items()), key=lambda x: x[1].lower())
+    lines = BOOKMARKS_FILE.read_text(encoding="utf-8", errors="ignore").splitlines() if BOOKMARKS_FILE.is_file() else []
+    keep = [ln for ln in lines if not (len(ln.split(" ", 1)) > 1 and ln.split(" ", 1)[1].startswith(TS_PREFIX))]
+    new = keep + [f"{u} {lbl}" for u, lbl in places]
+    if new != lines:
+        BOOKMARKS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        BOOKMARKS_FILE.write_text("\n".join(new) + ("\n" if new else ""), encoding="utf-8")
+    if not quiet:
+        if places:
+            for u, lbl in places:
+                print(f"  {lbl:<34} {u}")
+        else:
+            print("No Tailscale machines are sharing files (SMB on Windows, SSH/SFTP on Linux/macOS).")
+    return places
 
 
 def open_uri_in_thunar(uri: str):
@@ -235,6 +304,8 @@ def main():
     pa.add_argument("--no-open", action="store_true")
     po = sub.add_parser("open")
     po.add_argument("uri")
+    ps = sub.add_parser("sync")
+    ps.add_argument("--quiet", action="store_true")
 
     args = p.parse_args()
     c = args.cmd or "menu"
@@ -262,6 +333,8 @@ def main():
             open_uri_in_thunar(args.uri)
     elif c == "open":
         open_uri_in_thunar(args.uri)
+    elif c == "sync":
+        sync_tailscale_places(args.quiet)
     else:
         cmd_menu()
 

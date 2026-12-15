@@ -70,6 +70,8 @@ if command -v xdg-mime >/dev/null 2>&1; then
 fi
 if command -v systemctl >/dev/null 2>&1 && [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
   systemctl --user daemon-reload 2>/dev/null || true
+  # Tailscale machines that share files appear in Thunar's sidebar
+  command -v tailscale >/dev/null 2>&1 && systemctl --user enable --now obuntu-tailscale-places.timer 2>/dev/null || true
   systemctl --user enable --now obuntu-appimage-watch.path 2>/dev/null || true
 fi
 if command -v obuntu-appimage >/dev/null 2>&1; then
