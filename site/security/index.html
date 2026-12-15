@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Security &amp; Privacy | Obuntu</title>
-<meta name="description" content="Untouched Ubuntu 26.04 LTS underneath, 7 GPG-signed APT packages, zero-telemetry defaults, Trivy + live Canonical USN & CISA KEV CVE scanning, LUKS2 full-disk encryption, and a live verification shell in your browser.">
+<meta name="description" content="Genuine Ubuntu 26.04 LTS underneath, 7 GPG-signed APT packages, zero-telemetry defaults, Trivy + live Canonical USN & CISA KEV CVE scanning, LUKS2 full-disk encryption, and a live verification shell in your browser.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
 <meta name="theme-color" content="#07090d">
 <meta name="author" content="Obuntu Contributors">
@@ -18,21 +18,19 @@
 <meta property="og:locale" content="en_GB">
 <meta property="og:url" content="https://obuntu.dev/security/">
 <meta property="og:title" content="Obuntu Security &amp; Privacy">
-<meta property="og:description" content="Zero modified Ubuntu base packages, 7 GPG-signed APT packages, zero-telemetry defaults, live Trivy + USN/KEV scanning and LUKS2 full-disk encryption. Check it live in your browser.">
+<meta property="og:description" content="Genuine Ubuntu 26.04 LTS base, 7 GPG-signed APT packages, zero-telemetry defaults, live Trivy + USN/KEV scanning and LUKS2 full-disk encryption. Check it live in your browser.">
 <meta property="og:image" content="https://obuntu.dev/img/og-card.png">
 <meta property="og:image:secure_url" content="https://obuntu.dev/img/og-card.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Obuntu: Built for you. Approved for work.">
+<meta property="og:image:alt" content="Obuntu: Built for you. Ready for work.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Obuntu Security &amp; Privacy">
 <meta name="twitter:description" content="Zero-telemetry defaults, Trivy + live USN/KEV scanning, 7 GPG-signed APT packages and LUKS2 full-disk encryption on genuine Ubuntu 26.04 LTS.">
 <meta name="twitter:image" content="https://obuntu.dev/img/og-card.png">
-<meta name="twitter:image:alt" content="Obuntu: Built for you. Approved for work.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=Martian+Mono:wdth,wght@75..112.5,300..600&display=swap" rel="stylesheet">
+<meta name="twitter:image:alt" content="Obuntu: Built for you. Ready for work.">
+<link rel="stylesheet" href="../fonts/fonts.css">
 <meta name="color-scheme" content="dark">
 <script src="../coi-serviceworker.js"></script>
 <link rel="stylesheet" href="../style.css">
@@ -97,7 +95,7 @@
     <div class="sheet" id="sheet">
       <div class="row">
         <h3>Genuine Ubuntu base <span class="fs-badge fs-experimental" data-feature="signed-apt-packages" title="Shipped but not yet tested end to end">Experimental</span></h3>
-        <p>Official Ubuntu 26.04 LTS packages supported to 2031 with <code>/etc/os-release</code> and zero Ubuntu base packages modified, so scanners match straight to Canonical Security Notices. Obuntu ships cleanly as 7 GPG-signed APT packages (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>obuntu-workstation</code>, <code>quickshell</code> and <code>waypilot-core</code>) updated via standard <code>sudo apt upgrade</code>.</p>
+        <p>Official Ubuntu 26.04 LTS packages supported to 2031. We never edit <code>/etc/os-release</code> or replace Ubuntu's kernel or base packages, so scanners match straight to Canonical Security Notices. Obuntu adds its own 7 GPG-signed APT packages (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>obuntu-workstation</code>, <code>quickshell</code> and <code>waypilot-core</code>), updated via standard <code>sudo apt upgrade</code>, plus APT pins that keep telemetry and GNOME out.</p>
         <div class="check"><code>grep ^ID= /etc/os-release</code><span class="btns"><button class="run" type="button" data-run="grep -E '^(ID|VERSION)=' /etc/os-release">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
@@ -106,28 +104,28 @@
         <div class="check"><code>obuntu-update</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>4-hour security patches <span class="fs-badge fs-experimental" data-feature="auto-security-updates" title="Shipped but not yet tested end to end">Experimental</span></h3>
-        <p>A timer runs <code>apt</code> and <code>unattended-upgrade</code> against <code>resolute-security</code> every 4 hours, catching up after sleep, with no third-party mirror in the middle. Firmware updates (<code>fwupd</code>) run when you use <code>obuntu-update</code>.</p>
+        <h3>4-hour automatic updates <span class="fs-badge fs-experimental" data-feature="auto-security-updates" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <p>Every 4 hours a timer installs Ubuntu security and regular updates, Obuntu updates, updates from third-party repos you've added, and Zen, AI CLI, Flatpak and snap updates, catching up after sleep. <code>obuntu-update</code> also checks for firmware updates (<code>fwupd</code>).</p>
         <div class="check"><code>systemctl status obuntu-instant-update.timer</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
         <h3>Encrypted disk &amp; signed boot <span class="fs-badge fs-experimental" data-feature="disk-encryption" title="Shipped but not yet tested end to end">Experimental</span></h3>
-        <p>LUKS2 full-disk encryption (LVM + ext4) is set up during install, with optional 1-click TPM 2.0 PCR 0+7 unlock. UEFI Secure Boot uses Canonical's signed shim, GRUB2 and kernel.</p>
+        <p>LUKS2 full-disk encryption (LVM + ext4) is set up during install (recommended; you can opt out). Afterwards you can turn on TPM 2.0 unlock (PCR 0+7) in one click from the Security panel. UEFI Secure Boot uses Canonical's signed shim, GRUB2 and kernel.</p>
         <div class="check"><code>lsblk -f; mokutil --sb-state</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
         <h3>Pinned GPG repos &amp; catalogue <span class="fs-badge fs-experimental" data-feature="hardening-defaults" title="Shipped but not yet tested end to end">Experimental</span></h3>
-        <p>A signed approved-app catalogue replaces random PPAs, and every external APT repo verifies its exact 40-character GPG primary key fingerprint over TLS 1.2+ before installing a keyring. UFW denies inbound traffic and AppArmor enforces.</p>
+        <p>An approved-app catalogue, shipped in our signed packages, replaces random PPAs, and third-party APT keys (Brave, Tailscale, Trivy and more) are checked against pinned 40-character fingerprints over TLS 1.2+ before a keyring is installed. UFW denies inbound traffic and AppArmor enforces.</p>
         <div class="check"><code>obuntu-pkg list</code><span class="btns"><button class="run" type="button" data-run="obuntu-pkg list">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
         <h3>Local AI policy &amp; hard safety gates <span class="fs-badge fs-experimental" data-feature="ai-computer-pilot" title="Shipped but not yet tested end to end">Experimental</span></h3>
-        <p>Local models and OpenWhisper stay on your machine with cloud off and PII redaction on until an admin runs <code>sudo obuntu-ai policy hybrid</code>. Computer control uses the zero-<code>unsafe</code> <code>waypilot-core</code> Rust helper with pointer-only confirmation on sensitive actions, loopback-only Browser CDP blocking <code>chrome-extension://</code> vaults, mid-action mouse takeover, and an <kbd>Esc</kbd> <kbd>Esc</kbd> kill switch.</p>
+        <p>Local models and local Whisper stay on your machine with cloud off and secret and contact-detail redaction on until an admin runs <code>sudo obuntu-ai policy hybrid</code>. Computer control uses the <code>waypilot-core</code> Rust helper (no <code>unsafe</code> code in its own Rust) with pointer-only confirmation on sensitive actions, loopback-only Browser CDP for Chromium-based browsers, blocking <code>chrome-extension://</code> vaults, mid-action mouse takeover, and an <kbd>Esc</kbd> <kbd>Esc</kbd> kill switch.</p>
         <div class="check"><code>cat /etc/obuntu/ai-policy.toml</code><span class="btns"><button class="run" type="button" data-run="cat /etc/obuntu/ai-policy.toml">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
         <h3>Zero-telemetry privacy baseline <span class="fs-badge fs-experimental" data-feature="privacy-baseline" title="Shipped but not yet tested end to end">Experimental</span></h3>
-        <p><code>obuntu-privacy</code> removes and APT-pins out Canonical crash and usage reporters, turns off NetworkManager connectivity probes, applies privacy policies to 6 browsers (keeping Safe Browsing on), and sets 17 CLI/SDK opt-outs.</p>
+        <p><code>obuntu-privacy</code> removes and APT-pins out Canonical crash and usage reporters, turns off NetworkManager connectivity probes, applies privacy policies to 7 browsers including Zen (keeping Safe Browsing on), and sets 17 CLI/SDK opt-outs.</p>
         <div class="check"><code>obuntu-privacy status</code><span class="btns"><button class="run" type="button" data-run="obuntu-privacy status">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
@@ -162,17 +160,17 @@
       <div class="panel" role="tabpanel" data-panel="trivy">
         <div class="bento bento-3">
           <article class="cell">
-            <span class="cell-k">LIVE FEEDS &amp; MODES</span>
+            <span class="cell-k">LIVE FEEDS &amp; MODES <span class="fs-badge fs-experimental" data-feature="trivy" title="Shipped but not yet tested end to end">Experimental</span></span>
             <h3>On-demand, watch, or always</h3>
             <p>Defaults to <code>on-demand</code> (0&nbsp;MB idle RAM). Switch to <code>boot</code>, <code>daily</code>, <code>watch</code> (30-min Canonical USN + CISA KEV poll + APT post-install hook), or <code>always</code> via <code>obuntu-trivy mode</code>.</p>
           </article>
           <article class="cell">
-            <span class="cell-k">LOCAL DASHBOARD</span>
+            <span class="cell-k">LOCAL DASHBOARD <span class="fs-badge fs-experimental" data-feature="trivy" title="Shipped but not yet tested end to end">Experimental</span></span>
             <h3>HTML report with KEV &amp; USN badges</h3>
             <p><code>obuntu-trivy dashboard</code> builds a local report of unique CVEs grouped by severity, split into fixable vs total, with a CISA KEV (actively exploited) filter, <code>USN LIVE</code> badges, and installed vs fixed versions.</p>
           </article>
           <article class="cell hi">
-            <span class="cell-k">SAFE AUTO-PATCH</span>
+            <span class="cell-k">SAFE AUTO-PATCH <span class="fs-badge fs-experimental" data-feature="trivy" title="Shipped but not yet tested end to end">Experimental</span></span>
             <h3>Patch only what is fixable</h3>
             <p><code>obuntu-trivy autopatch</code> runs <code>apt-get install --only-upgrade</code> strictly on packages with fixable Critical and High CVEs. It takes a Snapper snapshot first only if the root filesystem is Btrfs; standard Obuntu installs use ext4, so no snapshot is taken.</p>
           </article>
@@ -188,19 +186,19 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
       <div class="panel" role="tabpanel" data-panel="privacy" hidden>
         <div class="bento bento-3">
           <article class="cell">
-            <span class="cell-k">OS &amp; NETWORK</span>
+            <span class="cell-k">OS &amp; NETWORK <span class="fs-badge fs-experimental" data-feature="privacy-baseline" title="Shipped but not yet tested end to end">Experimental</span></span>
             <h3>No crash reporters or probes</h3>
             <p><code>apport</code>, <code>whoopsie</code>, <code>ubuntu-report</code>, <code>popularity-contest</code> and <code>kerneloops</code> are removed and APT-pinned out. <code>motd-news</code> and NetworkManager connectivity checks are turned off.</p>
           </article>
           <article class="cell">
-            <span class="cell-k">BROWSERS</span>
+            <span class="cell-k">BROWSERS <span class="fs-badge fs-experimental" data-feature="privacy-baseline" title="Shipped but not yet tested end to end">Experimental</span></span>
             <h3>Managed policies, Safe Browsing kept</h3>
-            <p>Ships managed privacy policies for Brave, Firefox, Chromium, Chrome, Edge and Vivaldi that strip vendor telemetry and clutter while leaving Safe Browsing malware protection on.</p>
+            <p>Ships managed privacy policies for Zen, Brave, Firefox, Chromium, Chrome, Edge and Vivaldi that strip vendor telemetry and clutter while leaving Safe Browsing malware protection on.</p>
           </article>
           <article class="cell hi">
-            <span class="cell-k">DEV TOOLS &amp; EXPLICIT GATE</span>
-            <h3>17 SDK opt-outs + warning gate</h3>
-            <p>Sets <code>DO_NOT_TRACK=1</code> and 17 developer CLI/SDK opt-outs globally in <code>/etc/environment.d/</code>. Turning any telemetry back on requires passing an explicit confirmation gate.</p>
+            <span class="cell-k">DEV TOOLS &amp; EXPLICIT GATE <span class="fs-badge fs-experimental" data-feature="privacy-baseline" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <h3>17 opt-outs + warning gate</h3>
+            <p>Sets 17 opt-outs globally in <code>/etc/environment.d/</code>, including <code>DO_NOT_TRACK=1</code> and developer CLI/SDK switches. Turning any telemetry back on requires passing an explicit confirmation gate.</p>
           </article>
         </div>
       </div>
@@ -208,17 +206,17 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
       <div class="panel" role="tabpanel" data-panel="defaults" hidden>
         <div class="bento bento-3">
           <article class="cell">
-            <span class="cell-k">NETWORK</span>
+            <span class="cell-k">NETWORK <span class="fs-badge fs-experimental" data-feature="hardening-defaults" title="Shipped but not yet tested end to end">Experimental</span></span>
             <h3>Firewall &amp; loopback services</h3>
             <p><code>ufw</code> defaults to deny-incoming and allow-outgoing. <code>auditd</code> is enabled; <code>fail2ban</code>'s SSH jail turns on only if you install an SSH server (none by default). Local dev services scaffolded by Obuntu bind to <code>127.0.0.1</code> only.</p>
           </article>
           <article class="cell">
-            <span class="cell-k">ACCESS &amp; CLIPBOARD</span>
+            <span class="cell-k">ACCESS &amp; CLIPBOARD <span class="fs-badge fs-experimental" data-feature="clipboard-redaction" title="Shipped but not yet tested end to end">Experimental</span></span>
             <h3>Lock, RAM clipboard &amp; redaction</h3>
-            <p>No autologin, no passwordless sudo, <code>libpam-pwquality</code>, 5-minute Hyprlock screen lock, RAM-only clipboard, and <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd> to locally redact private keys, tokens, JWTs and UK PII in place.</p>
+            <p>No autologin, no passwordless sudo, <code>libpam-pwquality</code>, 5-minute Hyprlock screen lock, RAM-only clipboard, and <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd> to locally redact private keys, tokens, bearer JWTs, passwords, emails, IP addresses and UK NI numbers in place.</p>
           </article>
           <article class="cell">
-            <span class="cell-k">ENCRYPTED SYNC</span>
+            <span class="cell-k">ENCRYPTED SYNC <span class="fs-badge fs-experimental" data-feature="dev-tools" title="Shipped but not yet tested end to end">Experimental</span></span>
             <h3><code>obuntu-sync</code></h3>
             <p>Exports and restores your configs, themes and manifests encrypted with AES-256-CBC + PBKDF2 600k iterations + SHA-256 checksum. Never touches <code>~/.ssh</code>.</p>
           </article>

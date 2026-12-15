@@ -8,6 +8,9 @@
 /img/*
   Cache-Control: public, max-age=604800
 
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+
 /try/vendor/*
   Cache-Control: public, max-age=31536000, immutable
 

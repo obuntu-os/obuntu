@@ -25,7 +25,7 @@ if name:
     q.append(("name", name))
 if hw:
     q.append(("hw", hw))
-print("https://obuntu.dev/share/?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote))
+print("https://obuntu.dev/share/#" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote))
 PY
 )"
   echo "Opening Obuntu Share Card Creator (100% client-side, zero tracking)..."

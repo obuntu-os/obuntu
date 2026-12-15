@@ -327,6 +327,15 @@ PanelWindow {
     // Everything is laid out at the base (Small) size and scaled, so Medium and
     // Large keep the same thin look. Auto-hide slides it below the screen edge.
     Item {
+        // Passive: stays hovered while the pointer is over the icons' own MouseAreas,
+        // so an auto-hidden dock doesn't slide away while you're using it
+        HoverHandler {
+            id: dockHover
+            onHoveredChanged: {
+                if (hovered) { hideDelay.stop(); dock.hovering = true; }
+                else hideDelay.restart();
+            }
+        }
         id: content
         width: row.implicitWidth + 16
         height: 36
@@ -707,8 +716,8 @@ PanelWindow {
     }
     Timer {
         id: hideDelay
-        interval: 700
-        onTriggered: dock.hovering = edge.containsMouse
+        interval: 1000
+        onTriggered: dock.hovering = edge.containsMouse || dockHover.hovered
     }
     Connections {
         target: edge

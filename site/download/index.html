@@ -18,21 +18,19 @@
 <meta property="og:locale" content="en_GB">
 <meta property="og:url" content="https://obuntu.dev/download/">
 <meta property="og:title" content="Download &amp; Try Obuntu: Native Apps, WSL2 &amp; Direct ISOs">
-<meta property="og:description" content="Try Obuntu in seconds with native Mac (109 KB / Homebrew), Windows (20 KB WHPX + WSL2) and Linux KVM runners, or download direct amd64 & arm64 ISOs.">
+<meta property="og:description" content="Try Obuntu in seconds with native Mac (109 KB / Homebrew), Windows (30 KB WHPX + WSL2) and Linux KVM runners, or download direct amd64 & arm64 ISOs.">
 <meta property="og:image" content="https://obuntu.dev/img/og-card.png">
 <meta property="og:image:secure_url" content="https://obuntu.dev/img/og-card.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Download and try Obuntu. Built for you. Approved for work.">
+<meta property="og:image:alt" content="Download and try Obuntu. Built for you. Ready for work.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Download &amp; Try Obuntu: Native Apps, WSL2 &amp; Direct ISOs">
-<meta name="twitter:description" content="Try Obuntu native on Mac (109 KB), Windows (20 KB + WSL2) or Linux KVM, download direct ISOs, or convert Ubuntu 26.04 in one command.">
+<meta name="twitter:description" content="Try Obuntu native on Mac (109 KB), Windows (30 KB + WSL2) or Linux KVM, download direct ISOs, or convert Ubuntu 26.04 in one command.">
 <meta name="twitter:image" content="https://obuntu.dev/img/og-card.png">
-<meta name="twitter:image:alt" content="Download and try Obuntu. Built for you. Approved for work.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=Martian+Mono:wdth,wght@75..112.5,300..600&display=swap" rel="stylesheet">
+<meta name="twitter:image:alt" content="Download and try Obuntu. Built for you. Ready for work.">
+<link rel="stylesheet" href="../fonts/fonts.css">
 <meta name="color-scheme" content="dark">
 <link rel="stylesheet" href="../style.css">
 <script type="application/ld+json">
@@ -58,22 +56,22 @@
         {
           "@type": "Question",
           "name": "Should I use the browser preview or the native Try app?",
-          "acceptedAnswer": { "@type": "Answer", "text": "Use the browser preview for a quick no-install look. Use the native Try Obuntu app (109 KB on Mac, 20 KB on Windows, 4 KB on Linux) when you want full hardware speed, audio, shared folders and real Super shortcuts." }
+          "acceptedAnswer": { "@type": "Answer", "text": "Use the browser preview for a quick no-install look. Use the native Try Obuntu app (109 KB on Mac, 30 KB on Windows, 4 KB on Linux) when you want full hardware speed, audio, shared folders and real Super shortcuts." }
         },
         {
           "@type": "Question",
           "name": "Is Obuntu a separate Linux distro?",
-          "acceptedAnswer": { "@type": "Answer", "text": "No. It is genuine Ubuntu 26.04 LTS with zero modified Ubuntu base packages. Obuntu ships cleanly as 7 GPG-signed APT packages (obuntu-core, obuntu-desktop, obuntu-security, obuntu-ai, obuntu-workstation, quickshell and waypilot-core), so sudo apt upgrade updates both Ubuntu and Obuntu." }
+          "acceptedAnswer": { "@type": "Answer", "text": "No. It is genuine Ubuntu 26.04 LTS: we never edit /etc/os-release or replace Ubuntu's kernel or base packages, so scanners match straight to Ubuntu Security Notices. Obuntu adds its own 7 GPG-signed APT packages (obuntu-core, obuntu-desktop, obuntu-security, obuntu-ai, obuntu-workstation, quickshell and waypilot-core) plus APT pins that keep telemetry and GNOME out, so sudo apt upgrade updates both Ubuntu and Obuntu." }
         },
         {
           "@type": "Question",
           "name": "Do snaps, AppImages, printers and normal GUI apps still work?",
-          "acceptedAnswer": { "@type": "Answer", "text": "Yes. Snapd, Flatpak, CUPS, ModemManager, Brave, standalone Thunar and standard Linux GUI apps all stay working. Drop any .AppImage into ~/Applications to integrate it with its real extracted icon. Only legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out." }
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes. Snapd and the Ghostty terminal come installed, and you pick your browser while installing: Zen by default, or Firefox, Chromium, Brave, Chrome or none. Flatpak, CUPS printing and ModemManager aren't preinstalled but install normally with apt; we don't block them. Drop any .AppImage into ~/Applications to integrate it with its real extracted icon. Only legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out." }
         },
         {
           "@type": "Question",
           "name": "Do I need an NVIDIA GPU for the local AI tools?",
-          "acceptedAnswer": { "@type": "Answer", "text": "No. OpenWhisper dictation, obuntu-ai and obuntu-computer use a GPU when present and fall back to CPU models when not (tested for Whisper transcription; experimental for the rest)." }
+          "acceptedAnswer": { "@type": "Answer", "text": "No. Whisper dictation, obuntu-ai and obuntu-computer use a GPU when present and fall back to CPU models when not (tested for Whisper transcription; experimental for the rest)." }
         }
       ]
     }
@@ -128,21 +126,22 @@
       <article class="card" data-try-os="mac">
         <span class="card-k">MACOS · APPLE SILICON (M1-M5)</span>
         <h3>Native Swift App (<code>109&nbsp;KB</code>)</h3>
-        <p>Built straight on Apple's <code>Virtualization.framework</code> (macOS 14+). No UTM or QEMU needed. Retina VirtIO GPU, audio, SPICE clipboard, <code>~/ObuntuShared</code> and full <kbd>Super</kbd>/Command keys.</p>
+        <p>Built straight on Apple's <code>Virtualization.framework</code> (macOS 14+). No UTM or QEMU needed. VirtIO GPU, audio, a shared <code>~/ObuntuShared</code> folder (mount it in the guest) and full <kbd>Super</kbd>/Command keys.</p>
         <div class="term" style="margin-top:6px"><pre id="try-mac-brew">brew install --cask obuntu-os/obuntu/try-obuntu</pre><button class="copy" type="button" data-copy="try-mac-brew">Copy</button></div>
         <p style="margin-top:6px"><a class="btn btn-sm" href="https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-macOS-arm64.dmg" download>Direct .dmg <span class="sz">109&nbsp;KB</span></a></p>
-        <p class="small">Homebrew strips quarantine automatically (no Gatekeeper popup). Direct <code>.dmg</code>: right-click → Open.</p>
+        <p class="small">The Homebrew cask removes the quarantine flag, so there's no Gatekeeper popup. The direct <code>.dmg</code> isn't notarised: on macOS 15 use System Settings → Privacy &amp; Security → Open Anyway.</p>
       </article>
       <article class="card" data-try-os="win">
         <span class="card-k">WINDOWS 10 / 11 · X64</span>
-        <h3>Desktop VM (WHPX) &amp; WSL2 (<code>20&nbsp;KB</code>)</h3>
-        <p>Uses Windows' built-in .NET 4.8 (no runtime downloads). Pick <strong>Boot Desktop VM</strong> (WHPX + UEFI + auto QEMU via <code>winget</code>) or <strong>Install in WSL2</strong> (Ubuntu 26.04.1 LTS + Obuntu CLI, AI, LLM &amp; privacy stack).</p>
+        <h3>Desktop VM (WHPX) &amp; WSL2 (<code>30&nbsp;KB</code>)</h3>
+        <p>Uses Windows' built-in .NET 4.8 (no runtime downloads). Pick <strong>Boot Desktop VM</strong> (WHPX + UEFI + auto QEMU via <code>winget</code>; turn on Windows Hypervisor Platform first, or QEMU falls back to slow software emulation, and there is no 3D acceleration) or <strong>Install in WSL2</strong> (Ubuntu 26.04.1 LTS + Obuntu CLI, AI, LLM &amp; privacy stack).</p>
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">
-          <a class="btn btn-sm" href="https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-Windows-x64.exe" download>Download .exe <span class="sz">20&nbsp;KB</span></a>
-          <a class="btn btn-ghost btn-sm" href="https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-Windows-x64.msix" download>MSIX <span class="sz">20&nbsp;KB</span></a>
+          <a class="btn btn-sm" href="https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-Windows-x64.exe" download>Download .exe (unsigned) <span class="sz">30&nbsp;KB</span></a>
         </div>
         <div class="term" style="margin-top:6px"><pre id="try-win-ps">irm https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.ps1 | iex</pre><button class="copy" type="button" data-copy="try-win-ps">Copy</button></div>
-        <p class="small">SmartScreen-friendly PowerShell one-liner (append <code>-WSL</code> for direct WSL2 install).</p>
+        <p class="small">Or run the PowerShell one-liner above. For a direct WSL2 install:</p>
+        <div class="term"><pre id="try-win-wsl">&amp; ([scriptblock]::Create((irm https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.ps1))) -WSL</pre><button class="copy" type="button" data-copy="try-win-wsl">Copy</button></div>
+        <p class="small">The <a href="https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-Windows-x64.msix" download>MSIX package</a> (20&nbsp;KB) is for Microsoft Store submission and can't be installed directly.</p>
       </article>
       <article class="card" data-try-os="linux">
         <span class="card-k">LINUX · X64 &amp; ARM64</span>
@@ -173,7 +172,7 @@
 
     <ul class="dl" aria-label="All ISO and conversion options">
       <li data-arch="x86">
-        <div><h3>PC or laptop (Intel / AMD)</h3><p>ThinkPads, Dell, Framework and custom desktops. Also works in VirtualBox, VMware, Hyper-V and GNOME Boxes.</p></div>
+        <div><h3>PC or laptop (Intel / AMD)</h3><p>ThinkPads, Dell, Framework and custom desktops. Should also boot in VirtualBox, VMware, Hyper-V and GNOME Boxes (untested).</p></div>
         <a class="getit" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-amd64.iso" download>Download amd64 ISO <span class="sz">2.5&nbsp;GB</span></a>
       </li>
       <li data-arch="mac">
@@ -181,13 +180,13 @@
         <a class="getit" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-arm64.iso" download>Download arm64 ISO <span class="sz">2.7&nbsp;GB</span></a>
       </li>
       <li data-arch="arm">
-        <div><h3>ARM64 laptop or server</h3><p>Snapdragon X laptops, Ampere and Graviton machines, and other 64-bit UEFI ARM hardware.</p></div>
+        <div><h3>ARM64 server or VM</h3><p>Generic 64-bit UEFI ARM servers and VMs (Ampere, Graviton; untested). Snapdragon X laptops aren't supported yet.</p></div>
         <a class="getit" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-arm64.iso" download>Download arm64 ISO <span class="sz">2.7&nbsp;GB</span></a>
       </li>
       <li id="convert-row">
         <div>
           <h3>Convert an existing Ubuntu 26.04 install <span class="fs-badge fs-experimental" data-feature="convert-ubuntu" title="Shipped but not yet tested end to end">Experimental</span></h3>
-          <p>Adds Obuntu's GPG-signed APT repo and installs <code>obuntu-workstation</code> (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>quickshell</code> and <code>waypilot-core</code>) so <code>sudo apt upgrade</code> keeps everything current. Your files, browsers, snaps and Ubuntu identity stay untouched. Toggle each part interactively or pass <code>--defaults</code>.</p>
+          <p>Adds Obuntu's GPG-signed APT repo and installs <code>obuntu-workstation</code> (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>quickshell</code> and <code>waypilot-core</code>) so <code>sudo apt upgrade</code> keeps everything current. It keeps your files, browsers, snaps and Ubuntu identity. By default it also removes GNOME and its bundled apps (including LibreOffice and Thunderbird), switches the login screen to greetd and turns on the <code>ufw</code> firewall; untick STRIP_GNOME to keep GNOME. Pick each part interactively, or run it unattended with <code>| sudo bash -s -- --defaults</code>.</p>
           <div class="term"><pre id="convert">curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/obuntu-customize.sh | sudo bash</pre><button class="copy" type="button" data-copy="convert">Copy</button></div>
         </div>
       </li>
@@ -205,7 +204,7 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
         <span class="cell-k">BOOTABLE USB</span>
         <h3>Flash and keep Secure Boot on</h3>
         <p>Use any 4&nbsp;GB+ USB stick with <a href="https://etcher.balena.io/">balenaEtcher</a> (macOS, Windows, Linux), <a href="https://rufus.ie/">Rufus</a> (Windows), or drop the ISO onto a <a href="https://www.ventoy.net/">Ventoy</a> drive.</p>
-        <p>Leave UEFI Secure Boot on and keep the machine online. The guided installer sets up keyboard layout, Wi-Fi, your account and LUKS2-encrypted LVM with ext4. It does not create Btrfs snapshots, so bootable GRUB rollback is not available.</p>
+        <p>Leave UEFI Secure Boot on. Internet is optional during install; when online, the installer also installs every available update before first boot. The guided installer sets up keyboard layout, Wi-Fi, your account, your apps and browser, and LUKS2-encrypted LVM with ext4 (recommended; you can opt out). It does not create Btrfs snapshots, so bootable GRUB rollback is not available.</p>
       </article>
     </div>
   </section>
@@ -234,27 +233,27 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
     </div>
     <details>
       <summary>Should I use the browser preview or the native Try app?</summary>
-      <p>Use the <a href="../try/?boot=1">browser preview</a> for a quick no-install look. Use the <a href="#try-native">native Try Obuntu app</a> (109&nbsp;KB on Mac, 20&nbsp;KB on Windows, 4&nbsp;KB on Linux) when you want full hardware speed, audio, shared folders and real <kbd>Super</kbd> shortcuts.</p>
+      <p>Use the <a href="../try/?boot=1">browser preview</a> for a quick no-install look. Use the <a href="#try-native">native Try Obuntu app</a> (109&nbsp;KB on Mac, 30&nbsp;KB on Windows, 4&nbsp;KB on Linux) when you want full hardware speed, audio, shared folders and real <kbd>Super</kbd> shortcuts.</p>
     </details>
     <details>
       <summary>Is Obuntu a separate Linux distro?</summary>
-      <p>No. It is genuine Ubuntu 26.04 LTS with zero modified Ubuntu base packages. Obuntu ships cleanly as 7 GPG-signed APT packages (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>obuntu-workstation</code>, <code>quickshell</code> and <code>waypilot-core</code>), so <code>sudo apt upgrade</code> updates both Ubuntu and Obuntu while Ubuntu support, scanner signatures and docs all still apply.</p>
+      <p>No. It is genuine Ubuntu 26.04 LTS: we never edit <code>/etc/os-release</code> or replace Ubuntu's kernel or base packages, so scanners match straight to Ubuntu Security Notices. Obuntu adds its own 7 GPG-signed APT packages (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>obuntu-workstation</code>, <code>quickshell</code> and <code>waypilot-core</code>) plus APT pins that keep telemetry and GNOME out, so <code>sudo apt upgrade</code> updates both Ubuntu and Obuntu while Ubuntu support, scanner signatures and docs all still apply.</p>
     </details>
     <details>
       <summary>Do snaps, AppImages, printers and normal GUI apps still work?</summary>
-      <p>Yes. Snapd, Flatpak, CUPS, ModemManager, Brave, standalone Thunar and standard Linux GUI apps all stay working. Drop any <code>.AppImage</code> into <code>~/Applications</code> or right-click it in Thunar to add it with its real extracted icon (<code>obuntu-appimage</code>). Only legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out.</p>
+      <p>Yes. Snapd and the Ghostty terminal come installed, standalone Thunar handles your files, and you pick your browser while installing: Zen by default, or Firefox, Chromium, Brave, Chrome or none (web apps use a Chromium-based browser if one is installed). Flatpak, CUPS printing and ModemManager aren't preinstalled but install normally with apt; we don't block them. Drop any <code>.AppImage</code> into <code>~/Applications</code> or right-click it in Thunar to add it with its real extracted icon (<code>obuntu-appimage</code>). Only legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out.</p>
     </details>
     <details>
       <summary>Can I install without an internet connection?</summary>
-      <p>Yes (experimental). The ISO carries the packages it needs; Brave and extra GPU drivers are queued and install automatically once you're online. If an install stopped part-way, boot it, press <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>F2</kbd> and run <code>curl -fsSL obuntu.dev/fix | sudo bash</code> once you are online.</p>
+      <p>Yes (experimental). The ISO carries the packages it needs. The browser you chose, extra apps and GPU drivers are queued and install automatically once you're online, along with every available update, so you'll have no web browser until then. If an install stopped part-way, boot it, press <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>F2</kbd> and run <code>curl -fsSL obuntu.dev/fix | sudo bash</code> once you are online.</p>
     </details>
     <details>
       <summary>What has actually been tested?</summary>
-      <p>The desktop shell, top bar panels, launcher, dock, title bars, installing updates from the Security panel, Whisper transcription, the Claude subscription, Tailscale install, screen sharing and web apps were tested end to end on a Dell Precision 7680 on 2026-12-15. Everything else is labelled Experimental. The <a href="../status/">feature status</a> page has the full list.</p>
+      <p>The desktop shell, top bar panels, launcher, dock, title bars, installing updates from the Security panel, Whisper transcription, the microphone level fix, the Claude subscription, Tailscale install, screen sharing, Zen as the default browser, web apps and the system locale were tested end to end on a Dell Precision 7680 on 2026-12-15. Everything else is labelled Experimental. The <a href="../status/">feature status</a> page has the full list.</p>
     </details>
     <details>
       <summary>Do I need an NVIDIA GPU for the local AI tools?</summary>
-      <p>No. OpenWhisper dictation, <code>obuntu-ai</code> and <code>obuntu-computer</code> use a GPU when present and fall back to CPU models when not (tested for Whisper transcription; experimental for the rest). Run <code>obuntu-computer bench</code> or <code>obuntu-ai setup-local</code> to pick what fits your machine.</p>
+      <p>No. Whisper dictation, <code>obuntu-ai</code> and <code>obuntu-computer</code> use a GPU when present and fall back to CPU models when not (tested for Whisper transcription; experimental for the rest). Run <code>obuntu-computer bench</code> or <code>obuntu-ai setup-local</code> to pick what fits your machine, and <code>obuntu-gpu</code> to see what uses the GPU.</p>
     </details>
   </section>
 </div>
@@ -296,7 +295,7 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
     var n = (inp.value || "").trim();
     var q = new URLSearchParams({ mode: "installed" });
     if (n) q.set("name", n);
-    link.href = "../share/?" + q.toString();
+    link.href = "../share/#" + q.toString();
   });
 })();
 </script>

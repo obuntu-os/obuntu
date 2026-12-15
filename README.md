@@ -4,7 +4,7 @@
   <img src="site/obuntu-wordmark-light.svg" alt="Obuntu" height="64">
 </picture>
 
-**Built for you. Approved for work.**
+**Built for you. Ready for work.**
 
 Obuntu isn't a fork and it isn't a stripped-back shell. You get genuine Ubuntu 26.04 LTS underneath so work vulnerability scanners see standard Ubuntu, with Hyprland, zero telemetry, full-disk encryption, dev tools and optional local AI on top.
 
