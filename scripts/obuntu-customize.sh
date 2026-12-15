@@ -354,7 +354,10 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   [[ "$OPT_STRIP_GNOME" -eq 1 ]] && systemctl disable gdm3 gdm lightdm sddm 2>/dev/null || true
   [[ "$OPT_STRIP_TELEMETRY" -eq 1 ]] && systemctl disable apport whoopsie motd-news.timer 2>/dev/null || true
   [[ "$OPT_DESKTOP" -eq 1 && "$OPT_STRIP_GNOME" -eq 1 ]] && systemctl enable greetd 2>/dev/null || true
-  [[ "$OPT_DESKTOP" -eq 1 ]] && systemctl enable NetworkManager 2>/dev/null || true
+  if [[ "$OPT_DESKTOP" -eq 1 ]]; then
+    if [[ -x /usr/local/lib/obuntu/network-handover.sh ]]; then /usr/local/lib/obuntu/network-handover.sh --apply || true
+    else systemctl enable NetworkManager 2>/dev/null || true; fi
+  fi
   [[ "$OPT_CEPLUS" -eq 1 ]] && systemctl enable ufw apparmor auditd fail2ban obuntu-instant-update.timer obuntu-diagnostics.timer 2>/dev/null || true
   [[ "$OPT_HARDWARE" -eq 1 ]] && systemctl enable systemd-oomd thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-monitor.timer 2>/dev/null || true
 fi
