@@ -151,7 +151,16 @@ ShellRoot {
             monState: root.monState
             trivyState: root.trivyState
             pilotState: root.pilotState
+            panel: quickPanel
         }
+    }
+
+    // Drop-down Sound / Wi-Fi / Bluetooth / Power / System panels opened from the bar
+    QuickPanel {
+        id: quickPanel
+        theme: root.theme
+        diagState: root.diagState
+        monState: root.monState
     }
 
     // Bottom dock with pinned apps on every monitor
