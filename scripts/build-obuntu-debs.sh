@@ -56,6 +56,7 @@ def classify(rel: str) -> str | None:
         "etc/obuntu/ai-policy.toml",
         "etc/obuntu/dictation.toml",
         "usr/local/bin/obuntu-ai",
+        "usr/local/bin/obuntu-ai-setup",
         "usr/local/bin/obuntu-ai-sandbox",
         "usr/local/bin/obuntu-computer",
         "usr/local/bin/obuntu-computer-esc",

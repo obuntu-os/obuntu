@@ -66,4 +66,10 @@ fi
 /usr/local/lib/obuntu/init-user.sh || true
 
 # Note: dbus-update-activation-environment runs inside Hyprland exec-once AFTER WAYLAND_DISPLAY is live!
+# Per-user tools (AI CLIs, pipx, cargo, npm --prefix ~/.local) must be visible to
+# the menu, the AI Hub and every app started from the desktop.
+for d in "$HOME/.local/bin" "$HOME/.local/share/npm/bin" "$HOME/.cargo/bin"; do
+  case ":$PATH:" in *":$d:"*) ;; *) PATH="$d:$PATH" ;; esac
+done
+export PATH
 exec Hyprland "$@"

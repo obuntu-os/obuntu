@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# obuntu-ai-setup: one click to install an AI coding CLI and sign in to it.
+#
+#   obuntu-ai-setup                 pick a tool from a list
+#   obuntu-ai-setup <tool>          claude | codex | gemini | copilot | cursor | opencode | antigravity | kiro
+#
+# 1. Installs the CLI for you (into ~/.local, no password) with progress in the top bar.
+# 2. If you're not signed in yet, opens a small sign-in window and your browser
+#    straight to the provider's login page. Approve there and you're done.
+# 3. Marks the subscription as connected in the AI Hub and links Obuntu's MCP tools.
+set -uo pipefail
+source /usr/local/lib/obuntu/common.sh
+export PATH="$HOME/.local/bin:$PATH"
+
+# id | label | install item | cli | login command | hub provider
+TOOLS=(
+  "claude|Claude Code|claude-code|claude|claude auth login|claude-sub"
+  "codex|OpenAI Codex|codex-cli|codex|codex login|codex-sub"
+  "gemini|Google Gemini CLI|gemini-cli|gemini|gemini|gemini-sub"
+  "copilot|GitHub Copilot CLI|copilot-cli|copilot|copilot|copilot-sub"
+  "cursor|Cursor Agent|cursor-cli|cursor-agent|cursor-agent login|cursor-sub"
+  "opencode|OpenCode|opencode|opencode|opencode auth login|opencode-sub"
+  "antigravity|Google Antigravity|antigravity|agy|agy login|antigravity-sub"
+  "kiro|AWS Kiro|kiro-cli|kiro-cli|kiro-cli login|kiro-sub"
+)
+
+field() { local IFS='|'; read -r -a f <<<"$1"; printf '%s' "${f[$2]}"; }
+lookup() { local t; for t in "${TOOLS[@]}"; do [[ "$(field "$t" 0)" == "$1" ]] && { printf '%s' "$t"; return 0; }; done; return 1; }
+
+signed_in() {   # best-effort check; unknown counts as "not signed in"
+  case "$1" in
+    claude)  claude auth status --json 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("loggedIn") else 1)' ;;
+    codex)   codex login status >/dev/null 2>&1 ;;
+    gemini)  [[ -s "$HOME/.gemini/oauth_creds.json" ]] ;;
+    cursor)  cursor-agent status 2>/dev/null | grep -qi 'logged in' && ! cursor-agent status 2>/dev/null | grep -qi 'not logged in' ;;
+    antigravity) agy login --status >/dev/null 2>&1 ;;
+    opencode) opencode auth list 2>/dev/null | grep -qiE 'oauth|api' ;;
+    *) return 1 ;;
+  esac
+}
+
+# Run a command with progress in the top-bar panel and wait for it to finish.
+panel_wait() {
+  local title="$1" cmd="$2" st
+  st="$(mktemp -u "${XDG_RUNTIME_DIR:-/tmp}/obuntu-ai-setup.XXXXXX")"
+  if obuntu_panel_run "$title" "export OBUNTU_IN_PANEL=1; ( $cmd ); echo \$? > '$st'"; then
+    for _ in $(seq 1 1800); do [[ -f "$st" ]] && break; sleep 1; done
+    local rc; rc="$(cat "$st" 2>/dev/null || echo 1)"; rm -f "$st"; return "$rc"
+  fi
+  bash -c "$cmd"
+}
+
+pick_tool() {
+  local args=() t
+  for t in "${TOOLS[@]}"; do
+    local id lbl cli state
+    id="$(field "$t" 0)"; lbl="$(field "$t" 1)"; cli="$(field "$t" 3)"
+    if command -v "$cli" >/dev/null 2>&1; then
+      if signed_in "$id"; then state="installed · signed in"; else state="installed"; fi
+    else state="not installed"; fi
+    args+=("$id")
+    LABELS+=("$id|$lbl|$state")
+  done
+  local spec
+  spec="$(python3 - "${LABELS[@]}" <<'PY'
+import json, sys
+opts = []
+for row in sys.argv[1:]:
+    i, l, st = row.split("|", 2)
+    opts.append({"value": i, "label": l, "hint": st})
+print(json.dumps({"title": "Set up an AI coding tool", "icon": "✦", "ok": "Set up",
+    "text": "Installs it, then opens your browser to sign in with your subscription.",
+    "fields": [{"id": "tool", "type": "choice", "value": opts[0]["value"], "options": opts}]}))
+PY
+)"
+  obuntu-form --get tool "$spec"
+}
+
+LABELS=()
+id="${1:-}"
+if [[ -z "$id" ]]; then
+  id="$(pick_tool)" || exit 0
+  [[ -n "$id" ]] || exit 0
+fi
+row="$(lookup "$id")" || { echo "Unknown tool: $id (try: claude, codex, gemini, copilot, cursor, opencode, antigravity, kiro)" >&2; exit 2; }
+label="$(field "$row" 1)"; item="$(field "$row" 2)"; cli="$(field "$row" 3)"; login="$(field "$row" 4)"; hub="$(field "$row" 5)"
+
+# Subscriptions are cloud AI: make sure policy allows them (asks for the password once).
+mode="$(sed -n 's/^mode *= *"\{0,1\}\([a-z-]*\).*/\1/p' /etc/obuntu/ai-policy.toml 2>/dev/null | head -1)"
+if [[ "$mode" == "local" ]]; then
+  obuntu_confirm "Allow cloud AI?" "Your AI policy is local-only. $label signs in to an online service, so the policy needs to switch to hybrid." "Allow" || exit 0
+  pkexec /usr/local/bin/obuntu-ai policy hybrid >/dev/null 2>&1 || { obuntu_info "$label" "The AI policy was not changed, so $label can't be connected."; exit 1; }
+fi
+
+# 1. Install
+if ! command -v "$cli" >/dev/null 2>&1; then
+  if ! panel_wait "Installing $label" "obuntu-install-item '$item' --inline"; then
+    obuntu_info "$label" "Installing $label failed. Open the top-bar task log for details, check your internet connection and try again."
+    exit 1
+  fi
+  hash -r
+  command -v "$cli" >/dev/null 2>&1 || { obuntu_info "$label" "$label installed, but the '$cli' command wasn't found. Log out and back in, then run this again."; exit 1; }
+fi
+
+# 2. Sign in (browser opens automatically)
+if signed_in "$id"; then
+  obuntu_notify "$label" "Already installed and signed in."
+else
+  if [[ "$id" == "gemini" ]]; then
+    # Skip Gemini's auth picker: go straight to "Sign in with Google".
+    python3 - <<'PY'
+import json, pathlib
+p = pathlib.Path.home() / ".gemini/settings.json"
+p.parent.mkdir(parents=True, exist_ok=True)
+try:
+    d = json.loads(p.read_text()) if p.exists() else {}
+except ValueError:
+    d = {}
+auth = d.setdefault("security", {}).setdefault("auth", {})
+auth.setdefault("selectedType", "oauth-personal")
+p.write_text(json.dumps(d, indent=2))
+PY
+  fi
+  case "$id" in
+    gemini) after="When it says you're signed in, type /quit and press Enter." ;;
+    copilot) after="Type /login and press Enter, approve in the browser, then type /exit." ;;
+    *) after="This window closes by itself when you're signed in." ;;
+  esac
+  intro="Signing in to $label.\n\nYour browser opens now: sign in there and approve.\nIf the page shows a code, copy it and paste it here.\n$after\n"
+  export BROWSER="${BROWSER:-xdg-open}"
+  if command -v footclient >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+    footclient --app-id=obuntu-float --title="Sign in: $label" -- \
+      bash -lc 'printf "\033[1m%b\033[0m\n" "$1"; shift; "$@"; rc=$?; sleep 1; exit $rc' _ "$intro" $login \
+      || foot --app-id=obuntu-float --title="Sign in: $label" -- bash -lc 'printf "%b\n" "$1"; shift; "$@"' _ "$intro" $login
+  else
+    printf '%b\n' "$intro"; $login
+  fi
+fi
+
+# 3. Connect in the AI Hub + MCP tools
+python3 - "$hub" <<'PY' 2>/dev/null || true
+import sys
+sys.path.insert(0, "/usr/local/lib/obuntu")
+import ai_providers as ap
+pid = sys.argv[1]
+if pid in ap.PROVIDER_CATALOG:
+    cfg = ap.load_user_providers()
+    p = cfg.setdefault("providers", {}).setdefault(pid, {})
+    p["enabled"] = True
+    p.setdefault("model", ap.PROVIDER_CATALOG[pid].get("default_model", "auto"))
+    ap.save_user_providers(cfg)
+PY
+obuntu-ai agents sync-mcp >/dev/null 2>&1 || true
+
+if signed_in "$id"; then
+  obuntu_notify "$label is ready" "Signed in and connected. Open it from the AI Hub or type '$cli' in a terminal."
+else
+  case "$id" in
+    copilot|kiro) obuntu_notify "$label" "Installed and connected. If it asks you to sign in, follow its prompt." ;;
+    *) obuntu_info "$label" "$label is installed, but sign-in didn't finish. Run this again to retry." ;;
+  esac
+fi

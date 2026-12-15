@@ -82,10 +82,12 @@ PanelWindow {
         if (a0 === "obuntu-ai" && a1 === "connect") {
             if (!a2) return null;
             const p = (hub.providers || []).find(x => x.id === a2) || {};
-            // CLI agents that install per-user: install with progress in the panel, then sign in
-            if (p.kind === "subscription" && !p.installed && p.install_item && p.install_item !== "ollama" && ["antigravity", "opencode", "cursor-cli", "kiro-cli"].indexOf(p.install_item) >= 0)
-                return { argv: ["/usr/local/bin/obuntu-install-item", p.install_item],
-                         opts: { doneHint: "Installed. Click " + (p.label || a2) + " again to sign in." } };
+            // Subscription CLIs: one click installs, opens the browser to sign in and connects
+            const tool = a2.replace(/-sub$/, "");
+            if (p.kind === "subscription" && ["claude", "codex", "gemini", "copilot", "cursor", "opencode", "antigravity", "kiro"].indexOf(tool) >= 0) {
+                Quickshell.execDetached(["/usr/local/bin/obuntu-ai-setup", tool]);
+                return { direct: true, skip: true };
+            }
             if (a2 === "ollama")
                 return { argv: ["bash", "-c", "command -v ollama >/dev/null || pkexec /usr/local/bin/obuntu-install-item ollama; obuntu-ai connect ollama --non-interactive"] };
             if (p.kind === "cloud" && a2 !== "custom")
@@ -105,6 +107,7 @@ PanelWindow {
         const plan = hub.panel ? hub.panelPlan(argv) : null;
         if (plan) {
             hub.open = false;
+            if (plan.skip) return;
             if (plan.direct) Quickshell.execDetached(argv);
             else hub.panel.runTask(title, plan.argv, plan.opts || {});
             return;

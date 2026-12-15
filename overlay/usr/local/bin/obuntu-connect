@@ -13,6 +13,7 @@ Usage:
   obuntu-connect bookmarks            List saved SMB/SFTP/WebDAV sidebar bookmarks
   obuntu-connect add <uri> [label]    Save a network share to Thunar sidebar & open it
   obuntu-connect open <uri>           Mount via GVFS (if available) & open in Thunar
+  obuntu-connect connect              Connect to a computer (SMB/SFTP) in a simple form
   obuntu-connect sync [--quiet]       Put every tailnet PC that shares files in Thunar's sidebar
 """
 import argparse
@@ -143,13 +144,24 @@ def sync_tailscale_places(quiet: bool = False) -> list[tuple[str, str]]:
         if uri:
             known[host] = uri
     # Forget machines that left the tailnet
+    prev = dict(known)
     known = {h: u for h, u in known.items() if h in live}
     TS_CACHE.parent.mkdir(parents=True, exist_ok=True)
     TS_CACHE.write_text(json.dumps(known, indent=1))
 
-    places = sorted(((u, f"{TS_PREFIX}{h}") for h, u in known.items()), key=lambda x: x[1].lower())
+    # The sidebar shows just the computer name. Our entries are recognised by
+    # (address, name) pairs we wrote before, or the old "Tailscale · " prefix.
+    managed = {(u, h) for h, u in {**prev, **known}.items()}
+    places = sorted(((u, h) for h, u in known.items()), key=lambda x: x[1].lower())
     lines = BOOKMARKS_FILE.read_text(encoding="utf-8", errors="ignore").splitlines() if BOOKMARKS_FILE.is_file() else []
-    keep = [ln for ln in lines if not (len(ln.split(" ", 1)) > 1 and ln.split(" ", 1)[1].startswith(TS_PREFIX))]
+
+    def ours(ln: str) -> bool:
+        parts = ln.split(" ", 1)
+        if len(parts) < 2:
+            return False
+        return parts[1].startswith(TS_PREFIX) or (parts[0], parts[1]) in managed
+
+    keep = [ln for ln in lines if not ours(ln)]
     new = keep + [f"{u} {lbl}" for u, lbl in places]
     if new != lines:
         BOOKMARKS_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -200,6 +212,96 @@ def pick(prompt: str, options: list[str]) -> str | None:
             return None
     r = subprocess.run(cmd, input=payload, text=True, capture_output=True)
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def _smb_uri(host: str, share: str = "", user: str = "") -> str:
+    host = host.strip().strip("/")
+    for pre in ("smb://", "\\\\"):
+        if host.startswith(pre):
+            host = host[len(pre):]
+    host = host.replace("\\", "/")
+    if "/" in host and not share:
+        host, share = host.split("/", 1)
+    who = f"{urllib.parse.quote(user, safe='')}@" if user else ""
+    return f"smb://{who}{host}/{share.strip('/')}" + ("/" if share else "")
+
+
+def form_connect() -> bool:
+    """One native form: pick a computer (tailnet names or any address), open its
+    shared folders in Files and optionally pin it. Files asks for the password
+    itself and can remember it in the keyring. False when the shell isn't running."""
+    if sys.stdin.isatty() or not os.environ.get("WAYLAND_DISPLAY") or not shutil.which("obuntu-form"):
+        return False
+    peers = [p for p in discover_tailscale_peers()]
+    opts = [{"value": f"peer:{p['host']}", "label": p["host"],
+             "hint": ("online" if p["online"] else "offline") + f" · {p['os']}"} for p in peers]
+    opts.append({"value": "other", "label": "Another computer…", "hint": "type its name or IP below"})
+    spec = {
+        "title": "Connect to a computer", "icon": "󰒍", "ok": "Connect",
+        "text": "Open a computer's shared folders in Files. Windows PCs and NAS boxes use SMB; Linux and Mac use SSH/SFTP.",
+        "fields": [
+            {"id": "pc", "type": "choice", "label": "Computer", "value": opts[0]["value"], "options": opts},
+            {"id": "addr", "type": "text", "label": "Name or IP (for Another computer)",
+             "placeholder": "192.168.1.20  or  nas.local  or  \\\\PC\\Share"},
+            {"id": "kind", "type": "choice", "label": "Connect with", "value": "auto", "options": [
+                {"value": "auto", "label": "Automatic", "hint": "SMB for Windows, SSH for Linux/Mac"},
+                {"value": "smb", "label": "Shared folders (SMB)", "hint": "Windows, NAS, Samba"},
+                {"value": "sftp", "label": "SSH / SFTP", "hint": "Linux and macOS"},
+                {"value": "ssh", "label": "Terminal (SSH)", "hint": "a shell on that computer"}]},
+            {"id": "share", "type": "text", "label": "Share name (optional)",
+             "placeholder": "leave empty to see every share"},
+            {"id": "user", "type": "text", "label": "User name (optional)",
+             "help": "Files asks for the password and can remember it securely."},
+            {"id": "pin", "type": "toggle", "label": "Pin to the Files sidebar", "value": True},
+        ],
+    }
+    r = subprocess.run(["obuntu-form", json.dumps(spec)], capture_output=True, text=True)
+    if r.returncode == 2:
+        return False
+    if r.returncode != 0:
+        return True
+    try:
+        v = json.loads(r.stdout).get("values", {})
+    except ValueError:
+        return True
+    pc = str(v.get("pc") or "")
+    peer = None
+    if pc.startswith("peer:"):
+        peer = next((p for p in peers if p["host"] == pc[5:]), None)
+        host, label = ((peer["dns"] or peer["ip"]) if peer else pc[5:]), pc[5:]
+    else:
+        host = str(v.get("addr", "")).strip()
+        label = ""
+    if not host:
+        notify("Connect", "Type the computer's name or IP address.")
+        return True
+    share, user = str(v.get("share", "")).strip(), str(v.get("user", "")).strip()
+    kind = v.get("kind") or "auto"
+    if kind == "auto":
+        place = _peer_place(peer) if pc.startswith("peer:") and peer else None
+        if place:
+            kind = place.split(":", 1)[0]
+        elif pc.startswith("peer:") and peer and peer["os"] in ("linux", "macOS", "darwin"):
+            kind = "sftp"
+        else:
+            kind = "smb"
+        v["kind"] = kind
+    if v.get("kind") == "ssh":
+        open_ssh_terminal(f"{user}@{host}" if user else host)
+        return True
+    if v.get("kind") == "sftp":
+        who = f"{user}@" if user else ""
+        uri = f"sftp://{who}{host.strip('/')}/{share.strip('/')}"
+    else:
+        uri = _smb_uri(host, share, user)
+    if not label:
+        label = urllib.parse.urlparse(uri).hostname or host
+    if share:
+        label = f"{label} · {share.strip('/')}"
+    if v.get("pin", True):
+        save_bookmark(uri, label)
+    open_uri_in_thunar(uri)
+    return True
 
 
 def form_add() -> bool:
@@ -299,6 +401,8 @@ def peer_actions(peer: dict):
 
 
 def cmd_menu():
+    if form_connect():
+        return
     peers = discover_tailscale_peers()
     bms = read_network_bookmarks()
 
@@ -343,6 +447,7 @@ def main():
     pa.add_argument("--no-open", action="store_true")
     po = sub.add_parser("open")
     po.add_argument("uri")
+    sub.add_parser("connect")
     ps = sub.add_parser("sync")
     ps.add_argument("--quiet", action="store_true")
 
@@ -372,6 +477,9 @@ def main():
             open_uri_in_thunar(args.uri)
     elif c == "open":
         open_uri_in_thunar(args.uri)
+    elif c == "connect":
+        if not form_connect():
+            cmd_menu()
     elif c == "sync":
         sync_tailscale_places(args.quiet)
     else:

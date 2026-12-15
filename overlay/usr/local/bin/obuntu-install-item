@@ -7,6 +7,27 @@ source /usr/local/lib/obuntu/common.sh
 
 item="${1:?Item required}"
 
+# AI CLIs install per user into ~/.local (no password needed); if we were
+# started as root (pkexec/sudo) they still go to the desktop user.
+desktop_user() {
+  local u="${SUDO_USER:-}"
+  [[ -z "$u" && -n "${PKEXEC_UID:-}" ]] && u="$(id -nu "$PKEXEC_UID")"
+  printf '%s' "$u"
+}
+as_desktop_user() {
+  local u; u="$(desktop_user)"
+  if [[ $EUID -eq 0 && -n "$u" ]]; then runuser -u "$u" -- bash -lc "$1"; else bash -lc "$1"; fi
+}
+ensure_node() {
+  command -v npm >/dev/null 2>&1 && return 0
+  echo "Installing Node.js (needed by this tool)..."
+  if [[ $EUID -eq 0 ]]; then apt-get install -y nodejs npm; else sudo apt-get install -y nodejs npm; fi
+}
+npm_user_install() {
+  ensure_node
+  as_desktop_user "mkdir -p \"\$HOME/.local\" && npm install -g --prefix \"\$HOME/.local\" --no-fund --no-audit $1"
+}
+
 install_action() {
   case "$item" in
     ollama)
@@ -39,25 +60,22 @@ install_action() {
       ;;
     claude-code)
       echo "Installing Claude Code CLI (supports Claude Pro/Max subscription, Anthropic API, or local Ollama)..."
-      command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
-      sudo npm install -g @anthropic-ai/claude-code
+      as_desktop_user 'curl -fsSL https://claude.ai/install.sh | bash'
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     codex-cli)
       echo "Installing OpenAI Codex CLI (supports ChatGPT Plus/Pro subscription, OpenAI API, or local Ollama)..."
-      command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
-      sudo npm install -g @openai/codex
+      npm_user_install @openai/codex
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     gemini-cli)
       echo "Installing Google Gemini CLI (supports Google account subscription or Gemini API)..."
-      command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
-      sudo npm install -g @google/gemini-cli
+      npm_user_install @google/gemini-cli
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     opencode)
       echo "Installing OpenCode multi-provider CLI agent..."
-      curl -fsSL https://opencode.ai/install | bash
+      as_desktop_user 'curl -fsSL https://opencode.ai/install | bash'
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     antigravity)
@@ -80,18 +98,17 @@ install_action() {
       ;;
     cursor-cli)
       echo "Installing Cursor Agent CLI (cursor-agent)..."
-      curl -fsSL https://cursor.com/install | bash
+      as_desktop_user 'curl -fsSL https://cursor.com/install | bash'
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     kiro-cli)
       echo "Installing AWS Kiro CLI (kiro-cli)..."
-      curl -fsSL https://cli.kiro.dev/install | bash
+      as_desktop_user 'curl -fsSL https://cli.kiro.dev/install | bash'
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     copilot-cli)
       echo "Installing GitHub Copilot CLI..."
-      command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
-      sudo npm install -g @github/copilot || (command -v gh >/dev/null 2>&1 && gh extension install github/gh-copilot)
+      npm_user_install @github/copilot
       ;;
     aider)
       echo "Installing Aider terminal coding agent (supports all APIs + local Ollama)..."
@@ -102,8 +119,7 @@ install_action() {
       ;;
     pi-agent)
       echo "Installing Pi coding agent..."
-      command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
-      sudo npm install -g @mariozechner/pi-coding-agent
+      npm_user_install @mariozechner/pi-coding-agent
       ;;
     t3-code)
       echo "T3 Code Desktop: download signed .deb / AppImage from https://t3.codes"
