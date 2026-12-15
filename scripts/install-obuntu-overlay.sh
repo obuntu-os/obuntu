@@ -130,14 +130,9 @@ if [[ ! -f /.dockerenv ]] && ! grep -qa container= /proc/1/environ 2>/dev/null; 
   ubuntu-drivers install || true
 fi
 
-# Switch Netplan renderer cleanly to NetworkManager so Wi-Fi/VPN/Tailscale work out of the box
-mkdir -p /etc/netplan
-cat > /etc/netplan/01-network-manager-all.yaml <<'EOF'
-network:
-  version: 2
-  renderer: NetworkManager
-EOF
-chmod 0600 /etc/netplan/01-network-manager-all.yaml
+# Hand every interface to NetworkManager so Wi-Fi/VPN/Tailscale work out of the box,
+# and Wi-Fi isn't slowed down by systemd-networkd / the installer's netplan file.
+/usr/local/lib/obuntu/network-handover.sh || true
 
 echo "[obuntu 5/7] Finalising Obuntu package integration & applying adaptive hardware tuning..."
 find /usr/local/bin /usr/local/lib/obuntu -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
