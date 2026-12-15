@@ -255,6 +255,7 @@ ShellRoot {
 
     // Voice typing pill above the dock (Alt+Space / obuntu-dictate)
     DictateHud {}
+    Osd {}
 
     // Native AI-First Obsidian Ask, Safe Command & Computer Control Overlay (Super+A)
     AiOverlay {

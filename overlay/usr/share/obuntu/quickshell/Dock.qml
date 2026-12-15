@@ -771,6 +771,9 @@ PanelWindow {
         property int kbIndex: -1            // keyboard-highlighted item (keys stay with the dock window)
         onVisibleChanged: { if (visible) menuTimer.restart(); else dock.menuSel(-1); }
         Timer { id: menuTimer; interval: 5000; onTriggered: if (!menuHover.containsMouse && !dock.kbActive) menu.visible = false }
+        // A click on an app window, the bar or another monitor closes it (the dock itself is allowed,
+        // so right-clicking the same icon still toggles). Off in keyboard mode: keys stay with the dock.
+        HyprlandFocusGrab { windows: [menu, dock]; active: menu.visible && !dock.kbActive; onCleared: menu.visible = false }
 
         Rectangle {
             anchors.fill: parent

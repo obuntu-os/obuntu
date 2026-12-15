@@ -1,6 +1,7 @@
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
+import Quickshell.Hyprland
 import QtQuick
 import QtQuick.Layouts
 
@@ -17,6 +18,26 @@ PanelWindow {
     property var values: ({})
     property string filter: ""
     readonly property bool open: spec !== null
+    // Outside clicks close an untouched form; once anything was typed or changed they
+    // only show a hint, so a stray click never throws the answers away.
+    property string pristine: ""
+    property bool discardHint: false
+    property bool grabArm: true
+    readonly property bool dirty: open && (filter !== "" || JSON.stringify(values) !== pristine)
+    function outsideClick() {
+        if (!form.dirty) { form.finish(false); return; }
+        form.discardHint = true;
+        hintTimer.restart();
+    }
+    Timer { id: hintTimer; interval: 4000; onTriggered: form.discardHint = false }
+    HyprlandFocusGrab {
+        windows: [form]
+        active: form.open && form.grabArm
+        onCleared: {
+            form.outsideClick();
+            if (form.open) { form.grabArm = false; Qt.callLater(() => form.grabArm = true); }   // still open: re-arm
+        }
+    }
     readonly property var fields: (spec && spec.fields) || []
     // A form whose only question is one choice (e.g. "Add a VPN: pick a type")
     // commits on the first click / Enter / Space: no separate OK press.
@@ -63,6 +84,8 @@ PanelWindow {
         form.values = v;
         form.filter = "";
         form.spec = s;
+        form.pristine = JSON.stringify(v);
+        form.discardHint = false;
         focusTimer.restart();
     }
 
@@ -114,7 +137,7 @@ PanelWindow {
     Rectangle {
         anchors.fill: parent
         color: Theme.scrim
-        MouseArea { anchors.fill: parent; onClicked: form.finish(false) }
+        MouseArea { anchors.fill: parent; onClicked: form.outsideClick() }
     }
 
     Rectangle {
@@ -399,6 +422,7 @@ PanelWindow {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
+                Text { visible: form.discardHint; text: "Press Esc to discard"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs }
                 Item { Layout.fillWidth: true }
                 ObButton {
                     visible: !(form.spec && form.spec.cancel === "")

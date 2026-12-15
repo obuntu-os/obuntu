@@ -83,6 +83,7 @@
       "parent": "trigger",
       "items": [
         {"id": "ai_panel",    "icon": "󰚩", "label": "AI Hub Dashboard (Super+Ctrl+X)", "action": "obuntu-ai panel"},
+        {"id": "ai_threads",  "icon": "󰙅", "label": "AI Threads: Several Coding AIs at Once (Super+Ctrl+Shift+X)", "action": "obuntu-ai threads open"},
         {"id": "ai_provs",    "icon": "󰌋", "label": "Providers, Subscriptions & APIs", "action": "obuntu-task --show 'AI providers' 'obuntu-ai providers'"},
         {"id": "ai_connect",  "icon": "󰐕", "label": "Connect Subscription or API Key", "action": "obuntu-task 'Connect an AI provider' 'obuntu-ai connect'"},
         {"id": "ai_route",    "icon": "󰑓", "label": "Task Model Routing (Best per Job)", "action": "obuntu-ai route"},

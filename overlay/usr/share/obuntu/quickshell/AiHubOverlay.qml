@@ -1,6 +1,7 @@
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
+import Quickshell.Hyprland
 import QtQuick
 import QtQuick.Layouts
 
@@ -15,7 +16,7 @@ PanelWindow {
 
     property bool open: false
     onOpenChanged: Theme.ringHidden = open
-    property string activeTab: "providers" // providers | search | models | routes | voice | usage
+    property string activeTab: "providers" // providers | threads | search | models | routes | voice | usage
     property string modelFilter: "all"     // all | recommended | ollama | hf
     property string statusToast: ""
     property string statusKind: "info"     // info | ok | error
@@ -245,6 +246,43 @@ PanelWindow {
             onStreamFinished: { try { const d = JSON.parse(this.text.trim()); if (d) { hub.limits = d; hub.usageAt = Date.now(); } } catch (e) {} }
         }
     }
+    // Usage tab actions: sign in (panel, no terminal), add / rename / remove accounts.
+    // The sign-in shows in the top-bar panel, so the Hub steps aside and comes back on
+    // the Usage tab with fresh figures as soon as the sign-in finishes.
+    property string usageSigninPid: ""
+    property string usageRenaming: ""      // account id whose name is being edited
+    property string usageRemoving: ""      // account id waiting for "Remove?" confirmation
+    Process {
+        id: usageSigninProc
+        onExited: (code, status) => {
+            hub.usageSigninPid = "";
+            if (code === 0) { hub.activeTab = "usage"; if (!hub.open) hub.openHub(); }
+            limitsProc.running = false; limitsProc.running = true;
+        }
+    }
+    Process {
+        id: usageAcctProc
+        onExited: (code, status) => { limitsProc.running = false; limitsProc.running = true; }
+    }
+    Timer { id: usageRemoveReset; interval: 5000; onTriggered: hub.usageRemoving = "" }
+    function usageSignIn(p, addAccount) {
+        const acct = p.account || null;
+        let argv = null;
+        if (addAccount && acct) argv = ["obuntu-ai-accounts", "add", acct.provider, "--signin"];
+        else if (acct && !acct.default) argv = ["obuntu-ai-accounts", "signin", acct.id];
+        else if (p.signin_tool) argv = ["/usr/local/bin/obuntu-ai-setup", p.signin_tool];
+        if (!argv || usageSigninProc.running) return;
+        hub.usageSigninPid = p.id;
+        hub.open = false;
+        usageSigninProc.command = argv;
+        usageSigninProc.running = true;
+    }
+    function usageAccount(argv) {
+        if (usageAcctProc.running) return;
+        usageAcctProc.command = ["obuntu-ai-accounts"].concat(argv);
+        usageAcctProc.running = true;
+    }
+
     // Live while the Usage tab is open: both reads are local files (~0.15 s), so poll every 3 s
     property double usageAt: 0
     property double nowMs: Date.now()
@@ -256,6 +294,153 @@ PanelWindow {
             if (!limitsProc.running) limitsProc.running = true;
             if (!usageProc.running) usageProc.running = true;
         }
+    }
+
+    // ---------- Obuntu AI threads (obuntu-ai threads …; contract: docs/AI-THREADS-API.md) ----------
+    // Several AI coding threads at once, each routed across your providers and accounts and
+    // sandboxed until you press Apply. Polls only while the Threads tab is open.
+    property var threads: []
+    property var threadProviders: []
+    property string threadSel: ""            // selected thread id; "" = the New thread form
+    property var threadDetail: null
+    property var threadDiff: null
+    property string newThreadProvider: "auto"
+    property bool newThreadSandbox: true
+    property bool newThreadReadOnly: false
+    property bool newThreadPin: false
+    property bool studioInstalled: false
+    property int threadTick: 0
+    readonly property var threadGroups: {
+        const groups = [], at = {};
+        for (const t of hub.threads || []) {
+            const p = String(t.project || "");
+            if (at[p] === undefined) { at[p] = groups.length; groups.push({ project: p, name: p.split("/").filter(x => x).pop() || p, items: [] }); }
+            groups[at[p]].items.push(t);
+        }
+        return groups;
+    }
+    readonly property int threadsNeedingYou: (hub.threads || []).filter(t => !!t.needs_user).length
+    function threadStatusText(t) {
+        const s = t.status || "";
+        return ({ queued: "Waiting", preparing: "Making sandbox", starting: "Starting", running: "Working",
+                  handing_off: "Switching AI", done: "Done", failed: "Failed", stopped: "Stopped",
+                  limited: "Out of quota" })[s] || s;
+    }
+    function threadTone(t) {
+        if (t.needs_user) return Theme.c.yellow;
+        if (t.status === "failed" || t.status === "limited") return Theme.c.red;
+        if (t.running) return Theme.c.fg;
+        return Theme.c.muted;
+    }
+    function fmtAgo(iso) {
+        const ms = Date.parse(iso || "");
+        if (!ms) return "";
+        const s = Math.max(0, (hub.nowMs - ms) / 1000);
+        return s < 60 ? "now" : (s < 3600 ? Math.floor(s / 60) + "m" : (s < 86400 ? Math.floor(s / 3600) + "h" : Math.floor(s / 86400) + "d"));
+    }
+    function providerLabelFor(key) {
+        const p = (hub.threadProviders || []).find(x => x.id === key);
+        return p ? p.label : String(key || "").replace(/-sub(@|$)/, "$1");
+    }
+    function threadAct(args, note) {
+        threadActProc.note = note || "";
+        threadActProc.running = false;
+        threadActProc.command = ["obuntu-ai", "threads"].concat(args);
+        threadActProc.running = true;
+    }
+    function selectThread(id) {
+        hub.threadSel = id;
+        hub.threadDetail = null;
+        hub.threadDiff = null;
+        hub.refreshThreads();
+    }
+    function refreshThreads() {
+        hub.nowMs = Date.now();
+        if (!threadsProc.running) threadsProc.running = true;
+        if (hub.threadSel !== "") {
+            threadShowProc.command = ["obuntu-ai", "threads", "show", hub.threadSel, "--json"];
+            if (!threadShowProc.running) threadShowProc.running = true;
+        }
+        if (hub.threadTick % 8 === 0 && !threadProvProc.running) threadProvProc.running = true;
+        hub.threadTick++;
+    }
+    function startThread(prompt, project) {
+        const p = String(prompt || "").trim();
+        if (!p) { hub.statusKind = "error"; hub.statusToast = "Describe what the AI should do first."; return; }
+        let args = ["new", "--prompt", p, "--json", newThreadSandbox ? "--sandbox" : "--direct",
+                    "--mode", newThreadReadOnly ? "plan" : "edit"];
+        const proj = String(project || "").trim();
+        if (proj) args = args.concat(["--project", proj]);
+        if (hub.newThreadProvider !== "auto") {
+            const pv = (hub.threadProviders || []).find(x => x.id === hub.newThreadProvider);
+            args = args.concat(["--provider", pv ? pv.provider : hub.newThreadProvider]);
+            if (pv && pv.account) args = args.concat(["--account", pv.account]);
+            if (hub.newThreadPin) args.push("--pin");
+        }
+        threadActProc.selectNew = true;
+        hub.threadAct(args, "Thread started");
+    }
+    Timer {
+        interval: 2000; repeat: true; triggeredOnStart: true
+        running: hub.visible && hub.activeTab === "threads"
+        onTriggered: hub.refreshThreads()
+    }
+    Process {
+        id: threadsProc
+        command: ["obuntu-ai", "threads", "list", "--json"]
+        stdout: StdioCollector { onStreamFinished: { const d = hub.parseJson(this.text); if (Array.isArray(d)) hub.threads = d; } }
+    }
+    Process {
+        id: threadProvProc
+        command: ["obuntu-ai", "threads", "providers", "--json"]
+        stdout: StdioCollector { onStreamFinished: { const d = hub.parseJson(this.text); if (Array.isArray(d)) hub.threadProviders = d; } }
+    }
+    Process {
+        id: threadShowProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const d = hub.parseJson(this.text);
+                if (!d || d.error || d.id !== hub.threadSel) return;
+                const fresh = !hub.threadDetail || hub.threadDetail.last_seq !== d.last_seq;
+                hub.threadDetail = d;
+                // changes in the sandbox: only re-read when something happened and the AI isn't mid-run
+                if (fresh && d.sandbox && !d.running && !threadDiffProc.running) {
+                    threadDiffProc.command = ["obuntu-ai", "threads", "diff", d.id, "--json"];
+                    threadDiffProc.running = true;
+                }
+            }
+        }
+    }
+    Process {
+        id: threadDiffProc
+        stdout: StdioCollector { onStreamFinished: { const d = hub.parseJson(this.text); if (d && !d.error) hub.threadDiff = d; } }
+    }
+    Process {
+        id: threadActProc
+        property string note: ""
+        property bool selectNew: false
+        stdout: StdioCollector { id: threadActOut }
+        stderr: StdioCollector { id: threadActErr }
+        onExited: (code, status) => {
+            const d = hub.parseJson(threadActOut.text) || {};
+            if (code === 0 && !d.error) {
+                hub.statusKind = "ok";
+                hub.statusToast = d.applied ? ("Applied " + d.applied + " file" + (d.applied === 1 ? "" : "s") + " to your folder") : threadActProc.note;
+                if (threadActProc.selectNew && d.id) { hub.threadSel = d.id; hub.threadDetail = null; newPrompt.text = ""; }
+            } else {
+                hub.statusKind = "error";
+                hub.statusToast = d.error || String(threadActErr.text || "").trim().split("\n").pop() || "That didn't work.";
+            }
+            threadActProc.selectNew = false;
+            hub.threadDetail = hub.threadDetail ? Object.assign({}, hub.threadDetail, { last_seq: -1 }) : null;
+            hub.refreshThreads();
+        }
+    }
+    Process {
+        id: studioCheck
+        command: ["test", "-x", "/usr/bin/obuntu-ai-studio"]
+        running: hub.visible && hub.activeTab === "threads"
+        onExited: code => hub.studioInstalled = code === 0
     }
 
     Process {
@@ -899,6 +1084,8 @@ PanelWindow {
         color: Theme.scrim
         MouseArea { anchors.fill: parent; onClicked: hub.open = false }
     }
+    // A click on another app or monitor closes it too (Hyprland focus grab)
+    HyprlandFocusGrab { windows: [hub]; active: hub.open; onCleared: hub.open = false }
 
     Rectangle {
         id: card
@@ -996,6 +1183,7 @@ PanelWindow {
                     id: tabRep
                     model: [
                         { id: "providers", label: "Providers" },
+                        { id: "threads",   label: "Threads" },
                         { id: "search",    label: "Models" },
                         { id: "models",    label: "Local engines" },
                         { id: "routes",    label: "Who does what" },
@@ -2053,6 +2241,387 @@ PanelWindow {
                 }
             }
 
+            // ---------- Threads ----------
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: hub.activeTab === "threads"
+                spacing: 14
+
+                // Thread list, grouped by project folder
+                ColumnLayout {
+                    Layout.preferredWidth: 250
+                    Layout.maximumWidth: 250
+                    Layout.minimumWidth: 220
+                    Layout.fillWidth: false
+                    Layout.fillHeight: true
+                    spacing: 6
+                    ObButton {
+                        Layout.fillWidth: true
+                        kind: hub.threadSel === "" ? "primary" : "secondary"
+                        icon: "󰐕"; text: "New thread"
+                        onClicked: { hub.threadSel = ""; hub.threadDetail = null; newPrompt.input.forceActiveFocus(Qt.TabFocusReason); }
+                    }
+                    ObButton {
+                        Layout.fillWidth: true
+                        visible: hub.studioInstalled
+                        kind: "ghost"; icon: "󰏌"; text: "Open in Obuntu AI app"
+                        onClicked: { hub.open = false; Quickshell.execDetached(hub.threadSel ? ["obuntu-ai-studio", "--thread", hub.threadSel] : ["obuntu-ai-studio"]); }
+                    }
+                    Flickable {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        contentHeight: tList.implicitHeight
+                        boundsBehavior: Flickable.StopAtBounds
+                        ColumnLayout {
+                            id: tList
+                            width: parent.width
+                            spacing: 2
+                            Text {
+                                visible: (hub.threads || []).length === 0
+                                Layout.fillWidth: true; wrapMode: Text.Wrap
+                                text: "No threads yet. Each thread is one job for an AI in one project folder; several can run at once."
+                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                            }
+                            Repeater {
+                                model: hub.threadGroups
+                                delegate: ColumnLayout {
+                                    id: tg
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 1
+                                    Text {
+                                        Layout.topMargin: 6
+                                        text: "󰉋  " + tg.modelData.name
+                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; font.weight: Font.DemiBold
+                                        elide: Text.ElideMiddle; Layout.fillWidth: true
+                                    }
+                                    Repeater {
+                                        model: tg.modelData.items
+                                        delegate: Rectangle {
+                                            id: trow
+                                            required property var modelData
+                                            readonly property bool _hubRow: true
+                                            readonly property bool sel: hub.threadSel === modelData.id
+                                            Layout.fillWidth: true
+                                            implicitHeight: 44
+                                            radius: Theme.radius - 2
+                                            color: sel ? Theme.c.surface : (trMa.containsMouse ? Theme.alpha(Theme.c.surface, 0.5) : "transparent")
+                                            border.width: sel ? 1 : 0
+                                            border.color: Theme.c.border
+                                            activeFocusOnTab: true
+                                            Keys.onPressed: ev => hub.rowKeys(trow, ev, () => hub.selectThread(trow.modelData.id))
+                                            Accessible.role: Accessible.ListItem
+                                            Accessible.name: (trow.modelData.title || "") + ", " + hub.threadStatusText(trow.modelData)
+                                                             + (trow.modelData.needs_user ? ", needs you" : "")
+                                            Accessible.description: trow.modelData.provider_label || ""
+                                            Accessible.focusable: true
+                                            Accessible.selected: trow.sel
+                                            Accessible.onPressAction: hub.selectThread(trow.modelData.id)
+                                            FocusRing { gap: -Theme.focusWidth }
+                                            MouseArea { id: trMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.selectThread(trow.modelData.id) }
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 8; anchors.rightMargin: 8
+                                                spacing: 8
+                                                ProvBadge { pid: trow.modelData.provider || ""; Layout.alignment: Qt.AlignVCenter }
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    Layout.minimumWidth: 0
+                                                    spacing: 1
+                                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: trow.modelData.title || ""; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.Medium }
+                                                    Text {
+                                                        Layout.fillWidth: true; elide: Text.ElideRight
+                                                        text: (trow.modelData.needs_user ? "Needs you · " : "") + hub.threadStatusText(trow.modelData) + "  ·  " + hub.fmtAgo(trow.modelData.updated_at)
+                                                        color: hub.threadTone(trow.modelData); font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    width: 6; height: 6; radius: 3; Layout.alignment: Qt.AlignVCenter
+                                                    visible: trow.modelData.running || !!trow.modelData.needs_user
+                                                    color: trow.modelData.needs_user ? Theme.c.yellow : Theme.c.fg
+                                                    SequentialAnimation on opacity {
+                                                        running: trow.modelData.running && hub.visible; loops: Animation.Infinite
+                                                        NumberAnimation { to: 0.25; duration: 700 } NumberAnimation { to: 1; duration: 700 }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { Layout.fillHeight: true; implicitWidth: 1; color: Theme.c.border }
+
+                // New thread form
+                Flickable {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: hub.threadSel === ""
+                    clip: true
+                    contentHeight: newCol.implicitHeight + 8
+                    boundsBehavior: Flickable.StopAtBounds
+                    ColumnLayout {
+                        id: newCol
+                        width: parent.width - 4
+                        x: 2
+                        spacing: 10
+                        SectionTitle {
+                            Layout.topMargin: 0
+                            title: "New thread"
+                            note: "Obuntu picks the AI with room for the job and moves on when one runs low."
+                        }
+                        ObField {
+                            id: newPrompt
+                            icon: "󰚩"
+                            placeholder: "What should the AI do? e.g. fix the failing test"
+                            accessibleName: "Task for the AI"
+                            input.onAccepted: hub.startThread(newPrompt.text, newProject.text)
+                        }
+                        ObField {
+                            id: newProject
+                            icon: "󰉋"
+                            placeholder: "Project folder, e.g. ~/code/app (empty: a new folder)"
+                            accessibleName: "Project folder"
+                            input.onAccepted: hub.startThread(newPrompt.text, newProject.text)
+                        }
+                        Text { text: "Where it works"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Chip { text: "Sandbox (recommended)"; on: hub.newThreadSandbox; onClicked: hub.newThreadSandbox = true }
+                            Chip { text: "Work directly in folder"; on: !hub.newThreadSandbox; onClicked: hub.newThreadSandbox = false }
+                        }
+                        Text {
+                            Layout.fillWidth: true; wrapMode: Text.Wrap
+                            text: hub.newThreadSandbox ? "Works on a copy (a git worktree for git projects). Your folder changes only when you press Apply."
+                                                       : "Changes land in your folder as the AI works."
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Chip { text: "Can change files"; on: !hub.newThreadReadOnly; onClicked: hub.newThreadReadOnly = false }
+                            Chip { text: "Read-only (plan, review)"; on: hub.newThreadReadOnly; onClicked: hub.newThreadReadOnly = true }
+                        }
+                        Text { text: "Which AI"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Chip { text: "Auto (recommended)"; on: hub.newThreadProvider === "auto"; onClicked: hub.newThreadProvider = "auto" }
+                            Repeater {
+                                model: (hub.threadProviders || []).filter(p => p.ready)
+                                delegate: Chip {
+                                    required property var modelData
+                                    text: modelData.label + (modelData.limited ? " · limited" : (modelData.remaining_pct != null ? " · " + Math.round(modelData.remaining_pct) + "%" : ""))
+                                    on: hub.newThreadProvider === modelData.id
+                                    onClicked: hub.newThreadProvider = modelData.id
+                                }
+                            }
+                        }
+                        Chip {
+                            visible: hub.newThreadProvider !== "auto"
+                            radio: false
+                            text: (hub.newThreadPin ? "󰐃 " : "") + "Keep it on this AI (no automatic switching)"
+                            on: hub.newThreadPin
+                            onClicked: hub.newThreadPin = !hub.newThreadPin
+                        }
+                        Text {
+                            visible: (hub.threadProviders || []).length > 0 && (hub.threadProviders || []).filter(p => p.ready).length === 0
+                            Layout.fillWidth: true; wrapMode: Text.Wrap
+                            text: "No AI coding tool is ready yet. Sign in to one on the Providers tab."
+                            color: Theme.c.yellow; font.family: Theme.font; font.pixelSize: Theme.textSm
+                        }
+                        RowLayout {
+                            ObButton { kind: "primary"; icon: "󰐊"; text: "Start"; onClicked: hub.startThread(newPrompt.text, newProject.text) }
+                            Item { Layout.fillWidth: true }
+                        }
+                    }
+                }
+
+                // One thread: conversation, changes, actions, reply
+                Flickable {
+                    id: tFlick
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: hub.threadSel !== ""
+                    clip: true
+                    contentHeight: tCol.implicitHeight + 8
+                    boundsBehavior: Flickable.StopAtBounds
+                    readonly property var t: hub.threadDetail || (hub.threads || []).find(x => x.id === hub.threadSel) || ({})
+                    ColumnLayout {
+                        id: tCol
+                        width: parent.width - 4
+                        x: 2
+                        spacing: 8
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            ProvBadge { pid: tFlick.t.provider || "" }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: 1
+                                Text { Layout.fillWidth: true; elide: Text.ElideRight; text: tFlick.t.title || ""; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text + 1; font.weight: Font.DemiBold }
+                                Text {
+                                    Layout.fillWidth: true; elide: Text.ElideRight
+                                    text: [tFlick.t.provider_label, tFlick.t.model, tFlick.t.sandbox ? "sandbox" : "in folder",
+                                           tFlick.t.mode === "plan" ? "read-only" : "", tFlick.t.pinned ? "pinned" : ""].filter(x => x).join("  ·  ")
+                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                }
+                            }
+                            Tag { text: hub.threadStatusText(tFlick.t); tone: hub.threadTone(tFlick.t) }
+                        }
+                        Text {
+                            Layout.fillWidth: true; wrapMode: Text.Wrap
+                            visible: !!tFlick.t.reason && !tFlick.t.needs_user
+                            text: tFlick.t.reason || ""
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                        }
+                        Rectangle {   // "Something needs you" banner
+                            Layout.fillWidth: true
+                            visible: !!tFlick.t.needs_user
+                            implicitHeight: nyTxt.implicitHeight + 14
+                            radius: Theme.radius - 2
+                            color: Theme.alpha(Theme.c.yellow, 0.10)
+                            border.width: 1; border.color: Theme.alpha(Theme.c.yellow, 0.5)
+                            Accessible.role: Accessible.AlertMessage
+                            Accessible.name: "Needs you: " + (tFlick.t.needs_user || "")
+                            Text { id: nyTxt; anchors.fill: parent; anchors.margins: 7; wrapMode: Text.Wrap; text: "Needs you: " + (tFlick.t.needs_user || ""); color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            ObButton { visible: !!tFlick.t.running; kind: "danger"; icon: "󰓛"; text: "Stop"; implicitHeight: 28; onClicked: hub.threadAct(["stop", hub.threadSel, "--json"], "Stopped") }
+                            ObButton { implicitHeight: 28; icon: "󰑓"; text: "Switch AI"; description: "Move this thread to the next best AI, keeping its context"
+                                       onClicked: hub.threadAct(["switch", hub.threadSel, "--json"], "Switching to the next best AI") }
+                            ObButton { implicitHeight: 28; icon: "󰐃"; text: tFlick.t.pinned ? "Unpin" : "Pin"
+                                       description: tFlick.t.pinned ? "Let Obuntu move it when quota runs low" : "Keep it on the current AI and account"
+                                       enabled_: !!tFlick.t.pinned || !!tFlick.t.provider
+                                       onClicked: hub.threadAct(tFlick.t.pinned ? ["pin", hub.threadSel, "--unpin"] : ["pin", hub.threadSel, "--json"], tFlick.t.pinned ? "Unpinned" : "Pinned") }
+                            ObButton { implicitHeight: 28; icon: "󰉋"; text: "Open folder"
+                                       onClicked: Quickshell.execDetached(["xdg-open", tFlick.t.sandbox_path || tFlick.t.project || ""]) }
+                            ObButton { visible: !tFlick.t.running; kind: "ghost"; implicitHeight: 28; icon: "󰆴"; text: "Delete"
+                                       description: "Delete the thread and its sandbox (your folder is not touched)"
+                                       onClicked: { hub.threadAct(["delete", hub.threadSel, "--json"], "Thread deleted"); hub.threadSel = ""; } }
+                        }
+                        Flow {   // move to a specific AI / account
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text { text: "Move to:"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; height: 26; verticalAlignment: Text.AlignVCenter }
+                            Repeater {
+                                model: (hub.threadProviders || []).filter(p => p.ready && p.id !== tFlick.t.key)
+                                delegate: Chip {
+                                    required property var modelData
+                                    radio: false
+                                    text: modelData.label
+                                    onClicked: {
+                                        const a = ["switch", hub.threadSel, "--provider", modelData.provider, "--json"];
+                                        hub.threadAct(modelData.account ? a.concat(["--account", modelData.account]) : a, "Moving to " + modelData.label);
+                                    }
+                                }
+                            }
+                        }
+
+                        // Changes in the sandbox
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: !!hub.threadDiff && (hub.threadDiff.files || []).length > 0 && !tFlick.t.running
+                            spacing: 4
+                            SectionTitle { title: "Changes"; note: "In the sandbox. Your folder is untouched until you press Apply." }
+                            Repeater {
+                                model: hub.threadDiff ? (hub.threadDiff.files || []).slice(0, 30) : []
+                                delegate: Text {
+                                    required property var modelData
+                                    Layout.fillWidth: true; elide: Text.ElideMiddle
+                                    text: modelData.status.charAt(0).toUpperCase() + "  " + modelData.path
+                                          + (modelData.add != null ? "   +" + modelData.add + " −" + modelData.del : "")
+                                    color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: Theme.textXs + 1
+                                }
+                            }
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: Math.min(220, patchTxt.implicitHeight + 12)
+                                radius: Theme.radius - 2
+                                color: Theme.c.surface
+                                clip: true
+                                Text {
+                                    id: patchTxt
+                                    x: 6; y: 6; width: parent.width - 12
+                                    text: hub.threadDiff ? (hub.threadDiff.files || []).map(f => f.patch).join("").split("\n").slice(0, 60).join("\n") : ""
+                                    color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: Theme.textXs
+                                    wrapMode: Text.NoWrap; elide: Text.ElideRight; textFormat: Text.PlainText
+                                    Accessible.ignored: true
+                                }
+                            }
+                            RowLayout {
+                                spacing: 6
+                                ObButton { kind: "primary"; icon: "󰄬"; text: "Apply to my folder"; implicitHeight: 28; onClicked: hub.threadAct(["apply", hub.threadSel, "--json"], "Applied") }
+                                ObButton { icon: "󰜺"; text: "Discard"; implicitHeight: 28; onClicked: hub.threadAct(["discard", hub.threadSel, "--json"], "Changes discarded") }
+                                ObButton { kind: "ghost"; icon: "󰉋"; text: "Open sandbox"; implicitHeight: 28; onClicked: Quickshell.execDetached(["xdg-open", (hub.threadDiff && hub.threadDiff.path) || tFlick.t.sandbox_path || ""]) }
+                            }
+                        }
+
+                        // Conversation (tool lines are shown as live activity below)
+                        Repeater {
+                            model: (tFlick.t.events || []).filter(e => e.kind !== "tool" && !(e.kind === "status" && !/^(Working in a sandbox|pinned|unpinned)/.test(e.text))).slice(-40)
+                            delegate: ColumnLayout {
+                                id: ev
+                                required property var modelData
+                                readonly property bool turn: modelData.kind === "user" || modelData.kind === "assistant"
+                                Layout.fillWidth: true
+                                spacing: 1
+                                Text {
+                                    visible: ev.turn
+                                    text: ev.modelData.kind === "user" ? "You" : ((ev.modelData.data && ev.modelData.data.key) ? hub.providerLabelFor(ev.modelData.data.key) : "AI")
+                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                                    text: ev.turn ? ev.modelData.text : ("— " + ev.modelData.text)
+                                    color: ev.turn ? Theme.c.fg : (ev.modelData.kind === "error" ? Theme.c.red : (ev.modelData.kind === "needs_user" ? Theme.c.yellow : Theme.c.muted))
+                                    font.family: Theme.font; font.pixelSize: ev.turn ? Theme.textSm + 1 : Theme.textXs + 1
+                                    font.italic: !ev.turn
+                                }
+                            }
+                        }
+                        Rectangle {   // live activity
+                            Layout.fillWidth: true
+                            visible: !!tFlick.t.running && (tFlick.t.tail || []).length > 0
+                            implicitHeight: actTxt.implicitHeight + 12
+                            radius: Theme.radius - 2
+                            color: Theme.c.surface
+                            Text {
+                                id: actTxt
+                                x: 6; y: 6; width: parent.width - 12
+                                text: (tFlick.t.tail || []).slice(-8).join("\n")
+                                color: Theme.c.muted; font.family: Theme.mono; font.pixelSize: Theme.textXs
+                                wrapMode: Text.NoWrap; elide: Text.ElideRight; textFormat: Text.PlainText
+                            }
+                        }
+                        RowLayout {   // reply
+                            Layout.fillWidth: true
+                            spacing: 6
+                            ObField {
+                                id: replyField
+                                icon: "󰍩"
+                                placeholder: tFlick.t.running ? "Working… you can reply when it's done" : "Reply to continue this thread"
+                                accessibleName: "Reply"
+                                input.onAccepted: if (!tFlick.t.running && replyField.text.trim()) { hub.threadAct(["send", hub.threadSel, "--prompt", replyField.text, "--json"], "Sent"); replyField.text = ""; }
+                            }
+                            ObButton {
+                                kind: "primary"; icon: "󰒊"; text: "Send"; enabled_: !tFlick.t.running
+                                onClicked: if (replyField.text.trim()) { hub.threadAct(["send", hub.threadSel, "--prompt", replyField.text, "--json"], "Sent"); replyField.text = ""; }
+                            }
+                        }
+                    }
+                }
+            }
+
             // ---------- Usage & tools ----------
             Flickable {
                 Layout.fillWidth: true
@@ -2067,7 +2636,9 @@ PanelWindow {
                 x: 2
                 spacing: 12
 
-                // Quota left on each signed-in subscription. Thin monochrome bars, coloured only when low.
+                // Every paid AI on this machine: subscriptions (one row per account) and API keys.
+                // Local engines run on this machine with no quota, so they're not listed here.
+                // Thin monochrome bars, coloured only when low. Signed-out rows get a Sign in button.
                 SectionTitle {
                     visible: limitsRep.count > 0
                     Layout.topMargin: 0
@@ -2077,20 +2648,99 @@ PanelWindow {
                 }
                 Repeater {
                     id: limitsRep
-                    model: (hub.limits.providers || []).filter(p => p.available && (p.windows || []).length)
+                    model: (hub.limits.providers || []).filter(p => p.paid !== false && p.kind !== "local" && !p.unlimited
+                                                                  && (p.installed || p.api_key || p.obuntu || (p.windows || []).length))
                     delegate: ColumnLayout {
                         id: lim
                         required property var modelData
+                        readonly property var acct: modelData.account || null
+                        readonly property bool signedOut: modelData.signed_in === false
+                        readonly property bool canSignIn: !!(modelData.signin_tool || (acct && !acct.default))
                         Layout.fillWidth: true
                         spacing: 4
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text {
+                                visible: hub.usageRenaming === "" || !lim.acct || hub.usageRenaming !== lim.acct.id
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: lim.modelData.short
+                                      + (lim.signedOut ? "" : lim.modelData.plan_label && lim.modelData.short.indexOf(lim.modelData.plan_label) < 0
+                                         ? "  ·  " + lim.modelData.plan_label
+                                         : (!lim.modelData.plan_label && lim.modelData.plan ? "  ·  " + lim.modelData.plan : ""))
+                                      + (lim.modelData.rate_limited ? "  ·  rate-limited" : "")
+                                      + (lim.modelData.api_key ? "  ·  API key" : "")
+                                color: lim.modelData.rate_limited ? Theme.c.red : (lim.signedOut ? Theme.c.muted : Theme.c.fg)
+                                font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold
+                            }
+                            ObField {
+                                id: renameField
+                                visible: !!lim.acct && hub.usageRenaming === lim.acct.id
+                                Layout.fillWidth: true
+                                implicitHeight: 26
+                                fontSize: Theme.textSm
+                                placeholder: "Account name (e.g. Work, Personal)"
+                                onVisibleChanged: if (visible) { text = lim.acct.label === "Default" ? "" : (lim.acct.label || ""); input.forceActiveFocus(); }
+                                Keys.onEscapePressed: hub.usageRenaming = ""
+                                Connections {
+                                    target: renameField.input
+                                    function onAccepted() { hub.usageAccount(["rename", lim.acct.id, renameField.text]); hub.usageRenaming = ""; }
+                                }
+                            }
+                            ObButton {
+                                visible: lim.signedOut && lim.canSignIn
+                                kind: "primary"; text: hub.usageSigninPid === lim.modelData.id ? "Signing in…" : "Sign in"
+                                implicitHeight: 24
+                                accessibleName: "Sign in to " + lim.modelData.short
+                                onClicked: hub.usageSignIn(lim.modelData, false)
+                            }
+                            ObButton {
+                                visible: !!lim.acct && lim.acct.default && !lim.signedOut
+                                kind: "ghost"; icon: "+"; text: "Add account"
+                                implicitHeight: 24
+                                accessibleName: "Add another " + lim.modelData.short + " account"
+                                description: "Signs in to another subscription in its own profile"
+                                onClicked: hub.usageSignIn(lim.modelData, true)
+                            }
+                            ObButton {
+                                visible: !!lim.acct && (!lim.signedOut || !lim.acct.default) && hub.usageRenaming !== lim.acct.id
+                                kind: "ghost"; text: "Rename"
+                                implicitHeight: 24
+                                accessibleName: "Rename " + lim.modelData.short
+                                onClicked: hub.usageRenaming = lim.acct.id
+                            }
+                            ObButton {
+                                visible: !!lim.acct && hub.usageRenaming === lim.acct.id
+                                kind: "ghost"; text: "Save"
+                                implicitHeight: 24
+                                onClicked: { hub.usageAccount(["rename", lim.acct.id, renameField.text]); hub.usageRenaming = ""; }
+                            }
+                            ObButton {
+                                visible: !!lim.acct && !lim.acct.default
+                                kind: hub.usageRemoving === (lim.acct ? lim.acct.id : "") ? "danger" : "ghost"
+                                text: hub.usageRemoving === (lim.acct ? lim.acct.id : "") ? "Remove? Click again" : "Remove"
+                                implicitHeight: 24
+                                accessibleName: "Remove " + lim.modelData.short
+                                description: "Deletes only Obuntu's profile for this account (its sign-in and history)"
+                                onClicked: {
+                                    if (hub.usageRemoving === lim.acct.id) {
+                                        hub.usageRemoving = "";
+                                        hub.usageAccount(["remove", lim.acct.id, "--yes"]);
+                                    } else {
+                                        hub.usageRemoving = lim.acct.id;
+                                        usageRemoveReset.restart();
+                                    }
+                                }
+                            }
+                        }
                         Text {
-                            text: lim.modelData.short + (lim.modelData.plan ? "  ·  " + lim.modelData.plan : "")
-                                  + (lim.modelData.rate_limited ? "  ·  rate-limited" : "")
-                            color: lim.modelData.rate_limited ? Theme.c.red : Theme.c.fg
-                            font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold
+                            visible: lim.signedOut
+                            text: "Not signed in" + (lim.canSignIn ? ": sign in to see its limits" : "")
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
                         }
                         Repeater {
-                            model: lim.modelData.windows
+                            model: lim.modelData.windows || []
                             delegate: RowLayout {
                                 id: win
                                 required property var modelData
@@ -2119,8 +2769,15 @@ PanelWindow {
                                 }
                             }
                         }
-                        Repeater {   // notes: staleness, plan source, estimates
-                            model: (lim.modelData.notes || []).slice(0, 2)
+                        Text {   // token counts from the CLI's own logs (or Obuntu's), when there are any
+                            readonly property var today: (lim.modelData.tokens || {}).today || {}
+                            visible: !lim.signedOut && (today.total || 0) > 0
+                            text: "Today: " + (today.total >= 1000 ? (today.total / 1000).toFixed(today.total >= 100000 ? 0 : 1) + "k" : today.total)
+                                  + " tokens" + (today.requests ? " · " + today.requests + " requests" : "")
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
+                        }
+                        Repeater {   // notes: staleness, plan source, "no live quota from …"
+                            model: lim.signedOut ? [] : (lim.modelData.notes || []).filter(n => !/^plan /.test(n)).slice(0, 2)
                             delegate: Text {
                                 required property var modelData
                                 text: modelData; color: Theme.c.muted; wrapMode: Text.Wrap

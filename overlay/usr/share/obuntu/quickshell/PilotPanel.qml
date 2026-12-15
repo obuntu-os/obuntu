@@ -91,6 +91,7 @@ PanelWindow {
         const s = pp.focusedScreen();
         if (s) pp.screen = s;
         pp.open = true;
+        pp.grabArmed = !pp.running;
         pp.toast = "";
         pp.viewTaskId = "";
         pp.refreshBackends();
@@ -99,6 +100,12 @@ PanelWindow {
         goalField.input.forceActiveFocus();
     }
     function hide() { pp.open = false; }
+    // Clicking another app or monitor hides the panel (only hides: tasks keep running).
+    // Off while a task runs (Pilot's own clicks must not hide it) and not re-armed when the
+    // task ends, so the panel never pulls keyboard focus out of an app by itself.
+    property bool grabArmed: false
+    onRunningChanged: if (running) pp.grabArmed = false
+    HyprlandFocusGrab { windows: [pp]; active: pp.open && pp.grabArmed && !pp.running; onCleared: pp.hide() }
     function toggle() { if (pp.open) pp.hide(); else pp.show(); }
 
     function refreshBackends() {

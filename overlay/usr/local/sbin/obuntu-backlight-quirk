@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Pick the right brightness control for the built-in screen (Intel eDP panels).
+
+Some panels (e.g. Dell Precision 7680) ignore the PWM backlight signal that the
+kernel uses by default: /sys/class/backlight/intel_backlight changes, the screen
+does not. Their eDP DPCD says brightness can be set over the AUX channel and the
+panel is not in PWM-pin mode. For those, i915.enable_dpcd_backlight=1 makes the
+normal brightness keys and slider work.
+
+  obuntu-backlight-quirk check    report what was found (read-only)
+  obuntu-backlight-quirk apply    write /etc/default/grub.d/60-obuntu-backlight.cfg + update-grub
+  obuntu-backlight-quirk remove   undo
+Takes effect after a restart.
+"""
+import glob
+import os
+import subprocess
+import sys
+
+CFG = "/etc/default/grub.d/60-obuntu-backlight.cfg"
+PARAM = "i915.enable_dpcd_backlight=1"
+
+
+def edp_aux() -> str | None:
+    for conn in sorted(glob.glob("/sys/class/drm/card*-eDP-*")):
+        try:
+            if open(os.path.join(conn, "status")).read().strip() != "connected":
+                continue
+        except OSError:
+            continue
+        pci = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(conn))))
+        drv = os.path.realpath(os.path.join(pci, "driver"))
+        if not drv.endswith("/i915") and not drv.endswith("/xe"):
+            continue
+        for aux in glob.glob(os.path.join(conn, "drm_dp_aux*")):
+            return "/dev/" + os.path.basename(aux)
+    return None
+
+
+def needs_dpcd() -> tuple[bool, str]:
+    aux = edp_aux()
+    if not aux:
+        return False, "no Intel built-in (eDP) panel found"
+    try:
+        fd = os.open(aux, os.O_RDONLY)
+        try:
+            cap1, adj = os.pread(fd, 2, 0x701)
+            mode = os.pread(fd, 1, 0x721)[0]
+        finally:
+            os.close(fd)
+    except OSError as e:
+        return False, f"couldn't read the panel's capabilities ({e.strerror})"
+    aux_set = bool(adj & 0x02)            # BRIGHTNESS_AUX_SET_CAPABLE
+    pwm_pin = bool(adj & 0x01)            # BRIGHTNESS_PWM_PIN_CAPABLE
+    bl_mode = mode & 0x03                 # 00 = PWM pin, 01 preset, 10 DPCD, 11 product specific
+    if aux_set and bl_mode != 0:
+        return True, (f"panel takes brightness over AUX (mode {bl_mode:02b}, PWM pin "
+                      f"{'capable' if pwm_pin else 'not capable'}): the PWM backlight has no effect")
+    return False, f"PWM backlight is in use (mode {bl_mode:02b}); nothing to change"
+
+
+def current_param() -> str:
+    try:
+        return open("/sys/module/i915/parameters/enable_dpcd_backlight").read().strip()
+    except OSError:
+        return "?"
+
+
+def main() -> int:
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "check"
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    need, why = needs_dpcd()
+    if cmd == "check":
+        print(("needs " + PARAM if need else "ok") + ": " + why)
+        print("configured: " + ("yes" if os.path.exists(CFG) else "no") + f"; running value: {current_param()}")
+        return 0
+    if os.geteuid() != 0:
+        print("run as root (pkexec obuntu-backlight-quirk " + cmd + ")", file=sys.stderr)
+        return 1
+    if cmd == "apply":
+        if not need:
+            print("nothing to do: " + why)
+            return 0
+        os.makedirs(os.path.dirname(CFG), exist_ok=True)
+        with open(CFG + ".tmp", "w") as f:
+            f.write("# Obuntu: this panel ignores the PWM backlight; set brightness over eDP AUX.\n"
+                    "# Written by obuntu-backlight-quirk (remove with: obuntu-backlight-quirk remove)\n"
+                    f'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT {PARAM}"\n')
+        os.chmod(CFG + ".tmp", 0o644)
+        os.replace(CFG + ".tmp", CFG)
+    elif cmd == "remove":
+        if not os.path.exists(CFG):
+            return 0
+        os.remove(CFG)
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    if subprocess.call(["update-grub"], stdout=subprocess.DEVNULL) != 0:
+        print("update-grub failed", file=sys.stderr)
+        return 1
+    print(("enabled" if cmd == "apply" else "removed") + "; restart to apply. " + why)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

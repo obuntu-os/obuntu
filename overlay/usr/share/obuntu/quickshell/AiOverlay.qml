@@ -1,6 +1,7 @@
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
+import Quickshell.Hyprland
 import QtQuick
 import QtQuick.Layouts
 
@@ -296,6 +297,8 @@ PanelWindow {
         anchors.fill: parent
         onClicked: aiOverlay.open = false
     }
+    // A click on another app or monitor closes it too (Hyprland focus grab)
+    HyprlandFocusGrab { windows: [aiOverlay]; active: aiOverlay.open; onCleared: aiOverlay.open = false }
 
     Rectangle {
         id: card

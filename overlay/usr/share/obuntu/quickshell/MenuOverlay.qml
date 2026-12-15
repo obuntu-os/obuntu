@@ -1,6 +1,7 @@
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
+import Quickshell.Hyprland
 import QtQuick
 import QtQuick.Layouts
 
@@ -419,6 +420,8 @@ PanelWindow {
 
     // ---------- UI ----------
     MouseArea { anchors.fill: parent; onClicked: overlay.open = false }
+    // A click on another app or monitor closes it too (Hyprland focus grab)
+    HyprlandFocusGrab { windows: [overlay]; active: overlay.open; onCleared: overlay.open = false }
     Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.35) }
 
     Rectangle {

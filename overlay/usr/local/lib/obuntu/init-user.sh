@@ -27,6 +27,15 @@ if [[ ! -f "${CFG}/hypr/user.conf" ]]; then
 EOF
 fi
 
+# Keyboard shortcuts changed in Super+K (hyprland.conf sources it, so it must exist)
+if [[ ! -f "${CFG}/hypr/obuntu-keys.conf" ]]; then
+  cat > "${CFG}/hypr/obuntu-keys.conf" <<'EOF'
+# Obuntu keyboard shortcuts you changed (Super+K > Change shortcut).
+# Written by obuntu-hotkeys: edits here are replaced. Put hand-written binds in user.conf,
+# which is read after this file and wins.
+EOF
+fi
+
 # Sync system keyboard layout (/etc/default/keyboard) into Hyprland so UK/US/ISO/ANSI baremetal keyboards work cleanly
 if [[ ! -f "${CFG}/hypr/keyboard.conf" ]] || grep -q '^# auto-synced from /etc/default/keyboard' "${CFG}/hypr/keyboard.conf" 2>/dev/null; then
   k_lay="gb"; k_var=""; k_opt=""

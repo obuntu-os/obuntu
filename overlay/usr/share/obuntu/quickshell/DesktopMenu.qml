@@ -1,6 +1,7 @@
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
+import Quickshell.Hyprland
 import QtQuick
 import QtQuick.Layouts
 
@@ -133,6 +134,9 @@ PanelWindow {
             if (!visible) desk.kbOpen = false;
         }
         Timer { id: kbFocusTimer; interval: 30; onTriggered: desk.focusItem("first", null) }
+        // Mouse-opened menu: a click on an app window or another monitor closes it too
+        // (keyboard-opened ones already have the popup grab above)
+        HyprlandFocusGrab { windows: [menu, desk]; active: menu.visible && !desk.kbOpen; onCleared: menu.visible = false }
 
         Rectangle {
             anchors.fill: parent

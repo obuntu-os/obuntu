@@ -272,6 +272,10 @@ def quick_action(payload: str) -> dict | None:
         if mu:
             u = _url(mu.group(1))
             return q(["obuntu-computer", "open-url", u], f"Opening {u}")
+    m = re.match(r"^(?:start|begin|create|open|make|new) (?:an? |new )*(?:ai |coding |code )?thread(?: to| for| that| about|:)? (.+)$", low)
+    if m and m.group(1).strip():
+        goal = m.group(1).strip()        # Obuntu AI threads: routed, runs in the background
+        return q(["obuntu-ai", "threads", "new", "--prompt", goal, "--open", "--json"], "Starting an AI thread")
     m = re.match(r"^(?:close|quit|exit) (.+)$", low)
     if m:
         target = _clean_target(m.group(1))

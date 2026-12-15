@@ -27,6 +27,7 @@ Scope {
     function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : n; }
     function toggle(name, scr, x) {
         name = norm(name);
+        if (grabShut.running && grabShut.section === name && grabShut.screen === scr) return;   // that click already closed it
         if (section === name && targetScreen === scr) { close(); return; }
         targetScreen = scr || Quickshell.screens[0];
         anchorX = (x === undefined || x === null) ? -1 : x;
@@ -51,7 +52,7 @@ Scope {
         wifiPassFor = "";
         netStatus = "";
         if (section === "network") { radioProc.running = true; savedProc.running = true; wifiProc.running = true; }
-        if (section === "power") brightProc.running = true;
+        if (section === "power") { brightProc.running = true; kbdProc.running = true; }
         if (section === "perf") { perfConfirm = ""; perfProc.running = true; }
         if (section === "calendar") calOffset = 0;
         if (section === "titlebars") tbProc.running = true;
@@ -526,6 +527,22 @@ Scope {
             onStreamFinished: {
                 const f = this.text.trim().split(",");
                 qp.brightness = f.length >= 4 ? (parseInt(f[3]) || 0) / 100 : -1;
+            }
+        }
+    }
+
+    // ---------- keyboard backlight (shown only when the laptop has one) ----------
+    property real kbdLevel: -1          // 0..1, -1 = no keyboard backlight
+    property int kbdMax: 0
+    Process {
+        id: kbdProc
+        command: ["brightnessctl", "-m", "-d", "*kbd_backlight*"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const f = this.text.trim().split("\n")[0].split(",");
+                const mx = f.length >= 5 ? parseInt(f[4]) || 0 : 0;
+                qp.kbdMax = mx;
+                qp.kbdLevel = mx > 0 ? (parseInt(f[2]) || 0) / mx : -1;
             }
         }
     }
@@ -1216,6 +1233,7 @@ Scope {
     // ---------- windows ----------
     // Transparent click-catcher: clicking anywhere else closes the panel
     PanelWindow {
+        id: qpBackdrop
         visible: qp.section !== ""
         screen: qp.targetScreen
         color: "transparent"
@@ -1225,6 +1243,14 @@ Scope {
         WlrLayershell.namespace: "obuntu-panel-backdrop"
         MouseArea { anchors.fill: parent; onClicked: qp.close() }
     }
+    // A click on any other window or monitor (apps, dock, another screen) closes it too.
+    // grabShut stops the bar icon whose press ended the grab from reopening the panel.
+    HyprlandFocusGrab {
+        windows: [qpBackdrop, win]
+        active: qp.section !== ""
+        onCleared: { grabShut.section = qp.section; grabShut.screen = qp.targetScreen; grabShut.restart(); qp.close(); }
+    }
+    Timer { id: grabShut; interval: 400; property string section: ""; property var screen: null }
 
     PanelWindow {
         id: win
@@ -1562,6 +1588,29 @@ Scope {
                         }
                         Text {
                             text: Math.round(qp.brightness * 100) + "%"
+                            color: qp.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 11
+                            Layout.preferredWidth: 34
+                            horizontalAlignment: Text.AlignRight
+                        }
+                    }
+
+                    Label { visible: qp.kbdLevel >= 0; text: "Keyboard backlight" }
+                    RowLayout {
+                        visible: qp.kbdLevel >= 0
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Text { text: "󰌌"; color: qp.theme.fg; font.family: "JetBrains Mono"; font.pixelSize: 16 }
+                        Slider {
+                            label: "Keyboard backlight"
+                            value: qp.kbdLevel
+                            onMoved: v => {
+                                const lvl = Math.round(v * qp.kbdMax);
+                                qp.kbdLevel = qp.kbdMax > 0 ? lvl / qp.kbdMax : 0;
+                                Quickshell.execDetached(["brightnessctl", "-q", "-d", "*kbd_backlight*", "set", String(lvl)]);
+                            }
+                        }
+                        Text {
+                            text: qp.kbdLevel <= 0 ? "Off" : Math.round(qp.kbdLevel * qp.kbdMax) + "/" + qp.kbdMax
                             color: qp.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 11
                             Layout.preferredWidth: 34
                             horizontalAlignment: Text.AlignRight

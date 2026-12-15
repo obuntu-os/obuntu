@@ -105,6 +105,12 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-ai-accounts",
         "usr/local/lib/obuntu/ai_usage_tests.py",
         "usr/local/lib/obuntu/ai_orchestrator.py",
+        "usr/local/lib/obuntu/ai_tasks.py",
+        "usr/local/lib/obuntu/ai_tasks_store.py",
+        "usr/local/lib/obuntu/ai_tasks_route.py",
+        "usr/local/lib/obuntu/ai_tasks_runner.py",
+        "usr/local/lib/obuntu/ai_tasks_sandbox.py",
+        "usr/local/lib/obuntu/ai_tasks_tests.py",
         "usr/local/bin/obuntu-voice-models",
         "usr/local/lib/obuntu/voice_models.py",
         "usr/local/bin/obuntu-voice",
@@ -357,6 +363,10 @@ if [ "$1" = "configure" ]; then
   # Zen installed by an older obuntu-zen: bring its policies (GPU video) up to date
   if [ -x /usr/local/bin/obuntu-zen ] && [ -x /opt/zen/zen ]; then
     /usr/local/bin/obuntu-zen policies >/dev/null 2>&1 || true
+  fi
+  # Built-in panels that ignore the PWM backlight: use eDP AUX brightness (next boot)
+  if [ -x /usr/local/sbin/obuntu-backlight-quirk ]; then
+    /usr/local/sbin/obuntu-backlight-quirk apply >/dev/null 2>&1 || true
   fi
 fi
 exit 0

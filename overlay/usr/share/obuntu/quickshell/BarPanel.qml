@@ -1,6 +1,7 @@
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
+import Quickshell.Hyprland
 import QtQuick
 import QtQuick.Layouts
 
@@ -16,6 +17,7 @@ Scope {
     property var cfg: ({})
 
     function toggle(scr) {
+        if (grabShut.running && (!scr || grabShut.screen === scr)) return;   // that click already closed it
         if (open && (!scr || targetScreen === scr)) { open = false; return; }
         targetScreen = scr || Quickshell.screens[0];
         open = true;
@@ -129,6 +131,7 @@ Scope {
 
     // Click anywhere else to close
     PanelWindow {
+        id: bpBackdrop
         visible: bp.open
         screen: bp.targetScreen
         color: "transparent"
@@ -138,8 +141,17 @@ Scope {
         WlrLayershell.namespace: "obuntu-panel-backdrop"
         MouseArea { anchors.fill: parent; onClicked: bp.open = false }
     }
+    // ...including other apps, the dock and other monitors (Hyprland focus grab).
+    // grabShut stops the bar click whose press ended the grab from reopening it.
+    HyprlandFocusGrab {
+        windows: [bpBackdrop, bpWin]
+        active: bp.open
+        onCleared: { grabShut.screen = bp.targetScreen; grabShut.restart(); bp.open = false; }
+    }
+    Timer { id: grabShut; interval: 400; property var screen: null }
 
     PanelWindow {
+        id: bpWin
         visible: bp.open
         screen: bp.targetScreen
         color: "transparent"

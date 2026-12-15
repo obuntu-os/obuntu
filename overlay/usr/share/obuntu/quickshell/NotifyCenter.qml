@@ -1,6 +1,7 @@
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
+import Quickshell.Hyprland
 import QtQuick
 import QtQuick.Layouts
 
@@ -16,6 +17,7 @@ Scope {
     property bool dnd: false
 
     function toggle(scr, x) {
+        if (grabShut.running && (!scr || grabShut.screen === scr)) return;   // that click already closed it
         if (open && (!scr || targetScreen === scr)) { open = false; return; }
         targetScreen = scr || Quickshell.screens[0];
         anchorX = (x === undefined || x === null) ? -1 : x;
@@ -54,6 +56,7 @@ Scope {
             onTriggered: { if (nc.open) nc.refresh(); else if (!dndProc.running) dndProc.running = true; } }
 
     PanelWindow {
+        id: ncBackdrop
         visible: nc.open
         screen: nc.targetScreen
         color: "transparent"
@@ -63,6 +66,14 @@ Scope {
         WlrLayershell.namespace: "obuntu-panel-backdrop"
         MouseArea { anchors.fill: parent; onClicked: nc.open = false }
     }
+    // A click on other apps, the dock or another monitor closes it too (Hyprland focus grab).
+    // grabShut stops the bell click whose press ended the grab from reopening it.
+    HyprlandFocusGrab {
+        windows: [ncBackdrop, win]
+        active: nc.open
+        onCleared: { grabShut.screen = nc.targetScreen; grabShut.restart(); nc.open = false; }
+    }
+    Timer { id: grabShut; interval: 400; property var screen: null }
 
     PanelWindow {
         id: win

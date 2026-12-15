@@ -968,6 +968,13 @@
       "status": "experimental"
     },
     {
+      "id": "ai-parallel-tasks",
+      "name": "AI threads (several coding AIs at once)",
+      "description": "AI Hub → Threads (Super+Ctrl+Shift+X, the AI Hub menu, or say “start a thread to …”): run several AI coding CLIs at once (Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, local models through Ollama), each thread a conversation about one project folder. Obuntu routes every run across your providers and accounts by job type, plan size and quota left (big jobs to the bigger plan, light ones to the smaller), keeps a reserve, limits runs per account, and when one hits its limit moves to another account of the same provider first, then another provider, carrying the conversation (Claude Code resumes its own session; other moves get a handoff summary and the recent turns). Threads work in a sandbox by default (a git worktree, or a private copy) and change your folder only when you press Apply; you can also pin a thread, switch its AI or model, stop it, or reply to continue it. “Something needs you” notifications when a thread is ready to review or stuck. Never opens a terminal. Tested with stub CLIs only: no real AI account has run a thread yet. obuntu-ai threads …",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
       "id": "ai-orchestrator",
       "name": "Quota-aware model routing",
       "description": "Picks the best signed-in model for each job using your routes, capability and remaining quota; avoids rate-limited or nearly used-up providers, prefers local when cloud quota is low, switches once on a rate-limit error, and keeps a session record per task (obuntu-ai-usage route --explain, sessions).",
@@ -1206,6 +1213,34 @@
       "name": "Ladybird as a browser choice",
       "description": "Ladybird can be picked as the browser at install or later in Apps & Browser (from the Ladybird project's own signed repo); the pick becomes the system and Obuntu default.",
       "area": "Apps",
+      "status": "experimental"
+    },
+    {
+      "id": "osd-native",
+      "name": "Volume and brightness bar",
+      "description": "A small on-screen bar for volume, mic, screen and keyboard brightness that never takes focus and lets clicks through, so keys can be pressed repeatedly.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "kbd-backlight",
+      "name": "Keyboard backlight control",
+      "description": "Keyboard backlight keys plus a slider in Battery & power, shown only on laptops that have one.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "backlight-quirk",
+      "name": "Brightness on panels that ignore the default signal",
+      "description": "At install Obuntu checks the built-in screen; panels that only take brightness over the eDP AUX channel get i915.enable_dpcd_backlight=1 (after a restart).",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "close-on-outside-click",
+      "name": "Pop-ups close when you click away",
+      "description": "Panels, menus, the AI Hub and forms close on a click anywhere else, including app windows; forms with unsaved changes stay open; the computer-use panel only hides.",
+      "area": "Desktop",
       "status": "experimental"
     }
   ]

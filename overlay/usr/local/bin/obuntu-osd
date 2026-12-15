@@ -15,6 +15,15 @@ RUNTIME="${XDG_RUNTIME_DIR:-/tmp}/obuntu"
 osd_notify() {
   # osd_notify <tag> <title> <body> [percent]
   local tag="$1" title="$2" body="$3" pct="${4:-}"
+  # Prefer the shell's own OSD: click-through, never takes focus, so repeated key
+  # presses don't fight with pop-ups. Fall back to a notification without the shell.
+  local cfg=/usr/share/obuntu/quickshell/shell.qml kind="$tag"
+  [[ "$tag" == volume && "$body" == *[Mm]uted* ]] && kind=mute
+  [[ "$tag" == mic && "$body" == *[Mm]uted* ]] && kind=micmute
+  if command -v qs >/dev/null 2>&1 && pgrep -u "$(id -u)" -f "quickshell.*shell.qml|qs .*shell.qml" >/dev/null 2>&1; then
+    local p=-1; [[ "$pct" =~ ^[0-9]+$ ]] && p="$pct"
+    timeout 2 qs -p "$cfg" ipc call osd pop "$kind" "$p" "$body" >/dev/null 2>&1 && return 0
+  fi
   command -v notify-send >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] || return 0
   local hints=(-h "string:x-canonical-private-synchronous:obuntu-osd-${tag}")
   [[ "$pct" =~ ^[0-9]+$ ]] && hints+=(-h "int:value:${pct}")

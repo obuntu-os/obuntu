@@ -33,6 +33,8 @@ Subcommands:
   obuntu-ai set-model <model>
   obuntu-ai status [--json]
   obuntu-ai panel
+  obuntu-ai threads [list|show|new|send|switch|pin|stop|apply|discard|delete|diff|watch|providers|open]
+  obuntu-ai accounts [--json]
 """
 import argparse
 import base64
@@ -1529,6 +1531,12 @@ def cmd_panel(cfg: dict, force_tui: bool = False):
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("threads", "tasks", "accounts"):
+        # Obuntu AI threads (ai_tasks.py; contract in docs/AI-THREADS-API.md)
+        import ai_tasks  # noqa: E402
+        if sys.argv[1] == "accounts":
+            sys.exit(ai_tasks.accounts_main(sys.argv[2:]))
+        sys.exit(ai_tasks.main(sys.argv[2:]))
     p = argparse.ArgumentParser(description="Obuntu Universal AI Engine, Providers & Routing Hub")
     sub = p.add_subparsers(dest="cmd")
 
@@ -1621,6 +1629,8 @@ def main():
 
     p_st = sub.add_parser("status", help="Show AI status and telemetry")
     p_st.add_argument("--json", action="store_true")
+    sub.add_parser("threads", help="Obuntu AI threads: several AI coding threads at once, routed and sandboxed (obuntu-ai threads --help)")
+    sub.add_parser("accounts", help="AI accounts per provider (--json)")
     p_pan = sub.add_parser("panel", help="Interactive AI Hub (Quickshell visual dashboard or terminal fallback)")
     p_pan.add_argument("--tui", action="store_true", help="Open terminal AI Hub instead of Quickshell overlay")
 
