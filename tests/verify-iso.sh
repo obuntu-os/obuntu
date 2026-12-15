@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify a slim <2 GiB zero-GNOME bootable Obuntu Ubuntu 26.04.1 LTS ISO (amd64 or arm64)
+# Verify a zero-GNOME, fully-offline-installable bootable Obuntu Ubuntu 26.04.1 LTS ISO (amd64 or arm64)
 set -euo pipefail
 
 ARCH="${1:-amd64}"
@@ -11,9 +11,11 @@ echo "[iso-test:${ARCH}] Verifying SHA256 checksum..."
 (cd "${DIST_DIR}" && sha256sum -c "obuntu-26.04.1-${ARCH}.iso.sha256")
 
 BYTES="$(stat -c%s "${ISO}")"
-echo "[iso-test:${ARCH}] ISO size: ${BYTES} bytes (GitHub single-file cap: 2147483648 bytes)"
-if [[ "${BYTES}" -ge 2147483648 ]]; then
-  echo "[FAIL] ISO exceeds 2 GiB single-file GitHub Releases cap!" >&2
+# ISOs are hosted on R2 (assets.obuntu.dev), so GitHub's 2 GiB asset cap no longer applies.
+# Stay under 4 GiB so the ISO still fits FAT32-formatted USB sticks (Ventoy etc.).
+echo "[iso-test:${ARCH}] ISO size: ${BYTES} bytes (FAT32 single-file cap: 4294967295 bytes)"
+if [[ "${BYTES}" -ge 4294967295 ]]; then
+  echo "[FAIL] ISO exceeds the 4 GiB FAT32 single-file limit!" >&2
   exit 1
 fi
 
@@ -39,7 +41,8 @@ docker run --rm -e "ARCH=${ARCH}" -v "${DIST_DIR}:/dist:ro" ubuntu:26.04 bash -l
     "/obuntu-installer/bin/gum-${ARCH}" \
     /obuntu-overlay/usr/local/bin/obuntu-menu \
     /obuntu-repo/dists/resolute/InRelease \
-    /obuntu-repo/obuntu-archive-keyring.gpg; do
+    /obuntu-repo/obuntu-archive-keyring.gpg \
+    /obuntu-offline/dists/resolute/InRelease; do
     xorriso -indev "/dist/obuntu-26.04.1-${ARCH}.iso" -ls "$p" >/dev/null 2>&1 \
       && echo "  [PASS] $p" \
       || { echo "  [FAIL] Missing $p" >&2; exit 1; }
@@ -47,5 +50,9 @@ docker run --rm -e "ARCH=${ARCH}" -v "${DIST_DIR}:/dist:ro" ubuntu:26.04 bash -l
 
   echo "--- Embedded Signed APT Repo (quickshell + waypilot-core) ---"
   xorriso -indev "/dist/obuntu-26.04.1-${ARCH}.iso" -ls /obuntu-repo/pool/main/ 2>/dev/null
+  echo "--- Offline install pool (official Ubuntu debs) ---"
+  n=$(xorriso -indev "/dist/obuntu-26.04.1-${ARCH}.iso" -ls /obuntu-offline/pool/main/ 2>/dev/null | grep -c "\.deb" || true)
+  echo "  ${n} debs"
+  [[ "${n}" -gt 100 ]] || { echo "  [FAIL] Offline pool looks empty" >&2; exit 1; }
   echo "=== SLIM SINGLE-FILE ZERO-GNOME ISO (${ARCH}) VERIFICATION PASSED ==="
 '
