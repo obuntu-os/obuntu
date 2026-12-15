@@ -4,12 +4,12 @@ import Quickshell.Io
 import QtQuick
 import QtQuick.Layouts
 
-// Native Obuntu Command Palette Overlay (Go... / <- Setup... / <- Install...)
-// Inline prefixes (0 MB extra daemon RAM):
-//   ? <question>   -> Instant Local AI (AiOverlay)
-//   ! <task>       -> Safe AI Shell Command (AiOverlay)
-//   = <expr>       -> Instant Calculator (Enter copies result)
-//   / <name>       -> Quick File Search in $HOME (Enter opens file)
+// Obuntu launcher & command menu (Super+Space, Super+Alt+Space for apps).
+// One search box at the top searches everything at once: installed apps,
+// every setting/action in every submenu, maths, files and the AI. Inside a
+// submenu the search filters that submenu first, then shows matches elsewhere.
+// Prefixes still work:  ? ask AI   ! AI shell command   @ computer pilot
+//                       = calculator   / files in ~
 PanelWindow {
     id: overlay
     required property var theme
@@ -21,25 +21,44 @@ PanelWindow {
     property int selectedIndex: 0
     property var menuData: ({})
     property var fileResults: []
+    property var recent: ({})          // desktop entry id -> { n: launches, t: last launch ms }
+    property var lastTriggerTs: null
 
-    readonly property string trimmedQuery: overlay.query.trim()
-    readonly property bool aiPrefixActive: trimmedQuery.startsWith("?") || trimmedQuery.startsWith("!") || trimmedQuery.startsWith("@")
-    readonly property bool calcPrefixActive: trimmedQuery.startsWith("=")
+    readonly property string trimmedQuery: query.trim()
+    readonly property bool aiPrefixActive: /^[?!@]/.test(trimmedQuery)
     readonly property bool filePrefixActive: trimmedQuery.startsWith("/")
+    readonly property var results: buildResults()
 
     visible: open
-    anchors {
-        top: true
-        bottom: true
-        left: true
-        right: true
-    }
+    anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
     WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.namespace: "obuntu-launcher"
+    WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
+    function show(menuId) {
+        currentMenuId = (menuId === "apps" || menuData[menuId]) ? menuId : "root";
+        query = "";
+        fileResults = [];
+        selectedIndex = 0;
+        open = true;
+        searchInput.forceActiveFocus();
+    }
+
+    // qs ipc call launcher open <menu-id|apps|root>
+    // qs ipc call launcher search "<text>"     open with the search box filled in
+    IpcHandler {
+        target: "launcher"
+        function open(menu: string): void { overlay.show(menu || "root"); }
+        function search(text: string): void { overlay.show("root"); overlay.query = text; }
+        function close(): void { overlay.open = false; }
+        // For tests and scripts: the visible rows as "kind|label|sub" lines
+        function rows(): string { return overlay.results.map(r => r.kind + "|" + (r.label || "") + "|" + (r.sub || "")).join("\n"); }
+    }
+
+    // ---------- data ----------
     FileView {
-        id: menuJsonFile
         path: "/usr/share/obuntu/menu/obuntu-menu.json"
         watchChanges: true
         onFileChanged: reload()
@@ -51,334 +70,483 @@ PanelWindow {
         }
     }
 
+    // obuntu-menu writes {"menu": "<id>"} here to open/toggle us
     FileView {
-        id: triggerFile
         path: "/tmp/obuntu-qs-menu.trigger"
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
             try {
                 const msg = JSON.parse(text());
-                if (msg && msg.menu) {
-                    if (overlay.open && overlay.currentMenuId === msg.menu) {
-                        overlay.open = false;
-                    } else {
-                        overlay.currentMenuId = overlay.menuData[msg.menu] ? msg.menu : "root";
-                        overlay.query = "";
-                        overlay.fileResults = [];
-                        overlay.selectedIndex = 0;
-                        overlay.open = true;
-                        searchInput.forceActiveFocus();
-                    }
-                }
+                if (!msg || !msg.menu) return;
+                // A write can fire twice; act once per request
+                if (msg.ts !== undefined && msg.ts === overlay.lastTriggerTs) return;
+                overlay.lastTriggerTs = msg.ts;
+                if (overlay.open && overlay.currentMenuId === msg.menu) overlay.open = false;
+                else overlay.show(msg.menu);
             } catch (e) {}
         }
     }
 
-    // On-demand home file search (only runs while typing "/ <term>")
-    Timer {
-        id: fileSearchDebounce
-        interval: 150
-        repeat: false
-        onTriggered: {
-            const term = overlay.trimmedQuery.slice(1).trim();
-            if (term.length < 2) {
-                overlay.fileResults = [];
-                return;
-            }
-            fileSearchProc.command = [
-                "bash", "-lc",
-                "if command -v fdfind >/dev/null 2>&1; then fdfind --max-depth 5 --max-results 10 --ignore-case -- " +
-                JSON.stringify(term) + " \"$HOME\" 2>/dev/null; else find \"$HOME\" -maxdepth 4 -iname " +
-                JSON.stringify("*" + term + "*") + " 2>/dev/null | head -n 10; fi"
-            ];
-            fileSearchProc.running = true;
-        }
+    readonly property string recentPath: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/obuntu/launcher-recent.json"
+    FileView {
+        id: recentFile
+        path: overlay.recentPath
+        onLoaded: { try { overlay.recent = JSON.parse(text()) || {}; } catch (e) {} }
+    }
+    Process { id: recentWriter }
+    function remember(id) {
+        const r = Object.assign({}, overlay.recent);
+        const e = r[id] || { n: 0, t: 0 };
+        r[id] = { n: e.n + 1, t: Date.now() };
+        overlay.recent = r;
+        recentWriter.command = ["sh", "-c", "mkdir -p \"$(dirname \"$1\")\" && printf '%s' \"$2\" > \"$1\"", "_", overlay.recentPath, JSON.stringify(r)];
+        recentWriter.running = true;
     }
 
-    Process {
-        id: fileSearchProc
-        stdout: StdioCollector {
-            onStreamFinished: {
-                const lines = this.text.trim().split("\n").filter(s => s.length > 0);
-                const home = Quickshell.env("HOME") || "";
-                overlay.fileResults = lines.map(p => ({
-                    id: "__file__",
-                    icon: "󰈙",
-                    label: home && p.startsWith(home) ? ("~" + p.slice(home.length)) : p,
-                    filepath: p
-                }));
-                overlay.selectedIndex = 0;
+    readonly property var apps: {
+        const list = DesktopEntries.applications.values.filter(a => !a.noDisplay);
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        return list;
+    }
+    function appScore(a) {
+        const r = overlay.recent[a.id];
+        if (!r) return 0;
+        const days = (Date.now() - r.t) / 86400000;
+        return r.n / (1 + days);
+    }
+    function iconFor(name) {
+        if (!name) return "";
+        if (name.startsWith("/")) return "file://" + name;
+        return Quickshell.iconPath(name, true) || "";
+    }
+
+    // Every menu item with its breadcrumb ("Setup › Security"), for global search
+    readonly property var allActions: {
+        const out = [];
+        const seen = {};
+        const walk = (id, trail) => {
+            const m = overlay.menuData[id];
+            if (!m || seen[id]) return;
+            seen[id] = true;
+            for (const it of (m.items || [])) {
+                if (it.submenu) walk(it.submenu, trail.concat([it.label]));
+                else if (it.action || it.id === "apps") out.push(Object.assign({ path: trail.join(" › "), menu: id }, it));
             }
-        }
+        };
+        walk("root", []);
+        for (const id in overlay.menuData) walk(id, [overlay.menuData[id].title || id]);
+        return out;
+    }
+
+    // ---------- search ----------
+    // fuzzy: also match word initials; names only
+    function score(text, q, fuzzy) {
+        if (!text) return 0;
+        const t = text.toLowerCase();
+        const flat = t.replace(/[^a-z0-9]/g, ""), qf = q.replace(/[^a-z0-9]/g, "");
+        if (t === q || (qf && flat === qf)) return 100;
+        if (t.startsWith(q) || (qf.length > 1 && flat.startsWith(qf))) return 80;
+        if (t.split(/[\s\-_./()]+/).some(w => w.startsWith(q))) return 60;
+        if (t.indexOf(q) >= 0 || (qf.length > 2 && flat.indexOf(qf) >= 0)) return 40;
+        if (!fuzzy || qf.length < 2) return 0;
+        // initials: "vsc" -> "Visual Studio Code"
+        const initials = t.split(/[\s\-_./()]+/).filter(w => w).map(w => w[0]).join("");
+        return initials.startsWith(qf) ? 30 : 0;
+    }
+    function matchApp(a, q) {
+        return Math.max(score(a.name, q, true),
+                        score(a.genericName, q) * 0.7,
+                        (a.keywords || []).reduce((m, k) => Math.max(m, score(k, q) >= 60 ? score(k, q) * 0.6 : 0), 0),
+                        score(a.comment, q) >= 60 ? 15 : 0);
     }
 
     function safeCalc(expr) {
-        // Strict arithmetic-only evaluator (digits, operators, parens, decimals, spaces)
         const clean = expr.replace(/\s+/g, "");
-        if (!clean || !/^[0-9+\-*/().%^]+$/.test(clean)) return "";
+        if (!clean || !/^[0-9+\-*/().%^]+$/.test(clean) || !/[0-9]/.test(clean)) return "";
         try {
-            const jsExpr = clean.replace(/\^/g, "**");
-            const val = Function('"use strict"; return (' + jsExpr + ');')();
-            if (typeof val === "number" && isFinite(val)) {
+            const val = Function('"use strict"; return (' + clean.replace(/\^/g, "**") + ');')();
+            if (typeof val === "number" && isFinite(val))
                 return Number.isInteger(val) ? String(val) : String(Number(val.toFixed(6)));
-            }
         } catch (e) {}
         return "";
     }
 
-    function currentNode() {
-        return overlay.menuData[overlay.currentMenuId] || { title: "Go...", items: [] };
+    function appRow(a) {
+        return { kind: "app", app: a, label: a.name, sub: a.genericName || a.comment || "", image: iconFor(a.icon), icon: "󰣆" };
+    }
+    function actionRow(it) {
+        return { kind: "action", item: it, label: it.label, sub: it.path || "", icon: it.icon || "•", chevron: !!it.submenu };
     }
 
-    function filteredItems() {
+    function buildResults() {
         const q = overlay.trimmedQuery;
-        if (q.startsWith("?") || q.startsWith("!") || q.startsWith("@")) {
-            const isGuide = q.startsWith("@@");
-            const isPilot = q.startsWith("@") && !isGuide;
-            const icon = isGuide ? "◈" : (isPilot ? "@" : (q.startsWith("!") ? "!" : "✦"));
-            const prefix = isGuide ? "Visual Guide: " : (isPilot ? "Computer Pilot: " : (q.startsWith("!") ? "AI Command: " : "Ask AI: "));
-            return [{
-                id: "__ai__",
-                icon: icon,
-                label: prefix + (q.replace(/^([?!]|@@?)/, "").trim() || "...")
-            }];
+        const ql = q.toLowerCase();
+        const rows = [];
+        const header = t => rows.push({ kind: "header", label: t });
+
+        if (/^[?!@]/.test(q)) {
+            const guide = q.startsWith("@@"), pilot = q.startsWith("@") && !guide;
+            const rest = q.replace(/^([?!]|@@?)/, "").trim();
+            rows.push({ kind: "ai", icon: guide ? "◈" : pilot ? "󰚩" : q.startsWith("!") ? "" : "✦",
+                        label: rest || "Type your request…",
+                        sub: guide ? "Visual guide" : pilot ? "Computer Pilot will do it" : q.startsWith("!") ? "AI writes a shell command for you to approve" : "Ask AI" });
+            return rows;
         }
         if (q.startsWith("=")) {
-            const expr = q.slice(1).trim();
-            const res = safeCalc(expr);
-            return [{
-                id: "__calc__",
-                icon: "󰃬",
-                label: res ? (expr + " = " + res + "   (Enter to copy)") : "Type maths e.g. = 240 * 1.2",
-                value: res
-            }];
+            const res = safeCalc(q.slice(1));
+            rows.push({ kind: "calc", icon: "󰃬", value: res, label: res ? res : "Type a sum, e.g. = 240 * 1.2",
+                        sub: res ? q.slice(1).trim() + "  ·  Enter copies" : "" });
+            return rows;
         }
         if (q.startsWith("/")) {
-            if (q.slice(1).trim().length < 2) {
-                return [{ id: "__hint__", icon: "󰍉", label: "Type 2+ chars to search files in ~..." }];
-            }
-            return overlay.fileResults.length > 0
-                ? overlay.fileResults
-                : [{ id: "__hint__", icon: "󰍉", label: "No matching files..." }];
+            const term = q.slice(1).trim();
+            if (term.length < 2) rows.push({ kind: "hint", icon: "󰍉", label: "Type 2+ letters to search your files" });
+            else if (overlay.fileResults.length === 0) rows.push({ kind: "hint", icon: "󰍉", label: "No matching files" });
+            else for (const f of overlay.fileResults) rows.push(f);
+            return rows;
         }
 
-        const node = currentNode();
-        const items = node.items || [];
-        const ql = q.toLowerCase();
-        if (!ql) return items;
-        const matches = [];
-        for (const key in overlay.menuData) {
-            const m = overlay.menuData[key];
-            for (const it of (m.items || [])) {
-                if ((it.label || "").toLowerCase().indexOf(ql) >= 0) {
-                    matches.push(it);
-                }
-            }
-        }
-        return matches;
-    }
+        const inApps = overlay.currentMenuId === "apps";
+        const node = overlay.menuData[overlay.currentMenuId];
 
-    function activateItem(it) {
-        if (overlay.aiPrefixActive || (it && it.id === "__ai__")) {
-            const q = overlay.trimmedQuery;
-            overlay.open = false;
-            overlay.askAiRequested(q);
-            return;
-        }
-        if (it && it.id === "__calc__") {
-            if (it.value) {
-                Quickshell.execDetached(["bash", "-lc", "printf %s " + JSON.stringify(it.value) + " | wl-copy && notify-send -a Obuntu 'Calculator' " + JSON.stringify("Copied: " + it.value)]);
-                overlay.open = false;
+        // ----- nothing typed: show the current place -----
+        if (!ql) {
+            if (inApps) {
+                const rec = overlay.apps.filter(a => overlay.recent[a.id]).sort((a, b) => appScore(b) - appScore(a)).slice(0, 5);
+                if (rec.length) { header("Recent"); rec.forEach(a => rows.push(appRow(a))); header("All apps"); }
+                overlay.apps.forEach(a => rows.push(appRow(a)));
+                return rows;
             }
-            return;
+            if (overlay.currentMenuId === "root") {
+                const rec = overlay.apps.filter(a => overlay.recent[a.id]).sort((a, b) => appScore(b) - appScore(a)).slice(0, 4);
+                if (rec.length) { header("Recent apps"); rec.forEach(a => rows.push(appRow(a))); header("Menu"); }
+            }
+            for (const it of ((node && node.items) || [])) rows.push(actionRow(it));
+            return rows;
         }
-        if (it && it.id === "__file__" && it.filepath) {
-            overlay.open = false;
-            Quickshell.execDetached(["xdg-open", it.filepath]);
-            return;
-        }
-        if (!it || it.id === "__hint__") return;
-        if (it.submenu && overlay.menuData[it.submenu]) {
-            overlay.currentMenuId = it.submenu;
-            overlay.query = "";
-            overlay.selectedIndex = 0;
-        } else if (it.action) {
-            overlay.open = false;
-            Quickshell.execDetached(["bash", "-lc", it.action]);
-        }
-    }
 
-    function goBack() {
-        const node = currentNode();
-        if (overlay.query.length > 0) {
-            overlay.query = "";
-            overlay.fileResults = [];
-            overlay.selectedIndex = 0;
-        } else if (node.parent) {
-            overlay.currentMenuId = node.parent;
-            overlay.selectedIndex = 0;
+        // ----- searching -----
+        const calc = safeCalc(q);
+        if (calc) rows.push({ kind: "calc", icon: "󰃬", value: calc, label: calc, sub: q + "  ·  Enter copies" });
+
+        const appHits = overlay.apps.map(a => ({ a, s: matchApp(a, ql) + Math.min(10, appScore(a) * 2) }))
+            .filter(x => x.s > 0).sort((x, y) => y.s - x.s).map(x => x.a);
+        const actHits = overlay.allActions.map(it => ({ it, s: Math.max(score(it.label, ql, true), score(it.path, ql) * 0.4) }))
+            .filter(x => x.s > 0).sort((x, y) => y.s - x.s).map(x => x.it);
+
+        // Inside a submenu, its own items come first
+        if (!inApps && overlay.currentMenuId !== "root" && node) {
+            const here = actHits.filter(it => it.menu === overlay.currentMenuId || (it.path || "").indexOf(node.title || "\u0000") >= 0);
+            if (here.length) { header("In " + (node.title || "this menu")); here.slice(0, 8).forEach(it => rows.push(actionRow(it))); }
+            const others = actHits.filter(it => here.indexOf(it) < 0);
+            if (appHits.length) { header("Apps"); appHits.slice(0, 5).forEach(a => rows.push(appRow(a))); }
+            if (others.length) { header("Elsewhere"); others.slice(0, 6).forEach(it => rows.push(actionRow(it))); }
         } else {
+            if (appHits.length) { header("Apps"); appHits.slice(0, inApps ? 30 : 6).forEach(a => rows.push(appRow(a))); }
+            if (actHits.length) { header("Settings & actions"); actHits.slice(0, inApps ? 4 : 8).forEach(it => rows.push(actionRow(it))); }
+        }
+        rows.push({ kind: "ai", icon: "✦", label: "Ask AI: " + q, sub: "Or start with ? to go straight to AI" });
+        rows.push({ kind: "files", icon: "󰈞", label: "Search files for “" + q + "”" });
+        return rows;
+    }
+
+    // Header rows can't be selected
+    function selectable(i) { const r = overlay.results[i]; return !!r && r.kind !== "header" && r.kind !== "hint"; }
+    function firstSelectable() { for (let i = 0; i < overlay.results.length; i++) if (selectable(i)) return i; return 0; }
+    function move(d) {
+        let i = overlay.selectedIndex;
+        for (let n = 0; n < overlay.results.length; n++) {
+            i = Math.max(0, Math.min(overlay.results.length - 1, i + d));
+            if (selectable(i)) { overlay.selectedIndex = i; break; }
+        }
+        list.positionViewAtIndex(overlay.selectedIndex, ListView.Contain);
+    }
+    onResultsChanged: selectedIndex = firstSelectable()
+
+    // ---------- actions ----------
+    function activate(r) {
+        if (!r) return;
+        switch (r.kind) {
+        case "app":
+            overlay.remember(r.app.id);
             overlay.open = false;
+            r.app.execute();
+            return;
+        case "ai":
+            overlay.open = false;
+            overlay.askAiRequested(/^[?!@]/.test(overlay.trimmedQuery) ? overlay.trimmedQuery : "? " + overlay.trimmedQuery);
+            return;
+        case "calc":
+            if (!r.value) return;
+            Quickshell.execDetached(["wl-copy", r.value]);
+            overlay.open = false;
+            return;
+        case "files":
+            overlay.query = "/ " + overlay.trimmedQuery;
+            return;
+        case "file":
+            overlay.open = false;
+            Quickshell.execDetached(["xdg-open", r.filepath]);
+            return;
+        case "action": {
+            const it = r.item;
+            if (it.id === "apps") { overlay.currentMenuId = "apps"; overlay.query = ""; return; }
+            if (it.submenu && overlay.menuData[it.submenu]) { overlay.currentMenuId = it.submenu; overlay.query = ""; return; }
+            if (it.action) { overlay.open = false; Quickshell.execDetached(["bash", "-lc", it.action]); }
+            return;
+        }
+        }
+    }
+    function goBack() {
+        if (overlay.query.length > 0) { overlay.query = ""; return; }
+        const node = overlay.menuData[overlay.currentMenuId];
+        if (overlay.currentMenuId === "apps") overlay.currentMenuId = "root";
+        else if (node && node.parent) overlay.currentMenuId = node.parent;
+        else overlay.open = false;
+    }
+    readonly property string placeTitle: currentMenuId === "apps" ? "Apps"
+        : currentMenuId === "root" ? "" : ((menuData[currentMenuId] || {}).title || "").replace(/\.\.\.$|…$/, "")
+
+    // ---------- file search (only while typing "/ term") ----------
+    onTrimmedQueryChanged: if (filePrefixActive) fileSearchDebounce.restart()
+    Timer {
+        id: fileSearchDebounce
+        interval: 150
+        onTriggered: {
+            const term = overlay.trimmedQuery.slice(1).trim();
+            if (term.length < 2) { overlay.fileResults = []; return; }
+            fileSearchProc.command = ["bash", "-c",
+                "if command -v fdfind >/dev/null; then fdfind --max-depth 6 --max-results 12 --ignore-case -- \"$1\" \"$HOME\"; " +
+                "else find \"$HOME\" -maxdepth 4 -iname \"*$1*\" 2>/dev/null | head -n 12; fi", "_", term];
+            fileSearchProc.running = true;
+        }
+    }
+    Process {
+        id: fileSearchProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const home = Quickshell.env("HOME") || "";
+                overlay.fileResults = this.text.trim().split("\n").filter(s => s).map(p => {
+                    const name = p.replace(/\/$/, "").split("/").pop();
+                    const dir = p.slice(0, p.length - name.length).replace(home, "~");
+                    return { kind: "file", icon: p.endsWith("/") ? "󰉋" : "󰈙", label: name, sub: dir, filepath: p };
+                });
+            }
         }
     }
 
-    MouseArea {
-        anchors.fill: parent
-        onClicked: overlay.open = false
-    }
+    // ---------- UI ----------
+    MouseArea { anchors.fill: parent; onClicked: overlay.open = false }
+    Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.35) }
 
-    // Crisp obsidian command card (thin 1px border, sharp 2px radius)
     Rectangle {
         id: card
-        width: overlay.filePrefixActive ? 460 : 350
-        height: Math.min(540, 88 + Math.max(1, filteredItems().length) * 40)
-        anchors.centerIn: parent
-        radius: 2
+        width: Math.min(640, overlay.width - 40)
+        height: 60 + 1 + Math.min(overlay.height * 0.62, Math.max(40, list.contentHeight)) + 16 + 1 + 34
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: Math.round(overlay.height * 0.16)
+        radius: 16
         color: overlay.theme.bg
-        border.color: overlay.aiPrefixActive ? overlay.theme.cyan : (overlay.calcPrefixActive ? overlay.theme.green : overlay.theme.border)
+        border.color: overlay.aiPrefixActive ? overlay.theme.cyan : overlay.theme.border
         border.width: 1
-
         MouseArea { anchors.fill: parent }
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: 12
-            spacing: 6
+            spacing: 0
 
+            // Search
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 6
-
+                Layout.fillHeight: false
+                Layout.preferredHeight: 60
+                Layout.leftMargin: 18
+                Layout.rightMargin: 14
+                spacing: 12
                 Text {
-                    visible: !!overlay.currentNode().parent
-                    text: "←"
-                    color: overlay.theme.muted
-                    font.pixelSize: 13
-                    MouseArea {
-                        anchors.fill: parent
-                        onClicked: overlay.goBack()
-                    }
+                    text: overlay.aiPrefixActive ? "✦" : "󰍉"
+                    color: overlay.aiPrefixActive ? overlay.theme.cyan : overlay.theme.muted
+                    font.family: "JetBrains Mono"; font.pixelSize: 20
                 }
-
-                TextInput {
-                    id: searchInput
+                // Where we are (click or Backspace to go up)
+                Rectangle {
+                    visible: overlay.placeTitle !== ""
+                    implicitWidth: placeRow.implicitWidth + 16
+                    implicitHeight: 26
+                    radius: 13
+                    color: placeMa.containsMouse ? overlay.theme.border : overlay.theme.surface
+                    Row {
+                        id: placeRow
+                        anchors.centerIn: parent
+                        spacing: 4
+                        Text { text: "󰁍"; color: overlay.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
+                        Text { text: overlay.placeTitle; color: overlay.theme.fg; font.family: "Inter"; font.pixelSize: 12; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                    }
+                    MouseArea { id: placeMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { overlay.query = ""; overlay.goBack(); } }
+                }
+                Item {
                     Layout.fillWidth: true
-                    text: overlay.query
-                    color: overlay.theme.fg
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 14
-                    clip: true
-                    onTextChanged: {
-                        overlay.query = text;
-                        overlay.selectedIndex = 0;
-                        if (text.trim().startsWith("/")) {
-                            fileSearchDebounce.restart();
-                        }
-                    }
-                    Keys.onEscapePressed: overlay.open = false
-                    // Keys has no backspacePressed signal; catch it in onPressed.
-                    Keys.onPressed: event => {
-                        if (event.key === Qt.Key_Backspace && text.length === 0) {
-                            overlay.goBack();
-                            event.accepted = true;
-                        }
-                    }
-                    Keys.onUpPressed: {
-                        const n = overlay.filteredItems().length;
-                        if (n > 0) overlay.selectedIndex = (overlay.selectedIndex - 1 + n) % n;
-                    }
-                    Keys.onDownPressed: {
-                        const n = overlay.filteredItems().length;
-                        if (n > 0) overlay.selectedIndex = (overlay.selectedIndex + 1) % n;
-                    }
-                    Keys.onReturnPressed: overlay.activateItem(overlay.filteredItems()[overlay.selectedIndex])
-                    Keys.onRightPressed: {
-                        const it = overlay.filteredItems()[overlay.selectedIndex];
-                        if (it && it.submenu) overlay.activateItem(it);
-                    }
-                    Keys.onLeftPressed: {
-                        if (text.length === 0) overlay.goBack();
-                    }
-
-                    Text {
+                    Layout.fillHeight: true
+                    TextInput {
+                        id: searchInput
                         anchors.fill: parent
-                        verticalAlignment: Text.AlignVCenter
-                        text: overlay.currentNode().title || "Go..."
+                        verticalAlignment: TextInput.AlignVCenter
+                        text: overlay.query
+                        onTextChanged: overlay.query = text
+                        color: overlay.theme.fg
+                        selectionColor: overlay.theme.accent
+                        font.family: "Inter"; font.pixelSize: 17
+                        focus: overlay.open
+                        clip: true
+                        Keys.onEscapePressed: overlay.open = false
+                        Keys.onUpPressed: overlay.move(-1)
+                        Keys.onDownPressed: overlay.move(1)
+                        Keys.onTabPressed: overlay.move(1)
+                        Keys.onBacktabPressed: overlay.move(-1)
+                        Keys.onReturnPressed: overlay.activate(overlay.results[overlay.selectedIndex])
+                        Keys.onEnterPressed: overlay.activate(overlay.results[overlay.selectedIndex])
+                        Keys.onPressed: event => {
+                            if (event.key === Qt.Key_Backspace && overlay.query.length === 0) { overlay.goBack(); event.accepted = true; }
+                            else if (event.key === Qt.Key_PageDown) { overlay.move(8); event.accepted = true; }
+                            else if (event.key === Qt.Key_PageUp) { overlay.move(-8); event.accepted = true; }
+                        }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: overlay.query.length === 0
+                        text: overlay.currentMenuId === "apps" ? "Search apps…"
+                            : overlay.currentMenuId === "root" ? "Search apps, settings, files…" : "Search " + overlay.placeTitle.toLowerCase() + " and everything else…"
                         color: overlay.theme.muted
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 14
-                        visible: searchInput.text.length === 0
+                        font.family: "Inter"; font.pixelSize: 17
                     }
                 }
             }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: overlay.theme.border }
 
             ListView {
-                id: listView
+                id: list
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.margins: 8
                 clip: true
-                spacing: 2
-                model: overlay.filteredItems()
+                boundsBehavior: Flickable.StopAtBounds
+                model: overlay.results
                 currentIndex: overlay.selectedIndex
+                highlightFollowsCurrentItem: false
 
-                delegate: Rectangle {
+                delegate: Item {
                     required property var modelData
                     required property int index
-                    readonly property bool isSelected: index === overlay.selectedIndex
+                    readonly property bool isHeader: modelData.kind === "header"
+                    readonly property bool sel: index === overlay.selectedIndex
+                    width: ListView.view.width
+                    height: isHeader ? 28 : (modelData.sub ? 46 : 38)
 
-                    width: listView.width
-                    height: 36
-                    radius: 2
-                    color: isSelected ? overlay.theme.surface : "transparent"
-
-                    RowLayout {
+                    Text {
+                        visible: parent.isHeader
+                        anchors.left: parent.left; anchors.leftMargin: 12
+                        anchors.bottom: parent.bottom; anchors.bottomMargin: 5
+                        text: modelData.label
+                        color: overlay.theme.muted
+                        font.family: "Inter"; font.pixelSize: 11; font.weight: Font.DemiBold
+                    }
+                    Rectangle {
+                        visible: !parent.isHeader
                         anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        spacing: 10
-
-                        Text {
-                            text: modelData.icon || "•"
-                            color: isSelected ? overlay.theme.cyan : overlay.theme.fg
-                            font.family: "JetBrains Mono"
-                            font.pixelSize: 14
+                        radius: 10
+                        color: parent.sel ? Qt.rgba(Qt.color(overlay.theme.accent).r, Qt.color(overlay.theme.accent).g, Qt.color(overlay.theme.accent).b, 0.16)
+                             : (rowMa.containsMouse ? overlay.theme.surface : "transparent")
+                    }
+                    RowLayout {
+                        visible: !parent.isHeader
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 12
+                        Item {
+                            Layout.preferredWidth: 28
+                            Layout.preferredHeight: 28
+                            Image {
+                                id: img
+                                anchors.fill: parent
+                                visible: !!modelData.image && status === Image.Ready
+                                source: modelData.image || ""
+                                sourceSize.width: 64; sourceSize.height: 64
+                                fillMode: Image.PreserveAspectFit
+                                asynchronous: true
+                                smooth: true
+                            }
+                            Text {
+                                anchors.centerIn: parent
+                                visible: !img.visible
+                                text: modelData.icon || "•"
+                                color: parent.parent.parent.sel ? overlay.theme.accent : overlay.theme.fg
+                                font.family: "JetBrains Mono"; font.pixelSize: 17
+                            }
                         }
-
-                        Text {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            text: modelData.label || ""
-                            color: isSelected ? overlay.theme.cyan : overlay.theme.fg
-                            font.family: "JetBrains Mono"
-                            font.pixelSize: 14
-                            elide: Text.ElideRight
+                            spacing: 1
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.label || ""
+                                color: overlay.theme.fg
+                                font.family: "Inter"; font.pixelSize: 14
+                                font.weight: parent.parent.parent.sel ? Font.DemiBold : Font.Normal
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: !!modelData.sub
+                                text: modelData.sub || ""
+                                color: overlay.theme.muted
+                                font.family: "Inter"; font.pixelSize: 11
+                                elide: Text.ElideRight
+                            }
                         }
-
                         Text {
-                            visible: !!modelData.submenu
-                            text: "›"
-                            color: isSelected ? overlay.theme.cyan : overlay.theme.muted
-                            font.pixelSize: 15
+                            visible: !!modelData.chevron || modelData.kind === "app" && parent.parent.sel
+                            text: modelData.chevron ? "󰅂" : "↵"
+                            color: overlay.theme.muted
+                            font.family: modelData.chevron ? "JetBrains Mono" : "Inter"; font.pixelSize: 13
                         }
                     }
-
                     MouseArea {
+                        id: rowMa
                         anchors.fill: parent
+                        enabled: !parent.isHeader
                         hoverEnabled: true
-                        onEntered: overlay.selectedIndex = index
-                        onClicked: overlay.activateItem(modelData)
+                        cursorShape: Qt.PointingHandCursor
+                        onEntered: if (overlay.selectable(index)) overlay.selectedIndex = index
+                        onClicked: overlay.activate(modelData)
                     }
                 }
             }
 
-            // Ultra-subtle footer hint for inline tools
-            Text {
+            // Footer hints
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: overlay.theme.border }
+            RowLayout {
                 Layout.fillWidth: true
-                text: "? ai   ! cmd   @ pilot   = calc   / files"
-                color: overlay.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 10
-                horizontalAlignment: Text.AlignRight
+                Layout.fillHeight: false
+                Layout.preferredHeight: 34
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                spacing: 16
+                Repeater {
+                    model: [["↑↓", "move"], ["↵", "open"], ["⌫", "back"], ["?", "ask AI"], ["=", "calculate"], ["/", "files"]]
+                    delegate: Row {
+                        required property var modelData
+                        spacing: 5
+                        Rectangle {
+                            width: Math.max(18, k.implicitWidth + 8); height: 18; radius: 4
+                            color: overlay.theme.surface; border.color: overlay.theme.border
+                            Text { id: k; anchors.centerIn: parent; text: modelData[0]; color: overlay.theme.fg; font.family: "Inter"; font.pixelSize: 10 }
+                        }
+                        Text { text: modelData[1]; color: overlay.theme.muted; font.family: "Inter"; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
+                    }
+                }
+                Item { Layout.fillWidth: true }
             }
         }
     }

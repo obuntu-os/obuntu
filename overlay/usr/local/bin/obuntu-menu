@@ -79,10 +79,27 @@ def navigate(start_id: str = "root"):
 def main():
     arg = sys.argv[1] if len(sys.argv) > 1 else "root"
 
+    # obuntu-menu search <text>: open the launcher with the search filled in
+    if arg == "search" and os.environ.get("WAYLAND_DISPLAY") and shutil.which("qs"):
+        subprocess.run(["qs", "-p", "/usr/share/obuntu/quickshell/shell.qml", "ipc", "call", "launcher", "search",
+                        " ".join(sys.argv[2:])], check=False)
+        return
+
     if arg == "--dump":
         menus = load_menus()
         for mid, node in menus.items():
             print(f"[{mid}] {node.get('title')} ({len(node.get('items', []))} items)")
+        return
+
+    # Keybinding names that aren't menu ids (Super+Ctrl+C/H/O were silently broken)
+    arg = {"capture": "trigger.capture", "hardware": "trigger.hardware", "toggles": "trigger.toggle"}.get(arg, arg)
+
+    # Native launcher: apps and every menu id open in the Quickshell overlay
+    if (arg == "apps" or arg in load_menus()) \
+       and os.environ.get("WAYLAND_DISPLAY") \
+       and subprocess.run(["pgrep", "-x", "quickshell"], stdout=subprocess.DEVNULL).returncode == 0 \
+       and "--dmenu" not in sys.argv:
+        QS_TRIGGER.write_text(json.dumps({"menu": arg, "ts": os.times().elapsed}) + "\n")
         return
 
     if arg == "apps":
@@ -117,14 +134,6 @@ def main():
 
     if arg == "about":
         run_action("foot --app-id=obuntu-float --title='About Obuntu' -- bash -lc 'obuntu about; echo; fastfetch 2>/dev/null || true; read -rp \"Press Enter...\"'")
-        return
-
-    # If native Quickshell MenuOverlay is running and user didn't pass --dmenu, signal it cleanly
-    if arg in ("root", "setup", "install", "trigger", "appearance", "remove", "update", "learn", "system") \
-       and os.environ.get("WAYLAND_DISPLAY") \
-       and subprocess.run(["pgrep", "-x", "quickshell"], stdout=subprocess.DEVNULL).returncode == 0 \
-       and "--dmenu" not in sys.argv:
-        QS_TRIGGER.write_text(json.dumps({"menu": arg, "ts": os.times().elapsed}) + "\n")
         return
 
     navigate(arg)
