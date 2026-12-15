@@ -263,11 +263,11 @@ exit 0
             f"obuntu-core (= {version}), quickshell, qt6-wayland, mako-notifier, zenity, qrencode, wl-clipboard, brightnessctl, libnotify-bin, "
             # Runtime tools the shell/scripts call; listed here so `apt upgrade` machines get them too.
             "alsa-utils, alsa-ucm-conf, locales, less, rfkill, wlsunset, xdg-desktop-portal-hyprland, hyprpolkitagent, "
-            "wtype, grim, slurp, jq"
+            "wtype, grim, slurp, jq, python3-dbus"
         ),
         # Window title bars (obuntu-titlebars); optional, the desktop works without it
         # Kept lean ("Bare"): title bars, QR decode, pactl (mic+desktop audio, OpenWhispr) and Ghostty.
-        "recommends": "hyprland-plugin-hyprbars, python3-pil, pulseaudio-utils, ghostty, x11-xserver-utils",
+        "recommends": "hyprland-plugin-hyprbars, python3-pil, pulseaudio-utils, ghostty, x11-xserver-utils, network-manager-openvpn, libsecret-tools, vainfo",
         # Used when present: webcam overlay (mpv), monitor brightness (ddcutil), rootless Podman (uidmap)
         "suggests": "mpv, ddcutil, uidmap",
         "description": "Obuntu Hyprland + Quickshell desktop shell, 25 themes, cursors & Plymouth splash\n"

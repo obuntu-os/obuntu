@@ -31,12 +31,34 @@ PanelWindow {
         left: true
         right: true
     }
-    implicitHeight: 24
-    color: bar.theme.bg
+    // Auto-hide (Top Bar settings): only a thin strip stays at the top edge;
+    // touching it (or having one of the bar's panels open) brings the bar back.
+    readonly property bool autohide: bar.cfg.autohide === true
+    property bool hovering: false
+    readonly property bool shown: !autohide || hovering || (bar.panel && bar.panel.section !== "")
+    implicitHeight: shown ? 24 : 2
+    exclusiveZone: autohide ? 0 : 24
+    color: shown ? bar.theme.bg : "transparent"
     visible: bar.cfg.visible !== false
+    MouseArea {
+        id: edgeHover
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.NoButton
+        z: -1
+        onContainsMouseChanged: {
+            if (containsMouse) { barHideDelay.stop(); bar.hovering = true; }
+            else barHideDelay.restart();
+        }
+    }
+    Timer {
+        id: barHideDelay
+        interval: 700
+        onTriggered: bar.hovering = edgeHover.containsMouse
+    }
 
     // Bar settings: ~/.config/obuntu/bar.json (obuntu-bar / right-click the bar), reloaded live
-    readonly property var cfgDefaults: ({ visible: true, clock: "24h", seconds: false, date: "long", battery_pct: true, world_tz: "", world_label: "", notifications: true })
+    readonly property var cfgDefaults: ({ visible: true, autohide: false, clock: "24h", seconds: false, date: "long", battery_pct: true, world_tz: "", world_label: "", notifications: true })
     property var cfg: bar.cfgDefaults
     FileView {
         path: Quickshell.env("HOME") + "/.config/obuntu/bar.json"
@@ -187,6 +209,7 @@ PanelWindow {
         anchors.leftMargin: 10
         anchors.rightMargin: 10
         spacing: 12
+        visible: bar.shown
 
         // LEFT: Obuntu mark (ring + tiled window, drawn in theme colours) + dynamic Workspaces
         Canvas {

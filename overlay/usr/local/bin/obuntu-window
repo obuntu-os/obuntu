@@ -10,6 +10,7 @@ Minimised windows live on the hidden special:minimized workspace.
   obuntu-window list                 minimised windows as JSON
   obuntu-window float-pin [address]  pop the window out: float it, pin it on every
                                      workspace and keep it above; run again to put it back
+  obuntu-window close [addr]         title-bar close: quits the app with its last window (Title bars › Close button)
   obuntu-window close-all            close every window (asks first)
   obuntu-window aspect [address]     a lone tiled window is centred at a 4:3 width
                                      instead of full width; run again to undo
@@ -199,6 +200,59 @@ def aspect(addr: str | None) -> int:
     return 0
 
 
+def close_setting() -> str:
+    """Title-bar close button: "app" quits the program when its last window
+    closes (no lingering tray/background copies); "window" only closes it."""
+    path = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "obuntu/titlebars.json")
+    try:
+        v = json.load(open(path)).get("close", "app")
+    except Exception:
+        v = "app"
+    return v if v in ("app", "window") else "app"
+
+
+PROTECTED = {"Hyprland", "quickshell", "qs", "obuntu-session", "systemd", "greetd", "Xwayland"}
+
+
+def close_window(addr: str | None) -> int:
+    c = client(addr) if addr else hj("activewindow")
+    if not c or not c.get("address"):
+        return 1
+    addr = c["address"]
+    disp("closewindow", f"address:{addr}")
+    if close_setting() != "app":
+        return 0
+    sys.path.insert(0, "/usr/local/lib/obuntu")
+    try:
+        import perf_snapshot as ps
+    except Exception:
+        return 0
+    import signal
+    import time
+    table = ps.proc_table()
+    pid = c.get("pid") or 0
+    if pid not in table:
+        return 0
+    root = ps.app_root(pid, table)
+    r = table.get(root)
+    if not r or r["uid"] != os.getuid() or r["comm"] in PROTECTED:
+        return 0
+    # Other windows of the same app stay open: only quit with the last one
+    for o in hj("clients") or []:
+        if o.get("address") != addr and o.get("pid") in table and ps.app_root(o["pid"], table) == root:
+            return 0
+    # Give the app a moment to exit by itself (saving its session), then ask it to quit
+    for _ in range(20):
+        time.sleep(0.1)
+        if not os.path.exists(f"/proc/{root}"):
+            return 0
+    try:
+        os.kill(root, signal.SIGTERM)
+    except OSError:
+        pass
+    return 0
+
+
 def main(a: list[str]) -> int:
     cmd = a[0] if a else "minimise"
     if cmd in ("minimise", "minimize"):
@@ -225,6 +279,8 @@ def main(a: list[str]) -> int:
         return show_desktop()
     elif cmd in ("float-pin", "pop", "pop-out"):
         return float_pin(a[1] if len(a) > 1 else None)
+    elif cmd == "close":
+        return close_window(a[1] if len(a) > 1 else None)
     elif cmd == "close-all":
         return close_all()
     elif cmd == "aspect":

@@ -773,6 +773,83 @@
       "description": "The Display panel's scale also reaches X11 (XWayland) apps such as some Electron apps through Xft.dpi, and existing users get new startup items through a one-time update step.",
       "area": "Desktop",
       "status": "experimental"
+    },
+    {
+      "id": "vpn-wireguard",
+      "name": "WireGuard VPN (import or type in)",
+      "description": "Add WireGuard VPNs from a .conf file or a form (with key-pair generation), then connect from the menu or the CLI. Uses NetworkManager, no extra apps; VPNs belong to the user, so no admin password is needed.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
+      "id": "vpn-openvpn-import",
+      "name": "OpenVPN import",
+      "description": "Import a provider's .ovpn file through NetworkManager's OpenVPN plugin (installed on demand) and connect with a password prompt in a native form.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
+      "id": "vpn-work-openconnect",
+      "name": "Work VPNs without vendor apps (OpenConnect)",
+      "description": "Cisco AnyConnect, Palo Alto GlobalProtect, Fortinet, Pulse/Ivanti, F5 and Array gateways through OpenConnect: password plus one-time code, or browser (SSO) sign-in when the installed OpenConnect supports it.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
+      "id": "vpn-l2tp-ikev2",
+      "name": "L2TP/IPsec and IKEv2 VPNs",
+      "description": "L2TP with a pre-shared key and IKEv2 with user name and password, through NetworkManager's official plugins (installed on demand). PPTP is only offered if its plugin is already installed, with an insecurity warning.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
+      "id": "gpu-accel",
+      "name": "Graphics acceleration page",
+      "description": "obuntu-gpu: one page showing whether video playback, screen recording and AI (CUDA / ROCm / Vulkan) use the GPU, which GPU draws the desktop, and one-click installs for missing drivers (VA-API, Vulkan, nvidia-vaapi-driver, diagnostic tools). `obuntu-gpu status [--json]` in a terminal.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
+      "id": "gpu-detect",
+      "name": "Shared GPU detection",
+      "description": "gpu_detect.py: per-machine GPU facts (vendor, VRAM, driver, render node, iGPU/dGPU, hybrid, VA-API codecs probed through libva, CUDA, NVENC, ROCm, Vulkan, battery) in about 0.1 s, cached until the hardware or packages change, and never wakes a sleeping NVIDIA GPU. Used by screen recording, web apps and the voice/AI model pickers.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
+      "id": "hw-screen-recording",
+      "name": "Hardware screen recording",
+      "description": "obuntu-capture records with the GPU's video encoder: VA-API on Intel/AMD (the integrated GPU on hybrid laptops, so the NVIDIA GPU stays asleep), NVENC on NVIDIA. The encoder is checked with a test encode, and recording falls back to x264 automatically.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "browser-video-accel",
+      "name": "Hardware video in browsers",
+      "description": "Zen ships VA-API defaults (media.ffmpeg.vaapi.enabled, hardware decoding, RDD ffmpeg; DMA-BUF forced on NVIDIA-only PCs) and web apps launch with Chromium's VA-API decode/encode features on Intel/AMD. Chrome and Brave already use Wayland and VA-API on their own.",
+      "area": "Apps",
+      "status": "experimental"
+    },
+    {
+      "id": "titlebar-close-quits",
+      "name": "Close button quits the app",
+      "description": "The title-bar close button quits the program when you close its last window, so apps don't linger in the background; Title bars › Close button switches back to closing just the window.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "topbar-autohide",
+      "name": "Auto-hide top bar",
+      "description": "Top Bar settings › Auto-hide: the bar slides away and comes back when you touch the top edge or open one of its panels.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "perf-app-groups",
+      "name": "Apps grouped by program in Performance",
+      "description": "Performance shows each app once by what it really is (Zen, Brave, a web app…), with its processes (tabs, GPU, network…) one click away, and memory counted without double-counting shared pages.",
+      "area": "Desktop",
+      "status": "experimental"
     }
   ]
 }

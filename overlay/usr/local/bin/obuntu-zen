@@ -38,7 +38,9 @@ need_root() {
   fi
 }
 
-write_policies() {   # Firefox enterprise policies: privacy defaults, no self-update
+write_policies() {   # Firefox enterprise policies: privacy defaults, no self-update, GPU video
+  # GPU video (VA-API) prefs are "default" status: they apply to existing profiles at the next
+  # Zen start, and anything the user set in about:config still wins.
   mkdir -p "$1/distribution"
   cat > "$1/distribution/policies.json" <<'JSON'
 {
@@ -49,10 +51,30 @@ write_policies() {   # Firefox enterprise policies: privacy defaults, no self-up
     "DisableDefaultBrowserAgent": true,
     "DontCheckDefaultBrowser": true,
     "EnableTrackingProtection": { "Value": true, "Cryptomining": true, "Fingerprinting": true },
-    "UserMessaging": { "ExtensionRecommendations": false, "FeatureRecommendations": false, "SkipOnboarding": false }
+    "UserMessaging": { "ExtensionRecommendations": false, "FeatureRecommendations": false, "SkipOnboarding": false },
+    "Preferences": {
+      "media.hardware-video-decoding.enabled": { "Value": true, "Status": "default" },
+      "media.ffmpeg.vaapi.enabled": { "Value": true, "Status": "default" },
+      "media.rdd-ffmpeg.enabled": { "Value": true, "Status": "default" }
+    }
   }
 }
 JSON
+  # NVIDIA-only PCs (no Intel/AMD GPU): nvidia-vaapi-driver also needs DMA-BUF forced on
+  # (session-env.sh sets MOZ_DISABLE_RDD_SANDBOX=1 there for the same driver).
+  local v vendors=""
+  for v in /sys/bus/pci/devices/*; do
+    [[ "$(cat "$v/class" 2>/dev/null)" == 0x03* ]] && vendors+=" $(cat "$v/vendor" 2>/dev/null)"
+  done
+  if [[ "$vendors" == *0x10de* && "$vendors" != *0x8086* && "$vendors" != *0x1002* ]] && command -v python3 >/dev/null; then
+    python3 - "$1/distribution/policies.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["policies"]["Preferences"]["widget.dmabuf.force-enabled"] = {"Value": True, "Status": "default"}
+json.dump(d, open(p, "w"), indent=2)
+PY
+  fi
 }
 
 do_install() {

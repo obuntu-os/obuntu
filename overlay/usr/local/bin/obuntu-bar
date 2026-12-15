@@ -10,6 +10,7 @@
 
 Keys:
   visible       true | false
+  autohide      true | false   hide until the mouse touches the top edge
   clock         24h | 12h
   seconds       true | false
   date          long | short | off       "Mon 15 Dec" | "Mon 15" | hidden
@@ -32,6 +33,7 @@ PATH = CFG / "bar.json"
 ZONEINFO = pathlib.Path("/usr/share/zoneinfo")
 DEFAULTS = {
     "visible": True,
+    "autohide": False,
     "clock": "24h",
     "seconds": False,
     "date": "long",
@@ -41,7 +43,7 @@ DEFAULTS = {
     "notifications": True,
 }
 CHOICES = {"clock": ("24h", "12h"), "date": ("long", "short", "off")}
-BOOLS = {"visible", "seconds", "battery_pct", "notifications"}
+BOOLS = {"visible", "autohide", "seconds", "battery_pct", "notifications"}
 
 
 def load() -> dict:

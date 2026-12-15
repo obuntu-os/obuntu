@@ -42,26 +42,195 @@ def proc_ticks():
     return out
 
 
-def proc_info(pid):
+def read(path, binary=False):
     try:
-        with open(f"/proc/{pid}/comm") as f:
-            comm = f.read().strip()
-        st = os.stat(f"/proc/{pid}")
-        with open(f"/proc/{pid}/statm") as f:
-            rss_kb = int(f.read().split()[1]) * PAGE_KB
-        return comm, st.st_uid, rss_kb
-    except (OSError, ValueError, IndexError):
-        return None
+        with open(path, "rb" if binary else "r") as f:
+            return f.read()
+    except OSError:
+        return b"" if binary else ""
 
 
-# Friendlier names for common multi-process apps
+def proc_table():
+    """pid -> {ppid, comm, uid, rss_kb, exe, argv} for every process we can see."""
+    out = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        pid = int(d)
+        stat = read(f"/proc/{pid}/stat")
+        if not stat:
+            continue
+        try:
+            comm = stat[stat.index("(") + 1:stat.rindex(")")]
+            rest = stat[stat.rindex(")") + 2:].split()
+            ppid = int(rest[1])
+            rss_kb = int(read(f"/proc/{pid}/statm").split()[1]) * PAGE_KB
+            uid = os.stat(f"/proc/{pid}").st_uid
+        except (OSError, ValueError, IndexError):
+            continue
+        try:
+            exe = os.readlink(f"/proc/{pid}/exe")
+        except OSError:
+            exe = ""
+        argv = [a.decode(errors="replace") for a in read(f"/proc/{pid}/cmdline", True).split(b"\0") if a]
+        if len(argv) == 1 and " --" in argv[0]:
+            argv = argv[0].split()      # Chromium rewrites its cmdline into one string
+        out[pid] = {"ppid": ppid, "comm": comm, "uid": uid, "rss_kb": rss_kb, "exe": exe, "argv": argv}
+    return out
+
+
+def pss_kb(pid, fallback):
+    """Proportional memory (shared pages split between processes), so a browser's
+    many processes don't count the same memory again and again."""
+    for line in read(f"/proc/{pid}/smaps_rollup").splitlines():
+        if line.startswith("Pss:"):
+            try:
+                return int(line.split()[1])
+            except (IndexError, ValueError):
+                break
+    return fallback
+
+
+# Processes that start apps but aren't apps themselves: an app is the first
+# process below one of these (a terminal's shell children are their own apps).
+BOUNDARY = {"systemd", "init", "Hyprland", "greetd", "obuntu-session", "uwsm", "login",
+            "sshd", "sh", "bash", "zsh", "fish", "dash", "setsid", "tmux: server",
+            "kthreadd", "dbus-daemon", "sudo", "pkexec", "env"}
+
+# Friendlier names for apps whose process name says little
 ALIASES = {
     "brave": "Brave", "brave-browser": "Brave", "chrome": "Chrome", "chromium": "Chromium",
-    "firefox": "Firefox", "Isolated Web Co": "Firefox", "Web Content": "Firefox",
-    "code": "VS Code", "electron": "Electron", "ghostty": "Ghostty", "foot": "Foot",
-    "quickshell": "Obuntu shell", "qs": "Obuntu shell", "Hyprland": "Hyprland",
+    "firefox": "Firefox", "code": "VS Code", "electron": "Electron", "ghostty": "Ghostty",
+    "foot": "Foot", "quickshell": "Obuntu shell", "qs": "Obuntu shell", "Hyprland": "Hyprland",
     "claude": "Claude", "node": "Node.js", "python3": "Python", "ollama": "Ollama",
+    "open-whispr": "OpenWhispr", "thunar": "Files", "Xwayland": "XWayland",
 }
+
+# Executable path -> app (checked before the process name: Brave's processes are called "chrome")
+EXE_RULES = [
+    ("/zen", "Zen"), ("brave", "Brave"), ("/google/chrome", "Chrome"), ("chromium", "Chromium"),
+    ("firefox", "Firefox"), ("OpenWhispr", "OpenWhispr"), ("/code/", "VS Code"),
+    ("ghostty", "Ghostty"), ("quickshell", "Obuntu shell"), ("/qs", "Obuntu shell"),
+]
+
+_desktop_names = None
+INTERPRETERS = {"python3", "python", "node", "perl", "ruby", "bun", "deno"}
+
+
+def desktop_names():
+    """Executable basename -> Name= from installed .desktop files."""
+    global _desktop_names
+    if _desktop_names is None:
+        _desktop_names = {}
+        dirs = [os.path.expanduser("~/.local/share/applications"), "/usr/local/share/applications",
+                "/usr/share/applications", "/var/lib/flatpak/exports/share/applications"]
+        for d in dirs:
+            for f in glob.glob(f"{d}/*.desktop"):
+                name = exe = ""
+                for line in read(f).splitlines():
+                    if line.startswith("[") and line != "[Desktop Entry]" and (name or exe):
+                        break
+                    if line.startswith("Name=") and not name:
+                        name = line[5:].strip()
+                    elif line.startswith("Exec=") and not exe:
+                        tok = line[5:].split()
+                        while tok and ("=" in tok[0] and not tok[0].startswith("/") or tok[0] == "env"):
+                            tok = tok[1:]
+                        exe = os.path.basename(tok[0]) if tok else ""
+                if name and exe:
+                    _desktop_names.setdefault(exe, name)
+    return _desktop_names
+
+
+def web_app_name(argv):
+    """Chromium web-app windows (obuntu-webapp, --app=URL) get their own row."""
+    cls = app = ""
+    for a in argv:
+        if a.startswith("--class="):
+            cls = a.split("=", 1)[1]
+        elif a.startswith("--app="):
+            app = a.split("=", 1)[1]
+    if not app:
+        return ""
+    if cls.startswith("obuntu-webapp-"):
+        label = cls[len("obuntu-webapp-"):].replace("-", " ").title()
+    else:
+        host = app.split("//", 1)[-1].split("/", 1)[0]
+        label = host.removeprefix("www.").split(".")[0].title() if host else "Web app"
+    return f"{label} (web app)"
+
+
+def app_name(p):
+    wa = web_app_name(p["argv"])
+    if wa:
+        return wa
+    # Interpreters: name the program they run, not "Python"/"Node.js"
+    if p["comm"] in INTERPRETERS or os.path.basename(p["exe"]).rstrip("0123456789.") in INTERPRETERS:
+        args = p["argv"][1:]
+        while args and args[0].startswith("-") and args[0] not in ("-m",):
+            args = args[1:]
+        if len(args) >= 2 and args[0] == "-m":
+            return args[1]
+        if args:
+            script = os.path.basename(args[0])
+            return desktop_names().get(script) or script.removesuffix(".py").removesuffix(".js")
+    exe = p["exe"]
+    for needle, name in EXE_RULES:
+        if needle in exe:
+            return name
+    base = os.path.basename(exe) if exe else ""
+    if p["comm"] in ALIASES:
+        return ALIASES[p["comm"]]
+    if base in ALIASES:
+        return ALIASES[base]
+    dn = desktop_names().get(base) or desktop_names().get(p["comm"])
+    return dn or p["comm"]
+
+
+def app_root(pid, table):
+    """Walk up to the process just below a launcher/shell/session process."""
+    cur, seen = pid, set()
+    while cur in table and cur not in seen:
+        seen.add(cur)
+        parent = table[cur]["ppid"]
+        pp = table.get(parent)
+        if parent <= 1 or pp is None or pp["comm"] in BOUNDARY:
+            return cur
+        cur = parent
+    return pid
+
+
+def proc_label(p, is_root):
+    """What a process inside an app does: tab, GPU, network..."""
+    argv, comm = p["argv"], p["comm"]
+    for a in argv:
+        if a.startswith("--type="):
+            t = a.split("=", 1)[1]
+            if t == "renderer":
+                return "Extension" if "--extension-process" in argv else "Tab / page"
+            if t == "gpu-process":
+                return "GPU"
+            if t == "zygote":
+                return "Helper (zygote)"
+            if t == "utility":
+                for b in argv:
+                    if b.startswith("--utility-sub-type="):
+                        sub = b.split("=", 1)[1].lower()
+                        for key, lab in (("network", "Network"), ("audio", "Audio"), ("storage", "Storage"),
+                                         ("video", "Video decoding"), ("data_decoder", "Data decoder"),
+                                         ("unzip", "Unzipper"), ("speech", "Speech")):
+                            if key in sub:
+                                return lab
+                return "Utility"
+            return t.replace("-", " ").capitalize()
+    fx = {"Isolated Web Co": "Tab / page", "Web Content": "Tab / page", "WebExtensions": "Extensions",
+          "RDD Process": "Media decoding", "Socket Process": "Network", "GPU Process": "GPU",
+          "Utility Process": "Utility", "Privileged Cont": "Privileged page", "file:// Content": "Local file page",
+          "Web Content Pr": "Tab / page", "Isolated Servic": "Service worker",
+          "chrome_crashpad": "Crash reporter", "crashpad_handle": "Crash reporter"}
+    if comm in fx:
+        return fx[comm]
+    return "Main" if is_root else comm
 
 
 def gpu():
@@ -130,24 +299,30 @@ def main():
     cpu = round(100 * (1 - (i1 - i0) / dt))
 
     me = os.getuid()
+    table = proc_table()
     groups = {}
     for pid, ticks in p1.items():
-        info = proc_info(pid)
-        if not info:
+        p = table.get(pid)
+        if not p or p["ppid"] == 2 or pid == 2:      # kernel threads
             continue
-        comm, uid, rss = info
-        name = ALIASES.get(comm, comm)
+        root = app_root(pid, table)
+        name = app_name(table.get(root, p))
         # % of the whole machine, like the CPU figure above
         pc = 100 * (ticks - p0.get(pid, ticks)) / (HZ * WINDOW * NCPU)
-        # One row per app; only the user's own processes can be ended from it
-        g = groups.setdefault(name, {"name": name, "cpu": 0.0, "rss_mb": 0, "pids": [], "count": 0, "mine": False})
+        mem_kb = pss_kb(pid, p["rss_kb"]) if p["uid"] == me else p["rss_kb"]
+        g = groups.setdefault(name, {"name": name, "cpu": 0.0, "rss_mb": 0, "pids": [], "count": 0,
+                                     "mine": False, "procs": [], "_kb": 0})
         g["cpu"] += pc
-        g["rss_mb"] += rss // 1024
+        g["_kb"] += mem_kb
         g["count"] += 1
-        if uid == me:
+        g["procs"].append({"pid": pid, "label": proc_label(p, pid == root), "cpu": pc, "rss_mb": mem_kb // 1024})
+        # Only the user's own processes can be ended from the panel
+        if p["uid"] == me:
             g["pids"].append(pid)
             g["mine"] = True
 
+    for g in groups.values():
+        g["rss_mb"] = g.pop("_kb") // 1024
     apps = sorted(groups.values(), key=lambda g: (g["cpu"], g["rss_mb"]), reverse=True)
     top_cpu = [g for g in apps if g["cpu"] >= 0.5][:5]
     seen = {id(g) for g in top_cpu}
@@ -155,6 +330,9 @@ def main():
     top = top_cpu + [g for g in by_mem if id(g) not in seen][: max(0, 6 - len(top_cpu))]
     for g in top:
         g["cpu"] = round(g["cpu"], 1)
+        procs = sorted(g["procs"], key=lambda x: (x["cpu"], x["rss_mb"]), reverse=True)
+        g["procs"] = [dict(x, cpu=round(x["cpu"], 1)) for x in procs[:15]]
+        g["more"] = max(0, len(procs) - 15)
 
     with open("/proc/loadavg") as f:
         load = float(f.read().split()[0])

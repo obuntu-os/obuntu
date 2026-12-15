@@ -15,6 +15,7 @@
 #   buttons      close,minimise,maximise,float  any order/subset, "" for none
 #   style        dots|icons                   coloured dots (default) or glyph buttons
 #   side         right|left                   where the buttons go
+#   close        app|window                  close button quits the app (last window) or only closes the window
 #   alt_drag     true|false                   also move/resize windows with Alt+drag
 #                                             (Super+drag always works, bar or not)
 #
@@ -37,7 +38,7 @@ settings_json() {
   py <<'PY'
 import json, sys
 path = sys.argv[1]
-d = {"enabled": True, "size": "normal", "title": "left", "buttons": "close,minimise,maximise", "style": "dots", "side": "right", "alt_drag": False}
+d = {"enabled": True, "size": "normal", "title": "left", "buttons": "close,minimise,maximise", "style": "dots", "side": "right", "alt_drag": False, "close": "app"}
 try:
     d.update({k: v for k, v in json.load(open(path)).items() if k in d})
 except Exception:
@@ -56,6 +57,7 @@ set_key() {
     title)   [[ "$val" =~ ^(left|center|off)$ ]] || { echo "title: left|center|off" >&2; exit 2; } ;;
     style)   [[ "$val" =~ ^(icons|dots)$ ]] || { echo "style: icons|dots" >&2; exit 2; } ;;
     side)    [[ "$val" =~ ^(right|left)$ ]] || { echo "side: right|left" >&2; exit 2; } ;;
+    close)   [[ "$val" =~ ^(app|window)$ ]] || { echo "close: app|window" >&2; exit 2; } ;;
     buttons) [[ "$val" =~ ^((close|minimise|maximise|float)(,(close|minimise|maximise|float))*)?$ ]] || { echo "buttons: comma list of close,minimise,maximise,float" >&2; exit 2; } ;;
     *) echo "Unknown setting: $key" >&2; exit 2 ;;
   esac
@@ -94,7 +96,7 @@ height = {"small": 22, "normal": 26, "large": 32}[s["size"]]
 btn = {"small": 16, "normal": 18, "large": 22}[s["size"]]
 dot = {"small": 10, "normal": 11, "large": 13}[s["size"]]
 # macOS order and colours: close red, minimise yellow, maximise green; float blue
-actions = {"close": ("󰅖", "red", "hyprctl dispatch killactive"),
+actions = {"close": ("󰅖", "red", "obuntu-window close"),
            "minimise": ("󰖰", "yellow", "obuntu-window minimise"),
            "maximise": ("󰊓", "green", "hyprctl dispatch fullscreen 1"),
            "float": ("󰖲", "accent", "hyprctl dispatch togglefloating")}

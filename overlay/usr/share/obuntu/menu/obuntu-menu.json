@@ -162,7 +162,8 @@
         {"id": "fine_brightness", "icon": "󰃠", "label": "Fine Brightness Steps (1%) On / Off", "action": "obuntu-osd fine-steps toggle"},
         {"id": "kbd_light", "icon": "󰌌", "label": "Keyboard Backlight On / Off", "action": "obuntu-osd kbd toggle"},
         {"id": "gpu_mode", "icon": "󰢮", "label": "Graphics Mode (Hybrid / NVIDIA / Integrated)", "action": "obuntu-gpu-mode"},
-        {"id": "hw_quirks", "icon": "󰻠", "label": "Hardware Tips for This PC", "action": "obuntu-task --show 'Hardware tips' 'obuntu-hardware-tune quirks'"}
+        {"id": "hw_quirks", "icon": "󰻠", "label": "Hardware Tips for This PC", "action": "obuntu-task --show 'Hardware tips' 'obuntu-hardware-tune quirks'"},
+        {"id": "gpu_accel", "icon": "󰢮", "label": "Graphics Acceleration (Video, Recording, AI)", "action": "obuntu-gpu"}
       ]
     },
     "trigger.speedtest": {
@@ -296,7 +297,7 @@
       "title": "Network...",
       "parent": "setup",
       "items": [
-        {"id": "net_wifi",    "icon": "󰖩", "label": "Wi-Fi & VPN (nmtui)",    "action": "obuntu-setup network"},
+        {"id": "net_wifi",    "icon": "󰖩", "label": "Wi-Fi",                  "action": "obuntu-setup network"},
         {"id": "net_ts",      "icon": "󰖂", "label": "Tailscale Mesh VPN",              "action": "obuntu-tailscale menu"},
         {"id": "net_conn",    "icon": "󰒍", "label": "Connect to a Computer (SMB / SSH)","action": "obuntu-connect connect"},
         {"id": "net_remote",  "icon": "󰄜", "label": "Remote Phone Dev Mode",           "action": "obuntu-remote menu"},
@@ -306,7 +307,9 @@
         {"id": "wifi_portal", "icon": "󰖟", "label": "Wi-Fi Sign-in Page (Hotel / Café)", "action": "obuntu-wifi portal"},
         {"id": "wifi_ps_off", "icon": "󰖩", "label": "Wi-Fi Power Saving: Off (Steadier)", "action": "obuntu-task 'Wi-Fi power saving off' 'obuntu-wifi powersave off'"},
         {"id": "wifi_ps_on", "icon": "󰖩", "label": "Wi-Fi Power Saving: On (Battery)", "action": "obuntu-task 'Wi-Fi power saving on' 'obuntu-wifi powersave on'"},
-        {"id": "wifi_ps_stat", "icon": "󰖩", "label": "Wi-Fi Power Saving Status", "action": "obuntu-task --show 'Wi-Fi power saving' 'obuntu-wifi powersave status'"}
+        {"id": "wifi_ps_stat", "icon": "󰖩", "label": "Wi-Fi Power Saving Status", "action": "obuntu-task --show 'Wi-Fi power saving' 'obuntu-wifi powersave status'"},
+        {"id": "net_vpn", "icon": "󰖂", "label": "VPN…", "action": "obuntu-vpn"},
+        {"id": "net_vpn_file", "icon": "󰈔", "label": "Add VPN from File…", "action": "obuntu-vpn import"}
       ]
     },
     "install": {

@@ -95,13 +95,32 @@ case "$mode" in
         ;;
     esac
     args+=(-f "$out")
+    # Hardware video encoder when this machine has one that works: VA-API on Intel/AMD (the
+    # iGPU on hybrid laptops, so the NVIDIA GPU can stay asleep), else NVENC. obuntu-gpu
+    # verifies it with a short test encode (cached until reboot); x264 on the CPU otherwise.
+    enc=()
+    if command -v obuntu-gpu >/dev/null 2>&1 && read -r codec dev < <(obuntu-gpu encoder 2>/dev/null); then
+      case "$codec" in
+        *_vaapi) [[ -n "$dev" && "$dev" != - ]] && enc=(-c "$codec" -d "$dev") ;;
+        *_nvenc) enc=(-c "$codec") ;;
+      esac
+    fi
     if (( DRY )); then
-      echo "wf-recorder ${args[*]}"
+      echo "wf-recorder ${enc[*]} ${args[*]}"
       [[ "$mode" == record-webcam ]] && echo "webcam: mpv av://v4l2:/dev/video0 (bottom-right, pinned)"
       exit 0
     fi
-    nohup wf-recorder "${args[@]}" >/tmp/obuntu-rec.log 2>&1 &
+    nohup wf-recorder "${enc[@]}" "${args[@]}" >/tmp/obuntu-rec.log 2>&1 &
     echo $! > "$REC_PID"
+    if (( ${#enc[@]} )); then
+      # A hardware encoder that can't take this screen's format exits at once: fall back to x264.
+      sleep 1
+      if ! kill -0 "$(cat "$REC_PID")" 2>/dev/null; then
+        rm -f "$out"
+        nohup wf-recorder "${args[@]}" >>/tmp/obuntu-rec.log 2>&1 &
+        echo $! > "$REC_PID"
+      fi
+    fi
     if [[ "$mode" == record-webcam ]]; then
       cam=/dev/video0
       if [[ ! -e "$cam" ]]; then

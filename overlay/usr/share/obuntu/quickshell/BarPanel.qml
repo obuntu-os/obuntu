@@ -159,6 +159,11 @@ Scope {
                     onPicked: v => bp.setKey("date", v)
                 }
                 SwitchRow {
+                    text: "Auto-hide the bar (shows when you touch the top edge)"
+                    checked: bp.cfg.autohide === true
+                    onToggled: bp.setKey("autohide", !(bp.cfg.autohide === true))
+                }
+                SwitchRow {
                     text: "Show seconds"
                     checked: bp.cfg.seconds === true
                     onToggled: bp.setKey("seconds", !(bp.cfg.seconds === true))
