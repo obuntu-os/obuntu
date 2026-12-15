@@ -118,6 +118,7 @@ if gui; then
 fi
 
 case "$act" in
+  menu)     exec obuntu-menu setup.security ;;
   audit)    obuntu_term_run "CE+ Compliance Audit" bash -lc "obuntu-diag; read -rp 'Press Enter...'" ;;
   ai)       exec obuntu-diag --interactive ;;
   evidence) obuntu_term_run "CE+ Evidence Export" bash -lc "obuntu-diag --evidence; read -rp 'Press Enter...'" ;;

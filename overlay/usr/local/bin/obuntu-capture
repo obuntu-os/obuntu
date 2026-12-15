@@ -167,6 +167,7 @@ case "$mode" in
     fi
     ;;
   purge)
+    obuntu_confirm "Delete all captures?" "Every screenshot and recording in ${CAP_DIR} will be deleted. This can't be undone." "Delete" || exit 0
     rm -rf "${CAP_DIR:?}/"*
     obuntu_notify "Captures Purged" "Cleared ${CAP_DIR} (CE+ hygiene)"
     ;;

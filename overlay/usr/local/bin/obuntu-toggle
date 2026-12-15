@@ -96,7 +96,7 @@ PY
     ;;
   nightlight)
     if pgrep -x gammastep >/dev/null 2>&1 || pgrep -x wlsunset >/dev/null 2>&1 || pgrep -x hyprsunset >/dev/null 2>&1; then
-      pkill -x hyprsunset gammastep wlsunset 2>/dev/null || true
+      pkill -u "$(id -u)" -x 'hyprsunset|gammastep|wlsunset' 2>/dev/null || true
       rm -f "${STATE_DIR}/nightlight"
       obuntu_notify "Night-Light" "Disabled (neutral colour temperature)"
     else

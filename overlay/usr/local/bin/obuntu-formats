@@ -186,6 +186,6 @@ case "${1:-}" in
   status)        status ;;
   set)           shift; set_formats "$@" ;;
   _root-apply)   shift; root_apply "$@" ;;
-  -h|--help|help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) echo "Usage: obuntu-formats [status|set VAR=locale... [--dry-run]]" >&2; exit 2 ;;
 esac

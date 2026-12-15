@@ -69,8 +69,8 @@ case "$target" in
   files)
     launch_default files
     if command -v thunar >/dev/null 2>&1; then exec thunar
-    elif command -v yazi >/dev/null 2>&1; then exec footclient -e yazi || foot -e yazi
-    else exec footclient || foot
+    elif command -v yazi >/dev/null 2>&1; then footclient -e yazi 2>/dev/null || exec foot -e yazi
+    else footclient 2>/dev/null || exec foot
     fi
     ;;
   *)

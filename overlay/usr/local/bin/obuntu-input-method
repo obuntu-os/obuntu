@@ -276,6 +276,6 @@ case "${1:-}" in
   theme)       write_theme; if pgrep -u "$(id -u)" -x fcitx5 >/dev/null 2>&1; then fcitx5-remote -r >/dev/null 2>&1 || true; fi ;;
   off)         off ;;
   _configure)  shift; configure "$@" ;;
-  -h|--help|help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) echo "Usage: obuntu-input-method [status|install <engine>... [--dry-run]|theme|off]" >&2; exit 2 ;;
 esac

@@ -62,11 +62,11 @@ case "${1:-list}" in
   update)
     need_root "$@"
     if [[ -n "${2:-}" ]]; then do_install "$2"
-    else for a in "${APPS[@]}"; do app="${a%%|*}"; [[ -f "$STATE/$app.tag" ]] && { do_install "$app" || true; }; done; fi ;;
+    else for a in "${APPS[@]}"; do app="${a%%|*}"; [[ -f "$STATE/$app.tag" ]] && { ( do_install "$app" ) || echo "obuntu-gh-deb: $app update failed" >&2; }; done; fi ;;
   status)
     for a in "${APPS[@]}"; do app="${a%%|*}"; [[ -n "${2:-}" && "$2" != "$app" ]] && continue
       r="$a"; IFS=$'\t' read -r tag _ _ _ < <(latest "$(f "$r" 1)" "$(f "$r" 2)") || tag="?"
       printf '%-12s installed=%-10s latest=%s\n' "$app" "$(installed_tag "$app" | grep . || echo none)" "$tag"; done ;;
   list) for a in "${APPS[@]}"; do echo "${a%%|*}  ($(f "$a" 1))"; done ;;
-  *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
