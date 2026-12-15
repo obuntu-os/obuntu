@@ -154,6 +154,22 @@ def write_conf(apply: bool = False):
             m = live.get(k)
             if m:
                 hypr("keyword", "monitor", rule_for(m["name"], s, m).split("=", 1)[1].strip())
+    sync_xwayland_dpi()
+
+
+def sync_xwayland_dpi():
+    """X11 apps (XWayland, e.g. some Electron apps) aren't scaled by Hyprland
+    (force_zero_scaling), so tell them the scale through Xft.dpi like GNOME does."""
+    import shutil
+    if not shutil.which("xrdb") or not os.environ.get("DISPLAY"):
+        return
+    try:
+        scale = max((float(m.get("scale", 1)) for m in monitors()), default=1.0)
+    except Exception:
+        return
+    dpi = round(96 * scale)
+    subprocess.run(["xrdb", "-merge"], input=f"Xft.dpi: {dpi}\n", text=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
 def find(name: str) -> dict:

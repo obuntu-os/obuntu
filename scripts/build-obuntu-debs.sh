@@ -267,7 +267,7 @@ exit 0
         ),
         # Window title bars (obuntu-titlebars); optional, the desktop works without it
         # Kept lean ("Bare"): title bars, QR decode, pactl (mic+desktop audio, OpenWhispr) and Ghostty.
-        "recommends": "hyprland-plugin-hyprbars, python3-pil, pulseaudio-utils, ghostty",
+        "recommends": "hyprland-plugin-hyprbars, python3-pil, pulseaudio-utils, ghostty, x11-xserver-utils",
         # Used when present: webcam overlay (mpv), monitor brightness (ddcutil), rootless Podman (uidmap)
         "suggests": "mpv, ddcutil, uidmap",
         "description": "Obuntu Hyprland + Quickshell desktop shell, 25 themes, cursors & Plymouth splash\n"

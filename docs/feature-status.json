@@ -766,6 +766,13 @@
       "description": "When online, the installer installs every available update (not just security fixes) and upgrades every package before first boot; offline installs upgrade everything on the first boot with internet.",
       "area": "Install",
       "status": "experimental"
+    },
+    {
+      "id": "xwayland-scaling",
+      "name": "Consistent scaling for X11 apps",
+      "description": "The Display panel's scale also reaches X11 (XWayland) apps such as some Electron apps through Xft.dpi, and existing users get new startup items through a one-time update step.",
+      "area": "Desktop",
+      "status": "experimental"
     }
   ]
 }
