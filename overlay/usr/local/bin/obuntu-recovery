@@ -16,6 +16,19 @@ has_snapper_root() {
   command -v snapper >/dev/null 2>&1 && [[ -f /etc/snapper/configs/root ]]
 }
 
+root_fstype() {
+  findmnt -no FSTYPE / 2>/dev/null || echo unknown
+}
+
+# Explains why bootable OS rollback is unavailable (empty when it is available).
+rollback_unavailable_reason() {
+  if ! is_btrfs_root; then
+    echo "root filesystem is $(root_fstype), not Btrfs; bootable OS snapshots/rollback need a Btrfs root (reinstall choosing Btrfs). Config snapshots still work."
+  elif ! command -v snapper >/dev/null 2>&1 || [[ ! -f /etc/snapper/configs/root ]]; then
+    echo "Btrfs root but Snapper is not configured; run: sudo obuntu-recovery setup-btrfs"
+  fi
+}
+
 root_subvol_prefix() {
   # Returns leading subvolume prefix (e.g. "@" on Ubuntu Btrfs layout, or "" on flat root)
   local opts sv
@@ -175,7 +188,7 @@ apt_post() {
 
 os_snapshot() {
   if ! is_btrfs_root || ! has_snapper_root; then
-    echo "Bootable OS snapshots require Btrfs root + Snapper (run: sudo obuntu-recovery setup-btrfs)." >&2
+    echo "OS snapshot NOT taken: $(rollback_unavailable_reason)" >&2
     exit 1
   fi
   local desc="${1:-manual-$(date +%Y%m%d-%H%M)}"
@@ -190,15 +203,14 @@ os_list() {
   if is_btrfs_root && has_snapper_root; then
     sudo snapper -c root list
   else
-    echo "Bootable Btrfs OS snapshots not active on this filesystem ($(findmnt -no FSTYPE / 2>/dev/null || echo unknown))."
-    echo "Tip: Choose Btrfs in the Obuntu installer storage screen to enable automatic GRUB2 OS rollback."
+    echo "Bootable OS snapshots: UNAVAILABLE ($(rollback_unavailable_reason))"
   fi
 }
 
 os_rollback() {
   local target_id="${1:?Usage: obuntu-recovery os-rollback <snapshot-id>}"
   if ! is_btrfs_root || ! has_snapper_root; then
-    echo "Bootable OS rollback requires Btrfs root + Snapper." >&2
+    echo "OS rollback UNAVAILABLE: $(rollback_unavailable_reason)" >&2
     exit 1
   fi
   echo "Preparing OS rollback to Snapper snapshot #${target_id}..."
@@ -215,24 +227,33 @@ show_status() {
   local fs
   fs="$(findmnt -no FSTYPE / 2>/dev/null || echo unknown)"
   echo "=== Obuntu Rollback & Recovery Status ==="
-  echo "Root filesystem:   ${fs} (subvol: $(root_subvol_prefix || echo /))"
+  if [[ "$fs" == "btrfs" ]]; then
+    local sv; sv="$(root_subvol_prefix)"
+    echo "Root filesystem:   ${fs} (subvol: ${sv:-/})"
+  else
+    echo "Root filesystem:   ${fs}"
+  fi
   if is_btrfs_root && has_snapper_root; then
     local cnt
-    cnt="$(sudo snapper -c root list --columns number 2>/dev/null | awk 'NR>2 && $1>0' | wc -l || echo 0)"
+    cnt="$( { sudo snapper -c root list --columns number 2>/dev/null || true; } | awk 'NR>2 && $1>0' | wc -l)"
     echo "OS Rollback:       ACTIVE (Btrfs + Snapper + GRUB2 boot menu)"
     echo "APT Pre/Post Hook: ENABLED (/etc/apt/apt.conf.d/80obuntu-snapper)"
     echo "Bootable OS Snaps: ${cnt}"
     echo "GRUB Menu File:    ${GRUB_SNAP_CFG} ($(test -f "$GRUB_SNAP_CFG" && echo present || echo pending))"
   else
-    echo "OS Rollback:       NOT ACTIVE (ext4/non-Btrfs root; select Btrfs during install for bootable OS snapshots)"
+    echo "OS Rollback:       UNAVAILABLE ($(rollback_unavailable_reason))"
+    echo "APT Pre/Post Hook: no-op (nothing to snapshot)"
   fi
   mkdir -p "$SNAP_DIR"
   local ccnt
-  ccnt="$(ls -1 "$SNAP_DIR"/*.tar.gz 2>/dev/null | wc -l || echo 0)"
+  ccnt="$(find "$SNAP_DIR" -maxdepth 1 -name '*.tar.gz' 2>/dev/null | wc -l)"
   echo "Config Snapshots:  ${ccnt} (${SNAP_DIR})"
 }
 
-mkdir -p "$SNAP_DIR"
+case "${1:-status}" in
+  --apt-pre|--apt-post|refresh-grub|setup-btrfs|rollback-state) ;;
+  *) mkdir -p "$SNAP_DIR" ;;
+esac
 
 case "${1:-status}" in
   --apt-pre)    apt_pre ;;
@@ -243,6 +264,11 @@ case "${1:-status}" in
   os-list)      os_list ;;
   os-rollback)  os_rollback "${2:-}" ;;
   status)       show_status ;;
+  rollback-state)
+    # Machine-readable: "available" or "unavailable: <reason>" (used by obuntu-trivy/diag)
+    r="$(rollback_unavailable_reason)"
+    if [[ -z "$r" ]]; then echo "available"; else echo "unavailable: $r"; exit 1; fi
+    ;;
   snapshot)
     name="${2:-snap-$(date +%Y%m%d-%H%M%S)}"
     out="${SNAP_DIR}/${name}.tar.gz"
@@ -271,7 +297,11 @@ case "${1:-status}" in
       echo "--- Desktop Config Snapshots ---"
       obuntu-recovery list
       echo
-      echo "Actions: [o] New OS Snapshot  [r] Rollback OS to ID  [g] Refresh GRUB Menu  [c] New Config Snapshot  [q] Quit"
+      if obuntu-recovery rollback-state >/dev/null 2>&1; then
+        echo "Actions: [o] New OS Snapshot  [r] Rollback OS to ID  [g] Refresh GRUB Menu  [c] New Config Snapshot  [q] Quit"
+      else
+        echo "Actions: [c] New Config Snapshot  [q] Quit   (OS snapshot/rollback unavailable on this system)"
+      fi
       read -rn1 -p "Choice: " ch; echo; echo
       case "$ch" in
         o) read -rp "Snapshot description: " d; obuntu-recovery os-snapshot "${d:-manual}" ;;

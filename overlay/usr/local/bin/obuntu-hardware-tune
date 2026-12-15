@@ -8,6 +8,8 @@ set -euo pipefail
 VENDOR="$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null || echo Unknown)"
 MODEL="$(cat /sys/class/dmi/id/product_name 2>/dev/null || echo Unknown)"
 ARCH="$(uname -m)"
+# What apply actually did (reported in the summary line instead of a fixed claim list)
+RESULTS=()
 
 pin_nvme_irqs_to_ecores() {
   # On hybrid Intel CPUs (e.g. Raptor Lake 8P+12E), move NVMe MSI-X interrupts onto E-cores
@@ -26,6 +28,7 @@ pin_nvme_irqs_to_ecores() {
 
   if [[ "$count" -gt 0 ]]; then
     echo "[obuntu-hw] Pinned ${count} NVMe IRQ queues to E-cores (${e_cpus})."
+    RESULTS+=("NVMe IRQs on E-cores: ${count}")
   fi
 }
 
@@ -36,7 +39,7 @@ tune_luks_nvme_workqueues() {
   [[ "$(id -u)" -eq 0 ]] || return 0
   [[ -f /.dockerenv ]] && return 0
 
-  local mapper dev status_out
+  local mapper dev status_out err
   for dev in /dev/mapper/*; do
     [[ -b "$dev" ]] || continue
     mapper="$(basename "$dev")"
@@ -44,10 +47,21 @@ tune_luks_nvme_workqueues() {
     status_out="$(cryptsetup status "$mapper" 2>/dev/null || true)"
     echo "$status_out" | grep -qi "type:[[:space:]]*LUKS2" || continue
     echo "$status_out" | grep -qi "/dev/nvme" || continue
-    if ! echo "$status_out" | grep -q "no_read_workqueue"; then
-      if cryptsetup refresh --perf-no_read_workqueue --perf-no_write_workqueue --persistent "$mapper" 2>/dev/null; then
-        echo "[obuntu-hw] Enabled LUKS2 NVMe bypass workqueues on ${mapper}."
-      fi
+    if echo "$status_out" | grep -q "no_read_workqueue"; then
+      echo "[obuntu-hw] LUKS2 NVMe workqueue bypass already active on ${mapper}."
+      RESULTS+=("LUKS2 fast-path active on ${mapper}")
+      continue
+    fi
+    # `cryptsetup refresh` has to unlock a keyslot, so at boot (no passphrase, stdin
+    # closed) it normally fails. Verify the flags really took effect before claiming it.
+    if err="$(cryptsetup refresh --batch-mode --perf-no_read_workqueue --perf-no_write_workqueue --persistent "$mapper" </dev/null 2>&1)" \
+       && cryptsetup status "$mapper" 2>/dev/null | grep -q "no_read_workqueue"; then
+      echo "[obuntu-hw] Enabled LUKS2 NVMe workqueue bypass on ${mapper}."
+      RESULTS+=("LUKS2 fast-path enabled on ${mapper}")
+    else
+      echo "[obuntu-hw] LUKS2 NVMe workqueue bypass NOT applied on ${mapper}: ${err:-flags not active after refresh}" >&2
+      echo "[obuntu-hw]   To enable: add 'no-read-workqueue,no-write-workqueue' to its options in /etc/crypttab, then 'sudo update-initramfs -u' (next boot)." >&2
+      RESULTS+=("LUKS2 fast-path NOT applied on ${mapper}")
     fi
   done
 }
@@ -58,7 +72,11 @@ enable_nvidia_powerd() {
   [[ -d /run/systemd/system ]] || return 0
   lspci 2>/dev/null | grep -qi "NVIDIA" || return 0
   if systemctl list-unit-files nvidia-powerd.service >/dev/null 2>&1; then
-    systemctl enable --now nvidia-powerd.service >/dev/null 2>&1 || true
+    if systemctl enable --now nvidia-powerd.service >/dev/null 2>&1; then
+      RESULTS+=("nvidia-powerd active")
+    else
+      RESULTS+=("nvidia-powerd failed to start")
+    fi
   fi
 }
 
@@ -141,7 +159,9 @@ EOF
   for f in /sys/class/power_supply/BAT*/charge_control_end_threshold; do
     if [[ -w "$f" ]]; then
       cur="$(cat "$f" 2>/dev/null || echo 100)"
-      [[ "$cur" == "100" ]] && echo 90 > "$f" 2>/dev/null || true
+      if [[ "$cur" == "100" ]] && echo 90 > "$f" 2>/dev/null; then
+        RESULTS+=("battery charge cap 90%")
+      fi
     fi
   done
 
@@ -154,12 +174,14 @@ EOF
   if [[ "$MODEL" == *"Precision 7680"* ]]; then
     echo "HW_PROFILE=\"dell-precision-7680\"" >> /etc/obuntu/hardware.env
     echo "HW_LLM_PROFILE=\"/etc/obuntu/llm-profiles/dell-precision-7680.toml\"" >> /etc/obuntu/hardware.env
-    echo "[obuntu-hw] Detected Dell Precision 7680 — enabled Raptor Lake thermald, hybrid Intel+RTX 2000 Ada RTD3 D3cold, Dynamic Boost, NVMe E-core IRQ pinning, LUKS2 NVMe fast-path, Thunderbolt 4 bolt, Intel AX211 stability, 90% battery cap & fine-tuned LLM profile."
+    echo "[obuntu-hw] Profile: dell-precision-7680 (LLM profile dell-precision-7680.toml)."
   else
     echo "HW_PROFILE=\"adaptive-generic\"" >> /etc/obuntu/hardware.env
     echo "HW_LLM_PROFILE=\"/etc/obuntu/llm-profiles/adaptive-generic.toml\"" >> /etc/obuntu/hardware.env
-    echo "[obuntu-hw] Applied adaptive hardware & LLM profile for ${VENDOR} ${MODEL} (${ARCH})."
+    echo "[obuntu-hw] Profile: adaptive-generic for ${VENDOR} ${MODEL} (${ARCH})."
   fi
+  local IFS=';'
+  echo "[obuntu-hw] Applied: ${RESULTS[*]:-no changes}"
 }
 
 case "${1:-status}" in

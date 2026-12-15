@@ -4,6 +4,40 @@ set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 
 act="${1:-menu}"
+
+# Add tpm2-device=auto to the options of the ONE crypttab entry for the given LUKS device.
+# Replaces `sed -i "s/luks/luks,tpm2-device=auto/"`, which rewrote the first "luks" on
+# every line, including the mapper NAME (e.g. "luks-<uuid>" -> "luks,tpm2-device=auto-<uuid>",
+# so the root mapping no longer matched and boot failed) and commented-out lines.
+crypttab_add_tpm() {
+  local dev="$1" ct="/etc/crypttab" uuid tmp
+  [[ "$(id -u)" -eq 0 ]] || { echo "crypttab-tpm must run as root" >&2; return 1; }
+  [[ -f "$ct" ]] || { echo "No /etc/crypttab; nothing to change." >&2; return 0; }
+  uuid="$(blkid -s UUID -o value "$dev" 2>/dev/null || true)"
+  tmp="$(mktemp /etc/.crypttab.XXXXXX)"
+  if ! awk -v uuid="$uuid" -v dev="$dev" '
+      BEGIN { hit = 0 }
+      /^[[:space:]]*(#|$)/ { print; next }
+      {
+        src = $2; gsub(/"/, "", src)
+        if (!(src == dev || (uuid != "" && (src == "UUID=" uuid || src == "/dev/disk/by-uuid/" uuid)))) { print; next }
+        if ($3 == "") $3 = "none"
+        if ($4 == "") $4 = "luks"
+        if ($4 !~ /(^|,)tpm2-device=/) $4 = $4 ",tpm2-device=auto"
+        hit = 1; print
+      }
+      END { exit hit ? 0 : 3 }' "$ct" > "$tmp"; then
+    rm -f "$tmp"
+    echo "No /etc/crypttab entry matches ${dev} (UUID=${uuid:-?}); crypttab left unchanged." >&2
+    return 1
+  fi
+  if cmp -s "$tmp" "$ct"; then rm -f "$tmp"; echo "crypttab already has tpm2-device for ${dev}."; return 0; fi
+  cp -a "$ct" /etc/crypttab.obuntu-bak
+  chmod --reference="$ct" "$tmp"; chown --reference="$ct" "$tmp"
+  mv -f "$tmp" "$ct"
+  echo "Added tpm2-device=auto to the crypttab entry for ${dev} (backup: /etc/crypttab.obuntu-bak)."
+}
+[[ "$act" == "crypttab-tpm" ]] && { crypttab_add_tpm "${2:?device}"; exit $?; }
 [[ "$act" == "menu" ]] && exec obuntu-menu setup.security
 
 case "$act" in
@@ -28,13 +62,15 @@ case "$act" in
       read -rn1 -p "Choice: " ch; echo; echo
       case "$ch" in
         e|E)
-          sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+7 "$luks_dev"
-          if [[ -f /etc/crypttab ]] && ! grep -q "tpm2-device=auto" /etc/crypttab; then
-            sudo cp -a /etc/crypttab /etc/crypttab.obuntu-bak
-            sudo sed -i "s/luks/luks,tpm2-device=auto/" /etc/crypttab
+          if ! sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+7 "$luks_dev"; then
+            echo "TPM 2.0 enrollment FAILED; crypttab and initramfs left unchanged."
+          elif ! sudo obuntu-security crypttab-tpm "$luks_dev"; then
+            echo "TPM keyslot enrolled, but /etc/crypttab was NOT updated, so boot will still ask for the passphrase."
+          elif sudo update-initramfs -u; then
+            echo "TPM 2.0 auto-unlock enrolled. Reboot to test (passphrase still works as recovery)."
+          else
+            echo "TPM keyslot enrolled and crypttab updated, but rebuilding the initramfs FAILED; run: sudo update-initramfs -u"
           fi
-          sudo update-initramfs -u
-          echo "TPM 2.0 auto-unlock enrolled cleanly! Reboot to test (passphrase still works as recovery)."
           ;;
         w|W)
           sudo systemd-cryptenroll --wipe-slot=tpm2 "$luks_dev"

@@ -12,10 +12,14 @@ Unattended-Upgrade::Package-Blacklist {
 };
 
 Unattended-Upgrade::AutoFixInterruptedDpkg "true";
-Unattended-Upgrade::MinimalSteps "true";
+// MinimalSteps "true" splits the run into one dpkg call per package set (made the
+// 4-hourly run take ~2 minutes); one transaction is faster for a security sync.
+Unattended-Upgrade::MinimalSteps "false";
 Unattended-Upgrade::InstallOnShutdown "false";
 Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
 Unattended-Upgrade::Remove-New-Unused-Dependencies "true";
 Unattended-Upgrade::Remove-Unused-Dependencies "true";
 Unattended-Upgrade::Automatic-Reboot "false";
-Unattended-Upgrade::SyslogEnable "true";
+// Not sent to syslog as well: the systemd unit already captures stdout in the journal
+// and unattended-upgrades keeps its own /var/log/unattended-upgrades/ logs.
+Unattended-Upgrade::SyslogEnable "false";

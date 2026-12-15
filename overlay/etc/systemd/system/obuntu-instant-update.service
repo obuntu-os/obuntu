@@ -6,5 +6,6 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/apt-get -q update
-ExecStart=/usr/bin/unattended-upgrade -v
-ExecStartPost=-/usr/local/bin/obuntu-diag --json
+ExecStart=/usr/bin/unattended-upgrade
+# --refresh writes /run/obuntu/diagnostics.json without printing the JSON into the journal
+ExecStartPost=-/usr/local/bin/obuntu-diag --refresh

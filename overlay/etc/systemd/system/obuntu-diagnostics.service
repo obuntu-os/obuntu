@@ -4,5 +4,4 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/obuntu-diag --json
-StandardOutput=null
+ExecStart=/usr/local/bin/obuntu-diag --refresh

@@ -6,8 +6,8 @@ Obuntu Custom Trivy + Live Canonical USN + CISA KEV Vulnerability Engine
 - Merges live Canonical Ubuntu Security Notices (ubuntu.com/security/notices.json) and
   CISA Known Exploited Vulnerabilities (KEV, ETag-cached) ON TOP of Trivy so brand-new
   Ubuntu CVEs and actively exploited zero-days are caught immediately before Trivy's DB lags.
-- Hooks into official Ubuntu APT (`apt-get install --only-upgrade`) with automatic Btrfs Snapper
-  pre-snapshot before patching Critical/High fixable CVEs.
+- Hooks into official Ubuntu APT (`apt-get install --only-upgrade`); on a Btrfs + Snapper root it
+  takes a bootable pre-snapshot before patching (skipped, and said so, on ext4/other roots).
 - Modes:
     on-demand (default)    manual scans only, 0 MB idle RAM
     boot / boot-autopatch  scan once after boot
@@ -34,6 +34,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 
@@ -119,6 +120,17 @@ def detect_ubuntu_codename() -> str:
                 if val:
                     return val
     return "resolute"
+
+
+def os_rollback_state() -> tuple[bool, str]:
+    """(available, reason). Bootable OS snapshots need a Btrfs root with Snapper configured."""
+    r = subprocess.run(["findmnt", "-no", "FSTYPE", "/"], capture_output=True, text=True, check=False)
+    fs = r.stdout.strip() or "unknown"
+    if fs != "btrfs":
+        return False, f"root filesystem is {fs}, not Btrfs"
+    if not shutil.which("snapper") or not pathlib.Path("/etc/snapper/configs/root").is_file():
+        return False, "Btrfs root but Snapper not configured"
+    return True, "Btrfs + Snapper"
 
 
 def notify_desktop(title: str, body: str, urgency: str = "normal"):
@@ -235,6 +247,7 @@ def fetch_canonical_usn_vulns(installed_pkgs: dict[str, str], kev_set: set[str],
         cve_ids = notice.get("cves_ids") or list(cve_objs.keys()) or [usn_id]
         title = (notice.get("title") or notice.get("summary") or usn_id)[:140]
         usn_url = f"https://ubuntu.com/security/notices/{usn_id}" if usn_id else ""
+        published = notice.get("published") or ""
 
         for pkg, inst, fixed in affected_bins:
             for cid in cve_ids:
@@ -254,6 +267,7 @@ def fetch_canonical_usn_vulns(installed_pkgs: dict[str, str], kev_set: set[str],
                     "target": f"Canonical USN ({codename})",
                     "source": "USN LIVE",
                     "kev": is_kev,
+                    "fix_published": published,
                 })
     return findings
 
@@ -296,10 +310,76 @@ def cmd_remove():
     print("Trivy removed cleanly.")
 
 
+SLA_DAYS = 14  # Cyber Essentials Plus: high/critical fixes applied within 14 days of release
+SEV_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "UNKNOWN": 4}
+
+
+def group_by_cve(vulns: list[dict]) -> list[dict]:
+    """Collapse per-package findings into one row per CVE id.
+
+    Trivy reports a kernel CVE once per kernel binary package (headers, libc-dev,
+    bpftool, modules, ...), which inflated counts ~9x. One CVE = one row here."""
+    groups: dict[str, dict] = {}
+    for v in vulns:
+        cid = v.get("id", "") or f"{v.get('pkg', '')}:{v.get('title', '')}"
+        g = groups.get(cid)
+        if g is None:
+            g = groups[cid] = {
+                "id": v.get("id", ""), "severity": v.get("severity", "UNKNOWN"),
+                "pkgs": [], "installed": v.get("installed", ""), "fixed": "",
+                "fixed_pkgs": [], "title": v.get("title", ""), "url": v.get("url", ""),
+                "source": v.get("source", "Trivy"), "kev": bool(v.get("kev")),
+                "fix_published": v.get("fix_published", ""),
+            }
+        if v.get("pkg") and v["pkg"] not in g["pkgs"]:
+            g["pkgs"].append(v["pkg"])
+        if v.get("fixed"):
+            g["fixed"] = g["fixed"] or v["fixed"]
+            if v.get("pkg") and v["pkg"] not in g["fixed_pkgs"]:
+                g["fixed_pkgs"].append(v["pkg"])
+        g["kev"] = g["kev"] or bool(v.get("kev"))
+        if SEV_RANK.get(v.get("severity"), 9) < SEV_RANK.get(g["severity"], 9):
+            g["severity"] = v["severity"]
+        if v.get("fix_published") and (not g["fix_published"] or v["fix_published"] < g["fix_published"]):
+            g["fix_published"] = v["fix_published"]
+        if v.get("source") == "USN LIVE":
+            g["source"] = "USN LIVE"
+    out = list(groups.values())
+    out.sort(key=lambda x: (0 if x["kev"] else 1, 0 if x["fixed"] else 1, SEV_RANK.get(x["severity"], 9), x["id"]))
+    return out
+
+
+def _parse_ts(s: str):
+    try:
+        t = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
+    except Exception:
+        return None
+
+
+def track_fix_first_seen(cve_ids: set[str], now: datetime.datetime) -> dict[str, str]:
+    """Remember when a fix was first observed for each CVE (Trivy has no fix-release date),
+    so the 14-day SLA is measured from when a patch existed, not from CVE publication."""
+    f = get_cache_dir() / "fix-first-seen.json"
+    seen: dict[str, str] = {}
+    try:
+        if f.is_file():
+            seen = json.loads(f.read_text())
+    except Exception:
+        seen = {}
+    for cid in cve_ids:
+        seen.setdefault(cid, now.isoformat())
+    seen = {k: v for k, v in seen.items() if k in cve_ids}
+    try:
+        f.write_text(json.dumps(seen, indent=2, sort_keys=True) + "\n")
+    except Exception:
+        pass
+    return seen
+
+
 def build_summary(vulns: list[dict], kev_set: set[str], sources: list[str]) -> tuple[dict, list[dict]]:
     # Deduplicate on (cve_id, pkg), preferring Trivy entry but upgrading kev/fixed from USN live
     merged: dict[tuple[str, str], dict] = {}
-    sev_rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "UNKNOWN": 4}
     for v in vulns:
         cid = v.get("id", "")
         pkg = v.get("pkg", "")
@@ -313,41 +393,90 @@ def build_summary(vulns: list[dict], kev_set: set[str], sources: list[str]) -> t
             ex["kev"] = ex["kev"] or is_kev
             if not ex["fixed"] and v["fixed"]:
                 ex["fixed"] = v["fixed"]
-            if sev_rank.get(v["severity"], 9) < sev_rank.get(ex["severity"], 9):
+            if v.get("fix_published") and not ex.get("fix_published"):
+                ex["fix_published"] = v["fix_published"]
+            if SEV_RANK.get(v["severity"], 9) < SEV_RANK.get(ex["severity"], 9):
                 ex["severity"] = v["severity"]
 
     final_vulns = list(merged.values())
-    final_vulns.sort(key=lambda x: (0 if x["kev"] else 1, sev_rank.get(x["severity"], 9), 0 if x["fixed"] else 1, x["pkg"]))
+    final_vulns.sort(key=lambda x: (0 if x["kev"] else 1, SEV_RANK.get(x["severity"], 9), 0 if x["fixed"] else 1, x["pkg"]))
 
-    counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
+    # Per-package lists drive autopatch (apt needs package names)
     fixable_crit_high = set()
     fixable_all = set()
-    kev_count = 0
-
     for v in final_vulns:
-        sev = v["severity"]
-        counts[sev] = counts.get(sev, 0) + 1
-        if v["kev"]:
-            kev_count += 1
         if v["fixed"] and v["pkg"]:
             fixable_all.add(v["pkg"])
-            if sev in ("CRITICAL", "HIGH") or v["kev"]:
+            if v["severity"] in ("CRITICAL", "HIGH") or v["kev"]:
                 fixable_crit_high.add(v["pkg"])
+
+    # Counts are per unique CVE id
+    cves = group_by_cve(final_vulns)
+    totals = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
+    fixable = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
+    unfixable = 0
+    unfixable_ch = 0
+    kev_total = kev_fixable = 0
+    actionable: list[dict] = []  # fixable Critical/High/KEV
+    for c in cves:
+        sev = c["severity"] if c["severity"] in totals else "UNKNOWN"
+        totals[sev] += 1
+        if c["kev"]:
+            kev_total += 1
+        if c["fixed"]:
+            fixable[sev] += 1
+            if c["kev"]:
+                kev_fixable += 1
+            if sev in ("CRITICAL", "HIGH") or c["kev"]:
+                actionable.append(c)
+        else:
+            unfixable += 1
+            if sev in ("CRITICAL", "HIGH"):
+                unfixable_ch += 1
+
+    # 14-day SLA: only vulnerabilities with a fix available count, measured from when the
+    # fix was published (USN) or first observed by this scanner (Trivy).
+    now = datetime.datetime.now(datetime.timezone.utc)
+    first_seen = track_fix_first_seen({c["id"] for c in actionable if c["id"]}, now)
+    overdue = []
+    for c in actionable:
+        since = _parse_ts(c.get("fix_published") or "") or _parse_ts(first_seen.get(c["id"], "")) or now
+        c["fix_available_since"] = since.isoformat()
+        if (now - since).days >= SLA_DAYS:
+            overdue.append(c["id"])
+    if overdue:
+        sla = "ACTION REQUIRED"
+    elif actionable:
+        sla = "PATCH DUE"
+    else:
+        sla = "PASS"
 
     summary = {
         "installed": is_installed(),
-        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "timestamp": now.isoformat(),
         "mode": get_mode(),
         "sources": sources,
-        "critical": counts["CRITICAL"],
-        "high": counts["HIGH"],
-        "medium": counts["MEDIUM"],
-        "low": counts["LOW"],
-        "kev": kev_count,
-        "total": sum(counts.values()),
+        # Top bar keys: unique CVE ids that have a fix available (actionable)
+        "critical": fixable["CRITICAL"],
+        "high": fixable["HIGH"],
+        # Unique CVE ids, fixable or not
+        "critical_total": totals["CRITICAL"],
+        "high_total": totals["HIGH"],
+        "medium": totals["MEDIUM"],
+        "low": totals["LOW"],
+        "unknown": totals["UNKNOWN"],
+        "total": len(cves),
+        "fixable_total": sum(fixable.values()),
+        "unfixable": unfixable,
+        "unfixable_critical_high": unfixable_ch,
+        "package_findings": len(final_vulns),
+        "kev": kev_fixable,
+        "kev_total": kev_total,
         "fixable_critical_high_pkgs": sorted(fixable_crit_high),
         "fixable_all_pkgs": sorted(fixable_all),
-        "ce_plus_sla": "ACTION REQUIRED" if (counts["CRITICAL"] > 0 or counts["HIGH"] > 0 or kev_count > 0) else "PASS",
+        "sla_days": SLA_DAYS,
+        "sla_overdue": sorted(overdue),
+        "ce_plus_sla": sla,
     }
     return summary, final_vulns
 
@@ -387,6 +516,8 @@ def render_dashboard_html(summary: dict, vulns: list[dict]) -> str:
             pass
 
     fix_pkgs = summary.get("fixable_critical_high_pkgs", [])
+    snap_ok, snap_why = os_rollback_state()
+    snap_note = "takes a Btrfs Snapper rollback snapshot first" if snap_ok else f"no rollback snapshot: {snap_why}"
     patch_cmd = (
         "sudo obuntu-trivy autopatch"
         if fix_pkgs else
@@ -394,7 +525,8 @@ def render_dashboard_html(summary: dict, vulns: list[dict]) -> str:
     )
 
     rows_html = []
-    for v in vulns[:500]:
+    cves = group_by_cve(vulns)
+    for v in cves[:500]:
         sev = v["severity"]
         badge_cls = f"sev-{sev.lower()}"
         extra_badges = ""
@@ -406,12 +538,13 @@ def render_dashboard_html(summary: dict, vulns: list[dict]) -> str:
             f'<a href="{html.escape(v["url"])}" target="_blank" rel="noopener">{html.escape(v["id"])}</a>'
             if v["url"] else html.escape(v["id"])
         )
+        pkg_str = ", ".join(v["pkgs"][:6]) + (f" (+{len(v['pkgs']) - 6} more)" if len(v["pkgs"]) > 6 else "")
         fix_str = html.escape(v["fixed"]) if v["fixed"] else '<span class="muted">upstream pending</span>'
         rows_html.append(
             f'<tr data-sev="{sev}" data-fix="{"1" if v["fixed"] else "0"}" data-kev="{"1" if v.get("kev") else "0"}">'
             f'<td><span class="badge {badge_cls}">{sev}</span>{extra_badges}</td>'
             f'<td class="mono">{cve_link}</td>'
-            f'<td class="mono">{html.escape(v["pkg"])}</td>'
+            f'<td class="mono">{html.escape(pkg_str)}</td>'
             f'<td class="mono muted">{html.escape(v["installed"])}</td>'
             f'<td class="mono fix">{fix_str}</td>'
             f'<td>{html.escape(v["title"])}</td>'
@@ -482,17 +615,17 @@ def render_dashboard_html(summary: dict, vulns: list[dict]) -> str:
     </header>
 
     <section class="cards">
-      <div class="card"><div class="lbl">CISA KEV (Exploited)</div><div class="val {'c-ok' if summary.get('kev', 0)==0 else 'c-crit'}">{summary.get('kev', 0)}</div></div>
-      <div class="card"><div class="lbl">Critical</div><div class="val c-crit">{summary['critical']}</div></div>
-      <div class="card"><div class="lbl">High</div><div class="val c-high">{summary['high']}</div></div>
+      <div class="card"><div class="lbl">CISA KEV (fixable / all)</div><div class="val {'c-ok' if summary.get('kev', 0)==0 else 'c-crit'}">{summary.get('kev', 0)} / {summary.get('kev_total', summary.get('kev', 0))}</div></div>
+      <div class="card"><div class="lbl">Critical (fixable / all)</div><div class="val c-crit">{summary['critical']} / {summary.get('critical_total', summary['critical'])}</div></div>
+      <div class="card"><div class="lbl">High (fixable / all)</div><div class="val c-high">{summary['high']} / {summary.get('high_total', summary['high'])}</div></div>
       <div class="card"><div class="lbl">Medium</div><div class="val c-med">{summary['medium']}</div></div>
       <div class="card"><div class="lbl">Low</div><div class="val c-low">{summary['low']}</div></div>
-      <div class="card"><div class="lbl">Fixable Crit/High/KEV</div><div class="val {'c-ok' if not fix_pkgs else 'c-crit'}">{len(fix_pkgs)}</div></div>
+      <div class="card"><div class="lbl">No fix released yet</div><div class="val c-low">{summary.get('unfixable', 0)}</div></div>
     </section>
 
     <section class="bar">
       <div>
-        <strong>Safe Auto-Patch (takes Btrfs Snapper rollback snapshot first):</strong>
+        <strong>Auto-Patch ({html.escape(snap_note)}):</strong>
         <div class="muted" style="font-size:12px;">Upgrades only official Ubuntu packages with fixed Critical/High/KEV CVEs. Zero daemon RAM.</div>
       </div>
       <code class="cmd">{html.escape(patch_cmd)}</code>
@@ -501,15 +634,15 @@ def render_dashboard_html(summary: dict, vulns: list[dict]) -> str:
     <section class="controls">
       <input id="q" type="search" placeholder="Filter CVE, package, USN, description..." oninput="filterRows()" style="min-width:260px;" />
       <button class="active" onclick="setSev('ALL', this)">All ({summary['total']})</button>
-      <button onclick="setSev('CRITICAL', this)">Critical ({summary['critical']})</button>
-      <button onclick="setSev('HIGH', this)">High ({summary['high']})</button>
+      <button onclick="setSev('CRITICAL', this)">Critical ({summary.get('critical_total', summary['critical'])})</button>
+      <button onclick="setSev('HIGH', this)">High ({summary.get('high_total', summary['high'])})</button>
       <button onclick="setSev('MEDIUM', this)">Medium ({summary['medium']})</button>
-      <button id="kevBtn" onclick="toggleKev(this)">KEV Exploited ({summary.get('kev', 0)})</button>
+      <button id="kevBtn" onclick="toggleKev(this)">KEV Exploited ({summary.get('kev_total', summary.get('kev', 0))})</button>
       <button id="fixBtn" onclick="toggleFix(this)">Fixable Only</button>
     </section>
 
     <table>
-      <thead><tr><th>Severity &amp; Source</th><th>CVE</th><th>Ubuntu Package</th><th>Installed</th><th>Fixed In</th><th>Summary</th></tr></thead>
+      <thead><tr><th>Severity &amp; Source</th><th>CVE</th><th>Ubuntu Package(s)</th><th>Installed</th><th>Fixed In</th><th>Summary</th></tr></thead>
       <tbody id="rows">{"".join(rows_html)}</tbody>
     </table>
   </div>
@@ -613,7 +746,9 @@ def cmd_scan(autopatch: bool = False):
         return
 
     print("[obuntu-trivy] Scanning official Ubuntu OS packages (Trivy + Canonical USN + CISA KEV)...")
-    tmp_out = pathlib.Path("/tmp/obuntu-trivy-scan.json")
+    # Private 0700 temp dir: a fixed /tmp path written by root is a symlink-clobber target.
+    tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix="obuntu-trivy-"))
+    tmp_out = tmp_dir / "scan.json"
     cmd = [
         "trivy", "rootfs",
         "--scanners", "vuln",
@@ -625,11 +760,12 @@ def cmd_scan(autopatch: bool = False):
     ]
     r = subprocess.run(cmd)
     if r.returncode != 0 or not tmp_out.is_file():
+        shutil.rmtree(tmp_dir, ignore_errors=True)
         print("Trivy scan failed.", file=sys.stderr)
         sys.exit(r.returncode or 1)
 
     raw_text = tmp_out.read_text()
-    tmp_out.unlink(missing_ok=True)
+    shutil.rmtree(tmp_dir, ignore_errors=True)
     raw = json.loads(raw_text)
 
     trivy_vulns = parse_trivy_json(raw)
@@ -643,15 +779,35 @@ def cmd_scan(autopatch: bool = False):
     write_safe(RUN_JSON, json.dumps(summary, indent=2) + "\n", "trivy-summary.json")
     dash_path = write_safe(DASH_HTML, render_dashboard_html(summary, merged_vulns), "trivy-dashboard.html")
 
-    print(
-        f"[obuntu-trivy] Complete: KEV={summary['kev']} CRITICAL={summary['critical']} HIGH={summary['high']} "
-        f"MEDIUM={summary['medium']} LOW={summary['low']} | Fixable Crit/High/KEV pkgs={len(summary['fixable_critical_high_pkgs'])}"
-    )
+    print_counts(summary, prefix="[obuntu-trivy] Complete: ")
     print(f"  Report JSON: {report_path}")
     print(f"  Dashboard:   {dash_path}")
 
     if autopatch and summary["fixable_critical_high_pkgs"]:
         cmd_autopatch(explicit_pkgs=summary["fixable_critical_high_pkgs"])
+
+
+def print_counts(s: dict, prefix: str = "CVEs:      "):
+    """Unique CVE ids; 'fixable' = a fixed package version exists."""
+    if "critical_total" not in s:  # legacy per-package summary
+        print(f"{prefix}KEV={s.get('kev', 0)}  CRITICAL={s.get('critical', 0)}  HIGH={s.get('high', 0)}  "
+              f"MEDIUM={s.get('medium', 0)}  LOW={s.get('low', 0)}  (per package, not deduplicated)")
+        return
+    print(
+        f"{prefix}unique CVEs={s.get('total', 0)} (from {s.get('package_findings', s.get('total', 0))} package findings) | "
+        f"CRITICAL {s['critical']} fixable / {s.get('critical_total', s['critical'])} total | "
+        f"HIGH {s['high']} fixable / {s.get('high_total', s['high'])} total | "
+        f"MEDIUM={s.get('medium', 0)} LOW={s.get('low', 0)} | KEV {s.get('kev', 0)} fixable / {s.get('kev_total', s.get('kev', 0))} | "
+        f"no fix released yet={s.get('unfixable', 0)}"
+    )
+    sla = s.get("ce_plus_sla", "UNKNOWN")
+    if sla == "ACTION REQUIRED":
+        print(f"  CE+ {s.get('sla_days', 14)}-day SLA BREACHED: fix available >{s.get('sla_days', 14)} days for "
+              + ", ".join(s.get("sla_overdue", [])[:10]))
+    elif sla == "PATCH DUE":
+        print(f"  CE+ SLA: fixes available for Critical/High CVEs, within the {s.get('sla_days', 14)}-day window. Run: sudo obuntu-trivy autopatch")
+    elif sla == "PASS":
+        print("  CE+ SLA: PASS (no Critical/High/KEV CVE with a released fix is outstanding)")
 
 
 def cmd_autopatch(explicit_pkgs: list[str] | None = None):
@@ -679,8 +835,13 @@ def cmd_autopatch(explicit_pkgs: list[str] | None = None):
     print(f"[obuntu-trivy] Patching {len(pkgs)} official Ubuntu package(s) with fixed Critical/High/KEV CVEs:")
     print("  " + " ".join(pkgs))
 
-    if shutil.which("obuntu-recovery"):
-        subprocess.run(sudo_prefix() + ["obuntu-recovery", "os-snapshot", "pre-trivy-autopatch"], check=False)
+    snap_ok, snap_why = os_rollback_state()
+    if snap_ok and shutil.which("obuntu-recovery"):
+        r = subprocess.run(sudo_prefix() + ["obuntu-recovery", "os-snapshot", "pre-trivy-autopatch"], check=False)
+        if r.returncode != 0:
+            print("[obuntu-trivy] WARNING: pre-patch OS snapshot failed; continuing without a rollback point.")
+    else:
+        print(f"[obuntu-trivy] No pre-patch OS snapshot ({snap_why}); there is no automatic rollback point.")
 
     env = os.environ.copy()
     env["DEBIAN_FRONTEND"] = "noninteractive"
@@ -755,7 +916,9 @@ def cmd_status(as_json: bool = False):
     print(f"Schedule:  {state['mode']} (0 MB idle RAM)")
     if state.get("timestamp"):
         print(f"Last Scan: {state['timestamp']} | CE+ SLA: {state.get('ce_plus_sla', 'UNKNOWN')}")
-        print(f"CVEs:      KEV={state.get('kev', 0)}  CRITICAL={state['critical']}  HIGH={state['high']}  MEDIUM={state['medium']}  LOW={state['low']}")
+        if "critical_total" not in state:
+            print("           (summary written by an older obuntu-trivy: counts are per package, not per CVE; re-run a scan)")
+        print_counts(state)
         pkgs = state.get("fixable_critical_high_pkgs", [])
         if pkgs:
             print(f"Fixable:   {', '.join(pkgs)}")
@@ -767,7 +930,7 @@ def cmd_menu():
     items = [
         "󰒃  Open Custom Vulnerability Dashboard",
         "󰍉  Run Full Scan Now (Trivy + Canonical USN + CISA KEV)" if inst else "󰍉  Check Live Canonical USN + CISA KEV Feed Now",
-        "󰚰  Auto-Patch Fixable Critical/High/KEV CVEs (Btrfs Snapshot First)",
+        "󰚰  Auto-Patch Fixable Critical/High/KEV CVEs" + (" (Btrfs Snapshot First)" if os_rollback_state()[0] else " (no OS snapshot on this filesystem)"),
         f"󰥔  Schedule Mode: {mode} (On-Demand / Watch / Always / Boot / Daily)",
         "󰋼  Show Scanner Status & Summary",
     ]
