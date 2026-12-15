@@ -111,7 +111,7 @@ esac
 apt-get install -y --no-install-recommends \
   linux-firmware ubuntu-drivers-common mesa-vulkan-drivers libva-drm2 va-driver-all \
   bolt tpm2-tools "${CPU_PKGS[@]}" \
-  network-manager wpasupplicant pipewire pipewire-pulse wireplumber libspa-0.2-bluetooth bluez \
+  network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez \
   hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent \
   xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland \
   greetd tuigreet \
