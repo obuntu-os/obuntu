@@ -92,13 +92,33 @@ docker run --rm \
     # Strip unused offline /pool/restricted (headless nvidia-*-server drivers, ~930 MiB)
     # and large server-only /pool/main extras (llvm/zfs/openvswitch) so BOTH amd64 and arm64
     # bootable ISOs stay cleanly under 2.0 GiB (single direct-download file on GitHub Releases!).
+    STRIP_DIRS="/pool/restricted /pool/main/l/llvm-toolchain-21 /pool/main/z/zfs-linux /pool/main/o/openvswitch /pool/main/s/s390-tools"
+
+    # casper-md5check checks every file listed in /md5sum.txt at boot: drop the
+    # stripped files, refresh the replaced grub.cfg and add the Obuntu files.
+    xorriso -osirrox on -indev "/cache/${UBUNTU_ISO_NAME}" -extract /md5sum.txt /tmp/md5sum.txt >/dev/null 2>&1 \
+      || : > /tmp/md5sum.txt
+    chmod u+w /tmp/md5sum.txt
+    for d in ${STRIP_DIRS}; do
+      grep -v -F "  .${d}/" /tmp/md5sum.txt > /tmp/md5sum.new || true
+      mv /tmp/md5sum.new /tmp/md5sum.txt
+    done
+    grep -v -E "  \./(boot/grub/grub\.cfg|autoinstall/|obuntu-overlay/|obuntu-installer/|obuntu-repo/|install-obuntu-overlay\.sh)" /tmp/md5sum.txt > /tmp/md5sum.new || true
+    mv /tmp/md5sum.new /tmp/md5sum.txt
+    echo "$(md5sum < /iso-src/grub/grub.cfg | cut -d" " -f1)  ./boot/grub/grub.cfg" >> /tmp/md5sum.txt
+    echo "$(md5sum < /install-obuntu-overlay.sh | cut -d" " -f1)  ./install-obuntu-overlay.sh" >> /tmp/md5sum.txt
+    for pair in /iso-src/autoinstall:autoinstall /obuntu-overlay:obuntu-overlay /obuntu-installer:obuntu-installer /obuntu-repo:obuntu-repo; do
+      (cd "${pair%%:*}" && find . -type f -exec md5sum {} +) | sed "s|  \./|  ./${pair#*:}/|" >> /tmp/md5sum.txt
+    done
+
     xorriso \
       -indev "/cache/${UBUNTU_ISO_NAME}" \
       -outdev "/dist/${OUT_NAME}" \
       -volid "${VOLID}" \
       -boot_image any replay \
-      -rm_r /pool/restricted /pool/main/l/llvm-toolchain-21 /pool/main/z/zfs-linux /pool/main/o/openvswitch /pool/main/s/s390-tools -- \
+      -rm_r ${STRIP_DIRS} -- \
       -update "/iso-src/grub/grub.cfg" "/boot/grub/grub.cfg" \
+      -update "/tmp/md5sum.txt" "/md5sum.txt" \
       -map "/iso-src/autoinstall" "/autoinstall" \
       -map "/obuntu-overlay" "/obuntu-overlay" \
       -map "/obuntu-installer" "/obuntu-installer" \

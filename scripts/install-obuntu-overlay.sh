@@ -23,6 +23,44 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 
+# Optional steps must not abort the install, but their failures must not vanish
+# either: record "<step>: <exit code>" for obuntu-diag to show after first boot.
+INSTALL_WARNINGS=/var/log/obuntu/install-warnings
+mkdir -p /var/log/obuntu
+rm -f "$INSTALL_WARNINGS"
+try_step() {
+  local name="$1" rc=0
+  shift
+  "$@" || rc=$?
+  if [[ $rc -ne 0 ]]; then
+    echo "${name}: ${rc}" >> "$INSTALL_WARNINGS"
+    echo "  WARNING: ${name} failed (exit ${rc}); see ${INSTALL_WARNINGS}" >&2
+  fi
+  return 0
+}
+
+# One missing unit (thermald only exists on Intel) must not stop the others
+# being enabled, so enable/disable unit by unit and skip units that don't exist.
+unit_exists() {
+  local u="$1"
+  [[ "$u" == *.* ]] || u="${u}.service"
+  [[ -n "$(systemctl list-unit-files --no-legend --no-pager "$u" 2>/dev/null)" ]]
+}
+enable_units() {
+  local u
+  for u in "$@"; do
+    unit_exists "$u" || continue
+    try_step "systemctl enable $u" systemctl enable "$u"
+  done
+}
+disable_units() {
+  local u
+  for u in "$@"; do
+    unit_exists "$u" && { systemctl disable "$u" >/dev/null 2>&1 || true; }
+  done
+  return 0
+}
+
 echo "[obuntu 1/7] Stripping GNOME & XFCE desktop bloat + telemetry (keeping thunar, snapd, CUPS & browsers intact)..."
 # apt-get aborts the WHOLE purge if any single name or glob matches nothing
 # (e.g. xubuntu-core on a server-minimal base), and `|| true` hid that, so
@@ -111,13 +149,13 @@ esac
 apt-get install -y --no-install-recommends \
   linux-firmware ubuntu-drivers-common mesa-vulkan-drivers libva-drm2 va-driver-all \
   bolt tpm2-tools "${CPU_PKGS[@]}" \
-  network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez \
+  network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill \
   hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent \
   xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland \
-  greetd tuigreet \
+  greetd tuigreet wlsunset hyprland-plugin-hyprbars \
   quickshell qt6-wayland waypilot-core obuntu-workstation waybar mako-notifier fuzzel \
   foot ghostty neovim \
-  bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq \
+  bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq \
   grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng zbar-tools qrencode zenity ffmpeg \
   at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w \
   thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common \
@@ -140,7 +178,7 @@ if ! command -v brave-browser >/dev/null 2>&1; then
        "DBF1A116C220B8C7164F98230686B78420038257" 2>/dev/null; then
     echo 'deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main' \
       > /etc/apt/sources.list.d/brave-browser-release.list
-    apt-get update -qq && apt-get install -y --no-install-recommends brave-browser || true
+    try_step "brave-browser install" bash -c 'apt-get update -qq && apt-get install -y --no-install-recommends brave-browser'
   fi
 fi
 
@@ -153,19 +191,19 @@ if [[ -z "$OBUNTU_LOCALE" && -f /etc/default/locale ]]; then
 fi
 [[ -z "$OBUNTU_LOCALE" || "$OBUNTU_LOCALE" == C* || "$OBUNTU_LOCALE" == POSIX ]] && OBUNTU_LOCALE="en_GB.UTF-8"
 if command -v locale-gen >/dev/null 2>&1; then
-  locale-gen "$OBUNTU_LOCALE" || true
-  update-locale LANG="$OBUNTU_LOCALE" || true
+  try_step "locale-gen $OBUNTU_LOCALE" locale-gen "$OBUNTU_LOCALE"
+  try_step "update-locale $OBUNTU_LOCALE" update-locale LANG="$OBUNTU_LOCALE"
 fi
 
 echo "[obuntu 4/7] Auto-detecting & installing official Ubuntu GPU/hardware drivers (NVIDIA/AMD/Intel)..."
 # Run ubuntu-drivers install on bare metal / VMs (skip inside Docker containers)
 if [[ ! -f /.dockerenv ]] && ! grep -qa container= /proc/1/environ 2>/dev/null; then
-  ubuntu-drivers install || true
+  try_step "ubuntu-drivers install" ubuntu-drivers install
 fi
 
 # Hand every interface to NetworkManager so Wi-Fi/VPN/Tailscale work out of the box,
 # and Wi-Fi isn't slowed down by systemd-networkd / the installer's netplan file.
-/usr/local/lib/obuntu/network-handover.sh || true
+try_step "network-handover" /usr/local/lib/obuntu/network-handover.sh
 
 echo "[obuntu 5/7] Finalising Obuntu package integration & applying adaptive hardware tuning..."
 find /usr/local/bin /usr/local/lib/obuntu -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
@@ -174,15 +212,15 @@ update-mime-database /usr/share/mime 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
 
 # greetd: graphical Obuntu greeter (tuigreet fallback), logind seat + keyring PAM, tmpfiles
-/usr/local/lib/obuntu/setup-greeter.sh || true
+try_step "setup-greeter" /usr/local/lib/obuntu/setup-greeter.sh
 
 # Obuntu branding: our own boot splash + icon instead of the Ubuntu logo.
 # /etc/os-release, lsb-release and the EFI/GRUB distributor stay genuine Ubuntu (Qualys/CE+ and Secure Boot).
-/usr/local/lib/obuntu/apply-branding.sh || true
+try_step "apply-branding" /usr/local/lib/obuntu/apply-branding.sh
 
-/usr/local/bin/obuntu-hardware-tune apply || true
-/usr/local/bin/obuntu-recovery setup-btrfs || true
-/usr/local/bin/obuntu-privacy harden || true
+try_step "obuntu-hardware-tune apply" /usr/local/bin/obuntu-hardware-tune apply
+try_step "obuntu-recovery setup-btrfs" /usr/local/bin/obuntu-recovery setup-btrfs
+try_step "obuntu-privacy harden" /usr/local/bin/obuntu-privacy harden
 
 
 echo "[obuntu 6/7] Enforcing Cyber Essentials Plus v3.3.1 baseline & instant upstream security updates..."
@@ -199,17 +237,19 @@ rm -f /etc/sudoers.d/90-cloud-init-users /etc/sudoers.d/*nopasswd*
 
 ufw default deny incoming >/dev/null 2>&1 || true
 ufw default allow outgoing >/dev/null 2>&1 || true
-ufw --force enable >/dev/null 2>&1 || true
+try_step "ufw enable" ufw --force enable
 sysctl --system >/dev/null 2>&1 || true
 
 echo "[obuntu 7/7] Enabling workstation, low-memory ZRAM/OOMD & security services..."
-if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-  systemctl daemon-reload 2>/dev/null || true
-  systemctl disable gdm3 gdm lightdm sddm systemd-networkd-wait-online \
-    multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final 2>/dev/null || true
-  systemctl enable NetworkManager greetd ufw apparmor auditd fail2ban systemd-oomd \
+# `systemctl enable` only writes symlinks, so it also works in the installer's
+# chroot (curtin in-target), where systemd isn't running.
+if command -v systemctl >/dev/null 2>&1; then
+  [[ -d /run/systemd/system ]] && { systemctl daemon-reload 2>/dev/null || true; }
+  disable_units gdm3 gdm lightdm sddm systemd-networkd-wait-online \
+    multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final
+  enable_units NetworkManager greetd ufw apparmor auditd fail2ban systemd-oomd \
     thermald bolt fstrim.timer obuntu-hardware-tune.service \
-    obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer 2>/dev/null || true
+    obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer
 fi
 
 grep -q '^ID=ubuntu' /etc/os-release

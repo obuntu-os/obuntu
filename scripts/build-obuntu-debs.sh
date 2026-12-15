@@ -34,6 +34,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+# Never let the builder's umask (e.g. 002) leak group-write into the debs.
+os.umask(0o022)
+
 overlay_dir = Path(sys.argv[1]).resolve()
 out_dir = Path(sys.argv[2]).resolve()
 version = sys.argv[3]
@@ -180,6 +183,32 @@ def classify(rel: str) -> str | None:
     # --- obuntu-core (default catch-all for remaining base CLI, hardware, memory, shell configs) ---
     return "obuntu-core"
 
+def enable_units_sh(*units: str) -> str:
+    """postinst snippet: enable (and start) our timers/services the way
+    dh_installsystemd does, so apt-upgraded machines get them too. Runs on
+    every configure but respects a unit the admin disabled on purpose
+    (deb-systemd-helper remembers what it enabled). Works in a chroot."""
+    return f"""  for unit in {' '.join(units)}; do
+    [ -f "/etc/systemd/system/$unit" ] || continue
+    if command -v deb-systemd-helper >/dev/null 2>&1; then
+      deb-systemd-helper unmask "$unit" >/dev/null || true
+      if deb-systemd-helper --quiet was-enabled "$unit"; then
+        deb-systemd-helper enable "$unit" >/dev/null || true
+      else
+        deb-systemd-helper update-state "$unit" >/dev/null || true
+      fi
+    elif command -v systemctl >/dev/null 2>&1; then
+      systemctl enable "$unit" >/dev/null 2>&1 || true
+    fi
+  done
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload 2>/dev/null || true
+    for unit in {' '.join(u for u in units if u.endswith('.timer'))}; do
+      systemctl is-enabled --quiet "$unit" 2>/dev/null && systemctl start "$unit" 2>/dev/null || true
+    done
+  fi
+"""
+
 PACKAGES = {
     "obuntu-core": {
         "depends": "bash, python3, jq, curl",
@@ -188,16 +217,19 @@ PACKAGES = {
         "postinst": """#!/bin/sh
 set -e
 if [ "$1" = "configure" ]; then
-  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-    systemctl daemon-reload 2>/dev/null || true
-    systemctl enable obuntu-hardware-tune.service 2>/dev/null || true
-  fi
-fi
+""" + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer") + """fi
 exit 0
 """,
     },
     "obuntu-desktop": {
-        "depends": f"obuntu-core (= {version}), quickshell, qt6-wayland, mako-notifier, zenity, qrencode, wl-clipboard, brightnessctl, libnotify-bin",
+        "depends": (
+            f"obuntu-core (= {version}), quickshell, qt6-wayland, mako-notifier, zenity, qrencode, wl-clipboard, brightnessctl, libnotify-bin, "
+            # Runtime tools the shell/scripts call; listed here so `apt upgrade` machines get them too.
+            "alsa-utils, alsa-ucm-conf, locales, less, rfkill, wlsunset, xdg-desktop-portal-hyprland, hyprpolkitagent, "
+            "wtype, grim, slurp, jq"
+        ),
+        # Window title bars (obuntu-titlebars); optional, the desktop works without it
+        "recommends": "hyprland-plugin-hyprbars",
         "description": "Obuntu Hyprland + Quickshell desktop shell, 16 themes, cursors & Plymouth splash\n"
                        " Zero-GNOME, zero-XFCE Wayland desktop layer for genuine Ubuntu 26.04 LTS.",
         "postinst": """#!/bin/sh
@@ -232,10 +264,7 @@ if [ "$1" = "configure" ]; then
   if command -v sysctl >/dev/null 2>&1; then
     sysctl --system >/dev/null 2>&1 || true
   fi
-  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-    systemctl daemon-reload 2>/dev/null || true
-  fi
-fi
+""" + enable_units_sh("obuntu-instant-update.timer", "obuntu-diagnostics.timer") + """fi
 exit 0
 """,
     },
@@ -343,7 +372,8 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
             f"Maintainer: Obuntu Maintainers <security@obuntu.local>\n"
             f"Homepage: https://github.com/obuntu-os/obuntu\n"
             f"Depends: {meta['depends']}\n"
-            f"Description: {meta['description']}\n"
+            + (f"Recommends: {meta['recommends']}\n" if meta.get("recommends") else "")
+            + f"Description: {meta['description']}\n"
         )
         (debian_dir / "control").write_text(control, encoding="utf-8")
 
@@ -365,7 +395,7 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
                     os.chmod(dp, 0o755)
             for f in filenames:
                 fp = os.path.join(walk_root, f)
-                if not os.path.islink(fp) and "DEBIAN" not in fp:
+                if not os.path.islink(fp):
                     os.chmod(fp, os.stat(fp).st_mode & ~0o022)
         os.chmod(pkg_root, 0o755)
         subprocess.run(

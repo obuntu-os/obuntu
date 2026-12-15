@@ -22,10 +22,21 @@ case "$action" in
       rm -f "${STATE_DIR}/nightlight"
       obuntu_notify "Night-Light" "Disabled (neutral colour temperature)"
     else
-      if command -v hyprsunset >/dev/null 2>&1; then
+      # high/low 1K apart = warm all day, not only after (equator-default) sunset
+      if command -v wlsunset >/dev/null 2>&1; then
+        nohup wlsunset -t 4000 -T 4001 >/dev/null 2>&1 &
+        tool=wlsunset
+      elif command -v hyprsunset >/dev/null 2>&1; then
         nohup hyprsunset -t 4000 >/dev/null 2>&1 &
-      elif command -v wlsunset >/dev/null 2>&1; then
-        nohup wlsunset -T 4500 -t 3800 >/dev/null 2>&1 &
+        tool=hyprsunset
+      else
+        obuntu_notify "Night-Light" "Not available: wlsunset is not installed (sudo apt install wlsunset)"
+        exit 1
+      fi
+      sleep 0.5
+      if ! pgrep -x "$tool" >/dev/null 2>&1; then
+        obuntu_notify "Night-Light" "Could not start ${tool}"
+        exit 1
       fi
       touch "${STATE_DIR}/nightlight"
       obuntu_notify "Night-Light" "Enabled (warm 4000K)"

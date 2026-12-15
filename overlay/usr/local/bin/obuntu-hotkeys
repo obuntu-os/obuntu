@@ -36,5 +36,5 @@ if [[ "${1:-}" == "--plain" ]] || [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
 elif command -v fuzzel >/dev/null 2>&1; then
   format_bindings | fuzzel --dmenu --prompt="Hotkeys ❯ " --width=88 --lines=22 >/dev/null || true
 else
-  foot --app-id="obuntu-float" --title="Obuntu Shortcuts (Super+K)" -- bash -lc "obuntu-hotkeys --plain | less -R"
+  foot --app-id="obuntu-float" --title="Obuntu Shortcuts (Super+K)" -- bash -lc 'if command -v less >/dev/null 2>&1; then obuntu-hotkeys --plain | less -R; else obuntu-hotkeys --plain; read -rsn1 -p "Press any key to close"; fi'
 fi

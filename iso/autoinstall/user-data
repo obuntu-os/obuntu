@@ -7,7 +7,9 @@ autoinstall:
   locale: en_GB.UTF-8
   keyboard:
     layout: gb
-  # Opinionated Obuntu defaults: Btrfs (@ + @home) pre-selected for Snapper + GRUB2 OS rollback.
+  # Storage default: ext4 on LVM. The 26.04.1 subiquity has no "btrfs" guided
+  # layout (unknown names silently become an unencrypted "direct" install); the
+  # guided installer adds a password here for LUKS2 (lvm -> LVM_LUKS).
   # The guided installer (early-commands below) asks keyboard, time zone, Wi-Fi,
   # account, drive and encryption, wipes the whole drive, then removes
   # interactive-sections so the rest runs unattended. If it is skipped (classic
@@ -22,7 +24,8 @@ autoinstall:
     - identity
   storage:
     layout:
-      name: btrfs
+      name: lvm
+      sizing-policy: all
   updates: security
   apt:
     fallback: continue-anyway

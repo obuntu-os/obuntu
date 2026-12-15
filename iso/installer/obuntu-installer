@@ -5,7 +5,12 @@
 # Ubuntu's installer (subiquity) starts. It asks a handful of questions
 # (keyboard, time zone, Wi-Fi, your account, which drive, encryption), wipes
 # the chosen drive completely, then rewrites /autoinstall.yaml so subiquity
-# installs Obuntu unattended onto that whole drive with Btrfs (+ LUKS2).
+# installs Obuntu unattended onto that whole drive (ext4 on LVM, + LUKS2).
+#
+# Storage note: the 26.04.1 subiquity on the ISO only knows the guided layouts
+# lvm / zfs / direct; any other name (e.g. "btrfs") silently becomes a plain
+# ext4 "direct" install and the LUKS password is ignored. So use lvm, which
+# subiquity turns into LVM_LUKS when a password is given.
 #
 # Launched by iso/installer/launch.sh from the autoinstall early-commands.
 # Picking "Classic installer" (or booting the "classic" GRUB entry) leaves the
@@ -16,6 +21,8 @@
 #   OBUNTU_INSTALLER_DRY_RUN=1   never wipe a drive or power off; print what would run
 #   OBUNTU_GUM                   path to the gum binary (default: bundled one; "none" = plain prompts)
 #   OBUNTU_INSTALLER_INPUT       where plain prompts read answers from (default /dev/tty)
+#   OBUNTU_INSTALLER_FAKE_WIFI   "none" = pretend there is no Wi-Fi, or an interface name to pretend exists
+#   OBUNTU_INSTALLER_FAKE_WIRED  1/0 = pretend a network cable is / is not connected
 #
 # Subcommand (used by tests, no UI):
 #   obuntu-installer write-config   reads OBI_* variables and rewrites the autoinstall
@@ -83,9 +90,11 @@ cfg["identity"] = {
 }
 
 storage_layout = {
-    "name": "btrfs",
+    "name": "lvm",
     "mode": "reformat_disk",
     "match": {"path": env("OBI_DISK")},
+    # Root LV fills the drive (default "scaled" leaves most of it unallocated).
+    "sizing-policy": "all",
 }
 if env("OBI_ENCRYPT") == "1":
     storage_layout["password"] = env("OBI_LUKS_PASSWORD")
@@ -397,6 +406,10 @@ step_timezone() {
 }
 
 has_wired_link() {
+  case "${OBUNTU_INSTALLER_FAKE_WIRED:-}" in
+    1) return 0 ;;
+    0) return 1 ;;
+  esac
   local n
   for n in /sys/class/net/e*; do
     [[ -e "$n/carrier" ]] && [[ "$(cat "$n/carrier" 2>/dev/null)" == "1" ]] && return 0
@@ -405,6 +418,11 @@ has_wired_link() {
 }
 
 wifi_iface() {
+  case "${OBUNTU_INSTALLER_FAKE_WIFI:-}" in
+    "") ;;
+    none) return 1 ;;
+    *) printf '%s\n' "${OBUNTU_INSTALLER_FAKE_WIFI}"; return 0 ;;
+  esac
   local n
   for n in /sys/class/net/*; do
     [[ -d "$n/wireless" ]] && { basename "$n"; return 0; }
@@ -454,16 +472,25 @@ step_network() {
   STEP=3
   local iface
   iface="$(wifi_iface)" || iface=""
+  # The Obuntu desktop is downloaded during the install (the ISO only carries
+  # the obuntu-* packages), so an internet connection is required.
   if [[ -z "${iface}" ]]; then
+    has_wired_link && return 0
+    screen "Network" "No network connection found. Obuntu downloads its desktop while it installs, so it needs an internet connection: plug in a network cable now."
+    local c
+    while ! has_wired_link; do
+      c="$(choose "Network" "Check again" "Continue anyway (the install will fail without internet)")" || return 1
+      [[ "${c}" == Continue* ]] && break
+    done
     return 0
   fi
   if has_wired_link; then
     screen "Network" "A network cable is connected, so Wi-Fi is optional."
   else
-    screen "Network" "Connect to Wi-Fi so Obuntu can fetch the latest security updates while it installs. You can skip this and install offline."
+    screen "Network" "Obuntu downloads its desktop while it installs, so it needs an internet connection. Connect to Wi-Fi, or plug in a network cable."
   fi
   local choice
-  choice="$(choose "Wi-Fi" "Connect to Wi-Fi" "Skip (install offline or use the cable)")" || return 1
+  choice="$(choose "Wi-Fi" "Connect to Wi-Fi" "Skip (use a network cable)")" || return 1
   [[ "${choice}" == "Connect to Wi-Fi" ]] || return 0
 
   local networks=""
@@ -589,7 +616,7 @@ list_disks() {
     [[ -n "${live}" && "${name}" == "${live}" ]] && continue
     # A Ventoy stick holds the ISO file, so hide it too.
     lsblk -nlo LABEL "${name}" 2>/dev/null | grep -qx 'Ventoy' && continue
-    # Needs room for EFI + Btrfs root.
+    # Needs room for EFI + /boot + root.
     (( size >= 16000000000 )) || continue
     local parts label
     parts="$(lsblk -nlo FSTYPE "${name}" 2>/dev/null | awk 'NF' | sort -u | paste -sd ',' | sed 's/,/, /g')"
@@ -645,7 +672,7 @@ step_review() {
   local kb="${OBI_KEYBOARD_NAME}"
   local tz="${OBI_TIMEZONE}"
   [[ "${tz}" == "geoip" ]] && tz="Detect automatically"
-  local net="Cable / offline"
+  local net="Network cable"
   [[ -n "${OBI_WIFI_SSID}" ]] && net="Wi-Fi: ${OBI_WIFI_SSID}"
   local enc="No"
   [[ "${OBI_ENCRYPT}" == "1" ]] && enc="Yes, LUKS2 (unlocks with your password)"
@@ -658,7 +685,7 @@ step_review() {
     "Network:     ${net}" \
     "Drive:       ${OBI_DISK_LABEL}" \
     "Encryption:  ${enc}" \
-    "Filesystem:  Btrfs with snapshots (Snapper + GRUB rollback)"
+    "Filesystem:  ext4 on LVM (whole drive)"
   echo
   note "ALL DATA ON ${OBI_DISK} WILL BE PERMANENTLY ERASED." "${DANGER}"
   echo

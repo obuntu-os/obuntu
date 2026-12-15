@@ -17,6 +17,9 @@ export OBUNTU_GUM=none
 export OBUNTU_INSTALLER_LOG="${WORK}/installer.log"
 export OBUNTU_INSTALLER_FAKE_DISKS="/dev/fakedisk0|512 GB  Fake NVMe (nvme)  /dev/fakedisk0  [ext4, vfat]"
 export TERM=dumb
+# Don't let the test machine's own Wi-Fi card / cable change the questions.
+export OBUNTU_INSTALLER_FAKE_WIFI=none
+export OBUNTU_INSTALLER_FAKE_WIRED=1
 
 run_installer() {
   # $1 = answers file
@@ -66,15 +69,18 @@ assert ident["realname"] == "Test User", ident
 assert ident["password"].startswith("$6$"), "password not SHA-512 crypt"
 assert "secret123" not in ident["password"]
 lay = cfg["storage"]["layout"]
-assert lay == {"name": "btrfs", "mode": "reformat_disk",
-               "match": {"path": "/dev/fakedisk0"}, "password": "secret123"}, lay
+# subiquity 26.04.1 has no "btrfs" guided layout (it would silently fall back
+# to an unencrypted "direct" install); lvm + password = LVM_LUKS.
+assert lay == {"name": "lvm", "mode": "reformat_disk",
+               "match": {"path": "/dev/fakedisk0"}, "sizing-policy": "all",
+               "password": "secret123"}, lay
 assert cfg["network"]["ethernets"]["wired"]["dhcp4"] is True
 assert "wifis" not in cfg["network"]
 # Everything else (apt fallback, late-commands, early-commands) is kept.
 assert cfg["apt"]["fallback"] == "continue-anyway"
 assert any("install-obuntu-overlay.sh" in c for c in cfg["late-commands"])
 assert any("launch.sh" in c for c in cfg["early-commands"])
-print("  [PASS] autoinstall rewritten for an unattended Btrfs + LUKS install")
+print("  [PASS] autoinstall rewritten for an unattended LVM + LUKS install")
 PY
 head -n1 "${WORK}/autoinstall.yaml" | grep -qx '#cloud-config' && pass "keeps #cloud-config header" || fail "lost #cloud-config header"
 [[ "$(stat -c %a "${WORK}/autoinstall.yaml")" == "600" ]] && pass "autoinstall is mode 600" || fail "autoinstall not private"
@@ -110,6 +116,72 @@ assert cfg["identity"]["username"] == "sam"
 assert cfg["identity"]["hostname"] == "obuntu"
 assert "password" not in cfg["storage"]["layout"], "unexpected LUKS password"
 print("  [PASS] unencrypted install, validation re-prompts work")
+PY
+
+echo "--- Wi-Fi card, no cable: joins Wi-Fi ---"
+cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+# welcome, keyboard, time zone, Wi-Fi: connect, SSID, Wi-Fi password, name,
+# username, hostname, password x2, disk, encryption, review, ERASE
+cat >"${WORK}/answers" <<'EOF'
+1
+
+1
+London
+1
+1
+HomeNet
+wifi-pass-1
+Wifi User
+
+
+secret123
+secret123
+1
+2
+1
+ERASE
+EOF
+OBUNTU_INSTALLER_FAKE_WIFI=wlan9 OBUNTU_INSTALLER_FAKE_WIRED=0 run_installer "${WORK}/answers"
+grep -q 'Wi-Fi: HomeNet' "${WORK}/out.txt" && pass "review shows the Wi-Fi network" || fail "Wi-Fi not in review"
+grep -q 'install offline' "${WORK}/out.txt" && fail "still offers an offline install" || pass "no offline-install promise"
+python3 - "${WORK}/autoinstall.yaml" <<'PY' || fail "Wi-Fi check failed"
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1]))["autoinstall"]
+wifi = cfg["network"]["wifis"]["wlan9"]
+assert wifi["access-points"] == {"HomeNet": {"password": "wifi-pass-1"}}, wifi
+assert wifi["dhcp4"] is True
+assert cfg["identity"]["username"] == "wifi"
+print("  [PASS] Wi-Fi network written to the autoinstall")
+PY
+
+echo "--- No network at all: warns, then lets you continue ---"
+cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+# ... time zone, no network: "Continue anyway", name, ...
+cat >"${WORK}/answers" <<'EOF'
+1
+
+1
+
+1
+2
+Net Less
+
+
+secret123
+secret123
+1
+2
+1
+ERASE
+EOF
+OBUNTU_INSTALLER_FAKE_WIFI=none OBUNTU_INSTALLER_FAKE_WIRED=0 run_installer "${WORK}/answers"
+grep -q 'needs an internet connection' "${WORK}/out.txt" && pass "says an internet connection is required" || fail "no network warning"
+python3 - "${WORK}/autoinstall.yaml" <<'PY' || fail "no-network flow broken"
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1]))["autoinstall"]
+assert cfg["identity"]["username"] == "net", cfg["identity"]
+assert "wifis" not in cfg["network"]
+print("  [PASS] continues after the warning")
 PY
 
 echo "--- Classic installer leaves the autoinstall untouched ---"

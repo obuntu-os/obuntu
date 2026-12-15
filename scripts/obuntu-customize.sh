@@ -184,7 +184,14 @@ if [[ "$OPT_STRIP_TELEMETRY" -eq 1 ]]; then
 fi
 if [[ ${#PURGE_PKGS[@]} -gt 0 ]]; then
   echo "[obuntu-customize] Removing unselected bloat packages (keeping snapd, CUPS & browsers)..."
-  apt-get purge -y "${PURGE_PKGS[@]}" 2>/dev/null || true
+  # apt-get aborts the WHOLE purge if any single name or glob matches nothing
+  # installed, so resolve the patterns against what is installed first
+  # (same approach as install-obuntu-overlay.sh).
+  mapfile -t PURGE_INSTALLED < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "${PURGE_PKGS[@]}" 2>/dev/null | awk '$1 ~ /^[ih]i/ {print $2}' | sort -u)
+  if [[ ${#PURGE_INSTALLED[@]} -gt 0 ]]; then
+    echo "  purging: ${PURGE_INSTALLED[*]}"
+    apt-get purge -y "${PURGE_INSTALLED[@]}"
+  fi
   apt-get autoremove --purge -y 2>/dev/null || true
 fi
 
@@ -237,14 +244,14 @@ fi
 if [[ "$OPT_DESKTOP" -eq 1 ]]; then
   PKGS+=(
     obuntu-desktop
-    network-manager wpasupplicant pipewire pipewire-pulse wireplumber libspa-0.2-bluetooth bluez
+    network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill
     hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
     quickshell qt6-wayland waybar mako-notifier fuzzel foot ghostty neovim
-    bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv
+    bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv
     grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg
     thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common
-    fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
+    locales wlsunset fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
     power-profiles-daemon brightnessctl playerctl upower pciutils usbutils
     libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin desktop-file-utils
     plymouth plymouth-theme-spinner
@@ -349,17 +356,41 @@ EOF
   sysctl --system >/dev/null 2>&1 || true
 fi
 
+# One missing unit (thermald only exists on Intel) must not stop the others,
+# so enable/disable unit by unit and skip units that don't exist.
+unit_exists() {
+  local u="$1"
+  [[ "$u" == *.* ]] || u="${u}.service"
+  [[ -n "$(systemctl list-unit-files --no-legend --no-pager "$u" 2>/dev/null)" ]]
+}
+enable_units() {
+  local u
+  for u in "$@"; do
+    unit_exists "$u" || continue
+    systemctl enable "$u" >/dev/null 2>&1 || echo "  WARNING: could not enable $u" >&2
+  done
+  return 0
+}
+disable_units() {
+  local u
+  for u in "$@"; do
+    unit_exists "$u" && { systemctl disable "$u" >/dev/null 2>&1 || true; }
+  done
+  return 0
+}
+
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   systemctl daemon-reload 2>/dev/null || true
-  [[ "$OPT_STRIP_GNOME" -eq 1 ]] && systemctl disable gdm3 gdm lightdm sddm 2>/dev/null || true
-  [[ "$OPT_STRIP_TELEMETRY" -eq 1 ]] && systemctl disable apport whoopsie motd-news.timer 2>/dev/null || true
-  [[ "$OPT_DESKTOP" -eq 1 && "$OPT_STRIP_GNOME" -eq 1 ]] && systemctl enable greetd 2>/dev/null || true
+  [[ "$OPT_STRIP_GNOME" -eq 1 ]] && disable_units gdm3 gdm lightdm sddm
+  [[ "$OPT_STRIP_TELEMETRY" -eq 1 ]] && disable_units apport whoopsie motd-news.timer
+  [[ "$OPT_DESKTOP" -eq 1 && "$OPT_STRIP_GNOME" -eq 1 ]] && enable_units greetd
   if [[ "$OPT_DESKTOP" -eq 1 ]]; then
     if [[ -x /usr/local/lib/obuntu/network-handover.sh ]]; then /usr/local/lib/obuntu/network-handover.sh --apply || true
-    else systemctl enable NetworkManager 2>/dev/null || true; fi
+    else enable_units NetworkManager; fi
   fi
-  [[ "$OPT_CEPLUS" -eq 1 ]] && systemctl enable ufw apparmor auditd fail2ban obuntu-instant-update.timer obuntu-diagnostics.timer 2>/dev/null || true
-  [[ "$OPT_HARDWARE" -eq 1 ]] && systemctl enable systemd-oomd thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-monitor.timer 2>/dev/null || true
+  [[ "$OPT_CEPLUS" -eq 1 ]] && enable_units ufw apparmor auditd fail2ban obuntu-instant-update.timer obuntu-diagnostics.timer
+  [[ "$OPT_HARDWARE" -eq 1 ]] && enable_units systemd-oomd thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-monitor.timer
+  true
 fi
 
 # Optional one-click extras
