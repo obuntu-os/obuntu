@@ -258,27 +258,19 @@ def proc_label(p, is_root):
     return f"{cmd} (main)" if is_root else cmd
 
 
-def gpu():
-    status = ""
-    for p in glob.glob("/sys/bus/pci/drivers/nvidia/0000:*/power/runtime_status"):
-        try:
-            status = open(p).read().strip()
-        except OSError:
-            pass
-    if not status:
-        return None
-    g = {"name": "NVIDIA", "asleep": status == "suspended"}
-    if not g["asleep"] and shutil.which("nvidia-smi"):
-        try:
-            r = subprocess.run(
-                ["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
-                 "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=2)
-            f = [x.strip() for x in r.stdout.splitlines()[0].split(",")]
-            g.update(name=f[0].replace("NVIDIA ", ""), util=int(f[1]), mem_used_mb=int(f[2]),
-                     mem_total_mb=int(f[3]), temp_c=int(f[4]))
-        except Exception:
-            pass
-    return g
+def gpus():
+    """Every GPU (NVIDIA, AMD, Intel): see gpustat.py. Never wakes a sleeping dGPU."""
+    try:
+        import gpustat
+        return gpustat.snapshot()
+    except Exception:
+        return []
+
+
+def gpu(all_gpus=None):
+    """The main GPU (discrete first), kept for older panels."""
+    gs = gpus() if all_gpus is None else all_gpus
+    return gs[0] if gs else None
 
 
 def temp_c():
@@ -368,10 +360,11 @@ def main():
     with open("/proc/uptime") as f:
         up = int(float(f.read().split()[0]))
     du = shutil.disk_usage("/")
+    _g = gpus()
 
     print(json.dumps({
         "cpu": max(0, min(100, cpu)), "cpus": NCPU, "load": load, "uptime_s": up,
-        "temp_c": temp_c(), "mem": meminfo(), "gpu": gpu(),
+        "temp_c": temp_c(), "mem": meminfo(), "gpus": _g, "gpu": gpu(_g),
         "disk": {"pct": round(100 * du.used / du.total), "free_gb": round(du.free / 1e9, 1)},
         "apps": top,
     }), flush=True)

@@ -159,7 +159,21 @@ PanelWindow {
     }
     property string awakeLabel: ""
     property string tsState: ""          // "" = not installed, else Running / Stopped / NeedsLogin ...
-    readonly property int cpuPct: Math.round((bar.monState.system && bar.monState.system.cpu_load_pct) || 0)
+    // Live CPU / memory / every GPU (NVIDIA, AMD, Intel) every 3 s; obuntu-monitor (1 min) is only the fallback
+    property var live: ({})
+    Process {
+        id: liveProc
+        command: ["python3", "/usr/local/lib/obuntu/system/barstat.py", "3"]
+        running: true
+        stdout: SplitParser { onRead: line => { try { bar.live = JSON.parse(line); } catch (e) {} } }
+        onExited: liveRestart.start()
+    }
+    Timer { id: liveRestart; interval: 10000; onTriggered: liveProc.running = true }
+    readonly property int cpuPct: bar.live.cpu !== undefined ? bar.live.cpu
+        : Math.round((bar.monState.system && bar.monState.system.cpu_load_pct) || 0)
+    // Busiest awake GPU; -1 = none to show (no GPU found, or the only ones are asleep)
+    readonly property var gpuList: (bar.live.gpus || []).filter(g => !g.asleep && g.util !== null && g.util !== undefined)
+    readonly property int gpuPct: gpuList.length ? Math.max(...gpuList.map(g => g.util)) : -1
 
     readonly property string pilotStatus: (bar.pilotState && bar.pilotState.status) ? bar.pilotState.status : "idle"
     readonly property int pilotStep: (bar.pilotState && bar.pilotState.step) ? bar.pilotState.step : 0
@@ -169,7 +183,8 @@ PanelWindow {
     readonly property int aiCount: (bar.monState.ai && bar.monState.ai.active_count) ? bar.monState.ai.active_count : 0
     readonly property int trivyCritHigh: ((bar.trivyState && bar.trivyState.critical) || 0) + ((bar.trivyState && bar.trivyState.high) || 0)
     readonly property bool hasAlert: (bar.monState.status && bar.monState.status !== "OK") || ((bar.diagState.pending_security || 0) > 0)
-    readonly property int ramPct: Math.round((bar.monState.memory && bar.monState.memory.used_pct) || 0)
+    readonly property int ramPct: bar.live.mem !== undefined ? bar.live.mem
+        : Math.round((bar.monState.memory && bar.monState.memory.used_pct) || 0)
 
     Timer {
         interval: 5000
@@ -730,11 +745,12 @@ PanelWindow {
                 }
             }
 
-            // CPU + memory (muted normally, red when either is >= 85%) -> Performance panel
+            // CPU + GPU + memory (muted normally, red when CPU/memory >= 85%) -> Performance panel
             Text {
                 readonly property bool hot: bar.ramPct >= 85 || bar.cpuPct >= 85
-                // CPU always; memory only joins in when it's getting full
-                text: "󰻠 " + bar.cpuPct + "%" + (bar.ramPct >= 70 ? "  󰍛 " + bar.ramPct + "%" : "")
+                // CPU always; GPU whenever one is awake; memory only joins in when it's getting full
+                text: "󰻠 " + bar.cpuPct + "%" + (bar.gpuPct >= 0 ? "  󰢮 " + bar.gpuPct + "%" : "")
+                    + (bar.ramPct >= 70 ? "  󰍛 " + bar.ramPct + "%" : "")
                 color: hot ? bar.theme.red : bar.theme.muted
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
@@ -742,7 +758,7 @@ PanelWindow {
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("perf", "obuntu-setup mem", it), null)
                 Accessible.role: Accessible.Button
-                Accessible.name: "Performance, CPU " + bar.cpuPct + " percent, memory " + bar.ramPct + " percent"
+                Accessible.name: "Performance, CPU " + bar.cpuPct + " percent" + (bar.gpuPct >= 0 ? ", GPU " + bar.gpuPct + " percent" : "") + ", memory " + bar.ramPct + " percent"
                 FocusRing {}
                 MouseArea {
                     anchors.fill: parent

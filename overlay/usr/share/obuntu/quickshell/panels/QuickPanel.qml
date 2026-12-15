@@ -2036,14 +2036,21 @@ Scope {
                             label: "Memory"; value: m.pct || 0
                             sub: m.total_mb ? ((m.used_mb / 1024).toFixed(1) + " of " + Math.round(m.total_mb / 1024) + " GB") : ""
                         }
-                        Stat {
-                            readonly property var g: qp.perf.gpu
-                            visible: !!g
-                            label: "GPU"
-                            value: g && !g.asleep ? (g.util || 0) : 0
-                            big: g && g.asleep ? "Off" : ""
-                            sub: !g ? "" : g.asleep ? "asleep"
-                                : ((g.temp_c ? g.temp_c + "°C · " : "") + (g.mem_total_mb ? (g.mem_used_mb / 1024).toFixed(1) + " GB" : ""))
+                        // One tile per GPU (NVIDIA, AMD, Intel), discrete first
+                        Repeater {
+                            model: qp.perf.gpus || (qp.perf.gpu ? [qp.perf.gpu] : [])
+                            Stat {
+                                required property var modelData
+                                readonly property var g: modelData
+                                readonly property int n: (qp.perf.gpus || []).length
+                                label: n > 1 ? (g.kind === "integrated" ? "GPU · built-in" : "GPU · " + (g.vendor === "nvidia" ? "NVIDIA" : g.vendor === "amd" ? "AMD" : "Intel")) : "GPU"
+                                value: !g.asleep ? (g.util || 0) : 0
+                                big: g.asleep ? "Off" : (g.util === null || g.util === undefined) ? "–" : ""
+                                sub: g.asleep ? "asleep (saving power)"
+                                    : ((g.temp_c ? g.temp_c + "°C · " : "")
+                                       + (g.mem_total_mb ? (g.mem_used_mb / 1024).toFixed(1) + " of " + Math.round(g.mem_total_mb / 1024) + " GB"
+                                          : g.freq_mhz ? g.freq_mhz + " MHz" : g.name))
+                            }
                         }
                     }
                     Label { text: "Apps using the most"; visible: perfApps.count > 0 }
