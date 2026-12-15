@@ -7,8 +7,71 @@
 #   Vulkan/VA-API, NetworkManager Wi-Fi/VPN, PipeWire audio, Bluetooth) + Hyprland + Quickshell.
 set -euo pipefail
 
+# Packages the provisioner installs, in two tiers:
+#  - core:   everything needed to boot into a working Obuntu desktop (drivers, network, audio,
+#            Hyprland, greeter, Quickshell, obuntu-*, security baseline).
+#  - extras: big developer/media tools.
+# scripts/build-offline-pool.sh bundles both on the ISO (via --print-packages), so the install
+# works with no internet. Anything that still can't be installed is queued and installed
+# automatically on the first boot that has internet; the install itself never halts.
+obuntu_package_list() {
+  local arch="${1:-$(dpkg --print-architecture 2>/dev/null || uname -m)}" cpu_vendor="${2:-}" tier="${3:-all}"
+  local -a core=() extras=()
+  case "${arch}" in
+    amd64|x86_64)
+      case "${cpu_vendor}" in
+        intel) core+=(thermald intel-microcode intel-media-va-driver) ;;
+        amd) core+=(amd64-microcode) ;;
+        all) core+=(thermald intel-microcode intel-media-va-driver amd64-microcode) ;;
+        *) core+=(thermald intel-microcode amd64-microcode) ;;
+      esac
+      ;;
+  esac
+  core+=(
+    linux-firmware ubuntu-drivers-common mesa-vulkan-drivers libva-drm2 va-driver-all
+    bolt tpm2-tools
+    network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill
+    hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent
+    xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
+    greetd tuigreet wlsunset hyprland-plugin-hyprbars
+    quickshell qt6-wayland waypilot-core obuntu-workstation waybar mako-notifier fuzzel
+    foot
+    bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
+    grim slurp wl-clipboard cliphist wtype wlrctl zbar-tools qrencode zenity
+    at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w
+    thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv librsvg2-bin librsvg2-common
+    locales fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
+    ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality
+    btrfs-progs snapper
+    unattended-upgrades apt-listchanges update-notifier-common
+    power-profiles-daemon brightnessctl playerctl upower pciutils usbutils
+    systemd-zram-generator systemd-oomd
+    libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin
+    gnome-keyring libpam-gnome-keyring bubblewrap libfuse2t64 squashfs-tools
+    git python3 python3-yaml python3-venv curl ca-certificates gnupg
+    desktop-file-utils plymouth plymouth-theme-spinner
+  )
+  extras+=(
+    ghostty neovim gh build-essential podman podman-compose
+    ffmpeg mpv wf-recorder zathura tesseract-ocr tesseract-ocr-eng fwupd
+  )
+  case "${tier}" in
+    core) printf '%s\n' "${core[@]}" ;;
+    extras) printf '%s\n' "${extras[@]}" ;;
+    *) printf '%s\n' "${core[@]}" "${extras[@]}" ;;
+  esac
+}
+
+if [[ "${1:-}" == "--print-packages" ]]; then
+  # Usage: install-obuntu-overlay.sh --print-packages <arch> [intel|amd|all] [core|extras|all]
+  obuntu_package_list "${2:-}" "${3:-all}" "${4:-all}"
+  exit 0
+fi
+
 OVERLAY_SRC="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/overlay}"
 LOCAL_REPO="${2:-}"
+# Optional: signed APT pool of the official Ubuntu debs above, shipped on the ISO (/obuntu-offline)
+OFFLINE_POOL="${3:-}"
 UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://obuntu.dev}"
 
 if [[ "$(id -u)" -ne 0 ]]; then
@@ -19,6 +82,28 @@ fi
 if [[ ! -f /etc/os-release ]] || ! grep -q '^ID=ubuntu' /etc/os-release; then
   echo "ERROR: Obuntu requires genuine official Ubuntu 26.04 LTS." >&2
   exit 1
+fi
+
+# Quick reachability probe (no curl needed). OBUNTU_OFFLINE=1 forces offline, =0 forces online.
+obuntu_online() {
+  case "${OBUNTU_OFFLINE:-}" in
+    1|true|yes) return 1 ;;
+    0|false|no) return 0 ;;
+  esac
+  local host
+  for host in archive.ubuntu.com ports.ubuntu.com security.ubuntu.com; do
+    if timeout 6 bash -c "exec 3<>/dev/tcp/${host}/80" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+ONLINE=1
+if ! obuntu_online; then
+  ONLINE=0
+  echo "[obuntu] No internet connection detected: installing from the packages bundled on the install media."
+  echo "[obuntu] Anything that needs the internet (Brave, extra GPU drivers) is queued and finishes automatically once you're online."
 fi
 
 export DEBIAN_FRONTEND=noninteractive
@@ -117,9 +202,27 @@ Components: main
 Signed-By: /etc/apt/keyrings/obuntu-archive-keyring.gpg
 EOF
 elif [[ ! -f /etc/apt/keyrings/obuntu-archive-keyring.gpg ]]; then
-  curl -fsSL "${UPSTREAM_APT_URI}/obuntu-archive-keyring.gpg" -o /etc/apt/keyrings/obuntu-archive-keyring.gpg
+  if ! curl -fsSL "${UPSTREAM_APT_URI}/obuntu-archive-keyring.gpg" -o /etc/apt/keyrings/obuntu-archive-keyring.gpg; then
+    echo "ERROR: No local Obuntu repo given and ${UPSTREAM_APT_URI} is unreachable; cannot fetch the signing key." >&2
+    exit 1
+  fi
 fi
 chmod 0644 /etc/apt/keyrings/obuntu-archive-keyring.gpg
+
+# Bundled official-Ubuntu package pool from the ISO: used only for this install, removed at the end.
+OFFLINE_SOURCES=/etc/apt/sources.list.d/obuntu-offline-install.sources
+if [[ -n "${OFFLINE_POOL}" && -f "${OFFLINE_POOL}/dists/resolute/InRelease" ]]; then
+  cat > "${OFFLINE_SOURCES}" <<EOF
+Types: deb
+URIs: file:${OFFLINE_POOL}
+Suites: resolute
+Components: main
+Signed-By: /etc/apt/keyrings/obuntu-archive-keyring.gpg
+EOF
+  trap 'rm -f "${OFFLINE_SOURCES}"' EXIT
+elif [[ "${ONLINE}" -eq 0 ]]; then
+  echo "WARNING: offline and no bundled package pool found; only already-present packages can be installed." >&2
+fi
 
 cat > /etc/apt/sources.list.d/obuntu-upstream.sources <<EOF
 Types: deb
@@ -129,49 +232,38 @@ Components: main
 Signed-By: /etc/apt/keyrings/obuntu-archive-keyring.gpg
 EOF
 
-command -v add-apt-repository >/dev/null 2>&1 && add-apt-repository -y universe || true
-apt-get update
+command -v add-apt-repository >/dev/null 2>&1 && add-apt-repository -y -n universe || true
+# Offline, the internet sources fail to refresh; that's expected, the local pools still index fine.
+apt-get update || echo "[obuntu] Some APT sources could not be refreshed (offline?); continuing with local sources."
 
 echo "[obuntu 3/7] Installing official Ubuntu 26.04 LTS desktop drivers, Hyprland, desktop tools & CE+ security + Obuntu APT packages..."
-CPU_PKGS=()
-case "$(uname -m)" in
-  x86_64)
-    if grep -qi GenuineIntel /proc/cpuinfo 2>/dev/null; then
-      CPU_PKGS+=(thermald intel-microcode intel-media-va-driver)
-    elif grep -qi AuthenticAMD /proc/cpuinfo 2>/dev/null; then
-      CPU_PKGS+=(amd64-microcode)
-    else
-      CPU_PKGS+=(thermald intel-microcode amd64-microcode)
-    fi
-    ;;
-esac
+CPU_VENDOR=""
+if grep -qi GenuineIntel /proc/cpuinfo 2>/dev/null; then
+  CPU_VENDOR=intel
+elif grep -qi AuthenticAMD /proc/cpuinfo 2>/dev/null; then
+  CPU_VENDOR=amd
+fi
+mapfile -t PKGS < <(obuntu_package_list "$(dpkg --print-architecture)" "${CPU_VENDOR}")
 
-apt-get install -y --no-install-recommends \
-  linux-firmware ubuntu-drivers-common mesa-vulkan-drivers libva-drm2 va-driver-all \
-  bolt tpm2-tools "${CPU_PKGS[@]}" \
-  network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill \
-  hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent \
-  xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland \
-  greetd tuigreet wlsunset hyprland-plugin-hyprbars \
-  quickshell qt6-wayland waypilot-core obuntu-workstation waybar mako-notifier fuzzel \
-  foot ghostty neovim \
-  bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq \
-  grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng zbar-tools qrencode zenity ffmpeg \
-  at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w \
-  thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common \
-  locales fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome \
-  ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality \
-  btrfs-progs snapper \
-  unattended-upgrades apt-listchanges update-notifier-common fwupd \
-  power-profiles-daemon brightnessctl playerctl upower pciutils usbutils \
-  systemd-zram-generator systemd-oomd \
-  libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin \
-  gnome-keyring libpam-gnome-keyring bubblewrap libfuse2t64 squashfs-tools \
-  git gh build-essential python3 python3-yaml python3-venv curl ca-certificates gnupg podman \
-  podman-compose desktop-file-utils plymouth plymouth-theme-spinner
+PENDING_FILE=/var/lib/obuntu/pending-packages
+: > "${PENDING_FILE}"
+if ! apt-get install -y --no-install-recommends "${PKGS[@]}"; then
+  # Don't halt the whole OS install over a few packages: install what we can, queue the rest.
+  echo "[obuntu] Bulk install failed; installing packages one by one and queuing any that are unavailable..."
+  dpkg --configure -a || true
+  apt-get install -y -f --no-install-recommends || true
+  for pkg in "${PKGS[@]}"; do
+    if ! apt-get install -y --no-install-recommends "${pkg}"; then
+      echo "${pkg}" >> "${PENDING_FILE}"
+    fi
+  done
+  if [[ -s "${PENDING_FILE}" ]]; then
+    echo "[obuntu] Queued for when the internet is available: $(tr '\n' ' ' < "${PENDING_FILE}")"
+  fi
+fi
 
 # Install Brave Browser (official pinned-GPG signed APT repo — amd64+arm64 .deb, native Wayland + WebApps)
-if ! command -v brave-browser >/dev/null 2>&1; then
+if [[ "${ONLINE}" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1; then
   if /usr/local/lib/obuntu/verify-gpg-key.sh \
        "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" \
        "/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
@@ -197,13 +289,18 @@ fi
 
 echo "[obuntu 4/7] Auto-detecting & installing official Ubuntu GPU/hardware drivers (NVIDIA/AMD/Intel)..."
 # Run ubuntu-drivers install on bare metal / VMs (skip inside Docker containers)
-if [[ ! -f /.dockerenv ]] && ! grep -qa container= /proc/1/environ 2>/dev/null; then
+if [[ "${ONLINE}" -eq 1 && ! -f /.dockerenv ]] && ! grep -qa container= /proc/1/environ 2>/dev/null; then
   try_step "ubuntu-drivers install" ubuntu-drivers install
 fi
 
 # Hand every interface to NetworkManager so Wi-Fi/VPN/Tailscale work out of the box,
 # and Wi-Fi isn't slowed down by systemd-networkd / the installer's netplan file.
-try_step "network-handover" /usr/local/lib/obuntu/network-handover.sh
+# Only once NetworkManager is actually installed: otherwise a degraded offline install would
+# boot with networkd disabled and no network at all, and could never fetch its queued packages
+# (obuntu-finish-install does the handover once it has installed NetworkManager).
+if dpkg-query -W -f='${Status}' network-manager 2>/dev/null | grep -q "install ok installed"; then
+  try_step "network-handover" /usr/local/lib/obuntu/network-handover.sh
+fi
 
 echo "[obuntu 5/7] Finalising Obuntu package integration & applying adaptive hardware tuning..."
 find /usr/local/bin /usr/local/lib/obuntu -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
@@ -250,6 +347,70 @@ if command -v systemctl >/dev/null 2>&1; then
   enable_units NetworkManager greetd ufw apparmor auditd fail2ban systemd-oomd \
     thermald bolt fstrim.timer obuntu-hardware-tune.service \
     obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer
+fi
+
+# Offline installs: finish the internet-only bits (queued packages, Brave, GPU drivers) on the
+# first boot that has a network connection, then switch this off.
+if [[ "${ONLINE}" -eq 0 || -s "${PENDING_FILE}" ]]; then
+  cat > /usr/local/sbin/obuntu-finish-install <<'EOF'
+#!/usr/bin/env bash
+# Completes an Obuntu install that was done without internet. Retries every boot until it succeeds.
+set -uo pipefail
+export DEBIAN_FRONTEND=noninteractive
+PENDING_FILE=/var/lib/obuntu/pending-packages
+ok=1
+apt-get update || ok=0
+if [[ -s "${PENDING_FILE}" ]]; then
+  mapfile -t pkgs < "${PENDING_FILE}"
+  apt-get install -y --no-install-recommends "${pkgs[@]}" && : > "${PENDING_FILE}" || ok=0
+fi
+if ! command -v brave-browser >/dev/null 2>&1 && \
+   /usr/local/lib/obuntu/verify-gpg-key.sh \
+     "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" \
+     "/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
+     "DBF1A116C220B8C7164F98230686B78420038257" 2>/dev/null; then
+  echo 'deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main' \
+    > /etc/apt/sources.list.d/brave-browser-release.list
+  apt-get update -qq && apt-get install -y --no-install-recommends brave-browser || ok=0
+fi
+command -v ubuntu-drivers >/dev/null 2>&1 && { ubuntu-drivers install || ok=0; }
+# NetworkManager may have only just arrived: hand interfaces over (takes effect next boot).
+if [[ ! -f /etc/netplan/01-network-manager-all.yaml ]] && \
+   dpkg-query -W -f='${Status}' network-manager 2>/dev/null | grep -q "install ok installed"; then
+  /usr/local/lib/obuntu/network-handover.sh || true
+fi
+if [[ "${ok}" -eq 1 ]]; then
+  systemctl disable obuntu-finish-install.service 2>/dev/null || true
+  rm -f /etc/systemd/system/multi-user.target.wants/obuntu-finish-install.service
+fi
+exit 0
+EOF
+  chmod 0755 /usr/local/sbin/obuntu-finish-install
+  cat > /etc/systemd/system/obuntu-finish-install.service <<'EOF'
+[Unit]
+Description=Finish Obuntu install once online (queued packages, Brave, GPU drivers)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/usr/local/sbin/obuntu-finish-install
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do getent hosts archive.ubuntu.com >/dev/null 2>&1 && exit 0; sleep 10; done; exit 1'
+ExecStart=/usr/local/sbin/obuntu-finish-install
+TimeoutStartSec=45min
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  mkdir -p /etc/systemd/system/multi-user.target.wants
+  ln -sf /etc/systemd/system/obuntu-finish-install.service \
+    /etc/systemd/system/multi-user.target.wants/obuntu-finish-install.service
+fi
+
+# Drop the install-time bundled pool so APT doesn't look for it after the media is gone.
+if [[ -f "${OFFLINE_SOURCES}" ]]; then
+  rm -f "${OFFLINE_SOURCES}"
+  rm -f /var/lib/apt/lists/*obuntu-install_offline* 2>/dev/null || true
 fi
 
 grep -q '^ID=ubuntu' /etc/os-release

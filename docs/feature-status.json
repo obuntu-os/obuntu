@@ -337,10 +337,9 @@
     {
       "id": "offline-install",
       "name": "Offline install",
-      "description": "Installing from the ISO with no network connection.",
+      "description": "Installing from the ISO with no network: the ISO carries a signed pool of the packages it needs. Anything that needs the internet (Brave, extra GPU drivers) is queued and finishes automatically once you are online.",
       "area": "Install",
-      "status": "not-available",
-      "reason": "The installer downloads packages during install, so it needs an internet connection."
+      "status": "experimental"
     },
     {
       "id": "convert-ubuntu",

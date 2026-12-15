@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds a slim (<2 GiB, single-file, zero-GNOME) bootable Obuntu ISO for
+# Builds a zero-GNOME bootable Obuntu ISO (installs fully offline from bundled packages) for
 # either Intel/AMD 64-bit (amd64) or ARM 64-bit (arm64) from official Ubuntu 26.04.1 LTS.
 # Usage: ./scripts/build-iso.sh [amd64|arm64]
 set -euo pipefail
@@ -32,6 +32,7 @@ esac
 
 CACHE_DIR="${ROOT_DIR}/build/cache"
 REPO_DIR="${ROOT_DIR}/build/apt-repo"
+OFFLINE_DIR="${ROOT_DIR}/build/offline-pool-${ARCH}"
 DIST_DIR="${ROOT_DIR}/dist"
 OUT_ISO="${DIST_DIR}/obuntu-26.04.1-${ARCH}.iso"
 
@@ -69,7 +70,13 @@ if [[ ! -f "${REPO_DIR}/dists/resolute/InRelease" ]]; then
   "${ROOT_DIR}/scripts/build-apt-repo.sh"
 fi
 
-echo "[obuntu:${ARCH}] Repacking slim <2 GiB zero-GNOME Ubuntu 26.04.1 (${ARCH}) ISO with Secure Boot..."
+# Official Ubuntu debs the provisioner needs, so the install also works with no internet.
+if [[ ! -f "${OFFLINE_DIR}/dists/resolute/InRelease" ]]; then
+  echo "[obuntu:${ARCH}] Offline install pool missing; bundling official Ubuntu packages..."
+  UBUNTU_ISO_NAME="${UBUNTU_ISO_NAME}" "${ROOT_DIR}/scripts/build-offline-pool.sh" "${ARCH}"
+fi
+
+echo "[obuntu:${ARCH}] Repacking zero-GNOME Ubuntu 26.04.1 (${ARCH}) ISO with Secure Boot..."
 rm -f "${OUT_ISO}" "${OUT_ISO}.sha256"
 
 docker run --rm \
@@ -78,6 +85,7 @@ docker run --rm \
   -e "VOLID=${VOLID}" \
   -v "${CACHE_DIR}:/cache:ro" \
   -v "${REPO_DIR}:/obuntu-repo:ro" \
+  -v "${OFFLINE_DIR}:/obuntu-offline:ro" \
   -v "${ROOT_DIR}/overlay:/obuntu-overlay:ro" \
   -v "${ROOT_DIR}/iso:/iso-src:ro" \
   -v "${INSTALLER_STAGE}:/obuntu-installer:ro" \
@@ -91,7 +99,7 @@ docker run --rm \
 
     # Strip unused offline /pool/restricted (headless nvidia-*-server drivers, ~930 MiB)
     # and large server-only /pool/main extras (llvm/zfs/openvswitch) so BOTH amd64 and arm64
-    # bootable ISOs stay cleanly under 2.0 GiB (single direct-download file on GitHub Releases!).
+    # ISOs stay as small as possible (they also carry the offline install pool in /obuntu-offline).
     STRIP_DIRS="/pool/restricted /pool/main/l/llvm-toolchain-21 /pool/main/z/zfs-linux /pool/main/o/openvswitch /pool/main/s/s390-tools"
 
     # casper-md5check checks every file listed in /md5sum.txt at boot: drop the
@@ -103,11 +111,11 @@ docker run --rm \
       grep -v -F "  .${d}/" /tmp/md5sum.txt > /tmp/md5sum.new || true
       mv /tmp/md5sum.new /tmp/md5sum.txt
     done
-    grep -v -E "  \./(boot/grub/grub\.cfg|autoinstall/|obuntu-overlay/|obuntu-installer/|obuntu-repo/|install-obuntu-overlay\.sh)" /tmp/md5sum.txt > /tmp/md5sum.new || true
+    grep -v -E "  \./(boot/grub/grub\.cfg|autoinstall/|obuntu-overlay/|obuntu-installer/|obuntu-repo/|obuntu-offline/|install-obuntu-overlay\.sh)" /tmp/md5sum.txt > /tmp/md5sum.new || true
     mv /tmp/md5sum.new /tmp/md5sum.txt
     echo "$(md5sum < /iso-src/grub/grub.cfg | cut -d" " -f1)  ./boot/grub/grub.cfg" >> /tmp/md5sum.txt
     echo "$(md5sum < /install-obuntu-overlay.sh | cut -d" " -f1)  ./install-obuntu-overlay.sh" >> /tmp/md5sum.txt
-    for pair in /iso-src/autoinstall:autoinstall /obuntu-overlay:obuntu-overlay /obuntu-installer:obuntu-installer /obuntu-repo:obuntu-repo; do
+    for pair in /iso-src/autoinstall:autoinstall /obuntu-overlay:obuntu-overlay /obuntu-installer:obuntu-installer /obuntu-repo:obuntu-repo /obuntu-offline:obuntu-offline; do
       (cd "${pair%%:*}" && find . -type f -exec md5sum {} +) | sed "s|  \./|  ./${pair#*:}/|" >> /tmp/md5sum.txt
     done
 
@@ -123,6 +131,7 @@ docker run --rm \
       -map "/obuntu-overlay" "/obuntu-overlay" \
       -map "/obuntu-installer" "/obuntu-installer" \
       -map "/obuntu-repo" "/obuntu-repo" \
+      -map "/obuntu-offline" "/obuntu-offline" \
       -map "/install-obuntu-overlay.sh" "/install-obuntu-overlay.sh" \
       -commit
   '

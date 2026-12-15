@@ -159,7 +159,7 @@
       <div class="sec-head-copy">
         <p class="eyebrow">02 · Install on Real Hardware <span class="fs-badge fs-experimental" data-feature="guided-install" title="Shipped but not yet tested end to end">Experimental</span></p>
         <h2>Direct ISOs &amp; Ubuntu 26.04 converter.</h2>
-        <p class="intro">Flash to USB, drop onto Ventoy, or convert an existing Ubuntu 26.04 machine in place without losing your files. The installer needs an internet connection (offline install <span class="fs-badge fs-not-available" data-feature="offline-install" title="The installer downloads packages during install, so it needs an internet connection.">Not available yet</span>). The guided installer changed on 2026-12-15 and is experimental until it has been re-tested on real hardware; see <a href="../status/">feature status</a>.</p>
+        <p class="intro">Flash to USB, drop onto Ventoy, or convert an existing Ubuntu 26.04 machine in place without losing your files. It installs without an internet connection too (offline install <span class="fs-badge fs-experimental" data-feature="offline-install" title="Shipped but not yet tested end to end">Experimental</span>). The guided installer changed on 2026-12-15 and is experimental until it has been re-tested on real hardware; see <a href="../status/">feature status</a>.</p>
       </div>
     </div>
 
@@ -168,21 +168,21 @@
         <strong style="font-size:17px">Recommended ISO for this machine</strong>
         <p id="dl-hint">Obuntu Intel &amp; AMD 64-bit ISO. Pick another build below if you need ARM64 or Apple silicon.</p>
       </div>
-      <a class="btn" id="dl-primary" href="https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-26.04.1-amd64.iso" download>Download Obuntu (PC) <span class="sz">1.9&nbsp;GB</span></a>
+      <a class="btn" id="dl-primary" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-amd64.iso" download>Download Obuntu (PC) <span class="sz">2.5&nbsp;GB</span></a>
     </div>
 
     <ul class="dl" aria-label="All ISO and conversion options">
       <li data-arch="x86">
         <div><h3>PC or laptop (Intel / AMD)</h3><p>ThinkPads, Dell, Framework and custom desktops. Also works in VirtualBox, VMware, Hyper-V and GNOME Boxes.</p></div>
-        <a class="getit" href="https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-26.04.1-amd64.iso" download>Download amd64 ISO <span class="sz">1.9&nbsp;GB</span></a>
+        <a class="getit" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-amd64.iso" download>Download amd64 ISO <span class="sz">2.5&nbsp;GB</span></a>
       </li>
       <li data-arch="mac">
         <div><h3>Mac with Apple silicon (VM)</h3><p>M1 to M5 Macs. Use the <a href="#try-native">109&nbsp;KB Try Obuntu Mac app</a> above for one-click boot, or open this ISO directly in UTM, Parallels Desktop or VMware Fusion.</p></div>
-        <a class="getit" href="https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-26.04.1-arm64.iso" download>Download arm64 ISO <span class="sz">2.1&nbsp;GB</span></a>
+        <a class="getit" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-arm64.iso" download>Download arm64 ISO <span class="sz">2.7&nbsp;GB</span></a>
       </li>
       <li data-arch="arm">
         <div><h3>ARM64 laptop or server</h3><p>Snapdragon X laptops, Ampere and Graviton machines, and other 64-bit UEFI ARM hardware.</p></div>
-        <a class="getit" href="https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-26.04.1-arm64.iso" download>Download arm64 ISO <span class="sz">2.1&nbsp;GB</span></a>
+        <a class="getit" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-arm64.iso" download>Download arm64 ISO <span class="sz">2.7&nbsp;GB</span></a>
       </li>
       <li id="convert-row">
         <div>
@@ -197,9 +197,9 @@
       <article class="cell">
         <span class="cell-k">VERIFY</span>
         <h3>Check SHA-256 sums before flashing</h3>
-        <div class="term"><pre id="verify">curl -fLO https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS
+        <div class="term"><pre id="verify">curl -fLO https://assets.obuntu.dev/iso/latest/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button" data-copy="verify">Copy</button></div>
-        <p class="small"><a href="https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS" download>SHA256SUMS (ISOs)</a> · <a href="https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS-try-apps" download>SHA256SUMS (Try apps)</a> · <a href="https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-overlay.tar.gz" download>overlay archive</a> · <a href="https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-overlay.tar.gz.asc" download>GPG signature</a> · <a href="../obuntu-archive-keyring.gpg" download>signing key</a> · <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/CODE-SIGNING-POLICY.md">Code Signing Policy</a> · <a href="https://github.com/obuntu-os/obuntu/blob/master/LICENSE">MIT Licence</a></p>
+        <p class="small"><a href="https://assets.obuntu.dev/iso/latest/SHA256SUMS" download>SHA256SUMS (ISOs)</a> · <a href="https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS-try-apps" download>SHA256SUMS (Try apps)</a> · <a href="https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-overlay.tar.gz" download>overlay archive</a> · <a href="https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-overlay.tar.gz.asc" download>GPG signature</a> · <a href="../obuntu-archive-keyring.gpg" download>signing key</a> · <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/CODE-SIGNING-POLICY.md">Code Signing Policy</a> · <a href="https://github.com/obuntu-os/obuntu/blob/master/LICENSE">MIT Licence</a></p>
       </article>
       <article class="cell">
         <span class="cell-k">BOOTABLE USB</span>
@@ -246,7 +246,7 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
     </details>
     <details>
       <summary>Can I install without an internet connection?</summary>
-      <p>Not yet. The installer downloads packages during install, so it needs a working network (Ethernet or the Wi-Fi step in the installer). If an install stopped part-way, boot it, press <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>F2</kbd> and run <code>curl -fsSL obuntu.dev/fix | sudo bash</code> once you are online.</p>
+      <p>Yes (experimental). The ISO carries the packages it needs; Brave and extra GPU drivers are queued and install automatically once you're online. If an install stopped part-way, boot it, press <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>F2</kbd> and run <code>curl -fsSL obuntu.dev/fix | sudo bash</code> once you are online.</p>
     </details>
     <details>
       <summary>What has actually been tested?</summary>
