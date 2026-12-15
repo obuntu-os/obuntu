@@ -10,7 +10,7 @@ DEBS_DIR="${ROOT_DIR}/build/debs"
 REPO_DIR="${ROOT_DIR}/build/apt-repo"
 KEY_DIR="${ROOT_DIR}/build/gpg"
 
-mkdir -p "${REPO_DIR}" "${KEY_DIR}" "${DEBS_DIR}"
+mkdir -p "${REPO_DIR}" "${KEY_DIR}" "${DEBS_DIR}" "${ROOT_DIR}/build/security-backports/published"
 
 # Build the 5 signed-ready obuntu-* Debian packages directly from overlay/
 "${ROOT_DIR}/scripts/build-obuntu-debs.sh" "${DEBS_DIR}"
@@ -31,6 +31,8 @@ docker run --rm \
   -v "${REPO_DIR}:/repo" \
   -v "${ROOT_DIR}/site:/site:ro" \
   -v "${KEY_DIR}:/gpg" \
+  -v "${ROOT_DIR}/build/security-backports/published:/secbp:ro" \
+  -v "${ROOT_DIR}/scripts/security-backports:/sb:ro" \
   ubuntu:26.04 bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
@@ -107,6 +109,9 @@ EOF
     apt-ftparchive -c /tmp/aptftp.conf release dists/resolute > dists/resolute/Release
     gpg --batch --yes --default-key "security@obuntu.local" -abs -o dists/resolute/Release.gpg dists/resolute/Release
     gpg --batch --yes --default-key "security@obuntu.local" --clearsign -o dists/resolute/InRelease dists/resolute/Release
+
+    # Optional pinned suite with human-approved security backports (none yet = skipped)
+    bash /sb/assemble-suite.sh /repo /secbp "security@obuntu.local"
 
     # Marketing landing page (site/index.html) doubles as the APT repo front page
     cp /site/index.html /repo/index.html

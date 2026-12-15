@@ -1,0 +1,31 @@
+# Obuntu: confine Tesseract OCR (run by obuntu-capture's "copy text from screen" and
+# obuntu-ai screen reading on screenshots). OCR never needs the network or your secrets.
+# Installed in COMPLAIN mode (via /etc/apparmor.d/force-complain/): only the explicit "deny"
+# lines apply until you run: sudo obuntu-security confine enforce
+# Local additions: /etc/apparmor.d/local/obuntu.tesseract
+abi <abi/4.0>,
+include <tunables/global>
+
+profile obuntu-tesseract /usr/bin/tesseract {
+  include <abstractions/base>
+  include <abstractions/fonts>
+  include <abstractions/user-tmp>
+  include <abstractions/obuntu-decoder-secrets>
+
+  # Tesseract can fetch an image from a URL (libcurl); Obuntu never uses that.
+  deny network inet,
+  deny network inet6,
+
+  /usr/bin/tesseract mr,
+  /usr/share/tesseract-ocr/** r,
+  /usr/share/tessdata/** r,
+
+  # Inputs: screenshots in /tmp (mktemp) or files the user points it at.
+  owner @{HOME}/** r,
+  /media/** r,
+  /run/media/** r,
+  # "tesseract in.png out" writes out.txt / .hocr / .pdf / .tsv / .box next to it.
+  owner @{HOME}/**.{txt,hocr,pdf,tsv,box,xml} w,
+
+  include if exists <local/obuntu.tesseract>
+}

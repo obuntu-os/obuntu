@@ -1,0 +1,67 @@
+# Obuntu: confine tumblerd, Thunar's thumbnailer daemon. It decodes every image, video,
+# PDF and font you browse past (GStreamer, poppler, gdk-pixbuf) without you opening them,
+# so a crafted file in Downloads is enough to reach it. It never needs the network.
+# Installed in COMPLAIN mode (via /etc/apparmor.d/force-complain/): only the explicit "deny"
+# lines apply until you run: sudo obuntu-security confine enforce
+# Local additions: /etc/apparmor.d/local/obuntu.tumblerd
+abi <abi/4.0>,
+include <tunables/global>
+
+profile obuntu-tumblerd /usr/lib/@{multiarch}/tumbler-1/tumblerd {
+  include <abstractions/base>
+  include <abstractions/fonts>
+  include <abstractions/dbus-session-strict>
+  include <abstractions/freedesktop.org>
+  include <abstractions/mesa>
+  include <abstractions/user-tmp>
+  include <abstractions/obuntu-decoder-secrets>
+
+  deny network inet,
+  deny network inet6,
+
+  /usr/lib/@{multiarch}/tumbler-1/** mr,
+  /usr/lib/@{multiarch}/gstreamer-1.0/** mr,
+  /usr/lib/@{multiarch}/gstreamer1.0/** mrix,
+  /usr/lib/@{multiarch}/gdk-pixbuf-2.0/** mr,
+  /usr/share/thumbnailers/ r,
+  /usr/share/thumbnailers/*.thumbnailer r,
+  /etc/xdg/tumbler/** r,
+  owner @{HOME}/.config/tumbler/** r,
+  owner @{HOME}/.cache/gstreamer-1.0/** rwk,
+
+  # External thumbnailers listed in /usr/share/thumbnailers. glycin-thumbnailer sandboxes its
+  # own loaders (bwrap + Ubuntu's glycin AppArmor profiles), so hand it off rather than wrap it.
+  /usr/bin/glycin-thumbnailer PUx,
+  /usr/bin/gdk-pixbuf-thumbnailer ix,
+  /usr/bin/ffmpegthumbnailer Px -> obuntu-ffmpegthumbnailer,
+
+  owner @{HOME}/** r,
+  /media/** r,
+  /mnt/** r,
+  /run/media/** r,
+  owner @{run}/user/@{uid}/gvfs/** r,
+  owner @{HOME}/.cache/thumbnails/{,**} rw,
+
+  include if exists <local/obuntu.tumblerd>
+}
+
+# ffmpegthumbnailer (Thunar video thumbnails, if installed) runs under its own profile.
+profile obuntu-ffmpegthumbnailer /usr/bin/ffmpegthumbnailer {
+  include <abstractions/base>
+  include <abstractions/fonts>
+  include <abstractions/user-tmp>
+  include <abstractions/obuntu-decoder-secrets>
+
+  deny network inet,
+  deny network inet6,
+
+  /usr/bin/ffmpegthumbnailer mr,
+  owner @{HOME}/** r,
+  /media/** r,
+  /mnt/** r,
+  /run/media/** r,
+  owner @{run}/user/@{uid}/gvfs/** r,
+  owner @{HOME}/.cache/thumbnails/{,**} rw,
+
+  include if exists <local/obuntu.tumblerd>
+}

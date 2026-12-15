@@ -10,6 +10,8 @@ token="$(printf '%s' "$token" | tr -d '[:space:]')"
 cfg="$(mktemp)"; chmod 600 "$cfg"; trap 'rm -f "$cfg"' EXIT
 printf 'token: %s\nenable_services:\n  - esm-apps\n  - esm-infra\n' "$token" > "$cfg"
 pro attach --attach-config "$cfg"
+# Ubuntu Pro now provides these fixes; Obuntu's backports would otherwise sort above later ESM respins
+obuntu-security backports disable >/dev/null 2>&1 || true
 echo "Installing the security fixes Ubuntu Pro unlocks..."
 apt-get -q update
 DEBIAN_FRONTEND=noninteractive apt-get -y -q --with-new-pkgs -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade

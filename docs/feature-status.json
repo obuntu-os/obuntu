@@ -1084,6 +1084,27 @@
       "area": "Security",
       "status": "not-available",
       "reason": "Not built yet."
+    },
+    {
+      "id": "security-backports",
+      "name": "Obuntu security backports (no Ubuntu Pro needed)",
+      "description": "For the few universe packages in an Obuntu install whose Ubuntu fixes ship only in Ubuntu Pro, Obuntu rebuilds Ubuntu's package with Debian's or upstream's fix, signs it and serves it from a separate, pinned APT suite (resolute-security-backports). Only allow-listed packages come from it, and any Ubuntu update replaces them. A daily watcher opens one review issue per notice; a person approves each backport. Off by default: sudo obuntu-security backports enable. Not used when Ubuntu Pro is on.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "backports-status",
+      "name": "Pro-only fixes report",
+      "description": "obuntu-security backports status lists installed packages whose security fixes Ubuntu ships only in Ubuntu Pro, and whether an Obuntu backport exists. It downloads one public index from obuntu.dev and compares locally (your package list is not sent); --osv asks api.osv.dev directly and says so.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "decoder-confinement",
+      "name": "AppArmor confinement of media and OCR decoders",
+      "description": "AppArmor profiles for mpv, the FFmpeg tools, Tesseract OCR, Thunar's thumbnailer (tumblerd, ffmpegthumbnailer) and imv. Installed in complain mode (logs only, except explicit rules that stop them reading SSH/GPG keys, keyrings, cloud credentials and browser profiles). Turn on full confinement with sudo obuntu-security confine enforce.",
+      "area": "Security",
+      "status": "experimental"
     }
   ]
 }

@@ -38,6 +38,20 @@ crypttab_add_tpm() {
   echo "Added tpm2-device=auto to the crypttab entry for ${dev} (backup: /etc/crypttab.obuntu-bak)."
 }
 [[ "$act" == "crypttab-tpm" ]] && { crypttab_add_tpm "${2:?device}"; exit $?; }
+
+# Security backports: installed packages whose fixes Ubuntu ships only in Ubuntu Pro, and
+# whether Obuntu has a signed backport (status is read-only; enable/disable need root).
+[[ "$act" == "backports" ]] && { shift; exec python3 /usr/local/lib/obuntu/security_backports.py "${@:-status}"; }
+
+# AppArmor confinement of untrusted-file decoders (mpv, ffmpeg, tesseract, tumblerd, imv).
+# Installed in complain mode (logs; the explicit deny rules for keys/browser profiles still
+# apply); "enforce" confines them fully, "complain" goes back to logging.
+if [[ "$act" == "confine" ]]; then
+  case "${2:-status}" in
+    status|enforce|complain) exec /usr/local/lib/obuntu/obuntu-confine "${2:-status}" ;;
+    *) echo "usage: obuntu-security confine status|enforce|complain" >&2; exit 2 ;;
+  esac
+fi
 [[ "$act" == "menu" ]] && exec obuntu-menu setup.security
 
 # GUI when launched from the menu/panel (no terminal); the old terminal flow

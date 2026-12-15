@@ -97,6 +97,16 @@ def classify(rel: str) -> str | None:
 
     # --- obuntu-security ---
     sec_exact = {
+        "etc/apparmor.d/obuntu.mpv",
+        "etc/apparmor.d/obuntu.ffmpeg",
+        "etc/apparmor.d/obuntu.tesseract",
+        "etc/apparmor.d/obuntu.tumblerd",
+        "etc/apparmor.d/obuntu.imv",
+        "etc/apparmor.d/abstractions/obuntu-decoder-secrets",
+        "etc/apt/preferences.d/60-obuntu-security-backports",
+        "etc/apt/sources.list.d/obuntu-security-backports.sources",
+        "usr/local/lib/obuntu/security_backports.py",
+        "usr/local/lib/obuntu/obuntu-confine",
         "usr/local/bin/obuntu-enterprise",
         "usr/local/bin/obuntu-policy",
         "usr/local/lib/obuntu/obuntu_enterprise.py",
@@ -333,6 +343,9 @@ if [ "$1" = "configure" ]; then
   fi
   if command -v sysctl >/dev/null 2>&1; then
     sysctl --system >/dev/null 2>&1 || true
+  fi
+  if [ -x /usr/local/lib/obuntu/obuntu-confine ]; then
+    /usr/local/lib/obuntu/obuntu-confine apply || true
   fi
   mkdir -p /etc/obuntu/managed
   [ -e /etc/obuntu/managed/hypridle.conf ] || printf '# No managed screen-lock policy.\\n' > /etc/obuntu/managed/hypridle.conf

@@ -1,0 +1,90 @@
+#!/bin/sh
+# Obuntu AppArmor profiles for decoders of untrusted files (/etc/apparmor.d/obuntu.*).
+#
+#   obuntu-confine status            show configured and loaded mode (loaded mode needs root)
+#   obuntu-confine enforce|complain  switch all Obuntu decoder profiles, persistently (root)
+#   obuntu-confine apply             (postinst) load profiles in the remembered mode;
+#                                    complain on first install
+#   obuntu-confine unload            (prerm on remove) unload them from the kernel
+#   obuntu-confine purge             (postrm purge) also forget the mode
+#
+# The mode lives in /var/lib/obuntu/confine-mode and is applied with AppArmor's own
+# /etc/apparmor.d/force-complain/ symlinks, so the profile files (dpkg conffiles) are never
+# edited and package upgrades never stop at a conffile prompt.
+set -eu
+
+D=/etc/apparmor.d
+FC="$D/force-complain"
+STATE=/var/lib/obuntu/confine-mode
+PROFILES="obuntu.mpv obuntu.ffmpeg obuntu.tesseract obuntu.tumblerd obuntu.imv"
+
+aa_on() { command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ] &&
+          [ -r /sys/module/apparmor/parameters/enabled ] &&
+          [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ]; }
+need_root() { [ "$(id -u)" -eq 0 ] || { echo "Run as root: sudo obuntu-security confine $1" >&2; exit 1; }; }
+mode() { cat "$STATE" 2>/dev/null || echo complain; }
+
+set_links() {  # $1 = complain|enforce
+  mkdir -p "$FC"
+  for p in $PROFILES; do
+    [ -f "$D/$p" ] || continue
+    if [ "$1" = complain ]; then ln -sfn "../$p" "$FC/$p"; else rm -f "$FC/$p"; fi
+  done
+}
+
+load() {
+  aa_on || { echo "AppArmor is not available here (chroot/container, or disabled); the profiles load at next boot."; return 0; }
+  rc=0
+  for p in $PROFILES; do
+    [ -f "$D/$p" ] || continue
+    apparmor_parser -r -W "$D/$p" || { echo "obuntu-confine: failed to load $p" >&2; rc=1; }
+  done
+  return $rc
+}
+
+case "${1:-status}" in
+  status)
+    echo "Obuntu decoder confinement: $(mode) mode (sudo obuntu-security confine enforce|complain)"
+    loaded=""
+    [ "$(id -u)" -eq 0 ] && command -v aa-status >/dev/null 2>&1 && loaded="$(aa-status --json 2>/dev/null || true)"
+    for p in $PROFILES; do
+      [ -f "$D/$p" ] || continue
+      for name in $(awk '/^profile /{print $2}' "$D/$p"); do
+        if [ "$(id -u)" -eq 0 ]; then now="unknown (AppArmor not available)"; else now="(root needed to see the kernel state)"; fi
+        if [ -n "$loaded" ]; then
+          now="$(printf '%s' "$loaded" | python3 -c 'import json,sys; print(json.load(sys.stdin)["profiles"].get(sys.argv[1], "not loaded"))' "$name" 2>/dev/null || echo '?')"
+        fi
+        printf '  %-26s loaded: %s\n' "$name" "$now"
+      done
+    done
+    echo "Complaints/denials: journalctl -k -g 'profile=\"obuntu-' --since today"
+    ;;
+  enforce|complain)
+    need_root "$1"
+    mkdir -p "$(dirname "$STATE")"
+    echo "$1" > "$STATE"
+    set_links "$1"
+    load
+    echo "Obuntu decoder profiles are now in $1 mode."
+    [ "$1" = enforce ] && echo "If something stops working: sudo obuntu-security confine complain"
+    ;;
+  apply)
+    need_root apply
+    mkdir -p "$(dirname "$STATE")"
+    [ -f "$STATE" ] || echo complain > "$STATE"
+    set_links "$(mode)"      # links first, so a profile is never briefly loaded in enforce
+    load || true             # never fail the package install over a profile
+    ;;
+  unload)
+    need_root unload
+    if aa_on; then
+      for p in $PROFILES; do [ -f "$D/$p" ] && apparmor_parser -R "$D/$p" 2>/dev/null || true; done
+    fi
+    ;;
+  purge)
+    need_root purge
+    for p in $PROFILES; do rm -f "$FC/$p"; done
+    rm -f "$STATE"
+    ;;
+  *) echo "usage: obuntu-confine status|enforce|complain|apply|unload|purge" >&2; exit 2 ;;
+esac

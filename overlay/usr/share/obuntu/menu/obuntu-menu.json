@@ -235,6 +235,8 @@
       "title": "Security...",
       "parent": "setup",
       "items": [
+        {"id": "sec_backports", "icon": "󰒃", "label": "Security Backports (fixes without Ubuntu Pro)", "action": "obuntu-task --show 'Pro-only fixes' 'obuntu-security backports status'"},
+        {"id": "sec_confine",   "icon": "󰌾", "label": "Confine Media Decoders (AppArmor)",           "action": "obuntu-task --show 'Decoder confinement' 'obuntu-security confine status'"},
         {"id": "sec_org",    "icon": "󰒃", "label": "Organisation: Join a Domain / Policy (Experimental)", "action": "obuntu-enterprise"},
         {"id": "sec_policy", "icon": "󰒃", "label": "Organisation Policy Status",                 "action": "obuntu-policy"},
         {"id": "sec_compl",  "icon": "󰄬", "label": "Compliance Report",                          "action": "obuntu-task --show 'Compliance report' 'obuntu-enterprise compliance'"},

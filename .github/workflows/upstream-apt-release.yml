@@ -79,6 +79,13 @@ jobs:
           path: build/debs
           merge-multiple: true
 
+      - name: Fetch approved security backports
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/security-backports/published
+          gh release download security-backports -R "${{ github.repository }}" -D build/security-backports/published || echo "No approved security backports yet"
+
       - name: Generate multi-arch (amd64 + arm64) GPG-signed APT repository
         env:
           OBUNTU_GPG_PRIVATE_KEY: ${{ secrets.OBUNTU_GPG_PRIVATE_KEY }}
@@ -88,6 +95,14 @@ jobs:
         run: |
           ./scripts/build-site.sh build/site
           sudo cp -r build/site/. build/apt-repo/
+
+      - name: Publish security-backports status index
+        run: |
+          sudo mkdir -p build/apt-repo/security-backports
+          ./scripts/security-backports/installset.sh all > installset.tsv || true
+          python3 -I scripts/security-backports/watch.py --package-list installset.tsv --json status.json \
+            && sudo cp status.json build/apt-repo/security-backports/status.json \
+            || echo "status index not generated this run"
 
       - name: Verify clean pure-Ubuntu installation on official ubuntu:26.04
         run: ./tests/verify-packages.sh

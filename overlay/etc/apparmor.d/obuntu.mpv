@@ -1,0 +1,60 @@
+# Obuntu: confine mpv, which decodes untrusted video/subtitles (FFmpeg, libass).
+# Installed in COMPLAIN mode (via /etc/apparmor.d/force-complain/, so this file is never
+# edited): only the explicit "deny" lines apply (secrets, browser profiles). Switch with:
+#   sudo obuntu-security confine enforce|complain     (status: obuntu-security confine status)
+# Local additions: /etc/apparmor.d/local/obuntu.mpv
+abi <abi/4.0>,
+include <tunables/global>
+
+profile obuntu-mpv /usr/bin/mpv {
+  include <abstractions/base>
+  include <abstractions/audio>
+  include <abstractions/video>
+  include <abstractions/fonts>
+  include <abstractions/wayland>
+  include <abstractions/X>
+  include <abstractions/mesa>
+  include <abstractions/vulkan>
+  include <abstractions/dri-enumerate>
+  include <abstractions/nameservice>
+  include <abstractions/openssl>
+  include <abstractions/ssl_certs>
+  include <abstractions/dbus-session-strict>
+  include <abstractions/freedesktop.org>
+  include <abstractions/user-tmp>
+  include <abstractions/obuntu-decoder-secrets>
+
+  # Network streams and yt-dlp URLs.
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,
+  network inet6 dgram,
+  network netlink raw,
+
+  /usr/bin/mpv mr,
+  /usr/bin/yt-dlp ix,
+  /usr/bin/python3* ix,
+  /usr/lib/python3/** r,
+  /usr/lib/python3*/** r,
+  /usr/bin/xdg-open ix,
+
+  # Media anywhere the user can read: home, removable drives, gvfs mounts.
+  owner @{HOME}/** r,
+  /media/** r,
+  /mnt/** r,
+  /run/media/** r,
+  owner @{run}/user/@{uid}/gvfs/** r,
+
+  owner @{HOME}/.config/mpv/** r,
+  owner @{HOME}/.local/state/mpv/** rwk,
+  owner @{HOME}/.cache/mpv/** rwk,
+  # Screenshots (mpv writes them to the current directory or ~/Pictures).
+  owner @{HOME}/**/mpv-shot*.{png,jpg,jpeg,webp,jxl,avif} w,
+
+  # Webcam overlay used by obuntu-capture (mpv av://v4l2:/dev/video0).
+  /dev/video[0-9]* rw,
+  /sys/devices/**/video4linux/** r,
+  @{PROC}/@{pid}/{mountinfo,mounts} r,
+
+  include if exists <local/obuntu.mpv>
+}

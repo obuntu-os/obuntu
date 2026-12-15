@@ -13,6 +13,7 @@ iso: repo
 
 test:
 	./tests/test-installer.sh
+	./tests/test-security-backports.sh
 	./tests/verify-packages.sh
 	./tests/verify-iso.sh
 

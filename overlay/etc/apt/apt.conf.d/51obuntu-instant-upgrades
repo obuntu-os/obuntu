@@ -6,6 +6,8 @@ Unattended-Upgrade::Allowed-Origins {
     "${distro_id}ESMApps:${distro_codename}-apps-security";
     "${distro_id}ESM:${distro_codename}-infra-security";
     "Obuntu:${distro_codename}";
+    // Obuntu security backports (only when enabled; the APT pin limits it to allow-listed packages)
+    "Obuntu:${distro_codename}-security-backports";
 };
 
 // Third-party repos Obuntu adds (only matched if you installed from them): keep
