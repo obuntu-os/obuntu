@@ -16,8 +16,6 @@ REPO_URL="https://github.com/obuntu-os/obuntu/releases/download"
 # name|release tag|file|sha256
 MODELS=(
   "s1|model-s1-v2|obuntu-model-s1-v2.tar.gz|68b43997fe36cc6bf28f7369a35a10150b1199b46e996cc4e7c934ada13d39dc"
-  # TODO(release): upload obuntu-model-speaker-v1.tar.gz (built in /root/obuntu-models/speaker/) to the
-  # GitHub release "model-speaker-v1"; until then this download fails cleanly and voice profiles stay off.
   "speaker|model-speaker-v1|obuntu-model-speaker-v1.tar.gz|ddb6be803e4a972fbc511da0d514a9c5828c6552ec8a0fad6f66b7feb92b6545"
 )
 
