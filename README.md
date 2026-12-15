@@ -175,7 +175,7 @@ Test machine: Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realt
 | AI | Instant request router (local) | Experimental | Not tested end to end yet. |
 | AI | Obuntu screen-reading model (local) | Not available yet | Not built yet. |
 | AI | Obuntu Pilot model (local) | Not available yet | Not built yet. |
-| Voice | Local Whisper voice transcription | Tested | 2026-12-15 on Dell Precision 7680: Transcription runs on the RTX 2000 Ada GPU, with CPU fallback. |
+| Voice | Local Whisper voice transcription | Tested | 2026-12-16 on Dell Precision 7680: Transcription is word-perfect on a public test recording. Whisper models run on the RTX 2000 Ada GPU with CPU fallback; the faster Ribbon model the model finder picks runs on the CPU by design (about 50x real time), leaving the GPU free. |
 | Voice | Microphone level fix (Realtek ALC289) | Tested | 2026-12-15 on Dell Precision 7680: Microphone level fix applied; the internal microphone records at a usable level. |
 | Voice | Live dictation into apps (Alt+Space) | Experimental | Not tested end to end yet. |
 | Voice | Voice Computer Pilot | Experimental | Not tested end to end yet. |

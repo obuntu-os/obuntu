@@ -73,8 +73,22 @@ jobs:
             build/debs/obuntu-s1_*.deb
             build/debs/obuntu-gliff_*.deb
 
+  unit-tests:
+    # Every Obuntu unit-test suite, each in its own process, on the Ubuntu release we ship
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - name: Install test dependencies
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            python3 python3-yaml python3-pil make git ca-certificates bash coreutils procps
+      - uses: actions/checkout@v4
+      - name: Run all unit tests
+        run: ./tests/run-unit-tests.sh
+
   verify-and-package:
-    needs: build-quickshell
+    needs: [build-quickshell, unit-tests]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

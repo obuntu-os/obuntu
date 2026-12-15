@@ -257,9 +257,9 @@
       "description": "Speech to text on your own machine, on the NVIDIA GPU when present with CPU fallback.",
       "area": "Voice",
       "status": "tested",
-      "tested_on": "2026-12-15",
+      "tested_on": "2026-12-16",
       "hardware": "precision-7680",
-      "verified": "Transcription runs on the RTX 2000 Ada GPU, with CPU fallback."
+      "verified": "Transcription is word-perfect on a public test recording. Whisper models run on the RTX 2000 Ada GPU with CPU fallback; the faster Ribbon model the model finder picks runs on the CPU by design (about 50x real time), leaving the GPU free."
     },
     {
       "id": "mic-level-fix",

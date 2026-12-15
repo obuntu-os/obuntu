@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Run every Obuntu unit-test suite, each in its own Python process with a throwaway
+# HOME and XDG_RUNTIME_DIR (several suites point HOME/XDG_* at temp dirs when they are
+# imported, so sharing one process lets one suite's settings leak into the next).
+# Also runs the dataset/Gym/VM tool tests, the stand-in shell tests and the
+# feature-status consistency check. Nothing here touches a display, a microphone or the network.
+#
+#   tests/run-unit-tests.sh            all suites
+#   tests/run-unit-tests.sh voice      only suites whose name contains "voice"
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LIB="$ROOT/overlay/usr/local/lib/obuntu"
+FILTER="${1:-}"
+fail=0; ran=0
+declare -a FAILED=()
+
+scratch() { local d; d="$(mktemp -d)"; chmod 700 "$d"; echo "$d"; }
+
+run() {  # name, then the command
+  local name="$1"; shift
+  [[ -n "$FILTER" && "$name" != *"$FILTER"* ]] && return 0
+  local h r out
+  h="$(scratch)"; r="$(scratch)"
+  ran=$((ran + 1))
+  if out="$(env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
+            -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY -u DISPLAY \
+            HOME="$h" XDG_RUNTIME_DIR="$r" PYTHONDONTWRITEBYTECODE=1 timeout 900 "$@" 2>&1)"; then
+    printf 'ok   %s\n' "$name"
+  else
+    printf 'FAIL %s\n' "$name"; printf '%s\n' "$out" | tail -25 | sed 's/^/     /'
+    fail=$((fail + 1)); FAILED+=("$name")
+  fi
+  rm -rf "$h" "$r"
+}
+
+# Python suites under overlay/usr/local/lib/obuntu (run as modules from there)
+while IFS= read -r f; do
+  mod="${f#./}"; mod="${mod%.py}"; mod="${mod//\//.}"
+  if [[ "$mod" == "voice.voice_tests" ]]; then
+    run "$mod" bash -c "cd '$LIB' && PYTHONPATH=. python3 ../../bin/obuntu-voice self-test"
+  else
+    run "$mod" bash -c "cd '$LIB' && python3 -m unittest -q '$mod'"
+  fi
+done < <(cd "$LIB" && find . -name '*_tests.py' -not -path '*/__pycache__/*' | sort)
+
+# Tool tests (datasets, Gym, VM)
+while IFS= read -r f; do
+  run "${f#"$ROOT"/}" python3 "$f"
+done < <(find "$ROOT/tools" -path '*/tests/test_*.py' | sort)
+
+# MCP server self-test (no AI calls)
+run "obuntu-mcp self-test" bash -c "cd '$LIB' && python3 ../../bin/obuntu-mcp --self-test"
+
+# Shell tests that use stand-in programs only
+for t in test-launch-terminal.sh test-connect-remote.sh test-scaffold.sh; do
+  [[ -f "$ROOT/tests/$t" ]] && run "$t" bash "$ROOT/tests/$t"
+done
+
+run "feature-status --check" python3 "$ROOT/scripts/gen-feature-status.py" --check
+
+echo
+if (( fail )); then
+  echo "$fail of $ran test groups failed: ${FAILED[*]}"; exit 1
+fi
+echo "all $ran test groups passed"
