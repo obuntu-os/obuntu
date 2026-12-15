@@ -150,7 +150,7 @@ PanelWindow {
         command: ["obuntu-ai-usage", "bar", "--json"]
         stdout: StdioCollector { onStreamFinished: { try { bar.aiLimits = JSON.parse(this.text.trim()) || ({ show: false }); } catch (e) {} } }
     }
-    Timer { interval: 60000; repeat: true; running: true; triggeredOnStart: true; onTriggered: if (!aiLimitsProc.running) aiLimitsProc.running = true }
+    Timer { interval: 15000; repeat: true; running: true; triggeredOnStart: true; onTriggered: if (!aiLimitsProc.running) aiLimitsProc.running = true }
     // Open the AI Hub on its Usage tab
     function openAiUsage() {
         bar.runCmd("printf '{\"tab\": \"usage\", \"ts\": %s}\\n' \"$(date +%s)\" > /tmp/obuntu-qs-ai-hub.trigger");

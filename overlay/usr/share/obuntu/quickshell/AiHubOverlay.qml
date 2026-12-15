@@ -237,12 +237,23 @@ PanelWindow {
     property var limits: ({ providers: [], worst: null })
     Process {
         id: limitsProc
-        command: ["obuntu-ai-usage", "--json"]
+        command: ["obuntu-ai-usage", "--json", "--fresh"]
         stdout: StdioCollector {
-            onStreamFinished: { try { const d = JSON.parse(this.text.trim()); if (d) hub.limits = d; } catch (e) {} }
+            onStreamFinished: { try { const d = JSON.parse(this.text.trim()); if (d) { hub.limits = d; hub.usageAt = Date.now(); } } catch (e) {} }
         }
     }
-    Timer { interval: 30000; repeat: true; running: hub.visible && hub.activeTab === "usage"; onTriggered: hub.restartProc(limitsProc) }
+    // Live while the Usage tab is open: both reads are local files (~0.15 s), so poll every 3 s
+    property double usageAt: 0
+    property double nowMs: Date.now()
+    Timer {
+        interval: 3000; repeat: true; triggeredOnStart: true
+        running: hub.visible && hub.activeTab === "usage"
+        onTriggered: {
+            hub.nowMs = Date.now();
+            if (!limitsProc.running) limitsProc.running = true;
+            if (!usageProc.running) usageProc.running = true;
+        }
+    }
 
     Process {
         id: modelsProc
@@ -2056,7 +2067,8 @@ PanelWindow {
                     visible: limitsRep.count > 0
                     Layout.topMargin: 0
                     title: "Limits"
-                    note: "What's left on each subscription. est. = estimated"
+                    note: "What's left on each subscription, live. est. = estimated"
+                        + (hub.usageAt > 0 ? " · updated " + Math.max(0, Math.round((hub.nowMs - hub.usageAt) / 1000)) + " s ago" : "")
                 }
                 Repeater {
                     id: limitsRep
