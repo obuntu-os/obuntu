@@ -255,8 +255,35 @@ stop_live_dictation() {
   return 1
 }
 
+# ---- dictation service (keeps Whisper loaded; shows the recording pill) ----
+DAEMON_SOCK="${XDG_RUNTIME_DIR:-/tmp}/obuntu/dictate.sock"
+daemon_send() {   # daemon_send <command>; prints the reply, fails if no service
+  python3 - "$DAEMON_SOCK" "$1" <<'PY' 2>/dev/null
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(3)
+s.connect(sys.argv[1])
+s.sendall(sys.argv[2].encode() + b"\n")
+print(s.recv(4096).decode().strip())
+PY
+}
+daemon_up() {
+  daemon_send status >/dev/null && return 0
+  [[ -f /usr/local/lib/obuntu/dictate_daemon.py ]] || return 1
+  mkdir -p "$(dirname "$DAEMON_SOCK")"
+  if systemctl --user cat obuntu-dictate.service >/dev/null 2>&1; then
+    systemctl --user start obuntu-dictate.service 2>/dev/null || true
+  else
+    nohup "$(python_bin)" /usr/local/lib/obuntu/dictate_daemon.py >"${XDG_RUNTIME_DIR:-/tmp}/obuntu/dictate-daemon.log" 2>&1 &
+  fi
+  for _ in $(seq 1 30); do daemon_send status >/dev/null && return 0; sleep 0.1; done
+  return 1
+}
+use_daemon() { [[ -f /usr/local/lib/obuntu/dictate_daemon.py ]] && ! command -v voxtype >/dev/null 2>&1 && [[ "${OBUNTU_DICTATE_LEGACY:-0}" != 1 ]]; }
+
 case "${1:-toggle}" in
   start)
+    if use_daemon && daemon_up; then daemon_send start; exit 0; fi
     if [[ -f /usr/local/lib/obuntu/dictate_live.py ]] && ! command -v voxtype >/dev/null 2>&1; then
       start_live_dictation
     else
@@ -264,6 +291,7 @@ case "${1:-toggle}" in
     fi
     ;;
   stop)
+    if use_daemon && daemon_send status >/dev/null; then daemon_send stop; exit 0; fi
     stop_live_dictation || stop_and_transcribe
     ;;
   live)
@@ -276,7 +304,14 @@ case "${1:-toggle}" in
     shift
     exec "$(python_bin)" /usr/local/lib/obuntu/dictate_live.py focus-check "$@"
     ;;
+  cancel)
+    daemon_send cancel || true
+    ;;
+  daemon-status)
+    daemon_send status || echo '{"running": false}'
+    ;;
   toggle)
+    if use_daemon && daemon_up; then daemon_send toggle; exit 0; fi
     if stop_live_dictation; then
       exit 0
     elif [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then

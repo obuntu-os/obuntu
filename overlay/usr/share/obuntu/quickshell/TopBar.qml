@@ -70,7 +70,7 @@ PanelWindow {
             vol=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk '{if($3==\"[MUTED]\") print \"MUTE\"; else printf \"%d%%\", $2*100}');
             net=$(nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | awk -F: '$1==\"yes\"{print $2; exit}'); [ -z \"$net\" ] && nmcli -t -f TYPE,STATE dev 2>/dev/null | grep -q '^ethernet:connected' && net=Wired;
             bat=$(cat /sys/class/power_supply/BAT*/capacity 2>/dev/null | head -n1);
-            dic=$( (test -f /tmp/obuntu-dictate.pid || test -f /tmp/obuntu-dictate-capture.pid) && echo 1 || echo 0);
+            dic=$( (test -f /tmp/obuntu-dictate.pid || test -f /tmp/obuntu-dictate-capture.pid || grep -qs 'state.: .listening' \"${XDG_RUNTIME_DIR:-/tmp}/obuntu/dictate-hud.json\") && echo 1 || echo 0);
             ail=$(test -f /tmp/obuntu-ai-active.json && echo 1 || echo 0);
             awk_lbl=$(cat /tmp/obuntu-awake.active 2>/dev/null | head -n1);
             ts=; command -v tailscale >/dev/null 2>&1 && { ts=$(timeout 2 tailscale status --json --peers=false 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null); ts=${ts:-Stopped}; };

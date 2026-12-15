@@ -65,6 +65,8 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-skills",
         "usr/local/lib/obuntu/ai_providers.py",
         "usr/local/lib/obuntu/dictate_live.py",
+        "usr/local/lib/obuntu/dictate_daemon.py",
+        "etc/systemd/user/obuntu-dictate.service",
         "usr/local/lib/obuntu/whisper_io.py",
         "usr/local/lib/obuntu/llm_engine.py",
     }

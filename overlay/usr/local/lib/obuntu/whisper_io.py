@@ -65,13 +65,25 @@ def preload_cuda() -> None:
                     pass
 
 
-def load_model(model_name: str, log=None):
-    """Return (model, device). Tries the GPU with a probe, then CPU int8."""
+# Large models are too slow on a CPU for live dictation; use this instead there
+CPU_MODEL = "small.en"
+
+
+def cpu_model_for(model_name: str) -> str:
+    return CPU_MODEL if ("large" in model_name or "medium" in model_name) else model_name
+
+
+def load_model(model_name: str, log=None, device: str = "auto"):
+    """Return (model, device). Tries the GPU with a probe, then CPU int8.
+    device="cpu" skips the GPU (e.g. on battery: CUDA keeps the dGPU awake)."""
     from faster_whisper import WhisperModel
 
-    preload_cuda()
     probe = np.zeros(SAMPLE_RATE, dtype=np.float32)
-    attempts = [(model_name, "auto", "auto"), (model_name, "cpu", "int8"), ("base.en", "cpu", "int8")]
+    cpu_name = cpu_model_for(model_name)
+    attempts = [(cpu_name, "cpu", "int8"), ("base.en", "cpu", "int8")]
+    if device != "cpu":
+        preload_cuda()
+        attempts = [(model_name, "auto", "auto")] + attempts
     last = None
     for name, device, compute in attempts:
         try:
