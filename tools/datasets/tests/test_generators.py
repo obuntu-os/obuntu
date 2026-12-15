@@ -11,6 +11,7 @@ from __future__ import annotations
 import array
 import atexit
 import json
+import re
 import math
 import os
 import pathlib
@@ -105,6 +106,16 @@ class ActionsTests(unittest.TestCase):
             self.assertTrue((self.out / f).is_file(), f)
         self.assertEqual(set(self.stats["by_split"]), {"train", "dev", "test"})
         self.assertGreater(self.stats["noise"], 0)
+
+    def test_everyday_phrasing_is_in_the_data(self):
+        by = {(r["text"], r["action_id"]) for r in self.rows}
+        self.assertIn(("make it louder", "os.volume_step"), by)
+        louder = [r for r in self.rows if r["text"] == "make it louder"]
+        self.assertEqual(louder[0]["argv"][-1], "10%+")
+        # "open X" is never labelled as installing X
+        opens = [r for r in self.rows if re.match(r"^(open|launch|start) ", r["text"])]
+        self.assertTrue(opens)
+        self.assertFalse([r for r in opens if r["action_id"].startswith("menu.install.")])
 
     def test_slots_resolved_into_argv(self):
         slotted = [r for r in self.rows if r["slots"]]

@@ -71,6 +71,35 @@ DEMO_QUERIES = ("weather in leeds", "python list comprehension", "train times to
 DEMO_URLS = ("github.com", "bbc.co.uk", "wikipedia.org", "news.ycombinator.com", "docs.python.org")
 
 
+# Everyday phrasings per action (S1 v1 learnt only "volume up"-style templates and scored 0.25 on
+# "make it louder"). Each entry: (text, slots). Slot words here must be understood by
+# voice/s1.py fill() (it maps louder/quieter/higher/lower to up/down).
+NATURAL: dict[str, list[tuple[str, dict[str, Any]]]] = {
+    "os.volume_step": [
+        ("make it louder", {"dir": "up"}), ("make it quieter", {"dir": "down"}), ("louder", {"dir": "up"}),
+        ("quieter", {"dir": "down"}), ("turn it up", {"dir": "up"}), ("turn it down", {"dir": "down"}),
+        ("turn the sound up", {"dir": "up"}), ("turn the music down", {"dir": "down"}),
+        ("a bit louder please", {"dir": "up"}), ("a little quieter", {"dir": "down"}),
+        ("volume higher", {"dir": "up"}), ("volume lower", {"dir": "down"}), ("make the volume louder", {"dir": "up"}),
+        ("softer please", {"dir": "down"}),
+    ],
+    "os.brightness": [
+        ("make the screen brighter", {"dir": "up"}), ("make the screen darker", {"dir": "down"}),
+        ("turn the brightness up", {"dir": "up"}), ("turn the brightness down", {"dir": "down"}),
+        ("screen brighter", {"dir": "up"}), ("dim the screen", {"dir": "down"}), ("brighter please", {"dir": "up"}),
+        ("it's too bright", {"dir": "down"}),
+    ],
+    "os.mute": [
+        ("shut the sound off", {"state": "mute"}), ("mute it", {"state": "mute"}), ("silence", {"state": "mute"}),
+        ("unmute it", {"state": "unmute"}), ("turn the sound back on", {"state": "unmute"}),
+    ],
+    "os.open_app": [(f"{verb} {{app}}", {}) for verb in
+                    ("open", "launch", "start", "open up", "bring up", "fire up", "run", "can you open", "I want to use")],
+}
+# Install/remove phrasings stay explicit ("install", "get", "download") so "open X" never means install.
+INSTALL_VERBS = ("install", "get me", "download", "add", "set up")
+
+
 def _lower_first(s: str) -> str:
     """Speech-like casing: lower-case words, keep acronyms (AI, VPN, GPU); '/' -> 'or', '&' -> 'and'."""
     s = s.replace(" / ", " or ").replace("/", " or ").replace("&", "and").replace(" + ", " and ")
@@ -209,8 +238,26 @@ def utterances_for(a: dict[str, Any], rng: random.Random, per_action: int) -> li
         bases = [("slot", t, v) for t, v in fill_slots(a, rng)]
     else:
         bases = [(fam, t, {}) for fam, t in label_forms(a)]
+    # Everyday phrasings first, so the per-action cap keeps them.
+    nat: list[tuple[str, str, dict[str, Any]]] = []
+    for text, fixed in NATURAL.get(a["id"], []):
+        if "{app}" in text:
+            for app in rng.sample(list((a.get("slots") or {}).get("app", {}).get("examples") or ["firefox"]), 2):
+                nat.append(("natural", text.replace("{app}", app), {"app": app}))
+        else:
+            nat.append(("natural", text, dict(fixed)))
+    if a.get("menu", "").startswith("install") and bases:
+        thing = bases[0][1].split(" ", 1)[-1].replace(" for me", "")
+        nat += [("natural-install", f"{v} {thing}", {}) for v in rng.sample(INSTALL_VERBS, 2)]
+    bases = nat + bases
+    cap = per_action + len(nat)
     for fam, base, slots in bases:
         add(base, fam, slots, False)
+        if fam.startswith("natural"):
+            pres = [p for p in PREFIXES if not (base.endswith("please") and p.strip().startswith("please"))]
+            add(rng.choice(pres) + base, fam + "+prefix", slots, False)
+            add(asr_noise(base, rng), fam + "+asr", slots, True)
+            continue
         for pre in rng.sample(PREFIXES, 3):
             suf = rng.choice(SUFFIXES)
             if base.endswith(("for me", "please")) or (pre.startswith("please") and suf == " please"):
@@ -219,9 +266,9 @@ def utterances_for(a: dict[str, Any], rng: random.Random, per_action: int) -> li
         for v in synonym_variants(base, rng):
             add(v, fam + "+syn", slots, False)
         add(asr_noise(base, rng), fam + "+asr", slots, True)
-        if len(rows) >= per_action:
+        if len(rows) >= cap:
             break
-    return rows[:per_action]
+    return rows[:cap]
 
 
 # ---------------------------------------------------------------------------- optional local paraphraser
