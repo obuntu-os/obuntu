@@ -1242,6 +1242,13 @@
       "description": "Panels, menus, the AI Hub and forms close on a click anywhere else, including app windows; forms with unsaved changes stay open; the computer-use panel only hides.",
       "area": "Desktop",
       "status": "experimental"
+    },
+    {
+      "id": "shortcuts-editor",
+      "name": "Keyboard shortcuts panel (Super+K)",
+      "description": "Native panel listing every live Hyprland shortcut, grouped and searchable, with keycaps, clashes and pinned AI quick actions (Pilot, AI Hub, voice, threads, screenshot). Change, turn off, reset or add shortcuts; changes go to ~/.config/hypr/obuntu-keys.conf and roll back automatically on a Hyprland config error.",
+      "area": "Desktop",
+      "status": "experimental"
     }
   ]
 }

@@ -293,7 +293,7 @@
       "parent": "setup",
       "items": [
         {"id": "kb_layout",   "icon": "󰌌", "label": "Keyboard Layout (UK AltGr-safe)", "action": "obuntu-setup keyboard"},
-        {"id": "kb_binds",    "icon": "󰘳", "label": "Keybindings Reference (Super+K)", "action": "obuntu-hotkeys"},
+        {"id": "kb_binds",    "icon": "󰘳", "label": "Keyboard Shortcuts: see & change (Super+K)", "action": "obuntu-hotkeys open"},
         {"id": "kb_edit",     "icon": "󰏫", "label": "Edit Custom Bindings",            "action": "obuntu-setup edit-hypr"},
         {"id": "input_method", "icon": "󰌌", "label": "Input Methods (Chinese / Japanese / Korean...)", "action": "obuntu-input-method"}
       ]
@@ -521,7 +521,7 @@
       "title": "Learn...",
       "parent": "root",
       "items": [
-        {"id": "lrn_keys",    "icon": "󰌌", "label": "Keybindings (Super+K)",          "action": "obuntu-hotkeys"},
+        {"id": "lrn_keys",    "icon": "󰌌", "label": "Keyboard Shortcuts (Super+K)",   "action": "obuntu-hotkeys open"},
         {"id": "lrn_ceplus",  "icon": "󰒃", "label": "Cyber Essentials Plus & Qualys", "action": "obuntu-setup docs-ceplus"},
         {"id": "lrn_obuntu",  "icon": "󰧑", "label": "Obuntu Documentation",           "action": "xdg-open https://obuntu.dev/"},
         {"id": "lrn_share",   "icon": "󰌹", "label": "Share Obuntu (Card Maker)",      "action": "xdg-open https://obuntu.dev/share/"},

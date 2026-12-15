@@ -219,6 +219,8 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-first-boot",
         "usr/local/bin/obuntu-greeter",
         "usr/local/bin/obuntu-hotkeys",
+        "usr/local/lib/obuntu/hotkeys.py",
+        "usr/local/lib/obuntu/hotkeys_tests.py",
         "usr/local/bin/obuntu-launch",
         "usr/local/bin/obuntu-menu",
         "usr/local/bin/obuntu-osd",

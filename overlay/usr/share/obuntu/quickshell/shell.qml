@@ -277,6 +277,9 @@ ShellRoot {
         theme: root.theme
     }
 
+    // Keyboard shortcuts: see, search and change them (Super+K / obuntu-hotkeys)
+    ShortcutsPanel {}
+
     // Transparent Click-Through Computer Control HUD on every monitor (0 CPU when idle)
     Variants {
         model: Quickshell.screens
