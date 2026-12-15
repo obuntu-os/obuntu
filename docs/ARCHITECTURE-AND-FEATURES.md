@@ -67,7 +67,7 @@ Test machine: Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realt
 | Apps | Thunar with network shares | smb://, sftp://, davs:// and zip extraction. Tailscale machines that share files (SMB on Windows, SSH/SFTP on Linux and macOS) appear in the sidebar automatically and stay up to date. | Experimental |  |
 | Apps | Drop-in AppImages | Drop a .AppImage into ~/Applications and obuntu-appimage adds it to the launcher with its real icon. | Experimental |  |
 | Apps | Install downloaded .deb files | Double-click a .deb (or Super+Space › Install › .deb File) to see what it is, confirm, and install it with its dependencies; progress shows in the top-bar panel. | Experimental |  |
-| Apps | Snaps, Flatpak and printing | snapd, Flatpak, CUPS, ModemManager, Brave, Foot and Ghostty stay installed and usable. | Experimental |  |
+| Apps | Snaps, Flatpak and printing | snapd, Brave, Foot and Ghostty come installed; Flatpak, CUPS (printing) and ModemManager are not preinstalled; add them with apt if you need them. | Experimental |  |
 | AI | AI assistant with a Claude subscription | Sign in with the claude CLI and use your Claude subscription from the AI Hub. | Tested | 2026-12-15 on Dell Precision 7680: Sign-in works and the AI Hub connection test passes. |
 | AI | AI Hub with 23 providers | Local engines, keyring-backed APIs and subscription CLIs with task routing, MCP/skill sync and usage stats (Super+Ctrl+X). | Experimental |  |
 | AI | Other agent installs | One-click installs for Antigravity, Codex, Gemini CLI, Cursor, Kiro, Pi, OpenCode and GitHub Copilot. | Experimental |  |
@@ -91,7 +91,7 @@ Test machine: Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realt
 | Security | RAM-only clipboard with redaction | Clipboard history (Super+Ctrl+V) is kept in RAM only and is gone after logout or restart; Super+Ctrl+Shift+V strips private keys, API tokens, JWTs, UK NI numbers and emails in place (it never empties the clipboard); Super+Ctrl+Alt+W wipes clipboard and history. | Experimental |  |
 | Security | Btrfs snapshots and GRUB rollback | Snapper snapshots before/after apt, bootable from GRUB. | Not available yet | The 26.04 installer has no guided Btrfs layout, so Obuntu installs on LUKS2 + LVM + ext4, where Snapper snapshots are not possible. |
 | Install | Guided ISO installer | Full-screen install: keyboard, time zone, Wi-Fi, account, drive and encryption. Changed on 2026-12-15. | Experimental |  |
-| Install | Offline install | Installing from the ISO with no network: the ISO carries a signed pool of the packages it needs. Anything that needs the internet (Brave, extra GPU drivers) is queued and finishes automatically once you are online. | Experimental |  |
+| Install | Offline install | Installing from the ISO with no network: the ISO carries a signed pool of the packages it needs. Anything that needs the internet (Zen, Brave, extra GPU drivers) is queued and finishes automatically once you are online. | Experimental |  |
 | Install | Convert an existing Ubuntu 26.04 install | obuntu-customize.sh adds the signed APT repo and installs obuntu-workstation. | Experimental |  |
 | Install | Repair script | obuntu-repair.sh fixes the login screen, finishes interrupted installs and restores missing files. | Experimental |  |
 | Install | Try apps (macOS, Windows, Linux) | Small native launchers that download, check and boot the ISO in a VM, or install into WSL2. | Experimental |  |

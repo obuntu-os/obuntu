@@ -230,7 +230,7 @@ jobs:
           - **ARM 64-bit (`arm64`):** [`obuntu-26.04.1-arm64.iso`](https://assets.obuntu.dev/iso/{os.environ['REL_TAG']}/obuntu-26.04.1-arm64.iso) (**{os.environ['ARM64_SIZE']}**) — SHA256 `{os.environ['ARM64_SHA']}`
           - **Installs fully offline:** every package the desktop needs is bundled on the ISO; no internet needed during install.
           - ISOs are hosted on assets.obuntu.dev (they exceed GitHub's 2 GiB per-file limit); `SHA256SUMS` below covers them.
-          - **Pure Official Ubuntu 26.04.1 LTS:** untouched `/etc/os-release`, official Canonical signed kernel & UEFI Secure Boot, zero GNOME, zero custom `obuntu-*` packages in `dpkg` (only signed `quickshell` & `waypilot-core`).
+          - **Pure Official Ubuntu 26.04.1 LTS:** untouched `/etc/os-release`, official Canonical signed kernel & UEFI Secure Boot, zero GNOME, plus a small set of signed `obuntu-*` packages from the Obuntu APT repo.
           - **Multi-Arch Signed APT Repository:** https://obuntu.dev/
 
           ```bash

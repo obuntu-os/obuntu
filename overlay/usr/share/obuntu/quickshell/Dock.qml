@@ -82,7 +82,7 @@ PanelWindow {
         { name: "Files",    hint: "Super+Shift+F", glyph: "files",    cmd: "obuntu-launch files", appIds: ["thunar", "Thunar"] },
         { name: "Monitor",  hint: "Super+Shift+T", glyph: "monitor",  cmd: "footclient --app-id=obuntu-float -e btop || foot --app-id=obuntu-float -e btop", appIds: ["obuntu-float"] },
         { name: "Ask AI",   hint: "Super+A",       glyph: "ai",       cmd: "obuntu-ai overlay", appIds: ["obuntu-ai"] },
-        { name: "Setup",    hint: "Super+Ctrl+S",  glyph: "settings", cmd: "obuntu-menu setup", appIds: [] }
+        { name: "Setup",    hint: "Super+Ctrl+Alt+S", glyph: "settings", cmd: "obuntu-menu setup", appIds: [] }
     ]
 
     FileView {

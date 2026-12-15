@@ -15,8 +15,8 @@ namespace TryObuntu
 {
     public class MainForm : Form
     {
-        private const string IsoUrl = "https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-26.04.1-amd64.iso";
-        private const string SumsUrl = "https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS";
+        private const string IsoUrl = "https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-amd64.iso";
+        private const string SumsUrl = "https://assets.obuntu.dev/iso/latest/SHA256SUMS";
         private const string IsoFileName = "obuntu-26.04.1-amd64.iso";
 
         private const string WslDistroName = "Obuntu";
@@ -576,7 +576,11 @@ namespace TryObuntu
             }
             catch { }
 
-            if (expected != null)
+            if (expected == null)
+            {
+                File.Delete(tmp);
+                throw new InvalidOperationException("Could not fetch SHA256SUMS to verify the download. Try again later.");
+            }
             {
                 string actual = await Task.Run(() => ComputeSha256(tmp));
                 if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))

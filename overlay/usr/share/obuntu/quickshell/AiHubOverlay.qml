@@ -88,7 +88,7 @@ PanelWindow {
                          opts: { doneHint: "Installed. Click " + (p.label || a2) + " again to sign in." } };
             if (a2 === "ollama")
                 return { argv: ["bash", "-c", "command -v ollama >/dev/null || pkexec /usr/local/bin/obuntu-install-item ollama; obuntu-ai connect ollama --non-interactive"] };
-            if (p.kind === "api" && a2 !== "custom")
+            if (p.kind === "cloud" && a2 !== "custom")
                 return {
                     argv: ["obuntu-ai", "connect", a2, "--api-key-env", "OBUNTU_AI_KEY", "--non-interactive"],
                     opts: { secretLabel: "API key for " + (p.label || a2) + " (stored in your keyring)", secretEnv: "OBUNTU_AI_KEY",

@@ -198,7 +198,7 @@
     {
       "id": "everyday-apps",
       "name": "Snaps, Flatpak and printing",
-      "description": "snapd, Flatpak, CUPS, ModemManager, Brave, Foot and Ghostty stay installed and usable.",
+      "description": "snapd, Brave, Foot and Ghostty come installed; Flatpak, CUPS (printing) and ModemManager are not preinstalled; add them with apt if you need them.",
       "area": "Apps",
       "status": "experimental"
     },
@@ -382,7 +382,7 @@
     {
       "id": "offline-install",
       "name": "Offline install",
-      "description": "Installing from the ISO with no network: the ISO carries a signed pool of the packages it needs. Anything that needs the internet (Brave, extra GPU drivers) is queued and finishes automatically once you are online.",
+      "description": "Installing from the ISO with no network: the ISO carries a signed pool of the packages it needs. Anything that needs the internet (Zen, Brave, extra GPU drivers) is queued and finishes automatically once you are online.",
       "area": "Install",
       "status": "experimental"
     },

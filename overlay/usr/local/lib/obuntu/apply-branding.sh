@@ -21,13 +21,14 @@ if [[ -f /usr/local/lib/obuntu/build-obuntu-cursor.py ]]; then
   PYTHONDONTWRITEBYTECODE=1 python3 /usr/local/lib/obuntu/build-obuntu-cursor.py \
     --out-base /usr/share/icons \
     --variant drop
-  mkdir -p /usr/share/icons/default
-  printf '[Icon Theme]\nName=Default\nComment=Obuntu Default Cursor Theme\nInherits=Obuntu-Cursor-Drop\n' > /usr/share/icons/default/index.theme
-  if [[ -f /usr/share/icons/Obuntu-Cursor-Drop/cursor.theme ]]; then
-    update-alternatives --install /usr/share/icons/default/index.theme x-cursor-theme \
-      /usr/share/icons/Obuntu-Cursor-Drop/cursor.theme 200 >/dev/null 2>&1 || true
-    update-alternatives --set x-cursor-theme /usr/share/icons/Obuntu-Cursor-Drop/cursor.theme >/dev/null 2>&1 || true
-  fi
+  # /usr/share/icons/default/index.theme is an alternatives symlink that may
+  # point at another theme's cursor.theme (e.g. Adwaita's): never write through
+  # it. Register our own file as the x-cursor-theme alternative instead.
+  mkdir -p /usr/share/icons/default /usr/share/obuntu/cursor
+  printf '[Icon Theme]\nName=Default\nComment=Obuntu Default Cursor Theme\nInherits=Obuntu-Cursor-Drop\n' > /usr/share/obuntu/cursor/index.theme
+  update-alternatives --install /usr/share/icons/default/index.theme x-cursor-theme \
+    /usr/share/obuntu/cursor/index.theme 210 >/dev/null 2>&1 || true
+  update-alternatives --set x-cursor-theme /usr/share/obuntu/cursor/index.theme >/dev/null 2>&1 || true
 fi
 
 # Boot splash: reuse Ubuntu's stock two-step spinner assets (throbber, LUKS lock/entry/bullet),

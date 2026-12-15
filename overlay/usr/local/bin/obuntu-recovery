@@ -23,7 +23,7 @@ root_fstype() {
 # Explains why bootable OS rollback is unavailable (empty when it is available).
 rollback_unavailable_reason() {
   if ! is_btrfs_root; then
-    echo "root filesystem is $(root_fstype), not Btrfs; bootable OS snapshots/rollback need a Btrfs root (reinstall choosing Btrfs). Config snapshots still work."
+    echo "root filesystem is $(root_fstype), not Btrfs; bootable OS snapshots/rollback need a Btrfs root (the Obuntu installer uses ext4, so this needs a manual Btrfs install). Config snapshots still work."
   elif ! command -v snapper >/dev/null 2>&1 || [[ ! -f /etc/snapper/configs/root ]]; then
     echo "Btrfs root but Snapper is not configured; run: sudo obuntu-recovery setup-btrfs"
   fi

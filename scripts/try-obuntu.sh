@@ -42,7 +42,7 @@ fi
 
 if ! command -v "$QEMU" >/dev/null 2>&1; then
   echo "QEMU (${QEMU}) is not installed."
-  echo "Install on Ubuntu/Debian: sudo apt update && sudo apt install -y qemu-system-${ARCH/amd64/x86} qemu-utils ovmf"
+  echo "Install on Ubuntu/Debian: sudo apt update && sudo apt install -y $([[ $ARCH == arm64 ]] && echo qemu-system-arm || echo qemu-system-x86) qemu-utils ovmf"
   exit 1
 fi
 
