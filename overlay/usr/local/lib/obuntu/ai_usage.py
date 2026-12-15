@@ -509,8 +509,84 @@ def _claude_plan(cfg: dict[str, Any]) -> tuple[str, str]:
 CLAUDE_LIMIT_LABELS = {"session": "5-hour", "weekly_all": "Weekly", "weekly_scoped": "Weekly"}
 
 
-def _claude_exact_windows() -> list[dict[str, Any]]:
-    """Exact utilisation as last fetched by Claude Code (or T3 Code), newest wins."""
+CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+CLAUDE_LIVE_TTL = 60.0          # the endpoint is throttled; never ask more than once a minute
+CLAUDE_LIVE_BACKOFF = 300.0     # after a 429 / error
+
+
+def _claude_live_fetch(token: str) -> dict[str, Any]:   # separated so tests can replace it
+    req = urllib.request.Request(CLAUDE_USAGE_URL, headers={
+        "Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20",
+        "User-Agent": "obuntu-ai-usage/1.0", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return json.load(r)
+
+
+def _claude_live_windows(cfg: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
+    """Live 5-hour / weekly utilisation straight from Anthropic, the same source Claude
+    Code's /usage and T3 Code use. Uses the user's own Claude Code sign-in token, sends it
+    only to api.anthropic.com, never stores it. Off with [claude] live = false."""
+    if (cfg.get("claude") or {}).get("live") is False:
+        return [], ""
+    cache = CACHE_DIR / "claude-live-usage.json"
+    c = _read_json(cache) or {}
+    t = now()
+    data = None
+    as_of = t
+    if isinstance(c, dict) and c.get("data") and t - float(c.get("fetched_at") or 0) < CLAUDE_LIVE_TTL:
+        data, as_of = c["data"], float(c["fetched_at"])
+    elif isinstance(c, dict) and c.get("error_at") and t - float(c["error_at"]) < CLAUDE_LIVE_BACKOFF:
+        return [], str(c.get("error") or "")
+    else:
+        cred = _read_json(HOME / ".claude/.credentials.json") or {}
+        oa = cred.get("claudeAiOauth") if isinstance(cred, dict) else None
+        token = oa.get("accessToken") if isinstance(oa, dict) else None
+        exp = float(oa.get("expiresAt") or 0) / 1000 if isinstance(oa, dict) else 0
+        if not token:
+            return [], ""
+        if exp and exp < t:
+            return [], "Claude Code sign-in has expired; open Claude Code once to refresh it"
+        try:
+            data = _claude_live_fetch(str(token).strip())
+            _write_json_atomic(cache, {"fetched_at": t, "data": data})
+        except Exception as e:  # never include the token or response body
+            code = getattr(e, "code", None)
+            msg = "Anthropic is throttling usage checks" if code == 429 else (
+                "Claude sign-in was refused (open Claude Code to sign in again)" if code in (401, 403)
+                else "couldn't reach Anthropic for live usage")
+            _write_json_atomic(cache, {"error_at": t, "error": msg})
+            return [], msg
+    if not isinstance(data, dict):
+        return [], ""
+    wins = []
+    for wid, label, mins in (("five_hour", "5-hour", 300), ("seven_day", "Weekly", 10080),
+                             ("seven_day_opus", "Weekly (Opus)", 10080),
+                             ("seven_day_sonnet", "Weekly (Sonnet)", 10080)):
+        w = data.get(wid)
+        if isinstance(w, dict) and w.get("utilization") is not None:
+            scope = label[8:-1] if "(" in label else ""
+            wins.append(_window(wid, label, w.get("utilization"), parse_ts(w.get("resets_at")),
+                                mins, True, "Anthropic (live)", as_of, scope))
+    for lim in data.get("limits") or []:
+        if not isinstance(lim, dict) or lim.get("kind") != "weekly_scoped":
+            continue
+        sc = lim.get("scope") if isinstance(lim.get("scope"), dict) else {}
+        m = sc.get("model") if isinstance(sc.get("model"), dict) else {}
+        name = str(m.get("display_name") or m.get("id") or "")
+        if not name or lim.get("percent") is None:
+            continue
+        wins.append(_window(f"weekly_scoped:{name.lower()}", f"Weekly ({name})",
+                            lim.get("percent_precise", lim.get("percent")), parse_ts(lim.get("resets_at")),
+                            10080, True, "Anthropic (live)", as_of, name))
+    return wins, ""
+
+
+def _claude_exact_windows(cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Exact utilisation: live from Anthropic when possible, else as last saved by
+    Claude Code (or T3 Code), newest wins."""
+    live, _err = _claude_live_windows(cfg or {})
+    if live:
+        return live
     best: list[dict[str, Any]] = []
     best_ts = -1.0
     cj = _read_json(HOME / ".claude.json") or {}
@@ -590,7 +666,11 @@ def collect_claude(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str,
     p["tokens"] = {"today": _sum_tokens(rows, mid), "week": _sum_tokens(rows, t - 7 * DAY)}
     p["models"] = _by_model(rows, mid)
 
-    wins = _claude_exact_windows()
+    wins = _claude_exact_windows(cfg)
+    if not any(w.get("source") == "Anthropic (live)" for w in wins):
+        _live_err = _claude_live_windows(cfg)[1]
+        if _live_err:
+            p["notes"].append(f"live usage unavailable: {_live_err}; showing Claude Code's last saved figures")
     session_win = next((w for w in wins if w["id"] in ("session", "five_hour")), None)
     # Current 5-hour block: from the exact reset time when known, else ccusage-style blocks.
     if session_win and session_win.get("resets_at") and not session_win.get("note"):

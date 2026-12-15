@@ -275,5 +275,54 @@ class Usage(unittest.TestCase):
         self.assertNotIn("PRIVATE", au.INDEX_FILE.read_text() if au.INDEX_FILE.exists() else "")
 
 
+
+class ClaudeLive(unittest.TestCase):
+    def setUp(self):
+        (au.CACHE_DIR / "claude-live-usage.json").unlink(missing_ok=True)
+        cred = pathlib.Path(_TMP) / ".claude/.credentials.json"
+        cred.parent.mkdir(parents=True, exist_ok=True)
+        cred.write_text(json.dumps({"claudeAiOauth": {"accessToken": "tok-SECRET",
+                                                      "expiresAt": (time.time() + 3600) * 1000}}))
+        self.calls = 0
+        self._orig = au._claude_live_fetch
+
+    def tearDown(self):
+        au._claude_live_fetch = self._orig
+        (au.CACHE_DIR / "claude-live-usage.json").unlink(missing_ok=True)
+
+    def test_live_windows_and_cache(self):
+        reset = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 3600))
+        def fake(token):
+            self.calls += 1
+            self.assertEqual(token, "tok-SECRET")
+            return {"five_hour": {"utilization": 42.0, "resets_at": reset},
+                    "seven_day": {"utilization": 7.0, "resets_at": reset},
+                    "limits": [{"kind": "weekly_scoped", "percent": 3, "resets_at": reset,
+                                "scope": {"model": {"display_name": "Fable"}}}]}
+        au._claude_live_fetch = fake
+        wins, err = au._claude_live_windows({})
+        self.assertEqual(err, "")
+        by = {w["id"]: w for w in wins}
+        self.assertEqual(by["five_hour"]["used_pct"], 42.0)
+        self.assertTrue(by["five_hour"]["exact"])
+        self.assertEqual(by["weekly_scoped:fable"]["used_pct"], 3.0)
+        au._claude_live_windows({})                      # cached: no second request
+        self.assertEqual(self.calls, 1)
+        self.assertNotIn("tok-SECRET", (au.CACHE_DIR / "claude-live-usage.json").read_text())
+
+    def test_errors_back_off_and_opt_out(self):
+        import urllib.error
+        def boom(token):
+            self.calls += 1
+            raise urllib.error.HTTPError(au.CLAUDE_USAGE_URL, 429, "Too Many", {}, None)
+        au._claude_live_fetch = boom
+        wins, err = au._claude_live_windows({})
+        self.assertEqual(wins, [])
+        self.assertIn("throttling", err)
+        au._claude_live_windows({})
+        self.assertEqual(self.calls, 1)                  # backing off
+        self.assertEqual(au._claude_live_windows({"claude": {"live": False}}), ([], ""))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

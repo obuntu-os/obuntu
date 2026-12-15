@@ -952,7 +952,7 @@
     {
       "id": "ai-usage-limits",
       "name": "AI usage and limits",
-      "description": "obuntu-ai-usage shows tokens used and quota left per provider (Claude Code 5-hour/weekly %, Codex rate-limit windows, Gemini daily estimate, local engines unlimited with RAM/GPU load), with a top-bar gauge and an AI Hub Usage section. Reads local logs only.",
+      "description": "obuntu-ai-usage shows tokens used and quota left per provider (Claude Code 5-hour/weekly %, Codex rate-limit windows, Gemini daily estimate, local engines unlimited with RAM/GPU load), with a top-bar gauge and an AI Hub Usage section. Reads local logs only. Claude percentages come live from Anthropic (the same figures as Claude Code /usage and T3 Code), checked at most once a minute using your own Claude Code sign-in.",
       "area": "AI",
       "status": "experimental"
     },
