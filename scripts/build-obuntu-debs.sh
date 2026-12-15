@@ -146,6 +146,7 @@ def classify(rel: str) -> str | None:
         "usr/local/lib/obuntu/apply-branding.sh",
         "usr/local/lib/obuntu/build-obuntu-cursor.py",
         "usr/local/lib/obuntu/init-user.sh",
+        "usr/local/lib/obuntu/network-handover.sh",
         "usr/share/applications/obuntu-appimage-handler.desktop",
         "usr/share/mime/packages/obuntu-appimage.xml",
         "usr/share/wayland-sessions/obuntu.desktop",
