@@ -356,6 +356,18 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
             os.chmod(pi, 0o755)
 
         out_deb = out_dir / f"{pkg_name}_{version}_all.deb"
+        # Never ship group/world-writable paths: a umask-002 checkout made every
+        # directory 775 (dpkg then set /etc, /usr/local/bin... to 775) and files 664.
+        for walk_root, dirnames, filenames in os.walk(pkg_root):
+            for d in dirnames:
+                dp = os.path.join(walk_root, d)
+                if not os.path.islink(dp):
+                    os.chmod(dp, 0o755)
+            for f in filenames:
+                fp = os.path.join(walk_root, f)
+                if not os.path.islink(fp) and "DEBIAN" not in fp:
+                    os.chmod(fp, os.stat(fp).st_mode & ~0o022)
+        os.chmod(pkg_root, 0o755)
         subprocess.run(
             ["dpkg-deb", "--root-owner-group", "--build", str(pkg_root), str(out_deb)],
             check=True,

@@ -299,14 +299,14 @@ def emit_diff_wtype(backspaces: int, suffix: str):
 def load_whisper_backend(model_name: str):
     """Load local faster-whisper once per session (falls back to whisper-cli if installed)."""
     try:
-        from faster_whisper import WhisperModel  # type: ignore
-        try:
-            m = WhisperModel(model_name, device="auto", compute_type="auto")
-        except Exception:
-            m = WhisperModel("base.en", device="cpu", compute_type="int8")
+        # GPU with a real probe (CUDA failures only surface at first use and
+        # used to kill the session on the first words), else CPU int8.
+        sys.path.insert(0, "/usr/local/lib/obuntu")
+        from whisper_io import load_model  # type: ignore
+        m, _dev = load_model(model_name)
         return ("faster-whisper", m)
-    except Exception:
-        pass
+    except Exception as e:  # noqa: BLE001
+        print(f"dictate_live: faster-whisper unavailable: {e}", file=sys.stderr)
     if shutil.which("whisper-cli"):
         ggml = pathlib.Path.home() / f".local/share/obuntu/whisper/ggml-{model_name}.bin"
         if not ggml.is_file():
@@ -371,10 +371,17 @@ def run_live_session(interval: float = 1.15, max_sec: int = 180):
         notify("AI Dictation", "PipeWire pw-record is not available.", urgency="normal")
         sys.exit(1)
 
+    # Claim the session before the slow model load, so a second Alt+Space
+    # during loading stops this one instead of starting another.
+    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    LIVE_PID_FILE.write_text(str(os.getpid()))
+
     model_name = get_model_name()
     backend = load_whisper_backend(model_name)
     if not backend[0]:
-        notify("AI Dictation", "No local OpenWhisper engine installed yet. Run: obuntu-dictate install", urgency="normal")
+        LIVE_PID_FILE.unlink(missing_ok=True)
+        notify("AI Dictation", "Voice typing isn't installed yet. Open System > Voice typing to install it.", urgency="normal")
+        subprocess.run(["obuntu-dictate", "setup"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         sys.exit(1)
 
     editable = bool(focus["editable"])
