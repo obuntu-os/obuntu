@@ -404,6 +404,52 @@ class SubscriptionTests(unittest.TestCase):
         self.assertEqual(msg["message"]["content"][1]["type"], "image")
         self.assertEqual((r.actions[0].x, r.actions[0].y), (500, 500))
 
+    def test_claude_cli_uses_fast_lean_flags_only_when_supported(self):
+        seen = []
+
+        def runner(cmd, input, **kw):
+            if cmd[:2] == ["claude", "--help"]:
+                return subprocess.CompletedProcess(cmd, 0, "  --safe-mode  x\n  --effort <level>  y\n", "")
+            seen.append(cmd)
+            out = {"type": "result", "result": '{"action":"done","text":"ok","say":"Done"}'}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+        b = P.ClaudeSubscription(runner=runner)
+        b._ready = lambda: (True, "ready")
+        b.step(b.start("x"), obs(image=False), policy())
+        self.assertIn("--safe-mode", seen[0])
+        self.assertEqual(seen[0][seen[0].index("--effort") + 1], "low")
+
+        def old_cli(cmd, input, **kw):
+            if cmd[:2] == ["claude", "--help"]:
+                return subprocess.CompletedProcess(cmd, 0, "  --print  x\n", "")
+            seen.append(cmd)
+            out = {"type": "result", "result": '{"action":"done","text":"ok","say":"Done"}'}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+        b2 = P.ClaudeSubscription(runner=old_cli)
+        b2._ready = lambda: (True, "ready")
+        b2.step(b2.start("x"), obs(image=False), policy())
+        self.assertNotIn("--safe-mode", seen[-1])
+        self.assertNotIn("--effort", seen[-1])
+
+    def test_speed_flags_refused_falls_back_once(self):
+        seen = []
+
+        def runner(cmd, input, **kw):
+            if cmd[:2] == ["claude", "--help"]:
+                return subprocess.CompletedProcess(cmd, 0, "  --safe-mode\n  --effort\n", "")
+            seen.append(cmd)
+            if "--safe-mode" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "", "error: unknown option '--safe-mode'")
+            out = {"type": "result", "result": '{"action":"done","text":"ok","say":"Done"}'}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+        b = P.ClaudeSubscription(runner=runner)
+        b._ready = lambda: (True, "ready")
+        r = b.step(b.start("x"), obs(image=False), policy())
+        self.assertTrue(r.done)
+        b.step(b.start("y"), obs(image=False), policy())
+        self.assertEqual(len(seen), 3)  # one refused call, then plain calls only
+        self.assertNotIn("--safe-mode", seen[-1])
+
     def test_claude_cli_error_is_scrubbed(self):
         def runner(cmd, input, **kw):
             return subprocess.CompletedProcess(cmd, 1, "", "auth failed for sk-ant-SECRETSECRET123")

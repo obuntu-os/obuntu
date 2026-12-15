@@ -18,6 +18,8 @@ the accessibility tree like the text-only planner.
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 from typing import Any
 
@@ -227,10 +229,32 @@ class ClaudeSubscription(PilotProvider):
             return False, "Claude Code CLI is not installed (AI Hub → Install → Claude Code)."
         return True, "ready"
 
+    # Pilot steps are short "what do I click next" decisions: low thinking effort answers in a few
+    # seconds instead of 10-20 s. OBUNTU_PILOT_EFFORT=medium|high trades speed back for depth.
+    effort = os.environ.get("OBUNTU_PILOT_EFFORT", "low").strip().lower() or "low"
+    _flags: set[str] | None = None
+
+    def cli_flags(self) -> set[str]:
+        """Flags this claude CLI understands (older CLIs reject unknown flags, so only use what exists)."""
+        if self._flags is None:
+            try:
+                r = self.runner(["claude", "--help"], input=None, capture_output=True, text=True, timeout=10)
+                self._flags = set(re.findall(r"--[a-z][a-z-]+", (r.stdout or "") + (r.stderr or "")))
+            except Exception:
+                self._flags = set()
+        return self._flags
+
     def build_command(self, schema: dict[str, Any], system: str) -> list[str]:
         cmd = ["claude", "-p", "--output-format", "json", "--input-format", "stream-json",
                "--tools", "", "--no-session-persistence", "--strict-mcp-config",
                "--system-prompt", system, "--json-schema", json.dumps(schema)]
+        flags = self.cli_flags()
+        if "--safe-mode" in flags:
+            # Skip the person's CLAUDE.md, plugins, hooks and MCP servers: faster start, and none of
+            # their own notes leak into a desktop-control prompt. Sign-in works as normal.
+            cmd.append("--safe-mode")
+        if "--effort" in flags and self.effort in ("low", "medium", "high", "xhigh", "max"):
+            cmd += ["--effort", self.effort]
         if self.model:
             cmd += ["--model", self.model]
         return cmd
@@ -265,8 +289,14 @@ class ClaudeSubscription(PilotProvider):
         schema = jsonplan.action_schema(mode, obs.element_ids)
         system = jsonplan.PIXELS_SYSTEM if mode == "pixels" else jsonplan.ELEMENTS_SYSTEM
         prompt = jsonplan.build_user_prompt(session.goal, obs, session.history, session.steps)
-        r = self.runner(self.build_command(schema, system), input=self.build_stdin(prompt, obs),
-                        capture_output=True, text=True, timeout=self.timeout)
+        stdin = self.build_stdin(prompt, obs)
+        cmd = self.build_command(schema, system)
+        r = self.runner(cmd, input=stdin, capture_output=True, text=True, timeout=self.timeout)
+        if r.returncode != 0 and ("--safe-mode" in cmd or "--effort" in cmd):
+            # The speed flags are new: if this CLI or account refuses them, drop them for good and retry once.
+            self._flags = set()
+            r = self.runner(self.build_command(schema, system), input=stdin, capture_output=True, text=True,
+                            timeout=self.timeout)
         if r.returncode != 0:
             raise ProviderError(scrub((r.stderr or r.stdout or "claude CLI failed").strip())[:240])
         obj = jsonplan.parse_reply(self.parse_cli_output(r.stdout))
