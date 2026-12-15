@@ -324,8 +324,12 @@ class HumanOverrideMonitor:
          re-syncs cursor baseline cleanly before resuming!
     """
 
-    def __init__(self, *, enable_mouse_takeover: bool = True, threshold_px: float = 12.0):
+    def __init__(self, *, enable_mouse_takeover: bool = True, threshold_px: float = 12.0,
+                 pause_on_takeover: bool = False):
         self.enable_mouse_takeover = enable_mouse_takeover
+        # Pilot: physical input PAUSES the run (user takes over) instead of aborting it;
+        # removing the pause flag ("Hand back") resumes with a fresh look at the screen.
+        self.pause_on_takeover = pause_on_takeover
         self.threshold_px = threshold_px
         self._stop_ev = threading.Event()
         self._aborted = False
@@ -356,6 +360,22 @@ class HumanOverrideMonitor:
 
     def is_paused(self) -> bool:
         return PAUSE_FLAG_PATH.exists()
+
+    def pause_reason(self) -> str:
+        """'takeover' | 'user' | 'needs_foreground' | 'question' | '' (not paused)."""
+        if not PAUSE_FLAG_PATH.exists():
+            return ""
+        try:
+            return str(json.loads(PAUSE_FLAG_PATH.read_text()).get("reason", "user"))
+        except Exception:
+            return "user"
+
+    def request_pause(self, reason: str, detail: str = "") -> None:
+        try:
+            PAUSE_FLAG_PATH.write_text(json.dumps({"ts": time.time(), "reason": reason, "detail": detail[:160]}) + "\n")
+            os.chmod(PAUSE_FLAG_PATH, 0o600)
+        except Exception:
+            pass
 
     def suspend_mouse_takeover(self, suspended: bool) -> None:
         """Temporarily disables mouse takeover while waiting for the user to click a HUD button."""
@@ -424,6 +444,9 @@ class HumanOverrideMonitor:
                     if cur is not None:
                         dist = math.hypot(cur[0] - exp[0], cur[1] - exp[1])
                         if dist >= self.threshold_px:
+                            if self.pause_on_takeover:
+                                self.request_pause("takeover", f"You moved the mouse ({int(dist)}px)")
+                                continue
                             self.trigger_abort(f"Physical mouse takeover ({int(dist)}px moved)")
                             return
             self._stop_ev.wait(0.04)  # ~25 Hz direct UNIX socket poll

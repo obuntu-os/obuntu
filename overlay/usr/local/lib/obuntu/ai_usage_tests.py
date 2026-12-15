@@ -26,6 +26,13 @@ import ai_orchestrator as ao  # noqa: E402
 NOW = time.time()
 
 
+def _no_network(*a, **k):
+    raise AssertionError("tests must never call a provider")
+
+
+au._http_json = _no_network
+
+
 def prov(pid, kind, ready=True, signed_in=True, installed=True, vision=False, model="auto", models=None,
          allowed=True):
     return {"id": pid, "kind": kind, "ready": ready, "signed_in": signed_in, "installed": installed,
@@ -322,6 +329,126 @@ class ClaudeLive(unittest.TestCase):
         au._claude_live_windows({})
         self.assertEqual(self.calls, 1)                  # backing off
         self.assertEqual(au._claude_live_windows({"claude": {"live": False}}), ([], ""))
+
+
+def _jwt(exp):
+    import base64
+    body = base64.urlsafe_b64encode(json.dumps({"exp": int(exp)}).encode()).decode().rstrip("=")
+    return f"hdr.{body}.sig-SECRET"
+
+
+class CodexLive(unittest.TestCase):
+    def setUp(self):
+        (au.CACHE_DIR / "codex-live-usage.json").unlink(missing_ok=True)
+        self.auth = pathlib.Path(_TMP) / ".codex/auth.json"
+        self.auth.parent.mkdir(parents=True, exist_ok=True)
+        self.auth.write_text(json.dumps({"tokens": {"access_token": _jwt(time.time() + 3600),
+                                                    "account_id": "acct-SECRET", "id_token": "id-SECRET"}}))
+        self.calls = 0
+        self._orig = au._codex_live_fetch
+
+    def tearDown(self):
+        au._codex_live_fetch = self._orig
+        self.auth.unlink(missing_ok=True)
+        (au.CACHE_DIR / "codex-live-usage.json").unlink(missing_ok=True)
+
+    def test_live_windows_cache_and_collect(self):
+        def fake(token, account):
+            self.calls += 1
+            self.assertTrue(token.endswith("sig-SECRET"))
+            self.assertEqual(account, "acct-SECRET")
+            return {"plan_type": "plus", "email": "me@example.com", "credits": {"has_credits": False},
+                    "rate_limit": {"primary_window": {"used_percent": 30, "limit_window_seconds": 18000,
+                                                      "reset_at": int(time.time() + 3600)},
+                                   "secondary_window": {"used_percent": 70, "limit_window_seconds": 604800,
+                                                        "reset_at": int(time.time() + 86400)}}}
+        au._codex_live_fetch = fake
+        p = au.collect_codex({}, au._Index(), [])
+        by = {w["label"]: w for w in p["windows"]}
+        self.assertEqual(by["5-hour"]["used_pct"], 30.0)
+        self.assertEqual(by["Weekly"]["used_pct"], 70.0)
+        self.assertEqual(by["Weekly"]["source"], "ChatGPT (live)")
+        self.assertEqual(p["plan"], "plus")
+        self.assertAlmostEqual(p["remaining_pct"], 30.0)
+        au._codex_live_windows({})
+        self.assertEqual(self.calls, 1)                  # cached: one request per TTL
+        cached = (au.CACHE_DIR / "codex-live-usage.json").read_text()
+        for secret in ("SECRET", "example.com"):
+            self.assertNotIn(secret, cached)
+            self.assertNotIn(secret, json.dumps(p))
+
+    def test_expired_token_not_refreshed(self):
+        self.auth.write_text(json.dumps({"tokens": {"access_token": _jwt(time.time() - 60)}}))
+        au._codex_live_fetch = lambda *a: self.fail("must not call with an expired token")
+        wins, _d, err = au._codex_live_windows({})
+        self.assertEqual(wins, [])
+        self.assertIn("expired", err)
+
+    def test_refused_backs_off_and_opt_out(self):
+        import urllib.error
+        def boom(*a):
+            self.calls += 1
+            raise urllib.error.HTTPError(au.CODEX_USAGE_URL, 401, "Unauthorized", {}, None)
+        au._codex_live_fetch = boom
+        wins, _d, err = au._codex_live_windows({})
+        self.assertIn("sign in again", err)
+        au._codex_live_windows({})
+        self.assertEqual(self.calls, 1)
+        self.assertEqual(au._codex_live_windows({"codex": {"live": False}})[0], [])
+
+
+class GeminiLive(unittest.TestCase):
+    def setUp(self):
+        (au.CACHE_DIR / "gemini-live-usage.json").unlink(missing_ok=True)
+        self.cred = pathlib.Path(_TMP) / ".gemini/oauth_creds.json"
+        self.cred.parent.mkdir(parents=True, exist_ok=True)
+        self.cred.write_text(json.dumps({"access_token": "ya29-SECRET", "refresh_token": "1//r-SECRET",
+                                         "expiry_date": int((time.time() + 3600) * 1000)}))
+        self.calls = 0
+        self._orig = au._gemini_live_fetch
+
+    def tearDown(self):
+        au._gemini_live_fetch = self._orig
+        self.cred.unlink(missing_ok=True)
+        (au.CACHE_DIR / "gemini-live-usage.json").unlink(missing_ok=True)
+
+    def test_live_buckets(self):
+        reset = au.iso(time.time() + 7200)
+        def fake(token, project):
+            self.calls += 1
+            self.assertEqual(token, "ya29-SECRET")
+            return {"buckets": [
+                {"modelId": "gemini-2.5-pro", "remainingFraction": 0.25, "resetTime": reset, "tokenType": "REQUESTS"},
+                {"modelId": "gemini-2.5-flash", "remainingFraction": 0.9, "resetTime": reset, "tokenType": "REQUESTS"},
+                {"modelId": "x"}]}
+        au._gemini_live_fetch = fake
+        p = au.collect_gemini({}, au._Index(), [])
+        by = {w["id"]: w for w in p["windows"]}
+        self.assertEqual(by["daily:gemini-2.5-pro"]["used_pct"], 75.0)
+        self.assertEqual(by["daily:gemini-2.5-pro"]["scope"], "gemini-2.5-pro")
+        self.assertAlmostEqual(p["remaining_pct"], 90.0)        # best model left
+        self.assertTrue(p["exact"])
+        self.assertNotIn("(est.)", json.dumps(p["windows"]))
+        au._gemini_live_windows({})
+        self.assertEqual(self.calls, 1)
+        self.assertNotIn("SECRET", (au.CACHE_DIR / "gemini-live-usage.json").read_text())
+
+    def test_expired_falls_back_to_estimate(self):
+        self.cred.write_text(json.dumps({"access_token": "ya29-SECRET", "expiry_date": 1000}))
+        au._gemini_live_fetch = lambda *a: self.fail("must not call with an expired token")
+        p = au.collect_gemini({}, au._Index(), [])
+        self.assertEqual(p["windows"][0]["id"], "daily")
+        self.assertIn("expired", " ".join(p["notes"]))
+
+    def test_error_and_opt_out(self):
+        def boom(*a):
+            self.calls += 1
+            raise OSError("network down")
+        au._gemini_live_fetch = boom
+        self.assertIn("couldn't reach Google", au._gemini_live_windows({})[1])
+        au._gemini_live_windows({})
+        self.assertEqual(self.calls, 1)
+        self.assertEqual(au._gemini_live_windows({"gemini": {"live": False}}), ([], ""))
 
 
 if __name__ == "__main__":

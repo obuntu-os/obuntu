@@ -244,7 +244,7 @@ def choose(job: str = "default", est_tokens: int = 0, *, require_vision: bool | 
         # A model-scoped window (e.g. Claude's weekly Fable limit) only blocks that model.
         for w in u.get("windows") or []:
             sc = (w.get("scope") or "").lower()
-            if sc and sc in (model or "").lower() and (w.get("remaining_pct") or 100) < CRITICAL:
+            if sc and sc in (model or "").lower() and (100 if w.get("remaining_pct") is None else w["remaining_pct"]) < CRITICAL:
                 rem = 0.0
                 notes.append(f"{w['label']} used up")
         last_resort = False

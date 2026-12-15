@@ -1,0 +1,637 @@
+import Quickshell
+import Quickshell.Wayland
+import Quickshell.Hyprland
+import Quickshell.Io
+import QtQuick
+import QtQuick.Layouts
+
+// Pilot panel (Super+Alt+P / `obuntu-computer pilot panel` / `qs ipc call pilot toggle`).
+// A slim right-edge panel: the task, which AI drives and what it can see, a live step list with
+// on-device thumbnails, Pause / Hand back / Stop, answers to Pilot's questions, and recent tasks.
+// Reads $XDG_RUNTIME_DIR/obuntu/computer/{hud.json,tasks/index.json,tasks/<id>/steps.jsonl}.
+// Approvals stay on the on-screen card (pointer-only), never here.
+PanelWindow {
+    id: pp
+    required property var theme
+
+    property bool open: false
+    property string goal: ""
+    property string mode: "do"          // do | guide | background
+    property string backendId: "auto"
+    property var backends: []
+    property var readiness: ({ ready: true, headline: "", detail: "", actions: [], privacy: "", route: "" })
+    property bool loadingBackends: false
+    property var tasks: []
+    property string viewTaskId: ""     // task whose steps are shown ("" = newest)
+    property var steps: []
+    property var hudState: ({})
+    property string toast: ""
+
+    readonly property string runtimeDir: Quickshell.env("XDG_RUNTIME_DIR")
+        ? (Quickshell.env("XDG_RUNTIME_DIR") + "/obuntu/computer")
+        : ((Quickshell.env("XDG_STATE_HOME") || ((Quickshell.env("HOME") || "") + "/.local/state")) + "/obuntu/computer-run")
+    readonly property var liveTask: {
+        for (let i = 0; i < pp.tasks.length; i++) {
+            const s = pp.tasks[i].status;
+            if (s === "running" || s === "paused" || s === "needs_you" || s === "needs_foreground") return pp.tasks[i];
+        }
+        return null;
+    }
+    readonly property var shownTask: {
+        if (pp.viewTaskId !== "") {
+            for (let i = 0; i < pp.tasks.length; i++) if (pp.tasks[i].id === pp.viewTaskId) return pp.tasks[i];
+        }
+        return pp.liveTask || (pp.tasks.length ? pp.tasks[0] : null);
+    }
+    readonly property bool running: !!pp.liveTask
+    readonly property var chosenBackend: {
+        for (let i = 0; i < pp.backends.length; i++) if (pp.backends[i].id === pp.backendId) return pp.backends[i];
+        return null;
+    }
+    readonly property string seesText: {
+        if (pp.mode === "background") return "Works out of sight with the text-only planner. Nothing leaves this computer unless your AI route is in the cloud.";
+        const b = pp.chosenBackend;
+        if (!b) return pp.readiness.privacy || "";
+        if (b.privacy === "screenshots to cloud") return "Screenshots of your screen go to " + b.label + ".";
+        if (b.privacy === "text to cloud") return "Only the window structure (no screenshots) goes to " + b.label + ".";
+        return "Everything stays on this computer.";
+    }
+
+    visible: open
+    anchors {
+        top: true
+        bottom: true
+        right: true
+    }
+    margins.top: 30
+    margins.bottom: 8
+    margins.right: 8
+    implicitWidth: 384
+    exclusionMode: ExclusionMode.Ignore
+    color: "transparent"
+    WlrLayershell.layer: WlrLayer.Top
+    WlrLayershell.namespace: "obuntu-pilot-panel"
+    WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+
+    function focusedScreen() {
+        const mon = Hyprland.focusedMonitor;
+        const list = Quickshell.screens;
+        for (let i = 0; i < list.length; i++) if (mon && list[i].name === mon.name) return list[i];
+        return list.length ? list[0] : null;
+    }
+    function show() {
+        const s = pp.focusedScreen();
+        if (s) pp.screen = s;
+        pp.open = true;
+        pp.toast = "";
+        pp.viewTaskId = "";
+        pp.refreshBackends();
+        tasksFile.reload();
+        goalField.input.forceActiveFocus();
+    }
+    function hide() { pp.open = false; }
+    function toggle() { if (pp.open) pp.hide(); else pp.show(); }
+
+    function refreshBackends() {
+        pp.loadingBackends = true;
+        backendsProc.running = false;
+        backendsProc.running = true;
+    }
+    function run() {
+        const g = pp.goal.trim();
+        if (g === "" || pp.running) return;
+        let argv;
+        if (pp.mode === "guide") argv = ["obuntu-computer", "guide", "--json", "--", g];
+        else if (pp.mode === "background") argv = ["obuntu-computer", "run", "--json", "--background", "--backend", "text", "--", g];
+        else argv = ["obuntu-computer", "run", "--json", "--backend", pp.backendId, "--", g];
+        Quickshell.execDetached(argv);
+        goalField.text = "";
+        pp.viewTaskId = "";
+        pp.toast = "Starting…";
+        toastTimer.restart();
+    }
+    function cli(args) { Quickshell.execDetached(["obuntu-computer", "pilot"].concat(args)); }
+    function sendReply() {
+        const t = replyField.text.trim();
+        if (t === "" || !pp.liveTask) return;
+        pp.cli(["reply", "--task", pp.liveTask.id, t]);
+        replyField.text = "";
+    }
+    function statusWord(s) {
+        return ({ running: "Working", paused: "Paused", needs_you: "Needs your answer", needs_foreground: "Needs the foreground",
+                  done: "Done", aborted: "Stopped", error: "Failed", offline: "No AI available", max_steps: "Out of steps",
+                  needs_user: "Needs you", disabled: "Turned off" })[s] || s;
+    }
+    function since(ts) {
+        const d = Math.max(0, Math.round(Date.now() / 1000 - (ts || 0)));
+        if (d < 60) return d + " s ago";
+        if (d < 3600) return Math.round(d / 60) + " min ago";
+        return Math.round(d / 3600) + " h ago";
+    }
+
+    IpcHandler {
+        target: "pilot"
+        function toggle(): void { pp.toggle(); }
+        function open(): void { pp.show(); }
+        function close(): void { pp.hide(); }
+    }
+
+    // `obuntu-computer pilot panel` writes this file (no IPC path needed from scripts/bindings)
+    FileView {
+        path: pp.runtimeDir + "/panel.trigger"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const m = JSON.parse(text());
+                if (m && m.ts && Math.abs(Date.now() / 1000 - m.ts) > 5) return;
+                pp.toggle();
+            } catch (e) {}
+        }
+    }
+
+    FileView {
+        id: tasksFile
+        path: pp.runtimeDir + "/tasks/index.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {
+            try { const t = JSON.parse(text()); pp.tasks = Array.isArray(t) ? t : []; } catch (e) {}
+        }
+        onLoadFailed: pp.tasks = []
+    }
+    // index.json may not exist before the first run: re-attach the watch while open
+    Timer {
+        interval: 3000
+        running: pp.open && pp.tasks.length === 0
+        repeat: true
+        onTriggered: tasksFile.reload()
+    }
+
+    FileView {
+        id: stepsFile
+        path: pp.shownTask ? (pp.runtimeDir + "/tasks/" + pp.shownTask.id + "/steps.jsonl") : ""
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {
+            const out = [];
+            const lines = text().split("\n");
+            for (let i = 0; i < lines.length; i++) {
+                if (!lines[i].trim()) continue;
+                try { out.push(JSON.parse(lines[i])); } catch (e) {}
+            }
+            pp.steps = out.reverse();
+        }
+        onLoadFailed: pp.steps = []
+    }
+
+    FileView {
+        path: pp.runtimeDir + "/hud.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: { try { pp.hudState = JSON.parse(text()) || {}; } catch (e) {} }
+    }
+
+    Process {
+        id: backendsProc
+        command: ["obuntu-computer", "pilot", "backends", "--json"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                pp.loadingBackends = false;
+                try {
+                    const d = JSON.parse(this.text.trim());
+                    pp.backends = d.backends || [];
+                    if (d.readiness) pp.readiness = d.readiness;
+                } catch (e) {}
+            }
+        }
+    }
+
+    Timer { id: toastTimer; interval: 2500; onTriggered: pp.toast = "" }
+
+    Rectangle {
+        id: card
+        anchors.fill: parent
+        radius: Theme.radiusLg
+        color: Theme.c.bg
+        border.color: Theme.c.border
+        border.width: 1
+
+        Keys.onPressed: ev => {
+            if (ev.key === Qt.Key_Escape) { pp.hide(); ev.accepted = true; }
+            else if ((ev.modifiers & Qt.AltModifier) && ev.key === Qt.Key_P && pp.running) { pp.cli([pp.liveTask.status === "paused" ? "handback" : "pause"]); ev.accepted = true; }
+            else if ((ev.modifiers & Qt.AltModifier) && ev.key === Qt.Key_S && pp.running) { pp.cli(["stop"]); ev.accepted = true; }
+        }
+
+        Flickable {
+            id: flick
+            anchors.fill: parent
+            anchors.margins: Theme.pad
+            contentHeight: col.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            ColumnLayout {
+                id: col
+                width: flick.width
+                spacing: 12
+
+                // Header
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: "Pilot"
+                        color: Theme.c.fg
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textXl
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        text: "Experimental"
+                        color: Theme.c.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textXs + 1
+                        Layout.alignment: Qt.AlignBottom
+                        Layout.bottomMargin: 3
+                    }
+                    Item { Layout.fillWidth: true }
+                    ObButton { kind: "ghost"; icon: "󰅖"; text: ""; accessibleName: "Close Pilot panel"; implicitWidth: 32; onClicked: pp.hide() }
+                }
+
+                // Not ready: say what to do, with one-click fixes
+                Rectangle {
+                    visible: !pp.readiness.ready && pp.readiness.headline !== ""
+                    Layout.fillWidth: true
+                    implicitHeight: setupCol.implicitHeight + 2 * 12
+                    radius: Theme.radius
+                    color: Theme.c.surface
+                    border.color: Theme.c.yellow
+                    border.width: 1
+                    ColumnLayout {
+                        id: setupCol
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: pp.readiness.headline
+                            color: Theme.c.fg
+                            font.family: Theme.font
+                            font.pixelSize: Theme.text
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: pp.readiness.detail
+                            color: Theme.c.muted
+                            font.family: Theme.font
+                            font.pixelSize: Theme.textSm + 1
+                            wrapMode: Text.Wrap
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Repeater {
+                                model: pp.readiness.actions || []
+                                ObButton {
+                                    required property var modelData
+                                    required property int index
+                                    kind: index === 0 ? "primary" : "secondary"
+                                    text: modelData.label
+                                    onClicked: {
+                                        Quickshell.execDetached(modelData.argv);
+                                        pp.toast = "Opening " + modelData.label.toLowerCase() + "…";
+                                        toastTimer.restart();
+                                        recheck.restart();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Timer { id: recheck; interval: 15000; onTriggered: if (pp.open) pp.refreshBackends() }
+                }
+
+                // Task field
+                ObField {
+                    id: goalField
+                    Layout.fillWidth: true
+                    icon: "󰚩"
+                    placeholder: pp.running ? "Pilot is busy with a task" : "What should Pilot do?"
+                    accessibleName: "Task for Pilot"
+                    onTextChanged: pp.goal = text
+                    input.onAccepted: pp.run()
+                }
+
+                // Mode
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Repeater {
+                        model: [
+                            { id: "do", label: "Do it" },
+                            { id: "guide", label: "Guide me" },
+                            { id: "background", label: "In the background" }
+                        ]
+                        ObButton {
+                            required property var modelData
+                            implicitHeight: 28
+                            kind: pp.mode === modelData.id ? "primary" : "secondary"
+                            text: modelData.label
+                            description: modelData.id === "guide" ? "Highlights each step; you click"
+                                       : modelData.id === "background" ? "Works on a hidden workspace while you keep working" : "Pilot clicks and types for you"
+                            onClicked: pp.mode = modelData.id
+                        }
+                    }
+                }
+
+                // Which AI drives it
+                ColumnLayout {
+                    visible: pp.mode === "do"
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Text {
+                        text: "AI driving the computer"
+                        color: Theme.c.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textSm
+                    }
+                    ObRow {
+                        icon: "󰁔"
+                        label: "Automatic"
+                        sublabel: pp.readiness.route ? ("Your AI Hub route: " + pp.readiness.route) : "Obuntu's planner on your default AI route"
+                        active: pp.backendId === "auto"
+                        onClicked: pp.backendId = "auto"
+                    }
+                    Repeater {
+                        model: pp.backends
+                        ObRow {
+                            required property var modelData
+                            icon: modelData.privacy === "screenshots to cloud" ? "󰅟" : (modelData.privacy === "text to cloud" ? "󰅠" : "󰍹")
+                            label: modelData.label
+                            sublabel: modelData.ready ? modelData.privacy : modelData.reason
+                            tint: modelData.ready ? Theme.c.fg : Theme.c.muted
+                            active: pp.backendId === modelData.id
+                            onClicked: pp.backendId = modelData.id
+                        }
+                    }
+                    Text {
+                        visible: pp.loadingBackends
+                        text: "Checking providers…"
+                        color: Theme.c.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textSm
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: pp.seesText
+                    visible: text !== ""
+                    color: Theme.c.muted
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textSm
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    ObButton {
+                        kind: "primary"
+                        text: pp.mode === "guide" ? "Guide me" : "Start"
+                        enabled_: pp.goal.trim() !== "" && !pp.running
+                        onClicked: pp.run()
+                    }
+                    ObButton {
+                        kind: "ghost"
+                        text: "Record a macro"
+                        description: "Write down steps once; Pilot can replay them later"
+                        onClicked: { Quickshell.execDetached(["obuntu-computer", "macro", "record", "--gui"]); pp.hide(); }
+                    }
+                    Text {
+                        visible: pp.toast !== ""
+                        text: pp.toast
+                        color: Theme.c.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textSm
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.c.border }
+
+                // Now: the live (or most recent) task
+                ColumnLayout {
+                    visible: !!pp.shownTask
+                    Layout.fillWidth: true
+                    spacing: 8
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Rectangle {
+                            width: 7; height: 7; radius: 3.5
+                            Layout.alignment: Qt.AlignVCenter
+                            color: !pp.shownTask ? Theme.c.muted
+                                 : (pp.shownTask.status === "running" ? Theme.c.fg
+                                 : (pp.shownTask.status === "done" ? Theme.c.muted
+                                 : (["aborted", "error", "offline"].indexOf(pp.shownTask.status) >= 0 ? Theme.c.red : Theme.c.yellow)))
+                        }
+                        Text {
+                            text: pp.shownTask ? pp.statusWord(pp.shownTask.status) : ""
+                            color: Theme.c.fg
+                            font.family: Theme.font
+                            font.pixelSize: Theme.textSm + 1
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: pp.shownTask ? ((pp.shownTask.step ? ("step " + pp.shownTask.step + " of " + pp.shownTask.max_steps + " · ") : "")
+                                                  + (pp.shownTask.backend ? pp.shownTask.backend.label : "")) : ""
+                            color: Theme.c.muted
+                            font.family: Theme.font
+                            font.pixelSize: Theme.textSm
+                            elide: Text.ElideRight
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: pp.shownTask ? pp.shownTask.goal : ""
+                        color: Theme.c.fg
+                        font.family: Theme.font
+                        font.pixelSize: Theme.text
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: text !== ""
+                        text: !pp.shownTask ? "" : (pp.shownTask === pp.liveTask
+                              ? (pp.hudState.status === "confirm" ? "Waiting for you to approve the step on screen." : (pp.hudState.caption || pp.shownTask.caption || ""))
+                              : (pp.shownTask.summary || ""))
+                        color: Theme.c.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textSm + 1
+                        wrapMode: Text.Wrap
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !!pp.shownTask && !!pp.shownTask.note
+                        text: pp.shownTask && pp.shownTask.note ? pp.shownTask.note : ""
+                        color: Theme.c.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textSm
+                        wrapMode: Text.Wrap
+                    }
+                    // Local-only thumbnail of what Pilot last looked at (only when a screenshot was taken anyway)
+                    Rectangle {
+                        visible: !!pp.shownTask && !!pp.shownTask.thumb
+                        Layout.preferredWidth: 192
+                        Layout.preferredHeight: 108
+                        radius: Theme.radiusSm
+                        color: Theme.c.surface
+                        border.color: Theme.c.border
+                        border.width: 1
+                        clip: true
+                        Image {
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            source: pp.shownTask && pp.shownTask.thumb ? ("file://" + pp.shownTask.thumb) : ""
+                            cache: false
+                            asynchronous: true
+                            fillMode: Image.PreserveAspectFit
+                        }
+                    }
+
+                    // Question from Pilot
+                    ColumnLayout {
+                        visible: !!pp.liveTask && pp.liveTask.status === "needs_you" && pp.shownTask === pp.liveTask
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            text: pp.liveTask ? (pp.liveTask.question || "") : ""
+                            color: Theme.c.fg
+                            font.family: Theme.font
+                            font.pixelSize: Theme.text
+                            wrapMode: Text.Wrap
+                        }
+                        ObField {
+                            id: replyField
+                            Layout.fillWidth: true
+                            placeholder: "Your answer"
+                            input.onAccepted: pp.sendReply()
+                        }
+                    }
+
+                    // Controls for the live task
+                    Flow {
+                        visible: !!pp.liveTask && pp.shownTask === pp.liveTask
+                        Layout.fillWidth: true
+                        spacing: 8
+                        ObButton {
+                            visible: !!pp.liveTask && pp.liveTask.status === "needs_foreground"
+                            kind: "primary"
+                            text: "Bring forward"
+                            onClicked: Quickshell.execDetached(["sh", "-c", "hyprctl dispatch togglespecialworkspace pilot >/dev/null; obuntu-computer pilot handback"])
+                        }
+                        ObButton {
+                            visible: !!pp.liveTask && pp.liveTask.status === "needs_you"
+                            kind: "primary"
+                            text: "Send answer"
+                            onClicked: pp.sendReply()
+                        }
+                        ObButton {
+                            visible: !!pp.liveTask && (pp.liveTask.status === "running" || pp.liveTask.status === "paused")
+                            kind: "secondary"
+                            text: pp.liveTask && pp.liveTask.status === "paused" ? "Hand back" : "Take over"
+                            description: pp.liveTask && pp.liveTask.status === "paused"
+                                         ? "Pilot takes a fresh look and carries on (Alt+P)"
+                                         : "Pauses Pilot so you can use the mouse and keyboard (Alt+P)"
+                            onClicked: pp.cli([pp.liveTask.status === "paused" ? "handback" : "pause"])
+                        }
+                        ObButton {
+                            kind: "ghost"
+                            text: "Stop"
+                            description: "Stops the task (Alt+S; Esc Esc works anywhere)"
+                            onClicked: pp.cli(["stop"])
+                        }
+                    }
+                }
+
+                // Steps
+                ColumnLayout {
+                    visible: pp.steps.length > 0
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Text {
+                        text: "Steps"
+                        color: Theme.c.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textSm
+                    }
+                    Repeater {
+                        model: pp.steps.slice(0, 40)
+                        ObRow {
+                            required property var modelData
+                            icon: modelData.ok ? "󰄬" : "󰅖"
+                            tint: modelData.ok ? Theme.c.fg : Theme.c.red
+                            label: modelData.caption
+                            sublabel: modelData.approval ? ("Approval: " + modelData.approval) : (modelData.ok ? "" : (modelData.detail || ""))
+                            detail: pp.since(modelData.ts)
+                        }
+                    }
+                }
+
+                // Recent tasks
+                ColumnLayout {
+                    visible: pp.tasks.length > 0
+                    Layout.fillWidth: true
+                    spacing: 2
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            text: "Recent tasks"
+                            color: Theme.c.muted
+                            font.family: Theme.font
+                            font.pixelSize: Theme.textSm
+                            Layout.fillWidth: true
+                        }
+                        ObButton {
+                            kind: "ghost"
+                            implicitHeight: 26
+                            text: "Clear history"
+                            description: "Deletes finished tasks, their steps and thumbnails"
+                            onClicked: { pp.cli(["clear"]); pp.viewTaskId = ""; }
+                        }
+                    }
+                    Repeater {
+                        model: pp.tasks.slice(0, 12)
+                        ObRow {
+                            required property var modelData
+                            icon: modelData.mode === "background" ? "󰘔" : "󰚩"
+                            label: modelData.goal
+                            sublabel: pp.statusWord(modelData.status) + " · " + pp.since(modelData.updated)
+                            selected: pp.shownTask && pp.shownTask.id === modelData.id
+                            chevron: true
+                            onClicked: pp.viewTaskId = modelData.id
+                        }
+                    }
+                    ObButton {
+                        visible: !!pp.shownTask && !pp.running
+                        kind: "secondary"
+                        implicitHeight: 28
+                        text: "Run this again"
+                        onClicked: { goalField.text = pp.shownTask.goal; pp.mode = pp.shownTask.mode === "background" ? "background" : "do"; goalField.input.forceActiveFocus(); }
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    text: "Esc closes · Alt+P take over / hand back · Alt+S stop · Esc Esc stops Pilot anywhere"
+                    color: Theme.c.muted
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textXs + 1
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+    }
+}

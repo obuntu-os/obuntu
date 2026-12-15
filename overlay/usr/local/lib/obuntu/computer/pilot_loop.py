@@ -1,0 +1,810 @@
+"""
+Obuntu Pilot: the native computer-use loop and the task store behind the Pilot panel.
+
+  * run_native_task(): drives a computer.providers backend (Claude / OpenAI / Gemini computer
+    use, Claude / ChatGPT plans, local vision models, text-only planner). Every action still goes
+    through Obuntu's safety classifier, the click-only approval card, the audit log and the
+    Wayland actuator. Provider-raised safety checks use the same approval card.
+  * Take over = pause: physical input pauses the run; "Hand back" (pause flag removed) resumes
+    with a fresh look at the screen and tells the model what happened.
+  * Background mode (text-only planner): works through AT-SPI and hidden windows on
+    `special:pilot`; when a step needs the mouse or keyboard it asks to come to the foreground.
+  * TaskRecorder: $XDG_RUNTIME_DIR/obuntu/computer/tasks/index.json + <id>/steps.jsonl (+ local
+    thumbnails when a screenshot was taken anyway). Read by PilotPanel.qml. 0700/0600, never
+    uploaded, removed after 24 h.
+"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import pathlib
+import secrets
+import shutil
+import time
+from typing import Any, Callable
+
+from . import PAUSE_FLAG_PATH, RUNTIME_DIR, Rect, ScreenState, UIElement, get_runtime_dir
+from .browser_cdp import activate_tab
+from .hypr_ipc import hypr_dispatch, hypr_request
+from .macros import play_macro
+from .perception import (
+    _blackout_sensitive_rects,
+    atspi_invoke_click,
+    atspi_set_text,
+    capture_screenshot,
+    cleanup_state_files,
+    collect_atspi_elements,
+    extract_screen_text,
+    focused_monitor_rect,
+    format_for_model,
+    get_hyprland_context,
+    observe_desktop,
+    select_model_elements,
+)
+from .providers import (
+    ActionOutcome,
+    Geometry,
+    Observation,
+    PilotAction,
+    PilotProvider,
+    ProviderError,
+    ProviderUnavailable,
+    StepResult,
+    TextOnlyPlanner,
+    choose,
+    for_route,
+    make,
+)
+from .recipes import run_recipe
+from .safety import classify_action_safety, log_computer_audit
+
+TASKS_DIR = RUNTIME_DIR / "tasks"
+TASK_INDEX = TASKS_DIR / "index.json"
+REPLY_PATH = RUNTIME_DIR / "reply.json"
+MAX_FINISHED = 20
+TASK_TTL_S = 24 * 3600
+PAUSE_LIMIT_S = 15 * 60
+SPECIAL_WS = "special:pilot"
+
+
+# ---------------------------------------------------------------------------
+# Task store (Python -> QML contract)
+# ---------------------------------------------------------------------------
+
+def _write_json(path: pathlib.Path, data: Any) -> None:
+    get_runtime_dir()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, separators=(",", ":")))
+    os.replace(tmp, path)
+
+
+def load_tasks() -> list[dict[str, Any]]:
+    try:
+        data = json.loads(TASK_INDEX.read_text())
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def prune_tasks(now: float | None = None) -> None:
+    now = now or time.time()
+    keep = []
+    for t in load_tasks():
+        if t.get("status") in ("running", "paused", "needs_you", "needs_foreground") or now - float(t.get("updated", 0)) < TASK_TTL_S:
+            keep.append(t)
+        else:
+            shutil.rmtree(TASKS_DIR / str(t.get("id", "_none")), ignore_errors=True)
+    finished = [t for t in keep if t.get("status") not in ("running", "paused", "needs_you", "needs_foreground")]
+    for t in finished[MAX_FINISHED:]:
+        shutil.rmtree(TASKS_DIR / str(t.get("id", "_none")), ignore_errors=True)
+        keep.remove(t)
+    if TASKS_DIR.is_dir():
+        known = {str(t.get("id")) for t in keep}
+        for d in TASKS_DIR.iterdir():
+            if d.is_dir() and d.name not in known:
+                shutil.rmtree(d, ignore_errors=True)
+    _write_json(TASK_INDEX, keep)
+
+
+def clear_history() -> int:
+    tasks = load_tasks()
+    live = [t for t in tasks if t.get("status") in ("running", "paused", "needs_you", "needs_foreground")]
+    for t in tasks:
+        if t not in live:
+            shutil.rmtree(TASKS_DIR / str(t.get("id", "_none")), ignore_errors=True)
+    _write_json(TASK_INDEX, live)
+    return len(tasks) - len(live)
+
+
+class TaskRecorder:
+    """One Pilot run. Never stores screenshots beyond small local thumbnails with sensitive fields blacked out."""
+
+    def __init__(self, goal: str, *, backend: dict[str, Any], mode: str = "foreground", max_steps: int = 20,
+                 task_id: str | None = None) -> None:
+        self.id = task_id or time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+        self.dir = TASKS_DIR / self.id
+        self.goal = goal
+        self.row: dict[str, Any] = {
+            "id": self.id, "goal": goal[:300], "status": "running", "mode": mode, "backend": backend,
+            "step": 0, "max_steps": max_steps, "started": time.time(), "updated": time.time(),
+            "caption": "Starting", "summary": "", "question": "", "note": "", "thumb": "",
+        }
+        try:
+            get_runtime_dir()
+            TASKS_DIR.mkdir(parents=True, exist_ok=True)
+            os.chmod(TASKS_DIR, 0o700)
+            self.dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(self.dir, 0o700)
+        except Exception:
+            pass
+        self._n = 0
+        self._flush()  # register before pruning, or prune would treat our new dir as orphaned
+        try:
+            prune_tasks()
+        except Exception:
+            pass
+
+    def _flush(self) -> None:
+        try:
+            tasks = [t for t in load_tasks() if t.get("id") != self.id]
+            self.row["updated"] = time.time()
+            _write_json(TASK_INDEX, [dict(self.row)] + tasks)
+        except Exception:
+            pass
+
+    def update(self, **kw: Any) -> None:
+        self.row.update({k: v for k, v in kw.items() if v is not None})
+        self._flush()
+
+    def step(self, caption: str, kind: str, *, ok: bool, detail: str = "", target: str = "",
+             approval: str = "", thumb: str = "") -> None:
+        self._n += 1
+        line = {
+            "n": self._n, "ts": time.time(), "caption": caption[:120], "kind": kind, "target": target[:60],
+            "ok": bool(ok), "detail": _mask(detail)[:240], "approval": approval[:160], "thumb": thumb,
+        }
+        try:
+            p = self.dir / "steps.jsonl"
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as f:
+                f.write(json.dumps(line) + "\n")
+        except Exception:
+            pass
+        self.update(caption=caption[:120])
+
+    def thumbnail(self, image_path: str, origin: Rect, elements: list[UIElement]) -> str:
+        """320 px JPEG of a capture Pilot already made (sensitive fields blacked out first)."""
+        if not image_path or not pathlib.Path(image_path).is_file():
+            return ""
+        try:
+            from PIL import Image  # type: ignore
+            _blackout_sensitive_rects(image_path, origin, elements)
+            out = self.dir / f"t{self._n + 1:03d}.jpg"
+            with Image.open(image_path) as im:
+                im = im.convert("RGB")
+                im.thumbnail((320, 200))
+                fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                with os.fdopen(fd, "wb") as f:
+                    im.save(f, format="JPEG", quality=70)
+            self.update(thumb=str(out))
+            return str(out)
+        except Exception:
+            return ""
+
+    def finish(self, status: str, summary: str) -> None:
+        self.update(status=status, summary=summary[:300], caption=summary[:120], question="")
+
+
+def _mask(text: str) -> str:
+    try:
+        import ai_providers as ap  # type: ignore
+        return ap.redact_text(text or "")
+    except Exception:
+        return text or ""
+
+
+# ---------------------------------------------------------------------------
+# Backend resolution
+# ---------------------------------------------------------------------------
+
+def resolve_backend(backend: str | None, provider: str | None, model: str | None,
+                    policy: dict[str, Any]) -> tuple[PilotProvider | None, str]:
+    """Returns (backend, note). (None, note) means: use the legacy semantic loop.
+
+    auto: native only when the user's route (explicit --provider or AI Hub "computer" route)
+    maps to a native computer-use, plan or local-vision backend that can run under the policy.
+    Text-only routes keep the proven legacy loop (OCR escalation, visual grounder, recipes).
+    """
+    spec = f"{provider}:{model}" if provider and model else (provider or "")
+    if backend in (None, "", "auto"):
+        if not spec:
+            try:
+                import ai_providers as ap  # type: ignore
+                spec = str((ap.load_user_providers().get("routes") or {}).get("computer") or "")
+            except Exception:
+                spec = ""
+        if not spec:
+            return None, ""
+        try:
+            be, note = choose(spec, policy)
+        except ProviderUnavailable as e:
+            return None, str(e)
+        if isinstance(be, TextOnlyPlanner):
+            return None, note
+        return be, note
+    if backend == "legacy":
+        return None, ""
+    if backend == "text":
+        return TextOnlyPlanner(route_provider=provider or None, model=model or None), ""
+    be = make(backend, model=model or None)
+    if backend == "local-vlm" and provider in ("ollama", "local-openai"):
+        routed = for_route(spec or provider)
+        if routed.id == "local-vlm":
+            be = routed
+    ok, why = be.available(policy)
+    if not ok:
+        if "screenshot" in why.lower():
+            return TextOnlyPlanner(route_provider=be.route_provider or provider or None), f"{be.label}: {why}"
+        raise ProviderUnavailable(why)
+    return be, ""
+
+
+def privacy_label(be: PilotProvider, policy: dict[str, Any] | None = None) -> str:
+    """Plain words for the panel: who sees what."""
+    if isinstance(be, TextOnlyPlanner):
+        return "on this computer" if (be.route in (None, "", "ollama", "local-openai")) else "text to cloud"
+    if be.kind == "local":
+        return "on this computer"
+    if be.needs_screenshot:
+        return "screenshots to cloud"
+    shots = bool((policy or {}).get("computer", {}).get("allow_cloud_screenshots", False))
+    return "screenshots to cloud" if shots else "text to cloud"
+
+
+def backend_info(be: PilotProvider) -> dict[str, Any]:
+    return {"id": be.id, "label": be.label, "model": be.model or "", "privacy": privacy_label(be), "native": be.native}
+
+
+# ---------------------------------------------------------------------------
+# Observation
+# ---------------------------------------------------------------------------
+
+def _encode_for_backend(path: str, be: PilotProvider) -> tuple[str, int, int, str]:
+    from PIL import Image  # type: ignore
+    with Image.open(path) as raw:
+        im = raw.convert("RGB")
+        tok = getattr(be, "max_visual_tokens", 0)
+        w, h = Geometry.fit(im.width, im.height, be.max_image_edge, tok)
+        if (w, h) != im.size:
+            im = im.resize((w, h), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=82)
+        return base64.b64encode(buf.getvalue()).decode("ascii"), w, h, "image/jpeg"
+
+
+def _wants_image(be: PilotProvider, policy: dict[str, Any]) -> bool:
+    if isinstance(be, TextOnlyPlanner):
+        return False
+    if be.needs_screenshot:
+        return True
+    return bool(policy.get("computer", {}).get("allow_cloud_screenshots", False))
+
+
+def element_at(state: ScreenState, x: int | None, y: int | None) -> UIElement | None:
+    if x is None or y is None:
+        return None
+    hits = [e for e in state.elements if e.rect.x <= x < e.rect.x + e.rect.w and e.rect.y <= y < e.rect.y + e.rect.h]
+    return min(hits, key=lambda e: e.rect.area) if hits else None
+
+
+# ---------------------------------------------------------------------------
+# Native loop
+# ---------------------------------------------------------------------------
+
+def run_native_task(
+    goal: str,
+    be: PilotProvider,
+    note: str,
+    *,
+    hud: Any,
+    monitor: Any,
+    actuator: Any,
+    policy: dict[str, Any],
+    steps_limit: int,
+    confirm_enabled: bool,
+    dry_run: bool = False,
+    background: bool = False,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+    observe_override: Callable[..., ScreenState] | None = None,
+    task_id: str | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    ai_cfg = policy.get("ai", {})
+    redact = bool(ai_cfg.get("redact_pii", True))
+    obs_fn = observe_override or observe_desktop
+    mode = "background" if background else "foreground"
+    if background and not isinstance(be, TextOnlyPlanner):
+        return {"ok": False, "status": "error", "steps": 0, "backend": be.tag, "history": [],
+                "summary": "Background tasks use the text-only planner (no mouse, no screenshots). Choose 'Text only' for background runs."}
+    task = TaskRecorder(goal, backend=backend_info(be), mode=mode, max_steps=steps_limit, task_id=task_id)
+    if note:
+        task.update(note=note)
+    hud.extra = {"task_id": task.id, "backend": backend_info(be), "mode": mode, "paused_reason": ""}
+    if background:
+        monitor.enable_mouse_takeover = False
+
+    def emit(ev: dict[str, Any]) -> None:
+        if on_event:
+            on_event(ev)
+
+    session = be.start(goal)
+    bg_window: dict[str, Any] | None = None
+    final_status, final_summary = "max_steps", f"Reached the step limit ({steps_limit}) before finishing."
+    steps_taken = 0
+    history_out: list[str] = []
+    retries = 0
+
+    def stopped() -> bool:
+        return bool(monitor.aborted)
+
+    def wait_while_paused(step: int) -> str:
+        """Blocks while paused. Returns a history note when the user handed back after taking over."""
+        reason = monitor.pause_reason() if hasattr(monitor, "pause_reason") else ("user" if monitor.is_paused() else "")
+        if not reason:
+            return ""
+        t0 = time.monotonic()
+        captions = {
+            "takeover": "Paused: you took over. Hand back when you're done",
+            "needs_foreground": "Needs the foreground for the next step. Bring it forward or stop",
+            "question": "Waiting for your answer",
+        }
+        hud.extra["paused_reason"] = reason
+        task.update(status="needs_foreground" if reason == "needs_foreground" else "paused")
+        hud.update(status="paused", caption=captions.get(reason, "Paused. Resume when ready"), step=step, max_steps=steps_limit)
+        while monitor.is_paused() and not stopped():
+            if time.monotonic() - t0 > PAUSE_LIMIT_S:
+                monitor.trigger_abort("Paused for more than 15 minutes")
+                break
+            sleep(0.2)
+        hud.extra["paused_reason"] = ""
+        task.update(status="running")
+        if stopped():
+            return ""
+        secs = int(time.monotonic() - t0)
+        if reason == "takeover":
+            return f"The user took over for {secs}s and handed back; the screen may have changed. Look again before acting."
+        if reason == "needs_foreground":
+            return "The task is now in the foreground."
+        return f"Paused by the user for {secs}s."
+
+    try:
+        hud.update(status="active", caption=f"Starting: {goal[:90]}", step=0, max_steps=steps_limit, model_label=be.tag)
+        for step in range(1, steps_limit + 1):
+            if stopped():
+                break
+            back_note = wait_while_paused(step)
+            if back_note:
+                session.history.append(back_note)
+                history_out.append(back_note)
+                if monitor.pause_reason() == "" and background and "foreground" in back_note:
+                    background = False
+                    mode = "foreground"
+                    hud.extra["mode"] = mode
+                    task.update(mode=mode)
+                    monitor.enable_mouse_takeover = True
+                    if bg_window and bg_window.get("address"):
+                        hypr_dispatch(f"focuswindow address:{bg_window['address']}")
+                    monitor.sync_cursor_baseline()
+            if stopped():
+                break
+
+            # --- observe -------------------------------------------------------------
+            state = _observe(obs_fn, background, bg_window, redact, hud if observe_override is None else None)
+            shot_path = ""
+            try:
+                els = select_model_elements(state, compact=True, goal_hint=goal)
+                obs = Observation(
+                    a11y_text=format_for_model(state, compact=True, goal_hint=goal, elements=els),
+                    element_ids=[e.id for e in els], active_window=state.active_window,
+                    url=str(state.active_window.get("url", "")), cursor=state.cursor,
+                )
+                mon = focused_monitor_rect(state.monitors)
+                obs.geometry = Geometry(mon.x, mon.y, mon.w, mon.h)
+                if not background and _wants_image(be, policy) and observe_override is None:
+                    hud.hide_for_capture(True)
+                    try:
+                        shot_path, region = capture_screenshot(mon)
+                    finally:
+                        hud.hide_for_capture(False)
+                    if shot_path:
+                        _blackout_sensitive_rects(shot_path, region, state.elements)
+                        try:
+                            b64, iw, ih, mime = _encode_for_backend(shot_path, be)
+                            obs.screenshot_b64, obs.screenshot_mime = b64, mime
+                            obs.geometry = Geometry(region.x, region.y, region.w, region.h, iw, ih)
+                        except Exception:
+                            pass
+                        task.thumbnail(shot_path, region, state.elements)
+
+                # --- think -----------------------------------------------------------
+                hud.update(status="active", caption=f"Thinking (step {step}/{steps_limit})", step=step,
+                           max_steps=steps_limit, model_label=be.tag)
+                gen = session.steps
+                try:
+                    res: StepResult = be.step(session, obs, policy)
+                except ProviderUnavailable as e:
+                    final_status, final_summary = "offline", str(e)
+                    break
+                except ProviderError as e:
+                    retries += 1
+                    history_out.append(f"Step {step}: model error: {e}")
+                    session.history.append(f"Previous reply was unusable: {str(e)[:160]}")
+                    if retries >= 3:
+                        final_status, final_summary = "error", f"The model gave three unusable answers in a row ({e})."
+                        break
+                    continue
+                retries = 0
+                if stopped() or monitor.is_paused():
+                    # Late reply after Stop / take over: drop it (the provider sees the actions as not run).
+                    session.record([ActionOutcome(a.call_id, ok=False, skipped=True,
+                                                  detail="Not executed: the user took over before this ran.") for a in res.actions])
+                    continue
+                steps_taken = step
+                if res.done:
+                    final_status, final_summary = "done", res.message or "Finished."
+                    log_computer_audit("done", {"summary": final_summary}, model=res.label, window=state.active_window.get("title", ""))
+                    break
+                if res.question:
+                    answer = _ask_user(res.question, hud, task, monitor, step, steps_limit, sleep)
+                    if answer is None:
+                        final_status, final_summary = ("aborted", f"Stopped: {monitor.reason}") if stopped() else ("needs_user", res.question)
+                        break
+                    session.history.append(f"Asked the user: {res.question} / User answered: {answer}")
+                    continue
+
+                # --- act -------------------------------------------------------------
+                outcomes: list[ActionOutcome] = []
+                stop_all = False
+                for i, act in enumerate(res.actions):
+                    if stopped() or monitor.is_paused():
+                        reason = "the user stopped the task" if stopped() else "the user took over"
+                        outcomes += [ActionOutcome(a.call_id, ok=False, skipped=True, detail=f"Not executed: {reason}.")
+                                     for a in res.actions[i:]]
+                        break
+                    emit({"step": step, "backend": res.label, "action": act.to_agent_action()})
+                    outcome, stop_all = _run_one(act, state, be, actuator, hud, monitor, task, step, steps_limit,
+                                                 confirm_enabled, dry_run, background, redact, res.label)
+                    if outcome.detail.startswith("NEEDS_FOREGROUND"):
+                        outcome.detail = "Not executed yet: this step needs the foreground."
+                        monitor.request_pause("needs_foreground", act.caption())
+                        outcomes.append(outcome)
+                        outcomes += [ActionOutcome(a.call_id, ok=False, skipped=True,
+                                                   detail="Not executed: waiting for the foreground.") for a in res.actions[i + 1:]]
+                        break
+                    if act.kind in ("open_app", "focus_window") and background and outcome.ok:
+                        bg_window = _adopt_background_window(act.target, bg_window)
+                    outcomes.append(outcome)
+                    history_out.append(f"Step {step}: {act.caption()} -> {'ok' if outcome.ok else outcome.detail[:120]}")
+                    if stop_all or not outcome.ok:
+                        outcomes += [ActionOutcome(a.call_id, ok=False, skipped=True,
+                                                   detail="Not executed: an earlier action in this turn failed.")
+                                     for a in res.actions[i + 1:]]
+                        break
+                session.record(outcomes)
+                if stop_all:
+                    final_status, final_summary = "aborted", "Stopped at the approval card."
+                    break
+                if session.steps == gen:  # defensive: provider did not advance
+                    break
+                if not dry_run:
+                    sleep(0.25)
+            finally:
+                cleanup_state_files(state)
+                if shot_path:
+                    pathlib.Path(shot_path).unlink(missing_ok=True)
+
+        if stopped() and final_status not in ("done",):
+            final_status, final_summary = "aborted", f"Stopped: {monitor.reason}"
+    finally:
+        task.finish(final_status, final_summary)
+        hud.extra = {}
+        if final_status == "done":
+            hud.flash_and_clear("done", f"Done: {final_summary[:90]}", hold_s=1.6)
+        elif final_status in ("aborted", "offline", "error"):
+            hud.flash_and_clear("aborted", final_summary[:100], hold_s=1.6)
+        else:
+            hud.flash_and_clear("done", final_summary[:100], hold_s=1.4)
+
+    return {
+        "ok": final_status == "done", "status": final_status, "summary": final_summary,
+        "steps": steps_taken, "backend": be.tag, "backend_id": be.id, "privacy": privacy_label(be),
+        "task_id": task.id, "history": history_out, **({"note": note} if note else {}),
+    }
+
+
+def _observe(obs_fn: Callable[..., ScreenState], background: bool, bg_window: dict[str, Any] | None,
+             redact: bool, hud: Any) -> ScreenState:
+    if not background:
+        kw: dict[str, Any] = {"tier": "atspi", "redact_pii": redact}
+        if hud is not None:
+            kw["hud"] = hud
+        return obs_fn(**kw)
+    monitors, windows, _active, cursor = get_hyprland_context()
+    win = bg_window or {}
+    if win.get("address"):
+        win = next((w for w in windows if w.get("address") == win["address"]), win)
+    els = collect_atspi_elements(win, redact_pii=redact) if win else []
+    return ScreenState(timestamp=time.time(), monitors=monitors, windows=windows, active_window=win,
+                       cursor=cursor, elements=els, tiers_used=["hyprland", "atspi-background"])
+
+
+def _ask_user(question: str, hud: Any, task: TaskRecorder, monitor: Any, step: int, steps_limit: int,
+              sleep: Callable[[float], None]) -> str | None:
+    REPLY_PATH.unlink(missing_ok=True)
+    task.update(status="needs_you", question=question[:300])
+    hud.extra["paused_reason"] = "question"
+    hud.update(status="paused", caption=f"Question: {question[:120]}", step=step, max_steps=steps_limit)
+    t0 = time.monotonic()
+    try:
+        while not monitor.aborted and time.monotonic() - t0 < PAUSE_LIMIT_S:
+            if REPLY_PATH.is_file():
+                try:
+                    data = json.loads(REPLY_PATH.read_text())
+                    if data.get("task_id") in (task.id, None, ""):
+                        txt = str(data.get("text", "")).strip()
+                        if txt:
+                            return txt[:500]
+                except Exception:
+                    pass
+                REPLY_PATH.unlink(missing_ok=True)
+            sleep(0.2)
+        return None
+    finally:
+        REPLY_PATH.unlink(missing_ok=True)
+        hud.extra["paused_reason"] = ""
+        task.update(status="running", question="")
+
+
+def _adopt_background_window(query: str, current: dict[str, Any] | None) -> dict[str, Any] | None:
+    q = (query or "").strip().lower()
+    deadline = time.monotonic() + 4.0
+    while time.monotonic() < deadline:
+        clients = hypr_request("clients", as_json=True) or []
+        for c in clients if isinstance(clients, list) else []:
+            cls, tit = str(c.get("class", "")).lower(), str(c.get("title", "")).lower()
+            if q and (q in cls or q in tit):
+                addr = c.get("address", "")
+                ws = str((c.get("workspace") or {}).get("name", ""))
+                if addr and ws != SPECIAL_WS:
+                    hypr_dispatch(f"movetoworkspacesilent {SPECIAL_WS},address:{addr}")
+                at, sz = c.get("at") or [0, 0], c.get("size") or [0, 0]
+                return {"address": addr, "class": c.get("class", ""), "title": c.get("title", ""),
+                        "pid": int(c.get("pid", 0) or 0), "workspace": SPECIAL_WS,
+                        "x": int(at[0]), "y": int(at[1]), "w": int(sz[0]), "h": int(sz[1])}
+        time.sleep(0.3)
+    return current
+
+
+def _find_el(state: ScreenState, el_id: str) -> UIElement | None:
+    low = (el_id or "").strip().lower()
+    return next((e for e in state.elements if e.id.lower() == low), None)
+
+
+def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: Any, hud: Any, monitor: Any,
+             task: TaskRecorder, step: int, steps_limit: int, confirm_enabled: bool, dry_run: bool,
+             background: bool, redact: bool, label: str) -> tuple[ActionOutcome, bool]:
+    """Safety gate + execution for one action. Returns (outcome, stop_everything)."""
+    a = act.to_agent_action()
+    name = a["action"]
+    target_el = _find_el(state, act.element_id) if act.element_id else element_at(state, act.x, act.y)
+    dest_el = element_at(state, act.x2, act.y2) if act.kind == "drag" else None
+    rect = target_el.rect if target_el else (Rect(act.x - 18, act.y - 18, 36, 36) if act.x is not None else None)
+    say = act.caption()
+
+    # 1. Gate: Obuntu's classifier, plus any provider-raised safety check.
+    gated, why = (False, "")
+    if name not in ("wait",):
+        gated, why = classify_action_safety(name, a, active_window=state.active_window,
+                                            target_element=target_el, dest_element=dest_el)
+    if act.approval_reason:
+        gated, why = True, act.approval_reason
+    approved = False
+    if gated and (confirm_enabled or act.approval_reason):
+        monitor.suspend_mouse_takeover(True)
+        try:
+            dec = hud.request_confirmation(_describe(act, target_el), why, target_rect=rect)
+        finally:
+            monitor.suspend_mouse_takeover(False)
+        task.step(say, act.kind, ok=dec == "approve", detail=f"approval: {dec}", approval=why)
+        if dec == "abort":
+            log_computer_audit(name, a, model=label, status="denied", window=state.active_window.get("title", ""))
+            return ActionOutcome(act.call_id, ok=False, detail="The user stopped the task at the approval card."), True
+        if dec != "approve":
+            log_computer_audit(name, a, model=label, status="denied", window=state.active_window.get("title", ""))
+            return ActionOutcome(act.call_id, ok=False, detail="The user declined this step. Choose a different approach or ask."), False
+        approved = True
+
+    # 2. Execute.
+    hud.update(status="active", caption=say, step=step, max_steps=steps_limit, target_rect=rect,
+               target_label=(target_el.name if target_el else "")[:60],
+               ripple=(act.x, act.y) if act.x is not None and act.kind != "move" else None, model_label=label)
+    ok, detail = _execute(act, state, actuator, monitor, dry_run, background, redact, target_el)
+    if detail.startswith("NEEDS_FOREGROUND"):
+        return ActionOutcome(act.call_id, ok=False, detail=detail), False
+    log_computer_audit(name, a, model=label, status="ok" if ok else "err",
+                       window=state.active_window.get("title", ""), confirmed=approved)
+    if not approved:
+        task.step(say, act.kind, ok=ok, detail=detail, target=(target_el.name if target_el else ""))
+    else:
+        task.step(f"{say} (approved)", act.kind, ok=ok, detail=detail)
+    return ActionOutcome(act.call_id, ok=ok, detail=detail or ("OK" if ok else "failed"), acknowledged=approved), False
+
+
+def _describe(act: PilotAction, el: UIElement | None) -> str:
+    where = f" on “{el.name[:40]}”" if el and el.name else ""
+    if act.kind in ("type", "element_type"):
+        return f"Type “{act.text[:60]}”{' and press Enter' if act.submit else ''}{where}"
+    if act.kind == "key":
+        return f"Press {act.keys}{where}"
+    if act.kind == "open_url":
+        return f"Open {act.text[:80]}"
+    return f"{act.caption()}{where}"
+
+
+def _execute(act: PilotAction, state: ScreenState, actuator: Any, monitor: Any, dry_run: bool,
+             background: bool, redact: bool, target_el: UIElement | None) -> tuple[bool, str]:
+    addr = str(state.active_window.get("address", ""))
+    k = act.kind
+    if background:
+        return _execute_background(act, state, dry_run, target_el)
+    if k == "screenshot":
+        return True, "OK"
+    if k == "noop":
+        return False, f"Obuntu cannot do '{act.raw.get('name') or act.raw.get('type') or 'this'}' yet"
+    if act.modifiers and k in ("click", "double_click", "triple_click", "right_click", "middle_click", "scroll", "drag"):
+        return False, f"Holding {act.modifiers} during a mouse action is not supported yet; use a keyboard shortcut"
+    if k in ("click", "double_click", "triple_click", "right_click", "middle_click"):
+        if act.x is None:
+            return False, "click without a position"
+        btn = {"right_click": "right", "middle_click": "middle"}.get(k, "left")
+        if monitor is not None:
+            monitor.mark_ai_cursor_move(act.x, act.y, grace_s=1.2)
+        return actuator.click(act.x, act.y, button=btn, double=k == "double_click", triple=k == "triple_click",
+                              expected_window_addr=addr)
+    if k == "element_click":
+        el = _find_el(state, act.element_id)
+        if not el:
+            return False, f"{act.element_id} is no longer on screen"
+        if monitor is not None:
+            monitor.mark_ai_cursor_move(el.rect.cx, el.rect.cy, grace_s=1.2)
+        return actuator.click_element(el.rect.cx, el.rect.cy, el=el, expected_window_addr=addr)
+    if k in ("move", "hover"):
+        el = _find_el(state, act.element_id) if act.element_id else None
+        x, y = (el.rect.cx, el.rect.cy) if el else (act.x, act.y)
+        if x is None:
+            return False, "hover without a position"
+        if monitor is not None:
+            monitor.mark_ai_cursor_move(x, y, grace_s=1.2)
+        return actuator.hover(x, y)
+    if k == "drag":
+        if None in (act.x, act.y, act.x2, act.y2):
+            return False, "drag needs two positions"
+        if monitor is not None:
+            monitor.mark_ai_cursor_move(act.x2, act.y2, grace_s=2.0)
+        return actuator.drag(act.x, act.y, act.x2, act.y2, expected_window_addr=addr)
+    if k == "scroll":
+        pos = (act.x, act.y) if act.x is not None else None
+        return actuator.scroll(act.direction or "down", max(1, min(15, act.amount or 3)), pos=pos)
+    if k == "type":
+        if act.x is not None:  # Gemini type_text_at: click the field first
+            ok, d = actuator.click(act.x, act.y, expected_window_addr=addr)
+            if not ok:
+                return ok, d
+        return actuator.type_text(act.text, expected_window_addr=addr, submit=act.submit)
+    if k == "element_type":
+        el = _find_el(state, act.element_id)
+        if not el:
+            return False, f"{act.element_id} is no longer on screen"
+        return actuator.type_into_element(act.text, target_pos=(el.rect.cx, el.rect.cy), el=el,
+                                          expected_window_addr=addr, submit=act.submit)
+    if k == "key":
+        ok, d = True, ""
+        for _ in range(max(1, min(20, act.repeat))):
+            ok, d = actuator.press_key(act.keys)
+            if not ok:
+                break
+        return ok, d
+    if k == "wait":
+        if not dry_run:
+            time.sleep(max(0.2, min(5.0, act.seconds or 1.0)))
+        return True, "waited"
+    if k == "open_app":
+        return actuator.open_app(act.target, state.windows)
+    if k == "open_url":
+        return actuator.open_url(act.text or act.target)
+    if k == "focus_window":
+        return actuator.focus_window(act.target, state.windows)
+    if k == "switch_tab":
+        return (True, f"[dry-run] switch_tab({act.target})") if dry_run else activate_tab(act.target)
+    if k == "recipe":
+        return run_recipe(act.target, act.text, str(state.active_window.get("class", "")), actuator,
+                          expected_window_addr=addr)
+    if k == "macro":
+        return play_macro(act.target, act.text, actuator=actuator, monitor=monitor, redact_pii=redact)
+    if k == "extract_text":
+        if dry_run:
+            return True, "[dry-run] read the window text"
+        ok, txt = extract_screen_text(state, redact_pii=redact, max_chars=900)
+        return (ok, f"WINDOW TEXT:\n{txt[:700]}") if ok else (False, "no readable text found")
+    return False, f"unsupported action {k}"
+
+
+def _execute_background(act: PilotAction, state: ScreenState, dry_run: bool,
+                        target_el: UIElement | None) -> tuple[bool, str]:
+    """Semantic-only execution that never touches the user's pointer or keyboard focus."""
+    k = act.kind
+    if k == "open_app":
+        q = (act.target or "").strip().lower()
+        if any(q and (q in str(w.get("class", "")).lower() or q in str(w.get("title", "")).lower()) for w in state.windows):
+            return True, f"using the open {act.target} window (moved out of sight)"
+        from .actuator import WaylandActuator
+        exe = WaylandActuator._find_desktop_exec(q)
+        if not exe:
+            return False, f"could not find an app called '{act.target}'"
+        if dry_run:
+            return True, f"[dry-run] open {act.target} on the hidden Pilot workspace"
+        ok, _ = hypr_dispatch(f"exec [workspace {SPECIAL_WS} silent] {exe}")
+        return (True, f"opened {act.target} out of sight") if ok else (False, "Hyprland refused to start the app")
+    if k == "focus_window":
+        return True, f"working in {act.target} out of sight"
+    if k == "open_url":
+        url = (act.text or act.target).strip()
+        if not url.lower().startswith(("http://", "https://")):
+            url = "https://" + url
+        if dry_run:
+            return True, f"[dry-run] open {url} out of sight"
+        ok, _ = hypr_dispatch(f"exec [workspace {SPECIAL_WS} silent] xdg-open {json.dumps(url)}")
+        return (True, f"opened {url}") if ok else (False, "could not open the address")
+    if k == "element_click":
+        el = _find_el(state, act.element_id)
+        if not el:
+            return False, f"{act.element_id} is no longer on screen"
+        if dry_run:
+            return True, f"[dry-run] activate {el.name[:40]}"
+        ok, msg = atspi_invoke_click(el)
+        return (True, msg) if ok else (False, "NEEDS_FOREGROUND: this control can only be clicked with the mouse")
+    if k == "element_type" and not act.submit:
+        el = _find_el(state, act.element_id)
+        if not el:
+            return False, f"{act.element_id} is no longer on screen"
+        if dry_run:
+            return True, f"[dry-run] fill {el.name[:40]}"
+        status, msg, _focused = atspi_set_text(el, act.text)
+        return (True, msg) if status == "ok" else (False, "NEEDS_FOREGROUND: this field needs real typing")
+    if k == "extract_text":
+        names = [f"{e.role}: {e.name}" + (f" = {e.value}" if e.value else "") for e in state.elements[:60] if e.name or e.value]
+        return True, "WINDOW TEXT:\n" + "\n".join(names)[:700]
+    if k in ("wait", "screenshot"):
+        return True, "OK"
+    return False, f"NEEDS_FOREGROUND: '{act.caption()}' needs the mouse or keyboard"
+
+
+def handback() -> bool:
+    existed = PAUSE_FLAG_PATH.exists()
+    PAUSE_FLAG_PATH.unlink(missing_ok=True)
+    return existed
+
+
+def pause(reason: str = "user") -> None:
+    get_runtime_dir()
+    PAUSE_FLAG_PATH.write_text(json.dumps({"ts": time.time(), "reason": reason}) + "\n")
+    os.chmod(PAUSE_FLAG_PATH, 0o600)
+
+
+def reply(text: str, task_id: str = "") -> None:
+    _write_json(REPLY_PATH, {"task_id": task_id, "text": text[:500], "ts": time.time()})

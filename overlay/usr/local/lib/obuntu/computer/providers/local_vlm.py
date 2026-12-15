@@ -33,6 +33,23 @@ def coordinate_mode(model: str) -> str:
     return "image" if any(f in m for f in IMAGE_PIXEL_FAMILIES) else "normalized"
 
 
+def _probe_models(base_url: str, protocol: str) -> list[str] | None:
+    """Loopback-only, 0.8 s: which models does the local server offer? None = unreachable."""
+    import json as _json
+    import urllib.request as _ur
+    if not is_loopback_url(base_url):
+        return None
+    url = base_url.rstrip("/") + ("/api/tags" if protocol == "ollama" else "/models")
+    try:
+        with _ur.urlopen(url, timeout=0.8) as r:
+            data = _json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+    if protocol == "ollama":
+        return [str(m.get("name", "")) for m in data.get("models") or []]
+    return [str(m.get("id", "")) for m in data.get("data") or []]
+
+
 class LocalVisionPilot(PilotProvider):
     id = "local-vlm"
     label = "Local vision model (Ollama / llama.cpp)"
@@ -44,7 +61,8 @@ class LocalVisionPilot(PilotProvider):
     default_model = "qwen3-vl:4b"
     max_image_edge = 1280
 
-    def __init__(self, *, protocol: str = "ollama", **kw: Any) -> None:
+    def __init__(self, *, protocol: str = "ollama", probe: Any = None, **kw: Any) -> None:
+        self.probe = probe  # callable(url) -> list[str] of served model names, or None if unreachable
         super().__init__(**kw)
         self.protocol = protocol  # ollama | openai
         if not self.base_url:
@@ -58,6 +76,14 @@ class LocalVisionPilot(PilotProvider):
             return False, "Local vision server must be on this computer (127.0.0.1)."
         if _CLOUD_TAG.search(self.model or ""):
             return False, f"{self.model} runs in Ollama's cloud; pick an on-device model."
+        served = (self.probe or _probe_models)(self.base_url, self.protocol)
+        if served is None:
+            what = "Ollama is not running or not installed" if self.protocol == "ollama" else "No local model server is running"
+            return False, f"{what}. Install a local vision model to use this."
+        m = self.model or ""
+        if self.protocol == "ollama" and m and not any(
+                n == m or n.startswith(m + "-") or (":" not in m and n.split(":")[0] == m) for n in served):
+            return False, f"{self.model} is not installed yet. Install a local vision model to use this."
         return True, "ready"
 
     def build_request(self, session: Session, obs: Observation) -> tuple[str, dict[str, Any]]:

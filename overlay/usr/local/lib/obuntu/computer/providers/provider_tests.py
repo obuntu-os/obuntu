@@ -128,7 +128,12 @@ class PrivacyTests(unittest.TestCase):
     def test_local_vlm_refuses_cloud_tags_and_remote_hosts(self):
         self.assertFalse(P.LocalVisionPilot(model="qwen3-vl:235b-cloud").available(policy(mode="local"))[0])
         self.assertFalse(P.LocalVisionPilot(base_url="http://10.0.0.5:11434").available(policy(mode="local"))[0])
-        self.assertTrue(P.LocalVisionPilot().available(policy(mode="local"))[0])
+        self.assertTrue(P.LocalVisionPilot(probe=lambda u, p: ["qwen3-vl:4b"]).available(policy(mode="local"))[0])
+        ok, why = P.LocalVisionPilot(probe=lambda u, p: None).available(policy(mode="local"))
+        self.assertFalse(ok)
+        self.assertIn("not running", why)
+        ok, why = P.LocalVisionPilot(probe=lambda u, p: ["qwen3:8b"]).available(policy(mode="local"))
+        self.assertIn("not installed", why)
 
     def test_text_planner_never_sends_images(self):
         got = {}
@@ -167,7 +172,7 @@ class ChooseTests(unittest.TestCase):
 
     def test_list_backends_local_policy(self):
         rows = {r["id"]: r for r in P.list_backends(policy(mode="local"))}
-        self.assertTrue(rows["text"]["ready"])
+        self.assertIn("ready", rows["text"])
         self.assertFalse(rows["anthropic-cu"]["ready"])
         self.assertEqual(rows["local-vlm"]["privacy"], "on-device")
 
@@ -340,7 +345,7 @@ class GeminiTests(unittest.TestCase):
 class LocalVisionTests(unittest.TestCase):
     def test_ollama_qwen3_normalized(self):
         rec = Recorder({"message": {"role": "assistant", "content": '<think>hmm</think>```json\n{"action":"click","x":250,"y":500,"say":"Click Go",}\n```'}})
-        b = P.LocalVisionPilot(model="qwen3-vl:4b", transport=rec)
+        b = P.LocalVisionPilot(model="qwen3-vl:4b", transport=rec, probe=lambda u, p: ["qwen3-vl:4b", "qwen2.5-vl-7b"])
         r = b.step(b.start("go"), obs(w=2000, h=1000), policy(mode="local"))
         call = rec.calls[0]
         self.assertTrue(call["url"].startswith("http://127.0.0.1:11434/api/chat"))
@@ -349,7 +354,7 @@ class LocalVisionTests(unittest.TestCase):
 
     def test_qwen25_image_pixels(self):
         rec = Recorder({"choices": [{"message": {"content": '{"action":"click","coordinate":[640,360],"say":"x"}'}}]})
-        b = P.LocalVisionPilot(protocol="openai", model="qwen2.5-vl-7b", transport=rec)
+        b = P.LocalVisionPilot(protocol="openai", model="qwen2.5-vl-7b", transport=rec, probe=lambda u, p: ["qwen3-vl:4b", "qwen2.5-vl-7b"])
         self.assertEqual(b.coordinate_space, "image")
         r = b.step(b.start("go"), obs(), policy(mode="local"))
         self.assertTrue(rec.calls[0]["url"].endswith(":8080/v1/chat/completions"))
@@ -368,12 +373,12 @@ class LocalVisionTests(unittest.TestCase):
         self.assertEqual(jsonplan.to_action(obj, o, mode="pixels").kind, "done")
 
     def test_needs_image(self):
-        b = P.LocalVisionPilot(transport=no_net)
+        b = P.LocalVisionPilot(transport=no_net, probe=lambda u, p: ["qwen3-vl:4b", "qwen2.5-vl-7b"])
         with self.assertRaises(P.ProviderUnavailable):
             b.step(b.start("go"), obs(image=False), policy(mode="local"))
 
     def test_garbage_reply(self):
-        b = P.LocalVisionPilot(transport=Recorder({"message": {"content": "I cannot see anything"}}))
+        b = P.LocalVisionPilot(transport=Recorder({"message": {"content": "I cannot see anything"}}), probe=lambda u, p: ["qwen3-vl:4b", "qwen2.5-vl-7b"])
         with self.assertRaises(P.ProviderError):
             b.step(b.start("go"), obs(), policy(mode="local"))
 

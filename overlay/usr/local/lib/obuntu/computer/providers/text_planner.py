@@ -45,7 +45,20 @@ class TextOnlyPlanner(PilotProvider):
     def __init__(self, *, route_provider: str | None = None, complete: Complete | None = None, **kw: Any) -> None:
         super().__init__(**kw)
         self.route = route_provider or None
+        self._injected = complete is not None
         self.complete = complete or _default_complete(self.route, self.model or None)
+
+    def _ready(self) -> tuple[bool, str]:
+        if self._injected or self.route:
+            return True, "ready"
+        try:
+            import ai_providers as ap  # type: ignore
+            ai = ap.load_policy()
+            if ap.build_candidate_chain(ai, role="computer", providers_status=ap.inspect_all_providers(ai)):
+                return True, "ready"
+        except Exception:
+            return True, "ready"  # cannot tell; chat_complete will explain if nothing answers
+        return False, "No AI model can plan yet. Install a local model or pick a route in AI Hub."
 
     def sends_screenshots_off_device(self) -> bool:
         return False

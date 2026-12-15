@@ -15,9 +15,11 @@ obuntu-ai-usage: AI token usage, quota left and model routing for every provider
                                            log a call made from a shell script
   obuntu-ai-usage limited PROVIDER [--minutes N | --clear]   mark / clear a rate limit by hand
 
-Reads local logs only (Claude Code, Codex, Gemini CLI, Obuntu's own call log); no
-network calls to AI providers. Estimates are marked "est.".
-Settings: ~/.config/obuntu/ai-usage.toml (plan, thresholds, budgets).
+Reads local logs (Claude Code, Codex, Gemini CLI, Obuntu's own call log) and checks
+each CLI's quota live with that CLI's own sign-in (Anthropic, ChatGPT, Google; at most
+once a minute, cached; off per provider with [claude|codex|gemini] live = false).
+Estimates are marked "est.".
+Settings: ~/.config/obuntu/ai-usage.toml (plan, thresholds, budgets, live).
 """
 from __future__ import annotations
 

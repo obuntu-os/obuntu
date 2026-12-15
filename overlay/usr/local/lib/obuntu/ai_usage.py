@@ -2,17 +2,20 @@
 """
 Obuntu AI usage tracker: tokens used and quota left for every AI provider.
 
-Reads what each tool already writes on this machine. It makes no network calls
-to AI providers; the only local probe is Ollama's /api/ps on 127.0.0.1.
+Reads what each tool already writes on this machine, plus one live usage check per
+CLI provider using that CLI's own sign-in (see "Live usage checks" below). The only
+other probe is Ollama's /api/ps on 127.0.0.1.
 
-  Claude Code (Pro/Max)  ~/.claude.json "cachedUsageUtilization" (exact 5-hour and
-                         weekly % as of Claude Code's last fetch), T3 Code's
-                         ~/.t3/caches/claudeAgent.json, and the token counts in
+  Claude Code (Pro/Max)  live from api.anthropic.com/api/oauth/usage (Claude Code's own
+                         sign-in), else ~/.claude.json "cachedUsageUtilization", T3 Code's
+                         ~/.t3/caches/claudeAgent.json; token counts from
                          ~/.claude/projects/**/*.jsonl (assistant message usage only).
-  Codex CLI (ChatGPT)    ~/.codex/sessions/**/rollout-*.jsonl token_count events
+  Codex CLI (ChatGPT)    live from chatgpt.com/backend-api/wham/usage (~/.codex/auth.json),
+                         else ~/.codex/sessions/**/rollout-*.jsonl token_count events
                          (tokens plus the primary/secondary rate-limit windows).
-  Gemini CLI             ~/.gemini/tmp/*/chats session files (token counts) and a
-                         labelled estimate of the free daily request limit.
+  Gemini CLI             live per-model quota from cloudcode-pa.googleapis.com
+                         (~/.gemini/oauth_creds.json), else a labelled estimate of the
+                         free daily request limit; tokens from ~/.gemini/tmp/*/chats.
   Local (Ollama, llama)  unlimited; reports loaded models, RAM and GPU load
                          (never wakes a sleeping D3cold NVIDIA GPU).
   API keys / others      Obuntu's own call log (~/.local/state/obuntu/ai-usage.jsonl),
@@ -182,9 +185,14 @@ def load_config() -> dict[str, Any]:
     [claude]
     plan = "auto"        # auto | pro | max5 | max20 (auto reads Claude Code's sign-in)
     block_token_limit = 0   # override the 5-hour estimate (tokens), 0 = built-in
+    live = true          # live % from Anthropic with Claude Code's sign-in (false = off)
+
+    [codex]
+    live = true          # live % from ChatGPT with Codex's sign-in
 
     [gemini]
     daily_requests = 1000   # 0 = unknown / paid
+    live = true          # live quota from Google with Gemini CLI's sign-in
 
     [budgets]            # optional daily token budgets for pay-as-you-go API keys
     anthropic = 2000000
@@ -509,55 +517,115 @@ def _claude_plan(cfg: dict[str, Any]) -> tuple[str, str]:
 CLAUDE_LIMIT_LABELS = {"session": "5-hour", "weekly_all": "Weekly", "weekly_scoped": "Weekly"}
 
 
+# ---------------------------------------------------------------------------
+# Live usage checks (shared by every CLI provider)
+# ---------------------------------------------------------------------------
+# Each check uses the user's own CLI sign-in, sends it only to that provider's own
+# host, never stores or logs the token or the response body (only the parsed usage
+# figures are cached), never refreshes a token (that would rotate the user's
+# sign-in), checks at most once per TTL and backs off after an error.
+# Off per provider with  [<provider>] live = false  in ai-usage.toml.
+
+LIVE_USER_AGENT = "obuntu-ai-usage/1.0"
+LIVE_TIMEOUT = 5.0
+
+
+def _http_json(url: str, headers: dict[str, str], body: Any = None) -> Any:
+    h = {"User-Agent": LIVE_USER_AGENT, "Accept": "application/json", **headers}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        h["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=h, method="POST" if data is not None else "GET")
+    with urllib.request.urlopen(req, timeout=LIVE_TIMEOUT) as r:
+        return json.load(r)
+
+
+def _jwt_exp(token: str) -> float:
+    """The exp claim of a JWT access token (read only to skip expired tokens; not verified)."""
+    import base64
+    try:
+        part = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        return float(claims.get("exp") or 0)
+    except Exception:
+        return 0.0
+
+
+def _live_usage(name: str, cfg: dict[str, Any], *, ttl: float, backoff: float,
+                creds: Callable[[], tuple[Any, str]], fetch: Callable[[Any], Any],
+                host: str, refused: str) -> tuple[Any, float, str]:
+    """Cached live usage for one provider -> (parsed data | None, as_of, plain-English error).
+
+    creds() returns (credentials | None, reason); a reason with no credentials (expired,
+    missing) is shown but not cached, so a fresh sign-in is picked up at once.
+    fetch(credentials) returns the parsed figures to cache (never the raw body)."""
+    if (cfg.get(name) or {}).get("live") is False:
+        return None, 0.0, ""
+    cache = CACHE_DIR / f"{name}-live-usage.json"
+    c = _read_json(cache) or {}
+    t = now()
+    if isinstance(c, dict) and c.get("data") and t - float(c.get("fetched_at") or 0) < ttl:
+        return c["data"], float(c["fetched_at"]), ""
+    if isinstance(c, dict) and c.get("error_at") and t - float(c["error_at"]) < backoff:
+        return None, 0.0, str(c.get("error") or "")
+    cred, why = creds()
+    if not cred:
+        return None, 0.0, why
+    try:
+        data = fetch(cred)
+        if not data:
+            raise ValueError("empty usage")
+        _write_json_atomic(cache, {"fetched_at": t, "data": data})
+        return data, t, ""
+    except Exception as e:  # never include the token or response body
+        code = getattr(e, "code", None)
+        msg = f"{host} is throttling usage checks" if code == 429 else (
+            refused if code in (401, 403) else f"couldn't reach {host} for live usage")
+        _write_json_atomic(cache, {"error_at": t, "error": msg})
+        return None, 0.0, msg
+
+
 CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 CLAUDE_LIVE_TTL = 60.0          # the endpoint is throttled; never ask more than once a minute
 CLAUDE_LIVE_BACKOFF = 300.0     # after a 429 / error
 
 
 def _claude_live_fetch(token: str) -> dict[str, Any]:   # separated so tests can replace it
-    req = urllib.request.Request(CLAUDE_USAGE_URL, headers={
-        "Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20",
-        "User-Agent": "obuntu-ai-usage/1.0", "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=5) as r:
-        return json.load(r)
+    return _http_json(CLAUDE_USAGE_URL, {"Authorization": f"Bearer {token}",
+                                         "anthropic-beta": "oauth-2025-04-20"})
+
+
+CLAUDE_LIVE_KEYS = ("five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "limits")
+
+
+def _only(data: Any, keys: tuple[str, ...]) -> dict[str, Any]:
+    """Keep only the usage figures we show; the rest of a response is never cached."""
+    return {k: data[k] for k in keys if isinstance(data, dict) and data.get(k) is not None}
+
+
+def _claude_creds() -> tuple[str | None, str]:
+    cred = _read_json(HOME / ".claude/.credentials.json") or {}
+    oa = cred.get("claudeAiOauth") if isinstance(cred, dict) else None
+    token = oa.get("accessToken") if isinstance(oa, dict) else None
+    exp = float(oa.get("expiresAt") or 0) / 1000 if isinstance(oa, dict) else 0
+    if not token:
+        return None, ""
+    if exp and exp < now():
+        return None, "Claude Code sign-in has expired; open Claude Code once to refresh it"
+    return str(token).strip(), ""
 
 
 def _claude_live_windows(cfg: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
     """Live 5-hour / weekly utilisation straight from Anthropic, the same source Claude
     Code's /usage and T3 Code use. Uses the user's own Claude Code sign-in token, sends it
     only to api.anthropic.com, never stores it. Off with [claude] live = false."""
-    if (cfg.get("claude") or {}).get("live") is False:
-        return [], ""
-    cache = CACHE_DIR / "claude-live-usage.json"
-    c = _read_json(cache) or {}
-    t = now()
-    data = None
-    as_of = t
-    if isinstance(c, dict) and c.get("data") and t - float(c.get("fetched_at") or 0) < CLAUDE_LIVE_TTL:
-        data, as_of = c["data"], float(c["fetched_at"])
-    elif isinstance(c, dict) and c.get("error_at") and t - float(c["error_at"]) < CLAUDE_LIVE_BACKOFF:
-        return [], str(c.get("error") or "")
-    else:
-        cred = _read_json(HOME / ".claude/.credentials.json") or {}
-        oa = cred.get("claudeAiOauth") if isinstance(cred, dict) else None
-        token = oa.get("accessToken") if isinstance(oa, dict) else None
-        exp = float(oa.get("expiresAt") or 0) / 1000 if isinstance(oa, dict) else 0
-        if not token:
-            return [], ""
-        if exp and exp < t:
-            return [], "Claude Code sign-in has expired; open Claude Code once to refresh it"
-        try:
-            data = _claude_live_fetch(str(token).strip())
-            _write_json_atomic(cache, {"fetched_at": t, "data": data})
-        except Exception as e:  # never include the token or response body
-            code = getattr(e, "code", None)
-            msg = "Anthropic is throttling usage checks" if code == 429 else (
-                "Claude sign-in was refused (open Claude Code to sign in again)" if code in (401, 403)
-                else "couldn't reach Anthropic for live usage")
-            _write_json_atomic(cache, {"error_at": t, "error": msg})
-            return [], msg
+    data, as_of, err = _live_usage(
+        "claude", cfg, ttl=CLAUDE_LIVE_TTL, backoff=CLAUDE_LIVE_BACKOFF, creds=_claude_creds,
+        fetch=lambda tok: _only(_claude_live_fetch(tok), CLAUDE_LIVE_KEYS), host="Anthropic",
+        refused="Claude sign-in was refused (open Claude Code to sign in again)")
     if not isinstance(data, dict):
-        return [], ""
+        return [], err
     wins = []
     for wid, label, mins in (("five_hour", "5-hour", 300), ("seven_day", "Weekly", 10080),
                              ("seven_day_opus", "Weekly (Opus)", 10080),
@@ -785,6 +853,65 @@ def _codex_windows(rl: dict[str, Any]) -> list[dict[str, Any]]:
     return wins
 
 
+CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
+CODEX_LIVE_TTL = 60.0
+CODEX_LIVE_BACKOFF = 300.0
+
+
+def _codex_live_fetch(token: str, account_id: str) -> dict[str, Any]:   # replaced in tests
+    h = {"Authorization": f"Bearer {token}"}
+    if account_id:
+        h["ChatGPT-Account-Id"] = account_id
+    return _http_json(CODEX_USAGE_URL, h)
+
+
+def _codex_creds() -> tuple[tuple[str, str] | None, str]:
+    root = pathlib.Path(os.environ.get("CODEX_HOME", HOME / ".codex"))
+    auth = _read_json(root / "auth.json") or {}
+    tok = auth.get("tokens") if isinstance(auth, dict) else None
+    access = tok.get("access_token") if isinstance(tok, dict) else None
+    if not access:
+        return None, ""         # API-key sign-in or credentials kept in the system keyring
+    exp = _jwt_exp(str(access))
+    if exp and exp < now():
+        return None, "Codex sign-in has expired; run Codex once (or codex login) to refresh it"
+    return (str(access).strip(), str(tok.get("account_id") or "").strip()), ""
+
+
+def _codex_live_parse(r: Any) -> dict[str, Any]:
+    rl = r.get("rate_limit") if isinstance(r, dict) and isinstance(r.get("rate_limit"), dict) else {}
+    out: dict[str, Any] = {}
+    for key in ("primary", "secondary"):
+        w = rl.get(f"{key}_window")
+        if isinstance(w, dict) and w.get("used_percent") is not None:
+            secs = w.get("limit_window_seconds")
+            out[key] = {"used_percent": w.get("used_percent"), "resets_at": w.get("reset_at"),
+                        "window_minutes": int(secs) // 60 if secs else None}
+    if out and isinstance(r, dict):
+        if r.get("plan_type"):
+            out["plan_type"] = str(r["plan_type"])
+        cr = r.get("credits")
+        if isinstance(cr, dict) and cr.get("has_credits") is not None:
+            out["credits"] = {"has_credits": bool(cr.get("has_credits"))}
+    return out
+
+
+def _codex_live_windows(cfg: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any], str]:
+    """Live 5-hour / weekly windows from ChatGPT (what Codex's /status and T3 Code show),
+    using Codex's own ChatGPT sign-in in ~/.codex/auth.json, sent only to chatgpt.com.
+    Off with [codex] live = false."""
+    data, as_of, err = _live_usage(
+        "codex", cfg, ttl=CODEX_LIVE_TTL, backoff=CODEX_LIVE_BACKOFF, creds=_codex_creds,
+        fetch=lambda c: _codex_live_parse(_codex_live_fetch(*c)), host="ChatGPT",
+        refused="ChatGPT refused Codex's sign-in (run codex login to sign in again)")
+    if not isinstance(data, dict):
+        return [], {}, err
+    wins = _codex_windows({"ts": as_of, "limits": data})
+    for w in wins:
+        w["source"] = "ChatGPT (live)"
+    return wins, data, ""
+
+
 def collect_codex(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, Any]]) -> dict[str, Any]:
     p = _base("codex-sub", "Codex (ChatGPT)", "subscription")
     root = pathlib.Path(os.environ.get("CODEX_HOME", HOME / ".codex"))
@@ -806,8 +933,11 @@ def collect_codex(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, 
     t = now()
     p["tokens"] = {"today": _sum_tokens(rows, local_midnight()), "week": _sum_tokens(rows, t - 7 * DAY)}
     p["models"] = _by_model(rows, local_midnight())
+    live, live_data, live_err = _codex_live_windows(cfg) if signed_in else ([], {}, "")
+    if live:
+        newest_rl = {"ts": 0, "limits": live_data}     # plan + credits below come from the live check
     if newest_rl:
-        p["windows"] = _codex_windows(newest_rl)
+        p["windows"] = live or _codex_windows(newest_rl)
         p["exact"] = bool(p["windows"])
         pt = newest_rl["limits"].get("plan_type")
         if pt:
@@ -828,6 +958,8 @@ def collect_codex(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, 
             p["exact"] = bool(p["windows"])
         elif installed:
             p["notes"].append("no Codex session logs yet: limits appear after the first Codex run")
+    if live_err:
+        p["notes"].append(f"live usage unavailable: {live_err}; showing Codex's last saved figures")
     _attach_obuntu(p, obuntu_rows)
     return _finish(p)
 
@@ -871,6 +1003,80 @@ def _pacific_midnight_next() -> float:
     return nxt.timestamp()
 
 
+GEMINI_CODE_ASSIST = "https://cloudcode-pa.googleapis.com/v1internal"
+GEMINI_LIVE_TTL = 300.0         # daily quota: every 5 minutes is plenty
+GEMINI_LIVE_BACKOFF = 600.0
+
+
+def _gemini_live_fetch(token: str, project: str) -> dict[str, Any]:   # replaced in tests
+    """Gemini CLI's own quota check (what /stats shows): find the Code Assist project the
+    sign-in uses (unless GOOGLE_CLOUD_PROJECT names it), then ask for its quota buckets."""
+    h = {"Authorization": f"Bearer {token}"}
+    if not project:
+        meta = {"ideType": "IDE_UNSPECIFIED", "platform": "PLATFORM_UNSPECIFIED", "pluginType": "GEMINI"}
+        r = _http_json(f"{GEMINI_CODE_ASSIST}:loadCodeAssist", h, {"metadata": meta})
+        cp = r.get("cloudaicompanionProject") if isinstance(r, dict) else None
+        project = str((cp.get("id") if isinstance(cp, dict) else cp) or "")
+        if not project:
+            raise ValueError("no Code Assist project")
+    return _http_json(f"{GEMINI_CODE_ASSIST}:retrieveUserQuota", h, {"project": project})
+
+
+def _gemini_creds() -> tuple[tuple[str, str] | None, str]:
+    c = _read_json(HOME / ".gemini/oauth_creds.json") or {}
+    token = c.get("access_token") if isinstance(c, dict) else None
+    if not token:
+        return None, ""         # API key, Vertex, or credentials kept in the system keyring
+    exp = float(c.get("expiry_date") or 0) / 1000
+    if exp and exp < now():
+        return None, "Gemini CLI's sign-in token has expired; run Gemini CLI once (or sign in again) to refresh it"
+    project = os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GOOGLE_CLOUD_PROJECT_ID") or ""
+    return (str(token).strip(), project), ""
+
+
+def _gemini_live_parse(r: Any) -> dict[str, Any]:
+    out = []
+    for b in (r.get("buckets") if isinstance(r, dict) else None) or []:
+        if not isinstance(b, dict) or b.get("remainingFraction") is None or not b.get("modelId"):
+            continue
+        try:
+            frac = float(b["remainingFraction"])
+        except (TypeError, ValueError):
+            continue
+        out.append({"model": str(b["modelId"]), "remaining": frac, "resets_at": b.get("resetTime"),
+                    "type": str(b.get("tokenType") or "")})
+    return {"buckets": out} if out else {}
+
+
+def _gemini_live_windows(cfg: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
+    """Live per-model daily quota from Google Code Assist (what Gemini CLI's /stats shows),
+    using Gemini CLI's own Google sign-in in ~/.gemini/oauth_creds.json, sent only to
+    cloudcode-pa.googleapis.com. Off with [gemini] live = false."""
+    data, as_of, err = _live_usage(
+        "gemini", cfg, ttl=GEMINI_LIVE_TTL, backoff=GEMINI_LIVE_BACKOFF, creds=_gemini_creds,
+        fetch=lambda c: _gemini_live_parse(_gemini_live_fetch(*c)), host="Google",
+        refused="Google refused Gemini CLI's sign-in (run gemini to sign in again)")
+    if not isinstance(data, dict):
+        return [], err
+    wins = []
+    seen: set[str] = set()
+    for b in data.get("buckets") or []:
+        wid = f"daily:{b['model']}" + (f":{b['type'].lower()}" if b.get("type") and b["type"] != "REQUESTS" else "")
+        if wid in seen:
+            continue
+        seen.add(wid)
+        wins.append(_window(wid, f"Daily ({b['model']})", 100.0 * (1.0 - b["remaining"]),
+                            parse_ts(b.get("resets_at")), 1440, True, "Google (live)", as_of, b["model"]))
+    if wins:
+        # Gemini CLI falls back to another model when one runs out, so the provider as a
+        # whole has as much left as its best model.
+        best = min(wins, key=lambda w: w["used_pct"])
+        overall = _window("daily", "Daily (best model)", best["used_pct"], parse_ts(best["resets_at"]),
+                          1440, True, "Google (live)", as_of)
+        wins.insert(0, overall)
+    return wins, ""
+
+
 def collect_gemini(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, Any]]) -> dict[str, Any]:
     p = _base("gemini-sub", "Gemini (Gemini CLI)", "subscription")
     root = HOME / ".gemini"
@@ -905,11 +1111,18 @@ def collect_gemini(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str,
     limit = int(limit_cfg) if limit_cfg is not None else (GEMINI_FREE_DAILY_REQUESTS if auth in ("oauth-personal", "") else 0)
     p["plan"] = {"oauth-personal": "free (Google account)", "gemini-api-key": "API key",
                  "vertex-ai": "Vertex AI"}.get(auth, auth or None)
-    if limit:
+    live, live_err = _gemini_live_windows(cfg) if auth in ("oauth-personal", "") else ([], "")
+    if live:
+        p["windows"] = live
+        p["exact"] = True
+    elif limit:
+        if live_err:
+            p["notes"].append(f"live quota unavailable: {live_err}; showing an estimate")
         p["windows"].append(_window("daily", "Daily requests (est.)", 100.0 * requests / limit, reset, 1440, False,
                                     f"estimate: {requests}/{limit} model requests (Gemini CLI free tier)", t))
-        p["notes"].append("Gemini CLI does not store its quota locally; daily % counts model requests "
-                          "against the published free limit (one prompt can make several requests)")
+        p["notes"].append("daily % is an estimate: it counts model requests against the published free "
+                          "limit (one prompt can make several requests); Google's live quota is shown once "
+                          "Gemini CLI is signed in with a Google account")
     _attach_obuntu(p, obuntu_rows)
     return _finish(p)
 

@@ -5,13 +5,16 @@ import Quickshell.Io
 import QtQuick
 import QtQuick.Layouts
 
-// Native Obuntu Live Computer-Control HUD Overlay (transparent & click-through!)
-// Reads strict 0700 $XDG_RUNTIME_DIR/obuntu/computer/hud.json, uses cryptographic 128-bit
-// confirmation nonces, hides itself automatically during screen captures (zero OCR bleed),
-// excludes itself from AT-SPI (`Accessible.ignored: true`), and makes Approve pointer-only!
+// Pilot on-screen HUD (transparent and click-through).
+// Reads the 0700 $XDG_RUNTIME_DIR/obuntu/computer/hud.json, answers approval cards with a 128-bit
+// nonce, hides itself during screen captures, and stays out of AT-SPI (Accessible.ignored) so the
+// pilot can never find or press its own buttons. Approve is pointer-only and arms after 600 ms:
+// no key, no synthetic Enter and no accessibility action can approve a step.
 PanelWindow {
     id: hud
     required property var theme
+    // True when the Pilot panel is open on this monitor: the panel shows the same controls.
+    property bool panelOpen: false
 
     readonly property string runtimeDir: Quickshell.env("XDG_RUNTIME_DIR")
         ? (Quickshell.env("XDG_RUNTIME_DIR") + "/obuntu/computer")
@@ -28,6 +31,8 @@ PanelWindow {
     property string targetLabel: ""
     property var ripplePos: null
     property var confirmObj: null
+    property string pausedReason: ""   // takeover | user | needs_foreground | question
+    property var backendInfo: null     // {id,label,model,privacy}
 
     readonly property bool isVisible: status !== "idle" && (active || status === "done" || status === "aborted")
     readonly property bool targetOnThisScreen: {
@@ -40,11 +45,31 @@ PanelWindow {
         const ty2 = ty1 + hud.targetBox.h;
         return tx2 > 0 && tx1 < hud.width && ty2 > 0 && ty1 < hud.height;
     }
+    // Monochrome by default; colour only says "needs you" (amber) or "stopped" (red).
     readonly property color accentColor: {
-        if (status === "confirm" || status === "paused") return hud.theme.yellow;
-        if (status === "aborted") return hud.theme.red;
-        if (status === "done" || status === "guide") return hud.theme.green;
-        return hud.theme.cyan;
+        if (status === "confirm" || status === "paused") return Theme.c.yellow;
+        if (status === "aborted") return Theme.c.red;
+        return Theme.c.fg;
+    }
+    readonly property bool showPill: hud.isPrimary && !hud.panelOpen
+    readonly property string statusWord: {
+        if (status === "confirm") return "Needs your OK";
+        if (status === "paused") {
+            if (pausedReason === "takeover") return "You have control";
+            if (pausedReason === "needs_foreground") return "Needs the foreground";
+            if (pausedReason === "question") return "Question";
+            return "Paused";
+        }
+        if (status === "guide") return "Guide";
+        if (status === "done") return "Done";
+        if (status === "aborted") return "Stopped";
+        return "Pilot";
+    }
+    readonly property string privacyGlyph: {
+        const p = hud.backendInfo && hud.backendInfo.privacy ? hud.backendInfo.privacy : "";
+        if (p.indexOf("screenshots") === 0) return "󰅟";   // cloud: screenshots leave the computer
+        if (p.indexOf("text") === 0) return "󰅠";          // cloud: text only
+        return p ? "󰍹" : "";                               // on this computer
     }
 
     visible: isVisible
@@ -60,9 +85,9 @@ PanelWindow {
     WlrLayershell.namespace: "obuntu-computer-hud"
     WlrLayershell.keyboardFocus: (confirmObj && isPrimary) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
-    // Click-through everywhere except the compact top pill and optional confirmation dialog (primary screen only)
+    // Click-through everywhere except the pill and the approval card (primary screen only)
     mask: Region {
-        Region { item: hud.isPrimary ? controlPill : null }
+        Region { item: hud.showPill ? controlPill : null }
         Region { item: (hud.confirmObj && hud.isPrimary) ? confirmCard : null }
     }
 
@@ -79,12 +104,12 @@ PanelWindow {
     }
 
     function togglePause() {
-        const pf = hud.runtimeDir + "/pause";
-        if (hud.status === "paused") {
-            Quickshell.execDetached(["rm", "-f", pf]);
-        } else {
-            Quickshell.execDetached(["touch", pf]);
-        }
+        if (hud.status === "paused") Quickshell.execDetached(["obuntu-computer", "pilot", "handback"]);
+        else Quickshell.execDetached(["obuntu-computer", "pilot", "pause"]);
+    }
+
+    function bringForward() {
+        Quickshell.execDetached(["sh", "-c", "hyprctl dispatch togglespecialworkspace pilot >/dev/null; obuntu-computer pilot handback"]);
     }
 
     function emergencyStop() {
@@ -110,10 +135,12 @@ PanelWindow {
                 hud.targetBox = s.target || null;
                 hud.targetLabel = s.target_label || "";
                 hud.ripplePos = s.ripple || null;
+                hud.pausedReason = s.paused_reason || "";
+                hud.backendInfo = s.backend || null;
+                const wasOpen = !!hud.confirmObj;
                 hud.confirmObj = s.confirm || null;
-                if (hud.confirmObj && hud.isPrimary) {
-                    confirmKeyCatcher.forceActiveFocus();
-                }
+                if (hud.confirmObj && !wasOpen) approveArm.restart();
+                if (hud.confirmObj && hud.isPrimary) confirmKeyCatcher.forceActiveFocus();
             } catch (e) {}
         }
         onLoadFailed: {
@@ -124,7 +151,16 @@ PanelWindow {
         }
     }
 
-    // Fail-closed: Escape aborts; Return intentionally does NOTHING (Approve is pointer-only!)
+    // Approve only becomes clickable 600 ms after the card appears (no reflex approvals)
+    property bool approveArmed: false
+    Timer {
+        id: approveArm
+        interval: 600
+        onTriggered: hud.approveArmed = true
+        onRunningChanged: if (running) hud.approveArmed = false
+    }
+
+    // Fail-closed keys: Escape stops the task; Enter does nothing (Approve is pointer-only)
     Item {
         id: confirmKeyCatcher
         focus: !!hud.confirmObj && hud.isPrimary
@@ -136,16 +172,16 @@ PanelWindow {
         opacity: hud.capturing ? 0.0 : 1.0
         Accessible.ignored: true
 
-        // 1. Crisp static edge border (static to avoid GPU churn & dHash noise during captures)
+        // 1. Thin static edge (static to avoid GPU churn and dHash noise during captures)
         Rectangle {
             anchors.fill: parent
             color: "transparent"
             border.color: hud.accentColor
-            border.width: 3
-            opacity: 0.72
+            border.width: 2
+            opacity: hud.status === "active" || hud.status === "guide" ? 0.35 : 0.7
         }
 
-        // 2. Animated Target Highlight Box + Viewport-Clamped Callout Label (click-through)
+        // 2. Target outline + label, clamped to this monitor
         Item {
             id: targetHighlight
             visible: hud.targetOnThisScreen
@@ -161,10 +197,10 @@ PanelWindow {
 
             Rectangle {
                 anchors.fill: parent
-                radius: 4
-                color: Qt.rgba(hud.accentColor.r, hud.accentColor.g, hud.accentColor.b, 0.14)
+                radius: Theme.radiusSm
+                color: Theme.alpha(hud.accentColor, 0.08)
                 border.color: hud.accentColor
-                border.width: 2
+                border.width: 1
             }
 
             TextMetrics {
@@ -176,49 +212,47 @@ PanelWindow {
             Rectangle {
                 id: targetBadge
                 visible: hud.targetLabel.length > 0
-                radius: 2
-                color: hud.theme.bg
-                border.color: hud.accentColor
+                radius: 9
+                color: Theme.c.bg
+                border.color: Theme.c.border
                 border.width: 1
-                width: Math.min(Math.max(120, hud.width - 16), Math.ceil(tgtMetrics.width) + 14)
-                height: 20
-                // Clamp horizontally & vertically inside this monitor's viewport (flip below box if near top edge)
+                width: Math.min(Math.max(80, hud.width - 16), Math.ceil(tgtMetrics.width) + 18)
+                height: 18
                 x: Math.max(8 - targetHighlight.x, Math.min(0, hud.width - targetHighlight.x - width - 8))
                 y: Math.max(4, Math.min(hud.height - height - 4, targetHighlight.y < 30 ? (targetHighlight.y + targetHighlight.height + 4) : (targetHighlight.y - height - 4))) - targetHighlight.y
 
                 Text {
                     id: tgtTxt
                     anchors.centerIn: parent
-                    width: parent.width - 10
+                    width: parent.width - 12
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
                     text: hud.targetLabel
-                    color: hud.accentColor
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
-                    font.bold: true
+                    color: Theme.c.fg
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textSm
                 }
             }
         }
 
-        // 3. Click Ripple Ring (click-through)
+        // 3. Click ripple
         Rectangle {
             visible: !!hud.ripplePos
-            x: hud.ripplePos ? (hud.ripplePos.x - (hud.screen ? hud.screen.x : 0) - 16) : -100
-            y: hud.ripplePos ? (hud.ripplePos.y - (hud.screen ? hud.screen.y : 0) - 16) : -100
-            width: 32
-            height: 32
-            radius: 16
+            x: hud.ripplePos ? (hud.ripplePos.x - (hud.screen ? hud.screen.x : 0) - 14) : -100
+            y: hud.ripplePos ? (hud.ripplePos.y - (hud.screen ? hud.screen.y : 0) - 14) : -100
+            width: 28
+            height: 28
+            radius: 14
             color: "transparent"
             border.color: hud.accentColor
-            border.width: 2
+            border.width: 1
             opacity: 0.9
         }
 
-        // 4. Compact Interactive Control Pill (auto-parks to bottom if target overlaps top-center!)
+        // 4. Status pill (parks at the bottom when the target sits under it)
         Rectangle {
             id: controlPill
-            visible: hud.isPrimary
+            visible: hud.showPill
             readonly property bool parkedBottom: {
                 if (!hud.targetOnThisScreen || hud.confirmObj) return false;
                 const sx = hud.screen ? hud.screen.x : 0;
@@ -234,174 +268,176 @@ PanelWindow {
             anchors.horizontalCenter: parent.horizontalCenter
             y: parkedBottom ? Math.max(32, parent.height - height - 52) : 32
             Behavior on y { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-            radius: 3
-            color: hud.theme.bg
-            border.color: hud.accentColor
+            radius: height / 2
+            color: Theme.c.bg
+            border.color: Theme.c.border
             border.width: 1
-            implicitWidth: Math.min(parent.width - 40, pillRow.implicitWidth + 24)
-            implicitHeight: 32
+            implicitWidth: Math.min(parent.width - 40, pillRow.implicitWidth + 20)
+            implicitHeight: 36
 
             RowLayout {
                 id: pillRow
                 anchors.centerIn: parent
                 spacing: 10
 
-                Text {
-                    text: hud.status === "guide" ? "◈ GUIDE" : (hud.status === "confirm" ? "⚠ CONFIRM" : "✦ PILOT")
-                    color: hud.accentColor
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
-                    font.bold: true
+                Rectangle {
+                    width: 7; height: 7; radius: 3.5
+                    color: hud.status === "active" || hud.status === "guide" ? Theme.c.fg : hud.accentColor
+                    Layout.alignment: Qt.AlignVCenter
                 }
-
                 Text {
-                    visible: hud.modelName.length > 0
-                    text: hud.modelName
-                    color: hud.theme.muted
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 10
+                    text: hud.statusWord
+                    color: Theme.c.fg
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textSm + 1
+                    font.weight: Font.DemiBold
                 }
-
                 Text {
-                    text: (hud.stepNum > 0 && hud.maxSteps > 0 ? ("[" + hud.stepNum + "/" + hud.maxSteps + "] ") : "") + (hud.caption || "Working...")
-                    color: hud.theme.fg
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
+                    visible: hud.privacyGlyph !== ""
+                    text: hud.privacyGlyph
+                    color: Theme.c.muted
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.text
+                }
+                Text {
+                    text: hud.caption || "Working"
+                    color: Theme.c.fg
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textSm + 1
                     elide: Text.ElideRight
-                    Layout.maximumWidth: 420
+                    Layout.maximumWidth: 380
                 }
-
                 Text {
-                    visible: hud.active
-                    text: hud.status === "paused" ? "[Resume]" : "[Pause]"
-                    color: hud.theme.yellow
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
-                    font.bold: true
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: hud.togglePause()
-                    }
+                    visible: hud.stepNum > 0 && hud.maxSteps > 0
+                    text: "step " + hud.stepNum + " of " + hud.maxSteps
+                    color: Theme.c.muted
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textSm
                 }
-
-                Text {
+                ObButton {
+                    visible: hud.active && hud.pausedReason === "needs_foreground"
+                    implicitHeight: 26
+                    kind: "primary"
+                    text: "Bring forward"
+                    onClicked: hud.bringForward()
+                }
+                ObButton {
+                    visible: hud.active && hud.status !== "confirm" && hud.pausedReason !== "needs_foreground" && hud.pausedReason !== "question"
+                    implicitHeight: 26
+                    kind: "secondary"
+                    text: hud.status === "paused" ? "Hand back" : "Pause"
+                    onClicked: hud.togglePause()
+                }
+                ObButton {
                     visible: hud.active
-                    text: "[Stop · Esc×2]"
-                    color: hud.theme.red
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
-                    font.bold: true
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: hud.emergencyStop()
-                    }
+                    implicitHeight: 26
+                    kind: "ghost"
+                    text: "Stop"
+                    description: "Stops the task. Esc Esc works anywhere."
+                    onClicked: hud.emergencyStop()
                 }
             }
         }
 
-        // 5. Sensitive-Action Confirmation Gate Card (primary screen only; pointer-only Approve; Esc=Abort!)
+        // 5. Approval card (primary screen only). Approve: pointer only, armed after 600 ms.
         Rectangle {
             id: confirmCard
             visible: !!hud.confirmObj && hud.isPrimary
             anchors.horizontalCenter: parent.horizontalCenter
-            anchors.top: controlPill.bottom
-            anchors.topMargin: 12
-            width: visible ? 480 : 0
-            height: visible ? (confirmCol.implicitHeight + 24) : 0
-            radius: 3
-            color: hud.theme.bg
-            border.color: hud.theme.yellow
-            border.width: 2
-            Keys.onEscapePressed: hud.sendDecision("abort")     // also while Deny / Take Over has focus
+            y: controlPill.visible ? controlPill.y + controlPill.height + 12 : 32
+            width: visible ? 460 : 0
+            height: visible ? (confirmCol.implicitHeight + 2 * Theme.pad) : 0
+            radius: Theme.radiusLg
+            color: Theme.c.bg
+            border.color: Theme.c.yellow
+            border.width: 1
+            Keys.onEscapePressed: hud.sendDecision("abort")     // also while Skip / Stop has focus
 
             ColumnLayout {
                 id: confirmCol
                 anchors.fill: parent
-                anchors.margins: 12
-                spacing: 8
+                anchors.margins: Theme.pad
+                spacing: 10
 
-                Text {
-                    text: "⚠ SENSITIVE ACTION CONFIRMATION"
-                    color: hud.theme.yellow
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 12
-                    font.bold: true
+                RowLayout {
+                    spacing: 8
+                    Rectangle { width: 7; height: 7; radius: 3.5; color: Theme.c.yellow; Layout.alignment: Qt.AlignVCenter }
+                    Text {
+                        text: "Approve this step?"
+                        color: Theme.c.fg
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textLg
+                        font.weight: Font.DemiBold
+                    }
                 }
-
                 Text {
                     Layout.fillWidth: true
-                    text: hud.confirmObj ? ("Reason: " + (hud.confirmObj.reason || "")) : ""
-                    color: hud.theme.fg
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
+                    text: hud.confirmObj ? (hud.confirmObj.summary || "") : ""
+                    color: Theme.c.fg
+                    font.family: Theme.font
+                    font.pixelSize: Theme.text
                     wrapMode: Text.Wrap
                 }
-
                 Text {
                     Layout.fillWidth: true
-                    text: hud.confirmObj ? ("Action: " + (hud.confirmObj.summary || "")) : ""
-                    color: hud.theme.muted
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
+                    text: hud.confirmObj ? ("Why Pilot is asking: " + (hud.confirmObj.reason || "")) : ""
+                    color: Theme.c.muted
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textSm + 1
                     wrapMode: Text.Wrap
                 }
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 14
+                    Layout.topMargin: 4
+                    spacing: 8
 
-                    Text {
-                        text: "[Click to Approve Once]"
-                        color: hud.theme.green
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 11
-                        font.bold: true
+                    // Pointer-only on purpose: not focusable, no key handler, no accessible action.
+                    Rectangle {
+                        id: approveBtn
+                        implicitHeight: 32
+                        implicitWidth: approveTxt.implicitWidth + 28
+                        radius: height / 2
+                        opacity: hud.approveArmed ? 1 : 0.45
+                        color: approveMa.containsMouse && hud.approveArmed ? Qt.lighter(Theme.c.accent, 1.12) : Theme.c.accent
+                        Accessible.ignored: true
+                        Text {
+                            id: approveTxt
+                            anchors.centerIn: parent
+                            text: "Approve"
+                            color: "#ffffff"
+                            font.family: Theme.font
+                            font.pixelSize: Theme.textSm + 1
+                            font.weight: Font.DemiBold
+                        }
                         MouseArea {
+                            id: approveMa
                             anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: hud.sendDecision("approve")
+                            hoverEnabled: true
+                            cursorShape: hud.approveArmed ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: if (hud.approveArmed) hud.sendDecision("approve")
                         }
                     }
-
-                    // Keyboard: Tab reaches Deny and Take Over (Enter/Space press them).
-                    // Approve deliberately stays pointer-only, so neither the pilot's
-                    // synthetic keys nor a stray Enter can approve a sensitive action.
-                    Text {
-                        id: denyBtn
-                        activeFocusOnTab: true
-                        Keys.onPressed: ev => { if (Theme.isActivate(ev)) { hud.sendDecision("deny"); ev.accepted = true; } }
-                        FocusRing {}
-                        text: "[Deny]"
-                        color: hud.theme.yellow
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 11
-                        font.bold: true
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: hud.sendDecision("deny")
-                        }
+                    ObButton {
+                        kind: "secondary"
+                        text: "Skip this step"
+                        description: "Pilot is told you said no and tries another way"
+                        onClicked: hud.sendDecision("deny")
                     }
-
                     Item { Layout.fillWidth: true }
-
-                    Text {
-                        activeFocusOnTab: true
-                        Keys.onPressed: ev => { if (Theme.isActivate(ev)) { hud.sendDecision("abort"); ev.accepted = true; } }
-                        FocusRing {}
-                        text: "[Take Over · Esc]"
-                        color: hud.theme.red
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 11
-                        font.bold: true
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: hud.sendDecision("abort")
-                        }
+                    ObButton {
+                        kind: "ghost"
+                        text: "Stop task"
+                        description: "Esc also stops the task"
+                        onClicked: hud.sendDecision("abort")
                     }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "Approve with the mouse. Tab reaches Skip and Stop; Esc stops."
+                    color: Theme.c.muted
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textXs + 1
                 }
             }
         }

@@ -751,7 +751,14 @@ def run_computer_task(
     on_event: Callable[[dict[str, Any]], None] | None = None,
     llm_override: Callable[[list[dict[str, str]], str, list[str] | None], tuple[str, str]] | None = None,
     observe_override: Callable[..., ScreenState] | None = None,
+    backend: str | None = None,
+    background: bool = False,
+    task_id: str | None = None,
 ) -> dict[str, Any]:
+    """backend: None/"auto" (native Pilot backend when the computer route has one, else the
+    semantic loop below), "legacy", or a computer.providers backend id (anthropic-cu, openai-cu,
+    gemini-cu, claude-sub, codex-sub, local-vlm, text). background: text-only planner on a hidden
+    workspace (see computer.pilot_loop)."""
     full_pol = ap.load_full_policy()
     ai_cfg = full_pol["ai"]
     comp_pol = full_pol["computer"]
@@ -765,11 +772,12 @@ def run_computer_task(
 
     clear_control_flags()
     hud = HudController(model_label=model or provider or "auto", mode="guide" if guide_only else "active")
-    monitor = HumanOverrideMonitor(enable_mouse_takeover=mouse_takeover)
+    # Take over = pause (hand back resumes with a fresh look); Esc Esc / Stop still abort.
+    monitor = HumanOverrideMonitor(enable_mouse_takeover=mouse_takeover, pause_on_takeover=llm_override is None)
     actuator = WaylandActuator(monitor=monitor, dry_run=(dry_run or guide_only))
 
     # Zero-LLM fast path for obvious 1-shot commands & read-only point mode (never bypasses safety policy!)
-    if llm_override is None:
+    if llm_override is None and not background:
         aw0 = hypr_request("activewindow", as_json=True) or {}
         aw0_dict = aw0 if isinstance(aw0, dict) else {}
         active_cls0 = str(aw0_dict.get("class", ""))
@@ -1043,9 +1051,51 @@ def run_computer_task(
                     if hud.active:
                         hud.clear()
 
+    # Native Pilot backends (computer.providers): Claude / OpenAI / Gemini computer use, plans,
+    # local vision models, text-only planner. Explicit --backend, or auto when the route has one.
+    if llm_override is None and not guide_only and backend != "legacy":
+        from .pilot_loop import resolve_backend, run_native_task
+        from .providers import ProviderUnavailable as _PU
+        native_be = None
+        native_note = ""
+        try:
+            native_be, native_note = resolve_backend("text" if (background and backend in (None, "", "auto")) else backend,
+                                                     provider, model, full_pol)
+        except _PU as e:
+            actuator.close()
+            return {"ok": False, "status": "offline", "summary": str(e), "steps": 0, "backend": backend or "auto", "history": []}
+        if native_be is not None:
+            try:
+                with SessionA11yScope():
+                    monitor.start()
+                    try:
+                        return run_native_task(
+                            goal, native_be, native_note, hud=hud, monitor=monitor, actuator=actuator,
+                            policy=full_pol, steps_limit=steps_limit, confirm_enabled=bool(confirm_enabled),
+                            dry_run=dry_run, background=background, on_event=on_event,
+                            observe_override=observe_override, task_id=task_id,
+                        )
+                    finally:
+                        monitor.stop()
+            finally:
+                actuator.close()
+                clear_control_flags()
+
     def emit(ev: dict[str, Any]) -> None:
         if on_event:
             on_event(ev)
+
+    task_rec = None
+    if llm_override is None:
+        try:
+            from .pilot_loop import TaskRecorder
+            task_rec = TaskRecorder(goal, backend={"id": "semantic", "label": "Obuntu planner", "model": model or provider or "auto",
+                                                   "privacy": "on this computer" if str(ai_cfg.get("mode", "local")) == "local" else "text to AI route",
+                                                   "native": False},
+                                    mode="guide" if guide_only else "foreground", max_steps=steps_limit, task_id=task_id)
+            hud.extra = {"task_id": task_rec.id, "backend": task_rec.row["backend"], "mode": task_rec.row["mode"], "paused_reason": ""}
+        except Exception:
+            task_rec = None
 
     history: list[str] = []
     recorded_steps: list[dict[str, Any]] = []
@@ -1074,9 +1124,27 @@ def run_computer_task(
                     hud.flash_and_clear("aborted", final_summary, hold_s=1.8)
                     break
 
-                while monitor.is_paused() and not monitor.aborted:
-                    hud.update(status="paused", caption="Paused — click Resume or Stop", step=step, max_steps=steps_limit)
-                    time.sleep(0.2)
+                if monitor.is_paused() and not monitor.aborted:
+                    p_reason = monitor.pause_reason()
+                    p_t0 = time.monotonic()
+                    hud.extra["paused_reason"] = p_reason
+                    if task_rec:
+                        task_rec.update(status="paused")
+                    while monitor.is_paused() and not monitor.aborted:
+                        hud.update(status="paused",
+                                   caption=("Paused: you took over. Hand back when you're done" if p_reason == "takeover"
+                                            else "Paused. Resume when ready"),
+                                   step=step, max_steps=steps_limit)
+                        if time.monotonic() - p_t0 > 15 * 60:
+                            monitor.trigger_abort("Paused for more than 15 minutes")
+                            break
+                        time.sleep(0.2)
+                    hud.extra["paused_reason"] = ""
+                    if task_rec:
+                        task_rec.update(status="running")
+                    if p_reason == "takeover" and not monitor.aborted:
+                        history.append(f"Step {step}: the user took over for {int(time.monotonic() - p_t0)}s and handed back; "
+                                       "the screen may have changed.")
                 if monitor.aborted:
                     final_status = "aborted"
                     final_summary = f"Stopped: {monitor.reason}"
@@ -1609,6 +1677,9 @@ def run_computer_task(
                         chg_tag = " (screen unchanged)"
                     hist_detail = detail[:550] if act_name == "extract_text" else detail[:220]
                     history.append(f"Step {step}: {act_name}({action['target'] or action['text'][:30]}) -> {status_tag}: {hist_detail}{chg_tag}")
+                    if task_rec:
+                        task_rec.step(say or act_name, act_name, ok=ok, detail=detail[:200],
+                                      target=str(action.get("target") or "")[:60], approval="approved" if confirmed else "")
 
                     if no_change_streak >= 3 and step < steps_limit:
                         final_status = "needs_user"
@@ -1627,6 +1698,10 @@ def run_computer_task(
                 hud.flash_and_clear("done", f"Stopped after {steps_limit} steps", hold_s=1.5)
             elif hud.active:
                 hud.clear()
+
+    if task_rec:
+        task_rec.finish(final_status, final_summary)
+        hud.extra = {}
 
     macro_saved_msg = ""
     if final_status == "done" and recorded_steps and not dry_run and llm_override is None:

@@ -270,6 +270,12 @@ ShellRoot {
         theme: root.theme
     }
 
+    // Pilot panel: tasks, live steps, take over / hand back (Super+Alt+P)
+    PilotPanel {
+        id: pilotPanel
+        theme: root.theme
+    }
+
     // Transparent Click-Through Computer Control HUD on every monitor (0 CPU when idle)
     Variants {
         model: Quickshell.screens
@@ -277,6 +283,7 @@ ShellRoot {
             required property var modelData
             screen: modelData
             theme: root.theme
+            panelOpen: pilotPanel.open && !!pilotPanel.screen && pilotPanel.screen.name === modelData.name
         }
     }
 }
