@@ -12,7 +12,7 @@ import QtQuick.Layouts
 // Battery & power, System, Tailscale, Share (Taildrop), Voice typing, plus a
 // task runner that shows live progress for installs and sign-ins. Native Pipewire / BlueZ / UPower bindings and nmcli,
 // so nothing opens a terminal. Click outside or press Esc to close.
-//   qs ipc call panel open audio|network|bluetooth|power|system|tailscale|share|voice
+//   qs ipc call panel open audio|network|bluetooth|power|perf|security|session|calendar|tailscale|share|voice
 Scope {
     id: qp
     required property var theme
@@ -21,10 +21,15 @@ Scope {
 
     property string section: ""
     property var targetScreen: null
+    property real anchorX: -1          // screen x of the bar icon that opened us; -1 = right edge
 
-    function toggle(name, scr) {
+    // Old names still work: "system" is now Security, "mem"/"cpu" are Performance
+    function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : n; }
+    function toggle(name, scr, x) {
+        name = norm(name);
         if (section === name && targetScreen === scr) { close(); return; }
         targetScreen = scr || Quickshell.screens[0];
+        anchorX = (x === undefined || x === null) ? -1 : x;
         section = name;
     }
     function close() { section = ""; }
@@ -32,7 +37,7 @@ Scope {
 
     IpcHandler {
         target: "panel"
-        function open(name: string): void { qp.targetScreen = qp.targetScreen || Quickshell.screens[0]; qp.section = name; }
+        function open(name: string): void { qp.targetScreen = qp.targetScreen || Quickshell.screens[0]; qp.anchorX = -1; qp.section = qp.norm(name); }
         function toggle(name: string): void { qp.toggle(name, Quickshell.screens[0]); }
         function close(): void { qp.close(); }
         // Show a shell command's progress in the panel: qs ipc call panel run "<title>" "<command>"
@@ -45,6 +50,8 @@ Scope {
         netStatus = "";
         if (section === "network") { radioProc.running = true; savedProc.running = true; wifiProc.running = true; }
         if (section === "power") brightProc.running = true;
+        if (section === "perf") { perfConfirm = ""; perfProc.running = true; }
+        if (section === "calendar") calOffset = 0;
         if (section === "tailscale" || section === "share") tsProc.running = true;
         if (section === "voice") voiceProc.running = true;
         if (section !== "share") qrPath = "";
@@ -55,6 +62,42 @@ Scope {
     }
 
     // ---------- shared building blocks ----------
+    // Big-number stat card with a thin usage bar (Performance panel)
+    component Stat: Rectangle {
+        property string label: ""
+        property real value: 0
+        property string big: ""
+        property string sub: ""
+        property bool warn: false
+        Layout.fillWidth: true
+        implicitHeight: 78
+        radius: 10
+        color: qp.theme.surface
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 10
+            spacing: 2
+            Text { text: parent.parent.label; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10 }
+            Text {
+                text: parent.parent.big !== "" ? parent.parent.big : Math.round(parent.parent.value) + "%"
+                color: parent.parent.warn || parent.parent.value >= 90 ? qp.theme.red : qp.theme.fg
+                font.family: "Inter"; font.pixelSize: 20; font.bold: true
+            }
+            Rectangle {
+                Layout.fillWidth: true; implicitHeight: 3; radius: 2; color: qp.theme.border
+                Rectangle {
+                    width: parent.width * Math.min(1, parent.parent.parent.value / 100); height: 3; radius: 2
+                    color: parent.parent.parent.value >= 90 ? qp.theme.red : parent.parent.parent.value >= 70 ? qp.theme.yellow : qp.theme.accent
+                    Behavior on width { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: parent.parent.sub; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10
+                elide: Text.ElideRight
+            }
+        }
+    }
     component Title: Text {
         color: qp.theme.fg
         font.family: "Inter"
@@ -491,6 +534,37 @@ Scope {
         }
     }
 
+    // ---------- Performance (sampled only while its panel is open) ----------
+    property var perf: ({})
+    property string perfConfirm: ""
+    Process {
+        id: perfProc
+        command: ["python3", "/usr/local/lib/obuntu/perf_snapshot.py"]
+        stdout: StdioCollector {
+            onStreamFinished: { try { qp.perf = JSON.parse(this.text); } catch (e) {} }
+        }
+    }
+    Timer {
+        interval: 2000; repeat: true
+        running: qp.section === "perf"
+        onTriggered: if (!perfProc.running) perfProc.running = true
+    }
+
+    // ---------- Calendar ----------
+    property int calOffset: 0
+    property date calNow: new Date()
+    Timer { interval: 30000; repeat: true; running: qp.section === "calendar"; onTriggered: qp.calNow = new Date() }
+    onCalOffsetChanged: calNow = new Date()
+    function isoWeek(d) {
+        const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+        const day = t.getUTCDay() || 7;
+        t.setUTCDate(t.getUTCDate() + 4 - day);
+        const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+        return Math.ceil(((t - y0) / 86400000 + 1) / 7);
+    }
+    readonly property string hostName: Quickshell.env("HOSTNAME") || hostFile.text().trim() || "obuntu"
+    FileView { id: hostFile; path: "/etc/hostname" }
+
     // ---------- windows ----------
     // Transparent click-catcher: clicking anywhere else closes the panel
     PanelWindow {
@@ -509,9 +583,15 @@ Scope {
         visible: qp.section !== ""
         screen: qp.targetScreen
         color: "transparent"
-        anchors { top: true; right: true }
-        margins { top: 6; right: 8 }
-        implicitWidth: 340
+        readonly property int sw: qp.targetScreen ? qp.targetScreen.width : 1920
+        anchors { top: true; left: true }
+        // Drop down under the icon that was clicked, kept on screen
+        margins {
+            top: 6
+            left: qp.anchorX < 0 ? win.sw - win.implicitWidth - 8
+                : Math.max(8, Math.min(win.sw - win.implicitWidth - 8, Math.round(qp.anchorX - win.implicitWidth / 2)))
+        }
+        implicitWidth: qp.section === "session" ? 440 : qp.section === "calendar" ? 300 : qp.section === "perf" ? 380 : 340
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
@@ -525,6 +605,13 @@ Scope {
             border.width: 1
             focus: true
             Keys.onEscapePressed: qp.close()
+            Keys.onPressed: ev => {
+                if (qp.section !== "session") return;
+                const m = { [Qt.Key_L]: ["lock", "pidof hyprlock || hyprlock"], [Qt.Key_S]: ["suspend", "systemctl suspend"],
+                            [Qt.Key_E]: ["logout", "hyprctl dispatch exit"], [Qt.Key_R]: ["reboot", "systemctl reboot"],
+                            [Qt.Key_P]: ["poweroff", "systemctl poweroff"] }[ev.key];
+                if (m) { qp.sysAction(m[0], m[1]); ev.accepted = true; }
+            }
 
             ColumnLayout {
                 id: body
@@ -1075,70 +1162,339 @@ Scope {
                     }
                 }
 
-                // ===== System =====
+                // ===== Performance (CPU / memory / GPU / top apps) =====
                 ColumnLayout {
-                    visible: qp.section === "system"
+                    visible: qp.section === "perf"
                     Layout.fillWidth: true
-                    spacing: 4
-                    readonly property var failing: (qp.diagState && qp.diagState.checks) ? qp.diagState.checks.filter(c => !c.pass) : []
-                    readonly property var mem: (qp.monState && qp.monState.memory) ? qp.monState.memory : null
-                    Title { text: "System" }
+                    spacing: 8
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Title { text: "Performance" }
+                        Text {
+                            text: qp.perf.uptime_s ? "up " + qp.fmtTime(qp.perf.uptime_s) : ""
+                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Stat {
+                            label: "CPU"; value: qp.perf.cpu || 0
+                            sub: (qp.perf.temp_c ? qp.perf.temp_c + "°C · " : "") + (qp.perf.cpus || "?") + " threads"
+                            warn: (qp.perf.temp_c || 0) >= 90
+                        }
+                        Stat {
+                            readonly property var m: qp.perf.mem || {}
+                            label: "Memory"; value: m.pct || 0
+                            sub: m.total_mb ? ((m.used_mb / 1024).toFixed(1) + " of " + Math.round(m.total_mb / 1024) + " GB") : ""
+                        }
+                        Stat {
+                            readonly property var g: qp.perf.gpu
+                            visible: !!g
+                            label: "GPU"
+                            value: g && !g.asleep ? (g.util || 0) : 0
+                            big: g && g.asleep ? "Off" : ""
+                            sub: !g ? "" : g.asleep ? "asleep"
+                                : ((g.temp_c ? g.temp_c + "°C · " : "") + (g.mem_total_mb ? (g.mem_used_mb / 1024).toFixed(1) + " GB" : ""))
+                        }
+                    }
+                    Label { text: "Apps using the most"; visible: (qp.perf.apps || []).length > 0 }
+                    ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 0
+                    Repeater {
+                        model: qp.perf.apps || []
+                        delegate: Item {
+                            required property var modelData
+                            readonly property bool confirming: qp.perfConfirm === modelData.name
+                            Layout.fillWidth: true
+                            implicitHeight: 30
+                            Rectangle {
+                                anchors.fill: parent; radius: 8
+                                color: rowMa.containsMouse ? qp.theme.surface : "transparent"
+                            }
+                            MouseArea { id: rowMa; anchors.fill: parent; hoverEnabled: true }
+                            RowLayout {
+                                anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 6
+                                spacing: 10
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.name + (modelData.count > 1 ? "  ×" + modelData.count : "")
+                                    color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 12
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    text: modelData.cpu.toFixed(modelData.cpu < 10 ? 1 : 0) + "%"
+                                    Layout.preferredWidth: 40; horizontalAlignment: Text.AlignRight
+                                    color: modelData.cpu >= 25 ? qp.theme.yellow : qp.theme.muted
+                                    font.family: "JetBrains Mono"; font.pixelSize: 11
+                                }
+                                Text {
+                                    text: modelData.rss_mb >= 1024 ? (modelData.rss_mb / 1024).toFixed(1) + " GB" : modelData.rss_mb + " MB"
+                                    Layout.preferredWidth: 56; horizontalAlignment: Text.AlignRight
+                                    color: qp.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 11
+                                }
+                                // End app: own processes only, click twice
+                                Rectangle {
+                                    Layout.preferredWidth: confirming ? 64 : 26
+                                    Layout.preferredHeight: 22
+                                    radius: 11
+                                    visible: modelData.mine && (rowMa.containsMouse || endMa.containsMouse || confirming)
+                                    color: confirming ? qp.theme.red : (endMa.containsMouse ? qp.theme.border : "transparent")
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: confirming ? "End app" : "󰅖"
+                                        color: confirming ? "#ffffff" : qp.theme.muted
+                                        font.family: confirming ? "Inter" : "JetBrains Mono"; font.pixelSize: 11
+                                        font.bold: confirming
+                                    }
+                                    MouseArea {
+                                        id: endMa
+                                        anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (!confirming) { qp.perfConfirm = modelData.name; return; }
+                                            Quickshell.execDetached(["kill", "-TERM"].concat(modelData.pids.map(p => String(p))));
+                                            qp.perfConfirm = "";
+                                            perfProc.running = true;
+                                        }
+                                    }
+                                }
+                                Item { Layout.preferredWidth: 26; visible: !(modelData.mine && (rowMa.containsMouse || endMa.containsMouse || confirming)) }
+                            }
+                        }
+                    }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: (qp.perf.disk || null) !== null
+                        text: qp.perf.disk ? ("Disk " + qp.perf.disk.pct + "% full · " + qp.perf.disk.free_gb + " GB free"
+                            + ((qp.perf.mem && qp.perf.mem.swap_used_mb > 0) ? " · swap " + (qp.perf.mem.swap_used_mb / 1024).toFixed(1) + " GB" : "")) : ""
+                        color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        ObButton {
+                            icon: "󰃢"; text: "Free memory"
+                            onClicked: qp.runTask("Freeing memory", ["pkexec", "/bin/sh", "-c", "sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory; free -h"],
+                                                 { doneHint: "Cached files were released. Apps' own memory is unchanged: end an app above to free that." })
+                        }
+                        Item { Layout.fillWidth: true }
+                        ObButton {
+                            kind: "ghost"; icon: "󰄪"; text: "System monitor"
+                            onClicked: { qp.close(); qp.run("xdg-terminal-exec btop 2>/dev/null || ghostty -e btop || foot btop"); }
+                        }
+                    }
+                }
 
-                    Label {
-                        text: parent.mem
-                            ? ("Memory " + (parent.mem.used_mb / 1024).toFixed(1) + " of " + (parent.mem.total_mb / 1024).toFixed(0) + " GB in use")
-                            : ""
-                        visible: text !== ""
+                // ===== Security =====
+                ColumnLayout {
+                    visible: qp.section === "security"
+                    Layout.fillWidth: true
+                    spacing: 6
+                    readonly property var failing: (qp.diagState && qp.diagState.checks) ? qp.diagState.checks.filter(c => !c.pass) : []
+                    readonly property int score: (qp.diagState && qp.diagState.score_pct !== undefined) ? qp.diagState.score_pct : -1
+                    Title { text: "Security" }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        visible: parent.score >= 0
+                        Text {
+                            text: parent.parent.score + "%"
+                            color: parent.parent.score >= 90 ? qp.theme.green : parent.parent.score >= 75 ? qp.theme.yellow : qp.theme.red
+                            font.family: "Inter"; font.pixelSize: 26; font.bold: true
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text {
+                                text: (qp.diagState.passed || 0) + " of " + (qp.diagState.total || 0) + " checks passing"
+                                color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 12
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: (qp.diagState.pending_security || 0) > 0
+                                    ? qp.diagState.pending_security + " security update" + (qp.diagState.pending_security > 1 ? "s" : "") + " waiting"
+                                    : ((qp.diagState.pending_total || 0) > 0 ? qp.diagState.pending_total + " updates available" : "Up to date")
+                                    + (qp.diagState.reboot_required ? " · restart needed" : "")
+                                color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
+                                elide: Text.ElideRight
+                            }
+                        }
                     }
-                    Label {
-                        visible: !!(qp.diagState && qp.diagState.score_pct !== undefined)
-                        text: "Security checks: " + (qp.diagState.passed || 0) + " of " + (qp.diagState.total || 0) + " passing"
-                            + (((qp.diagState.pending_security || 0) > 0) ? " · " + qp.diagState.pending_security + " security updates waiting" : "")
-                    }
+                    Label { visible: parent.failing.length > 0; text: "Needs attention" }
                     Repeater {
                         model: parent.failing
-                        delegate: Btn {
+                        delegate: ObRow {
                             required property var modelData
                             icon: "󰀦"
                             tint: qp.theme.yellow
                             label: modelData.name
-                            detail: modelData.id
+                            sublabel: modelData.detail || modelData.id
                             onClicked: { qp.close(); qp.run("obuntu-security"); }
                         }
                     }
-                    Btn {
-                        visible: (qp.diagState.pending_security || 0) > 0
-                        icon: "󰚰"; label: "Install updates now"; tint: qp.theme.accent
-                        onClicked: { qp.close(); qp.run("obuntu-update"); }
-                    }
-                    Sep {}
-                    Btn { icon: "󰖂"; label: "Tailscale"; detail: qp.tsBackend === "Running" ? "on" : ""; onClicked: qp.section = "tailscale" }
-                    Btn { icon: "󰕒"; label: "Share files"; onClicked: qp.section = "share" }
-                    Btn { icon: "󰍬"; label: "Voice typing"; onClicked: qp.section = "voice" }
-                    Btn { icon: "✦"; label: "AI Hub"; detail: "Super+Ctrl+X"; onClicked: { qp.close(); Quickshell.execDetached(["obuntu-ai", "panel"]); } }
-                    Btn { icon: "󰒓"; label: "Settings & apps"; onClicked: { qp.close(); qp.run("obuntu-menu"); } }
-                    Sep {}
-                    Btn { icon: "󰌾"; label: "Lock"; onClicked: qp.sysAction("lock", "obuntu-computer stop 2>/dev/null || true; pidof hyprlock || hyprlock") }
-                    Btn { icon: "󰒲"; label: "Suspend"; onClicked: qp.sysAction("suspend", "systemctl suspend") }
-                    Btn {
-                        icon: "󰍃"
-                        label: qp.confirmAction === "logout" ? "Click again to log out" : "Log out"
-                        tint: qp.confirmAction === "logout" ? qp.theme.yellow : qp.theme.fg
-                        onClicked: qp.sysAction("logout", "hyprctl dispatch exit")
-                    }
-                    Btn {
-                        icon: "󰜉"
-                        label: qp.confirmAction === "reboot" ? "Click again to restart" : "Restart"
-                        tint: qp.confirmAction === "reboot" ? qp.theme.yellow : qp.theme.fg
-                        onClicked: qp.sysAction("reboot", "systemctl reboot")
-                    }
-                    Btn {
-                        icon: "󰐥"
-                        label: qp.confirmAction === "poweroff" ? "Click again to shut down" : "Shut down"
-                        tint: qp.confirmAction === "poweroff" ? qp.theme.red : qp.theme.fg
-                        onClicked: qp.sysAction("poweroff", "systemctl poweroff")
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 6
+                        spacing: 8
+                        ObButton {
+                            visible: (qp.diagState.pending_total || 0) > 0
+                            kind: (qp.diagState.pending_security || 0) > 0 ? "primary" : "secondary"
+                            icon: "󰚰"; text: "Install updates"
+                            onClicked: qp.runTask("Installing updates", ["bash", "-lc", "OBUNTU_IN_PANEL=1 obuntu-update --now"],
+                                                  { doneHint: "Updates installed." })
+                        }
+                        Item { Layout.fillWidth: true }
+                        ObButton {
+                            kind: "ghost"; icon: "󰒃"; text: "Security centre"
+                            onClicked: { qp.close(); qp.run("obuntu-security"); }
+                        }
                     }
                 }
+
+                // ===== Session (lock / suspend / log out / restart / shut down) =====
+                ColumnLayout {
+                    visible: qp.section === "session"
+                    Layout.fillWidth: true
+                    spacing: 10
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Title { text: qp.userName + "@" + qp.hostName }
+                        Text {
+                            text: "L  S  E  R  P keys"
+                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Repeater {
+                            model: [
+                                { key: "lock", icon: "󰌾", label: "Lock", cmd: "pidof hyprlock || hyprlock" },
+                                { key: "suspend", icon: "󰒲", label: "Suspend", cmd: "systemctl suspend" },
+                                { key: "logout", icon: "󰍃", label: "Log out", cmd: "hyprctl dispatch exit" },
+                                { key: "reboot", icon: "󰜉", label: "Restart", cmd: "systemctl reboot" },
+                                { key: "poweroff", icon: "󰐥", label: "Shut down", cmd: "systemctl poweroff" }
+                            ]
+                            delegate: Rectangle {
+                                required property var modelData
+                                readonly property bool armed: qp.confirmAction === modelData.key
+                                Layout.fillWidth: true
+                                implicitHeight: 84
+                                radius: 12
+                                color: armed ? (modelData.key === "poweroff" ? qp.theme.red : qp.theme.yellow)
+                                     : (tileMa.containsMouse ? qp.theme.border : qp.theme.surface)
+                                Behavior on color { ColorAnimation { duration: 120 } }
+                                Column {
+                                    anchors.centerIn: parent
+                                    spacing: 8
+                                    Text {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        text: modelData.icon
+                                        color: armed ? "#ffffff" : qp.theme.fg
+                                        font.family: "JetBrains Mono"; font.pixelSize: 24
+                                    }
+                                    Text {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        text: armed ? "Click again" : modelData.label
+                                        color: armed ? "#ffffff" : qp.theme.fg
+                                        font.family: "Inter"; font.pixelSize: 11; font.bold: armed
+                                    }
+                                }
+                                MouseArea {
+                                    id: tileMa
+                                    anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: qp.sysAction(modelData.key, modelData.cmd)
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qp.confirmAction !== "" ? "Unsaved work in open apps will be lost." : ""
+                        visible: text !== ""
+                        horizontalAlignment: Text.AlignHCenter
+                        color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
+                    }
+                }
+
+                // ===== Calendar =====
+                ColumnLayout {
+                    visible: qp.section === "calendar"
+                    Layout.fillWidth: true
+                    spacing: 6
+                    readonly property date now: qp.calNow
+                    readonly property date first: new Date(now.getFullYear(), now.getMonth() + qp.calOffset, 1)
+                    Text {
+                        text: Qt.formatDateTime(parent.now, "dddd d MMMM")
+                        color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 16; font.bold: true
+                    }
+                    Text {
+                        text: Qt.formatDateTime(parent.now, "HH:mm") + " · week " + qp.isoWeek(parent.now)
+                        color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 6
+                        Text {
+                            Layout.fillWidth: true
+                            text: Qt.formatDate(parent.parent.first, "MMMM yyyy")
+                            color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 13; font.bold: true
+                        }
+                        Repeater {
+                            model: [{ g: "󰅁", d: -1 }, { g: "󰃭", d: 0 }, { g: "󰅂", d: 1 }]
+                            delegate: Rectangle {
+                                required property var modelData
+                                implicitWidth: 26; implicitHeight: 24; radius: 6
+                                color: navMa.containsMouse ? qp.theme.surface : "transparent"
+                                Text { anchors.centerIn: parent; text: modelData.g; color: qp.theme.fg; font.family: "JetBrains Mono"; font.pixelSize: 13 }
+                                MouseArea {
+                                    id: navMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: qp.calOffset = modelData.d === 0 ? 0 : qp.calOffset + modelData.d
+                                }
+                            }
+                        }
+                    }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: 7
+                        rowSpacing: 2
+                        columnSpacing: 2
+                        Repeater {
+                            model: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+                            delegate: Text {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                text: modelData; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10
+                            }
+                        }
+                        Repeater {
+                            // 6 weeks starting on the Monday on/before the 1st
+                            model: 42
+                            delegate: Rectangle {
+                                required property int index
+                                readonly property date first: parent.parent.first
+                                readonly property int lead: (first.getDay() + 6) % 7
+                                readonly property date day: new Date(first.getFullYear(), first.getMonth(), 1 - lead + index)
+                                readonly property bool inMonth: day.getMonth() === first.getMonth()
+                                readonly property bool today: day.toDateString() === qp.calNow.toDateString()
+                                Layout.fillWidth: true
+                                implicitHeight: 30
+                                radius: 15
+                                color: today ? qp.theme.accent : "transparent"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: parent.day.getDate()
+                                    color: parent.today ? "#ffffff" : (parent.inMonth ? qp.theme.fg : qp.theme.border)
+                                    font.family: "Inter"; font.pixelSize: 12; font.bold: parent.today
+                                }
+                            }
+                        }
+                    }
+                }
+
             }
         }
     }

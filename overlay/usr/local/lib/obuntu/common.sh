@@ -19,6 +19,25 @@ OBUNTU_USER_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/obuntu"
 # Open a Quickshell drop-down panel (audio|network|bluetooth|power|system|
 # tailscale|share|voice). Returns non-zero when the shell isn't running so
 # callers can fall back to their terminal/fuzzel flow.
+# Without a terminal (panel buttons, menus) plain sudo can't ask for the
+# password and fails. Ask graphically instead; sudo's per-session timestamp
+# means one prompt covers every sudo call in the same run.
+if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" && -x /usr/local/lib/obuntu/askpass ]] && command -v zenity >/dev/null 2>&1; then
+  export SUDO_ASKPASS=/usr/local/lib/obuntu/askpass
+  sudo() { command sudo -A "$@"; }
+fi
+
+# Run a command with live progress in the top-bar panel instead of a terminal.
+# Returns non-zero when the shell isn't running so callers can fall back.
+obuntu_panel_run() {
+  [[ -n "${WAYLAND_DISPLAY:-}" ]] || return 1
+  command -v qs >/dev/null 2>&1 || return 1
+  local cfg="/usr/share/obuntu/quickshell/shell.qml"
+  local user_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/obuntu/shell.qml"
+  [[ -f "$user_cfg" ]] && cfg="$user_cfg"
+  qs -p "$cfg" ipc call panel run "$1" "$2" >/dev/null 2>&1
+}
+
 obuntu_panel() {
   [[ -n "${WAYLAND_DISPLAY:-}" ]] || return 1
   command -v qs >/dev/null 2>&1 || return 1

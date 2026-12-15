@@ -16,9 +16,11 @@ PanelWindow {
     property var panel: null
 
     // Open a drop-down panel; fall back to the old command if the panel isn't loaded
-    function openPanel(name, fallback) {
-        if (bar.panel) bar.panel.toggle(name, bar.screen);
-        else bar.runCmd(fallback);
+    // `from` is the clicked bar item, so the panel drops down right under it
+    function openPanel(name, fallback, from) {
+        if (!bar.panel) { bar.runCmd(fallback); return; }
+        const x = from ? from.mapToItem(null, from.width / 2, 0).x : -1;
+        bar.panel.toggle(name, bar.screen, x);
     }
     property var pilotState: ({ active: false, status: "idle", step: 0, max_steps: 0 })
 
@@ -37,6 +39,8 @@ PanelWindow {
     property bool dictateActive: false
     property bool aiLive: false
     property string awakeLabel: ""
+    property string tsState: ""          // "" = not installed, else Running / Stopped / NeedsLogin ...
+    readonly property int cpuPct: Math.round((bar.monState.system && bar.monState.system.cpu_load_pct) || 0)
 
     readonly property string pilotStatus: (bar.pilotState && bar.pilotState.status) ? bar.pilotState.status : "idle"
     readonly property int pilotStep: (bar.pilotState && bar.pilotState.step) ? bar.pilotState.step : 0
@@ -69,7 +73,8 @@ PanelWindow {
             dic=$( (test -f /tmp/obuntu-dictate.pid || test -f /tmp/obuntu-dictate-capture.pid) && echo 1 || echo 0);
             ail=$(test -f /tmp/obuntu-ai-active.json && echo 1 || echo 0);
             awk_lbl=$(cat /tmp/obuntu-awake.active 2>/dev/null | head -n1);
-            printf '%s|%s|%s|%s|%s|%s' \"${vol:-}\" \"${net:-}\" \"${bat:-}\" \"$dic\" \"$ail\" \"${awk_lbl:-}\"
+            ts=; command -v tailscale >/dev/null 2>&1 && { ts=$(timeout 2 tailscale status --json --peers=false 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null); ts=${ts:-Stopped}; };
+            printf '%s|%s|%s|%s|%s|%s|%s' \"${vol:-}\" \"${net:-}\" \"${bat:-}\" \"$dic\" \"$ail\" \"${awk_lbl:-}\" \"${ts:-}\"
         "]
         stdout: SplitParser {
             onRead: data => {
@@ -81,6 +86,7 @@ PanelWindow {
                     bar.dictateActive = parts[3] === "1";
                     bar.aiLive = parts[4] === "1";
                     bar.awakeLabel = parts[5] || "";
+                    bar.tsState = parts[6] || "";
                 }
             }
         }
@@ -289,7 +295,7 @@ PanelWindow {
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
-                onClicked: bar.runCmd("obuntu-quick-actions")
+                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
             }
         }
 
@@ -372,21 +378,23 @@ PanelWindow {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openPanel("system", "obuntu-security")
+                    onClicked: bar.openPanel("security", "obuntu-security", parent)
                 }
             }
 
-            // Subtle RAM telemetry (muted normally, red >= 85%)
+            // CPU + memory (muted normally, red when either is >= 85%) -> Performance panel
             Text {
-                text: "󰍛 " + bar.ramPct + "%"
-                color: bar.ramPct >= 85 ? bar.theme.red : bar.theme.muted
+                readonly property bool hot: bar.ramPct >= 85 || bar.cpuPct >= 85
+                // CPU always; memory only joins in when it's getting full
+                text: "󰻠 " + bar.cpuPct + "%" + (bar.ramPct >= 70 ? "  󰍛 " + bar.ramPct + "%" : "")
+                color: hot ? bar.theme.red : bar.theme.muted
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
-                font.bold: bar.ramPct >= 85
+                font.bold: hot
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openPanel("system", "obuntu-setup mem")
+                    onClicked: bar.openPanel("perf", "obuntu-setup mem", parent)
                 }
             }
 
@@ -400,7 +408,7 @@ PanelWindow {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openPanel("audio", "obuntu-setup audio")
+                    onClicked: bar.openPanel("audio", "obuntu-setup audio", parent)
                     onWheel: w => Quickshell.execDetached(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", w.angleDelta.y > 0 ? "5%+" : "5%-"])
                 }
             }
@@ -414,7 +422,21 @@ PanelWindow {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openPanel("network", "obuntu-setup network")
+                    onClicked: bar.openPanel("network", "obuntu-setup network", parent)
+                }
+            }
+
+            // Tailscale (only once installed; lit while connected)
+            Text {
+                visible: bar.tsState !== ""
+                text: "󰖂"
+                color: bar.tsState === "Running" ? bar.theme.accent : bar.theme.muted
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.openPanel("tailscale", "obuntu-tailscale menu", parent)
                 }
             }
 
@@ -427,7 +449,7 @@ PanelWindow {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openPanel("bluetooth", "obuntu-setup bluetooth")
+                    onClicked: bar.openPanel("bluetooth", "obuntu-setup bluetooth", parent)
                 }
             }
 
@@ -441,7 +463,7 @@ PanelWindow {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openPanel("power", "obuntu-setup power")
+                    onClicked: bar.openPanel("power", "obuntu-setup power", parent)
                 }
             }
 
@@ -456,7 +478,7 @@ PanelWindow {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openPanel("system", "obuntu-menu system")
+                    onClicked: bar.openPanel("session", "obuntu-menu system", parent)
                 }
             }
         }

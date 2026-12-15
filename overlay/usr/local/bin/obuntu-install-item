@@ -73,9 +73,21 @@ install_action() {
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     antigravity)
+      # Google's own installer puts agy in ~/.local/bin of the desktop user, so
+      # never run it as root (pkexec/sudo would install it into /root).
       echo "Installing Google Antigravity CLI (agy)..."
-      echo "Download or install from https://antigravity.google/docs/getting-started"
-      xdg-open https://antigravity.google/docs/getting-started 2>/dev/null || true
+      AGY_USER="${SUDO_USER:-}"
+      [[ -z "$AGY_USER" && -n "${PKEXEC_UID:-}" ]] && AGY_USER="$(id -nu "$PKEXEC_UID")"
+      if [[ $EUID -eq 0 && -n "$AGY_USER" ]]; then
+        runuser -u "$AGY_USER" -- bash -lc 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
+      else
+        curl -fsSL https://antigravity.google/cli/install.sh | bash
+      fi
+      if ! { command -v agy || [[ -x "$HOME/.local/bin/agy" ]] || [[ -n "$AGY_USER" && -x "$(getent passwd "$AGY_USER" | cut -d: -f6)/.local/bin/agy" ]]; } >/dev/null 2>&1; then
+        echo "Antigravity's installer finished but agy wasn't found. See https://antigravity.google/docs/getting-started" >&2
+        exit 1
+      fi
+      echo "Installed. Sign in from the AI Hub: Antigravity > Connect."
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     cursor-cli)
@@ -175,7 +187,10 @@ install_action() {
   esac
 }
 
-if [[ -n "${WAYLAND_DISPLAY:-}" ]] && [[ "${2:-}" != "--inline" ]]; then
+if [[ -n "${WAYLAND_DISPLAY:-}" ]] && [[ "${2:-}" != "--inline" ]] && [[ ! -t 0 ]] \
+   && obuntu_panel_run "Installing ${item}" "obuntu-install-item '${item}' --inline"; then
+  exit 0
+elif [[ -n "${WAYLAND_DISPLAY:-}" ]] && [[ "${2:-}" != "--inline" ]] && [[ ! -t 0 ]]; then
   obuntu_term_run "Install ${item}" bash -lc "obuntu-install-item '${item}' --inline; echo; read -rp 'Press Enter...'"
 else
   install_action

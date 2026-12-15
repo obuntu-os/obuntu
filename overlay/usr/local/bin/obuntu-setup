@@ -91,7 +91,7 @@ case "$mod" in
     obuntu_term_run "GPU Diagnostics" bash -lc "obuntu-hardware gpu; read -rp 'Press Enter...'"
     ;;
   mem)
-    obuntu_panel system && exit 0
+    obuntu_panel perf && exit 0
     obuntu_term_run "Memory & ZRAM Footprint" bash -lc "obuntu-mem status; echo; read -rp 'Trim page cache now? [y/N]: ' yn; [[ \"\$yn\" =~ ^[Yy]$ ]] && obuntu-mem trim; read -rp 'Press Enter...'"
     ;;
   keyboard)

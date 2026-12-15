@@ -8,12 +8,15 @@ run_updates() {
   echo "[1/4] Refreshing official Ubuntu 26.04 LTS & Obuntu signed APT indices..."
   sudo apt-get update
   echo "[2/4] Applying upstream Ubuntu security & Obuntu desktop upgrades..."
-  sudo apt-get upgrade -y
+  # --with-new-pkgs: plain "upgrade" holds back new kernels, so kernel security
+  # fixes were never installed. Non-interactive: no terminal to answer prompts.
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get -y --with-new-pkgs \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade
   echo "[3/4] Checking firmware updates (fwupd)..."
   fwupdmgr refresh 2>/dev/null || true
   fwupdmgr get-updates 2>/dev/null || echo "Firmware up to date."
   echo "[4/4] Refreshing Cyber Essentials Plus & Qualys diagnostics..."
-  obuntu-diag --json >/dev/null || true
+  sudo obuntu-diag --json >/dev/null || true
   if [[ -f /var/run/reboot-required ]]; then
     echo "NOTICE: System reboot required to activate updated kernel/libraries (CE+ requirement)."
     obuntu_notify "Reboot Required (CE+)" "Security kernel/library updates installed — please reboot." "critical"
@@ -25,6 +28,11 @@ run_updates() {
 
 case "${1:---now}" in
   --now)
+    # From a panel button/menu (no terminal): show progress in the top-bar panel
+    if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" && -z "${OBUNTU_IN_PANEL:-}" ]] \
+       && obuntu_panel_run "Installing updates" "OBUNTU_IN_PANEL=1 obuntu-update --now"; then
+      exit 0
+    fi
     run_updates
     ;;
   --interactive)

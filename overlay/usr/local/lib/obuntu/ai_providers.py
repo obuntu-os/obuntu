@@ -826,6 +826,10 @@ def inspect_all_providers(cfg: dict[str, Any] | None = None, *, local_only: bool
             "supports_json_schema": bool(meta.get("supports_json_schema", False)),
             "models": models[:12],
             "detail": detail,
+            # Lets the AI Hub offer a one-click install before sign-in
+            "installed": (kind != "subscription" or not meta.get("cli")
+                          or bool(shutil.which(meta["cli"]) or (pathlib.Path.home() / ".local/bin" / meta["cli"]).exists())),
+            "install_item": meta.get("install_item", ""),
         })
     return out
 

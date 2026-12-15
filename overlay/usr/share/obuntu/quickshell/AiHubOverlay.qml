@@ -82,6 +82,10 @@ PanelWindow {
         if (a0 === "obuntu-ai" && a1 === "connect") {
             if (!a2) return null;
             const p = (hub.providers || []).find(x => x.id === a2) || {};
+            // CLI agents that install per-user: install with progress in the panel, then sign in
+            if (p.kind === "subscription" && !p.installed && p.install_item && p.install_item !== "ollama" && ["antigravity", "opencode", "cursor-cli", "kiro-cli"].indexOf(p.install_item) >= 0)
+                return { argv: ["/usr/local/bin/obuntu-install-item", p.install_item],
+                         opts: { doneHint: "Installed. Click " + (p.label || a2) + " again to sign in." } };
             if (a2 === "ollama")
                 return { argv: ["bash", "-c", "command -v ollama >/dev/null || pkexec /usr/local/bin/obuntu-install-item ollama; obuntu-ai connect ollama --non-interactive"] };
             if (p.kind === "api" && a2 !== "custom")
