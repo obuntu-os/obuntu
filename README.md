@@ -6,7 +6,9 @@
 
 **Built for you. Approved for work.**
 
-Obuntu isn't a fork and it isn't a stripped-back shell. You get genuine Ubuntu 26.04 LTS underneath so work scanners pass out of the box, with Hyprland, zero telemetry, bootable GRUB rollback, dev tools and optional local AI sorted on top.
+Obuntu isn't a fork and it isn't a stripped-back shell. You get genuine Ubuntu 26.04 LTS underneath so work vulnerability scanners see standard Ubuntu, with Hyprland, zero telemetry, full-disk encryption, dev tools and optional local AI on top.
+
+> **Honest status:** the desktop shell, top bar panels, launcher, dock, updates, Whisper voice and Claude AI were tested end to end on real hardware on 2026-12-15. Everything else is **Experimental** until it has been, and a few things described in earlier docs are **not available** in this release. See [Feature status](#feature-status).
 
 <img src="site/img/obuntu-desktop.png" alt="Obuntu desktop running Hyprland, Quickshell top bar, 36px obsidian dock, dark Thunar, Foot terminal and welcome notification" width="100%">
 
@@ -21,7 +23,7 @@ Obuntu isn't a fork and it isn't a stripped-back shell. You get genuine Ubuntu 2
 | **macOS (Apple Silicon M1-M5, macOS 14+)** | `brew install --cask obuntu-os/obuntu/try-obuntu` or [Try-Obuntu-macOS-arm64.dmg](https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg) (`109 KB`) | Native Swift app on Apple's `Virtualization.framework`. No UTM or QEMU needed. Homebrew strips quarantine so there is no Gatekeeper popup. Retina VirtIO GPU, audio, clipboard, `~/ObuntuShared` and real `Super`/Command keys. |
 | **Windows 10/11 (x64)** | [Try-Obuntu-Windows-x64.exe](https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe) (`20 KB`), [Try-Obuntu-Windows-x64.msix](https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.msix) (`20 KB`), or `irm https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.ps1 \| iex` | Uses Windows' built-in .NET 4.8 (no runtime downloads). Pick **Boot Desktop VM** (WHPX + UEFI + auto QEMU via `winget`) or **Install Obuntu in WSL2** (`-WSL` installs Canonical Ubuntu 26.04.1 LTS with Obuntu's CLI, AI, LLM, MCP and zero-telemetry stack). |
 | **Linux (x64 / ARM64)** | `curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.sh \| bash` (`4 KB`) | Native KVM + QEMU hardware VM with VirGL 3D GPU (`virtio-vga-gl`), OVMF UEFI, PipeWire audio and SHA-256 verification. |
-| **Instant browser preview** | [Boot in this tab](https://obuntu.dev/try/?boot=1) | Zero-download WebAssembly Linux kernel booting real Ubuntu 26.04.1 with Hyprland, dock, Thunar and Foot locally over WebGL. |
+| **Browser preview (no install)** | [Boot in this tab](https://obuntu.dev/try/?boot=1) | WebAssembly Linux kernel booting real Ubuntu 26.04.1 with Hyprland, dock, Thunar and Foot locally over WebGL. Streams about 60 MB on first boot. |
 
 Checksums and signing: [SHA256SUMS-try-apps](https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS-try-apps) · [Code Signing Policy](docs/CODE-SIGNING-POLICY.md) · [MIT Licence](LICENSE). Each desktop runner downloads and SHA-256 checks the official Obuntu ISO onto a thin 32 GB sparse disk automatically.
 
@@ -30,27 +32,97 @@ Checksums and signing: [SHA256SUMS-try-apps](https://github.com/obuntu-os/obuntu
 ## What you actually get
 
 ### 1. Fast Wayland desktop (no GNOME or XFCE bloat)
-- **Hyprland + Quickshell + 36px dock:** Legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out so they never creep back in. One command menu (`Super+Space`) covers apps, files, themes, Wi-Fi, Tailscale and AI.
+- **Hyprland + Quickshell top bar + dock:** Legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out. The top bar has drop-down panels for sound, Wi-Fi, Bluetooth, battery, performance, security, session and calendar; the dock shows pinned and running apps; the launcher (`Super+Space`) searches apps, settings, actions and files and does sums. Optional window title bars.
 - **25 live themes & 10 custom wallpapers:** `obuntu-theme-set` switches Hyprland borders, Quickshell, dock, GTK3/4, Foot, Ghostty, Neovim, tmux, Mako and wallpaper together (defaults to `Obuntu Obsidian`).
 - **Thunar + Tailscale + drop-in AppImages:** Standalone Thunar with `smb://`, `sftp://`, `davs://`, zip extraction and Tailscale peer browsing (`obuntu-connect`). Drop any `.AppImage` into `~/Applications` and `obuntu-appimage` pulls the real SVG/PNG icon, fixes Electron/Wayland and adds it to your launcher with 0 MB idle RAM.
 - **Daily Ubuntu apps stay:** `snapd`, Flatpak, CUPS, ModemManager, Brave, Foot, Ghostty and official Ubuntu hardware/NVIDIA drivers all keep working.
 
-### 2. Real Ubuntu underneath, zero telemetry & zero-RAM CVE checks
-- **Untouched Ubuntu 26.04 LTS + 7 GPG-signed APT packages:** Zero modified Ubuntu base packages and untouched `/etc/os-release` (supported to 2031) so vulnerability scanners match standard Ubuntu with no exceptions. Updates pull from `resolute-security` every 4 hours plus `fwupd`. Obuntu itself upgrades via standard `sudo apt update && sudo apt upgrade` through 7 GPG-signed multi-arch APT packages: `obuntu-core`, `obuntu-desktop`, `obuntu-security`, `obuntu-ai`, `obuntu-workstation` (meta-package, while WSL2 installs `obuntu-core obuntu-security obuntu-ai`), `quickshell` and `waypilot-core`.
+### 2. Real Ubuntu underneath, zero telemetry & on-demand CVE checks
+- **Untouched Ubuntu 26.04 LTS + 7 GPG-signed APT packages:** No modified Ubuntu base packages and an untouched `/etc/os-release` (supported to 2031), so vulnerability scanners match it as standard Ubuntu. A timer runs `apt` and `unattended-upgrade` from `resolute-security` every 4 hours; firmware updates (`fwupd`) run when you use `obuntu-update`. You can also install updates from the Security panel in the top bar. Obuntu itself upgrades via standard `sudo apt update && sudo apt upgrade` through 7 GPG-signed multi-arch APT packages: `obuntu-core`, `obuntu-desktop`, `obuntu-security`, `obuntu-ai`, `obuntu-workstation` (meta-package, while WSL2 installs `obuntu-core obuntu-security obuntu-ai`), `quickshell` and `waypilot-core`.
 - **Zero-telemetry baseline (`obuntu-privacy`):** Strips and APT-pins out `apport`, `whoopsie`, `ubuntu-report`, `popularity-contest` and `kerneloops`, turns off connectivity probes, applies managed privacy policies to 6 browsers (keeping Safe Browsing on), and sets 17 CLI/SDK opt-outs.
-- **Trivy + live Canonical USN & CISA KEV (`obuntu-trivy`):** Cross-checks installed packages against Trivy, live Ubuntu Security Notices and CISA KEV at 0 MB idle RAM. Opens a local HTML dashboard and can autopatch fixable Critical/High CVEs after taking a Btrfs pre-snapshot (`on-demand`, `boot`, `daily`, `watch`, `always`).
-- **Locked down out of the box:** Canonical-signed UEFI Secure Boot, LUKS2 full-disk encryption (optional TPM 2.0 unlock), `ufw`, AppArmor, `auditd`, `fail2ban`, pinned 40-char GPG repo fingerprints over TLS 1.2+, RAM-only clipboard with local secret/UK-PII redaction (`Super+Ctrl+Shift+V`), and `obuntu-diag`.
+- **Trivy + live Canonical USN & CISA KEV (`obuntu-trivy`):** Cross-checks installed packages against Trivy, live Ubuntu Security Notices and CISA KEV (on demand by default, so 0 MB idle RAM). Reports unique CVEs as fixable vs total and flags only fixable Critical/High or known-exploited CVEs older than 14 days. Opens a local HTML dashboard and can autopatch fixable Critical/High CVEs (it takes a snapshot first only if the root filesystem is Btrfs, which the Obuntu installer does not create). Modes: `on-demand`, `boot`, `daily`, `watch`, `always`.
+- **Locked-down defaults:** Canonical-signed UEFI Secure Boot, LUKS2 full-disk encryption on LVM + ext4 (optional TPM 2.0 unlock), `ufw`, AppArmor, `auditd`, `fail2ban` (its SSH jail turns on only if you install an SSH server), pinned 40-char GPG repo fingerprints over TLS 1.2+, RAM-only clipboard with local secret/UK-PII redaction (`Super+Ctrl+Shift+V`), and `obuntu-diag`.
 
-### 3. Bootable rollback & daily dev tools
-- **Whole-OS GRUB rollback:** Encrypted Btrfs (`@` + `@home`) with pre/post-`apt` Snapper snapshots. If an update breaks a display or driver, reboot into the earlier snapshot straight from GRUB.
+### 3. Daily dev tools
+- **Whole-OS GRUB rollback: not available in this release.** Ubuntu 26.04's installer has no guided Btrfs layout, so Obuntu installs on LUKS2 + LVM + ext4, where Snapper snapshots and GRUB rollback are not possible.
 - **Built-in dev tools:** `obuntu-project` (`Super+P` git repo + named tmux switcher), `obuntu-remote` (`Super+Ctrl+Alt+R` lid-closed Tailscale dev mode with screen lock active), `obuntu-sync` (AES-256 encrypted config/manifest backup that never touches `~/.ssh`), `obuntu-scaffold` (offline project generator with `AGENTS.md` and rootless Podman), `tdl` and `fip`.
 
 ### 4. Optional local AI, voice & computer control (local by default)
-- **Universal AI Hub (`Super+Ctrl+X`, `obuntu-ai`):** 23 providers across local engines (Ollama, llama-server, vLLM, LM Studio), keyring-backed APIs (including OpenCode Zen) and subscription CLIs (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kiro, Pi, OpenCode, GitHub Copilot) with task routing, automatic MCP/skill sync and local usage stats. Stays local-only with PII redaction on until you run `sudo obuntu-ai policy hybrid`.
+- **Universal AI Hub (`Super+Ctrl+X`, `obuntu-ai`):** 23 providers across local engines (Ollama, llama-server, vLLM, LM Studio), keyring-backed APIs (including OpenCode Zen) and subscription CLIs (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kiro, Pi, OpenCode, GitHub Copilot) with task routing, automatic MCP/skill sync and local usage stats. Stays local-only with PII redaction on until you run `sudo obuntu-ai policy hybrid`. Tested so far: the Claude subscription (`claude` CLI) connection; other providers, agent installs and offline local models are experimental.
 - **LLM hardware profiler & 4-tier GGUF splitter (`obuntu-llm` / `obuntu-ai llm`):** Profiles CPU/GPU/NVMe with native C/C++ microbenchmarks, plans 4-tier VRAM → RAM → NVMe → LAN/Tailscale RPC GGUF splits, builds optimised engines (`llama-cpp`, `xolotl`, `rustingstrata`), and exposes read-only `obuntu_llm_probe` / `obuntu_llm_plan` MCP tools + `obuntu-llm-tune` agent skill.
-- **Wayland computer control (`obuntu-computer`, `Super+Alt+A`):** Backed by `waypilot-core` (zero-`unsafe` Rust, 0 MB idle RAM) for pipelined AT-SPI2 actions, pure-Wayland virtual mouse control (glides, hover, drag-and-drop, right/double/triple click and scroll with zero `/dev/uinput` or daemons), fast dHash/blackout, loopback Browser CDP on `127.0.0.1` (Brave/Chromium/Chrome, blocking `chrome-extension://` vaults), reusable `{{param}}` macros (`obuntu-computer macro`), a native `GUI Models` tab for 16 open-source models (`obuntu-computer models --pick`), and a 5-case offline benchmark (`obuntu-computer bench`).
-- **Hard human safety gates:** Pointer-only confirmation for sensitive actions (passwords, delete, send, pay, terminal commands), mid-action physical mouse takeover, sub-1 ms `Esc Esc` kill switch (`waypilot-core`), Visual Guide mode (`@@`), `obuntu-mcp` (read-only system/LLM tools plus 17 gated computer/CDP/macro tools with `--computer`), and `obuntu-ai-sandbox --offline`.
-- **Local OpenWhisper voice:** Voice Computer Pilot (`Super+Alt+V` single turn / `Super+Ctrl+Alt+V` continuous) plus AT-SPI2 field-aware live streaming dictation (`Alt+Space`) that revises words in place as you speak, refuses password fields, and handles spoken edits like *"scratch that"* or *"delete last sentence"*.
+- **Wayland computer control (`obuntu-computer`, `Super+Alt+A`, experimental):** Backed by `waypilot-core` (Rust with no `unsafe`, 0 MB idle RAM) for pipelined AT-SPI2 actions, pure-Wayland virtual mouse control (glides, hover, drag-and-drop, right/double/triple click and scroll with zero `/dev/uinput` or daemons), fast dHash/blackout, loopback Browser CDP on `127.0.0.1` (Brave/Chromium/Chrome, blocking `chrome-extension://` vaults), reusable `{{param}}` macros (`obuntu-computer macro`), a native `GUI Models` tab for 16 open-source models (`obuntu-computer models --pick`), and a 5-case offline benchmark (`obuntu-computer bench`).
+- **Hard human safety gates:** Pointer-only confirmation for sensitive actions (passwords, delete, send, pay, terminal commands), mid-action physical mouse takeover, `Esc Esc` kill switch (`waypilot-core`), Visual Guide mode (`@@`), `obuntu-mcp` (read-only system/LLM tools plus 17 gated computer/CDP/macro tools with `--computer`), and `obuntu-ai-sandbox --offline`.
+- **Local OpenWhisper voice:** Speech-to-text runs on your machine (NVIDIA GPU when present, CPU fallback; tested). Experimental: Voice Computer Pilot (`Super+Alt+V` single turn / `Super+Ctrl+Alt+V` continuous) plus AT-SPI2 field-aware live streaming dictation (`Alt+Space`) that revises words in place as you speak, refuses password fields, and handles spoken edits like *"scratch that"* or *"delete last sentence"*.
+
+---
+
+## Feature status
+
+Generated from [`docs/feature-status.json`](docs/feature-status.json) by `make feature-status`. The website shows the same list at [obuntu.dev/status](https://obuntu.dev/status/).
+
+<!-- feature-status:start -->
+<!-- Generated by scripts/gen-feature-status.py from docs/feature-status.json. Edit the JSON, not this block. -->
+
+Obuntu 26.04.1, status as of 2026-12-15: **13 tested**, **33 experimental**, **2 not available yet**.
+
+- **Tested**: checked end to end on real hardware (date and machine below).
+- **Experimental**: shipped, but not yet tested end to end. Expect rough edges and please report problems.
+- **Not available yet**: described in earlier docs but not delivered in this release.
+
+Test machine: Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realtek ALC289 audio, LUKS2 + LVM + ext4).
+
+| Area | Feature | Status | Notes |
+|---|---|---|---|
+| Desktop | Desktop shell (top bar + dock) | Tested | 2026-12-15 on Dell Precision 7680: Shell starts reliably after login and restarts automatically if it crashes. |
+| Desktop | Top bar drop-down panels | Tested | 2026-12-15 on Dell Precision 7680: Every panel opens and its controls work, including lock, suspend, log out, restart and shut down. |
+| Desktop | Launcher (Super+Space) | Tested | 2026-12-15 on Dell Precision 7680: App, settings and action search, calculator and file search all return results and launch. |
+| Desktop | Dock | Tested | 2026-12-15 on Dell Precision 7680: Pinned and running apps show the right icons; right-click menu, minimise and restore work. |
+| Desktop | Window title bars | Tested | 2026-12-15 on Dell Precision 7680: Title bars toggle from the settings panel; drag to move and all three buttons work. |
+| Desktop | Screen sharing in the browser | Tested | 2026-12-15 on Dell Precision 7680: Whole-screen sharing works from the browser via the Hyprland portal. |
+| Desktop | 25 themes + 10 wallpapers | Experimental | Not tested end to end yet. |
+| Desktop | Graphical login screen | Experimental | Not tested end to end yet. |
+| Desktop | Night light | Experimental | Not tested end to end yet. |
+| Desktop | Live shortcut cheat sheet (Super+K) | Experimental | Not tested end to end yet. |
+| Desktop | Screenshots, recording, OCR and QR | Experimental | Not tested end to end yet. |
+| Desktop | Laptop and hybrid-GPU tuning | Experimental | Not tested end to end yet. |
+| Apps | Web apps (Teams and others) | Tested | 2026-12-15 on Dell Precision 7680: Teams and other web apps open with their icons and are matched to their windows in the dock. |
+| Apps | Thunar with network shares | Experimental | Not tested end to end yet. |
+| Apps | Drop-in AppImages | Experimental | Not tested end to end yet. |
+| Apps | Install downloaded .deb files | Experimental | Not tested end to end yet. |
+| Apps | Snaps, Flatpak and printing | Experimental | Not tested end to end yet. |
+| AI | AI assistant with a Claude subscription | Tested | 2026-12-15 on Dell Precision 7680: Sign-in works and the AI Hub connection test passes. |
+| AI | AI Hub with 23 providers | Experimental | Not tested end to end yet. |
+| AI | Other agent installs | Experimental | Not tested end to end yet. |
+| AI | Offline local models | Experimental | Not tested end to end yet. |
+| AI | AI Computer Pilot | Experimental | Not tested end to end yet. |
+| AI | MCP tools and offline AI sandbox | Experimental | Not tested end to end yet. |
+| Voice | Local Whisper voice transcription | Tested | 2026-12-15 on Dell Precision 7680: Transcription runs on the RTX 2000 Ada GPU, with CPU fallback. |
+| Voice | Microphone level fix (Realtek ALC289) | Tested | 2026-12-15 on Dell Precision 7680: Microphone level fix applied; the internal microphone records at a usable level. |
+| Voice | Live dictation into apps (Alt+Space) | Experimental | Not tested end to end yet. |
+| Voice | Voice Computer Pilot | Experimental | Not tested end to end yet. |
+| Networking | Tailscale install from the panel | Tested | 2026-12-15 on Dell Precision 7680: Tailscale installs from the panel. |
+| Networking | Tailscale exit nodes and remote dev mode | Experimental | Not tested end to end yet. |
+| Networking | Share (Taildrop, AirDrop-style) | Experimental | Not tested end to end yet. |
+| Security | Install updates from the Security panel | Tested | 2026-12-15 on Dell Precision 7680: Password prompt appears, progress shows in the panel and updates install. |
+| Security | Automatic security updates | Experimental | Not tested end to end yet. |
+| Security | Telemetry-off privacy baseline | Experimental | Not tested end to end yet. |
+| Security | CVE scanning (Trivy + USN + CISA KEV) | Experimental | Not tested end to end yet. |
+| Security | Cyber Essentials Plus and Qualys checks | Experimental | Not tested end to end yet. |
+| Security | Firewall and hardening defaults | Experimental | Not tested end to end yet. |
+| Security | LUKS2 full-disk encryption | Experimental | Not tested end to end yet. |
+| Security | RAM-only clipboard with redaction | Experimental | Not tested end to end yet. |
+| Security | Btrfs snapshots and GRUB rollback | Not available yet | The 26.04 installer has no guided Btrfs layout, so Obuntu installs on LUKS2 + LVM + ext4, where Snapper snapshots are not possible. |
+| Install | Guided ISO installer | Experimental | Not tested end to end yet. |
+| Install | Offline install | Not available yet | The installer downloads packages during install, so it needs an internet connection. |
+| Install | Convert an existing Ubuntu 26.04 install | Experimental | Not tested end to end yet. |
+| Install | Repair script | Experimental | Not tested end to end yet. |
+| Install | Try apps (macOS, Windows, Linux) | Experimental | Not tested end to end yet. |
+| Install | Browser preview | Experimental | Not tested end to end yet. |
+| System | System locale and UTF-8 | Tested | 2026-12-15 on Dell Precision 7680: The session runs with the system locale and UTF-8. |
+| System | Signed Obuntu APT packages | Experimental | Not tested end to end yet. |
+| Developer | Dev tools | Experimental | Not tested end to end yet. |
+
+<!-- feature-status:end -->
 
 ---
 
@@ -65,7 +137,7 @@ Checksums and signing: [SHA256SUMS-try-apps](https://github.com/obuntu-os/obuntu
 | Wayland computer control / Visual Guide (`@@`) | `Super+Alt+A` / `Super+Shift+Alt+A` |
 | OpenWhisper Voice Pilot (single turn / continuous) | `Super+Alt+V` / `Super+Ctrl+Alt+V` |
 | Live streaming dictation (field-aware, skips passwords) | `Alt+Space` |
-| Emergency AI stop (sub-1 ms Rust kill switch) | `Esc Esc` / `Super+Shift+Escape` |
+| Emergency AI stop (Rust kill switch) | `Esc Esc` / `Super+Shift+Escape` |
 | Project git repo switcher (named tmux workspace) | `Super+P` |
 | Remote phone dev mode (AC lid-closed + Tailscale) | `Super+Ctrl+Alt+R` |
 | Redact clipboard secrets & UK PII in place | `Super+Ctrl+Shift+V` |
@@ -86,7 +158,7 @@ Download a single-file ISO from [the download page](https://obuntu.dev/download/
 | Intel / AMD 64-bit | `obuntu-26.04.1-amd64.iso` |
 | ARM 64-bit (Apple silicon VM & ARM hardware) | `obuntu-26.04.1-arm64.iso` |
 
-Pick **Install Obuntu** in the boot menu and the guided installer opens full screen: keyboard, time zone, Wi-Fi, your account, which drive, and encryption (LUKS2, unlocked with your password). It erases the whole chosen drive, including old partitions, LVM, LUKS and other operating systems, after you type `ERASE`, then installs Obuntu on Btrfs with snapshots and restarts when done. For manual partitioning or dual boot, pick **Install Obuntu (classic Ubuntu installer)** instead.
+Pick **Install Obuntu** in the boot menu and the guided installer opens full screen: keyboard, time zone, Wi-Fi, your account, which drive, and encryption (LUKS2, unlocked with your password). It erases the whole chosen drive, including old partitions, LVM, LUKS and other operating systems, after you type `ERASE`, then installs Obuntu on LUKS2-encrypted LVM with ext4 and restarts when done. **The installer needs an internet connection**: offline install is not supported. The guided installer changed on 2026-12-15 and is **Experimental** until it has been re-tested on real hardware. For manual partitioning or dual boot, pick **Install Obuntu (classic Ubuntu installer)** instead.
 
 ### Convert an existing Ubuntu 26.04 machine
 

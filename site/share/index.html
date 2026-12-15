@@ -63,6 +63,7 @@
         <ul>
           <li><a href="../desktop/">Desktop</a></li>
           <li><a href="../security/">Security</a></li>
+          <li><a href="../status/">Status</a></li>
           <li><a href="../download/">Download</a></li>
           <li><a href="./" aria-current="page">Share</a></li>
           <li class="opt"><a href="https://github.com/obuntu-os/obuntu">GitHub</a></li>
@@ -154,6 +155,7 @@
         <a href="../">Home</a>
         <a href="../desktop/">Desktop</a>
         <a href="../security/">Security</a>
+        <a href="../status/">Feature status</a>
         <a href="../download/">Download</a>
         <a href="./">Share</a>
         <a href="../try/?boot=1">Try live</a>
@@ -217,7 +219,7 @@
       state.mode === "switched"  ? "Switched to Obuntu" + onHw + ". " :
       state.mode === "tried"     ? "Just tried Obuntu" + onHw + ". " :
                                    "Running Obuntu" + onHw + ". ";
-    return lead + "Real Ubuntu 26.04 LTS underneath with Hyprland, zero telemetry, bootable GRUB rollback and optional local AI out of the box.\n\nTry it native or in your browser: https://obuntu.dev";
+    return lead + "Real Ubuntu 26.04 LTS underneath with Hyprland, zero telemetry, full-disk encryption and optional local AI.\n\nTry it native or in your browser: https://obuntu.dev";
   }
 
   function rrect(x, y, w, h, r) {
@@ -343,7 +345,7 @@
     if (state.hw.trim()) chips.push({ text: state.hw.trim(), hi: true });
     chips.push({ text: "Hyprland", hi: !state.hw.trim() });
     chips.push({ text: "Zero telemetry", hi: false });
-    chips.push({ text: "GRUB rollback", hi: false });
+    chips.push({ text: "Encrypted", hi: false });
     chips.push({ text: "Local AI", hi: false });
 
     ctx.font = '500 13.5px "Martian Mono", monospace';

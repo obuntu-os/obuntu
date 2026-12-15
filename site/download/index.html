@@ -58,7 +58,7 @@
         {
           "@type": "Question",
           "name": "Should I use the browser preview or the native Try app?",
-          "acceptedAnswer": { "@type": "Answer", "text": "Use the browser preview for a quick zero-download look. Use the native Try Obuntu app (109 KB on Mac, 20 KB on Windows, 4 KB on Linux) when you want full hardware speed, audio, shared folders and real Super shortcuts." }
+          "acceptedAnswer": { "@type": "Answer", "text": "Use the browser preview for a quick no-install look. Use the native Try Obuntu app (109 KB on Mac, 20 KB on Windows, 4 KB on Linux) when you want full hardware speed, audio, shared folders and real Super shortcuts." }
         },
         {
           "@type": "Question",
@@ -73,7 +73,7 @@
         {
           "@type": "Question",
           "name": "Do I need an NVIDIA GPU for the local AI tools?",
-          "acceptedAnswer": { "@type": "Answer", "text": "No. OpenWhisper dictation, obuntu-ai and obuntu-computer use a GPU when present and fall back to fast CPU models when not." }
+          "acceptedAnswer": { "@type": "Answer", "text": "No. OpenWhisper dictation, obuntu-ai and obuntu-computer use a GPU when present and fall back to CPU models when not (tested for Whisper transcription; experimental for the rest)." }
         }
       ]
     }
@@ -91,8 +91,9 @@
         <ul>
           <li><a href="../desktop/">Desktop</a></li>
           <li><a href="../security/">Security</a></li>
+          <li><a href="../status/">Status</a></li>
           <li><a href="./" aria-current="page">Download</a></li>
-          <li><a href="../share/">Share</a></li>
+          <li class="opt"><a href="../share/">Share</a></li>
           <li class="opt"><a href="https://github.com/obuntu-os/obuntu">GitHub</a></li>
           <li><a class="nav-cta" href="../try/?boot=1">Try live</a></li>
         </ul>
@@ -116,9 +117,9 @@
   <section class="sec" id="try-native">
     <div class="sec-head">
       <div class="sec-head-copy">
-        <p class="eyebrow">01 · Try Before Installing</p>
+        <p class="eyebrow">01 · Try Before Installing <span class="fs-badge fs-experimental" data-feature="try-native" title="Shipped but not yet tested end to end">Experimental</span></p>
         <h2>Full-speed native Try Obuntu apps.</h2>
-        <p class="intro">10-20x faster than the <a href="../try/?boot=1">browser preview</a>, with real <kbd>Super</kbd> keys, audio and shared folders. Each runner downloads and SHA-256 verifies the official Obuntu ISO onto a thin 32&nbsp;GB sparse disk automatically.</p>
+        <p class="intro">Much faster than the <a href="../try/?boot=1">browser preview</a>, with real <kbd>Super</kbd> keys, audio and shared folders. Each runner downloads and SHA-256 verifies the official Obuntu ISO onto a thin 32&nbsp;GB sparse disk automatically.</p>
       </div>
       <a class="btn btn-ghost btn-sm" href="https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS-try-apps" download>SHA256SUMS-try-apps</a>
     </div>
@@ -148,7 +149,7 @@
         <h3>Native KVM + VirGL Script (<code>4&nbsp;KB</code>)</h3>
         <p>Hardware-accelerated KVM + QEMU virtual machine with VirGL 3D GPU (<code>virtio-vga-gl</code>), OVMF UEFI firmware, PipeWire audio and automatic SHA-256 ISO checks.</p>
         <div class="term" style="margin-top:8px"><pre id="try-linux-sh">curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.sh | bash</pre><button class="copy" type="button" data-copy="try-linux-sh">Copy</button></div>
-        <p class="small" style="margin-top:auto"><a href="../try/?boot=1">Or boot instant browser preview →</a></p>
+        <p class="small" style="margin-top:auto"><a href="../try/?boot=1">Or boot the browser preview →</a></p>
       </article>
     </div>
   </section>
@@ -156,9 +157,9 @@
   <section class="sec" id="install">
     <div class="sec-head">
       <div class="sec-head-copy">
-        <p class="eyebrow">02 · Install on Real Hardware</p>
+        <p class="eyebrow">02 · Install on Real Hardware <span class="fs-badge fs-experimental" data-feature="guided-install" title="Shipped but not yet tested end to end">Experimental</span></p>
         <h2>Direct ISOs &amp; Ubuntu 26.04 converter.</h2>
-        <p class="intro">Flash to USB, drop onto Ventoy, or convert an existing Ubuntu 26.04 machine in place without losing your files.</p>
+        <p class="intro">Flash to USB, drop onto Ventoy, or convert an existing Ubuntu 26.04 machine in place without losing your files. The installer needs an internet connection (offline install <span class="fs-badge fs-not-available" data-feature="offline-install" title="The installer downloads packages during install, so it needs an internet connection.">Not available yet</span>). The guided installer changed on 2026-12-15 and is experimental until it has been re-tested on real hardware; see <a href="../status/">feature status</a>.</p>
       </div>
     </div>
 
@@ -185,7 +186,7 @@
       </li>
       <li id="convert-row">
         <div>
-          <h3>Convert an existing Ubuntu 26.04 install</h3>
+          <h3>Convert an existing Ubuntu 26.04 install <span class="fs-badge fs-experimental" data-feature="convert-ubuntu" title="Shipped but not yet tested end to end">Experimental</span></h3>
           <p>Adds Obuntu's GPG-signed APT repo and installs <code>obuntu-workstation</code> (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>quickshell</code> and <code>waypilot-core</code>) so <code>sudo apt upgrade</code> keeps everything current. Your files, browsers, snaps and Ubuntu identity stay untouched. Toggle each part interactively or pass <code>--defaults</code>.</p>
           <div class="term"><pre id="convert">curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/obuntu-customize.sh | sudo bash</pre><button class="copy" type="button" data-copy="convert">Copy</button></div>
         </div>
@@ -204,7 +205,7 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
         <span class="cell-k">BOOTABLE USB</span>
         <h3>Flash and keep Secure Boot on</h3>
         <p>Use any 4&nbsp;GB+ USB stick with <a href="https://etcher.balena.io/">balenaEtcher</a> (macOS, Windows, Linux), <a href="https://rufus.ie/">Rufus</a> (Windows), or drop the ISO onto a <a href="https://www.ventoy.net/">Ventoy</a> drive.</p>
-        <p>Leave UEFI Secure Boot on. The installer sets up keyboard layout, Wi-Fi, LUKS2 encryption and Btrfs snapshots from day one.</p>
+        <p>Leave UEFI Secure Boot on and keep the machine online. The guided installer sets up keyboard layout, Wi-Fi, your account and LUKS2-encrypted LVM with ext4. It does not create Btrfs snapshots, so bootable GRUB rollback is not available.</p>
       </article>
     </div>
   </section>
@@ -233,7 +234,7 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
     </div>
     <details>
       <summary>Should I use the browser preview or the native Try app?</summary>
-      <p>Use the <a href="../try/?boot=1">browser preview</a> for a quick zero-download look. Use the <a href="#try-native">native Try Obuntu app</a> (109&nbsp;KB on Mac, 20&nbsp;KB on Windows, 4&nbsp;KB on Linux) when you want full hardware speed, audio, shared folders and real <kbd>Super</kbd> shortcuts.</p>
+      <p>Use the <a href="../try/?boot=1">browser preview</a> for a quick no-install look. Use the <a href="#try-native">native Try Obuntu app</a> (109&nbsp;KB on Mac, 20&nbsp;KB on Windows, 4&nbsp;KB on Linux) when you want full hardware speed, audio, shared folders and real <kbd>Super</kbd> shortcuts.</p>
     </details>
     <details>
       <summary>Is Obuntu a separate Linux distro?</summary>
@@ -244,8 +245,16 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
       <p>Yes. Snapd, Flatpak, CUPS, ModemManager, Brave, standalone Thunar and standard Linux GUI apps all stay working. Drop any <code>.AppImage</code> into <code>~/Applications</code> or right-click it in Thunar to add it with its real extracted icon (<code>obuntu-appimage</code>). Only legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out.</p>
     </details>
     <details>
+      <summary>Can I install without an internet connection?</summary>
+      <p>Not yet. The installer downloads packages during install, so it needs a working network (Ethernet or the Wi-Fi step in the installer). If an install stopped part-way, boot it, press <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>F2</kbd> and run <code>curl -fsSL obuntu.dev/fix | sudo bash</code> once you are online.</p>
+    </details>
+    <details>
+      <summary>What has actually been tested?</summary>
+      <p>The desktop shell, top bar panels, launcher, dock, title bars, installing updates from the Security panel, Whisper transcription, the Claude subscription, Tailscale install, screen sharing and web apps were tested end to end on a Dell Precision 7680 on 2026-12-15. Everything else is labelled Experimental. The <a href="../status/">feature status</a> page has the full list.</p>
+    </details>
+    <details>
       <summary>Do I need an NVIDIA GPU for the local AI tools?</summary>
-      <p>No. OpenWhisper dictation, <code>obuntu-ai</code> and <code>obuntu-computer</code> use a GPU when present and fall back to fast CPU models when not. Run <code>obuntu-computer bench</code> or <code>obuntu-ai setup-local</code> to pick what fits your machine.</p>
+      <p>No. OpenWhisper dictation, <code>obuntu-ai</code> and <code>obuntu-computer</code> use a GPU when present and fall back to CPU models when not (tested for Whisper transcription; experimental for the rest). Run <code>obuntu-computer bench</code> or <code>obuntu-ai setup-local</code> to pick what fits your machine.</p>
     </details>
   </section>
 </div>
@@ -266,6 +275,7 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
         <a href="../">Home</a>
         <a href="../desktop/">Desktop &amp; AI</a>
         <a href="../security/">Security</a>
+        <a href="../status/">Feature status</a>
         <a href="./">Download</a>
         <a href="../share/">Share</a>
         <a href="../try/?boot=1">Try live</a>

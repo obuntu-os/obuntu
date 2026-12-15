@@ -1,0 +1,398 @@
+{
+  "_comment": "Single source of truth for Obuntu feature status. Edit this file, then run `make feature-status` (or `python3 scripts/gen-feature-status.py`) to refresh README.md, docs/ARCHITECTURE-AND-FEATURES.md, site/status/index.html and every status badge on the site. Status values: tested (verified end to end on real hardware: needs tested_on, hardware and verified), experimental (shipped but not yet tested end to end; the default), not-available (advertised before but not in this release: needs reason).",
+  "release": "26.04.1",
+  "updated": "2026-12-15",
+  "hardware": {
+    "precision-7680": "Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realtek ALC289 audio, LUKS2 + LVM + ext4)"
+  },
+  "areas": [
+    "Desktop",
+    "Apps",
+    "AI",
+    "Voice",
+    "Networking",
+    "Security",
+    "Install",
+    "System",
+    "Developer"
+  ],
+  "features": [
+    {
+      "id": "desktop-shell",
+      "name": "Desktop shell (top bar + dock)",
+      "description": "Quickshell top bar and dock on Hyprland, started after login and restarted automatically if it crashes.",
+      "area": "Desktop",
+      "status": "tested",
+      "tested_on": "2026-12-15",
+      "hardware": "precision-7680",
+      "verified": "Shell starts reliably after login and restarts automatically if it crashes."
+    },
+    {
+      "id": "topbar-panels",
+      "name": "Top bar drop-down panels",
+      "description": "Sound, Wi-Fi/network, Bluetooth, Battery & power, Performance (CPU/memory/GPU/apps), Security, Session and Calendar panels.",
+      "area": "Desktop",
+      "status": "tested",
+      "tested_on": "2026-12-15",
+      "hardware": "precision-7680",
+      "verified": "Every panel opens and its controls work, including lock, suspend, log out, restart and shut down."
+    },
+    {
+      "id": "launcher",
+      "name": "Launcher (Super+Space)",
+      "description": "Search apps, settings and actions, with a calculator and file search. Also on Super+Alt+Space.",
+      "area": "Desktop",
+      "status": "tested",
+      "tested_on": "2026-12-15",
+      "hardware": "precision-7680",
+      "verified": "App, settings and action search, calculator and file search all return results and launch."
+    },
+    {
+      "id": "dock",
+      "name": "Dock",
+      "description": "Pinned apps, running apps with their icons, right-click menu, minimise and restore.",
+      "area": "Desktop",
+      "status": "tested",
+      "tested_on": "2026-12-15",
+      "hardware": "precision-7680",
+      "verified": "Pinned and running apps show the right icons; right-click menu, minimise and restore work."
+    },
+    {
+      "id": "window-titlebars",
+      "name": "Window title bars",
+      "description": "Optional title bars to drag windows, with close/minimise/maximise dots and a settings panel.",
+      "area": "Desktop",
+      "status": "tested",
+      "tested_on": "2026-12-15",
+      "hardware": "precision-7680",
+      "verified": "Title bars toggle from the settings panel; drag to move and all three buttons work."
+    },
+    {
+      "id": "screen-sharing",
+      "name": "Screen sharing in the browser",
+      "description": "Share the whole screen in browser calls through the Hyprland desktop portal.",
+      "area": "Desktop",
+      "status": "tested",
+      "tested_on": "2026-12-15",
+      "hardware": "precision-7680",
+      "verified": "Whole-screen sharing works from the browser via the Hyprland portal."
+    },
+    {
+      "id": "themes",
+      "name": "25 themes + 10 wallpapers",
+      "description": "obuntu-theme-set switches Hyprland borders, Quickshell, dock, GTK, Foot, Ghostty, Neovim, tmux, Mako and wallpaper together.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "greeter",
+      "name": "Graphical login screen",
+      "description": "greetd with the Obuntu graphical greeter, themed per user, with a tuigreet fallback.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "night-light",
+      "name": "Night light",
+      "description": "Warmer screen colours in the evening, toggled from quick actions.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "shortcut-sheet",
+      "name": "Live shortcut cheat sheet (Super+K)",
+      "description": "Lists every active shortcut, read from your Hyprland config.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "capture",
+      "name": "Screenshots, recording, OCR and QR",
+      "description": "Grim, Slurp, wf-recorder, Hyprpicker, local Tesseract OCR and QR scanning.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "laptop-hardware",
+      "name": "Laptop and hybrid-GPU tuning",
+      "description": "Discrete GPU kept asleep until needed, Thunderbolt docks, lid handling and battery charge caps.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "web-apps",
+      "name": "Web apps (Teams and others)",
+      "description": "Web apps in isolated browser profiles with their own icons, matched to their windows in the dock.",
+      "area": "Apps",
+      "status": "tested",
+      "tested_on": "2026-12-15",
+      "hardware": "precision-7680",
+      "verified": "Teams and other web apps open with their icons and are matched to their windows in the dock."
+    },
+    {
+      "id": "thunar-remote",
+      "name": "Thunar with network shares",
+      "description": "smb://, sftp://, davs://, zip extraction and Tailscale peer browsing (obuntu-connect).",
+      "area": "Apps",
+      "status": "experimental"
+    },
+    {
+      "id": "appimages",
+      "name": "Drop-in AppImages",
+      "description": "Drop a .AppImage into ~/Applications and obuntu-appimage adds it to the launcher with its real icon.",
+      "area": "Apps",
+      "status": "experimental"
+    },
+    {
+      "id": "deb-install",
+      "name": "Install downloaded .deb files",
+      "description": "Double-click a .deb (or Super+Space › Install › .deb File) to see what it is, confirm, and install it with its dependencies; progress shows in the top-bar panel.",
+      "area": "Apps",
+      "status": "experimental"
+    },
+    {
+      "id": "everyday-apps",
+      "name": "Snaps, Flatpak and printing",
+      "description": "snapd, Flatpak, CUPS, ModemManager, Brave, Foot and Ghostty stay installed and usable.",
+      "area": "Apps",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-claude",
+      "name": "AI assistant with a Claude subscription",
+      "description": "Sign in with the claude CLI and use your Claude subscription from the AI Hub.",
+      "area": "AI",
+      "status": "tested",
+      "tested_on": "2026-12-15",
+      "hardware": "precision-7680",
+      "verified": "Sign-in works and the AI Hub connection test passes."
+    },
+    {
+      "id": "ai-hub",
+      "name": "AI Hub with 23 providers",
+      "description": "Local engines, keyring-backed APIs and subscription CLIs with task routing, MCP/skill sync and usage stats (Super+Ctrl+X).",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-agent-installs",
+      "name": "Other agent installs",
+      "description": "One-click installs for Antigravity, Codex, Gemini CLI, Cursor, Kiro, Pi, OpenCode and GitHub Copilot.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-local-models",
+      "name": "Offline local models",
+      "description": "Ollama, llama-server, vLLM and LM Studio, plus the obuntu-llm hardware profiler and GGUF split planner.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-computer-pilot",
+      "name": "AI Computer Pilot",
+      "description": "obuntu-computer and waypilot-core: AI drives the desktop with confirmation gates, Esc Esc stop and Guide mode.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-mcp-sandbox",
+      "name": "MCP tools and offline AI sandbox",
+      "description": "obuntu-mcp read-only and gated tools, and obuntu-ai-sandbox --offline for untrusted tools.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "voice-transcription",
+      "name": "Local Whisper voice transcription",
+      "description": "Speech to text on your own machine, on the NVIDIA GPU when present with CPU fallback.",
+      "area": "Voice",
+      "status": "tested",
+      "tested_on": "2026-12-15",
+      "hardware": "precision-7680",
+      "verified": "Transcription runs on the RTX 2000 Ada GPU, with CPU fallback."
+    },
+    {
+      "id": "mic-level-fix",
+      "name": "Microphone level fix (Realtek ALC289)",
+      "description": "Sets a usable internal microphone level on Realtek ALC289 laptops.",
+      "area": "Voice",
+      "status": "tested",
+      "tested_on": "2026-12-15",
+      "hardware": "precision-7680",
+      "verified": "Microphone level fix applied; the internal microphone records at a usable level."
+    },
+    {
+      "id": "voice-dictation",
+      "name": "Live dictation into apps (Alt+Space)",
+      "description": "Types what you say into the focused text field, skips password fields, handles spoken edits. Runs as a background service that keeps the speech model loaded, with an on-screen recording pill (level meter, timer, latest words, Done/Cancel).",
+      "area": "Voice",
+      "status": "experimental"
+    },
+    {
+      "id": "voice-pilot",
+      "name": "Voice Computer Pilot",
+      "description": "Run desktop tasks by voice (Super+Alt+V single turn, Super+Ctrl+Alt+V continuous).",
+      "area": "Voice",
+      "status": "experimental"
+    },
+    {
+      "id": "tailscale-install",
+      "name": "Tailscale install from the panel",
+      "description": "Installs Tailscale from its signed APT repo straight from the top bar.",
+      "area": "Networking",
+      "status": "tested",
+      "tested_on": "2026-12-15",
+      "hardware": "precision-7680",
+      "verified": "Tailscale installs from the panel."
+    },
+    {
+      "id": "tailscale-extras",
+      "name": "Tailscale exit nodes and remote dev mode",
+      "description": "Connect/disconnect, exit nodes and lid-closed remote dev mode (Super+Ctrl+Alt+R).",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
+      "id": "share-taildrop",
+      "name": "Share (Taildrop, AirDrop-style)",
+      "description": "Send and receive files between your devices over Tailscale.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
+      "id": "security-updates-panel",
+      "name": "Install updates from the Security panel",
+      "description": "Install pending updates from the top bar with a graphical password prompt and progress in the panel.",
+      "area": "Security",
+      "status": "tested",
+      "tested_on": "2026-12-15",
+      "hardware": "precision-7680",
+      "verified": "Password prompt appears, progress shows in the panel and updates install."
+    },
+    {
+      "id": "auto-security-updates",
+      "name": "Automatic security updates",
+      "description": "A timer runs apt update and unattended-upgrade every 4 hours (with catch-up after sleep). Firmware updates (fwupd) run from obuntu-update.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "privacy-baseline",
+      "name": "Telemetry-off privacy baseline",
+      "description": "obuntu-privacy removes Ubuntu crash/usage reporters, turns off connectivity probes, sets browser privacy policies and 17 CLI/SDK opt-outs.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "trivy",
+      "name": "CVE scanning (Trivy + USN + CISA KEV)",
+      "description": "Counts unique CVEs (fixable vs total) and flags fixable Critical/High or known-exploited ones older than 14 days. Autopatch snapshots first only when the root is Btrfs.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "compliance-checks",
+      "name": "Cyber Essentials Plus and Qualys checks",
+      "description": "obuntu-diag, CE+ audit, evidence export and obuntu-qualys-check report what they find; they do not certify compliance.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "hardening-defaults",
+      "name": "Firewall and hardening defaults",
+      "description": "ufw deny-incoming, AppArmor, auditd, screen lock, no autologin. fail2ban's SSH jail turns on only if an SSH server is installed.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "disk-encryption",
+      "name": "LUKS2 full-disk encryption",
+      "description": "Guided install creates LUKS2-encrypted LVM with ext4, unlocked with your password. Optional TPM 2.0 unlock.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "clipboard-redaction",
+      "name": "RAM-only clipboard with redaction",
+      "description": "Clipboard history in RAM only; Super+Ctrl+Shift+V strips secrets and UK PII in place.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "rollback",
+      "name": "Btrfs snapshots and GRUB rollback",
+      "description": "Snapper snapshots before/after apt, bootable from GRUB.",
+      "area": "Security",
+      "status": "not-available",
+      "reason": "The 26.04 installer has no guided Btrfs layout, so Obuntu installs on LUKS2 + LVM + ext4, where Snapper snapshots are not possible."
+    },
+    {
+      "id": "guided-install",
+      "name": "Guided ISO installer",
+      "description": "Full-screen install: keyboard, time zone, Wi-Fi, account, drive and encryption. Changed on 2026-12-15.",
+      "area": "Install",
+      "status": "experimental"
+    },
+    {
+      "id": "offline-install",
+      "name": "Offline install",
+      "description": "Installing from the ISO with no network connection.",
+      "area": "Install",
+      "status": "not-available",
+      "reason": "The installer downloads packages during install, so it needs an internet connection."
+    },
+    {
+      "id": "convert-ubuntu",
+      "name": "Convert an existing Ubuntu 26.04 install",
+      "description": "obuntu-customize.sh adds the signed APT repo and installs obuntu-workstation.",
+      "area": "Install",
+      "status": "experimental"
+    },
+    {
+      "id": "repair-script",
+      "name": "Repair script",
+      "description": "obuntu-repair.sh fixes the login screen, finishes interrupted installs and restores missing files.",
+      "area": "Install",
+      "status": "experimental"
+    },
+    {
+      "id": "try-native",
+      "name": "Try apps (macOS, Windows, Linux)",
+      "description": "Small native launchers that download, check and boot the ISO in a VM, or install into WSL2.",
+      "area": "Install",
+      "status": "experimental"
+    },
+    {
+      "id": "try-browser",
+      "name": "Browser preview",
+      "description": "Boots a WebAssembly Linux kernel with the Obuntu desktop in a browser tab.",
+      "area": "Install",
+      "status": "experimental"
+    },
+    {
+      "id": "locale-utf8",
+      "name": "System locale and UTF-8",
+      "description": "The session runs with your chosen locale and UTF-8.",
+      "area": "System",
+      "status": "tested",
+      "tested_on": "2026-12-15",
+      "hardware": "precision-7680",
+      "verified": "The session runs with the system locale and UTF-8."
+    },
+    {
+      "id": "signed-apt-packages",
+      "name": "Signed Obuntu APT packages",
+      "description": "obuntu-* packages, quickshell and waypilot-core from Obuntu's GPG-signed repo, updated with sudo apt upgrade.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
+      "id": "dev-tools",
+      "name": "Dev tools",
+      "description": "obuntu-project (Super+P), obuntu-sync, obuntu-scaffold, tdl and fip.",
+      "area": "Developer",
+      "status": "experimental"
+    }
+  ]
+}
