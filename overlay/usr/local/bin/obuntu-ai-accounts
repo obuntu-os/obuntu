@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""
+obuntu-ai-accounts: more than one subscription per AI provider.
+
+  obuntu-ai-accounts [list] [--json]              every account (default ones first)
+  obuntu-ai-accounts add PROVIDER [--label L] [--signin] [--json]
+                                                  new account in its own profile dir;
+                                                  --signin then signs in to it in the panel
+  obuntu-ai-accounts signin ID                    sign in to an account (panel, no terminal)
+  obuntu-ai-accounts rename ID LABEL
+  obuntu-ai-accounts remove ID --yes              forget it and delete its Obuntu profile dir
+  obuntu-ai-accounts env ID [--shell]             env to run the CLI as that account
+  obuntu-ai-accounts run ID -- COMMAND...         run a command as that account
+
+Providers: claude codex gemini antigravity.  ID: claude, claude@work, claude-sub@work.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import shlex
+import subprocess
+import sys
+
+for _i, _lib in enumerate((pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu",
+                           pathlib.Path("/usr/local/lib/obuntu"))):
+    if _lib.is_dir() and str(_lib) not in sys.path:
+        sys.path.insert(_i, str(_lib))
+
+import ai_accounts as aa  # noqa: E402
+
+
+def _refresh_usage() -> None:
+    try:
+        subprocess.Popen(["obuntu-ai-usage", "--fresh", "--json"], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
+def _signin(acct: dict) -> int:
+    setup = "/usr/local/bin/obuntu-ai-setup"
+    if not os.path.exists(setup):
+        setup = str(pathlib.Path(__file__).resolve().parent / "obuntu-ai-setup")
+    rc = subprocess.call([setup, acct["provider"], "--account", acct["id"]])
+    _refresh_usage()
+    return rc
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("list", "--json"):
+        js = "--json" in argv
+        accts = aa.list_accounts()
+        if js:
+            print(json.dumps(accts, indent=2))
+        else:
+            for a in accts:
+                print(f"{a['id']:<28} {a['short']:<28} {a['dir'] or '(default config)'}")
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    try:
+        if cmd == "add" and rest:
+            label = rest[rest.index("--label") + 1] if "--label" in rest else ""
+            a = aa.add_account(rest[0], label)
+            print(json.dumps(a) if "--json" in rest else f"Added {a['short']} ({a['id']})")
+            _refresh_usage()
+            return _signin(a) if "--signin" in rest else 0
+        if cmd == "signin" and rest:
+            a = aa.get_account(rest[0])
+            if not a:
+                raise KeyError(f"no account {rest[0]}")
+            return _signin(a)
+        if cmd == "rename" and len(rest) >= 2:
+            a = aa.rename_account(rest[0], " ".join(rest[1:]))
+            print(f"Renamed to {a['short']}")
+            _refresh_usage()
+            return 0
+        if cmd == "remove" and rest:
+            if "--yes" not in rest:
+                print("Removing deletes this account's Obuntu profile (its sign-in and history). "
+                      "Add --yes to confirm.", file=sys.stderr)
+                return 1
+            aa.remove_account(rest[0])
+            print(f"Removed {rest[0]}")
+            _refresh_usage()
+            return 0
+        if cmd == "env" and rest:
+            env = aa.env_for(rest[0])
+            if "--shell" in rest:
+                for k, v in env.items():
+                    print(f"unset {k}" if v is None else f"export {k}={shlex.quote(v)}")
+            else:
+                print(json.dumps(env))
+            return 0
+        if cmd == "run" and "--" in rest:
+            i = rest.index("--")
+            env = aa.apply_env(rest[0])
+            os.execvpe(rest[i + 1], rest[i + 1:], env)
+    except (KeyError, ValueError, OSError) as e:
+        print(str(e).strip("'\""), file=sys.stderr)
+        return 1
+    print(__doc__.strip())
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

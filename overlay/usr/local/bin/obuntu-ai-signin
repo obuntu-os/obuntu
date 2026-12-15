@@ -3,6 +3,7 @@
 
   obuntu-ai-signin <tool>           run the CLI's own sign-in hidden (in a pseudo-terminal)
   obuntu-ai-signin <tool> --check   exit 0 if already signed in, 1 if not, 3 if unknown
+  obuntu-ai-signin <tool> --account ID [--check]   the same inside an extra account (obuntu-ai-accounts)
 
 Tools: claude codex gemini copilot cursor opencode antigravity kiro
 
@@ -105,11 +106,14 @@ def log(text):
         print(text, flush=True)
 
 
+OPEN_ENV = None   # the desktop's own env (real HOME, D-Bus) when signing in to an extra account
+
+
 def open_url(url):
     for opener in (["xdg-open", url], ["gio", "open", url]):
         if shutil.which(opener[0]):
             subprocess.Popen(opener, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+                             stderr=subprocess.DEVNULL, start_new_session=True, env=OPEN_ENV)
             return True
     return False
 
@@ -320,10 +324,28 @@ def run(tool):
 
 
 def main(argv):
+    global HOME, OPEN_ENV
     if not argv or argv[0] in ("-h", "--help") or argv[0] not in TOOLS:
         print(__doc__.strip())
         return 0 if (argv and argv[0] in ("-h", "--help")) else 2
     os.environ["PATH"] = f"{HOME}/.local/bin:" + os.environ.get("PATH", "/usr/bin:/bin")
+    if "--account" in argv:
+        # Sign in inside an extra account's own config dir (obuntu-ai-accounts).
+        i = argv.index("--account")
+        acct_id = argv[i + 1] if i + 1 < len(argv) else ""
+        argv = argv[:i] + argv[i + 2:]
+        sys.path.insert(0, "/usr/local/lib/obuntu")
+        import ai_accounts
+        acct = ai_accounts.get_account(acct_id)
+        if not acct or acct["provider"] != argv[0]:
+            say("status", f"No {argv[0]} account called {acct_id}.")
+            return 2
+        OPEN_ENV = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(ai_accounts.apply_env(acct, OPEN_ENV))
+        HOME = pathlib.Path(os.environ.get("GEMINI_CLI_HOME") or os.environ["HOME"])
+        TOOLS["gemini"]["check"] = _file(HOME / ".gemini/oauth_creds.json")
+        TOOLS[argv[0]]["label"] += f" ({acct['label']})"
     if len(argv) > 1 and argv[1] == "--check":
         st = check(argv[0])
         return 0 if st is True else (1 if st is False else 3)

@@ -3,6 +3,7 @@
 #
 #   obuntu-ai-setup                 pick a tool from a list
 #   obuntu-ai-setup <tool>          claude | codex | gemini | copilot | cursor | opencode | antigravity | kiro
+#   obuntu-ai-setup <tool> --account ID   sign in to an extra account (obuntu-ai-accounts)
 #
 # 1. Installs the CLI for you (into ~/.local, no password) with progress in the top bar.
 # 2. If you're not signed in yet, shows the sign-in in the top-bar panel (status, link,
@@ -85,6 +86,11 @@ if [[ -z "$id" ]]; then
 fi
 row="$(lookup "$id")" || { echo "Unknown tool: $id (try: claude, codex, gemini, copilot, cursor, opencode, antigravity, kiro)" >&2; exit 2; }
 label="$(field "$row" 1)"; item="$(field "$row" 2)"; cli="$(field "$row" 3)"; login="$(field "$row" 4)"; hub="$(field "$row" 5)"
+acct=""; [[ "${2:-}" == "--account" ]] && acct="${3:-}"
+acct_arg=""; [[ -n "$acct" ]] && acct_arg=" --account '$acct'"
+is_signed_in() {   # the default account, or the extra account being signed in to
+  if [[ -n "$acct" ]]; then obuntu-ai-signin "$id" --account "$acct" --check >/dev/null 2>&1; else signed_in "$id"; fi
+}
 
 # Subscriptions are cloud AI: make sure policy allows them (asks for the password once).
 mode="$(sed -n 's/^mode *= *"\{0,1\}\([a-z-]*\).*/\1/p' /etc/obuntu/ai-policy.toml 2>/dev/null | head -1)"
@@ -107,16 +113,16 @@ fi
 #    sign-in link and any device code shown in the top-bar panel. The page opens in the
 #    default browser; the panel finishes by itself once the CLI reports you're signed in.
 signin_rc=0
-if signed_in "$id"; then
+if is_signed_in; then
   obuntu_notify "$label" "Already installed and signed in."
 elif [[ -t 0 ]]; then
-  $login; signin_rc=$?          # typed in a terminal: the CLI's own prompts
+  if [[ -n "$acct" ]]; then obuntu-ai-signin "$id" --account "$acct"; else $login; fi; signin_rc=$?   # typed in a terminal
 else
   sleep 1                       # let the install task in the panel finish closing
   st="$(mktemp -u "${XDG_RUNTIME_DIR:-/tmp}/obuntu-ai-signin.XXXXXX")"
   started=0 shell=0
   for _ in 1 2 3 4 5 6; do      # the panel runs one task at a time: retry while it's busy
-    obuntu_panel_signin "Sign in to $label" "touch '$st.started'; obuntu-ai-signin '$id'; echo \$? > '$st'" || break
+    obuntu_panel_signin "Sign in to $label" "touch '$st.started'; obuntu-ai-signin '$id'$acct_arg; echo \$? > '$st'" || break
     shell=1
     for _ in $(seq 1 20); do [[ -f "$st.started" ]] && { started=1; break; }; sleep 0.25; done
     (( started )) && break
@@ -130,7 +136,7 @@ else
     exit 1
   else
     # No Obuntu shell running (e.g. another desktop): fall back to a small terminal.
-    obuntu_term_run "Sign in: $label" obuntu-ai-signin "$id"; signin_rc=$?
+    obuntu_term_run "Sign in: $label" obuntu-ai-signin "$id" ${acct:+--account "$acct"}; signin_rc=$?
   fi
 fi
 
@@ -149,8 +155,10 @@ if pid in ap.PROVIDER_CATALOG:
 PY
 obuntu-ai agents sync-mcp >/dev/null 2>&1 || true
 
+# Refresh usage now so the Usage tab and top-bar gauge show the new sign-in at once.
+( obuntu-ai-usage --fresh --json >/dev/null 2>&1 & )
 # The AI Hub re-reads providers and models every time it opens.
-if signed_in "$id"; then
+if is_signed_in; then
   obuntu_notify "$label is ready" "Signed in and connected. Pick its models in the AI Hub."
 elif [[ "$signin_rc" == "130" ]]; then
   :   # cancelled in the panel: nothing to say

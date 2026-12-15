@@ -2,7 +2,9 @@
 """
 obuntu-ai-usage: AI token usage, quota left and model routing for every provider.
 
-  obuntu-ai-usage [--json] [--fresh]       table: provider, model, used today / window, left, resets in
+  obuntu-ai-usage [--json] [--fresh] [--paid]
+                                           table: provider, model, used today / window, left, resets in
+                                           (--paid: subscriptions and API keys only, no local engines)
   obuntu-ai-usage --watch [SECS]           refresh the table every SECS seconds (default 30)
   obuntu-ai-usage bar --json               compact summary for the top bar (tightest provider)
   obuntu-ai-usage can-run PROVIDER [--tokens N] [--json]   exit 0 = go, 1 = avoid
@@ -15,9 +17,11 @@ obuntu-ai-usage: AI token usage, quota left and model routing for every provider
                                            log a call made from a shell script
   obuntu-ai-usage limited PROVIDER [--minutes N | --clear]   mark / clear a rate limit by hand
 
-Reads local logs (Claude Code, Codex, Gemini CLI, Obuntu's own call log) and checks
-each CLI's quota live with that CLI's own sign-in (Anthropic, ChatGPT, Google; at most
-once a minute, cached; off per provider with [claude|codex|gemini] live = false).
+Reads local logs (Claude Code, Codex, Gemini CLI, OpenCode, Obuntu's own call log) and
+checks each CLI's quota live with that CLI's own sign-in (Anthropic, ChatGPT, Google,
+Antigravity's own `agy usage`, GitHub; at most once a minute, cached; off per provider
+with [claude|codex|gemini|antigravity|copilot] live = false). Every installed CLI is
+listed, signed in or not; extra accounts (obuntu-ai-accounts) get a row each.
 Estimates are marked "est.".
 Settings: ~/.config/obuntu/ai-usage.toml (plan, thresholds, budgets, live).
 """
@@ -145,6 +149,8 @@ def cmd_table(a) -> int:
         except KeyboardInterrupt:
             return 0
     snap = au.snapshot(fresh=a.fresh)
+    if a.paid:
+        snap = dict(snap, providers=[p for p in snap["providers"] if p.get("paid", True)])
     print(json.dumps(snap, indent=2) if a.json else render_table(snap))
     return 0
 
@@ -255,6 +261,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="obuntu-ai-usage", description="AI usage, quota left and model routing.")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--fresh", action="store_true", help="ignore the 20 s snapshot cache")
+    ap.add_argument("--paid", action="store_true", help="subscriptions and API keys only (no local engines)")
     ap.add_argument("--watch", nargs="?", type=int, const=30, default=None, metavar="SECS")
     sub = ap.add_subparsers(dest="cmd")
 

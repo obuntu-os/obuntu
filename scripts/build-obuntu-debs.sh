@@ -101,6 +101,8 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-skills",
         "usr/local/lib/obuntu/ai_providers.py",
         "usr/local/lib/obuntu/ai_usage.py",
+        "usr/local/lib/obuntu/ai_accounts.py",
+        "usr/local/bin/obuntu-ai-accounts",
         "usr/local/lib/obuntu/ai_usage_tests.py",
         "usr/local/lib/obuntu/ai_orchestrator.py",
         "usr/local/bin/obuntu-voice-models",

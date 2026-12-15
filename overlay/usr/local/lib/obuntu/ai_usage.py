@@ -16,6 +16,16 @@ other probe is Ollama's /api/ps on 127.0.0.1.
   Gemini CLI             live per-model quota from cloudcode-pa.googleapis.com
                          (~/.gemini/oauth_creds.json), else a labelled estimate of the
                          free daily request limit; tokens from ~/.gemini/tmp/*/chats.
+  Antigravity (agy)      live per-group 5-hour / weekly quota from agy's own `agy usage --json`
+                         (agy fetches it from Google with its own sign-in; we never read the token).
+  Copilot                live monthly premium requests from api.github.com/copilot_internal/user
+                         (gh / Copilot CLI sign-in saved in a file). Experimental.
+  Cursor, Kiro, OpenCode sign-in status and Obuntu's own calls; OpenCode token counts from
+  Pi                     ~/.local/share/opencode/storage; "no live quota from <provider>".
+  Extra accounts         one row per account from ai_accounts.py ("claude-sub@work"), each
+                         reading its own config dir with its own live cache and back-off.
+  Sign-in changes        re-checked every snapshot (file mtimes; status commands cached 10 s);
+                         a change drops that provider's live cache and error back-off.
   Local (Ollama, llama)  unlimited; reports loaded models, RAM and GPU load
                          (never wakes a sleeping D3cold NVIDIA GPU).
   API keys / others      Obuntu's own call log (~/.local/state/obuntu/ai-usage.jsonl),
@@ -453,10 +463,63 @@ def _window(wid: str, label: str, used: float | None, resets_at: float | None, m
 
 
 def _base(pid: str, label: str, kind: str) -> dict[str, Any]:
-    return {"id": pid, "label": label, "short": SHORT.get(pid, pid), "kind": kind,
+    short = SHORT.get(pid, pid)
+    if _ACCT.get("usage_id") and _ACCT["usage_id"].split("@", 1)[0] == pid:
+        pid, short = _ACCT["usage_id"], _ACCT.get("short") or short
+    return {"id": pid, "label": label, "short": short, "kind": kind,
             "available": False, "windows": [], "tokens": {}, "models": {}, "notes": [],
             "remaining_pct": None, "resets_in": None, "resets_at": None, "exact": False,
             "rate_limited": None, "plan": None, "obuntu": None}
+
+
+# ---------------------------------------------------------------------------
+# Accounts: more than one subscription per provider (ai_accounts.py)
+# ---------------------------------------------------------------------------
+# Collectors read paths through these helpers. While an extra account is being
+# collected, _ACCT holds it, so the same code reads that account's own config dir and
+# keeps its own live cache, back-off and sign-in state ("claude@work").
+
+_ACCT: dict[str, Any] = {}
+
+
+def _acct_dir(provider: str) -> pathlib.Path | None:
+    if _ACCT.get("provider") == provider and _ACCT.get("dir"):
+        return pathlib.Path(_ACCT["dir"])
+    return None
+
+
+def _live_name(base: str) -> str:
+    return f"{base}@{_ACCT['id'].split('@', 1)[1]}" if _ACCT.get("id") and "@" in _ACCT["id"] else base
+
+
+def _claude_dir() -> pathlib.Path:
+    return _acct_dir("claude") or HOME / ".claude"
+
+
+def _claude_json() -> pathlib.Path:
+    d = _acct_dir("claude")
+    return d / ".claude.json" if d else HOME / ".claude.json"
+
+
+def _codex_root() -> pathlib.Path:
+    return _acct_dir("codex") or pathlib.Path(os.environ.get("CODEX_HOME", HOME / ".codex"))
+
+
+def _gemini_root() -> pathlib.Path:
+    d = _acct_dir("gemini")
+    return d / ".gemini" if d else HOME / ".gemini"
+
+
+def _agy_home() -> pathlib.Path:
+    return _acct_dir("antigravity") or HOME
+
+
+def _acct_env() -> dict[str, str] | None:
+    """Environment for running the CLI as the current account (None = as is)."""
+    if not _ACCT.get("id") or _ACCT.get("default"):
+        return None
+    import ai_accounts as aa
+    return aa.apply_env(_ACCT["id"])
 
 
 # ---------------------------------------------------------------------------
@@ -501,7 +564,7 @@ def _claude_plan(cfg: dict[str, Any]) -> tuple[str, str]:
     plan = str((cfg.get("claude") or {}).get("plan", "auto")).lower()
     if plan != "auto":
         return plan, "ai-usage.toml"
-    cred = _read_json(HOME / ".claude/.credentials.json") or {}
+    cred = _read_json(_claude_dir() / ".credentials.json") or {}
     oa = cred.get("claudeAiOauth") or {}
     tier = str(oa.get("rateLimitTier") or "")
     sub = str(oa.get("subscriptionType") or "")
@@ -560,7 +623,7 @@ def _live_usage(name: str, cfg: dict[str, Any], *, ttl: float, backoff: float,
     creds() returns (credentials | None, reason); a reason with no credentials (expired,
     missing) is shown but not cached, so a fresh sign-in is picked up at once.
     fetch(credentials) returns the parsed figures to cache (never the raw body)."""
-    if (cfg.get(name) or {}).get("live") is False:
+    if (cfg.get(name.split("@", 1)[0]) or {}).get("live") is False:
         return None, 0.0, ""
     cache = CACHE_DIR / f"{name}-live-usage.json"
 
@@ -644,7 +707,7 @@ def _only(data: Any, keys: tuple[str, ...]) -> dict[str, Any]:
 
 
 def _claude_creds() -> tuple[str | None, str]:
-    cred = _read_json(HOME / ".claude/.credentials.json") or {}
+    cred = _read_json(_claude_dir() / ".credentials.json") or {}
     oa = cred.get("claudeAiOauth") if isinstance(cred, dict) else None
     token = oa.get("accessToken") if isinstance(oa, dict) else None
     exp = float(oa.get("expiresAt") or 0) / 1000 if isinstance(oa, dict) else 0
@@ -660,7 +723,7 @@ def _claude_live_windows(cfg: dict[str, Any]) -> tuple[list[dict[str, Any]], str
     Code's /usage and T3 Code use. Uses the user's own Claude Code sign-in token, sends it
     only to api.anthropic.com, never stores it. Off with [claude] live = false."""
     data, as_of, err = _live_usage(
-        "claude", cfg, ttl=CLAUDE_LIVE_TTL, backoff=CLAUDE_LIVE_BACKOFF, creds=_claude_creds,
+        _live_name("claude"), cfg, ttl=CLAUDE_LIVE_TTL, backoff=CLAUDE_LIVE_BACKOFF, creds=_claude_creds,
         fetch=lambda tok: _only(_claude_live_fetch(tok), CLAUDE_LIVE_KEYS), host="Anthropic",
         refused="Claude sign-in was refused (open Claude Code to sign in again)")
     if not isinstance(data, dict):
@@ -696,7 +759,7 @@ def _claude_exact_windows(cfg: dict[str, Any] | None = None) -> list[dict[str, A
         return live
     best: list[dict[str, Any]] = []
     best_ts = -1.0
-    cj = _read_json(HOME / ".claude.json") or {}
+    cj = _read_json(_claude_json()) or {}
     cu = cj.get("cachedUsageUtilization") if isinstance(cj, dict) else None
     if isinstance(cu, dict) and isinstance(cu.get("utilization"), dict):
         u = cu["utilization"]
@@ -728,7 +791,7 @@ def _claude_exact_windows(cfg: dict[str, Any] | None = None) -> list[dict[str, A
                                         parse_ts(w.get("resets_at")), mins, True, "Claude Code", as_of, scope))
         if wins and (as_of or 0) > best_ts:
             best, best_ts = wins, as_of or 0
-    t3 = _read_json(HOME / ".t3/caches/claudeAgent.json") or {}
+    t3 = (_read_json(HOME / ".t3/caches/claudeAgent.json") or {}) if not _ACCT.get("dir") else {}
     ul = t3.get("usageLimits") if isinstance(t3, dict) else None
     if isinstance(ul, dict) and ul.get("windows"):
         as_of = parse_ts(ul.get("checkedAt"))
@@ -754,10 +817,13 @@ def _claude_exact_windows(cfg: dict[str, Any] | None = None) -> list[dict[str, A
 
 def collect_claude(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, Any]]) -> dict[str, Any]:
     p = _base("claude-sub", "Claude (Claude Code)", "subscription")
-    root = HOME / ".claude/projects"
-    installed = bool(shutil.which("claude")) or (HOME / ".claude").is_dir()
-    signed_in = (HOME / ".claude/.credentials.json").is_file() or bool(os.environ.get("ANTHROPIC_API_KEY"))
-    p.update(installed=installed, signed_in=signed_in, available=installed and signed_in)
+    root = _claude_dir() / "projects"
+    installed = bool(_which("claude")) or (not _ACCT.get("dir") and (HOME / ".claude").is_dir())
+    signed_in = (_claude_dir() / ".credentials.json").is_file() or (
+        not _ACCT.get("dir") and bool(os.environ.get("ANTHROPIC_API_KEY")))
+    p.update(installed=installed, signed_in=signed_in, available=installed and signed_in, signin_tool="claude")
+    if installed:
+        _signin_changed(_live_name("claude"), signed_in)
     plan, plan_src = _claude_plan(cfg)
     p["plan"] = plan
     rows: list[list[Any]] = []
@@ -768,6 +834,7 @@ def collect_claude(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str,
             rows.extend(r.get("rows") or [])
             limit_events.extend(r.get("limits") or [])
     rows.sort(key=lambda r: r[0])
+    p["last_used"] = rows[-1][0] if rows else None
     t = now()
     mid = local_midnight()
     p["tokens"] = {"today": _sum_tokens(rows, mid), "week": _sum_tokens(rows, t - 7 * DAY)}
@@ -905,7 +972,7 @@ def _codex_live_fetch(token: str, account_id: str) -> dict[str, Any]:   # replac
 
 
 def _codex_creds() -> tuple[tuple[str, str] | None, str]:
-    root = pathlib.Path(os.environ.get("CODEX_HOME", HOME / ".codex"))
+    root = _codex_root()
     auth = _read_json(root / "auth.json") or {}
     tok = auth.get("tokens") if isinstance(auth, dict) else None
     access = tok.get("access_token") if isinstance(tok, dict) else None
@@ -940,7 +1007,7 @@ def _codex_live_windows(cfg: dict[str, Any]) -> tuple[list[dict[str, Any]], dict
     using Codex's own ChatGPT sign-in in ~/.codex/auth.json, sent only to chatgpt.com.
     Off with [codex] live = false."""
     data, as_of, err = _live_usage(
-        "codex", cfg, ttl=CODEX_LIVE_TTL, backoff=CODEX_LIVE_BACKOFF, creds=_codex_creds,
+        _live_name("codex"), cfg, ttl=CODEX_LIVE_TTL, backoff=CODEX_LIVE_BACKOFF, creds=_codex_creds,
         fetch=lambda c: _codex_live_parse(_codex_live_fetch(*c)), host="ChatGPT",
         refused="ChatGPT refused Codex's sign-in (run codex login to sign in again)")
     if not isinstance(data, dict):
@@ -953,10 +1020,12 @@ def _codex_live_windows(cfg: dict[str, Any]) -> tuple[list[dict[str, Any]], dict
 
 def collect_codex(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, Any]]) -> dict[str, Any]:
     p = _base("codex-sub", "Codex (ChatGPT)", "subscription")
-    root = pathlib.Path(os.environ.get("CODEX_HOME", HOME / ".codex"))
-    installed = bool(shutil.which("codex")) or (HOME / ".local/bin/codex").exists()
-    signed_in = (root / "auth.json").is_file() or bool(os.environ.get("OPENAI_API_KEY"))
-    p.update(installed=installed, signed_in=signed_in, available=installed and signed_in)
+    root = _codex_root()
+    installed = bool(_which("codex"))
+    signed_in = (root / "auth.json").is_file() or (not _ACCT.get("dir") and bool(os.environ.get("OPENAI_API_KEY")))
+    p.update(installed=installed, signed_in=signed_in, available=installed and signed_in, signin_tool="codex")
+    if installed:
+        _signin_changed(_live_name("codex"), signed_in)
     rows: list[list[Any]] = []
     newest_rl = None
     files = _recent_files(str(root / "sessions/**/rollout-*.jsonl")) + \
@@ -969,6 +1038,7 @@ def collect_codex(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, 
         if r.get("rl") and (newest_rl is None or r["rl"]["ts"] > newest_rl["ts"]):
             newest_rl = r["rl"]
     rows.sort(key=lambda r: r[0])
+    p["last_used"] = rows[-1][0] if rows else None
     t = now()
     p["tokens"] = {"today": _sum_tokens(rows, local_midnight()), "week": _sum_tokens(rows, t - 7 * DAY)}
     p["models"] = _by_model(rows, local_midnight())
@@ -985,7 +1055,7 @@ def collect_codex(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, 
         if isinstance(cr, dict) and cr.get("has_credits"):
             p["notes"].append("account has credits: work can continue past 100% (billed)")
     else:
-        t3 = _read_json(HOME / ".t3/caches/codex.json") or {}
+        t3 = (_read_json(HOME / ".t3/caches/codex.json") or {}) if not _ACCT.get("dir") else {}
         ul = t3.get("usageLimits") if isinstance(t3, dict) else None
         if isinstance(ul, dict) and ul.get("windows"):
             as_of = parse_ts(ul.get("checkedAt"))
@@ -1051,18 +1121,24 @@ def _gemini_live_fetch(token: str, project: str) -> dict[str, Any]:   # replaced
     """Gemini CLI's own quota check (what /stats shows): find the Code Assist project the
     sign-in uses (unless GOOGLE_CLOUD_PROJECT names it), then ask for its quota buckets."""
     h = {"Authorization": f"Bearer {token}"}
+    tier = ""
     if not project:
         meta = {"ideType": "IDE_UNSPECIFIED", "platform": "PLATFORM_UNSPECIFIED", "pluginType": "GEMINI"}
         r = _http_json(f"{GEMINI_CODE_ASSIST}:loadCodeAssist", h, {"metadata": meta})
         cp = r.get("cloudaicompanionProject") if isinstance(r, dict) else None
         project = str((cp.get("id") if isinstance(cp, dict) else cp) or "")
+        ct = r.get("currentTier") if isinstance(r, dict) else None
+        tier = str(ct.get("id") or "") if isinstance(ct, dict) else ""     # e.g. free-tier, g1-pro-tier
         if not project:
             raise ValueError("no Code Assist project")
-    return _http_json(f"{GEMINI_CODE_ASSIST}:retrieveUserQuota", h, {"project": project})
+    q = _http_json(f"{GEMINI_CODE_ASSIST}:retrieveUserQuota", h, {"project": project})
+    if tier and isinstance(q, dict):
+        q = dict(q, tier=tier)
+    return q
 
 
 def _gemini_creds() -> tuple[tuple[str, str] | None, str]:
-    c = _read_json(HOME / ".gemini/oauth_creds.json") or {}
+    c = _read_json(_gemini_root() / "oauth_creds.json") or {}
     token = c.get("access_token") if isinstance(c, dict) else None
     if not token:
         return None, ""         # API key, Vertex, or credentials kept in the system keyring
@@ -1084,6 +1160,8 @@ def _gemini_live_parse(r: Any) -> dict[str, Any]:
             continue
         out.append({"model": str(b["modelId"]), "remaining": frac, "resets_at": b.get("resetTime"),
                     "type": str(b.get("tokenType") or "")})
+    if out and isinstance(r, dict) and r.get("tier"):
+        return {"buckets": out, "tier": str(r["tier"])[:40]}
     return {"buckets": out} if out else {}
 
 
@@ -1092,7 +1170,7 @@ def _gemini_live_windows(cfg: dict[str, Any]) -> tuple[list[dict[str, Any]], str
     using Gemini CLI's own Google sign-in in ~/.gemini/oauth_creds.json, sent only to
     cloudcode-pa.googleapis.com. Off with [gemini] live = false."""
     data, as_of, err = _live_usage(
-        "gemini", cfg, ttl=GEMINI_LIVE_TTL, backoff=GEMINI_LIVE_BACKOFF, creds=_gemini_creds,
+        _live_name("gemini"), cfg, ttl=GEMINI_LIVE_TTL, backoff=GEMINI_LIVE_BACKOFF, creds=_gemini_creds,
         fetch=lambda c: _gemini_live_parse(_gemini_live_fetch(*c)), host="Google",
         refused="Google refused Gemini CLI's sign-in (run gemini to sign in again)")
     if not isinstance(data, dict):
@@ -1118,7 +1196,7 @@ def _gemini_live_windows(cfg: dict[str, Any]) -> tuple[list[dict[str, Any]], str
 
 def collect_gemini(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, Any]]) -> dict[str, Any]:
     p = _base("gemini-sub", "Gemini (Gemini CLI)", "subscription")
-    root = HOME / ".gemini"
+    root = _gemini_root()
     settings = _read_json(root / "settings.json") or {}
     auth = ""
     try:
@@ -1128,15 +1206,18 @@ def collect_gemini(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str,
         pass
     accounts = _read_json(root / "google_accounts.json") or {}
     signed_in = bool(accounts.get("active") if isinstance(accounts, dict) else accounts) or \
-        (root / "oauth_creds.json").is_file() or bool(os.environ.get("GEMINI_API_KEY"))
-    installed = bool(shutil.which("gemini"))
-    p.update(installed=installed, signed_in=signed_in, available=installed and signed_in)
+        (root / "oauth_creds.json").is_file() or (not _ACCT.get("dir") and bool(os.environ.get("GEMINI_API_KEY")))
+    installed = bool(_which("gemini"))
+    p.update(installed=installed, signed_in=signed_in, available=installed and signed_in, signin_tool="gemini")
+    if installed:
+        _signin_changed(_live_name("gemini"), signed_in)
     rows: list[list[Any]] = []
     for f in _recent_files(str(root / "tmp/*/chats/*.json")) + _recent_files(str(root / "tmp/*/chats/*.jsonl")):
         r = idx.get(f, _parse_gemini_chat)
         if r:
             rows.extend(r.get("rows") or [])
     rows.sort(key=lambda r: r[0])
+    p["last_used"] = rows[-1][0] if rows else None
     t = now()
     # Google's daily quota resets at midnight Pacific time.
     reset = _pacific_midnight_next()
@@ -1162,6 +1243,382 @@ def collect_gemini(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str,
         p["notes"].append("daily % is an estimate: it counts model requests against the published free "
                           "limit (one prompt can make several requests); Google's live quota is shown once "
                           "Gemini CLI is signed in with a Google account")
+    _attach_obuntu(p, obuntu_rows)
+    return _finish(p)
+
+
+# ---------------------------------------------------------------------------
+# Sign-in detection shared by every CLI (fresh, cheap, never cached stale)
+# ---------------------------------------------------------------------------
+# File checks are a stat() each. CLIs whose sign-in lives in the keyring are asked
+# with their own status command (no network for agy), cached SIGNIN_TTL seconds and
+# re-asked at once when any of their watched files changes, so a sign-in shows up
+# within one Usage-tab refresh.
+
+SIGNIN_TTL = 10.0
+SIGNIN_STATE = CACHE_DIR / "ai-usage-signin.json"
+USER_BIN_DIRS = (".local/bin", ".opencode/bin", ".cargo/bin", ".npm-global/bin", ".bun/bin")
+
+
+def _which(*names: str) -> str:
+    for n in names:
+        if not n:
+            continue
+        hit = shutil.which(n)
+        if hit:
+            return hit
+        for d in USER_BIN_DIRS:
+            f = HOME / d / n
+            if f.is_file() and os.access(f, os.X_OK):
+                return str(f)
+    return ""
+
+
+def _mtimes(paths: tuple[pathlib.Path, ...]) -> list[float]:
+    out = []
+    for p in paths:
+        try:
+            out.append(p.stat().st_mtime)
+        except OSError:
+            out.append(0.0)
+    return out
+
+
+def _nonempty(path: pathlib.Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 2
+    except OSError:
+        return False
+
+
+def _cmd_signed_in(name: str, argv: list[str], watch: tuple[pathlib.Path, ...],
+                   ok: Callable[[int, str], bool], env: dict[str, str] | None = None) -> bool:
+    """A CLI's own sign-in status command, cached SIGNIN_TTL s (and while none of
+    `watch` changed). Only the yes/no answer is kept; the output is never stored."""
+    cache = CACHE_DIR / f".{name}-signin.json"
+    fp = _mtimes(watch)
+    c = _read_json(cache) or {}
+    if isinstance(c, dict) and c.get("fp") == fp and now() - float(c.get("at") or 0) < SIGNIN_TTL:
+        return bool(c.get("signed_in"))
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=6, stdin=subprocess.DEVNULL, env=env)
+        res = ok(r.returncode, (r.stdout or "") + (r.stderr or ""))
+    except Exception:
+        res = False
+    try:
+        _write_json_atomic(cache, {"at": now(), "fp": fp, "signed_in": res})
+    except OSError:
+        pass
+    return res
+
+
+def _signin_changed(name: str, signed_in: bool) -> bool:
+    """Remember each provider's sign-in. On a change (signed in, out, or back in) drop
+    that provider's live cache: its error back-off and any figures from the old sign-in,
+    so the new account's usage is fetched at once. Returns True on a change."""
+    st = _read_json(SIGNIN_STATE) or {}
+    st = st if isinstance(st, dict) else {}
+    if name in st and bool(st[name]) == bool(signed_in):
+        return False
+    first = name not in st
+    st[name] = bool(signed_in)
+    try:
+        _write_json_atomic(SIGNIN_STATE, st)
+    except OSError:
+        pass
+    if first and not signed_in:
+        return False
+    (CACHE_DIR / f"{name}-live-usage.json").unlink(missing_ok=True)
+    return True
+
+
+def _keyring_mtimes() -> list[float]:
+    return _mtimes((HOME / ".local/share/keyrings/login.keyring",
+                    HOME / ".local/share/keyrings/Default_Keyring.keyring"))
+
+
+# ---------------------------------------------------------------------------
+# Google Antigravity (agy)
+# ---------------------------------------------------------------------------
+# `agy usage --json` is Antigravity's own quota report (what its /usage shows): per
+# model group a 5-hour and a weekly bucket with remaining_fraction and reset_time,
+# fetched by agy itself from Google (cloudcode-pa) with its own sign-in. Obuntu never
+# touches the token: it runs agy and keeps only the parsed figures. No prompt is sent.
+
+ANTIGRAVITY_LIVE_TTL = 120.0
+ANTIGRAVITY_LIVE_BACKOFF = 300.0
+
+
+def _agy_watch() -> tuple[pathlib.Path, ...]:
+    h = _agy_home()
+    return (HOME / ".local/share/keyrings/login.keyring", h / ".config/antigravity/plugin-secrets.json",
+            h / ".gemini/antigravity-cli/jetski_state.pbtxt", h / ".gemini/antigravity-unified-session")
+
+
+def _antigravity_signed_in(agy: str) -> bool:
+    return bool(agy) and _cmd_signed_in(_live_name("antigravity"), [agy, "login", "--status"], _agy_watch(),
+                                        lambda rc, out: rc == 0, _acct_env())
+
+
+def _antigravity_live_fetch(agy: str) -> Any:   # replaced in tests
+    r = subprocess.run([agy, "usage", "--json"], capture_output=True, text=True, timeout=25,
+                       stdin=subprocess.DEVNULL, cwd=str(_agy_home()), env=_acct_env())
+    if r.returncode != 0:
+        raise RuntimeError(f"agy usage exited {r.returncode}")
+    return json.loads(r.stdout)
+
+
+def _group_short(name: str) -> str:
+    s = re.sub(r"\s+models?$", "", str(name or "").strip(), flags=re.I)
+    return re.sub(r"\s+and\s+", "/", s) or "Models"
+
+
+def _antigravity_live_parse(r: Any) -> dict[str, Any]:
+    """Keep only group names and bucket figures (no descriptions, ids or account data)."""
+    data = ((r.get("command") or {}).get("data") or {}) if isinstance(r, dict) else {}
+    groups = []
+    for g in data.get("groups") or []:
+        if not isinstance(g, dict):
+            continue
+        buckets = []
+        for b in g.get("buckets") or []:
+            if not isinstance(b, dict):
+                continue
+            win = str(b.get("window") or "").lower()
+            mins = 300 if win in ("5h", "five_hour", "5-hour") else 10080 if win in ("weekly", "week", "7d") else \
+                1440 if win in ("daily", "day", "24h") else None
+            frac = b.get("remaining_fraction")
+            if b.get("disabled") or frac is None:
+                buckets.append({"window": win, "mins": mins, "disabled": True})
+                continue
+            try:
+                frac = max(0.0, min(1.0, float(frac)))
+            except (TypeError, ValueError):
+                continue
+            buckets.append({"window": win, "mins": mins, "remaining": frac, "resets_at": b.get("reset_time")})
+        if buckets:
+            groups.append({"name": _group_short(g.get("name")), "buckets": buckets})
+    return {"groups": groups} if groups else {}
+
+
+def _antigravity_live_windows(cfg: dict[str, Any], agy: str) -> tuple[list[dict[str, Any]], str]:
+    """Per-group 5-hour / weekly quota from Antigravity itself. The group with the most
+    left is unscoped (Antigravity can switch to it); the others are scoped to their
+    group. Off with [antigravity] live = false."""
+    data, as_of, err = _live_usage(
+        _live_name("antigravity"), cfg, ttl=ANTIGRAVITY_LIVE_TTL, backoff=ANTIGRAVITY_LIVE_BACKOFF,
+        creds=lambda: ((agy, "") if agy else (None, "")),
+        fetch=lambda a: _antigravity_live_parse(_antigravity_live_fetch(a)), host="Google",
+        refused="Google refused Antigravity's sign-in (sign in to Antigravity again)")
+    if not isinstance(data, dict) or not data.get("groups"):
+        return [], err
+    per_group = []
+    for g in data["groups"]:
+        wins = []
+        for b in g["buckets"]:
+            if b.get("disabled"):
+                continue
+            label = {300: "5-hour", 10080: "Weekly", 1440: "Daily"}.get(b.get("mins") or 0, b["window"] or "Limit")
+            wins.append(_window(f"{g['name'].lower()}:{b['window']}", f"{label} ({g['name']})",
+                                100.0 * (1.0 - b["remaining"]), parse_ts(b.get("resets_at")), b.get("mins"),
+                                True, "Antigravity (live)", as_of, g["name"]))
+        if wins:
+            per_group.append(wins)
+    if not per_group:
+        return [], err
+    best = max(per_group, key=lambda ws: min(w["remaining_pct"] for w in ws))
+    for w in best:
+        w.pop("scope", None)
+    return [w for ws in [best] + [x for x in per_group if x is not best] for w in ws], err
+
+
+def collect_antigravity(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    p = _base("antigravity-sub", "Google Antigravity (agy)", "subscription")
+    agy = _which("agy")
+    signed_in = _antigravity_signed_in(agy) if agy else False
+    p.update(installed=bool(agy), signed_in=signed_in, available=bool(agy) and signed_in, signin_tool="antigravity")
+    if agy:
+        _signin_changed(_live_name("antigravity"), signed_in)
+    if signed_in:
+        live, err = _antigravity_live_windows(cfg, agy)
+        if live:
+            p["windows"] = live
+            p["exact"] = True
+            if err:
+                p["notes"].append(f"live usage unavailable: {err}; showing the last figures")
+            scoped = [w for w in live if w.get("scope") and (w.get("remaining_pct") or 0) <= 0]
+            for w in scoped:
+                p["notes"].append(f"{w['scope']} models: {w['label'].split(' (')[0].lower()} limit used up; "
+                                  f"resets in {fmt_duration(w.get('resets_in'))}")
+        elif (cfg.get("antigravity") or {}).get("live") is False:
+            p["notes"].append("live quota check is off ([antigravity] live = false)")
+        else:
+            p["notes"].append("no live quota from Antigravity" + (f": {err}" if err else ""))
+    _attach_obuntu(p, obuntu_rows)
+    return _finish(p)
+
+
+# ---------------------------------------------------------------------------
+# GitHub Copilot
+# ---------------------------------------------------------------------------
+# Copilot's own entitlement endpoint (what VS Code's Copilot menu and `copilot`'s
+# /usage show): monthly premium requests and chat/completions quotas. Uses the GitHub
+# sign-in the Copilot / gh CLI saved in a file, sent only to api.github.com.
+# Experimental: not tested against a real account yet. Off with [copilot] live = false.
+
+COPILOT_USAGE_URL = "https://api.github.com/copilot_internal/user"
+COPILOT_LIVE_TTL = 300.0
+COPILOT_LIVE_BACKOFF = 600.0
+
+
+def _copilot_auth_files() -> tuple[pathlib.Path, ...]:
+    cfgd = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))
+    return (HOME / ".copilot/config.json", cfgd / "github-copilot/apps.json",
+            cfgd / "github-copilot/hosts.json", cfgd / "gh/hosts.yml")
+
+
+def _copilot_creds() -> tuple[str | None, str]:
+    cfgd = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))
+    for f in (cfgd / "github-copilot/apps.json", cfgd / "github-copilot/hosts.json"):
+        d = _read_json(f)
+        if isinstance(d, dict):
+            for k, v in d.items():
+                if "github.com" in str(k) and isinstance(v, dict) and v.get("oauth_token"):
+                    return str(v["oauth_token"]).strip(), ""
+    try:
+        txt = (cfgd / "gh/hosts.yml").read_text()
+        m = re.search(r"^github\.com:\s*\n((?:[ \t]+.*\n?)*)", txt, re.M)
+        tok = re.search(r"^\s+oauth_token:\s*(\S+)", m.group(1), re.M) if m else None
+        if tok:
+            return tok.group(1).strip().strip("'\""), ""
+    except OSError:
+        pass
+    return None, ""     # token kept in the system keyring: no live check
+
+
+def _copilot_live_fetch(token: str) -> Any:   # replaced in tests
+    return _http_json(COPILOT_USAGE_URL, {"Authorization": f"token {token}",
+                                          "X-GitHub-Api-Version": "2025-04-01"})
+
+
+def _copilot_live_parse(r: Any) -> dict[str, Any]:
+    if not isinstance(r, dict):
+        return {}
+    out: dict[str, Any] = {"quotas": []}
+    qs = r.get("quota_snapshots") if isinstance(r.get("quota_snapshots"), dict) else {}
+    for key, q in qs.items():
+        if not isinstance(q, dict) or q.get("unlimited") or q.get("percent_remaining") is None:
+            continue
+        try:
+            out["quotas"].append({"id": str(key), "remaining_pct": float(q["percent_remaining"])})
+        except (TypeError, ValueError):
+            continue
+    if r.get("quota_reset_date"):
+        out["resets_at"] = str(r["quota_reset_date"])
+    if r.get("copilot_plan"):
+        out["plan"] = str(r["copilot_plan"])
+    return out if (out["quotas"] or out.get("plan")) else {}
+
+
+def collect_copilot(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    p = _base("copilot-sub", "GitHub Copilot", "subscription")
+    exe = _which("copilot")
+    installed = bool(exe) or (bool(_which("gh")) and (HOME / ".local/share/gh/extensions/gh-copilot").exists())
+    signed_in = any(_nonempty(f) for f in _copilot_auth_files()) or bool(
+        os.environ.get("COPILOT_GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
+    p.update(installed=installed, signed_in=signed_in, available=installed and signed_in, signin_tool="copilot")
+    if installed:
+        _signin_changed("copilot", signed_in)
+    if installed and signed_in:
+        data, as_of, err = _live_usage(
+            "copilot", cfg, ttl=COPILOT_LIVE_TTL, backoff=COPILOT_LIVE_BACKOFF, creds=_copilot_creds,
+            fetch=lambda tok: _copilot_live_parse(_copilot_live_fetch(tok)), host="GitHub",
+            refused="GitHub refused the Copilot sign-in (sign in to Copilot again)")
+        if isinstance(data, dict) and data:
+            p["plan"] = data.get("plan")
+            reset = parse_ts(data.get("resets_at"))
+            names = {"premium_interactions": "Premium requests", "chat": "Chat", "completions": "Completions"}
+            for q in data.get("quotas") or []:
+                p["windows"].append(_window(q["id"], f"{names.get(q['id'], q['id'].replace('_', ' ').title())} (month)",
+                                            100.0 - q["remaining_pct"], reset, None, True, "GitHub (live)", as_of))
+            p["exact"] = bool(p["windows"])
+            if not p["windows"]:
+                p["notes"].append("unlimited on this plan")
+        else:
+            p["notes"].append("no live quota from GitHub" + (f": {err}" if err else
+                              " (sign-in kept in the keyring)" if (cfg.get("copilot") or {}).get("live") is not False
+                              else " (live check off)"))
+    _attach_obuntu(p, obuntu_rows)
+    return _finish(p)
+
+
+# ---------------------------------------------------------------------------
+# Cursor, Kiro, OpenCode, Pi: sign-in status, plan if known, local token counts
+# ---------------------------------------------------------------------------
+# None of these exposes a quota API that works with the CLI's own sign-in, so they
+# show what is honest: installed / signed in, Obuntu's own calls, OpenCode's local
+# token counts, and "no live quota from <provider>".
+
+def _parse_opencode_message(path: str) -> dict[str, Any]:
+    d = _read_json(pathlib.Path(path))
+    if not isinstance(d, dict) or d.get("role") != "assistant":
+        return {"rows": []}
+    tok = d.get("tokens") if isinstance(d.get("tokens"), dict) else {}
+    tm = d.get("time") if isinstance(d.get("time"), dict) else {}
+    ts = parse_ts(tm.get("created"))
+    if ts is None or not tok:
+        return {"rows": []}
+    cache = tok.get("cache") if isinstance(tok.get("cache"), dict) else {}
+    model = str(d.get("modelID") or "")
+    if d.get("providerID"):
+        model = f"{d['providerID']}/{model}"
+    return {"rows": [[ts, model, int(tok.get("input") or 0), int(tok.get("output") or 0) + int(tok.get("reasoning") or 0),
+                      int(cache.get("read") or 0), int(cache.get("write") or 0)]]}
+
+
+OTHER_CLIS = {
+    # pid: (label, executables, sign-in files, provider name, tool for obuntu-ai-setup)
+    "cursor-sub": ("Cursor (cursor-agent)", ("cursor-agent", "agent"),
+                   (".config/cursor/auth.json", ".cursor/auth.json", ".config/cursor/cli-config.json"), "Cursor", "cursor"),
+    "kiro-sub": ("AWS Kiro (kiro-cli)", ("kiro-cli",),
+                 (".local/share/kiro-cli/data.sqlite3",), "Kiro", "kiro"),
+    "opencode-sub": ("OpenCode", ("opencode",), (".local/share/opencode/auth.json",), "OpenCode", "opencode"),
+    "pi-sub": ("Pi coding agent", ("pi",), (".pi/agent/auth.json",), "Pi", ""),
+}
+
+
+def collect_other_cli(pid: str, cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    label, exes, files, who, tool = OTHER_CLIS[pid]
+    p = _base(pid, label, "subscription")
+    exe = _which(*exes)
+    paths = tuple(HOME / f for f in files)
+    signed_in = any(_nonempty(f) for f in paths)
+    if exe and not signed_in and pid == "cursor-sub":
+        signed_in = bool(os.environ.get("CURSOR_API_KEY")) or _cmd_signed_in(
+            "cursor", [exe, "status"], paths + (HOME / ".config/cursor",),
+            lambda rc, out: rc == 0 and "logged in" in out.lower() and "not logged in" not in out.lower())
+    if exe and not signed_in and pid == "kiro-sub":
+        signed_in = _cmd_signed_in("kiro", [exe, "whoami"], paths, lambda rc, out: rc == 0)
+    p.update(installed=bool(exe), signed_in=signed_in, available=bool(exe) and signed_in)
+    if tool:
+        p["signin_tool"] = tool
+    if exe:
+        _signin_changed(pid.replace("-sub", ""), signed_in)
+    if pid == "opencode-sub":
+        rows: list[list[Any]] = []
+        for f in _recent_files(str(HOME / ".local/share/opencode/storage/message/*/*.json")):
+            r = idx.get(f, _parse_opencode_message)
+            if r:
+                rows.extend(r.get("rows") or [])
+        rows.sort(key=lambda r: r[0])
+        p["last_used"] = rows[-1][0] if rows else None
+        if rows:
+            p["tokens"] = {"today": _sum_tokens(rows, local_midnight()), "week": _sum_tokens(rows, now() - 7 * DAY)}
+            p["models"] = _by_model(rows, local_midnight())
+    if exe and signed_in:
+        p["notes"].append(f"no live quota from {who}: signed in; "
+                          + ("token counts from OpenCode's own logs" if p["tokens"] else
+                             "only calls made through Obuntu are counted"))
     _attach_obuntu(p, obuntu_rows)
     return _finish(p)
 
@@ -1280,6 +1737,36 @@ def _attach_obuntu(p: dict[str, Any], rows: list[dict[str, Any]]) -> None:
     p["obuntu"] = _obuntu_stats(rows, p["id"])
 
 
+API_KEYS_TTL = 300.0
+
+
+def _api_keys_present(catalog: dict[str, Any]) -> set[str]:
+    """Which API providers have a key (env, keyring or Obuntu's 0600 file). Only yes/no is
+    cached (5 min, or until the keyring / key file changes); keys are never kept."""
+    cache = CACHE_DIR / ".ai-usage-apikeys.json"
+    cfgd = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))
+    fp = _keyring_mtimes() + _mtimes((cfgd / "obuntu/.ai-secrets.json", cfgd / "obuntu/ai-providers.toml"))
+    env_hit = {pid for pid, m in catalog.items() if m.get("kind") == "cloud"
+               and any(os.environ.get(k) for k in [m.get("env_key")] + list(m.get("alt_env_keys") or []) if k)}
+    c = _read_json(cache) or {}
+    if isinstance(c, dict) and c.get("fp") == fp and now() - float(c.get("at") or 0) < API_KEYS_TTL:
+        return set(c.get("pids") or []) | env_hit
+    found: set[str] = set()
+    try:
+        import ai_providers as ap  # type: ignore
+        for pid, m in catalog.items():
+            if m.get("kind") == "cloud" and ap.get_api_key_with_source(pid)[0]:
+                found.add(pid)
+    except Exception:
+        pass
+    found -= env_hit
+    try:
+        _write_json_atomic(cache, {"at": now(), "fp": fp, "pids": sorted(found)})
+    except OSError:
+        pass
+    return found | env_hit
+
+
 def collect_api_and_others(cfg: dict[str, Any], rows: list[dict[str, Any]], done: set[str]) -> list[dict[str, Any]]:
     out = []
     try:
@@ -1288,12 +1775,14 @@ def collect_api_and_others(cfg: dict[str, Any], rows: list[dict[str, Any]], done
     except Exception:
         catalog = {}
     budgets = cfg.get("budgets") or {}
-    pids = {e.get("provider") for e in rows} | set(budgets)
+    keyed = _api_keys_present(catalog) if catalog else set()
+    pids = {e.get("provider") for e in rows} | set(budgets) | keyed
+    pids = {x for x in pids if x and x.split("@", 1)[0] not in done and x not in LOCAL_PROVIDERS}
     for pid in sorted(x for x in pids if x and x not in done):
         meta = catalog.get(pid, {})
         kind = meta.get("kind", "cloud")
         p = _base(pid, meta.get("label", pid), kind)
-        p.update(installed=True, signed_in=True, available=True)
+        p.update(installed=True, signed_in=True, available=True, api_key=pid in keyed)
         _attach_obuntu(p, rows)
         st = p["obuntu"] or {}
         used = int(st.get("in_today", 0)) + int(st.get("out_today", 0))
@@ -1325,7 +1814,8 @@ def _finish(p: dict[str, Any]) -> dict[str, Any]:
         p.pop("tightest", None)
         note = "signed out: sign in to use it (not used for routing)"
         p["notes"] = [note] + [n for n in p["notes"] if not n.startswith(("signed out", "daily % is an estimate",
-                                                                           "live quota unavailable", "live usage unavailable"))]
+                                                                           "live quota unavailable", "live usage unavailable",
+                                                                           "no Codex session logs", "no live quota from"))]
         return p
     unscoped = [w for w in p["windows"] if w.get("remaining_pct") is not None and not w.get("scope")]
     if unscoped:
@@ -1362,14 +1852,78 @@ def _invalidate_snapshot() -> None:
         pass
 
 
+def _signin_fingerprint() -> list[float]:
+    """mtimes of every sign-in file we know (a stat each): a change means someone signed
+    in or out, so a cached snapshot is stale even if it is only seconds old."""
+    cfgd = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))
+    paths = [HOME / ".claude/.credentials.json", pathlib.Path(os.environ.get("CODEX_HOME", HOME / ".codex")) / "auth.json",
+             HOME / ".gemini/oauth_creds.json", HOME / ".gemini/google_accounts.json",
+             HOME / ".gemini/antigravity-cli/jetski_state.pbtxt", HOME / ".gemini/antigravity-unified-session",
+             cfgd / "antigravity/plugin-secrets.json", cfgd / "obuntu/ai-accounts.toml",
+             cfgd / "obuntu/ai-providers.toml", cfgd / "obuntu/.ai-secrets.json"]
+    paths += list(_copilot_auth_files())
+    for _l, _e, files, _w, _t in OTHER_CLIS.values():
+        paths += [HOME / x for x in files]
+    for a in _accounts():
+        d = pathlib.Path(a["dir"])
+        paths += [d / ".credentials.json", d / "auth.json", d / ".gemini/oauth_creds.json",
+                  d / ".gemini/antigravity-cli/jetski_state.pbtxt", d / ".config/antigravity/plugin-secrets.json"]
+    return _mtimes(tuple(paths)) + _keyring_mtimes()
+
+
+def _accounts() -> list[dict[str, Any]]:
+    try:
+        import ai_accounts as aa
+        return aa.extra_accounts()
+    except Exception:
+        return []
+
+
+def _account_fields(p: dict[str, Any], aa: Any, acct: dict[str, Any]) -> None:
+    """Account, plan and a rough capacity weight on a usage row ("Claude · Max 5x").
+    A plan the live check reported (Codex plan_type, Google tier) wins over the files."""
+    plan = dict((acct.get("plan") and acct) or {})
+    live_plan = p.get("plan") if p.get("plan") not in (None, "unknown") else None
+    if p["id"].startswith("gemini-sub") and str(live_plan or "").startswith(("free (", "API", "Vertex")):
+        live_plan = None            # Gemini's auth type, not a plan
+    if live_plan and not plan.get("plan"):
+        plan = aa.plan_info(acct.get("provider") or "", live_plan)
+    p["plan_label"] = plan.get("plan_label")
+    p["capacity"] = plan.get("capacity", 1.0)
+    label = acct.get("label") if acct.get("custom_label") else (plan.get("plan_label") or acct.get("label"))
+    if label == "Default" and acct.get("default"):
+        label = ""
+    p["account"] = {"id": acct.get("id"), "label": label or "Default", "default": bool(acct.get("default")),
+                    "provider": acct.get("provider"), "plan": plan.get("plan"),
+                    "plan_label": plan.get("plan_label"), "capacity": p["capacity"]}
+    name = aa.PROVIDERS.get(acct.get("provider"), {}).get("name") or p["short"].split(" · ")[0]
+    p["short"] = name + (f" · {label}" if label else "")
+
+
+ACCOUNT_COLLECTORS = {"claude": "collect_claude", "codex": "collect_codex", "gemini": "collect_gemini",
+                      "antigravity": "collect_antigravity"}
+
+
+def _collect_safe(fn: Callable[..., dict[str, Any]], pid: str, *args: Any) -> dict[str, Any]:
+    try:
+        return fn(*args)
+    except Exception as e:  # one broken log must not hide the others
+        p = _finish(_base(pid, SHORT.get(pid, pid), "subscription"))
+        p["notes"].append(f"could not read logs: {type(e).__name__}")
+        return p
+
+
 def snapshot(*, fresh: bool = False, include_local: bool = True) -> dict[str, Any]:
-    """All providers' usage. Cached for SNAPSHOT_TTL seconds in $XDG_RUNTIME_DIR."""
+    """All providers' usage. Cached for SNAPSHOT_TTL seconds in $XDG_RUNTIME_DIR, and
+    recomputed at once when any sign-in file changed."""
+    global _ACCT
     cache = _runtime_snapshot_path()
+    fp = _signin_fingerprint()
     if not fresh:
         try:
             if now() - cache.stat().st_mtime < SNAPSHOT_TTL:
                 data = _read_json(cache)
-                if isinstance(data, dict) and data.get("providers") is not None:
+                if isinstance(data, dict) and data.get("providers") is not None and data.get("signin_fp") == fp:
                     return data
         except OSError:
             pass
@@ -1378,14 +1932,40 @@ def snapshot(*, fresh: bool = False, include_local: bool = True) -> dict[str, An
     rows = read_log(since=now() - 7 * DAY)
     idx = _Index()
     providers: list[dict[str, Any]] = []
-    for fn in (collect_claude, collect_codex, collect_gemini):
+    for pid, fn in (("claude-sub", collect_claude), ("codex-sub", collect_codex), ("gemini-sub", collect_gemini),
+                    ("antigravity-sub", collect_antigravity), ("copilot-sub", collect_copilot)):
+        providers.append(_collect_safe(fn, pid, cfg, idx, rows))
+    for pid in OTHER_CLIS:
+        providers.append(_collect_safe(collect_other_cli, pid, pid, cfg, idx, rows))
+    try:
+        import ai_accounts as aa
+        for p in providers:
+            prov = next((k for k, v in aa.PROVIDERS.items() if v["usage"] == p["id"]), None)
+            if prov:
+                _account_fields(p, aa, aa.get_account(prov) or {"id": prov, "provider": prov, "default": True})
+    except Exception:
+        pass
+    # Extra accounts: one row each ("Claude · Work"), with its own config dir, live
+    # cache, back-off and sign-in state.
+    prefixes = [str(HOME / ".claude"), str(HOME / ".codex"), str(HOME / ".gemini"),
+                str(HOME / ".local/share/opencode")]
+    for a in _accounts():
+        fn = globals().get(ACCOUNT_COLLECTORS.get(a["provider"], ""))
+        if not fn:
+            continue
+        _ACCT = a
         try:
-            p = fn(cfg, idx, rows)
-        except Exception as e:  # one broken log must not hide the others
-            p = _finish(_base(fn.__name__.replace("collect_", "") + "-sub", fn.__name__, "subscription"))
-            p["notes"].append(f"could not read logs: {type(e).__name__}")
+            p = _collect_safe(fn, a["usage_id"], cfg, idx, rows)
+        finally:
+            _ACCT = {}
+        try:
+            import ai_accounts as aa
+            _account_fields(p, aa, aa.get_account(a["id"]) or a)
+        except Exception:
+            p["account"] = {"id": a["id"], "label": a["label"], "default": False, "provider": a["provider"]}
         providers.append(p)
-    idx.save((str(HOME / ".claude"), str(HOME / ".codex"), str(HOME / ".gemini")))
+        prefixes.append(a["dir"])
+    idx.save(tuple(prefixes))
     for p in providers:
         if p.get("installed") and not p.get("signed_in") and not any(n.startswith("signed out") for n in p["notes"]):
             p["notes"].insert(0, "signed out: sign in to use it (not used for routing)")
@@ -1395,9 +1975,16 @@ def snapshot(*, fresh: bool = False, include_local: bool = True) -> dict[str, An
         except Exception:
             pass
     providers.extend(collect_api_and_others(cfg, rows, {p["id"] for p in providers}))
+    for p in providers:
+        # Local engines run on this machine: no quota. They stay in the JSON for the
+        # router; the Usage tab and top-bar gauge show only paid rows.
+        p["paid"] = p.get("kind") != "local" and not p.get("unlimited")
+        ob = [float(e.get("ts", 0)) for e in rows if e.get("provider") == p["id"]]
+        last = max([x for x in [p.get("last_used")] + ob if x] or [0]) or None
+        p["last_used"] = iso(last) if last else None
     shown = [p for p in providers if p.get("installed") or p.get("obuntu") or p["windows"]]
     data = {"generated_at": iso(now()), "thresholds": {"warn": WARN_PCT, "critical": CRIT_PCT},
-            "providers": shown, "worst": worst(shown)}
+            "providers": shown, "worst": worst(shown), "signin_fp": fp}
     _write_json_atomic(cache, data)
     return data
 
@@ -1416,6 +2003,9 @@ def worst(providers: list[dict[str, Any]]) -> dict[str, Any] | None:
 def get_provider(pid: str, snap: dict[str, Any] | None = None) -> dict[str, Any] | None:
     snap = snap or snapshot()
     return next((p for p in snap["providers"] if p["id"] == pid), None)
+
+
+IN_USE_SECS = 600
 
 
 def bar_summary(snap: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1437,13 +2027,29 @@ def bar_summary(snap: dict[str, Any] | None = None) -> dict[str, Any]:
         if not p.get("exact"):
             tip += " est."
         tips.append(tip)
+    # The provider in use (activity in the last IN_USE_SECS) wins over the tightest one,
+    # unless the tightest is critical: then that is what needs attention.
+    active = [p for p in snap["providers"] if p.get("available") and not p.get("unlimited")
+              and p.get("remaining_pct") is not None and p.get("last_used")
+              and now() - (parse_ts(p["last_used"]) or 0) < IN_USE_SECS]
+    in_use = False
+    if active and (not w or w.get("level") != "crit"):
+        p = max(active, key=lambda x: parse_ts(x["last_used"]) or 0)
+        w = {"provider": p["id"], "short": p["short"], "remaining_pct": p["remaining_pct"],
+             "resets_in": p.get("resets_in"), "window": p.get("tightest"), "level": p["level"],
+             "exact": p.get("exact", False)}
+        in_use = True
+    signed_out = [p["short"] for p in snap["providers"] if p.get("paid", True) and p.get("installed")
+                  and p.get("signed_in") is False and not p.get("unlimited")]
+    if signed_out:
+        tips.append("Not signed in: " + ", ".join(signed_out))
     if not w:
         return {"show": False, "text": "", "pct": None, "level": "none", "items": items,
-                "tooltip": "No AI usage limits known", "generated_at": snap.get("generated_at")}
+                "tooltip": "\n".join(tips) or "No AI usage limits known", "generated_at": snap.get("generated_at")}
     return {"show": True, "text": f"{w['remaining_pct']:.0f}%", "pct": w["remaining_pct"],
             "level": w["level"], "provider": w["provider"], "short": w["short"],
             "resets_in": w.get("resets_in"), "resets_in_text": fmt_duration(w.get("resets_in")),
-            "exact": w.get("exact", False), "items": items, "tooltip": "\n".join(tips),
+            "exact": w.get("exact", False), "in_use": in_use, "items": items, "tooltip": "\n".join(tips),
             "generated_at": snap.get("generated_at")}
 
 

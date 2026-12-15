@@ -949,7 +949,21 @@
     {
       "id": "ai-usage-limits",
       "name": "AI usage and limits",
-      "description": "obuntu-ai-usage shows tokens used and quota left per provider (Claude Code 5-hour/weekly %, Codex rate-limit windows, Gemini daily estimate, local engines unlimited with RAM/GPU load), with a top-bar gauge and an AI Hub Usage section. Quota comes live from each provider with that CLI's own sign-in, like T3 Code: Claude from Anthropic, Codex from ChatGPT, Gemini CLI per-model quota from Google (cached, at most once a minute, never refreshes or stores tokens, off per provider in ai-usage.toml); falls back to local logs and estimates when signed out or offline. Only Claude's live check is verified on real hardware so far. While a provider is throttling usage checks the last live figures stay on screen with their age; signed-out providers show no percentage and are not used for routing.",
+      "description": "obuntu-ai-usage lists every paid AI on the machine, signed in or not: Claude, Codex, Gemini, Antigravity, Copilot, Cursor, OpenCode, Kiro and Pi CLIs plus API keys, one row per account. Quota comes live from each provider with that CLI's own sign-in, like T3 Code: Claude from Anthropic, Codex from ChatGPT, Gemini CLI per-model quota from Google, Antigravity from its own `agy usage` (per model group 5-hour and weekly), Copilot premium requests from GitHub (cached, at most once a minute, never refreshes or stores tokens, off per provider in ai-usage.toml). Providers with no quota API show sign-in status, plan and local token counts with \"no live quota\". Signed-out CLIs show a Sign in button in the AI Hub Usage tab (panel sign-in, no terminal); a new sign-in shows up within seconds and clears that provider's error back-off. Local engines have no quota and are left off the Usage tab and top-bar gauge, which shows the provider in use or the tightest one. Verified live: Claude and Antigravity; Codex, Gemini, Copilot, Cursor, OpenCode and Kiro rows are untested with real accounts.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-usage-antigravity",
+      "name": "Antigravity quota in AI usage",
+      "description": "Google Antigravity's 5-hour and weekly limits per model group (Gemini, Claude/GPT) from agy's own usage report, shown in the AI Hub Usage tab and top-bar gauge. Obuntu never reads the Antigravity token: agy fetches its own figures and only the percentages and reset times are kept.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-accounts",
+      "name": "More than one AI subscription per provider",
+      "description": "obuntu-ai-accounts keeps extra Claude, Codex, Gemini and Antigravity accounts (e.g. a Pro and a Max plan) in their own profile folders (CLAUDE_CONFIG_DIR, CODEX_HOME, GEMINI_CLI_HOME, a private HOME for agy) with shared settings and skills linked in and credentials kept apart. Each account is its own row in AI usage, named by its plan (\"Claude · Max 5x\") with its own live quota; add, rename and remove from the Usage tab. Not yet tested with a real second sign-in.",
       "area": "AI",
       "status": "experimental"
     },
