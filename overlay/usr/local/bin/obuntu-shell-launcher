@@ -48,6 +48,14 @@ kill_ours() {
     fi
   done
 }
+SUP_PIDFILE="${LOG_DIR}/obuntu-shell-${WL}.pid"
+
+# Stop a previous supervisor for this display first, or it would respawn the
+# shell we are about to replace.
+if [[ -f "$SUP_PIDFILE" ]]; then
+  kill "$(cat "$SUP_PIDFILE")" 2>/dev/null || true
+  rm -f "$SUP_PIDFILE"
+fi
 kill_ours quickshell
 kill_ours waybar
 kill_ours mako
@@ -64,25 +72,51 @@ if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 
   done
 fi
 
-if command -v quickshell >/dev/null 2>&1 && [[ -f "$QS_CONFIG" ]]; then
-  for attempt in 1 2 3 4 5; do
-    # Quickshell is Wayland-only: never let a "wayland;xcb" session default
-    # silently drop it onto XWayland.
-    QT_QPA_PLATFORM=wayland nohup quickshell -p "$QS_CONFIG" >"$QS_LOG" 2>&1 &
-    QS_PID=$!
-    # Config load completes well within 3s; a failed load exits on its own.
-    for _ in $(seq 1 12); do
-      sleep 0.25
-      kill -0 "$QS_PID" 2>/dev/null || break
-      grep -q 'Configuration Loaded' "$QS_LOG" 2>/dev/null && break
-    done
-    if kill -0 "$QS_PID" 2>/dev/null; then
-      exit 0
-    fi
-    echo "obuntu-shell-launcher: quickshell attempt ${attempt} failed, retrying" >>"${QS_LOG}.attempts"
-    sleep "$attempt"
-  done
+start_waybar() {
+  nohup waybar -c "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/config.jsonc" -s "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css" >"$WB_LOG" 2>&1 &
+}
+
+if ! command -v quickshell >/dev/null 2>&1 || [[ ! -f "$QS_CONFIG" ]]; then
+  start_waybar
+  exit 0
 fi
 
-# Seamless fallback to theme-synced Waybar + Mako
-nohup waybar -c "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/config.jsonc" -s "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css" >"$WB_LOG" 2>&1 &
+: >"$QS_LOG"
+
+# Supervisor: keep Quickshell alive for the life of this Wayland display.
+# Quickshell exits when PipeWire restarts ("Pipewire error ... connection
+# error"), on QML crashes, etc.; without this the bar, dock and every overlay
+# silently disappeared until the next login. Fast repeated failures (e.g. the
+# exec-once race, a broken user config) fall back to Waybar.
+(
+  # No errexit in here: a crashed quickshell makes `wait` non-zero, which must
+  # not kill the supervisor itself.
+  set +e
+  trap 'kill "$qs_pid" 2>/dev/null; exit 0' TERM INT
+  fast_fails=0
+  while :; do
+    started=$(date +%s)
+    # Quickshell is Wayland-only: never let a "wayland;xcb" session default
+    # silently drop it onto XWayland.
+    QT_QPA_PLATFORM=wayland quickshell -p "$QS_CONFIG" >>"$QS_LOG" 2>&1 &
+    qs_pid=$!
+    wait "$qs_pid"
+    rc=$?
+    # Compositor gone (logout): stop supervising.
+    [[ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/${WL}" ]] || exit 0
+    if (( $(date +%s) - started < 10 )); then
+      fast_fails=$((fast_fails + 1))
+    else
+      fast_fails=0
+    fi
+    echo "obuntu-shell-launcher: quickshell exited (rc=${rc}), restart #${fast_fails}" >>"$QS_LOG"
+    if (( fast_fails >= 5 )); then
+      echo "obuntu-shell-launcher: quickshell keeps failing, falling back to Waybar" >>"$QS_LOG"
+      start_waybar
+      exit 0
+    fi
+    sleep "$(( fast_fails > 0 ? fast_fails : 1 ))"
+  done
+) >/dev/null 2>&1 &
+echo $! >"$SUP_PIDFILE"
+disown
