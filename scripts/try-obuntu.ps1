@@ -88,8 +88,8 @@ $DataDir  = Join-Path $env:LOCALAPPDATA "ObuntuVM"
 $IsoName  = "obuntu-26.04.1-amd64.iso"
 $IsoPath  = Join-Path $DataDir $IsoName
 $DiskPath = Join-Path $DataDir "obuntu-disk.qcow2"
-$IsoUrl   = "https://github.com/obuntu-os/obuntu/releases/latest/download/$IsoName"
-$SumsUrl  = "https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS"
+$IsoUrl   = "https://assets.obuntu.dev/iso/latest/$IsoName"
+$SumsUrl  = "https://assets.obuntu.dev/iso/latest/SHA256SUMS"
 
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 

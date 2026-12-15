@@ -14,8 +14,8 @@ case "$ARCH_RAW" in
 esac
 
 ISO_NAME="obuntu-26.04.1-${ARCH}.iso"
-ISO_URL="https://github.com/obuntu-os/obuntu/releases/latest/download/${ISO_NAME}"
-SUMS_URL="https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS"
+ISO_URL="https://assets.obuntu.dev/iso/latest/${ISO_NAME}"
+SUMS_URL="https://assets.obuntu.dev/iso/latest/SHA256SUMS"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/obuntu-vm"
 ISO_PATH="${DATA_DIR}/${ISO_NAME}"
 DISK_PATH="${DATA_DIR}/obuntu-disk-${ARCH}.qcow2"

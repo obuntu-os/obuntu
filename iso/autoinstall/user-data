@@ -34,6 +34,10 @@ autoinstall:
     - cp -a /cdrom/obuntu-repo /target/tmp/obuntu-install/repo
     - cp /cdrom/install-obuntu-overlay.sh /target/tmp/obuntu-install/install-obuntu-overlay.sh
     - chmod +x /target/tmp/obuntu-install/install-obuntu-overlay.sh
-    - curtin in-target --target=/target -- /tmp/obuntu-install/install-obuntu-overlay.sh /tmp/obuntu-install/overlay /tmp/obuntu-install/repo
+    # Bundled official Ubuntu debs (bind-mounted, not copied) so the install needs no internet.
+    - mkdir -p /target/tmp/obuntu-install/offline
+    - if [ -d /cdrom/obuntu-offline ]; then mount --bind /cdrom/obuntu-offline /target/tmp/obuntu-install/offline || true; fi
+    - curtin in-target --target=/target -- /tmp/obuntu-install/install-obuntu-overlay.sh /tmp/obuntu-install/overlay /tmp/obuntu-install/repo /tmp/obuntu-install/offline
+    - umount /target/tmp/obuntu-install/offline 2>/dev/null || true
     - rm -rf /target/tmp/obuntu-install
     - curtin in-target --target=/target -- /usr/local/bin/obuntu-diag --json || true
