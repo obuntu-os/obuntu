@@ -496,6 +496,89 @@ cmd_toggle() {
   fi
 }
 
+# ---------- Camera privacy switch (unloads / reloads the USB webcam driver) ----------
+CAM_MOD="uvcvideo"
+
+as_root() {
+  if [[ "$(id -u)" -eq 0 ]]; then "$@"
+  elif [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]] && command -v pkexec >/dev/null 2>&1; then pkexec "$@"
+  else sudo "$@"
+  fi
+}
+
+cam_on() { [[ -d "/sys/module/${CAM_MOD}" ]]; }
+
+# Names of programs that have a camera open (only your own unless run as root)
+cam_users() {
+  local devs=() pid names=""
+  for d in /dev/video*; do [[ -e "$d" ]] && devs+=("$d"); done
+  [[ ${#devs[@]} -gt 0 ]] || return 0
+  for pid in $(fuser "${devs[@]}" 2>/dev/null | tr -s ' ' '\n' | grep -E '^[0-9]+$' | sort -u); do
+    names+="$(ps -o comm= -p "$pid" 2>/dev/null) "
+  done
+  # Others' processes are invisible to fuser; the driver's use count still shows them
+  if [[ -z "${names// /}" && "$(cat "/sys/module/${CAM_MOD}/refcnt" 2>/dev/null || echo 0)" -gt 0 ]]; then
+    names="another program"
+  fi
+  xargs -n1 <<<"$names" 2>/dev/null | sort -u | paste -sd, - | sed 's/,/, /g'
+}
+
+cam_say() {
+  if declare -F obuntu_notify >/dev/null; then obuntu_notify "Camera" "$1" "${2:-normal}"; fi
+  echo "$1"
+}
+
+cmd_camera() {
+  local sub="${1:-status}" users
+  case "$sub" in
+    status)
+      if [[ "${2:-}" == "--json" ]]; then
+        printf '{"camera_enabled":%s,"in_use":%s}\n' "$(cam_on && echo true || echo false)" \
+          "$( [[ -n "$(cam_on && cam_users)" ]] && echo true || echo false)"
+      elif cam_on; then
+        users="$(cam_users)"
+        echo "on${users:+ (in use by: ${users})}"
+      else
+        echo "off"
+      fi
+      ;;
+    off|disable|block)
+      if ! cam_on; then cam_say "The camera is already off." low; return 0; fi
+      if ! lsmod | grep -q "^${CAM_MOD} "; then
+        cam_say "This camera's driver is built into the kernel; it can't be switched off here." critical
+        return 1
+      fi
+      users="$(cam_users)"
+      if [[ -n "$users" ]]; then
+        cam_say "The camera is in use by ${users}. Close it first, then turn the camera off." critical
+        return 1
+      fi
+      if as_root modprobe -r "$CAM_MOD" 2>/dev/null && ! cam_on; then
+        cam_say "Camera off. No app can use it until you turn it back on (or restart)."
+      else
+        cam_on && cam_say "Couldn't turn the camera off (cancelled, or an app grabbed it)." critical
+        return 1
+      fi
+      ;;
+    on|enable|unblock)
+      if cam_on; then cam_say "The camera is already on." low; return 0; fi
+      if as_root modprobe "$CAM_MOD" 2>/dev/null && cam_on; then
+        cam_say "Camera on."
+      else
+        cam_say "Couldn't turn the camera back on." critical
+        return 1
+      fi
+      ;;
+    toggle)
+      if cam_on; then cmd_camera off; else cmd_camera on; fi
+      ;;
+    *)
+      echo "Usage: obuntu-privacy camera on|off|toggle|status [--json]" >&2
+      return 2
+      ;;
+  esac
+}
+
 case "${1:-status}" in
   menu)              exec obuntu-menu setup.privacy ;;
   status)            cmd_status "${2:-}" ;;
@@ -503,8 +586,9 @@ case "${1:-status}" in
   enable-telemetry)  cmd_enable_telemetry "${2:-}" ;;
   disable-telemetry) cmd_disable_telemetry "${2:-all}" ;;
   toggle)            cmd_toggle "${2:-}" ;;
+  camera|webcam)     cmd_camera "${2:-status}" "${3:-}" ;;
   *)
-    echo "Usage: obuntu-privacy {status [--json]|harden|toggle <target>|enable-telemetry <target>|disable-telemetry <target>|menu}" >&2
+    echo "Usage: obuntu-privacy {status [--json]|harden|toggle <target>|enable-telemetry <target>|disable-telemetry <target>|camera on|off|toggle|status|menu}" >&2
     exit 1
     ;;
 esac

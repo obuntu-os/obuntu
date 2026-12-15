@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# obuntu-remove-apps: remove preinstalled apps you don't use.
+#
+#   obuntu-remove-apps                    checklist form
+#   obuntu-remove-apps --list             removable apps and whether they're installed
+#   obuntu-remove-apps <id>... [--dry-run]
+#
+# Only optional desktop apps that Obuntu's installer adds are offered; nothing the desktop,
+# security baseline or Obuntu tools rely on. Before removing, apt simulates the removal and
+# anything that would take Obuntu or core packages with it is refused.
+set -uo pipefail
+source /usr/local/lib/obuntu/common.sh
+set +e
+
+# id | packages | label | note shown under the checkbox
+APPS="brave|brave-browser|Brave browser|Zen stays your default browser.
+ghostty|ghostty|Ghostty terminal|Foot stays as the terminal.
+mpv|mpv|mpv video player|Videos then open in the browser or another player you install.
+imv|imv|imv image viewer|
+zathura|zathura zathura-pdf-poppler|Zathura PDF viewer|PDFs then open in the browser.
+xarchiver|xarchiver thunar-archive-plugin|Archive manager (Xarchiver)|Removes Thunar's Extract here / Compress menu items too.
+podman|podman podman-compose|Podman containers|Super+Shift+D and dev environments use it.
+gh|gh|GitHub CLI (gh)|Dev setup uses it to sign in to GitHub.
+build|build-essential|C/C++ compilers (build-essential)|Needed to build some software from source.
+fastfetch|fastfetch|Fastfetch system info|"
+
+# Never removed, whatever apt would like to take along.
+PROTECT_RE='^(obuntu-.*|quickshell|waypilot-core|hyprland|hyprlock|hypridle|hyprpaper|greetd|tuigreet|foot|thunar|network-manager|pipewire|wireplumber|bluez|ufw|apparmor|auditd|fail2ban|polkitd|linux-.*|systemd.*|sudo|apt|dpkg|libc6|python3|bash|grub.*|cryptsetup.*|lvm2|nvidia-.*|ubuntu-minimal|ubuntu-standard|mako-notifier|fuzzel|xdg-desktop-portal.*)$'
+
+gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
+field() { awk -F'|' -v i="$1" -v n="$2" '$1==i {print $n}' <<<"$APPS"; }
+installed() { [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null)" == ii* ]]; }
+app_installed() { local p; for p in $(field "$1" 2); do installed "$p" && return 0; done; return 1; }
+installed_pkgs() { local p; for p in $(field "$1" 2); do installed "$p" && echo "$p"; done; }
+
+list() {
+  local id pk lbl
+  while IFS='|' read -r id pk lbl _; do
+    printf '%-10s %-12s %s (%s)\n' "$id" "$(app_installed "$id" && echo installed || echo -)" "$lbl" "$pk"
+  done <<<"$APPS"
+}
+
+# Simulate the purge; prints every package apt would remove. Fails if any is protected.
+check() {
+  local sim removed bad
+  sim="$(LC_ALL=C apt-get -s purge "$@" 2>&1)" || { echo "$sim" | tail -5 >&2; return 1; }
+  removed="$(awk '/^Purg /{print $2}' <<<"$sim")"
+  echo "$removed"
+  bad="$(grep -E "$PROTECT_RE" <<<"$removed" | tr '\n' ' ')"
+  if [[ -n "$bad" ]]; then
+    echo "Refusing: removing these would also remove ${bad}" >&2
+    return 1
+  fi
+}
+
+remove() {
+  local dry=0 ids=() a pkgs=()
+  for a in "$@"; do
+    case "$a" in
+      --dry-run) dry=1 ;;
+      *) [[ -n "$(field "$a" 2)" ]] || { echo "Unknown app: $a (see --list)" >&2; exit 2; }; ids+=("$a") ;;
+    esac
+  done
+  for a in "${ids[@]}"; do mapfile -t -O "${#pkgs[@]}" pkgs < <(installed_pkgs "$a"); done
+  if (( ${#pkgs[@]} == 0 )); then
+    echo "Nothing to remove: none of those are installed."
+    gui && (( ! dry )) && obuntu_info "Remove apps" "None of those are installed."
+    exit 0
+  fi
+  local removed rc=0
+  removed="$(check "${pkgs[@]}" 2>"${TMPDIR:-/tmp}/obuntu-remove-apps.$$")" || rc=$?
+  local err; err="$(cat "${TMPDIR:-/tmp}/obuntu-remove-apps.$$" 2>/dev/null)"; rm -f "${TMPDIR:-/tmp}/obuntu-remove-apps.$$"
+  if (( dry )); then
+    echo "Plan: pkexec apt-get purge -y ${pkgs[*]}"
+    echo "  apt would remove: $(tr '\n' ' ' <<<"$removed")"
+    (( rc == 0 )) || echo "  BLOCKED: ${err}"
+    echo "(dry run: nothing changed)"
+    return $rc
+  fi
+  if (( rc != 0 )); then
+    if gui; then obuntu_info "Not removed" "${err:-apt could not plan this removal.}"; else echo "$err" >&2; fi
+    exit 1
+  fi
+  local cmd="pkexec env DEBIAN_FRONTEND=noninteractive apt-get purge -y ${pkgs[*]} && echo && echo 'Removed. You can install them again from Install > Package.'"
+  if gui; then
+    exec obuntu-task "Removing apps" "$cmd"
+  else
+    printf 'Will remove: %s\nProceed? [y/N] ' "$(tr '\n' ' ' <<<"$removed")"; read -r a; [[ "$a" == [yY]* ]] || exit 0
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get purge -y "${pkgs[@]}"
+  fi
+}
+
+form() {
+  local avail=() id pk lbl note spec out rc=0
+  while IFS='|' read -r id pk lbl note; do
+    app_installed "$id" && avail+=("${id}|${lbl}|${note}")
+  done <<<"$APPS"
+  if (( ${#avail[@]} == 0 )); then obuntu_info "Remove apps" "None of the optional preinstalled apps are left."; exit 0; fi
+  spec="$(python3 -c '
+import json, sys
+fields = [{"id": "x", "type": "info", "value": "Tick the apps to remove. You can install them again later from Install > Package."}]
+for row in sys.argv[1:]:
+    i, l, n = row.split("|", 2)
+    f = {"id": i, "type": "toggle", "label": l, "value": False}
+    if n:
+        f["help"] = n
+    fields.append(f)
+print(json.dumps({"title": "Remove preinstalled apps", "icon": "󰆴", "ok": "Remove", "danger": True, "fields": fields}))
+' "${avail[@]}")"
+  out="$(obuntu-form "$spec")" || rc=$?
+  (( rc == 0 )) || exit 0
+  local chosen
+  chosen="$(python3 -c 'import json,sys; v=json.loads(sys.argv[1]).get("values",{}); print(" ".join(k for k,x in v.items() if x is True))' "$out")"
+  [[ -n "$chosen" ]] || exit 0
+  # shellcheck disable=SC2086
+  obuntu_confirm "Remove these apps?" "$(for id in $chosen; do field "$id" 3; done | paste -sd ',' | sed 's/,/, /g')" "Remove" || exit 0
+  # shellcheck disable=SC2086
+  remove $chosen
+}
+
+case "${1:-}" in
+  "")            if gui; then form; else list; fi ;;
+  --list|list)   list ;;
+  -h|--help)     sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)             remove "$@" ;;
+esac

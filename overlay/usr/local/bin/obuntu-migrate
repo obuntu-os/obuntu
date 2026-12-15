@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# obuntu-migrate: run each Obuntu per-user migration once.
+#
+#   obuntu-migrate            run pending migrations (quiet; called at login and after updates)
+#   obuntu-migrate --status   list migrations and whether they've run
+#   obuntu-migrate --dry-run  list what would run
+#
+# Migrations live in /usr/share/obuntu/migrations/<YYYYMMDDHHMMSS>-<name>.sh and run in
+# name order as the desktop user (never as root), before Hyprland starts at login, so
+# keep each one quick (killed after 2 minutes). A migration that exits 0 is recorded in
+# ~/.local/state/obuntu/migrations/<file name> and never runs again. One that fails stops
+# the run (later ones may depend on it) and is retried next time; failures are logged to
+# ~/.local/state/obuntu/migrations/migrate.log.
+set -uo pipefail
+source /usr/local/lib/obuntu/common.sh
+set +e
+
+DIR="${OBUNTU_MIGRATIONS_DIR:-/usr/share/obuntu/migrations}"
+STATE="${OBUNTU_USER_STATE}/migrations"
+LOGF="${STATE}/migrate.log"
+mode="${1:-run}"
+
+# Per-user state: root (apt hooks, system services) has no desktop to migrate.
+if [[ "$(id -u)" -eq 0 && "$mode" == run ]]; then exit 0; fi
+
+mapfile -t files < <(find "$DIR" -maxdepth 1 -type f -name '[0-9]*-*.sh' 2>/dev/null | sort)
+
+case "$mode" in
+  --status|--dry-run)
+    for f in "${files[@]}"; do
+      n="$(basename "$f")"
+      if [[ -e "${STATE}/${n}" ]]; then
+        [[ "$mode" == --status ]] && echo "done     ${n}  ($(date -r "${STATE}/${n}" '+%Y-%m-%d %H:%M'))"
+      else
+        echo "pending  ${n}"
+      fi
+    done
+    [[ ${#files[@]} -gt 0 ]] || echo "No migrations in ${DIR}."
+    exit 0 ;;
+  run) ;;
+  -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) echo "Usage: obuntu-migrate [--status|--dry-run]" >&2; exit 2 ;;
+esac
+
+[[ ${#files[@]} -gt 0 ]] || exit 0
+mkdir -p "$STATE"
+# Login and an update can both start a run: only one at a time.
+exec 9>"${STATE}/.lock"
+flock -n 9 || exit 0
+
+for f in "${files[@]}"; do
+  n="$(basename "$f")"
+  [[ -e "${STATE}/${n}" ]] && continue
+  out="$(timeout 120 bash "$f" </dev/null 2>&1)"
+  rc=$?
+  if [[ $rc -eq 0 ]]; then
+    touch "${STATE}/${n}"
+    echo "$(date -Is) ok ${n}" >> "$LOGF"
+  else
+    { echo "$(date -Is) FAILED (exit ${rc}) ${n}"; printf '%s\n' "$out" | tail -n 20 | sed 's/^/    /'; } >> "$LOGF"
+    obuntu_notify "Obuntu update step failed" "${n} (exit ${rc}). It will be retried at next login; details: ${LOGF}" normal
+    exit 1
+  fi
+done
+exit 0

@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# obuntu-wifi: Wi-Fi power saving and captive-portal sign-in.
+#
+#   obuntu-wifi powersave status          is Wi-Fi power saving on?
+#   obuntu-wifi powersave on|off [--dry-run]
+#                                         on: saves battery; off: steadier latency, fewer
+#                                         drop-outs on some routers/chips (asks for your password)
+#   obuntu-wifi portal                    open a plain-HTTP page so a hotel/café/airport
+#                                         Wi-Fi can show its sign-in page
+# Power saving is a NetworkManager setting (drop-in in /etc/NetworkManager/conf.d); it applies
+# when Wi-Fi reconnects, so this reconnects the current Wi-Fi network for you.
+set -uo pipefail
+source /usr/local/lib/obuntu/common.sh
+set +e
+
+SELF="/usr/local/bin/obuntu-wifi"
+[[ -x "$SELF" ]] || SELF="$(readlink -f "$0")"
+# Must sort after Ubuntu's default-wifi-powersave-on.conf (NM reads conf.d in name order).
+DROPIN=/etc/NetworkManager/conf.d/zz-obuntu-wifi-powersave.conf
+PORTAL_URL="http://neverssl.com"
+gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
+
+wifi_con() {  # TYPE first: names may contain ':' (escaped as '\:' in terse output)
+  nmcli -t -f TYPE,NAME connection show --active 2>/dev/null \
+    | awk -F: '$1=="802-11-wireless"{sub(/^[^:]*:/, ""); gsub(/\\:/, ":"); print; exit}'
+}
+
+# 2 = off, 3 = on (NetworkManager's wifi.powersave values)
+global_value() {
+  local v
+  v="$(NetworkManager --print-config 2>/dev/null | awk -F= '/^\[/{s=$0} s=="[connection]" && $1 ~ /^wifi\.powersave/ {gsub(/[ \t]/,"",$2); v=$2} END{print v}')"
+  if [[ -z "$v" ]]; then
+    v="$(cat /usr/lib/NetworkManager/conf.d/*.conf /etc/NetworkManager/NetworkManager.conf /etc/NetworkManager/conf.d/*.conf 2>/dev/null \
+         | awk -F= '$1 ~ /^[ \t]*wifi\.powersave[ \t]*$/ {gsub(/[ \t]/,"",$2); v=$2} END{print v}')"
+  fi
+  echo "${v:-0}"
+}
+word() { case "$1" in 2) echo off ;; 3) echo on ;; 1) echo "unchanged (driver default)" ;; *) echo "default (driver decides)" ;; esac; }
+
+status() {
+  local g c per
+  g="$(global_value)"
+  echo "Wi-Fi power saving (system default): $(word "$g")"
+  c="$(wifi_con)"
+  if [[ -n "$c" ]]; then
+    per="$(nmcli -g 802-11-wireless.powersave connection show "$c" 2>/dev/null)"
+    case "$per" in
+      ""|default|0) echo "Current network \"$c\": follows the system default" ;;
+      *) echo "Current network \"$c\": its own setting ($per)" ;;
+    esac
+  else
+    echo "Not connected to Wi-Fi."
+  fi
+  [[ -f "$DROPIN" ]] && echo "Set by Obuntu: $DROPIN" || true
+}
+
+root_apply() {
+  [[ "$(id -u)" -eq 0 ]] || { echo "must run as root" >&2; exit 1; }
+  local v
+  case "$1" in on) v=3 ;; off) v=2 ;; *) exit 2 ;; esac
+  mkdir -p "$(dirname "$DROPIN")"
+  printf '# Written by obuntu-wifi powersave %s (2 = off, 3 = on)\n[connection]\nwifi.powersave = %s\n' "$1" "$v" > "$DROPIN"
+  nmcli general reload conf 2>/dev/null || systemctl reload NetworkManager.service
+}
+
+powersave() {
+  local want="${1:-status}" dry="${2:-}"
+  case "$want" in
+    status) status; return 0 ;;
+    on|off) ;;
+    *) echo "Usage: obuntu-wifi powersave on|off|status" >&2; exit 2 ;;
+  esac
+  local c; c="$(wifi_con)"
+  if [[ "$dry" == --dry-run ]]; then
+    echo "Plan: Wi-Fi power saving $(word "$(global_value)") -> ${want}"
+    echo "  pkexec: write ${DROPIN} (wifi.powersave = $([[ $want == on ]] && echo 3 || echo 2)), nmcli general reload conf"
+    [[ -n "$c" ]] && echo "  then: nmcli connection up \"$c\" (Wi-Fi drops for a few seconds)"
+    echo "(dry run: nothing changed)"
+    return 0
+  fi
+  if [[ -t 0 ]]; then sudo "$SELF" _root-apply "$want"; else pkexec "$SELF" _root-apply "$want"; fi \
+    || { obuntu_notify "Wi-Fi power saving unchanged" "Cancelled or failed."; exit 1; }
+  if [[ -n "$c" ]]; then
+    nmcli connection up "$c" >/dev/null 2>&1
+  fi
+  obuntu_notify "Wi-Fi power saving ${want}" "$([[ $want == on ]] && echo 'Saves battery.' || echo 'Steadier connection, slightly more battery use.')"
+  echo "Wi-Fi power saving: ${want}"
+}
+
+portal() {
+  obuntu_notify "Opening the Wi-Fi sign-in page" "If no sign-in page appears, this network doesn't need one."
+  if command -v xdg-open >/dev/null 2>&1; then
+    setsid -f xdg-open "$PORTAL_URL" >/dev/null 2>&1 </dev/null
+  else
+    echo "Open ${PORTAL_URL} in a browser." >&2; exit 1
+  fi
+}
+
+case "${1:-}" in
+  powersave)    powersave "${2:-status}" "${3:-}" ;;
+  portal|login) portal ;;
+  status)       status ;;
+  _root-apply)  root_apply "${2:-}" ;;
+  -h|--help|help|"") sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; [[ -n "${1:-}" ]] || exit 2 ;;
+  *) echo "Usage: obuntu-wifi powersave on|off|status | portal" >&2; exit 2 ;;
+esac

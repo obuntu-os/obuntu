@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# obuntu-input: turn the touchpad or touchscreen on and off.
+#   obuntu-input touchpad    [on|off|toggle|status]   (default: toggle)
+#   obuntu-input touchscreen [on|off|toggle|status]
+# Devices are found with `hyprctl devices -j`; the change lasts until the next
+# Hyprland config reload or login (both turn the device back on).
+set -euo pipefail
+source /usr/local/lib/obuntu/common.sh
+
+kind="${1:-}"
+action="${2:-toggle}"
+STATE="${XDG_RUNTIME_DIR:-/tmp}/obuntu-input"
+mkdir -p "$STATE"
+
+usage() { sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; }
+
+devices() {
+  local j; j="$(hyprctl devices -j 2>/dev/null)" || return 0
+  case "$kind" in
+    touchpad)    jq -r '.mice[]?.name | select(test("touchpad|trackpad|synaptics|glidepoint"; "i"))' <<<"$j" ;;
+    touchscreen) jq -r '(.touch[]?.name), (.tablets[]? | select((.name // "") | test("touch|finger|elan|wacom.*finger"; "i")) | .name)' <<<"$j" | sort -u ;;
+  esac
+}
+
+case "$kind" in
+  touchpad)    label="Touchpad" ;;
+  touchscreen) label="Touchscreen" ;;
+  -h|--help|"") usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+mapfile -t devs < <(devices)
+if [[ ${#devs[@]} -eq 0 ]]; then
+  obuntu_notify "$label" "No ${label,,} found on this computer"
+  echo "No ${label,,} found" >&2
+  exit 1
+fi
+
+flag="${STATE}/${kind}-off"
+case "$action" in
+  status) [[ -f "$flag" ]] && echo off || echo on; exit 0 ;;
+  toggle) [[ -f "$flag" ]] && action=on || action=off ;;
+  on|off) ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+val=true; [[ "$action" == off ]] && val=false
+failed=0
+for d in "${devs[@]}"; do
+  out="$(hyprctl keyword "device[${d}]:enabled" "$val" 2>&1 || true)"
+  [[ "$out" == *ok* ]] || failed=1
+done
+if (( failed )); then
+  obuntu_notify "$label" "Couldn't change it (Hyprland said: ${out})" critical
+  exit 1
+fi
+if [[ "$action" == off ]]; then
+  touch "$flag"
+  obuntu_notify "$label off" "Run this again (or log out) to turn it back on"
+else
+  rm -f "$flag"
+  obuntu_notify "$label on" ""
+fi
+echo "${label}: ${action}"

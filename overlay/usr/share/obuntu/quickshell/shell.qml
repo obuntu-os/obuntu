@@ -152,8 +152,19 @@ ShellRoot {
             trivyState: root.trivyState
             pilotState: root.pilotState
             panel: quickPanel
+            barPanel: barPanel
+            notifyPanel: notifyCenter
         }
     }
+
+    // Top bar settings (right-click the bar; obuntu-bar settings)
+    BarPanel { id: barPanel }
+
+    // Notification history drop-down (bell in the bar; obuntu-notify-ctl center)
+    NotifyCenter { id: notifyCenter }
+
+    // Idle screensaver layer (hypridle -> obuntu-screensaver start)
+    Screensaver {}
 
     // Drop-down Sound / Wi-Fi / Bluetooth / Power / System panels opened from the bar
     QuickPanel {

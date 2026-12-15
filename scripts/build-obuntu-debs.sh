@@ -57,6 +57,7 @@ def classify(rel: str) -> str | None:
         "etc/obuntu/dictation.toml",
         "usr/local/bin/obuntu-ai",
         "usr/local/bin/obuntu-ai-setup",
+        "usr/local/bin/obuntu-gh-deb",
         "usr/local/bin/obuntu-ai-sandbox",
         "usr/local/bin/obuntu-computer",
         "usr/local/bin/obuntu-computer-esc",
@@ -154,6 +155,22 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-share",
         "usr/local/bin/obuntu-shell-launcher",
         "usr/local/bin/obuntu-theme-set",
+        "usr/local/bin/obuntu-input",
+        "usr/local/bin/obuntu-default-apps",
+        "usr/local/bin/obuntu-tui",
+        "usr/local/bin/obuntu-ssh-github",
+        "usr/local/bin/obuntu-bar",
+        "usr/local/bin/obuntu-notify-ctl",
+        "usr/local/bin/obuntu-screensaver",
+        "usr/local/bin/obuntu-wallpaper",
+        "usr/local/bin/obuntu-font",
+        "usr/local/bin/obuntu-icons",
+        "usr/local/bin/obuntu-input-method",
+        "usr/local/bin/obuntu-formats",
+        "usr/local/bin/obuntu-restart",
+        "usr/local/bin/obuntu-remove-apps",
+        "usr/local/bin/obuntu-migrate",
+        "usr/local/lib/obuntu/appearance.py",
         "usr/local/bin/obuntu-toggle",
         "usr/local/bin/obuntu-transcode",
         "usr/local/bin/obuntu-webapp",
@@ -180,6 +197,7 @@ def classify(rel: str) -> str | None:
         "usr/share/wayland-sessions/obuntu.desktop",
     }
     desk_prefixes = (
+        "usr/share/obuntu/migrations/",
         "usr/local/share/fonts/",
         "usr/share/icons/",
         "usr/share/plymouth/",
@@ -248,7 +266,9 @@ exit 0
             "wtype, grim, slurp, jq"
         ),
         # Window title bars (obuntu-titlebars); optional, the desktop works without it
-        "recommends": "hyprland-plugin-hyprbars",
+        # Optional extras: webcam overlay (mpv), desktop audio in mic recordings (pactl),
+        # external-monitor brightness (ddcutil), rootless Podman test databases (uidmap)
+        "recommends": "hyprland-plugin-hyprbars, python3-pil, mpv, pulseaudio-utils, ddcutil, uidmap",
         "description": "Obuntu Hyprland + Quickshell desktop shell, 25 themes, cursors & Plymouth splash\n"
                        " Zero-GNOME, zero-XFCE Wayland desktop layer for genuine Ubuntu 26.04 LTS.",
         "postinst": """#!/bin/sh

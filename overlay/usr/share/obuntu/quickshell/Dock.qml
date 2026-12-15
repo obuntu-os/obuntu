@@ -366,18 +366,27 @@ PanelWindow {
 
                     // Razor-thin 2px active bar (matches TopBar workspace underline);
                     // a hollow outline when all its windows are minimised
-                    Rectangle {
+                    // One thin dot per open window (up to 3); accent when focused,
+                    // hollow when all of them are minimised
+                    Row {
                         readonly property bool hidden: { Hyprland.toplevels.values.length; return dock.allMinimised(slot.modelData); }
+                        readonly property int count: { ToplevelManager.toplevels.values.length; return Math.min(3, dock.windowsOf(slot.modelData.appIds).length); }
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottom: parent.bottom
-                        width: slot.isFocused ? 14 : 6
-                        height: hidden ? 3 : 2
-                        radius: 1
-                        visible: slot.isOpen
-                        color: hidden ? "transparent" : (slot.isFocused ? dock.theme.accent : dock.theme.muted)
-                        border.width: hidden ? 1 : 0
-                        border.color: dock.theme.muted
-                        Behavior on width { NumberAnimation { duration: 100 } }
+                        spacing: 2
+                        visible: slot.isOpen && count > 0
+                        Repeater {
+                            model: parent.count
+                            Rectangle {
+                                width: slot.isFocused && index === 0 ? 10 : 4
+                                height: parent.hidden ? 3 : 2
+                                radius: 1
+                                color: parent.hidden ? "transparent" : (slot.isFocused ? dock.theme.accent : dock.theme.muted)
+                                border.width: parent.hidden ? 1 : 0
+                                border.color: dock.theme.muted
+                                Behavior on width { NumberAnimation { duration: 100 } }
+                            }
+                        }
                     }
 
                     MouseArea {
@@ -475,17 +484,27 @@ PanelWindow {
                         }
                     }
 
-                    Rectangle {
+                    // One thin dot per open window (up to 3); accent when focused,
+                    // hollow when all of them are minimised
+                    Row {
                         readonly property bool hidden: { Hyprland.toplevels.values.length; return dock.allMinimised(run.modelData); }
+                        readonly property int count: { ToplevelManager.toplevels.values.length; return Math.min(3, dock.windowsOf(run.modelData.appIds).length); }
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottom: parent.bottom
-                        width: run.isFocused ? 14 : 6
-                        height: hidden ? 3 : 2
-                        radius: 1
-                        color: hidden ? "transparent" : (run.isFocused ? dock.theme.accent : dock.theme.muted)
-                        border.width: hidden ? 1 : 0
-                        border.color: dock.theme.muted
-                        Behavior on width { NumberAnimation { duration: 100 } }
+                        spacing: 2
+                        visible: count > 0
+                        Repeater {
+                            model: parent.count
+                            Rectangle {
+                                width: run.isFocused && index === 0 ? 10 : 4
+                                height: parent.hidden ? 3 : 2
+                                radius: 1
+                                color: parent.hidden ? "transparent" : (run.isFocused ? dock.theme.accent : dock.theme.muted)
+                                border.width: parent.hidden ? 1 : 0
+                                border.color: dock.theme.muted
+                                Behavior on width { NumberAnimation { duration: 100 } }
+                            }
+                        }
                     }
 
                     MouseArea {

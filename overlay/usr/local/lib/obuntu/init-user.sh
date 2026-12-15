@@ -108,4 +108,6 @@ if [[ -f "${HOME}/.bashrc" ]] && ! grep -q "obuntu/shell/bashrc.sh" "${HOME}/.ba
   printf '\n# Obuntu shell environment\n[ -f /usr/share/obuntu/shell/bashrc.sh ] && source /usr/share/obuntu/shell/bashrc.sh\n' >> "${HOME}/.bashrc"
 fi
 
+command -v obuntu-migrate >/dev/null 2>&1 && { obuntu-migrate || true; }  # one-time per-user upgrade steps
+
 echo "1.0.0" > "${OBUNTU_USER_STATE}/initialized-version"

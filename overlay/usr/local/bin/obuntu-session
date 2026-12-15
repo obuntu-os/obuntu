@@ -51,6 +51,7 @@ fi
 obuntu-display write 2>/dev/null || { mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/hypr"; touch "${XDG_CONFIG_HOME:-$HOME/.config}/hypr/monitors.conf"; }
 # Window title bars config must exist before Hyprland reads windowrules.conf
 obuntu-titlebars write 2>/dev/null || { mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu"; : > "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/titlebars.conf"; }
+obuntu-theme-set --apply-corners >/dev/null 2>&1 || { mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu"; [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/corners.conf" ]] || echo "# theme default" > "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/corners.conf"; }
 
 # Smart GPU topology + VM fallbacks (shared with the obuntu-greeter login screen)
 # shellcheck source=/dev/null

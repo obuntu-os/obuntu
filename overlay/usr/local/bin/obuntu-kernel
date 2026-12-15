@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# obuntu-kernel: choose the Ubuntu kernel series and the Obuntu update channel.
+#
+#   obuntu-kernel                      form
+#   obuntu-kernel status               running kernel, installed series, channel
+#   obuntu-kernel generic|hwe [--dry-run]
+#                                      generic: the release kernel (most tested)
+#                                      hwe: Ubuntu's Hardware Enablement kernel (newer hardware support,
+#                                           moves to newer kernels at each point release)
+#   obuntu-kernel channel stable|testing [--dry-run]
+#                                      switch the obuntu.dev APT suite (only if a testing suite is published)
+# Both are official Ubuntu kernels (signed for Secure Boot). NVIDIA kernel modules are
+# switched along with the kernel. A restart is needed.
+set -euo pipefail
+source /usr/local/lib/obuntu/common.sh
+
+SOURCES=/etc/apt/sources.list.d/obuntu-upstream.sources
+VER="$(. /etc/os-release; echo "${VERSION_ID:-26.04}")"
+HWE_META="linux-generic-hwe-${VER}"
+gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
+say() { if gui; then obuntu_info "$1" "$2" || true; else printf '%s\n\n%s\n' "$1" "$2"; fi; }
+
+installed() { [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null)" == ii* ]]; }
+available() { [[ -n "$(apt-cache policy "$1" 2>/dev/null | awk '/Candidate:/{ if ($2 != "(none)") print $2 }')" ]]; }
+
+series() {  # what the installed metapackages track
+  local g=0 h=0
+  installed linux-generic && g=1
+  installed "$HWE_META" && h=1
+  if (( h && g )); then echo both; elif (( h )); then echo hwe; elif (( g )); then echo generic; else echo other; fi
+}
+
+# NVIDIA prebuilt-module metapackages that follow the kernel series, e.g.
+# linux-modules-nvidia-620-open-generic <-> linux-modules-nvidia-620-open-generic-hwe-26.04
+nvidia_metas() {  # $1 = generic|hwe -> prints the metas to install for that series
+  local p base
+  while read -r p; do
+    [[ -n "$p" ]] || continue
+    base="${p%-hwe-${VER}}"
+    if [[ "$1" == hwe ]]; then echo "${base}-hwe-${VER}"; else echo "$base"; fi
+  done < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-modules-nvidia-*-generic' "linux-modules-nvidia-*-generic-hwe-${VER}" 2>/dev/null \
+            | awk '$1=="ii"{print $2}' | grep -vE -- '-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-generic' \
+            | sed "s/-hwe-${VER}\$//" | sort -u || true)
+}
+
+suite_now() { [[ -r "$SOURCES" ]] && sed -n 's/^Suites:[[:space:]]*//p' "$SOURCES" | awk '{print $1; exit}' || true; }
+repo_uri() { [[ -r "$SOURCES" ]] && sed -n 's/^URIs:[[:space:]]*//p' "$SOURCES" | awk '{print $1; exit}' || true; }
+base_suite() { local s; s="$(suite_now)"; echo "${s%-testing}"; }
+
+# 0 = testing suite published, 1 = not published, 2 = couldn't check (offline / no source).
+# obuntu.dev answers unknown paths with its HTML site (HTTP 200), so check that the
+# file really is an APT Release file for that suite.
+testing_exists() {
+  [[ -n "${_TESTING_RC:-}" ]] && return "$_TESTING_RC"
+  local uri suite body
+  uri="$(repo_uri)"; suite="$(base_suite)-testing"
+  if [[ -z "$uri" ]]; then _TESTING_RC=2; return 2; fi
+  if body="$(curl -fsS --max-time 8 --max-filesize 4000000 "${uri%/}/dists/${suite}/InRelease" 2>/dev/null)"; then
+    if grep -Eq "^(Suite|Codename): ${suite}\$" <<<"$body"; then _TESTING_RC=0; else _TESTING_RC=1; fi
+  elif curl -fsS --max-time 8 -o /dev/null "${uri%/}/dists/$(base_suite)/InRelease" 2>/dev/null; then
+    _TESTING_RC=1   # the repo answers, the testing suite doesn't
+  else
+    _TESTING_RC=2
+  fi
+  return "$_TESTING_RC"
+}
+
+channel_text() {
+  local s; s="$(suite_now)"
+  if [[ -z "$s" ]]; then echo "no obuntu.dev source ($SOURCES missing)"; return; fi
+  local rc=0; testing_exists || rc=$?
+  case "$s" in *-testing) echo -n "testing ($s)" ;; *) echo -n "stable ($s)" ;; esac
+  case $rc in
+    0) echo "; a testing channel is available" ;;
+    1) echo "; no testing channel is published yet" ;;
+    *) echo "; couldn't check for a testing channel (offline?)" ;;
+  esac
+}
+
+status() {
+  echo "=== Kernel & update channel ==="
+  echo "Running kernel:  $(uname -r)"
+  echo "Installed series: $(series) (generic: $(installed linux-generic && echo yes || echo no), HWE ${HWE_META}: $(installed "$HWE_META" && echo yes || echo no))"
+  echo "HWE available:   $(available "$HWE_META" && apt-cache policy "$HWE_META" | awk '/Candidate:/{print "yes, " $2}' || echo no)"
+  echo "Generic version: $(apt-cache policy linux-generic 2>/dev/null | awk '/Candidate:/{print $2}')"
+  local nv; nv="$(nvidia_metas generic | tr '\n' ' ')"
+  [[ -n "$nv" ]] && echo "NVIDIA modules:  ${nv}"
+  echo "Obuntu channel:  $(channel_text)"
+  [[ -f /var/run/reboot-required ]] && echo "Restart required to finish an earlier change." || true
+}
+
+kernel_cmd() {  # prints the apt command for switching to $1
+  local to="$1" add=() rm=() p
+  if [[ "$to" == hwe ]]; then
+    add=("$HWE_META")
+    for p in $(nvidia_metas hwe); do available "$p" && add+=("$p"); done
+    installed linux-generic && rm+=(linux-generic linux-image-generic linux-headers-generic)
+    for p in $(nvidia_metas generic); do installed "$p" && rm+=("$p"); done
+  else
+    add=(linux-generic)
+    for p in $(nvidia_metas generic); do available "$p" && add+=("$p"); done
+    installed "$HWE_META" && rm+=("$HWE_META" "linux-image-generic-hwe-${VER}" "linux-headers-generic-hwe-${VER}")
+    for p in $(nvidia_metas hwe); do installed "$p" && rm+=("$p"); done
+  fi
+  # Remove only metapackages that are installed; apt "pkg-" suffix removes within the same transaction
+  local args=("${add[@]}") r
+  for r in "${rm[@]}"; do installed "$r" && args+=("${r}-"); done
+  echo "env DEBIAN_FRONTEND=noninteractive apt-get install -y ${args[*]}"
+}
+
+switch_kernel() {
+  local to="$1" dry="${2:-}"
+  if [[ "$to" == hwe ]] && ! available "$HWE_META"; then
+    [[ "$dry" == --dry-run ]] && { echo "Plan: none. ${HWE_META} isn't in the package lists."; return 0; }
+    say "HWE kernel" "${HWE_META} isn't available from your package sources."; exit 1
+  fi
+  local cur; cur="$(series)"
+  if [[ "$cur" == "$to" ]]; then
+    [[ "$dry" == --dry-run ]] && { echo "Plan: already on the ${to} series; nothing to do."; return 0; }
+    say "Kernel" "You're already on the ${to} kernel series."; return 0
+  fi
+  local cmd; cmd="$(kernel_cmd "$to")"
+  local note="Kernel images already installed stay until apt removes them as unused; the boot menu starts the newest one (older ones: Advanced options)."
+  if [[ "$dry" == --dry-run ]]; then
+    echo "Plan: kernel series ${cur} -> ${to}"
+    echo "  pkexec ${cmd}"
+    echo "  then: restart. ${note}"
+    echo "(dry run: nothing changed)"
+    return 0
+  fi
+  if gui; then
+    local what="the release kernel (generic)"
+    [[ "$to" == hwe ]] && what="Ubuntu's Hardware Enablement (HWE) kernel"
+    obuntu_confirm "Switch to ${what}?" "Installs ${what} and NVIDIA modules for it, then needs a restart. If anything misbehaves, pick the previous kernel under Advanced options in the boot menu.
+
+${note}" "Switch" || exit 0
+    exec obuntu-task "Switching kernel" "pkexec ${cmd} && echo && echo 'Done. Restart the PC to use the new kernel.' && notify-send -a Obuntu 'Kernel switched' 'Restart the PC to use it.' 2>/dev/null; true"
+  else
+    # shellcheck disable=SC2086
+    sudo $cmd
+    echo "Restart the PC to use the new kernel."
+  fi
+}
+
+switch_channel() {
+  local to="$1" dry="${2:-}"
+  [[ "$to" == stable || "$to" == testing ]] || { echo "channel: stable|testing" >&2; exit 2; }
+  [[ -r "$SOURCES" ]] || { say "Update channel" "No obuntu.dev package source is configured (${SOURCES})."; exit 1; }
+  local base new cur rc=0
+  base="$(base_suite)"; cur="$(suite_now)"
+  if [[ "$to" == testing ]]; then
+    testing_exists || rc=$?
+    if (( rc != 0 )); then
+      local why="No testing channel is published on obuntu.dev yet, so only stable is offered."
+      (( rc == 2 )) && why="Couldn't reach obuntu.dev to check for a testing channel. Try again when online."
+      [[ "$dry" == --dry-run ]] && { echo "Plan: none. ${why}"; return 0; }
+      say "Update channel" "$why"; exit 1
+    fi
+    new="${base}-testing"
+  else
+    new="$base"
+  fi
+  if [[ "$cur" == "$new" ]]; then
+    [[ "$dry" == --dry-run ]] && { echo "Plan: already on ${to} (${cur})."; return 0; }
+    say "Update channel" "Already on ${to}."; return 0
+  fi
+  local cmd="sed -i 's/^Suites:.*/Suites: ${new}/' ${SOURCES} && apt-get update"
+  if [[ "$dry" == --dry-run ]]; then
+    echo "Plan: Obuntu channel ${cur} -> ${new}"
+    echo "  pkexec sh -c \"${cmd}\""
+    echo "(dry run: nothing changed)"
+    return 0
+  fi
+  if gui; then
+    obuntu_confirm "Switch to the ${to} channel?" "$( [[ "$to" == testing ]] && echo "Testing gets Obuntu updates before they're released to everyone. They may have bugs." || echo "Stable gets Obuntu updates once they're released to everyone." ) Installed packages update at the next Update." "Switch" || exit 0
+    exec obuntu-task "Switching update channel" "pkexec sh -c \"${cmd}\" && echo 'Now on the ${to} channel.'"
+  else
+    sudo sh -c "$cmd"
+  fi
+}
+
+form() {
+  local cur hwe_ok=0 chan_rc=0 spec out rc=0
+  cur="$(series)"; [[ "$cur" == both ]] && cur=hwe
+  available "$HWE_META" && hwe_ok=1
+  testing_exists || chan_rc=$?
+  spec="$(python3 - "$(uname -r)" "$cur" "$hwe_ok" "$chan_rc" "$(suite_now)" "$HWE_META" <<'PY'
+import json, sys
+running, cur, hwe_ok, chan_rc, suite, hwe_meta = sys.argv[1:7]
+opts = [{"value": "generic", "label": "Generic (recommended)", "hint": "The release kernel: most tested, updated with security fixes."}]
+if hwe_ok == "1":
+    opts.append({"value": "hwe", "label": "Hardware Enablement (HWE)", "hint": f"{hwe_meta}: newer kernels at each Ubuntu point release, for newer hardware."})
+fields = [{"id": "x", "type": "info", "value": f"Running kernel: {running}"},
+          {"id": "k", "type": "choice", "label": "Kernel", "value": cur if cur in ("generic", "hwe") else "generic", "options": opts}]
+if chan_rc == "0":
+    fields.append({"id": "c", "type": "choice", "label": "Obuntu update channel", "value": "testing" if suite.endswith("-testing") else "stable",
+                   "options": [{"value": "stable", "label": "Stable", "hint": "Released updates."},
+                               {"value": "testing", "label": "Testing", "hint": "Early updates; may have bugs."}]})
+else:
+    msg = "no testing channel is published yet" if chan_rc == "1" else "couldn't check for a testing channel (offline?)"
+    fields.append({"id": "y", "type": "info", "value": f"Obuntu update channel: stable ({msg})."})
+print(json.dumps({"title": "Kernel & updates", "icon": "󰌢", "ok": "Apply", "fields": fields}))
+PY
+)"
+  out="$(obuntu-form "$spec")" || rc=$?
+  (( rc == 0 )) || exit 0
+  local k c
+  k="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("values",{}).get("k",""))' "$out")"
+  c="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("values",{}).get("c",""))' "$out")"
+  local cur_c=stable; [[ "$(suite_now)" == *-testing ]] && cur_c=testing
+  if [[ -n "$c" && "$c" != "$cur_c" ]]; then
+    if [[ -n "$k" && "$k" != "$cur" ]]; then
+      obuntu_info "One change at a time" "Switching the update channel first. Open Kernel & updates again afterwards to switch the kernel."
+    fi
+    switch_channel "$c"
+  elif [[ -n "$k" && "$k" != "$cur" ]]; then
+    switch_kernel "$k"
+  fi
+}
+
+case "${1:-}" in
+  "")              if gui; then form; else status; fi ;;
+  status)          status ;;
+  generic|hwe)     switch_kernel "$1" "${2:-}" ;;
+  channel)         switch_channel "${2:-}" "${3:-}" ;;
+  -h|--help|help)  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) echo "Usage: obuntu-kernel [status|generic|hwe [--dry-run]|channel stable|testing [--dry-run]]" >&2; exit 2 ;;
+esac

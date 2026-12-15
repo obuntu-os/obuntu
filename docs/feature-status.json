@@ -437,6 +437,286 @@
       "description": "obuntu-project (Super+P), obuntu-sync, obuntu-scaffold, tdl and fip.",
       "area": "Developer",
       "status": "experimental"
+    },
+    {
+      "id": "window-pop-out",
+      "name": "Pop-out, centred 4:3 and close-all windows",
+      "description": "Pop a window out (floating, pinned on every workspace, on top) and back; centre a lone tiled window at a 4:3 width and back; close every window after a confirmation.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "layout-cycle",
+      "name": "Layout cycle and floating workspaces",
+      "description": "Cycle Dwindle → Master → Scrolling (when the hyprscrolling plugin is installed); make one workspace all-floating, including windows opened there later, and back.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "record-mic-webcam",
+      "name": "Screen recording with microphone or webcam",
+      "description": "Record a region with your microphone (mixed with desktop audio when pactl is available, otherwise mic only and it says so), or the whole screen with a small always-on-top webcam window bottom-right that closes when the recording stops.",
+      "area": "Apps",
+      "status": "experimental"
+    },
+    {
+      "id": "touch-input-toggle",
+      "name": "Touchpad / touchscreen on and off",
+      "description": "Turn the touchpad or touchscreen off and on from the menu or the touchpad key.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "default-apps",
+      "name": "Default apps",
+      "description": "Choose the browser, terminal, file manager, text editor, image viewer and video player from the installed apps in one form; Obuntu's launch keys follow it.",
+      "area": "Apps",
+      "status": "experimental"
+    },
+    {
+      "id": "ssh-github",
+      "name": "SSH keys on GitHub",
+      "description": "Upload your public SSH key to GitHub, list or remove keys, signing in through the browser if needed.",
+      "area": "Developer",
+      "status": "experimental"
+    },
+    {
+      "id": "test-databases",
+      "name": "Test databases",
+      "description": "Tick Postgres, MySQL, MariaDB, MongoDB, Redis, Valkey, Elasticsearch, OpenSearch or ClickHouse and start, stop or remove them as local containers (Docker, or Podman when Docker isn't there), listening on 127.0.0.1 only.",
+      "area": "Developer",
+      "status": "experimental"
+    },
+    {
+      "id": "dev-runtimes-mise",
+      "name": "Language runtimes",
+      "description": "One-click Ruby + Rails, Node, Bun, Deno, Elixir + Phoenix, Zig, OCaml, Clojure, Scala and Kotlin through mise for your user, and PHP + Composer + Laravel from Ubuntu's packages.",
+      "area": "Developer",
+      "status": "experimental"
+    },
+    {
+      "id": "tui-launchers",
+      "name": "Terminal apps in the launcher",
+      "description": "Add any terminal program (with a name and icon) to the app launcher; it opens in its own terminal window.",
+      "area": "Apps",
+      "status": "experimental"
+    },
+    {
+      "id": "more-apps",
+      "name": "More apps to install",
+      "description": "Signal (official signed repository), Slack, Dropbox, Bitwarden, Heroic, RetroArch, Moonlight, Sunshine and Minecraft (Flathub), Notion, GeForce NOW and Xbox Cloud Gaming (web apps). Gaming items are blocked in the Enterprise profile.",
+      "area": "Apps",
+      "status": "experimental"
+    },
+    {
+      "id": "bar-settings",
+      "name": "Top bar settings",
+      "description": "Show/hide the top bar (obuntu-bar toggle), 24h/12h clock, seconds, date style, battery percentage, optional world clock and notification bell. Right-click the bar or run obuntu-bar settings. Stored in ~/.config/obuntu/bar.json and applied live.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "notification-history",
+      "name": "Notification history & controls",
+      "description": "Bell in the top bar opens recent notifications (mako history); close newest / close all / bring back last / clear; Do not disturb now really hides pop-ups. obuntu-notify-ctl.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "screensaver",
+      "name": "Idle screensaver",
+      "description": "Off by default. When turned on (obuntu-screensaver on), a calm full-screen clock with slowly drifting theme-coloured glows appears just before the idle lock; any key, click or mouse move closes it.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "brightness-extras",
+      "name": "Keyboard backlight, external monitor brightness, fine steps",
+      "description": "obuntu-osd kbd up/down/toggle, external monitors follow the brightness keys via ddcutil when installed, optional 1% steps (obuntu-osd fine-steps on or Shift+brightness keys). Pop-ups replace each other and stay out of notification history.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "camera-privacy",
+      "name": "Camera privacy switch",
+      "description": "obuntu-privacy camera on|off|toggle|status unloads/reloads the USB webcam driver (asks for your password); refuses while an app is using the camera. Off lasts until turned back on or restart.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "hibernate",
+      "name": "Hibernate",
+      "description": "obuntu-hibernate: grows the swap file on the encrypted root to at least RAM size, adds resume=/resume_offset= to the boot menu and the initramfs, explains when Secure Boot lockdown blocks it, and can undo it. The menu shows Hibernate only when it is ready.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
+      "id": "gpu-mode",
+      "name": "Graphics mode switch",
+      "description": "obuntu-gpu-mode: Hybrid (NVIDIA on demand), NVIDIA always on, or integrated only, via Ubuntu's prime-select, with a restart notice.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
+      "id": "input-method",
+      "name": "Input methods (CJK and more)",
+      "description": "obuntu-input-method: installs Fcitx 5 with Chinese (Pinyin, Zhuyin, Rime), Japanese (Mozc, Anthy), Korean, Vietnamese and m17n engines from a form, sets the session environment and autostart, and colours the candidate popup from the current theme.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "region-formats",
+      "name": "Regional formats",
+      "description": "obuntu-formats: choose date/time, number, currency, paper and unit formats separately from the display language; missing locales are generated automatically.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
+      "id": "kernel-channel",
+      "name": "Kernel & update channel",
+      "description": "obuntu-kernel: switch between Ubuntu's generic and HWE kernels (NVIDIA modules follow) and, when published, the Obuntu testing update channel.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
+      "id": "migrations",
+      "name": "Per-user upgrade steps",
+      "description": "obuntu-migrate runs each one-time upgrade step from /usr/share/obuntu/migrations once per user, at login and after updates.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
+      "id": "restart-helpers",
+      "name": "Restart / reset helpers",
+      "description": "obuntu-restart: restart sound, Wi-Fi, Bluetooth, the top bar, input settings or the night light from the menu, with a notification.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "hardware-quirks",
+      "name": "Hardware quirk table",
+      "description": "obuntu-hardware-tune matches Apple keyboards (F-keys first), Framework, Microsoft Surface, ASUS and Dell XPS/Precision by DMI/USB ID: safe modprobe.d options only, everything else shown as advice; idempotent and logged.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
+      "id": "wifi-tools",
+      "name": "Wi-Fi power saving & sign-in page",
+      "description": "obuntu-wifi: turn Wi-Fi power saving on or off system-wide, and open a plain-HTTP page so hotel/café Wi-Fi shows its sign-in page.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
+      "id": "remove-preinstalled",
+      "name": "Remove preinstalled apps",
+      "description": "obuntu-remove-apps: checklist of optional preinstalled apps (Brave, Ghostty, mpv, imv, Zathura, Xarchiver, Podman, gh, build-essential, Fastfetch); simulates first and refuses anything that would take Obuntu or core packages with it.",
+      "area": "Apps",
+      "status": "experimental"
+    },
+    {
+      "id": "wallpaper-picker",
+      "name": "Wallpaper picker",
+      "description": "Appearance > Wallpaper: thumbnails of the theme's background, every theme's artwork and your own images (~/Pictures/Wallpapers). Add image… opens a file picker. Your pick is kept when you change theme until you choose Theme's again. obuntu-wallpaper next for a hotkey.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "font-picker",
+      "name": "Font picker",
+      "description": "Appearance > Fonts: interface and terminal/code font plus size, from installed fonts, with one-click installs of coding fonts from Ubuntu (Fira Code, Cascadia Code, Hack, IBM Plex…). Applies to foot, Ghostty, GTK, fuzzel and the Obuntu shell.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "icon-theme-picker",
+      "name": "Icon theme picker",
+      "description": "Appearance > More: choose the app icon theme (GTK, and Qt via qt6ct), with one-click installs of Papirus, Yaru, Breeze and elementary icons.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "window-corners",
+      "name": "Window corners",
+      "description": "Sharp, rounded or the theme's default window corners (Appearance > More or obuntu-toggle corners), kept across theme changes.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "theme-install-git",
+      "name": "Install themes from Git",
+      "description": "Install a theme from a Git address (checks it has a valid colors.toml; only colours and images are copied, never scripts) and remove themes you installed.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "theme-extras",
+      "name": "Theme colours for VS Code and Qt apps (opt-in)",
+      "description": "Off by default. When turned on in Appearance > More, theme changes also colour VS Code / VSCodium (settings.json is backed up and your own values come back when you turn it off) and Qt apps through qt6ct.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "openwhispr-dictation",
+      "name": "OpenWhispr dictation",
+      "description": "Alt+Space toggles dictation in the OpenWhispr app (installed from its GitHub release and kept updated), started hidden at login; the built-in Whisper backend stays as a fallback.",
+      "area": "Voice",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-cli-setup",
+      "name": "One-click AI CLI setup",
+      "description": "obuntu-ai-setup installs Claude Code, Codex, Gemini and other AI CLIs for your user and opens the browser sign-in for you, then connects them to the AI Hub.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "connect-form",
+      "name": "Connect to server (SMB / SFTP / SSH)",
+      "description": "A form to connect to a Tailscale machine or any server by SMB, SFTP or SSH; Tailscale machines show by name in the file manager.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
+      "id": "ubuntu-pro",
+      "name": "Ubuntu Pro security updates",
+      "description": "Setup › Security › Ubuntu Pro attaches your free Pro token and turns on ESM Apps and ESM Infra so universe packages get security fixes too.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "user-tools-updates",
+      "name": "Updates for everything",
+      "description": "Automatic updates cover apt, third-party repos, Flatpak, Snap, npm CLIs, Claude Code and GitHub-release apps, not just Ubuntu packages.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
+      "id": "show-desktop",
+      "name": "Show desktop",
+      "description": "Super+D minimises every window; press again to bring them back.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "use-whole-disk",
+      "name": "Use whole disk",
+      "description": "New installs grow the encrypted root to the whole disk; System › Use Whole Disk fixes older installs left at a small size.",
+      "area": "Install",
+      "status": "experimental"
+    },
+    {
+      "id": "dock-window-dots",
+      "name": "Dock shows every open window",
+      "description": "Each running app gets one dot per window in the dock (up to three); the focused window is highlighted and minimised ones are hollow.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "menu-conditions",
+      "name": "Menu items that appear when ready",
+      "description": "Menu entries such as Hibernate show only when they will work.",
+      "area": "Desktop",
+      "status": "experimental"
     }
   ]
 }

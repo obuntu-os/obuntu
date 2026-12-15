@@ -45,7 +45,7 @@ crypttab_add_tpm() {
 gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
 
 FDE_CMD="echo '=== Secure Boot ==='; mokutil --sb-state 2>/dev/null || echo 'mokutil unavailable'; echo; echo '=== Encrypted disks (LUKS2) and drives ==='; lsblk -o NAME,TYPE,FSTYPE,MOUNTPOINT,SIZE"
-SSH_CMD='echo "=== SSH keys ==="; ls -la ~/.ssh/*.pub 2>/dev/null || echo "No SSH public keys yet. Create one with: ssh-keygen -t ed25519"; echo; echo "=== SSH server ==="; systemctl status ssh sshd --no-pager 2>/dev/null | head -n 10 || echo "SSH server not running (recommended default for workstations)."'
+SSH_CMD='echo "=== SSH keys ==="; ls -la ~/.ssh/*.pub 2>/dev/null || echo "No SSH public keys yet. Create one with: ssh-keygen -t ed25519"; echo; echo "Add a key to GitHub: Go… → Setup → SSH keys on GitHub (obuntu-ssh-github)"; echo; echo "=== SSH server ==="; systemctl status ssh sshd --no-pager 2>/dev/null | head -n 10 || echo "SSH server not running (recommended default for workstations)."'
 LOGIN_CMD="echo 'Checking greetd for automatic login...'; grep -rn 'initial_session' /etc/greetd/ 2>/dev/null || echo 'PASS: automatic login is off (CE+ compliant).'"
 USB_CMD="echo '=== USB policy ==='; cat /etc/obuntu/policies/usb-policy.conf 2>/dev/null || echo '(no policy file)'; echo; echo '=== Connected USB devices ==='; lsusb 2>/dev/null || true"
 PURGE_PKGS="ubuntu-desktop ubuntu-desktop-minimal ubuntu-session gnome-shell gdm3 gnome-control-center nautilus xubuntu-desktop xubuntu-core xfce4 xfce4-session xfce4-panel xfwm4 xfdesktop4 lightdm"

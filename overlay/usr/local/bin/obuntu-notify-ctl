@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""obuntu-notify-ctl: control on-screen notifications (mako) and their history.
+
+  obuntu-notify-ctl dismiss              close the newest notification on screen
+  obuntu-notify-ctl dismiss-all          close every notification on screen
+  obuntu-notify-ctl restore              bring back the most recently closed one
+  obuntu-notify-ctl history [--json]     recent notifications, newest first
+  obuntu-notify-ctl count                "<on screen> <in history>"
+  obuntu-notify-ctl clear                empty the history list
+  obuntu-notify-ctl dnd [on|off|toggle|status]   Do not disturb (hide pop-ups)
+  obuntu-notify-ctl center               open/close the notification history panel
+
+History is kept in memory by mako (max-history in ~/.config/mako/config); "clear"
+only hides what is there now, it does not touch mako's buffer.
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+RUNTIME = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "obuntu"
+CLEARED = RUNTIME / "notify-cleared"          # highest id hidden by "clear"
+DND_MODE = "do-not-disturb"
+
+
+def run(*argv: str, check: bool = False) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(list(argv), capture_output=True, text=True, timeout=5, check=check)
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(argv, 127, "", f"{argv[0]} not found")
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(argv, 124, "", "timeout")
+
+
+def mako_call(method: str) -> list[dict]:
+    r = run("busctl", "--user", "--json=short", "call", "org.freedesktop.Notifications",
+            "/fr/emersion/Mako", "fr.emersion.Mako", method)
+    if r.returncode != 0:
+        return []
+    try:
+        rows = json.loads(r.stdout)["data"][0]
+    except Exception:
+        return []
+    out = []
+    for row in rows:
+        def val(k, default=""):
+            v = row.get(k)
+            return v.get("data", default) if isinstance(v, dict) else default
+        out.append({
+            "id": int(val("id", 0) or 0),
+            "app": val("app-name"),
+            "icon": val("app-icon"),
+            "summary": val("summary"),
+            "body": val("body"),
+            "urgency": int(val("urgency", 1) or 1),
+            "desktop_entry": val("desktop-entry"),
+        })
+    return out
+
+
+def cleared_id() -> int:
+    try:
+        return int(CLEARED.read_text().strip())
+    except Exception:
+        return 0
+
+
+def history() -> list[dict]:
+    cut = cleared_id()
+    items = [n for n in mako_call("ListHistory") if n["id"] > cut]
+    items.sort(key=lambda n: n["id"], reverse=True)
+    return items
+
+
+def modes() -> list[str]:
+    r = run("makoctl", "mode")
+    return r.stdout.split() if r.returncode == 0 else []
+
+
+def set_dnd(want: bool) -> None:
+    run("makoctl", "mode", "-a" if want else "-r", DND_MODE)
+
+
+def ipc(*args: str) -> bool:
+    cfg = "/usr/share/obuntu/quickshell/shell.qml"
+    user = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(pathlib.Path.home() / ".config"))) / "quickshell/obuntu/shell.qml"
+    if user.is_file():
+        cfg = str(user)
+    return run("qs", "-p", cfg, "ipc", "call", *args).returncode == 0
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[0] if argv else "history"
+    if cmd in ("dismiss", "dismiss-last", "close"):
+        return run("makoctl", "dismiss").returncode
+    if cmd in ("dismiss-all", "close-all"):
+        return run("makoctl", "dismiss", "--all").returncode
+    if cmd in ("restore", "restore-last"):
+        r = run("makoctl", "restore")
+        return r.returncode
+    if cmd == "history":
+        items = history()
+        if "--json" in argv:
+            print(json.dumps(items))
+        elif not items:
+            print("No recent notifications.")
+        else:
+            for n in items:
+                print(f"[{n['app'] or 'app'}] {n['summary']}" + (f" — {n['body']}" if n["body"] else ""))
+        return 0
+    if cmd == "count":
+        print(len(mako_call("ListNotifications")), len(history()))
+        return 0
+    if cmd == "clear":
+        ids = [n["id"] for n in mako_call("ListHistory")]
+        RUNTIME.mkdir(parents=True, exist_ok=True, mode=0o700)
+        CLEARED.write_text(str(max(ids + [cleared_id()])) + "\n")
+        return 0
+    if cmd == "dnd":
+        sub = argv[1] if len(argv) > 1 else "toggle"
+        on = DND_MODE in modes()
+        if sub == "status":
+            print("on" if on else "off")
+            return 0
+        want = {"on": True, "off": False, "toggle": not on}.get(sub)
+        if want is None:
+            print("usage: obuntu-notify-ctl dnd on|off|toggle|status", file=sys.stderr)
+            return 2
+        set_dnd(want)
+        return 0
+    if cmd in ("center", "panel", "toggle"):
+        if not ipc("notifications", "toggle"):
+            print("The Obuntu shell is not running.", file=sys.stderr)
+            return 1
+        return 0
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -26,6 +26,9 @@ declare -A PRESETS=(
   [maps]="Google Maps|https://maps.google.com"
   [photos]="Google Photos|https://photos.google.com"
   [grafana]="Grafana|http://localhost:3000"
+  [notion]="Notion|https://www.notion.so"
+  [geforce-now]="GeForce NOW|https://play.geforcenow.com"
+  [xbox-cloud]="Xbox Cloud Gaming|https://www.xbox.com/play"
 )
 
 # Chromium-based browsers ignore --class on Wayland: an --app window's app id
@@ -101,6 +104,12 @@ case "${1:-menu}" in
       create_webapp "$k" "$name" "$url"
     done
     ;;
+  install)
+    slug="${2:?Webapp slug required (see: obuntu-webapp list)}"
+    [[ -n "${PRESETS[$slug]:-}" ]] || { echo "Unknown webapp: $slug" >&2; exit 1; }
+    create_webapp "$slug" "${PRESETS[$slug]%%|*}" "${PRESETS[$slug]#*|}"
+    obuntu_notify "Web App installed" "${PRESETS[$slug]%%|*} is in the app launcher"
+    ;;
   remove)
     sel="$(ls "$APP_DIR"/obuntu-webapp-*.desktop 2>/dev/null | xargs -r -n1 basename | ( [[ -n "${WAYLAND_DISPLAY:-}" ]] && fuzzel --dmenu --prompt="Remove WebApp ❯ " || fzf ))" || exit 0
     rm -f "${APP_DIR}/${sel}"
@@ -114,6 +123,6 @@ case "${1:-menu}" in
     launch_webapp "$(awk '{print $1}' <<<"$sel")"
     ;;
   *)
-    echo "Usage: obuntu-webapp {menu|list|install-presets|remove|launch <slug>}"
+    echo "Usage: obuntu-webapp {menu|list|install <slug>|install-presets|remove|launch <slug>}"
     ;;
 esac

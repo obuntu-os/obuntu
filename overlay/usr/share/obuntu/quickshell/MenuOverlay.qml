@@ -44,6 +44,31 @@ PanelWindow {
         selectedIndex = 0;
         open = true;
         searchInput.forceActiveFocus();
+        checkConditions();
+    }
+
+    // Items with "when": "<command>" show only while that command succeeds
+    // (e.g. Hibernate only once it is set up). Checked each time the menu opens.
+    property var whenOk: ({})
+    function shown(it) { return !it.when || overlay.whenOk[it.when] === true; }
+    function checkConditions() {
+        const cmds = [];
+        for (const id in overlay.menuData)
+            for (const it of (overlay.menuData[id].items || []))
+                if (it.when && cmds.indexOf(it.when) < 0) cmds.push(it.when);
+        if (!cmds.length || whenCheck.running) return;
+        whenCheck.command = ["sh", "-c", 'for c; do timeout 2 sh -c "$c" >/dev/null 2>&1 && printf "%s\\n" "$c"; done', "_"].concat(cmds);
+        whenCheck.running = true;
+    }
+    Process {
+        id: whenCheck
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const ok = {};
+                for (const line of this.text.split("\n")) if (line) ok[line] = true;
+                overlay.whenOk = ok;
+            }
+        }
     }
 
     // qs ipc call launcher open <menu-id|apps|root>
@@ -130,6 +155,7 @@ PanelWindow {
             if (!m || seen[id]) return;
             seen[id] = true;
             for (const it of (m.items || [])) {
+                if (!overlay.shown(it)) continue;
                 if (it.submenu) walk(it.submenu, trail.concat([it.label]));
                 else if (it.action || it.id === "apps") out.push(Object.assign({ path: trail.join(" › "), menu: id }, it));
             }
@@ -222,7 +248,7 @@ PanelWindow {
                 const rec = overlay.apps.filter(a => overlay.recent[a.id]).sort((a, b) => appScore(b) - appScore(a)).slice(0, 4);
                 if (rec.length) { header("Recent apps"); rec.forEach(a => rows.push(appRow(a))); header("Menu"); }
             }
-            for (const it of ((node && node.items) || [])) rows.push(actionRow(it));
+            for (const it of ((node && node.items) || [])) if (overlay.shown(it)) rows.push(actionRow(it));
             return rows;
         }
 

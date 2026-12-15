@@ -714,8 +714,12 @@ class WaylandActuator:
             if port is not None:
                 aw = hypr_request("activewindow", as_json=True) or {}
                 cls = str(aw.get("class", "")) if isinstance(aw, dict) else ""
-                # Never hijack away from a focused non-Chromium browser (e.g. Firefox)
-                if window_group(cls) != "browser" or is_chromium_window(cls):
+                # Only reuse CDP when the user is looking at a normal Chromium *browser*
+                # window. Never open into a web-app window (Teams, Outlook: class has
+                # "__" like brave-teams.microsoft.com__-Default) or when another app is
+                # focused: then the link goes to the user's default browser (Zen).
+                is_app_window = "__" in cls or cls.endswith("-Default") and "." in cls
+                if window_group(cls) == "browser" and is_chromium_window(cls) and not is_app_window:
                     ok_t, msg_t = open_tab(u, port=port)
                     if ok_t:
                         time.sleep(0.55)

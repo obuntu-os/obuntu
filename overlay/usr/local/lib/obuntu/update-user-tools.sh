@@ -25,6 +25,8 @@ if [[ $EUID -eq 0 ]]; then
     echo "[user-tools] global npm CLIs"
     timeout 600 npm update -g --no-fund --no-audit 2>&1 | tail -3
   fi
+  # Apps installed from GitHub release .debs (OpenWhispr, ...), checksum-verified
+  [[ -x /usr/local/bin/obuntu-gh-deb ]] && timeout 1800 /usr/local/bin/obuntu-gh-deb update 2>&1 | tail -2
   command -v flatpak >/dev/null && timeout 900 flatpak update --system -y --noninteractive 2>&1 | tail -2
   command -v snap >/dev/null && timeout 900 snap refresh 2>&1 | tail -2
   while IFS=: read -r name _ uid _ _ home _; do

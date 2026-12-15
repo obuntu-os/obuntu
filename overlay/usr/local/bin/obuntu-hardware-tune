@@ -112,6 +112,117 @@ set_llm_epp_mode() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# DMI/USB-matched hardware quirks. Only safe modprobe.d options are written;
+# anything bigger (third-party kernels, vendor daemons) is advice only. Every
+# step is idempotent (files rewritten only when their content changes) and
+# logged to /var/log/obuntu/hardware-quirks.log.
+QUIRK_LOG=/var/log/obuntu/hardware-quirks.log
+QUIRK_ADVICE=/etc/obuntu/hardware-advice
+FAMILY="$(cat /sys/class/dmi/id/product_family 2>/dev/null || true)"
+QUIRKS=()
+ADVICE=()
+
+qlog() {
+  echo "[obuntu-hw] $*"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    mkdir -p "$(dirname "$QUIRK_LOG")" && echo "$(date -Is) $*" >> "$QUIRK_LOG"
+  fi
+}
+
+# write_modprobe <file> <content>: only touch it when the content differs. A file an
+# admin made themselves (no "Obuntu" header) is left alone.
+write_modprobe() {
+  local f="$1" body="$2"
+  if [[ -f "$f" ]] && ! grep -q '^# Obuntu' "$f"; then
+    echo "[obuntu-hw] keep ${f} (not written by Obuntu)"; return 1
+  fi
+  if [[ -f "$f" && "$(cat "$f")" == "$body" ]]; then
+    echo "[obuntu-hw] unchanged ${f}"; return 0   # journal only: don't grow the log every boot
+  fi
+  printf '%s\n' "$body" > "$f"
+  qlog "wrote ${f}"
+}
+
+# Any other modprobe.d file already setting this module option wins.
+option_set_elsewhere() {  # module option ourfile
+  grep -lsE "^[[:space:]]*options[[:space:]]+$1[[:space:]].*\\b$2=" /etc/modprobe.d/*.conf 2>/dev/null | grep -vqx "$3"
+}
+
+detect_quirks() {
+  QUIRKS=(); ADVICE=()
+  local v="${VENDOR,,}" m="${MODEL,,}" fam="${FAMILY,,}"
+  # Apple keyboards (Mac hardware, Magic Keyboard, and keyboards in "Mac mode" that use Apple's USB ID)
+  if [[ "$v" == apple* ]] || compgen -G '/sys/bus/hid/devices/*:05AC:*' >/dev/null; then
+    QUIRKS+=(apple-keyboard)
+  fi
+  [[ "$v" == framework* ]] && QUIRKS+=(framework)
+  [[ "$v" == "microsoft corporation" && "$m" == *surface* ]] && QUIRKS+=(surface)
+  [[ "$v" == asustek* || "$v" == asus* ]] && QUIRKS+=(asus)
+  if [[ "$v" == dell* ]]; then
+    case "$m $fam" in
+      *xps*) QUIRKS+=(dell-xps) ;;
+      *precision*) QUIRKS+=(dell-precision) ;;
+    esac
+  fi
+  return 0
+}
+
+apply_quirks() {  # $1 = apply|show
+  local mode="${1:-show}" q f
+  detect_quirks
+  for q in "${QUIRKS[@]}"; do
+    case "$q" in
+      apple-keyboard)
+        # F1-F12 act as function keys; media/brightness need Fn (like most PC keyboards).
+        f=/etc/modprobe.d/99-obuntu-hid-apple.conf
+        if [[ "$mode" == apply ]]; then
+          if option_set_elsewhere hid_apple fnmode "$f"; then
+            qlog "apple-keyboard: hid_apple fnmode already set in another modprobe.d file; leaving it"
+          elif write_modprobe "$f" "# Obuntu: Apple keyboards: F1-F12 first, media keys with Fn (fnmode=2)
+options hid_apple fnmode=2"; then
+            # Takes effect now if the module is loaded; at every boot via modprobe.d
+            [[ -w /sys/module/hid_apple/parameters/fnmode ]] && echo 2 > /sys/module/hid_apple/parameters/fnmode 2>/dev/null || true
+            RESULTS+=("Apple keyboard fnmode=2")
+          fi
+        else
+          echo "apple-keyboard: would set 'options hid_apple fnmode=2' in ${f}"
+        fi
+        ;;
+      framework)
+        ADVICE+=("Framework laptop: install BIOS/EC firmware from Setup > Firmware (LVFS). Battery charge limit is under Power when the kernel exposes it. Framework's Linux guide for your model lists any extra tweaks.")
+        ;;
+      surface)
+        ADVICE+=("Microsoft Surface: touchscreen, pen, cameras and some Wi-Fi need the community linux-surface kernel (github.com/linux-surface/linux-surface). It is not an Ubuntu kernel and isn't signed for Secure Boot by Canonical, so Obuntu doesn't install it automatically.")
+        ;;
+      asus)
+        ADVICE+=("ASUS laptop: fan profiles, keyboard lighting and GPU modes are handled by asusctl / supergfxctl from asus-linux.org (not in the Ubuntu archive). Battery charge limit already works under Power.")
+        ;;
+      dell-xps|dell-precision)
+        ADVICE+=("Dell ${MODEL}: BIOS and dock firmware via Setup > Firmware (fwupd/LVFS); battery charge limit under Power.")
+        ;;
+    esac
+  done
+  if [[ "$mode" == apply ]]; then
+    mkdir -p "$(dirname "$QUIRK_ADVICE")"
+    if (( ${#ADVICE[@]} )); then printf '%s\n' "${ADVICE[@]}" > "${QUIRK_ADVICE}.new"; else : > "${QUIRK_ADVICE}.new"; fi
+    if ! cmp -s "${QUIRK_ADVICE}.new" "$QUIRK_ADVICE" 2>/dev/null; then
+      mv "${QUIRK_ADVICE}.new" "$QUIRK_ADVICE"
+      (( ${#ADVICE[@]} )) && qlog "advice updated: ${ADVICE[*]}"
+    else
+      rm -f "${QUIRK_ADVICE}.new"
+    fi
+    echo "HW_QUIRKS=\"$(IFS=,; echo "${QUIRKS[*]}")\"" >> /etc/obuntu/hardware.env
+    (( ${#QUIRKS[@]} )) && echo "[obuntu-hw] quirks matched for ${VENDOR} ${MODEL}: ${QUIRKS[*]}"
+  else
+    echo "Machine:  ${VENDOR} ${MODEL}${FAMILY:+ (${FAMILY})}"
+    echo "Quirks:   ${QUIRKS[*]:-none}"
+    local a
+    for a in "${ADVICE[@]}"; do echo "Advice:   $a"; done
+  fi
+  return 0
+}
+
 show_profile() {
   echo "=== Obuntu Adaptive Hardware Profile ==="
   echo "Machine:      ${VENDOR} ${MODEL} (${ARCH})"
@@ -133,6 +244,9 @@ show_profile() {
     source /etc/obuntu/hardware.env 2>/dev/null || true
     [[ -n "${HW_PROFILE:-}" ]] && echo "HW Profile:   ${HW_PROFILE}"
     [[ -n "${HW_LLM_PROFILE:-}" ]] && echo "LLM Profile:  ${HW_LLM_PROFILE}"
+  fi
+  if [[ -s /etc/obuntu/hardware-advice ]]; then
+    sed 's/^/Advice:       /' /etc/obuntu/hardware-advice
   fi
   if ls /sys/class/power_supply/BAT*/charge_control_end_threshold >/dev/null 2>&1; then
     echo "Battery Cap:  $(cat /sys/class/power_supply/BAT*/charge_control_end_threshold 2>/dev/null | head -n1)%"
@@ -180,6 +294,7 @@ EOF
     echo "HW_LLM_PROFILE=\"/etc/obuntu/llm-profiles/adaptive-generic.toml\"" >> /etc/obuntu/hardware.env
     echo "[obuntu-hw] Profile: adaptive-generic for ${VENDOR} ${MODEL} (${ARCH})."
   fi
+  apply_quirks apply
   local IFS=';'
   echo "[obuntu-hw] Applied: ${RESULTS[*]:-no changes}"
 }
@@ -188,5 +303,6 @@ case "${1:-status}" in
   apply)    apply_tuning ;;
   status)   show_profile ;;
   llm-mode) set_llm_epp_mode "${2:-status}" ;;
-  *)        echo "Usage: obuntu-hardware-tune {status|apply|llm-mode {on|off|status}}" ;;
+  quirks)   apply_quirks show ;;   # read-only: what apply would do on this machine
+  *)        echo "Usage: obuntu-hardware-tune {status|apply|quirks|llm-mode {on|off|status}}" ;;
 esac

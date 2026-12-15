@@ -14,6 +14,8 @@ PanelWindow {
     required property var monState
     property var trivyState: ({})
     property var panel: null
+    property var barPanel: null          // Top bar settings (BarPanel.qml)
+    property var notifyPanel: null       // Notification history (NotifyCenter.qml)
 
     // Open a drop-down panel; fall back to the old command if the panel isn't loaded
     // `from` is the clicked bar item, so the panel drops down right under it
@@ -31,6 +33,74 @@ PanelWindow {
     }
     implicitHeight: 24
     color: bar.theme.bg
+    visible: bar.cfg.visible !== false
+
+    // Bar settings: ~/.config/obuntu/bar.json (obuntu-bar / right-click the bar), reloaded live
+    readonly property var cfgDefaults: ({ visible: true, clock: "24h", seconds: false, date: "long", battery_pct: true, world_tz: "", world_label: "", notifications: true })
+    property var cfg: bar.cfgDefaults
+    FileView {
+        path: Quickshell.env("HOME") + "/.config/obuntu/bar.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const j = JSON.parse(text());
+                if (j && typeof j === "object") bar.cfg = Object.assign({}, bar.cfgDefaults, j);
+            } catch (e) {}
+        }
+        onLoadFailed: bar.cfg = bar.cfgDefaults
+    }
+    readonly property string timeFmt: (bar.cfg.clock === "12h" ? "h:mm" : "HH:mm") + (bar.cfg.seconds ? ":ss" : "") + (bar.cfg.clock === "12h" ? " AP" : "")
+    readonly property string dateFmt: bar.cfg.date === "off" ? "" : (bar.cfg.date === "short" ? "ddd d" : "ddd dd MMM")
+    function fmtClock() {
+        const now = new Date();
+        return (bar.dateFmt !== "" ? Qt.formatDateTime(now, bar.dateFmt) + "  " : "") + Qt.formatDateTime(now, bar.timeFmt);
+    }
+    onTimeFmtChanged: bar.clockText = bar.fmtClock()
+    onDateFmtChanged: bar.clockText = bar.fmtClock()
+
+    // World clock: UTC offset of the second zone, refreshed every 15 min (DST changes)
+    property int worldOffsetMin: 0
+    property bool worldReady: false
+    property string worldText: ""
+    readonly property string worldTz: (bar.cfg.world_tz || "").toString()
+    readonly property string worldLabel: bar.cfg.world_label ? bar.cfg.world_label : bar.worldTz.split("/").pop().replace(/_/g, " ")
+    onWorldTzChanged: { bar.worldReady = false; bar.worldText = ""; bar.fetchWorldOffset(); }
+    function fetchWorldOffset() {
+        if (bar.worldTz === "" || worldProc.running) return;
+        worldProc.command = ["env", "TZ=" + bar.worldTz, "date", "+%z"];
+        worldProc.running = true;
+    }
+    Process {
+        id: worldProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const m = this.text.trim().match(/^([+-])(\d\d)(\d\d)$/);
+                if (m) {
+                    bar.worldOffsetMin = (m[1] === "-" ? -1 : 1) * (parseInt(m[2]) * 60 + parseInt(m[3]));
+                    bar.worldReady = true;
+                    bar.updateWorld();
+                }
+            }
+        }
+    }
+    Timer { interval: 900000; repeat: true; running: bar.worldTz !== ""; onTriggered: bar.fetchWorldOffset() }
+    function updateWorld() {
+        if (bar.worldTz === "" || !bar.worldReady) { bar.worldText = ""; return; }
+        const now = new Date();
+        // Shift so the *local* getters show the zone's wall time, then format normally
+        const shifted = new Date(now.getTime() + (bar.worldOffsetMin + now.getTimezoneOffset()) * 60000);
+        bar.worldText = Qt.formatDateTime(shifted, bar.cfg.clock === "12h" ? "h:mm AP" : "HH:mm");
+    }
+
+    // Clock ticks every second (cheap); status poll stays at 5 s
+    Timer {
+        interval: 1000
+        running: bar.visible
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: { bar.clockText = bar.fmtClock(); bar.updateWorld(); }
+    }
 
     property string clockText: Qt.formatDateTime(new Date(), "ddd dd MMM  HH:mm")
     property string netText: ""
@@ -54,13 +124,10 @@ PanelWindow {
 
     Timer {
         interval: 5000
-        running: true
+        running: bar.visible
         repeat: true
         triggeredOnStart: true
-        onTriggered: {
-            bar.clockText = Qt.formatDateTime(new Date(), "ddd dd MMM  HH:mm");
-            statusProc.running = true;
-        }
+        onTriggered: statusProc.running = true
     }
 
     Process {
@@ -103,6 +170,16 @@ PanelWindow {
         anchors.bottom: parent.bottom
         height: 1
         color: bar.theme.border
+    }
+
+    // Right-click any empty part of the bar: Top bar settings
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.RightButton
+        onClicked: {
+            if (bar.barPanel) bar.barPanel.toggle(bar.screen);
+            else bar.runCmd("obuntu-bar settings");
+        }
     }
 
     RowLayout {
@@ -315,7 +392,19 @@ PanelWindow {
 
         Item { Layout.fillWidth: true }
 
-        // CENTRE: Bare crisp clock
+        // CENTRE: Bare crisp clock (+ optional muted world clock)
+        Text {
+            visible: bar.worldText !== ""
+            text: bar.worldLabel + " " + bar.worldText
+            color: bar.theme.muted
+            font.family: "JetBrains Mono"
+            font.pixelSize: 11
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
+            }
+        }
         Text {
             text: bar.clockText
             color: bar.theme.fg
@@ -483,10 +572,30 @@ PanelWindow {
                 }
             }
 
-            // Battery (only on laptops)
+            // Notification history (bell; slashed while Do not disturb is on)
+            Text {
+                visible: bar.cfg.notifications !== false && bar.notifyPanel !== null
+                text: (bar.notifyPanel && bar.notifyPanel.dnd) ? "󰂛" : "󰂚"
+                color: bellMa.containsMouse ? bar.theme.fg : bar.theme.muted
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                MouseArea {
+                    id: bellMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onClicked: mouse => {
+                        if (mouse.button === Qt.RightButton) bar.notifyPanel.setDnd(!bar.notifyPanel.dnd);
+                        else bar.notifyPanel.toggle(bar.screen, parent.mapToItem(null, parent.width / 2, 0).x);
+                    }
+                }
+            }
+
+            // Battery (only on laptops; percentage optional)
             Text {
                 visible: bar.batText !== ""
-                text: "󰁹 " + bar.batText
+                text: bar.cfg.battery_pct === false ? "󰁹" : ("󰁹 " + bar.batText)
                 color: bar.theme.fg
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11

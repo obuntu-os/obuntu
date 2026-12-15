@@ -54,7 +54,7 @@ Scope {
         if (section === "calendar") calOffset = 0;
         if (section === "titlebars") tbProc.running = true;
         if (section === "display") { qp.keepLeft = 0; dispProc.running = true; nightProc.running = true; }
-        if (section === "appearance") { themeProc.running = true; dockProc.running = true; }
+        if (section === "appearance") { themeProc.running = true; dockProc.running = true; appLoad(); }
         if (section === "tailscale" || section === "share") tsProc.running = true;
         if (section === "voice") voiceProc.running = true;
         if (section !== "share") qrPath = "";
@@ -683,6 +683,96 @@ Scope {
         qp.themeBusy = busy;
         themeSet.command = ["obuntu-theme-set"].concat(args);
         themeSet.running = true;
+    }
+    // Tabs: theme | wallpaper | fonts | more  (qs ipc call appearance open wallpaper)
+    property string appTab: "theme"
+    onAppTabChanged: if (qp.section === "appearance") qp.appLoad()
+    function appLoad() {
+        if (qp.appTab === "wallpaper" || qp.appTab === "theme") wallProc.running = true;
+        else if (qp.appTab === "fonts") fontProc.running = true;
+        else if (qp.appTab === "more") { iconProc.running = true; extrasProc.running = true; cornersProc.running = true; dockProc.running = true; }
+    }
+    function openAppearance(tab) {
+        qp.targetScreen = qp.targetScreen || Quickshell.screens[0];
+        qp.anchorX = -1;
+        qp.appTab = tab || "theme";
+        if (qp.section === "appearance") qp.appLoad(); else qp.section = "appearance";
+    }
+    IpcHandler {
+        target: "appearance"
+        function open(tab: string): void { qp.openAppearance(tab); }
+    }
+    // Run an appearance command; refresh `proc` when it's done
+    Process {
+        id: appSet
+        property var refresh: null
+        property var pending: null       // a click made while the last command still runs
+        onExited: {
+            if (refresh) refresh.running = true;
+            const p = pending;
+            pending = null;
+            if (p) qp.appRun(p.argv, p.refresh);
+        }
+    }
+    function appRun(argv, refresh) {
+        if (appSet.running) { appSet.pending = { argv: argv, refresh: refresh || null }; return; }
+        appSet.refresh = refresh || null;
+        appSet.command = argv;
+        appSet.running = true;
+    }
+    function fileUrl(p) { return "file://" + String(p).split("/").map(encodeURIComponent).join("/"); }
+    // Close the panel first for anything that opens a window or a form
+    function appDetached(argv) { qp.close(); Quickshell.execDetached(argv); }
+    function appInstall(title, argv, tab) {
+        qp.runTask(title, ["env", "OBUNTU_IN_PANEL=1"].concat(argv), {
+            doneHint: "Installed. Pick it in Appearance.",
+            after: code => { if (code === 0 && qp.section === "task") qp.openAppearance(tab); }
+        });
+    }
+    // Wallpaper (obuntu-wallpaper)
+    property var walls: ({ current: "", custom: false, items: [] })
+    Process {
+        id: wallProc
+        command: ["obuntu-wallpaper", "list", "--json"]
+        stdout: StdioCollector { onStreamFinished: { try { qp.walls = JSON.parse(this.text); } catch (e) {} } }
+    }
+    function setWall(it) {
+        qp.walls = Object.assign({}, qp.walls, { current: it.path, custom: it.kind !== "theme" });
+        qp.appRun(it.kind === "theme" ? ["obuntu-wallpaper", "theme"] : ["obuntu-wallpaper", "set", it.path], wallProc);
+    }
+    // Fonts (obuntu-font)
+    property var fontInfo: ({ current: { ui: { family: "Inter", size: 10 }, mono: { family: "JetBrains Mono", size: 11 } }, fonts: { ui: [], mono: [] }, get: [] })
+    property string fontKind: "mono"
+    readonly property var fontCur: (qp.fontInfo.current || {})[qp.fontKind] || ({ family: "", size: 11 })
+    Process {
+        id: fontProc
+        command: ["obuntu-font", "list", "--json"]
+        stdout: StdioCollector { onStreamFinished: { try { qp.fontInfo = JSON.parse(this.text); } catch (e) {} } }
+    }
+    function setFont(family, size) {
+        const c = JSON.parse(JSON.stringify(qp.fontInfo.current));
+        c[qp.fontKind] = { family: family, size: size };
+        qp.fontInfo = Object.assign({}, qp.fontInfo, { current: c });
+        qp.appRun(["obuntu-font", "set", qp.fontKind, family, String(size)], fontProc);
+    }
+    // Icons, window corners, opt-in extras
+    property var iconInfo: ({ current: "", themes: [], get: [] })
+    property string corners: "theme"
+    property var extras: ({})
+    Process {
+        id: iconProc
+        command: ["obuntu-icons", "list", "--json"]
+        stdout: StdioCollector { onStreamFinished: { try { qp.iconInfo = JSON.parse(this.text); } catch (e) {} } }
+    }
+    Process {
+        id: cornersProc
+        command: ["obuntu-toggle", "corners", "get"]
+        stdout: StdioCollector { onStreamFinished: { const v = this.text.trim(); if (v) qp.corners = v; } }
+    }
+    Process {
+        id: extrasProc
+        command: ["obuntu-theme-set", "--extras-json"]
+        stdout: StdioCollector { onStreamFinished: { try { qp.extras = JSON.parse(this.text); } catch (e) {} } }
     }
 
     // ---------- Calendar ----------
@@ -1825,69 +1915,424 @@ Scope {
                     Layout.fillWidth: true
                     spacing: 4
                     Title { text: "Appearance" }
-                    Label { text: "Mode" }
                     Choice {
-                        options: [{ value: "dark", label: "󰖔  Dark" }, { value: "light", label: "󰖨  Light" }]
-                        value: qp.mode
-                        onPicked: v => { if (v !== qp.mode) qp.applyTheme(["--mode", v], v); }
+                        Layout.topMargin: 4
+                        options: [{ value: "theme", label: "Theme" }, { value: "wallpaper", label: "Wallpaper" },
+                                  { value: "fonts", label: "Fonts" }, { value: "more", label: "More" }]
+                        value: qp.appTab
+                        onPicked: v => qp.appTab = v
                     }
-                    Text {
+
+                    // --- Theme: mode + colour themes ---
+                    ColumnLayout {
+                        visible: qp.appTab === "theme"
                         Layout.fillWidth: true
-                        text: qp.themeBusy !== "" ? "Applying…" : ("Theme: " + (qp.curTheme ? qp.curTheme.display_name : "") + ". Switching mode brings back your last " + (qp.mode === "dark" ? "light" : "dark") + " theme.")
-                        color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
-                    }
-                    Label { text: (qp.mode === "dark" ? "Dark" : "Light") + " themes" }
-                    GridLayout {
-                        Layout.fillWidth: true
-                        columns: 3
-                        rowSpacing: 6
-                        columnSpacing: 6
-                        Repeater {
-                            model: qp.themes.filter(t => t.appearance === qp.mode)
-                            delegate: Rectangle {
-                                required property var modelData
-                                Layout.fillWidth: true
-                                implicitHeight: 52
-                                radius: 8
-                                color: modelData.colors.bg
-                                border.width: modelData.current ? 2 : 1
-                                border.color: modelData.current ? qp.theme.accent : (tMa.containsMouse ? qp.theme.muted : qp.theme.border)
-                                Row {
-                                    x: 8; y: 8; spacing: 4
-                                    Repeater {
-                                        model: ["accent", "accent2", "green", "yellow", "red"]
-                                        Rectangle { required property string modelData; width: 10; height: 10; radius: 5; color: parent.parent.modelData.colors[modelData] || "transparent" }
+                        spacing: 4
+                        Label { text: "Mode" }
+                        Choice {
+                            options: [{ value: "dark", label: "󰖔  Dark" }, { value: "light", label: "󰖨  Light" }]
+                            value: qp.mode
+                            onPicked: v => { if (v !== qp.mode) qp.applyTheme(["--mode", v], v); }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qp.themeBusy !== "" ? "Applying…" : ("Theme: " + (qp.curTheme ? qp.curTheme.display_name : "") + ". Switching mode brings back your last " + (qp.mode === "dark" ? "light" : "dark") + " theme.")
+                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                        }
+                        Label { text: (qp.mode === "dark" ? "Dark" : "Light") + " themes" }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 3
+                            rowSpacing: 6
+                            columnSpacing: 6
+                            Repeater {
+                                model: qp.themes.filter(t => t.appearance === qp.mode)
+                                delegate: Rectangle {
+                                    id: tTile
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    implicitHeight: 52
+                                    radius: 8
+                                    color: modelData.colors.bg
+                                    border.width: modelData.current ? 2 : 1
+                                    border.color: modelData.current ? qp.theme.accent : (tMa.containsMouse || tX.containsMouse ? qp.theme.muted : qp.theme.border)
+                                    Row {
+                                        x: 8; y: 8; spacing: 4
+                                        Repeater {
+                                            model: ["accent", "accent2", "green", "yellow", "red"]
+                                            Rectangle { required property string modelData; width: 10; height: 10; radius: 5; color: tTile.modelData.colors[modelData] || "transparent" }
+                                        }
+                                    }
+                                    Text {
+                                        x: 8; y: 28; width: parent.width - 16
+                                        text: tTile.modelData.display_name
+                                        elide: Text.ElideRight
+                                        color: tTile.modelData.colors.fg
+                                        font.family: "Inter"; font.pixelSize: 10; font.bold: tTile.modelData.current
+                                    }
+                                    MouseArea { id: tMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (!tTile.modelData.current) qp.applyTheme([tTile.modelData.name], tTile.modelData.name) }
+                                    // Themes you installed can be removed
+                                    Text {
+                                        visible: !!tTile.modelData.user && (tMa.containsMouse || tX.containsMouse)
+                                        anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 5
+                                        text: "󰅖"
+                                        color: tX.containsMouse ? qp.theme.red : tTile.modelData.colors.fg
+                                        font.family: "JetBrains Mono"; font.pixelSize: 12
+                                        MouseArea {
+                                            id: tX; anchors.fill: parent; anchors.margins: -4
+                                            hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: qp.appDetached(["obuntu-theme-set", "--remove-gui", tTile.modelData.name])
+                                        }
                                     }
                                 }
-                                Text {
-                                    x: 8; y: 28; width: parent.width - 16
-                                    text: modelData.display_name
-                                    elide: Text.ElideRight
-                                    color: modelData.colors.fg
-                                    font.family: "Inter"; font.pixelSize: 10; font.bold: modelData.current
-                                }
-                                MouseArea { id: tMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (!modelData.current) qp.applyTheme([modelData.name], modelData.name) }
                             }
                         }
+                        // A background you picked yourself stays when the colour theme changes
+                        RowLayout {
+                            visible: !!qp.walls.custom
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Your own wallpaper is kept when you change theme."
+                                color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                            }
+                            ObButton {
+                                implicitHeight: 24; kind: "ghost"; text: "Use theme's"
+                                onClicked: {
+                                    qp.walls = Object.assign({}, qp.walls, { custom: false });
+                                    qp.appRun(["obuntu-theme-set", "--reset-wallpaper"], wallProc);
+                                }
+                            }
+                        }
+                        Btn { icon: "󰊢"; label: "Install a theme from Git…"; onClicked: qp.appDetached(["obuntu-theme-set", "--install-gui"]) }
                     }
-                    Sep {}
-                    Label { text: "Dock size" }
-                    Choice {
-                        options: [{ value: "small", label: "Small" }, { value: "medium", label: "Medium" }, { value: "large", label: "Large" }]
-                        value: qp.dockCfg.size || "small"
-                        onPicked: v => qp.dockSetKey("size", v)
-                    }
-                    Label { text: "Hide the dock" }
-                    Choice {
-                        options: [{ value: "off", label: "Never" }, { value: "smart", label: "When windows open" }, { value: "on", label: "Always" }]
-                        value: qp.dockCfg.autohide || "off"
-                        onPicked: v => qp.dockSetKey("autohide", v)
-                    }
-                    Text {
+
+                    // --- Wallpaper: kept across theme changes ---
+                    ColumnLayout {
+                        visible: qp.appTab === "wallpaper"
                         Layout.fillWidth: true
-                        text: qp.dockCfg.autohide === "off" ? "Pin apps: right-click one in the dock, or use Pin to dock in Super+Space search."
-                              : "Move the mouse to the bottom edge to bring it back."
-                        color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                        spacing: 4
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 6
+                            text: qp.walls.custom ? "Your pick stays when you change theme. Choose \"Theme's\" to follow the theme again."
+                                                  : "Following the theme's background. Pick another to keep it when you change theme."
+                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                        }
+                        Flickable {
+                            id: wallFlick
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            Layout.preferredHeight: Math.min(wallGrid.implicitHeight, 290)
+                            contentHeight: wallGrid.implicitHeight
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            GridLayout {
+                                id: wallGrid
+                                width: wallFlick.width
+                                columns: 3
+                                rowSpacing: 6
+                                columnSpacing: 6
+                                Repeater {
+                                    model: qp.walls.items || []
+                                    delegate: Rectangle {
+                                        id: wTile
+                                        required property var modelData
+                                        readonly property bool on: modelData.path === qp.walls.current
+                                        Layout.fillWidth: true
+                                        implicitWidth: 100
+                                        implicitHeight: 62
+                                        radius: 6
+                                        color: qp.theme.surface
+                                        border.width: on ? 2 : 1
+                                        border.color: on ? qp.theme.accent : (wMa.containsMouse || wX.containsMouse ? qp.theme.muted : qp.theme.border)
+                                        Image {
+                                            anchors.fill: parent
+                                            anchors.margins: wTile.on ? 3 : 1
+                                            source: qp.fileUrl(wTile.modelData.path)
+                                            sourceSize.width: 240
+                                            sourceSize.height: 136
+                                            fillMode: Image.PreserveAspectCrop
+                                            asynchronous: true
+                                        }
+                                        Rectangle {
+                                            visible: wTile.modelData.kind === "theme"
+                                            anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 5
+                                            width: wLbl.implicitWidth + 10; height: 15; radius: 4
+                                            color: Qt.rgba(0, 0, 0, 0.6)
+                                            Text { id: wLbl; anchors.centerIn: parent; text: "Theme's"; color: "#ffffff"; font.family: "Inter"; font.pixelSize: 9 }
+                                        }
+                                        MouseArea {
+                                            id: wMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: if (!wTile.on) qp.setWall(wTile.modelData)
+                                        }
+                                        // Your own images (~/Pictures/Wallpapers): move to the bin
+                                        Rectangle {
+                                            visible: !!wTile.modelData.removable && (wMa.containsMouse || wX.containsMouse)
+                                            anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 4
+                                            width: 18; height: 18; radius: 9
+                                            color: wX.containsMouse ? qp.theme.red : Qt.rgba(0, 0, 0, 0.6)
+                                            Text { anchors.centerIn: parent; text: "󰅖"; color: "#ffffff"; font.family: "JetBrains Mono"; font.pixelSize: 10 }
+                                            MouseArea {
+                                                id: wX; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                                onClicked: qp.appRun(["obuntu-wallpaper", "remove", wTile.modelData.path], wallProc)
+                                            }
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitWidth: 100
+                                    implicitHeight: 62
+                                    radius: 6
+                                    color: addMa.containsMouse ? qp.theme.surface : "transparent"
+                                    border.width: 1
+                                    border.color: addMa.containsMouse ? qp.theme.muted : qp.theme.border
+                                    Column {
+                                        anchors.centerIn: parent
+                                        spacing: 2
+                                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "󰐕"; color: qp.theme.fg; font.family: "JetBrains Mono"; font.pixelSize: 14 }
+                                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Add image…"; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10 }
+                                    }
+                                    MouseArea { id: addMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: qp.appDetached(["obuntu-wallpaper", "add"]) }
+                                }
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            text: "Super+Ctrl+W shows the next one. Added images are copied to ~/Pictures/Wallpapers."
+                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                        }
+                        Btn {
+                            icon: "󰉋"; label: "Open the wallpapers folder"
+                            onClicked: qp.appDetached(["bash", "-c", "mkdir -p \"$1\" && xdg-open \"$1\"", "_", qp.walls.folder || (Quickshell.env("HOME") + "/Pictures/Wallpapers")])
+                        }
+                    }
+
+                    // --- Fonts ---
+                    ColumnLayout {
+                        visible: qp.appTab === "fonts"
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Choice {
+                            Layout.topMargin: 6
+                            options: [{ value: "mono", label: "Terminal & code" }, { value: "ui", label: "Interface" }]
+                            value: qp.fontKind
+                            onPicked: v => qp.fontKind = v
+                        }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            implicitHeight: 40
+                            radius: 8
+                            color: qp.theme.surface
+                            Text {
+                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                                verticalAlignment: Text.AlignVCenter
+                                text: qp.fontKind === "mono" ? "fn main() { 0O 1lI => != }" : "The quick brown fox jumps"
+                                elide: Text.ElideRight
+                                color: qp.theme.fg
+                                font.family: qp.fontCur.family
+                                font.pointSize: qp.fontCur.size + 1
+                            }
+                        }
+                        Label { text: "Size" }
+                        Choice {
+                            options: (qp.fontKind === "mono" ? [9, 10, 11, 12, 13, 14, 16] : [9, 10, 11, 12, 13]).map(n => ({ value: String(n), label: String(n) }))
+                            value: String(qp.fontCur.size)
+                            onPicked: v => qp.setFont(qp.fontCur.family, parseInt(v))
+                        }
+                        Label { text: qp.fontKind === "mono" ? "Monospace fonts" : "Interface fonts" }
+                        Flickable {
+                            id: fontFlick
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.min(fontCol.implicitHeight, 200)
+                            contentHeight: fontCol.implicitHeight
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            Column {
+                                id: fontCol
+                                width: fontFlick.width
+                                spacing: 1
+                                Repeater {
+                                    model: (qp.fontInfo.fonts || {})[qp.fontKind] || []
+                                    delegate: Rectangle {
+                                        id: fRow
+                                        required property string modelData
+                                        readonly property bool on: modelData === qp.fontCur.family
+                                        width: fontCol.width
+                                        height: 28
+                                        radius: 6
+                                        color: on ? Qt.rgba(Qt.color(qp.theme.accent).r, Qt.color(qp.theme.accent).g, Qt.color(qp.theme.accent).b, 0.16)
+                                             : (fMa.containsMouse ? qp.theme.surface : "transparent")
+                                        Text {
+                                            x: 10; width: parent.width - 36
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: fRow.modelData
+                                            elide: Text.ElideRight
+                                            color: fRow.on ? qp.theme.accent : qp.theme.fg
+                                            font.family: fRow.modelData
+                                            font.pixelSize: 13
+                                        }
+                                        Text {
+                                            visible: fRow.on
+                                            anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
+                                            text: "󰄬"; color: qp.theme.accent; font.family: "JetBrains Mono"; font.pixelSize: 12
+                                        }
+                                        MouseArea { id: fMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (!fRow.on) qp.setFont(fRow.modelData, qp.fontCur.size) }
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qp.fontKind === "mono" ? "Used by foot, Ghostty and code text in apps. Terminals already open keep their font until they're reopened."
+                                                         : "Used by apps, the launcher and Obuntu's panels."
+                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                        }
+                        Label {
+                            readonly property var more: (qp.fontInfo.get || []).filter(g => g.status === "available" && (g.kind === "both" || g.kind === qp.fontKind))
+                            visible: more.length > 0
+                            text: "Get more fonts"
+                        }
+                        Repeater {
+                            model: (qp.fontInfo.get || []).filter(g => g.status === "available" && (g.kind === "both" || g.kind === qp.fontKind))
+                            delegate: RowLayout {
+                                id: gRow
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Text { Layout.fillWidth: true; Layout.leftMargin: 10; text: gRow.modelData.label; color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 12; elide: Text.ElideRight }
+                                ObButton { implicitHeight: 24; kind: "ghost"; text: "Install"; onClicked: qp.appInstall("Installing " + gRow.modelData.label, ["obuntu-font", "install", gRow.modelData.pkg], "fonts") }
+                            }
+                        }
+                        Btn {
+                            visible: qp.fontCur.family !== (qp.fontKind === "mono" ? "JetBrains Mono" : "Inter")
+                            icon: "󰑓"; label: "Back to Obuntu's default"
+                            onClicked: qp.appRun(["obuntu-font", "reset", qp.fontKind], fontProc)
+                        }
+                    }
+
+                    // --- More: icons, corners, extras, dock ---
+                    ColumnLayout {
+                        visible: qp.appTab === "more"
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Label { text: "Icons" }
+                        Flickable {
+                            id: iconFlick
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.min(iconCol.implicitHeight, 160)
+                            contentHeight: iconCol.implicitHeight
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            Column {
+                                id: iconCol
+                                width: iconFlick.width
+                                spacing: 1
+                                Repeater {
+                                    model: qp.iconInfo.themes || []
+                                    delegate: Rectangle {
+                                        id: iRow
+                                        required property var modelData
+                                        readonly property bool on: modelData.name === qp.iconInfo.current
+                                        width: iconCol.width
+                                        height: 30
+                                        radius: 6
+                                        color: on ? Qt.rgba(Qt.color(qp.theme.accent).r, Qt.color(qp.theme.accent).g, Qt.color(qp.theme.accent).b, 0.16)
+                                             : (iMa.containsMouse ? qp.theme.surface : "transparent")
+                                        Row {
+                                            x: 10; anchors.verticalCenter: parent.verticalCenter
+                                            spacing: 4
+                                            width: 66
+                                            Repeater {
+                                                model: iRow.modelData.preview || []
+                                                Image { required property string modelData; width: 18; height: 18; sourceSize.width: 36; sourceSize.height: 36; source: qp.fileUrl(modelData); asynchronous: true }
+                                            }
+                                        }
+                                        Text {
+                                            x: 82; width: parent.width - 110
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: iRow.modelData.label
+                                            elide: Text.ElideRight
+                                            color: iRow.on ? qp.theme.accent : qp.theme.fg
+                                            font.family: "Inter"; font.pixelSize: 12; font.bold: iRow.on
+                                        }
+                                        Text {
+                                            visible: iRow.on
+                                            anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
+                                            text: "󰄬"; color: qp.theme.accent; font.family: "JetBrains Mono"; font.pixelSize: 12
+                                        }
+                                        MouseArea {
+                                            id: iMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: if (!iRow.on) {
+                                                qp.iconInfo = Object.assign({}, qp.iconInfo, { current: iRow.modelData.name });
+                                                qp.appRun(["obuntu-icons", "set", iRow.modelData.name], iconProc);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Repeater {
+                            model: qp.iconInfo.get || []
+                            delegate: RowLayout {
+                                id: igRow
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Text { Layout.fillWidth: true; Layout.leftMargin: 10; text: igRow.modelData.label + " icons"; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11; elide: Text.ElideRight }
+                                ObButton { implicitHeight: 24; kind: "ghost"; text: "Install"; onClicked: qp.appInstall("Installing " + igRow.modelData.label + " icons", ["obuntu-icons", "install", igRow.modelData.pkg], "more") }
+                            }
+                        }
+                        Label { text: "Window corners" }
+                        Choice {
+                            options: [{ value: "theme", label: "Theme default" }, { value: "rounded", label: "Rounded" }, { value: "sharp", label: "Sharp" }]
+                            value: qp.corners
+                            onPicked: v => { qp.corners = v; qp.appRun(["obuntu-toggle", "corners", v, "--quiet"], cornersProc); }
+                        }
+                        Sep {}
+                        Label { text: "Theme colours for other apps"; Layout.topMargin: 2 }
+                        SwitchRow {
+                            text: "VS Code / VSCodium"
+                            sub: qp.extras.vscode_found ? "Editor colours follow the theme (settings.json is backed up first)." : "Not installed"
+                            checked: !!qp.extras.vscode
+                            onToggled: {
+                                const on = !qp.extras.vscode;
+                                qp.extras = Object.assign({}, qp.extras, { vscode: on });
+                                qp.appRun(["obuntu-theme-set", "--extra", "vscode", on ? "on" : "off"], extrasProc);
+                            }
+                        }
+                        SwitchRow {
+                            visible: !!qp.extras.qt6ct_found
+                            text: "Qt apps"
+                            sub: "Colours via qt6ct"
+                            checked: !!qp.extras.qt
+                            onToggled: {
+                                const on = !qp.extras.qt;
+                                qp.extras = Object.assign({}, qp.extras, { qt: on });
+                                qp.appRun(["obuntu-theme-set", "--extra", "qt", on ? "on" : "off"], extrasProc);
+                            }
+                        }
+                        Sep {}
+                        Label { text: "Dock size" }
+                        Choice {
+                            options: [{ value: "small", label: "Small" }, { value: "medium", label: "Medium" }, { value: "large", label: "Large" }]
+                            value: qp.dockCfg.size || "small"
+                            onPicked: v => qp.dockSetKey("size", v)
+                        }
+                        Label { text: "Hide the dock" }
+                        Choice {
+                            options: [{ value: "off", label: "Never" }, { value: "smart", label: "When windows open" }, { value: "on", label: "Always" }]
+                            value: qp.dockCfg.autohide || "off"
+                            onPicked: v => qp.dockSetKey("autohide", v)
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qp.dockCfg.autohide === "off" ? "Pin apps: right-click one in the dock, or use Pin to dock in Super+Space search."
+                                  : "Move the mouse to the bottom edge to bring it back."
+                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                        }
                     }
                     Sep {}
                     Btn { icon: "󰍹"; label: "Displays & scaling"; onClicked: qp.section = "display" }

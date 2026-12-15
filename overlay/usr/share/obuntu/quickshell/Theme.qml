@@ -24,9 +24,10 @@ Singleton {
     })
     property bool dark: true
 
-    // Typography: UI text in Inter, glyph icons and code in JetBrains Mono (Nerd Font)
-    readonly property string font: "Inter"
-    readonly property string mono: "JetBrains Mono"
+    // Typography: UI text in Inter, glyph icons and code in JetBrains Mono (Nerd Font).
+    // Your picks from Appearance > Fonts (obuntu-font) override them.
+    property string font: "Inter"
+    property string mono: "JetBrains Mono"
     readonly property int textXs: 10
     readonly property int textSm: 11
     readonly property int text: 13
@@ -51,6 +52,20 @@ Singleton {
     function alpha(col, a) {
         const q = Qt.color(col);
         return Qt.rgba(q.r, q.g, q.b, a);
+    }
+
+    FileView {
+        path: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/obuntu/appearance.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const p = JSON.parse(text());
+                t.font = (p && p.ui_font) || "Inter";
+                t.mono = (p && p.mono_font) || "JetBrains Mono";
+            } catch (e) {}
+        }
+        onLoadFailed: { t.font = "Inter"; t.mono = "JetBrains Mono"; }
     }
 
     FileView {

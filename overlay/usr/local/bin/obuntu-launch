@@ -3,6 +3,17 @@
 set -euo pipefail
 
 target="${1:-}"
+
+# The app chosen in Default apps (obuntu-default-apps), if any: launch it and exit
+launch_default() {
+  local desk
+  command -v obuntu-default-apps >/dev/null 2>&1 || return 0
+  desk="$(obuntu-default-apps get "$1" 2>/dev/null)" || return 0
+  [[ -n "$desk" ]] || return 0
+  if command -v gtk-launch >/dev/null 2>&1; then exec gtk-launch "$(basename "$desk")"; fi
+  exec gio launch "$desk"
+}
+
 case "$target" in
   browser)
     cdp_on=0
@@ -15,7 +26,8 @@ case "$target" in
         cdp_on=1
       fi
     fi
-    # Zen is the default browser; Computer Pilot's browser control (CDP) needs Chromium
+    # The user's chosen browser, else Zen; Computer Pilot's browser control (CDP) needs Chromium
+    [[ "$cdp_on" -eq 0 ]] && launch_default browser
     if [[ "$cdp_on" -eq 0 ]] && command -v zen >/dev/null 2>&1; then exec zen; fi
     for b in brave-browser chromium chromium-browser google-chrome-stable google-chrome firefox; do
       if command -v "$b" >/dev/null 2>&1; then
@@ -48,14 +60,19 @@ case "$target" in
     else exec obuntu-webapp launch outlook
     fi
     ;;
+  terminal)
+    launch_default terminal
+    footclient 2>/dev/null || exec foot
+    ;;
   files)
+    launch_default files
     if command -v thunar >/dev/null 2>&1; then exec thunar
     elif command -v yazi >/dev/null 2>&1; then exec footclient -e yazi || foot -e yazi
     else exec footclient || foot
     fi
     ;;
   *)
-    echo "Usage: obuntu-launch {browser|browser-private|email|files}" >&2
+    echo "Usage: obuntu-launch {browser|browser-private|email|files|terminal}" >&2
     exit 1
     ;;
 esac

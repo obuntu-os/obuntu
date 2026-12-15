@@ -23,6 +23,7 @@ run_updates() {
   fwupdmgr get-updates 2>/dev/null || echo "Firmware up to date."
   echo "[4/4] Refreshing Cyber Essentials Plus & Qualys diagnostics..."
   sudo obuntu-diag --refresh || true
+  [[ "$(id -u)" -ne 0 ]] && command -v obuntu-migrate >/dev/null 2>&1 && { obuntu-migrate || echo "      A per-user update step failed; see ~/.local/state/obuntu/migrations/migrate.log"; }
   if [[ -f /var/run/reboot-required ]]; then
     echo "NOTICE: System reboot required to activate updated kernel/libraries (CE+ requirement)."
     obuntu_notify "Reboot Required (CE+)" "Security kernel/library updates installed — please reboot." "critical"

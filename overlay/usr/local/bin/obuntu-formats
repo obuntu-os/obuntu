@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# obuntu-formats: choose how dates, numbers, money, paper and units are shown,
+# independently of the display language (e.g. English text with German dates).
+#
+#   obuntu-formats                    form
+#   obuntu-formats status             current system locale settings
+#   obuntu-formats set VAR=locale... [--dry-run]
+#                                     VAR: LC_TIME LC_NUMERIC LC_MONETARY LC_PAPER LC_MEASUREMENT
+#                                     locale: e.g. de_DE.UTF-8, or "default" to follow LANG
+# Missing locales are generated (locale-gen), then saved with localectl set-locale.
+# Takes effect after you log out and back in.
+set -euo pipefail
+source /usr/local/lib/obuntu/common.sh
+
+SELF="/usr/local/bin/obuntu-formats"
+[[ -x "$SELF" ]] || SELF="$(readlink -f "$0")"
+VARS=(LC_TIME LC_NUMERIC LC_MONETARY LC_PAPER LC_MEASUREMENT)
+gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
+
+# Current system locale as VAR=value lines (from localectl, falling back to /etc/default/locale)
+current() {
+  local out
+  out="$(localectl status 2>/dev/null | awk '/System Locale:/{sub(/.*System Locale: */,""); f=1} f && /VC Keymap|X11/{f=0} f{gsub(/^ +/,""); print}')" || true
+  if [[ -z "$out" && -r /etc/default/locale ]]; then
+    out="$(grep -E '^[A-Z_]+=' /etc/default/locale | tr -d '"')"
+  fi
+  printf '%s\n' "$out" | grep -E '^[A-Z_]+=.+' || true
+}
+
+status() {
+  echo "=== Regional formats (system) ==="
+  local cur; cur="$(current)"
+  local lang; lang="$(sed -n 's/^LANG=//p' <<<"$cur")"
+  echo "Language (LANG): ${lang:-unset}"
+  local v x
+  for v in "${VARS[@]}"; do
+    x="$(sed -n "s/^${v}=//p" <<<"$cur")"
+    echo "${v}: ${x:-same as LANG}"
+  done
+}
+
+# Normalise "de_DE.utf8" -> "de_DE.UTF-8"
+norm() { sed -E 's/\.(utf8|UTF8|utf-8)$/.UTF-8/' <<<"$1"; }
+
+is_supported() { grep -qxF "$1 UTF-8" /usr/share/i18n/SUPPORTED 2>/dev/null; }
+is_generated() { locale -a 2>/dev/null | sed -E 's/\.utf8$/.UTF-8/' | grep -xF "$1" >/dev/null; }
+
+# Validate VAR=value args; prints the final full assignment list on stdout.
+build_assignments() {
+  local cur a v x
+  cur="$(current)"
+  declare -A want=()
+  for a in "$@"; do
+    v="${a%%=*}"; x="${a#*=}"
+    [[ " ${VARS[*]} " == *" $v "* ]] || { echo "Not a format setting: $v" >&2; return 2; }
+    if [[ "$x" == default || -z "$x" ]]; then want[$v]=""; continue; fi
+    x="$(norm "$x")"
+    [[ "$x" =~ ^[a-z]{2,3}_[A-Z]{2}(@[a-z]+)?\.UTF-8$ ]] || { echo "Not a locale name: $x" >&2; return 2; }
+    is_supported "$x" || is_generated "$x" || { echo "Unknown locale: $x" >&2; return 2; }
+    want[$v]="$x"
+  done
+  # Keep everything else as it is (LANG, LC_MESSAGES, LC_CTYPE, ...)
+  while IFS= read -r a; do
+    [[ -n "$a" ]] || continue
+    v="${a%%=*}"
+    [[ -v "want[$v]" ]] && continue
+    echo "$a"
+  done <<<"$cur"
+  for v in "${!want[@]}"; do [[ -n "${want[$v]}" ]] && echo "${v}=${want[$v]}"; done
+  return 0
+}
+
+root_apply() {
+  [[ "$(id -u)" -eq 0 ]] || { echo "must run as root" >&2; exit 1; }
+  local a x gen=()
+  for a in "$@"; do
+    [[ "$a" =~ ^[A-Z_]+=[A-Za-z0-9_.@-]+$ ]] || { echo "bad assignment: $a" >&2; exit 2; }
+    x="${a#*=}"
+    is_generated "$x" || gen+=("$x")
+  done
+  if (( ${#gen[@]} )); then
+    local g
+    for g in "${gen[@]}"; do is_supported "$g" || { echo "Unknown locale: $g" >&2; exit 2; }; done
+    echo "Generating: ${gen[*]}"
+    locale-gen "${gen[@]}"
+  fi
+  localectl set-locale "$@"
+  echo "Saved. Log out and back in to see the new formats."
+}
+
+set_formats() {
+  local dry=0 args=() a
+  for a in "$@"; do [[ "$a" == --dry-run ]] && dry=1 || args+=("$a"); done
+  (( ${#args[@]} )) || { echo "Nothing to set." >&2; exit 2; }
+  local final
+  final="$(build_assignments "${args[@]}")" || exit $?
+  mapfile -t final_arr <<<"$final"
+  local gen=()
+  for a in "${final_arr[@]}"; do [[ -n "$a" ]] && ! is_generated "${a#*=}" && gen+=("${a#*=}"); done
+  if (( dry )); then
+    echo "Plan:"
+    (( ${#gen[@]} )) && echo "  pkexec locale-gen ${gen[*]}"
+    echo "  localectl set-locale ${final_arr[*]}"
+    echo "(dry run: nothing changed)"
+    return 0
+  fi
+  local q="" x
+  for x in "${final_arr[@]}"; do [[ -n "$x" ]] && q+=" $(printf '%q' "$x")"; done
+  if gui; then
+    exec obuntu-task "Saving regional formats" "pkexec '$SELF' _root-apply${q} && notify-send -a Obuntu 'Regional formats saved' 'Log out and back in to see them.' 2>/dev/null; true"
+  else
+    # shellcheck disable=SC2086
+    eval "sudo '$SELF' _root-apply${q}"
+  fi
+}
+
+form() {
+  local spec out rc=0
+  spec="$(python3 - "$(current)" <<'PY'
+import json, subprocess, sys
+cur = dict(l.split("=", 1) for l in sys.argv[1].splitlines() if "=" in l)
+NAMES = {
+ "en_GB": "English (UK)", "en_US": "English (US)", "en_IE": "English (Ireland)", "en_AU": "English (Australia)",
+ "en_NZ": "English (New Zealand)", "en_CA": "English (Canada)", "en_ZA": "English (South Africa)",
+ "en_IN": "English (India)", "en_SG": "English (Singapore)", "en_DK": "English (Denmark, ISO dates)",
+ "de_DE": "German (Germany)", "de_AT": "German (Austria)", "de_CH": "German (Switzerland)",
+ "fr_FR": "French (France)", "fr_CA": "French (Canada)", "fr_BE": "French (Belgium)", "fr_CH": "French (Switzerland)",
+ "es_ES": "Spanish (Spain)", "es_MX": "Spanish (Mexico)", "it_IT": "Italian", "nl_NL": "Dutch (Netherlands)",
+ "nl_BE": "Dutch (Belgium)", "pt_PT": "Portuguese (Portugal)", "pt_BR": "Portuguese (Brazil)",
+ "sv_SE": "Swedish", "nb_NO": "Norwegian", "da_DK": "Danish", "fi_FI": "Finnish", "is_IS": "Icelandic",
+ "pl_PL": "Polish", "cs_CZ": "Czech", "sk_SK": "Slovak", "hu_HU": "Hungarian", "ro_RO": "Romanian",
+ "el_GR": "Greek", "tr_TR": "Turkish", "ru_RU": "Russian", "uk_UA": "Ukrainian", "he_IL": "Hebrew",
+ "ar_AE": "Arabic (UAE)", "hi_IN": "Hindi", "ja_JP": "Japanese", "zh_CN": "Chinese (China)",
+ "zh_TW": "Chinese (Taiwan)", "zh_HK": "Chinese (Hong Kong)", "ko_KR": "Korean", "th_TH": "Thai",
+ "vi_VN": "Vietnamese", "id_ID": "Indonesian",
+}
+have = set()
+for l in subprocess.run(["locale", "-a"], capture_output=True, text=True).stdout.split():
+    if l.lower().endswith(".utf8") and "_" in l:
+        have.add(l[:-5] + ".UTF-8")
+supported = set()
+try:
+    for l in open("/usr/share/i18n/SUPPORTED"):
+        p = l.split()
+        if len(p) == 2 and p[1] == "UTF-8" and p[0].endswith(".UTF-8"):
+            supported.add(p[0])
+except OSError:
+    pass
+common = {f"{k}.UTF-8" for k in NAMES}
+if supported:
+    common &= supported
+current_vals = {x for k, x in cur.items() if k.startswith("LC_") and x.endswith(".UTF-8")}
+locs = sorted(have | common | current_vals, key=lambda x: (x not in have, NAMES.get(x.split(".")[0], x)))
+def opt(l):
+    base = l.split(".")[0]
+    return {"value": l, "label": f"{NAMES.get(base, base)}  ·  {l}", "hint": "installed" if l in have else "will be added"}
+lang = cur.get("LANG", "")
+labels = {"LC_TIME": ("Dates & times", "Date order, 12/24-hour clock, first day of the week"),
+          "LC_NUMERIC": ("Numbers", "Decimal and thousands separators"),
+          "LC_MONETARY": ("Currency", "Currency symbol and format"),
+          "LC_PAPER": ("Paper size", "A4 or Letter for printing"),
+          "LC_MEASUREMENT": ("Units", "Metric or US units")}
+fields = []
+for v, (lbl, help_) in labels.items():
+    fields.append({"id": v, "type": "choice", "label": lbl, "help": help_, "value": cur.get(v, "default"),
+                   "options": [{"value": "default", "label": f"Same as language  ·  {lang or 'system'}"}] + [opt(l) for l in locs]})
+fields.append({"id": "x", "type": "info", "value": "Saved for the whole PC. Log out and back in to see the change."})
+print(json.dumps({"title": "Regional formats", "icon": "󰃭", "ok": "Save", "fields": fields}))
+PY
+)"
+  out="$(obuntu-form "$spec")" || rc=$?
+  (( rc == 0 )) || exit 0
+  local args=()
+  mapfile -t args < <(python3 -c '
+import json, sys
+v = json.loads(sys.argv[1]).get("values", {})
+for k in ("LC_TIME", "LC_NUMERIC", "LC_MONETARY", "LC_PAPER", "LC_MEASUREMENT"):
+    if k in v:
+        print(k + "=" + (v[k] or "default"))' "$out")
+  (( ${#args[@]} )) || exit 0
+  set_formats "${args[@]}"
+}
+
+case "${1:-}" in
+  "")            if gui; then form; else status; fi ;;
+  status)        status ;;
+  set)           shift; set_formats "$@" ;;
+  _root-apply)   shift; root_apply "$@" ;;
+  -h|--help|help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) echo "Usage: obuntu-formats [status|set VAR=locale... [--dry-run]]" >&2; exit 2 ;;
+esac

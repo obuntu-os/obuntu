@@ -32,24 +32,108 @@ case "$mode" in
     wl-copy < "$file" || true
     obuntu_notify "Window Captured" "Saved & copied: $(basename "$file")"
     ;;
-  record|record-no-audio)
+  record|record-no-audio|record-mic|record-webcam)
+    # obuntu-capture record-mic      region + desktop audio and microphone mixed (pactl), or
+    #                                microphone only when mixing isn't possible (it says so)
+    # obuntu-capture record-webcam   whole monitor + desktop audio, with a small always-on-top
+    #                                webcam window bottom-right; it closes when recording stops
+    # Running any record mode while a recording is going stops it.
+    RT="${XDG_RUNTIME_DIR:-/tmp}"
+    MODS="${RT}/obuntu-rec-audio-modules"
+    CAM_PID="${RT}/obuntu-rec-webcam.pid"
     if [[ -f "$REC_PID" ]] && kill -0 "$(cat "$REC_PID")" 2>/dev/null; then
       kill -INT "$(cat "$REC_PID")" 2>/dev/null || true
       rm -f "$REC_PID"
-      obuntu_notify "Screen Recording" "Recording stopped and saved to ${CAP_DIR}"
-    else
-      geom="$(slurp)" || exit 0
-      out="${CAP_DIR}/rec-${ts}.mp4"
-      if [[ "$mode" == "record-no-audio" ]]; then
-        nohup wf-recorder -g "$geom" -f "$out" >/tmp/obuntu-rec.log 2>&1 &
-      else
-        # Desktop audio = the default sink's monitor source (falls back to the default input).
-        src="$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p' | head -1)"; src="${src:+${src}.monitor}"
-        nohup wf-recorder -g "$geom" --audio${src:+="$src"} -f "$out" >/tmp/obuntu-rec.log 2>&1 &
+      if [[ -f "$CAM_PID" ]]; then kill "$(cat "$CAM_PID")" 2>/dev/null || true; rm -f "$CAM_PID"; fi
+      if [[ -f "$MODS" ]]; then
+        sleep 0.5   # let wf-recorder finish writing before its audio source goes away
+        tac "$MODS" | while read -r m; do pactl unload-module "$m" 2>/dev/null || true; done
+        rm -f "$MODS"
       fi
-      echo $! > "$REC_PID"
-      obuntu_notify "Screen Recording" "Recording started (Alt+Print to stop)"
+      obuntu_notify "Screen Recording" "Recording stopped and saved to ${CAP_DIR}"
+      exit 0
     fi
+    if [[ -n "${2:-}" && "${2}" == "--dry-run" ]]; then DRY=1; else DRY=0; fi
+    node_name() { wpctl inspect "$1" 2>/dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p' | head -1; }
+    desk="$(node_name @DEFAULT_AUDIO_SINK@)"; desk="${desk:+${desk}.monitor}"
+    mic="$(node_name @DEFAULT_AUDIO_SOURCE@)"
+    out="${CAP_DIR}/rec-${ts}.mp4"
+    args=()
+    label="Recording started (Alt+Print to stop)"
+    case "$mode" in
+      record-webcam)
+        mon="$(hyprctl monitors -j 2>/dev/null | jq -r '.[] | select(.focused) | .name' | head -1)"
+        [[ -n "$mon" ]] && args+=(-o "$mon")
+        args+=(--audio${desk:+="$desk"})
+        out="${CAP_DIR}/rec-webcam-${ts}.mp4"
+        ;;
+      *)
+        if (( DRY )); then geom="0,0 640x480"; else geom="$(slurp)" || exit 0; fi
+        args+=(-g "$geom")
+        ;;
+    esac
+    case "$mode" in
+      record) args+=(--audio${desk:+="$desk"}) ;;
+      record-mic)
+        if [[ -z "$mic" ]]; then
+          obuntu_notify "Screen Recording" "No microphone found" critical; exit 1
+        fi
+        # wf-recorder records one audio source. With pactl (pipewire-pulse) a private mix
+        # sink gets desktop audio + mic looped into it, and we record that sink's monitor.
+        if command -v pactl >/dev/null 2>&1 && [[ -n "$desk" && $DRY -eq 0 ]] \
+           && m1="$(pactl load-module module-null-sink sink_name=obuntu_rec_mix sink_properties=device.description=Obuntu-Recording-Mix 2>/dev/null)"; then
+          echo "$m1" > "$MODS"
+          pactl load-module module-loopback source="$desk" sink=obuntu_rec_mix latency_msec=20 >> "$MODS" 2>/dev/null || true
+          pactl load-module module-loopback source="$mic" sink=obuntu_rec_mix latency_msec=20 >> "$MODS" 2>/dev/null || true
+          args+=(--audio=obuntu_rec_mix.monitor)
+          label="Recording desktop audio + microphone (Alt+Print to stop)"
+        else
+          args+=(--audio="$mic")
+          label="Recording your microphone only: desktop audio can't be mixed in on this system (needs pactl). Alt+Print to stop"
+        fi
+        out="${CAP_DIR}/rec-mic-${ts}.mp4"
+        ;;
+    esac
+    args+=(-f "$out")
+    if (( DRY )); then
+      echo "wf-recorder ${args[*]}"
+      [[ "$mode" == record-webcam ]] && echo "webcam: mpv av://v4l2:/dev/video0 (bottom-right, pinned)"
+      exit 0
+    fi
+    nohup wf-recorder "${args[@]}" >/tmp/obuntu-rec.log 2>&1 &
+    echo $! > "$REC_PID"
+    if [[ "$mode" == record-webcam ]]; then
+      cam=/dev/video0
+      if [[ ! -e "$cam" ]]; then
+        label="Recording started, but no webcam was found (Alt+Print to stop)"
+      else
+        # Small mirrored preview, placed bottom-right of the monitor being recorded and pinned on top
+        read -r mx my mw mh < <(hyprctl monitors -j | jq -r '.[] | select(.focused) |
+          (if (.transform % 2) == 1 then [.height, .width] else [.width, .height] end) as $s |
+          "\(.x) \(.y) \(($s[0] / .scale) | floor) \(($s[1] / .scale) | floor) \(.reserved[2]) \(.reserved[3])"' | awk '{print $1, $2, $3-$5, $4-$6}')
+        cw=360; ch=270
+        if command -v mpv >/dev/null 2>&1; then
+          nohup mpv --no-config --really-quiet --no-audio --profile=low-latency --untimed --vf=hflip \
+            --no-osc --no-input-default-bindings --keepaspect-window=no --border=no \
+            --wayland-app-id=obuntu-webcam --title=obuntu-webcam --geometry="${cw}x${ch}" \
+            "av://v4l2:${cam}" >/dev/null 2>&1 &
+        else
+          nohup ffplay -loglevel quiet -an -noborder -vf hflip -window_title obuntu-webcam \
+            -x "$cw" -y "$ch" -f v4l2 -i "$cam" >/dev/null 2>&1 &
+        fi
+        echo $! > "$CAM_PID"
+        for _ in $(seq 40); do
+          addr="$(hyprctl clients -j | jq -r --argjson p "$(cat "$CAM_PID")" '.[] | select(.pid == $p or .class == "obuntu-webcam") | .address' | head -1)"
+          [[ -n "$addr" ]] && break
+          sleep 0.1
+        done
+        if [[ -n "${addr:-}" ]]; then
+          hyprctl --batch "dispatch setfloating address:${addr} ; dispatch resizewindowpixel exact ${cw} ${ch},address:${addr} ; dispatch movewindowpixel exact $((mx + mw - cw - 20)) $((my + mh - ch - 20)),address:${addr} ; dispatch pin address:${addr} ; dispatch alterzorder top,address:${addr}" >/dev/null 2>&1 || true
+        fi
+        label="Recording screen + webcam (Alt+Print to stop)"
+      fi
+    fi
+    obuntu_notify "Screen Recording" "$label"
     ;;
   color)
     col="$(hyprpicker -a 2>/dev/null || true)"
@@ -68,7 +152,12 @@ case "$mode" in
     geom="$(slurp)" || exit 0
     tmp="$(mktemp /tmp/obuntu-qr-XXXXXX.png)"
     grim -g "$geom" "$tmp"
-    text="$(zbarimg --raw -q "$tmp" 2>/dev/null || true)"
+    # pyzbar + Pillow (no ImageMagick dependency); zbarimg only if pyzbar is missing
+    if python3 -c 'import pyzbar.pyzbar, PIL' 2>/dev/null; then
+      text="$(python3 -c 'import sys; from pyzbar.pyzbar import decode; from PIL import Image; print("\n".join(d.data.decode("utf-8", "replace") for d in decode(Image.open(sys.argv[1]))))' "$tmp" 2>/dev/null || true)"
+    else
+      text="$(zbarimg --raw -q "$tmp" 2>/dev/null || true)"
+    fi
     rm -f "$tmp"
     if [[ -n "$text" ]]; then
       printf '%s' "$text" | wl-copy || true
@@ -82,6 +171,6 @@ case "$mode" in
     obuntu_notify "Captures Purged" "Cleared ${CAP_DIR} (CE+ hygiene)"
     ;;
   *)
-    echo "Usage: obuntu-capture {region|monitor|window|record|record-no-audio|color|ocr|qr|purge}"
+    echo "Usage: obuntu-capture {region|monitor|window|record|record-no-audio|record-mic|record-webcam|color|ocr|qr|purge}"
     ;;
 esac
