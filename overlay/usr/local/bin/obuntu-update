@@ -16,6 +16,8 @@ run_updates() {
     echo "      Updating Zen Browser..."
     sudo /usr/local/bin/obuntu-zen update || echo "      Zen update skipped (offline?)."
   fi
+  echo "      Updating AI CLIs, Flatpak apps and snaps..."
+  sudo /usr/local/lib/obuntu/update-user-tools.sh || true
   echo "[3/4] Checking firmware updates (fwupd)..."
   fwupdmgr refresh 2>/dev/null || true
   fwupdmgr get-updates 2>/dev/null || echo "Firmware up to date."

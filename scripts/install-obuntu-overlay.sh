@@ -30,14 +30,14 @@ obuntu_package_list() {
   core+=(
     linux-firmware ubuntu-drivers-common mesa-vulkan-drivers libva-drm2 va-driver-all
     bolt tpm2-tools
-    network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill
+    network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
     hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
     greetd tuigreet wlsunset hyprland-plugin-hyprbars
     quickshell qt6-wayland waypilot-core obuntu-workstation waybar mako-notifier fuzzel
     foot
     bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
-    grim slurp wl-clipboard cliphist wtype wlrctl zbar-tools qrencode zenity
+    grim slurp wl-clipboard cliphist wtype wlrctl python3-pyzbar qrencode zenity
     at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w
     thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv librsvg2-bin librsvg2-common
     locales fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome

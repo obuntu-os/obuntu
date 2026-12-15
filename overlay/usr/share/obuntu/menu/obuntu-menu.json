@@ -200,6 +200,7 @@
         {"id": "sec_ceplus",  "icon": "󰒃", "label": "Cyber Essentials Plus Audit",    "action": "obuntu-security audit"},
         {"id": "sec_ai",      "icon": "✦", "label": "AI Security Diagnostics",        "action": "obuntu-diag --interactive"},
         {"id": "sec_evid",    "icon": "󰈙", "label": "Export CE+ Assessor Evidence",   "action": "obuntu-security evidence"},
+        {"id": "sec_pro",     "icon": "󰒃", "label": "Ubuntu Pro Security Fixes (ESM)", "action": "obuntu-setup pro"},
         {"id": "sec_qualys",  "icon": "󰍉", "label": "Qualys Cloud Agent (Guide)",     "action": "obuntu-setup qualys"},
         {"id": "sec_trivy",   "icon": "󰒃", "label": "Trivy CVE Scanner & Dashboard",  "action": "obuntu-trivy menu"},
         {"id": "sec_priv",    "icon": "󰗹", "label": "Privacy & Zero-Telemetry",       "submenu": "setup.privacy"},

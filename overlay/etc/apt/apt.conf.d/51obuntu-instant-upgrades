@@ -8,6 +8,19 @@ Unattended-Upgrade::Allowed-Origins {
     "Obuntu:${distro_codename}";
 };
 
+// Third-party repos Obuntu adds (only matched if you installed from them): keep
+// apps on their latest release automatically, not just Ubuntu packages.
+Unattended-Upgrade::Origins-Pattern {
+    "site=deb.nodesource.com";
+    "site=brave-browser-apt-release.s3.brave.com";
+    "site=pkgs.tailscale.com";
+    "site=dl.google.com";
+    "site=packages.microsoft.com";
+    "site=downloads.1password.com";
+    "site=aquasecurity.github.io";
+    "site=obuntu.dev";
+};
+
 Unattended-Upgrade::Package-Blacklist {
 };
 

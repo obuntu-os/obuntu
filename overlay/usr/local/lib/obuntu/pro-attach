@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Attach Ubuntu Pro with a token read from stdin (never from argv, so it
+# doesn't show up in the process list), then install the ESM security fixes.
+set -euo pipefail
+[[ $EUID -eq 0 ]] || { echo "run via pkexec" >&2; exit 1; }
+command -v pro >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y ubuntu-pro-client
+IFS= read -r token || true
+token="$(printf '%s' "$token" | tr -d '[:space:]')"
+[[ "$token" =~ ^[A-Za-z0-9]{20,40}$ ]] || { echo "That doesn't look like an Ubuntu Pro token." >&2; exit 2; }
+cfg="$(mktemp)"; chmod 600 "$cfg"; trap 'rm -f "$cfg"' EXIT
+printf 'token: %s\nenable_services:\n  - esm-apps\n  - esm-infra\n' "$token" > "$cfg"
+pro attach --attach-config "$cfg"
+echo "Installing the security fixes Ubuntu Pro unlocks..."
+apt-get -q update
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --with-new-pkgs -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade
+pro security-status 2>/dev/null | tail -6 || true

@@ -149,6 +149,8 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-reminder",
         "usr/local/bin/obuntu-session",
         "usr/local/bin/obuntu-setup",
+        "usr/local/lib/obuntu/pro-attach",
+        "usr/local/lib/obuntu/update-user-tools.sh",
         "usr/local/bin/obuntu-share",
         "usr/local/bin/obuntu-shell-launcher",
         "usr/local/bin/obuntu-theme-set",

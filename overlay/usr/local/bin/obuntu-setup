@@ -394,6 +394,20 @@ EOF
   qualys)
     exec obuntu-task --show "Qualys Cloud Agent" "obuntu-qualys-check --setup"
     ;;
+  pro|ubuntu-pro)
+    if pro status --format json 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("attached") else 1)'; then
+      exec obuntu-task --show "Ubuntu Pro" "pro status; echo; pro security-status | tail -8"
+    fi
+    spec='{"title":"Ubuntu Pro security fixes","icon":"󰒃","ok":"Attach","text":"Many security fixes for apps like FFmpeg, Qt, Tesseract and pip are only published through Ubuntu Pro (ESM). It is free for personal use on up to 5 machines; businesses need a subscription.","fields":[{"id":"open","type":"toggle","label":"Open ubuntu.com/pro in the browser to get my token","value":true},{"id":"token","type":"password","label":"Ubuntu Pro token","help":"Leave empty for now if you are fetching it; run this again once you have it."}]}'
+    out="$(obuntu-form "$spec")" || exit 0
+    tok="$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("values",{}).get("token",""))')"
+    if printf '%s' "$out" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("values",{}).get("open") else 1)'; then
+      xdg-open "https://ubuntu.com/pro/dashboard" >/dev/null 2>&1 &
+    fi
+    [[ -n "$tok" ]] || exit 0
+    tf="$(mktemp)"; chmod 600 "$tf"; printf '%s\n' "$tok" > "$tf"; unset tok out
+    exec obuntu-task "Attaching Ubuntu Pro" "pkexec /usr/local/lib/obuntu/pro-attach < '$tf'; rc=\$?; rm -f '$tf'; exit \$rc"
+    ;;
   disk-space)
     # Older Obuntu ISOs left most of the disk unused (root volume capped at 100 GB).
     lv="$(findmnt -no SOURCE /)"
