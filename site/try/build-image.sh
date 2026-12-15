@@ -232,6 +232,7 @@ CONF
   HOME=$R/home/user python3 - "$R" <<PY
 import importlib.machinery, importlib.util, pathlib, sys
 R = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(R / "usr/local/lib/obuntu"))  # obuntu-theme-set imports appearance.py from here
 loader = importlib.machinery.SourceFileLoader("ots", str(R / "usr/local/bin/obuntu-theme-set"))
 spec = importlib.util.spec_from_loader("ots", loader)
 mod = importlib.util.module_from_spec(spec)
