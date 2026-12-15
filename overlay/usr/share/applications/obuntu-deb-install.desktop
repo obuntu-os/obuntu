@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Install Package
+Comment=Install a downloaded .deb package
+Exec=/usr/local/bin/obuntu-deb-install %F
+Icon=system-software-install
+MimeType=application/vnd.debian.binary-package;application/x-deb;application/x-debian-package;
+Categories=System;PackageManager;
+Keywords=deb;package;install;
+Terminal=false

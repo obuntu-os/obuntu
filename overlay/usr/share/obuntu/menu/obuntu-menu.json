@@ -273,6 +273,7 @@
       "items": [
         {"id": "inst_pkg",    "icon": "󰏗", "label": "Package (Approved APT)", "action": "obuntu-pkg interactive-install"},
         {"id": "inst_appimg", "icon": "󰣆", "label": "AppImage (Quick Add + Icon)", "action": "obuntu-appimage pick-add"},
+        {"id": "inst_deb",    "icon": "󰏓", "label": ".deb File (Downloaded Package)", "action": "obuntu-deb-install"},
         {"id": "inst_ai",     "icon": "󰚩", "label": "AI",                     "submenu": "install.ai"},
         {"id": "inst_cli",    "icon": "󰆍", "label": "CLI",                    "submenu": "install.cli"},
         {"id": "inst_svc",    "icon": "󰆦", "label": "Service",                "submenu": "install.service"},

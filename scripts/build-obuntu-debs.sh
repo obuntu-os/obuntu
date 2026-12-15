@@ -162,6 +162,8 @@ def classify(rel: str) -> str | None:
         "usr/lib/tmpfiles.d/obuntu-greeter.conf",
         "usr/local/lib/obuntu/network-handover.sh",
         "usr/share/applications/obuntu-appimage-handler.desktop",
+        "usr/share/applications/obuntu-deb-install.desktop",
+        "usr/local/bin/obuntu-deb-install",
         "usr/share/mime/packages/obuntu-appimage.xml",
         "usr/share/wayland-sessions/obuntu.desktop",
     }

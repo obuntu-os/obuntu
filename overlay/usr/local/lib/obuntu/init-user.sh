@@ -63,6 +63,10 @@ mkdir -p "${HOME}/Applications"
 if command -v xdg-mime >/dev/null 2>&1; then
   xdg-mime default obuntu-appimage-handler.desktop application/vnd.appimage 2>/dev/null || true
   xdg-mime default obuntu-appimage-handler.desktop application/x-iso9660-appimage 2>/dev/null || true
+  # Double-clicked .deb files install through the GUI (obuntu-deb-install)
+  for m in application/vnd.debian.binary-package application/x-deb application/x-debian-package; do
+    xdg-mime default obuntu-deb-install.desktop "$m" 2>/dev/null || true
+  done
 fi
 if command -v systemctl >/dev/null 2>&1 && [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
   systemctl --user daemon-reload 2>/dev/null || true
