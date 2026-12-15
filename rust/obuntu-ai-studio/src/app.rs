@@ -339,7 +339,10 @@ impl Studio {
     // ------------------------------------------------------------ live view
 
     fn start_watch(&mut self, cx: &mut Context<Self>) {
-        if self.watch.is_some() {
+        // GPUI's deterministic test scheduler rejects wake-ups from a real OS
+        // thread, so unit tests never start the live `obuntu-ai watch` reader
+        // (the stream parser is covered by WatchReader's own tests).
+        if self.watch.is_some() || cfg!(test) {
             return;
         }
         let child = match self.backend.watch() {
