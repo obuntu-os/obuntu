@@ -21,12 +21,40 @@ PanelWindow {
     required property var theme
     property bool hiddenByUser: false
 
+    // Size and auto-hide: ~/.config/obuntu/dock-settings.json (Appearance panel / obuntu-dock)
+    property string dsize: "small"            // small | medium | large
+    property string autohide: "off"           // off | on | smart (hide when windows are open)
+    property bool hovering: false
+    readonly property real k: dsize === "large" ? 1.55 : dsize === "medium" ? 1.25 : 1.0
+    readonly property bool busyDesk: {
+        const ws = Hyprland.focusedWorkspace;
+        if (!ws) return false;
+        Hyprland.toplevels.values.length;
+        return Hyprland.toplevels.values.some(t => t.workspace && t.workspace.id === ws.id);
+    }
+    readonly property bool shown: autohide === "off" || hovering || menu.visible
+                                  || (autohide === "smart" && !busyDesk)
+
     visible: !hiddenByUser
     anchors.bottom: true
-    margins.bottom: 6
-    exclusiveZone: visible ? (implicitHeight + 6) : 0
-    implicitWidth: row.implicitWidth + 16
-    implicitHeight: 36
+    margins.bottom: autohide === "off" ? 6 : 0
+    exclusiveZone: (visible && autohide === "off") ? (implicitHeight + 6) : 0
+    implicitWidth: Math.ceil((row.implicitWidth + 16) * k)
+    // When hidden only a thin strip stays at the screen edge to catch the mouse
+    implicitHeight: shown ? Math.ceil(36 * k) + (autohide === "off" ? 0 : 6) : 3
+
+    FileView {
+        path: Quickshell.env("HOME") + "/.config/obuntu/dock-settings.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const j = JSON.parse(text());
+                dock.dsize = j.size || "small";
+                dock.autohide = j.autohide || "off";
+            } catch (e) {}
+        }
+    }
     color: "transparent"
     WlrLayershell.namespace: "obuntu-dock"
 
@@ -130,15 +158,16 @@ PanelWindow {
         return !!(h && h.workspace && h.workspace.name === "special:minimized");
     }
     function addr(h) { return "address:0x" + String(h.address).replace(/^0x/, ""); }
+    // Via obuntu-window: it never restores into (or leaves open) the hidden
+    // minimised workspace, which made minimise look broken.
     function restore(w) {
         const h = hyprOf(w);
-        const ws = Hyprland.focusedWorkspace;
-        if (h && ws) Hyprland.dispatch("movetoworkspace " + ws.id + "," + addr(h));
-        w.activate();
+        if (h) Quickshell.execDetached(["obuntu-window", "restore", "0x" + String(h.address).replace(/^0x/, "")]);
+        else w.activate();
     }
     function minimise(w) {
         const h = hyprOf(w);
-        if (h) Hyprland.dispatch("movetoworkspacesilent special:minimized," + addr(h));
+        if (h) Quickshell.execDetached(["obuntu-window", "minimise", "0x" + String(h.address).replace(/^0x/, "")]);
     }
     function anyMinimised(app) { return windowsOf(app.appIds).some(w => isMinimised(w)); }
     function allMinimised(app) { const ws = windowsOf(app.appIds); return ws.length > 0 && ws.every(w => isMinimised(w)); }
@@ -176,188 +205,83 @@ PanelWindow {
         menu.visible = true;
     }
 
-    // Crisp flat obsidian strip matching TopBar & Go... card
-    Rectangle {
-        anchors.fill: parent
-        radius: 4
-        color: dock.theme.bg
-        opacity: 0.96
-        border.width: 1
-        border.color: dock.theme.border
-    }
+    // Everything is laid out at the base (Small) size and scaled, so Medium and
+    // Large keep the same thin look. Auto-hide slides it below the screen edge.
+    Item {
+        id: content
+        width: row.implicitWidth + 16
+        height: 36
+        scale: dock.k
+        transformOrigin: Item.TopLeft
+        y: dock.shown ? 0 : dock.implicitHeight + 8
+        opacity: dock.shown ? 1 : 0
+        Behavior on y { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 160 } }
 
-    RowLayout {
-        id: row
-        anchors.centerIn: parent
-        spacing: 2
-
-        // Obuntu mark launcher (left anchor, mirrors TopBar -> Go... Super+Space)
-        Item {
-            id: menuBtn
-            implicitWidth: 34
-            implicitHeight: 30
-
-            Rectangle {
-                anchors.fill: parent
-                radius: 4
-                color: menuMouse.containsMouse ? dock.theme.surface : "transparent"
-                scale: menuMouse.containsMouse ? 1.12 : 1.0
-                Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
-                Behavior on color { ColorAnimation { duration: 120 } }
-
-                Shape {
-                    anchors.centerIn: parent
-                    width: 16
-                    height: 16
-                    preferredRendererType: Shape.CurveRenderer
-                    ShapePath {
-                        fillColor: "transparent"
-                        strokeColor: menuMouse.containsMouse ? dock.theme.cyan : dock.theme.accent
-                        strokeWidth: 2.2
-                        capStyle: ShapePath.RoundCap
-                        PathSvg { path: "M12.5 9.2A5.5 5.5 0 1 1 7.0 3.7" }
-                    }
-                    ShapePath {
-                        fillColor: menuMouse.containsMouse ? dock.theme.accent2 : dock.theme.accent
-                        strokeColor: "transparent"
-                        PathSvg { path: "M10.2 1.2h4.2a1 1 0 0 1 1 1v4.2a1 1 0 0 1-1 1h-4.2a1 1 0 0 1-1-1V2.2a1 1 0 0 1 1-1z" }
-                    }
-                }
-            }
-
-            MouseArea {
-                id: menuMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: Quickshell.execDetached(["obuntu-menu"])
-            }
-
-            PopupWindow {
-                anchor.item: menuBtn
-                anchor.rect.x: menuBtn.width / 2 - implicitWidth / 2
-                anchor.rect.y: -implicitHeight - 6
-                implicitWidth: menuTip.implicitWidth + 14
-                implicitHeight: menuTip.implicitHeight + 8
-                visible: menuMouse.containsMouse
-                color: "transparent"
-                Rectangle {
-                    anchors.fill: parent
-                    radius: 2
-                    color: dock.theme.bg
-                    border.width: 1
-                    border.color: dock.theme.border
-                    Text {
-                        id: menuTip
-                        anchors.centerIn: parent
-                        text: "Go...  Super+Space"
-                        color: dock.theme.fg
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 11
-                    }
-                }
-            }
-        }
-
-        // Hairline separator
+        // Crisp flat obsidian strip matching TopBar & Go... card
         Rectangle {
-            Layout.preferredWidth: 1
-            Layout.preferredHeight: 16
-            Layout.leftMargin: 3
-            Layout.rightMargin: 3
-            color: dock.theme.border
+            anchors.fill: parent
+            radius: 4
+            color: dock.theme.bg
+            opacity: 0.96
+            border.width: 1
+            border.color: dock.theme.border
         }
 
-        // Minimal monochrome app slots
-        Repeater {
-            model: dock.pins
-            delegate: Item {
-                id: slot
-                required property var modelData
-                readonly property var win: {
-                    ToplevelManager.toplevels.values.length;
-                    return dock.openWindow(modelData.appIds || []);
-                }
-                readonly property bool isOpen: slot.win !== null
-                readonly property bool isFocused: slot.win !== null && slot.win.activated
+        RowLayout {
+            id: row
+            anchors.centerIn: parent
+            spacing: 2
+
+            // Obuntu mark launcher (left anchor, mirrors TopBar -> Go... Super+Space)
+            Item {
+                id: menuBtn
                 implicitWidth: 34
                 implicitHeight: 30
 
                 Rectangle {
-                    id: tile
                     anchors.fill: parent
                     radius: 4
-                    color: mouse.containsMouse ? dock.theme.surface : "transparent"
-                    scale: mouse.containsMouse ? 1.12 : 1.0
+                    color: menuMouse.containsMouse ? dock.theme.surface : "transparent"
+                    scale: menuMouse.containsMouse ? 1.12 : 1.0
                     Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
                     Behavior on color { ColorAnimation { duration: 120 } }
 
                     Shape {
                         anchors.centerIn: parent
-                        width: 18
-                        height: 18
+                        width: 16
+                        height: 16
                         preferredRendererType: Shape.CurveRenderer
                         ShapePath {
-                            strokeColor: mouse.containsMouse
-                                ? dock.theme.cyan
-                                : (slot.isFocused ? dock.theme.accent : (slot.isOpen ? dock.theme.fg : dock.theme.muted))
-                            strokeWidth: 1.75
                             fillColor: "transparent"
+                            strokeColor: menuMouse.containsMouse ? dock.theme.cyan : dock.theme.accent
+                            strokeWidth: 2.2
                             capStyle: ShapePath.RoundCap
-                            joinStyle: ShapePath.RoundJoin
-                            PathSvg { path: dock.glyphs[slot.modelData.glyph] || "" }
+                            PathSvg { path: "M12.5 9.2A5.5 5.5 0 1 1 7.0 3.7" }
                         }
-                        transform: Scale { xScale: 0.75; yScale: 0.75 }
-                        visible: !!slot.modelData.glyph
+                        ShapePath {
+                            fillColor: menuMouse.containsMouse ? dock.theme.accent2 : dock.theme.accent
+                            strokeColor: "transparent"
+                            PathSvg { path: "M10.2 1.2h4.2a1 1 0 0 1 1 1v4.2a1 1 0 0 1-1 1h-4.2a1 1 0 0 1-1-1V2.2a1 1 0 0 1 1-1z" }
+                        }
                     }
-                    Image {
-                        anchors.centerIn: parent
-                        visible: !slot.modelData.glyph
-                        width: 18; height: 18
-                        source: dock.iconUrl(slot.modelData.icon)
-                        sourceSize.width: 36; sourceSize.height: 36
-                        smooth: true
-                        asynchronous: true
-                        opacity: mouse.containsMouse || slot.isFocused ? 1 : 0.6
-                    }
-                }
-
-                // Razor-thin 2px active bar (matches TopBar workspace underline);
-                // a hollow outline when all its windows are minimised
-                Rectangle {
-                    readonly property bool hidden: { Hyprland.toplevels.values.length; return dock.allMinimised(slot.modelData); }
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: parent.bottom
-                    width: slot.isFocused ? 14 : 6
-                    height: hidden ? 3 : 2
-                    radius: 1
-                    visible: slot.isOpen
-                    color: hidden ? "transparent" : (slot.isFocused ? dock.theme.accent : dock.theme.muted)
-                    border.width: hidden ? 1 : 0
-                    border.color: dock.theme.muted
-                    Behavior on width { NumberAnimation { duration: 100 } }
                 }
 
                 MouseArea {
-                    id: mouse
+                    id: menuMouse
                     anchors.fill: parent
                     hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: m => {
-                        if (m.button === Qt.RightButton) dock.openMenu(slot.modelData, tile);
-                        else if (m.button === Qt.MiddleButton) dock.launch(slot.modelData);
-                        else dock.focusOrLaunch(slot.modelData);
-                    }
+                    onClicked: Quickshell.execDetached(["obuntu-menu"])
                 }
 
                 PopupWindow {
-                    anchor.item: tile
-                    anchor.rect.x: tile.width / 2 - implicitWidth / 2
+                    anchor.item: menuBtn
+                    anchor.rect.x: menuBtn.width / 2 - implicitWidth / 2
                     anchor.rect.y: -implicitHeight - 6
-                    implicitWidth: label.implicitWidth + 14
-                    implicitHeight: label.implicitHeight + 8
-                    visible: mouse.containsMouse && !menu.visible
+                    implicitWidth: menuTip.implicitWidth + 14
+                    implicitHeight: menuTip.implicitHeight + 8
+                    visible: menuMouse.containsMouse
                     color: "transparent"
                     Rectangle {
                         anchors.fill: parent
@@ -366,11 +290,9 @@ PanelWindow {
                         border.width: 1
                         border.color: dock.theme.border
                         Text {
-                            id: label
+                            id: menuTip
                             anchors.centerIn: parent
-                            text: slot.modelData.hint
-                                ? (slot.modelData.name + "  " + slot.modelData.hint)
-                                : slot.modelData.name
+                            text: "Go...  Super+Space"
                             color: dock.theme.fg
                             font.family: "JetBrains Mono"
                             font.pixelSize: 11
@@ -378,112 +300,255 @@ PanelWindow {
                     }
                 }
             }
-        }
 
-        // Hairline between pinned and other running apps
-        Rectangle {
-            visible: dock.others.length > 0
-            Layout.preferredWidth: 1
-            Layout.preferredHeight: 16
-            Layout.leftMargin: 3
-            Layout.rightMargin: 3
-            color: dock.theme.border
-        }
+            // Hairline separator
+            Rectangle {
+                Layout.preferredWidth: 1
+                Layout.preferredHeight: 16
+                Layout.leftMargin: 3
+                Layout.rightMargin: 3
+                color: dock.theme.border
+            }
 
-        Repeater {
-            model: dock.others
-            delegate: Item {
-                id: run
-                required property var modelData
-                readonly property var wins: { ToplevelManager.toplevels.values.length; return dock.windowsOf(modelData.appIds); }
-                readonly property bool isFocused: wins.some(w => w.activated)
-                implicitWidth: 34
-                implicitHeight: 30
-
-                Rectangle {
-                    id: runTile
-                    anchors.fill: parent
-                    radius: 4
-                    color: runMouse.containsMouse ? dock.theme.surface : "transparent"
-                    scale: runMouse.containsMouse ? 1.12 : 1.0
-                    Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
-                    Behavior on color { ColorAnimation { duration: 120 } }
-
-                    Image {
-                        id: runIcon
-                        anchors.centerIn: parent
-                        width: 18; height: 18
-                        source: dock.iconUrl(run.modelData.icon)
-                        sourceSize.width: 36; sourceSize.height: 36
-                        smooth: true
-                        asynchronous: true
-                        visible: status === Image.Ready
-                        opacity: runMouse.containsMouse || run.isFocused ? 1 : 0.6
-                        Behavior on opacity { NumberAnimation { duration: 120 } }
+            // Minimal monochrome app slots
+            Repeater {
+                model: dock.pins
+                delegate: Item {
+                    id: slot
+                    required property var modelData
+                    readonly property var win: {
+                        ToplevelManager.toplevels.values.length;
+                        return dock.openWindow(modelData.appIds || []);
                     }
-                    // No icon: initial letter in the dock's mono style
-                    Text {
-                        anchors.centerIn: parent
-                        visible: !runIcon.visible
-                        text: (run.modelData.name || "?").charAt(0).toUpperCase()
-                        color: runMouse.containsMouse ? dock.theme.cyan : (run.isFocused ? dock.theme.accent : dock.theme.fg)
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 13
-                        font.bold: true
-                    }
-                }
+                    readonly property bool isOpen: slot.win !== null
+                    readonly property bool isFocused: slot.win !== null && slot.win.activated
+                    implicitWidth: 34
+                    implicitHeight: 30
 
-                Rectangle {
-                    readonly property bool hidden: { Hyprland.toplevels.values.length; return dock.allMinimised(run.modelData); }
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: parent.bottom
-                    width: run.isFocused ? 14 : 6
-                    height: hidden ? 3 : 2
-                    radius: 1
-                    color: hidden ? "transparent" : (run.isFocused ? dock.theme.accent : dock.theme.muted)
-                    border.width: hidden ? 1 : 0
-                    border.color: dock.theme.muted
-                    Behavior on width { NumberAnimation { duration: 100 } }
-                }
-
-                MouseArea {
-                    id: runMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: m => {
-                        if (m.button === Qt.RightButton) dock.openMenu(run.modelData, runTile);
-                        else if (m.button === Qt.MiddleButton) dock.launch(run.modelData);
-                        else dock.focusOrLaunch(run.modelData);
-                    }
-                }
-
-                PopupWindow {
-                    anchor.item: runTile
-                    anchor.rect.x: runTile.width / 2 - implicitWidth / 2
-                    anchor.rect.y: -implicitHeight - 6
-                    implicitWidth: runLabel.implicitWidth + 14
-                    implicitHeight: runLabel.implicitHeight + 8
-                    visible: runMouse.containsMouse && !menu.visible
-                    color: "transparent"
                     Rectangle {
+                        id: tile
                         anchors.fill: parent
-                        radius: 2
-                        color: dock.theme.bg
-                        border.width: 1
-                        border.color: dock.theme.border
-                        Text {
-                            id: runLabel
+                        radius: 4
+                        color: mouse.containsMouse ? dock.theme.surface : "transparent"
+                        scale: mouse.containsMouse ? 1.12 : 1.0
+                        Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+                        Behavior on color { ColorAnimation { duration: 120 } }
+
+                        Shape {
                             anchors.centerIn: parent
-                            text: run.modelData.name + (run.wins.length > 1 ? "  ×" + run.wins.length : "")
-                            color: dock.theme.fg
-                            font.family: "JetBrains Mono"
-                            font.pixelSize: 11
+                            width: 18
+                            height: 18
+                            preferredRendererType: Shape.CurveRenderer
+                            ShapePath {
+                                strokeColor: mouse.containsMouse
+                                    ? dock.theme.cyan
+                                    : (slot.isFocused ? dock.theme.accent : (slot.isOpen ? dock.theme.fg : dock.theme.muted))
+                                strokeWidth: 1.75
+                                fillColor: "transparent"
+                                capStyle: ShapePath.RoundCap
+                                joinStyle: ShapePath.RoundJoin
+                                PathSvg { path: dock.glyphs[slot.modelData.glyph] || "" }
+                            }
+                            transform: Scale { xScale: 0.75; yScale: 0.75 }
+                            visible: !!slot.modelData.glyph
+                        }
+                        Image {
+                            anchors.centerIn: parent
+                            visible: !slot.modelData.glyph
+                            width: 18; height: 18
+                            source: dock.iconUrl(slot.modelData.icon)
+                            sourceSize.width: 36; sourceSize.height: 36
+                            smooth: true
+                            asynchronous: true
+                            opacity: mouse.containsMouse || slot.isFocused ? 1 : 0.6
+                        }
+                    }
+
+                    // Razor-thin 2px active bar (matches TopBar workspace underline);
+                    // a hollow outline when all its windows are minimised
+                    Rectangle {
+                        readonly property bool hidden: { Hyprland.toplevels.values.length; return dock.allMinimised(slot.modelData); }
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        width: slot.isFocused ? 14 : 6
+                        height: hidden ? 3 : 2
+                        radius: 1
+                        visible: slot.isOpen
+                        color: hidden ? "transparent" : (slot.isFocused ? dock.theme.accent : dock.theme.muted)
+                        border.width: hidden ? 1 : 0
+                        border.color: dock.theme.muted
+                        Behavior on width { NumberAnimation { duration: 100 } }
+                    }
+
+                    MouseArea {
+                        id: mouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: m => {
+                            if (m.button === Qt.RightButton) dock.openMenu(slot.modelData, tile);
+                            else if (m.button === Qt.MiddleButton) dock.launch(slot.modelData);
+                            else dock.focusOrLaunch(slot.modelData);
+                        }
+                    }
+
+                    PopupWindow {
+                        anchor.item: tile
+                        anchor.rect.x: tile.width / 2 - implicitWidth / 2
+                        anchor.rect.y: -implicitHeight - 6
+                        implicitWidth: label.implicitWidth + 14
+                        implicitHeight: label.implicitHeight + 8
+                        visible: mouse.containsMouse && !menu.visible
+                        color: "transparent"
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 2
+                            color: dock.theme.bg
+                            border.width: 1
+                            border.color: dock.theme.border
+                            Text {
+                                id: label
+                                anchors.centerIn: parent
+                                text: slot.modelData.hint
+                                    ? (slot.modelData.name + "  " + slot.modelData.hint)
+                                    : slot.modelData.name
+                                color: dock.theme.fg
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 11
+                            }
                         }
                     }
                 }
             }
+
+            // Hairline between pinned and other running apps
+            Rectangle {
+                visible: dock.others.length > 0
+                Layout.preferredWidth: 1
+                Layout.preferredHeight: 16
+                Layout.leftMargin: 3
+                Layout.rightMargin: 3
+                color: dock.theme.border
+            }
+
+            Repeater {
+                model: dock.others
+                delegate: Item {
+                    id: run
+                    required property var modelData
+                    readonly property var wins: { ToplevelManager.toplevels.values.length; return dock.windowsOf(modelData.appIds); }
+                    readonly property bool isFocused: wins.some(w => w.activated)
+                    implicitWidth: 34
+                    implicitHeight: 30
+
+                    Rectangle {
+                        id: runTile
+                        anchors.fill: parent
+                        radius: 4
+                        color: runMouse.containsMouse ? dock.theme.surface : "transparent"
+                        scale: runMouse.containsMouse ? 1.12 : 1.0
+                        Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+                        Behavior on color { ColorAnimation { duration: 120 } }
+
+                        Image {
+                            id: runIcon
+                            anchors.centerIn: parent
+                            width: 18; height: 18
+                            source: dock.iconUrl(run.modelData.icon)
+                            sourceSize.width: 36; sourceSize.height: 36
+                            smooth: true
+                            asynchronous: true
+                            visible: status === Image.Ready
+                            opacity: runMouse.containsMouse || run.isFocused ? 1 : 0.6
+                            Behavior on opacity { NumberAnimation { duration: 120 } }
+                        }
+                        // No icon: initial letter in the dock's mono style
+                        Text {
+                            anchors.centerIn: parent
+                            visible: !runIcon.visible
+                            text: (run.modelData.name || "?").charAt(0).toUpperCase()
+                            color: runMouse.containsMouse ? dock.theme.cyan : (run.isFocused ? dock.theme.accent : dock.theme.fg)
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 13
+                            font.bold: true
+                        }
+                    }
+
+                    Rectangle {
+                        readonly property bool hidden: { Hyprland.toplevels.values.length; return dock.allMinimised(run.modelData); }
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        width: run.isFocused ? 14 : 6
+                        height: hidden ? 3 : 2
+                        radius: 1
+                        color: hidden ? "transparent" : (run.isFocused ? dock.theme.accent : dock.theme.muted)
+                        border.width: hidden ? 1 : 0
+                        border.color: dock.theme.muted
+                        Behavior on width { NumberAnimation { duration: 100 } }
+                    }
+
+                    MouseArea {
+                        id: runMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: m => {
+                            if (m.button === Qt.RightButton) dock.openMenu(run.modelData, runTile);
+                            else if (m.button === Qt.MiddleButton) dock.launch(run.modelData);
+                            else dock.focusOrLaunch(run.modelData);
+                        }
+                    }
+
+                    PopupWindow {
+                        anchor.item: runTile
+                        anchor.rect.x: runTile.width / 2 - implicitWidth / 2
+                        anchor.rect.y: -implicitHeight - 6
+                        implicitWidth: runLabel.implicitWidth + 14
+                        implicitHeight: runLabel.implicitHeight + 8
+                        visible: runMouse.containsMouse && !menu.visible
+                        color: "transparent"
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 2
+                            color: dock.theme.bg
+                            border.width: 1
+                            border.color: dock.theme.border
+                            Text {
+                                id: runLabel
+                                anchors.centerIn: parent
+                                text: run.modelData.name + (run.wins.length > 1 ? "  ×" + run.wins.length : "")
+                                color: dock.theme.fg
+                                font.family: "JetBrains Mono"
+                                font.pixelSize: 11
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Auto-hide: hovering the bottom edge (or the dock itself) shows it
+    MouseArea {
+        id: edge
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.NoButton
+        propagateComposedEvents: true
+        z: -1
+    }
+    Timer {
+        id: hideDelay
+        interval: 700
+        onTriggered: dock.hovering = edge.containsMouse
+    }
+    Connections {
+        target: edge
+        function onContainsMouseChanged() {
+            if (edge.containsMouse) { hideDelay.stop(); dock.hovering = true; }
+            else hideDelay.restart();
         }
     }
 

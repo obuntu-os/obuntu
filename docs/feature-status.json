@@ -38,6 +38,13 @@
       "verified": "Every panel opens and its controls work, including lock, suspend, log out, restart and shut down."
     },
     {
+      "id": "dock-options",
+      "name": "Dock size, auto-hide and pinning",
+      "description": "Small/Medium/Large dock, hide it always or only while windows are open (bottom edge brings it back), and pin apps from the dock's right-click menu or with Pin to dock in Super+Space search.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
       "id": "display-settings",
       "name": "Display & scaling settings",
       "description": "Panel for each screen: scale (100–300%), resolution, refresh rate, rotation, position next to another screen or mirroring, on/off and night light. Risky changes undo themselves after 15 seconds unless you click Keep. Remembered per screen, so docks and projectors keep their settings.",

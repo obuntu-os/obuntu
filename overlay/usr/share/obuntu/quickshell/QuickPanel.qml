@@ -54,7 +54,7 @@ Scope {
         if (section === "calendar") calOffset = 0;
         if (section === "titlebars") tbProc.running = true;
         if (section === "display") { qp.keepLeft = 0; dispProc.running = true; nightProc.running = true; }
-        if (section === "appearance") themeProc.running = true;
+        if (section === "appearance") { themeProc.running = true; dockProc.running = true; }
         if (section === "tailscale" || section === "share") tsProc.running = true;
         if (section === "voice") voiceProc.running = true;
         if (section !== "share") qrPath = "";
@@ -652,6 +652,20 @@ Scope {
     Timer {
         interval: 1000; repeat: true; running: qp.keepLeft > 0
         onTriggered: { qp.keepLeft -= 1; if (qp.keepLeft === 0) qp.dispRun(["revert"], false); }
+    }
+
+    // ---------- Dock (obuntu-dock) ----------
+    property var dockCfg: ({ size: "small", autohide: "off" })
+    Process {
+        id: dockProc
+        command: ["obuntu-dock", "get"]
+        stdout: StdioCollector { onStreamFinished: { try { qp.dockCfg = JSON.parse(this.text); } catch (e) {} } }
+    }
+    Process { id: dockSet }
+    function dockSetKey(k, v) {
+        const d = Object.assign({}, qp.dockCfg); d[k] = v; qp.dockCfg = d;
+        dockSet.command = ["obuntu-dock", "set", k, v];
+        dockSet.running = true;
     }
 
     // ---------- Appearance (obuntu-theme-set) ----------
@@ -1855,6 +1869,25 @@ Scope {
                                 MouseArea { id: tMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (!modelData.current) qp.applyTheme([modelData.name], modelData.name) }
                             }
                         }
+                    }
+                    Sep {}
+                    Label { text: "Dock size" }
+                    Choice {
+                        options: [{ value: "small", label: "Small" }, { value: "medium", label: "Medium" }, { value: "large", label: "Large" }]
+                        value: qp.dockCfg.size || "small"
+                        onPicked: v => qp.dockSetKey("size", v)
+                    }
+                    Label { text: "Hide the dock" }
+                    Choice {
+                        options: [{ value: "off", label: "Never" }, { value: "smart", label: "When windows open" }, { value: "on", label: "Always" }]
+                        value: qp.dockCfg.autohide || "off"
+                        onPicked: v => qp.dockSetKey("autohide", v)
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qp.dockCfg.autohide === "off" ? "Pin apps: right-click one in the dock, or use Pin to dock in Super+Space search."
+                              : "Move the mouse to the bottom edge to bring it back."
+                        color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
                     }
                     Sep {}
                     Btn { icon: "󰍹"; label: "Displays & scaling"; onClicked: qp.section = "display" }

@@ -265,6 +265,24 @@ PanelWindow {
     onResultsChanged: selectedIndex = firstSelectable()
 
     // ---------- actions ----------
+    // Pin apps to the dock from search (button on the row, or Ctrl+P)
+    property var pinnedIds: []
+    FileView {
+        path: Quickshell.env("HOME") + "/.config/obuntu/dock.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: { try { const p = JSON.parse(text()); overlay.pinnedIds = Array.isArray(p) ? p.map(x => x.entryId || "").filter(x => x) : []; } catch (e) {} }
+    }
+    Process { id: pinProc }
+    function isPinned(r) { return !!(r && r.kind === "app" && r.app && overlay.pinnedIds.indexOf(r.app.id) >= 0); }
+    function togglePin(r) {
+        if (!r || r.kind !== "app" || !r.app) return;
+        const was = overlay.isPinned(r);
+        overlay.pinnedIds = was ? overlay.pinnedIds.filter(x => x !== r.app.id) : overlay.pinnedIds.concat([r.app.id]);
+        pinProc.command = ["obuntu-dock", was ? "unpin" : "pin", r.app.id];
+        pinProc.running = true;
+    }
+
     function activate(r) {
         if (!r) return;
         switch (r.kind) {
@@ -409,6 +427,7 @@ PanelWindow {
                         Keys.onPressed: event => {
                             if (event.key === Qt.Key_Backspace && overlay.query.length === 0) { overlay.goBack(); event.accepted = true; }
                             else if (event.key === Qt.Key_PageDown) { overlay.move(8); event.accepted = true; }
+                            else if (event.key === Qt.Key_P && (event.modifiers & Qt.ControlModifier)) { overlay.togglePin(overlay.results[overlay.selectedIndex]); event.accepted = true; }
                             else if (event.key === Qt.Key_PageUp) { overlay.move(-8); event.accepted = true; }
                         }
                     }
@@ -521,6 +540,28 @@ PanelWindow {
                         onEntered: if (overlay.selectable(index)) overlay.selectedIndex = index
                         onClicked: overlay.activate(modelData)
                     }
+                    // Pin / unpin this app in the dock
+                    Rectangle {
+                        readonly property bool pinned: overlay.isPinned(modelData)
+                        visible: modelData.kind === "app" && (rowMa.containsMouse || pinMa.containsMouse || overlay.selectedIndex === index)
+                        anchors.right: parent.right
+                        anchors.rightMargin: 34
+                        anchors.verticalCenter: parent.verticalCenter
+                        implicitWidth: pinTxt.implicitWidth + 16
+                        implicitHeight: 24
+                        radius: 12
+                        color: pinMa.containsMouse ? overlay.theme.surface : "transparent"
+                        border.width: 1
+                        border.color: overlay.theme.border
+                        Text {
+                            id: pinTxt
+                            anchors.centerIn: parent
+                            text: parent.pinned ? "󰐃  In dock" : "󰐃  Pin to dock"
+                            color: parent.pinned ? overlay.theme.accent : overlay.theme.muted
+                            font.family: "Inter"; font.pixelSize: 11
+                        }
+                        MouseArea { id: pinMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: overlay.togglePin(modelData) }
+                    }
                 }
             }
 
@@ -534,7 +575,7 @@ PanelWindow {
                 Layout.rightMargin: 16
                 spacing: 16
                 Repeater {
-                    model: [["↑↓", "move"], ["↵", "open"], ["⌫", "back"], ["?", "ask AI"], ["=", "calculate"], ["/", "files"]]
+                    model: [["↑↓", "move"], ["↵", "open"], ["Ctrl+P", "pin"], ["⌫", "back"], ["?", "ask AI"], ["=", "calculate"], ["/", "files"]]
                     delegate: Row {
                         required property var modelData
                         spacing: 5
