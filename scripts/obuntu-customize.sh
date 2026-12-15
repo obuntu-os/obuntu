@@ -240,7 +240,7 @@ if [[ "$OPT_DESKTOP" -eq 1 ]]; then
     network-manager wpasupplicant pipewire pipewire-pulse wireplumber libspa-0.2-bluetooth bluez
     hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
-    quickshell waybar mako-notifier fuzzel foot ghostty neovim
+    quickshell qt6-wayland waybar mako-notifier fuzzel foot ghostty neovim
     bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv
     grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg
     thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common

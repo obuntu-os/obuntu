@@ -84,11 +84,25 @@ EOF
   fi
 fi
 
+# Fresh installs run unattended-upgrades on first boot and hold the dpkg lock for minutes.
+APT_WAIT=(-o DPkg::Lock::Timeout=1200)
+wait_for_dpkg() {
+  local waited=0
+  while pgrep -f '(/unattended-upgrade|/usr/bin/apt|apt-get|/usr/bin/dpkg)( |$)' >/dev/null 2>&1; do
+    [[ $waited -eq 0 ]] && echo "    waiting for automatic updates to finish (this can take a few minutes)..."
+    sleep 5; waited=$((waited + 5))
+    (( waited % 60 == 0 )) && echo "    still waiting (${waited}s)..."
+    if [[ $waited -ge 1200 ]]; then warn "package manager still busy after 20 minutes"; return 1; fi
+  done
+  return 0
+}
+
 # ---------------------------------------------------------------------------
 step 2 "Package manager state"
 if [[ -n "$(dpkg --audit 2>/dev/null)" ]] || ls /var/lib/dpkg/updates/* >/dev/null 2>&1; then
   bad "an earlier install was interrupted (dpkg left half-configured packages)"
   if [[ $CHECK_ONLY -eq 0 ]]; then
+    wait_for_dpkg
     DEBIAN_FRONTEND=noninteractive dpkg --configure -a && ok "dpkg --configure -a finished" || warn "dpkg --configure -a reported errors (see $LOG)"
   fi
 else
@@ -121,7 +135,7 @@ UBUNTU_PKGS=(
   network-manager wpasupplicant pipewire pipewire-pulse wireplumber libspa-0.2-bluetooth bluez
   hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent
   xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
-  greetd tuigreet waybar mako-notifier fuzzel foot ghostty neovim
+  greetd tuigreet qt6-wayland waybar mako-notifier fuzzel foot ghostty neovim
   bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
   grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg
   at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w
@@ -147,25 +161,26 @@ if [[ $CHECK_ONLY -eq 0 && $ONLINE -eq 1 ]]; then
   if [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
     bad "no CA certificates: apt cannot verify https://obuntu.dev"
     apt-get update >/dev/null 2>&1 || true
-    apt-get install -y --no-install-recommends ca-certificates && ok "installed ca-certificates"
+    apt-get "${APT_WAIT[@]}" install -y --no-install-recommends ca-certificates && ok "installed ca-certificates"
   fi
-  apt-get update || warn "apt-get update had errors (an unreachable extra repo is OK; continuing)"
-  apt-get -f install -y || warn "apt-get -f install failed"
+  wait_for_dpkg
+  apt-get "${APT_WAIT[@]}" update || warn "apt-get update had errors (an unreachable extra repo is OK; continuing)"
+  apt-get "${APT_WAIT[@]}" -f install -y || warn "apt-get -f install failed"
   if [[ ${#MISSING[@]} -gt 0 ]]; then
     # Install whatever the archive offers; one unavailable name must not block the rest
     AVAIL=(); for p in "${MISSING[@]}"; do
       cand="$(apt-cache policy "$p" 2>/dev/null | awk '/Candidate:/ {print $2}')"
       [[ -n "$cand" && "$cand" != "(none)" ]] && AVAIL+=("$p") || warn "not available from your APT sources: $p"
     done
-    [[ ${#AVAIL[@]} -gt 0 ]] && { apt-get install -y --no-install-recommends "${AVAIL[@]}" && ok "installed ${#AVAIL[@]} packages" || warn "some packages failed to install"; }
+    [[ ${#AVAIL[@]} -gt 0 ]] && { apt-get "${APT_WAIT[@]}" install -y --no-install-recommends "${AVAIL[@]}" && ok "installed ${#AVAIL[@]} packages" || warn "some packages failed to install"; }
   fi
   # Already-installed Obuntu packages: pull the latest fixes from the Obuntu repo
   UPG=(); for p in "${OBUNTU_PKGS[@]}"; do installed "$p" && UPG+=("$p"); done
-  [[ ${#UPG[@]} -gt 0 ]] && { apt-get install -y --only-upgrade "${UPG[@]}" && ok "Obuntu packages up to date" || warn "could not upgrade Obuntu packages"; }
+  [[ ${#UPG[@]} -gt 0 ]] && { apt-get "${APT_WAIT[@]}" install -y --only-upgrade "${UPG[@]}" && ok "Obuntu packages up to date" || warn "could not upgrade Obuntu packages"; }
   if [[ ${#MISSING_OB[@]} -gt 0 ]]; then
     cand="$(apt-cache policy obuntu-workstation 2>/dev/null | awk '/Candidate:/ {print $2}')"
     if [[ -n "$cand" && "$cand" != "(none)" ]]; then
-      apt-get install -y obuntu-workstation && ok "installed obuntu-workstation" || warn "obuntu-workstation failed to install"
+      apt-get "${APT_WAIT[@]}" install -y obuntu-workstation && ok "installed obuntu-workstation" || warn "obuntu-workstation failed to install"
     else
       warn "Obuntu APT repo not reachable; will restore overlay files from GitHub instead"
     fi

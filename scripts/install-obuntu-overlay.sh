@@ -101,7 +101,7 @@ apt-get install -y --no-install-recommends \
   hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent \
   xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland \
   greetd tuigreet \
-  quickshell waypilot-core obuntu-workstation waybar mako-notifier fuzzel \
+  quickshell qt6-wayland waypilot-core obuntu-workstation waybar mako-notifier fuzzel \
   foot ghostty neovim \
   bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq \
   grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg \

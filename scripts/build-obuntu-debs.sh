@@ -195,7 +195,7 @@ exit 0
 """,
     },
     "obuntu-desktop": {
-        "depends": f"obuntu-core (= {version}), quickshell",
+        "depends": f"obuntu-core (= {version}), quickshell, qt6-wayland",
         "description": "Obuntu Hyprland + Quickshell desktop shell, 16 themes, cursors & Plymouth splash\n"
                        " Zero-GNOME, zero-XFCE Wayland desktop layer for genuine Ubuntu 26.04 LTS.",
         "postinst": """#!/bin/sh

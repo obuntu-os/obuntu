@@ -30,11 +30,16 @@ pkill -x mako 2>/dev/null || true
 if command -v quickshell >/dev/null 2>&1 && [[ -f "$QS_CONFIG" ]]; then
   nohup quickshell -p "$QS_CONFIG" >/tmp/obuntu-quickshell.log 2>&1 &
   QS_PID=$!
-  sleep 1.2
+  # Quickshell can take a few seconds to fail on a cold boot (e.g. missing qt6-wayland:
+  # "No PanelWindow backend loaded"), so watch it for 6s before trusting it.
+  for _ in $(seq 1 20); do
+    sleep 0.3
+    kill -0 "$QS_PID" 2>/dev/null || break
+  done
   if kill -0 "$QS_PID" 2>/dev/null; then
-    # Start mako only if Quickshell notification server isn't handling dbus
     exit 0
   fi
+  echo "obuntu-shell-launcher: quickshell exited early, falling back to Waybar (see /tmp/obuntu-quickshell.log)" >&2
 fi
 
 # Seamless fallback to theme-synced Waybar + Mako
