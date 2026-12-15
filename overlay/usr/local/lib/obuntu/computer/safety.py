@@ -1,5 +1,5 @@
 """
-Safety Classifier, Direct-Socket Physical Mouse Takeover (25 Hz, 12 px threshold),
+Safety Classifier, Direct-Socket Physical Mouse Takeover (25 Hz, deliberate >= 40 px moves),
 Per-Session AT-SPI2 Toggle, and Redacted Audit Trail for Obuntu Computer Control.
 
 Zero `input` group / zero `/dev/input/event*` access required!
@@ -7,6 +7,7 @@ Double-Escape is handled cleanly by Hyprland's non-consuming `bindn = , Escape`.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime
 import fcntl
 import json
@@ -105,6 +106,42 @@ def is_sensitive_window(active_window: dict[str, Any] | None) -> tuple[bool, str
     return False, ""
 
 
+# Situations Pilot must hand to the user instead of acting or flailing: it never types
+# passwords, solves CAPTCHAs or answers system authentication prompts itself.
+HANDOFF_PROMPT_WINDOWS = re.compile(
+    r"polkit|pinentry|ssh-askpass|gcr-prompter|seahorse|passphrase|authentication required|"
+    r"authenticate|unlock (login )?keyring|enter password|password required|sudo password", re.I)
+HANDOFF_CAPTCHA = re.compile(r"captcha|recaptcha|hcaptcha|turnstile|verify (that )?you('| a)re (a )?human|i'?m not a robot|are you a robot", re.I)
+HANDOFF_2FA = re.compile(r"verification code|two[- ]factor|2-step|2fa|one[- ]time (pass)?code|authenticator app|security key", re.I)
+
+
+def detect_handoff(
+    active_window: dict[str, Any] | None,
+    elements: list[UIElement] | None = None,
+    windows: list[dict[str, Any]] | None = None,
+) -> tuple[str, str] | None:
+    """Returns (kind, plain reason) when something on screen needs the person, else None.
+
+    kind: password_prompt | captcha | two_factor | sign_in"""
+    aw = active_window or {}
+    for w in [aw] + [w for w in (windows or []) if w is not aw]:
+        blob = f"{w.get('class', '')} {w.get('title', '')}"
+        if HANDOFF_PROMPT_WINDOWS.search(blob):
+            title = str(w.get("title") or w.get("class") or "").strip()[:60]
+            return "password_prompt", f"A password prompt is open{f' ({title})' if title else ''}. Pilot never types passwords."
+    names = " | ".join(f"{e.name} {e.value}" for e in (elements or [])[:120] if e.name or e.value)
+    page = f"{aw.get('title', '')} {aw.get('url', '')} {names}"
+    if HANDOFF_CAPTCHA.search(page):
+        return "captcha", "This page wants to check you're human (a CAPTCHA)."
+    pw_fields = [e for e in (elements or []) if (e.sensitive and e.editable) or "password" in e.role.lower()]
+    if HANDOFF_2FA.search(page) and any(e.editable for e in (elements or [])):
+        return "two_factor", "It's asking for a verification code."
+    if pw_fields:
+        where = str(aw.get("title") or aw.get("class") or "this window").strip()[:60]
+        return "sign_in", f"{where} wants you to sign in. Pilot never types passwords."
+    return None
+
+
 def classify_action_safety(
     action: str,
     params: dict[str, Any],
@@ -118,7 +155,7 @@ def classify_action_safety(
 
     win_class = str((active_window or {}).get("class", "")).lower()
     sens_win, sens_lbl = is_sensitive_window(active_window)
-    if sens_win and action in ("click", "drag", "type", "key", "recipe", "extract_text"):
+    if sens_win and action in ("drag", "type", "key", "recipe", "extract_text"):
         return True, f"Sensitive window active ({sens_lbl})"
 
     if action == "extract_text":
@@ -318,19 +355,32 @@ class HumanOverrideMonitor:
     """
     Zero-fork, zero-privilege session watcher (0 MB idle RAM):
       1. Watches 0700 $XDG_RUNTIME_DIR/obuntu/computer/abort (HUD Stop, Super+Shift+Esc, Esc Esc)
-      2. Polls Hyprland `j/cursorpos` over direct UNIX socket at ~25 Hz (12 px threshold)
-         from the very start of the session — any physical mouse movement instantly yields control!
+      2. Polls Hyprland `j/cursorpos` over direct UNIX socket at ~25 Hz; a deliberate move
+         (>= 40 px, held ~120 ms) yields control; small nudges are ignored and re-baselined.
       3. Suspends mouse-takeover during pointer-only Confirmation dialogs & Pause states, and
          re-syncs cursor baseline cleanly before resuming!
     """
 
-    def __init__(self, *, enable_mouse_takeover: bool = True, threshold_px: float = 12.0,
-                 pause_on_takeover: bool = False):
+    def __init__(self, *, enable_mouse_takeover: bool = True, threshold_px: float = 40.0,
+                 pause_on_takeover: bool = False, sustain_polls: int = 3, settle_s: float = 0.6):
         self.enable_mouse_takeover = enable_mouse_takeover
         # Pilot: physical input PAUSES the run (user takes over) instead of aborting it;
         # removing the pause flag ("Hand back") resumes with a fresh look at the screen.
         self.pause_on_takeover = pause_on_takeover
+        # A take-over needs DELIBERATE movement: >= threshold_px away from where Pilot left the
+        # pointer on `sustain_polls` consecutive polls (~120 ms). Small nudges that come to rest
+        # for `settle_s` become the new baseline, so they never add up to a take-over.
         self.threshold_px = threshold_px
+        self.sustain_polls = max(1, int(sustain_polls))
+        self.settle_s = settle_s
+        self._over = 0
+        self._last_seen: tuple[int, int] | None = None
+        self._still_since = 0.0
+        # Pilot's own input (pointer moves, clicks, focus changes that make Hyprland warp the
+        # cursor, app launches) must never count as the person taking over: while any of it runs,
+        # and for a short settle period afterwards, the baseline just follows the pointer.
+        self._own = 0
+        self._follow_until = 0.0
         self._stop_ev = threading.Event()
         self._aborted = False
         self._reason = ""
@@ -370,9 +420,25 @@ class HumanOverrideMonitor:
         except Exception:
             return "user"
 
-    def request_pause(self, reason: str, detail: str = "") -> None:
+    def pause_info(self) -> dict[str, Any]:
+        """The pause flag's JSON ({} when not paused)."""
+        if not PAUSE_FLAG_PATH.exists():
+            return {}
         try:
-            PAUSE_FLAG_PATH.write_text(json.dumps({"ts": time.time(), "reason": reason, "detail": detail[:160]}) + "\n")
+            d = json.loads(PAUSE_FLAG_PATH.read_text())
+            return d if isinstance(d, dict) else {"reason": "user"}
+        except Exception:
+            return {"reason": "user"}
+
+    def request_pause(self, reason: str, detail: str = "", **extra: Any) -> None:
+        """Hands control to the person (sticky until they hand back). Never resumes on its own."""
+        try:
+            from . import control
+            control.yield_to_user(detail or reason)
+        except Exception:
+            pass
+        try:
+            PAUSE_FLAG_PATH.write_text(json.dumps({"ts": time.time(), "reason": reason, "detail": detail[:200], **extra}) + "\n")
             os.chmod(PAUSE_FLAG_PATH, 0o600)
         except Exception:
             pass
@@ -383,6 +449,7 @@ class HumanOverrideMonitor:
             self._suspended = suspended
         if not suspended:
             self.sync_cursor_baseline()
+            self.follow_cursor_for(1.5)
 
     def trigger_abort(self, reason: str) -> None:
         with self._lock:
@@ -408,6 +475,7 @@ class HumanOverrideMonitor:
 
     def start(self) -> None:
         self.sync_cursor_baseline()
+        self.follow_cursor_for(0.8)
         self._thread = threading.Thread(target=self._watch_loop, name="obuntu-cua-override", daemon=True)
         self._thread.start()
 
@@ -416,6 +484,68 @@ class HumanOverrideMonitor:
         if self._thread is not None:
             self._thread.join(timeout=0.35)
             self._thread = None
+
+    def _judge_movement(self, cur: tuple[int, int], exp: tuple[int, int], now: float) -> int:
+        """Returns the distance (px) when the user deliberately moved the pointer, else 0."""
+        dist = math.hypot(cur[0] - exp[0], cur[1] - exp[1])
+        if cur != self._last_seen:
+            self._last_seen, self._still_since = cur, now
+        if dist >= self.threshold_px:
+            self._over += 1
+            if self._over >= self.sustain_polls:
+                self._over = 0
+                return int(dist)
+            return 0
+        self._over = 0
+        if dist > 0 and now - self._still_since >= self.settle_s:
+            with self._lock:  # a small nudge came to rest: adopt it as the new baseline
+                if self._expected_pos == exp:
+                    self._expected_pos = cur
+        return 0
+
+    # ---- Pilot's own input -------------------------------------------------------------
+    def begin_own_input(self) -> None:
+        with self._lock:
+            self._own += 1
+
+    def end_own_input(self, settle_s: float = 0.6) -> None:
+        with self._lock:
+            self._own = max(0, self._own - 1)
+            if self._own == 0:
+                self._follow_until = max(self._follow_until, time.monotonic() + settle_s)
+            self._over = 0
+
+    @contextlib.contextmanager
+    def own_input(self, settle_s: float = 0.6):
+        """Wrap anything Pilot does that can move the pointer or change focus."""
+        self.begin_own_input()
+        try:
+            yield
+        finally:
+            self.end_own_input(settle_s)
+
+    def follow_cursor_for(self, seconds: float) -> None:
+        """Let the baseline follow the pointer for a while (after Approve / Continue / start),
+        so the hand moving away from a button is not read as taking over."""
+        with self._lock:
+            self._follow_until = max(self._follow_until, time.monotonic() + seconds)
+            self._over = 0
+
+    def _poll(self, now: float, cur: tuple[int, int] | None) -> int:
+        """One watch tick. Returns the distance (px) of a deliberate user move, else 0."""
+        with self._lock:
+            exp, grace, follow, own = self._expected_pos, self._ai_moving_until, self._follow_until, self._own
+        if own > 0 or now < follow or exp is None:
+            if cur is not None:
+                with self._lock:
+                    self._expected_pos = cur
+                self._last_seen, self._still_since = cur, now
+            self._over = 0
+            return 0
+        if now <= grace or cur is None:
+            self._over = 0
+            return 0
+        return self._judge_movement(cur, exp, now)
 
     def _watch_loop(self) -> None:
         was_inactive = False
@@ -430,23 +560,17 @@ class HumanOverrideMonitor:
                 self._stop_ev.wait(0.05)
                 continue
             if was_inactive:
-                # Re-sync cursor baseline cleanly when resuming from Pause or Confirmation dialog!
-                self.sync_cursor_baseline()
+                # Resuming from a pause or an approval card: the person's hand is still on the
+                # mouse (they just clicked Continue / Approve). Follow it briefly, then lock on.
+                self.follow_cursor_for(1.5)
                 was_inactive = False
 
             if self.enable_mouse_takeover:
-                now = time.monotonic()
-                with self._lock:
-                    exp = self._expected_pos
-                    grace = self._ai_moving_until
-                if exp is not None and now > grace:
-                    cur = cursor_pos()
-                    if cur is not None:
-                        dist = math.hypot(cur[0] - exp[0], cur[1] - exp[1])
-                        if dist >= self.threshold_px:
-                            if self.pause_on_takeover:
-                                self.request_pause("takeover", f"You moved the mouse ({int(dist)}px)")
-                                continue
-                            self.trigger_abort(f"Physical mouse takeover ({int(dist)}px moved)")
-                            return
+                verdict = self._poll(time.monotonic(), cursor_pos())
+                if verdict:
+                    if self.pause_on_takeover:
+                        self.request_pause("takeover", f"You moved the mouse ({verdict}px)")
+                        continue
+                    self.trigger_abort(f"Physical mouse takeover ({verdict}px moved)")
+                    return
             self._stop_ev.wait(0.04)  # ~25 Hz direct UNIX socket poll

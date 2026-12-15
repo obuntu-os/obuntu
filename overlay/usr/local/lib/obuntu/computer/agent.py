@@ -48,7 +48,7 @@ from .perception import (
     suggest_closest_elements,
 )
 from .recipes import MULTISTEP_RE, match_recipe_goal, run_recipe
-from .safety import HumanOverrideMonitor, SessionA11yScope, classify_action_safety, is_sensitive_window, log_computer_audit
+from .safety import HumanOverrideMonitor, SessionA11yScope, classify_action_safety, detect_handoff, is_sensitive_window, log_computer_audit
 
 for _lib in (
     pathlib.Path("/usr/local/lib/obuntu"),
@@ -1117,7 +1117,27 @@ def run_computer_task(
                 max_steps=steps_limit,
             )
 
+            handoffs_seen: set[tuple[str, str]] = set()
+            apps_ctx = ""
+            if llm_override is None:
+                try:
+                    from .apps import inventory_text
+                    apps_ctx = inventory_text()
+                except Exception:
+                    apps_ctx = ""
+                try:
+                    actuator.task_goal = goal
+                except Exception:
+                    pass
+            from . import control as _control
+            from .pilot_loop import wait_for_control
+            _owns_control = llm_override is None
             for step in range(1, steps_limit + 1):
+                if _owns_control and not monitor.is_paused():  # takes control, or waits while someone else has it
+                    if not wait_for_control(monitor, hud, task_rec, step, steps_limit):
+                        final_status = "aborted"
+                        final_summary = f"Stopped: {monitor.reason}"
+                        break
                 if monitor.aborted:
                     final_status = "aborted"
                     final_summary = f"Stopped: {monitor.reason}"
@@ -1125,26 +1145,10 @@ def run_computer_task(
                     break
 
                 if monitor.is_paused() and not monitor.aborted:
-                    p_reason = monitor.pause_reason()
-                    p_t0 = time.monotonic()
-                    hud.extra["paused_reason"] = p_reason
-                    if task_rec:
-                        task_rec.update(status="paused")
-                    while monitor.is_paused() and not monitor.aborted:
-                        hud.update(status="paused",
-                                   caption=("Paused: you took over. Hand back when you're done" if p_reason == "takeover"
-                                            else "Paused. Resume when ready"),
-                                   step=step, max_steps=steps_limit)
-                        if time.monotonic() - p_t0 > 15 * 60:
-                            monitor.trigger_abort("Paused for more than 15 minutes")
-                            break
-                        time.sleep(0.2)
-                    hud.extra["paused_reason"] = ""
-                    if task_rec:
-                        task_rec.update(status="running")
-                    if p_reason == "takeover" and not monitor.aborted:
-                        history.append(f"Step {step}: the user took over for {int(time.monotonic() - p_t0)}s and handed back; "
-                                       "the screen may have changed.")
+                    from .pilot_loop import wait_paused
+                    back_note = wait_paused(monitor, hud, task_rec, step, steps_limit)
+                    if back_note:
+                        history.append(f"Step {step}: {back_note}")
                 if monitor.aborted:
                     final_status = "aborted"
                     final_summary = f"Stopped: {monitor.reason}"
@@ -1162,6 +1166,19 @@ def run_computer_task(
                     obs_kwargs["hud"] = hud
                 state = obs_fn(**obs_kwargs)
                 extra_states: list[ScreenState] = []
+                # Password prompts, CAPTCHAs, sign-in and code pages are the person's job: hand off once per window.
+                if llm_override is None and not guide_only:
+                    ho = detect_handoff(state.active_window, state.elements, state.windows)
+                    ho_key = (ho[0], str(state.active_window.get("address") or state.active_window.get("title") or "")) if ho else None
+                    if ho and ho_key not in handoffs_seen and len(handoffs_seen) < 8:
+                        handoffs_seen.add(ho_key)
+                        monitor.request_pause("handoff", ho[1], kind=ho[0], accepted=False)
+                        history.append(f"Step {step}: handed to the user: {ho[1]}")
+                        if task_rec:
+                            task_rec.step(f"Needs you: {ho[1]}", "handoff", ok=True, detail=ho[0])
+                        log_computer_audit("handoff", {"kind": ho[0], "reason": ho[1]}, model=backend_used, status="paused")
+                        cleanup_state_files(state)
+                        continue
 
                 try:
                     if monitor.aborted:
@@ -1190,6 +1207,7 @@ def run_computer_task(
                     hist_block = "\n".join(history[-5:]) if history else "(none yet)"
                     user_msg = (
                         f"GOAL: {goal}\n"
+                        + (f"APPS:\n{apps_ctx}\n" if apps_ctx else "") +
                         f"STEP: {step}/{steps_limit}\n"
                         f"HISTORY:\n{hist_block}\n\n"
                         f"{state_txt}{coach_hint}\n\n"
@@ -1694,6 +1712,9 @@ def run_computer_task(
         finally:
             monitor.stop()
             actuator.close()
+            if llm_override is None:
+                from . import control as _control_rel
+                _control_rel.release(_control_rel.PILOT)
             if final_status == "max_steps":
                 hud.flash_and_clear("done", f"Stopped after {steps_limit} steps", hold_s=1.5)
             elif hud.active:

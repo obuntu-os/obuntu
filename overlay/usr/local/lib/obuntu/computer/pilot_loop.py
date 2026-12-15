@@ -25,7 +25,7 @@ import shutil
 import time
 from typing import Any, Callable
 
-from . import PAUSE_FLAG_PATH, RUNTIME_DIR, Rect, ScreenState, UIElement, get_runtime_dir
+from . import PAUSE_FLAG_PATH, RUNTIME_DIR, Rect, ScreenState, UIElement, control, get_runtime_dir
 from .browser_cdp import activate_tab
 from .hypr_ipc import hypr_dispatch, hypr_request
 from .macros import play_macro
@@ -58,14 +58,17 @@ from .providers import (
     make,
 )
 from .recipes import run_recipe
-from .safety import classify_action_safety, log_computer_audit
+from .safety import classify_action_safety, detect_handoff, log_computer_audit
 
 TASKS_DIR = RUNTIME_DIR / "tasks"
 TASK_INDEX = TASKS_DIR / "index.json"
 REPLY_PATH = RUNTIME_DIR / "reply.json"
 MAX_FINISHED = 20
 TASK_TTL_S = 24 * 3600
-PAUSE_LIMIT_S = 15 * 60
+REMIND_AFTER_S = 15 * 60   # a gentle reminder only: nothing resumes or stops on a timer
+LIVE_STATUSES = ("running", "paused", "needs_you", "needs_foreground", "handoff")
+MAX_HANDOFFS = 8          # per task; stops a confused page from bouncing control back and forth
+STUCK_TURNS = 2           # turns in a row with a failed action before Pilot asks the person
 SPECIAL_WS = "special:pilot"
 
 
@@ -83,23 +86,49 @@ def _write_json(path: pathlib.Path, data: Any) -> None:
     os.replace(tmp, path)
 
 
-def load_tasks() -> list[dict[str, Any]]:
+def _pid_alive(pid: Any) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, ValueError, TypeError):
+        return pid not in (None, "", 0)
+    return True
+
+
+def load_tasks(*, reap: bool = True) -> list[dict[str, Any]]:
+    """The task index. Live-looking tasks whose Pilot process is gone are marked stopped."""
     try:
         data = json.loads(TASK_INDEX.read_text())
-        return data if isinstance(data, list) else []
+        tasks = data if isinstance(data, list) else []
     except Exception:
         return []
+    if reap:
+        changed = False
+        now = time.time()
+        for t in tasks:
+            if t.get("status") not in LIVE_STATUSES:
+                continue
+            pid = t.get("pid")
+            gone = (not _pid_alive(pid)) if pid else (now - float(t.get("updated", 0) or 0) > 600)
+            if gone:
+                t.update(status="aborted", summary=t.get("summary") or "Stopped: Pilot closed before finishing.",
+                         caption="Stopped", question="")
+                changed = True
+        if changed:
+            _write_json(TASK_INDEX, tasks)
+    return tasks
 
 
 def prune_tasks(now: float | None = None) -> None:
     now = now or time.time()
     keep = []
     for t in load_tasks():
-        if t.get("status") in ("running", "paused", "needs_you", "needs_foreground") or now - float(t.get("updated", 0)) < TASK_TTL_S:
+        if t.get("status") in LIVE_STATUSES or now - float(t.get("updated", 0)) < TASK_TTL_S:
             keep.append(t)
         else:
             shutil.rmtree(TASKS_DIR / str(t.get("id", "_none")), ignore_errors=True)
-    finished = [t for t in keep if t.get("status") not in ("running", "paused", "needs_you", "needs_foreground")]
+    finished = [t for t in keep if t.get("status") not in LIVE_STATUSES]
     for t in finished[MAX_FINISHED:]:
         shutil.rmtree(TASKS_DIR / str(t.get("id", "_none")), ignore_errors=True)
         keep.remove(t)
@@ -113,7 +142,7 @@ def prune_tasks(now: float | None = None) -> None:
 
 def clear_history() -> int:
     tasks = load_tasks()
-    live = [t for t in tasks if t.get("status") in ("running", "paused", "needs_you", "needs_foreground")]
+    live = [t for t in tasks if t.get("status") in LIVE_STATUSES]
     for t in tasks:
         if t not in live:
             shutil.rmtree(TASKS_DIR / str(t.get("id", "_none")), ignore_errors=True)
@@ -130,7 +159,7 @@ class TaskRecorder:
         self.dir = TASKS_DIR / self.id
         self.goal = goal
         self.row: dict[str, Any] = {
-            "id": self.id, "goal": goal[:300], "status": "running", "mode": mode, "backend": backend,
+            "id": self.id, "goal": goal[:300], "status": "running", "mode": mode, "backend": backend, "pid": os.getpid(),
             "step": 0, "max_steps": max_steps, "started": time.time(), "updated": time.time(),
             "caption": "Starting", "summary": "", "question": "", "note": "", "thumb": "",
         }
@@ -306,6 +335,105 @@ def element_at(state: ScreenState, x: int | None, y: int | None) -> UIElement | 
 # Native loop
 # ---------------------------------------------------------------------------
 
+
+def _remind(title: str, body: str) -> None:
+    exe = shutil.which("notify-send")
+    if exe:
+        try:
+            import subprocess
+            subprocess.Popen([exe, "-a", "Pilot", "-u", "normal", title, body],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+
+
+def _reclaim_after_handback() -> None:
+    """The pause flag is gone (handed back): make sure the control record says Pilot again."""
+    cur = control.read()
+    if cur and cur.get("owner") == control.USER and int(cur.get("yielded_by") or 0) == os.getpid():
+        control.hand_back()
+    elif not cur:
+        control.acquire(control.PILOT, "handed back", wait=False)
+
+
+def wait_for_control(monitor: Any, hud: Any, task: "TaskRecorder | None", step: int, steps_limit: int,
+                     sleep: Callable[[float], None] = time.sleep) -> bool:
+    """Pilot never fights for control: wait (no timeout) while anyone else holds it. False if stopped."""
+    shown = {"v": False}
+
+    def on_wait(rec: dict[str, Any]) -> None:
+        who = rec.get("owner", "")
+        line = "You're in control. Hand back when ready" if who == control.USER else f"Waiting: {control.friendly(who)} is in control"
+        hud.extra["control"] = who
+        hud.update(status="paused", caption=line, step=step, max_steps=steps_limit)
+        if task:
+            task.update(status="paused", caption=line)
+        shown["v"] = True
+    ok = control.acquire(control.PILOT, "running a task", should_stop=lambda: bool(monitor.aborted),
+                         on_wait=on_wait, sleep=lambda s: sleep(min(s, 0.25)))
+    if ok:
+        hud.extra["control"] = control.PILOT
+        if shown["v"] and task:
+            task.update(status="running")
+    return ok
+
+def wait_paused(monitor: Any, hud: Any, task: "TaskRecorder | None", step: int, steps_limit: int,
+                sleep: Callable[[float], None] = time.sleep) -> str:
+    """Blocks while paused. Returns a history note when the user handed back after taking over."""
+    info = monitor.pause_info() if hasattr(monitor, "pause_info") else ({"reason": "user"} if monitor.is_paused() else {})
+    reason = str(info.get("reason", "")) if info else ""
+    if not reason:
+        return ""
+    t0 = time.monotonic()
+    detail = str(info.get("detail", ""))
+    hud.extra["control"] = control.USER
+    captions = {
+        "takeover": "Pilot is waiting and keeps its plan. Hand back when ready",
+        "needs_foreground": "Needs the foreground for the next step. Bring it forward or stop",
+        "question": "Waiting for your answer",
+        "handoff": f"Something needs you: {detail}",
+        "user": "Pilot is waiting and keeps its plan. Hand back when ready",
+    }
+    hud.extra["paused_reason"] = reason
+    if reason == "handoff":
+        hud.extra["handoff"] = {"kind": str(info.get("kind", "")), "reason": detail, "accepted": bool(info.get("accepted"))}
+    status = {"needs_foreground": "needs_foreground", "handoff": "handoff"}.get(reason, "paused")
+    if task:
+        task.update(status=status, question=detail if reason == "handoff" else "")
+    hud.update(status="paused", caption=captions.get(reason, "Pilot is waiting and keeps its plan. Hand back when ready")[:160], step=step, max_steps=steps_limit)
+    accepted = bool(info.get("accepted"))
+    reminded = False
+    while monitor.is_paused() and not monitor.aborted:
+        if not reminded and time.monotonic() - t0 > REMIND_AFTER_S:
+            reminded = True
+            _remind("Pilot is still waiting for you", "You're in control. Hand back when you're ready, or stop the task.")
+        if reason == "handoff" and not accepted:
+            now_info = monitor.pause_info()
+            if now_info.get("accepted"):
+                accepted = True  # "I'll handle it": the card steps aside, Pilot stays hands-off
+                hud.extra["handoff"] = dict(hud.extra.get("handoff") or {}, accepted=True)
+                hud.update(status="paused", caption=f"Your turn: {detail}"[:160], step=step, max_steps=steps_limit)
+        sleep(0.1)
+    hud.extra["paused_reason"] = ""
+    hud.extra.pop("handoff", None)
+    if task:
+        task.update(status="running", question="")
+    if monitor.aborted:
+        return ""
+    _reclaim_after_handback()
+    hud.extra["control"] = control.PILOT
+    secs = int(time.monotonic() - t0)
+    if reason == "handoff":
+        return (f"The user dealt with this themselves ({detail}) in {secs}s. Your plan and the earlier steps still "
+                "stand: look at the screen again and carry on from where you left off. Do not start over, and never "
+                "type passwords or codes yourself.")
+    if reason == "takeover":
+        return f"The user took over for {secs}s and handed back; the screen may have changed. Look again before acting."
+    if reason == "needs_foreground":
+        return "The task is now in the foreground."
+    return f"Paused by the user for {secs}s."
+
+
 def run_native_task(
     goal: str,
     be: PilotProvider,
@@ -342,7 +470,16 @@ def run_native_task(
         if on_event:
             on_event(ev)
 
-    session = be.start(goal)
+    try:
+        from .apps import inventory_text
+        apps_ctx = inventory_text()
+    except Exception:
+        apps_ctx = ""
+    session = be.start(f"{goal}\n\n{apps_ctx}" if apps_ctx else goal)
+    try:
+        actuator.task_goal = goal  # open_url: a site the person named stays a website
+    except Exception:
+        pass
     bg_window: dict[str, Any] | None = None
     final_status, final_summary = "max_steps", f"Reached the step limit ({steps_limit}) before finishing."
     steps_taken = 0
@@ -353,40 +490,38 @@ def run_native_task(
         return bool(monitor.aborted)
 
     def wait_while_paused(step: int) -> str:
-        """Blocks while paused. Returns a history note when the user handed back after taking over."""
-        reason = monitor.pause_reason() if hasattr(monitor, "pause_reason") else ("user" if monitor.is_paused() else "")
-        if not reason:
-            return ""
-        t0 = time.monotonic()
-        captions = {
-            "takeover": "Paused: you took over. Hand back when you're done",
-            "needs_foreground": "Needs the foreground for the next step. Bring it forward or stop",
-            "question": "Waiting for your answer",
-        }
-        hud.extra["paused_reason"] = reason
-        task.update(status="needs_foreground" if reason == "needs_foreground" else "paused")
-        hud.update(status="paused", caption=captions.get(reason, "Paused. Resume when ready"), step=step, max_steps=steps_limit)
-        while monitor.is_paused() and not stopped():
-            if time.monotonic() - t0 > PAUSE_LIMIT_S:
-                monitor.trigger_abort("Paused for more than 15 minutes")
-                break
-            sleep(0.2)
-        hud.extra["paused_reason"] = ""
-        task.update(status="running")
-        if stopped():
-            return ""
-        secs = int(time.monotonic() - t0)
-        if reason == "takeover":
-            return f"The user took over for {secs}s and handed back; the screen may have changed. Look again before acting."
-        if reason == "needs_foreground":
-            return "The task is now in the foreground."
-        return f"Paused by the user for {secs}s."
+        return wait_paused(monitor, hud, task, step, steps_limit, sleep)
+
+    handoffs_seen: set[tuple[str, str]] = set()
+    handoff_count = 0
+    stuck_turns = 0
+
+    def hand_off(kind: str, reason: str, step: int, key: str = "") -> bool:
+        """Pause and show "Something needs you". Returns False when this exact situation was already handed off."""
+        nonlocal handoff_count
+        sig = (kind, key)
+        if (key and sig in handoffs_seen) or handoff_count >= MAX_HANDOFFS:
+            return False
+        handoffs_seen.add(sig)
+        handoff_count += 1
+        monitor.request_pause("handoff", reason, kind=kind, accepted=False)
+        task.step(f"Needs you: {reason}", "handoff", ok=True, detail=kind)
+        history_out.append(f"Step {step}: handed to the user: {reason}")
+        log_computer_audit("handoff", {"kind": kind, "reason": reason}, model=be.tag, status="paused")
+        return True
 
     try:
         hud.update(status="active", caption=f"Starting: {goal[:90]}", step=0, max_steps=steps_limit, model_label=be.tag)
-        for step in range(1, steps_limit + 1):
+        if not wait_for_control(monitor, hud, task, 0, steps_limit, sleep):
+            final_status, final_summary = "aborted", f"Stopped: {monitor.reason or 'stopped while waiting for control'}"
+        step = 0 if final_status != "aborted" else steps_limit
+        while step < steps_limit:
+            step += 1
             if stopped():
                 break
+            if not monitor.is_paused() and control.blocks(control.read(), control.PILOT):
+                if not wait_for_control(monitor, hud, task, step, steps_limit, sleep):
+                    break
             back_note = wait_while_paused(step)
             if back_note:
                 session.history.append(back_note)
@@ -405,6 +540,13 @@ def run_native_task(
 
             # --- observe -------------------------------------------------------------
             state = _observe(obs_fn, background, bg_window, redact, hud if observe_override is None else None)
+            ho = detect_handoff(state.active_window, state.elements, state.windows)
+            if ho:
+                aw = state.active_window or {}
+                if hand_off(ho[0], ho[1], step, key=str(aw.get("address") or aw.get("title") or "")):
+                    cleanup_state_files(state)
+                    step -= 1  # handing off is not a step
+                    continue
             shot_path = ""
             try:
                 els = select_model_elements(state, compact=True, goal_hint=goal)
@@ -479,6 +621,14 @@ def run_native_task(
                     emit({"step": step, "backend": res.label, "action": act.to_agent_action()})
                     outcome, stop_all = _run_one(act, state, be, actuator, hud, monitor, task, step, steps_limit,
                                                  confirm_enabled, dry_run, background, redact, res.label)
+                    if outcome.detail.startswith("HANDOFF:"):
+                        why = outcome.detail[len("HANDOFF:"):].strip()
+                        hand_off("sign_in", why, step)
+                        outcome.detail = "Not executed: the user is entering this themselves."
+                        outcomes.append(outcome)
+                        outcomes += [ActionOutcome(a.call_id, ok=False, skipped=True,
+                                                   detail="Not executed: waiting for the user.") for a in res.actions[i + 1:]]
+                        break
                     if outcome.detail.startswith("NEEDS_FOREGROUND"):
                         outcome.detail = "Not executed yet: this step needs the foreground."
                         monitor.request_pause("needs_foreground", act.caption())
@@ -496,12 +646,18 @@ def run_native_task(
                                      for a in res.actions[i + 1:]]
                         break
                 session.record(outcomes)
+                failed = [o for o in outcomes if not o.ok and not o.skipped and "declined" not in o.detail
+                          and not o.detail.startswith("Not executed")]
+                stuck_turns = stuck_turns + 1 if failed else 0
+                if stuck_turns >= STUCK_TURNS and not stop_all and not monitor.is_paused():
+                    stuck_turns = 0
+                    hand_off("stuck", f"Pilot got stuck ({failed[-1].detail[:90]}). Sort it out on screen, then Continue.", step)
                 if stop_all:
                     final_status, final_summary = "aborted", "Stopped at the approval card."
                     break
                 if session.steps == gen:  # defensive: provider did not advance
                     break
-                if not dry_run:
+                if not dry_run and not monitor.is_paused():
                     sleep(0.25)
             finally:
                 cleanup_state_files(state)
@@ -512,6 +668,7 @@ def run_native_task(
             final_status, final_summary = "aborted", f"Stopped: {monitor.reason}"
     finally:
         task.finish(final_status, final_summary)
+        control.release(control.PILOT)
         hud.extra = {}
         if final_status == "done":
             hud.flash_and_clear("done", f"Done: {final_summary[:90]}", hold_s=1.6)
@@ -551,7 +708,11 @@ def _ask_user(question: str, hud: Any, task: TaskRecorder, monitor: Any, step: i
     hud.update(status="paused", caption=f"Question: {question[:120]}", step=step, max_steps=steps_limit)
     t0 = time.monotonic()
     try:
-        while not monitor.aborted and time.monotonic() - t0 < PAUSE_LIMIT_S:
+        reminded = False
+        while not monitor.aborted:
+            if not reminded and time.monotonic() - t0 > REMIND_AFTER_S:
+                reminded = True
+                _remind("Pilot has a question", question[:120])
             if REPLY_PATH.is_file():
                 try:
                     data = json.loads(REPLY_PATH.read_text())
@@ -605,6 +766,14 @@ def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: 
     dest_el = element_at(state, act.x2, act.y2) if act.kind == "drag" else None
     rect = target_el.rect if target_el else (Rect(act.x - 18, act.y - 18, 36, 36) if act.x is not None else None)
     say = act.caption()
+
+    # 0. Passwords and codes are the person's job: hand off instead of asking to approve.
+    if act.kind in ("type", "element_type"):
+        field = target_el or next((e for e in state.elements if e.focused and e.editable), None)
+        if field is not None and (field.sensitive or "password" in field.role.lower()):
+            task.step(say, act.kind, ok=False, detail="handed to the user (password field)")
+            return ActionOutcome(act.call_id, ok=False,
+                                 detail=f"HANDOFF: “{(field.name or 'This field')[:40]}” is a password field. Type it in yourself; Pilot never types passwords."), False
 
     # 1. Gate: Obuntu's classifier, plus any provider-raised safety check.
     gated, why = (False, "")
@@ -795,13 +964,30 @@ def _execute_background(act: PilotAction, state: ScreenState, dry_run: bool,
 
 
 def handback() -> bool:
+    """The person hands control back: Pilot takes a fresh look and carries on with its plan."""
     existed = PAUSE_FLAG_PATH.exists()
+    control.hand_back()
     PAUSE_FLAG_PATH.unlink(missing_ok=True)
     return existed
 
 
+def accept_handoff() -> bool:
+    """"I'll handle it": keep Pilot paused and let the card step aside. False when nothing is waiting."""
+    try:
+        d = json.loads(PAUSE_FLAG_PATH.read_text())
+    except Exception:
+        return False
+    if not isinstance(d, dict) or d.get("reason") != "handoff":
+        return False
+    d["accepted"] = True
+    PAUSE_FLAG_PATH.write_text(json.dumps(d) + "\n")
+    os.chmod(PAUSE_FLAG_PATH, 0o600)
+    return True
+
+
 def pause(reason: str = "user") -> None:
     get_runtime_dir()
+    control.yield_to_user("You took over" if reason == "takeover" else "Paused")
     PAUSE_FLAG_PATH.write_text(json.dumps({"ts": time.time(), "reason": reason}) + "\n")
     os.chmod(PAUSE_FLAG_PATH, 0o600)
 

@@ -1105,6 +1105,20 @@
       "description": "AppArmor profiles for mpv, the FFmpeg tools, Tesseract OCR, Thunar's thumbnailer (tumblerd, ffmpegthumbnailer) and imv. Installed in complain mode (logs only, except explicit rules that stop them reading SSH/GPG keys, keyrings, cloud credentials and browser profiles). Turn on full confinement with sudo obuntu-security confine enforce.",
       "area": "Security",
       "status": "experimental"
+    },
+    {
+      "id": "pilot-control-owner",
+      "name": "One owner at a time for computer control",
+      "description": "Only one of you, Pilot or another tool controls the computer at a time. When you take over (a deliberate move or the Take over button), Pilot stays paused until you hand back; nothing resumes or stops on a timer. Pilot hands control to you itself for password prompts, captchas, sign-in pages or when it gets stuck (\"Something needs you\"), never types passwords, and resumes instantly with its plan when you hand back. Its own clicks and touchpad jitter no longer count as you taking over.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "pilot-apps-first",
+      "name": "Pilot uses your apps first",
+      "description": "Computer control and voice commands open the installed app, web app or Obuntu panel for a job (mail, calendar, music, chat, files, settings) and only use a website when no app fits or you name the site; websites open in your default browser.",
+      "area": "AI",
+      "status": "experimental"
     }
   ]
 }

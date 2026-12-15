@@ -26,6 +26,14 @@ PanelWindow {
     property var steps: []
     property var hudState: ({})
     property string toast: ""
+    property var control: null        // control.json: {owner, since, reason}
+    readonly property string controlLine: {
+        const o = pp.control ? (pp.control.owner || "") : "";
+        if (o === "") return "";
+        if (o === "user") return "You're in control. Hand back when ready.";
+        if (o === "pilot") return "Pilot is in control.";
+        return "Waiting: " + o.replace(/-/g, " ") + " is in control.";
+    }
 
     readonly property string runtimeDir: Quickshell.env("XDG_RUNTIME_DIR")
         ? (Quickshell.env("XDG_RUNTIME_DIR") + "/obuntu/computer")
@@ -33,7 +41,7 @@ PanelWindow {
     readonly property var liveTask: {
         for (let i = 0; i < pp.tasks.length; i++) {
             const s = pp.tasks[i].status;
-            if (s === "running" || s === "paused" || s === "needs_you" || s === "needs_foreground") return pp.tasks[i];
+            if (s === "running" || s === "paused" || s === "needs_you" || s === "needs_foreground" || s === "handoff") return pp.tasks[i];
         }
         return null;
     }
@@ -86,6 +94,7 @@ PanelWindow {
         pp.toast = "";
         pp.viewTaskId = "";
         pp.refreshBackends();
+        Quickshell.execDetached(["obuntu-computer", "pilot", "tasks"]);   // marks tasks whose Pilot has gone as stopped
         tasksFile.reload();
         goalField.input.forceActiveFocus();
     }
@@ -118,7 +127,7 @@ PanelWindow {
         replyField.text = "";
     }
     function statusWord(s) {
-        return ({ running: "Working", paused: "Paused", needs_you: "Needs your answer", needs_foreground: "Needs the foreground",
+        return ({ running: "Working", paused: "Paused", needs_you: "Needs your answer", handoff: "Needs you", needs_foreground: "Needs the foreground",
                   done: "Done", aborted: "Stopped", error: "Failed", offline: "No AI available", max_steps: "Out of steps",
                   needs_user: "Needs you", disabled: "Turned off" })[s] || s;
     }
@@ -192,6 +201,14 @@ PanelWindow {
         onLoaded: { try { pp.hudState = JSON.parse(text()) || {}; } catch (e) {} }
     }
 
+    FileView {
+        path: pp.runtimeDir + "/control.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: { try { pp.control = JSON.parse(text()); } catch (e) { pp.control = null; } }
+        onLoadFailed: pp.control = null
+    }
+
     Process {
         id: backendsProc
         command: ["obuntu-computer", "pilot", "backends", "--json"]
@@ -219,7 +236,7 @@ PanelWindow {
 
         Keys.onPressed: ev => {
             if (ev.key === Qt.Key_Escape) { pp.hide(); ev.accepted = true; }
-            else if ((ev.modifiers & Qt.AltModifier) && ev.key === Qt.Key_P && pp.running) { pp.cli([pp.liveTask.status === "paused" ? "handback" : "pause"]); ev.accepted = true; }
+            else if ((ev.modifiers & Qt.AltModifier) && ev.key === Qt.Key_P && pp.running) { pp.cli([pp.liveTask.status === "running" ? "toggle" : "continue"]); ev.accepted = true; }
             else if ((ev.modifiers & Qt.AltModifier) && ev.key === Qt.Key_S && pp.running) { pp.cli(["stop"]); ev.accepted = true; }
         }
 
@@ -256,6 +273,33 @@ PanelWindow {
                     }
                     Item { Layout.fillWidth: true }
                     ObButton { kind: "ghost"; icon: "󰅖"; text: ""; accessibleName: "Close Pilot panel"; implicitWidth: 32; onClicked: pp.hide() }
+                }
+
+                // Who is in control right now (sticky: only an explicit act changes it)
+                RowLayout {
+                    visible: pp.controlLine !== ""
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Rectangle {
+                        width: 7; height: 7; radius: 3.5
+                        Layout.alignment: Qt.AlignVCenter
+                        color: pp.control && pp.control.owner === "pilot" ? Theme.c.fg : Theme.c.yellow
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: pp.controlLine
+                        color: Theme.c.fg
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textSm + 1
+                        wrapMode: Text.Wrap
+                    }
+                    ObButton {
+                        visible: !!pp.control && pp.control.owner === "user"
+                        kind: "primary"
+                        implicitHeight: 28
+                        text: "Hand back"
+                        onClicked: pp.cli(["continue"])
+                    }
                 }
 
                 // Not ready: say what to do, with one-click fixes
@@ -463,7 +507,9 @@ PanelWindow {
                         Layout.fillWidth: true
                         visible: text !== ""
                         text: !pp.shownTask ? "" : (pp.shownTask === pp.liveTask
-                              ? (pp.hudState.status === "confirm" ? "Waiting for you to approve the step on screen." : (pp.hudState.caption || pp.shownTask.caption || ""))
+                              ? (pp.hudState.status === "confirm" ? "Waiting for you to approve the step on screen."
+                                 : (pp.shownTask.status === "handoff" ? ("Something needs you: " + (pp.shownTask.question || "") + " Pilot keeps its plan and touches nothing until you hand back.")
+                                 : (pp.hudState.caption || pp.shownTask.caption || "")))
                               : (pp.shownTask.summary || ""))
                         color: Theme.c.muted
                         font.family: Theme.font
@@ -538,13 +584,20 @@ PanelWindow {
                             onClicked: pp.sendReply()
                         }
                         ObButton {
-                            visible: !!pp.liveTask && (pp.liveTask.status === "running" || pp.liveTask.status === "paused")
-                            kind: "secondary"
-                            text: pp.liveTask && pp.liveTask.status === "paused" ? "Hand back" : "Take over"
-                            description: pp.liveTask && pp.liveTask.status === "paused"
-                                         ? "Pilot takes a fresh look and carries on (Alt+P)"
-                                         : "Pauses Pilot so you can use the mouse and keyboard (Alt+P)"
-                            onClicked: pp.cli([pp.liveTask.status === "paused" ? "handback" : "pause"])
+                            visible: !!pp.liveTask && pp.liveTask.status === "handoff" && !(pp.hudState.handoff && pp.hudState.handoff.accepted)
+                            kind: "primary"
+                            text: "I'll handle it"
+                            description: "You're in control. Pilot touches nothing until you hand back"
+                            onClicked: pp.cli(["handle"])
+                        }
+                        ObButton {
+                            visible: !!pp.liveTask && (pp.liveTask.status === "running" || pp.liveTask.status === "paused" || pp.liveTask.status === "handoff")
+                            kind: pp.liveTask && pp.liveTask.status !== "running" ? "primary" : "secondary"
+                            text: pp.liveTask && pp.liveTask.status !== "running" ? "Hand back" : "Take over"
+                            description: pp.liveTask && pp.liveTask.status !== "running"
+                                         ? "Pilot takes a fresh look and carries on where it left off (Alt+P)"
+                                         : "You take control; Pilot touches nothing until you hand back (Alt+P)"
+                            onClicked: pp.cli([pp.liveTask.status === "running" ? "toggle" : "continue"])
                         }
                         ObButton {
                             kind: "ghost"

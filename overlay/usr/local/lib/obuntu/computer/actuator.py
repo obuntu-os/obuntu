@@ -136,8 +136,19 @@ class WaylandActuator:
         cur = cursor_pos()
         if cur is not None:
             dist = ((cur[0] - expected_x) ** 2 + (cur[1] - expected_y) ** 2) ** 0.5
-            if dist >= max(self.monitor.threshold_px, 16.0):
-                self.monitor.trigger_abort(f"Physical mouse takeover during {label} ({int(dist)}px moved)")
+            thr = max(self.monitor.threshold_px, 16.0)
+            if dist >= thr:
+                # Confirm it: Hyprland can lag a movecursor by a frame or snap to a monitor edge.
+                time.sleep(0.04)
+                cur2 = cursor_pos()
+                if cur2 is None:
+                    return False
+                dist = ((cur2[0] - expected_x) ** 2 + (cur2[1] - expected_y) ** 2) ** 0.5
+            if dist >= thr:
+                if getattr(self.monitor, "pause_on_takeover", False):
+                    self.monitor.request_pause("takeover", f"You moved the mouse during {label} ({int(dist)}px)")
+                else:
+                    self.monitor.trigger_abort(f"Physical mouse takeover during {label} ({int(dist)}px moved)")
                 return True
         return False
 
@@ -651,6 +662,29 @@ class WaylandActuator:
         if not q:
             return False, "empty app name"
 
+        # Apps first: mail / calendar / music / chat / notes / settings resolve to what is installed
+        # (native app, then Obuntu web app, then an obuntu-* panel; a website only if nothing fits).
+        choice = None
+        try:
+            from .apps import resolve as _resolve_app
+            choice = _resolve_app(q)
+        except Exception:
+            choice = None
+        if choice is not None:
+            if choice.kind in ("app", "webapp"):
+                ok, msg = self.focus_window(choice.label.lower(), windows)
+                if ok:
+                    return True, f"already running -> {msg}"
+            if choice.kind == "url":
+                return self.open_url(choice.argv[-1])
+            if self.dry_run:
+                return True, f"[dry-run] open_app({choice.shell()}) ({choice.reason})"
+            ok, _ = hypr_dispatch(f"exec {A11Y_ENV_PREFIX} {choice.shell()}")
+            if not ok:
+                subprocess.Popen(choice.argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.75)
+            return True, f"launched {choice.label} ({choice.reason})"
+
         ok, msg = self.focus_window(q, windows)
         if ok:
             return True, f"already running -> {msg}"
@@ -704,6 +738,25 @@ class WaylandActuator:
             u = "https://" + u
         if not u.lower().startswith(("http://", "https://")):
             return False, f"blocked non-HTTP URL scheme: {u[:40]}"
+        # Apps first: a site's home page opens its installed app / Obuntu web app instead, unless
+        # the person named the site in the task (task_goal is set by the Pilot loops).
+        goal = str(getattr(self, "task_goal", "") or "").lower()
+        if goal:
+            try:
+                from urllib.parse import urlparse as _up
+                from .apps import app_for_url
+                host = (_up(u).hostname or "").lower().removeprefix("www.")
+                choice = app_for_url(u)
+                if choice is not None and host and host not in goal:
+                    if self.dry_run:
+                        return True, f"[dry-run] open_app({choice.shell()}) ({choice.reason})"
+                    ok_a, _ = hypr_dispatch(f"exec {A11Y_ENV_PREFIX} {choice.shell()}")
+                    if not ok_a:
+                        subprocess.Popen(choice.argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    time.sleep(0.75)
+                    return True, f"opened {choice.label} ({choice.reason})"
+            except Exception:
+                pass
         if self.dry_run:
             return True, f"[dry-run] open_url({u})"
         # Route into active loopback CDP browser when it is focused or no competing non-CDP browser is focused
@@ -760,3 +813,23 @@ class WaylandActuator:
                 except Exception:
                     continue
         return None
+
+
+# ---- Pilot's own input never counts as the person taking over ---------------------------
+def _as_own_input(fn):
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(self, *a, **kw):
+        mon = getattr(self, "monitor", None)
+        if mon is None or not hasattr(mon, "own_input"):
+            return fn(self, *a, **kw)
+        with mon.own_input():
+            return fn(self, *a, **kw)
+    return wrapper
+
+
+for _name in ("move_cursor", "hover", "click", "drag", "click_element", "type_into_element", "scroll",
+              "type_text", "press_key", "focus_window", "open_app", "open_url"):
+    if hasattr(WaylandActuator, _name):
+        setattr(WaylandActuator, _name, _as_own_input(getattr(WaylandActuator, _name)))

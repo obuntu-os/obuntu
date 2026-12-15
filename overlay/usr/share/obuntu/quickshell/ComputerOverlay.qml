@@ -31,7 +31,9 @@ PanelWindow {
     property string targetLabel: ""
     property var ripplePos: null
     property var confirmObj: null
-    property string pausedReason: ""   // takeover | user | needs_foreground | question
+    property string pausedReason: ""   // takeover | user | needs_foreground | question | handoff
+    property var handoff: null         // {kind, reason, accepted}: something only the person can do
+    property string controlOwner: ""   // pilot | user | <tool>: who is in control right now
     property var backendInfo: null     // {id,label,model,privacy}
 
     readonly property bool isVisible: status !== "idle" && (active || status === "done" || status === "aborted")
@@ -51,11 +53,17 @@ PanelWindow {
         if (status === "aborted") return Theme.c.red;
         return Theme.c.fg;
     }
-    readonly property bool showPill: hud.isPrimary && !hud.panelOpen
+    readonly property bool showPill: hud.isPrimary && !hud.panelOpen && !hud.showHandoff
+    // "Something needs you" card: until the person says "I'll handle it" (then it steps aside to the pill)
+    readonly property bool showHandoff: hud.isPrimary && hud.active && hud.pausedReason === "handoff"
+                                        && !!hud.handoff && !hud.handoff.accepted && !hud.confirmObj
+    readonly property bool yourTurn: hud.pausedReason === "handoff" || hud.pausedReason === "takeover" || hud.pausedReason === "user"
     readonly property string statusWord: {
         if (status === "confirm") return "Needs your OK";
         if (status === "paused") {
-            if (pausedReason === "takeover") return "You have control";
+            if (controlOwner !== "" && controlOwner !== "user" && controlOwner !== "pilot") return "Waiting";
+            if (pausedReason === "handoff" && hud.handoff && !hud.handoff.accepted) return "Needs you";
+            if (pausedReason === "handoff" || pausedReason === "takeover" || pausedReason === "user" || controlOwner === "user") return "You're in control";
             if (pausedReason === "needs_foreground") return "Needs the foreground";
             if (pausedReason === "question") return "Question";
             return "Paused";
@@ -63,7 +71,7 @@ PanelWindow {
         if (status === "guide") return "Guide";
         if (status === "done") return "Done";
         if (status === "aborted") return "Stopped";
-        return "Pilot";
+        return "Pilot is in control";
     }
     readonly property string privacyGlyph: {
         const p = hud.backendInfo && hud.backendInfo.privacy ? hud.backendInfo.privacy : "";
@@ -83,12 +91,16 @@ PanelWindow {
     color: "transparent"
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "obuntu-computer-hud"
-    WlrLayershell.keyboardFocus: (confirmObj && isPrimary) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    // Approval: exclusive (Esc stops). Paused: on demand only, so a click on the pill/card lets Enter
+    // hand back, but the person's password prompt elsewhere keeps the keyboard.
+    WlrLayershell.keyboardFocus: (confirmObj && isPrimary) ? WlrKeyboardFocus.Exclusive
+                                : ((status === "paused" && isPrimary) ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None)
 
     // Click-through everywhere except the pill and the approval card (primary screen only)
     mask: Region {
         Region { item: hud.showPill ? controlPill : null }
         Region { item: (hud.confirmObj && hud.isPrimary) ? confirmCard : null }
+        Region { item: hud.showHandoff ? handoffCard : null }
     }
 
     function sendDecision(dec) {
@@ -104,9 +116,10 @@ PanelWindow {
     }
 
     function togglePause() {
-        if (hud.status === "paused") Quickshell.execDetached(["obuntu-computer", "pilot", "handback"]);
-        else Quickshell.execDetached(["obuntu-computer", "pilot", "pause"]);
+        if (hud.status === "paused") Quickshell.execDetached(["obuntu-computer", "pilot", "continue"]);
+        else Quickshell.execDetached(["obuntu-computer", "pilot", "toggle"]);
     }
+    function handleIt() { Quickshell.execDetached(["obuntu-computer", "pilot", "handle"]); }
 
     function bringForward() {
         Quickshell.execDetached(["sh", "-c", "hyprctl dispatch togglespecialworkspace pilot >/dev/null; obuntu-computer pilot handback"]);
@@ -136,6 +149,8 @@ PanelWindow {
                 hud.targetLabel = s.target_label || "";
                 hud.ripplePos = s.ripple || null;
                 hud.pausedReason = s.paused_reason || "";
+                hud.handoff = s.handoff || null;
+                hud.controlOwner = s.control || "";
                 hud.backendInfo = s.backend || null;
                 const wasOpen = !!hud.confirmObj;
                 hud.confirmObj = s.confirm || null;
@@ -161,6 +176,14 @@ PanelWindow {
     }
 
     // Fail-closed keys: Escape stops the task; Enter does nothing (Approve is pointer-only)
+    // Paused: Enter (after clicking the pill or card) hands control back.
+    Item {
+        id: handbackKeys
+        focus: hud.status === "paused" && !hud.confirmObj && hud.isPrimary
+        Keys.onReturnPressed: hud.togglePause()
+        Keys.onEnterPressed: hud.togglePause()
+    }
+
     Item {
         id: confirmKeyCatcher
         focus: !!hud.confirmObj && hud.isPrimary
@@ -178,7 +201,7 @@ PanelWindow {
             color: "transparent"
             border.color: hud.accentColor
             border.width: 2
-            opacity: hud.status === "active" || hud.status === "guide" ? 0.35 : 0.7
+            opacity: hud.status === "active" || hud.status === "guide" ? 0.35 : (hud.yourTurn ? 0.3 : 0.7)
         }
 
         // 2. Target outline + label, clamped to this monitor
@@ -324,8 +347,11 @@ PanelWindow {
                 ObButton {
                     visible: hud.active && hud.status !== "confirm" && hud.pausedReason !== "needs_foreground" && hud.pausedReason !== "question"
                     implicitHeight: 26
-                    kind: "secondary"
-                    text: hud.status === "paused" ? "Hand back" : "Pause"
+                    kind: hud.status === "paused" ? "primary" : "secondary"
+                    text: hud.status === "paused" ? "Hand back" : "Take over"
+                    description: hud.status === "paused"
+                                 ? "Pilot takes a fresh look and carries on where it left off (Enter or Super+Alt+Enter)"
+                                 : "You take control. Pilot touches nothing until you hand back (Super+Alt+Enter)"
                     onClicked: hud.togglePause()
                 }
                 ObButton {
@@ -438,6 +464,80 @@ PanelWindow {
                     color: Theme.c.muted
                     font.family: Theme.font
                     font.pixelSize: Theme.textXs + 1
+                }
+            }
+        }
+
+        // 6. "Something needs you": a password prompt, CAPTCHA, sign-in or code page, or Pilot got stuck.
+        //    Not keyboard-grabbing on purpose: the person may be about to type a password elsewhere.
+        Rectangle {
+            id: handoffCard
+            visible: hud.showHandoff
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 32
+            width: visible ? 460 : 0
+            height: visible ? (handoffCol.implicitHeight + 2 * Theme.pad) : 0
+            radius: Theme.radiusLg
+            color: Theme.c.bg
+            border.color: Theme.c.yellow
+            border.width: 1
+
+            ColumnLayout {
+                id: handoffCol
+                anchors.fill: parent
+                anchors.margins: Theme.pad
+                spacing: 10
+
+                RowLayout {
+                    spacing: 8
+                    Rectangle { width: 7; height: 7; radius: 3.5; color: Theme.c.yellow; Layout.alignment: Qt.AlignVCenter }
+                    Text {
+                        text: "Something needs you"
+                        color: Theme.c.fg
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textLg
+                        font.weight: Font.DemiBold
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: hud.handoff ? (hud.handoff.reason || "") : ""
+                    color: Theme.c.fg
+                    font.family: Theme.font
+                    font.pixelSize: Theme.text
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    spacing: 8
+                    ObButton {
+                        kind: "primary"
+                        implicitHeight: 36
+                        text: "I'll handle it"
+                        description: "You're in control. Pilot touches nothing until you hand back"
+                        onClicked: hud.handleIt()
+                    }
+                    ObButton {
+                        kind: "secondary"
+                        text: "Hand back"
+                        description: "Already sorted: Pilot takes a fresh look and carries on"
+                        onClicked: hud.togglePause()
+                    }
+                    Item { Layout.fillWidth: true }
+                    ObButton {
+                        kind: "ghost"
+                        text: "Stop task"
+                        onClicked: hud.emergencyStop()
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "Pilot is paused and keeps its plan. Nothing resumes on its own: hand back when you're done (Enter or Super+Alt+Enter)."
+                    color: Theme.c.muted
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textXs + 1
+                    wrapMode: Text.Wrap
                 }
             }
         }
