@@ -35,7 +35,8 @@ obuntu_term_run "Welcome to Obuntu 26.04 LTS" bash -lc '
   echo "--- Optional 1-Click Setup (skip anytime) ---"
   echo "  [1] Install Tailscale Mesh VPN      [4] Install Ollama (Offline Local Models)"
   echo "  [2] Qualys Cloud Agent Setup Guide  [5] Run Cyber Essentials Plus Audit"
-  echo "  [3] Install OpenWhisper Dictation   [Enter] Finish & start working"
+  echo "  [3] Install OpenWhisper Dictation   [S] Share that you just installed Obuntu"
+  echo "  [Enter] Finish & start working"
   echo
   read -rn1 -p "Choice: " ch; echo; echo
   case "$ch" in
@@ -44,6 +45,33 @@ obuntu_term_run "Welcome to Obuntu 26.04 LTS" bash -lc '
     3) obuntu-dictate install ;;
     4) obuntu-install-item ollama ;;
     5) obuntu-diag --ai ;;
+    s|S)
+      share_url="$(python3 - <<'PY'
+import os, pathlib, pwd, urllib.parse
+try:
+    gecos = pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0].strip()
+except Exception:
+    gecos = ""
+name = (gecos.split()[0] if gecos else os.environ.get("USER", "")).strip()
+hw = ""
+p = pathlib.Path("/sys/class/dmi/id/product_name")
+if p.is_file():
+    raw = p.read_text(errors="ignore").strip()
+    generic = {"", "to be filled by o.e.m.", "default string", "system product name", "not specified", "none", "standard pc (q35 + ich9, 2009)"}
+    if raw.lower() not in generic and len(raw) <= 64:
+        hw = raw
+q = [("mode", "installed")]
+if name:
+    q.append(("name", name))
+if hw:
+    q.append(("hw", hw))
+print("https://obuntu.dev/share/?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote))
+PY
+)"
+      echo "Opening Obuntu Share Card Creator (100% client-side, zero tracking)..."
+      echo "  $share_url"
+      xdg-open "$share_url" >/dev/null 2>&1 &
+      ;;
   esac
   [[ -n "$ch" ]] && read -rp "Press Enter to close..."
 '

@@ -1,24 +1,24 @@
 [Plymouth Theme]
 Name=Obuntu
-Description=Obuntu boot splash: the Obuntu mark with Ubuntu's stock spinner and LUKS password prompt (two-step module)
+Description=Obuntu animated obsidian boot splash with full-colour Obuntu mark, orbital cobalt/lime spinner and LUKS2 unlock prompt
 ModuleName=two-step
 
 [two-step]
 Font=Sans 11
-TitleFont=Sans 24
+TitleFont=Sans 22
 ImageDir=/usr/share/plymouth/themes/obuntu
 DialogHorizontalAlignment=.5
-DialogVerticalAlignment=.62
+DialogVerticalAlignment=.66
 TitleHorizontalAlignment=.5
-TitleVerticalAlignment=.382
+TitleVerticalAlignment=.36
 HorizontalAlignment=.5
-VerticalAlignment=.75
+VerticalAlignment=.74
 WatermarkHorizontalAlignment=.5
-WatermarkVerticalAlignment=.42
-Transition=none
-TransitionDuration=0.0
-BackgroundStartColor=0x0b0f0c
-BackgroundEndColor=0x0b0f0c
+WatermarkVerticalAlignment=.40
+Transition=fade-over
+TransitionDuration=0.35
+BackgroundStartColor=0x070a10
+BackgroundEndColor=0x101829
 UseBGRT=false
 UseFirmwareBackground=false
 MessageBelowAnimation=true

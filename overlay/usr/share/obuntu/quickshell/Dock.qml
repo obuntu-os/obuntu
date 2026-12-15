@@ -93,8 +93,11 @@ PanelWindow {
 
             Rectangle {
                 anchors.fill: parent
-                radius: 3
+                radius: 4
                 color: menuMouse.containsMouse ? dock.theme.surface : "transparent"
+                scale: menuMouse.containsMouse ? 1.12 : 1.0
+                Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+                Behavior on color { ColorAnimation { duration: 120 } }
 
                 Shape {
                     anchors.centerIn: parent
@@ -177,8 +180,11 @@ PanelWindow {
                 Rectangle {
                     id: tile
                     anchors.fill: parent
-                    radius: 3
+                    radius: 4
                     color: mouse.containsMouse ? dock.theme.surface : "transparent"
+                    scale: mouse.containsMouse ? 1.12 : 1.0
+                    Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+                    Behavior on color { ColorAnimation { duration: 120 } }
 
                     Shape {
                         anchors.centerIn: parent

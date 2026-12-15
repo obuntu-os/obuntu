@@ -2,7 +2,8 @@
 # Obuntu Interactive Customizer for Any Stock Official Ubuntu 26.04 LTS Machine
 # (NOT included in the ISO — designed so anyone on official Ubuntu 26.04 LTS can choose
 #  what to keep from stock Ubuntu vs what to adopt from Obuntu, uninstalling what is no
-#  longer needed and keeping genuine Ubuntu identity intact for Qualys & CE+.)
+#  longer needed and installing Obuntu's GPG-signed APT packages from https://obuntu.dev
+#  while keeping genuine Ubuntu identity intact for Qualys & CE+.)
 #
 # Quick run (interactive checklist, Obuntu defaults pre-selected):
 #   curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/obuntu-customize.sh | sudo bash
@@ -12,26 +13,33 @@
 set -euo pipefail
 
 UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://obuntu.dev}"
+LOCAL_REPO=""
 AUTO_DEFAULTS=0
-for arg in "$@"; do
-  case "$arg" in
-    --defaults|--yes|-y) AUTO_DEFAULTS=1 ;;
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --defaults|--yes|-y) AUTO_DEFAULTS=1; shift ;;
+    --local-repo) LOCAL_REPO="${2:-}"; shift 2 ;;
     -h|--help)
       cat <<'EOF'
 Obuntu Interactive Customizer for Official Ubuntu 26.04 LTS
 
 Usage:
-  sudo ./scripts/obuntu-customize.sh              Interactive selector (Obuntu defaults pre-selected)
-  sudo ./scripts/obuntu-customize.sh --defaults   Apply default Obuntu stack non-interactively
+  sudo ./scripts/obuntu-customize.sh                    Interactive selector (Obuntu defaults pre-selected)
+  sudo ./scripts/obuntu-customize.sh --defaults         Apply full default Obuntu stack non-interactively
+  sudo ./scripts/obuntu-customize.sh --local-repo DIR   Use a local signed APT repository directory
 
 What it does:
   - Keeps genuine /etc/os-release, Canonical kernel, Secure Boot, snapd, CUPS, ModemManager & browsers
-  - Lets you toggle GNOME removal, Hyprland+Quickshell desktop, CE+ hardening, hardware/RAM tuning,
-    Btrfs+Snapper GRUB rollback, offline AI tools, and optional extras (Tailscale, Ollama, OpenWhisper)
-  - Uninstalls packages no longer needed based on your choices and installs verified official packages
+  - Installs Obuntu's GPG-signed APT packages (obuntu-core, obuntu-desktop, obuntu-security, obuntu-ai,
+    obuntu-workstation, quickshell, waypilot-core) from https://obuntu.dev for real `apt upgrade` updates
+  - Lets you toggle GNOME/XFCE removal, Hyprland + Quickshell desktop (25 themes + 10 bespoke artworks +
+    animated Obuntu Plymouth boot splash), zero-telemetry privacy, CE+ hardening, adaptive hardware/NVMe/RTD3
+    tuning, Btrfs+Snapper GRUB rollback, local AI + obuntu-llm + waypilot-core computer control, and optional
+    extras (Trivy CVE scanner, Tailscale, Ollama, OpenWhisper)
 EOF
       exit 0
       ;;
+    *) shift ;;
   esac
 done
 
@@ -53,6 +61,7 @@ OPT_CEPLUS=1
 OPT_HARDWARE=1
 OPT_ROLLBACK=1
 OPT_AI_TOOLS=1
+OPT_TRIVY=0
 OPT_TAILSCALE=0
 OPT_OLLAMA=0
 OPT_WHISPER=0
@@ -65,22 +74,23 @@ run_selector() {
   if command -v whiptail >/dev/null 2>&1; then
     local choices
     choices="$(whiptail --title "Obuntu Customizer (Official Ubuntu 26.04 LTS)" \
-      --checklist "Space = toggle, Enter = apply. Obuntu's full stack is selected by default.\nUnchecking GNOME keeps official GNOME alongside Obuntu; checking it strips GNOME bloat." \
-      22 78 10 \
-      "DESKTOP"         "Obuntu Desktop (Hyprland, Quickshell, Nerd Fonts, 16 themes, Keep-Awake)" ON \
+      --checklist "Space = toggle, Enter = apply. Full Obuntu stack is selected by default.\nUnchecking STRIP_GNOME keeps GNOME alongside Obuntu; checking it strips GNOME/XFCE." \
+      23 82 11 \
+      "DESKTOP"         "Obuntu Desktop (Hyprland, Quickshell, 25 themes + 10 artworks, Obuntu splash)" ON \
       "STRIP_GNOME"     "Uninstall GNOME & XFCE desktop bloat & switch login to greetd/tuigreet" ON \
-      "STRIP_TELEMETRY" "Uninstall Ubuntu telemetry & SAN bloat (apport, whoopsie, multipath)" ON \
-      "CEPLUS"          "Cyber Essentials Plus hardening + 4h instant security updates" ON \
-      "HARDWARE"        "Adaptive hardware & low-RAM tuning (hybrid GPU RTD3, ZRAM, OOMD)" ON \
+      "STRIP_TELEMETRY" "Zero-telemetry baseline (purge/pin apport, whoopsie, browser/CLI opt-outs)" ON \
+      "CEPLUS"          "Cyber Essentials Plus hardening + 4h instant security updates + obuntu-diag" ON \
+      "HARDWARE"        "Adaptive hardware, NVMe IRQ, LUKS2 bypass, RTD3 GPU, ZRAM & OOMD tuning" ON \
       "ROLLBACK"        "Bootable Btrfs + Snapper + GRUB2 OS rollback (auto on Btrfs root)" ON \
-      "AI_TOOLS"        "Offline-first AI overlay, model benchmarks, read-only MCP & sandbox" ON \
+      "AI_TOOLS"        "Local AI Hub (23 providers), obuntu-llm 4-tier splitter, waypilot-core & MCP" ON \
+      "TRIVY"           "Optional: Install Trivy + Canonical USN + CISA KEV CVE scanner now" OFF \
       "TAILSCALE"       "Optional: Install Tailscale Mesh VPN now" OFF \
       "OLLAMA"          "Optional: Install Ollama offline LLM engine now" OFF \
       "WHISPER"         "Optional: Install OpenWhisper local dictation now" OFF \
       3>&1 1>&2 2>&3 </dev/tty)" || { echo "Cancelled by user."; exit 0; }
 
     OPT_DESKTOP=0; OPT_STRIP_GNOME=0; OPT_STRIP_TELEMETRY=0; OPT_CEPLUS=0
-    OPT_HARDWARE=0; OPT_ROLLBACK=0; OPT_AI_TOOLS=0; OPT_TAILSCALE=0; OPT_OLLAMA=0; OPT_WHISPER=0
+    OPT_HARDWARE=0; OPT_ROLLBACK=0; OPT_AI_TOOLS=0; OPT_TRIVY=0; OPT_TAILSCALE=0; OPT_OLLAMA=0; OPT_WHISPER=0
     for tag in $choices; do
       tag="${tag//\"/}"
       case "$tag" in
@@ -91,6 +101,7 @@ run_selector() {
         HARDWARE)        OPT_HARDWARE=1 ;;
         ROLLBACK)        OPT_ROLLBACK=1 ;;
         AI_TOOLS)        OPT_AI_TOOLS=1 ;;
+        TRIVY)           OPT_TRIVY=1 ;;
         TAILSCALE)       OPT_TAILSCALE=1 ;;
         OLLAMA)          OPT_OLLAMA=1 ;;
         WHISPER)         OPT_WHISPER=1 ;;
@@ -104,22 +115,23 @@ run_selector() {
   while true; do
     clear </dev/tty >/dev/tty 2>/dev/null || true
     cat >/dev/tty <<EOF
-======================================================================
+========================================================================
   Obuntu Customizer — Configure Official Ubuntu 26.04 LTS
-  (Obuntu defaults pre-selected; snapd, CUPS, browsers & OS ID kept)
-======================================================================
-  1) [$(mark $OPT_DESKTOP)] Obuntu Desktop (Hyprland + Quickshell + Nerd Fonts + 16 themes + Keep-Awake)
+  (Signed APT packages from ${UPSTREAM_APT_URI}; snapd, CUPS & OS ID kept)
+========================================================================
+  1) [$(mark $OPT_DESKTOP)] Obuntu Desktop (Hyprland + Quickshell + 25 themes/10 art + Obuntu splash)
   2) [$(mark $OPT_STRIP_GNOME)] Uninstall GNOME & XFCE desktop bloat & switch to greetd/tuigreet
-  3) [$(mark $OPT_STRIP_TELEMETRY)] Uninstall telemetry & SAN bloat (apport, whoopsie, multipath)
+  3) [$(mark $OPT_STRIP_TELEMETRY)] Zero-telemetry baseline (apport, whoopsie, browser/CLI opt-outs)
   4) [$(mark $OPT_CEPLUS)] Cyber Essentials Plus hardening + 4h instant security updates
-  5) [$(mark $OPT_HARDWARE)] Adaptive hardware & low-RAM tuning (hybrid GPU RTD3, ZRAM, OOMD)
+  5) [$(mark $OPT_HARDWARE)] Adaptive hardware, NVMe IRQ, LUKS2 bypass, RTD3 GPU, ZRAM & OOMD
   6) [$(mark $OPT_ROLLBACK)] Bootable Btrfs + Snapper + GRUB2 OS rollback
-  7) [$(mark $OPT_AI_TOOLS)] Offline-first AI tools (overlay, benchmarks, read-only MCP, sandbox)
-  8) [$(mark $OPT_TAILSCALE)] Optional: Install Tailscale Mesh VPN now
-  9) [$(mark $OPT_OLLAMA)] Optional: Install Ollama local LLM engine now
- 10) [$(mark $OPT_WHISPER)] Optional: Install OpenWhisper local dictation now
+  7) [$(mark $OPT_AI_TOOLS)] Local AI Hub, obuntu-llm 4-tier splitter, waypilot-core & MCP
+  8) [$(mark $OPT_TRIVY)] Optional: Install Trivy + USN + CISA KEV CVE scanner now
+  9) [$(mark $OPT_TAILSCALE)] Optional: Install Tailscale Mesh VPN now
+ 10) [$(mark $OPT_OLLAMA)] Optional: Install Ollama local LLM engine now
+ 11) [$(mark $OPT_WHISPER)] Optional: Install OpenWhisper local dictation now
 
-Enter number (1-10) to toggle, [a] Apply now, or [q] Quit:
+Enter number (1-11) to toggle, [a] Apply now, or [q] Quit:
 EOF
     read -r -p "> " ans </dev/tty
     case "$ans" in
@@ -130,9 +142,10 @@ EOF
       5)  OPT_HARDWARE=$((1 - OPT_HARDWARE)) ;;
       6)  OPT_ROLLBACK=$((1 - OPT_ROLLBACK)) ;;
       7)  OPT_AI_TOOLS=$((1 - OPT_AI_TOOLS)) ;;
-      8)  OPT_TAILSCALE=$((1 - OPT_TAILSCALE)) ;;
-      9)  OPT_OLLAMA=$((1 - OPT_OLLAMA)) ;;
-      10) OPT_WHISPER=$((1 - OPT_WHISPER)) ;;
+      8)  OPT_TRIVY=$((1 - OPT_TRIVY)) ;;
+      9)  OPT_TAILSCALE=$((1 - OPT_TAILSCALE)) ;;
+      10) OPT_OLLAMA=$((1 - OPT_OLLAMA)) ;;
+      11) OPT_WHISPER=$((1 - OPT_WHISPER)) ;;
       a|A|"") break ;;
       q|Q) echo "Cancelled."; exit 0 ;;
     esac
@@ -183,15 +196,24 @@ Pin-Priority: -1
 EOF
 fi
 
-# 2. Fetch GPG-signed Obuntu keyring, APT repo & overlay (or use local repo checkout if present)
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
-WORK_TMP="$(mktemp -d /tmp/obuntu-customize-XXXXXX)"
-trap 'rm -rf "$WORK_TMP"' EXIT
-
+# 2. Configure GPG-signed Obuntu APT repository (https://obuntu.dev or --local-repo)
 apt-get update -qq
 apt-get install -y --no-install-recommends curl ca-certificates gnupg
 
-curl -fsSL "${UPSTREAM_APT_URI}/obuntu-archive-keyring.gpg" -o /etc/apt/keyrings/obuntu-archive-keyring.gpg
+if [[ -n "${LOCAL_REPO}" && -d "${LOCAL_REPO}" ]]; then
+  mkdir -p /var/lib/obuntu/local-repo
+  cp -a "${LOCAL_REPO}/." /var/lib/obuntu/local-repo/
+  cp /var/lib/obuntu/local-repo/obuntu-archive-keyring.gpg /etc/apt/keyrings/obuntu-archive-keyring.gpg
+  cat > /etc/apt/sources.list.d/obuntu-local.sources <<'EOF'
+Types: deb
+URIs: file:/var/lib/obuntu/local-repo
+Suites: resolute
+Components: main
+Signed-By: /etc/apt/keyrings/obuntu-archive-keyring.gpg
+EOF
+else
+  curl -fsSL "${UPSTREAM_APT_URI}/obuntu-archive-keyring.gpg" -o /etc/apt/keyrings/obuntu-archive-keyring.gpg
+fi
 chmod 0644 /etc/apt/keyrings/obuntu-archive-keyring.gpg
 
 cat > /etc/apt/sources.list.d/obuntu-upstream.sources <<EOF
@@ -202,13 +224,15 @@ Components: main
 Signed-By: /etc/apt/keyrings/obuntu-archive-keyring.gpg
 EOF
 
-# Configure Obuntu GPG-signed APT repo (supports real apt upgrade for all obuntu-* packages)
-
 # 3. Install selected official Ubuntu 26.04 packages + GPG-signed Obuntu APT packages
 command -v add-apt-repository >/dev/null 2>&1 && add-apt-repository -y universe || true
 apt-get update
 
-PKGS=(git python3 python3-yaml python3-venv jq obuntu-core)
+PKGS=(git gh build-essential python3 python3-yaml python3-venv jq podman podman-compose obuntu-core)
+
+if [[ "$OPT_DESKTOP" -eq 1 && ( "$OPT_CEPLUS" -eq 1 || "$OPT_STRIP_TELEMETRY" -eq 1 ) && "$OPT_AI_TOOLS" -eq 1 ]]; then
+  PKGS+=(obuntu-workstation)
+fi
 
 if [[ "$OPT_DESKTOP" -eq 1 ]]; then
   PKGS+=(
@@ -218,11 +242,11 @@ if [[ "$OPT_DESKTOP" -eq 1 ]]; then
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
     quickshell waybar mako-notifier fuzzel foot ghostty neovim
     bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv
-    grim slurp wf-recorder wl-clipboard cliphist wtype tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg
+    grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg
     thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common
     fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
     power-profiles-daemon brightnessctl playerctl upower pciutils usbutils
-    libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin
+    libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin desktop-file-utils
     plymouth plymouth-theme-spinner
     gnome-keyring libpam-gnome-keyring libfuse2t64 squashfs-tools
   )
@@ -255,7 +279,7 @@ if [[ "$OPT_AI_TOOLS" -eq 1 ]]; then
   PKGS+=(obuntu-ai waypilot-core bubblewrap at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz wlrctl libsecret-tools python3-tomli-w)
 fi
 
-echo "[obuntu-customize] Installing selected official Ubuntu & signed Obuntu APT packages..."
+echo "[obuntu-customize] Installing selected official Ubuntu & GPG-signed Obuntu APT packages..."
 apt-get install -y --no-install-recommends "${PKGS[@]}"
 
 # Ensure at least one native Wayland browser is available if DESKTOP=1 and none installed yet (pinned GPG fingerprint)
@@ -275,7 +299,7 @@ find /usr/local/bin /usr/local/lib/obuntu -name '__pycache__' -exec rm -rf {} + 
 fc-cache -f /usr/local/share/fonts 2>/dev/null || true
 update-mime-database /usr/share/mime 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
-[[ -x /usr/local/lib/obuntu/apply-branding.sh ]] && /usr/local/lib/obuntu/apply-branding.sh || true
+[[ "$OPT_DESKTOP" -eq 1 && -x /usr/local/lib/obuntu/apply-branding.sh ]] && /usr/local/lib/obuntu/apply-branding.sh || true
 
 # Clean up unselected config hooks if user opted out
 if [[ "$OPT_ROLLBACK" -eq 0 ]]; then
@@ -311,7 +335,7 @@ fi
 
 # Enable selected services
 if [[ "$OPT_HARDWARE" -eq 1 ]]; then
-  if [[ ! -f /.dockerenv ]]; then
+  if [[ ! -f /.dockerenv ]] && ! grep -qa container= /proc/1/environ 2>/dev/null; then
     ubuntu-drivers install || true
   fi
   /usr/local/bin/obuntu-hardware-tune apply || true
@@ -338,13 +362,15 @@ fi
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   systemctl daemon-reload 2>/dev/null || true
   [[ "$OPT_STRIP_GNOME" -eq 1 ]] && systemctl disable gdm3 gdm lightdm sddm 2>/dev/null || true
+  [[ "$OPT_STRIP_TELEMETRY" -eq 1 ]] && systemctl disable apport whoopsie motd-news.timer 2>/dev/null || true
   [[ "$OPT_DESKTOP" -eq 1 && "$OPT_STRIP_GNOME" -eq 1 ]] && systemctl enable greetd 2>/dev/null || true
   [[ "$OPT_DESKTOP" -eq 1 ]] && systemctl enable NetworkManager 2>/dev/null || true
   [[ "$OPT_CEPLUS" -eq 1 ]] && systemctl enable ufw apparmor auditd fail2ban obuntu-instant-update.timer obuntu-diagnostics.timer 2>/dev/null || true
-  [[ "$OPT_HARDWARE" -eq 1 ]] && systemctl enable systemd-oomd thermald bolt fstrim.timer obuntu-monitor.timer 2>/dev/null || true
+  [[ "$OPT_HARDWARE" -eq 1 ]] && systemctl enable systemd-oomd thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-monitor.timer 2>/dev/null || true
 fi
 
 # Optional one-click extras
+[[ "$OPT_TRIVY" -eq 1 ]] && /usr/local/bin/obuntu-trivy install || true
 [[ "$OPT_TAILSCALE" -eq 1 ]] && /usr/local/bin/obuntu-tailscale install || true
 [[ "$OPT_OLLAMA" -eq 1 ]] && /usr/local/bin/obuntu-install-item ollama --inline || true
 if [[ "$OPT_WHISPER" -eq 1 && -n "${SUDO_USER:-}" ]]; then
@@ -354,4 +380,5 @@ fi
 echo
 echo "=== Obuntu customization complete! ==="
 echo "Official Ubuntu identity preserved: $(grep '^PRETTY_NAME=' /etc/os-release | cut -d= -f2-)"
-echo "Reboot to start your configured session."
+echo "Signed Obuntu APT packages active from: ${UPSTREAM_APT_URI} (upgrade anytime via: sudo apt upgrade)"
+echo "Reboot to start your configured Obuntu session."

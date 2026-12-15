@@ -83,9 +83,7 @@ fi
 # Initialise default theme if none active yet
 if [[ ! -f "${OBUNTU_USER_STATE}/current-theme" ]]; then
   if command -v obuntu-theme-set >/dev/null 2>&1; then
-    default_theme="tokyo-night"
-    [[ "$(obuntu_profile)" == "enterprise" ]] && default_theme="obuntu-obsidian"
-    obuntu-theme-set --no-reload "$default_theme" || true
+    obuntu-theme-set --no-reload obuntu-obsidian || true
   fi
 fi
 

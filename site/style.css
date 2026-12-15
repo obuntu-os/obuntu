@@ -281,28 +281,35 @@ kbd{font-size:11px;border:1px solid var(--rule-hi);border-bottom-width:2px;borde
 }
 .theme-btn:hover{border-color:var(--rule-hi);background:var(--surface-2)}
 .theme-btn[aria-pressed="true"]{border-color:var(--accent);background:var(--surface-2)}
-.swatch-bar{height:24px;border-radius:5px;display:flex;overflow:hidden;border:1px solid rgba(255,255,255,.1)}
+.wp-thumb{height:48px;border-radius:6px;background-size:cover;background-position:center;border:1px solid rgba(255,255,255,.12);margin-bottom:4px}
+.swatch-bar{height:8px;border-radius:4px;display:flex;overflow:hidden;border:1px solid rgba(255,255,255,.1)}
 .swatch-bar i{flex:1;display:block}
-.swatch-name{font-weight:700;font-size:13.5px;display:flex;justify-content:space-between;align-items:center;gap:6px}
-.swatch-name span{font-size:11px;font-weight:500;color:var(--ink-2)}
+.swatch-name{font-weight:700;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:6px}
+.swatch-name span{font-size:10.5px;font-weight:500;color:var(--ink-2)}
 
+@keyframes obuntuBorderGlow{
+  0%,100%{border-color:var(--t-acc,#3b6dff);box-shadow:0 0 18px color-mix(in srgb,var(--t-acc,#3b6dff) 28%,transparent)}
+  50%{border-color:var(--t-acc2,#c8f560);box-shadow:0 0 22px color-mix(in srgb,var(--t-acc2,#c8f560) 26%,transparent)}
+}
 .mini-desk{
   border-radius:var(--r-lg);border:1px solid var(--rule-hi);overflow:hidden;
   display:flex;flex-direction:column;justify-content:space-between;
-  min-height:290px;padding:0;transition:background .2s,color .2s;
-  background:var(--t-bg,#0f172a);color:var(--t-fg,#e2e8f0);
+  min-height:380px;padding:0;transition:background-color .25s,color .25s;
+  background-color:var(--t-bg,#0b0e14);background-size:cover;background-position:center;
+  color:var(--t-fg,#edf2f7);
 }
-.mini-bar{display:flex;align-items:center;justify-content:space-between;padding:7px 12px;font:600 11px "Martian Mono",monospace;background:var(--t-surf,#1e293b);border-bottom:1px solid var(--t-rule,rgba(255,255,255,.1))}
+.mini-bar{display:flex;align-items:center;justify-content:space-between;padding:7px 12px;font:600 11px "Martian Mono",monospace;background:color-mix(in srgb,var(--t-surf,#141a24) 84%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-bottom:1px solid var(--t-rule,rgba(255,255,255,.1))}
 .mini-ws{display:flex;gap:8px;align-items:center}
-.mini-ws b{color:var(--t-acc,#38bdf8)}
-.mini-wins{display:grid;grid-template-columns:1fr 1.15fr;gap:10px;padding:14px;flex:1}
-.mini-win{border-radius:7px;padding:12px;background:var(--t-surf,#1e293b);border:1.5px solid var(--t-rule,rgba(255,255,255,.12));font:500 11.5px "Martian Mono",monospace;line-height:1.55;display:flex;flex-direction:column;gap:6px}
-.mini-win.act{border-color:var(--t-acc,#38bdf8)}
-.mini-win .wt{font-weight:700;color:var(--t-acc,#38bdf8);font-size:11px}
-.mini-win .ok{color:var(--t-acc2,#22c55e)}
-.mini-dock{align-self:center;margin:0 0 10px;padding:5px 10px;border-radius:5px;background:var(--t-surf,#1e293b);border:1px solid var(--t-rule,rgba(255,255,255,.14));display:flex;gap:10px;font:600 11px "Martian Mono",monospace;color:var(--t-fg,#e2e8f0)}
-.mini-dock i{font-style:normal;opacity:.85}
-.mini-dock i.on{color:var(--t-acc,#38bdf8);opacity:1}
+.mini-ws b{color:var(--t-acc2,#c8f560)}
+.mini-wins{display:grid;grid-template-columns:1fr 1.15fr;gap:12px;padding:18px 16px;flex:1;align-items:center}
+.mini-win{border-radius:8px;padding:13px;background:color-mix(in srgb,var(--t-surf,#141a24) 82%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1.5px solid var(--t-rule,rgba(255,255,255,.14));font:500 11.5px "Martian Mono",monospace;line-height:1.55;display:flex;flex-direction:column;gap:6px;min-height:165px}
+.mini-win.act{animation:obuntuBorderGlow 5s ease-in-out infinite}
+.mini-win .wt{font-weight:700;color:var(--t-acc,#3b6dff);font-size:11px}
+.mini-win .ok{color:var(--t-acc2,#c8f560)}
+.mini-dock{align-self:center;margin:0 0 12px;padding:6px 12px;border-radius:6px;background:color-mix(in srgb,var(--t-surf,#141a24) 86%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid var(--t-rule,rgba(255,255,255,.16));display:flex;gap:12px;font:600 11px "Martian Mono",monospace;color:var(--t-fg,#edf2f7)}
+.mini-dock i{font-style:normal;opacity:.85;transition:transform .15s}
+.mini-dock i:hover{transform:translateY(-2px)}
+.mini-dock i.on{color:var(--t-acc2,#c8f560);opacity:1}
 
 /* live shell (on security page) */
 .live{display:grid;gap:20px}

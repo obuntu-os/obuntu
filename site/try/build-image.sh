@@ -55,7 +55,14 @@ if [ "$(git -C "$uk" rev-parse HEAD 2>/dev/null || true)" != "$UNKERNEL_COMMIT" 
   git -C "$uk" checkout -q FETCH_HEAD
 fi
 
+LOCAL_REPO_ARGS=()
+if [ -f "$ROOT_DIR/build/apt-repo/dists/resolute/main/binary-arm64/Packages" ] && \
+   grep -q "^Package: quickshell$" "$ROOT_DIR/build/apt-repo/dists/resolute/main/binary-arm64/Packages"; then
+  LOCAL_REPO_ARGS=(-v "$ROOT_DIR/build/apt-repo:/in/local-repo:ro")
+fi
+
 docker run --rm --platform linux/amd64 \
+  "${LOCAL_REPO_ARGS[@]}" \
   -v "$tarball:/in/base.tar.gz:ro" \
   -v "$uk/guest/distro/debian/rootfs:/in/kw:ro" \
   -v "$ROOT_DIR/overlay:/in/overlay:ro" \
@@ -74,11 +81,17 @@ mkdir -p $R && tar -xzf /in/base.tar.gz -C $R
 A=(-o Dir=$R -o APT::Architecture=arm64 -o "APT::Architectures::=arm64" -o Debug::NoLocking=1
    -o Dir::State::status=$R/var/lib/dpkg/status -o APT::Sandbox::User=root)
 if [ "$DESKTOP" = 1 ]; then
-  # Quickshell is the one package Obuntu builds itself (signed, from this site).
+  # Prefer freshly built local multi-arch APT repo (CI/PR builds) when arm64 quickshell is present
   mkdir -p $R/etc/apt/keyrings
-  curl -fsSL "$UPSTREAM_APT/obuntu-archive-keyring.gpg" -o $R/etc/apt/keyrings/obuntu-archive-keyring.gpg
-  printf "Types: deb\nURIs: %s\nSuites: resolute\nComponents: main\nSigned-By: %s\n" "$UPSTREAM_APT" \
-    $R/etc/apt/keyrings/obuntu-archive-keyring.gpg > $R/etc/apt/sources.list.d/obuntu-upstream.sources
+  if [ -f /in/local-repo/obuntu-archive-keyring.gpg ]; then
+    cp /in/local-repo/obuntu-archive-keyring.gpg $R/etc/apt/keyrings/obuntu-archive-keyring.gpg
+    printf "Types: deb\nURIs: file:/in/local-repo\nSuites: resolute\nComponents: main\nSigned-By: %s\n" \
+      $R/etc/apt/keyrings/obuntu-archive-keyring.gpg > $R/etc/apt/sources.list.d/obuntu-upstream.sources
+  else
+    curl -fsSL "$UPSTREAM_APT/obuntu-archive-keyring.gpg" -o $R/etc/apt/keyrings/obuntu-archive-keyring.gpg
+    printf "Types: deb\nURIs: %s\nSuites: resolute\nComponents: main\nSigned-By: %s\n" "$UPSTREAM_APT" \
+      $R/etc/apt/keyrings/obuntu-archive-keyring.gpg > $R/etc/apt/sources.list.d/obuntu-upstream.sources
+  fi
 fi
 apt-get "${A[@]}" -qq update
 apt-get "${A[@]}" -y -qq --download-only --no-install-recommends install $EXTRA_PACKAGES
