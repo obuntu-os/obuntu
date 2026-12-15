@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/obuntu-os/obuntu/compare/v1.1.0...v1.2.0) (2026-12-15)
+
+
+### Features
+
+* **ai,computer:** unified Super+A AI overlay, faster local VLM grounding, point-only mode & strict local-only guards ([09ebc52](https://github.com/obuntu-os/obuntu/commit/09ebc5218de71864d0c1089d95b5c6de7fcabaf8))
+
 ## [1.1.0](https://github.com/obuntu-os/obuntu/compare/v1.0.0...v1.1.0) (2026-12-15)
 
 
