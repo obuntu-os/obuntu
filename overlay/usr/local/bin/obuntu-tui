@@ -5,7 +5,8 @@
 #   obuntu-tui remove [name]                  (no name: pick one)
 #   obuntu-tui list
 # Writes ~/.local/share/applications/obuntu-tui-<name>.desktop running
-#   foot --app-id=obuntu-tui-<name> -e ~/.local/share/obuntu/tui/<name>.sh (your command)
+#   obuntu-launch terminal --class dev.obuntu.tui-<name> ~/.local/share/obuntu/tui/<name>.sh
+# (Obuntu's terminal, Ghostty; the dotted class is what Ghostty needs for the dock to match it)
 set -euo pipefail
 source /usr/local/lib/obuntu/sh/common.sh
 
@@ -57,11 +58,11 @@ cmd_add() {
     echo "Type=Application"
     echo "Name=${name}"
     echo "Comment=Terminal app: ${command//$'\n'/ }"
-    echo "Exec=foot --app-id=obuntu-tui-${slug} --title=obuntu-tui-${slug} -e ${sh}"
+    echo "Exec=obuntu-launch terminal --class dev.obuntu.tui-${slug} --title ${slug} ${sh}"
     echo "Icon=${icon:-utilities-terminal}"
     echo "Terminal=false"
     echo "Categories=Utility;"
-    echo "StartupWMClass=obuntu-tui-${slug}"
+    echo "StartupWMClass=dev.obuntu.tui-${slug}"
     echo "X-Obuntu-TUI=true"
   } > "$f"
   refresh

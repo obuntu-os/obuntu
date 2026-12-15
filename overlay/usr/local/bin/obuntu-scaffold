@@ -90,7 +90,7 @@ def write_agents_md(root: pathlib.Path, title: str, skills: list[str], notes: li
         claude_md.symlink_to("AGENTS.md")
 
 
-def write_desktop_entry(slug: str, title: str, exec_cmd: str, categories: str):
+def write_desktop_entry(slug: str, title: str, exec_cmd: str, categories: str, wm_class: str = ""):
     desk = DATA_DIR / "applications" / f"{slug}.desktop"
     write(desk, (
         "[Desktop Entry]\n"
@@ -99,7 +99,7 @@ def write_desktop_entry(slug: str, title: str, exec_cmd: str, categories: str):
         "Type=Application\n"
         "Terminal=false\n"
         f"Categories={categories}\n"
-        f"StartupWMClass={slug}\n"
+        f"StartupWMClass={wm_class or slug}\n"
     ))
     if shutil.which("desktop-file-validate"):
         subprocess.run(["desktop-file-validate", str(desk)], check=False)
@@ -215,7 +215,7 @@ spec.loader.exec_module(app)
 def test_theme_has_accent():
     assert app.load_theme()["accent"].startswith("#")
 ''')
-        write(bin_path, f"#!/usr/bin/env bash\nexec footclient --app-id={slug} -- python3 {shlex.quote(str(root / (slug.replace('-', '_') + '.py')))} \"$@\"\n", exe=True)
+        write(bin_path, f"#!/usr/bin/env bash\nexec obuntu-launch terminal --class dev.obuntu.app-{slug} -- python3 {shlex.quote(str(root / (slug.replace('-', '_') + '.py')))} \"$@\"\n", exe=True)
         test_cmd = "python3 -m pytest -q"
     elif stack == "rust":
         write(root / "Cargo.toml", f'[package]\nname = "{slug}"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n')
@@ -257,7 +257,9 @@ def test_theme_has_accent():
         f"Launcher: `~/.local/share/applications/{slug}.desktop`; entrypoint: `{bin_path}`.",
         "Keyboard-first: Esc closes, `/` focuses search, j/k or arrows navigate.",
     ])
-    desk = write_desktop_entry(slug, slug, str(bin_path), categories)
+    # Python apps run in Ghostty, whose window class needs a dotted id
+    desk = write_desktop_entry(slug, slug, str(bin_path), categories,
+                               f"dev.obuntu.app-{slug}" if stack == "python" else "")
     git_init(root)
     print(f"Scaffolded {stack} desktop app: {root}")
     print(f"  Launcher:   {desk}")
@@ -707,8 +709,7 @@ def _info(title: str, text: str) -> None:
 
 def _terminal(title: str, script: str) -> None:
     """Interactive AI agents are terminal programs: open one for them."""
-    term = ["footclient"] if shutil.which("footclient") else ["foot"]
-    subprocess.Popen(term + ["--app-id=obuntu-float", f"--title={title}", "--", "bash", "-lc", script],
+    subprocess.Popen(["obuntu-launch", "terminal", "--float", "--title", title, "--", "bash", "-lc", script],
                      start_new_session=True)
 
 
@@ -829,8 +830,8 @@ def interactive_menu():
         if not choice:
             return
         script = MENU_CMDS[choice] + "\necho; read -rp 'Press Enter...'"
-        term = ["footclient"] if shutil.which("footclient") else ["foot"]
-        os.execvp(term[0], term + ["--app-id=obuntu-float", "--title=Obuntu New Project", "--", "bash", "-lc", script])
+        os.execvp("obuntu-launch", ["obuntu-launch", "terminal", "--float", "--title", "Obuntu New Project",
+                                    "--", "bash", "-lc", script])
     for i, label in enumerate(labels, 1):
         print(f"  [{i}] {label}")
     ans = input("Choice: ").strip()

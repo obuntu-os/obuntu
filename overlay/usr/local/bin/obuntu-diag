@@ -476,9 +476,9 @@ def main():
                 subprocess.run(["notify-send", "-a", "Obuntu", "System check-up",
                                 "Checking your system. The report opens when it's ready."], check=False)
             os.execvp("obuntu-task", ["obuntu-task", "--show", "System check-up", "obuntu-diag --ai"])
-        if shutil.which("foot"):
-            os.execvp("foot", ["foot", "--app-id=obuntu-float", "--title=Obuntu AI & CE+ Diagnostics", "--",
-                               "bash", "-lc", "obuntu-diag --ai; echo; read -rp 'Press Enter to close...'"])
+        if shutil.which("obuntu-launch"):
+            os.execvp("obuntu-launch", ["obuntu-launch", "terminal", "--float", "--title", "Obuntu AI & CE+ Diagnostics", "--",
+                                        "bash", "-lc", "obuntu-diag --ai; echo; read -rp 'Press Enter to close...'"])
     if args.interactive:
         args.ai = True
 

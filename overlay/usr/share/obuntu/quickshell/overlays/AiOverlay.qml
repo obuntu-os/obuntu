@@ -204,7 +204,7 @@ PanelWindow {
         const c = aiOverlay.proposedCmd;
         aiOverlay.open = false;
         Quickshell.execDetached([
-            "footclient", "--app-id=obuntu-float", "--title=Obuntu AI Command",
+            "obuntu-launch", "terminal", "--float", "--title", "Obuntu AI Command",
             "--", "bash", "-lc", "printf '$ %s\\n\\n' \"$1\"; eval \"$1\"; echo; read -rp 'Press Enter...'", "_", c
         ]);
     }

@@ -176,8 +176,9 @@ PanelWindow {
             return;
         }
         hub.open = false;
+        // Obuntu's terminal (Ghostty, via obuntu-launch), floating and centred
         const full = [
-            "footclient", "--app-id=obuntu-float", "--title=" + title,
+            "obuntu-launch", "terminal", "--float", "--title", title,
             "--", "bash", "-lc", "\"$@\"; echo; read -rp 'Press Enter...'", "_"
         ].concat(argv);
         Quickshell.execDetached(full);

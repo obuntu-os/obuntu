@@ -118,7 +118,7 @@ def _show_text(title: str, text: str) -> None:
     os.close(fd)
     pathlib.Path(tmp_s).write_text(text)
     subprocess.Popen([
-        "footclient", "--app-id=obuntu-float", f"--title={title}",
+        "obuntu-launch", "terminal", "--float", "--title", title,
         "--", "bash", "-lc", 'cat "$1"; rm -f "$1"; echo; read -rp "Press Enter..."', "_", tmp_s,
     ])
 
@@ -1422,7 +1422,7 @@ def cmd_scratchpad(cfg: dict):
             m = ap.resolve_ollama_model(cfg)
             if m and shutil.which("ollama"):
                 agent_cmd = f"ollama run {m}"
-        subprocess.Popen(["hyprctl", "dispatch", "exec", f"[workspace special:ai] footclient --app-id=obuntu-ai --title='Obuntu AI Workspace' -- bash -lc '{agent_cmd}; exec bash'"])
+        subprocess.Popen(["hyprctl", "dispatch", "exec", f"[workspace special:ai] obuntu-launch terminal --class dev.obuntu.ai --title 'Obuntu AI Workspace' -- bash -lc '{agent_cmd}; exec bash'"])
     else:
         subprocess.run(["hyprctl", "dispatch", "togglespecialworkspace", "ai"], check=False)
 
@@ -1523,7 +1523,7 @@ def cmd_panel(cfg: dict, force_tui: bool = False):
         "esac; echo; read -rp 'Press Enter...'"
     )
     if os.environ.get("WAYLAND_DISPLAY"):
-        subprocess.Popen(["footclient", "--app-id=obuntu-float", "--title=Obuntu AI Hub", "--", "bash", "-lc", script])
+        subprocess.Popen(["obuntu-launch", "terminal", "--float", "--title", "Obuntu AI Hub", "--", "bash", "-lc", script])
     else:
         cmd_providers(cfg)
         print()

@@ -473,7 +473,7 @@
     {
       "id": "default-apps",
       "name": "Default apps",
-      "description": "Choose the browser, terminal, file manager, text editor, image viewer and video player from the installed apps in one form; Obuntu's launch keys follow it.",
+      "description": "Choose the browser, terminal, file manager, text editor, image viewer and video player in one form; Obuntu's launch keys follow it. Browsers that aren't installed yet (Zen, Ladybird, Firefox, Chromium, Brave, Chrome) are listed too: picking one installs it from its official source with progress in the top bar, then makes it the default.",
       "area": "Apps",
       "status": "experimental"
     },
@@ -760,7 +760,7 @@
     {
       "id": "ghostty-default-terminal",
       "name": "Ghostty as the terminal",
-      "description": "Ghostty is the terminal in the app launcher and on Super+Return; foot stays as a hidden helper for Obuntu's drop-down and sign-in windows.",
+      "description": "Ghostty is the terminal everywhere: the app launcher, Super+Return, the drop-down terminal, the dock's Monitor, and every window an Obuntu tool opens (sign-in fallbacks, SSH, project, AI Hub, reports), all through obuntu-launch terminal. foot is only kept as a hidden fallback when Ghostty isn't installed.",
       "area": "Desktop",
       "status": "experimental"
     },

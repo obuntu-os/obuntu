@@ -115,12 +115,11 @@ obuntu_notify() {
 obuntu_term_run() {
   local title="$1"
   shift
-  if command -v footclient >/dev/null 2>&1 && pgrep -x foot >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
-    footclient --app-id="obuntu-float" --title="$title" -- "$@"
-  elif command -v foot >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
-    foot --app-id="obuntu-float" --title="$title" -- "$@"
-  elif command -v ghostty >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
-    ghostty --title="$title" -e "$@"
+  # A floating window in Obuntu's terminal (Ghostty; foot only if Ghostty is missing).
+  # Waits for it and returns the command's exit code, like running it here would.
+  if command -v obuntu-launch >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}" ]] \
+     && { command -v ghostty || command -v foot; } >/dev/null 2>&1; then
+    obuntu-launch terminal --float --title "$title" --wait -- "$@"
   else
     "$@"
   fi

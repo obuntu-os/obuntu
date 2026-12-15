@@ -13,6 +13,9 @@
 #                                        save the choices (when given), then install-system
 #   obuntu-apps-setup install-system     install what /etc/obuntu/setup-choices asks for
 #                                        (idempotent; the installer and obuntu-finish-install run it)
+#   obuntu-apps-setup install-browser B  install one browser from its official source, nothing
+#                                        else (Default apps uses it; the saved choices stay as they are)
+#   obuntu-apps-setup browser-desktop B  its .desktop id (zen -> zen.desktop)
 #   obuntu-apps-setup user-steps [--ai]  per user: default browser + terminal (Ghostty); --ai
 #                                        also opens the AI tools setup if it was chosen
 #
@@ -440,7 +443,7 @@ set -- "${args[@]+"${args[@]}"}"
 cmd="${1:-menu}"; shift || true
 
 case "$cmd" in
-  -h|--help|help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//' ;;
   menu|"")
     gui_apply 0; rc=$?
     if [[ $rc -eq 2 ]]; then
@@ -479,6 +482,15 @@ case "$cmd" in
     install_system
     ;;
   install-system) install_system ;;
+  install-browser)
+    b="${1:-}"
+    [[ "$b" != none ]] && in_list "$b" "$BROWSERS" || { echo "Unknown browser: ${b} (${BROWSERS% none})" >&2; exit 2; }
+    if [[ $EUID -ne 0 && "$DRY" != 1 ]]; then echo "Run as root (sudo/pkexec)." >&2; exit 1; fi
+    say "Installing ${b}..."
+    install_browser "$b" || { echo "Couldn't install ${b}. Check the internet connection and try again." >&2; exit 1; }
+    say "Installed."
+    ;;
+  browser-desktop) browser_desktop "${1:-}" || exit 2 ;;
   user-steps) user_steps "$@" ;;
   *) echo "Unknown command: $cmd (see obuntu-apps-setup --help)" >&2; exit 2 ;;
 esac

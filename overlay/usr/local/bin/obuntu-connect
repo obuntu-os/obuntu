@@ -187,9 +187,11 @@ def open_uri_in_thunar(uri: str):
 
 
 def open_ssh_terminal(host: str):
-    term = ["footclient"] if shutil.which("footclient") else (["foot"] if shutil.which("foot") else [])
+    # Obuntu's terminal (Ghostty) through obuntu-launch; the host is passed as an argument, never as shell text
+    term = ["obuntu-launch", "terminal", "--title", f"SSH {host}", "--"] if shutil.which("obuntu-launch") else []
     if os.environ.get("WAYLAND_DISPLAY") and term:
-        subprocess.Popen([*term, "-e", "bash", "-lc", f"ssh {host}; echo; read -rp 'Press Enter...'"], start_new_session=True)
+        subprocess.Popen([*term, "bash", "-lc", 'ssh -- "$1"; echo; read -rp "Press Enter..."', "_", host],
+                         start_new_session=True)
     else:
         os.execvp("ssh", ["ssh", host])
 
@@ -344,7 +346,7 @@ def form_add() -> bool:
 def interactive_add():
     if form_add():
         return
-    term = ["footclient", "--app-id=obuntu-float"] if shutil.which("footclient") else (["foot"] if shutil.which("foot") else [])
+    term = ["obuntu-launch", "terminal", "--float", "--"] if shutil.which("obuntu-launch") else []
     wizard = r'''
 echo "=== Connect & Pin SMB / SFTP / WebDAV Server in Thunar ==="
 echo "Examples:"
@@ -360,7 +362,7 @@ echo "Pinned to Thunar sidebar and opened."
 sleep 1
 '''
     if os.environ.get("WAYLAND_DISPLAY") and term:
-        subprocess.Popen([*term, "-e", "bash", "-lc", wizard], start_new_session=True)
+        subprocess.Popen([*term, "bash", "-lc", wizard], start_new_session=True)
     else:
         uri = input("Server URI (e.g. smb://host/share or sftp://user@host/): ").strip()
         if uri:
