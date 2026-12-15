@@ -26,7 +26,8 @@ autoinstall:
     layout:
       name: lvm
       sizing-policy: all
-  updates: security
+  # Install every available update, not just security fixes (when online)
+  updates: all
   apt:
     fallback: continue-anyway
     geoip: true

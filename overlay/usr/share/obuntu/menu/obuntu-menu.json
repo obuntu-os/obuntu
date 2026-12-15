@@ -204,7 +204,8 @@
         {"id": "def_audio",   "icon": "󰕾", "label": "Audio Output & Input",                  "action": "obuntu-setup audio"},
         {"id": "def_bt",      "icon": "󰂯", "label": "Bluetooth",                             "action": "obuntu-setup bluetooth"},
         {"id": "def_disp",    "icon": "󰍹", "label": "Displays",                              "action": "obuntu-setup display"},
-        {"id": "default_apps", "icon": "󰀻", "label": "Default Apps", "action": "obuntu-default-apps"}
+        {"id": "default_apps", "icon": "󰀻", "label": "Default Apps", "action": "obuntu-default-apps"},
+        {"id": "def_apps", "icon": "󰏗", "label": "Apps & Browser (Bare / Standard / Add-ons)", "action": "obuntu-apps-setup"}
       ]
     },
     "setup.performance": {
@@ -324,7 +325,8 @@
         {"id": "inst_game",   "icon": "󰊗", "label": "Gaming",                 "submenu": "install.gaming"},
         {"id": "inst_brw",    "icon": "󰖟", "label": "Browser",                "submenu": "install.browser"},
         {"id": "inst_web",    "icon": "󰀻", "label": "Web App",                "action": "obuntu-webapp menu"},
-        {"id": "inst_apps", "icon": "󰀻", "label": "Apps", "submenu": "install.apps"}
+        {"id": "inst_apps", "icon": "󰀻", "label": "Apps", "submenu": "install.apps"},
+        {"id": "inst_appset", "icon": "󰏗", "label": "Apps & Browser Setup…", "action": "obuntu-apps-setup"}
       ]
     },
     "install.ai": {

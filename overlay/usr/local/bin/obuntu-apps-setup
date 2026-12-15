@@ -1,0 +1,439 @@
+#!/usr/bin/env bash
+# obuntu-apps-setup: choose what Obuntu installs on top of the bare desktop.
+#
+#   obuntu-apps-setup                    "Set up your Obuntu" form, then installs with panel progress
+#   obuntu-apps-setup first-login        once per user (obuntu-first-boot): ask if the installer
+#                                        didn't, otherwise just apply the per-user bits. The AI
+#                                        tools setup is started afterwards by "user-steps --ai".
+#   obuntu-apps-setup show               the saved choices
+#   obuntu-apps-setup packages <group>   apt packages of a group (standard dev office media)
+#
+# Root / internal:
+#   obuntu-apps-setup system [--set S] [--browser B] [--addons a,b] [--asked how]
+#                                        save the choices (when given), then install-system
+#   obuntu-apps-setup install-system     install what /etc/obuntu/setup-choices asks for
+#                                        (idempotent; the installer and obuntu-finish-install run it)
+#   obuntu-apps-setup user-steps [--ai]  per user: default browser + terminal (Ghostty); --ai
+#                                        also opens the AI tools setup if it was chosen
+#
+# Sets:     bare (Hyprland, Obuntu shell, Thunar, Ghostty, settings; nothing else)
+#           standard (bare + mpv, imv, Zathura, archive manager, ffmpeg)
+# Browser:  zen firefox chromium brave chrome none
+# Add-ons:  ai office dev media gaming (gaming is blocked by the Enterprise profile)
+#
+# --dry-run (or OBUNTU_APPS_DRY_RUN=1) prints what would run instead of running it.
+# OBUNTU_SETUP_CHOICES overrides the choices file (tests).
+set -uo pipefail
+
+CHOICES="${OBUNTU_SETUP_CHOICES:-/etc/obuntu/setup-choices}"
+PENDING_FILE="${OBUNTU_PENDING_FILE:-/var/lib/obuntu/pending-packages}"
+INCOMPLETE="${OBUNTU_APPS_INCOMPLETE:-/var/lib/obuntu/apps-setup-incomplete}"
+DRY="${OBUNTU_APPS_DRY_RUN:-0}"
+SELF="/usr/local/bin/obuntu-apps-setup"
+
+SETS="bare standard"
+BROWSERS="zen firefox chromium brave chrome none"
+ADDONS_ALL="ai office dev media gaming"
+
+# apt groups. install-obuntu-overlay.sh's "extras" (bundled in the ISO's offline pool) must
+# list standard + dev; tests/test-installer.sh checks they stay in sync.
+group_packages() {
+  case "$1" in
+    standard) echo "mpv imv zathura zathura-pdf-poppler xarchiver thunar-archive-plugin ffmpeg" ;;
+    dev)      echo "neovim gh build-essential podman podman-compose" ;;
+    office)   echo "libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3" ;;
+    media)    echo "gimp inkscape audacity obs-studio" ;;
+    *)        return 1 ;;
+  esac
+}
+
+browser_desktop() {
+  case "$1" in
+    zen) echo zen.desktop ;;
+    firefox) echo firefox.desktop ;;
+    chromium) echo org.chromium.Chromium.desktop ;;
+    brave) echo brave-browser.desktop ;;
+    chrome) echo google-chrome.desktop ;;
+    *) return 1 ;;
+  esac
+}
+GHOSTTY_DESKTOP=com.mitchellh.ghostty.desktop
+
+in_list() { [[ " $2 " == *" $1 "* ]]; }
+say() { printf '%s\n' "$*"; }
+run() {
+  if [[ "$DRY" == 1 ]]; then printf '[dry-run] %s\n' "$*"; return 0; fi
+  "$@"
+}
+
+# ---------------------------------------------------------------- choices file
+# KEY=value lines, never sourced (it's read by root).
+C_SET=bare C_BROWSER=zen C_ADDONS="" C_ASKED=""
+load_choices() {
+  C_SET=bare C_BROWSER=zen C_ADDONS="" C_ASKED=""
+  [[ -r "$CHOICES" ]] || return 1
+  local k v
+  while IFS='=' read -r k v; do
+    v="${v//[^a-z0-9,_-]/}"
+    case "$k" in
+      SET) in_list "$v" "$SETS" && C_SET="$v" ;;
+      BROWSER) in_list "$v" "$BROWSERS" && C_BROWSER="$v" ;;
+      ADDONS) C_ADDONS="$(clean_addons "$v")" ;;
+      ASKED) C_ASKED="$v" ;;
+    esac
+  done < "$CHOICES"
+  return 0
+}
+clean_addons() {   # "a, b,bogus" -> "a,b" (known add-ons only, no duplicates)
+  local out="" a
+  for a in ${1//,/ }; do
+    in_list "$a" "$ADDONS_ALL" || continue
+    [[ ",$out," == *",$a,"* ]] && continue
+    out="${out:+$out,}$a"
+  done
+  printf '%s' "$out"
+}
+has_addon() { [[ ",$C_ADDONS," == *",$1,"* ]]; }
+save_choices() {   # save_choices set browser addons asked
+  in_list "$1" "$SETS" || { echo "Unknown set: $1 (bare|standard)" >&2; return 2; }
+  in_list "$2" "$BROWSERS" || { echo "Unknown browser: $2 ($BROWSERS)" >&2; return 2; }
+  local body
+  body="$(printf 'SET=%s\nBROWSER=%s\nADDONS=%s\nASKED=%s\n' "$1" "$2" "$(clean_addons "$3")" "${4:-welcome}")"
+  if [[ "$DRY" == 1 ]]; then printf '[dry-run] write %s:\n%s\n' "$CHOICES" "$body"; return 0; fi
+  mkdir -p "$(dirname "$CHOICES")"
+  printf '%s\n' "$body" > "$CHOICES.tmp" && chmod 0644 "$CHOICES.tmp" && mv -f "$CHOICES.tmp" "$CHOICES"
+}
+
+profile() {
+  local p=enterprise
+  [[ -f /etc/obuntu/profile ]] && p="$(tr -d '[:space:]' < /etc/obuntu/profile)"
+  [[ "$p" == ubuntu-ceplus ]] && p=enterprise
+  printf '%s' "${p:-enterprise}"
+}
+
+# ---------------------------------------------------------------- root installs
+pkg_installed() { [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null)" == ii* ]]; }
+APT_UPDATED=0
+apt_update_once() {
+  (( APT_UPDATED )) && return 0
+  APT_UPDATED=1
+  run apt-get update -q || true
+}
+# Install apt packages; anything that can't be installed (offline, missing) is queued in
+# pending-packages for obuntu-finish-install. Returns 1 if something was queued.
+apt_install() {
+  local want=() p
+  for p in "$@"; do pkg_installed "$p" || want+=("$p"); done
+  [[ ${#want[@]} -gt 0 ]] || return 0
+  apt_update_once
+  if run env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${want[@]}"; then
+    return 0
+  fi
+  local rc=0
+  for p in "${want[@]}"; do
+    if ! run env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$p"; then
+      rc=1
+      if [[ "$DRY" != 1 ]]; then
+        mkdir -p "$(dirname "$PENDING_FILE")"
+        grep -qx "$p" "$PENDING_FILE" 2>/dev/null || echo "$p" >> "$PENDING_FILE"
+      fi
+    fi
+  done
+  return $rc
+}
+
+add_apt_repo() {   # add_apt_repo name key-url keyring fingerprint "deb line" [--dearmor]
+  local name="$1" url="$2" ring="$3" fpr="$4" line="$5" mode="${6:-}"
+  [[ -f "/etc/apt/sources.list.d/${name}.list" && -s "$ring" ]] && return 0
+  run /usr/local/lib/obuntu/verify-gpg-key.sh "$url" "$ring" "$fpr" ${mode:+"$mode"} || return 1
+  if [[ "$DRY" == 1 ]]; then say "[dry-run] write /etc/apt/sources.list.d/${name}.list: $line"
+  else printf '%s\n' "$line" > "/etc/apt/sources.list.d/${name}.list"; fi
+  APT_UPDATED=0
+}
+
+install_browser() {
+  case "$1" in
+    none) return 0 ;;
+    zen)
+      [[ -f /opt/zen/.obuntu-version && -x /opt/zen/zen ]] && return 0
+      run /usr/local/bin/obuntu-zen install
+      ;;
+    firefox)
+      # Mozilla's own signed APT repo: Ubuntu's "firefox" deb only installs the snap.
+      pkg_installed firefox && [[ -f /etc/apt/sources.list.d/mozilla.list ]] && return 0
+      add_apt_repo mozilla https://packages.mozilla.org/apt/repo-signing-key.gpg \
+        /usr/share/keyrings/packages.mozilla.org.gpg 35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3 \
+        'deb [signed-by=/usr/share/keyrings/packages.mozilla.org.gpg] https://packages.mozilla.org/apt mozilla main' \
+        --dearmor || return 1
+      if [[ "$DRY" == 1 ]]; then say "[dry-run] pin packages.mozilla.org (priority 1000) in /etc/apt/preferences.d/mozilla"
+      else printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' > /etc/apt/preferences.d/mozilla; fi
+      apt_install firefox
+      ;;
+    chromium)
+      # Ubuntu only ships Chromium as a snap; Flathub has the upstream build.
+      if command -v flatpak >/dev/null 2>&1 && flatpak info --system org.chromium.Chromium >/dev/null 2>&1; then return 0; fi
+      apt_install flatpak || return 1
+      run flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || return 1
+      run flatpak install --system -y --noninteractive flathub org.chromium.Chromium
+      ;;
+    brave)
+      pkg_installed brave-browser && return 0
+      add_apt_repo brave-browser-release \
+        https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg \
+        /usr/share/keyrings/brave-browser-archive-keyring.gpg DBF1A116C220B8C7164F98230686B78420038257 \
+        'deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main' \
+        || return 1
+      apt_install brave-browser
+      ;;
+    chrome)
+      pkg_installed google-chrome-stable && return 0
+      [[ "$(dpkg --print-architecture 2>/dev/null)" == amd64 ]] || { echo "Google Chrome has no Linux build for this processor." >&2; return 1; }
+      add_apt_repo google-chrome https://dl.google.com/linux/linux_signing_key.pub \
+        /usr/share/keyrings/google-chrome.gpg EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796 \
+        'deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main' \
+        --dearmor || return 1
+      apt_install google-chrome-stable
+      ;;
+  esac
+}
+
+install_system() {
+  if [[ $EUID -ne 0 && "$DRY" != 1 ]]; then echo "install-system needs root." >&2; return 1; fi
+  load_choices || say "No choices saved in ${CHOICES}: using Bare + Zen."
+  say "Obuntu apps: set=${C_SET} browser=${C_BROWSER} add-ons=${C_ADDONS:-none}"
+  local ok=0
+  # Ghostty is the terminal in every set (foot stays as a hidden helper for Obuntu's tools).
+  apt_install ghostty || ok=1
+  if [[ "$C_SET" == standard ]]; then
+    say "Installing the everyday viewers (video, images, PDF, archives)..."
+    # shellcheck disable=SC2046
+    apt_install $(group_packages standard) || ok=1
+  fi
+  local g
+  for g in dev office media; do
+    has_addon "$g" || continue
+    say "Installing add-on: ${g}..."
+    # shellcheck disable=SC2046
+    apt_install $(group_packages "$g") || ok=1
+  done
+  if has_addon gaming; then
+    if [[ "$(profile)" == enterprise ]]; then
+      say "Gaming skipped: the Enterprise profile blocks games (change it in Setup > Defaults > Profile)."
+    else
+      say "Installing add-on: gaming (Steam)..."
+      run dpkg --add-architecture i386 || true
+      APT_UPDATED=0
+      apt_install steam || ok=1
+    fi
+  fi
+  if [[ "$C_BROWSER" != none ]]; then
+    say "Installing the browser: ${C_BROWSER}..."
+    install_browser "$C_BROWSER" || { ok=1; echo "Couldn't install ${C_BROWSER} now; it's retried once you're online." >&2; }
+  fi
+  if [[ "$DRY" != 1 ]]; then
+    if (( ok )); then mkdir -p "$(dirname "$INCOMPLETE")" && touch "$INCOMPLETE"; else rm -f "$INCOMPLETE"; fi
+  fi
+  return $ok
+}
+
+# ---------------------------------------------------------------- per-user steps
+user_state() { printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/obuntu"; }
+desktop_exists() {
+  local d dirs=()
+  IFS=: read -r -a dirs <<<"${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+  for d in "${XDG_DATA_HOME:-$HOME/.local/share}" "${dirs[@]}" \
+           /var/lib/flatpak/exports/share "$HOME/.local/share/flatpak/exports/share"; do
+    [[ -f "$d/applications/$1" ]] && return 0
+  done
+  return 1
+}
+saved_default() {   # value saved by obuntu-default-apps for a kind
+  python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2],""))' \
+    "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/defaults.json" "$1" 2>/dev/null || true
+}
+set_default() {   # set_default kind id
+  if [[ "$DRY" == 1 ]]; then say "[dry-run] obuntu-default-apps set $1 $2"; return 0; fi
+  obuntu-default-apps set "$1" "$2" >/dev/null 2>&1
+}
+
+# Applies once per choice: a later change in obuntu-default-apps sticks.
+user_steps() {
+  local want_ai=0
+  [[ "${1:-}" == --ai ]] && want_ai=1
+  # Machines installed before app choices existed have no choices file: never touch their
+  # users' default browser / terminal.
+  load_choices || return 0
+  local st key; st="$(user_state)"
+  [[ "$DRY" == 1 ]] || mkdir -p "$st"
+  key="${C_BROWSER}"
+  # Terminal: Ghostty, unless the user already picked another one.
+  if [[ ! -f "$st/apps-terminal-done" ]] && desktop_exists "$GHOSTTY_DESKTOP"; then
+    [[ -z "$(saved_default terminal)" ]] && set_default terminal "$GHOSTTY_DESKTOP"
+    [[ "$DRY" == 1 ]] || touch "$st/apps-terminal-done"
+  fi
+  # Browser: retried every login until it's installed (offline installs fetch it later).
+  local did
+  if did="$(browser_desktop "$C_BROWSER")" && [[ "$(cat "$st/apps-browser-done" 2>/dev/null)" != "$key" ]]; then
+    if desktop_exists "$did"; then
+      set_default browser "$did"
+      if [[ "$DRY" != 1 ]]; then
+        printf '%s\n' "$key" > "$st/apps-browser-done"
+        # init-user.sh would otherwise make Zen the default the first time it sees it
+        mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu" && touch "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/.zen-default-set"
+      fi
+    fi
+  fi
+  if (( want_ai )) && has_addon ai && [[ ! -f "$st/apps-ai-done" ]]; then
+    [[ "$DRY" == 1 ]] || touch "$st/apps-ai-done"
+    if [[ "$DRY" == 1 ]]; then say "[dry-run] obuntu-ai-setup (AI tools: pick and sign in)"
+    else setsid -f env -u OBUNTU_IN_PANEL obuntu-ai-setup >/dev/null 2>&1 < /dev/null || true; fi
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------- GUI
+form_spec() {   # the "Set up your Obuntu" form, pre-filled with the saved choices
+  python3 - "$C_SET" "$C_BROWSER" "$C_ADDONS" "$(profile)" "$1" <<'PY'
+import json, sys
+cur_set, cur_browser, addons, profile, first = sys.argv[1:6]
+addons = set(filter(None, addons.split(",")))
+fields = [
+    {"id": "set", "type": "choice", "label": "Start with", "value": cur_set, "options": [
+        {"value": "bare", "label": "Bare", "hint": "Desktop, Files, Ghostty, settings"},
+        {"value": "standard", "label": "Standard", "hint": "Bare + video, image, PDF, archives"}]},
+    {"id": "set_info", "type": "info",
+     "value": "Bare: Hyprland, the Obuntu shell, Thunar, the Ghostty terminal, settings, Wi-Fi, sound, Bluetooth "
+              "and security updates. No extra apps.\nStandard adds mpv (video), imv (images), Zathura (PDF) and an archive manager."},
+    {"id": "browser", "type": "choice", "label": "Default web browser", "value": cur_browser, "options": [
+        {"value": "zen", "label": "Zen", "hint": "Firefox-based, privacy-first (Obuntu's pick)"},
+        {"value": "firefox", "label": "Firefox", "hint": "From Mozilla's own APT repository"},
+        {"value": "chromium", "label": "Chromium", "hint": "Open-source Chrome, from Flathub"},
+        {"value": "brave", "label": "Brave", "hint": "Chromium-based, blocks ads and trackers"},
+        {"value": "chrome", "label": "Google Chrome", "hint": "Google's official build (Intel/AMD only)"},
+        {"value": "none", "label": "None", "hint": "I'll install one myself"}]},
+    {"id": "addons_info", "type": "info", "label": "Add-ons", "value": "Optional extras. Leave them off for a lean system; you can add them later."},
+    {"id": "ai", "type": "toggle", "label": "AI tools", "value": "ai" in addons,
+     "help": "Pick and sign in to an AI coding assistant (Claude Code, Codex, Gemini...)"},
+    {"id": "office", "type": "toggle", "label": "Office", "value": "office" in addons,
+     "help": "LibreOffice Writer, Calc and Impress"},
+    {"id": "dev", "type": "toggle", "label": "Developer tools", "value": "dev" in addons,
+     "help": "Neovim, GitHub CLI, C/C++ compilers, Podman containers"},
+    {"id": "media", "type": "toggle", "label": "Media & creative", "value": "media" in addons,
+     "help": "GIMP, Inkscape, Audacity, OBS Studio"},
+]
+if profile == "enterprise":
+    fields.append({"id": "gaming_info", "type": "info", "label": "Gaming",
+                   "value": "Not available in the Enterprise profile (Setup > Defaults > Profile)."})
+else:
+    fields.append({"id": "gaming", "type": "toggle", "label": "Gaming", "value": "gaming" in addons, "help": "Steam"})
+text = ("Choose what to install. Nothing extra is installed unless you pick it."
+        if first == "1" else "Change what's installed. Apps you turn off here stay installed (remove them from the Remove menu).")
+print(json.dumps({"title": "Set up your Obuntu", "icon": "󰏗", "text": text,
+                  "ok": "Install" if first == "1" else "Apply", "cancel": "Not now" if first == "1" else "Cancel",
+                  "fields": fields}))
+PY
+}
+
+# Shows the form; on OK saves + installs (root, via pkexec) with panel progress, then the
+# per-user steps. Returns 2 if the shell isn't running, 1 on cancel.
+gui_apply() {
+  local first="${1:-0}" spec out rc
+  load_choices || true
+  spec="$(form_spec "$first")"
+  local tries=0
+  while :; do
+    out="$(obuntu-form "$spec")"; rc=$?
+    # Right after login the shell may still be starting: wait up to ~10 s for it.
+    [[ $rc -eq 2 && "$first" == 1 && $tries -lt 10 ]] || break
+    tries=$((tries + 1)); sleep 1
+  done
+  [[ $rc -eq 0 ]] || return $rc
+  local set browser addons
+  read -r set browser addons < <(python3 -c '
+import json, sys
+v = json.loads(sys.argv[1]).get("values", {})
+add = ",".join(a for a in ("ai", "office", "dev", "media", "gaming") if v.get(a) is True)
+print(v.get("set") or "bare", v.get("browser") or "zen", add or "-")' "$out")
+  [[ "$addons" == "-" ]] && addons=""
+  in_list "$set" "$SETS" && in_list "$browser" "$BROWSERS" || return 1
+  addons="$(clean_addons "$addons")"
+  local dry=""; [[ "$DRY" == 1 ]] && dry=" --dry-run"
+  # On first login the AI setup waits until the welcome window is closed (obuntu-first-boot
+  # runs "user-steps --ai" then), so two forms never fight for the screen.
+  local ai=" --ai"; [[ "$first" == 1 ]] && ai=""
+  local cmd="pkexec ${SELF} system --set ${set} --browser ${browser} --addons '${addons}' --asked welcome${dry}; ${SELF} user-steps${ai}${dry}"
+  if [[ "$DRY" == 1 ]]; then say "[dry-run] obuntu-task 'Setting up your apps' \"$cmd\""; return 0; fi
+  obuntu-task "Setting up your apps" "$cmd"
+}
+
+first_login() {
+  local st; st="$(user_state)"
+  [[ -f "$st/apps-setup-asked" && "${1:-}" != --force ]] && { user_steps; return 0; }
+  [[ "$DRY" == 1 ]] || { mkdir -p "$st"; touch "$st/apps-setup-asked"; }
+  load_choices || true
+  case "$C_ASKED" in
+    installer|welcome)
+      user_steps   # chosen in the installer: just apply the per-user bits
+      ;;
+    *)
+      gui_apply 1; local rc=$?
+      if [[ $rc -eq 2 ]]; then   # no shell: ask again next login
+        [[ "$DRY" == 1 ]] || rm -f "$st/apps-setup-asked"
+      fi
+      [[ $rc -eq 0 ]] || user_steps
+      ;;
+  esac
+  return 0
+}
+
+# ---------------------------------------------------------------- main
+args=()
+for a in "$@"; do
+  if [[ "$a" == --dry-run ]]; then DRY=1; else args+=("$a"); fi
+done
+set -- "${args[@]+"${args[@]}"}"
+cmd="${1:-menu}"; shift || true
+
+case "$cmd" in
+  -h|--help|help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' ;;
+  menu|"")
+    gui_apply 0; rc=$?
+    if [[ $rc -eq 2 ]]; then
+      echo "The Obuntu shell isn't running. Use: sudo obuntu-apps-setup system --set bare|standard --browser <b> --addons a,b" >&2
+    fi
+    exit $(( rc == 1 ? 0 : rc ))
+    ;;
+  first-login) first_login "$@" ;;
+  show)
+    load_choices || echo "(no choices saved; defaults shown)"
+    printf 'set=%s\nbrowser=%s\naddons=%s\nasked=%s\n' "$C_SET" "$C_BROWSER" "${C_ADDONS:-none}" "${C_ASKED:-never}"
+    ;;
+  packages)
+    for g in "$@"; do group_packages "$g" || { echo "Unknown group: $g" >&2; exit 2; }; done | tr ' ' '\n' | grep -v '^$'
+    ;;
+  system)
+    load_choices || true
+    s="$C_SET" b="$C_BROWSER" ad="$C_ADDONS" asked="${C_ASKED:-welcome}" given=0
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --set) s="${2:-}"; given=1; shift 2 ;;
+        --browser) b="${2:-}"; given=1; shift 2 ;;
+        --addons) ad="${2:-}"; given=1; shift 2 ;;
+        --asked) asked="${2:-}"; shift 2 ;;
+        *) echo "Unknown option: $1" >&2; exit 2 ;;
+      esac
+    done
+    if [[ $EUID -ne 0 && "$DRY" != 1 ]]; then echo "Run as root (sudo/pkexec)." >&2; exit 1; fi
+    if (( given )); then save_choices "$s" "$b" "$ad" "${asked//[^a-z]/}" || exit $?; fi
+    if [[ "$DRY" == 1 && $given -eq 1 ]]; then
+      # dry-run never wrote the file: show the plan for the given choices
+      tmp="$(mktemp)"
+      printf 'SET=%s\nBROWSER=%s\nADDONS=%s\n' "$s" "$b" "$ad" > "$tmp"
+      CHOICES="$tmp"; install_system; rc=$?; rm -f "$tmp"; exit $rc
+    fi
+    install_system
+    ;;
+  install-system) install_system ;;
+  user-steps) user_steps "$@" ;;
+  *) echo "Unknown command: $cmd (see obuntu-apps-setup --help)" >&2; exit 2 ;;
+esac

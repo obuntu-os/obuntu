@@ -58,7 +58,7 @@ gui_welcome() {
   keys="Super + Space      Go... command menu  (?=AI  !cmd  =calc  /files)
 Super + A          Local AI bar (personal details redacted)
 Super + X          AI scratchpad workspace
-Super + Return     Terminal
+Super + Return     Terminal (Ghostty)
 Alt + Space        Voice dictation (en-GB)
 Super + Ctrl + S   Security, Qualys & Cyber Essentials Plus
 Super + K          All keyboard shortcuts"
@@ -70,6 +70,7 @@ if status.strip():
     fields.append({"id": "status", "type": "info", "label": "This computer", "mono": True, "value": status.strip()})
 fields.append({"id": "next", "type": "choice", "label": "Optional one-click setup (you can do these later from the menu)", "value": "none", "options": [
     {"value": "none", "label": "Nothing for now", "hint": "Just start working"},
+    {"value": "apps", "label": "Apps & browser", "hint": "Change Bare/Standard, browser and add-ons"},
     {"value": "tailscale", "label": "Tailscale", "hint": "Private mesh VPN between your devices"},
     {"value": "qualys", "label": "Qualys agent", "hint": "Set up the Qualys Cloud Agent"},
     {"value": "dictate", "label": "Voice dictation", "hint": "Install OpenWhisper (offline)"},
@@ -87,6 +88,7 @@ print(json.dumps({"title": "Welcome to Obuntu", "icon": "󰣭", "text": "Ubuntu 
   [[ $rc -eq 2 ]] && return 2
   [[ $rc -eq 0 ]] || return 0
   case "$choice" in
+    apps)      obuntu-apps-setup ;;
     tailscale) obuntu-task "Installing Tailscale" "obuntu-tailscale install" ;;
     qualys)    obuntu-setup qualys ;;
     dictate)   obuntu-task "Installing voice dictation" "obuntu-dictate install" ;;
@@ -99,8 +101,13 @@ print(json.dumps({"title": "Welcome to Obuntu", "icon": "󰣭", "text": "Ubuntu 
 
 if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; then
   set +e
+  # "Set up your Obuntu": pick Bare/Standard, the browser and add-ons, unless the
+  # installer already asked (then it just sets the default browser + Ghostty).
+  command -v obuntu-apps-setup >/dev/null 2>&1 && obuntu-apps-setup first-login
   gui_welcome
   rc=$?
+  # The AI tools setup (if chosen) only after the welcome window has closed.
+  command -v obuntu-apps-setup >/dev/null 2>&1 && obuntu-apps-setup user-steps --ai
   set -e
   [[ $rc -eq 2 ]] || exit 0
 fi

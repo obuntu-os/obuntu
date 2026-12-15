@@ -62,6 +62,8 @@ case "$target" in
     ;;
   terminal)
     launch_default terminal
+    # Ghostty is Obuntu's terminal; foot is only a hidden helper/fallback
+    command -v ghostty >/dev/null 2>&1 && exec ghostty
     footclient 2>/dev/null || exec foot
     ;;
   files)

@@ -108,6 +108,9 @@ if [[ -f "${HOME}/.bashrc" ]] && ! grep -q "obuntu/shell/bashrc.sh" "${HOME}/.ba
   printf '\n# Obuntu shell environment\n[ -f /usr/share/obuntu/shell/bashrc.sh ] && source /usr/share/obuntu/shell/bashrc.sh\n' >> "${HOME}/.bashrc"
 fi
 
+# Default browser + Ghostty terminal from the install-time choices (retried each login
+# until an offline install has fetched the browser; a later personal choice sticks)
+command -v obuntu-apps-setup >/dev/null 2>&1 && { obuntu-apps-setup user-steps >/dev/null 2>&1 || true; }
 command -v obuntu-migrate >/dev/null 2>&1 && { obuntu-migrate || true; }  # one-time per-user upgrade steps
 
 echo "1.0.0" > "${OBUNTU_USER_STATE}/initialized-version"

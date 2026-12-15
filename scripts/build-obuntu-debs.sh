@@ -266,9 +266,10 @@ exit 0
             "wtype, grim, slurp, jq"
         ),
         # Window title bars (obuntu-titlebars); optional, the desktop works without it
-        # Optional extras: webcam overlay (mpv), desktop audio in mic recordings (pactl),
-        # external-monitor brightness (ddcutil), rootless Podman test databases (uidmap)
-        "recommends": "hyprland-plugin-hyprbars, python3-pil, mpv, pulseaudio-utils, ddcutil, uidmap",
+        # Kept lean ("Bare"): title bars, QR decode, pactl (mic+desktop audio, OpenWhispr) and Ghostty.
+        "recommends": "hyprland-plugin-hyprbars, python3-pil, pulseaudio-utils, ghostty",
+        # Used when present: webcam overlay (mpv), monitor brightness (ddcutil), rootless Podman (uidmap)
+        "suggests": "mpv, ddcutil, uidmap",
         "description": "Obuntu Hyprland + Quickshell desktop shell, 25 themes, cursors & Plymouth splash\n"
                        " Zero-GNOME, zero-XFCE Wayland desktop layer for genuine Ubuntu 26.04 LTS.",
         "postinst": """#!/bin/sh
@@ -412,6 +413,7 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
             f"Homepage: https://github.com/obuntu-os/obuntu\n"
             f"Depends: {meta['depends']}\n"
             + (f"Recommends: {meta['recommends']}\n" if meta.get("recommends") else "")
+            + (f"Suggests: {meta['suggests']}\n" if meta.get("suggests") else "")
             + f"Description: {meta['description']}\n"
         )
         (debian_dir / "control").write_text(control, encoding="utf-8")

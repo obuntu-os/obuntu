@@ -33,7 +33,7 @@ run_installer() {
 echo "--- Guided install (encrypted, whole disk) ---"
 cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
 # welcome, keyboard (search + pick), time zone (search + pick), name, username,
-# hostname, password x2, disk, encryption, review, ERASE
+# hostname, password x2, disk, encryption, apps (set, browser, add-ons), review, ERASE
 cat >"${WORK}/answers" <<'EOF'
 1
 
@@ -47,11 +47,16 @@ secret123
 secret123
 1
 1
+2
+2
+1,3
 1
 ERASE
 EOF
 run_installer "${WORK}/answers"
 
+grep -q 'Standard, browser: Firefox, add-ons: AI tools, developer tools' "${WORK}/out.txt" \
+  && pass "review shows the app choices" || fail "app choices missing from review"
 grep -q '\[dry-run\] wipefs -af /dev/fakedisk0' "${WORK}/out.txt" \
   && pass "wipes the whole chosen disk" || { cat "${WORK}/out.txt"; fail "no whole-disk wipe"; }
 
@@ -79,6 +84,11 @@ assert "wifis" not in cfg["network"]
 # Everything else (apt fallback, late-commands, early-commands) is kept.
 assert cfg["apt"]["fallback"] == "continue-anyway"
 assert any("install-obuntu-overlay.sh" in c for c in cfg["late-commands"])
+# App choices reach the installed system before the provisioner runs.
+first = cfg["late-commands"][0]
+assert "/target/etc/obuntu/setup-choices" in first, first
+assert "SET=standard" in first and "BROWSER=firefox" in first and "ADDONS=ai,dev" in first, first
+assert sum("setup-choices" in c for c in cfg["late-commands"]) == 1
 assert any("launch.sh" in c for c in cfg["early-commands"])
 print("  [PASS] autoinstall rewritten for an unattended LVM + LUKS install")
 PY
@@ -104,6 +114,9 @@ password1
 1
 2
 1
+1
+
+1
 ERASE
 EOF
 run_installer "${WORK}/answers"
@@ -115,6 +128,8 @@ assert cfg["timezone"] == "geoip", cfg.get("timezone")
 assert cfg["identity"]["username"] == "sam"
 assert cfg["identity"]["hostname"] == "obuntu"
 assert "password" not in cfg["storage"]["layout"], "unexpected LUKS password"
+assert "SET=bare" in cfg["late-commands"][0] and "BROWSER=zen" in cfg["late-commands"][0], cfg["late-commands"][0]
+assert "ADDONS=\\n" in cfg["late-commands"][0], cfg["late-commands"][0]
 print("  [PASS] unencrypted install, validation re-prompts work")
 PY
 
@@ -138,6 +153,9 @@ secret123
 secret123
 1
 2
+1
+1
+
 1
 ERASE
 EOF
@@ -171,6 +189,9 @@ secret123
 secret123
 1
 2
+1
+1
+
 1
 ERASE
 EOF
@@ -208,6 +229,9 @@ hunter22
 1
 1
 1
+1
+
+1
 erase
 x
 EOF
@@ -217,5 +241,29 @@ OBUNTU_AUTOINSTALL="${WORK}/autoinstall.yaml" OBUNTU_INSTALLER_INPUT="${WORK}/an
 grep -q 'wipefs' "${WORK}/out.txt" && fail "wiped without ERASE" || pass "no wipe without typing ERASE"
 cmp -s "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml" \
   && pass "autoinstall untouched without ERASE" || fail "autoinstall changed without ERASE"
+
+echo "--- App sets: install lists and obuntu-apps-setup (dry-run) ---"
+APPS="${ROOT_DIR}/overlay/usr/local/bin/obuntu-apps-setup"
+PROV="${ROOT_DIR}/scripts/install-obuntu-overlay.sh"
+diff <(bash "${PROV}" --print-packages amd64 intel extras | sort) <(bash "${APPS}" packages standard dev | sort) >/dev/null \
+  && pass "offline-pool extras == Standard + Developer groups" || fail "install-obuntu-overlay.sh extras out of sync with obuntu-apps-setup"
+core="$(bash "${PROV}" --print-packages amd64 intel core)"
+for p in ghostty foot thunar; do grep -qx "$p" <<<"${core}" || fail "Bare is missing ${p}"; done
+for p in mpv imv zathura xarchiver libreoffice-writer gimp neovim brave-browser; do
+  grep -qx "$p" <<<"${core}" && fail "Bare installs ${p}"
+done
+pass "Bare = desktop + Thunar + Ghostty, no extra apps"
+export OBUNTU_SETUP_CHOICES="${WORK}/setup-choices" OBUNTU_PENDING_FILE="${WORK}/pending" OBUNTU_APPS_INCOMPLETE="${WORK}/incomplete"
+printf 'SET=standard\nBROWSER=firefox\nADDONS=office,bogus,dev\nASKED=installer\nX=$(touch %s/pwned)\n' "${WORK}" > "${OBUNTU_SETUP_CHOICES}"
+out="$(bash "${APPS}" show)"
+grep -qx 'addons=office,dev' <<<"${out}" && grep -qx 'browser=firefox' <<<"${out}" \
+  && pass "choices file parsed, unknown add-ons dropped" || fail "choices parse: ${out}"
+[[ ! -e "${WORK}/pwned" ]] && pass "choices file is never executed" || fail "choices file was executed"
+out="$(bash "${APPS}" install-system --dry-run 2>&1)"
+grep -q 'packages.mozilla.org' <<<"${out}" && pass "Firefox comes from Mozilla's APT repo" || fail "no Mozilla repo: ${out}"
+grep -q 'everyday viewers' <<<"${out}" && grep -q 'add-on: office' <<<"${out}" \
+  && pass "install-system plans Standard + add-ons" || fail "install-system plan: ${out}"
+[[ ! -e "${WORK}/incomplete" ]] && pass "dry-run changes nothing" || fail "dry-run wrote state"
+bash "${APPS}" system --set mega --browser zen --dry-run >/dev/null 2>&1 && fail "accepted an unknown set" || pass "rejects unknown sets"
 
 echo "=== GUIDED INSTALLER TESTS PASSED ==="

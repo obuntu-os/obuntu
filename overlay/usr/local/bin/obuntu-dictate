@@ -10,6 +10,21 @@ source /usr/local/lib/obuntu/common.sh
 # Dictation engine: OpenWhispr (the desktop app) when installed, unless the user
 # picked the built-in faster-whisper engine.
 OPENWHISPR=/opt/OpenWhispr/open-whispr
+# OpenWhispr keeps its first-run state in Chromium localStorage; until the
+# onboarding is finished it has no model and dictation silently does nothing.
+openwhispr_set_up() {
+  local d="${XDG_CONFIG_HOME:-$HOME/.config}/open-whispr/Local Storage/leveldb"
+  [[ -d "$d" ]] && grep -aqE 'onboardingCompleted.{0,4}true' "$d"/*.log "$d"/*.ldb 2>/dev/null
+}
+start_openwhispr() {
+  # Hidden in the tray once set up; as a window while setup is unfinished
+  if openwhispr_set_up; then
+    setsid -f "$OPENWHISPR" --hidden >/dev/null 2>&1 < /dev/null
+  else
+    setsid -f "$OPENWHISPR" >/dev/null 2>&1 < /dev/null
+  fi
+}
+
 dictation_backend() {
   local bf="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dictation-backend" b=""
   [[ -f "$bf" ]] && read -r b < "$bf"
@@ -336,13 +351,20 @@ case "${1:-toggle}" in
   autostart)
     # Login: keep OpenWhispr running in the tray when it's the chosen engine
     if [[ "$(dictation_backend)" == openwhispr ]] && ! pgrep -f '/opt/OpenWhispr/open-whispr' >/dev/null; then
-      setsid -f "$OPENWHISPR" --hidden >/dev/null 2>&1 < /dev/null
+      start_openwhispr
     fi
     ;;
   toggle)
     if [[ "$(dictation_backend)" == openwhispr ]]; then
+      if ! openwhispr_set_up; then
+        # Hidden + not set up = Alt+Space does nothing. Show its setup instead.
+        pgrep -f '/opt/OpenWhispr/open-whispr' >/dev/null && "$OPENWHISPR" >/dev/null 2>&1 < /dev/null &
+        pgrep -f '/opt/OpenWhispr/open-whispr' >/dev/null || start_openwhispr
+        notify-send -a "Dictation" "Finish OpenWhispr setup" "Pick a speech model and allow the microphone in the OpenWhispr window, then press Alt+Space again." 2>/dev/null || true
+        exit 0
+      fi
       if ! pgrep -f '/opt/OpenWhispr/open-whispr' >/dev/null; then
-        setsid -f "$OPENWHISPR" --hidden >/dev/null 2>&1 < /dev/null; sleep 3
+        start_openwhispr; sleep 3
       fi
       exec "$OPENWHISPR" --toggle-dictation
     fi

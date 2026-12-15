@@ -157,7 +157,7 @@
     {
       "id": "zen-browser",
       "name": "Zen as the default browser",
-      "description": "Zen Browser is installed from its official release (checksum-verified) in /opt/zen, opens links and the Browser dock button, and is updated by obuntu-update. Brave stays installed to run web apps such as Teams.",
+      "description": "Zen Browser is installed from its official release (checksum-verified) in /opt/zen, opens links and the Browser dock button, and is updated by obuntu-update. Zen is the default unless you pick another browser while installing; web apps use a Chromium-based browser if one is installed.",
       "area": "Apps",
       "status": "tested",
       "tested_on": "2026-12-15",
@@ -198,7 +198,7 @@
     {
       "id": "everyday-apps",
       "name": "Snaps, Flatpak and printing",
-      "description": "snapd, Brave, Foot and Ghostty come installed; Flatpak, CUPS (printing) and ModemManager are not preinstalled; add them with apt if you need them.",
+      "description": "snapd and Ghostty come installed (foot is kept as a hidden helper); Brave only if you choose it; Flatpak, CUPS (printing) and ModemManager are not preinstalled; add them with apt if you need them.",
       "area": "Apps",
       "status": "experimental"
     },
@@ -375,14 +375,14 @@
     {
       "id": "guided-install",
       "name": "Guided ISO installer",
-      "description": "Full-screen install: keyboard, time zone, Wi-Fi, account, drive and encryption. Changed on 2026-12-15.",
+      "description": "Full-screen install: keyboard, time zone, Wi-Fi, account, drive and encryption, and which apps (Bare/Standard, browser, add-ons). Changed on 2026-12-15.",
       "area": "Install",
       "status": "experimental"
     },
     {
       "id": "offline-install",
       "name": "Offline install",
-      "description": "Installing from the ISO with no network: the ISO carries a signed pool of the packages it needs. Anything that needs the internet (Zen, Brave, extra GPU drivers) is queued and finishes automatically once you are online.",
+      "description": "Installing from the ISO with no network: the ISO carries a signed pool of the packages it needs. Anything that needs the internet (the chosen browser, extra apps, GPU drivers) is queued and finishes automatically once you are online.",
       "area": "Install",
       "status": "experimental"
     },
@@ -723,6 +723,48 @@
       "name": "AI Hub model picker",
       "description": "Who does what: each job lists only models that will actually work, with a Recommended pick, a Test button, and plain-language errors with a one-click fix (sign in, allow cloud, download, install).",
       "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "install-app-choices",
+      "name": "Choose apps while installing",
+      "description": "The guided installer asks Bare or Standard, the default browser (Zen, Firefox, Chromium, Brave, Chrome or none) and optional add-ons (AI tools, Office, Developer tools, Media & creative). Only what you pick is installed.",
+      "area": "Install",
+      "status": "experimental"
+    },
+    {
+      "id": "lean-bare-install",
+      "name": "Lean Bare install",
+      "description": "A default install is just Hyprland, the Obuntu shell, Thunar, the Ghostty terminal, settings, network/audio/Bluetooth and security updates. Viewers, dev tools and other apps are only installed when chosen.",
+      "area": "Install",
+      "status": "experimental"
+    },
+    {
+      "id": "apps-setup-form",
+      "name": "Set up your Obuntu (apps & browser)",
+      "description": "A first-login form (and Setup › Defaults › Apps & Browser later) to pick Bare/Standard, the default browser and add-ons, installed with progress in the top bar.",
+      "area": "Apps",
+      "status": "experimental"
+    },
+    {
+      "id": "default-browser-choice",
+      "name": "Pick your default browser",
+      "description": "Installs the browser you choose from its official source (Zen release, Mozilla APT, Flathub Chromium, Brave/Google APT) and makes it the default.",
+      "area": "Apps",
+      "status": "experimental"
+    },
+    {
+      "id": "ghostty-default-terminal",
+      "name": "Ghostty as the terminal",
+      "description": "Ghostty is the terminal in the app launcher and on Super+Return; foot stays as a hidden helper for Obuntu's drop-down and sign-in windows.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "up-to-date-install",
+      "name": "Installs finish fully up to date",
+      "description": "When online, the installer installs every available update (not just security fixes) and upgrades every package before first boot; offline installs upgrade everything on the first boot with internet.",
+      "area": "Install",
       "status": "experimental"
     }
   ]

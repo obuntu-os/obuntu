@@ -8,11 +8,17 @@
 set -euo pipefail
 
 # Packages the provisioner installs, in two tiers:
-#  - core:   everything needed to boot into a working Obuntu desktop (drivers, network, audio,
-#            Hyprland, greeter, Quickshell, obuntu-*, security baseline).
-#  - extras: big developer/media tools.
-# scripts/build-offline-pool.sh bundles both on the ISO (via --print-packages), so the install
-# works with no internet. Anything that still can't be installed is queued and installed
+#  - core:   the "Bare" set: everything needed to boot into a working Obuntu desktop (drivers,
+#            network, audio, Hyprland, greeter, Quickshell, obuntu-*, Thunar, Ghostty, security
+#            baseline) plus what Obuntu's own tools call (wf-recorder, tesseract, foot...).
+#            This is all that's installed unless more is chosen.
+#  - extras: NOT installed by default. The "Standard" set and the Developer add-on, bundled on
+#            the ISO so they install offline when chosen. Must equal
+#            "obuntu-apps-setup packages standard dev" (tests/test-installer.sh checks it).
+# What else gets installed (Standard, add-ons, the browser) comes from /etc/obuntu/setup-choices,
+# written by the guided installer, and is installed by obuntu-apps-setup install-system.
+# scripts/build-offline-pool.sh bundles core + extras on the ISO (via --print-packages), so the
+# install works with no internet. Anything that still can't be installed is queued and installed
 # automatically on the first boot that has internet; the install itself never halts.
 obuntu_package_list() {
   local arch="${1:-$(dpkg --print-architecture 2>/dev/null || uname -m)}" cpu_vendor="${2:-}" tier="${3:-all}"
@@ -35,11 +41,14 @@ obuntu_package_list() {
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
     greetd tuigreet wlsunset hyprland-plugin-hyprbars
     quickshell qt6-wayland waypilot-core obuntu-workstation waybar mako-notifier fuzzel
-    foot
+    # Ghostty is the terminal people use; foot stays as a hidden helper (drop-down terminal,
+    # sign-in windows, obuntu-task fallback). Its menu entries are hidden by
+    # /usr/local/share/applications/foot*.desktop.
+    ghostty foot
     bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
     grim slurp wl-clipboard cliphist wtype wlrctl python3-pyzbar qrencode zenity
     at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w
-    thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv librsvg2-bin librsvg2-common
+    thunar tumbler gvfs-backends gvfs-fuse sshfs librsvg2-bin librsvg2-common
     locales fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
     ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality
     btrfs-progs snapper
@@ -50,10 +59,14 @@ obuntu_package_list() {
     gnome-keyring libpam-gnome-keyring bubblewrap libfuse2t64 squashfs-tools
     git python3 python3-yaml python3-venv curl ca-certificates gnupg
     desktop-file-utils plymouth plymouth-theme-spinner
+    # Used by Obuntu's own tools (screen recording, OCR / AI screen reading) and firmware updates
+    wf-recorder tesseract-ocr tesseract-ocr-eng fwupd
   )
   extras+=(
-    ghostty neovim gh build-essential podman podman-compose
-    ffmpeg mpv wf-recorder zathura tesseract-ocr tesseract-ocr-eng fwupd
+    # Standard set
+    mpv imv zathura zathura-pdf-poppler xarchiver thunar-archive-plugin ffmpeg
+    # Developer tools add-on
+    neovim gh build-essential podman podman-compose
   )
   case "${tier}" in
     core) printf '%s\n' "${core[@]}" ;;
@@ -103,7 +116,7 @@ ONLINE=1
 if ! obuntu_online; then
   ONLINE=0
   echo "[obuntu] No internet connection detected: installing from the packages bundled on the install media."
-  echo "[obuntu] Anything that needs the internet (Zen, Brave, extra GPU drivers) is queued and finishes automatically once you're online."
+  echo "[obuntu] Anything that needs the internet (the browser, extra apps, GPU drivers) is queued and finishes automatically once you're online."
 fi
 
 export DEBIAN_FRONTEND=noninteractive
@@ -243,7 +256,7 @@ if grep -qi GenuineIntel /proc/cpuinfo 2>/dev/null; then
 elif grep -qi AuthenticAMD /proc/cpuinfo 2>/dev/null; then
   CPU_VENDOR=amd
 fi
-mapfile -t PKGS < <(obuntu_package_list "$(dpkg --print-architecture)" "${CPU_VENDOR}")
+mapfile -t PKGS < <(obuntu_package_list "$(dpkg --print-architecture)" "${CPU_VENDOR}" core)
 
 PENDING_FILE=/var/lib/obuntu/pending-packages
 : > "${PENDING_FILE}"
@@ -262,22 +275,22 @@ if ! apt-get install -y --no-install-recommends "${PKGS[@]}"; then
   fi
 fi
 
-# Install Brave Browser (official pinned-GPG signed APT repo — amd64+arm64 .deb, native Wayland + WebApps)
-if [[ "${ONLINE}" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1; then
-  if /usr/local/lib/obuntu/verify-gpg-key.sh \
-       "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" \
-       "/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
-       "DBF1A116C220B8C7164F98230686B78420038257" 2>/dev/null; then
-    echo 'deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main' \
-      > /etc/apt/sources.list.d/brave-browser-release.list
-    try_step "brave-browser install" bash -c 'apt-get update -qq && apt-get install -y --no-install-recommends brave-browser'
-  fi
+# The apps chosen in the guided installer (Bare/Standard, add-ons, default browser). Without
+# choices (classic installer, manual installs) it's Bare + Zen, and the first login shows the
+# "Set up your Obuntu" form to pick the rest. Offline, anything it can't fetch is queued for
+# obuntu-finish-install. obuntu-webapp uses a Chromium-based browser when one is installed and
+# otherwise opens web apps in the default browser.
+if [[ ! -f /etc/obuntu/setup-choices ]]; then
+  printf 'SET=bare\nBROWSER=zen\nADDONS=\nASKED=default\n' > /etc/obuntu/setup-choices
 fi
-
-# Zen Browser: the default browser (official release, checksum-verified, /opt/zen).
-# Brave above stays as the engine for web apps (Teams, Outlook...), which need Chromium.
-if [[ "${ONLINE}" -eq 1 ]]; then
-  try_step "zen-browser install" /usr/local/bin/obuntu-zen install
+chmod 0644 /etc/obuntu/setup-choices
+APPS_INCOMPLETE=/var/lib/obuntu/apps-setup-incomplete
+if [[ -x /usr/local/bin/obuntu-apps-setup ]]; then
+  try_step "apps (obuntu-apps-setup)" /usr/local/bin/obuntu-apps-setup install-system
+else
+  # obuntu-core didn't install: keep the old default browser so the desktop is usable
+  [[ "${ONLINE}" -eq 1 ]] && try_step "zen-browser install" /usr/local/bin/obuntu-zen install
+  touch "${APPS_INCOMPLETE}"
 fi
 
 # The server-minimal base ships without the `locales` package, so the
@@ -355,9 +368,28 @@ if command -v systemctl >/dev/null 2>&1; then
     obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer
 fi
 
-# Offline installs: finish the internet-only bits (queued packages, Zen, Brave, GPU drivers) on the
+# Never finish an install on stale packages: when online, bring every installed
+# package (Ubuntu, Obuntu and third-party repos) to its latest version now, not
+# at the first update timer. Offline installs do this in obuntu-finish-install.
+mkdir -p /var/lib/obuntu
+if [[ "${ONLINE}" -eq 1 ]]; then
+  echo "[obuntu] Bringing everything up to date (latest versions of all installed packages)..."
+  if apt-get update && apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+       --no-install-recommends full-upgrade; then
+    apt-get -y autoremove --purge || true
+  else
+    echo "full-upgrade: $?" >> "$INSTALL_WARNINGS"
+    echo "  WARNING: full upgrade failed; obuntu-finish-install retries it at first boot." >&2
+    touch /var/lib/obuntu/needs-full-upgrade
+  fi
+  command -v flatpak >/dev/null 2>&1 && { flatpak update -y --noninteractive || true; }
+else
+  touch /var/lib/obuntu/needs-full-upgrade
+fi
+
+# Offline installs: finish the internet-only bits (queued packages, chosen browser/apps, GPU drivers) on the
 # first boot that has a network connection, then switch this off.
-if [[ "${ONLINE}" -eq 0 || -s "${PENDING_FILE}" ]]; then
+if [[ "${ONLINE}" -eq 0 || -s "${PENDING_FILE}" || -f "${APPS_INCOMPLETE}" || -f /var/lib/obuntu/needs-full-upgrade ]]; then
   cat > /usr/local/sbin/obuntu-finish-install <<'EOF'
 #!/usr/bin/env bash
 # Completes an Obuntu install that was done without internet. Retries every boot until it succeeds.
@@ -370,17 +402,23 @@ if [[ -s "${PENDING_FILE}" ]]; then
   mapfile -t pkgs < "${PENDING_FILE}"
   apt-get install -y --no-install-recommends "${pkgs[@]}" && : > "${PENDING_FILE}" || ok=0
 fi
-if ! command -v brave-browser >/dev/null 2>&1 && \
-   /usr/local/lib/obuntu/verify-gpg-key.sh \
-     "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" \
-     "/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
-     "DBF1A116C220B8C7164F98230686B78420038257" 2>/dev/null; then
-  echo 'deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main' \
-    > /etc/apt/sources.list.d/brave-browser-release.list
-  apt-get update -qq && apt-get install -y --no-install-recommends brave-browser || ok=0
+# The chosen browser and add-ons (idempotent: only what's missing is installed)
+if [[ -x /usr/local/bin/obuntu-apps-setup ]]; then
+  /usr/local/bin/obuntu-apps-setup install-system || ok=0
 fi
-[[ -f /opt/zen/.obuntu-version ]] || /usr/local/bin/obuntu-zen install || ok=0
 command -v ubuntu-drivers >/dev/null 2>&1 && { ubuntu-drivers install || ok=0; }
+# Offline install: everything on the media may be months old, so upgrade it all
+if [[ "${ok}" -eq 1 && -f /var/lib/obuntu/needs-full-upgrade ]]; then
+  if apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+       --no-install-recommends full-upgrade; then
+    rm -f /var/lib/obuntu/needs-full-upgrade
+    command -v flatpak >/dev/null 2>&1 && { flatpak update -y --noninteractive || true; }
+  else
+    ok=0
+  fi
+fi
+# npm CLIs, Claude Code, GitHub-release apps (OpenWhispr), snaps
+systemctl start --no-block obuntu-instant-update.service 2>/dev/null || true
 # NetworkManager may have only just arrived: hand interfaces over (takes effect next boot).
 if [[ ! -f /etc/netplan/01-network-manager-all.yaml ]] && \
    dpkg-query -W -f='${Status}' network-manager 2>/dev/null | grep -q "install ok installed"; then
@@ -395,7 +433,7 @@ EOF
   chmod 0755 /usr/local/sbin/obuntu-finish-install
   cat > /etc/systemd/system/obuntu-finish-install.service <<'EOF'
 [Unit]
-Description=Finish Obuntu install once online (queued packages, Zen, Brave, GPU drivers)
+Description=Finish Obuntu install once online (queued packages, chosen browser and apps, GPU drivers)
 Wants=network-online.target
 After=network-online.target
 ConditionPathExists=/usr/local/sbin/obuntu-finish-install
