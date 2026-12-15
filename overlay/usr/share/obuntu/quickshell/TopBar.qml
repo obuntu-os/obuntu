@@ -178,41 +178,75 @@ PanelWindow {
             }
         }
 
-        // Focused window title + close button (Hyprland draws no title bars, so
-        // this is the on-screen way to close a tiled window; Super+W also works)
+        // Focused window controls + title. Hyprland draws no title bars, so these are the
+        // on-screen way to close, fullscreen or float a window (keys: Super+W, Super+F,
+        // Super+T; Super+drag moves, Super+right-drag resizes). Double-click the title
+        // to maximise; apps' own maximise buttons are ignored on purpose.
         Row {
             id: activeWin
             readonly property var win: Hyprland.activeToplevel
             readonly property string winTitle: (win && win.title) ? win.title : ""
             visible: winTitle !== "" && !!(Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.toplevels && Hyprland.focusedWorkspace.toplevels.values.length > 0)
-            spacing: 6
-            Layout.maximumWidth: 420
+            spacing: 2
+            Layout.maximumWidth: 480
 
-            Text {
-                id: closeBtn
-                anchors.verticalCenter: parent.verticalCenter
-                text: "×"
-                color: closeMa.containsMouse ? bar.theme.red : bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 14
-                font.bold: true
-                MouseArea {
-                    id: closeMa
-                    anchors.fill: parent
-                    anchors.margins: -4
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: Hyprland.dispatch("killactive")
+            Repeater {
+                model: [
+                    { glyph: "×",  tip: "Close  Super+W",           cmd: "killactive",     hot: "red",   size: 14 },
+                    { glyph: "󰊓", tip: "Fullscreen  Super+F",       cmd: "fullscreen 0",   hot: "cyan",  size: 12 },
+                    { glyph: "󰖲", tip: "Float / tile  Super+T",     cmd: "togglefloating", hot: "cyan",  size: 12 }
+                ]
+                delegate: Text {
+                    id: ctl
+                    required property var modelData
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 18
+                    horizontalAlignment: Text.AlignHCenter
+                    text: modelData.glyph
+                    color: ctlMa.containsMouse ? bar.theme[modelData.hot] : bar.theme.muted
+                    font.family: "JetBrains Mono"
+                    font.pixelSize: modelData.size
+                    font.bold: modelData.glyph === "×"
+                    MouseArea {
+                        id: ctlMa
+                        anchors.fill: parent
+                        anchors.margins: -3
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: Hyprland.dispatch(ctl.modelData.cmd)
+                    }
+                    PopupWindow {
+                        anchor.item: ctl
+                        anchor.rect.x: ctl.width / 2 - implicitWidth / 2
+                        anchor.rect.y: ctl.height + 8
+                        implicitWidth: ctlTip.implicitWidth + 14
+                        implicitHeight: ctlTip.implicitHeight + 8
+                        visible: ctlMa.containsMouse
+                        color: "transparent"
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 2
+                            color: bar.theme.bg
+                            border.width: 1
+                            border.color: bar.theme.border
+                            Text { id: ctlTip; anchors.centerIn: parent; text: ctl.modelData.tip; color: bar.theme.fg; font.family: "JetBrains Mono"; font.pixelSize: 11 }
+                        }
+                    }
                 }
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                leftPadding: 4
                 width: Math.min(implicitWidth, 400)
                 elide: Text.ElideRight
                 text: activeWin.winTitle
                 color: bar.theme.muted
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
+                MouseArea {
+                    anchors.fill: parent
+                    onDoubleClicked: Hyprland.dispatch("fullscreen 1")
+                }
             }
         }
 

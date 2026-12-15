@@ -10,6 +10,9 @@ import QtQuick.Layouts
 // Zero Ubuntu candy-coloured tiles or GNOME 9-dot grid.
 // Hide/show live via `obuntu-toggle dock` (Appearance -> Dock Toggle).
 // Custom pins live in ~/.config/obuntu/dock.json ([{name, glyph, hint, cmd, appIds}]).
+// Running apps that aren't pinned follow after a hairline, with their own icons.
+//   click: open / focus (again: next window)   middle-click: new window
+//   right-click: that app's windows, New window, Pin/Unpin, Close
 PanelWindow {
     id: dock
     required property var theme
@@ -68,6 +71,80 @@ PanelWindow {
         for (let i = 0; i < all.length; i++)
             if (appIds.indexOf(all[i].appId) >= 0) return all[i];
         return null;
+    }
+    function windowsOf(appIds) {
+        return ToplevelManager.toplevels.values.filter(w => (appIds || []).indexOf(w.appId) >= 0);
+    }
+
+    // Window app id -> desktop entry: id, then StartupWMClass, then Quickshell's heuristic
+    function entryFor(appId) {
+        if (!appId) return null;
+        const direct = DesktopEntries.byId(appId);
+        if (direct) return direct;
+        const low = appId.toLowerCase();
+        const apps = DesktopEntries.applications.values;
+        for (let i = 0; i < apps.length; i++)
+            if (apps[i].startupClass && apps[i].startupClass.toLowerCase() === low) return apps[i];
+        return DesktopEntries.heuristicLookup(appId);
+    }
+    function iconUrl(name) {
+        if (!name) return "";
+        if (name.startsWith("/")) return "file://" + name;
+        return Quickshell.iconPath(name, true) || "";
+    }
+
+    // Running apps not covered by a pin, one entry per app
+    readonly property var others: {
+        const wins = ToplevelManager.toplevels.values;
+        const pinned = [].concat(...dock.pins.map(p => p.appIds || []));
+        const byKey = {}, out = [];
+        for (const w of wins) {
+            if (!w.appId || pinned.indexOf(w.appId) >= 0) continue;
+            const e = dock.entryFor(w.appId);
+            const key = e ? e.id : w.appId;
+            if (!byKey[key]) {
+                byKey[key] = { name: e ? e.name : (w.title || w.appId), entry: e, icon: e ? e.icon : "", appIds: [] };
+                out.push(byKey[key]);
+            }
+            if (byKey[key].appIds.indexOf(w.appId) < 0) byKey[key].appIds.push(w.appId);
+        }
+        return out;
+    }
+
+    function launch(app) {
+        if (app.cmd) Quickshell.execDetached(["bash", "-lc", app.cmd]);
+        else if (app.entry) app.entry.execute();
+        else if (app.entryId && DesktopEntries.byId(app.entryId)) DesktopEntries.byId(app.entryId).execute();
+    }
+    // Focus the app; when it's already focused, move to its next window
+    function focusOrLaunch(app) {
+        const ws = windowsOf(app.appIds);
+        if (!ws.length) { launch(app); return; }
+        const i = ws.findIndex(w => w.activated);
+        ws[i < 0 ? 0 : (i + 1) % ws.length].activate();
+    }
+
+    Process { id: pinWriter }
+    function savePins(list) {
+        dock.pins = list;
+        const dir = Quickshell.env("HOME") + "/.config/obuntu";
+        pinWriter.command = ["sh", "-c", "mkdir -p \"$1\" && printf '%s\\n' \"$2\" > \"$1/dock.json\"", "_", dir, JSON.stringify(list, null, 2)];
+        pinWriter.running = true;
+    }
+    function isPinned(app) { return dock.pins.some(p => p.name === app.name); }
+    function togglePin(app) {
+        if (isPinned(app)) { savePins(dock.pins.filter(p => p.name !== app.name)); return; }
+        savePins(dock.pins.concat([{ name: app.name, icon: app.icon || "", entryId: app.entry ? app.entry.id : "", appIds: app.appIds, cmd: "" }]));
+    }
+
+    // One shared right-click menu
+    property var menuApp: null
+    property Item menuAnchor: null
+    function openMenu(app, item) {
+        if (menu.visible && dock.menuApp && dock.menuApp.name === app.name) { menu.visible = false; return; }
+        dock.menuApp = app;
+        dock.menuAnchor = item;
+        menu.visible = true;
     }
 
     // Crisp flat obsidian strip matching TopBar & Go... card
@@ -202,6 +279,17 @@ PanelWindow {
                             PathSvg { path: dock.glyphs[slot.modelData.glyph] || "" }
                         }
                         transform: Scale { xScale: 0.75; yScale: 0.75 }
+                        visible: !!slot.modelData.glyph
+                    }
+                    Image {
+                        anchors.centerIn: parent
+                        visible: !slot.modelData.glyph
+                        width: 18; height: 18
+                        source: dock.iconUrl(slot.modelData.icon)
+                        sourceSize.width: 36; sourceSize.height: 36
+                        smooth: true
+                        asynchronous: true
+                        opacity: mouse.containsMouse || slot.isFocused ? 1 : 0.6
                     }
                 }
 
@@ -221,10 +309,12 @@ PanelWindow {
                     id: mouse
                     anchors.fill: parent
                     hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        if (slot.win) slot.win.activate();
-                        else Quickshell.execDetached(["bash", "-lc", slot.modelData.cmd]);
+                    onClicked: m => {
+                        if (m.button === Qt.RightButton) dock.openMenu(slot.modelData, tile);
+                        else if (m.button === Qt.MiddleButton) dock.launch(slot.modelData);
+                        else dock.focusOrLaunch(slot.modelData);
                     }
                 }
 
@@ -234,7 +324,7 @@ PanelWindow {
                     anchor.rect.y: -implicitHeight - 6
                     implicitWidth: label.implicitWidth + 14
                     implicitHeight: label.implicitHeight + 8
-                    visible: mouse.containsMouse
+                    visible: mouse.containsMouse && !menu.visible
                     color: "transparent"
                     Rectangle {
                         anchors.fill: parent
@@ -256,5 +346,187 @@ PanelWindow {
                 }
             }
         }
+
+        // Hairline between pinned and other running apps
+        Rectangle {
+            visible: dock.others.length > 0
+            Layout.preferredWidth: 1
+            Layout.preferredHeight: 16
+            Layout.leftMargin: 3
+            Layout.rightMargin: 3
+            color: dock.theme.border
+        }
+
+        Repeater {
+            model: dock.others
+            delegate: Item {
+                id: run
+                required property var modelData
+                readonly property var wins: { ToplevelManager.toplevels.values.length; return dock.windowsOf(modelData.appIds); }
+                readonly property bool isFocused: wins.some(w => w.activated)
+                implicitWidth: 34
+                implicitHeight: 30
+
+                Rectangle {
+                    id: runTile
+                    anchors.fill: parent
+                    radius: 4
+                    color: runMouse.containsMouse ? dock.theme.surface : "transparent"
+                    scale: runMouse.containsMouse ? 1.12 : 1.0
+                    Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+                    Behavior on color { ColorAnimation { duration: 120 } }
+
+                    Image {
+                        id: runIcon
+                        anchors.centerIn: parent
+                        width: 18; height: 18
+                        source: dock.iconUrl(run.modelData.icon)
+                        sourceSize.width: 36; sourceSize.height: 36
+                        smooth: true
+                        asynchronous: true
+                        visible: status === Image.Ready
+                        opacity: runMouse.containsMouse || run.isFocused ? 1 : 0.6
+                        Behavior on opacity { NumberAnimation { duration: 120 } }
+                    }
+                    // No icon: initial letter in the dock's mono style
+                    Text {
+                        anchors.centerIn: parent
+                        visible: !runIcon.visible
+                        text: (run.modelData.name || "?").charAt(0).toUpperCase()
+                        color: runMouse.containsMouse ? dock.theme.cyan : (run.isFocused ? dock.theme.accent : dock.theme.fg)
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 13
+                        font.bold: true
+                    }
+                }
+
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    width: run.isFocused ? 14 : 6
+                    height: 2
+                    radius: 1
+                    color: run.isFocused ? dock.theme.accent : dock.theme.muted
+                    Behavior on width { NumberAnimation { duration: 100 } }
+                }
+
+                MouseArea {
+                    id: runMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: m => {
+                        if (m.button === Qt.RightButton) dock.openMenu(run.modelData, runTile);
+                        else if (m.button === Qt.MiddleButton) dock.launch(run.modelData);
+                        else dock.focusOrLaunch(run.modelData);
+                    }
+                }
+
+                PopupWindow {
+                    anchor.item: runTile
+                    anchor.rect.x: runTile.width / 2 - implicitWidth / 2
+                    anchor.rect.y: -implicitHeight - 6
+                    implicitWidth: runLabel.implicitWidth + 14
+                    implicitHeight: runLabel.implicitHeight + 8
+                    visible: runMouse.containsMouse && !menu.visible
+                    color: "transparent"
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 2
+                        color: dock.theme.bg
+                        border.width: 1
+                        border.color: dock.theme.border
+                        Text {
+                            id: runLabel
+                            anchors.centerIn: parent
+                            text: run.modelData.name + (run.wins.length > 1 ? "  ×" + run.wins.length : "")
+                            color: dock.theme.fg
+                            font.family: "JetBrains Mono"
+                            font.pixelSize: 11
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Right-click menu: the app's windows, New window, Pin/Unpin, Close
+    PopupWindow {
+        id: menu
+        visible: false
+        anchor.item: dock.menuAnchor
+        anchor.rect.x: dock.menuAnchor ? dock.menuAnchor.width / 2 - implicitWidth / 2 : 0
+        anchor.rect.y: -implicitHeight - 6
+        implicitWidth: 240
+        implicitHeight: menuCol.implicitHeight + 10
+        color: "transparent"
+        readonly property var wins: { ToplevelManager.toplevels.values.length; return dock.menuApp ? dock.windowsOf(dock.menuApp.appIds) : []; }
+        onVisibleChanged: if (visible) menuTimer.restart()
+        Timer { id: menuTimer; interval: 5000; onTriggered: if (!menuHover.containsMouse) menu.visible = false }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 2
+            color: dock.theme.bg
+            border.width: 1
+            border.color: dock.theme.border
+            MouseArea { id: menuHover; anchors.fill: parent; hoverEnabled: true; onExited: menuTimer.restart() }
+
+            ColumnLayout {
+                id: menuCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 5
+                spacing: 0
+                Repeater {
+                    model: menu.wins
+                    delegate: MenuItem {
+                        required property var modelData
+                        text: (modelData.activated ? "● " : "  ") + (modelData.title || (dock.menuApp ? dock.menuApp.name : ""))
+                        onPicked: { modelData.activate(); menu.visible = false; }
+                    }
+                }
+                Rectangle { visible: menu.wins.length > 0; Layout.fillWidth: true; implicitHeight: 1; color: dock.theme.border; Layout.topMargin: 3; Layout.bottomMargin: 3 }
+                MenuItem {
+                    text: menu.wins.length ? "+ New window" : "+ Open"
+                    onPicked: { dock.launch(dock.menuApp); menu.visible = false; }
+                }
+                MenuItem {
+                    text: dock.menuApp && dock.isPinned(dock.menuApp) ? "- Unpin from dock" : "+ Pin to dock"
+                    onPicked: { dock.togglePin(dock.menuApp); menu.visible = false; }
+                }
+                MenuItem {
+                    visible: menu.wins.length > 0
+                    danger: true
+                    text: menu.wins.length > 1 ? "× Close all " + menu.wins.length + " windows" : "× Close"
+                    onPicked: { menu.wins.slice().forEach(w => w.close()); menu.visible = false; }
+                }
+            }
+        }
+    }
+
+    component MenuItem: Item {
+        id: mi
+        property string text: ""
+        property bool danger: false
+        signal picked()
+        Layout.fillWidth: true
+        implicitHeight: 26
+        Rectangle { anchors.fill: parent; radius: 2; color: miMa.containsMouse ? dock.theme.surface : "transparent" }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: 8
+            anchors.rightMargin: 8
+            text: mi.text
+            elide: Text.ElideRight
+            color: mi.danger ? dock.theme.red : (miMa.containsMouse ? dock.theme.cyan : dock.theme.fg)
+            font.family: "JetBrains Mono"
+            font.pixelSize: 11
+        }
+        MouseArea { id: miMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: mi.picked() }
     }
 }

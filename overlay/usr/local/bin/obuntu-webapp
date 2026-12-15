@@ -28,16 +28,47 @@ declare -A PRESETS=(
   [grafana]="Grafana|http://localhost:3000"
 )
 
+# Chromium-based browsers ignore --class on Wayland: an --app window's app id
+# is "chrome-<host><path, / -> _>-<profile>", e.g. chrome-teams.microsoft.com__-Default.
+# StartupWMClass must match it or docks/launchers can't tie the window to the app.
+wm_class_for() {
+  local url="$1" rest host path
+  rest="${url#*://}"; host="${rest%%/*}"; path="/${rest#"$host"}"; path="${path#/}"
+  [[ "$rest" == "$host" ]] && path="/"
+  printf 'chrome-%s_%s-Default' "$host" "${path//\//_}"
+}
+
+# The site's own icon, fetched from the site itself (no third-party icon service)
+fetch_icon() {
+  local slug="$1" url="$2" host icon_dir out
+  host="${url#*://}"; host="${host%%/*}"
+  icon_dir="${XDG_DATA_HOME:-$HOME/.local/share}/obuntu/webapp-icons"
+  mkdir -p "$icon_dir"
+  out="${icon_dir}/${slug}.png"
+  [[ -s "$out" ]] && { echo "$out"; return; }
+  for path in apple-touch-icon.png apple-touch-icon-precomposed.png favicon.ico; do
+    if curl -fsSL --max-time 6 -o "${out}.tmp" "https://${host}/${path}" 2>/dev/null \
+       && [[ "$(head -c 4 "${out}.tmp" | od -An -tx1 | tr -d ' \n')" =~ ^(89504e47|00000100) ]]; then
+      mv "${out}.tmp" "$out"; echo "$out"; return
+    fi
+  done
+  rm -f "${out}.tmp"
+  echo "web-browser"
+}
+
 create_webapp() {
   local slug="$1" name="$2" url="$3"
   local desk="${APP_DIR}/obuntu-webapp-${slug}.desktop"
+  local icon; icon="$(fetch_icon "$slug" "$url")"
   cat > "$desk" <<EOF
 [Desktop Entry]
-Name=${name} (WebApp)
+Name=${name}
+GenericName=Web App
 Exec=obuntu-webapp launch ${slug}
+Icon=${icon}
 Type=Application
 Categories=Network;WebBrowser;
-StartupWMClass=obuntu-webapp-${slug}
+StartupWMClass=$(wm_class_for "$url")
 EOF
   echo "Installed Web App: ${name} -> ${desk}"
 }
