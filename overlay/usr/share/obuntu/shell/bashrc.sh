@@ -13,7 +13,8 @@ if command -v eza >/dev/null 2>&1; then
   alias ll="eza -lah --group-directories-first --icons=auto"
   alias lt="eza --tree --level=2 --icons=auto"
 fi
-alias grep="rg"
+# grep stays GNU grep (rg rejects grep flags like -E); use rg directly for ripgrep
+alias grep="grep --color=auto"
 alias g="git"
 alias lg="lazygit"
 alias ld="lazydocker"
