@@ -1,6 +1,11 @@
+# Obuntu greetd configuration (installed to /etc/greetd/config.toml)
 [terminal]
+# VT 1 keeps the Plymouth splash -> login hand-off flicker-free.
+# greetd.service.d/10-obuntu-vt1.conf stops getty from fighting over tty1.
 vt = 1
 
 [default_session]
-command = "tuigreet --time --remember --remember-user-session --asterisks --greeting 'Obuntu 26.04 LTS (Official Ubuntu Base | CE+ Hardened)' --cmd /usr/local/bin/obuntu-session"
+# Graphical Quickshell greeter in a locked-down Hyprland session.
+# Falls back to tuigreet automatically if the graphical stack cannot start.
+command = "/usr/local/bin/obuntu-greeter"
 user = "_greetd"

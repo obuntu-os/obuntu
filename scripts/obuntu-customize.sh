@@ -77,7 +77,7 @@ run_selector() {
       --checklist "Space = toggle, Enter = apply. Full Obuntu stack is selected by default.\nUnchecking STRIP_GNOME keeps GNOME alongside Obuntu; checking it strips GNOME/XFCE." \
       23 82 11 \
       "DESKTOP"         "Obuntu Desktop (Hyprland, Quickshell, 25 themes + 10 artworks, Obuntu splash)" ON \
-      "STRIP_GNOME"     "Uninstall GNOME & XFCE desktop bloat & switch login to greetd/tuigreet" ON \
+      "STRIP_GNOME"     "Uninstall GNOME & XFCE desktop bloat & switch login to greetd + Obuntu graphical greeter" ON \
       "STRIP_TELEMETRY" "Zero-telemetry baseline (purge/pin apport, whoopsie, browser/CLI opt-outs)" ON \
       "CEPLUS"          "Cyber Essentials Plus hardening + 4h instant security updates + obuntu-diag" ON \
       "HARDWARE"        "Adaptive hardware, NVMe IRQ, LUKS2 bypass, RTD3 GPU, ZRAM & OOMD tuning" ON \
@@ -120,7 +120,7 @@ run_selector() {
   (Signed APT packages from ${UPSTREAM_APT_URI}; snapd, CUPS & OS ID kept)
 ========================================================================
   1) [$(mark $OPT_DESKTOP)] Obuntu Desktop (Hyprland + Quickshell + 25 themes/10 art + Obuntu splash)
-  2) [$(mark $OPT_STRIP_GNOME)] Uninstall GNOME & XFCE desktop bloat & switch to greetd/tuigreet
+  2) [$(mark $OPT_STRIP_GNOME)] Uninstall GNOME & XFCE desktop bloat & switch to greetd + graphical greeter
   3) [$(mark $OPT_STRIP_TELEMETRY)] Zero-telemetry baseline (apport, whoopsie, browser/CLI opt-outs)
   4) [$(mark $OPT_CEPLUS)] Cyber Essentials Plus hardening + 4h instant security updates
   5) [$(mark $OPT_HARDWARE)] Adaptive hardware, NVMe IRQ, LUKS2 bypass, RTD3 GPU, ZRAM & OOMD
@@ -240,7 +240,7 @@ if [[ "$OPT_DESKTOP" -eq 1 ]]; then
     network-manager wpasupplicant pipewire pipewire-pulse wireplumber libspa-0.2-bluetooth bluez
     hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
-    quickshell waybar mako-notifier fuzzel foot ghostty neovim
+    quickshell qt6-wayland waybar mako-notifier fuzzel foot ghostty neovim
     bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv
     grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg
     thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common
@@ -320,17 +320,7 @@ fi
 
 # Configure greetd only when replacing GDM3 (keeping official GDM3 if user kept GNOME)
 if [[ "$OPT_DESKTOP" -eq 1 && "$OPT_STRIP_GNOME" -eq 1 ]]; then
-  mkdir -p /etc/greetd
-  [[ -f /etc/greetd/config.toml && ! -f /etc/greetd/config.toml.ubuntu-orig ]] && cp -a /etc/greetd/config.toml /etc/greetd/config.toml.ubuntu-orig
-  cp /usr/share/obuntu/greetd/config.toml /etc/greetd/config.toml
-  if [[ -f /etc/pam.d/greetd ]]; then
-    if ! grep -q "pam_systemd.so" /etc/pam.d/greetd && ! grep -q "@include common-session" /etc/pam.d/greetd; then
-      printf '\nsession    optional     pam_systemd.so\n' >> /etc/pam.d/greetd
-    fi
-    if ! grep -q "pam_gnome_keyring.so" /etc/pam.d/greetd; then
-      printf '\n-auth      optional     pam_gnome_keyring.so\n-session   optional     pam_gnome_keyring.so auto_start\n' >> /etc/pam.d/greetd
-    fi
-  fi
+  /usr/local/lib/obuntu/setup-greeter.sh || true
 fi
 
 # Enable selected services

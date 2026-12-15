@@ -182,6 +182,7 @@ PanelWindow {
 
         // Silent-until-active Computer Pilot indicator (stable-width wrapper prevents hover flicker / clock jump)
         Item {
+            id: pilotBox
             visible: bar.pilotActive
             readonly property string baseLabel: {
                 const tag = bar.pilotStatus === "guide" ? "GUIDE"
@@ -196,7 +197,7 @@ PanelWindow {
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
                 font.bold: true
-                text: parent.baseLabel
+                text: pilotBox.baseLabel
             }
             TextMetrics {
                 id: pilotStopMetrics

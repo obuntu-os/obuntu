@@ -21,6 +21,7 @@ USER_THEMES_DIR = pathlib.Path.home() / ".config/obuntu/themes"
 CURRENT_DIR = pathlib.Path.home() / ".config/obuntu/current"
 STATE_DIR = pathlib.Path.home() / ".local/state/obuntu"
 PREV_FILE = STATE_DIR / "previous-theme"
+GREETER_DIR = pathlib.Path("/var/lib/obuntu/greeter")
 CUR_FILE = STATE_DIR / "current-theme"
 
 
@@ -83,6 +84,33 @@ def generate_wallpaper_svg(out_svg: pathlib.Path, meta: dict, c: dict):
 </svg>
 '''
     out_svg.write_text(svg)
+
+
+def publish_greeter_theme(name: str, colors: dict, wallpaper: pathlib.Path | None):
+    """Share this user's theme + wallpaper with the graphical login (obuntu-greeter).
+
+    /var/lib/obuntu/greeter is sticky world-writable; the greeter only trusts files
+    owned by the matching uid, so a user can only ever style their own login card.
+    """
+    if not GREETER_DIR.is_dir() or not os.access(GREETER_DIR, os.W_OK):
+        return
+    uid = os.getuid()
+    try:
+        wall_dst = ""
+        for old in GREETER_DIR.glob(f"{uid}-wallpaper.*"):
+            old.unlink(missing_ok=True)
+        if wallpaper and wallpaper.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") and wallpaper.is_file():
+            dst = GREETER_DIR / f"{uid}-wallpaper{wallpaper.suffix.lower()}"
+            shutil.copyfile(wallpaper, dst)
+            dst.chmod(0o644)
+            wall_dst = str(dst)
+        meta = GREETER_DIR / f"{uid}.json"
+        tmp = GREETER_DIR / f".{uid}.json.tmp"
+        tmp.write_text(json.dumps({"name": name, "colors": colors, "wallpaper": wall_dst}, indent=2) + "\n")
+        tmp.chmod(0o644)
+        tmp.replace(meta)
+    except OSError:
+        pass
 
 
 def apply_theme(name: str, reload_apps: bool = True):
@@ -298,6 +326,7 @@ def apply_theme(name: str, reload_apps: bool = True):
     )
 
     CUR_FILE.write_text(name + "\n")
+    publish_greeter_theme(name, c, bg_target)
 
     if reload_apps and os.environ.get("WAYLAND_DISPLAY"):
         # GTK dark/light & auto-synced Obuntu cursor preference (White on dark, Black on light, or user pick)
