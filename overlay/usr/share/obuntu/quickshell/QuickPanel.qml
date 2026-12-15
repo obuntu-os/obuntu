@@ -1488,9 +1488,9 @@ Scope {
                     Layout.fillWidth: true
                     spacing: 4
                     readonly property bool on: qp.tb.enabled !== false
-                    readonly property var btns: (qp.tb.buttons || "close,maximise,float").split(",").filter(b => b)
+                    readonly property var btns: (qp.tb.buttons !== undefined ? qp.tb.buttons : "close,minimise,maximise").split(",").filter(b => b)
                     function setBtn(b, want) {
-                        const order = ["close", "maximise", "float"];
+                        const order = ["close", "minimise", "maximise", "float"];
                         const cur = btns.filter(x => x !== b);
                         if (want) cur.push(b);
                         qp.tbSetKey("buttons", order.filter(x => cur.indexOf(x) >= 0).join(","));
@@ -1531,7 +1531,7 @@ Scope {
                             Layout.fillWidth: true
                             spacing: 6
                             Repeater {
-                                model: [{ v: "close", l: "Close", c: "red" }, { v: "maximise", l: "Maximise", c: "yellow" }, { v: "float", l: "Float", c: "green" }]
+                                model: [{ v: "close", l: "Close", c: "red" }, { v: "minimise", l: "Min", c: "yellow" }, { v: "maximise", l: "Max", c: "green" }, { v: "float", l: "Float", c: "accent" }]
                                 delegate: Rectangle {
                                     required property var modelData
                                     readonly property bool on: btnChips.col.btns.indexOf(modelData.v) >= 0

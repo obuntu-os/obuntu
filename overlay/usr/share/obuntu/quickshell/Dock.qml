@@ -1,5 +1,6 @@
 import Quickshell
 import Quickshell.Wayland
+import Quickshell.Hyprland
 import Quickshell.Widgets
 import Quickshell.Io
 import QtQuick
@@ -12,7 +13,9 @@ import QtQuick.Layouts
 // Custom pins live in ~/.config/obuntu/dock.json ([{name, glyph, hint, cmd, appIds}]).
 // Running apps that aren't pinned follow after a hairline, with their own icons.
 //   click: open / focus (again: next window)   middle-click: new window
-//   right-click: that app's windows, New window, Pin/Unpin, Close
+//   right-click: that app's windows, New window, Minimise/Restore, Pin/Unpin, Close
+// Minimised windows (Super+M or the title bar's yellow dot) live on the hidden
+// special:minimized workspace; clicking the app brings them back here.
 PanelWindow {
     id: dock
     required property var theme
@@ -116,12 +119,38 @@ PanelWindow {
         else if (app.entry) app.entry.execute();
         else if (app.entryId && DesktopEntries.byId(app.entryId)) DesktopEntries.byId(app.entryId).execute();
     }
-    // Focus the app; when it's already focused, move to its next window
+    // Minimise support: Hyprland side of a Wayland window
+    function hyprOf(w) {
+        const hs = Hyprland.toplevels.values;
+        for (let i = 0; i < hs.length; i++) if (hs[i].wayland === w) return hs[i];
+        return null;
+    }
+    function isMinimised(w) {
+        const h = hyprOf(w);
+        return !!(h && h.workspace && h.workspace.name === "special:minimized");
+    }
+    function addr(h) { return "address:0x" + String(h.address).replace(/^0x/, ""); }
+    function restore(w) {
+        const h = hyprOf(w);
+        const ws = Hyprland.focusedWorkspace;
+        if (h && ws) Hyprland.dispatch("movetoworkspace " + ws.id + "," + addr(h));
+        w.activate();
+    }
+    function minimise(w) {
+        const h = hyprOf(w);
+        if (h) Hyprland.dispatch("movetoworkspacesilent special:minimized," + addr(h));
+    }
+    function anyMinimised(app) { return windowsOf(app.appIds).some(w => isMinimised(w)); }
+    function allMinimised(app) { const ws = windowsOf(app.appIds); return ws.length > 0 && ws.every(w => isMinimised(w)); }
+
+    // Focus the app (restoring minimised windows); when it's already focused, move to its next window
     function focusOrLaunch(app) {
         const ws = windowsOf(app.appIds);
         if (!ws.length) { launch(app); return; }
-        const i = ws.findIndex(w => w.activated);
-        ws[i < 0 ? 0 : (i + 1) % ws.length].activate();
+        const visible = ws.filter(w => !isMinimised(w));
+        if (!visible.length) { ws.forEach(w => restore(w)); return; }
+        const i = visible.findIndex(w => w.activated);
+        visible[i < 0 ? 0 : (i + 1) % visible.length].activate();
     }
 
     Process { id: pinWriter }
@@ -293,15 +322,19 @@ PanelWindow {
                     }
                 }
 
-                // Razor-thin 2px active bar (matches TopBar workspace underline)
+                // Razor-thin 2px active bar (matches TopBar workspace underline);
+                // a hollow outline when all its windows are minimised
                 Rectangle {
+                    readonly property bool hidden: { Hyprland.toplevels.values.length; return dock.allMinimised(slot.modelData); }
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom
                     width: slot.isFocused ? 14 : 6
-                    height: 2
+                    height: hidden ? 3 : 2
                     radius: 1
                     visible: slot.isOpen
-                    color: slot.isFocused ? dock.theme.accent : dock.theme.muted
+                    color: hidden ? "transparent" : (slot.isFocused ? dock.theme.accent : dock.theme.muted)
+                    border.width: hidden ? 1 : 0
+                    border.color: dock.theme.muted
                     Behavior on width { NumberAnimation { duration: 100 } }
                 }
 
@@ -401,12 +434,15 @@ PanelWindow {
                 }
 
                 Rectangle {
+                    readonly property bool hidden: { Hyprland.toplevels.values.length; return dock.allMinimised(run.modelData); }
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom
                     width: run.isFocused ? 14 : 6
-                    height: 2
+                    height: hidden ? 3 : 2
                     radius: 1
-                    color: run.isFocused ? dock.theme.accent : dock.theme.muted
+                    color: hidden ? "transparent" : (run.isFocused ? dock.theme.accent : dock.theme.muted)
+                    border.width: hidden ? 1 : 0
+                    border.color: dock.theme.muted
                     Behavior on width { NumberAnimation { duration: 100 } }
                 }
 
@@ -484,14 +520,24 @@ PanelWindow {
                     model: menu.wins
                     delegate: MenuItem {
                         required property var modelData
-                        text: (modelData.activated ? "● " : "  ") + (modelData.title || (dock.menuApp ? dock.menuApp.name : ""))
-                        onPicked: { modelData.activate(); menu.visible = false; }
+                        readonly property bool mini: { Hyprland.toplevels.values.length; return dock.isMinimised(modelData); }
+                        text: (modelData.activated ? "● " : mini ? "○ " : "  ") + (modelData.title || (dock.menuApp ? dock.menuApp.name : ""))
+                        onPicked: { if (mini) dock.restore(modelData); else modelData.activate(); menu.visible = false; }
                     }
                 }
                 Rectangle { visible: menu.wins.length > 0; Layout.fillWidth: true; implicitHeight: 1; color: dock.theme.border; Layout.topMargin: 3; Layout.bottomMargin: 3 }
                 MenuItem {
                     text: menu.wins.length ? "+ New window" : "+ Open"
                     onPicked: { dock.launch(dock.menuApp); menu.visible = false; }
+                }
+                MenuItem {
+                    readonly property bool allMin: { Hyprland.toplevels.values.length; return dock.menuApp ? dock.allMinimised(dock.menuApp) : false; }
+                    visible: menu.wins.length > 0
+                    text: allMin ? "↑ Restore" : "↓ Minimise" + (menu.wins.length > 1 ? " all" : "")
+                    onPicked: {
+                        menu.wins.forEach(w => allMin ? dock.restore(w) : dock.minimise(w));
+                        menu.visible = false;
+                    }
                 }
                 MenuItem {
                     text: dock.menuApp && dock.isPinned(dock.menuApp) ? "- Unpin from dock" : "+ Pin to dock"
