@@ -61,16 +61,12 @@ transcribe_wav() {
   elif "$py" -c "import faster_whisper" 2>/dev/null; then
     text="$("$py" - "$wav" "$model_name" "$vocab" <<'PY'
 import sys
-from faster_whisper import WhisperModel
+sys.path.insert(0, "/usr/local/lib/obuntu")
+from whisper_io import load_wav, transcribe_with_fallback
 wav, model_name, vocab = sys.argv[1], sys.argv[2], sys.argv[3]
-try:
-    m = WhisperModel(model_name, device="auto", compute_type="auto")
-except Exception:
-    m = WhisperModel("base.en", device="cpu", compute_type="int8")
-segs, _ = m.transcribe(wav, language="en", vad_filter=True, initial_prompt=vocab)
-print(" ".join(s.text.strip() for s in segs))
+print(transcribe_with_fallback(load_wav(wav), model_name, vocab))
 PY
-)"
+)" || true
   elif "$py" -c "import whisper" 2>/dev/null; then
     text="$("$py" - "$wav" "$model_name" "$vocab" <<'PY'
 import sys, whisper
@@ -233,8 +229,11 @@ stop_and_transcribe() {
       wtype -- "$text" 2>/dev/null || true
     fi
     obuntu_notify "AI Dictation" "Transcribed locally (${#text} chars, ${model_name})" "low"
+  elif ! "$(python_bin)" -c "import faster_whisper" 2>/dev/null && ! command -v whisper-cli >/dev/null 2>&1; then
+    obuntu_notify "AI Dictation" "Voice typing isn't installed yet. Open the Voice typing panel to install it." "normal"
+    obuntu_panel voice || true
   else
-    obuntu_notify "AI Dictation" "No local OpenWhisper engine installed yet. Run: obuntu-dictate install" "normal"
+    obuntu_notify "AI Dictation" "Didn't catch any speech. Check the microphone level in the Sound panel." "low"
   fi
 }
 

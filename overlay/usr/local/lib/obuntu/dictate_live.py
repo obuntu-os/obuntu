@@ -329,7 +329,11 @@ def transcribe_pcm_bytes(backend, pcm: bytes, vocab: str) -> str:
             wf.setframerate(16000)
             wf.writeframes(pcm)
         if kind == "faster-whisper":
-            segs, _ = obj.transcribe(wav_path, language="en", vad_filter=True, initial_prompt=vocab)
+            # Decode the WAV ourselves: newer PyAV releases break faster-whisper's
+            # file decoder (TypeError: unexpected keyword 'metadata_errors').
+            sys.path.insert(0, "/usr/local/lib/obuntu")
+            from whisper_io import load_wav
+            segs, _ = obj.transcribe(load_wav(wav_path), language="en", vad_filter=True, initial_prompt=vocab)
             return " ".join(s.text.strip() for s in segs if s.text.strip())
         if kind == "whisper-cli":
             r = subprocess.run(
