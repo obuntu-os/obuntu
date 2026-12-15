@@ -227,9 +227,16 @@ def handle_segment(seg: bytes, wm: WakeModel, dry_run: bool, emit) -> None:
     if not woken:
         emit(ev)
         return
-    text = head_text if len(head) == len(seg) else wm.transcribe(seg)
+    speaker = identify_speaker(seg)            # voice profiles: who woke Obuntu (None = not in use)
+    prompt = "Hey Obuntu, Obuntu."
+    if speaker and speaker.get("vocab"):
+        prompt += " " + ", ".join(speaker["vocab"][:40]) + "."
+    text = head_text if len(head) == len(seg) else wm.transcribe(seg, prompt)
     r = vr.route(text, {"wake_required": True, "editable": False})
     ev.update(text=text, kind=r["kind"], plan=ve.describe(r))
+    if speaker is not None:
+        ev.update(speaker=speaker.get("display_name") or "unknown", speaker_p=speaker.get("p", 0.0),
+                  speaker_score=speaker.get("score", 0.0))
     emit(ev)
     write_state(heard=text[-80:])
     if dry_run:
@@ -237,7 +244,26 @@ def handle_segment(seg: bytes, wm: WakeModel, dry_run: bool, emit) -> None:
     if r["kind"] == "wake":
         ve.daemon_up_and_send("vstart wake")
     elif r["kind"] in ("command", "text", "stop"):
-        ve.daemon_up_and_send("handle " + json.dumps({"text": text, "source": "wake"}))
+        req = {"text": text, "source": "wake"}
+        if speaker is not None:   # only the match; the service re-reads the profile (permissions) itself
+            req["speaker"] = {k: speaker.get(k) for k in ("id", "score", "margin", "p", "reason")}
+        ve.daemon_up_and_send("handle " + json.dumps(req))
+
+
+def identify_speaker(seg: bytes) -> dict | None:
+    """Who said this phrase (voice profiles). None when recognition isn't in use or can't run:
+    hands-free then behaves exactly as before."""
+    try:
+        from voice import profiles as vp
+        if not vp.active():
+            return None
+        emb = vp.embed_pcm(seg)
+        sp = vp.identify(emb) if emb else vp.unknown(reason="too short to recognise")
+        vp.publish(sp)
+        return sp
+    except Exception as e:  # noqa: BLE001
+        print(f"voice-listen: speaker recognition failed: {e}", file=sys.stderr, flush=True)
+        return None
 
 
 def pcm_from_wav(path: str) -> bytes:

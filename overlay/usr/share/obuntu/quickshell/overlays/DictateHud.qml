@@ -12,19 +12,25 @@ import qs.theme
 // Never takes keyboard focus, so the words keep going into the app you were typing in.
 // Obuntu Voice (mode "voice") adds: what it decided (Typed / Command), the
 // assistant's answer, and a one-click "I meant the other one" (obuntu-voice flip).
+// Voice profiles add who is speaking ("Priya") and the owner's approval card (state
+// "approval"): a guest or restricted voice asked for something sensitive. Approve is
+// pointer-only and arms after 600 ms (no key or accessibility action approves); the owner
+// can also say "approve" / "no".
 PanelWindow {
     id: pill
 
     readonly property string hudPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/obuntu/dictate-hud.json"
     property var s: ({ state: "idle", level: 0, levels: [], seconds: 0, text: "", target: "", device: "", message: "",
-                       mode: "", route: "", answer: "", can_flip: false })
+                       mode: "", route: "", answer: "", can_flip: false, speaker: "", approval_token: "", approval_owner: "" })
     property bool dismissed: false
     property bool watchBroken: false
     readonly property bool shown: s.state !== "idle" && !dismissed
     readonly property bool voice: s.mode === "voice"
     readonly property bool busy: s.state === "thinking" || s.state === "working" || s.state === "pending"
+    readonly property bool asking: s.state === "approval" && !!s.approval_token
     readonly property bool live: s.state === "listening" || s.state === "loading"
-    readonly property color tone: s.state === "error" ? Theme.c.red
+    readonly property color tone: s.state === "approval" ? Theme.c.yellow
+                                : s.state === "error" ? Theme.c.red
                                 : s.state === "answer" ? Theme.c.accent
                                 : s.state === "done" ? Theme.c.green
                                 : s.state === "listening" ? Theme.c.red
@@ -71,6 +77,11 @@ PanelWindow {
     Process { id: ctl }
     function send(cmd) { ctl.command = ["obuntu-dictate", cmd]; ctl.running = true; }
     function flip() { ctl.command = ["obuntu-voice", "flip"]; ctl.running = true; }
+    function decide(yes) { ctl.command = ["obuntu-voice", yes ? "approve" : "deny", pill.s.approval_token || ""]; ctl.running = true; }
+    // Approve becomes clickable 600 ms after the card appears (no reflex approvals)
+    property bool approveArmed: false
+    onAskingChanged: { approveArmed = false; if (asking) approveArm.restart(); }
+    Timer { id: approveArm; interval: 600; onTriggered: pill.approveArmed = true }
 
     function clock(n) {
         const m = Math.floor(n / 60), sec = n % 60;
@@ -156,6 +167,17 @@ PanelWindow {
                 }
             }
 
+            // Who is speaking (voice profiles)
+            Text {
+                visible: !!pill.s.speaker && pill.voice
+                Layout.alignment: Qt.AlignVCenter
+                text: "󰀄 " + pill.s.speaker
+                color: Theme.c.muted
+                font.family: Theme.font
+                font.pixelSize: Theme.textSm
+                Accessible.name: "Speaking: " + pill.s.speaker
+            }
+
             // Latest words, or the state message (or the assistant's answer)
             Text {
                 id: msg
@@ -173,12 +195,49 @@ PanelWindow {
                     const st = pill.s.state;
                     if (st === "answer") return pill.s.answer || pill.s.message;
                     if (st === "thinking" || st === "working" || st === "pending") return pill.s.message || "Thinking…";
+                    if (st === "approval") return (pill.s.message || "This needs the owner's OK") + (pill.s.approval_owner ? " — " + pill.s.approval_owner + ", approve?" : "");
                     if (st === "error" || st === "done") return pill.s.message || (st === "done" ? "Done" : "Something went wrong");
                     if (pill.s.text) return pill.s.text.replace(/\n/g, " ⏎ ");
                     if (st === "loading") return "Listening… (loading speech model)";
                     if (st === "finishing") return "Finishing…";
                     if (pill.voice) return "Listening… say something to type, or ask Obuntu to do something";
                     return pill.s.target === "clipboard" ? "Listening… (no text box focused: will copy)" : "Listening…";
+                }
+            }
+
+            // The owner's approval card: Decline (any way), Approve (pointer only, armed after 600 ms)
+            ObButton {
+                visible: pill.asking
+                Layout.alignment: Qt.AlignVCenter
+                kind: "ghost"
+                icon: "󰅖"
+                text: "Decline"
+                onClicked: pill.decide(false)
+            }
+            Rectangle {
+                id: approveBtn
+                visible: pill.asking
+                Layout.alignment: Qt.AlignVCenter
+                implicitHeight: 32
+                implicitWidth: approveRow.implicitWidth + 28
+                radius: height / 2
+                opacity: pill.approveArmed ? 1 : 0.45
+                color: approveMa.containsMouse && pill.approveArmed ? Qt.lighter(Theme.c.accent, 1.12) : Theme.c.accent
+                Accessible.role: Accessible.StaticText          // not a pressable control for automation
+                Accessible.name: "Approve: click with the mouse"
+                Row {
+                    id: approveRow
+                    anchors.centerIn: parent
+                    spacing: 7
+                    Text { text: "󰄬"; color: "#ffffff"; font.family: Theme.mono; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
+                    Text { text: "Approve"; color: "#ffffff"; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                }
+                MouseArea {
+                    id: approveMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: pill.approveArmed ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: if (pill.approveArmed) pill.decide(true)
                 }
             }
 

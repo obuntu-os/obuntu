@@ -2043,6 +2043,42 @@ PanelWindow {
                         }
                     }
 
+                    // --- Voices (voice profiles): who is speaking, answered their way ---
+                    SectionTitle { Layout.topMargin: 12; title: "Voices"; note: "Several people: Obuntu learns each voice, knows who is speaking and answers them their way" }
+                    RowLayout {
+                        visible: voiceView.sOk
+                        Layout.fillWidth: true
+                        spacing: 10
+                        ObToggle {
+                            label: "Recognise who is speaking"
+                            checked: hub.vs(["speaker_id"], true) !== false
+                            onToggled: hub.vset(["speaker_id"], checked ? "off" : "on", checked ? "Turning voice recognition off…" : "Turning voice recognition on…")
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text { text: "Recognise who is speaking"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
+                            Text {
+                                Layout.fillWidth: true; wrapMode: Text.WordWrap
+                                text: "Uses the voices you add below. People it doesn't know are treated as guests: sending, buying, posting, deleting and Pilot tasks need the owner's OK."
+                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                            }
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        ObButton {
+                            kind: "secondary"; icon: "󰀄"; text: "Manage voices"
+                            description: "Add a voice, record it, and choose what each person may do"
+                            onClicked: {
+                                hub.open = false;
+                                Quickshell.execDetached(["qs", "-p", "/usr/share/obuntu/quickshell/shell.qml", "ipc", "call", "voiceprofiles", "open"]);
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
                     // --- Custom dictionary ---
                     SectionTitle { Layout.topMargin: 12; title: "Custom dictionary"; note: "Names and words Obuntu should always spell your way" }
                     Text {

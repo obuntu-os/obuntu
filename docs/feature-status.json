@@ -1303,10 +1303,16 @@
     {
       "id": "voice-train-my-voice",
       "name": "Train Obuntu on my voice",
-      "description": "Optional: read sentences shown on screen to adapt speech recognition to your voice and words. Recordings stay on this computer, can be deleted with one button, and the adapted model is only used if it is measurably better.",
+      "description": "Optional: read sentences shown on screen to adapt speech recognition to your voice and words (Voices panel, \"Tune speech recognition to this voice\"). It runs in the background on an NVIDIA graphics card only, needs the PyTorch tuning tools installed, and the tuned model is only used if it makes measurably fewer mistakes on sentences it never trained on. Recordings stay on this computer and are deleted with the voice.",
       "area": "Voice",
-      "status": "not-available",
-      "reason": "Not built yet."
+      "status": "experimental"
+    },
+    {
+      "id": "obuntu-voice-profiles",
+      "name": "Voice profiles: Obuntu knows who is speaking",
+      "description": "Add a voice for each person in the AI Hub's Voice tab (Manage voices) and read about 30 short sentences aloud. Obuntu then recognises who is speaking, phrase by phrase, even when several people share the computer: it calls each person by name (\"Done, Priya\"), answers in their chosen style and language, and uses their own words for better recognition. The first voice is the owner. Family or team members and guests can be limited: sending, buying, posting or deleting things, Pilot tasks and settings changes then need the owner's OK on an approval card (click Approve, or the owner says \"approve\"); someone else can't change or cancel the owner's running task, but anyone can say \"stop\". Unknown voices are treated as guests. Runs on the processor with a small speaker model (downloaded once, 27 MB); voice data stays on this computer, and \"Delete this voice\" wipes everything. Without the model, Obuntu Voice works as before.",
+      "area": "Voice",
+      "status": "experimental"
     },
     {
       "id": "obuntu-model-vision",

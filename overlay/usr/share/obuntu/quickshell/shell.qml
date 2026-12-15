@@ -283,6 +283,9 @@ ShellRoot {
     // Keyboard shortcuts: see, search and change them (Super+K / obuntu-hotkeys)
     ShortcutsPanel {}
 
+    // Voices: learn several people's voices, who may do what (AI Hub > Voice > Manage voices)
+    VoiceProfiles {}
+
     // Transparent Click-Through Computer Control HUD on every monitor (0 CPU when idle)
     Variants {
         model: Quickshell.screens

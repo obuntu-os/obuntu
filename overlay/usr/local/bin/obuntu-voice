@@ -27,6 +27,20 @@ AI Hub endpoints (all take --json):
   obuntu-voice mics | mic-test [--seconds 3]
   obuntu-voice transcribe <audio/video file> [--cleanup]   file to text (kept in history)
   obuntu-voice key-down | key-up            Alt+Space press/release (tap = toggle, hold = push-to-talk)
+
+Voice profiles (who is speaking; the Voices panel uses these, all take --json):
+  obuntu-voice profile list
+  obuntu-voice profile add NAME [--role owner|member|guest]     the first voice is the owner
+  obuntu-voice profile start ID                  make / resume the ~30 prompt list
+  obuntu-voice profile record-prompt ID [PROMPT] [--seconds 8] [--wav FILE]   record one prompt (checks it)
+  obuntu-voice profile skip ID PROMPT | stop | more ID
+  obuntu-voice profile finish ID                 learn the voice from the recordings
+  obuntu-voice profile set ID KEY VALUE          name, role, address_as, style, language, vocab,
+                                                 allow_sensitive, allow_pilot, allow_settings
+  obuntu-voice profile delete ID                 delete this voice: everything is wiped
+  obuntu-voice profile identify-test WAV         who is speaking in a file
+  obuntu-voice profile tune ID | tune-status ID  tune speech recognition to this voice (NVIDIA GPU)
+  obuntu-voice approve TOKEN | deny TOKEN        the owner's approval card
 """
 from __future__ import annotations
 
@@ -40,8 +54,10 @@ import sys
 import time
 
 for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
-    if _lib.is_dir() and str(_lib) not in sys.path:
-        sys.path.insert(0, str(_lib))
+    if _lib.is_dir():       # the lib next to this script wins (a checkout tests its own code)
+        if str(_lib) not in sys.path:
+            sys.path.insert(0, str(_lib))
+        break
 
 LIB = pathlib.Path(sys.path[0])
 VENV_PY = pathlib.Path.home() / ".local/share/obuntu/dictate-venv/bin/python3"
@@ -269,6 +285,12 @@ def cmd_self_test(args) -> int:
     for p in probs:
         print("  FAIL", p)
     print("vad/wake/battery/store:", "ok" if not probs else f"{len(probs)} problem(s)")
+    from voice import profiles_tests as pt
+    pp = pt.run_quick()
+    for x in pp:
+        print("  FAIL", x)
+    print("voice profiles (who is speaking, permissions):", "ok" if not pp else f"{len(pp)} problem(s)")
+    probs += pp
     from voice import engine as ve
     assert ve.rule_cleanup("um so I I think we should uh ship it") == "So I think we should ship it", ve.rule_cleanup("um so I I think we should uh ship it")
     assert not ve.accept_cleanup("what is the capital of france", "The capital of France is Paris, a city known for")
@@ -448,6 +470,85 @@ def cmd_key(args, down: bool) -> int:
     return 0
 
 
+def need_speaker() -> None:
+    """Re-run under the voice venv's Python when this one can't run the speaker model."""
+    import importlib.util
+    if not (importlib.util.find_spec("onnxruntime") and importlib.util.find_spec("numpy")):
+        if VENV_PY.exists() and os.path.realpath(sys.prefix) != os.path.realpath(VENV_PY.parent.parent) \
+                and not os.environ.get("OBUNTU_VOICE_REEXEC"):
+            os.environ["OBUNTU_VOICE_REEXEC"] = "1"
+            os.execv(str(VENV_PY), [str(VENV_PY), __file__, *sys.argv[1:]])
+
+
+def cmd_profile(args) -> int:
+    from voice import profiles as vp
+    a = args.action
+    if a in ("list", "finish", "identify-test"):
+        need_speaker()            # these need the speaker model (onnxruntime lives in the voice venv)
+    from voice import enrol as en
+    j = args.json
+    try:
+        if a == "list":
+            return out(vp.view(), j, "\n".join(f"{p['display_name']} ({p['role']}){'' if p['recognised'] else ', not learned yet'}"
+                                                for p in vp.view()["profiles"]) or "No voices yet.")
+        if a == "add":
+            name = " ".join(args.args)
+            p = vp.create(name, args.role)
+            res = {"ok": True, "profile": p, "progress": en.start(p["id"], args.count)}
+            return out(res, j, f"Added {p['display_name']} ({p['role']}). Next: obuntu-voice profile record-prompt {p['id']}")
+        if a == "stop":
+            en.stop_recording()
+            return out({"ok": True}, j, "Stopping the recording")
+        if not args.args:
+            raise ValueError("which voice? give its id (see: obuntu-voice profile list)")
+        pid = args.args[0]
+        if a == "start":
+            return out({"ok": True, "progress": en.start(pid, args.count)}, j)
+        if a == "more":
+            return out({"ok": True, "progress": en.more(pid)}, j, "Added more prompts")
+        if a == "record-prompt":
+            prog = en.start(pid)
+            prompt_id = args.args[1] if len(args.args) > 1 else ((prog.get("next") or {}).get("id") or "")
+            if not prompt_id:
+                return out({"ok": True, "done": True, "progress": prog}, j, "All prompts recorded")
+            take = en.record_prompt(pid, prompt_id, args.seconds, args.wav)
+            ok = take["status"] == "ok"
+            return out({"ok": ok, **take}, j, "Good take" if ok else "Again please: " + "; ".join(take["quality"]["problems"]))
+        if a == "skip":
+            return out({"ok": True, "progress": en.skip(pid, args.args[1])}, j)
+        if a == "finish":
+            res = en.finish(pid)
+            out(res, j, (f"Learned {vp.get(pid)['display_name']}'s voice from {res.get('count')} recordings") if res.get("ok") else res.get("error", ""))
+            return 0 if res.get("ok") else 1
+        if a == "set":
+            if len(args.args) < 3:
+                raise ValueError("usage: obuntu-voice profile set ID KEY VALUE")
+            key, value = args.args[1], " ".join(args.args[2:])
+            if key == "vocab":
+                value = [w.strip() for w in value.split(",") if w.strip()]
+            p = vp.update(pid, **{key: value})
+            return out({"ok": True, "profile": p}, j, f"Saved {p['display_name']}")
+        if a == "delete":
+            gone = vp.delete(pid)
+            return out({"ok": gone}, j, "Deleted this voice and all its recordings" if gone else "No such voice")
+        if a == "identify-test":
+            res = en.identify_file(pid)            # the argument is a WAV file here
+            return out(res, j, f"{res.get('display_name') or 'Unknown voice'} (score {res.get('score')}, {res.get('ms')} ms)")
+        if a == "tune":
+            from voice import tune_asr as ta
+            res = ta.launch(pid)
+            out(res, j, res["message"])
+            return 0 if res["ok"] else 1
+        if a == "tune-status":
+            from voice import tune_asr as ta
+            return out({**ta.status(pid), "readiness": ta.readiness(pid)}, j)
+    except (KeyError, ValueError, RuntimeError, PermissionError) as e:
+        msg = str(e).strip("'\"")
+        print(json.dumps({"ok": False, "error": msg}) if j else msg, file=sys.stdout if j else sys.stderr)
+        return 1
+    return 2
+
+
 def main() -> int:
     p = argparse.ArgumentParser(prog="obuntu-voice", description="Obuntu Voice: one key for dictation and computer control")
     sub = p.add_subparsers(dest="cmd")
@@ -501,6 +602,18 @@ def main() -> int:
     s.add_argument("wav")
     s.add_argument("--realtime", action="store_true")
     s.add_argument("--json", action="store_true")
+    s = sub.add_parser("profile")
+    s.add_argument("action", choices=("list", "add", "start", "record-prompt", "skip", "stop", "more", "finish",
+                                      "set", "delete", "identify-test", "tune", "tune-status"))
+    s.add_argument("args", nargs="*")
+    s.add_argument("--role", default=None, choices=("owner", "member", "guest"))
+    s.add_argument("--count", type=int, default=30)
+    s.add_argument("--seconds", type=float, default=8.0)
+    s.add_argument("--wav", default=None, help="record-prompt: use a file instead of the microphone (tests)")
+    s.add_argument("--json", action="store_true")
+    for name in ("approve", "deny"):
+        s = sub.add_parser(name)
+        s.add_argument("token")
     s = sub.add_parser("self-test")
     s.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
@@ -558,6 +671,12 @@ def main() -> int:
         return vl.run(args.wav, args.realtime, True, args.json)
     if cmd == "self-test":
         return cmd_self_test(args)
+    if cmd == "profile":
+        return cmd_profile(args)
+    if cmd in ("approve", "deny"):
+        from voice import engine as ve
+        print(ve.daemon_send(f"{cmd} {args.token}") or "Obuntu Voice isn't running")
+        return 0
     p.print_help()
     return 2
 

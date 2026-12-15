@@ -47,6 +47,7 @@ DEFAULTS = {
     "grace_seconds": 1.2,       # "Type instead" window before an unsure command runs
     "followup_seconds": 8.0,    # after a voice command, keep listening this long for the next one (0 = off)
     "voice_pause": 0.45,        # pause (s) that ends a spoken phrase in a voice session
+    "approval_seconds": 45.0,   # how long the owner's approval card waits (voice profiles)
 }
 
 
@@ -487,12 +488,18 @@ def describe(route: dict) -> str:
     return {"wake": "Listening for your request", "stop": "Stop", "ignore": "Nothing to do"}.get(k, k)
 
 
-def execute(route: dict, dry_run: bool = False, assistant: "LLM | None" = None) -> dict:
-    """Run a command route. Returns {"ok", "say", "answer", "argv"}; never types."""
+def execute(route: dict, dry_run: bool = False, assistant: "LLM | None" = None, persona: str = "",
+            env: dict | None = None, allow_agent: bool = True) -> dict:
+    """Run a command route. Returns {"ok", "say", "answer", "argv"}; never types.
+    persona: extra answer instructions for the person speaking (voice profiles: name, style,
+    language); env: extra environment for a Pilot task (who asked); allow_agent=False refuses
+    to fall back to Pilot (the speaker may not start Pilot tasks without the owner's OK)."""
     a = route.get("action") or {}
     if a.get("type") == "quick":
         argv = list(a["argv"])
         if not shutil.which(argv[0]):
+            if not allow_agent:
+                return {"ok": False, "say": "That would need Pilot, which needs the owner's OK", "argv": argv, "answer": ""}
             a = {"type": "agent", "goal": route["payload"]}
         else:
             if dry_run:
@@ -514,7 +521,7 @@ def execute(route: dict, dry_run: bool = False, assistant: "LLM | None" = None) 
         facts = system_facts() if re.search(r"(?i)\b(?:my|this|the)\b.*\b(?:cpu|memory|ram|disk|battery|computer|laptop|space|process|running|time|date)\b|\b(?:cpu|ram|battery|disk)\b", q) else ""
         user = (f"System facts:\n{facts}\n\nQuestion: {q}" if facts else q)
         try:
-            ans = llm.chat(ASK_SYSTEM, user, timeout=40, max_tokens=300)
+            ans = llm.chat(ASK_SYSTEM + (" " + persona if persona else ""), user, timeout=40, max_tokens=300)
             ans = re.sub(r"(?s)<think>.*?</think>", "", ans).strip()
             return {"ok": bool(ans), "say": ans or "No answer", "answer": ans, "argv": []}
         except Exception as e:  # noqa: BLE001
@@ -526,7 +533,7 @@ def execute(route: dict, dry_run: bool = False, assistant: "LLM | None" = None) 
     exe = shutil.which("obuntu-computer")
     if not exe:
         return {"ok": False, "say": "Computer control isn't installed", "argv": argv, "answer": ""}
-    env = {**os.environ, "OBUNTU_PILOT_SINCE": f"{route.get('t0') or time.time():.3f}"}
+    env = {**os.environ, **(env or {}), "OBUNTU_PILOT_SINCE": f"{route.get('t0') or time.time():.3f}"}
     subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env)
     return {"ok": True, "say": f"Working on it: {goal}", "argv": argv, "answer": ""}
 

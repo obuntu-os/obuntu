@@ -60,6 +60,7 @@ SCHEMA = {
     "grace_seconds": ("float", 1.2, None, "Seconds to say \"type it instead\" before an unsure command runs"),
     "assistant_enabled": ("bool", True, None, "Let voice requests control the computer and answer questions"),
     "wake_model": ("str", "", None, "Speech model for hands-free wake listening (CPU); empty = automatic"),
+    "speaker_id": ("bool", True, None, "Recognise who is speaking and answer them their way (needs enrolled voices)"),
     "sound_feedback": ("bool", False, None, "Play a short sound when listening starts and stops"),
     "openwhispr_autostart": ("bool", True, None, "Start OpenWhispr hidden in the tray at login when it's installed (its own Ctrl+Super shortcuts need it running)"),
 }
@@ -181,10 +182,12 @@ def dictionary_remove(words: list[str]) -> list[str]:
     return dictionary()
 
 
-def vocab_prompt(extra: str = "") -> str:
-    """Whisper initial prompt: built-in names + the user's dictionary (+ text before the caret)."""
+def vocab_prompt(extra: str = "", person: list[str] | tuple = ()) -> str:
+    """Whisper initial prompt: built-in names + the speaker's own words (voice profile) + the
+    user's dictionary (+ text before the caret)."""
     base = "Obuntu, Ubuntu, Hyprland, Quickshell, Wayland, Thunar, Foot, Brave, Tailscale, Btrfs, Snapper, Ollama, Claude, Codex, Gemini, GitHub."
-    words = dictionary()
+    words = [w for w in person if isinstance(w, str) and w.strip()][:40]
+    words += [w for w in dictionary() if w not in words]
     if words:
         base += " " + ", ".join(words[:80]) + "."
     if extra:
