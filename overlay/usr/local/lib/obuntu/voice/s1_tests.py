@@ -57,6 +57,12 @@ class DecideTests(unittest.TestCase):
     def test_actions_needing_confirmation_are_not_auto_run(self):
         self.assertIsNone(s1.decide(pred(intent=FF["id"]), ACTIONS, "open firefox"))
 
+    def test_install_actions_need_an_install_word(self):
+        safe_ff = dict(FF, safety="safe")
+        acts = dict(ACTIONS, **{FF["id"]: safe_ff})
+        self.assertIsNone(s1.decide(pred(intent=FF["id"]), acts, "open firefox"))
+        self.assertIsNotNone(s1.decide(pred(intent=FF["id"]), acts, "install firefox"))
+
     def test_non_act_routes_and_binds_and_unknown_tools_fall_through(self):
         self.assertIsNone(s1.decide(pred(route="pilot"), ACTIONS, "turn the volume up"))
         self.assertIsNone(s1.decide(pred(intent="bind.x"), ACTIONS, "zoom in"))

@@ -261,6 +261,23 @@ def cmd_pilot(args) -> int:
             for a in rd["actions"]:
                 print(f"  {a['label']}: {' '.join(a['argv'])}")
         return 0 if rd["ready"] else 1
+    if sub_cmd == "prefs":
+        from computer import planner as PLN
+        prefs = PLN.load_prefs()
+        if len(args.arg) >= 2:
+            key, val = args.arg[0], args.arg[1]
+            allowed = {"mode": ("do", "guide", "background"), "plan_long_tasks": ("true", "false")}
+            if key == "backend" and re.fullmatch(r"[a-z0-9-]{1,32}", val):
+                prefs[key] = val
+            elif key in allowed and val in allowed[key]:
+                prefs[key] = (val == "true") if key == "plan_long_tasks" else val
+            else:
+                print(f"obuntu-computer: unknown preference {key}={val}", file=sys.stderr)
+                return 2
+            PLN.save_prefs(prefs)
+        out = {"mode": "do", "backend": "auto", "plan_long_tasks": True, **prefs}
+        print(json.dumps(out, indent=2) if as_json else "\n".join(f"{k} = {v}" for k, v in out.items()))
+        return 0
     if sub_cmd == "backends":
         pol = ap.load_full_policy()
         rows = PV.list_backends(pol)
@@ -933,6 +950,10 @@ def main() -> int:
     p_run.add_argument("--background", action="store_true",
                        help="Work out of sight on a hidden workspace (text-only planner, no mouse); asks to come forward when needed")
     p_run.add_argument("--task-id", default=None, help=argparse.SUPPRESS)
+    p_run.add_argument("--plan", dest="plan", action="store_true", default=None,
+                       help="Split the goal into steps first (default: automatic for long multi-step goals)")
+    p_run.add_argument("--no-plan", dest="plan", action="store_false",
+                       help="Never split the goal; run it as one Pilot task")
     p_run.add_argument("goal", nargs="+")
 
     p_guide = sub.add_parser("guide", help="Visual Co-Pilot: highlight steps on screen without moving mouse")
@@ -1050,7 +1071,7 @@ def main() -> int:
     p_ctl.add_argument("--json", action="store_true")
 
     p_pil.add_argument("pilot_cmd", nargs="?", default="status",
-                       choices=["status", "backends", "tasks", "steps", "continue", "handle", "toggle", "handback", "pause", "reply", "stop", "clear", "panel"])
+                       choices=["status", "backends", "tasks", "steps", "continue", "handle", "toggle", "handback", "pause", "reply", "stop", "clear", "panel", "prefs"])
     p_pil.add_argument("arg", nargs="*")
     p_pil.add_argument("--task", default="")
     p_pil.add_argument("--json", action="store_true")
@@ -1309,6 +1330,16 @@ def main() -> int:
         goal = " ".join(args.goal)
         def on_ev(ev):
             if not args.json:
+                if ev.get("type") == "plan":
+                    print("Plan:", flush=True)
+                    for n, st in enumerate(ev.get("steps", []), 1):
+                        print(f"  {n}. [{st['kind']}] {st['instruction']}", flush=True)
+                    return
+                if ev.get("type") == "plan_step":
+                    print(f"-- step {ev['index'] + 1}/{ev['total']}: {ev['state']}", flush=True)
+                    return
+                if "action" not in ev:
+                    return
                 a = ev["action"]
                 print(f"[{ev['step']}] ({ev['backend']}) {a['action']} {a.get('target') or a.get('text', '')[:40]} — {a['say']}", flush=True)
         res = run_computer_task(
@@ -1325,6 +1356,7 @@ def main() -> int:
             backend=getattr(args, "backend", "auto"),
             background=getattr(args, "background", False),
             task_id=getattr(args, "task_id", None),
+            plan=getattr(args, "plan", None),
         )
         if args.json:
             print(json.dumps(res, indent=2))

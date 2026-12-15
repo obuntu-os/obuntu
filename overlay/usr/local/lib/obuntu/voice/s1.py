@@ -125,6 +125,9 @@ def resolve_argv(a: dict[str, Any], slots: dict[str, Any]) -> list[str]:
     return out
 
 
+INSTALL_WORDS_RE = re.compile(r"\b(?:install|download|get me|set up|setup|add)\b", re.I)
+
+
 def decide(pred: dict[str, Any], actions: dict[str, dict[str, Any]], text: str,
            min_p: float = MIN_P) -> dict[str, Any] | None:
     """Turn a model prediction into a voice-router quick action, or None (= let the rules / AI decide)."""
@@ -134,6 +137,8 @@ def decide(pred: dict[str, Any], actions: dict[str, dict[str, Any]], text: str,
     a = actions.get(str(intent.get("label", "")))
     if not a or float(intent.get("p", 0)) < min_p or a.get("safety") != "safe":
         return None
+    if ".install." in a["id"] and not INSTALL_WORDS_RE.search(text or ""):
+        return None                      # "open firefox" must never install anything
     slots = fill(a, text)
     if not all(k in slots for k in (a.get("slots") or {})):
         return None                      # a detail was not understood: don't guess

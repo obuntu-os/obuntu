@@ -741,6 +741,56 @@ def _run_point_only(
                 hud.clear()
 
 
+def _run_planned(goal: str, pl: Any, *, on_event: Callable[[dict[str, Any]], None] | None, max_steps: int | None,
+                 **kw: Any) -> dict[str, Any]:
+    board = pl.PlanBoard(goal)
+
+    def emit(ev: dict[str, Any]) -> None:
+        board.event(ev)
+        if on_event:
+            try:
+                on_event(ev)
+            except Exception:
+                pass
+
+    def run_step(sub: str, step: dict[str, Any]) -> dict[str, Any]:
+        return run_computer_task(sub, plan=False, max_steps=min(int(max_steps or pl.STEP_PILOT_LIMIT), pl.STEP_PILOT_LIMIT),
+                                 on_event=on_event, **kw)
+
+    def ask(question: str) -> str | None:
+        """Plan questions use Pilot's normal question box (panel / HUD reply field)."""
+        if kw.get("dry_run"):
+            return "(dry run)"
+        from .pilot_loop import TaskRecorder, _ask_user
+        task = TaskRecorder(goal, backend={"id": "planner", "label": "Obuntu planner", "model": "", "privacy": "", "native": False},
+                            mode="foreground", max_steps=1)
+        hud = HudController(model_label="planner", mode="active")
+        mon = HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=False)
+        mon.start()
+        try:
+            ans = _ask_user(question, hud, task, mon, 0, 1, time.sleep)
+        finally:
+            mon.stop()
+            task.update(status="done" if ans else "aborted", summary=f"Asked: {question[:200]}")
+            try:
+                hud.update(status="idle", caption="", step=0, max_steps=1)
+            except Exception:
+                pass
+        return ans
+
+    try:
+        res = pl.run_plan(goal, run_step=run_step, on_event=emit, ask=ask)
+    except Exception as e:
+        res = {"ok": False, "status": "error", "summary": f"Planner failed: {e}", "steps": 0, "backend": "planner", "history": []}
+    board.finish(res)
+    try:
+        log_computer_audit("plan", {"steps": [s.get("kind") for s in res.get("plan", [])]}, model="planner",
+                           status=str(res.get("status")))
+    except Exception:
+        pass
+    return res
+
+
 def run_computer_task(
     goal: str,
     *,
@@ -758,8 +808,11 @@ def run_computer_task(
     backend: str | None = None,
     background: bool = False,
     task_id: str | None = None,
+    plan: bool | None = None,
 ) -> dict[str, Any]:
-    """backend: None/"auto" (native Pilot backend when the computer route has one, else the
+    """plan: None = split long multi-step goals automatically (computer.planner, preference
+    plan_long_tasks), True = always plan, False = never (used for the plan's own steps).
+    backend: None/"auto" (native Pilot backend when the computer route has one, else the
     semantic loop below), "legacy", or a computer.providers backend id (anthropic-cu, openai-cu,
     gemini-cu, claude-sub, codex-sub, local-vlm, text). background: text-only planner on a hidden
     workspace (see computer.pilot_loop)."""
@@ -769,6 +822,24 @@ def run_computer_task(
 
     if not comp_pol.get("enabled", True):
         return {"ok": False, "status": "disabled", "summary": "Computer control disabled in /etc/obuntu/ai-policy.toml ([computer].enabled = false)."}
+
+    # Long goals ("in Teams message Sam ..., then look up ...") are planned into steps first;
+    # each step then runs as its own visible Pilot run on this desktop.
+    if (plan is not False and llm_override is None and observe_override is None and not guide_only
+            and backend != "legacy"):
+        from . import planner as _pl
+        want = bool(plan)
+        if not want and _pl.enabled():
+            try:
+                from voice import s1 as _s1
+                _suggest = _s1.suggest
+            except Exception:
+                _suggest = None
+            want = _pl.needs_plan(goal, _suggest)
+        if want:
+            return _run_planned(goal, _pl, provider=provider, model=model, use_vision=use_vision,
+                                max_steps=max_steps, dry_run=dry_run, require_confirmation=require_confirmation,
+                                on_event=on_event, backend=backend, background=background)
 
     steps_limit = int(max_steps or comp_pol.get("max_steps", 20))
     confirm_enabled = comp_pol.get("require_confirmation", True) if require_confirmation is None else require_confirmation

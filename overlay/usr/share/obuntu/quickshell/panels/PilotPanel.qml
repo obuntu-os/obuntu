@@ -18,8 +18,15 @@ PanelWindow {
 
     property bool open: false
     property string goal: ""
-    property string mode: "do"          // do | guide | background
+    property string mode: "do"          // do | guide | background (saved in ~/.config/obuntu/pilot.json)
     property string backendId: "auto"
+    property bool planLong: true        // split long multi-step goals into a visible plan
+    property var plan: null             // plan.json: {goal, state, steps:[{kind, app, text, state}], summary}
+    readonly property bool planShown: !!pp.plan && (pp.plan.state === "planning" || pp.plan.state === "running"
+                                       || (Date.now() / 1000 - (pp.plan.ts || 0)) < 1800)
+    function setPref(key, val) { Quickshell.execDetached(["obuntu-computer", "pilot", "prefs", key, String(val)]); }
+    function setMode(m) { pp.mode = m; pp.setPref("mode", m); }
+    function setBackend(b) { pp.backendId = b; pp.setPref("backend", b); }
     property var backends: []
     property var readiness: ({ ready: true, headline: "", detail: "", actions: [], privacy: "", route: "" })
     property bool loadingBackends: false
@@ -202,6 +209,30 @@ PanelWindow {
         }
         onLoadFailed: pp.steps = []
     }
+
+    FileView {
+        path: pp.runtimeDir + "/plan.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: { try { pp.plan = JSON.parse(text()); } catch (e) {} }
+        onLoadFailed: pp.plan = null
+    }
+
+    Process {
+        id: prefsProc
+        command: ["obuntu-computer", "pilot", "prefs", "--json"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const p = JSON.parse(text);
+                    if (["do", "guide", "background"].indexOf(p.mode) >= 0) pp.mode = p.mode;
+                    if (p.backend) pp.backendId = p.backend;
+                    pp.planLong = p.plan_long_tasks !== false;
+                } catch (e) {}
+            }
+        }
+    }
+    Component.onCompleted: prefsProc.running = true
 
     FileView {
         path: pp.runtimeDir + "/hud.json"
@@ -393,7 +424,7 @@ PanelWindow {
                             text: modelData.label
                             description: modelData.id === "guide" ? "Highlights each step; you click"
                                        : modelData.id === "background" ? "Works on a hidden workspace while you keep working" : "Pilot clicks and types for you"
-                            onClicked: pp.mode = modelData.id
+                            onClicked: pp.setMode(modelData.id)
                         }
                     }
                 }
@@ -414,7 +445,7 @@ PanelWindow {
                         label: "Automatic"
                         sublabel: pp.readiness.route ? ("Your AI Hub route: " + pp.readiness.route) : "Obuntu's planner on your default AI route"
                         active: pp.backendId === "auto"
-                        onClicked: pp.backendId = "auto"
+                        onClicked: pp.setBackend("auto")
                     }
                     Repeater {
                         model: pp.backends
@@ -425,7 +456,7 @@ PanelWindow {
                             sublabel: modelData.ready ? modelData.privacy : modelData.reason
                             tint: modelData.ready ? Theme.c.fg : Theme.c.muted
                             active: pp.backendId === modelData.id
-                            onClicked: pp.backendId = modelData.id
+                            onClicked: pp.setBackend(modelData.id)
                         }
                     }
                     Text {
@@ -468,7 +499,120 @@ PanelWindow {
                     }
                 }
 
+                // Preferences: remembered between sessions
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text {
+                        text: "Preferences"
+                        color: Theme.c.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textSm
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text {
+                                text: "Plan long tasks into steps"
+                                color: Theme.c.fg
+                                font.family: Theme.font
+                                font.pixelSize: Theme.textSm + 1
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: "For goals like \"message Sam in Teams, then look something up\": Pilot shows the plan here and works through it on your screen, one step at a time."
+                                color: Theme.c.muted
+                                font.family: Theme.font
+                                font.pixelSize: Theme.textSm
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                        ObToggle {
+                            checked: pp.planLong
+                            label: "Plan long tasks into steps"
+                            onToggled: { pp.planLong = !pp.planLong; pp.setPref("plan_long_tasks", pp.planLong ? "true" : "false"); }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Pilot remembers how you like it to work (" + (pp.mode === "do" ? "on your screen, so you see every click"
+                              : pp.mode === "guide" ? "guiding you" : "in the background") + "). Move the mouse or press Esc twice to take over at any time."
+                        color: Theme.c.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textSm
+                        wrapMode: Text.Wrap
+                    }
+                }
+
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.c.border }
+
+                // Plan: long goals split into steps, updated live
+                ColumnLayout {
+                    visible: pp.planShown
+                    Layout.fillWidth: true
+                    spacing: 4
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            text: "Plan"
+                            color: Theme.c.fg
+                            font.family: Theme.font
+                            font.pixelSize: Theme.textSm + 1
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: !pp.plan ? "" : (pp.plan.state === "planning" ? "working out the steps…"
+                                  : pp.plan.state === "running" ? (pp.plan.source === "replan" ? "re-planned after a problem" : "")
+                                  : pp.plan.state === "done" ? "finished" : "stopped")
+                            color: Theme.c.muted
+                            font.family: Theme.font
+                            font.pixelSize: Theme.textSm
+                            elide: Text.ElideRight
+                        }
+                    }
+                    Repeater {
+                        model: pp.plan && pp.plan.steps ? pp.plan.steps : []
+                        RowLayout {
+                            required property var modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                Layout.alignment: Qt.AlignTop
+                                text: modelData.state === "done" ? "󰄬" : modelData.state === "running" ? "󰐊"
+                                      : modelData.state === "waiting" ? "󰄱" : "󰅖"
+                                color: modelData.state === "running" ? Theme.c.accent
+                                       : (modelData.state === "done" || modelData.state === "waiting") ? Theme.c.muted : Theme.c.red
+                                font.family: Theme.font
+                                font.pixelSize: Theme.text
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: (index + 1) + ". " + modelData.text
+                                      + (modelData.kind === "compose" ? "  · writing" : modelData.kind === "lookup" ? "  · looking up" : "")
+                                      + (modelData.sensitive ? "  · asks you first" : "")
+                                color: modelData.state === "waiting" ? Theme.c.muted : Theme.c.fg
+                                font.family: Theme.font
+                                font.pixelSize: Theme.textSm + 1
+                                wrapMode: Text.Wrap
+                                Accessible.name: "Step " + (index + 1) + ", " + modelData.state + ": " + modelData.text
+                            }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !!pp.plan && !!pp.plan.summary && pp.plan.state !== "running"
+                        text: pp.plan && pp.plan.summary ? pp.plan.summary : ""
+                        color: Theme.c.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textSm
+                        wrapMode: Text.Wrap
+                    }
+                }
 
                 // Now: the live (or most recent) task
                 ColumnLayout {

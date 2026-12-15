@@ -1265,12 +1265,18 @@
       "status": "experimental"
     },
     {
+      "id": "obuntu-pilot-planner",
+      "name": "Pilot plans long tasks",
+      "description": "Say a long goal the way you'd say it to a person (\"message John on Teams, order me a nice top from that shop, then post about it\") and Pilot works out the steps, including the ones you left out, shows the plan as a live checklist and works through it on your screen while you watch. Messages are written first and then pasted, answers from web look-ups are carried forward, it asks you when it needs your choice (size, which network), and buying, sending or posting always waits for your approval. If a step fails it re-plans once; if you stop it, it stops. Can be turned off in Pilot > Preferences.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
       "id": "obuntu-model-router",
       "name": "Instant request router (local)",
-      "description": "A tiny local model that reads every typed or spoken request first and, in a few milliseconds, runs a known action directly, types dictation, answers simple questions, or hands off to screen reading, Pilot or a bigger AI model, and says whether the screen needs looking at. The runner (obuntu-s1) and voice hook ship now; Pilot and the AI router don't use it yet.",
+      "description": "A tiny local model that reads every typed or spoken request first and, in a few milliseconds, runs a known action directly (only when confident, safe and every detail was understood), or hands off to screen reading, Pilot or a bigger AI model. Obuntu Voice and Pilot use it for one-step commands; it never installs anything unless you said install. Install: sudo apt install obuntu-s1 && obuntu-model-fetch s1.",
       "area": "AI",
-      "status": "not-available",
-      "reason": "Trained on this laptop (see docs/models/obuntu-s1.md) but not wired into Obuntu yet."
+      "status": "experimental"
     },
     {
       "id": "obuntu-model-voice-intent",
