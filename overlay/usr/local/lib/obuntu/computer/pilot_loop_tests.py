@@ -393,6 +393,60 @@ class NativeLoopTests(unittest.TestCase):
         self.assertEqual(len(hud.confirms), 1)                  # typing on a sign-in page still asks; the click didn't
 
 
+class ChangeOfPlanTests(unittest.TestCase):
+    """What the person says while Pilot works: steer the task, cancel it, or (inside a plan) hand back."""
+
+    def setUp(self):
+        import pathlib
+        import tempfile
+        from computer import amend
+        self.am = amend
+        self.tmp = tempfile.TemporaryDirectory()
+        d = pathlib.Path(self.tmp.name)
+        self.p = [unittest.mock.patch.object(amend, n, d / f) for n, f in
+                  (("AMEND", "amend.jsonl"), ("CURSOR", "amend.cursor"), ("SPEAKING", "speaking.json"))]
+        for x in self.p:
+            x.start()
+
+    def tearDown(self):
+        for x in self.p:
+            x.stop()
+        self.am.IN_PLAN = False
+        self.tmp.cleanup()
+
+    def test_change_mid_task_steers_it(self):
+        prompts = []
+        replies = iter(['{"action":"scroll","direction":"down","say":"Look"}',
+                        '{"action":"done","text":"ok","say":"Done"}'])
+
+        def complete(m, s, sc):
+            prompts.append(m[-1]["content"])
+            if len(prompts) == 1:
+                self.am.post("no, Priya instead", "amend")
+            return next(replies), "ollama:qwen3"
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False))
+        self.assertEqual(res["status"], "done")
+        self.assertIn("no, Priya instead", prompts[1])
+        self.assertTrue(any("changed the request" in h for h in res["history"]))
+
+    def test_scrap_that_cancels(self):
+        def complete(m, s, sc):
+            self.am.post("scrap that")
+            return '{"action":"scroll","direction":"down","say":"Look"}', "ollama:qwen3"
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False))
+        self.assertEqual(res["status"], "cancelled")
+
+    def test_inside_a_plan_the_step_hands_back(self):
+        self.am.IN_PLAN = True
+
+        def complete(m, s, sc):
+            self.am.post("make it Friday")
+            return '{"action":"scroll","direction":"down","say":"Look"}', "ollama:qwen3"
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False))
+        self.assertEqual(res["status"], "amended")
+        self.assertEqual([c["text"] for c in self.am.take()], ["make it Friday"])   # left for the planner
+
+
 class FocusVerifyTests(unittest.TestCase):
     """focus_window trusts what Hyprland reports as active, not the dispatch's "ok"."""
     WINS = [{"address": "0xa", "class": "ladybird", "title": "Chat"},

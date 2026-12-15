@@ -1384,6 +1384,7 @@ def format_for_model(
     compact: bool = True,
     goal_hint: str = "",
     elements: list[UIElement] | None = None,
+    system_state: str = "",
 ) -> str:
     lines: list[str] = ["<screen untrusted>"]
 
@@ -1402,6 +1403,9 @@ def format_for_model(
             for w in state.windows[:8]
         ]
         lines.append("OPEN WINDOWS: " + " | ".join(win_brief))
+
+    if system_state:  # Obuntu Agent API: settings the model can read and change with "set"
+        lines.append(system_state[:400])
 
     if state.browser_tabs:
         tab_brief = [f"#{t['index']} \"{t['title'][:28]}\"" for t in state.browser_tabs[:6]]

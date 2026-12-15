@@ -113,6 +113,21 @@ READONLY_TOOLS = [
     },
 ]
 
+READONLY_TOOLS.append({
+    "name": "obuntu_state",
+    "description": "Read-only Obuntu settings and desktop state as typed JSON (Obuntu Agent API): theme, dark/light "
+                   "mode, volume, mute, brightness, do not disturb, dock, top bar, night light, power profile, "
+                   "battery, Wi-Fi/Bluetooth/VPN state, open windows, workspace, running and default apps. "
+                   "Personal names (networks, VPNs, window titles, devices) are always hidden here. "
+                   "Pass ids to read only some (e.g. ['audio.volume', 'bar.*']); call with ids=['?'] for the "
+                   "capability list with schemas.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"ids": {"type": "array", "items": {"type": "string"}, "maxItems": 64}},
+        "additionalProperties": False,
+    },
+})
+
 COMPUTER_TOOLS = [
     {
         "name": "computer_observe",
@@ -318,6 +333,22 @@ COMPUTER_TOOLS = [
         },
     },
     {
+        "name": "obuntu_set",
+        "description": "Change one Obuntu OS setting directly (no clicking) and verify it: returns {ok, before, after, "
+                       "verified}. Use instead of clicking through settings panels. Settings marked confirm "
+                       "(Wi-Fi/Bluetooth off, airplane, VPN, touchpad off, screen scale) show the person an approval "
+                       "card first. List settings with obuntu_state(ids=['?']).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "Capability id, e.g. appearance.mode, audio.volume"},
+                "value": {"type": "string", "description": "New value as text, e.g. dark, 40, on, +10"},
+            },
+            "required": ["id", "value"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "computer_stop",
         "description": "Clear the live HUD overlay and cleanly end the computer-control session.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -408,6 +439,30 @@ class ComputerSession:
             if self._monitor is not None:
                 self._monitor.suspend_mouse_takeover(False)
 
+    def _set(self, args: dict, cpol: dict) -> str:
+        """obuntu_set: Agent API change, confirm-class settings behind the HUD approval card."""
+        from computer.safety import log_computer_audit
+        from system import agent_api as api
+        cap_id = str(args.get("id", ""))[:64]
+        value = args.get("value")
+        if isinstance(value, (dict, list)) or value is None:
+            return json.dumps({"id": cap_id, "ok": False, "error": "value must be text, a number or true/false"})
+        cls, why = api.safety_of(cap_id, value)
+        approved = False
+        if cls == api.CONFIRM and cpol.get("require_confirmation", True):
+            dec = self._confirm(f"MCP: change {cap_id} to {str(value)[:40]}", why or f"Change {cap_id}")
+            if dec != "approve":
+                log_computer_audit("set", {"target": cap_id, "text": str(value)}, source="obuntu-mcp", status=f"user-{dec}")
+                return json.dumps({"id": cap_id, "ok": False, "error": f"{dec} by the user at the approval card"})
+            approved = True
+        elif cls == api.CONFIRM:
+            approved = True  # the person turned confirmations off in the AI policy
+        self._hud.update(status="active", caption=f"Setting {cap_id}")
+        res = api.apply(cap_id, value, approved=approved, include_names=False)
+        log_computer_audit("set", {"target": cap_id, "text": str(value)}, source="obuntu-mcp",
+                           status="ok" if res.get("ok") else "err", confirmed=approved)
+        return json.dumps(res, ensure_ascii=False)
+
     def call(self, name: str, args: dict) -> str:
         from computer import ABORT_FLAG_PATH
         from computer.agent import locate_visual_with_grounder
@@ -459,7 +514,7 @@ class ComputerSession:
 
         # Per-session explicit human consent gate on the first mutating MCP desktop action!
         is_mutating = (
-            name in {"computer_click", "computer_hover", "computer_drag", "computer_type", "computer_key", "computer_scroll", "computer_open_app", "computer_open_url", "computer_focus_window", "computer_recipe"}
+            name in {"computer_click", "computer_hover", "computer_drag", "computer_type", "computer_key", "computer_scroll", "computer_open_app", "computer_open_url", "computer_focus_window", "computer_recipe", "obuntu_set"}
             or (name == "computer_browser" and str(args.get("action", "")) not in ("status", "tabs"))
             or (name == "computer_macro" and str(args.get("action", "")) in ("play", "save_last"))
         )
@@ -473,6 +528,9 @@ class ComputerSession:
                 self.close()
                 return f"MCP computer-control session {dec.upper()} by user."
             self._session_consented = True
+
+        if name == "obuntu_set":
+            return self._set(args, cpol)
 
         if name == "computer_observe":
             tier = str(args.get("tier", "auto"))
@@ -844,6 +902,16 @@ class ComputerSession:
 _SESSION = ComputerSession()
 
 
+def obuntu_state(ids) -> str:
+    """Agent API snapshot. Names are never included over MCP (include_names=False)."""
+    from system import agent_api as api
+    if ids is not None and (not isinstance(ids, list) or not all(isinstance(i, str) and len(i) <= 64 for i in ids)):
+        return json.dumps({"error": "ids must be a list of capability ids"})
+    if ids and ids[0] in ("?", "list", "--list"):
+        return json.dumps(api.list_capabilities())
+    return json.dumps(api.snapshot(ids or None, include_names=False), ensure_ascii=False)
+
+
 def call_tool(name: str, args: dict, computer_enabled: bool = False) -> str:
     log_audit(name, args)
     if name == "obuntu_system_health":
@@ -889,7 +957,9 @@ def call_tool(name: str, args: dict, computer_enabled: bool = False) -> str:
                 return "Invalid quant selector."
             cmd.extend(["--quant", quant])
         out = run_ro(cmd, timeout=30)
-    elif computer_enabled and name.startswith("computer_"):
+    elif name == "obuntu_state":
+        out = obuntu_state(args.get("ids"))
+    elif computer_enabled and (name.startswith("computer_") or name == "obuntu_set"):
         return redact(_SESSION.call(name, args))
     else:
         return f"Unknown or disabled tool: {name}"

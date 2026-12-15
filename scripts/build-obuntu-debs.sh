@@ -3,7 +3,7 @@
 #   - obuntu-core        : base CLI, hardware tuning, memory/ZRAM, recovery, sync, project
 #   - obuntu-desktop     : Hyprland/Quickshell QML, 25 themes, appimage, connect, cursors, Plymouth splash, menu, hotkeys, greetd
 #   - obuntu-security    : obuntu-privacy, obuntu-trivy, obuntu-diag, qualys-check, telemetry pins, CE+ hardening
-#   - obuntu-ai          : obuntu-ai, obuntu-llm, obuntu-mcp, obuntu-computer*, obuntu-dictate, skills, llm-native
+#   - obuntu-ai          : obuntu-ai, obuntu-llm, obuntu-mcp, obuntu-computer*, obuntu-state/-do, obuntu-dictate, skills, llm-native
 #   - obuntu-workstation : meta-package pulling in all four (sudo apt install obuntu-workstation)
 #
 # Preserves 100% genuine Ubuntu 26.04 LTS /etc/os-release and never overwrites official Ubuntu base files.
@@ -97,6 +97,8 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-ai-sandbox",
         "usr/local/bin/obuntu-computer",
         "usr/local/bin/obuntu-computer-esc",
+        "usr/local/bin/obuntu-state",
+        "usr/local/bin/obuntu-do",
         "usr/local/bin/obuntu-dictate",
         "usr/local/bin/obuntu-llm",
         "usr/local/bin/obuntu-mcp",

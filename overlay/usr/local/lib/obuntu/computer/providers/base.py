@@ -30,7 +30,7 @@ PIXEL_KINDS = (
     "move", "drag", "scroll", "type", "key", "wait", "screenshot",
 )
 SEMANTIC_KINDS = (
-    "open_app", "open_url", "focus_window", "switch_tab", "recipe", "macro",
+    "open_app", "open_url", "focus_window", "switch_tab", "recipe", "macro", "set",
     "element_click", "element_type", "hover", "extract_text", "locate_visual",
 )
 CONTROL_KINDS = ("done", "ask_user", "noop")
@@ -167,6 +167,8 @@ class PilotAction:
             return f"Pressing {self.keys}"
         if self.kind == "scroll":
             return f"Scrolling {self.direction}"
+        if self.kind == "set":
+            return f"Setting {self.target} to {self.text[:32]}"
         if self.x is not None:
             return f"{k.capitalize()} at {self.x},{self.y}"
         return k.capitalize()
@@ -203,7 +205,7 @@ class PilotAction:
             a.update(action="type", element_id=self.element_id, text=self.text, submit=self.submit)
         elif self.kind in ("done", "ask_user"):
             a.update(action=self.kind, text=self.text)
-        else:  # open_app, open_url, focus_window, switch_tab, recipe, macro, hover, extract_text, locate_visual
+        else:  # open_app, open_url, focus_window, switch_tab, recipe, macro, set, hover, extract_text, locate_visual
             a.update(action=self.kind)
             if self.target:
                 a["target"] = self.target
@@ -256,6 +258,9 @@ class Session:
         for o in outcomes:
             act = next((p for p in self.pending if p.call_id == o.call_id), None)
             what = act.caption() if act else o.call_id
+            if act is not None and act.kind == "set":  # the model needs the verified before/after
+                self.history.append(f"{what} -> {'ok' if o.ok else 'failed'}: {o.detail[:160]}")
+                continue
             self.history.append(f"{what} -> {'ok' if o.ok else 'failed: ' + o.detail[:80]}")
 
 

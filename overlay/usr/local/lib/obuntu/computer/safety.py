@@ -144,6 +144,17 @@ def classify_action_safety(
     if action in ("observe", "done", "ask_user", "wait", "scroll", "focus_window", "annotate", "locate_visual", "hover", "switch_tab", "macro"):
         return False, ""
 
+    if action == "set":
+        # OS settings through the Obuntu Agent API: its own safety class decides (Wi-Fi off, VPN,
+        # touchpad off, screen scale... need the person's OK). Unknown ids are gated too.
+        cap_id = str(params.get("target") or params.get("capability") or "")
+        try:
+            from system.agent_api import CONFIRM, safety_of  # type: ignore
+            cls, why = safety_of(cap_id, params.get("text", params.get("value")))
+        except Exception:
+            return True, f"Change setting '{cap_id[:40]}' (Agent API unavailable)"
+        return (True, why or f"Change setting '{cap_id[:40]}'") if cls == CONFIRM else (False, "")
+
     win_class = str((active_window or {}).get("class", "")).lower()
     sens_win, sens_lbl = is_sensitive_window(active_window)
     if sens_win and action in ("drag", "type", "key", "recipe", "extract_text"):

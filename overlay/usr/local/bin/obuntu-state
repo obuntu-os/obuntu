@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""obuntu-state: read Obuntu's settings and desktop state, machine-readably (Obuntu Agent API).
+
+  obuntu-state                     everything in the default snapshot
+  obuntu-state ID [ID...]          only these (bar.* selects a group)
+  obuntu-state --list              every capability: id, settable, safety, schema
+  obuntu-state --json              JSON output (for scripts and AI agents)
+  obuntu-state --names             include personal names (Wi-Fi / VPN names, window
+                                   titles, screen models, your wallpaper file); hidden
+                                   by default and never sent by obuntu-mcp
+
+Change a setting with obuntu-do. Unavailable values say why, e.g.
+  network.vpn: (unavailable: nmcli is not installed)
+"""
+import json
+import pathlib
+import sys
+
+# PYTHONPATH first, then the lib next to this script (source checkout), then the installed one.
+for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if (_lib / "system/agent_api.py").is_file() and str(_lib) not in sys.path:
+        sys.path.append(str(_lib))
+
+from system import agent_api as api  # noqa: E402
+
+
+def fmt(v) -> str:
+    if isinstance(v, bool):
+        return "on" if v else "off"
+    if isinstance(v, (dict, list)):
+        return json.dumps(v, ensure_ascii=False)
+    return str(v)
+
+
+def main(argv: list[str]) -> int:
+    if "-h" in argv or "--help" in argv:
+        print(__doc__.strip())
+        return 0
+    as_json = "--json" in argv
+    names = "--names" in argv
+    unknown = [a for a in argv if a.startswith("-") and a not in ("--json", "--names", "--list")]
+    if unknown:
+        print(f"obuntu-state: unknown option {unknown[0]} (see --help)", file=sys.stderr)
+        return 2
+    if "--list" in argv:
+        caps = api.list_capabilities()
+        if as_json:
+            print(json.dumps(caps, indent=2))
+        else:
+            for c in caps:
+                rw = "read-only" if not c["settable"] else f"set ({c['safety']})"
+                print(f"{c['id']:24s} {rw:16s} {c['description']}")
+        return 0
+    ids = [a for a in argv if not a.startswith("-")]
+    snap = api.snapshot(ids or None, include_names=names)
+    if as_json:
+        print(json.dumps(snap, indent=2, ensure_ascii=False))
+    else:
+        for cid, e in snap["capabilities"].items():
+            print(f"{cid}: {fmt(e['value'])}" if e.get("available") else f"{cid}: (unavailable: {e.get('reason')})")
+    caps = snap["capabilities"]
+    return 0 if not ids or any(e.get("available") for e in caps.values()) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -20,12 +20,21 @@ from .base import Observation, PilotAction, ProviderError, normalize_combo
 
 ELEMENT_ACTIONS = (
     "click", "type", "key", "scroll", "hover", "open_app", "open_url", "focus_window",
-    "switch_tab", "recipe", "macro", "extract_text", "wait", "ask_user", "done",
+    "switch_tab", "recipe", "macro", "set", "extract_text", "wait", "ask_user", "done",
 )
 PIXEL_ACTIONS = (
     "click", "double_click", "right_click", "move", "drag", "type", "key", "scroll",
-    "open_app", "open_url", "focus_window", "wait", "ask_user", "done",
+    "open_app", "open_url", "focus_window", "set", "wait", "ask_user", "done",
 )
+
+
+def settings_catalog() -> str:
+    """Settable OS settings (Obuntu Agent API), or "" when that package is not installed."""
+    try:
+        from system.agent_api import catalog_text  # type: ignore
+        return catalog_text()
+    except Exception:
+        return ""
 
 
 def action_schema(mode: str, element_ids: list[str] | None = None) -> dict[str, Any]:
@@ -36,6 +45,8 @@ def action_schema(mode: str, element_ids: list[str] | None = None) -> dict[str, 
         "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
         "amount": {"type": "integer"},
         "say": {"type": "string", "description": "4-10 word caption shown to the user"},
+        "capability": {"type": "string", "description": "For set: setting id, e.g. audio.volume"},
+        "value": {"type": "string", "description": "For set: new value, e.g. dark, 40, on, +10"},
     }
     if mode == "elements":
         ids = list(dict.fromkeys(element_ids or []))
@@ -59,6 +70,20 @@ _RULES_COMMON = (
     "confirm purchases, payments, sends or deletions yourself: Obuntu asks the user."
 )
 
+
+def _settings_rule() -> str:
+    cat = settings_catalog()
+    if not cat:
+        return ""
+    return ("\nOS settings (theme, dark mode, volume, brightness, do not disturb, night light, dock, bar, "
+            "Wi-Fi, power profile...) are changed with the set action, NEVER by clicking through settings "
+            "panels. The reply tells you the value before and after. Current values are in SYSTEM STATE. "
+            'Example: {"action":"set","capability":"audio.volume","value":"40","say":"Volume to 40%"}\n'
+            "Settings: " + cat)
+
+
+_SETTINGS_RULE = _settings_rule()
+
 ELEMENTS_SYSTEM = (
     "You are Obuntu Pilot, operating an Ubuntu + Hyprland desktop through its accessibility tree. "
     "You cannot see pixels. Target elements by their exact ID from ELEMENTS (b1, e4, t2).\n"
@@ -66,7 +91,7 @@ ELEMENTS_SYSTEM = (
     '{"action":"click","element_id":"e4","say":"Opening Settings"} '
     '{"action":"type","element_id":"e1","text":"weather","submit":true,"say":"Searching"} '
     '{"action":"key","text":"Ctrl+L","say":"Focusing address bar"} '
-    '{"action":"open_app","target":"firefox","say":"Opening Firefox"}\n' + _RULES_COMMON
+    '{"action":"open_app","target":"firefox","say":"Opening Firefox"}\n' + _RULES_COMMON + _SETTINGS_RULE
 )
 
 PIXELS_SYSTEM = (
@@ -78,6 +103,7 @@ PIXELS_SYSTEM = (
     '{"action":"type","text":"hello","submit":true,"say":"Typing query"} '
     '{"action":"drag","x":100,"y":200,"x2":400,"y2":200,"say":"Moving slider"} '
     '{"action":"scroll","x":500,"y":500,"direction":"down","amount":5,"say":"Scrolling"}\n' + _RULES_COMMON
+    + _SETTINGS_RULE
 )
 
 
@@ -216,6 +242,7 @@ def parse_reply(text: str) -> dict[str, Any]:
         "keypress": "key", "input": "type", "type_text": "type", "write": "type", "finish": "done",
         "finished": "done", "terminate": "done", "answer": "done", "mouse_move": "move", "hover": "move",
         "left_click_drag": "drag", "drag_and_drop": "drag", "navigate": "open_url", "launch": "open_app",
+        "set_setting": "set", "setting": "set", "change_setting": "set", "obuntu_set": "set",
     }
     obj["action"] = alias.get(act, act)
     for key in ("coordinate", "point", "position", "coords"):
@@ -266,6 +293,14 @@ def to_action(obj: dict[str, Any], obs: Observation, *, mode: str, tars_scale: f
         return PilotAction(kind="open_url", text=text or target, say=say)
     if a == "extract_text":
         return PilotAction(kind="extract_text", say=say)
+    if a == "set":
+        cap = str(obj.get("capability") or obj.get("setting") or obj.get("id") or target).strip()
+        val = obj.get("value", obj.get("text", ""))
+        if isinstance(val, bool):
+            val = "on" if val else "off"
+        if not cap or val is None or str(val).strip() == "":
+            raise ProviderError("set needs a capability and a value")
+        return PilotAction(kind="set", target=cap, text=str(val).strip(), say=say)
 
     if mode == "elements":
         if a in ("click", "double_click", "right_click") and el:

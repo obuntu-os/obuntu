@@ -741,6 +741,29 @@ def _run_point_only(
                 hud.clear()
 
 
+def _direct_setting(text: str, *, dry_run: bool = False) -> dict[str, Any] | None:
+    """A plan's command step that is plainly one setting ("dark mode", "volume 40%") is changed
+    through the Obuntu Agent API and verified, without a Pilot run. Only safe-class settings;
+    anything else (or anything looser) returns None and goes to Pilot as before."""
+    try:
+        from system import agent_api  # type: ignore
+    except Exception:
+        return None
+    hit = agent_api.match_intent(text)
+    if not hit:
+        return None
+    cap_id, value = hit
+    cls, _why = agent_api.safety_of(cap_id, value)
+    if cls != agent_api.SAFE:
+        return None
+    res = agent_api.apply(cap_id, value, dry_run=dry_run)
+    line = agent_api.summarize_result(res)
+    log_computer_audit("set", {"target": cap_id, "text": str(value)}, model="agent-api",
+                       status="ok" if res.get("ok") else "err")
+    return {"ok": bool(res.get("ok")), "status": "done" if res.get("ok") else "error", "summary": line,
+            "steps": 1, "backend": "agent-api", "history": [line], "setting": res}
+
+
 def _run_planned(goal: str, pl: Any, *, on_event: Callable[[dict[str, Any]], None] | None, max_steps: int | None,
                  **kw: Any) -> dict[str, Any]:
     board = pl.PlanBoard(goal)
@@ -754,6 +777,10 @@ def _run_planned(goal: str, pl: Any, *, on_event: Callable[[dict[str, Any]], Non
                 pass
 
     def run_step(sub: str, step: dict[str, Any]) -> dict[str, Any]:
+        if step.get("kind") == "command":
+            direct = _direct_setting(sub, dry_run=bool(kw.get("dry_run")))
+            if direct is not None:
+                return direct
         return run_computer_task(sub, plan=False, max_steps=min(int(max_steps or pl.STEP_PILOT_LIMIT), pl.STEP_PILOT_LIMIT),
                                  on_event=on_event, **kw)
 
@@ -778,10 +805,16 @@ def _run_planned(goal: str, pl: Any, *, on_event: Callable[[dict[str, Any]], Non
                 pass
         return ans
 
+    from . import amend
+    amend.clear()
+    amend.IN_PLAN = True
     try:
-        res = pl.run_plan(goal, run_step=run_step, on_event=emit, ask=ask)
+        res = pl.run_plan(goal, run_step=run_step, on_event=emit, ask=ask,
+                          changes=amend.take, hold=amend.still_speaking)
     except Exception as e:
         res = {"ok": False, "status": "error", "summary": f"Planner failed: {e}", "steps": 0, "backend": "planner", "history": []}
+    finally:
+        amend.IN_PLAN = False
     board.finish(res)
     try:
         log_computer_audit("plan", {"steps": [s.get("kind") for s in res.get("plan", [])]}, model="planner",

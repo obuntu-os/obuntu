@@ -1265,6 +1265,13 @@
       "status": "experimental"
     },
     {
+      "id": "obuntu-agent-api",
+      "name": "Agent API: AI reads and changes settings directly",
+      "description": "AI models can read the desktop's state and change settings directly instead of hunting for toggles on screen. Pilot, the goal planner and external agents (over obuntu-mcp) see the theme, dark/light mode, volume, brightness, do not disturb, dock, top bar, night light, power profile, Wi-Fi/Bluetooth/VPN state, open windows and apps as typed values, and change them through the same obuntu-* tools the panels use. Every change is read back to check it worked. Turning Wi-Fi or Bluetooth off, airplane mode, VPNs, turning the touchpad off and screen scale always ask you first. Network, VPN and device names and window titles stay hidden from AI unless you run the tools yourself. Try it with obuntu-state and obuntu-do.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
       "id": "obuntu-pilot-planner",
       "name": "Pilot plans long tasks",
       "description": "Say a long goal the way you'd say it to a person (\"message John on Teams, order me a nice top from that shop, then post about it\") and Pilot works out the steps, including the ones you left out, shows the plan as a live checklist and works through it on your screen while you watch. Messages are written first and then pasted, answers from web look-ups are carried forward, it asks you when it needs your choice (size, which network), and buying, sending or posting always waits for your approval. If a step fails it re-plans once; if you stop it, it stops. Can be turned off in Pilot > Preferences.",

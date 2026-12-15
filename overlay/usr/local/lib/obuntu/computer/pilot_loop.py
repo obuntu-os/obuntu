@@ -455,8 +455,13 @@ def run_native_task(
     observe_override: Callable[..., ScreenState] | None = None,
     task_id: str | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    system_state: Callable[[ScreenState], str] | None = None,
 ) -> dict[str, Any]:
     ai_cfg = policy.get("ai", {})
+    if system_state is None:
+        # Live runs show the model a short SYSTEM STATE line (theme, volume, DND...); tests that
+        # inject observations get none unless they pass their own.
+        system_state = _system_state_line if observe_override is None else (lambda _s: "")
     redact = bool(ai_cfg.get("redact_pii", True))
     obs_fn = observe_override or observe_desktop
     mode = "background" if background else "foreground"
@@ -526,6 +531,9 @@ def run_native_task(
         if not wait_for_control(monitor, hud, task, 0, steps_limit, sleep):
             final_status, final_summary = "aborted", f"Stopped: {monitor.reason or 'stopped while waiting for control'}"
         step = 0 if final_status != "aborted" else steps_limit
+        from . import amend
+        if not amend.IN_PLAN:
+            amend.clear()                    # changes meant for an earlier task never leak in
         while True:
             if step >= steps_limit:
                 # Out of steps but not finished: ask instead of silently giving up.
@@ -544,6 +552,24 @@ def run_native_task(
             step += 1
             if stopped():
                 break
+            # Change of plan from the person (voice / panel / CLI)
+            if amend.IN_PLAN:
+                if amend.pending():
+                    final_status, final_summary = "amended", "Stopped this step: the plan changed."
+                    break
+            else:
+                changes = amend.take()
+                if any(c["kind"] == "cancel" for c in changes):
+                    final_status, final_summary = "cancelled", "Cancelled: you scrapped this task."
+                    break
+                for c in changes:
+                    session.goal = f"{session.goal}\n\nCHANGE FROM THE PERSON (follow this over the original): {c['text']}"
+                    note = (f"The person changed the request: \"{c['text']}\". Adapt from where you are; "
+                            "undo anything already done that no longer fits, if it can be undone.")
+                    session.history.append(note)
+                    history_out.append(note)
+                    task.step(f"Change of plan: {c['text'][:120]}", "amend", ok=True)
+                    hud.update(status="active", caption=f"Changing plan: {c['text'][:90]}", step=step, max_steps=steps_limit)
             if not monitor.is_paused() and control.blocks(control.read(), control.PILOT):
                 if not wait_for_control(monitor, hud, task, step, steps_limit, sleep):
                     break
@@ -575,8 +601,13 @@ def run_native_task(
             shot_path = ""
             try:
                 els = select_model_elements(state, compact=True, goal_hint=goal)
+                try:
+                    sys_line = system_state(state)
+                except Exception:
+                    sys_line = ""
                 obs = Observation(
-                    a11y_text=format_for_model(state, compact=True, goal_hint=goal, elements=els),
+                    a11y_text=format_for_model(state, compact=True, goal_hint=goal, elements=els,
+                                               system_state=sys_line),
                     element_ids=[e.id for e in els], active_window=state.active_window,
                     url=str(state.active_window.get("url", "")), cursor=state.cursor,
                 )
@@ -717,7 +748,7 @@ def run_native_task(
         hud.extra = {}
         if final_status == "done":
             hud.flash_and_clear("done", f"Done: {final_summary[:90]}", hold_s=1.6)
-        elif final_status in ("aborted", "offline", "error"):
+        elif final_status in ("aborted", "offline", "error", "cancelled"):
             hud.flash_and_clear("aborted", final_summary[:100], hold_s=1.6)
         else:
             hud.flash_and_clear("done", final_summary[:100], hold_s=1.4)
@@ -727,6 +758,23 @@ def run_native_task(
         "steps": steps_taken, "backend": be.tag, "backend_id": be.id, "privacy": privacy_label(be),
         "task_id": task.id, "history": history_out, **({"note": note} if note else {}),
     }
+
+
+def _system_state_line(state: ScreenState) -> str:
+    """SYSTEM STATE for the model, reusing this step's window list (no second hyprctl call)."""
+    from system.agent_api import state_line  # type: ignore
+    return state_line(windows=state.windows, active_window=state.active_window or {})
+
+
+def _run_set(act: PilotAction, dry_run: bool) -> tuple[bool, str]:
+    """A settings change through the Obuntu Agent API. The approval card (if this capability is
+    confirm-class) already ran in _run_one, so the change counts as approved here."""
+    try:
+        from system import agent_api  # type: ignore
+    except Exception:
+        return False, "Obuntu Agent API is not installed; change this setting on screen"
+    res = agent_api.apply(act.target, act.text, approved=True, dry_run=dry_run)
+    return bool(res.get("ok")), "SET " + agent_api.summarize_result(res)
 
 
 def _observe(obs_fn: Callable[..., ScreenState], background: bool, bg_window: dict[str, Any] | None,
@@ -867,6 +915,8 @@ def _describe(act: PilotAction, el: UIElement | None) -> str:
         return f"Press {act.keys}{where}"
     if act.kind == "open_url":
         return f"Open {act.text[:80]}"
+    if act.kind == "set":
+        return f"Change the setting {act.target[:40]} to “{act.text[:40]}”"
     return f"{act.caption()}{where}"
 
 
@@ -876,6 +926,8 @@ def _execute(act: PilotAction, state: ScreenState, actuator: Any, monitor: Any, 
     k = act.kind
     if background:
         return _execute_background(act, state, dry_run, target_el)
+    if k == "set":
+        return _run_set(act, dry_run)
     if k == "screenshot":
         return True, "OK"
     if k == "noop":
@@ -962,6 +1014,8 @@ def _execute_background(act: PilotAction, state: ScreenState, dry_run: bool,
                         target_el: UIElement | None) -> tuple[bool, str]:
     """Semantic-only execution that never touches the user's pointer or keyboard focus."""
     k = act.kind
+    if k == "set":  # settings never need the pointer or keyboard
+        return _run_set(act, dry_run)
     if k == "open_app":
         q = (act.target or "").strip().lower()
         if any(q and (q in str(w.get("class", "")).lower() or q in str(w.get("title", "")).lower()) for w in state.windows):
