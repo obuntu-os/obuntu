@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
 Obuntu Unified Theme Engine
-Single-source-of-truth palette & artwork registry (20 Obuntu themes, including
-bespoke high-resolution developer wallpapers) that generates coordinated configs
+Single-source-of-truth palette & artwork registry (25 themes, 10 of them
+Obuntu originals with their own wallpapers) that generates coordinated configs
 for Hyprland, Hyprlock, Hyprpaper, Quickshell, Waybar, Mako, Fuzzel, Foot,
-Ghostty, Starship, Btop, Tmux, Neovim, GTK, and wallpapers, with live hot-reload,
-cycling, preview, and rollback.
+Ghostty, Btop, Tmux, Neovim, GTK, and wallpapers, with live hot-reload,
+cycling, dark/light switching and rollback.
 """
 import argparse
 import json
@@ -188,6 +188,18 @@ def apply_theme(name: str, reload_apps: bool = True):
         f"selection-background = {c['surface']}\n"
         f"selection-foreground = {c['fg']}\n"
     )
+    # Point Ghostty at it once (optional include, so a missing file never errors).
+    gdir = pathlib.Path.home() / ".config/ghostty"
+    gcfg = gdir / ("config" if (gdir / "config").exists() and not (gdir / "config.ghostty").exists() else "config.ghostty")
+    include = f"config-file = ?{CURRENT_DIR / 'ghostty.conf'}"
+    try:
+        gdir.mkdir(parents=True, exist_ok=True)
+        existing = gcfg.read_text() if gcfg.exists() else ""
+        if "obuntu/current/ghostty.conf" not in existing:
+            gcfg.write_text(existing + ("" if existing.endswith("\n") or not existing else "\n")
+                            + "# Obuntu theme colours (managed by obuntu-theme-set)\n" + include + "\n")
+    except OSError:
+        pass
 
     # 6. Waybar fallback CSS
     (CURRENT_DIR / "waybar-colors.css").write_text(

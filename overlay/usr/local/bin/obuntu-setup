@@ -394,6 +394,26 @@ EOF
   qualys)
     exec obuntu-task --show "Qualys Cloud Agent" "obuntu-qualys-check --setup"
     ;;
+  timezone)
+    cur="$(timedatectl show -p Timezone --value 2>/dev/null)"
+    mapfile -t zones < <(timedatectl list-timezones 2>/dev/null)
+    tz="$(obuntu_choose "Time zone" "Current: ${cur:-unknown}. Type to filter, e.g. London." "${zones[@]}")" || exit 0
+    [[ -n "$tz" && "$tz" != "$cur" ]] || exit 0
+    if timedatectl set-timezone "$tz"; then
+      obuntu_notify "Time zone" "Now using $tz"
+    else
+      obuntu_info "Time zone" "Could not change the time zone (permission was refused)."
+    fi
+    ;;
+  ntp)
+    if timedatectl set-ntp true && systemctl restart systemd-timesyncd 2>/dev/null; then :; fi
+    sleep 2
+    if [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" == yes ]]; then
+      obuntu_notify "Clock" "Automatic time is on and the clock is in sync."
+    else
+      obuntu_info "Clock" "Automatic time is on. The clock will sync as soon as a time server is reachable."
+    fi
+    ;;
   dns)
     exec obuntu-task --show "DNS & time zone" "resolvectl status 2>/dev/null | head -n 35; echo; timedatectl status"
     ;;

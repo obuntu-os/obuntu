@@ -9,18 +9,18 @@ Vulnerability scanners (**Qualys Cloud Agent / VMDR**, **Nessus**, **OpenVAS**) 
 - **Untouched OS Identity:** Obuntu never modifies `/etc/os-release` (`ID=ubuntu`, `VERSION_ID="26.04"`, `VERSION_CODENAME=resolute`).
 - **Ubuntu packages come from Ubuntu:** Every desktop, terminal, security, capture and developer tool (`hyprland`, `foot`, `ghostty`, `greetd`, `tuigreet`, `ufw`, `apparmor`, `auditd`, `fail2ban`, `unattended-upgrades`, `fwupd`, `neovim`, `thunar`, `tesseract-ocr`, etc.) is installed from **official Canonical Ubuntu 26.04 LTS repositories**. No Ubuntu base package is modified.
 - **Obuntu's own packages are visible in `dpkg`:** `obuntu-core`, `obuntu-desktop`, `obuntu-security`, `obuntu-ai`, `obuntu-workstation`, `quickshell` (not yet in Ubuntu 26.04 universe) and `waypilot-core` come from Obuntu's GPG-signed APT repo ([https://obuntu.dev/](https://obuntu.dev/)). Scanners will list them as non-Ubuntu packages; they are not matched against USNs.
-- **GNOME & XFCE Removal + APT Pin:** GNOME and XFCE desktop session packages (`gnome-shell`, `gdm3`, `mutter`, `ubuntu-desktop*`, `xfce4-session`, `xfwm4`, `xfdesktop4`, `lightdm`, `xubuntu-desktop*`, `nautilus`, `libreoffice*`, `rhythmbox`, etc.) are purged during install and blocked from accidental reinstallation via `/etc/apt/preferences.d/99-obuntu-no-gnome`.
-- **Qualys Enrollment:** Run `obuntu-qualys-check --setup` (or via `Super + Ctrl + S` → *Qualys Cloud Agent Setup*). `obuntu-qualys-check` reports the agent's real state (installed, service active, activated) rather than a blanket "ready".
+- **GNOME & XFCE Removal + APT Pin:** GNOME and XFCE desktop session packages (`gnome-shell`, `gdm3`, `mutter`, `ubuntu-desktop*`, `xfce4-session`, `xfwm4`, `xfdesktop4`, `lightdm`, `xubuntu-desktop*`, etc.) are purged during install and blocked from accidental reinstallation via `/etc/apt/preferences.d/99-obuntu-no-gnome`. Apps such as `nautilus`, `libreoffice*` and `rhythmbox` are also purged, but the pin does not block them, so they can be reinstalled.
+- **Qualys Enrollment:** Run `obuntu-qualys-check --setup` (or via `Super + Ctrl + S` → *Qualys Cloud Agent Setup*). It prints the manual enrolment steps; it does not install or activate the agent for you. `obuntu-qualys-check` reports the agent's real state (installed, service active, activated) rather than a blanket "ready".
 
 ## 2. Automatic Security Updates (supports the CE+ 14-day patching rule)
 
-Obuntu pulls directly from official Ubuntu `resolute`, `resolute-updates` and `resolute-security` repositories, with no third-party mirror in between:
+Obuntu pulls Ubuntu updates directly from the official Ubuntu `resolute`, `resolute-updates` and `resolute-security` repositories (plus ESM when enabled), with no third-party mirror in between. Obuntu's own packages come from Obuntu's APT repo:
 
-- `obuntu-instant-update.timer` runs `apt-get update && unattended-upgrade` every **4 hours** (systemd `OnCalendar` with catch-up, so a run missed while the laptop was asleep happens on wake).
-- `fwupd` firmware updates run when you use `obuntu-update`; they are not part of the 4-hour timer.
-- `.github/workflows/upstream-apt-release.yml` rebuilds `quickshell` daily against `ubuntu:26.04`, verifies installation on clean Ubuntu 26.04, signs the APT repo (`InRelease` / `Release.gpg`), and deploys to GitHub Pages.
+- `obuntu-instant-update.timer` runs `apt-get update && unattended-upgrade` every **4 hours** (systemd `OnCalendar` with up to 10 minutes' random delay and catch-up, so a run missed while the laptop was asleep happens on wake). It installs Ubuntu security, updates and ESM upgrades plus Obuntu-repo upgrades, and also updates Zen.
+- `obuntu-update` checks for `fwupd` firmware updates; install them from Update › Firmware. Firmware is not part of the 4-hour timer.
+- `.github/workflows/upstream-apt-release.yml` rebuilds `quickshell`, `waypilot-core` and the `obuntu-*` packages daily against `ubuntu:26.04`, verifies installation on clean Ubuntu 26.04, signs the APT repo (`InRelease` / `Release.gpg`), and deploys it to Cloudflare Pages (obuntu.dev), mirrored to GitHub Pages.
 - The Security panel in the top bar shows pending updates and `reboot-required`, and can install updates with a graphical password prompt (tested 2026-12-15).
-- `obuntu-trivy` counts **unique CVEs**, split into fixable vs total, and only raises **ACTION REQUIRED** for fixable Critical/High or CISA KEV (known-exploited) CVEs that have been outstanding for more than 14 days. Unfixed CVEs with no Ubuntu patch are reported but are not something Obuntu can patch.
+- `obuntu-trivy` counts **unique CVEs**, split into fixable vs total, and only raises **ACTION REQUIRED** for fixable Critical/High or CISA KEV (known-exploited) CVEs whose fix has been available for 14 days or more (counted from the USN date, or from when Obuntu first saw the fix). Known-exploited CVEs are flagged only when a fix exists. Unfixed CVEs with no Ubuntu patch are reported but are not something Obuntu can patch.
 
 ## 3. Cyber Essentials Plus v3.3.1 Control Mapping
 
@@ -32,12 +32,12 @@ What each control is mapped to, and the command to check it yourself. A row here
 | Minimal Attack Surface | GNOME removal + APT `Pin-Priority: -1` block | `dpkg -l gnome-shell gdm3` |
 | Automatic Security Updates | `unattended-upgrades` on a 4-hour systemd timer with catch-up | `systemctl status obuntu-instant-update.timer` |
 | Host Firewall | `ufw` enabled by default (`deny incoming`, `allow outgoing`) | `sudo ufw status verbose` |
-| Mandatory Access Control | AppArmor enforcing + `auditd` + sysctl hardening. `fail2ban`'s SSH jail is enabled only when an SSH server is installed (none is by default) | `sudo aa-status` |
+| Mandatory Access Control | AppArmor + `auditd` + sysctl hardening (Obuntu's own CE+ check only confirms the AppArmor module is loaded; use `aa-status` to see enforcing profiles). `fail2ban`'s SSH jail is enabled only when an SSH server is installed (none is by default) | `sudo aa-status` |
 | Full-Disk Encryption | LUKS2 on LVM + ext4, set up by the guided Obuntu installer (experimental) or the classic Ubuntu installer | `lsblk -f` |
 | UEFI Secure Boot | Official Ubuntu signed shim & kernel preserved in ISO | `mokutil --sb-state` |
-| Least Privilege | Passwordless `sudo` & autologin removed; PAM pwquality | `obuntu-security sudo` |
-| Screen Lock Timeout | `hypridle` 5-minute lock (`hyprlock` PAM) | `/usr/share/obuntu/hypr/hypridle.conf` |
-| Application Control | Approved signed APT catalogue (`obuntu-pkg`) | `obuntu-pkg list` |
-| Data Hygiene (PII) | RAM-only clipboard + one-key wipe (`Super+Ctrl+Alt+W`) | `obuntu-clipboard wipe` |
-| AI Data Boundary | Local-only Ollama/Whisper + PII redaction by default | `/etc/obuntu/ai-policy.toml` |
+| Least Privilege | Checks for passwordless `sudo` and auto-login (doesn't change them). Password strength uses Ubuntu's default pwquality rules; the guided installer only warns about passwords shorter than 6 characters. WSL installs give the WSL user passwordless `sudo` | `obuntu-security sudo` |
+| Screen Lock Timeout | `hypridle` 5-minute lock by default (`hyprlock` PAM); users can change it in `~/.config/hypr/hypridle.conf`, so it is not enforced | `/usr/share/obuntu/hypr/hypridle.conf` |
+| Application Control | Approved-package list that `obuntu-pkg` enforces in the Enterprise profile (advisory: `apt` itself isn't restricted) | `obuntu-pkg list` |
+| Data Hygiene (PII) | Clipboard history kept in RAM (`$XDG_RUNTIME_DIR`) unless the user opts in to keeping it, one-key wipe (`Super+Ctrl+Alt+W`), and redaction of keys/tokens, emails, IP addresses and UK National Insurance numbers | `obuntu-clipboard wipe` |
+| AI Data Boundary | `obuntu-ai` routes to local Ollama/Whisper only by default, with redaction of secrets, emails and IP addresses (not names, phone numbers or NI numbers). Agent CLIs installed separately are not restricted by this policy | `/etc/obuntu/ai-policy.toml` |
 | Audit Evidence | One-command JSON + Markdown + dpkg inventory bundle | `obuntu-diag --evidence` |

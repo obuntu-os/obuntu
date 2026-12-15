@@ -1,5 +1,5 @@
 [Unit]
-Description=Obuntu Instant Upstream Security & Desktop Update Sync
+Description=Obuntu security, Obuntu-repo and Zen updates
 After=network-online.target
 Wants=network-online.target
 

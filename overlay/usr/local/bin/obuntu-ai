@@ -4,7 +4,7 @@ Obuntu Universal AI Engine, Subscriptions & Direct API Hub, Model Discovery & Be
 - Supports ALL local engines (Ollama, llama-server, vLLM, LM Studio), ALL major direct APIs
   (Anthropic, OpenAI, Gemini, OpenRouter, xAI, Groq, DeepSeek, Mistral, Fireworks, Together, Custom),
   and ALL major subscription CLIs (Claude Code, Codex, Gemini CLI, OpenCode, GitHub Copilot).
-- API keys stored securely in system Secret Service keyring (`secret-tool`), never plaintext TOML.
+- API keys stored securely in system Secret Service keyring (`secret-tool`), not in the TOML (falls back to a 0600 file only when no keyring is available).
 - Smart task-based routing (`default`, `fast`, `smart`, `code`, `vision`, `computer`, `grounder`).
 - Local-first data boundary via /etc/obuntu/ai-policy.toml + automatic PII redaction + audit trail.
 - Zero-RAM idle footprint: respects OLLAMA_KEEP_ALIVE=5m and NEVER wakes a D3cold NVIDIA GPU passively.

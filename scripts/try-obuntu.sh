@@ -61,6 +61,10 @@ if [[ ! -f "$ISO_PATH" ]]; then
       exit 1
     fi
     echo "[obuntu] SHA-256 verified OK."
+  else
+    rm -f "${ISO_PATH}.part"
+    echo "ERROR: could not fetch a checksum for ${ISO_NAME} from ${SUMS_URL}; refusing to boot an unverified ISO." >&2
+    exit 1
   fi
   mv -f "${ISO_PATH}.part" "$ISO_PATH"
 fi

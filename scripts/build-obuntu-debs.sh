@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the 5 GPG-signable Obuntu Debian packages (Architecture: all) directly from overlay/:
-#   - obuntu-core        : base CLI, hardware tuning, memory/ZRAM, recovery, sync, project, appimage, connect
-#   - obuntu-desktop     : Hyprland/Quickshell QML, 16 themes, cursors, Plymouth splash, menu, hotkeys, greetd
+#   - obuntu-core        : base CLI, hardware tuning, memory/ZRAM, recovery, sync, project
+#   - obuntu-desktop     : Hyprland/Quickshell QML, 25 themes, appimage, connect, cursors, Plymouth splash, menu, hotkeys, greetd
 #   - obuntu-security    : obuntu-privacy, obuntu-trivy, obuntu-diag, qualys-check, telemetry pins, CE+ hardening
 #   - obuntu-ai          : obuntu-ai, obuntu-llm, obuntu-mcp, obuntu-computer*, obuntu-dictate, skills, llm-native
 #   - obuntu-workstation : meta-package pulling in all four (sudo apt install obuntu-workstation)
@@ -246,7 +246,7 @@ exit 0
         ),
         # Window title bars (obuntu-titlebars); optional, the desktop works without it
         "recommends": "hyprland-plugin-hyprbars",
-        "description": "Obuntu Hyprland + Quickshell desktop shell, 16 themes, cursors & Plymouth splash\n"
+        "description": "Obuntu Hyprland + Quickshell desktop shell, 25 themes, cursors & Plymouth splash\n"
                        " Zero-GNOME, zero-XFCE Wayland desktop layer for genuine Ubuntu 26.04 LTS.",
         "postinst": """#!/bin/sh
 set -e
@@ -267,7 +267,7 @@ exit 0
     "obuntu-security": {
         "depends": f"obuntu-core (= {version}), python3, jq",
         "description": "Obuntu zero-telemetry privacy controls, Trivy/USN/KEV scanner & CE+ diagnostics\n"
-                       " Enforces zero Canonical/browser/CLI telemetry and Cyber Essentials Plus checks.",
+                       " Turns off known Canonical, browser and CLI telemetry and Cyber Essentials Plus checks.",
         "postinst": """#!/bin/sh
 set -e
 if [ "$1" = "configure" ]; then

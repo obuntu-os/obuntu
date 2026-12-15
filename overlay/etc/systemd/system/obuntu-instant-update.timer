@@ -1,5 +1,5 @@
 [Unit]
-Description=Run Obuntu Instant Upstream Security Updates every 4 hours (CE+ SLA)
+Description=Run Obuntu security and app updates every 4 hours
 
 [Timer]
 # Wall-clock schedule so Persistent=true works: a run missed while the laptop was

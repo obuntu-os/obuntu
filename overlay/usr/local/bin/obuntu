@@ -21,7 +21,7 @@ Commands:
   sync [action]      Encrypted 30-second workstation state backup & restore
   project [list]     Instant fuzzy git repo switcher (Super+P)
   clipboard [action] Pick history, redact secrets/PII, or wipe clipboard
-  theme [args]       List, set, toggle, preview or rollback themes
+  theme [args]       List, set, toggle dark/light or roll back themes
   update [args]      Run instant upstream security & desktop updates
   diag [args]        Run system, CE+, Qualys & AI diagnostics (--ai, --json, --evidence)
   mem [status|trim]  Show live RAM / ZRAM footprint or trim caches

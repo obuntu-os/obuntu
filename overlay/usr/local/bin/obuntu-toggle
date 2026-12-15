@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Obuntu desktop behaviour toggles (layout, nightlight, presentation/DND, animations, gaps, focus)
+# Obuntu desktop behaviour toggles (layout, nightlight, presentation/DND, animations, gaps, opacity, dock)
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 

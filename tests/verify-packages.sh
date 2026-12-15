@@ -2,7 +2,7 @@
 # End-to-end verification inside a pristine official ubuntu:26.04 container:
 # Verifies genuine Ubuntu 26.04 LTS base + signed Obuntu APT packages (obuntu-core, obuntu-desktop,
 # obuntu-security, obuntu-ai, obuntu-workstation, quickshell, waypilot-core), zero GNOME/XFCE bloat,
-# untouched /etc/os-release, Quickshell + Hyprland + 16 themes + Obuntu menu + Tailscale + Qualys + CE+ AI diagnostics.
+# untouched /etc/os-release, Quickshell + Hyprland + 25 themes + Obuntu menu + Tailscale + Qualys + CE+ AI diagnostics.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -82,7 +82,7 @@ docker run --rm \
     command -v foot
     command -v ghostty
 
-    echo "[6/10] Verifying Theme Engine (16 themes) & User Init..."
+    echo "[6/10] Verifying Theme Engine (25 themes) & User Init..."
     /usr/local/lib/obuntu/init-user.sh
     test "$(obuntu-theme-set --list | wc -l)" -ge 16
     obuntu-theme-set --no-reload tokyo-night

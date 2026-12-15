@@ -5,7 +5,7 @@ Obuntu Custom Trivy + Live Canonical USN + CISA KEV Vulnerability Engine
 - 0 MB idle RAM (pure CLI scanner + static local HTML dashboard; zero background daemon!)
 - Merges live Canonical Ubuntu Security Notices (ubuntu.com/security/notices.json) and
   CISA Known Exploited Vulnerabilities (KEV, ETag-cached) ON TOP of Trivy so brand-new
-  Ubuntu CVEs and actively exploited zero-days are caught immediately before Trivy's DB lags.
+  Ubuntu CVEs and actively exploited zero-days are caught from Ubuntu's own notices (polled every 30 min in watch mode, otherwise when you scan).
 - Hooks into official Ubuntu APT (`apt-get install --only-upgrade`); on a Btrfs + Snapper root it
   takes a bootable pre-snapshot before patching (skipped, and said so, on ext4/other roots).
 - Modes:

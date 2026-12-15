@@ -149,6 +149,12 @@ def classify_action_safety(
         if is_term and (params.get("submit") or "\n" in txt):
             return True, f"Executing terminal command in {win_class}: '{txt.splitlines()[0][:48]}'"
 
+    if action == "key":
+        combo = str(params.get("key") or params.get("keys") or params.get("text") or "").lower()
+        is_term = any(t in win_class for t in TERMINAL_CLASSES)
+        if is_term and re.search(r"(^|[+\s])(return|enter|kp_enter|ctrl\+m|ctrl\+j)($|[+\s])", combo):
+            return True, f"Pressing {combo[:24]} would run the typed command in {win_class}"
+
     if action == "recipe":
         rname = re.sub(r"[\s-]+", "_", str(params.get("target") or params.get("name") or "").strip().lower())
         arg = str(params.get("text") or params.get("arg") or "")

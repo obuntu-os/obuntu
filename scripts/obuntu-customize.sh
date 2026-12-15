@@ -34,7 +34,7 @@ What it does:
     obuntu-workstation, quickshell, waypilot-core) from https://obuntu.dev for real `apt upgrade` updates
   - Lets you toggle GNOME/XFCE removal, Hyprland + Quickshell desktop (25 themes + 10 bespoke artworks +
     animated Obuntu Plymouth boot splash), zero-telemetry privacy, CE+ hardening, adaptive hardware/NVMe/RTD3
-    tuning, Btrfs+Snapper GRUB rollback, local AI + obuntu-llm + waypilot-core computer control, and optional
+    tuning, Btrfs+Snapper GRUB rollback (only if your root is already Btrfs), local AI + obuntu-llm + waypilot-core computer control, and optional
     extras (Trivy CVE scanner, Tailscale, Ollama, OpenWhisper)
 EOF
       exit 0
@@ -81,7 +81,7 @@ run_selector() {
       "STRIP_TELEMETRY" "Zero-telemetry baseline (purge/pin apport, whoopsie, browser/CLI opt-outs)" ON \
       "CEPLUS"          "Cyber Essentials Plus hardening + 4h instant security updates + obuntu-diag" ON \
       "HARDWARE"        "Adaptive hardware, NVMe IRQ, LUKS2 bypass, RTD3 GPU, ZRAM & OOMD tuning" ON \
-      "ROLLBACK"        "Bootable Btrfs + Snapper + GRUB2 OS rollback (auto on Btrfs root)" ON \
+      "ROLLBACK"        "Bootable Btrfs + Snapper + GRUB2 OS rollback (only works if root is already Btrfs)" ON \
       "AI_TOOLS"        "Local AI Hub (23 providers), obuntu-llm 4-tier splitter, waypilot-core & MCP" ON \
       "TRIVY"           "Optional: Install Trivy + Canonical USN + CISA KEV CVE scanner now" OFF \
       "TAILSCALE"       "Optional: Install Tailscale Mesh VPN now" OFF \

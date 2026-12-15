@@ -243,7 +243,7 @@
     {
       "id": "ai-mcp-sandbox",
       "name": "MCP tools and offline AI sandbox",
-      "description": "obuntu-mcp read-only and gated tools, and obuntu-ai-sandbox --offline for untrusted tools.",
+      "description": "obuntu-mcp read-only and gated tools, and obuntu-ai-sandbox --offline for untrusted tools. The sandbox hides your home folder except the project folder you start it in, and refuses to run from your home folder or system folders.",
       "area": "AI",
       "status": "experimental"
     },
@@ -270,7 +270,7 @@
     {
       "id": "voice-dictation",
       "name": "Live dictation into apps (Alt+Space)",
-      "description": "Types what you say into the focused text field, skips password fields, handles spoken edits. Runs as a background service that keeps the speech model loaded, with an on-screen recording pill (level meter, timer, latest words, Done/Cancel).",
+      "description": "Types what you say into the focused text field one phrase at a time (each phrase is typed when you pause), skips password fields, and handles spoken edits such as \"scratch that\" within the current phrase. Runs as a background service that keeps the speech model loaded, with an on-screen recording pill (level meter, timer, latest words, Done/Cancel).",
       "area": "Voice",
       "status": "experimental"
     },
@@ -318,21 +318,21 @@
     {
       "id": "auto-security-updates",
       "name": "Automatic security updates",
-      "description": "A timer runs apt update and unattended-upgrade every 4 hours (with catch-up after sleep). Firmware updates (fwupd) run from obuntu-update.",
+      "description": "A timer installs security, updates and Obuntu-repo upgrades with unattended-upgrade every 4 hours (with catch-up after sleep) and also updates Zen. obuntu-update checks for firmware updates (fwupd); install them from Update › Firmware.",
       "area": "Security",
       "status": "experimental"
     },
     {
       "id": "privacy-baseline",
       "name": "Telemetry-off privacy baseline",
-      "description": "obuntu-privacy removes Ubuntu crash/usage reporters, turns off connectivity probes, sets browser privacy policies and 17 CLI/SDK opt-outs.",
+      "description": "obuntu-privacy removes Ubuntu crash/usage reporters, turns off connectivity probes, sets privacy policies for 7 browsers (Zen, Brave, Firefox, Chromium, Chrome, Edge, Vivaldi) and 17 CLI/SDK opt-outs.",
       "area": "Security",
       "status": "experimental"
     },
     {
       "id": "trivy",
       "name": "CVE scanning (Trivy + USN + CISA KEV)",
-      "description": "Counts unique CVEs (fixable vs total) and flags fixable Critical/High or known-exploited ones older than 14 days. Autopatch snapshots first only when the root is Btrfs.",
+      "description": "Counts unique CVEs (fixable vs total) and flags fixable Critical/High or known-exploited CVEs whose fix has been available for 14 days or more. Autopatch takes a snapshot first only when the root is Btrfs with Snapper set up.",
       "area": "Security",
       "status": "experimental"
     },
@@ -346,21 +346,21 @@
     {
       "id": "hardening-defaults",
       "name": "Firewall and hardening defaults",
-      "description": "ufw deny-incoming, AppArmor, auditd, screen lock, no autologin. fail2ban's SSH jail turns on only if an SSH server is installed.",
+      "description": "ufw deny-incoming, AppArmor, auditd and screen lock after 5 minutes idle (a default you can change). obuntu-diag checks for passwordless sudo and auto-login but does not change them. fail2ban's SSH jail turns on only if an SSH server is installed.",
       "area": "Security",
       "status": "experimental"
     },
     {
       "id": "disk-encryption",
       "name": "LUKS2 full-disk encryption",
-      "description": "Guided install creates LUKS2-encrypted LVM with ext4, unlocked with your password. Optional TPM 2.0 unlock.",
+      "description": "The guided installer recommends LUKS2-encrypted LVM with ext4, unlocked with your password (you can choose not to encrypt). Optional TPM 2.0 unlock.",
       "area": "Security",
       "status": "experimental"
     },
     {
       "id": "clipboard-redaction",
       "name": "RAM-only clipboard with redaction",
-      "description": "Clipboard history (Super+Ctrl+V) is kept in RAM only and is gone after logout or restart; Super+Ctrl+Shift+V strips private keys, API tokens, JWTs, UK NI numbers and emails in place (it never empties the clipboard); Super+Ctrl+Alt+W wipes clipboard and history.",
+      "description": "Clipboard history (Super+Ctrl+V) is kept in RAM only and is gone after logout or restart, unless you create ~/.config/obuntu/clipboard-keep-history. Super+Ctrl+Shift+V redacts private keys, API tokens, JWTs, passwords, emails, IP addresses and UK National Insurance numbers in place (it never empties the clipboard); Super+Ctrl+Alt+W wipes clipboard and history. History saved to disk by older builds is not deleted automatically.",
       "area": "Security",
       "status": "experimental"
     },
@@ -389,7 +389,7 @@
     {
       "id": "convert-ubuntu",
       "name": "Convert an existing Ubuntu 26.04 install",
-      "description": "obuntu-customize.sh adds the signed APT repo and installs obuntu-workstation.",
+      "description": "obuntu-customize.sh adds the signed APT repo and installs obuntu-workstation. By default it also removes GNOME/XFCE, LibreOffice, Thunderbird, Rhythmbox, Nautilus, apport, whoopsie and multipath-tools.",
       "area": "Install",
       "status": "experimental"
     },
@@ -403,7 +403,7 @@
     {
       "id": "try-native",
       "name": "Try apps (macOS, Windows, Linux)",
-      "description": "Small native launchers that download, check and boot the ISO in a VM, or install into WSL2.",
+      "description": "Small native launchers that download the ISO, check its SHA-256 checksum (they refuse to boot an ISO that can't be verified) and boot it in a VM, or install into WSL2.",
       "area": "Install",
       "status": "experimental"
     },
@@ -427,7 +427,7 @@
     {
       "id": "signed-apt-packages",
       "name": "Signed Obuntu APT packages",
-      "description": "obuntu-* packages, quickshell and waypilot-core from Obuntu's GPG-signed repo, updated with sudo apt upgrade.",
+      "description": "obuntu-* packages, quickshell and waypilot-core from Obuntu's GPG-signed repo (the repo metadata is signed), updated with sudo apt upgrade.",
       "area": "System",
       "status": "experimental"
     },

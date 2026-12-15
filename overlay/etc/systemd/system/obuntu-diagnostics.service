@@ -1,5 +1,5 @@
 [Unit]
-Description=Obuntu CE+, Qualys & System Diagnostics Telemetry Collector
+Description=Obuntu local diagnostics refresh (CE+, Qualys and system checks; nothing is sent anywhere)
 After=network-online.target
 
 [Service]

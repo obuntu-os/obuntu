@@ -82,7 +82,7 @@
         {"id": "ai_disc",     "icon": "󰍉", "label": "Discover Latest Local Models",    "action": "obuntu-task --show 'Latest local AI models' 'obuntu-ai discover'"},
         {"id": "ai_bench",    "icon": "󰓅", "label": "Benchmark Local Models",          "action": "obuntu-task 'Benchmarking local models' 'obuntu-ai benchmark'"},
         {"id": "ai_triage",   "icon": "󰒃", "label": "AI System & Alert Triage",        "action": "obuntu-ai triage"},
-        {"id": "ai_sandbox",  "icon": "󰌾", "label": "Air-Gapped AI Sandbox Shell",     "action": "footclient --app-id=obuntu-float -e bash -lc 'echo \"=== Obuntu Offline AI Sandbox (SSH/Secrets hidden, zero network) ===\"; obuntu-ai-sandbox --offline bash'"},
+        {"id": "ai_sandbox",  "icon": "󰌾", "label": "Air-Gapped AI Sandbox Shell",     "action": "footclient --app-id=obuntu-float -e bash -lc 'mkdir -p ~/Projects && cd ~/Projects && echo \"=== Obuntu Offline AI Sandbox (home hidden except this project, no network) ===\"; obuntu-ai-sandbox --offline bash'"},
         {"id": "ai_mcp",      "icon": "󰒓", "label": "MCP Server Config & Self-Test",   "action": "obuntu-task --show 'AI tool connections (MCP)' 'obuntu-mcp --print-config --computer; echo; obuntu-mcp --self-test --computer'"},
         {"id": "ai_dict_set", "icon": "󰍬", "label": "OpenWhisper Dictation Setup",     "action": "obuntu-dictate setup"}
       ]
@@ -106,7 +106,7 @@
         {"id": "shot_region", "icon": "󰹑", "label": "Screenshot (Region)",                  "action": "obuntu-capture region"},
         {"id": "shot_mon",    "icon": "󰍹", "label": "Screenshot (Monitor)",                 "action": "obuntu-capture monitor"},
         {"id": "shot_win",    "icon": "󰖯", "label": "Screenshot (Window)",                  "action": "obuntu-capture window"},
-        {"id": "rec_toggle",  "icon": "󰑋", "label": "Screenrecord (Desktop + Mic)",         "action": "obuntu-capture record"},
+        {"id": "rec_toggle",  "icon": "󰑋", "label": "Screenrecord (Desktop Audio)",         "action": "obuntu-capture record"},
         {"id": "rec_noaud",   "icon": "󰕧", "label": "Screenrecord (No Audio)",              "action": "obuntu-capture record-no-audio"},
         {"id": "ocr",         "icon": "󰗊", "label": "Text (Local OCR -> Clipboard)",        "action": "obuntu-capture ocr"},
         {"id": "qr",          "icon": "󰐲", "label": "QR Code (Scan -> Clipboard)",          "action": "obuntu-capture qr"},
@@ -200,7 +200,7 @@
         {"id": "sec_ceplus",  "icon": "󰒃", "label": "Cyber Essentials Plus Audit",    "action": "obuntu-security audit"},
         {"id": "sec_ai",      "icon": "✦", "label": "AI Security Diagnostics",        "action": "obuntu-diag --interactive"},
         {"id": "sec_evid",    "icon": "󰈙", "label": "Export CE+ Assessor Evidence",   "action": "obuntu-security evidence"},
-        {"id": "sec_qualys",  "icon": "󰍉", "label": "Qualys Cloud Agent Setup",       "action": "obuntu-setup qualys"},
+        {"id": "sec_qualys",  "icon": "󰍉", "label": "Qualys Cloud Agent (Guide)",     "action": "obuntu-setup qualys"},
         {"id": "sec_trivy",   "icon": "󰒃", "label": "Trivy CVE Scanner & Dashboard",  "action": "obuntu-trivy menu"},
         {"id": "sec_priv",    "icon": "󰗹", "label": "Privacy & Zero-Telemetry",       "submenu": "setup.privacy"},
         {"id": "sec_ssh",     "icon": "󰣀", "label": "SSH (Keys / Agent / Server)",    "action": "obuntu-security ssh"},
@@ -213,7 +213,7 @@
         {"id": "sec_docker",  "icon": "󰡨", "label": "Sudoless Docker / Podman",       "action": "obuntu-security docker"},
         {"id": "sec_sudo",    "icon": "󰌾", "label": "Passwordless Sudo (CE+ Check)",  "action": "obuntu-security sudo"},
         {"id": "sec_login",   "icon": "󰍂", "label": "Passwordless Login (CE+ Check)", "action": "obuntu-security login"},
-        {"id": "sec_usb",     "icon": "󱊟", "label": "USB Storage & Clipboard Policy", "action": "obuntu-security usb"}
+        {"id": "sec_usb",     "icon": "󱊟", "label": "USB & Clipboard Policy (Reference)", "action": "obuntu-security usb"}
       ]
     },
     "setup.privacy": {
@@ -253,7 +253,7 @@
       "title": "Region...",
       "parent": "setup",
       "items": [
-        {"id": "reg_tz",      "icon": "󰥔", "label": "Timezone & Clock", "action": "obuntu-setup dns"},
+        {"id": "reg_tz",      "icon": "󰥔", "label": "Time Zone", "action": "obuntu-setup timezone"},
         {"id": "reg_loc",     "icon": "󰗊", "label": "Locale (en_GB)",   "action": "obuntu-setup locale"}
       ]
     },
@@ -404,7 +404,7 @@
         {"id": "upd_shell",   "icon": "󰑓", "label": "Restart Quickshell Desktop",         "action": "obuntu-shell-launcher"},
         {"id": "upd_hypr",    "icon": "󰑓", "label": "Reload Hyprland Config",             "action": "hyprctl reload"},
         {"id": "upd_sync",    "icon": "󰕌", "label": "Re-sync User Defaults (Safe)",       "action": "/usr/local/lib/obuntu/init-user.sh"},
-        {"id": "upd_time",    "icon": "󰥔", "label": "Sync NTP Time",                      "action": "obuntu-setup dns"}
+        {"id": "upd_time",    "icon": "󰥔", "label": "Sync Clock (Automatic Time)",        "action": "obuntu-setup ntp"}
       ]
     },
     "learn": {
@@ -426,9 +426,8 @@
         {"id": "sys_about",   "icon": "󰋼", "label": "About Obuntu",        "action": "obuntu-menu about"},
         {"id": "sys_lock",    "icon": "󰌾", "label": "Lock",                 "action": "hyprlock"},
         {"id": "sys_susp",    "icon": "󰤄", "label": "Suspend",              "action": "systemctl suspend"},
-        {"id": "sys_hib",     "icon": "󰋊", "label": "Hibernate",            "action": "systemctl hibernate"},
         {"id": "sys_logout",  "icon": "󰍃", "label": "Logout",               "action": "hyprctl dispatch exit"},
-        {"id": "sys_snap",    "icon": "󰕌", "label": "OS Rollback & Snapshots", "action": "obuntu-recovery menu"},
+        {"id": "sys_snap",    "icon": "󰕌", "label": "Snapshots & Rollback", "action": "obuntu-recovery menu"},
         {"id": "sys_reboot",  "icon": "󰜉", "label": "Reboot",               "action": "systemctl reboot"},
         {"id": "sys_bios",    "icon": "󰘚", "label": "Reboot to BIOS / UEFI","action": "systemctl reboot --firmware-setup"},
         {"id": "sys_power",   "icon": "󰐥", "label": "Shutdown",             "action": "systemctl poweroff"}

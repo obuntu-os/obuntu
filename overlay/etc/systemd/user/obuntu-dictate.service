@@ -1,6 +1,5 @@
 [Unit]
 Description=Obuntu dictation (keeps the Whisper model loaded while in use)
-Documentation=man:obuntu-dictate(1)
 PartOf=graphical-session.target
 After=pipewire.service
 

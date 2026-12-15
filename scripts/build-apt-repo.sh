@@ -17,6 +17,10 @@ mkdir -p "${REPO_DIR}" "${KEY_DIR}" "${DEBS_DIR}"
 
 tar -czf "${REPO_DIR}/obuntu-overlay.tar.gz" -C "${ROOT_DIR}" overlay
 
+if [[ -z "${OBUNTU_GPG_PRIVATE_KEY:-}" && "${GITHUB_ACTIONS:-}" == "true" && "${GITHUB_EVENT_NAME:-}" != "pull_request" ]]; then
+  echo "ERROR: OBUNTU_GPG_PRIVATE_KEY is not set; refusing to sign the published repo with a throwaway key." >&2
+  exit 1
+fi
 if [[ -n "${OBUNTU_GPG_PRIVATE_KEY:-}" ]]; then
   printf '%s\n' "${OBUNTU_GPG_PRIVATE_KEY}" > "${KEY_DIR}/ci-signing.key"
   chmod 0600 "${KEY_DIR}/ci-signing.key"
