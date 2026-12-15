@@ -12,6 +12,7 @@ iso: repo
 	./scripts/build-iso.sh
 
 test:
+	./tests/test-installer.sh
 	./tests/verify-packages.sh
 	./tests/verify-iso.sh
 

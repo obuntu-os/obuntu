@@ -86,6 +86,8 @@ Download a single-file ISO from [the download page](https://obuntu.dev/download/
 | Intel / AMD 64-bit | `obuntu-26.04.1-amd64.iso` |
 | ARM 64-bit (Apple silicon VM & ARM hardware) | `obuntu-26.04.1-arm64.iso` |
 
+Pick **Install Obuntu** in the boot menu and the guided installer opens full screen: keyboard, time zone, Wi-Fi, your account, which drive, and encryption (LUKS2, unlocked with your password). It erases the whole chosen drive, including old partitions, LVM, LUKS and other operating systems, after you type `ERASE`, then installs Obuntu on Btrfs with snapshots and restarts when done. For manual partitioning or dual boot, pick **Install Obuntu (classic Ubuntu installer)** instead.
+
 ### Convert an existing Ubuntu 26.04 machine
 
 Adds Obuntu's GPG-signed APT repo and installs `obuntu-workstation` (`obuntu-core`, `obuntu-desktop`, `obuntu-security`, `obuntu-ai`, `quickshell`, `waypilot-core`) so `sudo apt upgrade` keeps Obuntu updated cleanly. Your files, browsers, snaps and Ubuntu identity stay untouched. Interactive picker by default, or pass `--defaults` for unattended setup:

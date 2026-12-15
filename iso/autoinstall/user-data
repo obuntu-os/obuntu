@@ -8,7 +8,13 @@ autoinstall:
   keyboard:
     layout: gb
   # Opinionated Obuntu defaults: Btrfs (@ + @home) pre-selected for Snapper + GRUB2 OS rollback.
-  # Keeps keyboard (pre-filled gb, selectable for US/ISO/ANSI), network, storage (NVMe + LUKS2) & identity interactive.
+  # The guided installer (early-commands below) asks keyboard, time zone, Wi-Fi,
+  # account, drive and encryption, wipes the whole drive, then removes
+  # interactive-sections so the rest runs unattended. If it is skipped (classic
+  # GRUB entry, or "Classic Ubuntu installer" on its welcome screen), these
+  # sections stay interactive in Ubuntu's own installer.
+  early-commands:
+    - sh /cdrom/obuntu-installer/launch.sh
   interactive-sections:
     - keyboard
     - network
