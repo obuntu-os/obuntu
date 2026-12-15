@@ -144,6 +144,11 @@ MISSING_OB=(); for p in "${OBUNTU_PKGS[@]}"; do installed "$p" || MISSING_OB+=("
 
 if [[ $CHECK_ONLY -eq 0 && $ONLINE -eq 1 ]]; then
   export DEBIAN_FRONTEND=noninteractive
+  if [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
+    bad "no CA certificates: apt cannot verify https://obuntu.dev"
+    apt-get update >/dev/null 2>&1 || true
+    apt-get install -y --no-install-recommends ca-certificates && ok "installed ca-certificates"
+  fi
   apt-get update || warn "apt-get update had errors (an unreachable extra repo is OK; continuing)"
   apt-get -f install -y || warn "apt-get -f install failed"
   if [[ ${#MISSING[@]} -gt 0 ]]; then

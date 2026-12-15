@@ -45,6 +45,12 @@ Pin-Priority: -1
 EOF
 
 echo "[obuntu 2/7] Configuring GPG-signed Obuntu APT repo (obuntu-*, quickshell, waypilot-core) + official Ubuntu universe..."
+# The Obuntu repo is HTTPS-only: without a CA bundle apt fails with "certificate verify failed"
+# (minimal/container installs ship without ca-certificates).
+if [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
+  apt-get update || true
+  apt-get install -y --no-install-recommends ca-certificates curl || true
+fi
 mkdir -p /etc/apt/keyrings /etc/obuntu /var/lib/obuntu /var/log/obuntu /run/obuntu
 
 if [[ -n "${LOCAL_REPO}" && -d "${LOCAL_REPO}" ]]; then
