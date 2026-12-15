@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.3.0](https://github.com/obuntu-os/obuntu/compare/v1.2.0...v1.3.0) (2026-12-15)
+
+
+### Features
+
+* **iso:** full-screen guided installer that wipes the whole drive ([#5](https://github.com/obuntu-os/obuntu/issues/5)) ([d4bac34](https://github.com/obuntu-os/obuntu/commit/d4bac340156fe603f891ae2a53c98be91d5ada9a))
+* **login:** graphical Quickshell greeter, tty1 login fix, qt6-wayland, obuntu.dev/fix repair ([#4](https://github.com/obuntu-os/obuntu/issues/4)) ([2d6adc7](https://github.com/obuntu-os/obuntu/commit/2d6adc7f369ff1ee3abbb80f8d228d5b59d5d6c4))
+
+
+### Bug Fixes
+
+* **iso:** install fully offline from a bundled package pool; never halt the autoinstall ([#9](https://github.com/obuntu-os/obuntu/issues/9)) ([be3a5aa](https://github.com/obuntu-os/obuntu/commit/be3a5aab9771d9719d5f756344c5a975ebc1b055))
+* **network:** hand Wi-Fi to NetworkManager only so it appears quickly ([#6](https://github.com/obuntu-os/obuntu/issues/6)) ([4e8452a](https://github.com/obuntu-os/obuntu/commit/4e8452a3d940b81135447c6f05d680b9306efbd5))
+
 ## [1.2.0](https://github.com/obuntu-os/obuntu/compare/v1.1.0...v1.2.0) (2026-12-15)
 
 
