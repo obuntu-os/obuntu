@@ -13,12 +13,16 @@ case "${ARCH}" in
     UBUNTU_ISO_SHA256="cc8a95cde20f6ced61a322420de00f10cc3c90ced545daa46cb9c1a117f1d927"
     UBUNTU_ISO_URL="https://releases.ubuntu.com/26.04/${UBUNTU_ISO_NAME}"
     VOLID="OBUNTU_26_04_1_AMD64"
+    GUM_ARCH="x86_64"
+    GUM_SHA256="d842e06d93dbed90af48cb8dd10698db6f22e331fc40346bb37bbc753109edc2"
     ;;
   arm64)
     UBUNTU_ISO_NAME="ubuntu-26.04.1-live-server-arm64.iso"
     UBUNTU_ISO_SHA256="af78753c94b924c85c4964c670692a853f7c80299a4064e317edad95462e3168"
     UBUNTU_ISO_URL="https://cdimage.ubuntu.com/ubuntu/releases/26.04/release/${UBUNTU_ISO_NAME}"
     VOLID="OBUNTU_26_04_1_ARM64"
+    GUM_ARCH="arm64"
+    GUM_SHA256="8ebf8b54ec1e8c81f2bb58b59ff9b70998186a4d11375f0cf357b80e0ccfa1d5"
     ;;
   *)
     echo "Unsupported architecture: ${ARCH} (expected amd64 or arm64)" >&2
@@ -41,6 +45,25 @@ fi
 echo "[obuntu:${ARCH}] Verifying official Ubuntu 26.04.1 LTS ISO SHA256..."
 echo "${UBUNTU_ISO_SHA256}  ${CACHE_DIR}/${UBUNTU_ISO_NAME}" | sha256sum -c -
 
+# Guided installer (iso/installer) + a pinned, checksummed static gum binary for its UI.
+GUM_VERSION="2.0.2"
+GUM_TARBALL="gum_${GUM_VERSION}_Linux_${GUM_ARCH}.tar.gz"
+if [[ ! -f "${CACHE_DIR}/${GUM_TARBALL}" ]]; then
+  echo "[obuntu:${ARCH}] Downloading gum ${GUM_VERSION} for the guided installer..."
+  curl -fSL --retry 3 -o "${CACHE_DIR}/${GUM_TARBALL}" \
+    "https://github.com/charmbracelet/gum/releases/download/v${GUM_VERSION}/${GUM_TARBALL}"
+fi
+echo "${GUM_SHA256}  ${CACHE_DIR}/${GUM_TARBALL}" | sha256sum -c -
+INSTALLER_STAGE="${ROOT_DIR}/build/stage/obuntu-installer-${ARCH}"
+rm -rf "${INSTALLER_STAGE}"
+mkdir -p "${INSTALLER_STAGE}/bin"
+cp -a "${ROOT_DIR}/iso/installer/." "${INSTALLER_STAGE}/"
+tar -xzf "${CACHE_DIR}/${GUM_TARBALL}" -C "${INSTALLER_STAGE}/bin" --strip-components=1 \
+  "gum_${GUM_VERSION}_Linux_${GUM_ARCH}/gum" "gum_${GUM_VERSION}_Linux_${GUM_ARCH}/LICENSE"
+mv "${INSTALLER_STAGE}/bin/gum" "${INSTALLER_STAGE}/bin/gum-${ARCH}"
+mv "${INSTALLER_STAGE}/bin/LICENSE" "${INSTALLER_STAGE}/bin/gum-LICENSE"
+chmod 0755 "${INSTALLER_STAGE}/obuntu-installer" "${INSTALLER_STAGE}/launch.sh" "${INSTALLER_STAGE}/bin/gum-${ARCH}"
+
 if [[ ! -f "${REPO_DIR}/dists/resolute/InRelease" ]]; then
   echo "[obuntu:${ARCH}] Signed APT repository missing; building multi-arch repo..."
   "${ROOT_DIR}/scripts/build-apt-repo.sh"
@@ -57,6 +80,7 @@ docker run --rm \
   -v "${REPO_DIR}:/obuntu-repo:ro" \
   -v "${ROOT_DIR}/overlay:/obuntu-overlay:ro" \
   -v "${ROOT_DIR}/iso:/iso-src:ro" \
+  -v "${INSTALLER_STAGE}:/obuntu-installer:ro" \
   -v "${ROOT_DIR}/scripts/install-obuntu-overlay.sh:/install-obuntu-overlay.sh:ro" \
   -v "${DIST_DIR}:/dist" \
   ubuntu:26.04 bash -lc '
@@ -77,6 +101,7 @@ docker run --rm \
       -update "/iso-src/grub/grub.cfg" "/boot/grub/grub.cfg" \
       -map "/iso-src/autoinstall" "/autoinstall" \
       -map "/obuntu-overlay" "/obuntu-overlay" \
+      -map "/obuntu-installer" "/obuntu-installer" \
       -map "/obuntu-repo" "/obuntu-repo" \
       -map "/install-obuntu-overlay.sh" "/install-obuntu-overlay.sh" \
       -commit
