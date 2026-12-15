@@ -427,6 +427,37 @@ def route(text: str, ctx: dict | None = None,
 QUICK_MODEL: Callable[[str], dict | None] | None = None
 
 
+_MULTI_RE = re.compile(r"\b(?:and|then|after(?:wards)?|also|but|so|saying|that says|tell(?:ing)?)\b|[,;]", re.I)
+_STOP_SESSION_RE = re.compile(r"^(?:ok(?:ay)?[ ,]+)?(?:stop listening|that'?s (?:all|it)|thanks?(?: you)?|thank you|"
+                              r"never ?mind|go to sleep|i'?m done|done|bye|goodbye|cancel)[.! ]*$", re.I)
+
+
+def instant_action(text: str) -> dict | None:
+    """A one-shot Obuntu action that can run the moment the phrase ends (volume, brightness,
+    media, workspaces, open an app...). None when the words could be part of a longer
+    request, so a pause never splits "message Sam ... saying I'm late" into pieces."""
+    _woken, rest = strip_wake(text)
+    payload = (rest or text or "").strip().rstrip(".!?")
+    low = _low(payload)
+    if not low or len(low.split()) > 9 or _MULTI_RE.search(low):
+        return None
+    action = quick_action(payload)
+    if action is None and QUICK_MODEL is not None:
+        try:
+            action = QUICK_MODEL(payload)
+        except Exception:  # noqa: BLE001
+            action = None
+    if action and action.get("type") == "quick" and action.get("argv"):
+        return action
+    return None
+
+
+def ends_session(text: str) -> bool:
+    """'thanks', 'that's all', 'stop listening': close the follow-up window."""
+    _woken, rest = strip_wake(text)
+    return bool(_STOP_SESSION_RE.match((rest or text or "").strip()))
+
+
 def _command(payload: str, base: dict, forced: bool = False, reason: str = "") -> dict:
     payload = payload.strip().rstrip(".")
     action = quick_action(payload)

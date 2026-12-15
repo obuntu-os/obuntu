@@ -30,6 +30,7 @@ from __future__ import annotations
 import array
 import json
 import math
+import queue
 import os
 import pathlib
 import signal
@@ -153,13 +154,15 @@ class Dictation:
             return ""
 
     # ---- commands ----
-    def start(self, mode: str = "dictate", autostop: bool = False) -> str:
+    def start(self, mode: str = "dictate", autostop: bool = False, followup: bool = False) -> str:
         self.ensure_model()
         with self.lock:
             if self.session and self.session.alive():
                 return "already listening"
             self.last_used = time.monotonic()
             self.session = Session(self, mode=mode, autostop=autostop)
+            if followup:
+                self.session.acted = True    # quiet follow-up window: no "didn't catch that"
             self.session.begin()
             return "listening" if self.session.alive() else "failed"
 
@@ -225,6 +228,10 @@ class Dictation:
         self.hud.set(force=True, state="answer" if answer else ("done" if res["ok"] else "error"), route="command",
                      message=res["say"][:200], answer=answer[:600], can_flip=bool(ctx["editable"] and not r["forced"]))
         self._idle_later(14.0 if answer else 4.0)
+        # "Hey Obuntu, make it louder": keep listening for the next thing, no wake word needed
+        if source == "wake" and res.get("ok") and float(ve.setting("followup_seconds") or 0) > 0 \
+                and r.get("action", {}) and (r.get("action") or {}).get("type") == "quick":
+            threading.Thread(target=lambda: self.start(mode="voice", autostop=True, followup=True), daemon=True).start()
         return "command"
 
     def _type(self, words: str, focus: dict, r: dict) -> str:
@@ -352,6 +359,13 @@ class Session:
         self.phrase = bytearray()  # audio of the phrase in progress
         self.phrase_text = ""      # what's typed for that phrase so far
         self.levels: list[float] = []
+        # voice mode: instant commands run the moment a phrase ends, on a worker thread, while
+        # the microphone keeps listening; longer requests build up in `pending` until a real pause
+        self.pending = ""
+        self.acted = False
+        self.busy = False
+        self.flash_until = 0.0
+        self.cmd_q: queue.Queue = queue.Queue()
 
     def alive(self) -> bool:
         return not self.done.is_set()
@@ -382,7 +396,52 @@ class Session:
                      device=self.d.device, message="Loading voice model…" if loading else "", levels=[], level=0.0,
                      mode=self.mode, route="", answer="", can_flip=False)
         dl.write_live_state(True, "daemon", self.focus.get("app", ""), 0)   # top bar dot
+        if self.mode == "voice":
+            threading.Thread(target=self._worker, daemon=True).start()
         threading.Thread(target=self._run, daemon=True).start()
+
+    # ---- voice mode: act while listening ----
+    def _worker(self):
+        while True:
+            item = self.cmd_q.get()
+            if item is None:
+                self.cmd_q.task_done()
+                return
+            text, focus = item
+            self.busy = True
+            try:
+                self.d.handle_text(text, focus, "voice-live")
+            except Exception as e:  # noqa: BLE001
+                print(f"obuntu-voice: {e}", file=sys.stderr, flush=True)
+                self.hud.set(force=True, state="error", message=f"Voice failed: {e}"[:160])
+            finally:
+                self.busy = False
+                self.flash_until = time.monotonic() + 1.6     # let the result show before "listening"
+                self.cmd_q.task_done()
+
+    def _dispatch(self, text: str, focus: dict | None = None):
+        self.acted = True
+        self.cmd_q.put((text, focus if focus is not None else self.focus))
+
+    def _voice_phrase(self, text: str):
+        """A phrase just ended. Run it now if it's an instant command, else keep building."""
+        text = (text or "").strip()
+        if not text:
+            return
+        if vr.ends_session(text):
+            self.pending = ""
+            self.stop_ev.set()
+            return
+        if not self.pending and vr.instant_action(text):
+            # an instant command never types into a text box, whatever has focus
+            self._dispatch(text, {**self.focus, "editable": False})
+            return
+        self.pending = (self.pending + " " + text).strip()
+
+    def _flush_pending(self):
+        if self.pending:
+            text, self.pending = self.pending, ""
+            self._dispatch(text)
 
     def finish(self, cancel: bool = False):
         self.cancel = cancel
@@ -399,7 +458,8 @@ class Session:
             dl.emit_diff_wtype(bs, suffix)
         self.phrase_text = new_text
 
-    def _commit_phrase(self):
+    def _commit_phrase(self) -> str:
+        text = ""
         if len(self.phrase) >= RATE // 2 * 2:
             raw = self.d.transcribe(bytes(self.phrase), self.vocab + " " + self.committed[-200:])
             text = raw.strip() if self.mode == "voice" else dl.apply_voice_edits(raw)
@@ -412,6 +472,7 @@ class Session:
         self.phrase = bytearray()
         self.phrase_text = ""
         self.hud.set(text=self.committed[-120:])
+        return text
 
     def _run(self):
         t0 = time.monotonic()
@@ -419,6 +480,9 @@ class Session:
         last_voice = 0.0
         heard = False
         last_preview = 0.0
+        voice = self.mode == "voice"
+        pause_commit = float(ve.setting("voice_pause") or PAUSE_COMMIT) if voice else PAUSE_COMMIT
+        followup = float(ve.setting("followup_seconds") or 0) if voice else 0.0
         assert self.proc and self.proc.stdout
         try:
             while not self.stop_ev.is_set() and time.monotonic() - t0 < MAX_SEC:
@@ -440,20 +504,32 @@ class Session:
                 if heard:
                     self.phrase += buf
                 ready = self.d.model_ready.is_set()
-                self.hud.set(state="listening" if ready else "loading", level=level, levels=self.levels,
-                             seconds=int(now - t0), device=self.d.device,
-                             message="" if ready else "Loading voice model… keep talking")
+                if self.busy or now < self.flash_until:
+                    self.hud.set(level=level, levels=self.levels)          # keep the result on screen
+                else:
+                    self.hud.set(state="listening" if ready else "loading", level=level, levels=self.levels,
+                                 seconds=int(now - t0), device=self.d.device,
+                                 message=("" if ready else "Loading voice model… keep talking")
+                                 or ("Listening for the next thing…" if self.acted else ""))
+                if voice and self.pending and not self.phrase and now - last_voice >= 1.2:
+                    self._flush_pending()           # a longer request is finished: run it, keep listening
                 if self.autostop and not self.stop_ev.is_set():
-                    if heard and now - last_voice >= 1.2:
+                    if followup > 0 and self.acted:
+                        if (now - last_voice >= followup and not self.busy and self.cmd_q.empty()
+                                and not self.phrase and not self.pending):
+                            self.stop_ev.set()      # follow-up window over
+                    elif heard and now - last_voice >= 1.2:
                         self.stop_ev.set()          # wake session: the request is over
                     elif not heard and not self.committed and now - t0 > 6:
                         self.cancel = True          # woken but nothing said
                         self.stop_ev.set()
                 if not ready or not self.phrase:
                     continue
-                if now - last_voice >= PAUSE_COMMIT and not speaking:
-                    self._commit_phrase()
+                if now - last_voice >= pause_commit and not speaking:
+                    said = self._commit_phrase()
                     heard = False
+                    if voice:
+                        self._voice_phrase(said)
                 elif now - last_preview >= PREVIEW_EVERY and len(self.phrase) > RATE:
                     last_preview = now
                     preview = dl.apply_voice_edits(self.d.transcribe(bytes(self.phrase), self.vocab + " " + self.committed[-200:]))
@@ -472,19 +548,30 @@ class Session:
             self._type_phrase("")       # remove the unfinished phrase
             self.hud.set(force=True, state="done", message="Cancelled", level=0.0)
         elif self.mode == "voice":
-            self.hud.set(force=True, state="finishing", message="Finishing…", level=0.0)
             if self.phrase:
-                self._commit_phrase()
+                said = self._commit_phrase()
+                if said and not vr.ends_session(said):
+                    self.pending = (self.pending + " " + said).strip()
+            self.cmd_q.join()                       # let instant commands finish in order
+            self.cmd_q.put(None)
+            if not self.busy:
+                self.hud.set(force=True, state="finishing", message="Finishing…", level=0.0)
             dl.write_live_state(False, "idle", "", 0)
             self.d.last_used = time.monotonic()
             self.done.set()
-            if self.committed.strip():
+            if self.acted and not self.pending:
+                self.d._idle_later(4.0)
+                return
+            if self.pending.strip():
                 try:
-                    self.d.handle_text(self.committed.strip(), self.focus, "key")
+                    self.d.handle_text(self.pending.strip(), self.focus, "key")
                 except Exception as e:  # noqa: BLE001
                     print(f"obuntu-voice: {e}", file=sys.stderr, flush=True)
                     self.hud.set(force=True, state="error", message=f"Voice failed: {e}"[:160])
                     self.d._idle_later(4.0)
+            elif self.committed.strip():           # only "thanks" / "that's all" was said
+                self.hud.set(force=True, state="done", message="Okay", level=0.0)
+                self.d._idle_later(1.5)
             else:
                 self.hud.set(force=True, state="done" if self.d.model else "error",
                              message="Didn't catch any speech" if self.d.model else (self.d.model_error or "Voice model isn't installed")[:160])

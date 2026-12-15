@@ -58,7 +58,7 @@ class EnergyVAD:
     """Adaptive-threshold energy VAD over 100 ms chunks. feed() returns a finished
     speech segment (bytes, with 300 ms pre-roll) or None."""
 
-    def __init__(self, start_chunks: int = 3, end_chunks: int = 7, max_s: float = 12.0,
+    def __init__(self, start_chunks: int = 3, end_chunks: int = 5, max_s: float = 12.0,
                  min_threshold: float = 300.0, ratio: float = 3.2):
         self.floor = None            # running noise floor (RMS)
         self.start_chunks = start_chunks
@@ -291,6 +291,27 @@ def run(source: str | None, realtime: bool, dry_run: bool, as_json: bool) -> int
             handle_segment(b"".join(vad.seg), wm, dry_run, emit)
         return 0
 
+    # Whisper + routing run on a worker thread so the microphone never stops being read:
+    # a second "Hey Obuntu ..." said while the first is still being handled is not lost.
+    import queue as _queue
+    segq: _queue.Queue = _queue.Queue(maxsize=4)
+
+    def seg_worker():
+        while not stop.is_set():
+            try:
+                item = segq.get(timeout=0.5)
+            except _queue.Empty:
+                continue
+            seg_bytes, model = item
+            try:
+                handle_segment(seg_bytes, model, dry_run, emit)
+            except Exception as e:  # noqa: BLE001
+                print(f"voice-listen: {e}", file=sys.stderr, flush=True)
+                if "faster_whisper" in str(e) or isinstance(e, ImportError):
+                    write_state(on=True, listening=False, paused="speech model missing")
+                    stop.wait(60)
+
+    threading.Thread(target=seg_worker, daemon=True).start()
     write_state(on=True, listening=False, paused="starting", model=wm.name)
     proc = None
     last_check = 0.0
@@ -338,12 +359,9 @@ def run(source: str | None, realtime: bool, dry_run: bool, as_json: bool) -> int
             seg = vad.feed(buf)
             if seg is not None and not other_session_listening():
                 try:
-                    handle_segment(seg, wm, dry_run, emit)
-                except Exception as e:  # noqa: BLE001
-                    print(f"voice-listen: {e}", file=sys.stderr, flush=True)
-                    if "faster_whisper" in str(e) or isinstance(e, ImportError):
-                        write_state(on=True, listening=False, paused="speech model missing")
-                        stop.wait(60)
+                    segq.put_nowait((seg, wm))
+                except _queue.Full:
+                    print("voice-listen: busy, dropped a phrase", file=sys.stderr, flush=True)
     finally:
         if proc and proc.poll() is None:
             proc.terminate()
