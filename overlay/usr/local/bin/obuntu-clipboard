@@ -13,7 +13,7 @@ redact_stream() {
   python3 -c '
 import re, sys
 
-text = sys.stdin.read()
+text = sys.stdin.buffer.read().decode("utf-8", "replace")
 count = 0
 
 rules = [
@@ -60,8 +60,21 @@ case "${1:-pick}" in
     tmp_out="$(mktemp /tmp/obuntu-clip-out-XXXXXX)"
     tmp_cnt="$(mktemp /tmp/obuntu-clip-cnt-XXXXXX)"
     trap 'rm -f "$tmp_out" "$tmp_cnt"' EXIT
-    wl-paste --no-newline 2>/dev/null | redact_stream >"$tmp_out" 2>"$tmp_cnt" || true
-    cnt="$(cat "$tmp_cnt" 2>/dev/null || echo 0)"
+    # Never replace the clipboard unless redaction really ran on text and found
+    # something: an image, an empty clipboard or an error leaves it untouched.
+    if ! wl-paste --list-types 2>/dev/null | grep -qE '^(text/|UTF8_STRING|STRING|TEXT)'; then
+      obuntu_notify "Clipboard unchanged" "The clipboard doesn't hold text"
+      echo "Clipboard unchanged (no text in it)."; exit 0
+    fi
+    if ! wl-paste --no-newline --type text 2>/dev/null | redact_stream >"$tmp_out" 2>"$tmp_cnt"; then
+      obuntu_notify "Clipboard unchanged" "Couldn't read the clipboard text"
+      echo "Clipboard unchanged (couldn't read it)." >&2; exit 1
+    fi
+    cnt="$(tail -n1 "$tmp_cnt" 2>/dev/null | tr -dc 0-9)"; cnt="${cnt:-0}"
+    if [[ "$cnt" -eq 0 ]]; then
+      obuntu_notify "Nothing to redact" "No secrets or personal details found"
+      echo "Nothing to redact."; exit 0
+    fi
     wl-copy < "$tmp_out"
     obuntu_notify "Clipboard Redacted" "Stripped ${cnt} secret/PII match(es) locally"
     echo "Clipboard redacted (${cnt} match(es) stripped)."
