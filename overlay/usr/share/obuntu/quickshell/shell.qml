@@ -209,6 +209,7 @@ ShellRoot {
 
     // Native AI Hub Dashboard (Super+Ctrl+X — Providers, Subscriptions, APIs, Routing & Usage)
     AiHubOverlay {
+        panel: quickPanel
         id: aiHubOverlay
         theme: root.theme
     }

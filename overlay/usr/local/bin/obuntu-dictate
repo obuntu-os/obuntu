@@ -325,6 +325,7 @@ case "${1:-toggle}" in
     obuntu-install-item whisper
     ;;
   setup)
+    obuntu_panel voice && exit 0
     obuntu_term_run "AI Voice Dictation & Speech (OpenWhisper)" bash -lc '
       echo "=== Obuntu Local OpenWhisper Speech Engine (en-GB, AltGr-safe) ==="
       echo "Active model: $(obuntu-dictate status)"

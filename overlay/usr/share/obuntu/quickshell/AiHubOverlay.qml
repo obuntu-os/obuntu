@@ -67,8 +67,44 @@ PanelWindow {
         keyCatcher.forceActiveFocus();
     }
 
-    // Safe argv-based floating terminal runner (never shell-interpolates model/provider IDs!)
+    // Drop-down panel (QuickPanel) used to run actions with live progress
+    property var panel: null
+
+    // Route an action: GUI launchers start directly, non-interactive jobs run in
+    // the panel with progress (API keys asked for in a password field, root
+    // steps via pkexec's graphical prompt). Only genuinely interactive CLIs
+    // (subscription logins, terminal agents, free-text prompts) use a terminal.
+    function panelPlan(argv) {
+        const a0 = argv[0], a1 = argv[1] || "", a2 = argv[2] || "";
+        if (a0 === "obuntu-computer" && a1 === "voice") return { direct: true };
+        if (a0 === "obuntu-ai" && a1 === "policy")
+            return { argv: ["pkexec", "/usr/local/bin/obuntu-ai", "policy", a2], opts: { doneHint: "AI policy set to " + a2 + "." } };
+        if (a0 === "obuntu-ai" && a1 === "connect") {
+            if (!a2) return null;
+            const p = (hub.providers || []).find(x => x.id === a2) || {};
+            if (a2 === "ollama")
+                return { argv: ["bash", "-c", "command -v ollama >/dev/null || pkexec /usr/local/bin/obuntu-install-item ollama; obuntu-ai connect ollama --non-interactive"] };
+            if (p.kind === "api" && a2 !== "custom")
+                return {
+                    argv: ["obuntu-ai", "connect", a2, "--api-key-env", "OBUNTU_AI_KEY", "--non-interactive"],
+                    opts: { secretLabel: "API key for " + (p.label || a2) + " (stored in your keyring)", secretEnv: "OBUNTU_AI_KEY",
+                            doneHint: hub.policy && hub.policy.mode === "local" ? "Connected. Cloud AI is still blocked: switch the policy to hybrid in the AI Hub to use it." : "Connected." }
+                };
+            return null;   // subscriptions & custom endpoints sign in interactively
+        }
+        if (a0 === "obuntu-ai" && a1 === "agents" && a2 === "local") return null;
+        if (a0 === "bash") return null;
+        return { argv: argv };
+    }
+
     function runArgvInTerm(title, argv) {
+        const plan = hub.panel ? hub.panelPlan(argv) : null;
+        if (plan) {
+            hub.open = false;
+            if (plan.direct) Quickshell.execDetached(argv);
+            else hub.panel.runTask(title, plan.argv, plan.opts || {});
+            return;
+        }
         hub.open = false;
         const full = [
             "footclient", "--app-id=obuntu-float", "--title=" + title,

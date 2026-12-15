@@ -9,9 +9,10 @@ import QtQuick
 import QtQuick.Layouts
 
 // Drop-down control panels opened from the top bar: Sound, Wi-Fi, Bluetooth,
-// Battery & power, System. Native Pipewire / BlueZ / UPower bindings and nmcli,
+// Battery & power, System, Tailscale, Share (Taildrop), Voice typing, plus a
+// task runner that shows live progress for installs and sign-ins. Native Pipewire / BlueZ / UPower bindings and nmcli,
 // so nothing opens a terminal. Click outside or press Esc to close.
-//   qs ipc call panel open audio|network|bluetooth|power|system
+//   qs ipc call panel open audio|network|bluetooth|power|system|tailscale|share|voice
 Scope {
     id: qp
     required property var theme
@@ -31,8 +32,11 @@ Scope {
 
     IpcHandler {
         target: "panel"
-        function open(name: string): void { qp.toggle(name, Quickshell.screens[0]); }
+        function open(name: string): void { qp.targetScreen = qp.targetScreen || Quickshell.screens[0]; qp.section = name; }
+        function toggle(name: string): void { qp.toggle(name, Quickshell.screens[0]); }
         function close(): void { qp.close(); }
+        // Show a shell command's progress in the panel: qs ipc call panel run "<title>" "<command>"
+        function run(title: string, command: string): void { qp.runTask(title, ["bash", "-c", command]); }
     }
 
     onSectionChanged: {
@@ -41,6 +45,9 @@ Scope {
         netStatus = "";
         if (section === "network") { radioProc.running = true; savedProc.running = true; wifiProc.running = true; }
         if (section === "power") brightProc.running = true;
+        if (section === "tailscale" || section === "share") tsProc.running = true;
+        if (section === "voice") voiceProc.running = true;
+        if (section !== "share") qrPath = "";
     }
 
     PwObjectTracker {
@@ -313,6 +320,177 @@ Scope {
         return h > 0 ? (h + " h " + m + " min") : (m + " min");
     }
 
+    // ---------- background task runner (replaces "Press Enter…" terminals) ----------
+    // runTask(title, argv, { secretLabel, secretEnv, doneHint, after })
+    //   secretLabel/secretEnv: ask for a password/API key in the panel and pass it
+    //   via the environment (never argv). Root steps use pkexec (graphical prompt).
+    property string taskTitle: ""
+    property var taskArgv: []
+    property var taskLines: []
+    property string taskState: ""        // input | running | done | failed
+    property string taskUrl: ""
+    property bool taskUrlOpened: false
+    property string taskSecretLabel: ""
+    property string taskSecretEnv: ""
+    property string taskDoneHint: ""
+    property var taskAfter: null
+    signal taskFinished(string title, int code)
+
+    function runTask(title, argv, opts) {
+        opts = opts || {};
+        targetScreen = opts.screen || targetScreen || Quickshell.screens[0];
+        if (taskProc.running) { section = "task"; return; }
+        taskTitle = title;
+        taskArgv = argv;
+        taskLines = [];
+        taskUrl = "";
+        taskUrlOpened = false;
+        taskDoneHint = opts.doneHint || "";
+        taskAfter = opts.after || null;
+        taskSecretLabel = opts.secretLabel || "";
+        taskSecretEnv = opts.secretEnv || "";
+        section = "task";
+        if (taskSecretLabel !== "") { taskState = "input"; return; }
+        startTask("");
+    }
+    function startTask(secret) {
+        const env = {};
+        if (taskSecretEnv !== "") env[taskSecretEnv] = secret;
+        taskProc.environment = env;
+        taskProc.command = ["bash", "-c", "\"$@\" 2>&1", "_"].concat(taskArgv);
+        taskState = "running";
+        taskProc.running = true;
+    }
+    Process {
+        id: taskProc
+        stdout: SplitParser {
+            onRead: line => {
+                const l = line.split("\r").pop().replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+                if (l.trim() === "") return;
+                const m = l.match(/https:\/\/[^\s"'<>]+/);
+                if (m && qp.taskUrl === "") {
+                    qp.taskUrl = m[0];
+                    // Sign-in flows (tailscale up, CLI logins) print a URL and wait
+                    if (/login|auth|device|verify/i.test(m[0]) && !qp.taskUrlOpened) {
+                        qp.taskUrlOpened = true;
+                        Quickshell.execDetached(["xdg-open", m[0]]);
+                    }
+                }
+                const a = qp.taskLines.slice(-13);
+                a.push(l);
+                qp.taskLines = a;
+            }
+        }
+        onExited: code => {
+            qp.taskState = code === 0 ? "done" : "failed";
+            if (qp.section !== "task")
+                Quickshell.execDetached(["notify-send", "-a", "Obuntu", qp.taskTitle, code === 0 ? "Finished" : "Failed: open the panel for details"]);
+            const after = qp.taskAfter;
+            qp.taskAfter = null;
+            if (after) after(code);
+            qp.taskFinished(qp.taskTitle, code);
+            tsProc.running = true;
+            voiceProc.running = true;
+        }
+    }
+
+    // ---------- Tailscale ----------
+    property bool tsInstalled: false
+    property string tsBackend: ""        // Running | NeedsLogin | Stopped | NoState | ""
+    property var tsSelf: null
+    property var tsPeers: []
+    property bool tsHasExit: false
+    Process {
+        id: tsProc
+        running: true
+        command: ["bash", "-c", "command -v tailscale >/dev/null || { echo NOTINSTALLED; exit 0; }; tailscale status --json 2>/dev/null || echo '{}'"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const t = this.text.trim();
+                if (t === "NOTINSTALLED") { qp.tsInstalled = false; qp.tsBackend = ""; qp.tsPeers = []; return; }
+                qp.tsInstalled = true;
+                let d = {};
+                try { d = JSON.parse(t); } catch (e) {}
+                qp.tsBackend = d.BackendState || "NoState";
+                qp.tsSelf = d.Self || null;
+                const peers = [];
+                let exitActive = false;
+                const P = d.Peer || {};
+                for (const k in P) {
+                    const p = P[k];
+                    if (p.ExitNode) exitActive = true;
+                    peers.push({
+                        name: (p.HostName || (p.DNSName || "").split(".")[0] || "device"),
+                        ip: (p.TailscaleIPs && p.TailscaleIPs[0]) || "",
+                        online: !!p.Online,
+                        os: p.OS || "",
+                        exitOption: !!p.ExitNodeOption,
+                        exitNode: !!p.ExitNode
+                    });
+                }
+                peers.sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name));
+                qp.tsPeers = peers;
+                qp.tsHasExit = exitActive;
+            }
+        }
+    }
+    Timer {
+        interval: 5000
+        repeat: true
+        running: qp.section === "tailscale" || qp.section === "share"
+        onTriggered: if (!tsProc.running) tsProc.running = true
+    }
+    readonly property string userName: Quickshell.env("USER") || ""
+    function tsUp() {
+        runTask("Sign in to Tailscale", ["pkexec", "tailscale", "up", "--operator=" + userName, "--reset"],
+                { doneHint: "Connected. This device is now on your tailnet." });
+    }
+    function osIcon(os) {
+        os = (os || "").toLowerCase();
+        return os === "ios" || os === "android" ? "󰄜" : (os === "macos" ? "󰀵" : (os === "windows" ? "󰍲" : "󰟀"));
+    }
+
+    // ---------- Share (Taildrop) ----------
+    property string shareFile: ""
+    property string qrPath: ""
+    property int qrRev: 0
+    Process {
+        id: pickProc
+        command: ["zenity", "--file-selection", "--title=Choose a file to send"]
+        stdout: StdioCollector { onStreamFinished: { const f = this.text.trim(); if (f !== "") qp.shareFile = f; } }
+    }
+    Process {
+        id: qrProc
+        command: ["bash", "-c", "f=\"${XDG_RUNTIME_DIR:-/tmp}/obuntu-share-qr.png\"; wl-paste --no-newline 2>/dev/null | head -c 2000 | qrencode -s 8 -m 2 -o \"$f\" && echo \"$f\""]
+        stdout: StdioCollector { onStreamFinished: { qp.qrPath = this.text.trim(); qp.qrRev++; } }
+    }
+    function sendTo(peer) {
+        const f = shareFile;
+        runTask("Sending " + f.split("/").pop() + " to " + peer.name, ["tailscale", "file", "cp", f, peer.name + ":"],
+                { doneHint: "Sent. It will appear in the other device's Taildrop inbox." });
+        shareFile = "";
+    }
+
+    // ---------- Voice typing (OpenWhisper) ----------
+    property string voiceModel: ""
+    property bool voiceInstalled: false
+    property string voiceState: ""
+    Process {
+        id: voiceProc
+        running: true
+        command: ["bash", "-c", "s=$(obuntu-dictate status 2>/dev/null); echo \"$s\"; PY=\"$HOME/.local/share/obuntu/dictate-venv/bin/python3\"; if command -v whisper-cli >/dev/null || { [ -x \"$PY\" ] && \"$PY\" -c 'import faster_whisper' 2>/dev/null; }; then echo yes; else echo no; fi"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const l = this.text.trim().split("\n");
+                const s = l[0] || "";
+                const m = s.match(/\(([^)]+)\)/);
+                qp.voiceModel = m ? m[1] : qp.voiceModel;
+                qp.voiceState = s.split(" ")[0];
+                qp.voiceInstalled = (l[1] || "") === "yes";
+            }
+        }
+    }
+
     // ---------- windows ----------
     // Transparent click-catcher: clicking anywhere else closes the panel
     PanelWindow {
@@ -519,7 +697,7 @@ Scope {
                         }
                     }
                     Sep {}
-                    Btn { icon: "󰒓"; label: "Network settings"; tint: qp.theme.muted; onClicked: { qp.close(); qp.run("obuntu-setup network"); } }
+                    Btn { icon: "󰒓"; label: "Network settings"; tint: qp.theme.muted; onClicked: { qp.close(); qp.run("obuntu-setup network-advanced"); } }
                 }
 
                 // ===== Bluetooth =====
@@ -633,6 +811,270 @@ Scope {
                     }
                 }
 
+                // ===== Task progress =====
+                ColumnLayout {
+                    visible: qp.section === "task"
+                    Layout.fillWidth: true
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Title { text: qp.taskTitle; elide: Text.ElideRight }
+                        Text {
+                            text: qp.taskState === "running" ? "Working…" : qp.taskState === "done" ? "Done" : qp.taskState === "failed" ? "Failed" : ""
+                            color: qp.taskState === "done" ? qp.theme.green : qp.taskState === "failed" ? qp.theme.red : qp.theme.muted
+                            font.family: "Inter"; font.pixelSize: 11; font.bold: true
+                        }
+                    }
+                    // Secret entry (API key / password), passed via environment only
+                    ColumnLayout {
+                        visible: qp.taskState === "input"
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Label { text: qp.taskSecretLabel; Layout.topMargin: 0 }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 30
+                            radius: 6
+                            color: qp.theme.surface
+                            border.color: secretIn.activeFocus ? qp.theme.accent : qp.theme.border
+                            TextInput {
+                                id: secretIn
+                                anchors.fill: parent
+                                anchors.leftMargin: 8; anchors.rightMargin: 8
+                                verticalAlignment: TextInput.AlignVCenter
+                                echoMode: TextInput.Password
+                                color: qp.theme.fg
+                                font.family: "Inter"; font.pixelSize: 12
+                                clip: true
+                                onVisibleChanged: if (visible) { text = ""; forceActiveFocus(); }
+                                Keys.onReturnPressed: secretGo.clicked()
+                            }
+                        }
+                        Btn {
+                            id: secretGo
+                            label: "Continue"; icon: "󰄬"; tint: qp.theme.accent
+                            onClicked: if (secretIn.text.length > 0) { const s = secretIn.text; secretIn.text = ""; qp.startTask(s); }
+                        }
+                    }
+                    Rectangle {
+                        visible: qp.taskState !== "input"
+                        Layout.fillWidth: true
+                        implicitHeight: Math.min(230, logText.implicitHeight + 16)
+                        radius: 6
+                        color: qp.theme.surface
+                        clip: true
+                        Text {
+                            id: logText
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                            anchors.margins: 8
+                            text: qp.taskLines.length ? qp.taskLines.join("\n") : "Starting…"
+                            color: qp.theme.muted
+                            font.family: "JetBrains Mono"; font.pixelSize: 10
+                            wrapMode: Text.WrapAnywhere
+                        }
+                    }
+                    Label {
+                        visible: qp.taskState === "done" && qp.taskDoneHint !== ""
+                        text: qp.taskDoneHint
+                        color: qp.theme.green
+                        wrapMode: Text.WordWrap; elide: Text.ElideNone
+                    }
+                    Btn {
+                        visible: qp.taskUrl !== "" && qp.taskState === "running"
+                        icon: "󰖟"; label: "Open sign-in page"; tint: qp.theme.accent
+                        onClicked: Quickshell.execDetached(["xdg-open", qp.taskUrl])
+                    }
+                    Btn {
+                        icon: qp.taskState === "running" ? "󰘕" : "󰅖"
+                        label: qp.taskState === "running" ? "Hide (keeps running, you'll get a notification)" : "Close"
+                        tint: qp.theme.muted
+                        onClicked: qp.close()
+                    }
+                }
+
+                // ===== Tailscale =====
+                ColumnLayout {
+                    visible: qp.section === "tailscale"
+                    Layout.fillWidth: true
+                    spacing: 4
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Title { text: "Tailscale" }
+                        Toggle {
+                            visible: qp.tsInstalled && qp.tsBackend !== "NeedsLogin" && qp.tsBackend !== "NoState"
+                            checked: qp.tsBackend === "Running"
+                            onToggled: {
+                                if (qp.tsBackend === "Running") qp.runTask("Disconnecting Tailscale", ["bash", "-c", "tailscale down || pkexec tailscale down"]);
+                                else qp.runTask("Connecting Tailscale", ["bash", "-c", "tailscale up || pkexec tailscale up --operator=" + qp.userName]);
+                            }
+                        }
+                    }
+                    Label {
+                        visible: !qp.tsInstalled
+                        text: "Tailscale links your devices into a private network, so you can reach this PC from your phone or laptop anywhere and share files between them."
+                        wrapMode: Text.WordWrap; elide: Text.ElideNone
+                    }
+                    Btn {
+                        visible: !qp.tsInstalled
+                        icon: "󰇚"; label: "Install Tailscale"; tint: qp.theme.accent
+                        onClicked: qp.runTask("Installing Tailscale", ["pkexec", "/usr/local/bin/obuntu-tailscale", "install"],
+                                              { doneHint: "Installed. Next: sign in.", after: code => { if (code === 0) qp.tsUp(); } })
+                    }
+                    Btn {
+                        visible: qp.tsInstalled && (qp.tsBackend === "NeedsLogin" || qp.tsBackend === "NoState")
+                        icon: "󰍂"; label: "Sign in to Tailscale"; tint: qp.theme.accent
+                        onClicked: qp.tsUp()
+                    }
+                    Label {
+                        visible: qp.tsBackend === "Running" && !!qp.tsSelf
+                        text: qp.tsSelf ? ("This PC: " + (qp.tsSelf.HostName || "") + "  ·  " + ((qp.tsSelf.TailscaleIPs && qp.tsSelf.TailscaleIPs[0]) || "")) : ""
+                    }
+                    Label { visible: qp.tsBackend === "Running"; text: "Devices (click to copy address)" }
+                    Label { visible: qp.tsBackend === "Running" && qp.tsPeers.length === 0; text: "No other devices yet. Install Tailscale on your phone or laptop and sign in with the same account." ; wrapMode: Text.WordWrap; elide: Text.ElideNone }
+                    Repeater {
+                        model: qp.tsBackend === "Running" ? qp.tsPeers.slice(0, 10) : []
+                        delegate: Btn {
+                            required property var modelData
+                            icon: qp.osIcon(modelData.os)
+                            label: modelData.name
+                            detail: modelData.online ? modelData.ip : "offline"
+                            tint: modelData.online ? qp.theme.fg : qp.theme.muted
+                            onClicked: {
+                                Quickshell.execDetached(["wl-copy", modelData.ip]);
+                                Quickshell.execDetached(["notify-send", "-a", "Tailscale", "Copied " + modelData.ip, modelData.name]);
+                            }
+                        }
+                    }
+                    Label { visible: qp.tsBackend === "Running" && qp.tsPeers.some(p => p.exitOption); text: "Exit node (route internet through another device)" }
+                    Btn {
+                        visible: qp.tsBackend === "Running" && qp.tsPeers.some(p => p.exitOption)
+                        icon: "󰒍"; label: "Off"; active: !qp.tsHasExit
+                        onClicked: qp.runTask("Turning exit node off", ["tailscale", "set", "--exit-node="])
+                    }
+                    Repeater {
+                        model: qp.tsBackend === "Running" ? qp.tsPeers.filter(p => p.exitOption) : []
+                        delegate: Btn {
+                            required property var modelData
+                            icon: "󰖂"; label: modelData.name; active: modelData.exitNode
+                            onClicked: qp.runTask("Routing via " + modelData.name, ["tailscale", "set", "--exit-node=" + modelData.ip])
+                        }
+                    }
+                    Sep { visible: qp.tsBackend === "Running" }
+                    Btn {
+                        visible: qp.tsBackend === "Running"
+                        icon: "󰕒"; label: "Share files with your devices"
+                        onClicked: qp.section = "share"
+                    }
+                }
+
+                // ===== Share (Taildrop) =====
+                ColumnLayout {
+                    visible: qp.section === "share"
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Title { text: "Share" }
+                    Label {
+                        visible: qp.tsBackend !== "Running"
+                        text: "Sharing sends files straight to your own phones and computers over Tailscale. Set up Tailscale first."
+                        wrapMode: Text.WordWrap; elide: Text.ElideNone
+                    }
+                    Btn {
+                        visible: qp.tsBackend !== "Running"
+                        icon: "󰖂"; label: "Set up Tailscale"; tint: qp.theme.accent
+                        onClicked: qp.section = "tailscale"
+                    }
+                    Btn {
+                        visible: qp.tsBackend === "Running"
+                        icon: "󰈔"
+                        label: qp.shareFile === "" ? "Choose a file to send…" : qp.shareFile.split("/").pop()
+                        detail: qp.shareFile === "" ? "" : "change"
+                        active: qp.shareFile !== ""
+                        onClicked: if (!pickProc.running) pickProc.running = true
+                    }
+                    Label { visible: qp.tsBackend === "Running" && qp.shareFile !== ""; text: "Send to" }
+                    Repeater {
+                        model: (qp.tsBackend === "Running" && qp.shareFile !== "") ? qp.tsPeers.filter(p => p.online) : []
+                        delegate: Btn {
+                            required property var modelData
+                            icon: qp.osIcon(modelData.os); label: modelData.name
+                            onClicked: qp.sendTo(modelData)
+                        }
+                    }
+                    Label {
+                        visible: qp.tsBackend === "Running" && qp.shareFile !== "" && !qp.tsPeers.some(p => p.online)
+                        text: "None of your other devices are online right now."
+                    }
+                    Btn {
+                        visible: qp.tsBackend === "Running"
+                        icon: "󰇚"; label: "Receive files"
+                        detail: "~/Downloads/Taildrop"
+                        onClicked: qp.runTask("Receiving files", ["bash", "-c", "d=\"$HOME/Downloads/Taildrop\"; mkdir -p \"$d\"; tailscale file get --conflict=rename \"$d\" && ls -t \"$d\" | head -5 && xdg-open \"$d\""],
+                                              { doneHint: "Saved to Downloads/Taildrop." })
+                    }
+                    Sep {}
+                    Btn {
+                        icon: "󰐲"; label: "Show clipboard as QR code"
+                        onClicked: if (!qrProc.running) qrProc.running = true
+                    }
+                    Image {
+                        visible: qp.qrPath !== ""
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: 200
+                        Layout.preferredHeight: 200
+                        fillMode: Image.PreserveAspectFit
+                        cache: false
+                        smooth: false
+                        source: qp.qrPath !== "" ? ("file://" + qp.qrPath + "?" + qp.qrRev) : ""
+                    }
+                }
+
+                // ===== Voice typing (OpenWhisper) =====
+                ColumnLayout {
+                    visible: qp.section === "voice"
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Title { text: "Voice typing" }
+                    Label {
+                        visible: !qp.voiceInstalled
+                        text: "OpenWhisper turns speech into text entirely on this PC. Nothing is sent to the cloud."
+                        wrapMode: Text.WordWrap; elide: Text.ElideNone
+                    }
+                    Btn {
+                        visible: !qp.voiceInstalled
+                        icon: "󰇚"; label: "Install OpenWhisper"; detail: "~300 MB"; tint: qp.theme.accent
+                        onClicked: qp.runTask("Installing OpenWhisper", ["obuntu-install-item", "whisper"],
+                                              { doneHint: "Installed. Press Alt+Space in any text box to dictate." })
+                    }
+                    Btn {
+                        visible: qp.voiceInstalled
+                        icon: qp.voiceState === "active" || qp.voiceState === "live-streaming" ? "󰍭" : "󰍬"
+                        label: qp.voiceState === "active" || qp.voiceState === "live-streaming" ? "Stop dictation" : "Start dictation"
+                        detail: "Alt+Space"
+                        active: qp.voiceState === "active" || qp.voiceState === "live-streaming"
+                        onClicked: { qp.close(); qp.run("obuntu-dictate toggle"); }
+                    }
+                    Btn {
+                        visible: qp.voiceInstalled
+                        icon: "󰗋"; label: "Voice control (talk to your PC)"; detail: "Super+Alt+V"
+                        onClicked: { qp.close(); Quickshell.execDetached(["obuntu-computer", "voice"]); }
+                    }
+                    Label { text: "Speech model" }
+                    Repeater {
+                        model: [
+                            { id: "base.en", label: "Fast", detail: "any PC" },
+                            { id: "small.en", label: "Balanced", detail: "any PC" },
+                            { id: "distil-large-v3", label: "Accurate", detail: "recommended" },
+                            { id: "large-v3-turbo", label: "Most accurate", detail: "NVIDIA GPU" }
+                        ]
+                        delegate: Btn {
+                            required property var modelData
+                            icon: "󰗊"; label: modelData.label; detail: modelData.detail
+                            active: qp.voiceModel === modelData.id
+                            onClicked: { qp.voiceModel = modelData.id; Quickshell.execDetached(["obuntu-dictate", "model", modelData.id]); }
+                        }
+                    }
+                }
+
                 // ===== System =====
                 ColumnLayout {
                     visible: qp.section === "system"
@@ -670,6 +1112,10 @@ Scope {
                         onClicked: { qp.close(); qp.run("obuntu-update"); }
                     }
                     Sep {}
+                    Btn { icon: "󰖂"; label: "Tailscale"; detail: qp.tsBackend === "Running" ? "on" : ""; onClicked: qp.section = "tailscale" }
+                    Btn { icon: "󰕒"; label: "Share files"; onClicked: qp.section = "share" }
+                    Btn { icon: "󰍬"; label: "Voice typing"; onClicked: qp.section = "voice" }
+                    Btn { icon: "✦"; label: "AI Hub"; detail: "Super+Ctrl+X"; onClicked: { qp.close(); Quickshell.execDetached(["obuntu-ai", "panel"]); } }
                     Btn { icon: "󰒓"; label: "Settings & apps"; onClicked: { qp.close(); qp.run("obuntu-menu"); } }
                     Sep {}
                     Btn { icon: "󰌾"; label: "Lock"; onClicked: qp.sysAction("lock", "obuntu-computer stop 2>/dev/null || true; pidof hyprlock || hyprlock") }
