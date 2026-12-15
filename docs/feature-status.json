@@ -1256,6 +1256,53 @@
       "description": "Native panel listing every live Hyprland shortcut, grouped and searchable, with keycaps, clashes and pinned AI quick actions (Pilot, AI Hub, voice, threads, screenshot). Change, turn off, reset or add shortcuts; changes go to ~/.config/hypr/obuntu-keys.conf and roll back automatically on a Hyprland config error.",
       "area": "Desktop",
       "status": "experimental"
+    },
+    {
+      "id": "obuntu-model-datasets",
+      "name": "Obuntu model training data and eval tools",
+      "description": "Generators that turn everything Obuntu can do (menu, keyboard shortcuts, obuntu-* commands) into training data for small local models: spoken-command examples, router examples, screen-grounding records from Obuntu's own panels (captured only on a throwaway VM) and a voice-enrolment prompt list, plus an offline eval that scores models through Pilot's real code with no cloud calls (tools/datasets/).",
+      "area": "Developer",
+      "status": "experimental"
+    },
+    {
+      "id": "obuntu-model-router",
+      "name": "Instant request router (local)",
+      "description": "A tiny local model that reads every typed or spoken request first and, in a few milliseconds, runs a known action directly, types dictation, answers simple questions, or hands off to screen reading, Pilot or a bigger AI model, and says whether the screen needs looking at.",
+      "area": "AI",
+      "status": "not-available",
+      "reason": "Trained on this laptop (see docs/models/obuntu-s1.md) but not wired into Obuntu yet."
+    },
+    {
+      "id": "obuntu-model-voice-intent",
+      "name": "Obuntu voice command model",
+      "description": "Understands spoken commands for any Obuntu menu item, shortcut or setting (with values such as workspace numbers, volume or theme names) on this computer, without the internet.",
+      "area": "Voice",
+      "status": "not-available",
+      "reason": "Trained on this laptop (see docs/models/obuntu-s1.md) but not wired into Obuntu yet."
+    },
+    {
+      "id": "voice-train-my-voice",
+      "name": "Train Obuntu on my voice",
+      "description": "Optional: read sentences shown on screen to adapt speech recognition to your voice and words. Recordings stay on this computer, can be deleted with one button, and the adapted model is only used if it is measurably better.",
+      "area": "Voice",
+      "status": "not-available",
+      "reason": "Not built yet."
+    },
+    {
+      "id": "obuntu-model-vision",
+      "name": "Obuntu screen-reading model (local)",
+      "description": "A small local vision model tuned on Obuntu's own panels to find buttons, read text and describe what is on screen when the accessibility tree is not enough.",
+      "area": "AI",
+      "status": "not-available",
+      "reason": "Not built yet."
+    },
+    {
+      "id": "obuntu-model-pilot",
+      "name": "Obuntu Pilot model (local)",
+      "description": "A small local computer-use model that plans Pilot's next step from the accessibility tree (and a screenshot only when needed), through the same safety checks and approvals as every other Pilot backend.",
+      "area": "AI",
+      "status": "not-available",
+      "reason": "Not built yet."
     }
   ]
 }
