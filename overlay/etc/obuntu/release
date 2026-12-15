@@ -1,5 +1,5 @@
 OBUNTU_NAME="Obuntu"
-OBUNTU_VERSION="1.0.0"
+OBUNTU_VERSION="1.2.0" # x-release-please-version
 OBUNTU_BASE_OS="Ubuntu 26.04 LTS (Resolute Raccoon)"
 OBUNTU_GNOME_STRIPPED="true"
 OBUNTU_XFCE_STRIPPED="true"

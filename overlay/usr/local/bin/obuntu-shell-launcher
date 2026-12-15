@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# Launches Obuntu Quickshell desktop environment, with automatic Waybar+Mako fallback
+# Launches Obuntu Quickshell desktop environment, with automatic Waybar+Mako fallback.
+#
+# Runs from Hyprland exec-once, which can fire before the compositor advertises
+# xdg_wm_base / wlr-layer-shell. Quickshell started in that window fails with
+# "No shell integration named xdg-shell found", Qt falls back to xcb and the
+# config dies with "No PanelWindow backend loaded". So: wait for the compositor,
+# force the Wayland QPA for Quickshell, and retry before falling back.
 set -euo pipefail
 
 QS_CONFIG="/usr/share/obuntu/quickshell/shell.qml"
@@ -22,26 +28,61 @@ if [[ ! -f "${CUA_DIR}/hud.json" ]]; then
   ( umask 077 && printf '{"active":false,"status":"idle","capturing":false}\n' > "${CUA_DIR}/hud.json" ) 2>/dev/null || true
 fi
 
-# Kill stale instances cleanly
-pkill -x quickshell 2>/dev/null || true
-pkill -x waybar 2>/dev/null || true
-pkill -x mako 2>/dev/null || true
+WL="${WAYLAND_DISPLAY:-wayland-0}"
+LOG_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+QS_LOG="${LOG_DIR}/obuntu-quickshell-${WL}.log"
+WB_LOG="${LOG_DIR}/obuntu-waybar-${WL}.log"
+MAKO_LOG="${LOG_DIR}/obuntu-mako-${WL}.log"
+# Keep the old /tmp paths working for anyone tailing them
+ln -sfn "$QS_LOG" /tmp/obuntu-quickshell.log 2>/dev/null || true
+
+# Stop only shell processes that belong to THIS Wayland display. A user-wide
+# pkill would tear down the bar/dock of another running session (second TTY,
+# nested compositor, re-login) and leave it with no shell at all.
+kill_ours() {
+  local name="$1" pid env
+  for pid in $(pgrep -u "$(id -u)" -x "$name" 2>/dev/null); do
+    env="$(tr '\0' '\n' < "/proc/${pid}/environ" 2>/dev/null || true)"
+    if grep -qx "WAYLAND_DISPLAY=${WL}" <<<"$env"; then
+      kill "$pid" 2>/dev/null || true
+    fi
+  done
+}
+kill_ours quickshell
+kill_ours waybar
+kill_ours mako
+
+# Quickshell has no notification server: mako handles notifications in both modes.
+nohup mako >"$MAKO_LOG" 2>&1 &
+
+# Wait (up to ~10s) until the compositor answers IPC, i.e. it has finished
+# initialising its globals and outputs.
+if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 2>&1; then
+  for _ in $(seq 1 40); do
+    hyprctl -j monitors 2>/dev/null | grep -q '"name"' && break
+    sleep 0.25
+  done
+fi
 
 if command -v quickshell >/dev/null 2>&1 && [[ -f "$QS_CONFIG" ]]; then
-  nohup quickshell -p "$QS_CONFIG" >/tmp/obuntu-quickshell.log 2>&1 &
-  QS_PID=$!
-  # Quickshell can take a few seconds to fail on a cold boot (e.g. missing qt6-wayland:
-  # "No PanelWindow backend loaded"), so watch it for 6s before trusting it.
-  for _ in $(seq 1 20); do
-    sleep 0.3
-    kill -0 "$QS_PID" 2>/dev/null || break
+  for attempt in 1 2 3 4 5; do
+    # Quickshell is Wayland-only: never let a "wayland;xcb" session default
+    # silently drop it onto XWayland.
+    QT_QPA_PLATFORM=wayland nohup quickshell -p "$QS_CONFIG" >"$QS_LOG" 2>&1 &
+    QS_PID=$!
+    # Config load completes well within 3s; a failed load exits on its own.
+    for _ in $(seq 1 12); do
+      sleep 0.25
+      kill -0 "$QS_PID" 2>/dev/null || break
+      grep -q 'Configuration Loaded' "$QS_LOG" 2>/dev/null && break
+    done
+    if kill -0 "$QS_PID" 2>/dev/null; then
+      exit 0
+    fi
+    echo "obuntu-shell-launcher: quickshell attempt ${attempt} failed, retrying" >>"${QS_LOG}.attempts"
+    sleep "$attempt"
   done
-  if kill -0 "$QS_PID" 2>/dev/null; then
-    exit 0
-  fi
-  echo "obuntu-shell-launcher: quickshell exited early, falling back to Waybar (see /tmp/obuntu-quickshell.log)" >&2
 fi
 
 # Seamless fallback to theme-synced Waybar + Mako
-nohup waybar -c "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/config.jsonc" -s "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css" >/tmp/obuntu-waybar.log 2>&1 &
-nohup mako >/tmp/obuntu-mako.log 2>&1 &
+nohup waybar -c "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/config.jsonc" -s "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css" >"$WB_LOG" 2>&1 &

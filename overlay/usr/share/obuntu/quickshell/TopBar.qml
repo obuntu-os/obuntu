@@ -165,6 +165,44 @@ PanelWindow {
             }
         }
 
+        // Focused window title + close button (Hyprland draws no title bars, so
+        // this is the on-screen way to close a tiled window; Super+W also works)
+        Row {
+            id: activeWin
+            readonly property var win: Hyprland.activeToplevel
+            readonly property string winTitle: (win && win.title) ? win.title : ""
+            visible: winTitle !== "" && !!(Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.toplevels && Hyprland.focusedWorkspace.toplevels.values.length > 0)
+            spacing: 6
+            Layout.maximumWidth: 420
+
+            Text {
+                id: closeBtn
+                anchors.verticalCenter: parent.verticalCenter
+                text: "×"
+                color: closeMa.containsMouse ? bar.theme.red : bar.theme.muted
+                font.family: "JetBrains Mono"
+                font.pixelSize: 14
+                font.bold: true
+                MouseArea {
+                    id: closeMa
+                    anchors.fill: parent
+                    anchors.margins: -4
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: Hyprland.dispatch("killactive")
+                }
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, 400)
+                elide: Text.ElideRight
+                text: activeWin.winTitle
+                color: bar.theme.muted
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+            }
+        }
+
         // Silent-until-active Dictation dot
         Text {
             visible: bar.dictateActive

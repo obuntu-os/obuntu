@@ -24,18 +24,32 @@ fi
 export DEBIAN_FRONTEND=noninteractive
 
 echo "[obuntu 1/7] Stripping GNOME & XFCE desktop bloat + telemetry (keeping thunar, snapd, CUPS & browsers intact)..."
-apt-get purge -y \
-  'ubuntu-desktop*' ubuntu-session \
-  'gnome-shell*' 'gnome-session*' gdm3 'mutter*' \
-  'gnome-control-center*' 'gnome-settings-daemon*' \
-  'gnome-terminal*' gnome-text-editor 'nautilus*' 'yelp*' \
-  'xubuntu-desktop*' xubuntu-core \
-  xfce4 xfce4-session xfce4-panel xfce4-settings xfce4-terminal \
-  xfce4-appfinder xfce4-power-manager xfce4-screenshooter xfce4-taskmanager \
-  xfce4-notifyd xfce4-screensaver xfce4-whiskermenu-plugin xfce4-pulseaudio-plugin \
-  xfwm4 xfdesktop4 lightdm lightdm-gtk-greeter mousepad parole ristretto \
-  'rhythmbox*' 'libreoffice*' 'thunderbird*' yaru-theme-gnome-shell \
-  apport 'apport-*' whoopsie ubuntu-report popularity-contest kerneloops multipath-tools 2>/dev/null || true
+# apt-get aborts the WHOLE purge if any single name or glob matches nothing
+# (e.g. xubuntu-core on a server-minimal base), and `|| true` hid that, so
+# nothing was removed (apport stayed, privacy check said "ALLOWED"). Resolve the
+# list against what is actually installed first, then purge only those.
+PURGE_PATTERNS=(
+  'ubuntu-desktop*' ubuntu-session
+  'gnome-shell*' 'gnome-session*' gdm3 'mutter*'
+  'gnome-control-center*' 'gnome-settings-daemon*'
+  'gnome-terminal*' gnome-text-editor 'nautilus*' 'yelp*'
+  'xubuntu-desktop*' xubuntu-core
+  xfce4 xfce4-session xfce4-panel xfce4-settings xfce4-terminal
+  xfce4-appfinder xfce4-power-manager xfce4-screenshooter xfce4-taskmanager
+  xfce4-notifyd xfce4-screensaver xfce4-whiskermenu-plugin xfce4-pulseaudio-plugin
+  xfwm4 xfdesktop4 lightdm lightdm-gtk-greeter mousepad parole ristretto
+  'rhythmbox*' 'libreoffice*' 'thunderbird*' yaru-theme-gnome-shell
+  apport 'apport-*' whoopsie ubuntu-report popularity-contest kerneloops multipath-tools
+  # Server-only leftovers from the ubuntu-server-minimal install source
+  cloud-init cloud-init-base lxd-installer
+)
+mapfile -t PURGE_PKGS < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "${PURGE_PATTERNS[@]}" 2>/dev/null | awk '$1 ~ /^[ih]i/ {print $2}' | sort -u)
+if [[ ${#PURGE_PKGS[@]} -gt 0 ]]; then
+  echo "  purging: ${PURGE_PKGS[*]}"
+  apt-get purge -y "${PURGE_PKGS[@]}"
+fi
+# cloud-init must never run again on this machine even if something pulls it back
+mkdir -p /etc/cloud && touch /etc/cloud/cloud-init.disabled
 apt-get autoremove --purge -y 2>/dev/null || true
 
 cat > /etc/apt/preferences.d/99-obuntu-no-gnome <<'EOF'
@@ -107,7 +121,7 @@ apt-get install -y --no-install-recommends \
   grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg \
   at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w \
   thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common \
-  fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome \
+  locales fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome \
   ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality \
   btrfs-progs snapper \
   unattended-upgrades apt-listchanges update-notifier-common fwupd \
@@ -128,6 +142,19 @@ if ! command -v brave-browser >/dev/null 2>&1; then
       > /etc/apt/sources.list.d/brave-browser-release.list
     apt-get update -qq && apt-get install -y --no-install-recommends brave-browser || true
   fi
+fi
+
+# The server-minimal base ships without the `locales` package, so the
+# installer's locale never gets generated and /etc/default/locale is missing:
+# every session ran with LANG=C (pam_env errors, non-UTF-8 apps). Generate it.
+OBUNTU_LOCALE="${OBUNTU_LOCALE:-}"
+if [[ -z "$OBUNTU_LOCALE" && -f /etc/default/locale ]]; then
+  OBUNTU_LOCALE="$(sed -n 's/^LANG=["]\{0,1\}\([^"]*\)["]\{0,1\}$/\1/p' /etc/default/locale | head -n1)"
+fi
+[[ -z "$OBUNTU_LOCALE" || "$OBUNTU_LOCALE" == C* || "$OBUNTU_LOCALE" == POSIX ]] && OBUNTU_LOCALE="en_GB.UTF-8"
+if command -v locale-gen >/dev/null 2>&1; then
+  locale-gen "$OBUNTU_LOCALE" || true
+  update-locale LANG="$OBUNTU_LOCALE" || true
 fi
 
 echo "[obuntu 4/7] Auto-detecting & installing official Ubuntu GPU/hardware drivers (NVIDIA/AMD/Intel)..."
