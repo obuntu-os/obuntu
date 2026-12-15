@@ -12,7 +12,7 @@ import QtQuick.Layouts
 // Battery & power, System, Tailscale, Share (Taildrop), Voice typing, plus a
 // task runner that shows live progress for installs and sign-ins. Native Pipewire / BlueZ / UPower bindings and nmcli,
 // so nothing opens a terminal. Click outside or press Esc to close.
-//   qs ipc call panel open audio|network|bluetooth|power|perf|security|session|calendar|tailscale|share|voice
+//   qs ipc call panel open audio|network|bluetooth|power|perf|security|session|calendar|titlebars|tailscale|share|voice
 Scope {
     id: qp
     required property var theme
@@ -52,6 +52,7 @@ Scope {
         if (section === "power") brightProc.running = true;
         if (section === "perf") { perfConfirm = ""; perfProc.running = true; }
         if (section === "calendar") calOffset = 0;
+        if (section === "titlebars") tbProc.running = true;
         if (section === "tailscale" || section === "share") tsProc.running = true;
         if (section === "voice") voiceProc.running = true;
         if (section !== "share") qrPath = "";
@@ -97,6 +98,54 @@ Scope {
                 elide: Text.ElideRight
             }
         }
+    }
+    // Row of mutually exclusive choices
+    component Choice: RowLayout {
+        id: ch
+        property var options: []        // [{value, label}]
+        property string value: ""
+        signal picked(string v)
+        Layout.fillWidth: true
+        spacing: 6
+        Repeater {
+            model: ch.options
+            delegate: Rectangle {
+                required property var modelData
+                readonly property bool on: ch.value === modelData.value
+                Layout.fillWidth: true
+                implicitHeight: 28
+                radius: 8
+                color: on ? Qt.rgba(Qt.color(qp.theme.accent).r, Qt.color(qp.theme.accent).g, Qt.color(qp.theme.accent).b, 0.18)
+                     : (chMa.containsMouse ? qp.theme.surface : "transparent")
+                border.width: 1
+                border.color: on ? qp.theme.accent : qp.theme.border
+                Text {
+                    anchors.centerIn: parent
+                    text: modelData.label
+                    color: on ? qp.theme.fg : qp.theme.muted
+                    font.family: "Inter"; font.pixelSize: 11; font.bold: on
+                }
+                MouseArea { id: chMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ch.picked(modelData.value) }
+            }
+        }
+    }
+    // Label on the left, switch on the right
+    component SwitchRow: RowLayout {
+        id: sr
+        property string text: ""
+        property string sub: ""
+        property bool checked: false
+        signal toggled()
+        Layout.fillWidth: true
+        Layout.topMargin: 4
+        spacing: 10
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 0
+            Text { text: sr.text; color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 12 }
+            Text { visible: sr.sub !== ""; Layout.fillWidth: true; text: sr.sub; wrapMode: Text.WordWrap; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10 }
+        }
+        ObToggle { checked: sr.checked; onToggled: sr.toggled() }
     }
     component Title: Text {
         color: qp.theme.fg
@@ -548,6 +597,20 @@ Scope {
         interval: 2000; repeat: true
         running: qp.section === "perf"
         onTriggered: if (!perfProc.running) perfProc.running = true
+    }
+
+    // ---------- Window title bars (obuntu-titlebars) ----------
+    property var tb: ({})
+    Process {
+        id: tbProc
+        command: ["obuntu-titlebars", "get"]
+        stdout: StdioCollector { onStreamFinished: { try { qp.tb = JSON.parse(this.text); } catch (e) {} } }
+    }
+    Process { id: tbSet; onExited: tbProc.running = true }
+    function tbSetKey(k, v) {
+        const t = Object.assign({}, qp.tb); t[k] = v; qp.tb = t;        // instant feedback
+        tbSet.command = ["obuntu-titlebars", "set", k, String(v)];
+        tbSet.running = true;
     }
 
     // ---------- Calendar ----------
@@ -1416,6 +1479,98 @@ Scope {
                         visible: text !== ""
                         horizontalAlignment: Text.AlignHCenter
                         color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
+                    }
+                }
+
+                // ===== Window title bars & moving =====
+                ColumnLayout {
+                    visible: qp.section === "titlebars"
+                    Layout.fillWidth: true
+                    spacing: 4
+                    readonly property bool on: qp.tb.enabled !== false
+                    readonly property var btns: (qp.tb.buttons || "close,maximise,float").split(",").filter(b => b)
+                    function setBtn(b, want) {
+                        const order = ["close", "maximise", "float"];
+                        const cur = btns.filter(x => x !== b);
+                        if (want) cur.push(b);
+                        qp.tbSetKey("buttons", order.filter(x => cur.indexOf(x) >= 0).join(","));
+                    }
+                    Title { text: "Windows" }
+                    SwitchRow {
+                        text: "Title bars"
+                        sub: "Drag a bar to move its window, double-click to maximise"
+                        checked: parent.on
+                        onToggled: qp.tbSetKey("enabled", !parent.on)
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        visible: parent.on
+                        opacity: parent.on ? 1 : 0.4
+                        Label { text: "Size" }
+                        Choice {
+                            options: [{ value: "small", label: "Small" }, { value: "normal", label: "Normal" }, { value: "large", label: "Large" }]
+                            value: qp.tb.size || "normal"
+                            onPicked: v => qp.tbSetKey("size", v)
+                        }
+                        Label { text: "Buttons" }
+                        Choice {
+                            options: [{ value: "dots", label: "Dots" }, { value: "icons", label: "Icons" }]
+                            value: qp.tb.style || "dots"
+                            onPicked: v => qp.tbSetKey("style", v)
+                        }
+                        Choice {
+                            options: [{ value: "left", label: "Left side" }, { value: "right", label: "Right side" }]
+                            value: qp.tb.side || "right"
+                            onPicked: v => qp.tbSetKey("side", v)
+                        }
+                        // Which buttons to show (each chip toggles one)
+                        RowLayout {
+                            id: btnChips
+                            readonly property var col: parent.parent
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Repeater {
+                                model: [{ v: "close", l: "Close", c: "red" }, { v: "maximise", l: "Maximise", c: "yellow" }, { v: "float", l: "Float", c: "green" }]
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    readonly property bool on: btnChips.col.btns.indexOf(modelData.v) >= 0
+                                    Layout.fillWidth: true
+                                    implicitHeight: 28
+                                    radius: 8
+                                    color: on ? qp.theme.surface : "transparent"
+                                    border.width: 1
+                                    border.color: on ? qp.theme.border : Qt.rgba(Qt.color(qp.theme.border).r, Qt.color(qp.theme.border).g, Qt.color(qp.theme.border).b, 0.5)
+                                    Row {
+                                        anchors.centerIn: parent
+                                        spacing: 6
+                                        Rectangle { width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: on ? qp.theme[modelData.c] : qp.theme.border }
+                                        Text { text: modelData.l; color: on ? qp.theme.fg : qp.theme.muted; font.family: "Inter"; font.pixelSize: 11 }
+                                    }
+                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: btnChips.col.setBtn(modelData.v, !on) }
+                                }
+                            }
+                        }
+                        Label { text: "Window title" }
+                        Choice {
+                            options: [{ value: "left", label: "Left" }, { value: "center", label: "Centre" }, { value: "off", label: "Hidden" }]
+                            value: qp.tb.title || "left"
+                            onPicked: v => qp.tbSetKey("title", v)
+                        }
+                    }
+                    Sep {}
+                    SwitchRow {
+                        text: "Move with Alt + drag"
+                        sub: "Super + drag always works. Alt + right-drag resizes. Some apps (GIMP, Blender) use Alt + drag themselves."
+                        checked: qp.tb.alt_drag === true
+                        onToggled: qp.tbSetKey("alt_drag", !(qp.tb.alt_drag === true))
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 6
+                        wrapMode: Text.WordWrap
+                        text: "Keys: Super+F fullscreen · Super+T float · Super+Shift+arrows swap · drag a window edge to resize"
+                        color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10
                     }
                 }
 

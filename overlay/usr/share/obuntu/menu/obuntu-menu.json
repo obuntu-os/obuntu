@@ -22,6 +22,7 @@
         {"id": "theme",       "icon": "󰏘", "label": "Theme (25 Themes + 10 Art)", "action": "obuntu-menu themes"},
         {"id": "cursor",      "icon": "󰇀", "label": "Cursor (Droplet / White / Black / Cobalt)", "action": "obuntu-cursor menu"},
         {"id": "dock",        "icon": "󰘔", "label": "Dock Toggle",         "action": "obuntu-toggle dock"},
+        {"id": "titlebars", "icon": "󰖯", "label": "Window Title Bars & Moving", "action": "obuntu-titlebars panel"},
         {"id": "theme_cycle", "icon": "󰑓", "label": "Cycle Next Theme",    "action": "obuntu-theme-set --cycle"},
         {"id": "theme_back",  "icon": "󰕌", "label": "Rollback Theme",      "action": "obuntu-theme-set --rollback"},
         {"id": "gaps",        "icon": "󰕮", "label": "Window Gaps Toggle",  "action": "obuntu-toggle gaps"},

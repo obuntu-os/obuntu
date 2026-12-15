@@ -47,6 +47,9 @@ if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "/run/user/$(id -u)" ]]; then
   export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 fi
 
+# Window title bars config must exist before Hyprland reads windowrules.conf
+obuntu-titlebars write 2>/dev/null || { mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu"; : > "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/titlebars.conf"; }
+
 # Smart GPU topology + VM fallbacks (shared with the obuntu-greeter login screen)
 # shellcheck source=/dev/null
 source /usr/local/lib/obuntu/session-env.sh

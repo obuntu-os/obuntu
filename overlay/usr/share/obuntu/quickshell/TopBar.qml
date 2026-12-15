@@ -178,10 +178,8 @@ PanelWindow {
             }
         }
 
-        // Focused window controls + title. Hyprland draws no title bars, so these are the
-        // on-screen way to close, fullscreen or float a window (keys: Super+W, Super+F,
-        // Super+T; Super+drag moves, Super+right-drag resizes). Double-click the title
-        // to maximise; apps' own maximise buttons are ignored on purpose.
+        // Focused window title + close. Moving, maximising and floating live on the
+        // windows' own title bars (obuntu-titlebars); keys: Super+W/F/T, Super+drag.
         Row {
             id: activeWin
             readonly property var win: Hyprland.activeToplevel
@@ -192,9 +190,7 @@ PanelWindow {
 
             Repeater {
                 model: [
-                    { glyph: "×",  tip: "Close  Super+W",           cmd: "killactive",     hot: "red",   size: 14 },
-                    { glyph: "󰊓", tip: "Fullscreen  Super+F",       cmd: "fullscreen 0",   hot: "cyan",  size: 12 },
-                    { glyph: "󰖲", tip: "Float / tile  Super+T",     cmd: "togglefloating", hot: "cyan",  size: 12 }
+                    { glyph: "×",  tip: "Close  Super+W",           cmd: "killactive",     hot: "red",   size: 14 }
                 ]
                 delegate: Text {
                     id: ctl

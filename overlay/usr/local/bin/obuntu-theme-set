@@ -336,6 +336,8 @@ def apply_theme(name: str, reload_apps: bool = True):
                        stderr=subprocess.DEVNULL, check=False)
         if shutil.which("obuntu-cursor"):
             subprocess.run(["obuntu-cursor", "apply", appearance], stderr=subprocess.DEVNULL, check=False)
+        # Title bar colours follow the theme
+        subprocess.run(["obuntu-titlebars", "write"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         subprocess.run(["hyprctl", "reload"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         if bg_target.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
             subprocess.run(["hyprctl", "hyprpaper", "unload", "all"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
