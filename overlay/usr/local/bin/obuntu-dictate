@@ -19,6 +19,9 @@ openwhispr_set_up() {
   local d="${XDG_CONFIG_HOME:-$HOME/.config}/open-whispr/Local Storage/leveldb"
   [[ -d "$d" ]] && grep -aqE 'onboardingCompleted.{0,4}true' "$d"/*.log "$d"/*.ldb 2>/dev/null
 }
+# This user's OpenWhispr (its processes start with the launcher path; an unanchored
+# match would also hit any shell or editor that merely mentions the path)
+openwhispr_running() { pgrep -u "$(id -u)" -f "^${OPENWHISPR}( |\$)" >/dev/null; }
 start_openwhispr() {
   # Hidden in the tray once set up; as a window while setup is unfinished
   if openwhispr_set_up; then
@@ -28,6 +31,16 @@ start_openwhispr() {
   fi
 }
 
+# voice.json "openwhispr_autostart" (default on): start OpenWhispr at login even
+# when it isn't the Alt+Space engine
+openwhispr_autostart_on() {
+  local f="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/voice.json"
+  [[ -f "$f" ]] || return 0
+  python3 -c 'import json,sys
+try: v = json.load(open(sys.argv[1])).get("openwhispr_autostart", True)
+except Exception: v = True
+sys.exit(0 if v is not False else 1)' "$f"
+}
 voice_models_ready() {
   command -v obuntu-voice-models >/dev/null 2>&1 && obuntu-voice-models path dictation >/dev/null 2>&1
 }
@@ -365,9 +378,17 @@ case "${1:-toggle}" in
     fi
     ;;
   autostart)
-    # Login: keep OpenWhispr running in the tray when it's the chosen engine
-    if [[ "$(dictation_backend)" == openwhispr ]] && ! pgrep -f '/opt/OpenWhispr/open-whispr' >/dev/null; then
+    # Login: keep OpenWhispr running in the tray when it's the chosen engine, and
+    # also when it's merely installed and set up (its own Ctrl+Super shortcuts in
+    # ~/.config/hypr/openwhispr-binds.conf talk to it over D-Bus and do nothing
+    # otherwise). Turn the second case off with:
+    #   obuntu-voice set openwhispr_autostart off   (voice.json "openwhispr_autostart")
+    [[ -x "$OPENWHISPR" ]] || exit 0
+    openwhispr_running && exit 0
+    if [[ "$(dictation_backend)" == openwhispr ]]; then
       start_openwhispr
+    elif openwhispr_set_up && openwhispr_autostart_on; then
+      setsid -f "$OPENWHISPR" --hidden >/dev/null 2>&1 < /dev/null
     fi
     ;;
   key-down|key-up)
@@ -385,12 +406,12 @@ case "${1:-toggle}" in
     if [[ "$(dictation_backend)" == openwhispr ]]; then
       if ! openwhispr_set_up; then
         # Hidden + not set up = Alt+Space does nothing. Show its setup instead.
-        pgrep -f '/opt/OpenWhispr/open-whispr' >/dev/null && "$OPENWHISPR" >/dev/null 2>&1 < /dev/null &
-        pgrep -f '/opt/OpenWhispr/open-whispr' >/dev/null || start_openwhispr
+        openwhispr_running && "$OPENWHISPR" >/dev/null 2>&1 < /dev/null &
+        openwhispr_running || start_openwhispr
         notify-send -a "Dictation" "Finish OpenWhispr setup" "Pick a speech model and allow the microphone in the OpenWhispr window, then press Alt+Space again." 2>/dev/null || true
         exit 0
       fi
-      if ! pgrep -f '/opt/OpenWhispr/open-whispr' >/dev/null; then
+      if ! openwhispr_running; then
         start_openwhispr; sleep 3
       fi
       exec "$OPENWHISPR" --toggle-dictation

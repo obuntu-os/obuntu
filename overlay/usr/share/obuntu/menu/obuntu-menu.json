@@ -134,6 +134,8 @@
         {"id": "shot_region", "icon": "󰹑", "label": "Screenshot (Region)",                  "action": "obuntu-capture region"},
         {"id": "shot_mon",    "icon": "󰍹", "label": "Screenshot (Monitor)",                 "action": "obuntu-capture monitor"},
         {"id": "shot_win",    "icon": "󰖯", "label": "Screenshot (Window)",                  "action": "obuntu-capture window"},
+        {"id": "shot_edit",   "icon": "󰏫", "label": "Screenshot (Region, then Edit)",       "action": "obuntu-capture region --edit"},
+        {"id": "shot_last",   "icon": "󰋩", "label": "Edit Last Screenshot",                 "action": "obuntu-capture edit"},
         {"id": "rec_toggle",  "icon": "󰑋", "label": "Screenrecord (Desktop Audio)",         "action": "obuntu-capture record"},
         {"id": "rec_noaud",   "icon": "󰕧", "label": "Screenrecord (No Audio)",              "action": "obuntu-capture record-no-audio"},
         {"id": "ocr",         "icon": "󰗊", "label": "Text (Local OCR -> Clipboard)",        "action": "obuntu-capture ocr"},

@@ -196,6 +196,9 @@ def choose(job: str = "default", est_tokens: int = 0, *, require_vision: bool | 
             why = "CLI not installed"
         elif kind == "subscription" and not pinfo.get("signed_in", pinfo.get("configured")):
             why = "not signed in"
+        elif kind == "subscription" and (umap.get(pid) or {}).get("installed") \
+                and (umap.get(pid) or {}).get("signed_in") is False:
+            why = "not signed in"      # usage data says signed out: no quota to use
         elif not pinfo.get("ready"):
             why = "not set up" if kind != "local" else "not running / no models"
         elif need_vision and not pinfo.get("supports_vision", meta.get("supports_vision", False)):

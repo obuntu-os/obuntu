@@ -86,7 +86,10 @@
   <section class="sec">
     <figure class="showcase">
       <div class="shot-wrap">
-        <img src="../img/obuntu-desktop.png" width="1920" height="1032" alt="Real screenshot of Obuntu desktop showing Quickshell bar, 36px dock, dark Thunar, Foot terminal, open-tip droplet cursor and Mako notification">
+        <picture>
+          <source type="image/webp" srcset="../img/obuntu-desktop.webp">
+          <img src="../img/obuntu-desktop.png" width="1920" height="1080" alt="Obuntu 26.04.1 LTS desktop on Hyprland: Quickshell top bar with Wi-Fi, Tailscale and battery status, the 36px dock, dark Thunar, a Foot terminal in a git project and the open-tip droplet cursor">
+        </picture>
       </div>
       <figcaption class="shot-bar">
         <span><strong>Real capture from Obuntu 26.04.1 LTS.</strong> No mock-ups.</span>
@@ -116,6 +119,27 @@
         <h3>Laptops, docks &amp; hybrid GPUs</h3>
         <p>Official Ubuntu drivers handle NVIDIA and Wi-Fi. Hybrid-GPU laptops keep the discrete card asleep until needed, with Thunderbolt docking, lid handling, TPM 2.0 unlock and battery charge caps wired in. <code>obuntu-gpu</code> shows whether video, screen recording and AI use the GPU, with one-click driver installs <span class="fs-badge fs-experimental" data-feature="gpu-accel" title="Shipped but not yet tested end to end">Experimental</span>, and WireGuard VPNs connect from the menu without extra apps <span class="fs-badge fs-experimental" data-feature="vpn-wireguard" title="Shipped but not yet tested end to end">Experimental</span>.</p>
       </article>
+    </div>
+
+    <div class="shot-grid wide">
+      <figure class="shot-tile">
+        <img src="../img/obuntu-quick-panels.webp" width="2400" height="788" loading="lazy" decoding="async" alt="Four Quickshell drop-down panels from the top bar: Wi-Fi network list with demo networks, Tailscale devices, calendar, and the Appearance theme picker">
+        <figcaption><strong>Top bar panels.</strong> Wi-Fi, Tailscale, calendar and Appearance drop down from the bar.</figcaption>
+      </figure>
+    </div>
+    <div class="shot-grid">
+      <figure class="shot-tile">
+        <img src="../img/obuntu-launcher.webp" width="1360" height="1000" loading="lazy" decoding="async" alt="Obuntu command menu opened with Super+Space: search box above Apps, Appearance, Trigger, Setup, Install, Remove, Update, Learn and System">
+        <figcaption><strong>Command menu.</strong> <kbd>Super</kbd> <kbd>Space</kbd>.</figcaption>
+      </figure>
+      <figure class="shot-tile">
+        <img src="../img/obuntu-network-settings.webp" width="1160" height="800" loading="lazy" decoding="async" alt="Network Settings form listing Overview, Wi-Fi networks, IP and DNS, Hotspot, Proxy, Airplane mode, VPN, Tailscale, Connect to a computer and Fix my connection">
+        <figcaption><strong>Network Settings.</strong> A native form, no terminal.</figcaption>
+      </figure>
+      <figure class="shot-tile">
+        <img src="../img/obuntu-vpn-wireguard.webp" width="1320" height="1594" loading="lazy" decoding="async" alt="Add a WireGuard VPN form with name, private key, VPN address, DNS, server key, endpoint and allowed IPs fields">
+        <figcaption><strong>WireGuard VPN.</strong> Added from the menu without extra apps.</figcaption>
+      </figure>
     </div>
   </section>
 
@@ -241,6 +265,20 @@
         <h3>Kill switch, Guide mode &amp; offline sandbox</h3>
         <p>Sensitive actions (passwords, delete, send, pay, terminal commands) require a real mouse click to confirm. Move your physical mouse or double-tap <kbd>Esc</kbd> <kbd>Esc</kbd> and <code>waypilot-core</code> stops execution. <code>obuntu-mcp</code> gives agents read-only system and LLM hardware tools (<code>obuntu_llm_probe</code>, <code>obuntu_llm_plan</code>), or 17 gated computer/CDP/macro tools with <code>--computer</code> (you approve each session and every sensitive action). Untrusted tools run in <code>obuntu-ai-sandbox --offline</code>.</p>
       </article>
+    </div>
+    <div class="shot-grid">
+      <figure class="shot-tile">
+        <img src="../img/obuntu-ai-hub-models.webp" width="1720" height="1280" loading="lazy" decoding="async" alt="AI Hub Models tab: model search with filters and a list of local Ollama models sized for this PC's GPU">
+        <figcaption><strong>AI Hub · Models.</strong> <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>X</kbd>.</figcaption>
+      </figure>
+      <figure class="shot-tile">
+        <img src="../img/obuntu-ai-hub-voice.webp" width="1720" height="1280" loading="lazy" decoding="async" alt="AI Hub Voice tab: speech engine choice, dictation, cleanup and assistant models, shortcut, mode, microphone and language">
+        <figcaption><strong>AI Hub · Voice.</strong> Engine, models and dictation settings.</figcaption>
+      </figure>
+      <figure class="shot-tile">
+        <img src="../img/obuntu-voice-pill.webp" width="1760" height="600" loading="lazy" decoding="async" alt="Obuntu Voice pill above the dock: listening with a live waveform, then answering what is using the CPU">
+        <figcaption><strong>Obuntu Voice.</strong> <kbd>Alt</kbd> <kbd>Space</kbd>: listening, then answering.</figcaption>
+      </figure>
     </div>
   </section>
 

@@ -137,7 +137,7 @@ UBUNTU_PKGS=(
   xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
   greetd tuigreet qt6-wayland waybar mako-notifier fuzzel foot ghostty neovim
   bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
-  grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng python3-pyzbar qrencode ffmpeg
+  grim slurp wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng python3-pyzbar qrencode
   at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w
   thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common
   fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome

@@ -5,8 +5,9 @@
 #   obuntu-ai-setup <tool>          claude | codex | gemini | copilot | cursor | opencode | antigravity | kiro
 #
 # 1. Installs the CLI for you (into ~/.local, no password) with progress in the top bar.
-# 2. If you're not signed in yet, opens a small sign-in window and your browser
-#    straight to the provider's login page. Approve there and you're done.
+# 2. If you're not signed in yet, shows the sign-in in the top-bar panel (status, link,
+#    device code) and opens your default browser at the provider's page. Approve there
+#    and the panel finishes by itself. No terminal window.
 # 3. Marks the subscription as connected in the AI Hub and links Obuntu's MCP tools.
 set -uo pipefail
 source /usr/local/lib/obuntu/common.sh
@@ -102,38 +103,34 @@ if ! command -v "$cli" >/dev/null 2>&1; then
   command -v "$cli" >/dev/null 2>&1 || { obuntu_info "$label" "$label installed, but the '$cli' command wasn't found. Log out and back in, then run this again."; exit 1; }
 fi
 
-# 2. Sign in (browser opens automatically)
+# 2. Sign in: the CLI's own login runs hidden (obuntu-ai-signin) with its status, the
+#    sign-in link and any device code shown in the top-bar panel. The page opens in the
+#    default browser; the panel finishes by itself once the CLI reports you're signed in.
+signin_rc=0
 if signed_in "$id"; then
   obuntu_notify "$label" "Already installed and signed in."
+elif [[ -t 0 ]]; then
+  $login; signin_rc=$?          # typed in a terminal: the CLI's own prompts
 else
-  if [[ "$id" == "gemini" ]]; then
-    # Skip Gemini's auth picker: go straight to "Sign in with Google".
-    python3 - <<'PY'
-import json, pathlib
-p = pathlib.Path.home() / ".gemini/settings.json"
-p.parent.mkdir(parents=True, exist_ok=True)
-try:
-    d = json.loads(p.read_text()) if p.exists() else {}
-except ValueError:
-    d = {}
-auth = d.setdefault("security", {}).setdefault("auth", {})
-auth.setdefault("selectedType", "oauth-personal")
-p.write_text(json.dumps(d, indent=2))
-PY
-  fi
-  case "$id" in
-    gemini) after="When it says you're signed in, type /quit and press Enter." ;;
-    copilot) after="Type /login and press Enter, approve in the browser, then type /exit." ;;
-    *) after="This window closes by itself when you're signed in." ;;
-  esac
-  intro="Signing in to $label.\n\nYour browser opens now: sign in there and approve.\nIf the page shows a code, copy it and paste it here.\n$after\n"
-  export BROWSER="${BROWSER:-xdg-open}"
-  if command -v footclient >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
-    footclient --app-id=obuntu-float --title="Sign in: $label" -- \
-      bash -lc 'printf "\033[1m%b\033[0m\n" "$1"; shift; "$@"; rc=$?; sleep 1; exit $rc' _ "$intro" $login \
-      || foot --app-id=obuntu-float --title="Sign in: $label" -- bash -lc 'printf "%b\n" "$1"; shift; "$@"' _ "$intro" $login
+  sleep 1                       # let the install task in the panel finish closing
+  st="$(mktemp -u "${XDG_RUNTIME_DIR:-/tmp}/obuntu-ai-signin.XXXXXX")"
+  started=0 shell=0
+  for _ in 1 2 3 4 5 6; do      # the panel runs one task at a time: retry while it's busy
+    obuntu_panel_signin "Sign in to $label" "touch '$st.started'; obuntu-ai-signin '$id'; echo \$? > '$st'" || break
+    shell=1
+    for _ in $(seq 1 20); do [[ -f "$st.started" ]] && { started=1; break; }; sleep 0.25; done
+    (( started )) && break
+    sleep 5
+  done
+  if (( started )); then
+    for _ in $(seq 1 1000); do [[ -f "$st" ]] && break; sleep 1; done
+    signin_rc="$(cat "$st" 2>/dev/null || echo 1)"; rm -f "$st" "$st.started"
+  elif (( shell )); then
+    obuntu_info "$label" "The top-bar panel is busy with another task. When it finishes, open the AI Hub and press Sign in again."
+    exit 1
   else
-    printf '%b\n' "$intro"; $login
+    # No Obuntu shell running (e.g. another desktop): fall back to a small terminal.
+    obuntu_term_run "Sign in: $label" obuntu-ai-signin "$id"; signin_rc=$?
   fi
 fi
 
@@ -152,11 +149,15 @@ if pid in ap.PROVIDER_CATALOG:
 PY
 obuntu-ai agents sync-mcp >/dev/null 2>&1 || true
 
+# The AI Hub re-reads providers and models every time it opens.
 if signed_in "$id"; then
-  obuntu_notify "$label is ready" "Signed in and connected. Open it from the AI Hub or type '$cli' in a terminal."
+  obuntu_notify "$label is ready" "Signed in and connected. Pick its models in the AI Hub."
+elif [[ "$signin_rc" == "130" ]]; then
+  :   # cancelled in the panel: nothing to say
 else
   case "$id" in
-    copilot|kiro) obuntu_notify "$label" "Installed and connected. If it asks you to sign in, follow its prompt." ;;
-    *) obuntu_info "$label" "$label is installed, but sign-in didn't finish. Run this again to retry." ;;
+    copilot|kiro|opencode) [[ "$signin_rc" == "0" ]] && obuntu_notify "$label" "Installed, signed in and connected." \
+                             || obuntu_info "$label" "$label is installed, but sign-in didn't finish. Open the AI Hub and press Sign in to try again." ;;
+    *) obuntu_info "$label" "$label is installed, but sign-in didn't finish. Open the AI Hub and press Sign in to try again." ;;
   esac
 fi

@@ -1,36 +1,247 @@
 #!/usr/bin/env bash
 # Obuntu Capture, Screen Recording (with or without desktop audio), Colour Picker, Local OCR & QR Scanner
+#
+#   obuntu-capture region [--edit]   pick a region (window outlines are hinted; a bare click
+#                                    takes the window or screen under the pointer) over a
+#                                    frozen screen, save + copy, notification with Open / Edit
+#   obuntu-capture window [--edit]   the active window       obuntu-capture monitor [--edit]
+#   obuntu-capture edit [file]       open a capture (default: the newest) in the editor
+#   obuntu-capture record* | color | ocr | qr | purge   (see the usage line at the bottom)
+#
+# Settings (optional) in ~/.config/obuntu/capture.conf, shell syntax:
+#   FREEZE=1        freeze the screen while you pick a region (hyprpicker); 0 = live
+#   ACTIONS=1       Open / Edit buttons on the "captured" notification; 0 = plain notification
+#   EDITOR=auto     auto (satty, else swappy) | satty | swappy | none
+#   AUTO_EDIT=0     1 = always open the editor straight after a region screenshot
+# Every run, cancel and failure is logged to the journal: journalctl --user -t obuntu-capture
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 
 CAP_DIR="${XDG_PICTURES_DIR:-$HOME/Pictures}/Obuntu-Captures"
 REC_PID="/tmp/obuntu-recorder.pid"
+RT="${XDG_RUNTIME_DIR:-/tmp}"
 mkdir -p "$CAP_DIR"
+
+FREEZE=1; ACTIONS=1; EDITOR=auto; AUTO_EDIT=0
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/capture.conf"
+# shellcheck disable=SC1090
+[[ -f "$CONF" ]] && source "$CONF" 2>/dev/null || true
 
 ts="$(date +%Y%m%d-%H%M%S)"
 mode="${1:-region}"
+want_edit=0
+for a in "$@"; do [[ "$a" == "--edit" ]] && want_edit=1; done
+
+log() { logger -t obuntu-capture -p "user.${2:-info}" -- "$1" 2>/dev/null || true; }
+fail() {   # fail "<what went wrong, for people>" [detail for the journal]
+  log "FAILED (${mode}): $1${2:+ | $2}" err
+  obuntu_notify "Capture failed" "$1" critical
+  exit 1
+}
+log "start mode=${mode} parent=$(ps -o comm= -p "$PPID" 2>/dev/null || echo ?)"
+
+need() {   # need <command> <package> [what needs it]: offer to install a missing tool (GUI
+           # confirm + panel progress, offline from the install media), else fail visibly
+  command -v "$1" >/dev/null 2>&1 && return 0
+  local rc=0
+  obuntu-need "$1" "$2" "${3:-Screen capture}" || rc=$?
+  [[ $rc -eq 3 ]] && { log "installing $2 for ${mode}"; exit 0; }
+  [[ $rc -eq 0 ]] || fail "$2 isn't installed, so this capture can't run. Install it from Setup › Apps, or: sudo apt install $2"
+}
+
+# Opened from a menu or panel (not a key): give its surface a moment to close so it isn't
+# in the shot.
+settle() {
+  local p gp
+  p="$(ps -o comm= -p "$PPID" 2>/dev/null || true)"
+  gp="$(ps -o comm= -p "$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d ' ')" 2>/dev/null || true)"
+  [[ "$p" == Hyprland || "$gp" == Hyprland ]] || sleep 0.3
+}
+
+# --- screen freeze while picking (hyprpicker draws the frozen frame; we capture that) ---
+FREEZE_PID=""
+freeze_start() {
+  [[ "${FREEZE}" == 1 ]] && command -v hyprpicker >/dev/null 2>&1 || return 0
+  hyprpicker -r -z >/dev/null 2>&1 &
+  FREEZE_PID=$!
+  echo "$FREEZE_PID" > "${RT}/obuntu-capture-freeze.pid" 2>/dev/null || true
+  sleep 0.1
+  kill -0 "$FREEZE_PID" 2>/dev/null || { log "screen freeze (hyprpicker) didn't start; picking live" warning; FREEZE_PID=""; }
+}
+freeze_stop() {
+  [[ -n "$FREEZE_PID" ]] && kill "$FREEZE_PID" 2>/dev/null || true
+  FREEZE_PID=""
+  rm -f "${RT}/obuntu-capture-freeze.pid" 2>/dev/null || true
+}
+trap freeze_stop EXIT
+
+# A previous pick left on screen (second Print press, or one that got stuck): clear it.
+clear_stale() {
+  pkill -x slurp 2>/dev/null && log "closed a region picker that was still open" warning || true
+  local f="${RT}/obuntu-capture-freeze.pid" p
+  if [[ -f "$f" ]]; then
+    p="$(cat "$f" 2>/dev/null || true)"
+    [[ -n "$p" && "$(ps -o comm= -p "$p" 2>/dev/null)" == hyprpicker ]] && kill "$p" 2>/dev/null || true
+    rm -f "$f"
+  fi
+}
+
+# Window outlines on the visible workspaces + whole monitors, as slurp boxes "X,Y WxH".
+JQ_MON='def geo: (.width / .scale | floor) as $w | (.height / .scale | floor) as $h |
+  if (.transform % 2) == 1 then "\(.x),\(.y) \($h)x\($w)" else "\(.x),\(.y) \($w)x\($h)" end;'
+rects() {
+  local ws
+  ws="$(hyprctl monitors -j 2>/dev/null | jq -c '[.[] | select((.mirrorOf // "none") == "none") | .activeWorkspace.id]' 2>/dev/null || echo '[]')"
+  hyprctl clients -j 2>/dev/null | jq -r --argjson ws "$ws" \
+    '[.[] | select(.workspace.id as $i | ($ws | index($i)) != null and .hidden != true and .mapped != false)
+      | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"] | unique[]' 2>/dev/null || true
+  hyprctl monitors -j 2>/dev/null | jq -r "${JQ_MON} .[] | select((.mirrorOf // \"none\") == \"none\") | geo" 2>/dev/null || true
+}
+focused_monitor_geo() {
+  hyprctl monitors -j 2>/dev/null | jq -r "${JQ_MON} .[] | select(.focused) | geo" | head -1
+}
+
+# pick [--freeze]: sets PICKED="X,Y WxH" (not $(...): the freeze must outlive it) or exits (a visible note on cancel, an error on failure)
+pick() {
+  need slurp slurp
+  clear_stale
+  local boxes err sel rc=0
+  boxes="$(rects)"
+  [[ "${1:-}" == --freeze ]] && freeze_start
+  err="$(mktemp "${RT}/obuntu-slurp-XXXXXX")"
+  sel="$(printf '%s\n' "$boxes" | slurp 2>"$err")" || rc=$?
+  local msg; msg="$(tr '\n' ' ' < "$err")"; rm -f "$err"
+  if [[ $rc -ne 0 || -z "$sel" ]]; then
+    freeze_stop
+    if [[ "$msg" == *ancel* || ( $rc -eq 1 && -z "$msg" ) ]]; then
+      log "cancelled (${mode})"
+      notify-send -a Obuntu -u low -t 1500 -h string:x-canonical-private-synchronous:obuntu-capture \
+        "Capture cancelled" "Nothing was saved." 2>/dev/null || true
+      exit 0
+    fi
+    fail "The region picker couldn't start (slurp exited ${rc}). Try Shift+Print for the whole screen." "$msg"
+  fi
+  # A bare click (tiny box) takes the window or screen it landed in.
+  if [[ $sel =~ ^(-?[0-9]+),(-?[0-9]+)\ ([0-9]+)x([0-9]+)$ ]] && (( BASH_REMATCH[3] * BASH_REMATCH[4] < 20 )); then
+    local cx=${BASH_REMATCH[1]} cy=${BASH_REMATCH[2]} r best="" barea=0 a
+    while IFS= read -r r; do
+      [[ $r =~ ^(-?[0-9]+),(-?[0-9]+)\ ([0-9]+)x([0-9]+)$ ]] || continue
+      (( cx >= BASH_REMATCH[1] && cx < BASH_REMATCH[1] + BASH_REMATCH[3] && cy >= BASH_REMATCH[2] && cy < BASH_REMATCH[2] + BASH_REMATCH[4] )) || continue
+      a=$(( BASH_REMATCH[3] * BASH_REMATCH[4] ))
+      if [[ -z "$best" ]] || (( a < barea )); then best="$r"; barea=$a; fi
+    done <<<"$boxes"
+    [[ -n "$best" ]] && sel="$best"
+  fi
+  PICKED="$sel"
+  log "picked ${sel}"
+}
+PICKED=""
+
+# shoot <file> [grim args...]: capture (while the freeze, if any, still shows the same frame)
+shoot() {
+  local file="$1"; shift
+  need grim grim
+  local err
+  if ! err="$(grim "$@" "$file" 2>&1)" || [[ ! -s "$file" ]]; then
+    freeze_stop; rm -f "$file"
+    fail "Couldn't capture the screen (grim). Details are in the journal: journalctl --user -t obuntu-capture" "$err"
+  fi
+  freeze_stop
+}
+
+edit_cmd() {   # the editor command line for a file, or nothing
+  local f="$1" e="${EDITOR}"
+  if [[ "$e" == auto ]]; then
+    if command -v satty >/dev/null 2>&1; then e=satty
+    elif command -v swappy >/dev/null 2>&1; then e=swappy
+    else e=""; fi
+  fi
+  case "$e" in
+    satty)  command -v satty >/dev/null 2>&1 && printf 'satty --filename %q --output-filename %q --copy-command wl-copy --early-exit' "$f" "$f" ;;
+    swappy) command -v swappy >/dev/null 2>&1 && printf 'swappy -f %q -o %q' "$f" "$f" ;;
+  esac
+}
+edit_file() {
+  local f="$1" c
+  c="$(edit_cmd "$f")"
+  if [[ -z "$c" && "${EDITOR}" != none ]]; then
+    # No editor yet: offer Swappy (Ubuntu archive); it opens this image when the install finishes.
+    local rc=0
+    obuntu-need swappy swappy "Editing screenshots" --then "$(printf 'obuntu-capture edit %q' "$f")" || rc=$?
+    [[ $rc -eq 0 ]] && c="$(edit_cmd "$f")"
+    [[ $rc -eq 3 ]] && return 0
+  fi
+  if [[ -n "$c" ]]; then
+    log "edit ${f##*/}"
+    setsid -f bash -c "$c" >/dev/null 2>&1 </dev/null
+  else
+    open_file "$f"
+  fi
+}
+open_file() {
+  local f="$1"
+  if command -v imv >/dev/null 2>&1; then setsid -f imv "$f" >/dev/null 2>&1 </dev/null
+  else setsid -f xdg-open "$f" >/dev/null 2>&1 </dev/null; fi
+}
+
+# Saved: copy, then tell the person, with Open / Edit on the notification (click = Open).
+finish() {
+  local file="$1" title="$2"
+  if command -v wl-copy >/dev/null 2>&1; then
+    wl-copy --type image/png < "$file" 2>/dev/null || log "copy to clipboard failed" warning
+  fi
+  log "saved ${file}"
+  if (( want_edit )) || [[ "$AUTO_EDIT" == 1 && "$mode" == region ]]; then
+    obuntu_notify "$title" "Saved & copied: $(basename "$file")"
+    edit_file "$file"
+    return 0
+  fi
+  if [[ "$ACTIONS" != 1 || -z "${WAYLAND_DISPLAY:-}" ]] || ! command -v notify-send >/dev/null 2>&1; then
+    obuntu_notify "$title" "Saved & copied: $(basename "$file")"
+    return 0
+  fi
+  # Waits (in the background) for a click on the notification.
+  (
+    act="$(notify-send -a Obuntu -i "$file" -h "string:image-path:${file}" \
+      -A "default=Open" -A "edit=Edit" -A "folder=Show in folder" --wait \
+      "$title" "Saved & copied: $(basename "$file")" 2>/dev/null || true)"
+    case "$act" in
+      default) open_file "$file" ;;
+      edit)    edit_file "$file" ;;
+      folder)  setsid -f xdg-open "$(dirname "$file")" >/dev/null 2>&1 </dev/null ;;
+    esac
+  ) >/dev/null 2>&1 </dev/null &
+  disown 2>/dev/null || true
+}
 
 case "$mode" in
   region)
-    geom="$(slurp)" || exit 0
+    settle
+    pick --freeze; geom="$PICKED"
     file="${CAP_DIR}/shot-${ts}.png"
-    grim -g "$geom" "$file"
-    wl-copy < "$file" || true
-    obuntu_notify "Screenshot Captured" "Saved & copied: $(basename "$file")"
+    shoot "$file" -g "$geom"
+    finish "$file" "Screenshot Captured"
     ;;
   monitor)
+    settle
     file="${CAP_DIR}/monitor-${ts}.png"
     mon="$(hyprctl monitors -j 2>/dev/null | jq -r '.[] | select(.focused) | .name' | head -1)"
-    if [[ -n "$mon" ]]; then grim -o "$mon" "$file"; else grim "$file"; fi
-    wl-copy < "$file" || true
-    obuntu_notify "Monitor Captured" "Saved & copied: $(basename "$file")"
+    if [[ -n "$mon" ]]; then shoot "$file" -o "$mon"; else shoot "$file"; fi
+    finish "$file" "Monitor Captured"
     ;;
   window)
-    geom="$(hyprctl activewindow -j | jq -r '"\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"')"
+    settle
+    geom="$(hyprctl activewindow -j 2>/dev/null | jq -r 'select(.at != null) | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"')"
+    [[ -n "$geom" ]] || fail "There's no active window to capture."
     file="${CAP_DIR}/window-${ts}.png"
-    grim -g "$geom" "$file"
-    wl-copy < "$file" || true
-    obuntu_notify "Window Captured" "Saved & copied: $(basename "$file")"
+    shoot "$file" -g "$geom"
+    finish "$file" "Window Captured"
+    ;;
+  edit)
+    f="${2:-}"
+    [[ -n "$f" ]] || f="$(ls -t "$CAP_DIR"/*.png 2>/dev/null | head -1 || true)"
+    [[ -n "$f" && -f "$f" ]] || fail "No screenshot to edit yet."
+    edit_file "$f"
     ;;
   record|record-no-audio|record-mic|record-webcam)
     # obuntu-capture record-mic      region + desktop audio and microphone mixed (pactl), or
@@ -54,7 +265,10 @@ case "$mode" in
       exit 0
     fi
     if [[ -n "${2:-}" && "${2}" == "--dry-run" ]]; then DRY=1; else DRY=0; fi
-    node_name() { wpctl inspect "$1" 2>/dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p' | head -1; }
+    # wf-recorder (and the FFmpeg libraries it pulls in) isn't part of the Bare install: the
+    # first recording offers to install it; press the recording key again once it's done.
+    (( DRY )) || need wf-recorder wf-recorder "Screen recording"
+    node_name() { wpctl inspect "$1" 2>/dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p' | head -1 || true; }
     desk="$(node_name @DEFAULT_AUDIO_SINK@)"; desk="${desk:+${desk}.monitor}"
     mic="$(node_name @DEFAULT_AUDIO_SOURCE@)"
     out="${CAP_DIR}/rec-${ts}.mp4"
@@ -68,7 +282,7 @@ case "$mode" in
         out="${CAP_DIR}/rec-webcam-${ts}.mp4"
         ;;
       *)
-        if (( DRY )); then geom="0,0 640x480"; else geom="$(slurp)" || exit 0; fi
+        if (( DRY )); then geom="0,0 640x480"; else pick; geom="$PICKED"; fi
         args+=(-g "$geom")
         ;;
     esac
@@ -159,18 +373,18 @@ case "$mode" in
     [[ -n "$col" ]] && obuntu_notify "Colour Picked" "${col} copied to clipboard"
     ;;
   ocr)
-    geom="$(slurp)" || exit 0
+    pick --freeze; geom="$PICKED"
     tmp="$(mktemp /tmp/obuntu-ocr-XXXXXX.png)"
-    grim -g "$geom" "$tmp"
+    shoot "$tmp" -g "$geom"
     text="$(tesseract "$tmp" stdout -l eng --psm 6 2>/dev/null || true)"
     rm -f "$tmp"
     printf '%s' "$text" | wl-copy || true
     obuntu_notify "Local OCR Complete" "Extracted ${#text} chars locally to clipboard"
     ;;
   qr)
-    geom="$(slurp)" || exit 0
+    pick --freeze; geom="$PICKED"
     tmp="$(mktemp /tmp/obuntu-qr-XXXXXX.png)"
-    grim -g "$geom" "$tmp"
+    shoot "$tmp" -g "$geom"
     # pyzbar + Pillow (no ImageMagick dependency); zbarimg only if pyzbar is missing
     if python3 -c 'import pyzbar.pyzbar, PIL' 2>/dev/null; then
       text="$(python3 -c 'import sys; from pyzbar.pyzbar import decode; from PIL import Image; print("\n".join(d.data.decode("utf-8", "replace") for d in decode(Image.open(sys.argv[1]))))' "$tmp" 2>/dev/null || true)"
@@ -191,6 +405,6 @@ case "$mode" in
     obuntu_notify "Captures Purged" "Cleared ${CAP_DIR} (CE+ hygiene)"
     ;;
   *)
-    echo "Usage: obuntu-capture {region|monitor|window|record|record-no-audio|record-mic|record-webcam|color|ocr|qr|purge}"
+    echo "Usage: obuntu-capture {region|monitor|window [--edit]|edit [file]|record|record-no-audio|record-mic|record-webcam|color|ocr|qr|purge}"
     ;;
 esac

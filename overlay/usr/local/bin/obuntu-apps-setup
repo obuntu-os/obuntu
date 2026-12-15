@@ -17,7 +17,7 @@
 #                                        also opens the AI tools setup if it was chosen
 #
 # Sets:     bare (Hyprland, Obuntu shell, Thunar, Ghostty, settings; nothing else)
-#           standard (bare + mpv, imv, Zathura, archive manager, ffmpeg)
+#           standard (bare + mpv, imv, Zathura, archive manager)
 # Browser:  zen firefox chromium brave chrome none
 # Add-ons:  ai office dev media gaming (gaming is blocked by the Enterprise profile)
 #
@@ -39,8 +39,8 @@ ADDONS_ALL="ai office dev media gaming"
 # list standard + dev; tests/test-installer.sh checks they stay in sync.
 group_packages() {
   case "$1" in
-    standard) echo "mpv imv zathura zathura-pdf-poppler xarchiver thunar-archive-plugin ffmpeg" ;;
-    dev)      echo "neovim gh build-essential podman podman-compose" ;;
+    standard) echo "mpv imv zathura zathura-pdf-poppler xarchiver thunar-archive-plugin" ;;
+    dev)      echo "neovim gh build-essential podman podman-compose ffmpeg" ;;
     office)   echo "libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3" ;;
     media)    echo "gimp inkscape audacity obs-studio" ;;
     *)        return 1 ;;
@@ -317,7 +317,7 @@ fields = [
     {"id": "office", "type": "toggle", "label": "Office", "value": "office" in addons,
      "help": "LibreOffice Writer, Calc and Impress"},
     {"id": "dev", "type": "toggle", "label": "Developer tools", "value": "dev" in addons,
-     "help": "Neovim, GitHub CLI, C/C++ compilers, Podman containers"},
+     "help": "Neovim, GitHub CLI, C/C++ compilers, Podman containers, FFmpeg"},
     {"id": "media", "type": "toggle", "label": "Media & creative", "value": "media" in addons,
      "help": "GIMP, Inkscape, Audacity, OBS Studio"},
 ]

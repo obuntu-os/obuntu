@@ -20,6 +20,7 @@ import json
 import os
 import pathlib
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -80,6 +81,12 @@ def encoder(info: dict, verify: bool = True) -> dict:
     except Exception:
         pass
     va = info["vaapi"]
+    # The test encode needs the ffmpeg CLI, which is no longer in the Bare install (only
+    # wf-recorder's libraries are). Without it, pick the hardware encoder unverified and don't
+    # cache that: obuntu-capture already falls back to x264 when wf-recorder can't use it, and
+    # "obuntu-gpu fix" offers to install ffmpeg.
+    if verify and not shutil.which("ffmpeg"):
+        verify = False
     cands = []
     if va["device"] and "h264" in va["encode"]:
         cands.append({"codec": "h264_vaapi", "device": va["device"], "label": f"VA-API ({va['driver'] or 'auto'})"})

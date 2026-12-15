@@ -6,10 +6,14 @@ editor, image viewer and video player in a form (from the installed apps).
   obuntu-default-apps list <kind>            installed apps for a kind (id<TAB>name)
   obuntu-default-apps get <kind>             path of the chosen app's .desktop file
   obuntu-default-apps set <kind> <id.desktop> [--dry-run]
+  obuntu-default-apps sync [--dry-run]       pick up defaults changed outside Obuntu
 
 Kinds: browser terminal files editor image video
 Applied with xdg-settings / xdg-mime and saved to ~/.config/obuntu/defaults.json
 (obuntu-launch reads it). --dry-run prints the commands instead of running them.
+A default changed elsewhere (an app's own "make default", xdg-settings, another
+settings tool) wins: `get` and `sync` copy it into defaults.json, so the launcher
+and the dock follow the system's real default.
 """
 import configparser
 import json
@@ -101,18 +105,46 @@ def load() -> dict:
         return {}
 
 
-def current(kind: str, saved: dict) -> str:
-    if saved.get(kind):
-        return saved[kind]
-    if kind == "browser" and shutil.which("xdg-settings"):
-        r = subprocess.run(["xdg-settings", "get", "default-web-browser"], capture_output=True, text=True)
-        if r.stdout.strip():
+def system_default(kind: str) -> str:
+    """The default the system itself uses for a kind (xdg-settings / xdg-mime), or ""."""
+    try:
+        if kind == "browser" and shutil.which("xdg-settings"):
+            r = subprocess.run(["xdg-settings", "get", "default-web-browser"],
+                               capture_output=True, text=True, timeout=10)
+            if r.stdout.strip():
+                return r.stdout.strip()
+        mimes = KINDS[kind][2]
+        if mimes and shutil.which("xdg-mime"):
+            r = subprocess.run(["xdg-mime", "query", "default", mimes[0]],
+                               capture_output=True, text=True, timeout=10)
             return r.stdout.strip()
-    mimes = KINDS[kind][2]
-    if mimes and shutil.which("xdg-mime"):
-        r = subprocess.run(["xdg-mime", "query", "default", mimes[0]], capture_output=True, text=True)
-        return r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
     return ""
+
+
+def current(kind: str, saved: dict) -> str:
+    live = system_default(kind)
+    if live and (kind == "browser" or saved.get(kind)) and find_path(live):
+        return live
+    return saved.get(kind) or live
+
+
+def sync(dry: bool = False, kinds=None) -> dict:
+    """Copy defaults changed outside Obuntu into defaults.json. The browser always
+    follows the system default; other kinds only once they've been chosen here
+    (unchosen ones keep obuntu-launch's own fallbacks). Returns what changed."""
+    saved = load()
+    changes = {}
+    for kind in kinds or KINDS:
+        if kind == "terminal" or (kind != "browser" and not saved.get(kind)):
+            continue
+        live = system_default(kind)
+        if live and live != saved.get(kind) and find_path(live):
+            changes[kind] = live
+    if changes:
+        save(changes, dry)
+    return changes
 
 
 def apply(kind: str, did: str, dry: bool) -> list[list[str]]:
@@ -219,7 +251,12 @@ def main(a: list[str]) -> int:
         for d, n in candidates(a[1]):
             print(f"{d}\t{n}")
         return 0
+    if cmd == "sync":
+        for k, v in sync(dry).items():
+            print(f"{k}\t{v}")
+        return 0
     if cmd == "get":
+        sync(kinds=[a[1]])
         did = load().get(a[1], "")
         p = find_path(did) if did else ""
         if p:

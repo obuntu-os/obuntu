@@ -563,27 +563,66 @@ def _live_usage(name: str, cfg: dict[str, Any], *, ttl: float, backoff: float,
     if (cfg.get(name) or {}).get("live") is False:
         return None, 0.0, ""
     cache = CACHE_DIR / f"{name}-live-usage.json"
-    c = _read_json(cache) or {}
-    t = now()
-    if isinstance(c, dict) and c.get("data") and t - float(c.get("fetched_at") or 0) < ttl:
-        return c["data"], float(c["fetched_at"]), ""
-    if isinstance(c, dict) and c.get("error_at") and t - float(c["error_at"]) < backoff:
-        return None, 0.0, str(c.get("error") or "")
+
+    def cached() -> tuple[Any, float, str] | None:
+        c = _read_json(cache) or {}
+        if not isinstance(c, dict):
+            return None
+        t = now()
+        if c.get("data") and t - float(c.get("fetched_at") or 0) < ttl:
+            return c["data"], float(c["fetched_at"]), ""
+        if c.get("error_at") and t - float(c["error_at"]) < float(c.get("backoff") or backoff):
+            # Keep showing the last live figures (with their real age) instead of
+            # falling back to an hours-old local snapshot while the host is throttling.
+            if c.get("data") and c.get("fetched_at"):
+                return c["data"], float(c["fetched_at"]), str(c.get("error") or "")
+            return None, 0.0, str(c.get("error") or "")
+        return None
+
+    hit = cached()
+    if hit is not None:
+        return hit
     cred, why = creds()
     if not cred:
         return None, 0.0, why
-    try:
-        data = fetch(cred)
-        if not data:
-            raise ValueError("empty usage")
-        _write_json_atomic(cache, {"fetched_at": t, "data": data})
-        return data, t, ""
-    except Exception as e:  # never include the token or response body
-        code = getattr(e, "code", None)
-        msg = f"{host} is throttling usage checks" if code == 429 else (
-            refused if code in (401, 403) else f"couldn't reach {host} for live usage")
-        _write_json_atomic(cache, {"error_at": t, "error": msg})
-        return None, 0.0, msg
+    # One fetch at a time across every caller (usage tab, top bar, router):
+    # parallel misses were what tripped the provider's rate limit.
+    import fcntl
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    with open(CACHE_DIR / f".{name}-live.lock", "w") as lk:
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+        except OSError:
+            pass
+        hit = cached()
+        if hit is not None:
+            return hit
+        prev = _read_json(cache) or {}
+        prev = prev if isinstance(prev, dict) else {}
+        t = now()
+        try:
+            data = fetch(cred)
+            if not data:
+                raise ValueError("empty usage")
+            _write_json_atomic(cache, {"fetched_at": t, "data": data})
+            return data, t, ""
+        except Exception as e:  # never include the token or response body
+            code = getattr(e, "code", None)
+            msg = f"{host} is throttling usage checks" if code == 429 else (
+                refused if code in (401, 403) else f"couldn't reach {host} for live usage")
+            wait = backoff
+            try:
+                ra = float((getattr(e, "headers", None) or {}).get("Retry-After") or 0)
+                wait = max(backoff, min(ra, 3600.0))
+            except (TypeError, ValueError):
+                pass
+            rec = {"error_at": t, "error": msg, "backoff": wait}
+            if prev.get("data") and prev.get("fetched_at"):
+                rec.update(data=prev["data"], fetched_at=prev["fetched_at"])
+            _write_json_atomic(cache, rec)
+            if rec.get("data"):
+                return rec["data"], float(rec["fetched_at"]), msg
+            return None, 0.0, msg
 
 
 CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
@@ -1278,7 +1317,16 @@ def collect_api_and_others(cfg: dict[str, Any], rows: list[dict[str, Any]], done
 # ---------------------------------------------------------------------------
 
 def _finish(p: dict[str, Any]) -> dict[str, Any]:
-    """Provider-level remaining % = tightest unscoped window; apply rate-limit memory."""
+    """Provider-level remaining % = tightest unscoped window; apply rate-limit memory.
+    A signed-out provider has no usable quota: no %, no windows, level "none"."""
+    if p.get("installed") and p.get("signed_in") is False and not p.get("unlimited"):
+        p.update(windows=[], remaining_pct=None, resets_in=None, resets_at=None, exact=False,
+                 rate_limited=None, available=False, level="none")
+        p.pop("tightest", None)
+        note = "signed out: sign in to use it (not used for routing)"
+        p["notes"] = [note] + [n for n in p["notes"] if not n.startswith(("signed out", "daily % is an estimate",
+                                                                           "live quota unavailable", "live usage unavailable"))]
+        return p
     unscoped = [w for w in p["windows"] if w.get("remaining_pct") is not None and not w.get("scope")]
     if unscoped:
         def eff(w: dict[str, Any]) -> float:
@@ -1339,8 +1387,8 @@ def snapshot(*, fresh: bool = False, include_local: bool = True) -> dict[str, An
         providers.append(p)
     idx.save((str(HOME / ".claude"), str(HOME / ".codex"), str(HOME / ".gemini")))
     for p in providers:
-        if p.get("installed") and not p.get("signed_in"):
-            p["notes"].insert(0, "signed out: not used for routing")
+        if p.get("installed") and not p.get("signed_in") and not any(n.startswith("signed out") for n in p["notes"]):
+            p["notes"].insert(0, "signed out: sign in to use it (not used for routing)")
     if include_local:
         try:
             providers.extend(collect_local(cfg, rows))
@@ -1410,6 +1458,8 @@ def can_run(pid: str, est_tokens: int = 0, snap: dict[str, Any] | None = None) -
         return True, "no usage data: assuming available"
     if p.get("unlimited"):
         return (True, "local: unlimited") if p.get("available") else (False, "local engine not running")
+    if p.get("installed") and p.get("signed_in") is False:
+        return False, "signed out: sign in first"
     if p.get("rate_limited"):
         rl = p["rate_limited"]
         return False, f"{rl['reason']}; resets in {fmt_duration(rl.get('resets_in'))}"

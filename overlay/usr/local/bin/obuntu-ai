@@ -343,6 +343,10 @@ def cmd_providers(cfg: dict, as_json: bool = False):
     print("  obuntu-ai agents local claude    Run Claude Code / Codex / OpenCode on local Ollama")
 
 
+# Subscription CLIs whose sign-in obuntu-ai-setup / obuntu-ai-signin run without a terminal
+_SIGNIN_TOOLS = ("claude", "codex", "gemini", "copilot", "cursor", "opencode", "antigravity", "kiro")
+
+
 def _connect_gui(args, cfg: dict) -> bool:
     """Collect everything `connect` needs in native forms. False = cancelled."""
     kinds = {"subscription": "Subscription (sign in with your plan)",
@@ -374,10 +378,10 @@ def _connect_gui(args, cfg: dict) -> bool:
         if not shutil.which(cli) and not (fb and shutil.which(fb)):
             fields.append({"id": "install", "type": "toggle", "value": True,
                            "label": f"Install {cli} now",
-                           "help": "It isn't installed yet. A sign-in window opens afterwards."})
+                           "help": "It isn't installed yet. Then you sign in in your browser; progress shows in the top bar."})
         else:
             fields.append({"id": "note", "type": "info",
-                           "value": "A sign-in window opens next. Follow the steps there (usually in your browser)."})
+                           "value": "Your browser opens next to sign in. Progress, the sign-in link and any code show in the top bar."})
     elif meta["kind"] == "cloud":
         if pid == "custom":
             fields.append({"id": "url", "type": "text", "label": "Base address",
@@ -474,10 +478,11 @@ def cmd_connect(args, cfg: dict):
             login_cmd[0] = fb
         if shutil.which(login_cmd[0]) and login_cmd != ["pi", "--help"]:
             print(f"Running subscription sign-in: {' '.join(login_cmd)}")
-            if getattr(args, "gui", False) and not sys.stdin.isatty() and shutil.which("footclient"):
-                # CLI sign-ins are interactive (codes, prompts): give them their own window.
-                subprocess.run(["footclient", "--app-id=obuntu-float", f"--title=Sign in: {meta['label']}",
-                                "--", *login_cmd], check=False)
+            tool = pid[:-4] if pid.endswith("-sub") else pid
+            if getattr(args, "gui", False) and not sys.stdin.isatty() and tool in _SIGNIN_TOOLS:
+                # No terminal window: obuntu-ai-setup shows the sign-in in the top-bar panel
+                # (status, link, device code) and opens the default browser.
+                subprocess.run([ap.SETUP_TOOL, tool], check=False)
             else:
                 subprocess.run(login_cmd, check=False)
         mdl = args.model or pcfg.get("model") or meta.get("default_model", "auto")
@@ -751,6 +756,8 @@ def cmd_voice(as_json: bool = False):
         print(json.dumps(st, indent=1))
         return
     ow = st["openwhispr"]
+    print("Dictation engine (Alt+Space):", {"voice": "Obuntu Voice", "openwhispr": "OpenWhispr",
+                                           "builtin": "classic built-in Whisper"}.get(st.get("engine"), st.get("engine")))
     print("OpenWhispr:", "not installed" if not ow["installed"] else
           ("running" if ow["running"] else "installed") + (", set up" if ow["set_up"] else ", setup not finished") +
           (", dictation engine" if ow["is_dictation_engine"] else ""))

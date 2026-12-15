@@ -39,6 +39,11 @@ PanelWindow {
     WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     function show(menuId) {
+        // Re-read the menu every time it opens: the file watch can be lost when a
+        // reinstall replaces the file (inotify "Permission denied"), and then new
+        // items would never show up. A menu id the old data lacks opens once loaded.
+        pendingMenuId = (menuId === "apps" || menuData[menuId]) ? "" : (menuId || "");
+        menuFile.reload();
         currentMenuId = (menuId === "apps" || menuData[menuId]) ? menuId : "root";
         query = "";
         fileResults = [];
@@ -86,17 +91,29 @@ PanelWindow {
     }
 
     // ---------- data ----------
+    property string pendingMenuId: ""
     FileView {
+        id: menuFile
         path: "/usr/share/obuntu/menu/obuntu-menu.json"
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
             try {
-                const parsed = JSON.parse(text());
-                if (parsed && parsed.menus) overlay.menuData = parsed.menus;
+                const raw = text();
+                if (raw === overlay.menuRaw) return;      // unchanged: keep the current data
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.menus) {
+                    overlay.menuRaw = raw;
+                    overlay.menuData = parsed.menus;
+                    if (overlay.open && overlay.pendingMenuId && parsed.menus[overlay.pendingMenuId])
+                        overlay.currentMenuId = overlay.pendingMenuId;
+                    if (overlay.open) overlay.checkConditions();
+                }
             } catch (e) {}
+            overlay.pendingMenuId = "";
         }
     }
+    property string menuRaw: ""
 
     // obuntu-menu writes {"menu": "<id>"} here to open/toggle us
     FileView {

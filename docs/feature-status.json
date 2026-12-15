@@ -122,7 +122,7 @@
     {
       "id": "greeter",
       "name": "Graphical login screen",
-      "description": "greetd with the Obuntu graphical greeter, themed per user, with a tuigreet fallback.",
+      "description": "greetd with the Obuntu graphical greeter, themed per user, with a tuigreet fallback. Offers only the Obuntu session (the bare Hyprland entries from the hyprland package are hidden; admins can show them with /etc/obuntu/greeter-all-sessions).",
       "area": "Desktop",
       "status": "experimental"
     },
@@ -157,12 +157,9 @@
     {
       "id": "zen-browser",
       "name": "Zen as the default browser",
-      "description": "Zen Browser is installed from its official release (checksum-verified) in /opt/zen, opens links and the Browser dock button, and is updated by obuntu-update. Zen is the default unless you pick another browser while installing; web apps use a Chromium-based browser if one is installed.",
+      "description": "Zen is offered as the default browser at install and kept up to date; hardware video decoding policies are applied on install and every update. Your chosen default (any browser) is respected everywhere, including the dock.",
       "area": "Apps",
-      "status": "tested",
-      "tested_on": "2026-12-15",
-      "hardware": "precision-7680",
-      "verified": "Installed from the official 1.26b release with the checksum verified, set as the default for links, and the updater correctly reports it as up to date."
+      "status": "experimental"
     },
     {
       "id": "web-apps",
@@ -665,7 +662,7 @@
     {
       "id": "ai-cli-setup",
       "name": "One-click AI CLI setup",
-      "description": "obuntu-ai-setup installs Claude Code, Codex, Gemini and other AI CLIs for your user and opens the browser sign-in for you, then connects them to the AI Hub.",
+      "description": "Pick an AI coding tool and it installs and signs you in without a terminal: the CLI's own login runs hidden and the top-bar panel shows each step, the sign-in link (Open again / Copy link), any device code and any question it asks. Finishes on its own once the CLI reports you're signed in.",
       "area": "AI",
       "status": "experimental"
     },
@@ -952,7 +949,7 @@
     {
       "id": "ai-usage-limits",
       "name": "AI usage and limits",
-      "description": "obuntu-ai-usage shows tokens used and quota left per provider (Claude Code 5-hour/weekly %, Codex rate-limit windows, Gemini daily estimate, local engines unlimited with RAM/GPU load), with a top-bar gauge and an AI Hub Usage section. Quota comes live from each provider with that CLI's own sign-in, like T3 Code: Claude from Anthropic, Codex from ChatGPT, Gemini CLI per-model quota from Google (cached, at most once a minute, never refreshes or stores tokens, off per provider in ai-usage.toml); falls back to local logs and estimates when signed out or offline. Only Claude's live check is verified on real hardware so far.",
+      "description": "obuntu-ai-usage shows tokens used and quota left per provider (Claude Code 5-hour/weekly %, Codex rate-limit windows, Gemini daily estimate, local engines unlimited with RAM/GPU load), with a top-bar gauge and an AI Hub Usage section. Quota comes live from each provider with that CLI's own sign-in, like T3 Code: Claude from Anthropic, Codex from ChatGPT, Gemini CLI per-model quota from Google (cached, at most once a minute, never refreshes or stores tokens, off per provider in ai-usage.toml); falls back to local logs and estimates when signed out or offline. Only Claude's live check is verified on real hardware so far. While a provider is throttling usage checks the last live figures stay on screen with their age; signed-out providers show no percentage and are not used for routing.",
       "area": "AI",
       "status": "experimental"
     },
@@ -1118,6 +1115,76 @@
       "name": "Pilot uses your apps first",
       "description": "Computer control and voice commands open the installed app, web app or Obuntu panel for a job (mail, calendar, music, chat, files, settings) and only use a website when no app fits or you name the site; websites open in your default browser.",
       "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "capture-smart-region",
+      "name": "Frozen, smart screenshot selection",
+      "description": "The screen freezes while you pick; a click takes the window under the pointer; cancel and failure are reported; the notification opens, edits or shows the file. Dell screenshot keys and Ctrl/Super+Shift+Print variants are bound.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "install-on-first-use",
+      "name": "Install on first use",
+      "description": "Rarely used tools (screen recorder, ffmpeg) are not preinstalled; the first time you need one, Obuntu asks, installs it with progress in the top bar, and carries on.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "touchpad-gestures",
+      "name": "Touchpad gestures",
+      "description": "3-finger swipes switch workspace, open the scratchpad or the menu; 4-finger swipes move the window or make it fullscreen.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "magnifier",
+      "name": "Screen zoom",
+      "description": "Super+Ctrl+Z zooms in (Shift out, Alt resets).",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "universal-copy-paste",
+      "name": "Universal copy/paste",
+      "description": "Super+C / Super+V copy and paste in any app, including terminals.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "window-groups",
+      "name": "Window groups (tabs)",
+      "description": "Group windows into tabs with keys: move in/out of a group and switch tabs.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "lock-before-sleep",
+      "name": "Lock before sleep",
+      "description": "Suspend waits until the lock screen is up; keyboard backlight dims with the screen; Caps Lock is shown on the lock screen.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "keyring-prompts",
+      "name": "Password prompts float",
+      "description": "Keyring and PIN prompts float centred and keep focus instead of being tiled.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "openwhispr-autostart",
+      "name": "OpenWhispr starts at login",
+      "description": "OpenWhispr starts hidden at login once set up, so its shortcuts work straight away (turn off with obuntu-voice set openwhispr_autostart off).",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "dock-default-browser",
+      "name": "Dock follows your default browser",
+      "description": "The dock's browser pin and Super+Shift+B follow whatever browser you set as default, even if you change it outside Obuntu.",
+      "area": "Desktop",
       "status": "experimental"
     }
   ]

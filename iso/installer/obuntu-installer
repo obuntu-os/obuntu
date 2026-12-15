@@ -754,7 +754,7 @@ step_apps() {
   picked="$(choose_many "Add-ons (optional; space to select, Enter when done)" \
     "AI tools: set up an AI coding assistant after you sign in" \
     "Office: LibreOffice Writer, Calc, Impress" \
-    "Developer tools: Neovim, GitHub CLI, compilers, Podman" \
+    "Developer tools: Neovim, GitHub CLI, compilers, Podman, FFmpeg" \
     "Media & creative: GIMP, Inkscape, Audacity, OBS Studio")" || return 1
   while IFS= read -r line; do
     case "${line}" in

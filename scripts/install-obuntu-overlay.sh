@@ -7,22 +7,25 @@
 #   Vulkan/VA-API, NetworkManager Wi-Fi/VPN, PipeWire audio, Bluetooth) + Hyprland + Quickshell.
 set -euo pipefail
 
-# Packages the provisioner installs, in two tiers:
+# Packages the provisioner installs, in three tiers:
 #  - core:   the "Bare" set: everything needed to boot into a working Obuntu desktop (drivers,
 #            network, audio, Hyprland, greeter, Quickshell, obuntu-*, Thunar, Ghostty, security
-#            baseline) plus what Obuntu's own tools call (wf-recorder, tesseract, foot...).
+#            baseline) plus what Obuntu's own tools call (tesseract, foot...).
 #            This is all that's installed unless more is chosen.
 #  - extras: NOT installed by default. The "Standard" set and the Developer add-on, bundled on
 #            the ISO so they install offline when chosen. Must equal
 #            "obuntu-apps-setup packages standard dev" (tests/test-installer.sh checks it).
+#  - ondemand: NOT installed by any set. Bundled in the offline pool only, because an Obuntu
+#            tool installs it on first use (wf-recorder: obuntu-capture record*). Keeps the
+#            whole FFmpeg stack out of Bare.
 # What else gets installed (Standard, add-ons, the browser) comes from /etc/obuntu/setup-choices,
 # written by the guided installer, and is installed by obuntu-apps-setup install-system.
-# scripts/build-offline-pool.sh bundles core + extras on the ISO (via --print-packages), so the
+# scripts/build-offline-pool.sh bundles core + extras + ondemand on the ISO (via --print-packages), so the
 # install works with no internet. Anything that still can't be installed is queued and installed
 # automatically on the first boot that has internet; the install itself never halts.
 obuntu_package_list() {
   local arch="${1:-$(dpkg --print-architecture 2>/dev/null || uname -m)}" cpu_vendor="${2:-}" tier="${3:-all}"
-  local -a core=() extras=()
+  local -a core=() extras=() ondemand=(wf-recorder)
   case "${arch}" in
     amd64|x86_64)
       case "${cpu_vendor}" in
@@ -59,24 +62,26 @@ obuntu_package_list() {
     gnome-keyring libpam-gnome-keyring bubblewrap libfuse2t64 squashfs-tools
     git python3 python3-yaml python3-venv curl ca-certificates gnupg
     desktop-file-utils plymouth plymouth-theme-spinner
-    # Used by Obuntu's own tools (screen recording, OCR / AI screen reading) and firmware updates
-    wf-recorder tesseract-ocr tesseract-ocr-eng fwupd
+    # Used by Obuntu's own tools (OCR / AI screen reading) and firmware updates.
+    # wf-recorder (screen recording) is "ondemand": obuntu-capture installs it on first use.
+    tesseract-ocr tesseract-ocr-eng fwupd
   )
   extras+=(
     # Standard set
-    mpv imv zathura zathura-pdf-poppler xarchiver thunar-archive-plugin ffmpeg
-    # Developer tools add-on
-    neovim gh build-essential podman podman-compose
+    mpv imv zathura zathura-pdf-poppler xarchiver thunar-archive-plugin
+    # Developer tools add-on (ffmpeg CLI too; obuntu-transcode / obuntu-gpu install it on first use)
+    neovim gh build-essential podman podman-compose ffmpeg
   )
   case "${tier}" in
     core) printf '%s\n' "${core[@]}" ;;
     extras) printf '%s\n' "${extras[@]}" ;;
-    *) printf '%s\n' "${core[@]}" "${extras[@]}" ;;
+    ondemand) printf '%s\n' "${ondemand[@]}" ;;
+    *) printf '%s\n' "${core[@]}" "${extras[@]}" "${ondemand[@]}" ;;
   esac
 }
 
 if [[ "${1:-}" == "--print-packages" ]]; then
-  # Usage: install-obuntu-overlay.sh --print-packages <arch> [intel|amd|all] [core|extras|all]
+  # Usage: install-obuntu-overlay.sh --print-packages <arch> [intel|amd|all] [core|extras|ondemand|all]
   obuntu_package_list "${2:-}" "${3:-all}" "${4:-all}"
   exit 0
 fi

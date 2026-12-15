@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 # Obuntu Share Menu (Taildrop Send/Receive, QR Code Clipboard, Quick Local Share)
+#   obuntu-share            open the Share panel (or a picker when the shell isn't running)
+#   obuntu-share -h|--help  this help
 set -euo pipefail
+
+case "${1:-}" in
+  -h|--help|help)
+    sed -n '2,4s/^# \{0,1\}//p' "$0"; exit 0 ;;
+  "") ;;
+  *) echo "obuntu-share: unknown option '$1' (see obuntu-share --help)" >&2; exit 2 ;;
+esac
+
 source /usr/local/lib/obuntu/common.sh
 
 pick() {

@@ -38,6 +38,17 @@ obuntu_panel_run() {
   qs -p "$cfg" ipc call panel run "$1" "$2" >/dev/null 2>&1
 }
 
+# Same, for a sign-in (obuntu-ai-signin): the panel shows its status, sign-in link and
+# device code as buttons and can send answers to it. Non-zero without the shell.
+obuntu_panel_signin() {
+  [[ -n "${WAYLAND_DISPLAY:-}" ]] || return 1
+  command -v qs >/dev/null 2>&1 || return 1
+  local cfg="/usr/share/obuntu/quickshell/shell.qml"
+  local user_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/obuntu/shell.qml"
+  [[ -f "$user_cfg" ]] && cfg="$user_cfg"
+  qs -p "$cfg" ipc call panel signin "$1" "$2" >/dev/null 2>&1
+}
+
 # Native GUI prompts (obuntu-form); return 2 when no Obuntu shell is running.
 #   v="$(obuntu_ask "Title" "Label" [default] [placeholder])" || exit 0
 #   obuntu_confirm "Delete this?" "It can't be undone." "Delete" || exit 0

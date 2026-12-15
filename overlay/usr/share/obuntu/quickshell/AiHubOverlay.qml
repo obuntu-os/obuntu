@@ -119,8 +119,9 @@ PanelWindow {
 
     // Route an action: GUI launchers start directly, non-interactive jobs run in
     // the panel with progress (API keys asked for in a password field, root
-    // steps via pkexec's graphical prompt). Only genuinely interactive CLIs
-    // (subscription logins, terminal agents, free-text prompts) use a terminal.
+    // steps via pkexec's graphical prompt). Subscription sign-ins go through
+    // obuntu-ai-setup, which shows them in the panel (link, code, status) and opens
+    // the default browser. Only terminal agents and free-text prompts use a terminal.
     function panelPlan(argv) {
         const a0 = argv[0], a1 = argv[1] || "", a2 = argv[2] || "";
         if (a0 === "obuntu-computer" && a1 === "voice") return { direct: true };
@@ -153,7 +154,9 @@ PanelWindow {
                     opts: { secretLabel: "API key for " + (p.label || a2) + " (stored in your keyring)", secretEnv: "OBUNTU_AI_KEY",
                             doneHint: hub.policy && hub.policy.mode === "local" ? "Connected. Cloud AI is still blocked: switch the policy to hybrid in the AI Hub to use it." : "Connected." }
                 };
-            return null;   // subscriptions & custom endpoints sign in interactively
+            // Custom endpoint: obuntu-ai asks for the address, key and model in native forms
+            if (a2 === "custom") return { direct: true };
+            return null;
         }
         if (a0 === "obuntu-ai" && a1 === "agents" && a2 === "local") return null;
         if (a0 === "bash") return null;
@@ -1585,7 +1588,8 @@ PanelWindow {
                 boundsBehavior: Flickable.StopAtBounds
                 readonly property var ow: hub.voiceInfo.openwhispr || ({})
                 readonly property var ob: hub.voiceInfo.obuntu || null
-                readonly property string engine: ow.installed && ow.is_dictation_engine ? "openwhispr" : "builtin"
+                // What Alt+Space really runs (obuntu-dictate backend): voice | openwhispr | builtin
+                readonly property string engine: hub.voiceInfo.engine || ow.dictation_engine || (ow.installed && ow.is_dictation_engine ? "openwhispr" : "voice")
                 readonly property bool sOk: !!hub.vAvail.settings
                 ColumnLayout {
                     id: voiceCol
@@ -1599,8 +1603,9 @@ PanelWindow {
                         Layout.fillWidth: true
                         spacing: 6
                         Text { text: "Engine"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; Layout.preferredWidth: 110 }
-                        Chip { text: "Obuntu Voice (built-in)"; on: voiceView.engine === "builtin"; onClicked: if (!on) hub.voiceCmd(["obuntu-dictate", "backend", "builtin"], "Switching to Obuntu Voice…") }
+                        Chip { text: "Obuntu Voice"; on: voiceView.engine === "voice"; onClicked: if (!on) hub.voiceCmd(["obuntu-dictate", "backend", "voice"], "Switching to Obuntu Voice…") }
                         Chip { visible: !!voiceView.ow.installed; text: "OpenWhispr app"; on: voiceView.engine === "openwhispr"; onClicked: if (!on) hub.voiceCmd(["obuntu-dictate", "backend", "openwhispr"], "Switching to OpenWhispr…") }
+                        Chip { visible: voiceView.engine === "builtin"; text: "Classic Whisper"; on: true }
                         Item { Layout.fillWidth: true }
                     }
                     Text {

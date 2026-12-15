@@ -57,6 +57,7 @@ def classify(rel: str) -> str | None:
         "etc/obuntu/dictation.toml",
         "usr/local/bin/obuntu-ai",
         "usr/local/bin/obuntu-ai-setup",
+        "usr/local/bin/obuntu-ai-signin",
         "usr/local/bin/obuntu-ai-workspace",
         "usr/local/bin/obuntu-ai-usage",
         "usr/local/bin/obuntu-gh-deb",
@@ -319,6 +320,10 @@ if [ "$1" = "configure" ]; then
   fi
   if [ -x /usr/local/lib/obuntu/setup-greeter.sh ]; then
     /usr/local/lib/obuntu/setup-greeter.sh --upgrade || true
+  fi
+  # Zen installed by an older obuntu-zen: bring its policies (GPU video) up to date
+  if [ -x /usr/local/bin/obuntu-zen ] && [ -x /opt/zen/zen ]; then
+    /usr/local/bin/obuntu-zen policies >/dev/null 2>&1 || true
   fi
 fi
 exit 0

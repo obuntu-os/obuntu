@@ -105,6 +105,14 @@ class Orchestrator(unittest.TestCase):
         self.assertTrue(all(e["why"] == "policy is local-only"
                             for e in r["excluded"] if e["provider"].endswith("-sub")))
 
+    def test_usage_signed_out_excluded(self):
+        u = use("gemini-sub", None)
+        u.update(installed=True, signed_in=False)
+        r = self.pick(routes={"code": "gemini-sub:gemini-2.5-pro"},
+                      usage=snap(use("claude-sub", 80), use("codex-sub", 90), u))
+        self.assertNotEqual(r["provider"], "gemini-sub")
+        self.assertEqual({e["provider"]: e["why"] for e in r["excluded"]}["gemini-sub"], "not signed in")
+
     def test_signed_out_and_not_installed(self):
         st = [prov("claude-sub", "subscription", ready=False, signed_in=False),
               prov("codex-sub", "subscription", ready=False, installed=False),
@@ -432,6 +440,23 @@ class GeminiLive(unittest.TestCase):
         au._gemini_live_windows({})
         self.assertEqual(self.calls, 1)
         self.assertNotIn("SECRET", (au.CACHE_DIR / "gemini-live-usage.json").read_text())
+
+    def test_signed_out_has_no_quota(self):
+        self.cred.unlink(missing_ok=True)
+        au._gemini_live_fetch = lambda *a: self.fail("must not call while signed out")
+        orig_which = au.shutil.which
+        au.shutil.which = lambda n: "/usr/bin/gemini" if n == "gemini" else orig_which(n)
+        try:
+            p = au.collect_gemini({}, au._Index(), [])
+        finally:
+            au.shutil.which = orig_which
+        self.assertFalse(p["signed_in"])
+        self.assertIsNone(p["remaining_pct"])
+        self.assertEqual(p["level"], "none")
+        self.assertEqual(p["windows"], [])
+        self.assertTrue(p["notes"][0].startswith("signed out: sign in"))
+        ok, why = au.can_run("gemini-sub", 0, {"providers": [p]})
+        self.assertFalse(ok)
 
     def test_expired_falls_back_to_estimate(self):
         self.cred.write_text(json.dumps({"access_token": "ya29-SECRET", "expiry_date": 1000}))

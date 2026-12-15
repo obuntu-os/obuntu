@@ -5,6 +5,11 @@
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 
+# The ffmpeg CLI isn't in the Bare/Standard install: offer it the first time (GUI confirm +
+# panel progress); once installed, this same conversion starts again by itself.
+rc=0; obuntu-need ffmpeg ffmpeg "Converting media" --then "$(printf '%q ' "$0" "$@")" || rc=$?
+[[ $rc -eq 0 ]] || exit $(( rc == 3 ? 0 : 1 ))
+
 convert() {
   local src="$1" fmt="$2" out
   [[ -f "$src" ]] || { echo "File not found: $src" >&2; return 1; }

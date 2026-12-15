@@ -61,10 +61,24 @@ case "$target" in
     fi
     ;;
   terminal)
-    launch_default terminal
+    # obuntu-launch terminal [--float] [command args...]
+    #   --float: a centred floating window (class dev.obuntu.float / obuntu-float), for TUIs
+    shift
+    float=0
+    [[ "${1:-}" == "--float" ]] && { float=1; shift; }
+    # The terminal chosen in Default apps can't be given a command: only a plain window uses it
+    [[ $# -eq 0 && $float -eq 0 ]] && launch_default terminal
     # Ghostty is Obuntu's terminal; foot is only a hidden helper/fallback
-    command -v ghostty >/dev/null 2>&1 && exec ghostty
-    footclient 2>/dev/null || exec foot
+    if command -v ghostty >/dev/null 2>&1; then
+      args=()
+      (( float )) && args+=(--class=dev.obuntu.float)
+      [[ $# -gt 0 ]] && args+=(-e "$@")
+      exec ghostty "${args[@]}"
+    fi
+    fargs=()
+    (( float )) && fargs+=(--app-id=obuntu-float)
+    [[ $# -gt 0 ]] && fargs+=(-e "$@")
+    footclient "${fargs[@]}" 2>/dev/null || exec foot "${fargs[@]}"
     ;;
   files)
     launch_default files

@@ -42,6 +42,8 @@ Scope {
         function close(): void { qp.close(); }
         // Show a shell command's progress in the panel: qs ipc call panel run "<title>" "<command>"
         function run(title: string, command: string): void { qp.runTask(title, ["bash", "-c", command]); }
+        // A sign-in (obuntu-ai-signin): status, link and device code as buttons, answers via stdin
+        function signin(title: string, command: string): void { qp.runTask(title, ["bash", "-c", command], { interactive: true }); }
     }
 
     onSectionChanged: {
@@ -558,6 +560,12 @@ Scope {
     property string taskSecretEnv: ""
     property string taskDoneHint: ""
     property var taskAfter: null
+    // Interactive sign-ins speak a tiny protocol on stdout (see obuntu-ai-signin):
+    // @@status <text>, @@url <link>, @@code <device code>, @@ask <question>
+    property bool taskInteractive: false
+    property string taskStatus: ""
+    property string taskCode: ""
+    property string taskAsk: ""
     signal taskFinished(string title, int code)
 
     function runTask(title, argv, opts) {
@@ -573,6 +581,10 @@ Scope {
         taskAfter = opts.after || null;
         taskSecretLabel = opts.secretLabel || "";
         taskSecretEnv = opts.secretEnv || "";
+        taskInteractive = !!opts.interactive;
+        taskStatus = "";
+        taskCode = "";
+        taskAsk = "";
         section = "task";
         if (taskSecretLabel !== "") { taskState = "input"; return; }
         startTask("");
@@ -581,6 +593,7 @@ Scope {
         const env = {};
         if (taskSecretEnv !== "") env[taskSecretEnv] = secret;
         taskProc.environment = env;
+        taskProc.stdinEnabled = taskInteractive;
         taskProc.command = ["bash", "-c", "\"$@\" 2>&1", "_"].concat(taskArgv);
         taskState = "running";
         taskProc.running = true;
@@ -591,7 +604,15 @@ Scope {
             onRead: line => {
                 const l = line.split("\r").pop().replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
                 if (l.trim() === "") return;
-                const m = l.match(/https:\/\/[^\s"'<>]+/);
+                const cm = qp.taskInteractive ? l.match(/^@@(status|url|code|ask)\s?(.*)$/) : null;
+                if (cm) {
+                    if (cm[1] === "status") qp.taskStatus = cm[2];
+                    else if (cm[1] === "url") qp.taskUrl = cm[2];
+                    else if (cm[1] === "code") qp.taskCode = cm[2];
+                    else if (cm[1] === "ask") { qp.taskAsk = cm[2] || "Answer"; qp.section = "task"; }
+                    return;
+                }
+                const m = qp.taskInteractive ? null : l.match(/https:\/\/[^\s"'<>]+/);
                 if (m && qp.taskUrl === "") {
                     qp.taskUrl = m[0];
                     // Sign-in flows (tailscale up, CLI logins) print a URL and wait
@@ -607,6 +628,7 @@ Scope {
         }
         onExited: code => {
             qp.taskState = code === 0 ? "done" : "failed";
+            qp.taskAsk = "";
             if (qp.section !== "task")
                 Quickshell.execDetached(["notify-send", "-a", "Obuntu", qp.taskTitle, code === 0 ? "Finished" : "Failed: open the panel for details"]);
             const after = qp.taskAfter;
@@ -1557,10 +1579,74 @@ Scope {
                             onClicked: if (secretIn.text.length > 0) { const s = secretIn.text; secretIn.text = ""; qp.startTask(s); }
                         }
                     }
+                    // Sign-in: where we are, the device code to type, and the CLI's questions
+                    Text {
+                        visible: qp.taskInteractive && qp.taskStatus !== ""
+                        Layout.fillWidth: true
+                        text: qp.taskStatus
+                        color: qp.taskState === "failed" ? qp.theme.red : qp.taskState === "done" ? qp.theme.green : qp.theme.fg
+                        font.family: "Inter"; font.pixelSize: 12; font.bold: true
+                        wrapMode: Text.WordWrap
+                    }
+                    RowLayout {
+                        visible: qp.taskInteractive && qp.taskCode !== "" && qp.taskState === "running"
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Label { text: "Code to enter on the page:" }
+                        Text {
+                            text: qp.taskCode
+                            color: qp.theme.accent
+                            font.family: "JetBrains Mono"; font.pixelSize: 16; font.bold: true
+                            Layout.fillWidth: true
+                        }
+                        Btn {
+                            Layout.fillWidth: false; Layout.preferredWidth: 84
+                            icon: "󰆏"; label: "Copy"; tint: qp.theme.accent
+                            onClicked: Quickshell.execDetached(["wl-copy", "--", qp.taskCode])
+                        }
+                    }
+                    ColumnLayout {
+                        visible: qp.taskInteractive && qp.taskAsk !== "" && qp.taskState === "running"
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Label { text: qp.taskAsk; wrapMode: Text.WordWrap; Layout.fillWidth: true; elide: Text.ElideNone }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 30
+                            radius: 6
+                            color: qp.theme.surface
+                            border.width: askIn.activeFocus ? Theme.focusWidth : 1
+                            border.color: askIn.activeFocus ? Theme.focusRing : qp.theme.border
+                            TextInput {
+                                id: askIn
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.EditableText
+                                Accessible.name: qp.taskAsk
+                                anchors.fill: parent
+                                anchors.leftMargin: 8; anchors.rightMargin: 8
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: qp.theme.fg
+                                font.family: "JetBrains Mono"; font.pixelSize: 12
+                                clip: true
+                                onVisibleChanged: if (visible) { text = ""; forceActiveFocus(); }
+                                Keys.onReturnPressed: askGo.clicked()
+                            }
+                        }
+                        Btn {
+                            id: askGo
+                            label: "Send"; icon: "󰄬"; tint: qp.theme.accent
+                            onClicked: {
+                                if (!taskProc.running) return;
+                                taskProc.write(askIn.text + "\n");
+                                askIn.text = "";
+                                qp.taskAsk = "";
+                            }
+                        }
+                    }
                     Rectangle {
                         visible: qp.taskState !== "input"
                         Layout.fillWidth: true
-                        implicitHeight: Math.min(260, logText.implicitHeight + 16)
+                        implicitHeight: Math.min(qp.taskInteractive ? 110 : 260, logText.implicitHeight + 16)
                         radius: 6
                         color: qp.theme.surface
                         clip: true
@@ -1592,8 +1678,19 @@ Scope {
                     }
                     Btn {
                         visible: qp.taskUrl !== "" && qp.taskState === "running"
-                        icon: "󰖟"; label: "Open sign-in page"; tint: qp.theme.accent
+                        icon: "󰖟"; label: qp.taskInteractive ? "Open sign-in page again" : "Open sign-in page"; tint: qp.theme.accent
                         onClicked: Quickshell.execDetached(["xdg-open", qp.taskUrl])
+                    }
+                    Btn {
+                        visible: qp.taskInteractive && qp.taskUrl !== "" && qp.taskState === "running"
+                        icon: "󰆏"; label: "Copy link (to use another browser)"; tint: qp.theme.muted
+                        onClicked: Quickshell.execDetached(["wl-copy", "--", qp.taskUrl])
+                    }
+                    Btn {
+                        visible: qp.taskInteractive && qp.taskState === "running"
+                        icon: "󰜺"; label: "Cancel sign-in"; tint: qp.theme.muted
+                        // SIGTERM the helper itself (the bash wrappers around it then report the result)
+                        onClicked: Quickshell.execDetached(["pkill", "-TERM", "-f", "^[^ ]*python3[^ ]* [^ ]*obuntu-ai-signin "])
                     }
                     Btn {
                         icon: qp.taskState === "running" ? "󰘕" : "󰅖"

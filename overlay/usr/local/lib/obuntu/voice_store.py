@@ -61,6 +61,7 @@ SCHEMA = {
     "assistant_enabled": ("bool", True, None, "Let voice requests control the computer and answer questions"),
     "wake_model": ("str", "", None, "Speech model for hands-free wake listening (CPU); empty = automatic"),
     "sound_feedback": ("bool", False, None, "Play a short sound when listening starts and stops"),
+    "openwhispr_autostart": ("bool", True, None, "Start OpenWhispr hidden in the tray at login when it's installed (its own Ctrl+Super shortcuts need it running)"),
 }
 
 

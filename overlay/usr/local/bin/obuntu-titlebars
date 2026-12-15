@@ -71,7 +71,12 @@ tmp = path + ".tmp"; open(tmp, "w").write(json.dumps(d, indent=2) + "\n"); os.re
 
 write() {
   mkdir -p "$CFG_DIR"
+  # Build next to the real file, then rename. If anything fails (set -e) or the run is
+  # interrupted, the temp file is removed and the old titlebars.conf stays in place.
   local tmp; tmp="$(mktemp "$OUT.XXXX")"
+  WRITE_TMP="$tmp"
+  trap 'rm -f -- "${WRITE_TMP:-}"' EXIT
+  trap 'exit 130' INT TERM HUP
   if [[ -z "$PLUGIN" ]]; then
     { echo "# Window title bars need the hyprbars plugin: sudo apt install hyprland-plugin-hyprbars"
       [[ "$(get alt_drag)" == "true" ]] && printf 'bindm = ALT, mouse:272, movewindow\nbindm = ALT, mouse:273, resizewindow\n'; } > "$tmp"
@@ -146,6 +151,7 @@ windowrule {{
 PY
   fi
   mv "$tmp" "$OUT"
+  WRITE_TMP=""
 }
 
 apply() {

@@ -187,6 +187,23 @@ PanelWindow {
         onLoaded: { try { const j = JSON.parse(text()); dock.defaults = (j && typeof j === "object") ? j : {}; } catch (e) { dock.defaults = {}; } }
         onLoadFailed: dock.defaults = ({})
     }
+    // The system's own default browser, for when none was picked in Default apps
+    // (or it was changed elsewhere, e.g. a browser's "make default"). `sync` also
+    // copies such changes into defaults.json, which the FileView above picks up.
+    property string sysBrowser: ""
+    Process {
+        id: sysBrowserProc
+        command: ["sh", "-c", "obuntu-default-apps sync >/dev/null 2>&1; xdg-settings get default-web-browser 2>/dev/null"]
+        stdout: StdioCollector { onStreamFinished: dock.sysBrowser = this.text.trim() }
+    }
+    function refreshSysBrowser() { if (!sysBrowserProc.running) sysBrowserProc.running = true; }
+    Component.onCompleted: refreshSysBrowser()
+    FileView {     // xdg-settings / xdg-mime write the default here
+        path: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/mimeapps.list"
+        watchChanges: true
+        onFileChanged: { reload(); dock.refreshSysBrowser(); }
+    }
+    Timer { interval: 300000; running: true; repeat: true; onTriggered: dock.refreshSysBrowser() }
     // The pin's default-app kind: from its command, or for the built-in pins (whose
     // saved dock.json may still carry an older command) from their glyph
     function defaultKind(pin) {
@@ -196,7 +213,7 @@ PanelWindow {
     }
     function resolvePin(pin) {
         const kind = dock.defaultKind(pin);
-        const desk = kind ? String(dock.defaults[kind] || "") : "";
+        const desk = kind ? String(dock.defaults[kind] || (kind === "browser" ? dock.sysBrowser : "") || "") : "";
         if (!desk) return pin;
         const e = DesktopEntries.byId(desk.replace(/^.*\//, "").replace(/\.desktop$/, ""));
         if (!e) return pin;
@@ -213,6 +230,7 @@ PanelWindow {
     readonly property var shownPins: {
         DesktopEntries.applications.values.length;      // re-resolve once entries (re)load
         dock.defaults;
+        dock.sysBrowser;
         return dock.pins.map(p => dock.resolvePin(p));
     }
 

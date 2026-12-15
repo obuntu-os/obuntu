@@ -4,6 +4,8 @@
 # SHA-256 that GitHub publishes for the file. obuntu-update keeps it current
 # (Zen's own updater is switched off because /opt is read-only for users).
 #   obuntu-zen install|update [--file zen.tar.xz --sha256 HEX]   (root)
+#   obuntu-zen policies          (root) rewrite /opt/zen's policies.json (privacy, GPU video);
+#                                also done by every update, and by the package's postinst
 #   obuntu-zen status | version | latest
 #   obuntu-zen set-default       (current user: links, http/https, HTML files)
 set -euo pipefail
@@ -41,8 +43,10 @@ need_root() {
 write_policies() {   # Firefox enterprise policies: privacy defaults, no self-update, GPU video
   # GPU video (VA-API) prefs are "default" status: they apply to existing profiles at the next
   # Zen start, and anything the user set in about:config still wins.
+  # Written to a temp file and renamed, so Zen never reads a half-written file.
   mkdir -p "$1/distribution"
-  cat > "$1/distribution/policies.json" <<'JSON'
+  local out="$1/distribution/policies.json" new="$1/distribution/.policies.json.new"
+  cat > "$new" <<'JSON'
 {
   "policies": {
     "DisableAppUpdate": true,
@@ -67,7 +71,7 @@ JSON
     [[ "$(cat "$v/class" 2>/dev/null)" == 0x03* ]] && vendors+=" $(cat "$v/vendor" 2>/dev/null)"
   done
   if [[ "$vendors" == *0x10de* && "$vendors" != *0x8086* && "$vendors" != *0x1002* ]] && command -v python3 >/dev/null; then
-    python3 - "$1/distribution/policies.json" <<'PY'
+    python3 - "$new" <<'PY'
 import json, sys
 p = sys.argv[1]
 d = json.load(open(p))
@@ -75,6 +79,8 @@ d["policies"]["Preferences"]["widget.dmabuf.force-enabled"] = {"Value": True, "S
 json.dump(d, open(p, "w"), indent=2)
 PY
   fi
+  chmod 0644 "$new"
+  mv -f "$new" "$out"
 }
 
 do_install() {
@@ -93,6 +99,8 @@ do_install() {
     read -r tag url sha < <(latest_json) || { echo "Couldn't reach GitHub to find the latest Zen release." >&2; exit 1; }
     [[ -n "$url" && -n "$sha" ]] || { echo "The Zen release has no ${ASSET} with a published checksum; not installing." >&2; exit 1; }
     if [[ "$(installed_version)" == "$tag" && -x "${PREFIX}/zen" && "${FORCE:-0}" != 1 ]]; then
+      # Still refresh the policies, so installs made before a policy was added get it
+      write_policies "$PREFIX"
       echo "Zen ${tag} is already up to date."; return 0
     fi
     echo "Downloading Zen ${tag}..."
@@ -120,6 +128,9 @@ do_install() {
 
 case "${1:-status}" in
   install|update) shift; need_root install "$@"; do_install "$@" ;;
+  policies)
+    [[ -x "${PREFIX}/zen" ]] || { echo "Zen is not installed (obuntu-zen install)" >&2; exit 1; }
+    need_root policies; write_policies "$PREFIX"; echo "Zen policies updated (${PREFIX}/distribution/policies.json)." ;;
   version) installed_version ;;
   latest) latest_json | cut -d' ' -f1 ;;
   status)
@@ -131,5 +142,5 @@ case "${1:-status}" in
     done
     xdg-settings set default-web-browser zen.desktop 2>/dev/null || true
     echo "Zen is now your default browser." ;;
-  *) echo "usage: obuntu-zen {install|update|status|version|latest|set-default}" >&2; exit 2 ;;
+  *) echo "usage: obuntu-zen {install|update|policies|status|version|latest|set-default}" >&2; exit 2 ;;
 esac

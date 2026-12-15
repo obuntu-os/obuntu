@@ -2556,18 +2556,46 @@ def openwhispr_status() -> dict[str, Any]:
                        "runtime": "llama.cpp" if is_llm else ("whisper.cpp" if f.suffix == ".bin" else "sherpa-onnx"),
                        "note": "Found in OpenWhispr's model folder", "size_gb": round(sz / 1e9, 1),
                        "downloaded": True, "in_use": [], "path": str(f)})
-    backend = ""
-    try:
-        backend = (pathlib.Path(os.environ.get("XDG_CONFIG_HOME", home / ".config")) / "obuntu" / "dictation-backend").read_text().strip()
-    except Exception:
-        pass
-    if backend != "builtin":
-        backend = "openwhispr" if installed else "builtin"
+    backend = dictation_engine()
+    if backend != "openwhispr":
+        # OpenWhispr isn't what Alt+Space runs: its models are available, not "in use"
+        for m in models:
+            m["in_use"] = []
     return {"installed": installed, "running": installed and _proc_running("/opt/OpenWhispr/open-whispr"),
             "set_up": set_up, "dictation_engine": backend, "is_dictation_engine": installed and backend == "openwhispr",
             "transcription": env.get("LOCAL_TRANSCRIPTION_PROVIDER", ""), "language": env.get("DICTATION_LANGUAGE", ""),
             "chosen": chosen, "models": models,
             "actions": {"setup": [OPENWHISPR_BIN], "use": ["obuntu-dictate", "backend", "openwhispr"]}}
+
+
+def dictation_engine() -> str:
+    """The engine Alt+Space really uses: voice | openwhispr | builtin. Asks obuntu-dictate
+    (explicit choice, then Obuntu Voice once its models are set up, then OpenWhispr,
+    then the built-in Whisper) so the AI Hub never disagrees with the hotkey."""
+    exe = shutil.which("obuntu-dictate")
+    if exe:
+        try:
+            r = subprocess.run([exe, "backend"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+            b = r.stdout.strip().splitlines()[-1].strip() if r.stdout.strip() else ""
+            if r.returncode == 0 and b in ("voice", "openwhispr", "builtin"):
+                return b
+        except Exception:
+            pass
+    # Same order as obuntu-dictate's dictation_backend()
+    home = pathlib.Path.home()
+    try:
+        b = (pathlib.Path(os.environ.get("XDG_CONFIG_HOME", home / ".config")) / "obuntu" / "dictation-backend").read_text().strip()
+    except Exception:
+        b = ""
+    has_voice = bool(shutil.which("obuntu-voice"))
+    ow = os.access(OPENWHISPR_BIN, os.X_OK)
+    if b == "builtin":
+        return "builtin"
+    if b == "voice" and has_voice:
+        return "voice"
+    if b == "openwhispr" and ow:
+        return "openwhispr"
+    return "voice" if has_voice and not ow else ("openwhispr" if ow else "builtin")
 
 
 def obuntu_voice_models(what: str = "list") -> dict[str, Any] | None:
@@ -2583,7 +2611,8 @@ def obuntu_voice_models(what: str = "list") -> dict[str, Any] | None:
 
 
 def voice_status() -> dict[str, Any]:
-    return {"openwhispr": openwhispr_status(), "obuntu": obuntu_voice_models("status"),
+    ow = openwhispr_status()
+    return {"engine": ow["dictation_engine"], "openwhispr": ow, "obuntu": obuntu_voice_models("status"),
             "actions": {"setup_recommended": ["obuntu-voice-models", "setup"], "open_panel": ["obuntu-voice-models"]}}
 
 
@@ -2748,11 +2777,14 @@ def model_catalog(cfg: dict[str, Any] | None = None, *, hw: dict[str, Any] | Non
                      "roles": [role], "score": {role: 80 if v.get("recommended") else 60},
                      "status": status, "status_text": txt, "action": act})
         ow = openwhispr_status()
-        voice = {"openwhispr": {k: ow[k] for k in ("installed", "running", "set_up", "is_dictation_engine", "transcription")}}
+        voice = {"engine": ow["dictation_engine"],
+                 "openwhispr": {k: ow[k] for k in ("installed", "running", "set_up", "is_dictation_engine", "dictation_engine", "transcription")}}
         if ow["installed"]:
             for m in ow["models"]:
                 status = "in_use" if m["in_use"] else ("ready" if m["downloaded"] else "setup")
-                txt = ("In use in OpenWhispr" if m["in_use"] else "Downloaded in OpenWhispr") if m["downloaded"] else "Not downloaded"
+                txt = ("In use in OpenWhispr" if m["in_use"] else
+                       "Downloaded in OpenWhispr" + ("" if ow["is_dictation_engine"] else " (OpenWhispr isn't the dictation engine)")) \
+                    if m["downloaded"] else "Not downloaded"
                 add({"spec": "", "provider": "openwhispr", "provider_name": "OpenWhispr", "kind": "voice", "model": m["id"],
                      "label": m["name"], "note": m["note"], "size_gb": m["size_gb"] or None,
                      "tags": ["voice", "openwhispr", m["role"], "local", "private", m["runtime"],

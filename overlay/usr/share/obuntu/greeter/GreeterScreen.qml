@@ -223,7 +223,7 @@ Item {
                 g: screenRoot.g
                 label: g.currentSession ? g.currentSession.name : "Obuntu"
                 icon: "▣"
-                visible: (g.cfg.sessions || []).length > 0
+                visible: (g.cfg.sessions || []).length > 1
                 onClicked: g.cycleSession()
             }
             Pill { g: screenRoot.g; icon: "↻"; label: "Restart"; onClicked: g.power("reboot") }
