@@ -7,8 +7,11 @@
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 
-# Dictation engine: OpenWhispr (the desktop app) when installed, unless the user
-# picked the built-in faster-whisper engine.
+# Alt+Space engine (`obuntu-dictate backend`):
+#   voice       Obuntu Voice (obuntu-voice): dictation + cleanup + computer control on one key.
+#               The default once Obuntu Voice's models are set up (obuntu-voice-models).
+#   openwhispr  the OpenWhispr desktop app, when installed
+#   builtin     the classic built-in Whisper: types as you speak, no commands
 OPENWHISPR=/opt/OpenWhispr/open-whispr
 # OpenWhispr keeps its first-run state in Chromium localStorage; until the
 # onboarding is finished it has no model and dictation silently does nothing.
@@ -25,11 +28,18 @@ start_openwhispr() {
   fi
 }
 
+voice_models_ready() {
+  command -v obuntu-voice-models >/dev/null 2>&1 && obuntu-voice-models path dictation >/dev/null 2>&1
+}
 dictation_backend() {
   local bf="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dictation-backend" b=""
   [[ -f "$bf" ]] && read -r b < "$bf"
   if [[ "$b" == builtin ]]; then echo builtin
+  elif [[ "$b" == voice ]] && command -v obuntu-voice >/dev/null 2>&1; then echo voice
+  elif [[ "$b" == openwhispr && -x "$OPENWHISPR" ]]; then echo openwhispr
+  elif voice_models_ready && command -v obuntu-voice >/dev/null 2>&1; then echo voice
   elif [[ -x "$OPENWHISPR" ]]; then echo openwhispr
+  elif command -v obuntu-voice >/dev/null 2>&1; then echo voice
   else echo builtin; fi
 }
 
@@ -337,13 +347,19 @@ case "${1:-toggle}" in
     daemon_send status || echo '{"running": false}'
     ;;
   backend)
-    # obuntu-dictate backend [openwhispr|builtin] — which engine Alt+Space uses
+    # obuntu-dictate backend [voice|openwhispr|builtin|auto] — which engine Alt+Space uses
     bf="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dictation-backend"
     if [[ -n "${2:-}" ]]; then
-      [[ "$2" == openwhispr || "$2" == builtin ]] || { echo "Use: openwhispr or builtin" >&2; exit 2; }
-      mkdir -p "$(dirname "$bf")"; printf '%s\n' "$2" > "$bf"
-      [[ "$2" == openwhispr ]] && "$0" autostart
-      obuntu_notify "Dictation" "Alt+Space now uses $([[ $2 == openwhispr ]] && echo OpenWhispr || echo the built-in Whisper)."
+      [[ "$2" == voice || "$2" == openwhispr || "$2" == builtin || "$2" == auto ]] || { echo "Use: voice, openwhispr, builtin or auto" >&2; exit 2; }
+      mkdir -p "$(dirname "$bf")"
+      if [[ "$2" == auto ]]; then rm -f "$bf"; else printf '%s\n' "$2" > "$bf"; fi
+      [[ "$(dictation_backend)" == openwhispr ]] && "$0" autostart
+      case "$(dictation_backend)" in
+        voice) label="Obuntu Voice (typing and commands)" ;;
+        openwhispr) label="OpenWhispr" ;;
+        *) label="the built-in Whisper" ;;
+      esac
+      obuntu_notify "Dictation" "Alt+Space now uses ${label}."
     else
       dictation_backend
     fi
@@ -354,7 +370,18 @@ case "${1:-toggle}" in
       start_openwhispr
     fi
     ;;
+  key-down|key-up)
+    # Alt+Space press / release (bind + bindr). Obuntu Voice: tap = start/stop, hold = push-to-talk.
+    # Other engines: the press toggles, the release does nothing.
+    if [[ "$(dictation_backend)" == voice ]]; then exec obuntu-voice "$1"; fi
+    [[ "$1" == key-down ]] && exec "$0" toggle
+    exit 0
+    ;;
   toggle)
+    if [[ "$(dictation_backend)" == voice ]]; then
+      # Obuntu Voice opens the Voice panel by itself when nothing is installed yet
+      exec obuntu-voice toggle
+    fi
     if [[ "$(dictation_backend)" == openwhispr ]]; then
       if ! openwhispr_set_up; then
         # Hidden + not set up = Alt+Space does nothing. Show its setup instead.

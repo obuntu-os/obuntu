@@ -724,6 +724,44 @@ def cmd_pull(tag: str | None, role: str | None, cfg: dict):
     print(f"Downloaded {tag}.")
 
 
+def cmd_models_search(cfg: dict, text: str, role: str, as_json: bool = False, voice: bool = True):
+    """Every known model (local library, installed, CLIs, API keys, voice) filtered by words/job."""
+    try:
+        hw = detect_hardware(allow_wake_gpu=False)
+    except Exception:
+        hw = {}
+    cat = ap.model_catalog(cfg, hw=hw, include_voice=voice)
+    rows = ap.search_models(cat["models"], text, role)
+    if as_json:
+        print(json.dumps({"query": text, "role": role, "policy": cat["policy"], "hardware": cat["hardware"],
+                          "voice": cat["voice"], "count": len(rows), "models": rows}, indent=1))
+        return
+    if not rows:
+        print("No models match.")
+        return
+    for e in rows:
+        size = f"{e['size_gb']} GB" if e.get("size_gb") else ""
+        act = e["action"]["label"] if e.get("action") else ("Use" if e.get("spec") and e["ok"] else "")
+        print(f"  {e['label'][:44]:44s} {e['provider_name'][:16]:16s} {size:>8s}  {e['status_text'][:44]:44s} {act}")
+
+
+def cmd_voice(as_json: bool = False):
+    st = ap.voice_status()
+    if as_json:
+        print(json.dumps(st, indent=1))
+        return
+    ow = st["openwhispr"]
+    print("OpenWhispr:", "not installed" if not ow["installed"] else
+          ("running" if ow["running"] else "installed") + (", set up" if ow["set_up"] else ", setup not finished") +
+          (", dictation engine" if ow["is_dictation_engine"] else ""))
+    for m in ow["models"]:
+        print(f"  {m['name'][:36]:36s} {m['role']:10s} {'downloaded' if m['downloaded'] else 'missing':10s} {'in use' if m['in_use'] else ''}")
+    ob = st.get("obuntu") or {}
+    print("Obuntu voice models:", "not available" if not ob else "")
+    for role, r in (ob.get("roles") or {}).items():
+        print(f"  {role:10s} {(r.get('name') or r.get('id') or 'none')}  (recommended: {r.get('recommended') or '-'})")
+
+
 def cmd_policy(mode: str | None):
     full = ap.load_full_policy()
     if not mode or mode == "status":
@@ -1563,7 +1601,14 @@ def main():
 
     sub.add_parser("setup-local", help="One-command optimizer for local Ollama assistant + computer control")
 
-    sub.add_parser("models", help="List installed local models")
+    p_models = sub.add_parser("models", help="List installed local models, or search every known model (--search/--role/--json)")
+    p_models.add_argument("--search", default=None, help="Words to match: name, provider, tags (vision, coding, fast, local), size")
+    p_models.add_argument("--role", default=None, choices=(*ap.TASK_ROLES, *ap.VOICE_ROLES), help="Only models that can do this job")
+    p_models.add_argument("--json", action="store_true")
+    p_models.add_argument("--no-voice", action="store_true", help="Skip voice models (OpenWhispr, obuntu-voice-models)")
+
+    p_voice = sub.add_parser("voice", help="Voice engines: OpenWhispr app + Obuntu voice models (read-only)")
+    p_voice.add_argument("--json", action="store_true")
     p_set = sub.add_parser("set-model", help="Set default local/hybrid model")
     p_set.add_argument("model")
 
@@ -1649,9 +1694,14 @@ def main():
     elif cmd == "setup-local":
         cmd_setup_local(cfg)
     elif cmd == "models":
-        is_local = str(cfg.get("mode", "local")).lower() == "local"
-        for m in ap.ollama_list_models(cfg["ollama_url"], exclude_cloud=is_local):
-            print(m["name"])
+        if args.search is None and args.role is None and not args.json:
+            is_local = str(cfg.get("mode", "local")).lower() == "local"
+            for m in ap.ollama_list_models(cfg["ollama_url"], exclude_cloud=is_local):
+                print(m["name"])
+        else:
+            cmd_models_search(cfg, args.search or "", args.role or "", as_json=args.json, voice=not args.no_voice)
+    elif cmd == "voice":
+        cmd_voice(as_json=args.json)
     elif cmd == "set-model":
         USER_CFG_DIR.mkdir(parents=True, exist_ok=True)
         USER_MODEL_FILE.write_text(args.model.strip() + "\n")

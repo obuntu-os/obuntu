@@ -72,6 +72,13 @@ def classify(rel: str) -> str | None:
         "usr/local/lib/obuntu/ai_orchestrator.py",
         "usr/local/bin/obuntu-voice-models",
         "usr/local/lib/obuntu/voice_models.py",
+        "usr/local/bin/obuntu-voice",
+        "usr/local/lib/obuntu/voice_router.py",
+        "usr/local/lib/obuntu/voice_engine.py",
+        "usr/local/lib/obuntu/voice_store.py",
+        "usr/local/lib/obuntu/voice_listen.py",
+        "usr/local/lib/obuntu/voice_tests.py",
+        "etc/systemd/user/obuntu-voice-listen.service",
         "usr/local/lib/obuntu/dictate_live.py",
         "usr/local/lib/obuntu/dictate_daemon.py",
         "etc/systemd/user/obuntu-dictate.service",
@@ -135,6 +142,7 @@ def classify(rel: str) -> str | None:
 
     # --- obuntu-desktop ---
     desk_exact = {
+        "usr/local/bin/obuntu-network",
         "etc/default/grub.d/50-obuntu-splash.cfg",
         "etc/fonts/conf.d/65-obuntu-fonts.conf",
         "etc/fonts/conf.d/65-obuntu-nerdfonts.conf",

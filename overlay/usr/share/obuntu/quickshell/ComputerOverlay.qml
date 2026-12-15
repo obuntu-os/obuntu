@@ -314,6 +314,7 @@ PanelWindow {
             color: hud.theme.bg
             border.color: hud.theme.yellow
             border.width: 2
+            Keys.onEscapePressed: hud.sendDecision("abort")     // also while Deny / Take Over has focus
 
             ColumnLayout {
                 id: confirmCol
@@ -364,7 +365,14 @@ PanelWindow {
                         }
                     }
 
+                    // Keyboard: Tab reaches Deny and Take Over (Enter/Space press them).
+                    // Approve deliberately stays pointer-only, so neither the pilot's
+                    // synthetic keys nor a stray Enter can approve a sensitive action.
                     Text {
+                        id: denyBtn
+                        activeFocusOnTab: true
+                        Keys.onPressed: ev => { if (Theme.isActivate(ev)) { hud.sendDecision("deny"); ev.accepted = true; } }
+                        FocusRing {}
                         text: "[Deny]"
                         color: hud.theme.yellow
                         font.family: "JetBrains Mono"
@@ -380,6 +388,9 @@ PanelWindow {
                     Item { Layout.fillWidth: true }
 
                     Text {
+                        activeFocusOnTab: true
+                        Keys.onPressed: ev => { if (Theme.isActivate(ev)) { hud.sendDecision("abort"); ev.accepted = true; } }
+                        FocusRing {}
                         text: "[Take Over · Esc]"
                         color: hud.theme.red
                         font.family: "JetBrains Mono"

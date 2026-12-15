@@ -63,7 +63,8 @@
         {"id": "quick",       "icon": "⚡", "label": "Quick Actions",          "action": "obuntu-quick-actions"},
         {"id": "awake",       "icon": "󰅶", "label": "Keep-Awake Apps (AC / Lid)", "action": "obuntu-awake menu"},
         {"id": "ai_diag",     "icon": "󰒃", "label": "AI & CE+ Diagnostics",   "action": "obuntu-diag --interactive"},
-        {"id": "dictate",     "icon": "󰍬", "label": "AI Voice Dictation",     "action": "obuntu-dictate toggle"},
+        {"id": "dictate",     "icon": "󰍬", "label": "Voice: Dictate or Command (Alt+Space)", "action": "obuntu-voice toggle"},
+        {"id": "voice_handsfree", "icon": "󰍬", "label": "Hands-free \"Hey Obuntu\" on/off", "action": "obuntu-voice always-on toggle"},
         {"id": "tailscale",   "icon": "󰖂", "label": "Tailscale & Taildrop",   "action": "obuntu-tailscale menu"},
         {"id": "toggle",      "icon": "󰔡", "label": "Toggle",                 "submenu": "trigger.toggle"},
         {"id": "capture",     "icon": "󰄀", "label": "Capture",                "submenu": "trigger.capture"},
@@ -105,6 +106,8 @@
       "title": "Toggle...",
       "parent": "trigger",
       "items": [
+        {"id": "dock_autohide", "icon": "󰘔", "label": "Auto-hide Dock",         "action": "obuntu-dock set autohide toggle"},
+        {"id": "bar_autohide",  "icon": "󰘖", "label": "Auto-hide Top Bar",      "action": "obuntu-bar set autohide toggle"},
         {"id": "nightlight",  "icon": "󰖔", "label": "Nightlight",             "action": "obuntu-toggle nightlight"},
         {"id": "dnd",         "icon": "󰂛", "label": "Silence Notifications",  "action": "obuntu-toggle presentation"},
         {"id": "gaps",        "icon": "󰕮", "label": "Window Gaps",            "action": "obuntu-toggle gaps"},
@@ -299,6 +302,7 @@
       "title": "Network...",
       "parent": "setup",
       "items": [
+        {"id": "net_settings", "icon": "󰛳", "label": "Network Settings…", "action": "obuntu-network"},
         {"id": "net_wifi",    "icon": "󰖩", "label": "Wi-Fi",                  "action": "obuntu-setup network"},
         {"id": "net_ts",      "icon": "󰖂", "label": "Tailscale Mesh VPN",              "action": "obuntu-tailscale menu"},
         {"id": "net_conn",    "icon": "󰒍", "label": "Connect to a Computer (SMB / SSH)","action": "obuntu-connect connect"},

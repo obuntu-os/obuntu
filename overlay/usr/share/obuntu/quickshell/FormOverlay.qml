@@ -18,6 +18,18 @@ PanelWindow {
     property string filter: ""
     readonly property bool open: spec !== null
     readonly property var fields: (spec && spec.fields) || []
+    // A form whose only question is one choice (e.g. "Add a VPN: pick a type")
+    // commits on the first click / Enter / Space: no separate OK press.
+    // Off for danger forms, or with "quick_pick": false in the spec.
+    readonly property bool quickPick: {
+        if (!spec || spec.danger || spec.quick_pick === false) return false;
+        const live = fields.filter(f => f.type !== "info");
+        return live.length === 1 && live[0].type === "choice";
+    }
+    function pick(id, value) {
+        form.setValue(id, value);
+        if (form.quickPick) form.finish(true);
+    }
 
     visible: open
     anchors { top: true; bottom: true; left: true; right: true }
@@ -73,7 +85,18 @@ PanelWindow {
     }
 
     Process { id: writer }
-    Timer { id: focusTimer; interval: 60; onTriggered: { const f = fieldCol.firstInput(); if (f) f.forceActiveFocus(); else keys.forceActiveFocus(); } }
+    // Open with the first text box focused; with none, the first control (toggle,
+    // choice or OK) so Tab/Space/Enter work straight away.
+    Timer {
+        id: focusTimer; interval: 60
+        onTriggered: {
+            const f = fieldCol.firstInput();
+            if (f) { f.forceActiveFocus(Qt.TabFocusReason); return; }
+            const first = Theme.firstFocusable(card);
+            if (first) first.forceActiveFocus(Qt.TabFocusReason);
+            else keys.forceActiveFocus();
+        }
+    }
 
     IpcHandler {
         target: "form"
@@ -104,6 +127,14 @@ PanelWindow {
         border.width: 1
         border.color: Theme.c.border
         MouseArea { anchors.fill: parent }
+        Accessible.role: Accessible.Dialog
+        Accessible.name: (form.spec && form.spec.title) || "Question"
+        Accessible.description: (form.spec && form.spec.text) || ""
+        // Keys bubble up here from whichever control has focus: Escape cancels
+        // anywhere, Enter submits unless a button/toggle/chip used it first.
+        Keys.onEscapePressed: form.finish(false)
+        Keys.onReturnPressed: form.finish(true)
+        Keys.onEnterPressed: form.finish(true)
 
         ColumnLayout {
             id: body
@@ -149,6 +180,17 @@ PanelWindow {
                     width: parent.width
                     spacing: 14
 
+                    // Enter in a text box: go to the next text box, or submit from the last one
+                    function nextOrSubmit(cur) {
+                        const ins = [];
+                        for (let i = 0; i < rep.count; i++) {
+                            const it = rep.itemAt(i);
+                            if (it && it.input && it.visible) ins.push(it.input);
+                        }
+                        const at = ins.indexOf(cur);
+                        if (at >= 0 && at < ins.length - 1) ins[at + 1].forceActiveFocus();
+                        else form.finish(true);
+                    }
                     function firstInput() {
                         for (let i = 0; i < rep.count; i++) {
                             const it = rep.itemAt(i);
@@ -180,12 +222,13 @@ PanelWindow {
                                 visible: fld.type === "text" || fld.type === "password" || fld.type === "number"
                                 password: fld.type === "password"
                                 placeholder: fld.modelData.placeholder || ""
+                                accessibleName: fld.modelData.label || fld.modelData.placeholder || ""
                                 text: form.values[fld.modelData.id] || ""
                                 onTextChanged: if (visible && form.values[fld.modelData.id] !== text) form.setValue(fld.modelData.id, text)
                                 input.inputMethodHints: fld.type === "number" ? Qt.ImhDigitsOnly : Qt.ImhNone
                                 input.validator: fld.type === "number" ? numVal : null
-                                Keys.onReturnPressed: form.finish(true)
-                                input.Keys.onReturnPressed: form.finish(true)
+                                input.Keys.onReturnPressed: fieldCol.nextOrSubmit(tf.input)
+                                input.Keys.onEnterPressed: fieldCol.nextOrSubmit(tf.input)
                                 input.Keys.onEscapePressed: form.finish(false)
                                 RegularExpressionValidator { id: numVal; regularExpression: /-?[0-9]*\.?[0-9]*/ }
                             }
@@ -201,6 +244,8 @@ PanelWindow {
                                     Text { text: fld.modelData.label || ""; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text }
                                 }
                                 ObToggle {
+                                    label: fld.modelData.label || ""
+                                    description: fld.modelData.help || ""
                                     checked: !!form.values[fld.modelData.id]
                                     onToggled: form.setValue(fld.modelData.id, !form.values[fld.modelData.id])
                                 }
@@ -212,20 +257,83 @@ PanelWindow {
                                 visible: fld.type === "choice" && form.optsOf(fld.modelData).length > 10
                                 icon: "󰍉"
                                 placeholder: "Filter…"
+                                accessibleName: "Filter " + (fld.modelData.label || "choices")
                                 onTextChanged: form.filter = text
+                                // Down from the filter jumps into the choices
+                                input.Keys.onDownPressed: chips.focusChip(chips.selectedIndex())
                             }
+                            // Choice chips act as one radio group: Tab lands on the chosen
+                            // chip, arrows / Home / End move and pick, Space picks.
                             Flow {
+                                id: chips
                                 visible: fld.type === "choice"
                                 Layout.fillWidth: true
                                 spacing: 6
+                                Accessible.role: Accessible.Grouping
+                                Accessible.name: fld.modelData.label || ""
+                                readonly property bool anyOn: (chipRep.model || []).some(o => o.value === form.values[fld.modelData.id])
+                                function selectedIndex() {
+                                    for (let i = 0; i < chipRep.count; i++) { const c = chipRep.itemAt(i); if (c && c.on) return i; }
+                                    return 0;
+                                }
+                                function focusChip(i) {
+                                    if (chipRep.count === 0) return;
+                                    const c = chipRep.itemAt(Math.max(0, Math.min(chipRep.count - 1, i)));
+                                    if (!c) return;
+                                    c.forceActiveFocus(Qt.TabFocusReason);   // focus first: the old chip stops being a Tab stop
+                                    form.setValue(fld.modelData.id, c.modelData.value);
+                                }
+                                // Type-ahead: letters typed within 0.8 s jump to the next option starting with them
+                                property string typed: ""
+                                Timer { id: typeReset; interval: 800; onTriggered: chips.typed = "" }
+                                function typeAhead(from, ch) {
+                                    const again = chips.typed === ch;          // same letter again: cycle
+                                    chips.typed = again ? ch : chips.typed + ch;
+                                    typeReset.restart();
+                                    const n = chipRep.count, q = chips.typed.toLowerCase();
+                                    for (let k = chips.typed.length === 1 ? 1 : 0; k <= n; k++) {   // a fresh letter starts after the current one
+                                        const c = chipRep.itemAt((from + k) % n);
+                                        if (c && String(c.modelData.label).toLowerCase().startsWith(q)) { chips.focusChip((from + k) % n); return true; }
+                                    }
+                                    return false;
+                                }
                                 Repeater {
+                                    id: chipRep
                                     model: fld.type === "choice"
                                         ? form.optsOf(fld.modelData).filter(o => !filt.visible || !form.filter || (o.label + " " + o.value).toLowerCase().indexOf(form.filter.toLowerCase()) >= 0).slice(0, 60)
                                         : []
                                     delegate: Rectangle {
                                         id: chip
                                         required property var modelData
+                                        required property int index
                                         readonly property bool on: form.values[fld.modelData.id] === modelData.value
+                                        // Only one chip per group is a Tab stop (the chosen one, else the first)
+                                        activeFocusOnTab: chip.on || (chip.index === 0 && !chips.anyOn)
+                                        Keys.onPressed: ev => {
+                                            const k = ev.key;
+                                            if (Theme.isActivate(ev) && ev.key === Qt.Key_Space) form.pick(fld.modelData.id, chip.modelData.value);
+                                            else if (Theme.isActivate(ev)) { form.setValue(fld.modelData.id, chip.modelData.value); form.finish(true); }
+                                            else if (k === Qt.Key_Right || k === Qt.Key_Down) chips.focusChip(chip.index + 1);
+                                            else if (k === Qt.Key_Left || k === Qt.Key_Up) {
+                                                if (chip.index === 0 && filt.visible && k === Qt.Key_Up) filt.input.forceActiveFocus(Qt.BacktabFocusReason);
+                                                else chips.focusChip(chip.index - 1);
+                                            }
+                                            else if (k === Qt.Key_Home) chips.focusChip(0);
+                                            else if (k === Qt.Key_End) chips.focusChip(chipRep.count - 1);
+                                            else if (ev.text && /^\S$/.test(ev.text) && !(ev.modifiers & (Qt.ControlModifier | Qt.AltModifier))) {
+                                                if (!chips.typeAhead(chip.index, ev.text)) return;
+                                            }
+                                            else return;
+                                            ev.accepted = true;
+                                        }
+                                        Accessible.role: Accessible.RadioButton
+                                        Accessible.name: chip.modelData.label
+                                        Accessible.description: chip.modelData.hint || ""
+                                        Accessible.checkable: true
+                                        Accessible.checked: chip.on
+                                        Accessible.focusable: true
+                                        Accessible.onPressAction: form.pick(fld.modelData.id, chip.modelData.value)
+                                        FocusRing {}
                                         implicitWidth: Math.min(fieldCol.width, chipCol.implicitWidth + 24)
                                         implicitHeight: chipCol.implicitHeight + 12
                                         radius: Theme.radiusSm + 4
@@ -238,7 +346,7 @@ PanelWindow {
                                             Text { text: chip.modelData.label; color: chip.on ? Theme.c.fg : Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: chip.on ? Font.DemiBold : Font.Normal }
                                             Text { visible: !!chip.modelData.hint; text: chip.modelData.hint || ""; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs }
                                         }
-                                        MouseArea { id: cMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: form.setValue(fld.modelData.id, chip.modelData.value) }
+                                        MouseArea { id: cMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: form.pick(fld.modelData.id, chip.modelData.value) }
                                     }
                                 }
                             }

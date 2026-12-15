@@ -270,7 +270,7 @@
     {
       "id": "voice-dictation",
       "name": "Live dictation into apps (Alt+Space)",
-      "description": "Types what you say into the focused text field one phrase at a time (each phrase is typed when you pause), skips password fields, and handles spoken edits such as \"scratch that\" within the current phrase. Runs as a background service that keeps the speech model loaded, with an on-screen recording pill (level meter, timer, latest words, Done/Cancel).",
+      "description": "Classic mode (obuntu-dictate backend builtin): Types what you say into the focused text field one phrase at a time (each phrase is typed when you pause), skips password fields, and handles spoken edits such as \"scratch that\" within the current phrase. Runs as a background service that keeps the speech model loaded, with an on-screen recording pill (level meter, timer, latest words, Done/Cancel).",
       "area": "Voice",
       "status": "experimental"
     },
@@ -658,7 +658,7 @@
     {
       "id": "openwhispr-dictation",
       "name": "OpenWhispr dictation",
-      "description": "Alt+Space toggles dictation in the OpenWhispr app (installed from its GitHub release and kept updated), started hidden at login; the built-in Whisper backend stays as a fallback.",
+      "description": "Optional backend (obuntu-dictate backend openwhispr): Alt+Space toggles dictation in the OpenWhispr app (installed from its GitHub release and kept updated). Obuntu Voice is the default once its models are set up.",
       "area": "Voice",
       "status": "experimental"
     },
@@ -863,6 +863,97 @@
       "name": "GPU placement for voice models",
       "description": "Runs the cleanup and assistant models on the dedicated GPU through Vulkan, keeps them off the integrated GPU, budgets GPU memory so they load together, and falls back to the processor on battery.",
       "area": "Voice",
+      "status": "experimental"
+    },
+    {
+      "id": "network-settings",
+      "name": "Network Settings app (no terminal)",
+      "description": "One form-based app for network status (IP, gateway, DNS, signal, speed, MAC for Wi-Fi, Ethernet, USB tethering and mobile broadband), saved Wi-Fi networks (forget, auto-connect, priority, metered, show password with QR code), hidden and WPA2/WPA3-Enterprise (PEAP/TTLS) networks, plus links to VPN, Tailscale and Connect to a computer. Replaces nmtui.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
+      "id": "network-ip-dns",
+      "name": "Per-network IP, DNS and privacy settings",
+      "description": "Automatic or manual IPv4, DNS presets (Cloudflare, Quad9, Google or custom) with optional DNS-over-TLS through systemd-resolved, IPv6 on/off, MTU, private MAC address (stable/random/real) and metered, per Wi-Fi or wired network. Also from the CLI: obuntu-network dns|ip|set.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
+      "id": "network-hotspot",
+      "name": "Wi-Fi hotspot",
+      "description": "Share this PC's internet over Wi-Fi with a name and password (WPA2), shown as a QR code. Warns when the PC is itself online over the same Wi-Fi card.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
+      "id": "network-proxy",
+      "name": "System proxy",
+      "description": "None, manual (HTTP/HTTPS/SOCKS) or automatic (PAC URL), written to GNOME proxy settings and to an environment.d file for terminal tools.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
+      "id": "network-diagnose",
+      "name": "Fix my connection",
+      "description": "Checks radios, link, DHCP, router, DNS, internet, captive portal, proxy and VPN, explains the result in plain English and offers one-click fixes (reconnect, clear DNS cache, Cloudflare DNS, open the sign-in page, restart NetworkManager).",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
+      "id": "obuntu-voice",
+      "name": "Obuntu Voice: one key to dictate or command",
+      "description": "Alt+Space, speak, Alt+Space (or hold Alt+Space while talking). Obuntu works out what you meant: words for the focused text box are cleaned up (filler words, grammar, self-corrections) and typed, while requests such as \"open Firefox\", \"turn on dark mode\" or \"what's using my CPU?\" are carried out or answered in the voice pill. Say \"type …\" to force typing or \"Obuntu, …\" to force a command; Alt+Shift+Space or the pill's button flips the last choice. Local speech models; GPU when plugged in.",
+      "area": "Voice",
+      "status": "experimental"
+    },
+    {
+      "id": "voice-hands-free",
+      "name": "Hands-free \"Hey Obuntu\"",
+      "description": "Optional always-on listening for \"Hey Obuntu …\", processed only on this computer: a voice detector wakes a small CPU speech model only when someone speaks, so idle use is about 0.2% of one core and the GPU can sleep. A red \"Hey Obuntu\" chip in the top bar shows the microphone is open (click to turn it off). Pauses on battery saver, when the screen is locked, when the mic is muted and during Alt+Space.",
+      "area": "Voice",
+      "status": "experimental"
+    },
+    {
+      "id": "voice-history-dictionary",
+      "name": "Voice history, dictionary and settings",
+      "description": "Searchable history of what you dictated or asked (copy, delete, re-run cleanup with another style, kept 30 days by default), a custom dictionary for names and jargon, language, microphone choice with a level test, cleanup styles (clean, casual, formal, email, notes, developer, light, raw), type-or-paste insertion and audio/video file transcription. All local; used by the AI Hub's Voice page through obuntu-voice --json.",
+      "area": "Voice",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-model-search",
+      "name": "AI Hub model search",
+      "description": "Search every model Obuntu knows (curated Ollama library with sizes and hardware fit, downloaded Ollama models, Claude/Codex/Gemini/Antigravity CLI models, API-key models, voice models) by name, provider, tag (vision, coding, fast, local) or size (\"under 5 GB\"), with status and one click to use, sign in, download or install. Also inside each job in Who does what, and `obuntu-ai models --search TEXT --role R --json`.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-antigravity-provider",
+      "name": "Google Antigravity provider",
+      "description": "Antigravity CLI (agy) as a subscription provider: one-click install and browser sign-in, real signed-in check (agy login --status), models from `agy models`, headless answers in plan mode (no file edits). Opens the Antigravity desktop app from the Hub when it is installed.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-hub-voice",
+      "name": "AI Hub Voice tab",
+      "description": "The OpenWhispr app's controls in the AI Hub: speech engine (Obuntu Voice or OpenWhispr) and models, shortcut and mode (toggle / hold to talk), microphone picker with level test, language, cleanup on/off and style, command mode, hands-free wake word, custom dictionary, searchable history (copy, clean up again, delete) and retention. Also detects OpenWhispr (installed, running, setup finished, downloaded models). `obuntu-ai voice --json`.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "keyboard-access",
+      "name": "Keyboard & screen-reader access",
+      "description": "Tab/Shift+Tab, arrow keys, Enter/Space and Escape across the launcher, forms, top bar, dock, desktop menu, bar settings, notifications and the AI overlay, with a visible focus ring, screen-reader names and roles, and muted text raised to 4.5:1 contrast on every theme. Ctrl+Alt+Tab moves keyboard focus to the top bar, then the dock; Super+F10 opens the desktop menu. The dock's Browser/Terminal/Files follow your default apps.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "autohide-toggles",
+      "name": "Auto-hide dock and top bar",
+      "description": "Both hide until the mouse touches their screen edge. Turn on from the desktop right-click menu, Super+Space → Toggle, the Appearance / Top bar panels, or obuntu-dock set autohide toggle / obuntu-bar set autohide toggle.",
+      "area": "Desktop",
       "status": "experimental"
     }
   ]

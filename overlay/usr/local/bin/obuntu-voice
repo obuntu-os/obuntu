@@ -1,0 +1,560 @@
+#!/usr/bin/env python3
+"""Obuntu Voice: one key for dictation, cleanup and computer control.
+
+Press Alt+Space, speak, press Alt+Space again. Obuntu Voice works out what you
+meant: words for the focused text box are cleaned up and typed; requests to the
+computer ("open Firefox", "turn on dark mode", "what's using my CPU?") are done
+or answered in the voice pill. Say "type ..." to force typing, "Obuntu, ..." to
+force a command. Alt+Shift+Space (or the pill's button) flips the last choice.
+
+Hands-free ("always on"): listens locally for "Hey Obuntu ..." using a small CPU
+speech model gated by a voice-activity detector. Audio never leaves the computer.
+
+Usage:
+  obuntu-voice toggle | start | stop | cancel | flip
+  obuntu-voice status [--json]
+  obuntu-voice always-on on|off|toggle|status
+  obuntu-voice route "<text>" [--dry-run] [--text-box|--no-text-box] [--app CLASS] [--json]
+  obuntu-voice test-file <wav> [--text-box|--no-text-box] [--app CLASS] [--json]
+  obuntu-voice listen-test <wav> [--realtime] [--json]     hands-free pipeline on a file (dry run)
+  obuntu-voice autostart                                    login: start hands-free if it's on
+  obuntu-voice self-test [-v]
+
+AI Hub endpoints (all take --json):
+  obuntu-voice settings | set KEY VALUE
+  obuntu-voice history [list|get|delete|clear|copy|recleanup] [ID...] [--search Q] [--preset P] [--save]
+  obuntu-voice dictionary [list|add|remove] [WORD...]
+  obuntu-voice mics | mic-test [--seconds 3]
+  obuntu-voice transcribe <audio/video file> [--cleanup]   file to text (kept in history)
+  obuntu-voice key-down | key-up            Alt+Space press/release (tap = toggle, hold = push-to-talk)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import time
+
+for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if _lib.is_dir() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+
+LIB = pathlib.Path(sys.path[0])
+VENV_PY = pathlib.Path.home() / ".local/share/obuntu/dictate-venv/bin/python3"
+LISTEN_UNIT = "obuntu-voice-listen.service"
+
+
+def need_whisper() -> None:
+    """Re-run under the voice venv's Python when this one lacks faster-whisper."""
+    import importlib.util
+    if not (importlib.util.find_spec("faster_whisper") or importlib.util.find_spec("sherpa_onnx")):
+        # (the venv's python3 is a symlink to the system one, so compare prefixes, not paths)
+        if VENV_PY.exists() and os.path.realpath(sys.prefix) != os.path.realpath(VENV_PY.parent.parent) \
+                and not os.environ.get("OBUNTU_VOICE_REEXEC"):
+            os.environ["OBUNTU_VOICE_REEXEC"] = "1"
+            os.execv(str(VENV_PY), [str(VENV_PY), __file__, *sys.argv[1:]])
+        sys.exit("Speech recognition isn't installed: open the Voice panel (Alt+Space) to set it up.")
+
+
+def whisper_installed() -> bool:
+    py = str(VENV_PY) if VENV_PY.exists() else sys.executable
+    if shutil.which("whisper-cli"):
+        return True
+    return subprocess.run([py, "-c", "import importlib.util as u, sys; sys.exit(0 if u.find_spec('faster_whisper') or u.find_spec('sherpa_onnx') else 1)"], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0
+
+
+def open_voice_panel() -> None:
+    subprocess.Popen(["qs", "-p", "/usr/share/obuntu/quickshell/shell.qml", "ipc", "call", "panel", "open", "voice"],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def say(title: str, body: str) -> None:
+    print(f"{title}. {body}")
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("notify-send"):
+        subprocess.run(["notify-send", "-a", "Obuntu Voice", title, body], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def ctx_from(args) -> dict:
+    import voice_engine as ve
+    import voice_router as vr
+    if getattr(args, "live_context", False):
+        return ve.focus_context()
+    app = args.app or ("org.gnome.texteditor" if args.text_box else "")
+    return {"editable": bool(args.text_box), "app": app, "app_kind": vr.app_kind(app)}
+
+
+def show(res: dict, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(res, indent=2))
+        return
+    r = res["route"]
+    print(f"heard:   {res.get('heard', r['text'])}")
+    print(f"route:   {r['kind']}  ({r['reason']}; score {r['score']:+.2f}{', forced' if r['forced'] else ''})")
+    if "cleaned" in res:
+        print(f"cleaned: {res['cleaned']}  [{res['cleanup']}]")
+    print(f"would:   {res['plan']}")
+    if res.get("result"):
+        print(f"result:  {res['result'].get('say')}")
+
+
+def cmd_route(args) -> int:
+    import voice_engine as ve
+    import voice_router as vr
+    if not args.dry_run:
+        reply = ve.daemon_up_and_send("handle " + json.dumps({"text": args.text}))
+        print(reply or "Obuntu Voice service isn't running")
+        return 0 if reply else 1
+    ctx = ctx_from(args)
+    classify = ve.make_classifier() if args.model else None
+    r = vr.route(args.text, ctx, classify=classify)
+    res = {"route": r, "context": ctx, "plan": ve.describe(r)}
+    if r["kind"] == "text":
+        import dictate_live as dl
+        if args.model:
+            cl = ve.Cleaner()
+            try:
+                if cl.llm.available and cl.llm.spec.endswith(".gguf"):
+                    cl.llm._gguf_server(90)
+                res["cleaned"], res["cleanup"] = cl.clean(dl.apply_voice_edits(r["payload"]))
+            finally:
+                cl.llm.close()
+        else:
+            res["cleaned"], res["cleanup"] = ve.rule_cleanup(dl.apply_voice_edits(r["payload"])), "rules"
+    elif r["kind"] == "command":
+        res["result"] = ve.execute(r, dry_run=True)
+    show(res, args.json)
+    return 0
+
+
+def cmd_test_file(args) -> int:
+    need_whisper()
+    import time
+    import voice_engine as ve
+    import voice_router as vr
+    import dictate_live as dl
+    from whisper_io import load_wav
+    t0 = time.monotonic()
+    model = ve.load_speech()
+    name, dev = model.spec, model.device
+    t1 = time.monotonic()
+    import voice_store as vs
+    heard = model.transcribe(load_wav(args.wav), vs.vocab_prompt())
+    t2 = time.monotonic()
+    ctx = ctx_from(args)
+    r = vr.route(heard, ctx, classify=ve.make_classifier())
+    res = {"heard": heard, "route": r, "context": ctx, "plan": ve.describe(r), "model": name,
+           "device": dev, "runtime": model.kind,
+           "timing": {"load_s": round(t1 - t0, 2), "transcribe_s": round(t2 - t1, 2)}}
+    if r["kind"] == "text":
+        cl = ve.Cleaner()
+        try:
+            if cl.llm.available and cl.llm.spec.endswith(".gguf"):
+                t3 = time.monotonic()
+                cl.llm._gguf_server(90)       # the service starts this while you talk; here, wait for it
+                res["timing"]["cleanup_model_start_s"] = round(time.monotonic() - t3, 2)
+            t4 = time.monotonic()
+            res["cleaned"], res["cleanup"] = cl.clean(dl.apply_voice_edits(r["payload"]))
+            res["timing"]["cleanup_s"] = round(time.monotonic() - t4, 2)
+        except Exception as e:  # noqa: BLE001
+            res["cleaned"], res["cleanup"] = ve.rule_cleanup(dl.apply_voice_edits(r["payload"])), f"rules ({e})"
+        finally:
+            cl.llm.close()
+    elif r["kind"] == "command":
+        res["result"] = ve.execute(r, dry_run=True)
+    show(res, args.json)
+    if not args.json and "cleanup_s" in res["timing"]:
+        print(f"cleanup: {res['timing']}")
+    if not args.json:
+        print(f"model:   {name} on {res['device']} (load {res['timing']['load_s']}s, transcribe {res['timing']['transcribe_s']}s)")
+    return 0
+
+
+def service(action: str) -> bool:
+    if not shutil.which("systemctl"):
+        return False
+    return subprocess.run(["systemctl", "--user", action, LISTEN_UNIT], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0
+
+
+def listen_state() -> dict:
+    import voice_listen as vl
+    try:
+        return json.loads(vl.STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def cmd_always_on(args) -> int:
+    import voice_engine as ve
+    if args.state == "toggle":
+        args.state = "off" if ve.always_on_enabled() else "on"
+    if args.state == "on":
+        ve.save_setting("always_on", True)
+        if not whisper_installed():
+            print("Saved. Hands-free listening starts once speech recognition is installed (Voice panel).")
+            return 0
+        if not service("restart"):
+            subprocess.Popen([sys.executable, str(LIB / "voice_listen.py")], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        say("Hands-free listening is on", "Say \"Hey Obuntu\" and your request. Everything stays on this computer. "
+            "Click 󰍬 in the top bar to turn it off.")
+    elif args.state == "off":
+        ve.save_setting("always_on", False)
+        service("stop")
+        subprocess.run(["pkill", "-u", str(os.getuid()), "-f", "voice_listen.py"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        import voice_listen as vl
+        vl.write_state(on=False, listening=False, paused="off")
+        say("Hands-free listening is off", "The microphone is closed. Alt+Space still works.")
+    else:
+        st = listen_state()
+        on = ve.always_on_enabled()
+        configured = ve.load_config().get("always_on")
+        print(f"{'on' if on else 'off'}{' (default: models set up)' if configured is None and on else ''}"
+              f"{' (default: off until voice models are set up)' if configured is None and not on else ''}")
+        if on:
+            print("listening" if st.get("listening") else f"paused: {st.get('paused') or 'not running'}")
+    return 0
+
+
+def cmd_status(args) -> int:
+    import voice_engine as ve
+    raw = ve.daemon_send("status")
+    try:
+        daemon = json.loads(raw) if raw else {"running": False}
+        daemon.setdefault("running", True)
+    except ValueError:
+        daemon = {"running": True, "raw": raw}
+    models = {role: {"model": ve.model_for(role), "accel": ve.accel_for(role)} for role in ve.ROLES}
+    backend = subprocess.run(["obuntu-dictate", "backend"], capture_output=True, text=True).stdout.strip() \
+        if shutil.which("obuntu-dictate") else ""
+    st = {"service": daemon, "always_on": ve.always_on_enabled(), "always_on_configured": ve.load_config().get("always_on"),
+          "listener": listen_state(), "models": models, "models_set_up": ve.models_set_up(),
+          "speech_installed": whisper_installed(), "alt_space_backend": backend, "on_ac_power": ve.on_ac_power()}
+    if args.json:
+        print(json.dumps(st, indent=2))
+        return 0
+    print(f"Alt+Space:        {backend or 'obuntu-voice'}")
+    print(f"Service:          {'running' if daemon.get('running') else 'stopped (starts on Alt+Space)'}"
+          f"{', listening' if daemon.get('listening') else ''}")
+    for role, m in models.items():
+        print(f"{role.capitalize() + ' model:':18}{m['model'] or ('none (AI Hub fast route)' if role == 'assistant' else 'none')}  [{m['accel']}]")
+    ls = st["listener"]
+    print(f"Hands-free:       {'on' if st['always_on'] else 'off'}"
+          + (f", {'listening' if ls.get('listening') else 'paused: ' + str(ls.get('paused') or 'not running')}" if st["always_on"] else ""))
+    return 0
+
+
+def cmd_self_test(args) -> int:
+    import voice_tests as vt
+    rep = vt.run_router_table(verbose=args.verbose)
+    print(f"router: {rep['correct']}/{rep['total']} ({rep['accuracy'] * 100:.1f}%) without a model")
+    for f in rep["failures"]:
+        print(f"  MISS {f['utterance']!r} [{f['context']}] want {f['want']} got {f['got']} ({f['reason']})")
+    ho = vt.run_heldout()
+    print(f"router held-out: {ho['correct']}/{ho['total']} ({ho['accuracy'] * 100:.1f}%)")
+    for f in ho["failures"]:
+        print(f"  MISS {f['utterance']!r} [{f['context']}] want {f['want']} got {f['got']} ({f['reason']})")
+    probs = vt.run_vad_tests() + vt.run_power_tests() + vt.run_store_tests()
+    for p in probs:
+        print("  FAIL", p)
+    print("vad/wake/battery/store:", "ok" if not probs else f"{len(probs)} problem(s)")
+    import voice_engine as ve
+    assert ve.rule_cleanup("um so I I think we should uh ship it") == "So I think we should ship it", ve.rule_cleanup("um so I I think we should uh ship it")
+    assert not ve.accept_cleanup("what is the capital of france", "The capital of France is Paris, a city known for")
+    assert ve.accept_cleanup("um send it by friday", "Send it by Friday.")
+    print("cleanup rules: ok")
+    return 0 if not probs and rep["accuracy"] >= 0.9 else 1
+
+
+# ---------------------------------------------------------------- AI Hub endpoints
+def out(obj, as_json: bool, text: str = "") -> int:
+    print(json.dumps(obj, indent=2, ensure_ascii=False) if as_json else (text or json.dumps(obj, ensure_ascii=False)))
+    return 0
+
+
+def cmd_history(args) -> int:
+    import voice_store as vs
+    a = args.action
+    if a == "list":
+        items = vs.history(args.search or "", args.limit, args.kind or "")
+        if args.json:
+            return out({"enabled": vs.history_enabled(), "days": vs.get("history_days"), "items": items}, True)
+        for e in items:
+            print(f"{e['id']}  {time.strftime('%d %b %H:%M', time.localtime(e.get('ts', 0)))}  {e.get('kind', ''):7}  {e.get('text', '')[:90]}")
+        return 0
+    if a == "get":
+        e = vs.history_get(args.ids[0]) if args.ids else None
+        return out(e or {"error": "not found"}, True) if e or args.json else 1
+    if a == "delete":
+        return out({"deleted": vs.history_delete(args.ids)}, args.json, "deleted")
+    if a == "clear":
+        return out({"deleted": vs.history_clear()}, args.json, "history cleared")
+    if a == "copy":
+        e = vs.history_get(args.ids[0]) if args.ids else None
+        if not e:
+            return out({"ok": False, "error": "not found"}, args.json, "not found") or 1
+        subprocess.run(["wl-copy"], input=e.get("text", ""), text=True)
+        return out({"ok": True}, args.json, "copied")
+    if a == "recleanup":
+        import voice_engine as ve
+        import dictate_live as dl
+        e = vs.history_get(args.ids[0]) if args.ids else None
+        if not e:
+            return out({"ok": False, "error": "not found"}, args.json, "not found") or 1
+        cl = ve.Cleaner()
+        try:
+            if cl.llm.available and cl.llm.spec.endswith(".gguf"):
+                cl.llm._gguf_server(90)
+            text, how = cl.clean(dl.apply_voice_edits(e.get("raw") or e.get("text", "")), budget=20, preset=args.preset)
+        finally:
+            cl.llm.close()
+        if args.save:
+            vs.history_update(e["id"], text=text, cleanup=how, preset=args.preset or ve.setting("cleanup_preset"))
+        return out({"ok": True, "id": e["id"], "text": text, "cleanup": how}, args.json, text)
+    return 2
+
+
+def cmd_dictionary(args) -> int:
+    import voice_store as vs
+    if args.action == "add":
+        words = vs.dictionary_add(args.words)
+    elif args.action == "remove":
+        words = vs.dictionary_remove(args.words)
+    else:
+        words = vs.dictionary()
+    return out({"words": words}, args.json, "\n".join(words))
+
+
+def cmd_settings(args) -> int:
+    import voice_store as vs
+    view = vs.settings_view()
+    if args.json:
+        return out(view, True)
+    for k, v in view.items():
+        print(f"{k:18} {json.dumps(v['value'])}   # {v['description']}")
+    return 0
+
+
+def cmd_set(args) -> int:
+    import voice_store as vs
+    try:
+        value = vs.parse_value(args.key, args.value)
+    except (KeyError, ValueError) as e:
+        print(json.dumps({"ok": False, "error": str(e).strip("'\"")}) if args.json else f"obuntu-voice: {e}", file=sys.stdout if args.json else sys.stderr)
+        return 2
+    vs.update(**{args.key: value})
+    if args.key in ("always_on",):
+        cmd_always_on(argparse.Namespace(state="on" if value else "off")) if value is not None else None
+    elif args.key in ("mic", "on_battery", "wake_model") and listen_state().get("on"):
+        service("reload")
+    return out({"ok": True, "key": args.key, "value": value}, args.json, f"{args.key} = {json.dumps(value)}")
+
+
+def cmd_mics(args) -> int:
+    import voice_store as vs
+    m = vs.mics()
+    return out({"selected": vs.get("mic") or "default", "mics": m}, args.json,
+               "\n".join(f"{'*' if x['selected'] else ' '} {x['id']}  ({x['name']})" for x in m))
+
+
+def cmd_mic_test(args) -> int:
+    import voice_store as vs
+    r = vs.mic_test(args.seconds, args.wav)
+    return out(r, args.json, f"{r['verdict']} (max level {r['max_level']:.2f}, peak {r['peak']})")
+
+
+def cmd_transcribe(args) -> int:
+    """Audio/video file -> text (OpenWhispr's audio import). Local only; never types."""
+    need_whisper()
+    import tempfile
+    import voice_engine as ve
+    import voice_store as vs
+    from whisper_io import load_wav
+    src = pathlib.Path(args.file)
+    if not src.is_file():
+        return out({"ok": False, "error": "file not found"}, args.json, "file not found") or 1
+    with tempfile.TemporaryDirectory() as d:
+        wav = pathlib.Path(d) / "a.wav"
+        r = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(src), "-ac", "1", "-ar", "16000",
+                            "-sample_fmt", "s16", str(wav)], capture_output=True, text=True)
+        if r.returncode != 0:
+            return out({"ok": False, "error": r.stderr.strip()[-300:]}, args.json, r.stderr) or 1
+        audio = load_wav(str(wav))
+    model = ve.load_speech()
+    step = 16000 * (600 if model.kind == "faster-whisper" else 30)    # sherpa: 30 s pieces
+    parts = [model.transcribe(audio[i:i + step], vs.vocab_prompt()) for i in range(0, len(audio), step)]
+    text = " ".join(p for p in parts if p).strip()
+    how = "none"
+    if args.cleanup and text:
+        cl = ve.Cleaner()
+        try:
+            if cl.llm.available and cl.llm.spec.endswith(".gguf"):
+                cl.llm._gguf_server(90)
+            text, how = cl.clean(text, budget=120)
+        finally:
+            cl.llm.close()
+    hid = vs.history_add({"kind": "file", "raw": text, "text": text, "cleanup": how, "file": src.name}) if text else None
+    return out({"ok": bool(text), "text": text, "seconds": round(len(audio) / 16000, 1), "model": model.spec,
+                "device": model.device, "cleanup": how, "id": hid}, args.json, text)
+
+
+KEY_STATE = None
+
+
+def cmd_key(args, down: bool) -> int:
+    """Alt+Space press / release (Hyprland bind + bindr). hotkey_mode: toggle | hold | auto
+    (auto = tap to start and tap to stop, or hold while talking and let go)."""
+    import time as _t
+    import voice_engine as ve
+    import voice_store as vs
+    state = ve.RUNTIME / "voice-key.json"
+    mode = vs.get("hotkey_mode") or "auto"
+    if down:
+        if not whisper_installed():
+            open_voice_panel()
+            return 0
+        st = {}
+        raw = ve.daemon_send("status")
+        try:
+            listening = bool(json.loads(raw).get("listening")) if raw else False
+        except ValueError:
+            listening = False
+        if listening and mode != "hold":
+            ve.daemon_send("stop")
+        elif not listening:
+            reply = ve.daemon_up_and_send("vstart" if mode == "hold" else "vtoggle")
+            st = {"down": _t.time(), "started": reply == "listening"}
+        ve.RUNTIME.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps(st))
+        return 0
+    try:
+        st = json.loads(state.read_text())
+    except (OSError, ValueError):
+        st = {}
+    held = _t.time() - st.get("down", _t.time())
+    if st.get("started") and (mode == "hold" or (mode == "auto" and held >= 0.5)):
+        ve.daemon_send("stop")
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(prog="obuntu-voice", description="Obuntu Voice: one key for dictation and computer control")
+    sub = p.add_subparsers(dest="cmd")
+    for c in ("toggle", "start", "stop", "cancel", "flip", "autostart", "key-down", "key-up"):
+        sub.add_parser(c)
+    s = sub.add_parser("history")
+    s.add_argument("action", nargs="?", default="list", choices=("list", "get", "delete", "clear", "copy", "recleanup"))
+    s.add_argument("ids", nargs="*")
+    s.add_argument("--search", default="")
+    s.add_argument("--kind", default="", choices=("", "text", "command"))
+    s.add_argument("--limit", type=int, default=200)
+    s.add_argument("--preset", default=None)
+    s.add_argument("--save", action="store_true", help="recleanup: keep the new text in history")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("transcribe")
+    s.add_argument("file")
+    s.add_argument("--cleanup", action="store_true")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("dictionary")
+    s.add_argument("action", nargs="?", default="list", choices=("list", "add", "remove"))
+    s.add_argument("words", nargs="*")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("settings")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("set")
+    s.add_argument("key")
+    s.add_argument("value")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("mics")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("mic-test")
+    s.add_argument("--seconds", type=float, default=3.0)
+    s.add_argument("--wav", default=None, help="use a file instead of the microphone (tests)")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("status")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("always-on")
+    s.add_argument("state", nargs="?", default="status", choices=("on", "off", "toggle", "status"))
+    for name in ("route", "test-file"):
+        s = sub.add_parser(name)
+        s.add_argument("text" if name == "route" else "wav")
+        s.add_argument("--dry-run", action="store_true")
+        g = s.add_mutually_exclusive_group()
+        g.add_argument("--text-box", dest="text_box", action="store_true", default=False)
+        g.add_argument("--no-text-box", dest="text_box", action="store_false")
+        g.add_argument("--live-context", action="store_true", help="use what is focused right now")
+        s.add_argument("--app", default="")
+        s.add_argument("--model", action="store_true", help="route: also ask the model when unsure, and clean up with it")
+        s.add_argument("--json", action="store_true")
+    s = sub.add_parser("listen-test")
+    s.add_argument("wav")
+    s.add_argument("--realtime", action="store_true")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("self-test")
+    s.add_argument("-v", "--verbose", action="store_true")
+    args = p.parse_args()
+    cmd = args.cmd or "toggle"
+
+    if cmd in ("toggle", "start"):
+        import voice_engine as ve
+        if not whisper_installed():
+            open_voice_panel()
+            return 0
+        reply = ve.daemon_up_and_send("vtoggle" if cmd == "toggle" else "vstart")
+        if reply is None:
+            subprocess.run(["notify-send", "-a", "Obuntu Voice", "Voice isn't available",
+                            "The voice service didn't start. Open the Voice panel to check the setup."])
+            return 1
+        return 0
+    if cmd in ("stop", "cancel", "flip"):
+        import voice_engine as ve
+        print(ve.daemon_send(cmd) or "not running")
+        return 0
+    if cmd == "autostart":
+        import voice_engine as ve
+        if ve.always_on_enabled() and whisper_installed():
+            if not service("start"):
+                subprocess.Popen([sys.executable, str(LIB / "voice_listen.py")], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+        return 0
+    if cmd == "status":
+        return cmd_status(args)
+    if cmd in ("key-down", "key-up"):
+        return cmd_key(args, cmd == "key-down")
+    if cmd == "history":
+        return cmd_history(args)
+    if cmd == "transcribe":
+        return cmd_transcribe(args)
+    if cmd == "dictionary":
+        return cmd_dictionary(args)
+    if cmd == "settings":
+        return cmd_settings(args)
+    if cmd == "set":
+        return cmd_set(args)
+    if cmd == "mics":
+        return cmd_mics(args)
+    if cmd == "mic-test":
+        return cmd_mic_test(args)
+    if cmd == "always-on":
+        return cmd_always_on(args)
+    if cmd == "route":
+        return cmd_route(args)
+    if cmd == "test-file":
+        return cmd_test_file(args)
+    if cmd == "listen-test":
+        need_whisper()
+        import voice_listen as vl
+        return vl.run(args.wav, args.realtime, True, args.json)
+    if cmd == "self-test":
+        return cmd_self_test(args)
+    p.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

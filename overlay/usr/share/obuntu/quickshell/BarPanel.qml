@@ -48,11 +48,43 @@ Scope {
         signal picked(string v)
         Layout.fillWidth: true
         spacing: 6
+        property string label: ""
+        Accessible.role: Accessible.Grouping
+        Accessible.name: ch.label
+        // One radio group: Tab lands on the chosen option, Left/Right/Home/End pick
+        function pickAt(i) {
+            const n = chRep.count;
+            if (!n) return;
+            const c = chRep.itemAt(Math.max(0, Math.min(n - 1, i)));
+            c.forceActiveFocus();
+            ch.picked(c.modelData.value);
+        }
         Repeater {
+            id: chRep
             model: ch.options
             delegate: Rectangle {
+                id: opt
                 required property var modelData
+                required property int index
                 readonly property bool on: ch.value === modelData.value
+                activeFocusOnTab: on || (index === 0 && !ch.options.some(o => o.value === ch.value))
+                Keys.onPressed: ev => {
+                    const k = ev.key;
+                    if (Theme.isActivate(ev) && k === Qt.Key_Space) ch.picked(modelData.value);
+                    else if (k === Qt.Key_Right || k === Qt.Key_Down) ch.pickAt(index + 1);
+                    else if (k === Qt.Key_Left || k === Qt.Key_Up) ch.pickAt(index - 1);
+                    else if (k === Qt.Key_Home) ch.pickAt(0);
+                    else if (k === Qt.Key_End) ch.pickAt(chRep.count - 1);
+                    else return;
+                    ev.accepted = true;
+                }
+                Accessible.role: Accessible.RadioButton
+                Accessible.name: modelData.label
+                Accessible.checkable: true
+                Accessible.checked: on
+                Accessible.focusable: true
+                Accessible.onPressAction: ch.picked(modelData.value)
+                FocusRing {}
                 Layout.fillWidth: true
                 implicitHeight: 28
                 radius: 8
@@ -84,7 +116,7 @@ Scope {
             Text { Layout.fillWidth: true; text: sr.text; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: 12 }
             Text { visible: sr.sub !== ""; Layout.fillWidth: true; text: sr.sub; wrapMode: Text.WordWrap; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: 10 }
         }
-        ObToggle { checked: sr.checked; onToggled: sr.toggled() }
+        ObToggle { checked: sr.checked; label: sr.text; description: sr.sub; onToggled: sr.toggled() }
     }
     component Label: Text {
         color: Theme.c.muted
@@ -117,9 +149,14 @@ Scope {
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
+        // Take the keyboard while open (a click outside closes it anyway), and
+        // start on the first control so Tab / Space / arrows work immediately
+        WlrLayershell.keyboardFocus: bp.open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        onVisibleChanged: if (visible) bpFocus.restart()
+        Timer { id: bpFocus; interval: 50; onTriggered: { const f = Theme.firstFocusable(bpCard); if (f) f.forceActiveFocus(); else bpCard.forceActiveFocus(); } }
 
         Rectangle {
+            id: bpCard
             anchors.fill: parent
             radius: 10
             color: Theme.c.bg
@@ -127,6 +164,8 @@ Scope {
             border.width: 1
             focus: true
             Keys.onEscapePressed: bp.open = false
+            Accessible.role: Accessible.Dialog
+            Accessible.name: "Top bar settings"
 
             ColumnLayout {
                 id: body
@@ -148,12 +187,14 @@ Scope {
 
                 Label { text: "Clock" }
                 Choice {
+                    label: "Clock"
                     options: [{ value: "24h", label: "24-hour" }, { value: "12h", label: "12-hour" }]
                     value: bp.cfg.clock || "24h"
                     onPicked: v => bp.setKey("clock", v)
                 }
                 Label { text: "Date" }
                 Choice {
+                    label: "Date"
                     options: [{ value: "long", label: "Mon 15 Dec" }, { value: "short", label: "Mon 15" }, { value: "off", label: "Hidden" }]
                     value: bp.cfg.date || "long"
                     onPicked: v => bp.setKey("date", v)

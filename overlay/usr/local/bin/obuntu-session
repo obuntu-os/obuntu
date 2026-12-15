@@ -73,4 +73,9 @@ for d in "$HOME/.local/bin" "$HOME/.local/share/npm/bin" "$HOME/.cargo/bin"; do
   case ":$PATH:" in *":$d:"*) ;; *) PATH="$d:$PATH" ;; esac
 done
 export PATH
+# Per-user environment snippets written by Obuntu tools (proxy, input method).
+for f in "${XDG_CONFIG_HOME:-$HOME/.config}"/environment.d/90-obuntu-*.conf; do
+  [[ -f "$f" ]] && { set -a; . "$f"; set +a; }
+done
+
 exec Hyprland "$@"

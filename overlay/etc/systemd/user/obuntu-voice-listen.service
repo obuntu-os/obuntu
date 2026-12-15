@@ -1,0 +1,21 @@
+[Unit]
+Description=Obuntu Voice hands-free listening ("Hey Obuntu", local only)
+PartOf=graphical-session.target
+After=graphical-session.target pipewire.service wireplumber.service
+# Started by `obuntu-voice autostart` (Hyprland exec-once) or `obuntu-voice always-on on`;
+# it exits by itself (status 0, not restarted) when hands-free is turned off.
+
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'p="$HOME/.local/share/obuntu/dictate-venv/bin/python3"; [ -x "$p" ] || p=python3; exec "$p" /usr/local/lib/obuntu/voice_listen.py'
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+# Keep the idle listener light: one RMS per 100 ms, Whisper only after speech, 2 threads
+Environment=OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+Nice=10
+CPUWeight=20
+MemoryHigh=2G
+
+[Install]
+WantedBy=graphical-session.target

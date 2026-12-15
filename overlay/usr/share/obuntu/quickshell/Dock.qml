@@ -32,8 +32,86 @@ PanelWindow {
         Hyprland.toplevels.values.length;
         return Hyprland.toplevels.values.some(t => t.workspace && t.workspace.id === ws.id);
     }
-    readonly property bool shown: autohide === "off" || hovering || menu.visible
+    readonly property bool shown: autohide === "off" || hovering || menu.visible || kbActive
                                   || (autohide === "smart" && !busyDesk)
+
+    // ---- Keyboard access ----------------------------------------------
+    // `qs ipc call shell dock` (shell.qml) focuses the dock on the focused monitor:
+    // Left/Right/Home/End move, Enter/Space open or focus the app, Shift+F10 /
+    // Menu key / Up opens its menu (Up/Down/Enter/Escape inside), Escape leaves.
+    // The dock only holds the keyboard while in this mode, and lets go after
+    // 20 s without a key so a stray call can never trap typing.
+    property bool kbActive: false
+    WlrLayershell.keyboardFocus: kbActive ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    function kbFocus() {
+        if (!dock.visible) return;
+        dock.kbActive = true;
+        kbIdle.restart();
+        kbFocusTimer.restart();
+    }
+    function kbRelease() {
+        menu.visible = false;
+        dock.kbActive = false;
+    }
+    Timer { id: kbFocusTimer; interval: 40; onTriggered: menuBtn.forceActiveFocus(Qt.TabFocusReason) }
+    Timer { id: kbIdle; interval: 20000; onTriggered: dock.kbRelease() }
+    function tiles() {
+        const out = [];
+        for (let i = 0; i < row.children.length; i++) {
+            const k = row.children[i];
+            if (k && k._dockTile === true && k.visible) out.push(k);
+        }
+        return out;
+    }
+    function moveTile(from, step) {         // -1/+1 wraps, or "first"/"last"
+        const t = dock.tiles();
+        if (!t.length) return;
+        let i = t.indexOf(from);
+        if (step === "first") i = 0;
+        else if (step === "last") i = t.length - 1;
+        else i = (i + step + t.length) % t.length;
+        t[i].forceActiveFocus(Qt.TabFocusReason);
+    }
+    // Shared key handling for every dock tile. `app` is null for the menu button.
+    function tileKey(ev, tile, app, activate) {
+        kbIdle.restart();
+        const k = ev.key;
+        if (menu.visible) {
+            const items = dock.menuItems();
+            if (k === Qt.Key_Down || k === Qt.Key_Tab) dock.menuSel((menu.kbIndex + 1) % Math.max(1, items.length));
+            else if (k === Qt.Key_Up || k === Qt.Key_Backtab) dock.menuSel((menu.kbIndex - 1 + items.length) % Math.max(1, items.length));
+            else if (k === Qt.Key_Home) dock.menuSel(0);
+            else if (k === Qt.Key_End) dock.menuSel(items.length - 1);
+            else if (Theme.isActivate(ev)) { const it = items[menu.kbIndex]; if (it) { it.picked(); if (!menu.visible) dock.kbRelease(); } }
+            else if (k === Qt.Key_Escape || k === Qt.Key_Left || k === Qt.Key_Right) menu.visible = false;
+            else return;
+            ev.accepted = true;
+            return;
+        }
+        if (Theme.isActivate(ev)) { activate(); dock.kbRelease(); }
+        else if (k === Qt.Key_Right) dock.moveTile(tile, 1);
+        else if (k === Qt.Key_Left) dock.moveTile(tile, -1);
+        else if (k === Qt.Key_Home) dock.moveTile(tile, "first");
+        else if (k === Qt.Key_End) dock.moveTile(tile, "last");
+        else if (app && (Theme.isMenuKey(ev) || k === Qt.Key_Up)) { dock.openMenu(app, tile.tileRect); menu.kbIndex = -1; menuSelTimer.restart(); }
+        else if (k === Qt.Key_Escape) dock.kbRelease();
+        else return;
+        ev.accepted = true;
+    }
+    function menuItems() {
+        const out = [];
+        for (let i = 0; i < menuCol.children.length; i++) {
+            const k = menuCol.children[i];
+            if (k && k._menuItem === true && k.visible) out.push(k);
+        }
+        return out;
+    }
+    function menuSel(i) {
+        const items = dock.menuItems();
+        menu.kbIndex = i;
+        for (let j = 0; j < items.length; j++) items[j].kbOn = (j === i);
+    }
+    Timer { id: menuSelTimer; interval: 30; onTriggered: dock.menuSel(0) }
 
     visible: !hiddenByUser
     anchors.bottom: true
@@ -97,6 +175,47 @@ PanelWindow {
         }
     }
 
+    // Default apps (obuntu-default-apps writes ~/.config/obuntu/defaults.json as
+    // {"browser": "firefox.desktop", ...}). Pins that run `obuntu-launch browser|
+    // terminal|files` take the chosen app's icon and window ids, so the dock shows
+    // (and the running dots match) whatever you picked; the command stays the same.
+    property var defaults: ({})
+    FileView {
+        path: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/obuntu/defaults.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: { try { const j = JSON.parse(text()); dock.defaults = (j && typeof j === "object") ? j : {}; } catch (e) { dock.defaults = {}; } }
+        onLoadFailed: dock.defaults = ({})
+    }
+    // The pin's default-app kind: from its command, or for the built-in pins (whose
+    // saved dock.json may still carry an older command) from their glyph
+    function defaultKind(pin) {
+        const m = /^\s*obuntu-launch\s+(browser|terminal|files)\s*$/.exec(pin.cmd || "");
+        if (m) return m[1];
+        return ["browser", "terminal", "files"].indexOf(pin.glyph) >= 0 ? pin.glyph : "";
+    }
+    function resolvePin(pin) {
+        const kind = dock.defaultKind(pin);
+        const desk = kind ? String(dock.defaults[kind] || "") : "";
+        if (!desk) return pin;
+        const e = DesktopEntries.byId(desk.replace(/^.*\//, "").replace(/\.desktop$/, ""));
+        if (!e) return pin;
+        const ids = [e.id, e.startupClass];
+        const exe = (e.command && e.command.length) ? String(e.command[0]).replace(/^.*\//, "") : "";
+        if (exe) ids.push(exe);
+        const appIds = [];
+        for (const i of ids) {
+            if (!i) continue;
+            for (const v of [i, i.toLowerCase()]) if (appIds.indexOf(v) < 0) appIds.push(v);
+        }
+        return Object.assign({}, pin, { glyph: "", icon: e.icon || "", entryId: e.id, appIds: appIds, cmd: "obuntu-launch " + kind });
+    }
+    readonly property var shownPins: {
+        DesktopEntries.applications.values.length;      // re-resolve once entries (re)load
+        dock.defaults;
+        return dock.pins.map(p => dock.resolvePin(p));
+    }
+
     function openWindow(appIds) {
         const all = ToplevelManager.toplevels.values;
         for (let i = 0; i < all.length; i++)
@@ -127,7 +246,7 @@ PanelWindow {
     // Running apps not covered by a pin, one entry per app
     readonly property var others: {
         const wins = ToplevelManager.toplevels.values;
-        const pinned = [].concat(...dock.pins.map(p => p.appIds || []));
+        const pinned = [].concat(...dock.shownPins.map(p => p.appIds || []));
         const byKey = {}, out = [];
         for (const w of wins) {
             if (!w.appId || pinned.indexOf(w.appId) >= 0) continue;
@@ -236,8 +355,17 @@ PanelWindow {
             // Obuntu mark launcher (left anchor, mirrors TopBar -> Go... Super+Space)
             Item {
                 id: menuBtn
+                readonly property bool _dockTile: true
                 implicitWidth: 34
                 implicitHeight: 30
+                readonly property real radius: 4
+                activeFocusOnTab: dock.kbActive
+                Keys.onPressed: ev => dock.tileKey(ev, menuBtn, null, () => Quickshell.execDetached(["obuntu-menu"]))
+                Accessible.role: Accessible.Button
+                Accessible.name: "Search apps, settings and files"
+                Accessible.description: "Super+Space"
+                Accessible.onPressAction: Quickshell.execDetached(["obuntu-menu"])
+                FocusRing { gap: 0 }
 
                 Rectangle {
                     anchors.fill: parent
@@ -281,7 +409,7 @@ PanelWindow {
                     anchor.rect.y: -implicitHeight - 6
                     implicitWidth: menuTip.implicitWidth + 14
                     implicitHeight: menuTip.implicitHeight + 8
-                    visible: menuMouse.containsMouse
+                    visible: menuMouse.containsMouse || menuBtn.activeFocus
                     color: "transparent"
                     Rectangle {
                         anchors.fill: parent
@@ -312,7 +440,7 @@ PanelWindow {
 
             // Minimal monochrome app slots
             Repeater {
-                model: dock.pins
+                model: dock.shownPins
                 delegate: Item {
                     id: slot
                     required property var modelData
@@ -324,6 +452,16 @@ PanelWindow {
                     readonly property bool isFocused: slot.win !== null && slot.win.activated
                     implicitWidth: 34
                     implicitHeight: 30
+                    readonly property bool _dockTile: true
+                    readonly property Item tileRect: tile
+                    readonly property real radius: 4
+                    activeFocusOnTab: dock.kbActive
+                    Keys.onPressed: ev => dock.tileKey(ev, slot, slot.modelData, () => dock.focusOrLaunch(slot.modelData))
+                    Accessible.role: Accessible.Button
+                    Accessible.name: slot.modelData.name + (slot.isOpen ? ", running" : "")
+                    Accessible.description: slot.modelData.hint || ""
+                    Accessible.onPressAction: dock.focusOrLaunch(slot.modelData)
+                    FocusRing { gap: 0 }
 
                     Rectangle {
                         id: tile
@@ -408,7 +546,7 @@ PanelWindow {
                         anchor.rect.y: -implicitHeight - 6
                         implicitWidth: label.implicitWidth + 14
                         implicitHeight: label.implicitHeight + 8
-                        visible: mouse.containsMouse && !menu.visible
+                        visible: (mouse.containsMouse || slot.activeFocus) && !menu.visible
                         color: "transparent"
                         Rectangle {
                             anchors.fill: parent
@@ -450,6 +588,15 @@ PanelWindow {
                     readonly property bool isFocused: wins.some(w => w.activated)
                     implicitWidth: 34
                     implicitHeight: 30
+                    readonly property bool _dockTile: true
+                    readonly property Item tileRect: runTile
+                    readonly property real radius: 4
+                    activeFocusOnTab: dock.kbActive
+                    Keys.onPressed: ev => dock.tileKey(ev, run, run.modelData, () => dock.focusOrLaunch(run.modelData))
+                    Accessible.role: Accessible.Button
+                    Accessible.name: run.modelData.name + ", " + run.wins.length + (run.wins.length === 1 ? " window" : " windows")
+                    Accessible.onPressAction: dock.focusOrLaunch(run.modelData)
+                    FocusRing { gap: 0 }
 
                     Rectangle {
                         id: runTile
@@ -526,7 +673,7 @@ PanelWindow {
                         anchor.rect.y: -implicitHeight - 6
                         implicitWidth: runLabel.implicitWidth + 14
                         implicitHeight: runLabel.implicitHeight + 8
-                        visible: runMouse.containsMouse && !menu.visible
+                        visible: (runMouse.containsMouse || run.activeFocus) && !menu.visible
                         color: "transparent"
                         Rectangle {
                             anchors.fill: parent
@@ -582,8 +729,9 @@ PanelWindow {
         implicitHeight: menuCol.implicitHeight + 10
         color: "transparent"
         readonly property var wins: { ToplevelManager.toplevels.values.length; return dock.menuApp ? dock.windowsOf(dock.menuApp.appIds) : []; }
-        onVisibleChanged: if (visible) menuTimer.restart()
-        Timer { id: menuTimer; interval: 5000; onTriggered: if (!menuHover.containsMouse) menu.visible = false }
+        property int kbIndex: -1            // keyboard-highlighted item (keys stay with the dock window)
+        onVisibleChanged: { if (visible) menuTimer.restart(); else dock.menuSel(-1); }
+        Timer { id: menuTimer; interval: 5000; onTriggered: if (!menuHover.containsMouse && !dock.kbActive) menu.visible = false }
 
         Rectangle {
             anchors.fill: parent
@@ -641,10 +789,21 @@ PanelWindow {
         id: mi
         property string text: ""
         property bool danger: false
+        property bool kbOn: false
+        readonly property bool _menuItem: true
         signal picked()
         Layout.fillWidth: true
         implicitHeight: 26
-        Rectangle { anchors.fill: parent; radius: 2; color: miMa.containsMouse ? dock.theme.surface : "transparent" }
+        Accessible.role: Accessible.MenuItem
+        Accessible.name: mi.text.replace(/^[●○+\-×↑↓ ]+/, "")
+        Accessible.selected: mi.kbOn
+        Accessible.onPressAction: mi.picked()
+        Rectangle {
+            anchors.fill: parent; radius: 2
+            color: miMa.containsMouse || mi.kbOn ? dock.theme.surface : "transparent"
+            border.width: mi.kbOn ? Theme.focusWidth : 0
+            border.color: Theme.focusRing
+        }
         Text {
             anchors.verticalCenter: parent.verticalCenter
             anchors.left: parent.left

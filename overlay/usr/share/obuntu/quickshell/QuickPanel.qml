@@ -56,7 +56,7 @@ Scope {
         if (section === "display") { qp.keepLeft = 0; dispProc.running = true; nightProc.running = true; }
         if (section === "appearance") { themeProc.running = true; dockProc.running = true; appLoad(); }
         if (section === "tailscale" || section === "share") tsProc.running = true;
-        if (section === "voice") voiceProc.running = true;
+        if (section === "voice") { voiceProc.running = true; vmMore = ""; vmListProc.running = true; }
         if (section !== "share") qrPath = "";
     }
 
@@ -585,9 +585,213 @@ Scope {
         }
     }
 
+    // ---------- Voice models (obuntu-voice-models: dictation / cleanup / assistant) ----------
+    property var vmData: ({})          // obuntu-voice-models list --json
+    property var vmProg: ({})          // id -> {pct, text} while downloading
+    property string vmBusy: ""         // what vmActProc is doing: "<verb> <id>" or "setup"
+    property string vmError: ""
+    property string vmMore: ""         // role whose other models are listed
+    property var vmShown: ({})         // role -> model id picked from "other models"
+    Process {
+        id: vmListProc
+        command: ["obuntu-voice-models", "list", "--json"]
+        stdout: StdioCollector {
+            onStreamFinished: { try { qp.vmData = JSON.parse(this.text); } catch (e) {} }
+        }
+    }
+    Process {
+        id: vmActProc
+        stdout: SplitParser {
+            onRead: line => {
+                const m = line.match(/^PROGRESS (\d+) (\S+) ?(.*)$/);
+                if (m) {
+                    const p = Object.assign({}, qp.vmProg);
+                    p[m[2]] = { pct: parseInt(m[1]), text: m[3] };
+                    qp.vmProg = p;
+                } else if (line.startsWith("ERROR")) {
+                    qp.vmError = line.replace(/^ERROR:? */, "");
+                }
+            }
+        }
+        onExited: code => {
+            qp.vmBusy = "";
+            qp.vmProg = ({});
+            vmListProc.running = true;
+        }
+    }
+    function vmRun(busy, args) {
+        if (vmActProc.running) return;
+        vmError = "";
+        vmBusy = busy;
+        vmActProc.command = ["obuntu-voice-models"].concat(args);
+        vmActProc.running = true;
+    }
+    function vmModels(role) { return (vmData.roles && vmData.roles[role]) || []; }
+    function vmFind(role, id) { const l = vmModels(role); for (let i = 0; i < l.length; i++) if (l[i].id === id) return l[i]; return null; }
+    // The card shows: the model picked under "other models", else the one in use, else the recommendation
+    function vmCardModel(role) {
+        const l = vmModels(role);
+        return vmFind(role, vmShown[role] || "") || l.find(m => m.in_use) || l.find(m => m.recommended) || l[0] || null;
+    }
+    function vmSize(mb) { return mb < 1000 ? mb + " MB" : (mb * 1e6 / 1073741824).toFixed(1) + " GB"; }
+    function vmAccel(a) { return a === "cuda" ? "GPU · CUDA" : a === "vulkan" ? "GPU · Vulkan" : a === "rocm" ? "GPU · ROCm" : a === "sycl" ? "GPU · SYCL" : "Processor"; }
+    readonly property bool vmAllSet: {
+        const r = vmData.recommended || {};
+        for (const role of ["dictation", "cleanup", "assistant"]) {
+            if (!r[role]) continue;
+            const m = vmFind(role, r[role]);
+            if (!m || !m.installed || !m.in_use) return false;
+        }
+        return !!vmData.roles;
+    }
+    Timer {      // a download started elsewhere (CLI, setup task) shows up here too
+        interval: 3000; repeat: true
+        running: qp.section === "voice" && !vmActProc.running
+        onTriggered: if (!vmListProc.running) vmListProc.running = true
+    }
+    component VmCard: Rectangle {
+        id: card
+        property string role: ""
+        property string roleLabel: ""
+        readonly property var m: qp.vmCardModel(role)
+        readonly property var prog: m ? (qp.vmProg[m.id] || (m.downloading !== null && m.downloading !== undefined ? { pct: m.downloading, text: "downloading…" } : null)) : null
+        Layout.fillWidth: true
+        implicitHeight: cardCol.implicitHeight + 20
+        radius: 10
+        color: qp.theme.surface
+        border.width: m && m.in_use ? 1 : 0
+        border.color: Qt.rgba(Qt.color(qp.theme.accent).r, Qt.color(qp.theme.accent).g, Qt.color(qp.theme.accent).b, 0.5)
+        ColumnLayout {
+            id: cardCol
+            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+            anchors.margins: 10
+            spacing: 3
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                Text { text: card.roleLabel; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; font.bold: true; font.capitalization: Font.AllUppercase }
+                Rectangle {
+                    visible: card.role !== "dictation"
+                    implicitWidth: optT.implicitWidth + 10; implicitHeight: 15; radius: 7
+                    color: "transparent"; border.width: 1; border.color: qp.theme.border
+                    Text { id: optT; anchors.centerIn: parent; text: "Optional"; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 9 }
+                }
+                Item { Layout.fillWidth: true }
+                Rectangle {
+                    visible: !!(card.m && card.m.recommended)
+                    implicitWidth: recT.implicitWidth + 12; implicitHeight: 16; radius: 8
+                    color: Qt.rgba(Qt.color(qp.theme.accent).r, Qt.color(qp.theme.accent).g, Qt.color(qp.theme.accent).b, 0.18)
+                    Text { id: recT; anchors.centerIn: parent; text: "Recommended for this PC"; color: qp.theme.accent; font.family: "Inter"; font.pixelSize: 9; font.bold: true }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: card.m ? card.m.name + "  ·  " + qp.vmSize(card.m.size_mb) : (qp.vmData.roles ? "No model fits this PC" : "Checking this PC…")
+                color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 13; font.bold: true
+                elide: Text.ElideRight
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: !!card.m
+                text: card.m ? card.m.note : ""
+                color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
+                wrapMode: Text.WordWrap
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: !!card.m
+                text: card.m ? (qp.vmAccel(card.m.accel) + "  ·  " + card.m.licence
+                                + (card.m.fits ? "" : "  ·  " + card.m.fit_reason)
+                                + (card.m.installed && !card.m.runtime_ready ? "  ·  needs " + card.m.runtime : "")
+                                + (card.m.installed && card.m.source && card.m.source !== "obuntu" && card.m.source !== "legacy"
+                                   ? "  ·  from " + (card.m.source === "openwhispr" ? "OpenWhispr" : card.m.source === "ollama" ? "Ollama" : "Hugging Face") : "")) : ""
+                color: card.m && !card.m.fits ? qp.theme.yellow : qp.theme.muted
+                font.family: "JetBrains Mono"; font.pixelSize: 9
+                elide: Text.ElideRight
+            }
+            // Download progress
+            ColumnLayout {
+                visible: card.prog !== null
+                Layout.fillWidth: true
+                Layout.topMargin: 3
+                spacing: 2
+                Rectangle {
+                    Layout.fillWidth: true; implicitHeight: 4; radius: 2; color: qp.theme.border
+                    Rectangle {
+                        width: parent.width * Math.min(1, (card.prog ? card.prog.pct : 0) / 100); height: 4; radius: 2
+                        color: qp.theme.accent
+                        Behavior on width { NumberAnimation { duration: 250 } }
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: card.prog ? card.prog.pct + "%  " + card.prog.text : ""
+                    color: qp.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 9; elide: Text.ElideRight
+                }
+            }
+            RowLayout {
+                visible: !!card.m && card.prog === null
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                spacing: 6
+                ObButton {
+                    visible: !!card.m && !card.m.installed
+                    implicitHeight: 26; kind: card.m && card.m.recommended ? "primary" : "secondary"
+                    icon: "󰇚"; text: "Download"
+                    enabled_: qp.vmBusy === ""
+                    onClicked: qp.vmRun("download " + card.m.id, ["download", card.m.id])
+                }
+                ObButton {
+                    visible: !!card.m && card.m.installed && !card.m.in_use
+                    implicitHeight: 26; kind: "primary"; text: "Use"
+                    enabled_: qp.vmBusy === ""
+                    onClicked: qp.vmRun("use " + card.m.id, ["use", card.role, card.m.id])
+                }
+                Text {
+                    visible: !!card.m && card.m.in_use
+                    text: "󰄬 In use"; color: qp.theme.accent; font.family: "Inter"; font.pixelSize: 11; font.bold: true
+                }
+                ObButton {
+                    visible: !!card.m && card.m.in_use && card.role !== "dictation"
+                    implicitHeight: 26; kind: "ghost"; text: "Turn off"
+                    enabled_: qp.vmBusy === ""
+                    onClicked: qp.vmRun("use none", ["use", card.role, "none"])
+                }
+                ObButton {
+                    visible: !!card.m && card.m.removable && !card.m.in_use
+                    implicitHeight: 26; kind: "ghost"; text: "Remove"
+                    enabled_: qp.vmBusy === ""
+                    onClicked: qp.vmRun("remove " + card.m.id, ["remove", card.m.id])
+                }
+                Item { Layout.fillWidth: true }
+                Text {
+                    text: qp.vmMore === card.role ? "Hide" : "Other models"
+                    color: moreMa.containsMouse ? qp.theme.fg : qp.theme.muted
+                    font.family: "Inter"; font.pixelSize: 10
+                    MouseArea { id: moreMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                onClicked: qp.vmMore = qp.vmMore === card.role ? "" : card.role }
+                }
+            }
+            Repeater {
+                model: qp.vmMore === card.role ? qp.vmModels(card.role) : []
+                delegate: Btn {
+                    required property var modelData
+                    implicitHeight: 26
+                    icon: modelData.in_use ? "󰄬" : (modelData.installed ? "󰄲" : (modelData.fits ? "󰇚" : "󰅖"))
+                    label: modelData.name + (modelData.recommended ? "  ★" : "")
+                    detail: qp.vmSize(modelData.size_mb) + (modelData.fits ? "" : " · won't fit")
+                    tint: modelData.fits ? qp.theme.fg : qp.theme.muted
+                    active: card.m && card.m.id === modelData.id
+                    onClicked: { const s = Object.assign({}, qp.vmShown); s[card.role] = modelData.id; qp.vmShown = s; qp.vmMore = ""; }
+                }
+            }
+        }
+    }
+
     // ---------- Performance (sampled only while its panel is open) ----------
     property var perf: ({})
     property string perfConfirm: ""
+    property string perfOpen: ""        // app row expanded to show its processes
     Process {
         id: perfProc
         command: ["python3", "/usr/local/lib/obuntu/perf_snapshot.py"]
@@ -816,7 +1020,7 @@ Scope {
             left: qp.anchorX < 0 ? win.sw - win.implicitWidth - 8
                 : Math.max(8, Math.min(win.sw - win.implicitWidth - 8, Math.round(qp.anchorX - win.implicitWidth / 2)))
         }
-        implicitWidth: qp.section === "session" ? 440 : qp.section === "calendar" ? 300 : (qp.section === "perf" || qp.section === "display" || qp.section === "appearance") ? 380 : 340
+        implicitWidth: qp.section === "session" ? 440 : qp.section === "calendar" ? 300 : (qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice") ? 380 : 340
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
@@ -1380,21 +1584,39 @@ Scope {
                         icon: "󰗋"; label: "Voice control (talk to your PC)"; detail: "Super+Alt+V"
                         onClicked: { qp.close(); Quickshell.execDetached(["obuntu-computer", "voice"]); }
                     }
-                    Label { text: "Speech model" }
-                    Repeater {
-                        model: [
-                            { id: "base.en", label: "Fast", detail: "any PC" },
-                            { id: "small.en", label: "Balanced", detail: "any PC" },
-                            { id: "distil-large-v3", label: "Accurate", detail: "recommended" },
-                            { id: "large-v3-turbo", label: "Most accurate", detail: "NVIDIA GPU" }
-                        ]
-                        delegate: Btn {
-                            required property var modelData
-                            icon: "󰗊"; label: modelData.label; detail: modelData.detail
-                            active: qp.voiceModel === modelData.id
-                            onClicked: { qp.voiceModel = modelData.id; Quickshell.execDetached(["obuntu-dictate", "model", modelData.id]); }
+                    // ----- Voice models: three roles that work together, picked for this PC -----
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 8
+                        Label { Layout.topMargin: 0; text: "Voice models" }
+                        ObButton {
+                            visible: !qp.vmAllSet && !!qp.vmData.roles
+                            implicitHeight: 26; kind: "primary"; icon: "󰁨"
+                            text: qp.vmBusy === "setup" ? "Setting up…" : "Set up recommended"
+                            enabled_: qp.vmBusy === ""
+                            onClicked: qp.vmRun("setup", ["setup"])
                         }
                     }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !!qp.vmData.hardware
+                        readonly property var h: qp.vmData.hardware || ({})
+                        text: "This PC: " + Math.round(h.ram_gb || 0) + " GB RAM"
+                              + (h.gpu ? "  ·  " + h.gpu.replace(/^NVIDIA |^AMD |^Intel /, "").replace(/ Generation| Laptop GPU/g, "") + (h.vram_gb ? " " + h.vram_gb + " GB" : "") : "")
+                              + "  ·  " + (h.cpu_threads || "?") + " threads" + (h.on_battery ? "  ·  on battery" : "")
+                        color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: qp.vmError !== ""
+                        text: qp.vmError
+                        color: qp.theme.red; font.family: "Inter"; font.pixelSize: 10
+                        wrapMode: Text.WordWrap
+                    }
+                    VmCard { role: "dictation"; roleLabel: "Dictation"; Layout.topMargin: 4 }
+                    VmCard { role: "cleanup"; roleLabel: "Cleanup" }
+                    VmCard { role: "assistant"; roleLabel: "Assistant" }
                 }
 
                 // ===== Performance (CPU / memory / GPU / top apps) =====
@@ -1442,19 +1664,28 @@ Scope {
                         delegate: Item {
                             required property var modelData
                             readonly property bool confirming: qp.perfConfirm === modelData.name
+                            readonly property bool expanded: qp.perfOpen === modelData.name
                             Layout.fillWidth: true
-                            implicitHeight: 30
+                            implicitHeight: 30 + (expanded ? procCol.implicitHeight + 6 : 0)
                             Rectangle {
                                 anchors.fill: parent; radius: 8
+                                border.width: expanded ? 1 : 0; border.color: qp.theme.border
                                 color: rowMa.containsMouse ? qp.theme.surface : "transparent"
                             }
-                            MouseArea { id: rowMa; anchors.fill: parent; hoverEnabled: true }
+                            MouseArea {
+                                id: rowMa
+                                anchors { top: parent.top; left: parent.left; right: parent.right }
+                                height: 30; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                // Click to see the app's processes (tabs, GPU, network...)
+                                onClicked: qp.perfOpen = expanded ? "" : modelData.name
+                            }
                             RowLayout {
-                                anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 6
+                                anchors { top: parent.top; left: parent.left; right: parent.right; leftMargin: 8; rightMargin: 6 }
+                                height: 30
                                 spacing: 10
                                 Text {
                                     Layout.fillWidth: true
-                                    text: modelData.name + (modelData.count > 1 ? "  ×" + modelData.count : "")
+                                    text: (modelData.count > 1 ? (expanded ? "▾  " : "▸  ") : "    ") + modelData.name + (modelData.count > 1 ? "  ×" + modelData.count : "")
                                     color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 12
                                     elide: Text.ElideRight
                                 }
@@ -1495,6 +1726,42 @@ Scope {
                                     }
                                 }
                                 Item { Layout.preferredWidth: 26; visible: !(modelData.mine && (rowMa.containsMouse || endMa.containsMouse || confirming)) }
+                            }
+                            Column {
+                                id: procCol
+                                visible: expanded
+                                anchors { top: parent.top; topMargin: 30; left: parent.left; right: parent.right; leftMargin: 26; rightMargin: 38 }
+                                spacing: 1
+                                Repeater {
+                                    model: expanded ? (modelData.procs || []) : []
+                                    delegate: RowLayout {
+                                        required property var modelData
+                                        width: procCol.width
+                                        spacing: 8
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: modelData.label
+                                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            text: modelData.cpu.toFixed(modelData.cpu < 10 ? 1 : 0) + "%"
+                                            Layout.preferredWidth: 40; horizontalAlignment: Text.AlignRight
+                                            color: modelData.cpu >= 25 ? qp.theme.yellow : qp.theme.muted
+                                            font.family: "JetBrains Mono"; font.pixelSize: 10
+                                        }
+                                        Text {
+                                            text: modelData.rss_mb >= 1024 ? (modelData.rss_mb / 1024).toFixed(1) + " GB" : modelData.rss_mb + " MB"
+                                            Layout.preferredWidth: 56; horizontalAlignment: Text.AlignRight
+                                            color: qp.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 10
+                                        }
+                                    }
+                                }
+                                Text {
+                                    visible: (modelData.more || 0) > 0
+                                    text: "+ " + modelData.more + " smaller processes"
+                                    color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10
+                                }
                             }
                         }
                     }
@@ -1722,6 +1989,12 @@ Scope {
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: btnChips.col.setBtn(modelData.v, !on) }
                                 }
                             }
+                        }
+                        Label { text: "Close button" }
+                        Choice {
+                            options: [{ value: "app", label: "Quit the app" }, { value: "window", label: "Close window only" }]
+                            value: qp.tb.close || "app"
+                            onPicked: v => qp.tbSetKey("close", v)
                         }
                         Label { text: "Window title" }
                         Choice {

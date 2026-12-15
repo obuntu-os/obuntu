@@ -5,18 +5,25 @@ import Quickshell.Io
 import QtQuick
 import QtQuick.Layouts
 
-// Voice typing pill: shown above the dock while obuntu-dictate's service is listening.
+// Voice pill: shown above the dock while obuntu-dictate's service is listening.
 // Reads $XDG_RUNTIME_DIR/obuntu/dictate-hud.json (written by dictate_daemon.py).
 // Never takes keyboard focus, so the words keep going into the app you were typing in.
+// Obuntu Voice (mode "voice") adds: what it decided (Typed / Command), the
+// assistant's answer, and a one-click "I meant the other one" (obuntu-voice flip).
 PanelWindow {
     id: pill
 
     readonly property string hudPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/obuntu/dictate-hud.json"
-    property var s: ({ state: "idle", level: 0, levels: [], seconds: 0, text: "", target: "", device: "", message: "" })
+    property var s: ({ state: "idle", level: 0, levels: [], seconds: 0, text: "", target: "", device: "", message: "",
+                       mode: "", route: "", answer: "", can_flip: false })
+    property bool dismissed: false
     property bool watchBroken: false
-    readonly property bool shown: s.state !== "idle"
+    readonly property bool shown: s.state !== "idle" && !dismissed
+    readonly property bool voice: s.mode === "voice"
+    readonly property bool busy: s.state === "thinking" || s.state === "working" || s.state === "pending"
     readonly property bool live: s.state === "listening" || s.state === "loading"
     readonly property color tone: s.state === "error" ? Theme.c.red
+                                : s.state === "answer" ? Theme.c.accent
                                 : s.state === "done" ? Theme.c.green
                                 : s.state === "listening" ? Theme.c.red
                                 : Theme.c.accent
@@ -45,7 +52,13 @@ PanelWindow {
         onFileChanged: reload()
         onLoaded: {
             pill.watchBroken = false;
-            try { const j = JSON.parse(text()); if (j && j.state) pill.s = j; } catch (e) {}
+            try {
+                const j = JSON.parse(text());
+                if (j && j.state) {
+                    if (j.state !== pill.s.state || j.answer !== pill.s.answer) pill.dismissed = false;
+                    pill.s = j;
+                }
+            } catch (e) {}
         }
         onLoadFailed: pill.watchBroken = true
         id: hudFile
@@ -55,6 +68,7 @@ PanelWindow {
 
     Process { id: ctl }
     function send(cmd) { ctl.command = ["obuntu-dictate", cmd]; ctl.running = true; }
+    function flip() { ctl.command = ["obuntu-voice", "flip"]; ctl.running = true; }
 
     function clock(n) {
         const m = Math.floor(n / 60), sec = n % 60;
@@ -63,8 +77,8 @@ PanelWindow {
 
     Rectangle {
         id: card
-        width: Math.min(560, Math.max(340, row.implicitWidth + 28))
-        height: 52
+        width: Math.min(pill.s.state === "answer" ? 640 : 560, Math.max(340, row.implicitWidth + 28))
+        height: Math.max(52, msg.implicitHeight + 26)
         radius: height / 2
         color: Theme.alpha(Theme.c.bg, 0.96)
         border.width: 1
@@ -85,7 +99,7 @@ PanelWindow {
                 width: 10; height: 10; radius: 5
                 color: pill.tone
                 SequentialAnimation on opacity {
-                    running: pill.s.state === "listening" || pill.s.state === "loading" || pill.s.state === "finishing"
+                    running: pill.s.state === "listening" || pill.s.state === "loading" || pill.s.state === "finishing" || pill.busy
                     loops: Animation.Infinite
                     NumberAnimation { to: 0.3; duration: 600 }
                     NumberAnimation { to: 1.0; duration: 600 }
@@ -122,22 +136,46 @@ PanelWindow {
                 Layout.alignment: Qt.AlignVCenter
             }
 
-            // Latest words, or the state message
-            Text {
-                Layout.fillWidth: true
-                Layout.maximumWidth: 300
+            // Obuntu Voice: what the words were taken as
+            Rectangle {
+                visible: pill.voice && (pill.s.route === "text" || pill.s.route === "command")
                 Layout.alignment: Qt.AlignVCenter
-                elide: Text.ElideLeft
-                maximumLineCount: 1
+                radius: height / 2
+                implicitHeight: 22
+                implicitWidth: chip.implicitWidth + 16
+                color: Theme.alpha(pill.tone, 0.16)
+                Text {
+                    id: chip
+                    anchors.centerIn: parent
+                    text: pill.s.route === "command" ? "󰘳 Command" : "󰌌 Typed"
+                    color: Theme.c.fg
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textSm
+                }
+            }
+
+            // Latest words, or the state message (or the assistant's answer)
+            Text {
+                id: msg
+                readonly property bool isAnswer: pill.s.state === "answer"
+                Layout.fillWidth: true
+                Layout.maximumWidth: isAnswer ? 420 : 300
+                Layout.alignment: Qt.AlignVCenter
+                elide: isAnswer ? Text.ElideRight : Text.ElideLeft
+                wrapMode: isAnswer ? Text.WordWrap : Text.NoWrap
+                maximumLineCount: isAnswer ? 5 : 1
                 font.family: Theme.font
                 font.pixelSize: Theme.text
                 color: pill.s.text && pill.s.state !== "error" ? Theme.c.fg : Theme.c.muted
                 text: {
                     const st = pill.s.state;
+                    if (st === "answer") return pill.s.answer || pill.s.message;
+                    if (st === "thinking" || st === "working" || st === "pending") return pill.s.message || "Thinking…";
                     if (st === "error" || st === "done") return pill.s.message || (st === "done" ? "Done" : "Something went wrong");
                     if (pill.s.text) return pill.s.text.replace(/\n/g, " ⏎ ");
                     if (st === "loading") return "Listening… (loading speech model)";
                     if (st === "finishing") return "Finishing…";
+                    if (pill.voice) return "Listening… say something to type, or ask Obuntu to do something";
                     return pill.s.target === "clipboard" ? "Listening… (no text box focused: will copy)" : "Listening…";
                 }
             }
@@ -157,6 +195,23 @@ PanelWindow {
                 icon: "󰄬"
                 text: "Done"
                 onClicked: pill.send("stop")
+            }
+            // "I meant the other one": undo the typing and run it, or type a command's words instead
+            ObButton {
+                visible: pill.voice && pill.s.can_flip && !pill.live
+                Layout.alignment: Qt.AlignVCenter
+                kind: "ghost"
+                icon: pill.s.route === "command" ? "󰌌" : "󰘳"
+                text: pill.s.route === "command" ? "Type it instead" : "Run as command"
+                onClicked: pill.flip()
+            }
+            ObButton {
+                visible: pill.s.state === "answer"
+                Layout.alignment: Qt.AlignVCenter
+                kind: "ghost"
+                icon: "󰅖"
+                text: ""
+                onClicked: pill.dismissed = true
             }
         }
     }

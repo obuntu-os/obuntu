@@ -3,7 +3,7 @@
 
   obuntu-dock get                         settings as JSON
   obuntu-dock set size small|medium|large
-  obuntu-dock set autohide off|on|smart   smart = hide while windows are open
+  obuntu-dock set autohide off|on|smart|toggle   smart = hide while windows are open
   obuntu-dock pin <app.desktop | app id>  add an installed app to the dock
   obuntu-dock unpin <name | app.desktop>
   obuntu-dock pinned <app.desktop>        exit 0 if pinned
@@ -128,6 +128,8 @@ def main(a: list[str]) -> int:
         print(json.dumps(settings()))
     elif a[0] == "set" and len(a) == 3:
         k, v = a[1], a[2]
+        if k == "autohide" and v == "toggle":
+            v = "off" if settings().get("autohide", "off") != "off" else "on"
         if k not in ALLOWED or v not in ALLOWED[k]:
             print(f"usage: obuntu-dock set size {'|'.join(ALLOWED['size'])} | autohide {'|'.join(ALLOWED['autohide'])}", file=sys.stderr)
             return 2

@@ -1,0 +1,2200 @@
+#!/usr/bin/env python3
+"""obuntu-network: Network Settings in native Obuntu forms (no terminal, no nmtui).
+
+  obuntu-network                     open Network Settings (menu form)
+  obuntu-network [--dry-run] menu    same; --dry-run shows what would change, changes nothing
+  obuntu-network open SECTION        open one section's form directly (overview wifi ip hotspot
+                                     proxy radios diagnose)
+  obuntu-network status [--json]     devices, IPs, DNS, signal, radios, hotspot, proxy
+  obuntu-network diagnose [--json]   "Fix my connection" checks, in plain English
+  obuntu-network fix ID [--dry-run]  run a fix (wifi_on airplane_off reconnect restart_nm
+                                     flush_dns dns_cloudflare portal proxy_off)
+  obuntu-network dns CONN auto|cloudflare|quad9|google|custom ADDR... [--tls|--no-tls] [--dry-run]
+  obuntu-network ip CONN auto | manual ADDR[/PREFIX] GATEWAY [--dry-run]
+  obuntu-network set CONN [--ipv6 auto|off] [--mtu N|auto] [--mac default|permanent|stable|random]
+                     [--metered yes|no|auto] [--autoconnect yes|no] [--priority N] [--dry-run]
+  obuntu-network forget CONN [--dry-run]          delete a saved network
+  obuntu-network wifi-connect SSID [--hidden] [--dry-run]
+                                     join Wi-Fi; the password is read from stdin (none = open
+                                     network). Exits non-zero with a plain-English reason.
+  obuntu-network hotspot on [--name SSID] [--password-file F|-] [--dry-run] | off [--dry-run] | status [--json]
+  obuntu-network proxy status [--json] | none | auto URL | manual --http H:P [--https H:P]
+                       [--socks H:P] [--ignore LIST] [--dry-run]
+  obuntu-network radio status | wifi|bluetooth|wwan|airplane on|off [--dry-run]
+
+CONN is a connection name, UUID, Wi-Fi network name, device (wlp0s20f3) or "active".
+Secrets (Wi-Fi passwords, enterprise passwords) go to NetworkManager over D-Bus, never
+on a command line.
+"""
+import argparse
+import ast
+import concurrent.futures
+import ipaddress
+import json
+import os
+import pathlib
+import re
+import secrets as pysecrets
+import shlex
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid as uuidlib
+
+HOME = pathlib.Path.home()
+CFG = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config")))
+STATE = CFG / "obuntu/network.json"
+PROXY_ENV = CFG / "environment.d/90-obuntu-proxy.conf"
+CERT_DIR = pathlib.Path(os.environ.get("XDG_DATA_HOME", str(HOME / ".local/share"))) / "obuntu/network-certs"
+USER = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+if not USER:
+    import pwd
+    USER = pwd.getpwuid(os.getuid()).pw_name
+ICON = "󰛳"
+DRY = False          # global --dry-run: every change is printed instead of made
+NOTE = ""            # result of the last change, shown at the top of the next form (no extra dialogs)
+CHECK_URL = "http://connectivity-check.ubuntu.com/"
+TEST_NAME = "connectivity-check.ubuntu.com"
+
+# id -> (label, IPv4, IPv6, DNS-over-TLS server name)
+DNS_PRESETS = {
+    "cloudflare": ("Cloudflare", ["1.1.1.1", "1.0.0.1"], ["2606:4700:4700::1111", "2606:4700:4700::1001"], "cloudflare-dns.com"),
+    "quad9": ("Quad9", ["9.9.9.9", "149.112.112.112"], ["2620:fe::fe", "2620:fe::9"], "dns.quad9.net"),
+    "google": ("Google", ["8.8.8.8", "8.8.4.4"], ["2001:4860:4860::8888", "2001:4860:4860::8844"], "dns.google"),
+}
+MAC_MODES = {"default": "", "permanent": "permanent", "stable": "stable", "random": "random"}
+TETHER_DRIVERS = {"rndis_host", "cdc_ether", "cdc_ncm", "ipheth", "cdc_eem"}
+IP_TYPES = ("802-11-wireless", "802-3-ethernet", "gsm", "cdma", "bluetooth", "pppoe")
+
+
+# ---------------------------------------------------------------- UI helpers (same as obuntu-vpn)
+def gui() -> bool:
+    return (not sys.stdin.isatty()) and bool(os.environ.get("WAYLAND_DISPLAY")) and bool(shutil.which("obuntu-form"))
+
+
+class NoShell(Exception):
+    pass
+
+
+class Failed(Exception):
+    """A change didn't work; message is plain English, detail is the tool's output."""
+    def __init__(self, msg: str, detail: str = ""):
+        super().__init__(msg)
+        self.detail = detail
+
+
+def form(spec: dict) -> dict | None:
+    spec.setdefault("icon", ICON)
+    r = subprocess.run(["obuntu-form", json.dumps(spec)], capture_output=True, text=True)
+    if r.returncode == 2:
+        raise NoShell()
+    if r.returncode != 0:
+        return None
+    try:
+        return json.loads(r.stdout).get("values", {})
+    except ValueError:
+        return None
+
+
+def notify(title: str, body: str = "", urgency: str = "normal"):
+    if DRY:
+        print(f"[dry-run] notify: {title}: {body}", file=sys.stderr)
+        return
+    if shutil.which("notify-send") and (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+        subprocess.run(["notify-send", "-a", "Obuntu Network", "-u", urgency, title, body],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def say(title: str, text: str, mono: str = ""):
+    if gui():
+        fields = [{"id": "o", "type": "info", "mono": True, "value": mono}] if mono else []
+        try:
+            form({"title": title, "text": text, "ok": "OK", "cancel": "", "fields": fields})
+            return
+        except NoShell:
+            notify(title, text)
+            return
+    print(f"{title}: {text}" + (f"\n{mono}" if mono else ""), file=sys.stderr)
+
+
+def confirm(title: str, text: str, ok: str = "OK", danger: bool = False) -> bool:
+    if gui():
+        return form({"title": title, "text": text, "ok": ok, "danger": danger, "fields": []}) is not None
+    if sys.stdin.isatty():
+        return input(f"{title}: {text} [y/N] ").strip().lower() in ("y", "yes")
+    return True if DRY else False
+
+
+def form_loop(spec: dict, build):
+    """Show `spec` until build(values) succeeds; build raises ValueError(message) to re-ask."""
+    text = spec.get("text", "")
+    while True:
+        v = form(spec)
+        if v is None:
+            return None
+        try:
+            return build(v)
+        except ValueError as e:
+            for f in spec["fields"]:
+                if f.get("id") in v and f.get("type") != "password":
+                    f["value"] = v[f["id"]]
+            spec["text"] = f"⚠ {e}\n\n{text}"
+
+
+def pick_file(title: str, filt: str) -> str | None:
+    if not shutil.which("zenity"):
+        say("Choose a file", "zenity isn't installed, so a file can't be picked.")
+        return None
+    r = subprocess.run(["zenity", "--file-selection", f"--title={title}", f"--file-filter={filt}",
+                        "--file-filter=All files | *"], capture_output=True, text=True)
+    p = r.stdout.strip()
+    return p if r.returncode == 0 and p else None
+
+
+def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    kw.setdefault("capture_output", True)
+    kw.setdefault("text", True)
+    kw.setdefault("timeout", 120)
+    env = dict(os.environ, LC_ALL="C")
+    try:
+        return subprocess.run(cmd, env=env, **kw)
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{cmd[0]}: not installed")
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 124, "", f"{cmd[0]}: timed out")
+
+
+def launch(argv: list[str]):
+    """Start another Obuntu tool detached (it opens its own forms)."""
+    if DRY:
+        print("[dry-run] would open: " + shlex.join(argv))
+        return
+    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def state_load() -> dict:
+    try:
+        return json.loads(STATE.read_text())
+    except Exception:
+        return {}
+
+
+def state_save(st: dict):
+    if DRY:
+        return
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(st, indent=1))
+
+
+def runtime_dir() -> pathlib.Path:
+    d = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / "obuntu"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return d
+
+
+# ---------------------------------------------------------------- change plans
+# Every change is a list of steps run by apply(). With --dry-run they are printed instead,
+# so the GUI flows can be exercised without touching the live network.
+def step_cmd(desc: str, argv: list[str], nm: bool = False, optional: bool = False) -> dict:
+    return {"desc": desc, "argv": argv, "nm": nm, "optional": optional}
+
+
+def step_fn(desc: str, fn, detail=None, optional: bool = False) -> dict:
+    return {"desc": desc, "fn": fn, "detail": detail, "optional": optional}
+
+
+DENIED = re.compile(r"not authori[sz]ed|insufficient privileges|permission denied|access denied", re.I)
+
+
+def apply(steps: list[dict], title: str = "") -> bool:
+    if DRY:
+        out = []
+        for s in steps:
+            e = {"step": s["desc"]}
+            if "argv" in s:
+                e["run"] = shlex.join(s["argv"])
+            elif s.get("detail") is not None:
+                e["detail"] = s["detail"]
+            out.append(e)
+        print(json.dumps({"dry_run": True, "change": title, "steps": out}, indent=2))
+        return True
+    for s in steps:
+        try:
+            if "argv" in s:
+                r = run(s["argv"])
+                if r.returncode != 0 and s.get("nm") and DENIED.search(r.stderr + r.stdout) and shutil.which("pkexec"):
+                    r = run(["pkexec", *s["argv"]])
+                if r.returncode != 0:
+                    raise Failed(f"Couldn't {s['desc'][0].lower() + s['desc'][1:]}.", (r.stderr or r.stdout).strip())
+            else:
+                s["fn"]()
+        except Failed:
+            if s.get("optional"):
+                continue
+            raise
+        except Exception as e:  # D-Bus errors
+            if s.get("optional"):
+                continue
+            raise Failed(f"Couldn't {s['desc'][0].lower() + s['desc'][1:]}.", str(e))
+    return True
+
+
+def apply_or_say(steps: list[dict], title: str, done: str = "") -> bool:
+    try:
+        apply(steps, title)
+    except Failed as e:
+        say(title, str(e), e.detail[-800:])
+        return False
+    global NOTE
+    NOTE = f"✓ {title}: {done}" if done and not DRY else (f"Dry run — {title}: nothing changed (steps printed)." if DRY else "")
+    if not gui() and done and not DRY:
+        notify(title, done)
+    return True
+
+
+def take_note() -> str:
+    """The last result, for the top of a form's text."""
+    global NOTE
+    n, NOTE = NOTE, ""
+    return n + "\n\n" if n else ""
+
+
+# ---------------------------------------------------------------- NetworkManager basics
+NM = "org.freedesktop.NetworkManager"
+
+
+def bus():
+    try:
+        import dbus  # python3-dbus
+    except ImportError:
+        raise Failed("obuntu-network needs python3-dbus (sudo apt install python3-dbus)")
+    return dbus, dbus.SystemBus()
+
+
+def nm_prop(path: str, iface: str, prop: str):
+    dbus, b = bus()
+    return dbus.Interface(b.get_object(NM, path), "org.freedesktop.DBus.Properties").Get(iface, prop)
+
+
+def nm_conn(uuid: str):
+    dbus, b = bus()
+    s = dbus.Interface(b.get_object(NM, "/org/freedesktop/NetworkManager/Settings"), NM + ".Settings")
+    return dbus.Interface(b.get_object(NM, s.GetConnectionByUuid(uuid)), NM + ".Settings.Connection")
+
+
+def nm_secrets(uuid: str, setting: str) -> dict:
+    try:
+        return {str(k): v for k, v in nm_conn(uuid).GetSecrets(setting).get(setting, {}).items()}
+    except Exception:
+        return {}
+
+
+def dbus_settings(d: dict):
+    """{'setting': {'prop': value}} -> typed dbus-python values. Tuples carry a type:
+    ('u'|'i'|'as'|'ay'|'aa{sv}', value)."""
+    dbus, _ = bus()
+
+    def conv(v):
+        if isinstance(v, bool):
+            return dbus.Boolean(v)
+        if isinstance(v, tuple) and len(v) == 2:
+            t, x = v
+            if t == "u":
+                return dbus.UInt32(x)
+            if t == "i":
+                return dbus.Int32(x)
+            if t == "as":
+                return dbus.Array([dbus.String(s) for s in x], signature="s")
+            if t == "ay":
+                return dbus.ByteArray(x)
+            if t == "aa{sv}":
+                return dbus.Array([dbus.Dictionary({a: conv(b) for a, b in e.items()}, signature="sv") for e in x],
+                                  signature="a{sv}")
+        return dbus.String(v)
+
+    return dbus.Dictionary({s: dbus.Dictionary({k: conv(v) for k, v in props.items()}, signature="sv")
+                            for s, props in d.items()}, signature="sa{sv}")
+
+
+SECRET_KEYS = re.compile(r"(psk|password|wep-key\d|private-key-password|pin)$")
+
+
+def redact(d):
+    if isinstance(d, dict):
+        return {k: ("<hidden>" if SECRET_KEYS.search(k) and d[k] not in ("", None) else redact(v)) for k, v in d.items()}
+    if isinstance(d, (list, tuple)):
+        if isinstance(d, tuple) and len(d) == 2 and d[0] == "ay":
+            return bytes(d[1]).decode(errors="replace").rstrip("\0")
+        if isinstance(d, tuple) and len(d) == 2 and isinstance(d[0], str) and d[0] in ("u", "i", "as", "aa{sv}"):
+            return redact(d[1])
+        return [redact(x) for x in d]
+    return d
+
+
+def split_t(line: str) -> list[str]:
+    """Split one `nmcli -t` line (':' separates fields; '\\:' and '\\\\' are escapes)."""
+    out, cur, i = [], "", 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and i + 1 < len(line):
+            cur += line[i + 1]
+            i += 2
+            continue
+        if c == ":":
+            out.append(cur)
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    out.append(cur)
+    return out
+
+
+def nm_running() -> bool:
+    return run(["nmcli", "-t", "-f", "RUNNING", "general"]).stdout.strip() == "running"
+
+
+def connections() -> list[dict]:
+    r = run(["nmcli", "-t", "-f", "NAME,UUID,TYPE,DEVICE,ACTIVE,AUTOCONNECT,AUTOCONNECT-PRIORITY,STATE",
+             "connection", "show"])
+    out = []
+    for ln in r.stdout.splitlines():
+        f = split_t(ln)
+        if len(f) < 8:
+            continue
+        out.append({"name": f[0], "uuid": f[1], "type": f[2], "device": f[3], "active": f[4] == "yes",
+                    "autoconnect": f[5] == "yes", "priority": int(f[6] or 0) if re.fullmatch(r"-?\d+", f[6] or "") else 0,
+                    "state": f[7] or "off"})
+    return out
+
+
+def conn_props(uuid: str) -> dict:
+    """All settings of one connection (single-connection terse output isn't escaped)."""
+    r = run(["nmcli", "-t", "connection", "show", "uuid", uuid])
+    d = {}
+    for ln in r.stdout.splitlines():
+        k, _, v = ln.partition(":")
+        d.setdefault(k, v)
+    return d
+
+
+def ssid_of(c: dict) -> str:
+    if c["type"] != "802-11-wireless":
+        return ""
+    if "ssid" not in c:
+        r = run(["nmcli", "-t", "-f", "802-11-wireless.ssid,802-11-wireless.mode", "connection", "show", "uuid", c["uuid"]])
+        p = {}
+        for ln in r.stdout.splitlines():
+            k, _, v = ln.partition(":")
+            p[k] = v
+        c["ssid"] = p.get("802-11-wireless.ssid", "") or c["name"]
+        c["mode"] = p.get("802-11-wireless.mode", "") or "infrastructure"
+    return c["ssid"]
+
+
+def is_ap(c: dict) -> bool:
+    ssid_of(c)
+    return c.get("mode") == "ap"
+
+
+def default_route_dev() -> str:
+    r = run(["ip", "-j", "route", "show", "default"])
+    try:
+        routes = json.loads(r.stdout or "[]")
+    except ValueError:
+        return ""
+    routes = [x for x in routes if x.get("dev")]
+    routes.sort(key=lambda x: x.get("metric", 0))
+    return routes[0]["dev"] if routes else ""
+
+
+def primary_conn() -> dict | None:
+    cs = [c for c in connections() if c["active"] and c["type"] in IP_TYPES]
+    dev = default_route_dev()
+    return next((c for c in cs if c["device"] == dev), None) or (cs[0] if cs else None)
+
+
+def find_conn(q: str) -> dict | None:
+    if q in ("", "active", "current", "primary"):
+        return primary_conn()
+    cs = connections()
+    for test in (lambda c: c["uuid"] == q, lambda c: c["name"] == q, lambda c: c["device"] == q and c["active"],
+                 lambda c: c["type"] == "802-11-wireless" and ssid_of(c) == q,
+                 lambda c: c["name"].lower() == q.lower()):
+        hit = [c for c in cs if test(c)]
+        if hit:
+            hit.sort(key=lambda c: not c["active"])
+            return hit[0]
+    return None
+
+
+def conn_label(c: dict) -> str:
+    if c["type"] == "802-11-wireless":
+        return ssid_of(c)
+    if c["type"] == "802-3-ethernet":
+        return "Wired" + (f" ({c['device']})" if c["device"] else "") if c["name"].startswith("netplan-") else c["name"]
+    return c["name"]
+
+
+# ---------------------------------------------------------------- devices / status
+def sysfs(dev: str, name: str) -> str:
+    try:
+        return pathlib.Path(f"/sys/class/net/{dev}/{name}").read_text().strip()
+    except OSError:
+        return ""
+
+
+def driver_of(dev: str) -> str:
+    try:
+        return os.path.basename(os.readlink(f"/sys/class/net/{dev}/device/driver"))
+    except OSError:
+        return ""
+
+
+def perm_mac(dev: str, kind: str) -> str:
+    try:
+        dbus, b = bus()
+        nmi = dbus.Interface(b.get_object(NM, "/org/freedesktop/NetworkManager"), NM)
+        path = nmi.GetDeviceByIpIface(dev)
+        iface = {"wifi": ".Device.Wireless", "ethernet": ".Device.Wired"}.get(kind)
+        return str(nm_prop(path, NM + iface, "PermHwAddress")) if iface else ""
+    except Exception:
+        return ""
+
+
+def kind_label(dtype: str, dev: str) -> str:
+    if dtype == "wifi":
+        return "Wi-Fi"
+    if dtype == "ethernet":
+        return "USB tethering" if driver_of(dev) in TETHER_DRIVERS else "Ethernet"
+    if dtype in ("gsm", "cdma", "modem", "wwan"):
+        return "Mobile broadband"
+    if dtype == "bt":
+        return "Bluetooth tethering"
+    return {"wireguard": "WireGuard", "tun": "Tunnel", "vpn": "VPN", "bridge": "Bridge"}.get(dtype, dtype)
+
+
+def wifi_now(dev: str) -> dict:
+    r = run(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,RATE,SECURITY,CHAN,FREQ", "device", "wifi", "list",
+             "ifname", dev, "--rescan", "no"])
+    for ln in r.stdout.splitlines():
+        f = split_t(ln)
+        if len(f) >= 7 and f[0] == "*":
+            freq = int(re.sub(r"\D", "", f[6]) or 0)
+            band = "6 GHz" if freq >= 5925 else "5 GHz" if freq >= 4900 else "2.4 GHz" if freq else ""
+            return {"ssid": f[1], "signal": int(f[2] or 0), "rate": f[3], "security": f[4] or "open",
+                    "channel": f[5], "band": band}
+    return {}
+
+
+def devices() -> list[dict]:
+    r = run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"])
+    out = []
+    for ln in r.stdout.splitlines():
+        f = split_t(ln)
+        if len(f) < 4:
+            continue
+        dev, dtype, st, con = f
+        if dtype in ("loopback", "wifi-p2p", "veth", "dummy") or st == "unmanaged":
+            continue
+        physical = dtype in ("wifi", "ethernet", "gsm", "cdma", "modem", "bt", "wwan")
+        if not physical and not st.startswith("connected"):
+            continue
+        d = {"device": dev, "type": dtype, "kind": kind_label(dtype, dev), "state": st, "connection": con,
+             "physical": physical, "ipv4": [], "ipv6": [], "gateway": "", "gateway6": "", "dns": [], "mac": "", "mtu": ""}
+        show = run(["nmcli", "-t", "device", "show", dev])
+        for l2 in show.stdout.splitlines():
+            k, _, v = l2.partition(":")
+            if k.startswith("IP4.ADDRESS"):
+                d["ipv4"].append(v)
+            elif k.startswith("IP6.ADDRESS") and not v.lower().startswith("fe80"):
+                d["ipv6"].append(v)
+            elif k == "IP4.GATEWAY":
+                d["gateway"] = v
+            elif k == "IP6.GATEWAY":
+                d["gateway6"] = v
+            elif k.startswith("IP4.DNS") or k.startswith("IP6.DNS"):
+                d["dns"].append(v)
+            elif k == "GENERAL.HWADDR":
+                d["mac"] = v
+            elif k == "GENERAL.MTU":
+                d["mtu"] = v
+            elif k == "WIRED-PROPERTIES.CARRIER":
+                d["cable"] = v == "on"
+        if dtype in ("wifi", "ethernet"):
+            pm = perm_mac(dev, dtype)
+            if pm and d["mac"] and pm.lower() != d["mac"].lower():
+                d["mac_note"] = f"private address (real: {pm})"
+        if dtype == "wifi" and st.startswith("connected"):
+            d["wifi"] = wifi_now(dev)
+        if dtype == "ethernet" and d.get("cable"):
+            sp = sysfs(dev, "speed")
+            if sp.lstrip("-").isdigit() and int(sp) > 0:
+                d["speed"] = f"{int(sp)} Mbit/s" if int(sp) < 1000 else f"{int(sp) / 1000:g} Gbit/s"
+        if dtype in ("gsm", "cdma", "modem") and shutil.which("mmcli"):
+            m = run(["mmcli", "-J", "-m", "any"])
+            try:
+                g = json.loads(m.stdout)["modem"]["generic"]
+                d["signal"] = int(g["signal-quality"]["value"])
+                d["operator"] = json.loads(m.stdout)["modem"].get("3gpp", {}).get("operator-name", "")
+            except Exception:
+                pass
+        out.append(d)
+    return out
+
+
+def radios() -> dict:
+    r = run(["nmcli", "-t", "-f", "WIFI-HW,WIFI,WWAN-HW,WWAN", "radio"])
+    f = (split_t(r.stdout.strip()) + ["", "", "", ""])[:4]
+    bt_soft, bt_hard, bt_present = [], [], False
+    for p in pathlib.Path("/sys/class/rfkill").glob("rfkill*"):
+        try:
+            if (p / "type").read_text().strip() == "bluetooth":
+                bt_present = True
+                bt_soft.append((p / "soft").read_text().strip() == "1")
+                bt_hard.append((p / "hard").read_text().strip() == "1")
+        except OSError:
+            pass
+    out = {"wifi": f[1] == "enabled", "wifi_hw": f[0] == "enabled",
+           "wwan_present": f[2] not in ("missing", ""), "wwan": f[3] == "enabled",
+           "bluetooth_present": bt_present, "bluetooth": bt_present and not any(bt_soft) and not any(bt_hard)}
+    out["airplane"] = (not out["wifi"]) and (not out["bluetooth"]) and (not out["wwan_present"] or not out["wwan"])
+    return out
+
+
+def hotspot_status() -> dict:
+    for c in connections():
+        if c["type"] == "802-11-wireless" and c["active"] and is_ap(c):
+            return {"active": True, "name": c["name"], "ssid": ssid_of(c), "device": c["device"], "uuid": c["uuid"]}
+    return {"active": False}
+
+
+def connectivity() -> str:
+    return run(["nmcli", "-t", "-f", "CONNECTIVITY", "general"]).stdout.strip() or "unknown"
+
+
+def status() -> dict:
+    devs = devices()
+    vpns = [c["name"] for c in connections() if c["active"] and c["type"] in ("vpn", "wireguard")]
+    return {"networkmanager": nm_running(), "connectivity": connectivity(), "radios": radios(),
+            "primary": default_route_dev(), "devices": devs, "vpn_active": vpns,
+            "hotspot": hotspot_status(), "proxy": proxy_status()}
+
+
+def dev_text(d: dict) -> str:
+    st = d["state"].replace(" (externally)", "")
+    head = f"{d['kind']} ({d['device']}) — {st}"
+    if d.get("wifi", {}).get("ssid"):
+        head += f" to {d['wifi']['ssid']}"
+    elif d["connection"] and st.startswith("connected") and d["physical"]:
+        head += f" ({d['connection']})"
+    if d["type"] == "ethernet" and d.get("cable") is False and st != "connected":
+        head += " · no cable"
+    lines = [head]
+
+    def row(k, v):
+        if v:
+            lines.append(f"  {k:<12} {v}")
+    row("IP address", ", ".join(d["ipv4"]))
+    row("IPv6", ", ".join(d["ipv6"][:2]))
+    row("Gateway", d["gateway"])
+    row("DNS", ", ".join(d["dns"][:4]))
+    w = d.get("wifi")
+    if w:
+        row("Signal", f"{w['signal']}% · {w['rate']} · {w['band']} (ch {w['channel']}) · {w['security']}")
+    row("Speed", d.get("speed", ""))
+    if "signal" in d:
+        row("Signal", f"{d['signal']}%" + (f" · {d['operator']}" if d.get("operator") else ""))
+    row("MAC", d["mac"] + (f"  ({d['mac_note']})" if d.get("mac_note") else ""))
+    return "\n".join(lines)
+
+
+def status_text(s: dict) -> str:
+    words = {"full": "online", "limited": "connected, but no internet", "portal": "a sign-in page is blocking the internet",
+             "none": "offline", "unknown": "unknown"}
+    out = [f"Internet: {words.get(s['connectivity'], s['connectivity'])}"]
+    r = s["radios"]
+    out.append("Airplane mode: on" if r["airplane"] else
+               f"Wi-Fi radio: {'on' if r['wifi'] else 'off'} · Bluetooth: {'on' if r['bluetooth'] else 'off'}"
+               + (f" · Mobile: {'on' if r['wwan'] else 'off'}" if r["wwan_present"] else ""))
+    if s["vpn_active"]:
+        out.append("VPN on: " + ", ".join(s["vpn_active"]))
+    if s["hotspot"]["active"]:
+        out.append(f"Hotspot on: {s['hotspot']['ssid']}")
+    if s["proxy"]["mode"] != "none":
+        out.append(f"Proxy: {s['proxy']['mode']}")
+    out.append("")
+    for d in s["devices"]:
+        out.append(dev_text(d))
+        out.append("")
+    return "\n".join(out).rstrip()
+
+
+# ---------------------------------------------------------------- connection changes
+def modify_steps(c: dict, props: list[tuple[str, str]], reconnect: bool = True) -> list[dict]:
+    if not props:
+        return []
+    argv = ["nmcli", "connection", "modify", "uuid", c["uuid"]]
+    for k, v in props:
+        argv += [k, v]
+    steps = [step_cmd(f"Save the settings of {conn_label(c)}", argv, nm=True)]
+    if reconnect and c["active"]:
+        dev, uuid = c["device"], c["uuid"]
+
+        def reapply():
+            r = run(["nmcli", "device", "reapply", dev]) if dev else None
+            if r is None or r.returncode != 0:
+                r = run(["nmcli", "--wait", "45", "connection", "up", "uuid", uuid])
+                if r.returncode != 0:
+                    raise Failed("The settings were saved, but reconnecting failed.", (r.stderr or r.stdout).strip())
+        steps.append(step_fn(f"Apply them now (reapply on {dev}, or reconnect)", reapply,
+                             detail=f"nmcli device reapply {dev} || nmcli connection up uuid {uuid}"))
+    return steps
+
+
+def mac_key(c: dict) -> str:
+    return "802-11-wireless.cloned-mac-address" if c["type"] == "802-11-wireless" else "802-3-ethernet.cloned-mac-address"
+
+
+def mtu_key(c: dict) -> str:
+    return "802-11-wireless.mtu" if c["type"] == "802-11-wireless" else "802-3-ethernet.mtu"
+
+
+def ipv6_off(p: dict) -> bool:
+    return p.get("ipv6.method", "auto") in ("disabled", "ignore")
+
+
+def dns_props(c: dict, preset: str, servers: list[str] | None = None, tls: bool | None = None,
+              ipv6_disabled: bool | None = None) -> list[tuple[str, str]]:
+    """preset: auto|cloudflare|quad9|google|custom. tls None = leave DNS-over-TLS as is
+    (but 'auto' always resets it to the system default)."""
+    if ipv6_disabled is None:
+        ipv6_disabled = ipv6_off(conn_props(c["uuid"]))
+    if preset == "auto":
+        props = [("ipv4.dns", ""), ("ipv4.ignore-auto-dns", "no"), ("connection.dns-over-tls", "default")]
+        if not ipv6_disabled:
+            props += [("ipv6.dns", ""), ("ipv6.ignore-auto-dns", "no")]
+        return props
+    if preset in DNS_PRESETS:
+        _, v4, v6, sni = DNS_PRESETS[preset]
+        v4 = [f"{a}#{sni}" for a in v4] if tls else v4
+        v6 = [f"{a}#{sni}" for a in v6] if tls else v6
+        mode = "yes" if tls else "default"
+    elif preset == "custom":
+        v4, v6 = [], []
+        for s in servers or []:
+            addr, _, name = s.partition("#")
+            try:
+                ip = ipaddress.ip_address(addr.strip())
+            except ValueError:
+                raise ValueError(f"'{s}' isn't an IP address like 1.1.1.1 (optionally 1.1.1.1#dns.name for encrypted DNS).")
+            (v4 if ip.version == 4 else v6).append(str(ip) + (f"#{name.strip()}" if name.strip() else ""))
+        if ipv6_disabled and v6 and not v4:
+            raise ValueError("IPv6 is off on this connection, so add an IPv4 DNS server too (e.g. 1.1.1.1).")
+        if not v4 and not v6:
+            raise ValueError("Type at least one DNS server address, e.g. 1.1.1.1")
+        named = all("#" in x for x in v4 + v6)
+        # without a server name the certificate can't be checked: use opportunistic encryption
+        mode = ("yes" if named else "opportunistic") if tls else "default"
+    else:
+        raise ValueError(f"Unknown DNS choice '{preset}'.")
+    props = [("ipv4.dns", ",".join(v4)), ("ipv4.ignore-auto-dns", "yes")]
+    if not ipv6_disabled:
+        props += [("ipv6.dns", ",".join(v6)), ("ipv6.ignore-auto-dns", "yes")]
+    if tls is not None:
+        props.append(("connection.dns-over-tls", mode))
+    return props
+
+
+def ip_props(method: str, address: str = "", gateway: str = "") -> list[tuple[str, str]]:
+    if method == "auto":
+        return [("ipv4.method", "auto"), ("ipv4.addresses", ""), ("ipv4.gateway", "")]
+    if method != "manual":
+        raise ValueError("IPv4 must be auto or manual.")
+    address = address.strip()
+    if not address:
+        raise ValueError("Type this PC's address, e.g. 192.168.1.50/24.")
+    if "/" not in address:
+        address += "/24"
+    try:
+        iface = ipaddress.ip_interface(address)
+    except ValueError:
+        raise ValueError(f"'{address}' isn't an address like 192.168.1.50/24.")
+    if iface.version != 4:
+        raise ValueError("Use an IPv4 address here, e.g. 192.168.1.50/24.")
+    if iface.ip in (iface.network.network_address, iface.network.broadcast_address) and iface.network.prefixlen < 31:
+        raise ValueError(f"{iface.ip} is the network's own {'network' if iface.ip == iface.network.network_address else 'broadcast'} address; pick another.")
+    props = [("ipv4.method", "manual"), ("ipv4.addresses", str(iface))]
+    gateway = gateway.strip()
+    if gateway:
+        try:
+            gw = ipaddress.ip_address(gateway)
+        except ValueError:
+            raise ValueError(f"'{gateway}' isn't a gateway address like 192.168.1.1.")
+        if gw not in iface.network:
+            raise ValueError(f"The gateway {gw} isn't in {iface.network}; check the address and prefix.")
+        if gw == iface.ip:
+            raise ValueError("The gateway can't be this PC's own address.")
+        props.append(("ipv4.gateway", str(gw)))
+    else:
+        props.append(("ipv4.gateway", ""))
+    return props
+
+
+def misc_props(c: dict, ipv6=None, mtu=None, mac=None, metered=None, autoconnect=None, priority=None) -> list:
+    props = []
+    if ipv6 is not None:
+        if ipv6 not in ("auto", "off"):
+            raise ValueError("IPv6 must be auto or off.")
+        props.append(("ipv6.method", "auto" if ipv6 == "auto" else "disabled"))
+        if ipv6 == "off":  # NetworkManager refuses DNS servers on a disabled IPv6
+            props += [("ipv6.dns", ""), ("ipv6.addresses", ""), ("ipv6.gateway", "")]
+    if mtu is not None:
+        m = str(mtu).strip().lower()
+        if m in ("", "auto", "0"):
+            props.append((mtu_key(c), "auto"))
+        elif m.isdigit() and 576 <= int(m) <= 9000:
+            props.append((mtu_key(c), m))
+        else:
+            raise ValueError("MTU should be a number from 576 to 9000 (1500 is normal), or empty for automatic.")
+    if mac is not None:
+        if mac not in MAC_MODES:
+            raise ValueError("Private address must be default, permanent, stable or random.")
+        if c["type"] not in ("802-11-wireless", "802-3-ethernet"):
+            raise ValueError("Private addresses only apply to Wi-Fi and wired connections.")
+        props.append((mac_key(c), MAC_MODES[mac]))
+    if metered is not None:
+        props.append(("connection.metered", {"yes": "yes", "no": "no", "auto": "unknown"}[metered]))
+    if autoconnect is not None:
+        props.append(("connection.autoconnect", "yes" if autoconnect else "no"))
+    if priority is not None:
+        p = int(priority)
+        if not -999 <= p <= 999:
+            raise ValueError("Priority goes from -999 to 999 (higher is preferred).")
+        props.append(("connection.autoconnect-priority", str(p)))
+    return props
+
+
+def resolved_available() -> bool:
+    return os.path.exists("/run/systemd/resolve/io.systemd.Resolve") and bool(shutil.which("resolvectl"))
+
+
+def current_dns_choice(p: dict) -> tuple[str, list[str], bool]:
+    raw = [x for x in re.split(r"[,\s]+", p.get("ipv4.dns", "") + "," + p.get("ipv6.dns", "")) if x]
+    plain4 = [x.split("#")[0] for x in raw]
+    tls = p.get("connection.dns-over-tls", "-1").split()[0] in ("2", "yes", "1", "opportunistic")
+    if not raw or p.get("ipv4.ignore-auto-dns", "no") != "yes":
+        return ("auto" if not raw else "custom"), raw, tls
+    for k, (_, v4, _v6, _) in DNS_PRESETS.items():
+        if plain4 and plain4[0] == v4[0]:
+            return k, raw, tls
+    return "custom", raw, tls
+
+
+def current_mac(p: dict, c: dict) -> str:
+    v = p.get(mac_key(c), "")
+    return v if v in ("permanent", "stable", "random") else "default"
+
+
+# ---------------------------------------------------------------- IP settings form
+def ip_form(c: dict):
+    p = conn_props(c["uuid"])
+    method = p.get("ipv4.method", "auto")
+    addrs = [a.strip() for a in p.get("ipv4.addresses", "").split(",") if a.strip()]
+    addr, prefix = (addrs[0].split("/") + ["24"])[:2] if addrs else ("", "24")
+    dns_choice, dns_raw, tls = current_dns_choice(p)
+    mtu = p.get(mtu_key(c), "auto")
+    fields = [
+        {"id": "m4", "type": "choice", "label": "IPv4", "value": "manual" if method == "manual" else "auto",
+         "options": [{"value": "auto", "label": "Automatic (DHCP)", "hint": "the router gives this PC an address"},
+                     {"value": "manual", "label": "Manual", "hint": "a fixed address you type below"}]},
+        {"id": "addr", "type": "text", "label": "Address (manual only)", "value": addr, "placeholder": "192.168.1.50"},
+        {"id": "prefix", "type": "number", "label": "Prefix length (manual only)", "value": prefix,
+         "help": "24 is the same as subnet mask 255.255.255.0."},
+        {"id": "gw", "type": "text", "label": "Gateway / router (manual only)", "value": p.get("ipv4.gateway", "").replace("--", ""),
+         "placeholder": "192.168.1.1"},
+        {"id": "dns", "type": "choice", "label": "DNS servers", "value": dns_choice, "options": [
+            {"value": "auto", "label": "Automatic", "hint": "whatever the network provides"},
+            {"value": "cloudflare", "label": "Cloudflare", "hint": "1.1.1.1, fast and private"},
+            {"value": "quad9", "label": "Quad9", "hint": "9.9.9.9, blocks known malicious sites"},
+            {"value": "google", "label": "Google", "hint": "8.8.8.8"},
+            {"value": "custom", "label": "Custom", "hint": "type addresses below"}]},
+        {"id": "dns_custom", "type": "text", "label": "Custom DNS servers", "value": ", ".join(dns_raw) if dns_choice == "custom" else "",
+         "placeholder": "10.0.0.1, 2001:db8::1", "help": "Add #name for encrypted DNS, e.g. 1.1.1.1#cloudflare-dns.com"},
+    ]
+    if resolved_available():
+        fields.append({"id": "tls", "type": "toggle", "label": "Encrypt DNS lookups (DNS-over-TLS)", "value": tls})
+    fields += [
+        {"id": "ipv6", "type": "choice", "label": "IPv6", "value": "off" if ipv6_off(p) else "auto",
+         "options": [{"value": "auto", "label": "Automatic"}, {"value": "off", "label": "Off"}]},
+        {"id": "mtu", "type": "number", "label": "MTU (empty = automatic)", "value": "" if mtu in ("auto", "0", "") else mtu},
+    ]
+    if c["type"] in ("802-11-wireless", "802-3-ethernet"):
+        fields.append({"id": "mac", "type": "choice", "label": "Hardware (MAC) address", "value": current_mac(p, c), "options": [
+            {"value": "default", "label": "System default"},
+            {"value": "permanent", "label": "Real address", "hint": "the card's own"},
+            {"value": "stable", "label": "Private, fixed for this network", "hint": "same each time you connect here"},
+            {"value": "random", "label": "Private, new each time", "hint": "most private; may break captive portals"}]})
+    fields.append({"id": "metered", "type": "choice", "label": "Metered (limits background downloads)",
+                   "value": {"yes": "yes", "no": "no"}.get(p.get("connection.metered", "unknown").split()[0], "auto"),
+                   "options": [{"value": "auto", "label": "Detect automatically"}, {"value": "yes", "label": "Metered"},
+                               {"value": "no", "label": "Not metered"}]})
+    spec = {"title": f"IP settings · {conn_label(c)}", "ok": "Apply",
+            "text": "Changes apply straight away" + (" (the connection may drop for a moment)." if c["active"] else "."),
+            "fields": fields}
+
+    def build(v):
+        props = []
+        m4 = v.get("m4")
+        if m4 == "manual":
+            pre = str(v.get("prefix") or "24").strip()
+            props += ip_props("manual", f"{str(v.get('addr', '')).strip()}/{pre}", str(v.get("gw", "")))
+            if v.get("dns") == "auto":
+                raise ValueError("With a manual address the network can't hand out DNS servers: pick Cloudflare, Quad9, Google or Custom.")
+        elif method == "manual" or addrs:
+            props += ip_props("auto")
+        want6 = str(v.get("ipv6"))
+        if want6 != ("off" if ipv6_off(p) else "auto"):
+            props += misc_props(c, ipv6=want6)
+        tls_v = bool(v.get("tls")) if "tls" in v else None
+        dns = str(v.get("dns"))
+        custom = [x for x in re.split(r"[,\s]+", str(v.get("dns_custom", ""))) if x]
+        if (dns, custom if dns == "custom" else []) != (dns_choice, dns_raw if dns_choice == "custom" else []) or tls_v != tls:
+            props += dns_props(c, dns, custom, tls_v if dns != "auto" else None, ipv6_disabled=(want6 == "off"))
+        if str(v.get("mtu", "")).strip() != ("" if mtu in ("auto", "0", "") else mtu):
+            props += misc_props(c, mtu=str(v.get("mtu", "")))
+        if "mac" in v and v["mac"] != current_mac(p, c):
+            props += misc_props(c, mac=str(v["mac"]))
+        cur_met = {"yes": "yes", "no": "no"}.get(p.get("connection.metered", "unknown").split()[0], "auto")
+        if v.get("metered") != cur_met:
+            props += misc_props(c, metered=str(v["metered"]))
+        return props
+    props = form_loop(spec, build)
+    if props is None:
+        return
+    if not props:
+        return
+    apply_or_say(modify_steps(c, props), f"IP settings · {conn_label(c)}", "Settings applied.")
+
+
+def pick_connection(title: str, types=IP_TYPES) -> dict | None:
+    cs = [c for c in connections() if c["type"] in types and not (c["type"] == "802-11-wireless" and is_ap(c))]
+    if not cs:
+        say(title, "There are no saved Wi-Fi or wired connections yet. Connect to a network first.")
+        return None
+    cs.sort(key=lambda c: (not c["active"], c["type"] != "802-3-ethernet", conn_label(c).lower()))
+    kinds = {"802-11-wireless": "Wi-Fi", "802-3-ethernet": "Wired", "gsm": "Mobile", "cdma": "Mobile",
+             "bluetooth": "Bluetooth", "pppoe": "DSL"}
+    opts = [{"value": c["uuid"], "label": ("● " if c["active"] else "") + conn_label(c),
+             "hint": kinds.get(c["type"], c["type"]) + (" · connected" if c["active"] else "")} for c in cs]
+    v = form({"title": title, "text": "Choose a connection.", "ok": "Open",
+              "fields": [{"id": "c", "type": "choice", "value": opts[0]["value"], "options": opts}]})
+    if v is None:
+        return None
+    return next((c for c in cs if c["uuid"] == v.get("c")), None)
+
+
+# ---------------------------------------------------------------- Wi-Fi
+def wifi_device() -> str:
+    for d in run(["nmcli", "-t", "-f", "DEVICE,TYPE", "device"]).stdout.splitlines():
+        f = split_t(d)
+        if len(f) >= 2 and f[1] == "wifi":
+            return f[0]
+    return ""
+
+
+def qr_escape(s: str) -> str:
+    return re.sub(r'([\\;,:"])', r"\\\1", s)
+
+
+def wifi_qr_payload(ssid: str, password: str, sec: str, hidden: bool = False) -> str:
+    t = "nopass" if not password else ("WEP" if sec == "wep" else "WPA")
+    p = f"P:{qr_escape(password)};" if password else ""
+    return f"WIFI:T:{t};S:{qr_escape(ssid)};{p}{'H:true;' if hidden else ''};"
+
+
+def qr_text(payload: str) -> str:
+    if not shutil.which("qrencode"):
+        return ""
+    r = subprocess.run(["qrencode", "-t", "UTF8", "-m", "1"], input=payload, capture_output=True, text=True)  # stdin, not argv
+    return r.stdout if r.returncode == 0 else ""
+
+
+def qr_picture(payload: str):
+    fd, path = tempfile.mkstemp(prefix="wifi-qr-", suffix=".png", dir=runtime_dir())
+    os.close(fd)
+    r = subprocess.run(["qrencode", "-s", "10", "-m", "2", "-o", path], input=payload.encode(), capture_output=True)
+    if r.returncode == 0:
+        launch(["xdg-open", path])
+        launch(["sh", "-c", 'sleep 300; rm -f "$1"', "rm", path])
+    else:
+        os.unlink(path)
+
+
+def wifi_password(c: dict) -> tuple[str, str]:
+    """(password, kind) kind: psk|sae|wep|open|enterprise."""
+    p = conn_props(c["uuid"])
+    km = p.get("802-11-wireless-security.key-mgmt", "")
+    if not km or km == "--":
+        return "", "open"
+    if km.startswith("wpa-eap") or (km == "ieee8021x" and p.get("802-1x.eap", "--") not in ("", "--")):
+        return "", "enterprise"
+    sec = nm_secrets(c["uuid"], "802-11-wireless-security")
+    if km in ("wpa-psk", "sae"):
+        return str(sec.get("psk", "")), "sae" if km == "sae" else "psk"
+    return str(sec.get("wep-key0", "")), "wep"
+
+
+def share_wifi(c: dict):
+    ssid = ssid_of(c)
+    pw, kind = wifi_password(c)
+    if kind == "enterprise":
+        p = conn_props(c["uuid"])
+        say(f"Share {ssid}", "This is a work/school (Enterprise) network: everyone signs in with their own account, "
+            "so there's no shared password or QR code.", f"Sign-in method: {p.get('802-1x.eap', '')}\nUser: {p.get('802-1x.identity', '')}")
+        return
+    if kind != "open" and not pw:
+        say(f"Share {ssid}", "The password isn't stored on this PC (it's asked for each time), so it can't be shown.")
+        return
+    hidden = conn_props(c["uuid"]).get("802-11-wireless.hidden", "no") == "yes"
+    payload = wifi_qr_payload(ssid, pw, kind, hidden)
+    qr = qr_text(payload)
+    v = form({"title": f"Share {ssid}", "icon": "󰐲", "ok": "Open as picture" if qr else "Close", "cancel": "Close" if qr else "",
+              "text": "Scan the code with a phone camera to join, or read out the password.",
+              "fields": [{"id": "net", "type": "info", "mono": True,
+                          "value": f"Network:  {ssid}\nPassword: {pw or '(none, open network)'}"},
+                         {"id": "qr", "type": "info", "mono": True,
+                          "value": qr or "Install qrencode to show a QR code (sudo apt install qrencode)."}]})
+    if v is not None and qr:
+        qr_picture(payload)
+
+
+def wifi_settings(ssid: str, security: str, password: str = "", hidden: bool = False, everyone: bool = True,
+                  eap: dict | None = None, name: str = "") -> dict:
+    """security: open|psk|sae|enterprise. Raises ValueError with a friendly message."""
+    ssid = ssid.strip()
+    if not ssid or len(ssid.encode()) > 32:
+        raise ValueError("Type the network name (up to 32 characters).")
+    conn = {"id": name or ssid, "uuid": str(uuidlib.uuid4()), "type": "802-11-wireless", "autoconnect": True}
+    if not everyone:
+        conn["permissions"] = ("as", [f"user:{USER}:"])
+    w = {"ssid": ("ay", ssid.encode()), "mode": "infrastructure"}
+    if hidden:
+        w["hidden"] = True
+    s = {"connection": conn, "802-11-wireless": w, "ipv4": {"method": "auto"}, "ipv6": {"method": "auto"}}
+    if security in ("psk", "sae"):
+        if not (8 <= len(password) <= 63 or re.fullmatch(r"[0-9A-Fa-f]{64}", password)):
+            raise ValueError("Wi-Fi passwords are 8 to 63 characters long.")
+        s["802-11-wireless-security"] = {"key-mgmt": "wpa-psk" if security == "psk" else "sae", "psk": password,
+                                         "psk-flags": ("u", 0)}
+    elif security == "enterprise":
+        e = eap or {}
+        if not e.get("identity"):
+            raise ValueError("Type your user name (often your email or student/staff ID).")
+        if not e.get("password"):
+            raise ValueError("Type your password.")
+        x = {"eap": ("as", [e.get("method", "peap")]), "identity": e["identity"], "password": e["password"],
+             "password-flags": ("u", 0), "phase2-auth": e.get("phase2", "mschapv2")}
+        if e.get("anonymous"):
+            x["anonymous-identity"] = e["anonymous"]
+        if e.get("ca_cert"):
+            x["ca-cert"] = ("ay", b"file://" + e["ca_cert"].encode() + b"\0")
+        elif e.get("ca") == "system":
+            x["system-ca-certs"] = True
+        if e.get("domain"):
+            x["domain-suffix-match"] = e["domain"]
+        s["802-11-wireless-security"] = {"key-mgmt": "wpa-eap"}
+        s["802-1x"] = x
+    elif security != "open":
+        raise ValueError(f"Unknown security '{security}'.")
+    return s
+
+
+def add_and_connect_steps(s: dict, title: str) -> list[dict]:
+    """Save a new connection over D-Bus (secrets inside the settings), then connect."""
+    uuid = s["connection"]["uuid"]
+
+    def add():
+        dbus, b = bus()
+        st = dbus.Interface(b.get_object(NM, "/org/freedesktop/NetworkManager/Settings"), NM + ".Settings")
+        st.AddConnection2(dbus_settings(s), dbus.UInt32(0x1), dbus.Dictionary({}, signature="sv"))
+
+    def up():
+        r = run(["nmcli", "--wait", "60", "connection", "up", "uuid", uuid])
+        if r.returncode != 0:
+            raise Failed(f"{title}: saved, but it didn't connect. " + explain_nm_error(r.stderr or r.stdout),
+                         (r.stderr or r.stdout).strip())
+    return [step_fn("Save the network (NetworkManager, over D-Bus)", add, detail=redact(s)),
+            step_fn("Connect to it", up, detail=f"nmcli --wait 60 connection up uuid {uuid}")]
+
+
+def explain_nm_error(err: str) -> str:
+    e = err.lower()
+    if "secrets were required" in e or "no secrets" in e or "802.1x supplicant" in e and "failed" in e:
+        return "The password (or sign-in details) were probably wrong."
+    if "no network with ssid" in e or "not found" in e and "ssid" in e:
+        return "The network isn't in range."
+    if "ip configuration could not be reserved" in e or "dhcp" in e:
+        return "Joined the network, but the router didn't give this PC an address."
+    if "timeout" in e or "timed out" in e:
+        return "It took too long; you may be too far from the router."
+    return ""
+
+
+def hidden_form():
+    spec = {"title": "Connect to a hidden network", "icon": "󰖩", "ok": "Connect",
+            "text": "For networks that don't broadcast their name.",
+            "fields": [
+                {"id": "ssid", "type": "text", "label": "Network name (SSID)"},
+                {"id": "sec", "type": "choice", "label": "Security", "value": "psk", "options": [
+                    {"value": "psk", "label": "WPA2 / WPA3 Personal", "hint": "a password (most home networks)"},
+                    {"value": "sae", "label": "WPA3 Personal only"},
+                    {"value": "enterprise", "label": "Work or school (Enterprise)", "hint": "user name and password"},
+                    {"value": "open", "label": "None (open)"}]},
+                {"id": "pw", "type": "password", "label": "Password"},
+                {"id": "everyone", "type": "toggle", "label": "Other people using this PC can use it too", "value": True}]}
+
+    def build(v):
+        if v.get("sec") == "enterprise":
+            if not str(v.get("ssid", "")).strip():
+                raise ValueError("Type the network name.")
+            return "enterprise", v
+        return wifi_settings(str(v.get("ssid", "")), str(v.get("sec")), str(v.get("pw", "")), hidden=True,
+                             everyone=bool(v.get("everyone"))), v
+    res = form_loop(spec, build)
+    if not res:
+        return
+    s, v = res
+    if s == "enterprise":
+        return enterprise_form(str(v["ssid"]).strip(), hidden=True)
+    apply_or_say(add_and_connect_steps(s, ssid_of_settings(s)), "Connect to a hidden network", "Connected.")
+
+
+def ssid_of_settings(s: dict) -> str:
+    return bytes(s["802-11-wireless"]["ssid"][1]).decode(errors="replace")
+
+
+def visible_networks() -> list[dict]:
+    r = run(["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "no"])
+    seen = {}
+    for ln in r.stdout.splitlines():
+        f = split_t(ln)
+        if len(f) >= 3 and f[0] and (f[0] not in seen or int(f[1] or 0) > seen[f[0]]["signal"]):
+            seen[f[0]] = {"ssid": f[0], "signal": int(f[1] or 0), "security": f[2]}
+    return sorted(seen.values(), key=lambda x: -x["signal"])
+
+
+def enterprise_form(ssid: str = "", hidden: bool = False):
+    ent = [n for n in visible_networks() if "802.1X" in n["security"]]
+    fields = []
+    if not ssid:
+        opts = [{"value": n["ssid"], "label": n["ssid"], "hint": f"{n['signal']}% · {n['security']}"} for n in ent]
+        opts.append({"value": "__other", "label": "Other / hidden network…"})
+        fields.append({"id": "pick", "type": "choice", "label": "Network", "value": opts[0]["value"], "options": opts})
+        fields.append({"id": "ssid", "type": "text", "label": "Network name (if other)", "placeholder": "eduroam"})
+    fields += [
+        {"id": "method", "type": "choice", "label": "Sign-in method", "value": "peap", "options": [
+            {"value": "peap", "label": "PEAP", "hint": "most common (eduroam, Windows networks)"},
+            {"value": "ttls", "label": "TTLS"}]},
+        {"id": "phase2", "type": "choice", "label": "Inner authentication", "value": "mschapv2", "options": [
+            {"value": "mschapv2", "label": "MSCHAPv2", "hint": "usual for PEAP"},
+            {"value": "pap", "label": "PAP", "hint": "some TTLS networks"},
+            {"value": "gtc", "label": "GTC", "hint": "one-time-code networks"}]},
+        {"id": "user", "type": "text", "label": "User name", "placeholder": "you@university.edu"},
+        {"id": "pw", "type": "password", "label": "Password"},
+        {"id": "anon", "type": "text", "label": "Anonymous identity (optional)", "placeholder": "anonymous@university.edu"},
+        {"id": "ca", "type": "choice", "label": "Check the network's certificate", "value": "system", "options": [
+            {"value": "system", "label": "With the system's trusted certificates", "hint": "recommended"},
+            {"value": "file", "label": "With a certificate file from IT…", "hint": "you'll pick the file next"},
+            {"value": "none", "label": "Don't check", "hint": "not secure: your password could be stolen"}]},
+        {"id": "domain", "type": "text", "label": "Server domain (from IT)", "placeholder": "radius.university.edu",
+         "help": "Makes sure you only send your password to your organisation's server."},
+        {"id": "everyone", "type": "toggle", "label": "Other people using this PC can use it too", "value": False}]
+    spec = {"title": "Work or school Wi-Fi", "icon": "󰖩", "ok": "Connect",
+            "text": "WPA2/WPA3-Enterprise (802.1X). Use the details from your IT department or eduroam guide.",
+            "fields": fields}
+    if ssid:
+        spec["text"] = f"Network: {ssid}\n\n" + spec["text"]
+
+    def build(v):
+        name = ssid or (str(v.get("ssid", "")).strip() if v.get("pick") == "__other" else str(v.get("pick", "")))
+        if not name:
+            raise ValueError("Type the network name.")
+        if v.get("ca") == "none" and not str(v.get("domain", "")).strip():
+            pass  # allowed, user was warned in the option hint
+        eap = {"method": str(v.get("method")), "phase2": str(v.get("phase2")), "identity": str(v.get("user", "")).strip(),
+               "password": str(v.get("pw", "")), "anonymous": str(v.get("anon", "")).strip(), "ca": str(v.get("ca")),
+               "domain": str(v.get("domain", "")).strip()}
+        wifi_settings(name, "enterprise", hidden=hidden, eap=eap)  # validate
+        return name, eap, bool(v.get("everyone")), (hidden or v.get("pick") == "__other")
+    res = form_loop(spec, build)
+    if not res:
+        return
+    name, eap, everyone, hid = res
+    if eap["ca"] == "file":
+        f = pick_file("Choose the certificate from IT", "Certificates | *.pem *.crt *.cer *.der *.PEM *.CRT *.CER")
+        if not f:
+            return
+        eap["ca_cert"] = keep_cert(f)
+    s = wifi_settings(name, "enterprise", hidden=hid, everyone=everyone, eap=eap)
+    apply_or_say(add_and_connect_steps(s, name), f"Connect to {name}", "Connected.")
+
+
+def keep_cert(path: str) -> str:
+    """Copy the CA file somewhere it won't be cleaned up (NetworkManager reads it at each connect)."""
+    dst = CERT_DIR / os.path.basename(path)
+    if DRY:
+        return str(dst)
+    CERT_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(path, dst)
+    return str(dst)
+
+
+def wifi_actions(c: dict):
+    while True:
+        cs = {x["uuid"]: x for x in connections()}
+        c = cs.get(c["uuid"])
+        if not c:
+            return
+        p = conn_props(c["uuid"])
+        met = {"yes": "yes", "no": "no"}.get(p.get("connection.metered", "unknown").split()[0], "auto")
+        opts = [{"value": "down", "label": "Disconnect"} if c["active"] else {"value": "up", "label": "Connect"},
+                {"value": "share", "label": "Show password & QR code", "hint": "to share with a phone or a friend"},
+                {"value": "auto", "label": "Connect automatically: " + ("on" if c["autoconnect"] else "off"),
+                 "hint": "turn " + ("off" if c["autoconnect"] else "on")},
+                {"value": "prio", "label": f"Priority: {c['priority']}", "hint": "higher wins when several are in range"},
+                {"value": "metered", "label": "Metered: " + {"auto": "detect automatically", "yes": "yes", "no": "no"}[met]},
+                {"value": "ip", "label": "IP, DNS & privacy settings…"},
+                {"value": "forget", "label": "Forget this network…"}]
+        v = form({"title": ssid_of(c), "icon": "󰖩", "ok": "OK", "cancel": "Back",
+                  "text": take_note() + ("Connected" if c["active"] else "Saved network"),
+                  "fields": [{"id": "a", "type": "choice", "value": "share", "options": opts}]})
+        if v is None:
+            return
+        a = v.get("a")
+        if a == "up":
+            apply_or_say([step_cmd(f"Connect to {ssid_of(c)}", ["nmcli", "--wait", "60", "connection", "up", "uuid", c["uuid"]])],
+                         f"Connect to {ssid_of(c)}", "Connected.")
+        elif a == "down":
+            apply_or_say([step_cmd(f"Disconnect from {ssid_of(c)}", ["nmcli", "connection", "down", "uuid", c["uuid"]])],
+                         f"Disconnect from {ssid_of(c)}", "Disconnected.")
+        elif a == "share":
+            share_wifi(c)
+        elif a == "auto":
+            apply_or_say(modify_steps(c, misc_props(c, autoconnect=not c["autoconnect"]), reconnect=False),
+                         ssid_of(c), "Saved.")
+        elif a == "prio":
+            def build(x):
+                s = str(x.get("p", "")).strip()
+                if not re.fullmatch(r"-?\d+", s):
+                    raise ValueError("Type a whole number, e.g. 10.")
+                return misc_props(c, priority=int(s))
+            props = form_loop({"title": f"Priority · {ssid_of(c)}", "ok": "Save",
+                               "text": "When several saved networks are in range, the highest number is joined first. 0 is normal.",
+                               "fields": [{"id": "p", "type": "text", "label": "Priority (-999 to 999)", "value": str(c["priority"])}]},
+                              build)
+            if props:
+                apply_or_say(modify_steps(c, props, reconnect=False), ssid_of(c), "Saved.")
+        elif a == "metered":
+            x = form({"title": f"Metered · {ssid_of(c)}", "ok": "Save",
+                      "text": "On a metered connection (phone hotspot, capped data) updates and syncing hold back.",
+                      "fields": [{"id": "m", "type": "choice", "value": met, "options": [
+                          {"value": "auto", "label": "Detect automatically"}, {"value": "yes", "label": "Metered"},
+                          {"value": "no", "label": "Not metered"}]}]})
+            if x:
+                apply_or_say(modify_steps(c, misc_props(c, metered=str(x["m"])), reconnect=False), ssid_of(c), "Saved.")
+        elif a == "ip":
+            ip_form(c)
+        elif a == "forget":
+            if confirm(f"Forget {ssid_of(c)}?", "The saved password is deleted and this PC stops joining it automatically.",
+                       "Forget", danger=True):
+                apply_or_say([step_cmd(f"Forget {ssid_of(c)}", ["nmcli", "connection", "delete", "uuid", c["uuid"]], nm=True)],
+                             f"Forget {ssid_of(c)}", "Network forgotten.")
+                return
+
+
+def wifi_menu():
+    while True:
+        cs = [c for c in connections() if c["type"] == "802-11-wireless" and not is_ap(c)]
+        cs.sort(key=lambda c: (not c["active"], -c["priority"], ssid_of(c).lower()))
+        opts = [{"value": c["uuid"], "label": ("● " if c["active"] else "") + ssid_of(c),
+                 "hint": ("connected · " if c["active"] else "") + ("auto-connect" if c["autoconnect"] else "manual")
+                 + (f" · priority {c['priority']}" if c["priority"] else "")} for c in cs]
+        opts += [{"value": "__join", "label": "Join a network in range…", "hint": "opens the Wi-Fi panel"},
+                 {"value": "__hidden", "label": "Connect to a hidden network…"},
+                 {"value": "__ent", "label": "Work or school network (Enterprise)…", "hint": "eduroam, PEAP/TTLS"}]
+        v = form({"title": "Wi-Fi networks", "icon": "󰖩", "ok": "Open", "cancel": "Back",
+                  "text": take_note() + f"{len(cs)} saved network{'s' if len(cs) != 1 else ''}. Choose one to share, forget or change it.",
+                  "fields": [{"id": "n", "type": "choice", "value": opts[0]["value"], "options": opts}]})
+        if v is None:
+            return
+        sel = v.get("n")
+        if sel == "__join":
+            launch(["obuntu-setup", "network"])
+            return "exit"
+        if sel == "__hidden":
+            hidden_form()
+        elif sel == "__ent":
+            enterprise_form()
+        else:
+            c = next((x for x in cs if x["uuid"] == sel), None)
+            if c:
+                wifi_actions(c)
+
+
+# ---------------------------------------------------------------- wifi-connect (for the Wi-Fi panel)
+DEVICE_REASONS = {7: "The password was wrong.", 8: "The password was wrong, or the network refused this PC.",
+                  9: "The Wi-Fi settings didn't work for this network.", 10: "The Wi-Fi card couldn't join the network.",
+                  11: "The network didn't answer in time; you may be too far away.",
+                  15: "Joined, but the router didn't give this PC an address.", 16: "Joined, but the router didn't give this PC an address.",
+                  17: "Joined, but the router didn't give this PC an address.", 53: "The network isn't in range."}
+
+
+def ap_security(ssid: str, dev: str) -> str:
+    r = run(["nmcli", "-t", "-f", "SSID,SECURITY", "device", "wifi", "list", "ifname", dev, "--rescan", "no"])
+    secs = [split_t(ln)[1] for ln in r.stdout.splitlines() if split_t(ln)[0] == ssid and len(split_t(ln)) > 1]
+    if not secs:
+        return ""
+    s = secs[0]
+    if "802.1X" in s:
+        return "enterprise"
+    if "WPA3" in s and "WPA2" not in s and "WPA1" not in s:
+        return "sae"
+    if "WEP" in s:
+        return "wep"
+    if "WPA" in s:
+        return "psk"
+    return "open"
+
+
+def wait_active(ac_path: str, dev_path: str, timeout: int = 60) -> tuple[bool, int]:
+    reason = 0
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            st = int(nm_prop(ac_path, NM + ".Connection.Active", "State"))
+        except Exception:
+            st = 4  # object gone = deactivated
+        try:
+            dst, dr = (int(x) for x in nm_prop(dev_path, NM + ".Device", "StateReason"))
+            if dst == 120 or (dst == 30 and dr and not reason):  # failed / disconnected
+                reason = dr or reason
+        except Exception:
+            pass
+        if st == 2:
+            return True, 0
+        if st == 4:
+            return False, reason
+        time.sleep(0.4)
+    return False, 11
+
+
+def wifi_connect(ssid: str, password: str, hidden: bool) -> int:
+    dev = wifi_device()
+    if not dev:
+        print("This PC has no Wi-Fi card that NetworkManager can use.", file=sys.stderr)
+        return 1
+    if not radios()["wifi"]:
+        print("Wi-Fi is turned off. Turn it on first.", file=sys.stderr)
+        return 1
+    saved = [c for c in connections() if c["type"] == "802-11-wireless" and ssid_of(c) == ssid and not is_ap(c)]
+    sec = "" if hidden else ap_security(ssid, dev)
+    if not sec and not hidden and not saved:
+        print(f"“{ssid}” isn't in range. (For a hidden network, use --hidden.)", file=sys.stderr)
+        return 1
+    if sec == "enterprise":
+        print(f"“{ssid}” is a work/school network: use Network Settings › Wi-Fi › Work or school network.", file=sys.stderr)
+        return 1
+    if sec == "wep":
+        print(f"“{ssid}” uses WEP, which is broken and not supported here.", file=sys.stderr)
+        return 1
+    if sec in ("psk", "sae") and not password and not saved:
+        print("This network needs a password.", file=sys.stderr)
+        return 1
+    if not sec:  # hidden: guess from whether a password was given
+        sec = "psk" if password else "open"
+    if DRY:
+        if saved:
+            plan = {"update_saved": saved[0]["uuid"], "new_password": bool(password)}
+        else:
+            plan = redact(wifi_settings(ssid, sec, password, hidden=hidden))
+        print(json.dumps({"dry_run": True, "change": f"Join {ssid}", "device": dev, "security": sec, "plan": plan}, indent=2))
+        return 0
+    dbus, b = bus()
+    nmi = dbus.Interface(b.get_object(NM, "/org/freedesktop/NetworkManager"), NM)
+    dev_path = nmi.GetDeviceByIpIface(dev)
+    created = None
+    try:
+        if saved:
+            c = saved[0]
+            con = nm_conn(c["uuid"])
+            if password:
+                s = con.GetSettings()
+                if "802-11-wireless-security" not in s:
+                    s["802-11-wireless-security"] = dbus.Dictionary({"key-mgmt": dbus.String("sae" if sec == "sae" else "wpa-psk")},
+                                                                    signature="sv")
+                ws = s["802-11-wireless-security"]
+                ws["psk"] = dbus.String(password)
+                ws["psk-flags"] = dbus.UInt32(0)
+                con.Update2(s, dbus.UInt32(0x1), dbus.Dictionary({}, signature="sv"))
+            ac = nmi.ActivateConnection(con.object_path, dev_path, "/")
+        else:
+            s = wifi_settings(ssid, sec, password, hidden=hidden)
+            created = s["connection"]["uuid"]
+            _path, ac, _res = nmi.AddAndActivateConnection2(dbus_settings(s), dev_path, "/",
+                                                             dbus.Dictionary({"persist": "disk"}, signature="sv"))
+    except dbus.exceptions.DBusException as e:
+        print("NetworkManager refused: " + (e.get_dbus_message() or str(e)), file=sys.stderr)
+        return 1
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    ok, reason = wait_active(str(ac), str(dev_path))
+    if ok:
+        print(f"Connected to {ssid}.")
+        return 0
+    if created:  # don't leave a profile with a wrong password behind
+        run(["nmcli", "connection", "delete", "uuid", created])
+    print(DEVICE_REASONS.get(reason, f"Couldn't connect to {ssid}." + (f" (reason {reason})" if reason else "")), file=sys.stderr)
+    return 1
+
+
+# ---------------------------------------------------------------- hotspot
+def hotspot_conn() -> dict | None:
+    st = state_load().get("hotspot", {})
+    cs = connections()
+    return next((c for c in cs if c["uuid"] == st.get("uuid")), None) or \
+        next((c for c in cs if c["type"] == "802-11-wireless" and c["name"] == "Obuntu Hotspot"), None)
+
+
+def ap_capable(dev: str) -> bool:
+    try:
+        dbus, b = bus()
+        nmi = dbus.Interface(b.get_object(NM, "/org/freedesktop/NetworkManager"), NM)
+        caps = int(nm_prop(nmi.GetDeviceByIpIface(dev), NM + ".Device.Wireless", "WirelessCapabilities"))
+        return bool(caps & 0x40)
+    except Exception:
+        return True  # unknown: let NetworkManager decide
+
+
+def gen_password() -> str:
+    alpha = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return "".join(pysecrets.choice(alpha) for _ in range(12))
+
+
+def hotspot_plan(name: str = "", password: str = "") -> tuple[list[dict], dict]:
+    dev = wifi_device()
+    if not dev:
+        raise Failed("This PC has no Wi-Fi card, so it can't make a hotspot.")
+    if not ap_capable(dev):
+        raise Failed("This Wi-Fi card can't run a hotspot.")
+    existing = hotspot_conn()
+    ssid = name.strip() or (ssid_of(existing) if existing else "") or ("Obuntu-" + socket.gethostname()[:20])
+    if existing and not password:
+        password = str(nm_secrets(existing["uuid"], "802-11-wireless-security").get("psk", ""))
+    password = password or gen_password()
+    s = wifi_settings(ssid, "psk", password, everyone=False, name="Obuntu Hotspot")
+    s["connection"]["autoconnect"] = False
+    s["802-11-wireless"]["mode"] = "ap"
+    s["802-11-wireless"]["band"] = "bg"
+    s["802-11-wireless-security"].update({"proto": ("as", ["rsn"]), "pairwise": ("as", ["ccmp"]),
+                                          "group": ("as", ["ccmp"]), "pmf": ("i", 1)})
+    s["ipv4"] = {"method": "shared"}
+    s["ipv6"] = {"method": "ignore"}
+    uplink = default_route_dev()
+    info = {"device": dev, "ssid": ssid, "password": password,
+            "drops_wifi": uplink == dev or (not uplink),
+            "shares": uplink if uplink and uplink != dev else ""}
+    steps = []
+    if existing:
+        s["connection"]["uuid"] = existing["uuid"]
+        uuid = existing["uuid"]
+
+        def upd():
+            dbus, _ = bus()
+            nm_conn(uuid).Update2(dbus_settings(s), dbus.UInt32(0x1), dbus.Dictionary({}, signature="sv"))
+        steps.append(step_fn("Update the saved hotspot (name and password over D-Bus)", upd, detail=redact(s)))
+    else:
+        uuid = s["connection"]["uuid"]
+
+        def add():
+            dbus, b = bus()
+            st = dbus.Interface(b.get_object(NM, "/org/freedesktop/NetworkManager/Settings"), NM + ".Settings")
+            st.AddConnection2(dbus_settings(s), dbus.UInt32(0x1), dbus.Dictionary({}, signature="sv"))
+            stt = state_load()
+            stt["hotspot"] = {"uuid": uuid}
+            state_save(stt)
+        steps.append(step_fn("Save the hotspot (over D-Bus)", add, detail=redact(s)))
+    steps.append(step_cmd(f"Start the hotspot on {dev}", ["nmcli", "--wait", "45", "connection", "up", "uuid", uuid, "ifname", dev]))
+    return steps, info
+
+
+def hotspot_off_steps() -> list[dict]:
+    h = hotspot_status()
+    if not h["active"]:
+        return []
+    return [step_cmd("Stop the hotspot", ["nmcli", "connection", "down", "uuid", h["uuid"]])]
+
+
+def hotspot_menu():
+    h = hotspot_status()
+    if h["active"]:
+        c = hotspot_conn() or {"uuid": h["uuid"], "name": h["name"], "type": "802-11-wireless", "active": True, "device": h["device"]}
+        v = form({"title": "Hotspot", "icon": "󰀂", "ok": "OK", "cancel": "Back",
+                  "text": f"Sharing this PC's connection as “{h['ssid']}”.",
+                  "fields": [{"id": "a", "type": "choice", "value": "share", "options": [
+                      {"value": "share", "label": "Show password & QR code"},
+                      {"value": "stop", "label": "Stop the hotspot"}]}]})
+        if v is None:
+            return
+        if v["a"] == "share":
+            c["ssid"], c["mode"] = h["ssid"], "ap"
+            share_wifi(c)
+        else:
+            apply_or_say(hotspot_off_steps(), "Stop hotspot", "Hotspot stopped.")
+        return
+    ex = hotspot_conn()
+    uplink = default_route_dev()
+    wdev = wifi_device()
+    warn = ""
+    if not uplink or uplink == wdev:
+        warn = ("⚠ This PC is online through Wi-Fi. A Wi-Fi card can't join a network and run a hotspot at the same "
+                "time, so Wi-Fi will disconnect. Others only get internet if this PC is also online by cable, "
+                "USB tethering or mobile broadband.\n\n")
+    spec = {"title": "Hotspot", "icon": "󰀂", "ok": "Start hotspot", "cancel": "Back",
+            "text": warn + "Let phones and laptops use this PC's internet connection over Wi-Fi.",
+            "fields": [{"id": "name", "type": "text", "label": "Hotspot name",
+                        "value": ssid_of(ex) if ex else "Obuntu-" + socket.gethostname()[:20]},
+                       {"id": "pw", "type": "password", "label": "Password",
+                        "placeholder": "leave empty to keep the current one" if ex else "leave empty to make one up",
+                        "help": "At least 8 characters. You can show it as a QR code once the hotspot is running."}]}
+
+    def build(v):
+        pw = str(v.get("pw", ""))
+        if pw and len(pw) < 8:
+            raise ValueError("The password needs at least 8 characters.")
+        try:
+            return hotspot_plan(str(v.get("name", "")), pw)
+        except Failed as e:
+            raise ValueError(str(e))
+    res = form_loop(spec, build)
+    if not res:
+        return
+    steps, info = res
+    if apply_or_say(steps, "Start hotspot", f"“{info['ssid']}” is on.") and not DRY:
+        payload = wifi_qr_payload(info["ssid"], info["password"], "psk")
+        qr = qr_text(payload)
+        v = form({"title": "Hotspot is on", "icon": "󰀂", "ok": "Open as picture" if qr else "OK", "cancel": "Close" if qr else "",
+                  "text": "Scan to join, or type the password on the other device.",
+                  "fields": [{"id": "i", "type": "info", "mono": True, "value": f"Name:     {info['ssid']}\nPassword: {info['password']}"},
+                             {"id": "q", "type": "info", "mono": True, "value": qr or "Install qrencode to show a QR code."}]})
+        if v is not None and qr:
+            qr_picture(payload)
+
+
+# ---------------------------------------------------------------- proxy
+def gsettings_ok() -> bool:
+    if not shutil.which("gsettings"):
+        return False
+    return "org.gnome.system.proxy" in run(["gsettings", "list-schemas"]).stdout.split()
+
+
+def gget(schema: str, key: str):
+    r = run(["gsettings", "get", schema, key])
+    v = r.stdout.strip()
+    if v.startswith("@as "):
+        v = v[4:]
+    if v.startswith("uint32 "):
+        v = v[7:]
+    try:
+        return ast.literal_eval(v)
+    except Exception:
+        return v
+
+
+def proxy_status() -> dict:
+    out = {"mode": "none", "http": "", "https": "", "socks": "", "pac": "", "ignore": [],
+           "env_file": str(PROXY_ENV) if PROXY_ENV.exists() else ""}
+    if gsettings_ok():
+        out["mode"] = str(gget("org.gnome.system.proxy", "mode"))
+        out["pac"] = str(gget("org.gnome.system.proxy", "autoconfig-url"))
+        out["ignore"] = list(gget("org.gnome.system.proxy", "ignore-hosts") or [])
+        for k in ("http", "https", "socks"):
+            h, p = gget(f"org.gnome.system.proxy.{k}", "host"), gget(f"org.gnome.system.proxy.{k}", "port")
+            out[k] = f"{h}:{p}" if h and p else ""
+    elif PROXY_ENV.exists():
+        env = dict(ln.split("=", 1) for ln in PROXY_ENV.read_text().splitlines() if "=" in ln and not ln.startswith("#"))
+        out["mode"] = "manual" if env else "none"
+        out["http"] = re.sub(r"^\w+://|/$", "", env.get("http_proxy", ""))
+        out["https"] = re.sub(r"^\w+://|/$", "", env.get("https_proxy", ""))
+        out["socks"] = re.sub(r"^\w+://|/$", "", env.get("all_proxy", ""))
+    return out
+
+
+def hostport(s: str, what: str) -> tuple[str, int] | None:
+    s = re.sub(r"^\w+://", "", (s or "").strip()).rstrip("/")
+    if not s:
+        return None
+    if "@" in s:
+        raise ValueError(f"Put only the server and port for the {what} proxy (no user name or password).")
+    m = re.fullmatch(r"(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+):(\d{1,5})", s)
+    if not m or not 0 < int(m.group(2)) < 65536:
+        raise ValueError(f"The {what} proxy should look like proxy.example.com:8080.")
+    return m.group(1).strip("[]"), int(m.group(2))
+
+
+def proxy_steps(mode: str, http: str = "", https: str = "", socks: str = "", pac: str = "",
+                ignore: str = "localhost, 127.0.0.0/8, ::1") -> list[dict]:
+    if mode not in ("none", "manual", "auto"):
+        raise ValueError("Proxy mode is none, manual or auto.")
+    ign = [x for x in re.split(r"[,\s]+", ignore or "") if x]
+    hp = hs = sk = None
+    if mode == "manual":
+        hp, hs, sk = hostport(http, "web (HTTP)"), hostport(https, "secure web (HTTPS)"), hostport(socks, "SOCKS")
+        hs = hs or hp
+        if not (hp or hs or sk):
+            raise ValueError("Type at least one proxy server, e.g. proxy.example.com:8080.")
+    if mode == "auto":
+        if not re.match(r"^(https?|file)://\S+$", pac.strip()):
+            raise ValueError("The setup (PAC) address should start with http:// or https://.")
+    steps = []
+    if gsettings_ok():
+        g = lambda schema, key, val: step_cmd(f"Set {schema} {key}", ["gsettings", "set", schema, key, val])  # noqa: E731
+        steps.append(g("org.gnome.system.proxy", "mode", mode))
+        if mode == "auto":
+            steps.append(g("org.gnome.system.proxy", "autoconfig-url", pac.strip()))
+        if mode == "manual":
+            for k, v in (("http", hp), ("https", hs), ("socks", sk)):
+                steps.append(g(f"org.gnome.system.proxy.{k}", "host", v[0] if v else ""))
+                steps.append(g(f"org.gnome.system.proxy.{k}", "port", str(v[1] if v else 0)))
+            steps.append(g("org.gnome.system.proxy", "ignore-hosts", json.dumps(ign).replace('"', "'")))
+    env = {}
+    if mode == "manual":
+        if hp:
+            env["http_proxy"] = f"http://{hp[0]}:{hp[1]}/"
+        if hs:
+            env["https_proxy"] = f"http://{hs[0]}:{hs[1]}/"
+            env["ftp_proxy"] = env["https_proxy"]
+        if sk:
+            env["all_proxy"] = f"socks5://{sk[0]}:{sk[1]}/"
+        env["no_proxy"] = ",".join(ign)
+        for k in list(env):
+            env[k.upper()] = env[k]
+    names = ["http_proxy", "https_proxy", "ftp_proxy", "all_proxy", "no_proxy"]
+    names += [n.upper() for n in names]
+    if env:
+        content = ("# Written by obuntu-network (Network Settings › Proxy). Apps read this when they start.\n"
+                   + "".join(f"{k}={v}\n" for k, v in env.items()))
+
+        def write():
+            PROXY_ENV.parent.mkdir(parents=True, exist_ok=True)
+            PROXY_ENV.write_text(content)
+        steps.append(step_fn(f"Write {PROXY_ENV}", write, detail=content))
+        steps.append(step_cmd("Tell newly started apps", ["systemctl", "--user", "set-environment",
+                                                          *[f"{k}={v}" for k, v in env.items()]], optional=True))
+        unset = [n for n in names if n not in env]
+        if unset:
+            steps.append(step_cmd("Clear unused proxy variables", ["systemctl", "--user", "unset-environment", *unset], optional=True))
+    else:
+        def rm():
+            PROXY_ENV.unlink(missing_ok=True)
+        steps.append(step_fn(f"Remove {PROXY_ENV}", rm, detail="(deleted if present)"))
+        steps.append(step_cmd("Clear proxy variables", ["systemctl", "--user", "unset-environment", *names], optional=True))
+    return steps
+
+
+def proxy_menu():
+    cur = proxy_status()
+    spec = {"title": "Proxy", "icon": "󰒍", "ok": "Apply", "cancel": "Back",
+            "text": "Most home networks need no proxy. Apps that are already open need restarting to use a change "
+                    "(some terminal tools only after you sign out and back in).",
+            "fields": [
+                {"id": "mode", "type": "choice", "label": "Proxy", "value": cur["mode"], "options": [
+                    {"value": "none", "label": "None", "hint": "connect directly"},
+                    {"value": "manual", "label": "Manual", "hint": "type the proxy servers"},
+                    {"value": "auto", "label": "Automatic (setup address)", "hint": "a PAC/WPAD URL from IT"}]},
+                {"id": "http", "type": "text", "label": "Web proxy (HTTP)", "value": cur["http"], "placeholder": "proxy.example.com:8080"},
+                {"id": "https", "type": "text", "label": "Secure web proxy (HTTPS)", "value": cur["https"],
+                 "placeholder": "empty = same as HTTP"},
+                {"id": "socks", "type": "text", "label": "SOCKS proxy (optional)", "value": cur["socks"], "placeholder": "localhost:1080"},
+                {"id": "pac", "type": "text", "label": "Setup address (Automatic only)", "value": cur["pac"],
+                 "placeholder": "http://wpad.example.com/proxy.pac",
+                 "help": "Browsers and GNOME apps follow this; terminal tools (curl, git, apt) can't read PAC files."},
+                {"id": "ignore", "type": "text", "label": "Don't use the proxy for", "value": ", ".join(cur["ignore"]) or "localhost, 127.0.0.0/8, ::1"}]}
+
+    def build(v):
+        return proxy_steps(str(v.get("mode")), str(v.get("http", "")), str(v.get("https", "")), str(v.get("socks", "")),
+                           str(v.get("pac", "")), str(v.get("ignore", "")))
+    steps = form_loop(spec, build)
+    if steps:
+        apply_or_say(steps, "Proxy", "Saved. Restart apps to use it.")
+
+
+# ---------------------------------------------------------------- radios
+RFKILL_TYPE = {"all": 0, "wlan": 1, "bluetooth": 2, "wwan": 5}
+
+
+def rfkill_set(kind: str, block: bool):
+    ev = struct.pack("=IBBBB", 0, RFKILL_TYPE[kind], 3, 1 if block else 0, 0)  # op 3 = change all of a type
+    try:
+        with open("/dev/rfkill", "wb", buffering=0) as f:
+            f.write(ev)
+        return
+    except OSError:
+        pass
+    if shutil.which("rfkill"):
+        r = run(["rfkill", "block" if block else "unblock", kind])
+        if r.returncode == 0:
+            return
+    if kind == "bluetooth" and shutil.which("bluetoothctl"):
+        r = run(["bluetoothctl", "power", "off" if block else "on"])
+        if r.returncode == 0:
+            return
+    raise Failed(f"Couldn't turn {'off' if block else 'on'} {kind}.")
+
+
+def radio_steps(which: str, on: bool) -> list[dict]:
+    if which not in ("wifi", "wwan", "bluetooth", "airplane"):
+        raise ValueError("radio is wifi, bluetooth, wwan or airplane")
+    r = radios()
+    steps = []
+    if which in ("wifi", "airplane"):
+        want = on if which == "wifi" else not on
+        steps.append(step_cmd(f"Turn Wi-Fi {'on' if want else 'off'}", ["nmcli", "radio", "wifi", "on" if want else "off"], nm=True))
+    if which in ("wwan", "airplane") and r["wwan_present"]:
+        want = on if which == "wwan" else not on
+        steps.append(step_cmd(f"Turn mobile broadband {'on' if want else 'off'}", ["nmcli", "radio", "wwan", "on" if want else "off"], nm=True))
+    if which in ("bluetooth", "airplane") and r["bluetooth_present"]:
+        want = on if which == "bluetooth" else not on
+        if which == "airplane" and want:
+            want = state_load().get("bt_before_airplane", True)
+        if which == "airplane" and on:
+            def remember(was=r["bluetooth"]):
+                st = state_load()
+                st["bt_before_airplane"] = was
+                state_save(st)
+            steps.append(step_fn("Remember whether Bluetooth was on", remember, detail=r["bluetooth"]))
+        steps.append(step_fn(f"Turn Bluetooth {'on' if want else 'off'}", lambda w=want: rfkill_set("bluetooth", not w),
+                             detail=f"/dev/rfkill: bluetooth {'unblock' if want else 'block'}"))
+    return steps
+
+
+def radios_menu():
+    r = radios()
+    fields = [{"id": "airplane", "type": "toggle", "label": "Airplane mode (all radios off)", "value": r["airplane"]},
+              {"id": "wifi", "type": "toggle", "label": "Wi-Fi", "value": r["wifi"]}]
+    if r["bluetooth_present"]:
+        fields.append({"id": "bluetooth", "type": "toggle", "label": "Bluetooth", "value": r["bluetooth"]})
+    if r["wwan_present"]:
+        fields.append({"id": "wwan", "type": "toggle", "label": "Mobile broadband", "value": r["wwan"]})
+    text = "Airplane mode turns every radio off; turning it off brings them back."
+    if not r["wifi_hw"]:
+        text = "⚠ Wi-Fi is switched off by a hardware switch or key (often Fn + a key with an antenna). " + text
+    v = form({"title": "Airplane mode & radios", "icon": "󰀝", "ok": "Apply", "cancel": "Back", "text": text, "fields": fields})
+    if v is None:
+        return
+    steps = []
+    if bool(v.get("airplane")) != r["airplane"]:
+        steps = radio_steps("airplane", bool(v["airplane"]))
+    else:
+        for k in ("wifi", "bluetooth", "wwan"):
+            if k in v and bool(v[k]) != r[k if k != "wwan" else "wwan"]:
+                steps += radio_steps(k, bool(v[k]))
+    if steps:
+        apply_or_say(steps, "Radios", "Done.")
+
+
+# ---------------------------------------------------------------- diagnostics
+def tcp_reach(host: str, port: int, timeout: float = 2.0) -> bool:
+    try:
+        socket.create_connection((host, port), timeout).close()
+        return True
+    except ConnectionRefusedError:
+        return True  # something answered
+    except OSError:
+        return False
+
+
+def gateway_ok(gw: str, dev: str) -> bool:
+    if shutil.which("ping"):
+        if run(["ping", "-c", "1", "-W", "2", gw], timeout=5).returncode == 0:
+            return True
+    for port in (53, 80, 443):
+        if tcp_reach(gw, port, 1.5):
+            return True
+    n = run(["ip", "neigh", "show", gw, "dev", dev]).stdout
+    return bool(re.search(r"REACHABLE|STALE|DELAY|PROBE", n))
+
+
+def resolve_ok(name: str, timeout: float = 5.0) -> bool:
+    with concurrent.futures.ThreadPoolExecutor(1) as ex:
+        f = ex.submit(socket.getaddrinfo, name, 80, 0, socket.SOCK_STREAM)
+        try:
+            return bool(f.result(timeout=timeout))
+        except Exception:
+            return False
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def portal_check() -> str:
+    """'ok' | 'portal' | 'fail'"""
+    op = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(CHECK_URL, headers={"User-Agent": "Obuntu-NetworkCheck"})
+    try:
+        r = op.open(req, timeout=5)
+        body = r.read(200)
+        return "ok" if r.status == 204 or (r.status == 200 and not body.strip()) else "portal"
+    except urllib.error.HTTPError as e:
+        return "portal" if 300 <= e.code < 400 else "fail"
+    except Exception:
+        return "fail"
+
+
+def diagnose() -> dict:
+    checks, fixes = [], []
+
+    def add(cid, title, status, detail="", fix=None):
+        checks.append({"id": cid, "title": title, "status": status, "detail": detail})
+        if fix and fix not in fixes:
+            fixes.append(fix)
+
+    if not nm_running():
+        add("nm", "Network service", "fail", "NetworkManager isn't running, so nothing can connect.", "restart_nm")
+        return {"ok": False, "checks": checks, "fixes": fixes, "summary": "The network service has stopped. Restart it."}
+    add("nm", "Network service", "ok", "NetworkManager is running.")
+    r = radios()
+    if r["airplane"]:
+        add("radio", "Airplane mode", "fail", "Airplane mode is on, so Wi-Fi is off.", "airplane_off")
+    elif not r["wifi_hw"]:
+        add("radio", "Wi-Fi switch", "warn", "Wi-Fi is switched off by a hardware switch or Fn key. Flip it back on.")
+    elif not r["wifi"] and wifi_device():
+        add("radio", "Wi-Fi", "warn", "Wi-Fi is turned off.", "wifi_on")
+    devs = [d for d in devices() if d["physical"]]
+    up = [d for d in devs if d["state"].startswith("connected") and d["ipv4"] or d["state"].startswith("connected") and d["ipv6"]]
+    conn = [d for d in devs if d["state"].startswith("connected")]
+    dev_name = default_route_dev()
+    prim = next((d for d in devs if d["device"] == dev_name), None) or (up[0] if up else None)
+    if not conn:
+        connecting = [d for d in devs if "connecting" in d["state"]]
+        if connecting:
+            add("link", "Connection", "warn", f"Still connecting on {connecting[0]['kind']} ({connecting[0]['state']}). "
+                "If it stays like this, the router may not be giving out addresses.", "reconnect")
+        else:
+            why = "Not connected to any network."
+            if any(d["type"] == "ethernet" and d.get("cable") is False for d in devs) and not any(d["type"] == "wifi" for d in devs):
+                why += " The network cable isn't plugged in."
+            elif any(d["type"] == "wifi" for d in devs) and r["wifi"]:
+                why += " Pick a Wi-Fi network from the Wi-Fi panel."
+            add("link", "Connection", "fail", why, "reconnect")
+        return finish(checks, fixes)
+    c0 = conn[0] if not prim else prim
+    label = c0["kind"] + (f" “{c0['wifi']['ssid']}”" if c0.get("wifi", {}).get("ssid") else "")
+    sig = c0.get("wifi", {}).get("signal")
+    if sig is not None and sig < 30:
+        add("link", "Connection", "warn", f"Connected to {label}, but the signal is weak ({sig}%). Move closer to the router.")
+    else:
+        add("link", "Connection", "ok", f"Connected to {label}" + (f" ({sig}% signal)." if sig is not None else "."))
+    v4 = [a for a in c0["ipv4"] if not a.startswith("169.254.")]
+    if not v4 and not c0["ipv6"]:
+        add("dhcp", "Address from the router", "fail",
+            "The router didn't give this PC an address (DHCP). Reconnecting usually fixes it; otherwise restart the router.",
+            "reconnect")
+        return finish(checks, fixes)
+    add("dhcp", "Address from the router", "ok", f"This PC is {(v4 or c0['ipv6'])[0]}.")
+    gw = c0["gateway"]
+    if not gw:
+        add("gw", "Router", "warn", "No router (gateway) was given, so only the local network can be reached.", "reconnect")
+    elif gateway_ok(gw, c0["device"]):
+        add("gw", "Router", "ok", f"The router ({gw}) answers.")
+    else:
+        add("gw", "Router", "fail", f"The router ({gw}) doesn't answer. Reconnect, or restart the router.", "reconnect")
+    net = tcp_reach("1.1.1.1", 443, 3) or tcp_reach("9.9.9.9", 443, 3)
+    dns = resolve_ok(TEST_NAME)
+    if dns:
+        add("dns", "Name lookups (DNS)", "ok", "Website names are found.")
+    elif net:
+        add("dns", "Name lookups (DNS)", "fail", "The internet works, but website names aren't found: the DNS servers "
+            "aren't answering. Clear the DNS cache, or switch this network to Cloudflare DNS.", "flush_dns")
+        fixes.append("dns_cloudflare")
+    else:
+        add("dns", "Name lookups (DNS)", "fail", "Website names aren't found.")
+    portal = portal_check() if dns else "fail"
+    if portal == "portal":
+        add("portal", "Sign-in page", "fail", "This network shows a sign-in page (hotel, café, airport) before "
+            "letting you online. Open it and accept the terms.", "portal")
+    elif portal == "ok" or net:
+        add("internet", "Internet", "ok", "The internet is reachable.")
+    else:
+        add("internet", "Internet", "fail", "The router works but the internet doesn't answer. The problem is "
+            "probably with the router or your internet provider: restart the router.", "reconnect")
+    px = proxy_status()
+    if px["mode"] == "manual":
+        hp = (px["http"] or px["https"] or px["socks"]).rsplit(":", 1)
+        if len(hp) == 2 and hp[1].isdigit() and not tcp_reach(hp[0], int(hp[1]), 3):
+            add("proxy", "Proxy", "warn", f"A proxy ({px['http'] or px['socks']}) is set but doesn't answer; "
+                "browsers won't load pages. Turn it off if you're not on that network.", "proxy_off")
+    vp = [c["name"] for c in connections() if c["active"] and c["type"] in ("vpn", "wireguard")]
+    if vp:
+        add("vpn", "VPN", "info", "A VPN is on (" + ", ".join(vp) + "). If sites don't load, try turning it off.", "vpn")
+    return finish(checks, fixes)
+
+
+def finish(checks, fixes) -> dict:
+    bad = [c for c in checks if c["status"] == "fail"]
+    warn = [c for c in checks if c["status"] == "warn"]
+    if bad:
+        summary = bad[0]["detail"]
+    elif warn:
+        summary = warn[0]["detail"]
+    else:
+        summary = "Everything looks fine. If one website doesn't load, the problem is probably on its end."
+    return {"ok": not bad, "checks": checks, "fixes": fixes, "summary": summary}
+
+
+FIXES = {
+    "wifi_on": "Turn Wi-Fi on",
+    "airplane_off": "Turn airplane mode off",
+    "reconnect": "Reconnect",
+    "restart_nm": "Restart the network service (asks for your password)",
+    "flush_dns": "Clear the DNS cache",
+    "dns_cloudflare": "Use Cloudflare DNS on this network",
+    "portal": "Open the sign-in page",
+    "proxy_off": "Turn the proxy off",
+    "vpn": "Open VPN settings",
+}
+
+
+def fix_steps(fid: str) -> list[dict]:
+    if fid == "wifi_on":
+        return radio_steps("wifi", True)
+    if fid == "airplane_off":
+        return radio_steps("airplane", False)
+    if fid == "reconnect":
+        p = primary_conn()
+        if p:
+            return [step_cmd(f"Reconnect {conn_label(p)}", ["nmcli", "--wait", "60", "connection", "up", "uuid", p["uuid"]])]
+        dev = wifi_device() or next((d["device"] for d in devices() if d["physical"]), "")
+        if not dev:
+            raise Failed("There's no network device to reconnect.")
+        return [step_cmd(f"Connect {dev}", ["nmcli", "--wait", "60", "device", "connect", dev])]
+    if fid == "restart_nm":
+        cmd = "pkexec systemctl restart NetworkManager && sleep 5 && echo 'Network service restarted.'"
+        if gui():
+            return [step_fn("Restart NetworkManager (with a password prompt, progress in the top bar)",
+                            lambda: launch(["obuntu-task", "Restarting the network", cmd]), detail=cmd)]
+        return [step_cmd("Restart NetworkManager", ["pkexec", "systemctl", "restart", "NetworkManager"])]
+    if fid == "flush_dns":
+        return [step_cmd("Clear the DNS cache", ["resolvectl", "flush-caches"]),
+                step_cmd("Re-test the DNS servers", ["resolvectl", "reset-server-features"], optional=True)]
+    if fid == "dns_cloudflare":
+        p = primary_conn()
+        if not p:
+            raise Failed("Connect to a network first.")
+        return modify_steps(p, dns_props(p, "cloudflare", tls=None))
+    if fid == "portal":
+        return [step_fn("Open the sign-in page", lambda: launch(["obuntu-wifi", "portal"]), detail="obuntu-wifi portal")]
+    if fid == "proxy_off":
+        return proxy_steps("none")
+    if fid == "vpn":
+        return [step_fn("Open VPN settings", lambda: launch(["obuntu-vpn"]), detail="obuntu-vpn")]
+    raise ValueError(f"Unknown fix '{fid}'. Fixes: {', '.join(FIXES)}")
+
+
+ICONS = {"ok": "✓", "warn": "!", "fail": "✗", "info": "i"}
+
+
+def diagnose_menu():
+    note = ""
+    while True:
+        notify("Checking your connection…", "This takes a few seconds.")
+        d = diagnose()
+        lines = "\n".join(f"{ICONS[c['status']]} {c['title']}: {c['detail']}" for c in d["checks"])
+        fields = [{"id": "r", "type": "info", "value": lines}]
+        if d["fixes"]:
+            opts = [{"value": f, "label": FIXES[f]} for f in d["fixes"]] + [{"value": "__again", "label": "Check again"}]
+            fields.append({"id": "f", "type": "choice", "label": "Try this", "value": opts[0]["value"], "options": opts})
+        v = form({"title": "Fix my connection", "icon": "󰖪" if not d["ok"] else "󰖩",
+                  "text": note + d["summary"], "ok": "Fix it" if d["fixes"] else "Done",
+                  "cancel": "Back" if d["fixes"] else "", "fields": fields})
+        if v is None or not d["fixes"]:
+            return
+        f = v.get("f")
+        if f == "__again":
+            note = ""
+            continue
+        try:
+            apply(fix_steps(f), FIXES[f])
+        except Failed as e:
+            say(FIXES[f], str(e), e.detail[-600:])
+            return
+        if DRY or f in ("portal", "vpn", "restart_nm"):
+            return
+        time.sleep(4)
+        note = f"After “{FIXES[f]}”: "
+
+
+# ---------------------------------------------------------------- main menu
+def overview_menu():
+    s = status()
+    fields = [{"id": f"d{i}", "type": "info", "mono": True, "value": dev_text(d)} for i, d in enumerate(s["devices"])]
+    if not fields:
+        fields = [{"id": "d", "type": "info", "value": "No network devices found."}]
+    head = status_text(s).split("\n\n")[0]
+    v = form({"title": "Network overview", "icon": ICON, "text": head, "ok": "IP settings…", "cancel": "Back", "fields": fields})
+    if v is not None:
+        c = pick_connection("IP settings")
+        if c:
+            ip_form(c)
+
+
+SECTIONS = {"overview": lambda: overview_menu(), "wifi": lambda: wifi_menu(), "hotspot": lambda: hotspot_menu(),
+            "proxy": lambda: proxy_menu(), "radios": lambda: radios_menu(), "diagnose": lambda: diagnose_menu(),
+            "ip": lambda: (lambda c: c and ip_form(c))(pick_connection("IP, DNS & privacy"))}
+
+
+def menu():
+    if not gui():
+        print(status_text(status()))
+        print("\n(Network Settings opens as a form on the Obuntu desktop. See: obuntu-network --help)")
+        return
+    while True:
+        s = status()
+        prim = next((d for d in s["devices"] if d["device"] == s["primary"]), None)
+        where = "not connected"
+        if prim:
+            where = prim["kind"] + (f": {prim['wifi']['ssid']}" if prim.get("wifi") else "") + \
+                (f" · {prim['ipv4'][0].split('/')[0]}" if prim["ipv4"] else "")
+        saved = sum(1 for c in connections() if c["type"] == "802-11-wireless")
+        r = s["radios"]
+        opts = [
+            {"value": "overview", "label": "Overview", "hint": where},
+            {"value": "wifi", "label": "Wi-Fi networks", "hint": f"{saved} saved · share, forget, hidden, work/school"},
+            {"value": "ip", "label": "IP, DNS & privacy", "hint": "per network: address, DNS, IPv6, MTU, MAC, metered"},
+            {"value": "hotspot", "label": "Hotspot", "hint": f"on: {s['hotspot']['ssid']}" if s["hotspot"]["active"] else "share this PC's internet"},
+            {"value": "proxy", "label": "Proxy", "hint": s["proxy"]["mode"]},
+            {"value": "radios", "label": "Airplane mode & radios",
+             "hint": "airplane mode on" if r["airplane"] else f"Wi-Fi {'on' if r['wifi'] else 'off'} · Bluetooth {'on' if r['bluetooth'] else 'off'}"},
+            {"value": "vpn", "label": "VPN…", "hint": ("on: " + ", ".join(s["vpn_active"])) if s["vpn_active"] else "WireGuard, OpenVPN, work VPNs"},
+            {"value": "tailscale", "label": "Tailscale…", "hint": "reach your devices anywhere"},
+            {"value": "connect", "label": "Connect to a computer…", "hint": "SMB / SSH file shares"},
+            {"value": "diag", "label": "Fix my connection", "hint": "checks everything and explains"},
+        ]
+        words = {"full": "Online", "limited": "Connected, no internet", "portal": "Sign-in page needed", "none": "Offline"}
+        v = form({"title": "Network Settings" + (" (dry run)" if DRY else ""), "icon": ICON, "ok": "Open", "cancel": "Close",
+                  "text": take_note() + words.get(s["connectivity"], "Network") + (f" · {where}" if prim else ""),
+                  "fields": [{"id": "s", "type": "choice", "value": "diag" if s["connectivity"] in ("none", "limited", "portal") else "overview",
+                              "options": opts}]})
+        if v is None:
+            return
+        sec = v.get("s")
+        if sec == "overview":
+            overview_menu()
+        elif sec == "wifi":
+            if wifi_menu() == "exit":
+                return
+        elif sec == "ip":
+            c = pick_connection("IP, DNS & privacy")
+            if c:
+                ip_form(c)
+        elif sec == "hotspot":
+            try:
+                hotspot_menu()
+            except Failed as e:
+                say("Hotspot", str(e), e.detail)
+        elif sec == "proxy":
+            proxy_menu()
+        elif sec == "radios":
+            radios_menu()
+        elif sec == "vpn":
+            return launch(["obuntu-vpn"])
+        elif sec == "tailscale":
+            return launch(["obuntu-tailscale", "menu"])
+        elif sec == "connect":
+            return launch(["obuntu-connect", "connect"])
+        elif sec == "diag":
+            diagnose_menu()
+
+
+# ---------------------------------------------------------------- CLI
+def need_conn(q: str) -> dict:
+    c = find_conn(q)
+    if not c:
+        raise Failed(f"There's no connection called '{q}'. See: nmcli connection show")
+    return c
+
+
+def read_password_stdin() -> str:
+    if sys.stdin.isatty():
+        import getpass
+        return getpass.getpass("Wi-Fi password (empty for an open network): ")
+    data = sys.stdin.readline()  # one line: the panel needn't close stdin
+    return data[:-1] if data.endswith("\n") else data
+
+
+def main() -> int:
+    global DRY
+    ap = argparse.ArgumentParser(prog="obuntu-network", description="Network Settings for Obuntu.",
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap.add_argument("--dry-run", action="store_true", help="print what would change; change nothing")
+    sub = ap.add_subparsers(dest="cmd")
+    sub.add_parser("menu")
+    p = sub.add_parser("open"); p.add_argument("section", choices=["overview", "wifi", "ip", "hotspot", "proxy", "radios", "diagnose"])
+    for c in ("status", "diagnose"):
+        sub.add_parser(c).add_argument("--json", action="store_true")
+    p = sub.add_parser("fix"); p.add_argument("id", choices=list(FIXES)); p.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS)
+    p = sub.add_parser("dns"); p.add_argument("conn"); p.add_argument("preset", choices=["auto", *DNS_PRESETS, "custom"])
+    p.add_argument("servers", nargs="*"); p.add_argument("--tls", action="store_true", default=None)
+    p.add_argument("--no-tls", dest="tls", action="store_false", default=None); p.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS)
+    p = sub.add_parser("ip"); p.add_argument("conn"); p.add_argument("method", choices=["auto", "manual"])
+    p.add_argument("address", nargs="?", default=""); p.add_argument("gateway", nargs="?", default="")
+    p.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS)
+    p = sub.add_parser("set"); p.add_argument("conn")
+    p.add_argument("--ipv6", choices=["auto", "off"]); p.add_argument("--mtu")
+    p.add_argument("--mac", choices=list(MAC_MODES)); p.add_argument("--metered", choices=["yes", "no", "auto"])
+    p.add_argument("--autoconnect", choices=["yes", "no"]); p.add_argument("--priority", type=int)
+    p.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS)
+    p = sub.add_parser("forget"); p.add_argument("conn"); p.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS)
+    p = sub.add_parser("wifi-connect"); p.add_argument("ssid"); p.add_argument("--hidden", action="store_true")
+    p.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS)
+    p = sub.add_parser("hotspot"); p.add_argument("action", choices=["on", "off", "status"])
+    p.add_argument("--name", default=""); p.add_argument("--password-file"); p.add_argument("--json", action="store_true")
+    p.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS)
+    p = sub.add_parser("proxy"); p.add_argument("mode", choices=["status", "none", "manual", "auto"])
+    p.add_argument("url", nargs="?", default=""); p.add_argument("--http", default=""); p.add_argument("--https", default="")
+    p.add_argument("--socks", default=""); p.add_argument("--ignore", default="localhost, 127.0.0.0/8, ::1")
+    p.add_argument("--json", action="store_true"); p.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS)
+    p = sub.add_parser("radio"); p.add_argument("which", choices=["status", "wifi", "bluetooth", "wwan", "airplane"])
+    p.add_argument("state", nargs="?", choices=["on", "off"]); p.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS)
+    a = ap.parse_args()
+    DRY = bool(a.dry_run)
+    c = a.cmd or "menu"
+    try:
+        if c == "menu":
+            menu()
+        elif c == "open":
+            if not gui():
+                sys.exit("Sections open as forms on the Obuntu desktop.")
+            SECTIONS[a.section]()
+        elif c == "status":
+            s = status()
+            print(json.dumps(s) if a.json else status_text(s))
+        elif c == "diagnose":
+            d = diagnose()
+            if a.json:
+                print(json.dumps(d))
+            else:
+                for x in d["checks"]:
+                    print(f"{ICONS[x['status']]} {x['title']}: {x['detail']}")
+                print("\n" + d["summary"])
+                if d["fixes"]:
+                    print("Fixes: " + ", ".join(f"{f} ({FIXES[f]})" for f in d["fixes"]) + "  →  obuntu-network fix ID")
+            return 0 if d["ok"] else 1
+        elif c == "fix":
+            apply(fix_steps(a.id), FIXES[a.id])
+        elif c == "dns":
+            conn = need_conn(a.conn)
+            try:
+                props = dns_props(conn, a.preset, a.servers, a.tls)
+            except ValueError as e:
+                sys.exit(str(e))
+            apply(modify_steps(conn, props), f"DNS for {conn_label(conn)}")
+        elif c == "ip":
+            conn = need_conn(a.conn)
+            try:
+                props = ip_props(a.method, a.address, a.gateway)
+            except ValueError as e:
+                sys.exit(str(e))
+            if a.method == "manual" and conn_props(conn["uuid"]).get("ipv4.ignore-auto-dns", "no") != "yes":
+                print("Note: with a manual address there are no automatic DNS servers. "
+                      f"Also run: obuntu-network dns '{conn['name']}' cloudflare", file=sys.stderr)
+            apply(modify_steps(conn, props), f"IPv4 for {conn_label(conn)}")
+        elif c == "set":
+            conn = need_conn(a.conn)
+            try:
+                props = misc_props(conn, ipv6=a.ipv6, mtu=a.mtu, mac=a.mac, metered=a.metered,
+                                   autoconnect=None if a.autoconnect is None else a.autoconnect == "yes", priority=a.priority)
+            except ValueError as e:
+                sys.exit(str(e))
+            if not props:
+                sys.exit("Nothing to change: give --ipv6, --mtu, --mac, --metered, --autoconnect or --priority.")
+            reconnect = any(k.split(".")[0] in ("ipv6", "802-11-wireless", "802-3-ethernet", "connection") and
+                            k not in ("connection.autoconnect", "connection.autoconnect-priority") for k, _ in props)
+            apply(modify_steps(conn, props, reconnect=reconnect), f"Settings for {conn_label(conn)}")
+        elif c == "forget":
+            conn = need_conn(a.conn)
+            apply([step_cmd(f"Forget {conn_label(conn)}", ["nmcli", "connection", "delete", "uuid", conn["uuid"]], nm=True)],
+                  f"Forget {conn_label(conn)}")
+        elif c == "wifi-connect":
+            return wifi_connect(a.ssid, read_password_stdin(), a.hidden)
+        elif c == "hotspot":
+            if a.action == "status":
+                h = hotspot_status()
+                print(json.dumps(h) if a.json else (f"Hotspot on: {h['ssid']} ({h['device']})" if h["active"] else "Hotspot off"))
+            elif a.action == "off":
+                steps = hotspot_off_steps()
+                if not steps:
+                    print("The hotspot isn't on.")
+                    return 0
+                apply(steps, "Stop hotspot")
+            else:
+                pw = ""
+                if a.password_file:
+                    pw = (sys.stdin.read() if a.password_file == "-" else pathlib.Path(a.password_file).read_text()).strip()
+                    if len(pw) < 8:
+                        sys.exit("The hotspot password needs at least 8 characters.")
+                steps, info = hotspot_plan(a.name, pw)
+                if info["drops_wifi"]:
+                    print("Warning: this PC is online through the same Wi-Fi card, so Wi-Fi will disconnect while "
+                          "the hotspot runs.", file=sys.stderr)
+                apply(steps, "Start hotspot")
+                if not DRY:
+                    print(f"Hotspot on: {info['ssid']} (password: see Network Settings › Hotspot, or the QR code)")
+        elif c == "proxy":
+            if a.mode == "status":
+                px = proxy_status()
+                print(json.dumps(px) if a.json else f"Proxy: {px['mode']}" + "".join(
+                    f"\n  {k}: {px[k]}" for k in ("http", "https", "socks", "pac") if px[k]))
+                return 0
+            try:
+                steps = proxy_steps(a.mode, a.http, a.https, a.socks, a.url, a.ignore)
+            except ValueError as e:
+                sys.exit(str(e))
+            apply(steps, f"Proxy: {a.mode}")
+            if not DRY:
+                print("Saved. Restart apps (or sign out and back in) to use it.")
+        elif c == "radio":
+            if a.which == "status" or not a.state:
+                print(json.dumps(radios()))
+                return 0
+            apply(radio_steps(a.which, a.state == "on"), f"Radio {a.which} {a.state}")
+    except NoShell:
+        print("The Obuntu desktop shell isn't running, so the form can't be shown. "
+              "Use the command-line options instead (obuntu-network --help).", file=sys.stderr)
+        return 2
+    except Failed as e:
+        if gui() and c == "menu":
+            say("Network Settings", str(e), e.detail[-600:])
+        else:
+            print(str(e) + (f"\n{e.detail[-800:]}" if e.detail else ""), file=sys.stderr)
+        return 1
+    except Exception as e:
+        if gui():
+            say("Network Settings", "Something went wrong.", str(e)[-600:])
+            return 1
+        raise
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

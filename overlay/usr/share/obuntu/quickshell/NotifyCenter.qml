@@ -80,9 +80,13 @@ Scope {
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
+        // Keyboard while open (outside clicks close it); starts on the first control
+        WlrLayershell.keyboardFocus: nc.open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        onVisibleChanged: if (visible) ncFocus.restart()
+        Timer { id: ncFocus; interval: 50; onTriggered: { const f = Theme.firstFocusable(ncCard); if (f) f.forceActiveFocus(); else ncCard.forceActiveFocus(); } }
 
         Rectangle {
+            id: ncCard
             anchors.fill: parent
             radius: 10
             color: Theme.c.bg
@@ -90,6 +94,8 @@ Scope {
             border.width: 1
             focus: true
             Keys.onEscapePressed: nc.open = false
+            Accessible.role: Accessible.Dialog
+            Accessible.name: "Notifications"
 
             ColumnLayout {
                 id: body
@@ -104,7 +110,7 @@ Scope {
                     spacing: 10
                     Text { Layout.fillWidth: true; text: "Notifications"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: 14; font.bold: true }
                     Text { text: "Do not disturb"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: 11 }
-                    ObToggle { checked: nc.dnd; onToggled: nc.setDnd(!nc.dnd) }
+                    ObToggle { checked: nc.dnd; label: "Do not disturb"; onToggled: nc.setDnd(!nc.dnd) }
                 }
 
                 Text {
@@ -129,12 +135,35 @@ Scope {
                         width: parent.width
                         spacing: 2
                         Repeater {
+                            id: noteRep
                             model: nc.items
+                            // Each notification is a Tab/arrow stop so the history can be read
+                            // (and scrolled) from the keyboard or a screen reader
                             delegate: Rectangle {
+                                id: note
                                 required property var modelData
+                                required property int index
                                 Layout.fillWidth: true
                                 implicitHeight: col.implicitHeight + 14
                                 radius: 8
+                                activeFocusOnTab: true
+                                Keys.onPressed: ev => {
+                                    const k = ev.key, n = noteRep.count;
+                                    let to = -1;
+                                    if (k === Qt.Key_Down) to = index + 1;
+                                    else if (k === Qt.Key_Up) to = index - 1;
+                                    else if (k === Qt.Key_Home) to = 0;
+                                    else if (k === Qt.Key_End) to = n - 1;
+                                    else return;
+                                    const it = noteRep.itemAt(Math.max(0, Math.min(n - 1, to)));
+                                    if (it) it.forceActiveFocus();
+                                    ev.accepted = true;
+                                }
+                                Accessible.role: Accessible.ListItem
+                                Accessible.name: (modelData.app || "Notification") + ": " + (modelData.summary || "")
+                                Accessible.description: (modelData.body || "").replace(/<[^>]*>/g, "")
+                                Accessible.focusable: true
+                                FocusRing { gap: -Theme.focusWidth }
                                 color: itMa.containsMouse ? Theme.c.surface : "transparent"
                                 MouseArea { id: itMa; anchors.fill: parent; hoverEnabled: true }
                                 Rectangle {

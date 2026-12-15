@@ -1,11 +1,29 @@
 import QtQuick
 
+// On/off switch. Keyboard: Tab to it, Space or Enter flips it.
+// Set `label` so screen readers can name it (e.g. the text of its row).
 Item {
     id: t
     property bool checked: false
+    property string label: ""
+    property string description: ""
     signal toggled()
     implicitWidth: 36
     implicitHeight: 20
+    readonly property real radius: height / 2          // for the focus ring
+
+    activeFocusOnTab: true
+    Keys.onPressed: ev => { if (Theme.isActivate(ev)) { t.toggled(); ev.accepted = true; } }
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: t.label
+    Accessible.description: t.description
+    Accessible.checkable: true
+    Accessible.checked: t.checked
+    Accessible.focusable: true
+    Accessible.onPressAction: t.toggled()
+    Accessible.onToggleAction: t.toggled()
+    FocusRing {}
+
     Rectangle {
         anchors.fill: parent
         radius: height / 2

@@ -54,6 +54,58 @@ Singleton {
         return Qt.rgba(q.r, q.g, q.b, a);
     }
 
+    // ---- Accessibility -------------------------------------------------
+    // WCAG relative luminance / contrast ratio of two colours.
+    function luminance(col) {
+        const q = typeof col === "string" ? Qt.color(col) : col;
+        const f = v => v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+        return 0.2126 * f(q.r) + 0.7152 * f(q.g) + 0.0722 * f(q.b);
+    }
+    function contrast(a, b) {
+        const la = luminance(a), lb = luminance(b);
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    }
+    // Some themes ship a muted grey under 4.5:1 on their background, which is
+    // hard to read at the bar's 10-11px. Nudge it toward fg just far enough;
+    // themes that already pass keep their exact colour.
+    function readable(colors) {
+        if (!colors || !colors.muted || !colors.bg || !colors.fg) return colors;
+        if (contrast(colors.muted, colors.bg) >= 4.5) return colors;
+        const m = Qt.color(String(colors.muted)), f = Qt.color(String(colors.fg));
+        let out = colors.muted;
+        for (let k = 0.05; k <= 1.0001; k += 0.05) {
+            const c = Qt.rgba(m.r + (f.r - m.r) * k, m.g + (f.g - m.g) * k, m.b + (f.b - m.b) * k, 1);
+            out = c.toString();
+            if (contrast(c, colors.bg) >= 4.5) break;
+        }
+        const copy = Object.assign({}, colors);
+        copy.muted = out;
+        return copy;
+    }
+    // Keyboard focus ring: the accent, unless it is too faint on this theme's
+    // background (needs 3:1 for a non-text indicator), then the text colour.
+    readonly property color focusRing: contrast(c.accent, c.bg) >= 3 ? c.accent : c.fg
+    readonly property int focusWidth: 2
+    // Enter / Return / Space with no modifiers: "activate this control"
+    function isActivate(ev) {
+        return (ev.key === Qt.Key_Return || ev.key === Qt.Key_Enter || ev.key === Qt.Key_Space)
+            && !ev.isAutoRepeat && !(ev.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier));
+    }
+    // Is `item` inside `ancestor`? (Item.isAncestorOf isn't callable from QML)
+    function within(ancestor, item) {
+        for (let p = item; p; p = p.parent) if (p === ancestor) return true;
+        return false;
+    }
+    // First Tab stop inside `box` (or null)
+    function firstFocusable(box) {
+        const it = box ? box.nextItemInFocusChain(true) : null;
+        return it && within(box, it) ? it : null;
+    }
+    // Shift+F10 or the Menu key: open a control's context menu
+    function isMenuKey(ev) {
+        return ev.key === Qt.Key_Menu || (ev.key === Qt.Key_F10 && (ev.modifiers & Qt.ShiftModifier));
+    }
+
     FileView {
         path: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/obuntu/appearance.json"
         watchChanges: true
@@ -75,7 +127,7 @@ Singleton {
         onLoaded: {
             try {
                 const parsed = JSON.parse(text());
-                if (parsed && parsed.colors) t.c = parsed.colors;
+                if (parsed && parsed.colors) t.c = t.readable(parsed.colors);
                 if (parsed && parsed.appearance) t.dark = parsed.appearance !== "light";
             } catch (e) {}
         }

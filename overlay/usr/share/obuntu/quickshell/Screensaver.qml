@@ -140,6 +140,9 @@ Scope {
                 anchors.fill: parent
                 focus: true
                 Keys.onPressed: ev => { ev.accepted = true; win.wake(); }
+                Accessible.role: Accessible.Window
+                Accessible.name: "Screensaver"
+                Accessible.description: "Press any key or move the mouse to return"
             }
             MouseArea {
                 anchors.fill: parent

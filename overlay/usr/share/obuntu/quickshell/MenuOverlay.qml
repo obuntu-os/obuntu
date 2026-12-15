@@ -19,6 +19,7 @@ PanelWindow {
     property string currentMenuId: "root"
     property string query: ""
     property int selectedIndex: 0
+    property bool kbSel: false          // selection last moved by the keyboard: draw the focus ring
     property var menuData: ({})
     property var fileResults: []
     property var recent: ({})          // desktop entry id -> { n: launches, t: last launch ms }
@@ -42,6 +43,8 @@ PanelWindow {
         query = "";
         fileResults = [];
         selectedIndex = 0;
+        kbSel = false;
+        lastMouse = Qt.point(-1, -1);
         open = true;
         searchInput.forceActiveFocus();
         checkConditions();
@@ -280,7 +283,24 @@ PanelWindow {
     // Header rows can't be selected
     function selectable(i) { const r = overlay.results[i]; return !!r && r.kind !== "header" && r.kind !== "hint"; }
     function firstSelectable() { for (let i = 0; i < overlay.results.length; i++) if (selectable(i)) return i; return 0; }
+    property point lastMouse: Qt.point(-1, -1)
+    function hoverPick(area, m, i) {
+        const p = area.mapToItem(null, m.x, m.y);
+        if (Math.abs(p.x - lastMouse.x) < 1 && Math.abs(p.y - lastMouse.y) < 1) return;
+        const first = lastMouse.x < 0;
+        lastMouse = p;
+        if (first || !selectable(i)) return;       // the opening position is not a move
+        kbSel = false;
+        selectedIndex = i;
+    }
+    function lastSelectable() { for (let i = overlay.results.length - 1; i >= 0; i--) if (selectable(i)) return i; return 0; }
+    function moveTo(i) {
+        overlay.kbSel = true;
+        overlay.selectedIndex = i;
+        list.positionViewAtIndex(i, ListView.Contain);
+    }
     function move(d) {
+        overlay.kbSel = true;
         let i = overlay.selectedIndex;
         for (let n = 0; n < overlay.results.length; n++) {
             i = Math.max(0, Math.min(overlay.results.length - 1, i + d));
@@ -443,6 +463,9 @@ PanelWindow {
                         font.family: "Inter"; font.pixelSize: 17
                         focus: overlay.open
                         clip: true
+                        Accessible.role: Accessible.EditableText
+                        Accessible.name: overlay.currentMenuId === "apps" ? "Search apps" : "Search apps, settings and files"
+                        Accessible.description: "Up and Down pick a result, Enter opens it, Backspace goes back, Escape closes"
                         Keys.onEscapePressed: overlay.open = false
                         Keys.onUpPressed: overlay.move(-1)
                         Keys.onDownPressed: overlay.move(1)
@@ -455,6 +478,13 @@ PanelWindow {
                             else if (event.key === Qt.Key_PageDown) { overlay.move(8); event.accepted = true; }
                             else if (event.key === Qt.Key_P && (event.modifiers & Qt.ControlModifier)) { overlay.togglePin(overlay.results[overlay.selectedIndex]); event.accepted = true; }
                             else if (event.key === Qt.Key_PageUp) { overlay.move(-8); event.accepted = true; }
+                            // Home/End pick the first/last result while the box is empty (or with Ctrl);
+                            // otherwise they keep moving the text cursor as usual
+                            else if ((event.key === Qt.Key_Home || event.key === Qt.Key_End)
+                                     && (overlay.query.length === 0 || (event.modifiers & Qt.ControlModifier))) {
+                                overlay.moveTo(event.key === Qt.Key_Home ? overlay.firstSelectable() : overlay.lastSelectable());
+                                event.accepted = true;
+                            }
                         }
                     }
                     Text {
@@ -479,6 +509,8 @@ PanelWindow {
                 model: overlay.results
                 currentIndex: overlay.selectedIndex
                 highlightFollowsCurrentItem: false
+                Accessible.role: Accessible.List
+                Accessible.name: "Results"
 
                 delegate: Item {
                     required property var modelData
@@ -487,6 +519,11 @@ PanelWindow {
                     readonly property bool sel: index === overlay.selectedIndex
                     width: ListView.view.width
                     height: isHeader ? 28 : (modelData.sub ? 46 : 38)
+                    Accessible.role: isHeader ? Accessible.Heading : Accessible.ListItem
+                    Accessible.name: modelData.label || ""
+                    Accessible.description: modelData.sub || ""
+                    Accessible.selected: sel
+                    Accessible.onPressAction: if (!isHeader) overlay.activate(modelData)
 
                     Text {
                         visible: parent.isHeader
@@ -502,6 +539,9 @@ PanelWindow {
                         radius: 10
                         color: parent.sel ? Qt.rgba(Qt.color(overlay.theme.accent).r, Qt.color(overlay.theme.accent).g, Qt.color(overlay.theme.accent).b, 0.16)
                              : (rowMa.containsMouse ? overlay.theme.surface : "transparent")
+                        // Keyboard focus ring on the picked row (only after arrow keys, never for the mouse)
+                        border.width: parent.sel && overlay.kbSel ? Theme.focusWidth : 0
+                        border.color: Theme.focusRing
                     }
                     RowLayout {
                         visible: !parent.isHeader
@@ -563,7 +603,9 @@ PanelWindow {
                         enabled: !parent.isHeader
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onEntered: if (overlay.selectable(index)) overlay.selectedIndex = index
+                        // Only a real mouse move picks the row: rows scrolling under a resting
+                        // pointer must not steal the keyboard selection
+                        onPositionChanged: m => overlay.hoverPick(rowMa, m, index)
                         onClicked: overlay.activate(modelData)
                     }
                     // Pin / unpin this app in the dock

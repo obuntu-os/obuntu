@@ -1,13 +1,28 @@
 import QtQuick
 
 // Pill button. kind: "primary" | "secondary" | "ghost" | "danger"
+// Keyboard: Tab to it, Enter or Space to press. Screen readers get a Button
+// named after `text` (set `accessibleName` for icon-only buttons).
 Rectangle {
     id: b
     property string text: ""
     property string icon: ""
     property string kind: "secondary"
     property bool enabled_: true
+    property string accessibleName: ""
+    property string description: ""
     signal clicked()
+
+    activeFocusOnTab: b.enabled_
+    Keys.onPressed: ev => {
+        if (Theme.isActivate(ev)) { if (b.enabled_) b.clicked(); ev.accepted = true; }
+    }
+    Accessible.role: Accessible.Button
+    Accessible.name: b.accessibleName !== "" ? b.accessibleName : b.text
+    Accessible.description: b.description
+    Accessible.focusable: true
+    Accessible.onPressAction: if (b.enabled_) b.clicked()
+    FocusRing {}
 
     implicitHeight: 32
     implicitWidth: row.implicitWidth + 28

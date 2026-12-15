@@ -10,13 +10,18 @@ Rectangle {
     property string icon: ""
     property bool password: false
     property int fontSize: Theme.text
+    property string accessibleName: ""     // defaults to the placeholder
+    // Clicking a text box focuses it too: only Tab/keyboard focus gets the 2px ring
+    property bool kbFocus: false
+    HoverHandler { id: fieldHover }
     Layout.fillWidth: true
     implicitWidth: 240
     implicitHeight: 36
     radius: Theme.radiusSm + 2
     color: Theme.c.surface
-    border.width: 1
-    border.color: inp.activeFocus ? Theme.c.accent : Theme.c.border
+    // Keyboard focus thickens the accent outline to the shared 2px focus ring
+    border.width: f.kbFocus ? Theme.focusWidth : 1
+    border.color: f.kbFocus ? Theme.focusRing : (inp.activeFocus ? Theme.c.accent : Theme.c.border)
     Behavior on border.color { ColorAnimation { duration: Theme.fast } }
     RowLayout {
         anchors.fill: parent
@@ -41,6 +46,11 @@ Rectangle {
             font.family: Theme.font
             font.pixelSize: f.fontSize
             clip: true
+            activeFocusOnTab: true
+            onActiveFocusChanged: f.kbFocus = activeFocus && !fieldHover.hovered
+            Accessible.role: Accessible.EditableText
+            Accessible.name: f.accessibleName !== "" ? f.accessibleName : f.placeholder
+            Accessible.passwordEdit: f.password
             Text {
                 anchors.fill: parent
                 verticalAlignment: Text.AlignVCenter
@@ -49,6 +59,7 @@ Rectangle {
                 color: Theme.c.muted
                 font: inp.font
                 elide: Text.ElideRight
+                Accessible.ignored: true
             }
         }
     }

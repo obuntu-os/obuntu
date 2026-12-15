@@ -308,6 +308,10 @@ PanelWindow {
         color: aiOverlay.theme.bg
         border.color: aiOverlay.modeAccent
         border.width: 1
+        Accessible.role: Accessible.Dialog
+        Accessible.name: "Ask AI"
+        // Escape closes from any control (keys bubble up here)
+        Keys.onEscapePressed: aiOverlay.open = false
 
         MouseArea { anchors.fill: parent }
 
@@ -322,15 +326,43 @@ PanelWindow {
                 spacing: 6
 
                 Repeater {
+                    id: modeRep
                     model: [
                         { id: "ask",   label: "✦ Ask" },
                         { id: "pilot", label: "@ Pilot" },
                         { id: "guide", label: "◈ Guide" },
                         { id: "cmd",   label: "! Cmd" }
                     ]
+                    // Modes are one radio group: Tab lands on the current mode,
+                    // Left/Right/Home/End switch, Enter/Space go back to typing
                     delegate: Rectangle {
+                        id: modeChip
                         required property var modelData
+                        required property int index
                         readonly property bool selected: aiOverlay.mode === modelData.id
+                        readonly property var order: ["ask", "pilot", "guide", "cmd"]
+                        activeFocusOnTab: selected
+                        Keys.onPressed: ev => {
+                            const k = ev.key;
+                            let i = -1;
+                            if (k === Qt.Key_Right) i = (index + 1) % 4;
+                            else if (k === Qt.Key_Left) i = (index + 3) % 4;
+                            else if (k === Qt.Key_Home) i = 0;
+                            else if (k === Qt.Key_End) i = 3;
+                            else if (Theme.isActivate(ev)) { aiOverlay.setMode(modelData.id); ev.accepted = true; return; }
+                            else return;
+                            modeRep.itemAt(i).forceActiveFocus();
+                            aiOverlay.mode = order[i];
+                            aiOverlay.proposedCmd = "";
+                            ev.accepted = true;
+                        }
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.name: ["Ask", "Pilot", "Guide", "Command"][index] + " mode"
+                        Accessible.checkable: true
+                        Accessible.checked: selected
+                        Accessible.focusable: true
+                        Accessible.onPressAction: aiOverlay.setMode(modelData.id)
+                        FocusRing {}
                         radius: 2
                         color: selected ? aiOverlay.theme.surface : "transparent"
                         border.color: selected ? aiOverlay.modeAccent : aiOverlay.theme.border
@@ -360,6 +392,12 @@ PanelWindow {
                 Text {
                     visible: aiOverlay.pilotActive
                     text: "[⏹ Stop]"
+                    activeFocusOnTab: visible
+                    Keys.onPressed: ev => { if (Theme.isActivate(ev)) { Quickshell.execDetached(["obuntu-computer-esc", "--stop"]); ev.accepted = true; } }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Stop computer pilot"
+                    Accessible.onPressAction: Quickshell.execDetached(["obuntu-computer-esc", "--stop"])
+                    FocusRing {}
                     color: aiOverlay.theme.red
                     font.family: "JetBrains Mono"
                     font.pixelSize: 10
@@ -373,6 +411,12 @@ PanelWindow {
 
                 Text {
                     text: "⚙ Hub"
+                    activeFocusOnTab: visible
+                    Keys.onPressed: ev => { if (Theme.isActivate(ev)) { aiOverlay.openHub(); ev.accepted = true; } }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Open AI Hub"
+                    Accessible.onPressAction: aiOverlay.openHub()
+                    FocusRing {}
                     color: hubBtnMa.containsMouse ? aiOverlay.theme.cyan : aiOverlay.theme.muted
                     font.family: "JetBrains Mono"
                     font.pixelSize: 10
@@ -403,6 +447,11 @@ PanelWindow {
                     id: promptInput
                     Layout.fillWidth: true
                     focus: aiOverlay.open
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.EditableText
+                    Accessible.name: aiOverlay.mode === "pilot" ? "Tell the computer pilot what to do"
+                        : aiOverlay.mode === "guide" ? "Ask for a visual guide"
+                        : aiOverlay.mode === "cmd" ? "Describe a shell command" : "Ask AI"
                     color: aiOverlay.theme.fg
                     font.family: "JetBrains Mono"
                     font.pixelSize: 13
@@ -458,6 +507,15 @@ PanelWindow {
                 // Morphing primary button: Mic when empty -> Send arrow when typing
                 Rectangle {
                     readonly property bool hasText: promptInput.text.trim().length > 0
+                    activeFocusOnTab: true
+                    Keys.onPressed: ev => {
+                        if (!Theme.isActivate(ev)) return;
+                        if (hasText) aiOverlay.submitQuery(); else aiOverlay.startVoice();
+                        ev.accepted = true;
+                    }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: hasText ? "Send" : "Voice pilot"
+                    FocusRing {}
                     radius: 2
                     color: actBtnMa.containsMouse ? aiOverlay.theme.surface : "transparent"
                     border.color: hasText ? aiOverlay.modeAccent : aiOverlay.theme.border
@@ -495,11 +553,36 @@ PanelWindow {
 
             // Response body
             Flickable {
+                id: answerFlick
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: aiOverlay.answer.length > 0
                 contentHeight: answerText.implicitHeight
                 clip: true
+                // Tab here to read / scroll the answer: Up/Down, Page Up/Down, Home/End
+                activeFocusOnTab: true
+                Keys.onPressed: ev => {
+                    const max = Math.max(0, contentHeight - height), k = ev.key;
+                    let y = contentY;
+                    if (k === Qt.Key_Down) y += 40; else if (k === Qt.Key_Up) y -= 40;
+                    else if (k === Qt.Key_PageDown) y += height * 0.9; else if (k === Qt.Key_PageUp) y -= height * 0.9;
+                    else if (k === Qt.Key_Home) y = 0; else if (k === Qt.Key_End) y = max;
+                    else return;
+                    contentY = Math.max(0, Math.min(max, y));
+                    ev.accepted = true;
+                }
+                Accessible.role: Accessible.StaticText
+                Accessible.name: "Answer"
+                Accessible.description: aiOverlay.answer
+                Rectangle {
+                    parent: answerFlick
+                    anchors.fill: parent
+                    color: "transparent"
+                    border.width: Theme.focusWidth
+                    border.color: Theme.focusRing
+                    visible: answerFlick.activeFocus
+                    radius: 2
+                }
 
                 Text {
                     id: answerText
@@ -519,6 +602,12 @@ PanelWindow {
 
                 Text {
                     text: "● " + aiOverlay.activeModelShown + " · " + aiOverlay.policyMode.toUpperCase()
+                    activeFocusOnTab: visible
+                    Keys.onPressed: ev => { if (Theme.isActivate(ev)) { aiOverlay.openHub(); ev.accepted = true; } }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Model " + aiOverlay.activeModelShown + ", " + aiOverlay.policyMode + ". Open AI Hub"
+                    Accessible.onPressAction: aiOverlay.openHub()
+                    FocusRing {}
                     color: idMa.containsMouse ? aiOverlay.theme.cyan : (aiOverlay.policyMode === "local" ? aiOverlay.theme.green : aiOverlay.theme.yellow)
                     font.family: "JetBrains Mono"
                     font.pixelSize: 10
@@ -536,6 +625,12 @@ PanelWindow {
                 Text {
                     visible: aiOverlay.proposedCmd.length > 0 && !aiOverlay.loading
                     text: "[Run in Foot]"
+                    activeFocusOnTab: visible
+                    Keys.onPressed: ev => { if (Theme.isActivate(ev)) { aiOverlay.runProposed(); ev.accepted = true; } }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Run command in terminal: " + aiOverlay.proposedCmd
+                    Accessible.onPressAction: aiOverlay.runProposed()
+                    FocusRing {}
                     color: aiOverlay.theme.green
                     font.family: "JetBrains Mono"
                     font.pixelSize: 11
@@ -550,6 +645,12 @@ PanelWindow {
                 Text {
                     visible: aiOverlay.answer.length > 0 && !aiOverlay.loading
                     text: "[Copy]"
+                    activeFocusOnTab: visible
+                    Keys.onPressed: ev => { if (Theme.isActivate(ev)) { aiOverlay.copyResult(); ev.accepted = true; } }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Copy answer"
+                    Accessible.onPressAction: aiOverlay.copyResult()
+                    FocusRing {}
                     color: aiOverlay.theme.cyan
                     font.family: "JetBrains Mono"
                     font.pixelSize: 11

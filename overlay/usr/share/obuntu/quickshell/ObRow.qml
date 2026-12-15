@@ -3,8 +3,13 @@ import QtQuick.Layouts
 
 // List row: icon (glyph or image), title, optional subtitle and trailing detail.
 // Used by menus, panels, the AI Hub and the launcher.
+// Keyboard: Tab reaches it; Enter/Space click it; Up/Down/Home/End move between
+// the rows that share its parent (falling back to the Tab order).
+// Set `focusable: false` where a parent already drives the rows from the keyboard.
 Item {
     id: r
+    readonly property bool _obRow: true
+    property bool focusable: true
     property string icon: ""
     property string image: ""          // file/icon URL; wins over glyph when set
     property string label: ""
@@ -18,10 +23,46 @@ Item {
     signal clicked()
     signal hovered()
 
+    activeFocusOnTab: r.focusable
+    Accessible.role: Accessible.ListItem
+    Accessible.name: r.label + (r.detail !== "" ? ", " + r.detail : "")
+    Accessible.description: r.sublabel
+    Accessible.focusable: r.focusable
+    Accessible.selected: r.selected || r.active
+    Accessible.onPressAction: r.clicked()
+
+    function rowSiblings() {
+        const out = [], kids = r.parent ? r.parent.children : [];
+        for (let i = 0; i < kids.length; i++) {
+            const k = kids[i];
+            if (k && k._obRow === true && k.visible && k.focusable) out.push(k);
+        }
+        return out;
+    }
+    function focusRow(step) {               // step: -1 / +1, or "first" / "last"
+        const rows = rowSiblings();
+        const at = rows.indexOf(r);
+        let next = null;
+        if (step === "first") next = rows[0];
+        else if (step === "last") next = rows[rows.length - 1];
+        else if (at >= 0 && rows[at + step]) next = rows[at + step];
+        else if (rows.length <= 1) next = r.nextItemInFocusChain(step > 0);
+        if (next && next !== r) next.forceActiveFocus(step === -1 ? Qt.BacktabFocusReason : Qt.TabFocusReason);
+    }
+    Keys.onPressed: ev => {
+        if (Theme.isActivate(ev)) { r.clicked(); ev.accepted = true; }
+        else if (ev.key === Qt.Key_Down) { r.focusRow(1); ev.accepted = true; }
+        else if (ev.key === Qt.Key_Up) { r.focusRow(-1); ev.accepted = true; }
+        else if (ev.key === Qt.Key_Home) { r.focusRow("first"); ev.accepted = true; }
+        else if (ev.key === Qt.Key_End) { r.focusRow("last"); ev.accepted = true; }
+    }
+
     Layout.fillWidth: true
     implicitWidth: 280
     implicitHeight: height_
 
+    readonly property real radius: Theme.radiusSm + 2     // for the focus ring
+    FocusRing { gap: -Theme.focusWidth }     // drawn on the row edge so list clipping never cuts it
     Rectangle {
         anchors.fill: parent
         radius: Theme.radiusSm + 2

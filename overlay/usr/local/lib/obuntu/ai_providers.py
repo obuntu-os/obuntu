@@ -149,6 +149,10 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "supports_json_schema": True,
         "login_cmd": ["agy", "login"],
         "auth_files": [],
+        # Antigravity 2.0 desktop app / IDE (agent manager); opened for coding tasks if present
+        "app_bins": ["antigravity", "agy-app", "agy-ide", "/opt/antigravity/antigravity",
+                     "/usr/share/antigravity/bin/antigravity"],
+        "docs": "https://antigravity.google/docs/cli/reference/",
     },
     "cursor-sub": {
         "kind": "subscription",
@@ -692,7 +696,7 @@ def probe_local_openai(user_url: str = "") -> tuple[str, list[str]]:
 
 
 _CLI_AUTH_CACHE: dict[str, tuple[float, bool]] = {}
-STRICT_AUTH_CLIS = ("claude", "codex", "gemini")
+STRICT_AUTH_CLIS = ("claude", "codex", "gemini", "agy")
 
 
 def _gemini_account_active() -> bool:
@@ -744,7 +748,8 @@ def _sub_auth_detected(meta: dict[str, Any]) -> tuple[bool, bool]:
             return True, cached[1]
         authed = False
         try:
-            r = subprocess.run(["agy", "login", "--status"], capture_output=True, text=True, timeout=1.5)
+            r = subprocess.run(["agy", "login", "--status"], capture_output=True, text=True, timeout=4,
+                               stdin=subprocess.DEVNULL)
             authed = (r.returncode == 0)
         except Exception:
             authed = False
@@ -885,6 +890,8 @@ def inspect_all_providers(cfg: dict[str, Any] | None = None, *, local_only: bool
                           sub_installed),
             "signed_in": (kind != "subscription") or configured,
             "install_item": meta.get("install_item", ""),
+            # Desktop app / agent manager to hand coding tasks to (Antigravity)
+            "app": antigravity_app() if pid == "antigravity-sub" else "",
         })
     return out
 
@@ -1462,22 +1469,40 @@ def _call_subscription_cli(
         return text, f"gemini-sub:{model or 'default'}"
 
     if provider_id == "antigravity-sub":
-        # Use --mode plan + --disable-slash-commands so untrusted prompts cannot trigger file edits or commands
-        cmd = ["agy", "-p", "--mode", "plan", "--output-format", "json", "--disable-slash-commands"]
+        # Antigravity CLI headless mode (antigravity.google/docs/cli/reference): `-p` runs one
+        # prompt and prints the answer. --mode plan + --disable-slash-commands keep untrusted
+        # prompts from editing files or expanding skills; it runs in an empty temp folder so
+        # the agent has no workspace to touch. JSON envelope: {status, response, error, ...}.
+        cmd = ["agy", "--mode", "plan", "--output-format", "json", "--disable-slash-commands",
+               "--print-timeout", f"{max(10, int(timeout) - 5)}s"]
         if model and model != "auto":
             cmd.extend(["--model", model])
         if json_schema:
             cmd.extend(["--json-schema", json.dumps(json_schema)])
-        r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout)
+        cmd.extend(["-p", full_prompt])
+        with tempfile.TemporaryDirectory(prefix="obuntu-agy-") as wd:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=wd, stdin=subprocess.DEVNULL)
         if r.returncode != 0:
             raise RuntimeError((r.stderr or r.stdout or "agy CLI failed").strip()[:300])
         raw = r.stdout.strip()
+        if not raw:
+            # Known agy bug: no output when stdout isn't a terminal (upstream issue #76)
+            raise RuntimeError("agy returned no output (empty response when run without a terminal; "
+                               "update Antigravity CLI with `agy update`). " + (r.stderr or "").strip()[:160])
         try:
             obj = json.loads(raw)
-            res = obj.get("structured_output") or obj.get("result") or obj.get("response") or obj.get("text")
-            text = json.dumps(res) if isinstance(res, (dict, list)) else str(res or raw).strip()
         except Exception:
-            text = raw
+            return raw, f"antigravity-sub:{model or 'default'}"
+        if isinstance(obj, dict):
+            status = str(obj.get("status") or "SUCCESS").upper()
+            if status not in ("SUCCESS", "OK", "COMPLETED") or obj.get("error"):
+                raise RuntimeError(str(obj.get("error") or f"agy finished with status {status}")[:300])
+            res = obj.get("structured_output") or obj.get("response") or obj.get("result") or obj.get("text")
+        else:
+            res = obj
+        text = json.dumps(res) if isinstance(res, (dict, list)) else str(res or "").strip()
+        if not text:
+            raise RuntimeError("agy returned an empty answer.")
         return text, f"antigravity-sub:{model or 'default'}"
 
     if provider_id == "cursor-sub":
@@ -1869,6 +1894,11 @@ _CLAUDE_MODELS = [
 ]
 _GEMINI_FALLBACK = ["auto", "gemini-2.5-pro", "gemini-3.5-flash", "gemini-3.1-flash-lite"]
 _CODEX_FALLBACK = [{"slug": "auto", "display_name": "Default", "description": "Codex's own default model", "priority": 0}]
+# Antigravity CLI model slugs as documented (Dec 2026). The real list comes from `agy models`
+# once signed in; plans differ (free: Hydrogen only; Claude models need a paid plan).
+_AGY_FALLBACK = ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-pro-orchestrator",
+                 "claude-sonnet-5-5", "claude-opus-5-5"]
+_AGY_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _CLI_MODELS_CACHE = pathlib.Path(os.environ.get("XDG_CACHE_HOME", pathlib.Path.home() / ".cache")) / "obuntu" / "ai-cli-models.json"
 
 # Local models to suggest (downloaded on demand) per job and hardware tier.
@@ -1927,6 +1957,62 @@ def _load_codex_models() -> list[dict[str, Any]]:
              "description": (m.get("description") or "").strip(), "priority": m.get("priority", 99)} for m in rows]
 
 
+def _load_agy_models() -> list[str]:
+    """`agy models` prints one model per line: a slug, optionally followed by its effort
+    levels separated by '|' (e.g. `gemini-4-neon  low|medium|high`). Effort is part of the
+    slug passed to --model (`claude-opus-5-5-medium`)."""
+    r = subprocess.run(["agy", "models"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+    if r.returncode != 0:
+        return []
+    out: list[str] = []
+    for ln in re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", r.stdout).splitlines():
+        m = re.match(r"^\s*[*>-]?\s*([a-z0-9][a-z0-9._-]{2,})\b(.*)$", ln)
+        if not m or m.group(1) in ("available", "models", "model", "usage", "error"):
+            continue
+        slug, rest = m.group(1), m.group(2)
+        efforts = [e for e in re.findall(r"[a-z]+", re.sub(r"\(.*?\)", " ", rest).lower()) if e in _AGY_EFFORTS] if "|" in rest else []
+        if efforts and not any(slug.endswith("-" + e) for e in _AGY_EFFORTS):
+            out.extend(f"{slug}-{e}" for e in efforts)
+        else:
+            out.append(slug)
+    return list(dict.fromkeys(out))
+
+
+def _antigravity_models(pinfo: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    signed = bool((pinfo or {}).get("signed_in")) and bool(shutil.which("agy"))
+    names = (_cli_models_cached("agy", _load_agy_models) if signed else None) or []
+    from_cli = bool(names)
+    if not names:
+        names = [f"{n}-medium" if n.startswith(("gemini-4", "claude-")) else n for n in _AGY_FALLBACK]
+    out = [{"id": "auto", "label": "Default", "note": "Antigravity's own default model",
+            "score": {"default": 62, "code": 72, "smart": 60}, "tags": ["agent", "coding"]}]
+    for n in names:
+        low = n.lower()
+        effort = next((e for e in _AGY_EFFORTS if low.endswith("-" + e)), "")
+        base = low[: -(len(effort) + 1)] if effort else low
+        label = base.replace("-", " ").title().replace("Claude ", "Claude ").replace(" 5 5", " 5.5")
+        if effort:
+            label += f" ({effort})"
+        boost = {"low": -8, "medium": 0, "high": 4, "xhigh": 6, "max": 7}.get(effort, 0)
+        if "orchestrator" in low:
+            sc, note = {"code": 84, "smart": 82}, "Plans and runs several agents (paid plans)"
+        elif "opus" in low:
+            sc, note = {"smart": 88, "code": 86, "default": 55}, "Claude Opus through Antigravity (paid plans)"
+        elif "sonnet" in low:
+            sc, note = {"code": 85, "default": 70, "smart": 76}, "Claude Sonnet through Antigravity (paid plans)"
+        elif "hydrogen" in low or "flash" in low or "lite" in low:
+            sc, note = {"fast": 80, "default": 70, "code": 66}, "Fast Gemini; included on the free plan" if "hydrogen" in low else "Fast Gemini"
+        elif "carbon" in low or "pro" in low:
+            sc, note = {"smart": 84, "code": 80, "default": 60}, "Most capable Gemini (paid plans)"
+        else:
+            sc, note = {"code": 76, "default": 66, "smart": 70}, "Gemini via Antigravity"
+        sc = {k: max(5, min(99, v + (boost if k != "fast" else -boost))) for k, v in sc.items()}
+        tags = ["agent", "coding"] + (["fast"] if sc.get("fast", 0) >= 70 else []) + (["reasoning"] if sc.get("smart", 0) >= 80 else [])
+        out.append({"id": n, "label": label, "note": note if from_cli else note + " · from Google's docs; sign in to see yours",
+                    "score": sc, "tags": tags})
+    return out
+
+
 def provider_models(pid: str, pinfo: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Models a provider can run, as [{id, label, note, score{role: 0-100}}]. Only names the
     provider really accepts: CLI catalogs come from the CLIs themselves where possible."""
@@ -1970,6 +2056,8 @@ def provider_models(pid: str, pinfo: dict[str, Any] | None = None) -> list[dict[
                         "legacy": score == {"default": 10}})
         current = [m for m in out if not m.pop("legacy")]
         return current or out
+    if pid == "antigravity-sub":
+        return _antigravity_models(pinfo)
     if meta.get("kind") == "subscription":
         return [{"id": "auto", "label": "Default", "note": "The CLI's own default model", "score": {"default": 50, "code": 50, "smart": 45}}]
     if meta.get("kind") == "cloud":
@@ -2040,6 +2128,9 @@ def explain_ai_error(pid: str, raw: str) -> tuple[str, dict[str, Any] | None]:
             return ("Ollama (local AI) isn't installed.", _fix("Install", ["obuntu-ai", "pull"], "run"))
     if pid in ("ollama", "local-openai") and any(t in low for t in ("connection refused", "urlopen error", "timed out", "unreachable", "no local")):
         return ("The local AI engine isn't running.", _fix("Start", ["obuntu-ai", "pull"], "run") if pid == "ollama" else None)
+    if pid == "antigravity-sub" and ("no output" in low or "empty answer" in low):
+        return ("Antigravity ran but printed nothing (a known agy bug outside a terminal). Update it and try again.",
+                _fix("Update", ["obuntu-install-item", "antigravity", "--inline"], "run"))
     if "timed out" in low or "timeout" in low:
         return (f"{name} took too long to answer. Check your connection and try again.", None)
     first = (raw or "").strip().splitlines()[0] if (raw or "").strip() else "unknown error"
@@ -2238,10 +2329,449 @@ def validate_route(role: str, spec: str, cfg: dict[str, Any] | None = None, *,
     elif not p.get("configured"):
         return False, f"{name} isn't connected: add an API key first.", _fix("Add key", ["obuntu-ai", "connect", pid], "connect")
     if meta["kind"] == "subscription" and mdl and mdl != "auto":
-        known = [m["id"] for m in provider_models(pid, p)]
-        full_name_ok = pid == "claude-sub" and mdl.startswith("claude-")
+        pm = provider_models(pid, p)
+        known = [m["id"] for m in pm]
+        # Antigravity's list is only authoritative when it came from `agy models`
+        agy_guess = pid == "antigravity-sub" and all("sign in to see yours" in m.get("note", "") for m in pm if m["id"] != "auto")
+        full_name_ok = (pid == "claude-sub" and mdl.startswith("claude-")) or agy_guess
         if known and mdl not in known and not full_name_ok:
             return False, f"{name} doesn't have a model called “{mdl}”. Choose one of: {', '.join(k for k in known if k != 'auto')}.", None
     if not p.get("policy_allowed"):
         return False, f"Cloud AI is switched off (Local only), so {name} can't be used.", _fix("Allow cloud", ["obuntu-ai", "policy", "hybrid"], "policy")
     return True, "", None
+
+
+# ---------------------------------------------------------------------------
+# Model search: every model Obuntu knows (local library, CLIs, API keys, voice)
+# ---------------------------------------------------------------------------
+
+# Curated Ollama library: (tag, download GB, capability tags, one-line note).
+# Sizes are the default Q4 downloads from ollama.com/library.
+OLLAMA_LIBRARY: list[tuple[str, float, tuple[str, ...], str]] = [
+    ("qwen3:0.6b", 0.5, ("fast", "tiny"), "Tiny Qwen 3 for quick, simple replies"),
+    ("qwen3:1.7b", 1.4, ("fast",), "Small Qwen 3, fast on any PC"),
+    ("qwen3:4b", 2.5, ("fast", "reasoning", "tools"), "Small all-rounder with thinking mode"),
+    ("qwen3:8b", 5.2, ("reasoning", "tools"), "Balanced everyday model with thinking mode"),
+    ("qwen3:14b", 9.3, ("reasoning", "tools"), "Stronger Qwen 3 for harder questions"),
+    ("qwen3:30b", 19.0, ("reasoning", "tools", "moe"), "Mixture-of-experts: fast for its size"),
+    ("qwen3:32b", 20.0, ("reasoning", "tools"), "Largest dense Qwen 3"),
+    ("qwen3-coder:30b", 19.0, ("coding", "tools", "moe"), "Qwen's agentic coding model"),
+    ("qwen2.5-coder:1.5b", 1.0, ("coding", "fast"), "Tiny code completion model"),
+    ("qwen2.5-coder:3b", 1.9, ("coding", "fast"), "Small coding model"),
+    ("qwen2.5-coder:7b", 4.7, ("coding",), "Solid coding model for most GPUs"),
+    ("qwen2.5-coder:14b", 9.0, ("coding",), "Strong coding model"),
+    ("qwen2.5-coder:32b", 20.0, ("coding",), "Best Qwen 2.5 coder"),
+    ("qwen3-vl:2b-instruct", 1.9, ("vision", "fast"), "Small vision model: reads the screen"),
+    ("qwen3-vl:4b", 3.3, ("vision",), "Vision model for screenshots and UI"),
+    ("qwen3-vl:8b", 6.1, ("vision",), "Accurate vision model for screenshots and UI"),
+    ("qwen3-vl:30b", 20.0, ("vision", "moe"), "Large vision model"),
+    ("gemma3:1b", 0.8, ("fast", "tiny"), "Google's tiny Gemma 3"),
+    ("gemma3:4b", 3.3, ("vision", "fast"), "Gemma 3 with image input"),
+    ("gemma3:12b", 8.1, ("vision",), "Gemma 3 with image input, stronger"),
+    ("gemma3:27b", 17.0, ("vision",), "Largest Gemma 3"),
+    ("gemma3n:e4b", 7.5, ("fast",), "Gemma 3n, built for laptops and phones"),
+    ("llama3.2:1b", 1.3, ("fast", "tiny"), "Meta's tiny Llama"),
+    ("llama3.2:3b", 2.0, ("fast", "tools"), "Small Llama with tool use"),
+    ("llama3.1:8b", 4.9, ("tools",), "Meta's popular 8B model"),
+    ("llama3.2-vision:11b", 7.8, ("vision",), "Llama with image input"),
+    ("mistral:7b", 4.4, ("tools",), "Mistral's classic 7B"),
+    ("mistral-small3.2:24b", 15.0, ("vision", "tools"), "Mistral Small with image input"),
+    ("phi4-mini:3.8b", 2.5, ("fast", "tools"), "Microsoft's small reasoning model"),
+    ("phi4:14b", 9.1, ("reasoning",), "Microsoft's strong 14B model"),
+    ("deepseek-r1:1.5b", 1.1, ("reasoning", "fast"), "Tiny reasoning model"),
+    ("deepseek-r1:8b", 5.2, ("reasoning",), "Reasoning model that thinks step by step"),
+    ("deepseek-r1:14b", 9.0, ("reasoning",), "Stronger reasoning model"),
+    ("deepseek-r1:32b", 20.0, ("reasoning",), "Large reasoning model"),
+    ("gpt-oss:20b", 14.0, ("reasoning", "tools", "moe"), "OpenAI's open-weight model"),
+    ("gpt-oss:120b", 65.0, ("reasoning", "tools", "moe"), "OpenAI's large open-weight model"),
+    ("devstral:24b", 14.0, ("coding", "tools"), "Mistral's agentic coding model"),
+    ("granite3.3:8b", 4.9, ("tools",), "IBM Granite, good at following instructions"),
+    ("minicpm-v:8b", 5.5, ("vision",), "Vision model, strong at text in images"),
+    ("moondream:1.8b", 1.7, ("vision", "fast", "tiny"), "Tiny vision model"),
+    ("llava:7b", 4.7, ("vision",), "Classic open vision model"),
+]
+
+_SEARCH_SYNONYMS = {
+    "image": "vision", "images": "vision", "see": "vision", "screen": "vision", "picture": "vision",
+    "code": "coding", "coder": "coding", "programming": "coding", "dev": "coding",
+    "quick": "fast", "small": "fast", "offline": "local", "private": "local", "think": "reasoning",
+    "thinking": "reasoning", "smart": "reasoning", "speech": "dictation", "transcribe": "dictation",
+    "whisper": "dictation", "stt": "dictation", "google": "gemini antigravity", "chatgpt": "codex openai",
+    "anthropic": "claude", "gpt": "codex openai gpt", "agy": "antigravity",
+}
+_STATUS_RANK = {"in_use": 0, "ready": 0, "sign_in": 1, "download": 1, "blocked": 1, "setup": 1,
+                "install": 2, "add_key": 2, "too_big": 3}
+VOICE_ROLES = ("dictation", "cleanup", "assistant")
+VOICE_ROLE_NAMES = {"dictation": "Dictation", "cleanup": "Dictation cleanup", "assistant": "Voice assistant"}
+OPENWHISPR_BIN = "/opt/OpenWhispr/open-whispr"
+
+
+def _fit_for(size_gb: float, hw: dict[str, Any]) -> tuple[str, str]:
+    """(fit, text) for a local model of `size_gb` on this hardware: gpu | hybrid | cpu | too_big."""
+    need = size_gb * 1.2 + 0.5
+    vram = float(hw.get("vram_gb") or 0)
+    ram = float(hw.get("ram_gb") or 0)
+    if vram and vram >= need:
+        return "gpu", "Fits your GPU"
+    if ram >= need + 4:
+        return ("hybrid", "Fits GPU + memory (slower)") if vram else ("cpu", "Runs on the processor (slower)")
+    return "too_big", f"Too big for this PC (needs ~{need:.0f} GB memory)"
+
+
+def _basic_hw() -> dict[str, Any]:
+    ram = 0.0
+    try:
+        for ln in pathlib.Path("/proc/meminfo").read_text().splitlines():
+            if ln.startswith("MemTotal:"):
+                ram = round(int(ln.split()[1]) / 1048576, 1)
+                break
+    except Exception:
+        pass
+    vram = 0.0
+    try:
+        vram = round(int((USER_STATE_DIR / "gpu-vram-mb").read_text().strip()) / 1024, 1)
+    except Exception:
+        pass
+    return {"ram_gb": ram, "vram_gb": vram}
+
+
+def _proc_running(needle: str) -> bool:
+    for d in pathlib.Path("/proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            if needle.encode() in (d / "cmdline").read_bytes():
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def antigravity_app() -> str:
+    """Path of the Antigravity desktop app / IDE (agent manager) if installed, else ''."""
+    for b in PROVIDER_CATALOG["antigravity-sub"].get("app_bins", []):
+        p = b if b.startswith("/") else shutil.which(b)
+        if p and os.access(p, os.X_OK):
+            return p
+    return ""
+
+
+def openwhispr_status() -> dict[str, Any]:
+    """Read-only look at the OpenWhispr desktop app: installed, running, first-run setup
+    finished, chosen engines and the models it has downloaded."""
+    home = pathlib.Path.home()
+    cfg_dir = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", home / ".config")) / "open-whispr"
+    cache = pathlib.Path(os.environ.get("XDG_CACHE_HOME", home / ".cache")) / "openwhispr"
+    installed = os.access(OPENWHISPR_BIN, os.X_OK)
+    set_up = False
+    ldb = cfg_dir / "Local Storage" / "leveldb"
+    if ldb.is_dir():
+        pat = re.compile(rb"onboardingCompleted.{0,4}true")
+        for f in list(ldb.glob("*.log")) + list(ldb.glob("*.ldb")):
+            try:
+                if pat.search(f.read_bytes()):
+                    set_up = True
+                    break
+            except Exception:
+                continue
+    # Only these non-secret settings are read from its .env (never *_KEY / API keys)
+    env: dict[str, str] = {}
+    allow = ("LOCAL_TRANSCRIPTION_PROVIDER", "PARAKEET_MODEL", "WHISPER_MODEL", "LOCAL_WHISPER_MODEL",
+             "DICTATION_LANGUAGE", "CLEANUP_PROVIDER", "LOCAL_CLEANUP_MODEL", "DICTATION_AGENT_PROVIDER",
+             "LOCAL_DICTATION_AGENT_MODEL", "LLAMA_VULKAN_ENABLED")
+    try:
+        for ln in (cfg_dir / ".env").read_text().splitlines():
+            k, _, v = ln.partition("=")
+            if k.strip() in allow:
+                env[k.strip()] = v.strip().strip('"')
+    except Exception:
+        pass
+    chosen = {"dictation": env.get("PARAKEET_MODEL") or env.get("WHISPER_MODEL") or env.get("LOCAL_WHISPER_MODEL") or "",
+              "cleanup": env.get("LOCAL_CLEANUP_MODEL", "") if env.get("CLEANUP_PROVIDER", "local") == "local" else "",
+              "assistant": env.get("LOCAL_DICTATION_AGENT_MODEL", "") if env.get("DICTATION_AGENT_PROVIDER", "local") == "local" else ""}
+    models: list[dict[str, Any]] = []
+    seen_files: set[str] = set()
+    try:
+        reg = json.loads((cfg_dir / "installed-models.json").read_text())
+    except Exception:
+        reg = {}
+    for key, m in (reg.items() if isinstance(reg, dict) else []):
+        try:
+            cat, _prov, mid = json.loads(key)
+        except Exception:
+            continue
+        if not isinstance(m, dict):
+            continue
+        mid = m.get("id") or mid
+        if cat == "parakeetModels":
+            path = cache / "parakeet-models" / mid
+            kind, role, runtime = "speech", "dictation", "sherpa-onnx"
+        elif cat == "whisperModels":
+            path = cache / "whisper-models" / (m.get("fileName") or f"ggml-{mid}.bin")
+            kind, role, runtime = "speech", "dictation", "whisper.cpp"
+        else:
+            path = cache / "models" / (m.get("fileName") or "")
+            kind, runtime = "llm", "llama.cpp"
+            role = "cleanup" if mid == chosen["cleanup"] or "text-edit" in mid or "cleanup" in mid else "assistant"
+        seen_files.add(str(path))
+        size = m.get("sizeBytes") or m.get("expectedSizeBytes") or (float(m.get("sizeMb") or 0) * 1e6)
+        roles_in_use = [r for r, v in chosen.items() if v and v == mid]
+        models.append({"id": mid, "name": m.get("name") or mid, "kind": kind, "role": role, "runtime": runtime,
+                       "note": m.get("description", ""), "size_gb": round(float(size or 0) / 1e9, 1),
+                       "downloaded": path.exists() and bool(m.get("fileName") or cat != "localProviders"),
+                       "in_use": roles_in_use, "path": str(path)})
+    # Files on disk that the registry doesn't list
+    for f in sorted(list((cache / "models").glob("*.gguf")) + list((cache / "whisper-models").glob("*.bin")) +
+                    [d for d in (cache / "parakeet-models").glob("*") if d.is_dir()]):
+        if str(f) in seen_files:
+            continue
+        is_llm = f.suffix == ".gguf"
+        try:
+            sz = f.stat().st_size if f.is_file() else sum(x.stat().st_size for x in f.rglob("*") if x.is_file())
+        except Exception:
+            sz = 0
+        models.append({"id": f.stem if f.is_file() else f.name, "name": f.stem if f.is_file() else f.name,
+                       "kind": "llm" if is_llm else "speech", "role": "assistant" if is_llm else "dictation",
+                       "runtime": "llama.cpp" if is_llm else ("whisper.cpp" if f.suffix == ".bin" else "sherpa-onnx"),
+                       "note": "Found in OpenWhispr's model folder", "size_gb": round(sz / 1e9, 1),
+                       "downloaded": True, "in_use": [], "path": str(f)})
+    backend = ""
+    try:
+        backend = (pathlib.Path(os.environ.get("XDG_CONFIG_HOME", home / ".config")) / "obuntu" / "dictation-backend").read_text().strip()
+    except Exception:
+        pass
+    if backend != "builtin":
+        backend = "openwhispr" if installed else "builtin"
+    return {"installed": installed, "running": installed and _proc_running("/opt/OpenWhispr/open-whispr"),
+            "set_up": set_up, "dictation_engine": backend, "is_dictation_engine": installed and backend == "openwhispr",
+            "transcription": env.get("LOCAL_TRANSCRIPTION_PROVIDER", ""), "language": env.get("DICTATION_LANGUAGE", ""),
+            "chosen": chosen, "models": models,
+            "actions": {"setup": [OPENWHISPR_BIN], "use": ["obuntu-dictate", "backend", "openwhispr"]}}
+
+
+def obuntu_voice_models(what: str = "list") -> dict[str, Any] | None:
+    """`obuntu-voice-models <list|status> --json`, or None if it isn't there."""
+    exe = shutil.which("obuntu-voice-models")
+    if not exe:
+        return None
+    try:
+        r = subprocess.run([exe, what, "--json"], capture_output=True, text=True, timeout=25, stdin=subprocess.DEVNULL)
+        return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+    except Exception:
+        return None
+
+
+def voice_status() -> dict[str, Any]:
+    return {"openwhispr": openwhispr_status(), "obuntu": obuntu_voice_models("status"),
+            "actions": {"setup_recommended": ["obuntu-voice-models", "setup"], "open_panel": ["obuntu-voice-models"]}}
+
+
+def _ollama_installed_names(cfg: dict[str, Any]) -> list[str]:
+    url = cfg.get("ollama_url", "http://127.0.0.1:11434")
+    names = [m["name"] for m in ollama_list_models(url, exclude_cloud=str(cfg.get("mode", "local")).lower() == "local") if m.get("name")]
+    if names or not shutil.which("ollama"):
+        return names
+    try:  # engine stopped: `ollama list` still reads the local store
+        r = subprocess.run(["ollama", "list"], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+        return [ln.split()[0] for ln in r.stdout.splitlines()[1:] if ln.strip()]
+    except Exception:
+        return []
+
+
+def _tags_from_score(score: dict[str, int], vision: bool) -> list[str]:
+    t = []
+    if score.get("code", 0) >= 70:
+        t.append("coding")
+    if score.get("fast", 0) >= 70:
+        t.append("fast")
+    if score.get("smart", 0) >= 75:
+        t.append("reasoning")
+    if vision:
+        t.append("vision")
+    return t
+
+
+def model_catalog(cfg: dict[str, Any] | None = None, *, hw: dict[str, Any] | None = None,
+                  include_voice: bool = True) -> dict[str, Any]:
+    """Every model Obuntu knows, with status (ready / sign in / download / install …) and the
+    one-click action that makes it usable. Backs `obuntu-ai models --json` and the Hub search."""
+    cfg = cfg or load_policy()
+    hw = hw or _basic_hw()
+    mode = str(cfg.get("mode", "local")).lower()
+    items = inspect_all_providers(cfg)
+    by_id = {p["id"]: p for p in items}
+    routes = load_user_providers().get("routes", {})
+    out: list[dict[str, Any]] = []
+
+    def add(e: dict[str, Any]) -> None:
+        e.setdefault("tags", [])
+        e.setdefault("score", {})
+        e.setdefault("size_gb", None)
+        e.setdefault("fit", "")
+        e["ok"] = e["status"] in ("ready", "in_use")
+        e["current_for"] = [r for r in TASK_ROLES if e.get("spec") and routes.get(r) == e["spec"]]
+        e["tags"] = list(dict.fromkeys(e["tags"]))
+        out.append(e)
+
+    # --- Local: installed Ollama models + curated library ---
+    ol = by_id.get("ollama", {})
+    ol_installed = bool(ol.get("installed"))
+    have = [n for n in _ollama_installed_names(cfg) if "embed" not in n.lower()]
+    have_set = set(have) | {n.removesuffix(":latest") for n in have}
+    lib = {t: (gb, tags, note) for t, gb, tags, note in OLLAMA_LIBRARY}
+    for n in have:
+        e = _local_model_entry(n)
+        gb, tags, note = lib.get(n.removesuffix(":latest"), (None, (), ""))
+        vision = e["vision"] or "vision" in tags
+        add({"spec": f"ollama:{n}", "provider": "ollama", "provider_name": "Ollama", "kind": "local", "model": n,
+             "label": n, "note": note or "Downloaded · runs privately on this computer", "size_gb": gb,
+             "tags": ["local", "private", "installed", *tags, *_tags_from_score(e["score"], vision)],
+             "roles": [r for r in TASK_ROLES if vision or r not in VISION_ROLES], "score": e["score"],
+             "status": "ready", "status_text": "Ready · on this computer", "action": None})
+    for tag, gb, tags, note in OLLAMA_LIBRARY:
+        if tag in have_set:
+            continue
+        e = _local_model_entry(tag)
+        vision = "vision" in tags   # curated: trust the library, not the name heuristic
+        score = dict(e["score"])
+        if not vision and e["vision"]:
+            score = {"default": 72, "fast": 70 if gb < 3 else 50, "smart": 60, "code": 55, "computer": 60}
+        if "coding" in tags:
+            score["code"] = max(score.get("code", 0), 82)
+        if "reasoning" in tags:
+            score["smart"] = max(score.get("smart", 0), 70)
+        fit, fit_txt = _fit_for(gb, hw)
+        status = "too_big" if fit == "too_big" else "download"
+        txt = fit_txt if fit == "too_big" else (f"Free download · {fit_txt}" if ol_installed else f"Needs Ollama (free) · {fit_txt}")
+        add({"spec": f"ollama:{tag}", "provider": "ollama", "provider_name": "Ollama library", "kind": "local", "model": tag,
+             "label": tag, "note": note, "size_gb": gb, "fit": fit,
+             "tags": ["local", "private", *tags, *_tags_from_score(score, vision), "fits" if fit != "too_big" else "too big"],
+             "roles": [r for r in TASK_ROLES if vision or r not in VISION_ROLES], "score": score,
+             "status": status, "status_text": txt, "action": _fix("Download", ["obuntu-ai", "pull", tag], "download")})
+    lo = by_id.get("local-openai", {})
+    if lo.get("ready"):
+        for n in lo.get("models") or []:
+            e = _local_model_entry(n)
+            add({"spec": f"local-openai:{n}", "provider": "local-openai", "provider_name": "Local server", "kind": "local",
+                 "model": n, "label": n, "note": "Served by your local model server", "tags": ["local", "private"],
+                 "roles": [r for r in TASK_ROLES if e["vision"] or r not in VISION_ROLES], "score": e["score"],
+                 "status": "ready", "status_text": "Ready · local server", "action": None})
+
+    # --- Subscriptions & API keys (including ones not set up yet) ---
+    for p in items:
+        pid, kind = p["id"], p["kind"]
+        if kind not in ("subscription", "cloud"):
+            continue
+        meta = PROVIDER_CATALOG[pid]
+        name = PROVIDER_SHORT.get(pid, pid)
+        vision = bool(meta.get("supports_vision"))
+        tool = _SETUP_TOOLS.get(pid)
+        if kind == "subscription":
+            if not p.get("installed"):
+                status, txt = "install", f"Install {name} and sign in"
+                act = _fix("Install", [SETUP_TOOL, tool], "setup") if tool else \
+                    _fix("Install", ["obuntu-ai", "agents", "install", meta.get("install_item", "")], "run")
+            elif not p.get("signed_in"):
+                status, txt = "sign_in", f"Sign in to {name}"
+                act = _fix("Sign in", [SETUP_TOOL, tool], "setup") if tool else None
+            elif not p.get("policy_allowed"):
+                status, txt, act = "blocked", "Cloud AI is off", _fix("Allow cloud", ["obuntu-ai", "policy", "hybrid"], "policy")
+            else:
+                status, txt, act = "ready", "Ready · your plan", None
+        else:
+            if not p.get("configured"):
+                status, txt, act = "add_key", f"Add your {name} key", _fix("Add key", ["obuntu-ai", "connect", pid], "connect")
+            elif not p.get("policy_allowed"):
+                status, txt, act = "blocked", "Cloud AI is off", _fix("Allow cloud", ["obuntu-ai", "policy", "hybrid"], "policy")
+            else:
+                status, txt, act = "ready", "Ready · API key", None
+        try:
+            models = provider_models(pid, p)
+        except Exception:
+            models = []
+        for m in models:
+            score = dict(m.get("score") or {})
+            add({"spec": f"{pid}:{m['id']}", "provider": pid, "provider_name": name, "kind": kind, "model": m["id"],
+                 "label": f"{name} · {m['label']}", "note": m.get("note", ""),
+                 "tags": [kind if kind == "cloud" else "subscription", "cloud", *(m.get("tags") or []),
+                          *_tags_from_score(score, vision)],
+                 "roles": [r for r in TASK_ROLES if vision or r not in VISION_ROLES], "score": score,
+                 "status": status, "status_text": txt, "action": act})
+
+    # --- Voice: Obuntu's own voice models + OpenWhispr's ---
+    voice: dict[str, Any] = {}
+    if include_voice:
+        vl = obuntu_voice_models("list") or {}
+        for role, rows in (vl.get("roles") or {}).items():
+            for v in rows or []:
+                llm = v.get("runtime") == "llama.cpp" or role in ("cleanup", "assistant")
+                gb = round(float(v.get("size_mb") or 0) / 1000, 1)
+                if v.get("in_use"):
+                    status, txt, act = "in_use", f"In use for {VOICE_ROLE_NAMES.get(role, role).lower()}", None
+                elif v.get("installed"):
+                    status, txt = "ready", "Downloaded · " + (v.get("fit_reason") or "on this computer")
+                    act = _fix(f"Use for {VOICE_ROLE_NAMES.get(role, role).lower()}", ["obuntu-voice-models", "use", role, v["id"]], "voice")
+                elif v.get("fits") is False:
+                    status, txt = "too_big", "Too big for this PC" + (f" ({v.get('fit_reason')})" if v.get("fit_reason") else "")
+                    act = _fix("Download", ["obuntu-voice-models", "download", v["id"]], "download")
+                else:
+                    status, txt = "download", "Free download · " + (v.get("fit_reason") or "runs on this computer")
+                    act = _fix("Download", ["obuntu-voice-models", "download", v["id"]], "download")
+                if v.get("downloading") is not None:
+                    txt = f"Downloading… {v.get('downloading')}%"
+                add({"spec": "", "voice_spec": f"{role}:{v['id']}", "provider": "obuntu-voice", "provider_name": "Obuntu voice",
+                     "kind": "voice", "model": v["id"], "label": v.get("name") or v["id"],
+                     "note": v.get("detail") or v.get("note", ""), "size_gb": gb,
+                     "tags": ["voice", role, "local", "private", v.get("runtime", ""), *(["gguf", "llm"] if llm else ["speech"]),
+                              *(["recommended"] if v.get("recommended") else []), *(["installed"] if v.get("installed") else [])],
+                     "roles": [role], "score": {role: 80 if v.get("recommended") else 60},
+                     "status": status, "status_text": txt, "action": act})
+        ow = openwhispr_status()
+        voice = {"openwhispr": {k: ow[k] for k in ("installed", "running", "set_up", "is_dictation_engine", "transcription")}}
+        if ow["installed"]:
+            for m in ow["models"]:
+                status = "in_use" if m["in_use"] else ("ready" if m["downloaded"] else "setup")
+                txt = ("In use in OpenWhispr" if m["in_use"] else "Downloaded in OpenWhispr") if m["downloaded"] else "Not downloaded"
+                add({"spec": "", "provider": "openwhispr", "provider_name": "OpenWhispr", "kind": "voice", "model": m["id"],
+                     "label": m["name"], "note": m["note"], "size_gb": m["size_gb"] or None,
+                     "tags": ["voice", "openwhispr", m["role"], "local", "private", m["runtime"],
+                              *(["gguf", "llm"] if m["kind"] == "llm" else ["speech"])],
+                     "roles": [m["role"]], "score": {m["role"]: 70},
+                     "status": status, "status_text": txt,
+                     "action": None if m["in_use"] else _fix("Open OpenWhispr", [OPENWHISPR_BIN], "app")})
+    return {"policy": mode, "hardware": {k: hw.get(k) for k in ("ram_gb", "vram_gb", "gpu_name") if k in hw},
+            "voice": voice, "models": out}
+
+
+def search_models(entries: list[dict[str, Any]], text: str = "", role: str = "") -> list[dict[str, Any]]:
+    """Filter catalog entries: every word must match name, provider, tags, note or size.
+    `role` keeps models that can do that job (a TASK_ROLE) or voice role."""
+    q = (text or "").lower().strip()
+    # "under 5 gb", "<5gb", "5gb": a size limit rather than words to match
+    max_gb = None
+    m = re.search(r"(?:<|under|below|max)?\s*(\d+(?:\.\d+)?)\s*gb\b", q)
+    if m:
+        max_gb = float(m.group(1))
+        q = (q[:m.start()] + " " + q[m.end():]).strip()
+    words = [w for w in re.split(r"\s+", q) if w]
+    res = []
+    for e in entries:
+        if role:
+            if role not in (e.get("roles") or []):
+                continue
+            if role in TASK_ROLES and e.get("score") and (e["score"].get(role, 0) or 0) <= 0:
+                continue
+        if max_gb is not None and not (e.get("size_gb") and e["size_gb"] <= max_gb):
+            continue
+        if words:
+            hay = " ".join([e.get("label", ""), e.get("model", ""), e.get("provider", ""), e.get("provider_name", ""),
+                            e.get("note", ""), e.get("kind", ""), e.get("status_text", ""),
+                            " ".join(e.get("tags") or []),
+                            " ".join(r for r in (e.get("roles") or []) if r in VOICE_ROLES)]).lower()
+            if not all(w in hay or any(s in hay for s in _SEARCH_SYNONYMS.get(w, "").split()) for w in words):
+                continue
+        res.append(e)
+    key_role = role if role in TASK_ROLES or role in VOICE_ROLES else "default"
+    res.sort(key=lambda e: (_STATUS_RANK.get(e.get("status", ""), 4), -(e.get("score") or {}).get(key_role, 0),
+                            e.get("size_gb") or 0, e.get("label", "")))
+    return res

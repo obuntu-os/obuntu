@@ -871,6 +871,7 @@ def secret_file(lines: list[str]) -> str:
 def nm_up(v: dict, lines: list[str] | None = None) -> bool:
     path = secret_file(lines) if lines else None
     notify("Connecting…", v["name"])
+    started = int(__import__("time").time()) - 1
     try:
         cmd = ["nmcli", "--wait", "90", "connection", "up", "uuid", v["uuid"]]
         if path:
@@ -887,8 +888,36 @@ def nm_up(v: dict, lines: list[str] | None = None) -> bool:
     hint = ""
     if re.search(r"secrets were required|no secrets|password", err, re.I):
         hint = " The password (or pre-shared key) was probably wrong."
+    hint = ipsec_hint(started) or hint
     say("Couldn't connect", f"{v['name']} didn't connect.{hint}", err[-800:])
     return False
+
+
+def ipsec_hint(since: int) -> str:
+    """Explain an L2TP/IPsec or IKEv2 failure in plain words from strongSwan's log.
+
+    NetworkManager only says "Timeout was reached"; charon's log shows which step failed.
+    Needs journal access (adm / systemd-journal group); otherwise returns ""."""
+    r = run(["journalctl", "--since", f"@{since}", "--no-pager", "-o", "cat",
+             "-t", "charon", "-t", "charon-systemd", "-t", "xl2tpd", "-t", "nm-l2tp-service"])
+    log = r.stdout if r.returncode == 0 else ""
+    if not log.strip():
+        return ""
+    if re.search(r"no proposal chosen|NO_PROPOSAL_CHOSEN", log):
+        return (" The VPN server and this PC couldn't agree on encryption settings. Ask whoever runs the VPN"
+                " which IKE/ESP algorithms it uses, or try the other VPN type (IKEv2 vs L2TP).")
+    if re.search(r"AUTHENTICATION_FAILED|authentication of .* failed|INVALID_HASH_INFORMATION|"
+                 r"received retransmit of response with ID 0, but next request already sent", log):
+        return (" The VPN server didn't accept the pre-shared key (shared secret) — it isn't the same as the"
+                " server's. Re-enter it exactly as given to you; an extra or missing character, space or"
+                " backslash is the usual cause. Your user name and password weren't checked yet.")
+    if "sending packet" in log and "received packet" not in log:
+        return (" The VPN server didn't answer at all. Check the server address, and that this network"
+                " allows VPNs (UDP ports 500 and 4500); some public or work Wi-Fi blocks them.")
+    if re.search(r"CHILD_SA .* established", log) and re.search(r"xl2tpd|l2tp", log, re.I):
+        return (" The secure tunnel worked, but the VPN login didn't: the user name or password is probably"
+                " wrong, or the server needs a different login method (MS-CHAPv2/PAP).")
+    return ""
 
 
 def keyring(op: str, uuid: str, value: str = "", label: str = "") -> str:

@@ -35,7 +35,7 @@ PanelWindow {
     // touching it (or having one of the bar's panels open) brings the bar back.
     readonly property bool autohide: bar.cfg.autohide === true
     property bool hovering: false
-    readonly property bool shown: !autohide || hovering || (bar.panel && bar.panel.section !== "")
+    readonly property bool shown: !autohide || hovering || kbActive || (bar.panel && bar.panel.section !== "")
     implicitHeight: shown ? 24 : 2
     exclusiveZone: autohide ? 0 : 24
     color: shown ? bar.theme.bg : "transparent"
@@ -129,6 +129,18 @@ PanelWindow {
     property string volText: ""
     property string batText: ""
     property bool dictateActive: false
+    // Obuntu Voice hands-free listening ($XDG_RUNTIME_DIR/obuntu/voice-listen.json, voice_listen.py)
+    property var voiceListen: ({ on: false, listening: false, paused: "" })
+    FileView {
+        id: voiceListenFile
+        path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/obuntu/voice-listen.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: { try { const j = JSON.parse(text()); if (j) bar.voiceListen = j; } catch (e) {} }
+        onLoadFailed: bar.voiceListen = ({ on: false, listening: false, paused: "" })
+    }
+    // the file appears when hands-free starts: look again now and then
+    Timer { interval: 10000; repeat: true; running: !bar.voiceListen.on; onTriggered: voiceListenFile.reload() }
     property bool aiLive: false
     property string awakeLabel: ""
     property string tsState: ""          // "" = not installed, else Running / Stopped / NeedsLogin ...
@@ -185,6 +197,31 @@ PanelWindow {
         Quickshell.execDetached(["bash", "-lc", cmd]);
     }
 
+    // ---- Keyboard access ----------------------------------------------
+    // `qs ipc call shell bar` (shell.qml) focuses this bar on the focused monitor:
+    // Tab/Left/Right/Home/End move between items, Enter/Space click, Shift+F10 or
+    // the Menu key is the right-click, Escape leaves. The bar holds the keyboard
+    // only in this mode and lets go after 20 s without a key.
+    property bool kbActive: false
+    WlrLayershell.keyboardFocus: kbActive ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    function kbFocus() {
+        if (!bar.visible) return;
+        bar.kbActive = true;
+        kbIdle.restart();
+        kbFocusTimer.restart();
+    }
+    function kbRelease() { bar.kbActive = false; }
+    Timer { id: kbFocusTimer; interval: 40; onTriggered: logoMark.forceActiveFocus(Qt.TabFocusReason) }
+    Timer { id: kbIdle; interval: 20000; onTriggered: bar.kbRelease() }
+    // Enter/Space run `act`, the menu key runs `alt` (the item's right-click); both
+    // get the focused item (to place drop-downs) and hand the keyboard back.
+    function itemKey(ev, act, alt) {
+        kbIdle.restart();
+        const it = barRow.Window.activeFocusItem;
+        if (Theme.isActivate(ev)) { bar.kbRelease(); act(it); ev.accepted = true; }
+        else if (alt && Theme.isMenuKey(ev)) { bar.kbRelease(); alt(it); ev.accepted = true; }
+    }
+
     // Crisp 1px bottom hairline
     Rectangle {
         anchors.left: parent.left
@@ -205,11 +242,25 @@ PanelWindow {
     }
 
     RowLayout {
+        id: barRow
         anchors.fill: parent
         anchors.leftMargin: 10
         anchors.rightMargin: 10
         spacing: 12
         visible: bar.shown
+        // Keys the focused item didn't use bubble up here: move along the bar or leave it
+        Keys.onPressed: ev => {
+            kbIdle.restart();
+            const cur = barRow.Window.activeFocusItem;
+            const k = ev.key;
+            if (k === Qt.Key_Right && cur) cur.nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason);
+            else if (k === Qt.Key_Left && cur) cur.nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason);
+            else if (k === Qt.Key_Home) logoMark.forceActiveFocus(Qt.TabFocusReason);
+            else if (k === Qt.Key_End) logoMark.nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason);
+            else if (k === Qt.Key_Escape) bar.kbRelease();
+            else return;
+            ev.accepted = true;
+        }
 
         // LEFT: Obuntu mark (ring + tiled window, drawn in theme colours) + dynamic Workspaces
         Canvas {
@@ -230,6 +281,11 @@ PanelWindow {
                 c.roundedRect(38.5 * s, 11.5 * s, 14 * s, 14 * s, 3.5 * s, 3.5 * s);
                 c.fill();
             }
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-menu"), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "Search apps, settings and files"
+            FocusRing {}
             MouseArea {
                 id: menuMa
                 anchors.fill: parent
@@ -269,6 +325,11 @@ PanelWindow {
                         height: 2
                         color: bar.theme.accent
                     }
+                    activeFocusOnTab: bar.kbActive
+                    Keys.onPressed: ev => bar.itemKey(ev, it => Hyprland.dispatch("workspace " + wsId), null)
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Workspace " + (wsId === 10 ? 0 : wsId) + (isFocused ? ", current" : "")
+                    FocusRing {}
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
@@ -303,6 +364,11 @@ PanelWindow {
                     font.family: "JetBrains Mono"
                     font.pixelSize: modelData.size
                     font.bold: modelData.glyph === "×"
+                    activeFocusOnTab: bar.kbActive
+                    Keys.onPressed: ev => bar.itemKey(ev, it => Hyprland.dispatch(ctl.modelData.cmd), null)
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Close window"
+                    FocusRing {}
                     MouseArea {
                         id: ctlMa
                         anchors.fill: parent
@@ -317,7 +383,7 @@ PanelWindow {
                         anchor.rect.y: ctl.height + 8
                         implicitWidth: ctlTip.implicitWidth + 14
                         implicitHeight: ctlTip.implicitHeight + 8
-                        visible: ctlMa.containsMouse
+                        visible: ctlMa.containsMouse || ctl.activeFocus
                         color: "transparent"
                         Rectangle {
                             anchors.fill: parent
@@ -333,7 +399,9 @@ PanelWindow {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 leftPadding: 4
-                width: Math.min(implicitWidth, 400)
+                // Never wider than about a quarter of the bar, so a long title can't
+                // run into the clock, status icons or buttons
+                width: Math.min(implicitWidth, 400, Math.max(80, bar.width * 0.25))
                 elide: Text.ElideRight
                 text: activeWin.winTitle
                 color: bar.theme.muted
@@ -354,10 +422,30 @@ PanelWindow {
             font.family: "JetBrains Mono"
             font.pixelSize: 11
             font.bold: true
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-dictate capture-stop; obuntu-dictate stop"), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "Stop dictation"
+            FocusRing {}
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
                 onClicked: bar.runCmd("obuntu-dictate capture-stop; obuntu-dictate stop")
+            }
+        }
+
+        // Obuntu Voice hands-free: the microphone is open for "Hey Obuntu". Click to turn it off.
+        Text {
+            visible: bar.voiceListen.on === true && bar.voiceListen.listening === true
+            text: "󰍬 Hey Obuntu"
+            color: bar.theme.red
+            font.family: "JetBrains Mono"
+            font.pixelSize: 11
+            font.bold: true
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.runCmd("obuntu-voice always-on off")
             }
         }
 
@@ -404,6 +492,11 @@ PanelWindow {
                 font.pixelSize: 11
                 font.bold: true
             }
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => Quickshell.execDetached(["obuntu-computer-esc", "--stop"]), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "Stop computer pilot, " + pilotBox.baseLabel.replace("● ", "")
+            FocusRing {}
             MouseArea {
                 id: pilotMa
                 anchors.fill: parent
@@ -422,6 +515,11 @@ PanelWindow {
             color: bar.theme.muted
             font.family: "JetBrains Mono"
             font.pixelSize: 11
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "World clock, " + bar.worldLabel + " " + bar.worldText
+            FocusRing {}
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
@@ -434,6 +532,11 @@ PanelWindow {
             font.family: "JetBrains Mono"
             font.pixelSize: 11
             font.bold: true
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "Clock and calendar, " + bar.clockText
+            FocusRing {}
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
@@ -454,6 +557,11 @@ PanelWindow {
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
                 font.bold: bar.awakeLabel !== ""
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-awake menu"), it => bar.runCmd("obuntu-awake force toggle"))
+                Accessible.role: Accessible.Button
+                Accessible.name: "Keep awake" + (bar.awakeLabel !== "" ? ", on for " + bar.awakeLabel : ", off")
+                FocusRing {}
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
@@ -476,6 +584,11 @@ PanelWindow {
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
                 font.bold: busy
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => Quickshell.execDetached(["obuntu-ai", "overlay"]), it => Quickshell.execDetached(["obuntu-ai", "panel"]))
+                Accessible.role: Accessible.Button
+                Accessible.name: "AI assistant" + (busy ? ", " + Math.max(1, bar.aiCount) + " active" : "")
+                FocusRing {}
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
@@ -496,6 +609,11 @@ PanelWindow {
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
                 font.bold: true
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-trivy dashboard"), it => bar.runCmd("obuntu-trivy menu"))
+                Accessible.role: Accessible.Button
+                Accessible.name: bar.trivyCritHigh + " critical or high vulnerabilities"
+                FocusRing {}
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
@@ -517,6 +635,11 @@ PanelWindow {
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
                 font.bold: true
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("security", "obuntu-security", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Security alert, " + text.replace("● ", "")
+                FocusRing {}
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
@@ -533,6 +656,11 @@ PanelWindow {
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
                 font.bold: hot
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("perf", "obuntu-setup mem", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Performance, CPU " + bar.cpuPct + " percent, memory " + bar.ramPct + " percent"
+                FocusRing {}
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
@@ -547,6 +675,11 @@ PanelWindow {
                 color: bar.volText === "MUTE" ? bar.theme.muted : bar.theme.fg
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("audio", "obuntu-setup audio", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Sound, " + (bar.volText === "MUTE" ? "muted" : "volume " + bar.volText)
+                FocusRing {}
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
@@ -561,6 +694,11 @@ PanelWindow {
                 color: bar.netText ? bar.theme.fg : bar.theme.muted
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("network", "obuntu-setup network", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Network, " + (bar.netText || "disconnected")
+                FocusRing {}
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
@@ -575,6 +713,11 @@ PanelWindow {
                 color: bar.tsState === "Running" ? bar.theme.accent : bar.theme.muted
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("tailscale", "obuntu-tailscale menu", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Tailscale, " + bar.tsState
+                FocusRing {}
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
@@ -588,6 +731,11 @@ PanelWindow {
                 color: bar.theme.muted
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("bluetooth", "obuntu-setup bluetooth", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Bluetooth"
+                FocusRing {}
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
@@ -602,6 +750,11 @@ PanelWindow {
                 color: bellMa.containsMouse ? bar.theme.fg : bar.theme.muted
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.notifyPanel.toggle(bar.screen, it.mapToItem(null, it.width / 2, 0).x), it => bar.notifyPanel.setDnd(!bar.notifyPanel.dnd))
+                Accessible.role: Accessible.Button
+                Accessible.name: "Notifications" + (bar.notifyPanel && bar.notifyPanel.dnd ? ", do not disturb on" : "")
+                FocusRing {}
                 MouseArea {
                     id: bellMa
                     anchors.fill: parent
@@ -622,6 +775,11 @@ PanelWindow {
                 color: bar.theme.fg
                 font.family: "JetBrains Mono"
                 font.pixelSize: 11
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("power", "obuntu-setup power", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Battery " + bar.batText
+                FocusRing {}
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
@@ -635,6 +793,11 @@ PanelWindow {
                 color: pwrMa.containsMouse ? bar.theme.red : bar.theme.muted
                 font.family: "JetBrains Mono"
                 font.pixelSize: 12
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("session", "obuntu-menu system", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Power and session"
+                FocusRing {}
                 MouseArea {
                     id: pwrMa
                     anchors.fill: parent
