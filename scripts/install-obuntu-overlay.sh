@@ -222,17 +222,13 @@ if [[ "${ONLINE}" -eq 1 && ! -f /.dockerenv ]] && ! grep -qa container= /proc/1/
   ubuntu-drivers install || true
 fi
 
-# Switch Netplan renderer cleanly to NetworkManager so Wi-Fi/VPN/Tailscale work out of the box
-# (Only once NetworkManager is actually installed: otherwise an offline install would boot with no
-# network at all and could never fetch its queued packages.)
+# Hand every interface to NetworkManager so Wi-Fi/VPN/Tailscale work out of the box,
+# and Wi-Fi isn't slowed down by systemd-networkd / the installer's netplan file.
+# Only once NetworkManager is actually installed: otherwise a degraded offline install would
+# boot with networkd disabled and no network at all, and could never fetch its queued packages
+# (obuntu-finish-install does the handover once it has installed NetworkManager).
 if dpkg-query -W -f='${Status}' network-manager 2>/dev/null | grep -q "install ok installed"; then
-mkdir -p /etc/netplan
-cat > /etc/netplan/01-network-manager-all.yaml <<'EOF'
-network:
-  version: 2
-  renderer: NetworkManager
-EOF
-chmod 0600 /etc/netplan/01-network-manager-all.yaml
+  /usr/local/lib/obuntu/network-handover.sh || true
 fi
 
 echo "[obuntu 5/7] Finalising Obuntu package integration & applying adaptive hardware tuning..."
@@ -318,6 +314,11 @@ if ! command -v brave-browser >/dev/null 2>&1 && \
   apt-get update -qq && apt-get install -y --no-install-recommends brave-browser || ok=0
 fi
 command -v ubuntu-drivers >/dev/null 2>&1 && { ubuntu-drivers install || ok=0; }
+# NetworkManager may have only just arrived: hand interfaces over (takes effect next boot).
+if [[ ! -f /etc/netplan/01-network-manager-all.yaml ]] && \
+   dpkg-query -W -f='${Status}' network-manager 2>/dev/null | grep -q "install ok installed"; then
+  /usr/local/lib/obuntu/network-handover.sh || true
+fi
 if [[ "${ok}" -eq 1 ]]; then
   systemctl disable obuntu-finish-install.service 2>/dev/null || true
   rm -f /etc/systemd/system/multi-user.target.wants/obuntu-finish-install.service

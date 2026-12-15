@@ -11,7 +11,7 @@ case "$mod" in
     exec obuntu-menu setup
     ;;
   network|wifi)
-    obuntu_term_run "Network & Wi-Fi Setup" bash -lc "nmtui || nmcli device wifi list; read -rp 'Press Enter...'"
+    obuntu_term_run "Network & Wi-Fi Setup" bash -lc "nmcli radio wifi on 2>/dev/null; nmcli device wifi rescan 2>/dev/null && sleep 2; nmtui || nmcli device wifi list; read -rp 'Press Enter...'"
     ;;
   dns-select)
     obuntu_term_run "DNS Configuration" bash -lc '
