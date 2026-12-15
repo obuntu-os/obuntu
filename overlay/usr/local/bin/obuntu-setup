@@ -394,6 +394,23 @@ EOF
   qualys)
     exec obuntu-task --show "Qualys Cloud Agent" "obuntu-qualys-check --setup"
     ;;
+  disk-space)
+    # Older Obuntu ISOs left most of the disk unused (root volume capped at 100 GB).
+    lv="$(findmnt -no SOURCE /)"
+    if [[ "$(lsblk -no TYPE "$lv" 2>/dev/null)" != lvm ]]; then
+      obuntu_info "Disk space" "Your system isn't on LVM, so there is nothing to grow here."; exit 0
+    fi
+    # Unprivileged estimate: the volume group's disk(s) minus all its volumes.
+    pv_b="$(lsblk -nbso NAME,SIZE,TYPE "$lv" | awk '$3!="lvm"{print $2; exit}')"
+    vgname="$(lsblk -no NAME "$lv" | head -1)"; vgname="${vgname%%-*}"
+    lv_b="$(lsblk -nbo NAME,SIZE,TYPE | awk -v p="$vgname" '$3=="lvm" && index($1,p) {s+=$2} END{print s+0}')"
+    free_g=$(( (${pv_b:-0} - ${lv_b:-0}) / 1024 / 1024 / 1024 ))
+    if [[ "$free_g" -lt 2 ]]; then
+      obuntu_info "Disk space" "Your system already uses the whole disk ($(df -h --output=size / | tail -1 | tr -d ' '))."; exit 0
+    fi
+    obuntu_confirm "Use the whole disk?" "${free_g} GB of your encrypted disk is unused. Add it to your system drive now? This is safe and works while you keep using the PC." "Use it" || exit 0
+    exec obuntu-task "Growing system drive" "pkexec lvextend -r -l +100%FREE '$lv' && df -h / | tail -1"
+    ;;
   timezone)
     cur="$(timedatectl show -p Timezone --value 2>/dev/null)"
     mapfile -t zones < <(timedatectl list-timezones 2>/dev/null)
