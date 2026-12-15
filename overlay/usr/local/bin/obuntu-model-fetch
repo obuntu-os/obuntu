@@ -13,7 +13,7 @@ set -euo pipefail
 REPO_URL="https://github.com/obuntu-os/obuntu/releases/download"
 # name|release tag|file|sha256
 MODELS=(
-  "s1|model-s1-v1|obuntu-model-s1-v1.tar.gz|02d4b9e662beed8308dbe4fce891844ede7d0c6bd0207200d4b89f19fa7294e0"
+  "s1|model-s1-v2|obuntu-model-s1-v2.tar.gz|68b43997fe36cc6bf28f7369a35a10150b1199b46e996cc4e7c934ada13d39dc"
 )
 
 die() { echo "obuntu-model-fetch: $*" >&2; exit 1; }
