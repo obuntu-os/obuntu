@@ -1265,6 +1265,13 @@
       "status": "experimental"
     },
     {
+      "id": "obuntu-model-datagen-vm",
+      "name": "Throwaway VM for screen training data",
+      "description": "Installs the released Obuntu ISO unattended into a headless, software-rendered QEMU VM (no display, no GPU, SSH on localhost only, at most 4 vCPUs and 8 GB), boots disposable copies of it and captures screenshots of Obuntu's own panels, menus and apps inside the VM's Hyprland session, labelled automatically from the accessibility tree for training Obuntu's small computer-use model (tools/vm/).",
+      "area": "Developer",
+      "status": "experimental"
+    },
+    {
       "id": "obuntu-agent-api",
       "name": "Agent API: AI reads and changes settings directly",
       "description": "AI models can read the desktop's state and change settings directly instead of hunting for toggles on screen. Pilot, the goal planner and external agents (over obuntu-mcp) see the theme, dark/light mode, volume, brightness, do not disturb, dock, top bar, night light, power profile, Wi-Fi/Bluetooth/VPN state, open windows and apps as typed values, and change them through the same obuntu-* tools the panels use. Every change is read back to check it worked. Turning Wi-Fi or Bluetooth off, airplane mode, VPNs, turning the touchpad off and screen scale always ask you first. Network, VPN and device names and window titles stay hidden from AI unless you run the tools yourself. Try it with obuntu-state and obuntu-do.",

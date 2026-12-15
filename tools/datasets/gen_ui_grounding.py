@@ -16,7 +16,9 @@ Quickshell panels. Two stages:
   The capture stage starts a headless compositor. On 2026-12-15 a person's desktop session on the
   development laptop was logged out while private compositor test runs were going on, so the capture stage
   never runs where someone is signed in: it needs --disposable-vm AND OBUNTU_DATAGEN_DISPOSABLE=1, and
-  refuses if any Wayland/X11 session socket is visible.
+  refuses if any Wayland/X11 session socket is visible -- except inside the throwaway VM built by
+  tools/vm/obuntu_vm.py (in_disposable_vm(): datagen SMBIOS product name + seed marker + hypervisor), whose
+  own Hyprland session is what tools/vm/guest/obuntu_capture.py captures.
 
 Isolation (non-negotiable; the outer process builds it, the inner process re-checks it and aborts):
   * bubblewrap: read-only host root; fresh /dev with NO GPU nodes (no /dev/dri, no /dev/nvidia*), and an
@@ -155,6 +157,29 @@ def has_graphical_session() -> str:
     return ""
 
 
+DATAGEN_VM_PRODUCT = "obuntu-datagen-vm"          # SMBIOS product name set by tools/vm/obuntu_vm.py
+DATAGEN_VM_MARKER = "/etc/obuntu-datagen/disposable"  # written into the guest by its install seed
+
+
+def in_disposable_vm(dmi_product: str = "/sys/class/dmi/id/product_name", marker: str = DATAGEN_VM_MARKER,
+                     detect_virt: list[str] | None = None) -> bool:
+    """True only inside a throwaway VM built by tools/vm/obuntu_vm.py: the hypervisor reports the datagen
+    SMBIOS product name (the host sets it on the QEMU command line; real hardware never has it), the install
+    seed's marker file exists, and systemd-detect-virt sees a VM. All three, or it is not that VM."""
+    try:
+        if pathlib.Path(dmi_product).read_text().strip() != DATAGEN_VM_PRODUCT:
+            return False
+    except OSError:
+        return False
+    if not pathlib.Path(marker).is_file():
+        return False
+    try:
+        r = subprocess.run(detect_virt or ["systemd-detect-virt", "--vm"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and r.stdout.strip() not in ("", "none")
+
+
 def disposable_refusal(disposable_vm: bool, print_only: bool = False) -> str:
     """The capture stage starts a compositor. Even headless, software-only and sandboxed, it must never run
     on a machine someone is using (a compositor can contend for the seat and end their session). It only
@@ -166,7 +191,8 @@ def disposable_refusal(disposable_vm: bool, print_only: bool = False) -> str:
         return ("capture needs a disposable VM or CI runner: pass --disposable-vm and set "
                 "OBUNTU_DATAGEN_DISPOSABLE=1 there. On a workstation use --build on captures made elsewhere.")
     sess = has_graphical_session()
-    if sess:
+    if sess and not in_disposable_vm():
+        # the one exception: the datagen VM's own (throwaway) Hyprland session, which is what gets captured
         return f"refusing: {sess} exists, so this is not a disposable machine"
     return ""
 
@@ -476,7 +502,8 @@ INSTR = {
 
 def make_records(scene: str, theme: str, image_rel: str, elements: list[dict[str, Any]],
                  rng: random.Random, budget: int, *, origins: dict[str, tuple[int, int]] | None = None,
-                 seen: set | None = None) -> list[dict[str, Any]]:
+                 seen: set | None = None, renderer: str = "sway-headless-pixman+qt-software",
+                 source: str = "obuntu-synthetic") -> list[dict[str, Any]]:
     """Scene elements first; the always-visible top bar only fills what is left, and the same
     (name, bbox, theme) is never emitted twice across scenes."""
     recs = []
@@ -504,8 +531,8 @@ def make_records(scene: str, theme: str, image_rel: str, elements: list[dict[str
             "target": {"name": el["name"], "role": el["role"], "bbox": [x, y, x + w, y + h], "point": [cx, cy],
                        "point_norm": [round(cx * 1000 / W), round(cy * 1000 / H)]},
             "answer": el["name"] if task == "ocr" else None,
-            "origin": "layer-0,0" if origin_known(el.get("frame")) else "diff-localised",
-            "source": "obuntu-synthetic", "renderer": "sway-headless-pixman+qt-software",
+            "origin": el.get("origin") or ("layer-0,0" if origin_known(el.get("frame")) else "diff-localised"),
+            "source": source, "renderer": renderer,
         })
     return recs
 
@@ -661,7 +688,9 @@ def build_records(cap_dir: pathlib.Path, *, limit: int = 50, seed: int = 7, per_
         if c.get("baseline") and (cap_dir / c["baseline"]).is_file():
             db = diff_bbox(str(cap_dir / c["baseline"]), str(cap_dir / c["image"]))
         recs = make_records(c["scene"], c.get("theme", "default"), c["image"], els, rng,
-                            min(per_scene, limit - len(records)), origins=popup_origins(els, db), seen=seen)
+                            min(per_scene, limit - len(records)), origins=popup_origins(els, db), seen=seen,
+                            renderer=meta.get("renderer_tag") or "sway-headless-pixman+qt-software",
+                            source=meta.get("source") or "obuntu-synthetic")
         if recs:
             records += recs
             used.append(c["scene"])
@@ -669,7 +698,8 @@ def build_records(cap_dir: pathlib.Path, *, limit: int = 50, seed: int = 7, per_
         for r in records:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     stats = {"records": len(records), "scenes": used,
-             "by_origin": {k: sum(1 for r in records if r["origin"] == k) for k in ("layer-0,0", "diff-localised")},
+             "by_origin": {k: sum(1 for r in records if r["origin"] == k)
+                           for k in sorted({r["origin"] for r in records})},
              "by_task": {k: sum(1 for r in records if r["task"] == k) for k in ("ground", "ocr")}}
     (cap_dir / "manifest.json").write_text(json.dumps({**{k: v for k, v in meta.items() if k != "captures"},
                                                         **stats}, indent=1))
