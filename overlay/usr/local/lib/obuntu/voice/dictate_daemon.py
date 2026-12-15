@@ -46,6 +46,12 @@ from voice import engine as ve  # noqa: E402  (Obuntu Voice: models, cleanup, ac
 from voice import router as vr  # noqa: E402
 from voice import store as vs  # noqa: E402
 
+try:  # fast on-device command model (Experimental; off unless obuntu-s1 + its model are installed)
+    from voice import s1 as _s1
+    vr.QUICK_MODEL = _s1.suggest
+except Exception:  # noqa: BLE001
+    pass
+
 RUNTIME = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "obuntu"
 SOCK = RUNTIME / "dictate.sock"
 HUD = RUNTIME / "dictate-hud.json"

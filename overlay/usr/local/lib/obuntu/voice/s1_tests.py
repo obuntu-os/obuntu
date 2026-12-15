@@ -1,0 +1,137 @@
+"""Tests for voice/s1.py (no model, no ONNX Runtime needed: a fake `obuntu-s1 serve`)."""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import stat
+import sys
+import tempfile
+import unittest
+import unittest.mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))  # .../lib/obuntu
+
+from voice import router as vr  # noqa: E402
+from voice import s1  # noqa: E402
+
+VOL = {"id": "os.volume_step", "source": "voice", "label": "Volume up or down", "safety": "safe",
+       "argv": ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "10%{sign}"],
+       "slots": {"dir": {"type": "string", "enum": ["up", "down"]}}}
+MUTE = {"id": "os.mute", "source": "voice", "label": "Mute or unmute", "safety": "safe",
+        "argv": ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "{v}"],
+        "slots": {"state": {"type": "string", "enum": ["mute", "unmute"]}}}
+FF = {"id": "menu.install.browser.brw_ff", "source": "menu", "label": "Firefox", "safety": "confirm",
+      "argv": ["obuntu-install-item", "firefox"], "slots": {}}
+BIND = {"id": "bind.x", "source": "bind", "label": "Zoom", "safety": "safe", "argv": ["true"], "slots": {}}
+ACTIONS = {a["id"]: a for a in (VOL, MUTE, FF, BIND)}
+
+
+def pred(route="act", intent="os.volume_step", p=0.9):
+    return {"route": {"label": route, "p": 0.99}, "intent": {"label": intent, "p": p}}
+
+
+def which_all(name):
+    return "/usr/bin/" + name
+
+
+class DecideTests(unittest.TestCase):
+    def setUp(self):
+        self.w = unittest.mock.patch.object(s1.shutil, "which", which_all)
+        self.w.start()
+
+    def tearDown(self):
+        self.w.stop()
+
+    def test_confident_safe_action_with_slots_runs(self):
+        a = s1.decide(pred(), ACTIONS, "turn the volume up")
+        self.assertEqual(a["argv"][-1], "10%+")
+        self.assertEqual(a["via"], "s1")
+
+    def test_missing_slot_never_guesses(self):
+        self.assertIsNone(s1.decide(pred(), ACTIONS, "change the volume"))
+
+    def test_low_confidence_abstains(self):
+        self.assertIsNone(s1.decide(pred(p=0.3), ACTIONS, "turn the volume up"))
+
+    def test_actions_needing_confirmation_are_not_auto_run(self):
+        self.assertIsNone(s1.decide(pred(intent=FF["id"]), ACTIONS, "open firefox"))
+
+    def test_non_act_routes_and_binds_and_unknown_tools_fall_through(self):
+        self.assertIsNone(s1.decide(pred(route="pilot"), ACTIONS, "turn the volume up"))
+        self.assertIsNone(s1.decide(pred(intent="bind.x"), ACTIONS, "zoom in"))
+        self.assertIsNone(s1.decide(pred(intent="nope"), ACTIONS, "x"))
+        with unittest.mock.patch.object(s1.shutil, "which", lambda n: None):
+            self.assertIsNone(s1.decide(pred(), ACTIONS, "turn the volume up"))
+
+    def test_mute_slot(self):
+        a = s1.decide(pred(intent="os.mute"), ACTIONS, "mute the sound")
+        self.assertEqual(a["argv"][-1], "1")
+
+    def test_numbers_in_words(self):
+        self.assertEqual(s1._number("set it to forty five"), 45)
+        self.assertEqual(s1._number("level 7 please"), 7)
+
+
+class RouterHookTests(unittest.TestCase):
+    def tearDown(self):
+        vr.QUICK_MODEL = None
+
+    def test_rules_first_then_model_then_ai(self):
+        calls = []
+
+        def model(text):
+            calls.append(text)
+            return {"type": "quick", "argv": ["true"], "say": "ok", "via": "s1"}
+        vr.QUICK_MODEL = model
+        r = vr.route("hey obuntu turn the volume up")          # rules already know this one
+        self.assertNotEqual(r["action"].get("via"), "s1")
+        r = vr.route("hey obuntu do the zoomy thing")           # rules don't: the model answers
+        self.assertEqual(r["action"].get("via"), "s1")
+        vr.QUICK_MODEL = lambda t: None
+        r = vr.route("hey obuntu do the zoomy thing")           # model abstains: AI path as before
+        self.assertIn(r["action"]["type"], ("ask", "agent"))
+
+    def test_next_song_is_media_not_an_app(self):
+        self.assertEqual(vr.quick_action("switch to the next song")["argv"], ["playerctl", "next"])
+        self.assertEqual(vr.quick_action("switch to firefox")["argv"][:2], ["obuntu-computer", "open-app"])
+
+    def test_model_crash_is_harmless(self):
+        vr.QUICK_MODEL = lambda t: 1 / 0
+        r = vr.route("hey obuntu do the zoomy thing")
+        self.assertIn(r["action"]["type"], ("ask", "agent"))
+
+
+class ProcessTests(unittest.TestCase):
+    """The persistent `obuntu-s1 serve` plumbing, with a fake binary."""
+
+    def test_serve_roundtrip_and_restart(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = pathlib.Path(t)
+            (d / "actions.jsonl").write_text("\n".join(json.dumps(a) for a in ACTIONS.values()))
+            fake = d / "obuntu-s1"
+            fake.write_text("#!/usr/bin/env python3\nimport sys, json\n"
+                            "for line in sys.stdin:\n"
+                            "    t = line.strip()\n"
+                            "    if t == 'boom': sys.exit(1)\n"
+                            "    print(json.dumps({'route': {'label': 'act', 'p': 1.0},"
+                            " 'intent': {'label': 'os.volume_step', 'p': 0.9}, 'text': t}), flush=True)\n")
+            fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+            m = s1.S1(d, str(fake))
+            try:
+                with unittest.mock.patch.object(s1.shutil, "which", which_all):
+                    self.assertEqual(m.suggest("volume down")["argv"][-1], "10%-")
+                    self.assertIsNone(m.predict("boom"))            # child died: no answer, no crash
+                    self.assertEqual(m.suggest("volume up")["argv"][-1], "10%+")  # restarted
+            finally:
+                m.close()
+
+    def test_feature_off_without_binary_or_model(self):
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_S1_DIR": "/nonexistent"}), \
+             unittest.mock.patch.object(s1, "_shared", None), unittest.mock.patch.object(s1, "_shared_failed", False), \
+             unittest.mock.patch.object(s1.shutil, "which", lambda n: None):
+            self.assertIsNone(s1.suggest("volume up"))
+
+
+if __name__ == "__main__":
+    unittest.main()

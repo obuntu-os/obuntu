@@ -213,6 +213,10 @@ def quick_action(payload: str) -> dict | None:
     if m:
         off = m.group(1) in ("mute", "off")
         return q(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1" if off else "0"], "Microphone muted" if off else "Microphone on")
+    m = re.match(r"^(?:switch to |skip to |go to |play )(?:the )?(next|previous|last) (?:song|track)$", low)
+    if m:
+        cmd = "next" if m.group(1) == "next" else "previous"
+        return q(["playerctl", cmd], "Next track" if cmd == "next" else "Previous track")
     m = re.match(r"^(pause|play|resume|stop|skip|next|previous)(?: (?:the )?(?:music|song|track|video|playback|media))?(?: song| track)?$", low)
     if m and (m.group(0) != m.group(1) or m.group(1) in ("pause", "resume", "skip")):
         cmd = {"pause": "pause", "stop": "pause", "play": "play", "resume": "play", "skip": "next", "next": "next",
@@ -418,9 +422,20 @@ def route(text: str, ctx: dict | None = None,
     return {**base, "kind": "text", "reason": f"{why}; text box focused"}
 
 
+# Optional fast command model (voice/s1.py: S1 suggest). Callers that want it set
+# QUICK_MODEL = s1.suggest; tests leave it None so this module stays pure.
+QUICK_MODEL: Callable[[str], dict | None] | None = None
+
+
 def _command(payload: str, base: dict, forced: bool = False, reason: str = "") -> dict:
     payload = payload.strip().rstrip(".")
-    action = quick_action(payload) or ask_or_agent(payload)
+    action = quick_action(payload)
+    if action is None and QUICK_MODEL is not None:
+        try:
+            action = QUICK_MODEL(payload)
+        except Exception:  # noqa: BLE001
+            action = None
+    action = action or ask_or_agent(payload)
     return {**base, "kind": "command", "payload": payload, "action": action, "forced": forced, "reason": reason}
 
 

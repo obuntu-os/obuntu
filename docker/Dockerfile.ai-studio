@@ -36,10 +36,11 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY obuntu-ai-core ./obuntu-ai-core
 COPY obuntu-ai-studio ./obuntu-ai-studio
+COPY obuntu-s1 ./obuntu-s1
 
 # Unit + contract tests (mock backend, headless GPUI test platform: no GPU, no compositor).
 RUN cargo test --locked --workspace
-RUN cargo build --release --locked -p obuntu-ai-studio
+RUN cargo build --release --locked -p obuntu-ai-studio -p obuntu-s1
 RUN ./target/release/obuntu-ai-studio --version \
     && OBUNTU_AI_MOCK_DIR=/tmp/mock OBUNTU_AI_BIN=/src/obuntu-ai-studio/dev/obuntu-ai \
        OBUNTU_AI_USAGE_BIN=/src/obuntu-ai-studio/dev/obuntu-ai-usage \
@@ -81,6 +82,34 @@ Description: Obuntu AI: native window for AI coding threads (optional)
 EOF
 dpkg-deb --root-owner-group --build $P "/out/obuntu-ai-studio_${PKG_VER}_${ARCH}.deb"
 dpkg-deb -I "/out/obuntu-ai-studio_${PKG_VER}_${ARCH}.deb"
+
+# obuntu-s1: the tiny on-device command model runner (the model itself: obuntu-model-fetch s1)
+Q=/pkg-s1
+mkdir -p $Q/usr/bin $Q/usr/share/doc/obuntu-s1 $Q/DEBIAN
+install -m 0755 target/release/obuntu-s1 $Q/usr/bin/obuntu-s1
+./target/release/obuntu-s1 --version
+printf 'obuntu-s1: on-device router + voice-command classifier runner.\nSource: https://github.com/obuntu-os/obuntu (rust/obuntu-s1). MIT.\nUses the system ONNX Runtime (MIT). Model card: docs/models/obuntu-s1.md (base all-MiniLM-L6-v2, Apache-2.0).\n' \
+  > $Q/usr/share/doc/obuntu-s1/copyright
+printf 'Source: obuntu-s1\n\nPackage: obuntu-s1\nArchitecture: any\n' > /tmp/shlibs/debian/control
+S1LIBS="$(cd /tmp/shlibs && dpkg-shlibdeps -O $Q/usr/bin/obuntu-s1 | sed 's/^shlibs:Depends=//')"
+cat > $Q/DEBIAN/control <<EOF
+Package: obuntu-s1
+Version: ${PKG_VER}
+Section: utils
+Priority: optional
+Architecture: ${ARCH}
+Maintainer: Obuntu Maintainers <security@obuntu.local>
+Depends: ${S1LIBS}, libonnxruntime1.23 | libonnxruntime1.24 | libonnxruntime1.25
+Suggests: obuntu-ai
+Description: Obuntu S1: tiny on-device command model runner (experimental)
+ Runs Obuntu's 23 MB command model on the CPU in about 2 ms per sentence,
+ using the system ONNX Runtime. Obuntu Voice asks it what a spoken request
+ means and only acts when it is confident, the action is safe and every
+ detail was understood; otherwise the normal rules and AI handle it.
+ The model is downloaded separately with: obuntu-model-fetch s1
+EOF
+dpkg-deb --root-owner-group --build $Q "/out/obuntu-s1_${PKG_VER}_${ARCH}.deb"
+dpkg-deb -I "/out/obuntu-s1_${PKG_VER}_${ARCH}.deb"
 SCRIPT
 
-CMD ["sh", "-c", "rm -f /export/obuntu-ai-studio_*_$(dpkg --print-architecture).deb && cp -v /out/*.deb /export/"]
+CMD ["sh", "-c", "rm -f /export/obuntu-ai-studio_*_$(dpkg --print-architecture).deb /export/obuntu-s1_*_$(dpkg --print-architecture).deb && cp -v /out/*.deb /export/"]

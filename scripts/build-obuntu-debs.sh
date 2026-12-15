@@ -47,9 +47,9 @@ fi
 RELEASE_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["."])' "${ROOT_DIR}/.release-please-manifest.json" 2>/dev/null || true)"
 
 mkdir -p "${OUT_DIR}"
-# Remove any stale obuntu-*.deb before rebuilding (not obuntu-ai-studio: that one is
-# built separately by build-ai-studio-deb.sh and lands in the same folder)
-find "${OUT_DIR}" -maxdepth 1 -name 'obuntu-*.deb' ! -name 'obuntu-ai-studio_*' -delete
+# Remove any stale obuntu-*.deb before rebuilding (not obuntu-ai-studio / obuntu-s1: those are
+# built separately by build-ai-studio-deb.sh and land in the same folder)
+find "${OUT_DIR}" -maxdepth 1 -name 'obuntu-*.deb' ! -name 'obuntu-ai-studio_*' ! -name 'obuntu-s1_*' -delete
 
 python3 - "${OVERLAY_DIR}" "${OUT_DIR}" "${PKG_VERSION}" "${TRACKED_LIST}" "${RELEASE_VERSION}" <<'PY'
 import os
@@ -92,6 +92,7 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-ai-signin",
         "usr/local/bin/obuntu-ai-workspace",
         "usr/local/bin/obuntu-ai-usage",
+        "usr/local/bin/obuntu-model-fetch",
         "usr/local/bin/obuntu-gh-deb",
         "usr/local/bin/obuntu-ai-sandbox",
         "usr/local/bin/obuntu-computer",

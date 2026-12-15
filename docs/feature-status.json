@@ -1267,7 +1267,7 @@
     {
       "id": "obuntu-model-router",
       "name": "Instant request router (local)",
-      "description": "A tiny local model that reads every typed or spoken request first and, in a few milliseconds, runs a known action directly, types dictation, answers simple questions, or hands off to screen reading, Pilot or a bigger AI model, and says whether the screen needs looking at.",
+      "description": "A tiny local model that reads every typed or spoken request first and, in a few milliseconds, runs a known action directly, types dictation, answers simple questions, or hands off to screen reading, Pilot or a bigger AI model, and says whether the screen needs looking at. The runner (obuntu-s1) and voice hook ship now; Pilot and the AI router don't use it yet.",
       "area": "AI",
       "status": "not-available",
       "reason": "Trained on this laptop (see docs/models/obuntu-s1.md) but not wired into Obuntu yet."
@@ -1275,9 +1275,9 @@
     {
       "id": "obuntu-model-voice-intent",
       "name": "Obuntu voice command model",
-      "description": "Understands spoken commands for any Obuntu menu item, shortcut or setting (with values such as workspace numbers, volume or theme names) on this computer, without the internet.",
+      "description": "Understands spoken commands for Obuntu actions with a 23 MB on-device model (about 2 ms on the CPU, nothing sent anywhere). Obuntu Voice asks it only when its own rules don't know a phrase, and it acts only when it is confident, the action is safe and every detail (like a number) was understood; otherwise the AI handles it as before. Install: sudo apt install obuntu-s1 && obuntu-model-fetch s1. Trained on generated phrases, so everyday wording is still weak.",
       "area": "Voice",
-      "status": "not-available",
+      "status": "experimental",
       "reason": "Trained on this laptop (see docs/models/obuntu-s1.md) but not wired into Obuntu yet."
     },
     {

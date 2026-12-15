@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["obuntu-ai-core", "obuntu-ai-studio"]
+members = ["obuntu-ai-core", "obuntu-ai-studio", "obuntu-s1"]
 # waypilot-core is built standalone (own Cargo.lock, own Docker image).
 exclude = ["waypilot-core"]
 

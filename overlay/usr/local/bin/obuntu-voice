@@ -105,6 +105,11 @@ def show(res: dict, as_json: bool) -> None:
 def cmd_route(args) -> int:
     from voice import engine as ve
     from voice import router as vr
+    try:  # include the on-device command model (Experimental; off unless installed)
+        from voice import s1 as _s1
+        vr.QUICK_MODEL = _s1.suggest
+    except Exception:  # noqa: BLE001
+        pass
     if not args.dry_run:
         reply = ve.daemon_up_and_send("handle " + json.dumps({"text": args.text}))
         print(reply or "Obuntu Voice service isn't running")

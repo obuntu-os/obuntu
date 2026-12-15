@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# obuntu-model-fetch: download and verify Obuntu's own small on-device models.
+#
+#   obuntu-model-fetch s1            install the S1 command model (15 MB download, 23 MB on disk)
+#   obuntu-model-fetch s1 --remove   remove it again
+#   obuntu-model-fetch list          what is installed and where
+#
+# As root it installs for everyone (/usr/share/obuntu/models), otherwise just for you
+# (~/.local/share/obuntu/models). Every download is checked against a pinned SHA-256 before
+# anything is unpacked. Experimental.
+set -euo pipefail
+
+REPO_URL="https://github.com/obuntu-os/obuntu/releases/download"
+# name|release tag|file|sha256
+MODELS=(
+  "s1|model-s1-v1|obuntu-model-s1-v1.tar.gz|02d4b9e662beed8308dbe4fce891844ede7d0c6bd0207200d4b89f19fa7294e0"
+)
+
+die() { echo "obuntu-model-fetch: $*" >&2; exit 1; }
+
+dest_root() {
+  if [[ ${EUID} -eq 0 ]]; then echo "/usr/share/obuntu/models"
+  else echo "${XDG_DATA_HOME:-$HOME/.local/share}/obuntu/models"; fi
+}
+
+lookup() {
+  local want="$1" row
+  for row in "${MODELS[@]}"; do
+    [[ "${row%%|*}" == "${want}" ]] && { echo "${row}"; return 0; }
+  done
+  return 1
+}
+
+cmd_list() {
+  local d
+  for d in "/usr/share/obuntu/models" "${XDG_DATA_HOME:-$HOME/.local/share}/obuntu/models"; do
+    [[ -d "${d}" ]] || continue
+    for m in "${d}"/*/; do
+      [[ -d "${m}" ]] && printf '%-6s %s (%s)\n' "$(basename "${m}")" "${m%/}" "$(du -sh "${m}" | cut -f1)"
+    done
+  done
+  printf 'available: %s\n' "$(printf '%s\n' "${MODELS[@]}" | cut -d'|' -f1 | tr '\n' ' ')"
+}
+
+cmd_fetch() {
+  local name="$1" row tag file sum root tmp
+  row="$(lookup "${name}")" || die "unknown model '${name}' (try: obuntu-model-fetch list)"
+  IFS='|' read -r _ tag file sum <<<"${row}"
+  root="$(dest_root)"
+  command -v curl >/dev/null || die "curl is needed"
+  tmp="$(mktemp -d)"
+  trap "rm -rf '${tmp}'" EXIT
+  echo "Downloading ${file}..."
+  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "${tmp}/${file}" "${REPO_URL}/${tag}/${file}"
+  echo "${sum}  ${tmp}/${file}" | sha256sum -c --quiet - || die "checksum mismatch: refusing to install"
+  # Only plain files, no paths outside the folder.
+  if tar -tzf "${tmp}/${file}" | grep -qE '(^/|(^|/)\.\.(/|$))'; then die "unsafe paths in archive"; fi
+  mkdir -p "${tmp}/x" "${root}"
+  tar -xzf "${tmp}/${file}" -C "${tmp}/x" --no-same-owner --no-same-permissions
+  rm -rf "${root}/${name}.new"
+  mv "${tmp}/x" "${root}/${name}.new"
+  chmod -R a+rX,go-w "${root}/${name}.new"
+  rm -rf "${root}/${name}.old"
+  [[ -d "${root}/${name}" ]] && mv "${root}/${name}" "${root}/${name}.old"
+  mv "${root}/${name}.new" "${root}/${name}"
+  rm -rf "${root}/${name}.old"
+  echo "Installed ${name} in ${root}/${name}"
+  if [[ "${name}" == "s1" ]] && command -v obuntu-s1 >/dev/null; then
+    OBUNTU_S1_DIR="${root}/${name}" obuntu-s1 info || true
+  elif [[ "${name}" == "s1" ]]; then
+    echo "Note: install the runner too:  sudo apt install obuntu-s1"
+  fi
+}
+
+cmd_remove() {
+  local name="$1" root
+  lookup "${name}" >/dev/null || die "unknown model '${name}'"
+  root="$(dest_root)"
+  [[ -d "${root}/${name}" ]] || { echo "${name} is not installed in ${root}"; return 0; }
+  rm -rf "${root:?}/${name}"
+  echo "Removed ${name} from ${root}"
+}
+
+case "${1:-}" in
+  ""|-h|--help|help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' ;;
+  list) cmd_list ;;
+  *)
+    if [[ "${2:-}" == "--remove" ]]; then cmd_remove "$1"; else cmd_fetch "$1"; fi ;;
+esac

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds the optional obuntu-ai-studio .deb (Rust + GPUI "Obuntu AI" window) on ubuntu:26.04.
+# Builds the optional obuntu-ai-studio .deb (Rust + GPUI "Obuntu AI" window) and obuntu-s1
+# (on-device command model runner) on ubuntu:26.04, from the rust/ workspace.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -19,4 +20,4 @@ docker run --rm \
   -v "${OUT_DIR}:/export" \
   "obuntu-ai-studio-builder:${AI_STUDIO_VERSION}"
 
-ls -lh "${OUT_DIR}"/obuntu-ai-studio_*.deb
+ls -lh "${OUT_DIR}"/obuntu-ai-studio_*.deb "${OUT_DIR}"/obuntu-s1_*.deb

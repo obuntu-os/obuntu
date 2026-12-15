@@ -209,6 +209,11 @@ class WakeModel:
 
 def handle_segment(seg: bytes, wm: WakeModel, dry_run: bool, emit) -> None:
     from voice import router as vr
+    try:  # fast on-device command model (Experimental; off unless installed)
+        from voice import s1 as _s1
+        vr.QUICK_MODEL = _s1.suggest
+    except Exception:  # noqa: BLE001
+        pass
     from voice import engine as ve
     secs = len(seg) / (RATE * 2)
     if secs < 0.45:

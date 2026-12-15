@@ -87,6 +87,10 @@ EOF
     if [[ ${#as_debs[@]} -eq 0 ]]; then
       echo "WARNING: no obuntu-ai-studio_*.deb in /debs; the optional Obuntu AI window will not be in this repo" >&2
     fi
+    s1_debs=(/debs/obuntu-s1_*.deb)
+    if [[ ${#s1_debs[@]} -eq 0 ]]; then
+      echo "WARNING: no obuntu-s1_*.deb in /debs; the on-device command model runner will not be in this repo" >&2
+    fi
     if [[ ${#ob_debs[@]} -lt 5 ]]; then
       echo "ERROR: expected 5 obuntu-*.deb packages in /debs, found ${#ob_debs[@]}" >&2
       exit 1
