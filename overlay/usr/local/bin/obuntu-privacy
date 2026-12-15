@@ -86,7 +86,7 @@ state_cli() {
 }
 
 state_ai() {
-  if [[ -f /etc/obuntu/ai-policy.toml ]] && grep -qE '^allow_cloud\s*=\s*false' /etc/obuntu/ai-policy.toml 2>/dev/null; then
+  if [[ -f /etc/obuntu/ai-policy.toml ]] && grep -qE '^allow_cloud_providers\s*=\s*false' /etc/obuntu/ai-policy.toml 2>/dev/null; then
     echo 1
   else
     echo 0

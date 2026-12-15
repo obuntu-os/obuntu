@@ -148,7 +148,7 @@ def collect():
     # Desktop & Hardware checks
     hypr_installed = shutil.which("Hyprland") is not None
     qs_installed = shutil.which("quickshell") is not None
-    rc_fail, out_fail, _ = run_cmd(["systemctl", "--failed", "--no-legend", "--no-pager"])
+    rc_fail, out_fail, _ = run_cmd(["systemctl", "--failed", "--no-legend", "--no-pager", "--plain"])
     failed_units = [ln.split()[0] for ln in out_fail.splitlines() if ln.strip()] if rc_fail == 0 else []
 
     rc_gpu, out_gpu, _ = run_cmd(["lspci"])

@@ -5,6 +5,13 @@ set -euo pipefail
 OBUNTU_SHARE="/usr/share/obuntu"
 OBUNTU_ETC="/etc/obuntu"
 OBUNTU_LIB="/usr/local/lib/obuntu"
+# systemd system services (and `env -i`) run without HOME; under `set -u` the
+# lines below would abort every tool that sources this file (e.g. obuntu-diag
+# calling obuntu-privacy reported "obuntu-privacy unavailable").
+if [[ -z "${HOME:-}" ]]; then
+  HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
+  export HOME="${HOME:-/root}"
+fi
 OBUNTU_USER_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu"
 OBUNTU_USER_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/obuntu"
 OBUNTU_USER_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/obuntu"
