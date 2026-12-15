@@ -97,7 +97,7 @@ def for_route(spec: str, **kw: Any) -> PilotProvider:
 
 def _computer_route() -> str:
     try:
-        import ai_providers as ap  # type: ignore
+        from ai import providers as ap  # type: ignore
         ucfg = ap.load_user_providers()
         return str((ucfg.get("routes") or {}).get("computer") or "")
     except Exception:

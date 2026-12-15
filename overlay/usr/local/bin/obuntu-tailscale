@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Obuntu Tailscale & Taildrop Integration on Ubuntu 26.04 LTS
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 pick() {
   local prompt="$1"
@@ -16,7 +16,7 @@ pick() {
 
 install_tailscale() {
   echo "=== Installing Official Tailscale Signed APT Repository (Pinned GPG Fingerprint) ==="
-  /usr/local/lib/obuntu/verify-gpg-key.sh \
+  /usr/local/lib/obuntu/sh/verify-gpg-key.sh \
     "https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg" \
     "/usr/share/keyrings/tailscale-archive-keyring.gpg" \
     "2596A99EAAB33821893C0A79458CA832957F5868"

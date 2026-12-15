@@ -3,7 +3,7 @@
 #   obuntu-reminder set [when] [message]   e.g. set 15m "Stand-up"  (no args: asks)
 #   obuntu-reminder show | clear
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 REM_FILE="${OBUNTU_USER_STATE}/reminders.log"
 mkdir -p "$(dirname "$REM_FILE")"

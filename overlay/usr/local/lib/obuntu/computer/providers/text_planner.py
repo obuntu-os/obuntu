@@ -6,7 +6,7 @@ browser tabs that perception.format_for_model() already renders inside `<screen 
 The model picks element IDs, so it works with any text model on any AI Hub route — local
 Ollama, a subscription CLI or a cloud API — and is the default when cloud screenshots are off.
 
-The actual completion goes through ai_providers.chat_complete (policy gates, PII redaction,
+The actual completion goes through ai.providers.chat_complete (policy gates, PII redaction,
 fallback chain, usage accounting) unless a `complete` callable is injected (tests).
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ Complete = Callable[[list[dict[str, str]], str, dict[str, Any]], tuple[str, str]
 
 def _default_complete(provider: str | None, model: str | None) -> Complete:
     def run(messages: list[dict[str, str]], system: str, schema: dict[str, Any]) -> tuple[str, str]:
-        import ai_providers as ap  # type: ignore
+        from ai import providers as ap  # type: ignore
         return ap.chat_complete(
             messages, system_prompt=system, role="computer", provider=provider, model=model,
             images_b64=None, json_schema=schema, temperature=0.0, think=False, max_tokens=384,
@@ -52,7 +52,7 @@ class TextOnlyPlanner(PilotProvider):
         if self._injected or self.route:
             return True, "ready"
         try:
-            import ai_providers as ap  # type: ignore
+            from ai import providers as ap  # type: ignore
             ai = ap.load_policy()
             if ap.build_candidate_chain(ai, role="computer", providers_status=ap.inspect_all_providers(ai)):
                 return True, "ready"

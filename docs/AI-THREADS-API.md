@@ -1,6 +1,6 @@
 # Obuntu AI Threads API (contract)
 
-The Python backend (`obuntu-ai threads …`, ai_tasks.py) owns all state, routing,
+The Python backend (`obuntu-ai threads …`, `lib/obuntu/ai/tasks/`) owns all state, routing,
 accounts and sandboxes. Every front end talks only to this contract: the AI Hub
 (QML) and the optional native app `obuntu-ai-studio` (Rust + GPUI).
 All commands print JSON on stdout and exit 0 on success. On error they exit
@@ -27,7 +27,7 @@ Prompt text may also be passed on stdin with `--prompt -`, which avoids long arg
 Thread ids are opaque strings. Front ends never read the state files directly.
 Status: Experimental. If the backend deviates from this, this file is updated in the same change.
 
-## Backend details (ai_tasks.py, as implemented)
+## Backend details (ai/tasks/, as implemented)
 
 - `list` returns newest-updated first. Field types: `provider` is a routing provider id
   (`claude-sub`, `codex-sub`, `gemini-sub`, `antigravity-sub`, `opencode-sub`, `ollama`) or

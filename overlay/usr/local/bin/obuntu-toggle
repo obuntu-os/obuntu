@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Obuntu desktop behaviour toggles (layout, nightlight, presentation/DND, animations, gaps, opacity, dock)
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 STATE_DIR="${OBUNTU_USER_STATE}/toggles"
 mkdir -p "${STATE_DIR}"

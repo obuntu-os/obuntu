@@ -61,7 +61,7 @@ for _lib in (
     if _lib.is_dir() and str(_lib) not in sys.path:
         sys.path.insert(0, str(_lib))
 
-import ai_providers as ap  # noqa: E402
+from ai import providers as ap  # noqa: E402
 
 POLICY_PATH = ap.POLICY_PATH
 USER_CFG_DIR = ap.USER_CFG_DIR
@@ -1532,8 +1532,8 @@ def cmd_panel(cfg: dict, force_tui: bool = False):
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1] in ("threads", "tasks", "accounts"):
-        # Obuntu AI threads (ai_tasks.py; contract in docs/AI-THREADS-API.md)
-        import ai_tasks  # noqa: E402
+        # Obuntu AI threads (lib/obuntu/ai/tasks; contract in docs/AI-THREADS-API.md)
+        from ai.tasks import cli as ai_tasks  # noqa: E402
         if sys.argv[1] == "accounts":
             sys.exit(ai_tasks.accounts_main(sys.argv[2:]))
         sys.exit(ai_tasks.main(sys.argv[2:]))

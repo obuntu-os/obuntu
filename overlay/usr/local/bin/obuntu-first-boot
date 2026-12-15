@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Obuntu One-Time First-Boot Readiness Checklist (runs once per user on first graphical login)
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 # Open the (client-side) "I just installed Obuntu" share card in the browser
 share_card() {

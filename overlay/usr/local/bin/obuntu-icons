@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, "/usr/local/lib/obuntu")
-import appearance as ap  # noqa: E402
+from desktop import appearance as ap  # noqa: E402
 
 DIRS = [ap.HOME / ".icons",
         pathlib.Path(os.environ.get("XDG_DATA_HOME") or ap.HOME / ".local/share") / "icons",

@@ -192,7 +192,7 @@ fi
 # ---------------------------------------------------------------------------
 step 5 "Obuntu system files"
 NEED_OVERLAY=0
-for f in /usr/local/bin/obuntu-session /usr/local/lib/obuntu/init-user.sh /usr/share/obuntu/hypr/hyprland.conf \
+for f in /usr/local/bin/obuntu-session /usr/local/lib/obuntu/sh/init-user.sh /usr/share/obuntu/hypr/hyprland.conf \
          /usr/share/obuntu/greetd/config.toml /usr/share/wayland-sessions/obuntu.desktop; do
   [[ -e $f ]] || { bad "missing $f"; NEED_OVERLAY=1; }
 done
@@ -220,10 +220,10 @@ if [[ $NEED_OVERLAY -eq 1 && $CHECK_ONLY -eq 0 ]]; then
   if [[ -n "$SRC" ]]; then
     # Only Obuntu-owned paths; never touch os-release or other Ubuntu base files
     cp -a --no-preserve=ownership "$SRC/." / && ok "restored Obuntu overlay files"
-    chmod 0755 /usr/local/bin/obuntu-* /usr/local/lib/obuntu/*.sh 2>/dev/null || true
+    chmod 0755 /usr/local/bin/obuntu-* /usr/local/lib/obuntu/sh/*.sh 2>/dev/null || true
     systemd-tmpfiles --create /usr/lib/tmpfiles.d/obuntu-greeter.conf 2>/dev/null || true
     systemctl daemon-reload
-    [[ -x /usr/local/lib/obuntu/apply-branding.sh ]] && /usr/local/lib/obuntu/apply-branding.sh >/dev/null 2>&1 || true
+    [[ -x /usr/local/lib/obuntu/sh/apply-branding.sh ]] && /usr/local/lib/obuntu/sh/apply-branding.sh >/dev/null 2>&1 || true
   fi
 fi
 
@@ -296,12 +296,15 @@ if systemctl is-enabled NetworkManager >/dev/null 2>&1; then
   if grep -rqs 'renderer: *networkd' /etc/netplan/; then
     warn "a netplan file still hands interfaces to systemd-networkd: $(grep -rls 'renderer: *networkd' /etc/netplan/ | tr '\n' ' ')"
     # Full hand-over to NetworkManager (netplan, cloud-init, networkd, wait-online) via the shipped helper
-    HANDOVER=/usr/local/lib/obuntu/network-handover.sh
+    HANDOVER=/usr/local/lib/obuntu/sh/network-handover.sh
     if [[ ! -x $HANDOVER && $ONLINE -eq 1 && $CHECK_ONLY -eq 0 ]]; then
+      # sh/ is the current layout; older refs kept the helper directly in lib/obuntu
       for r in "$REF" master; do
-        if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/${REPO}/${r}/overlay/usr/local/lib/obuntu/network-handover.sh" -o /tmp/obuntu-network-handover.sh 2>/dev/null; then
-          HANDOVER=/tmp/obuntu-network-handover.sh; chmod +x "$HANDOVER"; break
-        fi
+        for p in sh/network-handover.sh network-handover.sh; do
+          if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/${REPO}/${r}/overlay/usr/local/lib/obuntu/${p}" -o /tmp/obuntu-network-handover.sh 2>/dev/null; then
+            HANDOVER=/tmp/obuntu-network-handover.sh; chmod +x "$HANDOVER"; break 2
+          fi
+        done
       done
     fi
     if [[ -x $HANDOVER ]]; then

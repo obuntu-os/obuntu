@@ -12,7 +12,7 @@
 #           GPU and outputs wired to the NVIDIA GPU stop working.
 # Uses Ubuntu's nvidia-prime (prime-select). A restart is needed after switching.
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 PENDING="${OBUNTU_USER_STATE}/gpu-mode-pending"
 gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }

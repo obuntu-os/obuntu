@@ -7,7 +7,7 @@
 # Uses the GitHub CLI (gh). If you aren't signed in, a sign-in window opens and
 # GitHub's page opens in your browser (gh auth login --web).
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 DRY=0
 args=()

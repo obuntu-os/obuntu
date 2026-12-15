@@ -19,7 +19,7 @@ KIND is ad | ipa | ldap | policy. Options:
   policy: --org NAME --code RW... [--url https://.../policy.toml] [--host-group G]
   all:    --org NAME (shown as "Managed by NAME")
 
-Every change is made by /usr/local/lib/obuntu/enterprise-apply through pkexec, after a
+Every change is made by /usr/local/lib/obuntu/enterprise/enterprise-apply through pkexec, after a
 backup; if any step fails, the join is undone and the files are restored.
 """
 from __future__ import annotations
@@ -39,11 +39,11 @@ for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", path
     if _lib.is_dir() and str(_lib) not in sys.path:
         sys.path.insert(0, str(_lib))
 
-import obuntu_enterprise as oe  # noqa: E402
+from enterprise import join as oe  # noqa: E402
 
 ICON = "󰒃"
-HELPER_CANDIDATES = ("/usr/local/lib/obuntu/enterprise-apply",
-                     str(pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu/enterprise-apply"))
+HELPER_CANDIDATES = ("/usr/local/lib/obuntu/enterprise/enterprise-apply",
+                     str(pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu/enterprise/enterprise-apply"))
 
 
 def helper() -> str:

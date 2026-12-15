@@ -15,7 +15,7 @@
 #   AUTO_EDIT=0     1 = always open the editor straight after a region screenshot
 # Every run, cancel and failure is logged to the journal: journalctl --user -t obuntu-capture
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 CAP_DIR="${XDG_PICTURES_DIR:-$HOME/Pictures}/Obuntu-Captures"
 REC_PID="/tmp/obuntu-recorder.pid"

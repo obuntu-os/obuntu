@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Obuntu Quick Actions Palette (Super + Ctrl + Alt + Space)
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 pick() {
   if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v fuzzel >/dev/null 2>&1; then

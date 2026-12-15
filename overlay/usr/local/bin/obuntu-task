@@ -9,7 +9,7 @@
 # (OBUNTU_IN_PANEL=1), the command simply runs here. If the Obuntu shell isn't
 # running, it falls back to a floating terminal.
 set -uo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 set +e
 
 show=0

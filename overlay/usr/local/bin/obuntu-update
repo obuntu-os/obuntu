@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Obuntu Instant Upstream Update CLI (Ubuntu APT + Obuntu Signed Repo + Firmware)
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 run_updates() {
   echo "=== Obuntu Instant Upstream Security & Desktop Update ==="
@@ -17,7 +17,7 @@ run_updates() {
     sudo /usr/local/bin/obuntu-zen update || echo "      Zen update skipped (offline?)."
   fi
   echo "      Updating AI CLIs, Flatpak apps and snaps..."
-  sudo /usr/local/lib/obuntu/update-user-tools.sh || true
+  sudo /usr/local/lib/obuntu/sh/update-user-tools.sh || true
   echo "[3/4] Checking firmware updates (fwupd)..."
   fwupdmgr refresh 2>/dev/null || true
   fwupdmgr get-updates 2>/dev/null || echo "Firmware up to date."

@@ -32,10 +32,10 @@ import sys
 
 sys.path.insert(0, "/usr/local/lib/obuntu")
 _here = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib", "obuntu")
-if os.path.isfile(os.path.join(_here, "voice_models.py")):
+if os.path.isfile(os.path.join(_here, "voice", "models.py")):
     sys.path.insert(0, os.path.realpath(_here))
 
-import voice_models as vm  # noqa: E402
+from voice import models as vm  # noqa: E402
 
 ROLE_LABEL = {"dictation": "Dictation", "cleanup": "Cleanup", "assistant": "Assistant"}
 

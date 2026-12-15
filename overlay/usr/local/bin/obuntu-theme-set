@@ -23,7 +23,7 @@ import tempfile
 import tomllib
 
 sys.path.insert(0, "/usr/local/lib/obuntu")
-import appearance as ap  # noqa: E402  (shared with obuntu-wallpaper / -font / -icons)
+from desktop import appearance as ap  # noqa: E402  (shared with obuntu-wallpaper / -font / -icons)
 
 THEMES_DIR = pathlib.Path("/usr/share/obuntu/themes")
 USER_THEMES_DIR = pathlib.Path.home() / ".config/obuntu/themes"

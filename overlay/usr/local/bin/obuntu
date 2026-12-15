@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 usage() {
   cat <<'EOF'
@@ -88,7 +88,7 @@ case "$cmd" in
     fi
     ;;
   init-user)
-    exec /usr/local/lib/obuntu/init-user.sh "$@"
+    exec /usr/local/lib/obuntu/sh/init-user.sh "$@"
     ;;
   help|-h|--help) usage ;;
   *)

@@ -5,7 +5,7 @@
 # apt resolves the package's dependencies; progress shows in the top-bar panel.
 set -euo pipefail
 # shellcheck source=/dev/null
-source /usr/local/lib/obuntu/common.sh 2>/dev/null || true
+source /usr/local/lib/obuntu/sh/common.sh 2>/dev/null || true
 
 case "${1:-}" in
   -h|--help) sed -n '2,5s/^# \{0,1\}//p' "$0"; exit 0 ;;

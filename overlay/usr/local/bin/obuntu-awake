@@ -16,7 +16,7 @@
 #   obuntu-awake status [--short]   Print current Keep-Awake state
 #   obuntu-awake menu               Interactive Fuzzel / terminal manager
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu"
 APPS_FILE="${CFG_DIR}/keep-awake-apps.conf"

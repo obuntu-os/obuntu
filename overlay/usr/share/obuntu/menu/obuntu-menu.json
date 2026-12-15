@@ -511,7 +511,7 @@
         {"id": "upd_fw",      "icon": "󰘚", "label": "Firmware (fwupd)",                   "action": "obuntu-setup firmware"},
         {"id": "upd_shell",   "icon": "󰑓", "label": "Restart Quickshell Desktop",         "action": "obuntu-restart bar"},
         {"id": "upd_hypr",    "icon": "󰑓", "label": "Reload Hyprland Config",             "action": "hyprctl reload"},
-        {"id": "upd_sync",    "icon": "󰕌", "label": "Re-sync User Defaults (Safe)",       "action": "/usr/local/lib/obuntu/init-user.sh"},
+        {"id": "upd_sync",    "icon": "󰕌", "label": "Re-sync User Defaults (Safe)",       "action": "/usr/local/lib/obuntu/sh/init-user.sh"},
         {"id": "upd_time",    "icon": "󰥔", "label": "Sync Clock (Automatic Time)",        "action": "obuntu-setup ntp"},
         {"id": "upd_kernel", "icon": "󰌢", "label": "Kernel & Update Channel", "action": "obuntu-kernel"},
         {"id": "migrations", "icon": "󰚰", "label": "Pending Upgrade Steps", "action": "obuntu-task --show 'Upgrade steps' 'obuntu-migrate --status'"}

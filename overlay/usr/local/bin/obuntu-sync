@@ -10,9 +10,9 @@
 #   obuntu-sync menu                              Back up / restore window (terminal menu as fallback)
 set -euo pipefail
 
-if [[ -f /usr/local/lib/obuntu/common.sh ]]; then
+if [[ -f /usr/local/lib/obuntu/sh/common.sh ]]; then
   # shellcheck source=/dev/null
-  source /usr/local/lib/obuntu/common.sh
+  source /usr/local/lib/obuntu/sh/common.sh
 fi
 
 PASS_ARGS() {

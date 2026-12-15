@@ -40,7 +40,7 @@ for _i, _lib in enumerate((pathlib.Path(__file__).resolve().parent.parent / "lib
     if _lib.is_dir() and str(_lib) not in sys.path:
         sys.path.insert(_i, str(_lib))
 
-import ai_usage as au  # noqa: E402
+from ai import usage as au  # noqa: E402
 
 COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
@@ -174,7 +174,7 @@ def cmd_can_run(a) -> int:
 
 
 def cmd_route(a) -> int:
-    import ai_orchestrator as ao
+    from ai import orchestrator as ao
     kw = {}
     if a.explain:
         # Inspect every provider (not just local ones) so --explain can say why each was skipped.
@@ -206,7 +206,7 @@ def cmd_route(a) -> int:
 
 
 def cmd_sessions(a) -> int:
-    import ai_orchestrator as ao
+    from ai import orchestrator as ao
     ss = ao.list_sessions(a.limit)
     if a.json:
         print(json.dumps([{k: v for k, v in s.items() if k != "events"} for s in ss], indent=2))
@@ -225,7 +225,7 @@ def cmd_sessions(a) -> int:
 
 
 def cmd_session(a) -> int:
-    import ai_orchestrator as ao
+    from ai import orchestrator as ao
     s = ao.get_session(a.id)
     if not s:
         print(f"No session {a.id}", file=sys.stderr)

@@ -7,7 +7,7 @@
 #   obuntu-screensaver status              "on" / "off" (+ "running" when visible)
 # hypridle runs `start` a little before the screen lock and `stop` on activity.
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 CONF="${OBUNTU_USER_CONFIG}/screensaver.json"
 

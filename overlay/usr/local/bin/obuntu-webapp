@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Obuntu Web Apps Manager (isolated browser profiles & desktop entries)
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 PROFILE_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/obuntu/webapps"

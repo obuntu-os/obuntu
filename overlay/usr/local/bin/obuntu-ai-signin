@@ -335,7 +335,7 @@ def main(argv):
         acct_id = argv[i + 1] if i + 1 < len(argv) else ""
         argv = argv[:i] + argv[i + 2:]
         sys.path.insert(0, "/usr/local/lib/obuntu")
-        import ai_accounts
+        from ai import accounts as ai_accounts
         acct = ai_accounts.get_account(acct_id)
         if not acct or acct["provider"] != argv[0]:
             say("status", f"No {argv[0]} account called {acct_id}.")

@@ -2,7 +2,7 @@
 # Complete Obuntu Setup Hub (Defaults, Plugins, Security, Privacy, Git, Config,
 # Keyboard, Input, Region, Network + Tailscale/DNS/Hostname/Wi-Fi QR, Audio, BT, Display, Power)
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 mod="${1:-menu}"
 
@@ -178,7 +178,7 @@ case "$mod" in
     '
     ;;
   plugins)
-    exec obuntu-task --show "Desktop shell modules" "echo 'Installed modules (/usr/share/obuntu/quickshell):'; ls -1 /usr/share/obuntu/quickshell/; echo; echo 'Your own overrides go in ~/.config/quickshell/obuntu/'"
+    exec obuntu-task --show "Desktop shell modules" "echo 'Installed modules (/usr/share/obuntu/quickshell):'; ls -1R /usr/share/obuntu/quickshell/; echo; echo 'Your own overrides go in ~/.config/quickshell/obuntu/'"
     ;;
   input)
     if gui; then
@@ -410,7 +410,7 @@ EOF
     fi
     [[ -n "$tok" ]] || exit 0
     tf="$(mktemp)"; chmod 600 "$tf"; printf '%s\n' "$tok" > "$tf"; unset tok out
-    exec obuntu-task "Attaching Ubuntu Pro" "pkexec /usr/local/lib/obuntu/pro-attach < '$tf'; rc=\$?; rm -f '$tf'; exit \$rc"
+    exec obuntu-task "Attaching Ubuntu Pro" "pkexec /usr/local/lib/obuntu/sh/pro-attach < '$tf'; rc=\$?; rm -f '$tf'; exit \$rc"
     ;;
   disk-space)
     # Older Obuntu ISOs left most of the disk unused (root volume capped at 100 GB).

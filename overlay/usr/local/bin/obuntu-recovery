@@ -2,7 +2,7 @@
 # Obuntu Bootable OS Rollback (Btrfs + Snapper + Official GRUB2) & Config Snapshot Manager
 # Works with Canonical signed GRUB2, UEFI Secure Boot & LUKS2 FDE (no custom bootloader needed).
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 SNAP_DIR="${OBUNTU_USER_STATE}/snapshots"
 APT_PRE_ID_FILE="/run/obuntu/apt-pre-snap.id"

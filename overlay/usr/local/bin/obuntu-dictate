@@ -5,7 +5,7 @@
 # - Automatically uses ~/.local/share/obuntu/dictate-venv, GPU CUDA when available, or CPU int8.
 # - Honors ~/.config/obuntu/dictation-vocab.txt for custom technical terms (Hyprland, Quickshell, etc.)
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 # Alt+Space engine (`obuntu-dictate backend`):
 #   voice       Obuntu Voice (obuntu-voice): dictation + cleanup + computer control on one key.
@@ -111,7 +111,7 @@ transcribe_wav() {
     text="$("$py" - "$wav" "$model_name" "$vocab" <<'PY'
 import sys
 sys.path.insert(0, "/usr/local/lib/obuntu")
-from whisper_io import load_wav, transcribe_with_fallback
+from voice.whisper_io import load_wav, transcribe_with_fallback
 wav, model_name, vocab = sys.argv[1], sys.argv[2], sys.argv[3]
 print(transcribe_with_fallback(load_wav(wav), model_name, vocab))
 PY
@@ -293,7 +293,7 @@ start_live_dictation() {
   local py
   py="$(python_bin)"
   mkdir -p "$(dirname "$LIVE_PID_FILE")"
-  nohup "$py" /usr/local/lib/obuntu/dictate_live.py live >/tmp/obuntu-dictate-live.log 2>&1 &
+  nohup "$py" /usr/local/lib/obuntu/voice/dictate_live.py live >/tmp/obuntu-dictate-live.log 2>&1 &
 }
 
 stop_live_dictation() {
@@ -318,22 +318,22 @@ PY
 }
 daemon_up() {
   daemon_send status >/dev/null && return 0
-  [[ -f /usr/local/lib/obuntu/dictate_daemon.py ]] || return 1
+  [[ -f /usr/local/lib/obuntu/voice/dictate_daemon.py ]] || return 1
   mkdir -p "$(dirname "$DAEMON_SOCK")"
   if systemctl --user cat obuntu-dictate.service >/dev/null 2>&1; then
     systemctl --user start obuntu-dictate.service 2>/dev/null || true
   else
-    nohup "$(python_bin)" /usr/local/lib/obuntu/dictate_daemon.py >"${XDG_RUNTIME_DIR:-/tmp}/obuntu/dictate-daemon.log" 2>&1 &
+    nohup "$(python_bin)" /usr/local/lib/obuntu/voice/dictate_daemon.py >"${XDG_RUNTIME_DIR:-/tmp}/obuntu/dictate-daemon.log" 2>&1 &
   fi
   for _ in $(seq 1 30); do daemon_send status >/dev/null && return 0; sleep 0.1; done
   return 1
 }
-use_daemon() { [[ -f /usr/local/lib/obuntu/dictate_daemon.py ]] && ! command -v voxtype >/dev/null 2>&1 && [[ "${OBUNTU_DICTATE_LEGACY:-0}" != 1 ]]; }
+use_daemon() { [[ -f /usr/local/lib/obuntu/voice/dictate_daemon.py ]] && ! command -v voxtype >/dev/null 2>&1 && [[ "${OBUNTU_DICTATE_LEGACY:-0}" != 1 ]]; }
 
 case "${1:-toggle}" in
   start)
     if use_daemon && daemon_up; then daemon_send start; exit 0; fi
-    if [[ -f /usr/local/lib/obuntu/dictate_live.py ]] && ! command -v voxtype >/dev/null 2>&1; then
+    if [[ -f /usr/local/lib/obuntu/voice/dictate_live.py ]] && ! command -v voxtype >/dev/null 2>&1; then
       start_live_dictation
     else
       start_dictation
@@ -351,7 +351,7 @@ case "${1:-toggle}" in
     ;;
   focus-check)
     shift
-    exec "$(python_bin)" /usr/local/lib/obuntu/dictate_live.py focus-check "$@"
+    exec "$(python_bin)" /usr/local/lib/obuntu/voice/dictate_live.py focus-check "$@"
     ;;
   cancel)
     daemon_send cancel || true
@@ -421,7 +421,7 @@ case "${1:-toggle}" in
       exit 0
     elif [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
       stop_and_transcribe
-    elif [[ -f /usr/local/lib/obuntu/dictate_live.py ]] && ! command -v voxtype >/dev/null 2>&1; then
+    elif [[ -f /usr/local/lib/obuntu/voice/dictate_live.py ]] && ! command -v voxtype >/dev/null 2>&1; then
       start_live_dictation
     else
       start_dictation

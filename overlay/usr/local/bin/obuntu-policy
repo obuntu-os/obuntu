@@ -40,8 +40,8 @@ for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", path
     if _lib.is_dir() and str(_lib) not in sys.path:
         sys.path.insert(0, str(_lib))
 
-import obuntu_policy as op            # noqa: E402
-import policy_enforcers as pe         # noqa: E402
+from enterprise import policy as op            # noqa: E402
+from enterprise import enforcers as pe         # noqa: E402
 
 ICON = "󰒃"
 
@@ -432,8 +432,8 @@ def dispatch(a, paths: op.Paths) -> int:
         return 0
     if a.cmd == "self-test":
         import unittest
-        import enterprise_tests
-        import policy_tests
+        from enterprise import enterprise_tests
+        from enterprise import policy_tests
         suite = unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromModule(m)
                                     for m in (policy_tests, enterprise_tests)])
         r = unittest.TextTestRunner(verbosity=1).run(suite)

@@ -9,7 +9,7 @@
 # security baseline or Obuntu tools rely on. Before removing, apt simulates the removal and
 # anything that would take Obuntu or core packages with it is refused.
 set -uo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 set +e
 
 # id | packages | label | note shown under the checkbox

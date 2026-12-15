@@ -172,7 +172,7 @@ set_system_browser() {   # set_system_browser id.desktop
 add_apt_repo() {   # add_apt_repo name key-url keyring fingerprint "deb line" [--dearmor]
   local name="$1" url="$2" ring="$3" fpr="$4" line="$5" mode="${6:-}"
   [[ -f "/etc/apt/sources.list.d/${name}.list" && -s "$ring" ]] && return 0
-  run /usr/local/lib/obuntu/verify-gpg-key.sh "$url" "$ring" "$fpr" ${mode:+"$mode"} || return 1
+  run /usr/local/lib/obuntu/sh/verify-gpg-key.sh "$url" "$ring" "$fpr" ${mode:+"$mode"} || return 1
   if [[ "$DRY" == 1 ]]; then say "[dry-run] write /etc/apt/sources.list.d/${name}.list: $line"
   else printf '%s\n' "$line" > "/etc/apt/sources.list.d/${name}.list"; fi
   APT_UPDATED=0

@@ -21,7 +21,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, "/usr/local/lib/obuntu")
-import appearance as ap  # noqa: E402
+from desktop import appearance as ap  # noqa: E402
 
 # Coding and interface fonts packaged by Ubuntu (Obuntu's defaults are Inter + JetBrains Mono)
 GET = [

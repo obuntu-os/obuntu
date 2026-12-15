@@ -7,7 +7,7 @@
 # Writes ~/.local/share/applications/obuntu-tui-<name>.desktop running
 #   foot --app-id=obuntu-tui-<name> -e ~/.local/share/obuntu/tui/<name>.sh (your command)
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }

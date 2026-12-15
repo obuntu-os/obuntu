@@ -2,6 +2,9 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
 import QtQuick
+import qs.theme
+import qs.panels
+import qs.overlays
 
 ShellRoot {
     id: root

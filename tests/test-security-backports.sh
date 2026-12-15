@@ -9,7 +9,7 @@ fail=0
 python3 -I "$SB/obvers.py" selftest >/dev/null || { echo "FAIL: version scheme"; fail=1; }
 python3 -I "$SB/make-pin.py" --check || fail=1
 for f in "$SB"/*.sh "$ROOT/overlay/usr/local/bin/obuntu-security"; do bash -n "$f" || { echo "FAIL: syntax $f"; fail=1; }; done
-for f in "$SB"/*.py "$ROOT/overlay/usr/local/lib/obuntu/security_backports.py"; do
+for f in "$SB"/*.py "$ROOT/overlay/usr/local/lib/obuntu/security/backports.py"; do
   python3 -I -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$f" || { echo "FAIL: python $f"; fail=1; }
 done
 for r in "$SB"/recipes/*.json; do
@@ -33,9 +33,9 @@ done
 for f in "$ROOT"/overlay/etc/apparmor.d/obuntu.*; do
   if grep -E '^profile ' "$f" | grep -q 'complain'; then echo "FAIL: $f hard-codes complain; obuntu-confine sets the mode"; fail=1; fi
   n="$(basename "$f")"
-  grep -qw "$n" "$ROOT/overlay/usr/local/lib/obuntu/obuntu-confine" || { echo "FAIL: $n missing from obuntu-confine PROFILES"; fail=1; }
+  grep -qw "$n" "$ROOT/overlay/usr/local/lib/obuntu/sh/obuntu-confine" || { echo "FAIL: $n missing from obuntu-confine PROFILES"; fail=1; }
 done
-sh -n "$ROOT/overlay/usr/local/lib/obuntu/obuntu-confine" || { echo "FAIL: obuntu-confine syntax"; fail=1; }
+sh -n "$ROOT/overlay/usr/local/lib/obuntu/sh/obuntu-confine" || { echo "FAIL: obuntu-confine syntax"; fail=1; }
 if command -v apparmor_parser >/dev/null 2>&1; then
   for f in "$ROOT"/overlay/etc/apparmor.d/obuntu.*; do
     apparmor_parser -Q -K --skip-cache -I "$ROOT/overlay/etc/apparmor.d" -I /etc/apparmor.d "$f" \

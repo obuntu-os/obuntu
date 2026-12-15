@@ -12,7 +12,7 @@
   obuntu-gpu fix <id>... [--dry-run]
                                     install them (pkexec, progress in the top-bar panel)
 
-Detection never needs root and never wakes a sleeping NVIDIA GPU (see gpu_detect.py).
+Detection never needs root and never wakes a sleeping NVIDIA GPU (see lib/obuntu/system/gpu_detect.py).
 """
 from __future__ import annotations
 
@@ -25,10 +25,10 @@ import subprocess
 import sys
 
 _lib = pathlib.Path("/usr/local/lib/obuntu")
-if not (_lib / "gpu_detect.py").is_file():  # running from a source checkout
+if not (_lib / "system/gpu_detect.py").is_file():  # running from a source checkout
     _lib = pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu"
 sys.path.insert(0, str(_lib))
-from gpu_detect import detect, gpu_by_pci, _runtime_dir  # noqa: E402
+from system.gpu_detect import detect, gpu_by_pci, _runtime_dir  # noqa: E402
 
 OK, NO = "✓", "✗"
 VENDOR = {"intel": "Intel", "amd": "AMD", "nvidia": "NVIDIA", "other": "GPU"}

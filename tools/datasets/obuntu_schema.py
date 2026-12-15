@@ -256,10 +256,10 @@ def theme_names(themes_dir: pathlib.Path = THEMES_DIR) -> list[str]:
 
 
 def known_apps() -> list[str]:
-    """App names the voice router already knows (single source of truth: voice_router.KNOWN_APPS)."""
+    """App names the voice router already knows (single source of truth: voice.router.KNOWN_APPS)."""
     try:
         sys.path.insert(0, str(LIB_DIR))
-        import voice_router  # type: ignore
+        from voice import router as voice_router  # type: ignore
         return sorted(voice_router.KNOWN_APPS)
     except Exception:
         return ["firefox", "files", "terminal", "settings", "calculator", "code", "spotify"]
@@ -269,7 +269,7 @@ def known_apps() -> list[str]:
 
 
 def slotted_actions() -> list[dict[str, Any]]:
-    """Parameterised OS actions that mirror voice_router.quick_action and Pilot semantic kinds."""
+    """Parameterised OS actions that mirror voice.router.quick_action and Pilot semantic kinds."""
     vol = "@DEFAULT_AUDIO_SINK@"
     themes = theme_names()
     return [

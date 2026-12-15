@@ -22,7 +22,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, "/usr/local/lib/obuntu")
-import appearance as ap  # noqa: E402
+from desktop import appearance as ap  # noqa: E402
 
 HOME = pathlib.Path.home()
 USER_DIR = pathlib.Path(os.environ.get("XDG_PICTURES_DIR") or HOME / "Pictures") / "Wallpapers"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Complete Obuntu Cyber Essentials Plus Security Hub
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 act="${1:-menu}"
 
@@ -41,14 +41,14 @@ crypttab_add_tpm() {
 
 # Security backports: installed packages whose fixes Ubuntu ships only in Ubuntu Pro, and
 # whether Obuntu has a signed backport (status is read-only; enable/disable need root).
-[[ "$act" == "backports" ]] && { shift; exec python3 /usr/local/lib/obuntu/security_backports.py "${@:-status}"; }
+[[ "$act" == "backports" ]] && { shift; exec python3 /usr/local/lib/obuntu/security/backports.py "${@:-status}"; }
 
 # AppArmor confinement of untrusted-file decoders (mpv, ffmpeg, tesseract, tumblerd, imv).
 # Installed in complain mode (logs; the explicit deny rules for keys/browser profiles still
 # apply); "enforce" confines them fully, "complain" goes back to logging.
 if [[ "$act" == "confine" ]]; then
   case "${2:-status}" in
-    status|enforce|complain) exec /usr/local/lib/obuntu/obuntu-confine "${2:-status}" ;;
+    status|enforce|complain) exec /usr/local/lib/obuntu/sh/obuntu-confine "${2:-status}" ;;
     *) echo "usage: obuntu-security confine status|enforce|complain" >&2; exit 2 ;;
   esac
 fi

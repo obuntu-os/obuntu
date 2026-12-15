@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Approved signed APT software catalogue (replaces Arch yay/AUR with CE+ controlled APT)
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 CATALOGUE="/usr/share/obuntu/catalogue/approved-packages.json"
 

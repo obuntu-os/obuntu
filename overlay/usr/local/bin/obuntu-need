@@ -13,7 +13,7 @@
 # apt works offline too: the install media's package pool carries these (see "ondemand" in
 # scripts/install-obuntu-overlay.sh).
 set -uo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 cmd="${1:?command}"; pkg="${2:?package}"; why="${3:-An Obuntu tool}"
 then_cmd=""

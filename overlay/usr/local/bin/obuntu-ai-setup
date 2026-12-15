@@ -11,7 +11,7 @@
 #    and the panel finishes by itself. No terminal window.
 # 3. Marks the subscription as connected in the AI Hub and links Obuntu's MCP tools.
 set -uo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 export PATH="$HOME/.local/bin:$PATH"
 
 # id | label | install item | cli | login command | hub provider
@@ -144,7 +144,7 @@ fi
 python3 - "$hub" <<'PY' 2>/dev/null || true
 import sys
 sys.path.insert(0, "/usr/local/lib/obuntu")
-import ai_providers as ap
+from ai import providers as ap
 pid = sys.argv[1]
 if pid in ap.PROVIDER_CATALOG:
     cfg = ap.load_user_providers()

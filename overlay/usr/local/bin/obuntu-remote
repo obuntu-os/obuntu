@@ -13,9 +13,9 @@
 #   obuntu-remote menu          Interactive Fuzzel / terminal menu
 set -euo pipefail
 
-if [[ -f /usr/local/lib/obuntu/common.sh ]]; then
+if [[ -f /usr/local/lib/obuntu/sh/common.sh ]]; then
   # shellcheck source=/dev/null
-  source /usr/local/lib/obuntu/common.sh
+  source /usr/local/lib/obuntu/sh/common.sh
 fi
 
 STATE_FILE="/tmp/obuntu-remote.active"

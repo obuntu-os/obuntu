@@ -2,7 +2,7 @@
 # Obuntu Speed Test (Network & Disk)
 # Results show in the top-bar panel (or inline when run from a terminal).
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 mode="${1:-network}"
 case "$mode" in

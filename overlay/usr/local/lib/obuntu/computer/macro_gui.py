@@ -9,7 +9,7 @@
   3. Finish saves and shows the numbered step list; Discard throws everything away.
 
 Typed text into a password/sensitive field is replaced with {{secret}}; other text
-goes through ai_providers.redact_text. Nothing is typed or clicked while recording.
+goes through ai.providers.redact_text. Nothing is typed or clicked while recording.
 """
 from __future__ import annotations
 
@@ -312,7 +312,7 @@ class DesktopResolver:
 
 def _redact(text: str) -> str:
     try:
-        import ai_providers as ap
+        from ai import providers as ap
         return ap.redact_text(text)
     except Exception:
         return text

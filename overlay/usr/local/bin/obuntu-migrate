@@ -12,7 +12,7 @@
 # the run (later ones may depend on it) and is retried next time; failures are logged to
 # ~/.local/state/obuntu/migrations/migrate.log.
 set -uo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 set +e
 
 DIR="${OBUNTU_MIGRATIONS_DIR:-/usr/share/obuntu/migrations}"

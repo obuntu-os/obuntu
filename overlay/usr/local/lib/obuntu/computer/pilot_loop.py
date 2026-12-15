@@ -235,7 +235,7 @@ class TaskRecorder:
 
 def _mask(text: str) -> str:
     try:
-        import ai_providers as ap  # type: ignore
+        from ai import providers as ap  # type: ignore
         return ap.redact_text(text or "")
     except Exception:
         return text or ""
@@ -257,7 +257,7 @@ def resolve_backend(backend: str | None, provider: str | None, model: str | None
     if backend in (None, "", "auto"):
         if not spec:
             try:
-                import ai_providers as ap  # type: ignore
+                from ai import providers as ap  # type: ignore
                 spec = str((ap.load_user_providers().get("routes") or {}).get("computer") or "")
             except Exception:
                 spec = ""

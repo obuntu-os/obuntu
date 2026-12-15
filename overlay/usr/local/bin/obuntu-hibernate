@@ -15,7 +15,7 @@
 # resuming. Under kernel lockdown (Secure Boot) Linux refuses to hibernate; this tool says
 # so and stops instead of pretending.
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 # swapon, mkswap, filefrag and friends live in /usr/sbin and /sbin, which a user's
 # PATH may not include (status is run as the user, e.g. by the panel)
 PATH="${PATH:-/usr/bin:/bin}:/usr/local/sbin:/usr/sbin:/sbin"

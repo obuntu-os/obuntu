@@ -3,7 +3,7 @@
 # Respects Enterprise CE+ policy while supporting Tailscale, 1Password, VS Code,
 # Chrome, Brave, Ollama, Whisper, Claude Code, Codex CLI, Rust, .NET, Mise, etc.
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 item="${1:?Item required}"
 
@@ -22,7 +22,7 @@ ensure_node() {
   command -v npm >/dev/null 2>&1 && return 0
   echo "Installing Node.js LTS from NodeSource (current release, kept up to date automatically)..."
   local SU=""; [[ $EUID -eq 0 ]] || SU="sudo"
-  $SU /usr/local/lib/obuntu/verify-gpg-key.sh https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+  $SU /usr/local/lib/obuntu/sh/verify-gpg-key.sh https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
     /usr/share/keyrings/nodesource.gpg 6F71F525282841EEDAF851B42F59B5F99B1BE0B4
   echo "deb [signed-by=/usr/share/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${OBUNTU_NODE_MAJOR:-26}.x nodistro main" \
     | $SU tee /etc/apt/sources.list.d/nodesource.list >/dev/null
@@ -181,7 +181,7 @@ install_action() {
       ;;
     1password)
       echo "Adding official 1Password signed APT repository (pinned GPG fingerprint)..."
-      /usr/local/lib/obuntu/verify-gpg-key.sh \
+      /usr/local/lib/obuntu/sh/verify-gpg-key.sh \
         "https://downloads.1password.com/linux/keys/1password.asc" \
         "/usr/share/keyrings/1password-archive-keyring.gpg" \
         "3FEF9748469ADBE15DA7CA80AC2D62742012EA22" --dearmor
@@ -190,7 +190,7 @@ install_action() {
       ;;
     vscode)
       echo "Adding official Microsoft VS Code signed APT repository (pinned GPG fingerprint)..."
-      /usr/local/lib/obuntu/verify-gpg-key.sh \
+      /usr/local/lib/obuntu/sh/verify-gpg-key.sh \
         "https://packages.microsoft.com/keys/microsoft.asc" \
         "/usr/share/keyrings/packages.microsoft.gpg" \
         "BC528686B50D79E339D3721CEB3E94ADBE1229CF" --dearmor
@@ -199,7 +199,7 @@ install_action() {
       ;;
     google-chrome)
       echo "Adding official Google Chrome signed APT repository (pinned GPG fingerprint)..."
-      /usr/local/lib/obuntu/verify-gpg-key.sh \
+      /usr/local/lib/obuntu/sh/verify-gpg-key.sh \
         "https://dl.google.com/linux/linux_signing_key.pub" \
         "/usr/share/keyrings/google-chrome.gpg" \
         "EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796" --dearmor
@@ -211,7 +211,7 @@ install_action() {
       ;;
     brave)
       echo "Adding official Brave Browser signed APT repository (pinned GPG fingerprint)..."
-      /usr/local/lib/obuntu/verify-gpg-key.sh \
+      /usr/local/lib/obuntu/sh/verify-gpg-key.sh \
         "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" \
         "/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
         "DBF1A116C220B8C7164F98230686B78420038257"
@@ -298,7 +298,7 @@ install_action() {
     # --- Apps ---
     signal)
       echo "Adding Signal's official signed APT repository (pinned GPG fingerprint)..."
-      /usr/local/lib/obuntu/verify-gpg-key.sh \
+      /usr/local/lib/obuntu/sh/verify-gpg-key.sh \
         "https://updates.signal.org/desktop/apt/keys.asc" \
         "/usr/share/keyrings/signal-desktop-keyring.gpg" \
         "DBA36B5181D0C816F630E889D980A17457F6FB06" --dearmor

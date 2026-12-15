@@ -100,36 +100,17 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-llm",
         "usr/local/bin/obuntu-mcp",
         "usr/local/bin/obuntu-skills",
-        "usr/local/lib/obuntu/ai_providers.py",
-        "usr/local/lib/obuntu/ai_usage.py",
-        "usr/local/lib/obuntu/ai_accounts.py",
         "usr/local/bin/obuntu-ai-accounts",
-        "usr/local/lib/obuntu/ai_usage_tests.py",
-        "usr/local/lib/obuntu/ai_orchestrator.py",
-        "usr/local/lib/obuntu/ai_tasks.py",
-        "usr/local/lib/obuntu/ai_tasks_store.py",
-        "usr/local/lib/obuntu/ai_tasks_route.py",
-        "usr/local/lib/obuntu/ai_tasks_runner.py",
-        "usr/local/lib/obuntu/ai_tasks_sandbox.py",
-        "usr/local/lib/obuntu/ai_tasks_tests.py",
         "usr/local/bin/obuntu-voice-models",
-        "usr/local/lib/obuntu/voice_models.py",
         "usr/local/bin/obuntu-voice",
-        "usr/local/lib/obuntu/voice_router.py",
-        "usr/local/lib/obuntu/voice_engine.py",
-        "usr/local/lib/obuntu/voice_store.py",
-        "usr/local/lib/obuntu/voice_listen.py",
-        "usr/local/lib/obuntu/voice_tests.py",
         "etc/systemd/user/obuntu-voice-listen.service",
-        "usr/local/lib/obuntu/dictate_live.py",
-        "usr/local/lib/obuntu/dictate_daemon.py",
         "etc/systemd/user/obuntu-dictate.service",
-        "usr/local/lib/obuntu/whisper_io.py",
-        "usr/local/lib/obuntu/llm_engine.py",
     }
     ai_prefixes = (
         "etc/obuntu/llm-profiles/",
+        "usr/local/lib/obuntu/ai/",
         "usr/local/lib/obuntu/computer/",
+        "usr/local/lib/obuntu/voice/",
         "usr/share/obuntu/llm-native/",
         "usr/share/obuntu/skills/",
     )
@@ -146,16 +127,9 @@ def classify(rel: str) -> str | None:
         "etc/apparmor.d/abstractions/obuntu-decoder-secrets",
         "etc/apt/preferences.d/60-obuntu-security-backports",
         "etc/apt/sources.list.d/obuntu-security-backports.sources",
-        "usr/local/lib/obuntu/security_backports.py",
-        "usr/local/lib/obuntu/obuntu-confine",
+        "usr/local/lib/obuntu/sh/obuntu-confine",
         "usr/local/bin/obuntu-enterprise",
         "usr/local/bin/obuntu-policy",
-        "usr/local/lib/obuntu/obuntu_enterprise.py",
-        "usr/local/lib/obuntu/obuntu_policy.py",
-        "usr/local/lib/obuntu/policy_enforcers.py",
-        "usr/local/lib/obuntu/enterprise-apply",
-        "usr/local/lib/obuntu/enterprise_tests.py",
-        "usr/local/lib/obuntu/policy_tests.py",
         "etc/systemd/system/obuntu-policy.service",
         "etc/systemd/system/obuntu-policy.timer",
         "etc/apt/apt.conf.d/51obuntu-instant-upgrades",
@@ -163,7 +137,7 @@ def classify(rel: str) -> str | None:
         "etc/apt/apt.conf.d/85obuntu-trivy-watch",
         "etc/apt/apt.conf.d/86obuntu-fail2ban-sshd",
         "etc/systemd/system/fail2ban.service.d/10-obuntu-sshd-jail.conf",
-        "usr/local/lib/obuntu/fail2ban-sshd-jail.sh",
+        "usr/local/lib/obuntu/sh/fail2ban-sshd-jail.sh",
         "etc/apt/preferences.d/99-obuntu-no-telemetry",
         "etc/audit/rules.d/99-obuntu-ceplus.rules",
         "etc/environment.d/99-obuntu-privacy.conf",
@@ -193,6 +167,8 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-trivy",
     }
     sec_prefixes = (
+        "usr/local/lib/obuntu/enterprise/",
+        "usr/local/lib/obuntu/security/",
         "usr/share/obuntu/enterprise/",
         "etc/brave/policies/",
         "etc/chromium/policies/",
@@ -220,8 +196,6 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-first-boot",
         "usr/local/bin/obuntu-greeter",
         "usr/local/bin/obuntu-hotkeys",
-        "usr/local/lib/obuntu/hotkeys.py",
-        "usr/local/lib/obuntu/hotkeys_tests.py",
         "usr/local/bin/obuntu-launch",
         "usr/local/bin/obuntu-menu",
         "usr/local/bin/obuntu-osd",
@@ -229,8 +203,8 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-reminder",
         "usr/local/bin/obuntu-session",
         "usr/local/bin/obuntu-setup",
-        "usr/local/lib/obuntu/pro-attach",
-        "usr/local/lib/obuntu/update-user-tools.sh",
+        "usr/local/lib/obuntu/sh/pro-attach",
+        "usr/local/lib/obuntu/sh/update-user-tools.sh",
         "usr/local/bin/obuntu-share",
         "usr/local/bin/obuntu-shell-launcher",
         "usr/local/bin/obuntu-theme-set",
@@ -249,17 +223,15 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-restart",
         "usr/local/bin/obuntu-remove-apps",
         "usr/local/bin/obuntu-migrate",
-        "usr/local/lib/obuntu/appearance.py",
         "usr/local/bin/obuntu-toggle",
         "usr/local/bin/obuntu-transcode",
         "usr/local/bin/obuntu-webapp",
-        "usr/local/lib/obuntu/apply-branding.sh",
-        "usr/local/lib/obuntu/build-obuntu-cursor.py",
-        "usr/local/lib/obuntu/init-user.sh",
-        "usr/local/lib/obuntu/session-env.sh",
-        "usr/local/lib/obuntu/setup-greeter.sh",
+        "usr/local/lib/obuntu/sh/apply-branding.sh",
+        "usr/local/lib/obuntu/sh/init-user.sh",
+        "usr/local/lib/obuntu/sh/session-env.sh",
+        "usr/local/lib/obuntu/sh/setup-greeter.sh",
         "usr/lib/tmpfiles.d/obuntu-greeter.conf",
-        "usr/local/lib/obuntu/network-handover.sh",
+        "usr/local/lib/obuntu/sh/network-handover.sh",
         "usr/share/applications/obuntu-appimage-handler.desktop",
         "usr/share/applications/obuntu-deb-install.desktop",
         "usr/share/applications/zen.desktop",
@@ -276,6 +248,7 @@ def classify(rel: str) -> str | None:
         "usr/share/wayland-sessions/obuntu.desktop",
     }
     desk_prefixes = (
+        "usr/local/lib/obuntu/desktop/",
         "usr/share/obuntu/migrations/",
         "usr/local/share/fonts/",
         "usr/share/icons/",
@@ -296,7 +269,8 @@ def classify(rel: str) -> str | None:
     if rel in desk_exact or rel.startswith(desk_prefixes):
         return "obuntu-desktop"
 
-    # --- obuntu-core (default catch-all for remaining base CLI, hardware, memory, shell configs) ---
+    # --- obuntu-core (default catch-all for remaining base CLI, hardware, memory, shell configs;
+    #     includes usr/local/lib/obuntu/system/ and sh/common.sh, sh/askpass, sh/verify-gpg-key.sh) ---
     return "obuntu-core"
 
 def enable_units_sh(*units: str) -> str:
@@ -357,11 +331,11 @@ if [ "$1" = "configure" ]; then
   fc-cache -f /usr/local/share/fonts 2>/dev/null || true
   update-mime-database /usr/share/mime 2>/dev/null || true
   update-desktop-database /usr/share/applications 2>/dev/null || true
-  if [ -x /usr/local/lib/obuntu/apply-branding.sh ]; then
-    /usr/local/lib/obuntu/apply-branding.sh || true
+  if [ -x /usr/local/lib/obuntu/sh/apply-branding.sh ]; then
+    /usr/local/lib/obuntu/sh/apply-branding.sh || true
   fi
-  if [ -x /usr/local/lib/obuntu/setup-greeter.sh ]; then
-    /usr/local/lib/obuntu/setup-greeter.sh --upgrade || true
+  if [ -x /usr/local/lib/obuntu/sh/setup-greeter.sh ]; then
+    /usr/local/lib/obuntu/sh/setup-greeter.sh --upgrade || true
   fi
   # Zen installed by an older obuntu-zen: bring its policies (GPU video) up to date
   if [ -x /usr/local/bin/obuntu-zen ] && [ -x /opt/zen/zen ]; then
@@ -395,8 +369,8 @@ if [ "$1" = "configure" ]; then
   if command -v sysctl >/dev/null 2>&1; then
     sysctl --system >/dev/null 2>&1 || true
   fi
-  if [ -x /usr/local/lib/obuntu/obuntu-confine ]; then
-    /usr/local/lib/obuntu/obuntu-confine apply || true
+  if [ -x /usr/local/lib/obuntu/sh/obuntu-confine ]; then
+    /usr/local/lib/obuntu/sh/obuntu-confine apply || true
   fi
   mkdir -p /etc/obuntu/managed
   [ -e /etc/obuntu/managed/hypridle.conf ] || printf '# No managed screen-lock policy.\\n' > /etc/obuntu/managed/hypridle.conf
@@ -496,7 +470,9 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
                 if (
                     rel_s.startswith("usr/local/bin/obuntu")
                     or rel_s == "etc/grub.d/41_obuntu_snapshots"
-                    or (rel_s.startswith("usr/local/lib/obuntu/") and rel_s.count("/") == 4 and (rel_s.endswith(".sh") or rel_s.endswith(".py")))
+                    # lib/obuntu scripts and modules (not computer/, not package __init__.py)
+                    or (rel_s.startswith("usr/local/lib/obuntu/") and not rel_s.startswith("usr/local/lib/obuntu/computer/")
+                        and not rel_s.endswith("/__init__.py") and (rel_s.endswith(".sh") or rel_s.endswith(".py")))
                 ):
                     os.chmod(dst, 0o755)
                 elif rel_s.startswith("usr/local/lib/obuntu/computer/") and rel_s.endswith(".py"):

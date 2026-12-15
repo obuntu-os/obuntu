@@ -323,7 +323,7 @@ fi
 # boot with networkd disabled and no network at all, and could never fetch its queued packages
 # (obuntu-finish-install does the handover once it has installed NetworkManager).
 if dpkg-query -W -f='${Status}' network-manager 2>/dev/null | grep -q "install ok installed"; then
-  try_step "network-handover" /usr/local/lib/obuntu/network-handover.sh
+  try_step "network-handover" /usr/local/lib/obuntu/sh/network-handover.sh
 fi
 
 echo "[obuntu 5/7] Finalising Obuntu package integration & applying adaptive hardware tuning..."
@@ -333,11 +333,11 @@ update-mime-database /usr/share/mime 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
 
 # greetd: graphical Obuntu greeter (tuigreet fallback), logind seat + keyring PAM, tmpfiles
-try_step "setup-greeter" /usr/local/lib/obuntu/setup-greeter.sh
+try_step "setup-greeter" /usr/local/lib/obuntu/sh/setup-greeter.sh
 
 # Obuntu branding: our own boot splash + icon instead of the Ubuntu logo.
 # /etc/os-release, lsb-release and the EFI/GRUB distributor stay genuine Ubuntu (Qualys/CE+ and Secure Boot).
-try_step "apply-branding" /usr/local/lib/obuntu/apply-branding.sh
+try_step "apply-branding" /usr/local/lib/obuntu/sh/apply-branding.sh
 
 try_step "obuntu-hardware-tune apply" /usr/local/bin/obuntu-hardware-tune apply
 try_step "obuntu-recovery setup-btrfs" /usr/local/bin/obuntu-recovery setup-btrfs
@@ -427,7 +427,7 @@ systemctl start --no-block obuntu-instant-update.service 2>/dev/null || true
 # NetworkManager may have only just arrived: hand interfaces over (takes effect next boot).
 if [[ ! -f /etc/netplan/01-network-manager-all.yaml ]] && \
    dpkg-query -W -f='${Status}' network-manager 2>/dev/null | grep -q "install ok installed"; then
-  /usr/local/lib/obuntu/network-handover.sh || true
+  /usr/local/lib/obuntu/sh/network-handover.sh || true
 fi
 if [[ "${ok}" -eq 1 ]]; then
   systemctl disable obuntu-finish-install.service 2>/dev/null || true

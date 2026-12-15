@@ -7,7 +7,7 @@
 #   obuntu-osd fine-steps [on|off|toggle|status]     1% brightness steps instead of 5%
 # Pop-ups replace each other and stay out of the notification history.
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 OSD_CONF="${OBUNTU_USER_CONFIG}/osd.conf"
 RUNTIME="${XDG_RUNTIME_DIR:-/tmp}/obuntu"

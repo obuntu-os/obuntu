@@ -264,9 +264,9 @@ class Session:
 # ---------------------------------------------------------------------------
 
 def default_policy() -> dict[str, Any]:
-    """Load /etc/obuntu/ai-policy.toml through ai_providers (falls back to the safest defaults)."""
+    """Load /etc/obuntu/ai-policy.toml through ai.providers (falls back to the safest defaults)."""
     try:
-        import ai_providers as ap  # type: ignore
+        from ai import providers as ap  # type: ignore
         return ap.load_full_policy()
     except Exception:
         return {
@@ -333,7 +333,7 @@ def scrub(text: str) -> str:
 
 def key_lookup_default(provider_id: str) -> str:
     try:
-        import ai_providers as ap  # type: ignore
+        from ai import providers as ap  # type: ignore
         return ap.get_api_key(provider_id)
     except Exception:
         return ""
@@ -387,7 +387,7 @@ class PilotProvider:
     id: str = "base"
     label: str = "Base"
     kind: str = "local"            # local | cloud | subscription | offline
-    route_provider: str = ""       # ai_providers.PROVIDER_CATALOG id this rides on (key lookup, policy)
+    route_provider: str = ""       # ai.providers.PROVIDER_CATALOG id this rides on (key lookup, policy)
     needs_screenshot: bool = True  # cannot plan without an image
     native: bool = False           # provider has a first-party computer-use tool
     coordinate_space: str = "image"  # image | normalized | elements

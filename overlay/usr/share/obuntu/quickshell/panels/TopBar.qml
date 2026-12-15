@@ -1,0 +1,897 @@
+import Quickshell
+import Quickshell.Wayland
+import Quickshell.Hyprland
+import Quickshell.Io
+import QtQuick
+import QtQuick.Layouts
+import qs.controls
+import qs.theme
+
+// Razor-thin 24px flush edge-to-edge Obuntu top bar
+// Zero pill boxes, pure monochrome Nerd Font glyphs, silent-until-needed status dots
+PanelWindow {
+    id: bar
+    required property var theme
+    required property var diagState
+    required property var monState
+    property var trivyState: ({})
+    property var panel: null
+    property var barPanel: null          // Top bar settings (BarPanel.qml)
+    property var notifyPanel: null       // Notification history (NotifyCenter.qml)
+
+    // Open a drop-down panel; fall back to the old command if the panel isn't loaded
+    // `from` is the clicked bar item, so the panel drops down right under it
+    function openPanel(name, fallback, from) {
+        if (!bar.panel) { bar.runCmd(fallback); return; }
+        const x = from ? from.mapToItem(null, from.width / 2, 0).x : -1;
+        bar.panel.toggle(name, bar.screen, x);
+    }
+    property var pilotState: ({ active: false, status: "idle", step: 0, max_steps: 0 })
+
+    anchors {
+        top: true
+        left: true
+        right: true
+    }
+    // Auto-hide (Top Bar settings): only a thin strip stays at the top edge;
+    // touching it (or having one of the bar's panels open) brings the bar back.
+    readonly property bool autohide: bar.cfg.autohide === true
+    property bool hovering: false
+    readonly property bool shown: !autohide || hovering || kbActive || (bar.panel && bar.panel.section !== "")
+    implicitHeight: shown ? 24 : 2
+    exclusiveZone: autohide ? 0 : 24
+    color: shown ? bar.theme.bg : "transparent"
+    visible: bar.cfg.visible !== false
+    MouseArea {
+        id: edgeHover
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.NoButton
+        z: -1
+        onContainsMouseChanged: {
+            if (containsMouse) { barHideDelay.stop(); bar.hovering = true; }
+            else barHideDelay.restart();
+        }
+    }
+    Timer {
+        id: barHideDelay
+        interval: 700
+        onTriggered: bar.hovering = edgeHover.containsMouse
+    }
+
+    // Bar settings: ~/.config/obuntu/bar.json (obuntu-bar / right-click the bar), reloaded live
+    readonly property var cfgDefaults: ({ visible: true, autohide: false, clock: "24h", seconds: false, date: "long", battery_pct: true, world_tz: "", world_label: "", notifications: true })
+    property var cfg: bar.cfgDefaults
+    FileView {
+        path: Quickshell.env("HOME") + "/.config/obuntu/bar.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const j = JSON.parse(text());
+                if (j && typeof j === "object") bar.cfg = Object.assign({}, bar.cfgDefaults, j);
+            } catch (e) {}
+        }
+        onLoadFailed: bar.cfg = bar.cfgDefaults
+    }
+    readonly property string timeFmt: (bar.cfg.clock === "12h" ? "h:mm" : "HH:mm") + (bar.cfg.seconds ? ":ss" : "") + (bar.cfg.clock === "12h" ? " AP" : "")
+    readonly property string dateFmt: bar.cfg.date === "off" ? "" : (bar.cfg.date === "short" ? "ddd d" : "ddd dd MMM")
+    function fmtClock() {
+        const now = new Date();
+        return (bar.dateFmt !== "" ? Qt.formatDateTime(now, bar.dateFmt) + "  " : "") + Qt.formatDateTime(now, bar.timeFmt);
+    }
+    onTimeFmtChanged: bar.clockText = bar.fmtClock()
+    onDateFmtChanged: bar.clockText = bar.fmtClock()
+
+    // World clock: UTC offset of the second zone, refreshed every 15 min (DST changes)
+    property int worldOffsetMin: 0
+    property bool worldReady: false
+    property string worldText: ""
+    readonly property string worldTz: (bar.cfg.world_tz || "").toString()
+    readonly property string worldLabel: bar.cfg.world_label ? bar.cfg.world_label : bar.worldTz.split("/").pop().replace(/_/g, " ")
+    onWorldTzChanged: { bar.worldReady = false; bar.worldText = ""; bar.fetchWorldOffset(); }
+    function fetchWorldOffset() {
+        if (bar.worldTz === "" || worldProc.running) return;
+        worldProc.command = ["env", "TZ=" + bar.worldTz, "date", "+%z"];
+        worldProc.running = true;
+    }
+    Process {
+        id: worldProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const m = this.text.trim().match(/^([+-])(\d\d)(\d\d)$/);
+                if (m) {
+                    bar.worldOffsetMin = (m[1] === "-" ? -1 : 1) * (parseInt(m[2]) * 60 + parseInt(m[3]));
+                    bar.worldReady = true;
+                    bar.updateWorld();
+                }
+            }
+        }
+    }
+    Timer { interval: 900000; repeat: true; running: bar.worldTz !== ""; onTriggered: bar.fetchWorldOffset() }
+    function updateWorld() {
+        if (bar.worldTz === "" || !bar.worldReady) { bar.worldText = ""; return; }
+        const now = new Date();
+        // Shift so the *local* getters show the zone's wall time, then format normally
+        const shifted = new Date(now.getTime() + (bar.worldOffsetMin + now.getTimezoneOffset()) * 60000);
+        bar.worldText = Qt.formatDateTime(shifted, bar.cfg.clock === "12h" ? "h:mm AP" : "HH:mm");
+    }
+
+    // Clock ticks every second (cheap); status poll stays at 5 s
+    Timer {
+        interval: 1000
+        running: bar.visible
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: { bar.clockText = bar.fmtClock(); bar.updateWorld(); }
+    }
+
+    property string clockText: Qt.formatDateTime(new Date(), "ddd dd MMM  HH:mm")
+    property string netText: ""
+    property string volText: ""
+    property string batText: ""
+    property bool dictateActive: false
+    // Obuntu Voice hands-free listening ($XDG_RUNTIME_DIR/obuntu/voice-listen.json, lib/obuntu/voice/listen.py)
+    property var voiceListen: ({ on: false, listening: false, paused: "" })
+    FileView {
+        id: voiceListenFile
+        path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/obuntu/voice-listen.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: { try { const j = JSON.parse(text()); if (j) bar.voiceListen = j; } catch (e) {} }
+        onLoadFailed: bar.voiceListen = ({ on: false, listening: false, paused: "" })
+    }
+    // the file appears when hands-free starts: look again now and then
+    Timer { interval: 10000; repeat: true; running: !bar.voiceListen.on; onTriggered: voiceListenFile.reload() }
+    property bool aiLive: false
+
+    // AI quota: tightest subscription window (obuntu-ai-usage bar --json; cached, ~0.1 s)
+    property var aiLimits: ({ show: false })
+    Process {
+        id: aiLimitsProc
+        command: ["obuntu-ai-usage", "bar", "--json"]
+        stdout: StdioCollector { onStreamFinished: { try { bar.aiLimits = JSON.parse(this.text.trim()) || ({ show: false }); } catch (e) {} } }
+    }
+    Timer { interval: 15000; repeat: true; running: true; triggeredOnStart: true; onTriggered: if (!aiLimitsProc.running) aiLimitsProc.running = true }
+    // Open the AI Hub on its Usage tab
+    function openAiUsage() {
+        bar.runCmd("printf '{\"tab\": \"usage\", \"ts\": %s}\\n' \"$(date +%s)\" > /tmp/obuntu-qs-ai-hub.trigger");
+    }
+    property string awakeLabel: ""
+    property string tsState: ""          // "" = not installed, else Running / Stopped / NeedsLogin ...
+    readonly property int cpuPct: Math.round((bar.monState.system && bar.monState.system.cpu_load_pct) || 0)
+
+    readonly property string pilotStatus: (bar.pilotState && bar.pilotState.status) ? bar.pilotState.status : "idle"
+    readonly property int pilotStep: (bar.pilotState && bar.pilotState.step) ? bar.pilotState.step : 0
+    readonly property int pilotMaxSteps: (bar.pilotState && bar.pilotState.max_steps) ? bar.pilotState.max_steps : 0
+    readonly property bool pilotActive: !!(bar.pilotState && bar.pilotState.active) && (pilotStatus === "active" || pilotStatus === "guide" || pilotStatus === "paused" || pilotStatus === "confirm")
+
+    readonly property int aiCount: (bar.monState.ai && bar.monState.ai.active_count) ? bar.monState.ai.active_count : 0
+    readonly property int trivyCritHigh: ((bar.trivyState && bar.trivyState.critical) || 0) + ((bar.trivyState && bar.trivyState.high) || 0)
+    readonly property bool hasAlert: (bar.monState.status && bar.monState.status !== "OK") || ((bar.diagState.pending_security || 0) > 0)
+    readonly property int ramPct: Math.round((bar.monState.memory && bar.monState.memory.used_pct) || 0)
+
+    Timer {
+        interval: 5000
+        running: bar.visible
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: statusProc.running = true
+    }
+
+    Process {
+        id: statusProc
+        command: ["bash", "-lc", "
+            command -v obuntu-awake >/dev/null 2>&1 && obuntu-awake sync >/dev/null 2>&1 || true;
+            vol=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk '{if($3==\"[MUTED]\") print \"MUTE\"; else printf \"%d%%\", $2*100}');
+            net=$(nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | awk -F: '$1==\"yes\"{print $2; exit}'); [ -z \"$net\" ] && nmcli -t -f TYPE,STATE dev 2>/dev/null | grep -q '^ethernet:connected' && net=Wired;
+            bat=$(cat /sys/class/power_supply/BAT*/capacity 2>/dev/null | head -n1);
+            dic=$( (test -f /tmp/obuntu-dictate.pid || test -f /tmp/obuntu-dictate-capture.pid || grep -qs 'state.: .listening' \"${XDG_RUNTIME_DIR:-/tmp}/obuntu/dictate-hud.json\") && echo 1 || echo 0);
+            ail=$(test -f /tmp/obuntu-ai-active.json && echo 1 || echo 0);
+            awk_lbl=$(cat /tmp/obuntu-awake.active 2>/dev/null | head -n1);
+            ts=; command -v tailscale >/dev/null 2>&1 && { ts=$(timeout 2 tailscale status --json --peers=false 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null); ts=${ts:-Stopped}; };
+            printf '%s|%s|%s|%s|%s|%s|%s' \"${vol:-}\" \"${net:-}\" \"${bat:-}\" \"$dic\" \"$ail\" \"${awk_lbl:-}\" \"${ts:-}\"
+        "]
+        stdout: SplitParser {
+            onRead: data => {
+                const parts = data.trim().split("|");
+                if (parts.length >= 6) {
+                    bar.volText = parts[0];
+                    bar.netText = parts[1];
+                    bar.batText = parts[2] ? (parts[2] + "%") : "";
+                    bar.dictateActive = parts[3] === "1";
+                    bar.aiLive = parts[4] === "1";
+                    bar.awakeLabel = parts[5] || "";
+                    bar.tsState = parts[6] || "";
+                }
+            }
+        }
+    }
+
+    function runCmd(cmd) {
+        Quickshell.execDetached(["bash", "-lc", cmd]);
+    }
+
+    // ---- Keyboard access ----------------------------------------------
+    // `qs ipc call shell bar` (shell.qml) focuses this bar on the focused monitor:
+    // Tab/Left/Right/Home/End move between items, Enter/Space click, Shift+F10 or
+    // the Menu key is the right-click, Escape leaves. The bar holds the keyboard
+    // only in this mode and lets go after 20 s without a key.
+    property bool kbActive: false
+    WlrLayershell.keyboardFocus: kbActive ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    function kbFocus() {
+        if (!bar.visible) return;
+        Theme.keyed();                   // reached from a key binding: show the ring
+        if (bar.kbActive) {
+            // Called again (or the compositor dropped the grab): ask for the keyboard
+            // afresh, since re-setting the same value is a no-op for the layer shell
+            bar.kbActive = false;
+            kbRegrab.restart();
+        } else {
+            bar.kbActive = true;
+        }
+        kbIdle.restart();
+        kbFocusTimer.restart();
+    }
+    function kbRelease() {
+        kbRegrab.stop();
+        kbFocusTimer.stop();
+        kbIdle.stop();
+        // Move focus off the item first: activeFocusOnTab (bound to kbActive) can't
+        // be turned off while an item still has active focus
+        const fi = barRow.Window.activeFocusItem;
+        if (fi && fi !== barRow) barRow.forceActiveFocus();
+        bar.kbActive = false;
+    }
+    Timer { id: kbRegrab; interval: 30; onTriggered: bar.kbActive = true }
+    Timer { id: kbFocusTimer; interval: 60; onTriggered: if (bar.kbActive) logoMark.forceActiveFocus(Qt.TabFocusReason) }
+    Timer { id: kbIdle; interval: 20000; onTriggered: bar.kbRelease() }
+    // Enter/Space run `act`, the menu key runs `alt` (the item's right-click); both
+    // get the focused item (to place drop-downs) and hand the keyboard back.
+    function itemKey(ev, act, alt) {
+        kbIdle.restart();
+        const it = barRow.Window.activeFocusItem;
+        if (Theme.isActivate(ev)) { bar.kbRelease(); act(it); ev.accepted = true; }
+        else if (alt && Theme.isMenuKey(ev)) { bar.kbRelease(); alt(it); ev.accepted = true; }
+    }
+
+    // Crisp 1px bottom hairline
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 1
+        color: bar.theme.border
+    }
+
+    // Right-click any empty part of the bar: Top bar settings
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.RightButton
+        onClicked: {
+            if (bar.barPanel) bar.barPanel.toggle(bar.screen);
+            else bar.runCmd("obuntu-bar settings");
+        }
+    }
+
+    RowLayout {
+        id: barRow
+        anchors.fill: parent
+        anchors.leftMargin: 10
+        anchors.rightMargin: 10
+        spacing: 12
+        visible: bar.shown
+        // Keys the focused item didn't use bubble up here: move along the bar or leave it
+        Keys.onPressed: ev => {
+            kbIdle.restart();
+            const cur = barRow.Window.activeFocusItem;
+            const k = ev.key;
+            if (k === Qt.Key_Right && cur) cur.nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason);
+            else if (k === Qt.Key_Left && cur) cur.nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason);
+            else if (k === Qt.Key_Home) logoMark.forceActiveFocus(Qt.TabFocusReason);
+            else if (k === Qt.Key_End) logoMark.nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason);
+            else if (k === Qt.Key_Escape) bar.kbRelease();
+            else return;
+            ev.accepted = true;
+        }
+
+        // LEFT: Obuntu mark (ring + tiled window, drawn in theme colours) + dynamic Workspaces
+        Canvas {
+            id: logoMark
+            Layout.preferredWidth: 15
+            Layout.preferredHeight: 15
+            property color ink: menuMa.containsMouse ? bar.theme.cyan : bar.theme.accent
+            onInkChanged: requestPaint()
+            onPaint: {
+                const c = getContext("2d"), s = width / 64;
+                c.reset();
+                c.strokeStyle = ink; c.fillStyle = ink;
+                c.lineWidth = 7 * s; c.lineCap = "round";
+                c.beginPath();
+                c.arc(30 * s, 35 * s, 15 * s, 0, 1.5 * Math.PI, false);
+                c.stroke();
+                c.beginPath();
+                c.roundedRect(38.5 * s, 11.5 * s, 14 * s, 14 * s, 3.5 * s, 3.5 * s);
+                c.fill();
+            }
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-menu"), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "Search apps, settings and files"
+            FocusRing {}
+            MouseArea {
+                id: menuMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.runCmd("obuntu-menu")
+            }
+        }
+
+        Row {
+            spacing: 2
+            Repeater {
+                model: 10
+                delegate: Item {
+                    readonly property int wsId: index + 1
+                    readonly property bool isFocused: Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.id === wsId
+                    readonly property bool isVisible: wsId <= 5 || isFocused
+                    visible: isVisible
+                    implicitWidth: isVisible ? 18 : 0
+                    implicitHeight: 24
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: wsId === 10 ? "0" : wsId.toString()
+                        color: isFocused ? bar.theme.fg : bar.theme.muted
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 11
+                        font.bold: isFocused
+                    }
+                    Rectangle {
+                        visible: isFocused
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.leftMargin: 3
+                        anchors.rightMargin: 3
+                        height: 2
+                        color: bar.theme.accent
+                    }
+                    activeFocusOnTab: bar.kbActive
+                    Keys.onPressed: ev => bar.itemKey(ev, it => Hyprland.dispatch("workspace " + wsId), null)
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Workspace " + (wsId === 10 ? 0 : wsId) + (isFocused ? ", current" : "")
+                    FocusRing {}
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: Hyprland.dispatch("workspace " + wsId)
+                    }
+                }
+            }
+        }
+
+        // Focused window title + close. Moving, maximising and floating live on the
+        // windows' own title bars (obuntu-titlebars); keys: Super+W/F/T, Super+drag.
+        Row {
+            id: activeWin
+            readonly property var win: Hyprland.activeToplevel
+            readonly property string winTitle: (win && win.title) ? win.title : ""
+            visible: winTitle !== "" && !!(Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.toplevels && Hyprland.focusedWorkspace.toplevels.values.length > 0)
+            spacing: 2
+            Layout.maximumWidth: 480
+
+            Repeater {
+                model: [
+                    { glyph: "×",  tip: "Close  Super+W",           cmd: "killactive",     hot: "red",   size: 14 }
+                ]
+                delegate: Text {
+                    id: ctl
+                    required property var modelData
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 18
+                    horizontalAlignment: Text.AlignHCenter
+                    text: modelData.glyph
+                    color: ctlMa.containsMouse ? bar.theme[modelData.hot] : bar.theme.muted
+                    font.family: "JetBrains Mono"
+                    font.pixelSize: modelData.size
+                    font.bold: modelData.glyph === "×"
+                    activeFocusOnTab: bar.kbActive
+                    Keys.onPressed: ev => bar.itemKey(ev, it => Hyprland.dispatch(ctl.modelData.cmd), null)
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Close window"
+                    FocusRing {}
+                    MouseArea {
+                        id: ctlMa
+                        anchors.fill: parent
+                        anchors.margins: -3
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: Hyprland.dispatch(ctl.modelData.cmd)
+                    }
+                    PopupWindow {
+                        anchor.item: ctl
+                        anchor.rect.x: ctl.width / 2 - implicitWidth / 2
+                        anchor.rect.y: ctl.height + 8
+                        implicitWidth: ctlTip.implicitWidth + 14
+                        implicitHeight: ctlTip.implicitHeight + 8
+                        visible: ctlMa.containsMouse || ctl.activeFocus
+                        color: "transparent"
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 2
+                            color: bar.theme.bg
+                            border.width: 1
+                            border.color: bar.theme.border
+                            Text { id: ctlTip; anchors.centerIn: parent; text: ctl.modelData.tip; color: bar.theme.fg; font.family: "JetBrains Mono"; font.pixelSize: 11 }
+                        }
+                    }
+                }
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                leftPadding: 4
+                // Never wider than about a quarter of the bar, so a long title can't
+                // run into the clock, status icons or buttons
+                width: Math.min(implicitWidth, 400, Math.max(80, bar.width * 0.25))
+                elide: Text.ElideRight
+                text: activeWin.winTitle
+                color: bar.theme.muted
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                MouseArea {
+                    anchors.fill: parent
+                    onDoubleClicked: Hyprland.dispatch("fullscreen 1")
+                }
+            }
+        }
+
+        // Silent-until-active Dictation dot
+        Text {
+            visible: bar.dictateActive
+            text: "● DICT"
+            color: bar.theme.red
+            font.family: "JetBrains Mono"
+            font.pixelSize: 11
+            font.bold: true
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-dictate capture-stop; obuntu-dictate stop"), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "Stop dictation"
+            FocusRing {}
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.runCmd("obuntu-dictate capture-stop; obuntu-dictate stop")
+            }
+        }
+
+        // Obuntu Voice hands-free: the microphone is open for "Hey Obuntu". Click to turn it off.
+        Text {
+            visible: bar.voiceListen.on === true && bar.voiceListen.listening === true
+            text: "󰍬 Hey Obuntu"
+            color: bar.theme.red
+            font.family: "JetBrains Mono"
+            font.pixelSize: 11
+            font.bold: true
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-voice always-on off"), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "Hands-free listening on. Turn off"
+            FocusRing {}
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.runCmd("obuntu-voice always-on off")
+            }
+        }
+
+        // Silent-until-active Computer Pilot indicator (stable-width wrapper prevents hover flicker / clock jump)
+        Item {
+            id: pilotBox
+            visible: bar.pilotActive
+            readonly property string baseLabel: {
+                const tag = bar.pilotStatus === "guide" ? "GUIDE"
+                    : (bar.pilotStatus === "confirm" ? "CONFIRM"
+                    : (bar.pilotStatus === "paused" ? "PAUSED" : "PILOT"));
+                return (bar.pilotStep > 0 && bar.pilotMaxSteps > 0)
+                    ? ("● " + tag + " " + bar.pilotStep + "/" + bar.pilotMaxSteps)
+                    : ("● " + tag);
+            }
+            TextMetrics {
+                id: pilotBaseMetrics
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                font.bold: true
+                text: pilotBox.baseLabel
+            }
+            TextMetrics {
+                id: pilotStopMetrics
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                font.bold: true
+                text: "× STOP PILOT"
+            }
+            Layout.preferredWidth: Math.ceil(Math.max(pilotBaseMetrics.width, pilotStopMetrics.width)) + 2
+            Layout.preferredHeight: 24
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.left: parent.left
+                text: pilotMa.containsMouse ? "× STOP PILOT" : parent.baseLabel
+                color: {
+                    if (pilotMa.containsMouse) return bar.theme.red;
+                    if (bar.pilotStatus === "confirm" || bar.pilotStatus === "paused") return bar.theme.yellow;
+                    if (bar.pilotStatus === "guide") return bar.theme.green;
+                    return bar.theme.cyan;
+                }
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                font.bold: true
+            }
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => Quickshell.execDetached(["obuntu-computer-esc", "--stop"]), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "Stop computer pilot, " + pilotBox.baseLabel.replace("● ", "")
+            FocusRing {}
+            MouseArea {
+                id: pilotMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: Quickshell.execDetached(["obuntu-computer-esc", "--stop"])
+            }
+        }
+
+        Item { Layout.fillWidth: true }
+
+        // CENTRE: Bare crisp clock (+ optional muted world clock)
+        Text {
+            visible: bar.worldText !== ""
+            text: bar.worldLabel + " " + bar.worldText
+            color: bar.theme.muted
+            font.family: "JetBrains Mono"
+            font.pixelSize: 11
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "World clock, " + bar.worldLabel + " " + bar.worldText
+            FocusRing {}
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
+            }
+        }
+        Text {
+            text: bar.clockText
+            color: bar.theme.fg
+            font.family: "JetBrains Mono"
+            font.pixelSize: 11
+            font.bold: true
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "Clock and calendar, " + bar.clockText
+            FocusRing {}
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
+            }
+        }
+
+        Item { Layout.fillWidth: true }
+
+        // RIGHT: Minimal monochrome glyphs + silent-until-needed AI & System alert dots
+        Row {
+            spacing: 12
+
+            // Keep-Awake indicator (left-click: menu/pick app, right-click: manual stay-awake toggle)
+            Text {
+                text: bar.awakeLabel !== "" ? ("󰅶 " + bar.awakeLabel) : "󰅶"
+                color: bar.awakeLabel !== "" ? bar.theme.accent : bar.theme.muted
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                font.bold: bar.awakeLabel !== ""
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-awake menu"), it => bar.runCmd("obuntu-awake force toggle"))
+                Accessible.role: Accessible.Button
+                Accessible.name: "Keep awake" + (bar.awakeLabel !== "" ? ", on for " + bar.awakeLabel : ", off")
+                FocusRing {}
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onClicked: mouse => {
+                        if (mouse.button === Qt.RightButton) bar.runCmd("obuntu-awake force toggle");
+                        else bar.runCmd("obuntu-awake menu");
+                    }
+                }
+            }
+
+            // AI quota gauge: tightest subscription window. Muted when fine (bar only),
+            // yellow under 25 %, red under 10 % (with the number). Click: AI Hub > Usage.
+            Item {
+                id: aiGauge
+                visible: bar.aiLimits.show === true
+                implicitWidth: aiRow.implicitWidth
+                implicitHeight: aiRow.implicitHeight
+                anchors.verticalCenter: parent.verticalCenter
+                readonly property color tone: bar.aiLimits.level === "crit" ? bar.theme.red
+                                             : (bar.aiLimits.level === "warn" ? bar.theme.yellow : bar.theme.muted)
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openAiUsage(), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "AI quota" + (bar.aiLimits.short ? ", " + bar.aiLimits.short : "") + (bar.aiLimits.text ? " " + bar.aiLimits.text + " left" : "")
+                Accessible.description: bar.aiLimits.tooltip || ""
+                FocusRing {}
+                Row {
+                    id: aiRow
+                    spacing: 4
+                    Rectangle {
+                        width: 18; height: 4; radius: 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: bar.theme.border
+                        Rectangle {
+                            width: parent.width * Math.max(0, Math.min(1, (bar.aiLimits.pct || 0) / 100))
+                            height: parent.height; radius: 2
+                            color: aiGauge.tone
+                        }
+                    }
+                    Text {
+                        visible: bar.aiLimits.level === "warn" || bar.aiLimits.level === "crit"     // number only when it matters
+                        text: bar.aiLimits.text || ""
+                        color: aiGauge.tone
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 11
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    anchors.margins: -4
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.openAiUsage()
+                }
+            }
+
+            // Active AI / Local Model / Computer Pilot indicator
+            // Left: Ask/@ Pilot (Super+A) · Right: AI Hub (Super+Ctrl+X) · Middle: Voice Pilot (Super+Alt+V)
+            Text {
+                readonly property bool busy: bar.aiLive || bar.aiCount > 0 || bar.pilotActive
+                text: busy
+                    ? ("✦ " + Math.max(1, bar.aiCount))
+                    : "✦"
+                color: busy ? bar.theme.cyan : bar.theme.muted
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                font.bold: busy
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => Quickshell.execDetached(["obuntu-ai", "overlay"]), it => Quickshell.execDetached(["obuntu-ai", "panel"]))
+                Accessible.role: Accessible.Button
+                Accessible.name: "AI assistant" + (busy ? ", " + Math.max(1, bar.aiCount) + " active" : "")
+                FocusRing {}
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                    onClicked: mouse => {
+                        if (mouse.button === Qt.RightButton) Quickshell.execDetached(["obuntu-ai", "panel"]);
+                        else if (mouse.button === Qt.MiddleButton) Quickshell.execDetached(["obuntu-computer", "voice"]);
+                        else Quickshell.execDetached(["obuntu-ai", "overlay"]);
+                    }
+                }
+            }
+
+            // Silent-until-needed Trivy CVE alert (only visible when Critical or High CVEs found)
+            Text {
+                visible: bar.trivyCritHigh > 0
+                text: "󰒃 " + bar.trivyCritHigh + " CVE"
+                color: ((bar.trivyState && bar.trivyState.critical) || 0) > 0 ? bar.theme.red : bar.theme.yellow
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                font.bold: true
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-trivy dashboard"), it => bar.runCmd("obuntu-trivy menu"))
+                Accessible.role: Accessible.Button
+                Accessible.name: bar.trivyCritHigh + " critical or high vulnerabilities"
+                FocusRing {}
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onClicked: mouse => {
+                        if (mouse.button === Qt.RightButton) bar.runCmd("obuntu-trivy menu");
+                        else bar.runCmd("obuntu-trivy dashboard");
+                    }
+                }
+            }
+
+            // Silent-until-needed Security / System Alert dot (click -> AI Triage / Security)
+            Text {
+                visible: bar.hasAlert
+                text: (bar.diagState.pending_security || 0) > 0
+                    ? ("● " + bar.diagState.pending_security + " sec")
+                    : "● alert"
+                color: bar.theme.yellow
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                font.bold: true
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("security", "obuntu-security", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Security alert, " + text.replace("● ", "")
+                FocusRing {}
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.openPanel("security", "obuntu-security", parent)
+                }
+            }
+
+            // CPU + memory (muted normally, red when either is >= 85%) -> Performance panel
+            Text {
+                readonly property bool hot: bar.ramPct >= 85 || bar.cpuPct >= 85
+                // CPU always; memory only joins in when it's getting full
+                text: "󰻠 " + bar.cpuPct + "%" + (bar.ramPct >= 70 ? "  󰍛 " + bar.ramPct + "%" : "")
+                color: hot ? bar.theme.red : bar.theme.muted
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                font.bold: hot
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("perf", "obuntu-setup mem", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Performance, CPU " + bar.cpuPct + " percent, memory " + bar.ramPct + " percent"
+                FocusRing {}
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.openPanel("perf", "obuntu-setup mem", parent)
+                }
+            }
+
+            // Audio
+            Text {
+                visible: bar.volText !== ""
+                text: (bar.volText === "MUTE" ? "󰖁 " : "󰕾 ") + bar.volText
+                color: bar.volText === "MUTE" ? bar.theme.muted : bar.theme.fg
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("audio", "obuntu-setup audio", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Sound, " + (bar.volText === "MUTE" ? "muted" : "volume " + bar.volText)
+                FocusRing {}
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.openPanel("audio", "obuntu-setup audio", parent)
+                    onWheel: w => Quickshell.execDetached(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", w.angleDelta.y > 0 ? "5%+" : "5%-"])
+                }
+            }
+
+            // Network
+            Text {
+                text: bar.netText ? ("󰖩 " + bar.netText) : "󰖪"
+                color: bar.netText ? bar.theme.fg : bar.theme.muted
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("network", "obuntu-setup network", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Network, " + (bar.netText || "disconnected")
+                FocusRing {}
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.openPanel("network", "obuntu-setup network", parent)
+                }
+            }
+
+            // Tailscale (only once installed; lit while connected)
+            Text {
+                visible: bar.tsState !== ""
+                text: "󰖂"
+                color: bar.tsState === "Running" ? bar.theme.accent : bar.theme.muted
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("tailscale", "obuntu-tailscale menu", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Tailscale, " + bar.tsState
+                FocusRing {}
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.openPanel("tailscale", "obuntu-tailscale menu", parent)
+                }
+            }
+
+            // Bluetooth
+            Text {
+                text: "󰂯"
+                color: bar.theme.muted
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("bluetooth", "obuntu-setup bluetooth", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Bluetooth"
+                FocusRing {}
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.openPanel("bluetooth", "obuntu-setup bluetooth", parent)
+                }
+            }
+
+            // Notification history (bell; slashed while Do not disturb is on)
+            Text {
+                visible: bar.cfg.notifications !== false && bar.notifyPanel !== null
+                text: (bar.notifyPanel && bar.notifyPanel.dnd) ? "󰂛" : "󰂚"
+                color: bellMa.containsMouse ? bar.theme.fg : bar.theme.muted
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.notifyPanel.toggle(bar.screen, it.mapToItem(null, it.width / 2, 0).x), it => bar.notifyPanel.setDnd(!bar.notifyPanel.dnd))
+                Accessible.role: Accessible.Button
+                Accessible.name: "Notifications" + (bar.notifyPanel && bar.notifyPanel.dnd ? ", do not disturb on" : "")
+                FocusRing {}
+                MouseArea {
+                    id: bellMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onClicked: mouse => {
+                        if (mouse.button === Qt.RightButton) bar.notifyPanel.setDnd(!bar.notifyPanel.dnd);
+                        else bar.notifyPanel.toggle(bar.screen, parent.mapToItem(null, parent.width / 2, 0).x);
+                    }
+                }
+            }
+
+            // Battery (only on laptops; percentage optional)
+            Text {
+                visible: bar.batText !== ""
+                text: bar.cfg.battery_pct === false ? "󰁹" : ("󰁹 " + bar.batText)
+                color: bar.theme.fg
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("power", "obuntu-setup power", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Battery " + bar.batText
+                FocusRing {}
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.openPanel("power", "obuntu-setup power", parent)
+                }
+            }
+
+            // Power glyph
+            Text {
+                text: "󰐥"
+                color: pwrMa.containsMouse ? bar.theme.red : bar.theme.muted
+                font.family: "JetBrains Mono"
+                font.pixelSize: 12
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("session", "obuntu-menu system", it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Power and session"
+                FocusRing {}
+                MouseArea {
+                    id: pwrMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.openPanel("session", "obuntu-menu system", parent)
+                }
+            }
+        }
+    }
+
+    // Notes clicks so a panel opened with the mouse keeps its focus ring hidden
+    PointerSpy {}
+}

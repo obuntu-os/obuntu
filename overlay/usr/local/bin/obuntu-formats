@@ -10,7 +10,7 @@
 # Missing locales are generated (locale-gen), then saved with localectl set-locale.
 # Takes effect after you log out and back in.
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 SELF="/usr/local/bin/obuntu-formats"
 [[ -x "$SELF" ]] || SELF="$(readlink -f "$0")"

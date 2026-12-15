@@ -11,7 +11,7 @@ model that must answer in a few milliseconds with:
    "confirm": bool,                                           # act, but ask the person first
    "needs_screen": bool,                                      # must the screen be looked at?
    "perception": "none" | "atspi" | "vision",                 # cheapest sufficient look (AT-SPI first)
-   "job": null | "fast" | "chat" | "smart" | "deep" | "coding" | "summarize"}  # ai_orchestrator job
+   "job": null | "fast" | "chat" | "smart" | "deep" | "coding" | "summarize"}  # ai.orchestrator job
 
 Route meanings:
   act       a known Obuntu action (menu / bind / CLI / quick action): run it directly
@@ -20,7 +20,7 @@ Route meanings:
   describe  read / summarise / explain what is on screen (AT-SPI text first, vision for pictures)
   ground    one on-screen target ("click the blue Save button"): grounding model, AT-SPI first
   pilot     a multi-step desktop task: the computer-use policy loop (Pilot)
-  escalate  needs a big model: coding, research, long writing -> ai_orchestrator.choose(job)
+  escalate  needs a big model: coding, research, long writing -> ai.orchestrator.choose(job)
   stop      stop / cancel / never mind
 
 Inputs: utterances.jsonl from gen_actions (for "act") plus templated dictation, questions,

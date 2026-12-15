@@ -36,7 +36,7 @@ Open **Setup → Security → Organisation**, or run `obuntu-enterprise join`. T
 4. **Plan:** every command and every file that will change. You type the join password here. It is passed to the root
    helper on stdin and is never written to disk in a readable place, never put on a command line and never logged.
 
-**Join** runs `/usr/local/lib/obuntu/enterprise-apply` through `pkexec`, so you get one admin prompt. The helper
+**Join** runs `/usr/local/lib/obuntu/enterprise/enterprise-apply` through `pkexec`, so you get one admin prompt. The helper
 validates the form values again and rebuilds the steps itself; it never runs commands taken from a file. It then:
 
 - backs up every file it might touch to `/var/lib/obuntu/enterprise/receipts/<id>/`;

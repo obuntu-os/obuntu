@@ -224,7 +224,7 @@ def close_window(addr: str | None) -> int:
         return 0
     sys.path.insert(0, "/usr/local/lib/obuntu")
     try:
-        import perf_snapshot as ps
+        from system import perf_snapshot as ps
     except Exception:
         return 0
     import signal

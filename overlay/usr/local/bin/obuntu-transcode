@@ -3,7 +3,7 @@
 #   obuntu-transcode                 ask for a file and format (window, or prompts in a terminal)
 #   obuntu-transcode <file> <format> convert straight away (mp4 / webm / gif / mp3 / png)
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 # The ffmpeg CLI isn't in the Bare/Standard install: offer it the first time (GUI confirm +
 # panel progress); once installed, this same conversion starts again by itself.

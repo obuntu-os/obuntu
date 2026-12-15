@@ -4,7 +4,7 @@
 # obuntu_cliphist_env in common.sh. Passwords copied from password managers that
 # mark them sensitive are skipped by wl-paste/cliphist.
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 obuntu_cliphist_env
 
 pkill -f "wl-paste.*cliphist" 2>/dev/null || true

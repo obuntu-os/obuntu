@@ -11,7 +11,7 @@
 #   obuntu-cursor apply [dark|light]
 #   obuntu-cursor status
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu"
 MODE_FILE="${CFG_DIR}/cursor-mode"
@@ -68,7 +68,7 @@ provision_for_mode() {
     auto|drop|drop-light)
       keep_themes=(Obuntu-Cursor-Drop Obuntu-Cursor-Drop-Light)
       if ! theme_installed Obuntu-Cursor-Drop || ! theme_installed Obuntu-Cursor-Drop-Light; then
-        PYTHONDONTWRITEBYTECODE=1 python3 /usr/local/lib/obuntu/build-obuntu-cursor.py --out-base "$USER_ICONS" --variant drop
+        PYTHONDONTWRITEBYTECODE=1 python3 /usr/local/lib/obuntu/desktop/build-obuntu-cursor.py --out-base "$USER_ICONS" --variant drop
       fi
       ;;
     bibata-auto)
@@ -112,7 +112,7 @@ provision_for_mode() {
         local src="${tmpd}/root/usr/share/icons/Bibata-Modern-Classic"
       fi
       for v in "${variants[@]}"; do
-        PYTHONDONTWRITEBYTECODE=1 python3 /usr/local/lib/obuntu/build-obuntu-cursor.py \
+        PYTHONDONTWRITEBYTECODE=1 python3 /usr/local/lib/obuntu/desktop/build-obuntu-cursor.py \
           --src "$src" --out-base "$USER_ICONS" --variant "$v"
       done
     fi

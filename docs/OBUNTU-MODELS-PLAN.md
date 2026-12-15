@@ -17,10 +17,10 @@ it hung twice from test rendering) and an NVIDIA RTX 2000 Ada Laptop GPU with 8 
 | **Pilot** (computer use) | `overlay/usr/local/lib/obuntu/computer/` | `perception.py` builds a tiered view of the desktop: Hyprland IPC → AT-SPI2 tree (via `waypilot-core` when installed) → Tesseract OCR → Set-of-Mark screenshot. `format_for_model()` renders it as a fenced `<screen untrusted>` block with element IDs (`e1`, `b1`, `t1`). `pilot_loop.py` runs one provider step at a time, through `safety.py` (action classifier, approval card, audit log, physical-takeover detection), `control.py` (one owner of the input at a time) and `actuator.py` (pure-Wayland pointer, `wtype`, Hyprland `sendshortcut`, curated `open_app`). `providers/` are adapters: Anthropic/OpenAI/Gemini computer use, Claude/Codex subscriptions, `local_vlm.py` (Ollama / llama.cpp on loopback only) and `text_planner.py` (AT-SPI only, no pixels). `models.py` is the curated catalogue of local GUI models (Qwen3-VL, UI-TARS, GUI-Owl, Holo2…). `apps.py` resolves apps first, websites second. `macros.py` and `recipes.py` hold one-step playbooks. `bench.py` is a 5-case offline benchmark. |
 | **Pilot action schema** | `providers/base.py`, `providers/jsonplan.py` | `PilotAction.kind` ∈ pixel kinds `click double_click triple_click right_click middle_click move drag scroll type key wait screenshot`, semantic kinds `open_app open_url focus_window switch_tab recipe macro element_click element_type hover extract_text locate_visual`, control kinds `done ask_user noop`. Small models answer with **one JSON object per turn**: `{"action", "element_id"? , "x","y" (0..1000 grid)?, "x2","y2"?, "text", "submit", "direction", "amount", "target", "say"}`. Element mode (`ELEMENT_ACTIONS`) and pixel mode (`PIXEL_ACTIONS`) are enum-constrained via `action_schema()`. |
 | **waypilot-core** | `rust/waypilot-core` | MIT, zero-`unsafe` Rust helper: pipelined AT-SPI walk/click/set-text, Wayland virtual pointer with takeover watch, 64-bit dHash and screenshot blackout of sensitive fields, emergency-stop (`esc`). |
-| **Obuntu Voice** | `bin/obuntu-voice`, `lib/obuntu/voice_*.py`, `dictate_*.py`, `whisper_io.py` | Alt+Space and "Hey Obuntu". `voice_router.route()` decides text vs command with rules (verbs, known apps, settings words) and an optional tiny classifier callback; `quick_action()` maps ~40 phrasings straight to commands (`wpctl`, `obuntu-theme-set`, `hyprctl`…); `ask_or_agent()` sends the rest to an answer or to Pilot. `voice_models.py` / `obuntu-voice-models` picks and downloads three roles (dictation: Ribbon/Parakeet via sherpa-onnx or faster-whisper; cleanup: OpenWhispr Text Edit GGUF; assistant: Qwen GGUF) to fit this PC's RAM/VRAM, with sha256 checks. |
+| **Obuntu Voice** | `bin/obuntu-voice`, `lib/obuntu/voice/` (router, engine, listen, dictate_*, whisper_io) | Alt+Space and "Hey Obuntu". `voice.router.route()` decides text vs command with rules (verbs, known apps, settings words) and an optional tiny classifier callback; `quick_action()` maps ~40 phrasings straight to commands (`wpctl`, `obuntu-theme-set`, `hyprctl`…); `ask_or_agent()` sends the rest to an answer or to Pilot. `voice/models.py` / `obuntu-voice-models` picks and downloads three roles (dictation: Ribbon/Parakeet via sherpa-onnx or faster-whisper; cleanup: OpenWhispr Text Edit GGUF; assistant: Qwen GGUF) to fit this PC's RAM/VRAM, with sha256 checks. |
 | **OpenWhispr** | `obuntu-install-item openwhispr`, `obuntu-dictate backend openwhispr` | Optional alternative dictation app (MIT). Its model cache is reused by the voice model finder. |
 | **"Everything the OS can do"** | `share/obuntu/menu/obuntu-menu.json` (32 menus, 357 items), `share/obuntu/hypr/bindings.conf` (≈180 described binds), 98 `obuntu-*` CLIs | Read statically by `tools/datasets/obuntu_schema.py` into **≈760 actions** with ids, argv/keys, slots and a safety class (≈80 % safe, ≈20 % confirm). |
-| **AI routing** | `ai_orchestrator.choose(job)`, `ai_providers` | Picks provider + model per job (`fast`, `chat`, `smart`, `deep`, `coding`, `summarize`…) under the local-only / hybrid policy. |
+| **AI routing** | `ai.orchestrator.choose(job)`, `ai.providers` | Picks provider + model per job (`fast`, `chat`, `smart`, `deep`, `coding`, `summarize`…) under the local-only / hybrid policy. |
 
 The plan below adds **models**, not new control paths: every new model plugs in as a "local" provider
 behind the existing safety gate, approval card, audit log and policy checks.
@@ -42,7 +42,7 @@ request (typed in Super+A, spoken, or a Pilot goal)
   describe ─► AT-SPI text → summarise; vision only for pictures
   ground ───► AT-SPI match first → grounding VLM fallback (one point)
   pilot ────► computer-use policy loop (AT-SPI first, screenshot on demand)
-  escalate ─► ai_orchestrator.choose(job) → bigger local or cloud model / AI thread (policy permitting)
+  escalate ─► ai.orchestrator.choose(job) → bigger local or cloud model / AI thread (policy permitting)
   stop ─────► abort
 ```
 
@@ -104,12 +104,12 @@ Same encoder as the intent model (one MiniLM forward pass, several heads): `rout
 `perception` (none/atspi/vision), `needs_screen`, `job` (for escalation) and the intent head.
 **ONNX int8 ≈ 25 MB, < 20 ms on CPU, no GPU, always loaded** (the voice daemon and the Super+A overlay
 both call it). It plugs in:
-- **voice**: `voice_router.route()` already accepts a `classify` callback. S1 replaces the rule score
+- **voice**: `voice.router.route()` already accepts a `classify` callback. S1 replaces the rule score
   when its confidence is high; rules stay as the fallback when the model file is missing.
 - **Pilot**: before `pilot_loop.run_native_task()` starts a loop, S1 decides whether the goal is a
   single known action (run it, no loop), a single grounding, or a real multi-step task; and whether
   the first observation needs a screenshot (`needs_screen` + `perception`).
-- **escalation**: route `escalate` passes `job` to `ai_orchestrator.choose(job)`.
+- **escalation**: route `escalate` passes `job` to `ai.orchestrator.choose(job)`.
 
 ---
 
@@ -220,7 +220,7 @@ parsers, element-ID checks and 0..1000 → pixel mapping are exactly what ships.
 (harness check, must be 100 %), `heuristic` (floor), `replay:FILE`, `loopback:URL` (trained models;
 refuses anything but 127.0.0.1/localhost/::1). No cloud call is possible.
 
-Measured 2026-12-15 on the Obuntu eval set: today's rules (`voice_router`) score intent argv exact
+Measured 2026-12-15 on the Obuntu eval set: today's rules (`voice.router`) score intent argv exact
 **1.7 %** (they cover 24 % of the phrasings) and router **46.9 %**; the trained S1 int8 model scores
 intent **97.7 %** and router **96.9 %** (`docs/models/obuntu-s1.md`). OCR grounding heuristic: 3.8 %
 (on the lost 26-record sample). Pilot element steps and the 2 safety items: 100 % with the heuristic.
@@ -248,7 +248,7 @@ intent **97.7 %** and router **96.9 %** (`docs/models/obuntu-s1.md`). OCR ground
 ## 8. Packaging and integration
 
 - Optional apt packages, **metadata only**; weights download on demand with pinned URL + size + sha256
-  (the `voice_models.py` pattern): `obuntu-model-router` (S1 + intent, ≈ 25 MB, could even be
+  (the `voice/models.py` pattern): `obuntu-model-router` (S1 + intent, ≈ 25 MB, could even be
   pre-installed), `obuntu-model-voice` (ASR + adapters tooling), `obuntu-model-vision` (grounder GGUF +
   mmproj), `obuntu-model-pilot` (policy GGUF). Each with an ATTRIBUTION file for CC-BY sources.
 - **Runtimes, Rust first**: router/intent via the `ort` crate (ONNX Runtime) + the `tokenizers` crate in
@@ -258,9 +258,9 @@ intent **97.7 %** and router **96.9 %** (`docs/models/obuntu-s1.md`). OCR ground
 - **Pilot**: a `local-obuntu` entry in `models.py` + `providers.for_route("obuntu:…")` mapping to
   `TextOnlyPlanner` (policy GGUF) or `LocalVisionPilot` (grounder), so the safety gate, approval card,
   audit log and policy checks are unchanged.
-- **Voice**: S1 is the `classify` callback of `voice_router.route()` and the intent model sits in front
-  of `quick_action()`; a new `"router"` role in `voice_models.py` keeps download/checksum logic in one place.
-- **AI orchestrator**: route `escalate` → `ai_orchestrator.choose(job)`.
+- **Voice**: S1 is the `classify` callback of `voice.router.route()` and the intent model sits in front
+  of `quick_action()`; a new `"router"` role in `voice/models.py` keeps download/checksum logic in one place.
+- **AI orchestrator**: route `escalate` → `ai.orchestrator.choose(job)`.
 
 ---
 
@@ -270,7 +270,7 @@ intent **97.7 %** and router **96.9 %** (`docs/models/obuntu-s1.md`). OCR ground
 |---|---|---|---|
 | 1 ✓ | Plan, generators, eval harness, tests | this laptop, CPU | — |
 | 2 ✓ | S1 router + intent: trained in 105 s on the RTX 2000; int8 ONNX 23 MB, p50 2.3 ms CPU; route 98.4 %, act precision 98.8 % at gate 0.5 (`docs/models/obuntu-s1.md`). ASR-adapter and VLM training scripts prepared (`tools/training/`), not run: they need opt-in voice recordings / disposable-VM captures | laptop RTX 2000 | — |
-| 3 | Rust `obuntu-s1` runtime; wire into voice_router + Pilot; Experimental feature | laptop | — |
+| 3 | Rust `obuntu-s1` runtime; wire into voice.router + Pilot; Experimental feature | laptop | — |
 | 4 | Disposable-VM UI capture (≈ 30 k records); TTS audio; public-set downloads after approval | CI / VM | small |
 | 5 | Text policy QLoRA (Qwen3-1.7B); ASR command LoRA; voice enrolment UI + per-user adapter | laptop | — |
 | 6 | VLM grounding LoRA: pilot run on laptop (QLoRA), full run rented | laptop + 1× A100/H100 | ≈ $25–60 |

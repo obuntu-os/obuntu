@@ -18,8 +18,8 @@ Eval item (one JSON object per line, "obuntu-eval/1"):
              grounding:  {"bbox": [x1,y1,x2,y2]}}
 
 How each kind is scored (dry run):
-  intent      voice_router.quick_action() today (the rule baseline); later the local intent model
-  router      voice_router.route() mapped onto the router labels (baseline); later the System-1 router
+  intent      voice.router.quick_action() today (the rule baseline); later the local intent model
+  router      voice.router.route() mapped onto the router labels (baseline); later the System-1 router
   pilot_step  computer.providers.TextOnlyPlanner with an injected `complete` (the responder), through
               Pilot's real prompt builder (perception.format_for_model), JSON parser and element-ID checks
   grounding   computer.providers.LocalVisionPilot with an injected transport + probe (no HTTP), through
@@ -316,7 +316,7 @@ ROUTER_FROM_VOICE = {"text": "type", "stop": "stop", "ignore": "type", "wake": "
 def score_router_baseline(item: dict[str, Any]) -> dict[str, Any]:
     if str(LIB) not in sys.path:
         sys.path.insert(0, str(LIB))
-    import voice_router  # noqa: E402
+    from voice import router as voice_router  # noqa: E402
     r = voice_router.route(item["input"]["text"], {})
     if r["kind"] == "command":
         t = (r.get("action") or {}).get("type")
@@ -329,7 +329,7 @@ def score_router_baseline(item: dict[str, Any]) -> dict[str, Any]:
 def score_intent_baseline(item: dict[str, Any]) -> dict[str, Any]:
     if str(LIB) not in sys.path:
         sys.path.insert(0, str(LIB))
-    import voice_router  # noqa: E402
+    from voice import router as voice_router  # noqa: E402
     qa = voice_router.quick_action(item["input"]["text"])
     got = (qa or {}).get("argv")
     return {"ok": got == item["expect"]["argv"], "got": got, "covered": qa is not None}
@@ -433,7 +433,7 @@ def score(eval_path: pathlib.Path, responder: str, kinds: tuple[str, ...] = KIND
     for s in per.values():
         s["accuracy"] = round(s["ok"] / s["n"], 4) if s["n"] else None
     baseline = ({"intent": "Obuntu S1 int8 (intent head + slots)", "router": "Obuntu S1 int8 (route head)"} if s1 else
-                {"intent": "voice_router.quick_action", "router": "voice_router.route"})
+                {"intent": "voice.router.quick_action", "router": "voice.router.route"})
     return {"responder": responder, "systems": {k: ("Pilot TextOnlyPlanner" if k == "pilot_step" else
                                                     "Pilot LocalVisionPilot" if k == "grounding" else baseline[k])
                                                 for k in per if k in KINDS},

@@ -126,7 +126,7 @@ cmd_db() {
 
 # A form: tick the databases, pick start / stop / remove
 db_menu() {
-  source /usr/local/lib/obuntu/common.sh
+  source /usr/local/lib/obuntu/sh/common.sh
   local eng spec res rc=0 action picked
   eng="$(db_engine)"
   if [[ -z "$eng" ]]; then
@@ -218,7 +218,7 @@ cmd_forward() {
 }
 
 cmd_menu() {
-  source /usr/local/lib/obuntu/common.sh
+  source /usr/local/lib/obuntu/sh/common.sh
   if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
     local cur="auto" info spec res rc agent db
     [[ -f "$AGENT_FILE" ]] && cur="$(cat "$AGENT_FILE")"

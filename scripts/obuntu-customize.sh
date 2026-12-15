@@ -291,7 +291,7 @@ apt-get install -y --no-install-recommends "${PKGS[@]}"
 
 # Ensure at least one native Wayland browser is available if DESKTOP=1 and none installed yet (pinned GPG fingerprint)
 if [[ "$OPT_DESKTOP" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1 && ! command -v firefox >/dev/null 2>&1 && ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
-  if /usr/local/lib/obuntu/verify-gpg-key.sh \
+  if /usr/local/lib/obuntu/sh/verify-gpg-key.sh \
        "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" \
        "/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
        "DBF1A116C220B8C7164F98230686B78420038257" 2>/dev/null; then
@@ -311,7 +311,7 @@ find /usr/local/bin /usr/local/lib/obuntu -name '__pycache__' -exec rm -rf {} + 
 fc-cache -f /usr/local/share/fonts 2>/dev/null || true
 update-mime-database /usr/share/mime 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
-[[ "$OPT_DESKTOP" -eq 1 && -x /usr/local/lib/obuntu/apply-branding.sh ]] && /usr/local/lib/obuntu/apply-branding.sh || true
+[[ "$OPT_DESKTOP" -eq 1 && -x /usr/local/lib/obuntu/sh/apply-branding.sh ]] && /usr/local/lib/obuntu/sh/apply-branding.sh || true
 
 # Clean up unselected config hooks if user opted out
 if [[ "$OPT_ROLLBACK" -eq 0 ]]; then
@@ -332,7 +332,7 @@ fi
 
 # Configure greetd only when replacing GDM3 (keeping official GDM3 if user kept GNOME)
 if [[ "$OPT_DESKTOP" -eq 1 && "$OPT_STRIP_GNOME" -eq 1 ]]; then
-  /usr/local/lib/obuntu/setup-greeter.sh || true
+  /usr/local/lib/obuntu/sh/setup-greeter.sh || true
 fi
 
 # Enable selected services
@@ -390,7 +390,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   [[ "$OPT_STRIP_TELEMETRY" -eq 1 ]] && disable_units apport whoopsie motd-news.timer
   [[ "$OPT_DESKTOP" -eq 1 && "$OPT_STRIP_GNOME" -eq 1 ]] && enable_units greetd
   if [[ "$OPT_DESKTOP" -eq 1 ]]; then
-    if [[ -x /usr/local/lib/obuntu/network-handover.sh ]]; then /usr/local/lib/obuntu/network-handover.sh --apply || true
+    if [[ -x /usr/local/lib/obuntu/sh/network-handover.sh ]]; then /usr/local/lib/obuntu/sh/network-handover.sh --apply || true
     else enable_units NetworkManager; fi
   fi
   [[ "$OPT_CEPLUS" -eq 1 ]] && enable_units ufw apparmor auditd fail2ban obuntu-instant-update.timer obuntu-diagnostics.timer

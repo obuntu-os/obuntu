@@ -9,7 +9,7 @@
 #   zstd      - Tightest RAM compression (best for 8-16 GB laptops)
 #   off       - Pure uncompressed RAM only (zero swap compression)
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 MODE_FILE="/etc/obuntu/perf-mode"
 ZRAM_CONF="/etc/systemd/zram-generator.conf"

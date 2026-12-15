@@ -29,11 +29,11 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 for _lib in (HERE.parent / "overlay/usr/local/lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
-    if (_lib / "obuntu_policy.py").is_file():
+    if (_lib / "enterprise/policy.py").is_file():
         sys.path.insert(0, str(_lib))
         break
 
-import obuntu_policy as op  # noqa: E402
+from enterprise import policy as op  # noqa: E402
 
 try:
     from cryptography.hazmat.primitives import serialization

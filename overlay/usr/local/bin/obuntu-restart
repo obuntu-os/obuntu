@@ -10,7 +10,7 @@
 #   obuntu-restart nightlight   restart the night light with the same settings
 # Each one tells you how it went with a notification.
 set -uo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 set +e
 
 ok()   { obuntu_notify "$1" "${2:-}"; echo "$1${2:+: $2}"; }

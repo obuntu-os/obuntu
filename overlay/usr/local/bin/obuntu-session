@@ -55,7 +55,7 @@ obuntu-theme-set --apply-corners >/dev/null 2>&1 || { mkdir -p "${XDG_CONFIG_HOM
 
 # Smart GPU topology + VM fallbacks (shared with the obuntu-greeter login screen)
 # shellcheck source=/dev/null
-source /usr/local/lib/obuntu/session-env.sh
+source /usr/local/lib/obuntu/sh/session-env.sh
 
 # Start headless secret service (org.freedesktop.secrets) unlocked via greetd PAM — zero GNOME desktop bloat
 if command -v gnome-keyring-daemon >/dev/null 2>&1; then
@@ -64,7 +64,7 @@ if command -v gnome-keyring-daemon >/dev/null 2>&1; then
 fi
 
 # Sync user defaults safely on first login / upgrade
-/usr/local/lib/obuntu/init-user.sh || true
+/usr/local/lib/obuntu/sh/init-user.sh || true
 
 # Note: dbus-update-activation-environment runs inside Hyprland exec-once AFTER WAYLAND_DISPLAY is live!
 # Per-user tools (AI CLIs, pipx, cargo, npm --prefix ~/.local) must be visible to

@@ -12,7 +12,7 @@
 # Both are official Ubuntu kernels (signed for Secure Boot). NVIDIA kernel modules are
 # switched along with the kernel. A restart is needed.
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 SOURCES=/etc/apt/sources.list.d/obuntu-upstream.sources
 VER="$(. /etc/os-release; echo "${VERSION_ID:-26.04}")"

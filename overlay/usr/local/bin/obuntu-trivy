@@ -71,7 +71,7 @@ def sudo_prefix() -> list[str]:
     if os.geteuid() == 0:
         return []
     # No terminal (run from the menu / panel): ask for the password graphically.
-    askpass = "/usr/local/lib/obuntu/askpass"
+    askpass = "/usr/local/lib/obuntu/sh/askpass"
     if not sys.stdin.isatty() and os.environ.get("WAYLAND_DISPLAY") and os.access(askpass, os.X_OK) and shutil.which("zenity"):
         os.environ["SUDO_ASKPASS"] = askpass
         return ["sudo", "-A"]
@@ -318,7 +318,7 @@ def cmd_install():
     print("=== Installing Aqua Security Trivy from Official Pinned GPG-Signed APT Repo ===")
     script = (
         "set -euo pipefail\n"
-        "/usr/local/lib/obuntu/verify-gpg-key.sh "
+        "/usr/local/lib/obuntu/sh/verify-gpg-key.sh "
         "'https://aquasecurity.github.io/trivy-repo/deb/public.key' "
         "'/usr/share/keyrings/trivy.gpg' "
         "'825AD9036F7C850E6A6FED4935B8ACA44FD9CA9F' --dearmor\n"

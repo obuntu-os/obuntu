@@ -28,7 +28,7 @@ for _i, _lib in enumerate((pathlib.Path(__file__).resolve().parent.parent / "lib
     if _lib.is_dir() and str(_lib) not in sys.path:
         sys.path.insert(_i, str(_lib))
 
-import ai_accounts as aa  # noqa: E402
+from ai import accounts as aa  # noqa: E402
 
 
 def _refresh_usage() -> None:

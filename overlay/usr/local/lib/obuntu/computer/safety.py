@@ -13,11 +13,9 @@ import fcntl
 import json
 import math
 import os
-import pathlib
 import re
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from typing import Any
@@ -35,14 +33,7 @@ from . import (
 )
 from .hypr_ipc import cursor_pos
 
-for _lib in (
-    pathlib.Path("/usr/local/lib/obuntu"),
-    pathlib.Path(__file__).resolve().parent.parent,
-):
-    if _lib.is_dir() and str(_lib) not in sys.path:
-        sys.path.insert(0, str(_lib))
-
-import ai_providers as ap  # noqa: E402
+from ai import providers as ap
 
 SENSITIVE_WINDOW_PATTERNS = (
     r"keepass",

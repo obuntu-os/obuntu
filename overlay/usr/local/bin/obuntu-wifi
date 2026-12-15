@@ -10,7 +10,7 @@
 # Power saving is a NetworkManager setting (drop-in in /etc/NetworkManager/conf.d); it applies
 # when Wi-Fi reconnects, so this reconnects the current Wi-Fi network for you.
 set -uo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 set +e
 
 SELF="/usr/local/bin/obuntu-wifi"

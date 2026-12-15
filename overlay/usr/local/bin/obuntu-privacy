@@ -6,9 +6,9 @@
 # Turning ANY telemetry ON requires passing a big explicit warning gate.
 set -euo pipefail
 
-if [[ -f /usr/local/lib/obuntu/common.sh ]]; then
+if [[ -f /usr/local/lib/obuntu/sh/common.sh ]]; then
   # shellcheck source=/dev/null
-  source /usr/local/lib/obuntu/common.sh
+  source /usr/local/lib/obuntu/sh/common.sh
 fi
 
 RED=$'\033[1;31m'

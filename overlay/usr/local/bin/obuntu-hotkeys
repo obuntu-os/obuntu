@@ -5,9 +5,9 @@
 #   obuntu-hotkeys                 open / close the panel (fuzzel list if the shell is down)
 #   obuntu-hotkeys --plain         print the list as text
 #   obuntu-hotkeys list --json | conflicts | set | disable | reset | add | actions ...
-#                                  backend used by the panel (see hotkeys.py --help)
+#                                  backend used by the panel (see desktop/hotkeys.py --help)
 set -euo pipefail
-LIB="${OBUNTU_LIB:-/usr/local/lib/obuntu}/hotkeys.py"
+LIB="${OBUNTU_LIB:-/usr/local/lib/obuntu}/desktop/hotkeys.py"
 SHELL_QML=/usr/share/obuntu/quickshell/shell.qml
 
 case "${1:-}" in
