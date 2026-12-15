@@ -87,7 +87,7 @@
         {"id": "ai_connect",  "icon": "󰐕", "label": "Connect Subscription or API Key", "action": "obuntu-task 'Connect an AI provider' 'obuntu-ai connect'"},
         {"id": "ai_route",    "icon": "󰑓", "label": "Task Model Routing (Best per Job)", "action": "obuntu-ai route"},
         {"id": "ai_setloc",   "icon": "⚡", "label": "Optimize Local AI + Computer Pilot", "action": "obuntu-task 'Optimising local AI' 'obuntu-ai setup-local'"},
-        {"id": "ai_loccl",    "icon": "󰆍", "label": "Run Claude Code on Local Ollama", "action": "footclient --app-id=obuntu-float -e bash -lc 'obuntu-ai agents local claude; echo; read -rp \"Press Enter...\"'"},
+        {"id": "ai_loccl",    "icon": "󰆍", "label": "Local AI Coding Agent (Ollama)",  "action": "obuntu-ai-workspace local"},
         {"id": "ai_cua_doc",  "icon": "󰆾", "label": "Computer Control Self-Check",     "action": "obuntu-task --show 'Computer control self-check' 'obuntu-computer doctor'"},
         {"id": "ai_cua_mod",  "icon": "󰚩", "label": "Open-Source Computer-Use Models", "action": "obuntu-task 'Computer-use models' 'obuntu-computer models --pick'"},
         {"id": "ai_cua_bnc",  "icon": "󰓅", "label": "Benchmark Computer Pilot Models", "action": "obuntu-task 'Benchmarking computer-control models' 'obuntu-computer bench --apply'"},
@@ -97,7 +97,7 @@
         {"id": "ai_disc",     "icon": "󰍉", "label": "Discover Latest Local Models",    "action": "obuntu-task --show 'Latest local AI models' 'obuntu-ai discover'"},
         {"id": "ai_bench",    "icon": "󰓅", "label": "Benchmark Local Models",          "action": "obuntu-task 'Benchmarking local models' 'obuntu-ai benchmark'"},
         {"id": "ai_triage",   "icon": "󰒃", "label": "AI System & Alert Triage",        "action": "obuntu-ai triage"},
-        {"id": "ai_sandbox",  "icon": "󰌾", "label": "Air-Gapped AI Sandbox Shell",     "action": "footclient --app-id=obuntu-float -e bash -lc 'mkdir -p ~/Projects && cd ~/Projects && echo \"=== Obuntu Offline AI Sandbox (home hidden except this project, no network) ===\"; obuntu-ai-sandbox --offline bash'"},
+        {"id": "ai_sandbox",  "icon": "󰌾", "label": "AI Sandbox (Isolated Folder)",    "action": "obuntu-ai-workspace sandbox"},
         {"id": "ai_mcp",      "icon": "󰒓", "label": "MCP Server Config & Self-Test",   "action": "obuntu-task --show 'AI tool connections (MCP)' 'obuntu-mcp --print-config --computer; echo; obuntu-mcp --self-test --computer'"},
         {"id": "ai_dict_set", "icon": "󰍬", "label": "OpenWhisper Dictation Setup",     "action": "obuntu-dictate setup"}
       ]
