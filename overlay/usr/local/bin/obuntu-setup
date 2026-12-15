@@ -31,6 +31,10 @@ case "$mod" in
     exec "$0" network-advanced
     ;;
   network-advanced)
+    # The Wi-Fi panel's "Network settings" button lands here: open the full
+    # Network Settings app (reopening the panel looked like the button did nothing)
+    command -v obuntu-network >/dev/null 2>&1 && exec obuntu-network
+    gui && command -v nm-connection-editor >/dev/null 2>&1 && exec nm-connection-editor
     gui && obuntu_panel network && exit 0
     obuntu_term_run "Network & Wi-Fi Setup" bash -lc "nmcli radio wifi on 2>/dev/null; nmcli device wifi rescan 2>/dev/null && sleep 2; nmtui || nmcli device wifi list; read -rp 'Press Enter...'"
     ;;
