@@ -1186,6 +1186,13 @@
       "description": "The dock's browser pin and Super+Shift+B follow whatever browser you set as default, even if you change it outside Obuntu.",
       "area": "Desktop",
       "status": "experimental"
+    },
+    {
+      "id": "ladybird-choice",
+      "name": "Ladybird as a browser choice",
+      "description": "Ladybird can be picked as the browser at install or later in Apps & Browser (from the Ladybird project's own signed repo); the pick becomes the system and Obuntu default.",
+      "area": "Apps",
+      "status": "experimental"
     }
   ]
 }

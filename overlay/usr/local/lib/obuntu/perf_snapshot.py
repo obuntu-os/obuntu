@@ -97,6 +97,13 @@ BOUNDARY = {"systemd", "init", "Hyprland", "greetd", "obuntu-session", "uwsm", "
             "sshd", "sh", "bash", "zsh", "fish", "dash", "setsid", "tmux: server",
             "kthreadd", "dbus-daemon", "sudo", "pkexec", "env"}
 
+# Wrappers that only start (or sandbox) another program: never shown as an app of
+# their own. They are boundaries too, so the program they run is the app.
+WRAPPERS = {"nsenter", "unshare", "env", "bwrap", "firejail", "timeout", "nice", "ionice",
+            "setsid", "stdbuf", "chrt", "taskset", "flatpak-spawn", "systemd-run", "runuser",
+            "su", "sudo", "pkexec", "xdg-dbus-proxy", "catatonit", "tini", "dumb-init"}
+BOUNDARY |= WRAPPERS
+
 # Friendlier names for apps whose process name says little
 ALIASES = {
     "brave": "Brave", "brave-browser": "Brave", "chrome": "Chrome", "chromium": "Chromium",
@@ -160,6 +167,22 @@ def web_app_name(argv):
     return f"{label} (web app)"
 
 
+def cmd_name(p):
+    """The command's own name: argv[0] (or the executable), not the thread name in
+    `comm`, which apps rename (hyprpaper's main thread is called "Main")."""
+    if p["argv"]:
+        base = os.path.basename(p["argv"][0].split()[0]) if p["argv"][0].strip() else ""
+        if base:
+            return base
+    if p["exe"]:
+        return os.path.basename(p["exe"]).removesuffix(" (deleted)")
+    return p["comm"]
+
+
+def is_wrapper(p):
+    return p["comm"] in WRAPPERS or cmd_name(p) in WRAPPERS
+
+
 def app_name(p):
     wa = web_app_name(p["argv"])
     if wa:
@@ -179,12 +202,13 @@ def app_name(p):
         if needle in exe:
             return name
     base = os.path.basename(exe) if exe else ""
-    if p["comm"] in ALIASES:
-        return ALIASES[p["comm"]]
-    if base in ALIASES:
-        return ALIASES[base]
-    dn = desktop_names().get(base) or desktop_names().get(p["comm"])
-    return dn or p["comm"]
+    cmd = cmd_name(p)
+    for n in (cmd, base, p["comm"]):
+        if n in ALIASES:
+            return ALIASES[n]
+    names = desktop_names()
+    dn = names.get(cmd) or names.get(base) or names.get(p["comm"])
+    return dn or cmd or p["comm"]
 
 
 def app_root(pid, table):
@@ -230,7 +254,8 @@ def proc_label(p, is_root):
           "chrome_crashpad": "Crash reporter", "crashpad_handle": "Crash reporter"}
     if comm in fx:
         return fx[comm]
-    return "Main" if is_root else comm
+    cmd = cmd_name(p)
+    return f"{cmd} (main)" if is_root else cmd
 
 
 def gpu():
@@ -304,6 +329,10 @@ def main():
     for pid, ticks in p1.items():
         p = table.get(pid)
         if not p or p["ppid"] == 2 or pid == 2:      # kernel threads
+            continue
+        # Only the user's own apps (other users' and root's processes can't be
+        # ended from here), and no launch/sandbox wrappers (nsenter, unshare...)
+        if p["uid"] != me or is_wrapper(p):
             continue
         root = app_root(pid, table)
         name = app_name(table.get(root, p))

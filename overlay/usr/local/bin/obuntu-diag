@@ -250,6 +250,28 @@ def collect():
         {"id": "SY-02", "area": "Install",   "name": "No Failed Optional Install Steps",                   "pass": not install_warnings, "detail": "None recorded" if not install_warnings else f"{len(install_warnings)} step(s) failed during install: " + "; ".join(install_warnings[:5]) + (" ..." if len(install_warnings) > 5 else "") + f" (see {INSTALL_WARNINGS})"},
     ]
 
+    # A failing check is shown under a title that names the problem, not the goal
+    # ("Secure Boot is off", not "UEFI Secure Boot Enabled"): `fail_name`
+    fail_names = {
+        "OS-01": "Not a genuine Ubuntu 26.04 LTS system",
+        "OS-02": "GNOME or XFCE desktop packages are still installed",
+        "CE-01": "Security updates don't come straight from Ubuntu",
+        "CE-02": "Automatic security updates are off",
+        "CE-03": "Security updates are waiting to be installed",
+        "CE-04": "The firewall is off",
+        "CE-05": "AppArmor is not active",
+        "CE-06": "Secure Boot is off",
+        "CE-07": "The disk is not encrypted",
+        "CE-08": "Sudo works without a password",
+        "QL-01": "Qualys Cloud Agent is not active",
+        "PR-01": "Some telemetry is not blocked",
+        "DE-01": "Hyprland or Quickshell is missing",
+        "SY-01": "Some system services have failed",
+        "SY-02": "Some optional install steps failed",
+    }
+    for c in checks:
+        c["fail_name"] = fail_names.get(c["id"], c["name"])
+
     passed = sum(1 for c in checks if c["pass"])
     score = int(round((passed / len(checks)) * 100))
     ce_status = "PASS" if (official_ubuntu and ua_enabled and sec_upd == 0 and ufw_enabled) else ("WARN" if official_ubuntu else "FAIL")
@@ -381,7 +403,7 @@ def run_ai_triage(report: dict) -> str:
             "SY-02": f"Review {INSTALL_WARNINGS} and re-run the listed optional steps (e.g. sudo obuntu-repair).",
         }
         for i, c in enumerate(failing, 1):
-            lines.append(f"  {i}. [{c['id']}] {c['name']} ({c['detail']})")
+            lines.append(f"  {i}. [{c['id']}] {c.get('fail_name') or c['name']} ({c['detail']})")
             lines.append(f"     Fix: {fixes.get(c['id'], 'Inspect system logs.')}")
     if report["reboot_required"]:
         lines.append("  ! Reboot pending to activate updated kernel/libraries (required for CE+ patch compliance).")

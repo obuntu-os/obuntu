@@ -21,11 +21,36 @@ if [[ "${REV_COUNT}" -le 1 && -n "${GITHUB_RUN_NUMBER:-}" ]]; then
 fi
 PKG_VERSION="${OBUNTU_PKG_VERSION:-26.04.1+r${REV_COUNT}~26.04}"
 
+# Package exactly what git tracks, so a build from a working tree never ships
+# untracked files (another tool's scratch, an uncommitted new script). Uncommitted
+# edits to tracked files are warned about locally and refused in CI. Outside a git
+# checkout (a source tarball) every overlay file is packaged.
+TRACKED_LIST=""
+if git -C "${ROOT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  TRACKED_LIST="$(mktemp)"
+  trap 'rm -f "${TRACKED_LIST}"' EXIT
+  git -C "${ROOT_DIR}" ls-files -z -- overlay > "${TRACKED_LIST}"
+  dirty="$(git -C "${ROOT_DIR}" status --porcelain --untracked-files=all -- overlay .release-please-manifest.json)"
+  if [[ -n "${dirty}" ]]; then
+    if [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
+      echo "ERROR: the working tree has uncommitted overlay changes; CI builds only from a clean checkout:" >&2
+      printf '%s\n' "${dirty}" | head -20 >&2
+      exit 1
+    fi
+    echo "WARNING: uncommitted overlay changes. Untracked files are left out; modified tracked files are packaged as they are now:" >&2
+    printf '%s\n' "${dirty}" | head -20 | sed 's/^/  /' >&2
+  fi
+fi
+
+# /etc/obuntu/release carries the release version from .release-please-manifest.json
+# (release-please also bumps the file; stamping it here means it can't drift)
+RELEASE_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["."])' "${ROOT_DIR}/.release-please-manifest.json" 2>/dev/null || true)"
+
 mkdir -p "${OUT_DIR}"
 # Remove any stale obuntu-*.deb before rebuilding
 rm -f "${OUT_DIR}"/obuntu-*.deb
 
-python3 - "${OVERLAY_DIR}" "${OUT_DIR}" "${PKG_VERSION}" <<'PY'
+python3 - "${OVERLAY_DIR}" "${OUT_DIR}" "${PKG_VERSION}" "${TRACKED_LIST}" "${RELEASE_VERSION}" <<'PY'
 import os
 import shutil
 import stat
@@ -40,6 +65,12 @@ os.umask(0o022)
 overlay_dir = Path(sys.argv[1]).resolve()
 out_dir = Path(sys.argv[2]).resolve()
 version = sys.argv[3]
+tracked = None          # None: not a git checkout, package everything
+if len(sys.argv) > 4 and sys.argv[4]:
+    raw = Path(sys.argv[4]).read_bytes().split(b"\0")
+    tracked = {r.decode().removeprefix("overlay/") for r in raw if r}
+release_version = sys.argv[5] if len(sys.argv) > 5 else ""
+skipped_untracked = 0
 
 # Files owned by official Ubuntu base packages (handled safely in obuntu-security.postinst instead)
 POSTINST_MANAGED = {
@@ -395,6 +426,9 @@ for root, dirs, files in os.walk(overlay_dir):
             continue
         p = Path(root) / fname
         rel = p.relative_to(overlay_dir).as_posix()
+        if tracked is not None and rel not in tracked:
+            skipped_untracked += 1
+            continue
         pkg = classify(rel)
         if pkg is None:
             skipped_postinst += 1
@@ -409,6 +443,9 @@ for root, dirs, _ in os.walk(overlay_dir):
         if p.is_symlink():
             dirs.remove(dname)
             rel = p.relative_to(overlay_dir).as_posix()
+            if tracked is not None and rel not in tracked:
+                skipped_untracked += 1
+                continue
             pkg = classify(rel)
             if pkg is not None:
                 buckets[pkg].append(p)
@@ -435,6 +472,11 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
             else:
                 shutil.copy2(src, dst)
                 rel_s = rel.as_posix()
+                if rel_s == "etc/obuntu/release" and release_version:
+                    import re
+                    txt = dst.read_text(encoding="utf-8")
+                    txt = re.sub(r'^OBUNTU_VERSION="[^"]*"', f'OBUNTU_VERSION="{release_version}"', txt, count=1, flags=re.M)
+                    dst.write_text(txt, encoding="utf-8")
                 # Normalize permissions cleanly
                 if (
                     rel_s.startswith("usr/local/bin/obuntu")
@@ -496,5 +538,7 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
         )
         print(f"  [deb] {out_deb.name:48s} ({len(buckets[pkg_name]):3d} files, {out_deb.stat().st_size // 1024:4d} KiB)")
 
+if skipped_untracked:
+    print(f"[obuntu-debs] Left out {skipped_untracked} untracked overlay file(s).", file=sys.stderr)
 print(f"[obuntu-debs] Built 5 signed-ready packages from {total_files} overlay files ({skipped_postinst} managed via postinst).")
 PY

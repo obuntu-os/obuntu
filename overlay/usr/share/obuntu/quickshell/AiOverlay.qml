@@ -672,4 +672,7 @@ PanelWindow {
             }
         }
     }
+
+    // Notes clicks so a panel opened with the mouse keeps its focus ring hidden
+    PointerSpy {}
 }

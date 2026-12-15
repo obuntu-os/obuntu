@@ -48,7 +48,7 @@ secret123
 1
 1
 2
-2
+3
 1,3
 1
 ERASE
@@ -154,13 +154,14 @@ secret123
 1
 2
 1
-1
+2
 
 1
 ERASE
 EOF
 OBUNTU_INSTALLER_FAKE_WIFI=wlan9 OBUNTU_INSTALLER_FAKE_WIRED=0 run_installer "${WORK}/answers"
 grep -q 'Wi-Fi: HomeNet' "${WORK}/out.txt" && pass "review shows the Wi-Fi network" || fail "Wi-Fi not in review"
+grep -q 'Bare, browser: Ladybird, add-ons: none' "${WORK}/out.txt" && pass "Ladybird can be the browser" || fail "Ladybird not offered/shown"
 grep -q 'install offline' "${WORK}/out.txt" && fail "still offers an offline install" || pass "no offline-install promise"
 python3 - "${WORK}/autoinstall.yaml" <<'PY' || fail "Wi-Fi check failed"
 import sys, yaml
@@ -169,6 +170,7 @@ wifi = cfg["network"]["wifis"]["wlan9"]
 assert wifi["access-points"] == {"HomeNet": {"password": "wifi-pass-1"}}, wifi
 assert wifi["dhcp4"] is True
 assert cfg["identity"]["username"] == "wifi"
+assert "BROWSER=ladybird" in cfg["late-commands"][0], cfg["late-commands"][0]
 print("  [PASS] Wi-Fi network written to the autoinstall")
 PY
 
@@ -265,5 +267,22 @@ grep -q 'everyday viewers' <<<"${out}" && grep -q 'add-on: office' <<<"${out}" \
   && pass "install-system plans Standard + add-ons" || fail "install-system plan: ${out}"
 [[ ! -e "${WORK}/incomplete" ]] && pass "dry-run changes nothing" || fail "dry-run wrote state"
 bash "${APPS}" system --set mega --browser zen --dry-run >/dev/null 2>&1 && fail "accepted an unknown set" || pass "rejects unknown sets"
+bash "${APPS}" system --set bare --browser netscape --dry-run >/dev/null 2>&1 && fail "accepted an unknown browser" || pass "rejects unknown browsers"
+# Ladybird: the Ladybird project's own APT repo with a pinned key, and the chosen browser
+# becomes the system-wide default (each user's default is set at login by user-steps)
+grep -q '4F3D5DFE64EBD9BB35D58FBDCF9EF7324C4B27AE' "${APPS}" && grep -q 'https://apt.ladybird.org/' "${APPS}" \
+  && pass "Ladybird comes from apt.ladybird.org with a pinned key" || fail "no pinned Ladybird repo"
+printf 'SET=bare\nBROWSER=ladybird\nADDONS=\nASKED=installer\n' > "${OBUNTU_SETUP_CHOICES}"
+out="$(OBUNTU_SYS_MIMEAPPS="${WORK}/mimeapps.list" bash "${APPS}" install-system --dry-run 2>&1)"
+grep -q "write ${WORK}/mimeapps.list" <<<"${out}" && grep -q '^x-scheme-handler/https=org.ladybird.Ladybird.desktop$' <<<"${out}" \
+  && grep -q '^text/html=org.ladybird.Ladybird.desktop$' <<<"${out}" \
+  && pass "chosen browser becomes the system default" || fail "system default browser: ${out}"
+[[ ! -e "${WORK}/mimeapps.list" ]] && pass "dry-run leaves mimeapps.list alone" || fail "dry-run wrote mimeapps.list"
+mkdir -p "${WORK}/data/applications" "${WORK}/state" "${WORK}/config"
+printf '[Desktop Entry]\nName=Ladybird\nExec=ladybird %%U\nCategories=Network;WebBrowser;\n' > "${WORK}/data/applications/org.ladybird.Ladybird.desktop"
+out="$(XDG_DATA_HOME="${WORK}/data" XDG_STATE_HOME="${WORK}/state" XDG_CONFIG_HOME="${WORK}/config" \
+  bash "${APPS}" user-steps --dry-run 2>&1 || true)"
+grep -q 'obuntu-default-apps set browser org.ladybird.Ladybird.desktop' <<<"${out}" \
+  && pass "the new user's default browser (xdg-settings, mimeapps, defaults.json) is Ladybird" || fail "user-steps: ${out}"
 
 echo "=== GUIDED INSTALLER TESTS PASSED ==="

@@ -44,7 +44,16 @@ load() {
 
 case "${1:-status}" in
   status)
+    installed=0 missing=""
+    for p in $PROFILES; do
+      if [ -f "$D/$p" ]; then installed=$((installed + 1)); else missing="$missing ${p#obuntu.}"; fi
+    done
+    if [ "$installed" -eq 0 ]; then
+      echo "Obuntu decoder confinement: profiles not installed (no $D/obuntu.* files; they come with the obuntu-security package)"
+      exit 0
+    fi
     echo "Obuntu decoder confinement: $(mode) mode (sudo obuntu-security confine enforce|complain)"
+    [ -z "$missing" ] || echo "  not installed:$missing"
     loaded=""
     [ "$(id -u)" -eq 0 ] && command -v aa-status >/dev/null 2>&1 && loaded="$(aa-status --json 2>/dev/null || true)"
     for p in $PROFILES; do

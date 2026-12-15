@@ -219,12 +219,30 @@ PanelWindow {
     WlrLayershell.keyboardFocus: kbActive ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
     function kbFocus() {
         if (!bar.visible) return;
-        bar.kbActive = true;
+        Theme.keyed();                   // reached from a key binding: show the ring
+        if (bar.kbActive) {
+            // Called again (or the compositor dropped the grab): ask for the keyboard
+            // afresh, since re-setting the same value is a no-op for the layer shell
+            bar.kbActive = false;
+            kbRegrab.restart();
+        } else {
+            bar.kbActive = true;
+        }
         kbIdle.restart();
         kbFocusTimer.restart();
     }
-    function kbRelease() { bar.kbActive = false; }
-    Timer { id: kbFocusTimer; interval: 40; onTriggered: logoMark.forceActiveFocus(Qt.TabFocusReason) }
+    function kbRelease() {
+        kbRegrab.stop();
+        kbFocusTimer.stop();
+        kbIdle.stop();
+        // Move focus off the item first: activeFocusOnTab (bound to kbActive) can't
+        // be turned off while an item still has active focus
+        const fi = barRow.Window.activeFocusItem;
+        if (fi && fi !== barRow) barRow.forceActiveFocus();
+        bar.kbActive = false;
+    }
+    Timer { id: kbRegrab; interval: 30; onTriggered: bar.kbActive = true }
+    Timer { id: kbFocusTimer; interval: 60; onTriggered: if (bar.kbActive) logoMark.forceActiveFocus(Qt.TabFocusReason) }
     Timer { id: kbIdle; interval: 20000; onTriggered: bar.kbRelease() }
     // Enter/Space run `act`, the menu key runs `alt` (the item's right-click); both
     // get the focused item (to place drop-downs) and hand the keyboard back.
@@ -871,4 +889,7 @@ PanelWindow {
             }
         }
     }
+
+    // Notes clicks so a panel opened with the mouse keeps its focus ring hidden
+    PointerSpy {}
 }

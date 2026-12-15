@@ -5,6 +5,9 @@ if [[ -f /usr/local/lib/obuntu/common.sh ]]; then
   source /usr/local/lib/obuntu/common.sh
 fi
 
+# The on-disk cache dir, before obuntu_cliphist_env points XDG_CACHE_HOME at RAM:
+# older Obuntu kept the history there (~/.cache/cliphist/db)
+DISK_CLIPHIST="${XDG_CACHE_HOME:-$HOME/.cache}/cliphist"
 # Same RAM-only history location as obuntu-clipboard-daemon
 command -v obuntu_cliphist_env >/dev/null 2>&1 && obuntu_cliphist_env
 
@@ -82,6 +85,8 @@ case "${1:-pick}" in
     cliphist wipe 2>/dev/null || true
     wl-copy --clear 2>/dev/null || true
     rm -rf "${XDG_RUNTIME_DIR:-/tmp}/obuntu-clipboard/cliphist"
+    # Also any history kept on disk (old installs, or the keep-history opt-in)
+    rm -rf -- "${DISK_CLIPHIST}"
     obuntu_notify "Clipboard Wiped" "All clipboard history cleared (CE+)"
     ;;
   *)

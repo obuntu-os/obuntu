@@ -86,11 +86,40 @@ Singleton {
     // background (needs 3:1 for a non-text indicator), then the text colour.
     // Panels opened with the mouse focus their first control but keep the ring hidden
     // until a key is pressed (like CSS :focus-visible), so mouse users see no outline.
+    // Panels just set `ringHidden = true` on open; it only sticks when the open came
+    // from a click (a PointerSpy saw a press in the last 3 s and no key since), so a
+    // panel opened from the keyboard (bar Enter, a key binding, IPC) shows the ring.
+    // Any key a control handles (isActivate, keyed) or any later focus move shows it.
     property bool ringHidden: false
+    property real lastKeyAt: 0
+    property real lastPointerAt: 0
+    property real ringHiddenAt: 0
+    function keyed() { t.lastKeyAt = Date.now(); if (t.ringHidden) t.ringHidden = false; }
+    function pointed() { t.lastPointerAt = Date.now(); }
+    function pointerOpen() {
+        const now = Date.now();
+        return t.lastPointerAt > 0 && now - t.lastPointerAt < 3000 && t.lastPointerAt >= t.lastKeyAt;
+    }
+    onRingHiddenChanged: {
+        if (!t.ringHidden) return;
+        if (!t.pointerOpen()) { t.ringHidden = false; return; }
+        t.ringHiddenAt = Date.now();
+    }
+    // A FocusRing's control got focus. The panel's own first auto-focus (right after
+    // it opens) and focus moved by a click keep the ring hidden; anything later is
+    // keyboard navigation (Tab, arrows) and shows it.
+    function focusMoved() {
+        if (!t.ringHidden) return;
+        const now = Date.now();
+        if (now - t.ringHiddenAt > 400 && now - t.lastPointerAt > 600) t.ringHidden = false;
+    }
     readonly property color focusRing: contrast(c.accent, c.bg) >= 3 ? c.accent : c.fg
     readonly property int focusWidth: 2
     // Enter / Return / Space with no modifiers: "activate this control"
+    // (Also notes the key press: every control's key handler calls this first, so
+    // any key a control handles shows the focus ring.)
     function isActivate(ev) {
+        t.keyed();
         return (ev.key === Qt.Key_Return || ev.key === Qt.Key_Enter || ev.key === Qt.Key_Space)
             && !ev.isAutoRepeat && !(ev.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier));
     }

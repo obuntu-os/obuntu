@@ -137,7 +137,7 @@ if app_set:
     if app_set not in ("bare", "standard"):
         sys.exit("obuntu-installer: bad app set " + app_set)
     browser = env("OBI_BROWSER", "zen").strip() or "zen"
-    if browser not in ("zen", "firefox", "chromium", "brave", "chrome", "none"):
+    if browser not in ("zen", "ladybird", "firefox", "chromium", "brave", "chrome", "none"):
         sys.exit("obuntu-installer: bad browser " + browser)
     addons = [a for a in env("OBI_ADDONS", "").replace(" ", "").split(",") if a]
     bad = [a for a in addons if a not in ("ai", "office", "dev", "media", "gaming")]
@@ -736,6 +736,7 @@ step_apps() {
 
   c="$(choose "Default web browser" \
     "Zen (Firefox-based, privacy-first)" \
+    "Ladybird (independent engine, alpha)" \
     "Firefox" \
     "Chromium" \
     "Brave" \
@@ -743,6 +744,7 @@ step_apps() {
     "None (I'll install one myself)")" || return 1
   case "${c}" in
     Zen*) OBI_BROWSER="zen" ;;
+    Ladybird*) OBI_BROWSER="ladybird" ;;
     Firefox*) OBI_BROWSER="firefox" ;;
     Chromium*) OBI_BROWSER="chromium" ;;
     Brave*) OBI_BROWSER="brave" ;;
@@ -770,7 +772,7 @@ step_apps() {
 apps_summary() {
   local set="Bare" b="${OBI_BROWSER}" a="${OBI_ADDONS:-none}"
   [[ "${OBI_APP_SET}" == "standard" ]] && set="Standard"
-  case "${b}" in zen) b="Zen" ;; firefox) b="Firefox" ;; chromium) b="Chromium" ;; brave) b="Brave" ;; chrome) b="Google Chrome" ;; none) b="None" ;; esac
+  case "${b}" in zen) b="Zen" ;; ladybird) b="Ladybird" ;; firefox) b="Firefox" ;; chromium) b="Chromium" ;; brave) b="Brave" ;; chrome) b="Google Chrome" ;; none) b="None" ;; esac
   a="${a//dev/developer tools}"; a="${a//ai/AI tools}"; a="${a//,/, }"
   printf '%s, browser: %s, add-ons: %s' "${set}" "${b}" "${a}"
 }

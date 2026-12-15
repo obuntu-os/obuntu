@@ -62,7 +62,7 @@ Scope {
         if (section !== "share") qrPath = "";
         if (section === "voice") voiceStatusProc.running = true;
         if (section !== "") qpFocus.restart();
-        Theme.ringHidden = section !== "";
+        Theme.ringHidden = section !== "";     // sticks only for a mouse open (Theme.pointerOpen)
     }
 
     PwObjectTracker {
@@ -356,6 +356,7 @@ Scope {
         Accessible.onDecreaseAction: s.nudge(-s.step)
         function nudge(d) { s.moved(Math.max(0, Math.min(1, s.v + d))); }
         Keys.onPressed: ev => {
+            Theme.keyed();
             const k = ev.key;
             if (k === Qt.Key_Right || k === Qt.Key_Up) s.nudge(s.step);
             else if (k === Qt.Key_Left || k === Qt.Key_Down) s.nudge(-s.step);
@@ -972,11 +973,49 @@ Scope {
     property var perf: ({})
     property string perfConfirm: ""
     property string perfOpen: ""        // app row expanded to show its processes
+    // App rows: a ListModel of app names updated in place, so a refresh never
+    // rebuilds the rows (focus, the ring and the end-app X stay where they are).
+    // Each row reads its figures from perfByName. While the pointer or keyboard
+    // is in the list the order is frozen: new apps go to the end.
+    property var perfByName: ({})
+    property bool perfListBusy: false   // pointer over / focus in the app list
+    ListModel { id: perfApps }
+    function perfSync(apps) {
+        const by = {}, order = [];
+        for (const a of apps || []) { if (a && a.name && !by[a.name]) { by[a.name] = a; order.push(a.name); } }
+        // Remember the focused row, to put focus back if that row goes away
+        const fi = win.visible ? qpCard.Window.activeFocusItem : null;
+        let focusKey = "", focusAt = -1;
+        for (let p = fi; p; p = p.parent) if (p.perfKey !== undefined) { focusKey = p.perfKey; focusAt = p.perfIndex; break; }
+        for (let i = perfApps.count - 1; i >= 0; i--) if (!by[perfApps.get(i).key]) perfApps.remove(i);
+        qp.perfByName = by;
+        const have = {};
+        for (let i = 0; i < perfApps.count; i++) have[perfApps.get(i).key] = true;
+        for (const k of order) if (!have[k]) perfApps.append({ key: k });
+        if (!qp.perfListBusy) {
+            for (let want = 0; want < order.length; want++) {
+                for (let i = want; i < perfApps.count; i++) {
+                    if (perfApps.get(i).key === order[want]) { if (i !== want) perfApps.move(i, want, 1); break; }
+                }
+            }
+        }
+        if (focusKey !== "" && !by[focusKey]) Qt.callLater(qp.perfRefocus, focusAt);
+        if (qp.perfConfirm !== "" && !by[qp.perfConfirm]) qp.perfConfirm = "";
+        if (qp.perfOpen !== "" && !by[qp.perfOpen]) qp.perfOpen = "";
+    }
+    // The focused app went away (ended): focus the row now in its place, or the next control
+    function perfRefocus(at) {
+        if (qp.section !== "perf") return;
+        const n = perfRep.count;
+        const row = n > 0 ? perfRep.itemAt(Math.max(0, Math.min(n - 1, at))) : null;
+        if (row) row.focusRow();
+        else { const f = Theme.firstFocusable(perfTail); if (f) f.forceActiveFocus(Qt.TabFocusReason); }
+    }
     Process {
         id: perfProc
         command: ["python3", "/usr/local/lib/obuntu/perf_snapshot.py"]
         stdout: StdioCollector {
-            onStreamFinished: { try { qp.perf = JSON.parse(this.text); } catch (e) {} }
+            onStreamFinished: { try { qp.perf = JSON.parse(this.text); qp.perfSync(qp.perf.apps); } catch (e) {} }
         }
     }
     Timer {
@@ -1223,8 +1262,9 @@ Scope {
             border.width: 1
             focus: true
             Keys.onEscapePressed: qp.close()
+            PointerSpy {}
             Keys.onPressed: ev => {
-                Theme.ringHidden = false;   // any key shows the focus ring (hidden after a mouse open)
+                Theme.keyed();   // any key shows the focus ring (hidden after a mouse open)
                 if (qp.section !== "session") return;
                 const fi = qpCard.Window.activeFocusItem;
                 if (fi && fi.echoMode !== undefined) return;     // typing in a text field
@@ -1955,16 +1995,28 @@ Scope {
                                 : ((g.temp_c ? g.temp_c + "°C · " : "") + (g.mem_total_mb ? (g.mem_used_mb / 1024).toFixed(1) + " GB" : ""))
                         }
                     }
-                    Label { text: "Apps using the most"; visible: (qp.perf.apps || []).length > 0 }
+                    Label { text: "Apps using the most"; visible: perfApps.count > 0 }
                     ColumnLayout {
+                    id: perfList
                     Layout.fillWidth: true
                     spacing: 0
+                    HoverHandler { id: perfHover }
+                    // Freeze the row order while the pointer or the keyboard is in the list
+                    readonly property bool busy: perfHover.hovered || (win.visible && Theme.within(perfList, qpCard.Window.activeFocusItem))
+                    onBusyChanged: qp.perfListBusy = busy
                     Repeater {
-                        model: qp.perf.apps || []
+                        id: perfRep
+                        model: perfApps
                         delegate: Item {
-                            required property var modelData
+                            id: perfRow
+                            required property string key
+                            required property int index
+                            readonly property string perfKey: key
+                            readonly property int perfIndex: index
+                            readonly property var modelData: qp.perfByName[key] || ({ name: key, cpu: 0, rss_mb: 0, count: 0, pids: [], procs: [], mine: false })
                             readonly property bool confirming: qp.perfConfirm === modelData.name
                             readonly property bool expanded: qp.perfOpen === modelData.name
+                            function focusRow() { rowMa.forceActiveFocus(Qt.TabFocusReason); }
                             Layout.fillWidth: true
                             implicitHeight: 30 + (expanded ? procCol.implicitHeight + 6 : 0)
                             Rectangle {
@@ -2026,6 +2078,7 @@ Scope {
                                         name: "End " + modelData.name
                                         onActivated: {
                                             if (!confirming) { qp.perfConfirm = modelData.name; return; }
+                                            if (!(modelData.pids || []).length) { qp.perfConfirm = ""; return; }
                                             Quickshell.execDetached(["kill", "-TERM"].concat(modelData.pids.map(p => String(p))));
                                             qp.perfConfirm = "";
                                             perfProc.running = true;
@@ -2081,6 +2134,7 @@ Scope {
                         color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
                     }
                     RowLayout {
+                        id: perfTail
                         Layout.fillWidth: true
                         spacing: 8
                         ObButton {
@@ -2138,7 +2192,7 @@ Scope {
                             required property var modelData
                             icon: "󰀦"
                             tint: qp.theme.yellow
-                            label: modelData.name
+                            label: modelData.fail_name || modelData.name     // the problem, not the goal
                             sublabel: modelData.detail || modelData.id
                             onClicked: { qp.close(); qp.run("obuntu-security"); }
                         }

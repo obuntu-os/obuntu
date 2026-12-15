@@ -845,4 +845,7 @@ PanelWindow {
         }
         MouseArea { id: miMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: mi.picked() }
     }
+
+    // Notes clicks so a panel opened with the mouse keeps its focus ring hidden
+    PointerSpy {}
 }

@@ -18,7 +18,7 @@
 #
 # Sets:     bare (Hyprland, Obuntu shell, Thunar, Ghostty, settings; nothing else)
 #           standard (bare + mpv, imv, Zathura, archive manager)
-# Browser:  zen firefox chromium brave chrome none
+# Browser:  zen ladybird firefox chromium brave chrome none
 # Add-ons:  ai office dev media gaming (gaming is blocked by the Enterprise profile)
 #
 # --dry-run (or OBUNTU_APPS_DRY_RUN=1) prints what would run instead of running it.
@@ -32,7 +32,7 @@ DRY="${OBUNTU_APPS_DRY_RUN:-0}"
 SELF="/usr/local/bin/obuntu-apps-setup"
 
 SETS="bare standard"
-BROWSERS="zen firefox chromium brave chrome none"
+BROWSERS="zen ladybird firefox chromium brave chrome none"
 ADDONS_ALL="ai office dev media gaming"
 
 # apt groups. install-obuntu-overlay.sh's "extras" (bundled in the ISO's offline pool) must
@@ -50,6 +50,7 @@ group_packages() {
 browser_desktop() {
   case "$1" in
     zen) echo zen.desktop ;;
+    ladybird) echo org.ladybird.Ladybird.desktop ;;
     firefox) echo firefox.desktop ;;
     chromium) echo org.chromium.Chromium.desktop ;;
     brave) echo brave-browser.desktop ;;
@@ -142,6 +143,30 @@ apt_install() {
   return $rc
 }
 
+ubuntu_codename() {
+  local c=""
+  [[ -r /etc/os-release ]] && c="$(. /etc/os-release && printf '%s' "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}")"
+  printf '%s' "${c:-resolute}"
+}
+
+# The chosen browser is also the system-wide default (/etc/xdg/mimeapps.list), so links
+# open in it for every user and before anyone's first login; each user's own choice
+# (~/.config/mimeapps.list, set by user-steps / obuntu-default-apps) still wins.
+SYS_MIMEAPPS="${OBUNTU_SYS_MIMEAPPS:-/etc/xdg/mimeapps.list}"
+set_system_browser() {   # set_system_browser id.desktop
+  local did="$1" m body
+  if [[ -f "$SYS_MIMEAPPS" ]] && ! grep -q '^# Managed by obuntu-apps-setup' "$SYS_MIMEAPPS"; then
+    say "Leaving ${SYS_MIMEAPPS} alone (not written by Obuntu)."; return 0
+  fi
+  body="# Managed by obuntu-apps-setup: the browser chosen at install / in Apps & Browser"$'\n'"[Default Applications]"
+  for m in x-scheme-handler/http x-scheme-handler/https x-scheme-handler/about x-scheme-handler/unknown text/html application/xhtml+xml; do
+    body+=$'\n'"${m}=${did}"
+  done
+  if [[ "$DRY" == 1 ]]; then printf '[dry-run] write %s:\n%s\n' "$SYS_MIMEAPPS" "$body"; return 0; fi
+  mkdir -p "$(dirname "$SYS_MIMEAPPS")"
+  printf '%s\n' "$body" > "$SYS_MIMEAPPS.tmp" && chmod 0644 "$SYS_MIMEAPPS.tmp" && mv -f "$SYS_MIMEAPPS.tmp" "$SYS_MIMEAPPS"
+}
+
 add_apt_repo() {   # add_apt_repo name key-url keyring fingerprint "deb line" [--dearmor]
   local name="$1" url="$2" ring="$3" fpr="$4" line="$5" mode="${6:-}"
   [[ -f "/etc/apt/sources.list.d/${name}.list" && -s "$ring" ]] && return 0
@@ -157,6 +182,17 @@ install_browser() {
     zen)
       [[ -f /opt/zen/.obuntu-version && -x /opt/zen/zen ]] && return 0
       run /usr/local/bin/obuntu-zen install
+      ;;
+    ladybird)
+      # The Ladybird project's own signed APT repo (apt.ladybird.org; it has a suite for
+      # Ubuntu 26.04 "resolute"). Not in the Ubuntu archive.
+      pkg_installed ladybird && return 0
+      # Already set up by hand (e.g. a ladybird.sources file): use that, never a second copy
+      [[ -f /etc/apt/sources.list.d/ladybird.sources ]] || add_apt_repo ladybird https://apt.ladybird.org/ladybird.asc \
+        /usr/share/keyrings/ladybird.gpg 4F3D5DFE64EBD9BB35D58FBDCF9EF7324C4B27AE \
+        "deb [signed-by=/usr/share/keyrings/ladybird.gpg] https://apt.ladybird.org/ $(ubuntu_codename) main" \
+        || return 1
+      apt_install ladybird
       ;;
     firefox)
       # Mozilla's own signed APT repo: Ubuntu's "firefox" deb only installs the snap.
@@ -228,7 +264,11 @@ install_system() {
   fi
   if [[ "$C_BROWSER" != none ]]; then
     say "Installing the browser: ${C_BROWSER}..."
-    install_browser "$C_BROWSER" || { ok=1; echo "Couldn't install ${C_BROWSER} now; it's retried once you're online." >&2; }
+    if install_browser "$C_BROWSER"; then
+      set_system_browser "$(browser_desktop "$C_BROWSER")"
+    else
+      ok=1; echo "Couldn't install ${C_BROWSER} now; it's retried once you're online." >&2
+    fi
   fi
   if [[ "$DRY" != 1 ]]; then
     if (( ok )); then mkdir -p "$(dirname "$INCOMPLETE")" && touch "$INCOMPLETE"; else rm -f "$INCOMPLETE"; fi
@@ -306,6 +346,7 @@ fields = [
               "and security updates. No extra apps.\nStandard adds mpv (video), imv (images), Zathura (PDF) and an archive manager."},
     {"id": "browser", "type": "choice", "label": "Default web browser", "value": cur_browser, "options": [
         {"value": "zen", "label": "Zen", "hint": "Firefox-based, privacy-first (Obuntu's pick)"},
+        {"value": "ladybird", "label": "Ladybird", "hint": "Independent new engine, from Ladybird's APT repository (alpha)"},
         {"value": "firefox", "label": "Firefox", "hint": "From Mozilla's own APT repository"},
         {"value": "chromium", "label": "Chromium", "hint": "Open-source Chrome, from Flathub"},
         {"value": "brave", "label": "Brave", "hint": "Chromium-based, blocks ads and trackers"},

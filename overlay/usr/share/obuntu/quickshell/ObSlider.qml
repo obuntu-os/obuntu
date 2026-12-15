@@ -24,6 +24,7 @@ Item {
     Accessible.onDecreaseAction: s.nudge(-s.step)
     function nudge(d) { s.moved(Math.max(0, Math.min(1, s.v + d))); }
     Keys.onPressed: ev => {
+        Theme.keyed();
         const k = ev.key;
         if (k === Qt.Key_Right || k === Qt.Key_Up) s.nudge(s.step);
         else if (k === Qt.Key_Left || k === Qt.Key_Down) s.nudge(-s.step);

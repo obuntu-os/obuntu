@@ -25,6 +25,7 @@ Rectangle {
     Accessible.ignored: true
 
     onVisibleChanged: if (visible) ensureVisible()
+    onKeyboardFocusChanged: if (keyboardFocus) Theme.focusMoved()
     function ensureVisible() {
         for (let p = target.parent; p; p = p.parent) {
             if (p.contentY === undefined || p.contentItem === undefined || p.flickableDirection === undefined) continue;
