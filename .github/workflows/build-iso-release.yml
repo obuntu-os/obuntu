@@ -112,6 +112,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.resolve-ref.outputs.checkout_ref }}
+          # build-obuntu-debs.sh versions packages by `git rev-list --count`;
+          # a shallow clone would give r1 and differ from the apt-release build.
+          fetch-depth: 0
 
       - name: Free disk space on GitHub runner for dual-arch ISO build
         run: |
