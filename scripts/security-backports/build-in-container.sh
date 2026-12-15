@@ -6,8 +6,20 @@ export DEBIAN_FRONTEND=noninteractive
 
 # Official archive only, with deb-src for the exact Ubuntu source.
 sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
-apt-get update -qq
-apt-get install -y -qq --no-install-recommends dpkg-dev fakeroot quilt ca-certificates >/dev/null
+# Mirrors (security.ubuntu.com especially) sometimes publish an index before the
+# pool file is there, giving a 404 for a just-superseded package. Retry with a
+# fresh index, then fall back to the main archive mirror for that run.
+apt_retry() {   # apt_retry <apt-get args...>
+  local i
+  for i in 1 2 3; do
+    apt-get update -qq && apt-get "$@" && return 0
+    echo "[backport] apt-get $1 failed (attempt $i); retrying" >&2
+    [[ $i -eq 2 ]] && sed -i 's#http://security.ubuntu.com/ubuntu#http://archive.ubuntu.com/ubuntu#' /etc/apt/sources.list.d/ubuntu.sources
+    sleep $((i * 15))
+  done
+  return 1
+}
+apt_retry install -y -qq --no-install-recommends dpkg-dev fakeroot quilt ca-certificates >/dev/null
 
 useradd -m builder
 mkdir -p /build && chown builder: /build
@@ -15,7 +27,7 @@ cd /build
 su builder -c "apt-get source -qq --only-source '${SRC}=${ARCHIVE_V}'"
 dir="$(find . -maxdepth 1 -mindepth 1 -type d | head -n1)"
 [[ -n "$dir" ]] || { echo "apt-get source produced no tree" >&2; exit 1; }
-apt-get build-dep -y -qq "$dir" >/dev/null
+apt_retry build-dep -y -qq "$dir" >/dev/null
 
 cd "$dir"
 fmt="$(cat debian/source/format 2>/dev/null || echo '1.0')"
@@ -65,7 +77,7 @@ cp -a ./*"_${nv}"_*.deb ./*"_${nv}".dsc ./*"_${nv}".debian.tar.* ./*.orig.tar.* 
 rm -f /out/*-dev_*.deb /out/*-doc_*.deb /out/*-dbgsym_*.deb /out/*.ddeb
 
 # 3. Smoke test: install over Ubuntu's version, check versions and that every .so resolves.
-apt-get install -y -qq --no-install-recommends /out/*.deb >/dev/null
+apt_retry install -y -qq --no-install-recommends /out/*.deb >/dev/null
 fail=0
 for deb in /out/*.deb; do
   pkg="$(dpkg-deb -f "$deb" Package)"
