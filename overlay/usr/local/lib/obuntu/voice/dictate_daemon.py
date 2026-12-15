@@ -46,6 +46,7 @@ from voice import dictate_live as dl  # noqa: E402  (focus detection, voice edit
 from voice import engine as ve  # noqa: E402  (Obuntu Voice: models, cleanup, actions)
 from voice import router as vr  # noqa: E402
 from voice import store as vs  # noqa: E402
+from computer import amend as am  # noqa: E402  (change of plan while Pilot works)
 
 try:  # fast on-device command model (Experimental; off unless obuntu-s1 + its model are installed)
     from voice import s1 as _s1
@@ -366,6 +367,8 @@ class Session:
         self.busy = False
         self.flash_until = 0.0
         self.cmd_q: queue.Queue = queue.Queue()
+        self.task_started = False   # this session started a Pilot task early; later words change it
+        self.last_speak_note = 0.0
 
     def alive(self) -> bool:
         return not self.done.is_set()
@@ -424,10 +427,28 @@ class Session:
         self.cmd_q.put((text, focus if focus is not None else self.focus))
 
     def _voice_phrase(self, text: str):
-        """A phrase just ended. Run it now if it's an instant command, else keep building."""
+        """A phrase just ended. Instant commands run now; a task-like request starts Pilot now
+        (it holds before writing or sending until you finish); what you say while that task runs
+        changes it ("saying I'm late", "no, Priya instead", "scrap that")."""
         text = (text or "").strip()
         if not text:
             return
+        kind = am.classify(text)
+        if self.task_started or (kind != "new" and am.task_running()):
+            if kind == "cancel":
+                am.post(text, "cancel")
+                self.task_started = False
+                self.hud.set(force=True, state="done", message="Cancelled. Anything else?")
+                self.flash_until = time.monotonic() + 1.6
+                return
+            if self.task_started or kind == "amend":
+                if kind == "new" and vr.instant_action(text) and not self.task_started:
+                    pass                        # an unrelated quick command: just run it below
+                else:
+                    am.post(text if kind == "amend" else f"(they kept talking) {text}", "amend")
+                    self.hud.set(force=True, state="working", message=f"Got it: {text}"[:160])
+                    self.flash_until = time.monotonic() + 1.6
+                    return
         if vr.ends_session(text):
             self.pending = ""
             self.stop_ev.set()
@@ -437,6 +458,11 @@ class Session:
             self._dispatch(text, {**self.focus, "editable": False})
             return
         self.pending = (self.pending + " " + text).strip()
+        if vr.early_task(self.pending):
+            # "message Sam on Teams ..." : start now; the rest of what you say refines it
+            pend, self.pending = self.pending, ""
+            self.task_started = True
+            self._dispatch(pend, {**self.focus, "editable": False})
 
     def _flush_pending(self):
         if self.pending:
@@ -501,6 +527,9 @@ class Session:
                 speaking = rms >= floor
                 if speaking:
                     last_voice, heard = now, True
+                    if voice and now - self.last_speak_note > 0.5:
+                        self.last_speak_note = now
+                        am.set_speaking(True, time.time())
                 if heard:
                     self.phrase += buf
                 ready = self.d.model_ready.is_set()
@@ -537,6 +566,8 @@ class Session:
                     self._type_phrase((sep + preview) if preview else "")
                     self.hud.set(text=(self.committed + (sep + preview if preview else ""))[-120:])
         finally:
+            if voice:
+                am.set_speaking(False)
             vs.play_cue("stop")
             if self.proc.poll() is None:
                 self.proc.terminate()

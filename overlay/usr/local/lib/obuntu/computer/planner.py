@@ -60,6 +60,10 @@ nice top from that shop, then post about it"): work out the steps they left out 
 app or site, search, pick the person, read the page) - never ask them to spell those out.
 Split the goal into the fewest ordered steps. Each step has a kind:
 - command: one simple OS action said in plain words ("open Teams", "turn the volume down").
+  Settings are commands too ("set dark mode", "volume 40%", "turn on do not disturb", "power saver
+  mode", "night light on", "hide the dock"): Obuntu changes them directly through its system
+  settings API and checks the result, with no clicking. A settings change is always one command
+  step, never a gui step, and never "open Settings and find the toggle".
 - compose: write text without touching the screen (a message body, an email, a summary). Set
   "output" to a short name (e.g. "draft") so a later step can use it as {{draft}}.
 - gui: do something inside ONE app ("In Microsoft Teams, open the chat with Sam and send {{draft}}").
@@ -68,6 +72,9 @@ Split the goal into the fewest ordered steps. Each step has a kind:
 - ask: ask the person one short question when you truly need their choice or a fact you cannot
   find (size, budget, which account or network, which of several Johns). Set "output" to use the
   answer later as {{name}}. Do NOT ask for things you can work out or look up.
+Put the final send / buy / post / delete in its own sensitive step and do the getting-there (open the
+app, find the person, open the page) in a separate earlier step, so Pilot can start while the person
+is still talking and change course if they change their mind.
 Shopping: search, pick good options, then ask the person to choose before anything is bought;
 checkout and paying are always "sensitive". Posting publicly is always "sensitive".
 Rules: keep the user's names, wording and facts exactly. Write long or careful text in a compose
@@ -133,6 +140,12 @@ class PlanBoard:
                                          for s in ev.get("steps", [])[len(keep):]]
             self.data["state"] = "running"
             self.data["source"] = ev.get("source", "")
+        elif t == "plan_change":
+            self.data["change"] = {"kind": ev.get("kind"), "text": str(ev.get("text", ""))[:200], "ts": time.time()}
+            if ev.get("kind") == "cancel":
+                for st in self.data["steps"]:
+                    if st["state"] in ("waiting", "holding", "running"):
+                        st["state"] = "cancelled"
         elif t == "plan_step":
             i = int(ev.get("index", -1))
             if 0 <= i < len(self.data["steps"]):
@@ -258,10 +271,20 @@ def _compose(step: dict[str, Any], outputs: dict[str, str], goal: str, complete:
 
 
 def run_plan(goal: str, *, run_step: Callable[[str, dict[str, Any]], dict[str, Any]],
-             complete: Callable[..., str] | None = None, ask: Callable[[str], str | None] | None = None, on_event: Callable[[dict[str, Any]], None] | None = None,
-             steps: list[dict[str, Any]] | None = None, replans: int = 1) -> dict[str, Any]:
+             complete: Callable[..., str] | None = None, ask: Callable[[str], str | None] | None = None,
+             on_event: Callable[[dict[str, Any]], None] | None = None,
+             steps: list[dict[str, Any]] | None = None, replans: int = 1,
+             changes: Callable[[], list[dict[str, Any]]] | None = None,
+             hold: Callable[[], bool] | None = None, hold_max_s: float = 45.0,
+             sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
     """Plan and run. run_step(sub_goal, step) runs one command/gui/lookup step through the Pilot
-    and returns its result dict ({ok, status, summary, ...})."""
+    and returns its result dict ({ok, status, summary, ...}).
+
+    changes() returns the person's changes of mind since the last call ({"kind": "cancel"|"amend",
+    "text"}): checked before every step and whenever a step hands back with status "amended";
+    "cancel" stops, "amend" re-plans what is left from where the task is. hold() is True while the
+    person is still talking: a task that started early waits before writing text (compose) or
+    anything sensitive (send / buy / post) until they have finished."""
     complete = complete or default_complete
     emit = on_event or (lambda _e: None)
     source = "given"
@@ -269,16 +292,62 @@ def run_plan(goal: str, *, run_step: Callable[[str, dict[str, Any]], dict[str, A
         steps, source = make_plan(goal, complete)
     outputs: dict[str, str] = {}
     done_log: list[str] = []
+    change_log: list[str] = []
     results: list[dict[str, Any]] = []
+    buffered: list[dict[str, Any]] = []
+    goal_now = goal
     i = 0
     emit({"type": "plan", "source": source, "steps": steps})
-    while i < len(steps):
+
+    def collect() -> list[dict[str, Any]]:
+        items = buffered[:] + (changes() if changes else [])
+        buffered.clear()
+        return items
+
+    while i < len(steps) or buffered:
+        items = collect()
+        if any(c.get("kind") == "cancel" for c in items):
+            emit({"type": "plan_change", "kind": "cancel"})
+            return _final(goal_now, steps, results, outputs, ok=False, status="cancelled",
+                          why="Cancelled: you scrapped this." + (f" Already done: {len(results)} step(s)." if results else ""))
+        if items:
+            change_log.extend(str(c.get("text", "")) for c in items)
+            goal_now = goal + "".join(f"\nChange from the person (this wins over the original): {t}" for t in change_log)
+            emit({"type": "plan_change", "kind": "amend", "text": change_log[-1]})
+            ctx = "\n".join(done_log) or "(nothing yet)"
+            if outputs:
+                ctx += "\nResults so far (rewrite any that no longer fit, e.g. a message drafted for the wrong person):"
+                ctx += "".join(f"\n  {{{{{k}}}}} = {v[:200]!r}" for k, v in outputs.items())
+            ctx += ("\nThe person changed their mind (see the goal). Plan only what is left; if something already "
+                    "done no longer fits, add steps to undo it when that is possible.")
+            new_steps, src = make_plan(goal_now, complete, context=ctx)
+            if src != "ai" or not new_steps:
+                return _final(goal_now, steps, results, outputs, ok=False, status="error",
+                              why=f"I couldn't re-plan for your change ({change_log[-1][:80]}). Nothing more was done.")
+            steps = steps[:i] + new_steps
+            emit({"type": "plan", "source": "replan", "steps": steps, "from": i})
+        if i >= len(steps):
+            break
         step = steps[i]
+        if hold is not None and (step["kind"] == "compose" or step.get("sensitive")):
+            t0, held = time.monotonic(), False
+            while hold() and time.monotonic() - t0 < hold_max_s:
+                if not held:
+                    held = True
+                    emit({"type": "plan_step", "index": i, "total": len(steps), "kind": step["kind"],
+                          "instruction": fill(step["instruction"], outputs)[:300], "state": "holding"})
+                new = changes() if changes else []
+                if new:
+                    buffered.extend(new)
+                    break
+                sleep(0.3)
+            if buffered:
+                continue
         emit({"type": "plan_step", "index": i, "total": len(steps), "kind": step["kind"],
               "instruction": fill(step["instruction"], outputs)[:300], "state": "running"})
         try:
             if step["kind"] == "compose":
-                text = _compose(step, outputs, goal, complete)
+                text = _compose(step, outputs, goal_now, complete)
                 res = {"ok": bool(text), "status": "done" if text else "error",
                        "summary": text or "The AI returned no text."}
             elif step["kind"] == "ask" and ask is not None:
@@ -290,30 +359,34 @@ def run_plan(goal: str, *, run_step: Callable[[str, dict[str, Any]], dict[str, A
                 res = run_step(sub, step) or {}
         except Exception as e:  # a step crash must not leave the plan half-reported
             res = {"ok": False, "status": "error", "summary": f"{type(e).__name__}: {e}"}
+        status = str(res.get("status") or "error")
+        if status == "amended":                 # the step handed back for a change of plan
+            emit({"type": "plan_step", "index": i, "total": len(steps), "kind": step["kind"], "state": "changed"})
+            done_log.append(f"- {step['kind']}: {step['instruction'][:160]} -> interrupted by a change of plan")
+            continue
         results.append({"step": step, "result": res})
         ok = bool(res.get("ok")) and res.get("status") in (None, "done", "success", "ok")
         emit({"type": "plan_step", "index": i, "total": len(steps), "kind": step["kind"],
-              "state": "done" if ok else str(res.get("status") or "failed")})
+              "state": "done" if ok else status})
         if ok:
             if step.get("output"):
                 outputs[step["output"]] = str(res.get("summary", "")).strip()
             done_log.append(f"- {step['kind']}: {fill(step['instruction'], outputs)[:160]} -> ok")
             i += 1
             continue
-        status = str(res.get("status") or "error")
         # The person stopped it, or it is waiting on them: never replan around a human.
         if status in ("aborted", "stopped", "cancelled", "needs_you", "paused", "offline", "disabled") or replans <= 0:
-            return _final(goal, steps, results, outputs, ok=False, status=status,
+            return _final(goal_now, steps, results, outputs, ok=False, status=status,
                           why=f"Step {i + 1} of {len(steps)} did not finish: {res.get('summary', status)}")
         replans -= 1
         done_log.append(f"- {step['kind']}: {step['instruction'][:160]} -> FAILED: {str(res.get('summary', ''))[:200]}")
-        new_steps, src = make_plan(goal, complete, context="\n".join(done_log))
+        new_steps, src = make_plan(goal_now, complete, context="\n".join(done_log))
         if src != "ai" or not new_steps:
-            return _final(goal, steps, results, outputs, ok=False, status=status,
+            return _final(goal_now, steps, results, outputs, ok=False, status=status,
                           why=f"Step {i + 1} failed and no new plan was possible: {res.get('summary', status)}")
         steps = steps[:i] + new_steps
         emit({"type": "plan", "source": "replan", "steps": steps, "from": i})
-    return _final(goal, steps, results, outputs, ok=True, status="done", why="")
+    return _final(goal_now, steps, results, outputs, ok=True, status="done", why="")
 
 
 def _final(goal: str, steps: list[dict[str, Any]], results: list[dict[str, Any]], outputs: dict[str, str],

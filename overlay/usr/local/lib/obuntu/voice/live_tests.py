@@ -23,6 +23,12 @@ class InstantActionTests(unittest.TestCase):
                   "search the web for cheap flights to lisbon and book one"):
             self.assertIsNone(vr.instant_action(t), t)
 
+    def test_early_tasks(self):
+        for t in ("message Sam on teams", "order me a nice top", "go to the shop website", "email my manager about"):
+            self.assertTrue(vr.early_task(t), t)
+        for t in ("volume up", "message Sam", "what's the weather like", "open firefox", "I want the"):
+            self.assertFalse(vr.early_task(t), t)
+
     def test_session_enders(self):
         for t in ("thanks", "thank you", "that's all", "stop listening", "OK, that's it", "never mind"):
             self.assertTrue(vr.ends_session(t), t)
@@ -34,12 +40,32 @@ def fake_session():
     s = dd.Session.__new__(dd.Session)
     s.focus = {"editable": True, "app": "org.gnome.texteditor"}
     s.pending, s.acted, s.busy, s.flash_until = "", False, False, 0.0
+    s.task_started, s.last_speak_note = False, 0.0
+    s.hud = mock.Mock()
     s.cmd_q = queue.Queue()
     s.stop_ev = threading.Event()
     return s
 
 
 class SessionDispatchTests(unittest.TestCase):
+    def setUp(self):
+        import pathlib
+        import tempfile
+        from computer import amend
+        self.am = amend
+        self.tmp = tempfile.TemporaryDirectory()
+        d = pathlib.Path(self.tmp.name)
+        self.p = [mock.patch.object(amend, n, d / f) for n, f in
+                  (("AMEND", "amend.jsonl"), ("CURSOR", "amend.cursor"), ("SPEAKING", "speaking.json"))]
+        self.p.append(mock.patch.object(amend, "task_running", return_value=False))
+        for x in self.p:
+            x.start()
+
+    def tearDown(self):
+        for x in self.p:
+            x.stop()
+        self.tmp.cleanup()
+
     def test_instant_phrase_runs_now_and_never_types(self):
         s = fake_session()
         s._voice_phrase("make it louder" if vr.instant_action("make it louder") else "volume up")
@@ -48,15 +74,38 @@ class SessionDispatchTests(unittest.TestCase):
         self.assertFalse(focus["editable"])        # a command, even with a text box focused
         self.assertEqual(s.pending, "")
 
-    def test_long_request_builds_up_across_pauses_then_runs_once(self):
+    def test_vague_request_builds_up_across_pauses_then_runs_once(self):
         s = fake_session()
-        s._voice_phrase("message Sam on teams")
-        s._voice_phrase("saying I'm running ten minutes late")
+        s._voice_phrase("I want the")
+        s._voice_phrase("report from yesterday on my desktop")
         self.assertTrue(s.cmd_q.empty())            # a pause never splits a request
         s._flush_pending()
         text, focus = s.cmd_q.get_nowait()
-        self.assertEqual(text, "message Sam on teams saying I'm running ten minutes late")
+        self.assertEqual(text, "I want the report from yesterday on my desktop")
         self.assertEqual(focus, s.focus)
+
+    def test_task_starts_before_you_finish_and_the_rest_refines_it(self):
+        s = fake_session()
+        s._voice_phrase("message Sam on teams")
+        text, focus = s.cmd_q.get_nowait()          # started now, not after you stop
+        self.assertEqual(text, "message Sam on teams")
+        self.assertFalse(focus["editable"])
+        s._voice_phrase("saying I'm running ten minutes late")
+        s._voice_phrase("no, Priya instead")
+        s._voice_phrase("actually scrap that")
+        self.assertTrue(s.cmd_q.empty())
+        got = [(c["kind"], c["text"]) for c in self.am.take()]
+        self.assertEqual(got, [("amend", "(they kept talking) saying I'm running ten minutes late"),
+                               ("amend", "no, Priya instead"), ("cancel", "actually scrap that")])
+        self.assertFalse(s.task_started)
+
+    def test_change_reaches_a_task_started_elsewhere(self):
+        s = fake_session()
+        with mock.patch.object(self.am, "task_running", return_value=True):
+            s._voice_phrase("make it Friday not Thursday")
+            s._voice_phrase("volume up")            # unrelated quick command still just runs
+        self.assertEqual([c["kind"] for c in self.am.take()], ["amend"])
+        self.assertEqual(s.cmd_q.get_nowait()[0], "volume up")
 
     def test_correction_runs_the_new_command(self):
         s = fake_session()

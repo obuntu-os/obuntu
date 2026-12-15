@@ -145,6 +145,116 @@ class RunPlanTests(unittest.TestCase):
         self.assertIn("no display", res["summary"])
 
 
+class ChangeOfMindTests(unittest.TestCase):
+    def test_change_before_a_step_replans_from_there(self):
+        queue_ = [[], [{"kind": "amend", "text": "no, Priya instead"}]]
+        newplan = {"steps": [{"kind": "compose", "instruction": "The same message, written to Priya.", "output": "draft2"},
+                             {"kind": "gui", "app": "Microsoft Teams", "instruction": "Open the chat with Priya and send {{draft2}}", "sensitive": True}]}
+        ai = FakeAI(PLAN, newplan, draft="Hi Priya, the release moves to Friday.")
+        seen = []
+        res = P.run_plan(TEAMS_GOAL, complete=ai, changes=lambda: queue_.pop(0) if queue_ else [],
+                         run_step=lambda sub, st: seen.append(sub) or {"ok": True, "status": "done", "summary": "ok"})
+        self.assertTrue(res["ok"], res)
+        self.assertIn("Priya", seen[0])
+        self.assertNotIn("Sam", " ".join(seen))
+        replan_prompt = [c for c in ai.calls if c[1] is not None][-1][0][0]["content"]
+        self.assertIn("no, Priya instead", replan_prompt)
+        self.assertIn("undo", replan_prompt)
+        self.assertIn("{{draft}}", replan_prompt)          # it sees the stale draft and can rewrite it
+
+    def test_scrap_that_cancels_without_running_more(self):
+        queue_ = [[], [{"kind": "cancel", "text": "scrap that"}]]
+        ran = []
+        res = P.run_plan(TEAMS_GOAL, complete=FakeAI(PLAN), changes=lambda: queue_.pop(0) if queue_ else [],
+                         run_step=lambda sub, st: ran.append(sub) or {"ok": True, "status": "done", "summary": "ok"})
+        self.assertEqual(res["status"], "cancelled")
+        self.assertEqual(ran, [])                   # compose ran (no screen), nothing on screen did
+
+    def test_step_interrupted_mid_way_hands_back_and_replans(self):
+        calls = {"n": 0}
+        pend = []
+
+        def run_step(sub, st):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                pend.append({"kind": "amend", "text": "make it Friday not Thursday"})
+                return {"ok": False, "status": "amended", "summary": "plan changed"}
+            return {"ok": True, "status": "done", "summary": "ok"}
+
+        def changes():
+            out = pend[:]
+            pend.clear()
+            return out
+
+        plan = {"steps": [{"kind": "gui", "app": "Calendar", "instruction": "Create a meeting Thursday", "sensitive": True}]}
+        fixed = {"steps": [{"kind": "gui", "app": "Calendar", "instruction": "Create the meeting on Friday", "sensitive": True}]}
+        res = P.run_plan("book a meeting thursday", complete=FakeAI(plan, fixed), changes=changes, run_step=run_step)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(res["plan"][0]["instruction"], "Create the meeting on Friday")
+
+    def test_waits_before_writing_or_sending_while_you_are_still_talking(self):
+        talking = [True, True, True, False]
+        sleeps = []
+        events = []
+        res = P.run_plan(TEAMS_GOAL, complete=FakeAI(PLAN), hold=lambda: talking.pop(0) if talking else False,
+                         sleep=sleeps.append, on_event=events.append,
+                         run_step=lambda sub, st: {"ok": True, "status": "done", "summary": "ok"})
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(sleeps), 3)
+        self.assertIn("holding", [e.get("state") for e in events])
+
+    def test_cancel_marks_the_board(self):
+        with tempfile.TemporaryDirectory() as d:
+            b = P.PlanBoard("goal", path=pathlib.Path(d) / "plan.json")
+            b.event({"type": "plan", "steps": P._clean_steps(PLAN)})
+            b.event({"type": "plan_change", "kind": "cancel"})
+            self.assertEqual({s["state"] for s in json.loads(b.path.read_text())["steps"]}, {"cancelled"})
+
+
+class AmendChannelTests(unittest.TestCase):
+    def setUp(self):
+        from computer import amend
+        self.am = amend
+        self.tmp = tempfile.TemporaryDirectory()
+        d = pathlib.Path(self.tmp.name)
+        self.p = [mock.patch.object(amend, n, d / f) for n, f in
+                  (("AMEND", "amend.jsonl"), ("CURSOR", "amend.cursor"), ("SPEAKING", "speaking.json"))]
+        for x in self.p:
+            x.start()
+
+    def tearDown(self):
+        for x in self.p:
+            x.stop()
+        self.tmp.cleanup()
+
+    def test_classify(self):
+        for t in ("scrap that", "actually, cancel that", "never mind", "no wait, forget it", "don't send it"):
+            self.assertEqual(self.am.classify(t), "cancel", t)
+        for t in ("no, Priya instead", "actually make it Friday", "make it a blue one", "and also book a room",
+                  "not Sam but Priya", "wait, use my work email"):
+            self.assertEqual(self.am.classify(t), "amend", t)
+        self.assertEqual(self.am.classify("what's the weather"), "new")
+
+    def test_take_consumes_once_and_clear_keeps_newer(self):
+        import time as _t
+        self.am.post("old change", "amend")
+        cut = _t.time() + 0.001
+        _t.sleep(0.01)
+        self.am.post("said while Pilot was starting", "amend")
+        self.am.clear(before=cut)
+        self.assertEqual([c["text"] for c in self.am.take()], ["said while Pilot was starting"])
+        self.assertEqual(self.am.take(), [])
+
+    def test_still_speaking_window(self):
+        import time as _t
+        self.am.set_speaking(True, _t.time())
+        self.assertTrue(self.am.still_speaking())
+        self.assertFalse(self.am.still_speaking(now=_t.time() + 5))
+        self.am.set_speaking(False)
+        self.assertFalse(self.am.still_speaking())
+
+
 class BoardAndPrefsTests(unittest.TestCase):
     def test_board_tracks_steps_for_the_panel(self):
         with tempfile.TemporaryDirectory() as d:

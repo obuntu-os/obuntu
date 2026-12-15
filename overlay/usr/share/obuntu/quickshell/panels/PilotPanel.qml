@@ -566,7 +566,10 @@ PanelWindow {
                         Text {
                             Layout.fillWidth: true
                             text: !pp.plan ? "" : (pp.plan.state === "planning" ? "working out the steps…"
-                                  : pp.plan.state === "running" ? (pp.plan.source === "replan" ? "re-planned after a problem" : "")
+                                  : pp.plan.state === "running" ? (pp.plan.change && pp.plan.change.kind === "amend"
+                                        ? ("changed: " + pp.plan.change.text)
+                                        : pp.plan.source === "replan" ? "re-planned after a problem" : "")
+                                  : pp.plan.state === "cancelled" ? "cancelled"
                                   : pp.plan.state === "done" ? "finished" : "stopped")
                             color: Theme.c.muted
                             font.family: Theme.font
@@ -584,9 +587,9 @@ PanelWindow {
                             Text {
                                 Layout.alignment: Qt.AlignTop
                                 text: modelData.state === "done" ? "󰄬" : modelData.state === "running" ? "󰐊"
-                                      : modelData.state === "waiting" ? "󰄱" : "󰅖"
+                                      : modelData.state === "holding" ? "󰏤" : modelData.state === "waiting" ? "󰄱" : "󰅖"
                                 color: modelData.state === "running" ? Theme.c.accent
-                                       : (modelData.state === "done" || modelData.state === "waiting") ? Theme.c.muted : Theme.c.red
+                                       : (modelData.state === "done" || modelData.state === "waiting" || modelData.state === "holding") ? Theme.c.muted : Theme.c.red
                                 font.family: Theme.font
                                 font.pixelSize: Theme.text
                             }
@@ -595,6 +598,8 @@ PanelWindow {
                                 text: (index + 1) + ". " + modelData.text
                                       + (modelData.kind === "compose" ? "  · writing" : modelData.kind === "lookup" ? "  · looking up" : "")
                                       + (modelData.sensitive ? "  · asks you first" : "")
+                                      + (modelData.state === "holding" ? "  · waiting until you finish talking" : "")
+                                      + (modelData.state === "cancelled" ? "  · cancelled" : "")
                                 color: modelData.state === "waiting" ? Theme.c.muted : Theme.c.fg
                                 font.family: Theme.font
                                 font.pixelSize: Theme.textSm + 1
@@ -716,6 +721,24 @@ PanelWindow {
                             Layout.fillWidth: true
                             placeholder: "Your answer"
                             input.onAccepted: pp.sendReply()
+                        }
+                    }
+
+                    // Change of plan while it works ("no, Priya instead", "scrap that")
+                    ObField {
+                        id: changeField
+                        visible: !!pp.liveTask && pp.shownTask === pp.liveTask && pp.liveTask.status !== "needs_you"
+                        Layout.fillWidth: true
+                        icon: "󰑓"
+                        placeholder: "Change of plan? e.g. \"Priya instead\" or \"scrap that\""
+                        accessibleName: "Change what Pilot is doing"
+                        input.onAccepted: {
+                            const t = changeField.text.trim();
+                            if (t === "") return;
+                            pp.cli(["amend", t]);
+                            changeField.text = "";
+                            pp.toast = "Changing plan…";
+                            toastTimer.restart();
                         }
                     }
 

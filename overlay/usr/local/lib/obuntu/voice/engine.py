@@ -526,7 +526,8 @@ def execute(route: dict, dry_run: bool = False, assistant: "LLM | None" = None) 
     exe = shutil.which("obuntu-computer")
     if not exe:
         return {"ok": False, "say": "Computer control isn't installed", "argv": argv, "answer": ""}
-    subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    env = {**os.environ, "OBUNTU_PILOT_SINCE": f"{route.get('t0') or time.time():.3f}"}
+    subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env)
     return {"ok": True, "say": f"Working on it: {goal}", "argv": argv, "answer": ""}
 
 

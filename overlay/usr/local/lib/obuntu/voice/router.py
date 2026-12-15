@@ -452,6 +452,23 @@ def instant_action(text: str) -> dict | None:
     return None
 
 
+_EARLY_RE = re.compile(r"^(?:please |can you |could you |i need you to |go and )?(?:message|send|text|email|e-mail|tell|ping|"
+                       r"reply|order|buy|book|post|tweet|share|go to|find|look up|search for|download|write|"
+                       r"schedule|set up a (?:call|meeting)|call)\b", re.I)
+
+
+def early_task(text: str) -> bool:
+    """A Pilot task worth starting before the person finishes talking: it opens with an action
+    verb ("message Sam on Teams ...", "order me ...", "go to the shop ..."), is long enough to know
+    where to start, and is not a quick command or a question. Pilot holds before writing or
+    sending until they stop, and later words refine it."""
+    _woken, rest = strip_wake(text)
+    low = _low(rest or text)
+    if len(low.split()) < 3 or not _EARLY_RE.match(low) or instant_action(low):
+        return False
+    return ask_or_agent(low).get("type") == "agent"
+
+
 def ends_session(text: str) -> bool:
     """'thanks', 'that's all', 'stop listening': close the follow-up window."""
     _woken, rest = strip_wake(text)

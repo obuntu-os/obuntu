@@ -261,6 +261,15 @@ def cmd_pilot(args) -> int:
             for a in rd["actions"]:
                 print(f"  {a['label']}: {' '.join(a['argv'])}")
         return 0 if rd["ready"] else 1
+    if sub_cmd in ("amend", "cancel"):
+        from computer import amend as AM
+        text = " ".join(args.arg).strip()
+        if sub_cmd == "amend" and not text:
+            print("obuntu-computer: say what changed, e.g. pilot amend \"message Priya instead\"", file=sys.stderr)
+            return 2
+        item = AM.post(text or "cancel", "cancel" if sub_cmd == "cancel" else None)
+        print(json.dumps(item) if as_json else (f"Cancelling the task." if item["kind"] == "cancel" else f"Changing plan: {item['text']}"))
+        return 0
     if sub_cmd == "prefs":
         from computer import planner as PLN
         prefs = PLN.load_prefs()
@@ -1071,7 +1080,7 @@ def main() -> int:
     p_ctl.add_argument("--json", action="store_true")
 
     p_pil.add_argument("pilot_cmd", nargs="?", default="status",
-                       choices=["status", "backends", "tasks", "steps", "continue", "handle", "toggle", "handback", "pause", "reply", "stop", "clear", "panel", "prefs"])
+                       choices=["status", "backends", "tasks", "steps", "continue", "handle", "toggle", "handback", "pause", "reply", "stop", "clear", "panel", "prefs", "amend", "cancel"])
     p_pil.add_argument("arg", nargs="*")
     p_pil.add_argument("--task", default="")
     p_pil.add_argument("--json", action="store_true")
