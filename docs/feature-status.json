@@ -360,7 +360,7 @@
     {
       "id": "clipboard-redaction",
       "name": "RAM-only clipboard with redaction",
-      "description": "Clipboard history in RAM only; Super+Ctrl+Shift+V strips secrets and UK PII in place.",
+      "description": "Clipboard history (Super+Ctrl+V) is kept in RAM only and is gone after logout or restart; Super+Ctrl+Shift+V strips private keys, API tokens, JWTs, UK NI numbers and emails in place (it never empties the clipboard); Super+Ctrl+Alt+W wipes clipboard and history.",
       "area": "Security",
       "status": "experimental"
     },

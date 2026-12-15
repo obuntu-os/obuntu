@@ -5,9 +5,8 @@ if [[ -f /usr/local/lib/obuntu/common.sh ]]; then
   source /usr/local/lib/obuntu/common.sh
 fi
 
-if command -v obuntu_profile >/dev/null 2>&1 && [[ "$(obuntu_profile)" == "enterprise" ]] && [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
-  export CLIPHIST_DB_PATH="${XDG_RUNTIME_DIR}/obuntu-cliphist.db"
-fi
+# Same RAM-only history location as obuntu-clipboard-daemon
+command -v obuntu_cliphist_env >/dev/null 2>&1 && obuntu_cliphist_env
 
 redact_stream() {
   python3 -c '
@@ -82,7 +81,7 @@ case "${1:-pick}" in
   wipe)
     cliphist wipe 2>/dev/null || true
     wl-copy --clear 2>/dev/null || true
-    rm -f "${XDG_RUNTIME_DIR:-/tmp}/obuntu-cliphist.db"
+    rm -rf "${XDG_RUNTIME_DIR:-/tmp}/obuntu-clipboard/cliphist"
     obuntu_notify "Clipboard Wiped" "All clipboard history cleared (CE+)"
     ;;
   *)

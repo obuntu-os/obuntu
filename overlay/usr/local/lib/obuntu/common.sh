@@ -69,6 +69,18 @@ obuntu_panel() {
   qs -p "$cfg" ipc call panel open "$1" >/dev/null 2>&1
 }
 
+# Clipboard history lives in RAM ($XDG_RUNTIME_DIR, gone at logout/reboot).
+# cliphist 0.5 has no database-path option and ignores CLIPHIST_DB_PATH; it
+# keeps its database under $XDG_CACHE_HOME/cliphist, so point that at RAM.
+# Opt in to history that survives reboots: touch ~/.config/obuntu/clipboard-keep-history
+obuntu_cliphist_env() {
+  if [[ -e "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/clipboard-keep-history" || -z "${XDG_RUNTIME_DIR:-}" ]]; then
+    return 0
+  fi
+  export XDG_CACHE_HOME="${XDG_RUNTIME_DIR}/obuntu-clipboard"
+  mkdir -p "${XDG_CACHE_HOME}" && chmod 700 "${XDG_CACHE_HOME}"
+}
+
 obuntu_profile() {
   if [[ -f "${OBUNTU_ETC}/profile" ]]; then
     # Older installers wrote "ubuntu-ceplus" for the enterprise (CE+) profile
