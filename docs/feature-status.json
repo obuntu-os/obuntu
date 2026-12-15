@@ -901,6 +901,13 @@
       "status": "experimental"
     },
     {
+      "id": "network-wifi-join-secure",
+      "name": "Wi-Fi join without the password on the command line",
+      "description": "The top-bar Wi-Fi panel joins networks through obuntu-network wifi-connect, which hands the password to NetworkManager over D-Bus and reports wrong-password and out-of-range errors in plain English.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
       "id": "obuntu-voice",
       "name": "Obuntu Voice: one key to dictate or command",
       "description": "Alt+Space, speak, Alt+Space (or hold Alt+Space while talking). Obuntu works out what you meant: words for the focused text box are cleaned up (filler words, grammar, self-corrections) and typed, while requests such as \"open Firefox\", \"turn on dark mode\" or \"what's using my CPU?\" are carried out or answered in the voice pill. Say \"type …\" to force typing or \"Obuntu, …\" to force a command; Alt+Shift+Space or the pill's button flips the last choice. Local speech models; GPU when plugged in.",
@@ -943,6 +950,20 @@
       "status": "experimental"
     },
     {
+      "id": "ai-usage-limits",
+      "name": "AI usage and limits",
+      "description": "obuntu-ai-usage shows tokens used and quota left per provider (Claude Code 5-hour/weekly %, Codex rate-limit windows, Gemini daily estimate, local engines unlimited with RAM/GPU load), with a top-bar gauge and an AI Hub Usage section. Reads local logs only.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-orchestrator",
+      "name": "Quota-aware model routing",
+      "description": "Picks the best signed-in model for each job using your routes, capability and remaining quota; avoids rate-limited or nearly used-up providers, prefers local when cloud quota is low, switches once on a rate-limit error, and keeps a session record per task (obuntu-ai-usage route --explain, sessions).",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
       "id": "keyboard-access",
       "name": "Keyboard & screen-reader access",
       "description": "Tab/Shift+Tab, arrow keys, Enter/Space and Escape across the launcher, forms, top bar, dock, desktop menu, bar settings, notifications and the AI overlay, with a visible focus ring, screen-reader names and roles, and muted text raised to 4.5:1 contrast on every theme. Ctrl+Alt+Tab moves keyboard focus to the top bar, then the dock; Super+F10 opens the desktop menu. The dock's Browser/Terminal/Files follow your default apps.",
@@ -954,6 +975,20 @@
       "name": "Auto-hide dock and top bar",
       "description": "Both hide until the mouse touches their screen edge. Turn on from the desktop right-click menu, Super+Space → Toggle, the Appearance / Top bar panels, or obuntu-dock set autohide toggle / obuntu-bar set autohide toggle.",
       "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-local-agent-form",
+      "name": "Local AI coding agent (form)",
+      "description": "Pick Claude Code, Codex, OpenCode or Aider, a local Ollama model (shows which ones fit this PC's GPU and memory) and a project folder in a form. A missing agent, Ollama or model is installed/downloaded with one click and progress in the top bar; your default terminal then opens straight into the agent in that folder.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-sandbox-form",
+      "name": "AI sandbox (form)",
+      "description": "Pick a project folder, network on or off, and what to run (plain shell, an installed AI CLI, or an agent on local Ollama). Runs in obuntu-ai-sandbox: only that folder is writable, the home folder (keys, logins, browser profiles) is hidden. The form explains what is isolated in plain words.",
+      "area": "AI",
       "status": "experimental"
     }
   ]

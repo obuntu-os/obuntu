@@ -31,6 +31,12 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+try:  # usage tracking + quota-aware ordering; never fatal
+    import ai_usage as _au
+    import ai_orchestrator as _ao
+except Exception:  # pragma: no cover
+    _au = _ao = None
+
 
 def _ensure_user_bin_on_path() -> None:
     """Subscription CLIs (codex, gemini, opencode...) install into ~/.local/bin, but the
@@ -1621,6 +1627,14 @@ def chat_complete(
     if not candidates and not provider:
         candidates = [("ollama", model)]
 
+    # Quota-aware ordering: keep the user's order but push rate-limited / <10%-left providers
+    # to the back (they are still tried as a last resort). Explicit --provider is never reordered.
+    if _ao and not provider and len(candidates) > 1:
+        try:
+            candidates, _usage_notes = _ao.rank_candidates(candidates, role, est_tokens=total_in // 4)
+        except Exception:
+            pass
+
     errors: list[str] = []
     for pid, mdl in candidates:
         meta = PROVIDER_CATALOG.get(pid, {})
@@ -1639,6 +1653,7 @@ def chat_complete(
             continue
 
         use_model = mdl or up.get("model") or meta.get("default_model") or "auto"
+        _t0 = time.monotonic()
         try:
             if pid == "ollama":
                 ans, label = _call_ollama(
@@ -1693,9 +1708,15 @@ def chat_complete(
                 )
 
             audit_log(task, pid, label, total_in, len(ans), cfg)
+            if _au:
+                _au.record(pid, use_model, total_in // 4, len(ans) // 4,
+                           int((time.monotonic() - _t0) * 1000), True, job=task)
             return ans, label
         except Exception as e:
             errors.append(f"{pid}: {e}")
+            if _au:
+                _au.record(pid, use_model, 0, 0, int((time.monotonic() - _t0) * 1000), False,
+                           job=task, error=e)
 
     err_summary = "; ".join(errors) if errors else "No AI providers configured."
     return (

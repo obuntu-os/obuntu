@@ -142,6 +142,19 @@ PanelWindow {
     // the file appears when hands-free starts: look again now and then
     Timer { interval: 10000; repeat: true; running: !bar.voiceListen.on; onTriggered: voiceListenFile.reload() }
     property bool aiLive: false
+
+    // AI quota: tightest subscription window (obuntu-ai-usage bar --json; cached, ~0.1 s)
+    property var aiLimits: ({ show: false })
+    Process {
+        id: aiLimitsProc
+        command: ["obuntu-ai-usage", "bar", "--json"]
+        stdout: StdioCollector { onStreamFinished: { try { bar.aiLimits = JSON.parse(this.text.trim()) || ({ show: false }); } catch (e) {} } }
+    }
+    Timer { interval: 60000; repeat: true; running: true; triggeredOnStart: true; onTriggered: if (!aiLimitsProc.running) aiLimitsProc.running = true }
+    // Open the AI Hub on its Usage tab
+    function openAiUsage() {
+        bar.runCmd("printf '{\"tab\": \"usage\", \"ts\": %s}\\n' \"$(date +%s)\" > /tmp/obuntu-qs-ai-hub.trigger");
+    }
     property string awakeLabel: ""
     property string tsState: ""          // "" = not installed, else Running / Stopped / NeedsLogin ...
     readonly property int cpuPct: Math.round((bar.monState.system && bar.monState.system.cpu_load_pct) || 0)
@@ -442,6 +455,11 @@ PanelWindow {
             font.family: "JetBrains Mono"
             font.pixelSize: 11
             font.bold: true
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-voice always-on off"), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "Hands-free listening on. Turn off"
+            FocusRing {}
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
@@ -570,6 +588,51 @@ PanelWindow {
                         if (mouse.button === Qt.RightButton) bar.runCmd("obuntu-awake force toggle");
                         else bar.runCmd("obuntu-awake menu");
                     }
+                }
+            }
+
+            // AI quota gauge: tightest subscription window. Muted when fine (bar only),
+            // yellow under 25 %, red under 10 % (with the number). Click: AI Hub > Usage.
+            Item {
+                id: aiGauge
+                visible: bar.aiLimits.show === true
+                implicitWidth: aiRow.implicitWidth
+                implicitHeight: aiRow.implicitHeight
+                anchors.verticalCenter: parent.verticalCenter
+                readonly property color tone: bar.aiLimits.level === "crit" ? bar.theme.red
+                                             : (bar.aiLimits.level === "warn" ? bar.theme.yellow : bar.theme.muted)
+                activeFocusOnTab: bar.kbActive
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openAiUsage(), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: "AI quota" + (bar.aiLimits.short ? ", " + bar.aiLimits.short : "") + (bar.aiLimits.text ? " " + bar.aiLimits.text + " left" : "")
+                Accessible.description: bar.aiLimits.tooltip || ""
+                FocusRing {}
+                Row {
+                    id: aiRow
+                    spacing: 4
+                    Rectangle {
+                        width: 18; height: 4; radius: 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: bar.theme.border
+                        Rectangle {
+                            width: parent.width * Math.max(0, Math.min(1, (bar.aiLimits.pct || 0) / 100))
+                            height: parent.height; radius: 2
+                            color: aiGauge.tone
+                        }
+                    }
+                    Text {
+                        visible: bar.aiLimits.level === "warn" || bar.aiLimits.level === "crit"     // number only when it matters
+                        text: bar.aiLimits.text || ""
+                        color: aiGauge.tone
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 11
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    anchors.margins: -4
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.openAiUsage()
                 }
             }
 

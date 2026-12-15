@@ -14,6 +14,7 @@ PanelWindow {
     required property var theme
 
     property bool open: false
+    onOpenChanged: Theme.ringHidden = open
     property string activeTab: "providers" // providers | search | models | routes | voice | usage
     property string modelFilter: "all"     // all | recommended | ollama | hf
     property string statusToast: ""
@@ -61,7 +62,46 @@ PanelWindow {
         hub.restartProc(routeOptsProc);
         hub.restartProc(catProc);
         hub.restartProc(voiceProc);
+        hub.restartProc(limitsProc);
         if (hub.activeTab === "voice") hub.refreshVoice();
+    }
+
+    // Keyboard: on open, focus the current tab so Tab / arrows work at once
+    Timer {
+        id: hubFocus
+        interval: 50
+        onTriggered: {
+            for (let i = 0; i < tabRep.count; i++) {
+                const t = tabRep.itemAt(i);
+                if (t && t.tabId === hub.activeTab) { t.forceActiveFocus(Qt.TabFocusReason); return; }
+            }
+            keyCatcher.forceActiveFocus();
+        }
+    }
+    // Up/Down/Home/End between list rows that share a parent (rows mark themselves _hubRow)
+    function rowNav(row, step) {
+        const kids = row.parent ? row.parent.children : [];
+        const rows = [];
+        for (let i = 0; i < kids.length; i++) if (kids[i] && kids[i]._hubRow === true && kids[i].visible) rows.push(kids[i]);
+        rows.sort((a, b) => a.y - b.y);
+        const at = rows.indexOf(row);
+        const next = step === "first" ? rows[0] : step === "last" ? rows[rows.length - 1] : rows[at + step];
+        if (next && next !== row) next.forceActiveFocus(step === -1 ? Qt.BacktabFocusReason : Qt.TabFocusReason);
+    }
+    function rowKeys(row, ev, act) {
+        const k = ev.key;
+        if (Theme.isActivate(ev)) act();
+        else if (k === Qt.Key_Down) hub.rowNav(row, 1);
+        else if (k === Qt.Key_Up) hub.rowNav(row, -1);
+        else if (k === Qt.Key_Home) hub.rowNav(row, "first");
+        else if (k === Qt.Key_End) hub.rowNav(row, "last");
+        else return;
+        ev.accepted = true;
+    }
+    function fmtDur(s) {
+        s = Math.max(0, s | 0);
+        const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+        return d ? d + "d " + h + "h" : (h ? h + "h " + m + "m" : m + "m");
     }
 
     function openHub() {
@@ -71,6 +111,7 @@ PanelWindow {
         hub.statusFix = null;
         hub.refresh();
         keyCatcher.forceActiveFocus();
+        hubFocus.restart();
     }
 
     // Drop-down panel (QuickPanel) used to run actions with live progress
@@ -154,6 +195,7 @@ PanelWindow {
             try {
                 const msg = JSON.parse(text());
                 if (msg && msg.ts && Math.abs((Date.now() / 1000) - msg.ts) > 5) return;
+                if (msg && msg.tab) hub.activeTab = msg.tab;
                 if (msg && msg.toggle && hub.open) {
                     hub.open = false;
                 } else {
@@ -190,6 +232,17 @@ PanelWindow {
             }
         }
     }
+
+    // Quota left per subscription (obuntu-ai-usage; reads local logs only)
+    property var limits: ({ providers: [], worst: null })
+    Process {
+        id: limitsProc
+        command: ["obuntu-ai-usage", "--json"]
+        stdout: StdioCollector {
+            onStreamFinished: { try { const d = JSON.parse(this.text.trim()); if (d) hub.limits = d; } catch (e) {} }
+        }
+    }
+    Timer { interval: 30000; repeat: true; running: hub.visible && hub.activeTab === "usage"; onTriggered: hub.restartProc(limitsProc) }
 
     Process {
         id: modelsProc
@@ -617,30 +670,51 @@ PanelWindow {
         { kind: "cloud", title: "API keys", note: "Pay per use; keys live in your keyring" }
     ]
 
+    // Chips that share a parent form one radio group: Tab lands on the chosen one,
+    // Left/Right/Home/End pick and move, Enter/Space pick. `radio: false` makes a
+    // chip a plain button (each one a Tab stop), e.g. "word ✕" remove chips.
     component Chip: Rectangle {
         id: chip
+        readonly property bool _chip: true
         property string text: ""
         property bool on: false
+        property bool radio: true
         property color tone: Theme.c.accent
         signal clicked()
         implicitWidth: chipTxt.implicitWidth + 22
         implicitHeight: 26
         radius: height / 2
         color: on ? Theme.alpha(tone, 0.18) : (chipMa.containsMouse ? Theme.c.surface : "transparent")
-        // Keyboard: Tab to it, Enter/Space picks it, Left/Right move along the group
-        activeFocusOnTab: true
-        Keys.onPressed: ev => {
-            if ((ev.key === Qt.Key_Return || ev.key === Qt.Key_Enter || ev.key === Qt.Key_Space) && !ev.isAutoRepeat) { chip.clicked(); ev.accepted = true; }
-            else if (ev.key === Qt.Key_Right || ev.key === Qt.Key_Left) {
-                const n = chip.nextItemInFocusChain(ev.key === Qt.Key_Right);
-                if (n && n.parent === chip.parent) { n.forceActiveFocus(Qt.TabFocusReason); ev.accepted = true; }
-            }
+        function group() {
+            const out = [], kids = chip.parent ? chip.parent.children : [];
+            for (let i = 0; i < kids.length; i++) if (kids[i] && kids[i]._chip === true && kids[i].radio && kids[i].visible) out.push(kids[i]);
+            return out;
         }
-        Accessible.role: Accessible.RadioButton
+        function pickAt(g, i) {
+            const c = g[Math.max(0, Math.min(g.length - 1, i))];
+            if (!c) return;
+            c.forceActiveFocus(Qt.TabFocusReason);     // focus first, then pick
+            if (!c.on) c.clicked();
+        }
+        activeFocusOnTab: !chip.radio || chip.on || chip.activeFocus || (chip.group().indexOf(chip) === 0 && !chip.group().some(c => c.on))
+        Keys.onPressed: ev => {
+            const k = ev.key;
+            if (Theme.isActivate(ev)) chip.clicked();
+            else if (chip.radio && (k === Qt.Key_Right || k === Qt.Key_Left || k === Qt.Key_Home || k === Qt.Key_End)) {
+                const g = chip.group(), at = g.indexOf(chip);
+                chip.pickAt(g, k === Qt.Key_Right ? at + 1 : k === Qt.Key_Left ? at - 1 : k === Qt.Key_Home ? 0 : g.length - 1);
+            } else return;
+            ev.accepted = true;
+        }
+        Accessible.role: chip.radio ? Accessible.RadioButton : Accessible.Button
         Accessible.name: chip.text
+        Accessible.checkable: chip.radio
         Accessible.checked: chip.on
-        border.width: chip.activeFocus && chip.focusReason !== Qt.MouseFocusReason ? 2 : 1
-        border.color: chip.activeFocus && chip.focusReason !== Qt.MouseFocusReason ? Theme.c.accent : (on ? Theme.alpha(tone, 0.6) : Theme.c.border)
+        Accessible.focusable: true
+        Accessible.onPressAction: chip.clicked()
+        FocusRing {}
+        border.width: 1
+        border.color: on ? Theme.alpha(tone, 0.6) : Theme.c.border
         Text {
             id: chipTxt
             anchors.centerIn: parent
@@ -665,6 +739,7 @@ PanelWindow {
 
     component OptRow: Rectangle {
         id: orow
+        readonly property bool _hubRow: true
         property var opt: ({})
         property bool isCurrent: false
         property bool isRec: false
@@ -673,6 +748,26 @@ PanelWindow {
         implicitHeight: 38
         radius: Theme.radius - 2
         color: isCurrent ? Theme.alpha(Theme.c.accent, 0.12) : (oMa.containsMouse ? Theme.alpha(Theme.c.bg, 0.6) : "transparent")
+        // One Tab stop per row: Enter/Space presses its button, Up/Down move between rows
+        function act() {
+            if (orow.opt.ok && orow.isCurrent) return;
+            if (orow.opt.ok) hub.setRoute(orow.role, orow.opt.spec);
+            else if (orow.opt.fix) {
+                const f = orow.opt.fix;
+                // Downloads also put the model on this job when they finish
+                const argv = (f.kind === "download" && f.argv.length === 3) ? f.argv.concat(["--role", orow.role]) : f.argv;
+                hub.runFix({ label: f.label, argv: argv, kind: f.kind }, f.label + " " + orow.opt.label);
+            }
+        }
+        activeFocusOnTab: true
+        Keys.onPressed: ev => hub.rowKeys(orow, ev, orow.act)
+        Accessible.role: Accessible.ListItem
+        Accessible.name: (orow.opt.label || "") + (orow.isCurrent ? ", in use" : "") + (orow.isRec ? ", recommended" : "")
+        Accessible.description: (orow.opt.ok ? (orow.opt.note || "") : (orow.opt.status_text || "")) + ". Enter: " + oBtn.text
+        Accessible.selected: orow.isCurrent
+        Accessible.focusable: true
+        Accessible.onPressAction: orow.act()
+        FocusRing { gap: -Theme.focusWidth }
         MouseArea { id: oMa; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
         RowLayout {
             anchors.fill: parent
@@ -685,26 +780,21 @@ PanelWindow {
             Tag { visible: !!orow.opt.vision && orow.role !== "vision" && orow.role !== "grounder"; text: "Vision"; tone: Theme.c.cyan }
             Text { Layout.fillWidth: true; elide: Text.ElideRight; text: orow.opt.ok ? (orow.opt.note || "") : (orow.opt.status_text + (orow.opt.note ? " · " + orow.opt.note : "")); color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
             ObButton {
+                id: oBtn
                 Layout.alignment: Qt.AlignVCenter
                 implicitHeight: 26
+                activeFocusOnTab: false       // the row is the Tab stop
                 kind: orow.opt.ok && orow.isCurrent ? "ghost" : "secondary"
                 enabled_: !(orow.opt.ok && orow.isCurrent)
                 text: orow.opt.ok ? (orow.isCurrent ? "In use" : "Use") : (orow.opt.fix ? orow.opt.fix.label : "Set up")
-                onClicked: {
-                    if (orow.opt.ok) hub.setRoute(orow.role, orow.opt.spec);
-                    else if (orow.opt.fix) {
-                        const f = orow.opt.fix;
-                        // Downloads also put the model on this job when they finish
-                        const argv = (f.kind === "download" && f.argv.length === 3) ? f.argv.concat(["--role", orow.role]) : f.argv;
-                        hub.runFix({ label: f.label, argv: argv, kind: f.kind }, f.label + " " + orow.opt.label);
-                    }
-                }
+                onClicked: orow.act()
             }
         }
     }
 
     component ProvBadge: Rectangle {
         property string pid: ""
+        Accessible.ignored: true
         width: 26; height: 26; radius: 7
         color: Theme.alpha(Theme.c.fg, 0.06)
         border.width: 1
@@ -715,6 +805,7 @@ PanelWindow {
     // One model in search results: status, tags and its one-click action for `role`
     component CatRow: Rectangle {
         id: crow
+        readonly property bool _hubRow: true
         property var e: ({})
         property string role: ""
         readonly property var btn: hub.catButton(e, role)
@@ -722,6 +813,15 @@ PanelWindow {
         implicitHeight: 46
         radius: Theme.radius - 2
         color: cMa.containsMouse ? Theme.alpha(Theme.c.surface, 0.8) : "transparent"
+        // One Tab stop per row: Enter/Space presses its button, Up/Down move between rows
+        activeFocusOnTab: true
+        Keys.onPressed: ev => hub.rowKeys(crow, ev, () => { if (crow.btn.on) hub.runCat(crow.e, crow.role); })
+        Accessible.role: Accessible.ListItem
+        Accessible.name: (crow.e.label || "") + ((crow.e.current_for || []).length ? ", in use" : "")
+        Accessible.description: [crow.e.provider_name, crow.e.status_text, crow.e.note].filter(x => x).join(", ") + (crow.btn.on ? ". Enter: " + crow.btn.text : "")
+        Accessible.focusable: true
+        Accessible.onPressAction: if (crow.btn.on) hub.runCat(crow.e, crow.role)
+        FocusRing { gap: -Theme.focusWidth }
         MouseArea { id: cMa; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
         RowLayout {
             anchors.fill: parent
@@ -755,6 +855,7 @@ PanelWindow {
             ObButton {
                 Layout.alignment: Qt.AlignVCenter
                 implicitHeight: 26
+                activeFocusOnTab: false       // the row is the Tab stop
                 kind: crow.btn.kind
                 enabled_: crow.btn.on
                 text: crow.btn.text
@@ -796,6 +897,8 @@ PanelWindow {
         border.width: 1
         // Escape closes the Hub from any control (fields don't consume it)
         Keys.onEscapePressed: hub.open = false
+        // Any key shows the focus ring (it stays hidden after a mouse open)
+        Keys.onPressed: ev => { Theme.ringHidden = false; ev.accepted = false; }
 
         MouseArea { anchors.fill: parent }
 
@@ -843,9 +946,18 @@ PanelWindow {
                         Repeater {
                             model: [{ id: "local", label: "󰌾  Local only" }, { id: "hybrid", label: "󰖟  Cloud allowed" }]
                             delegate: Rectangle {
+                                id: polBtn
                                 required property var modelData
                                 readonly property bool on: (hub.policy.mode || "local") === modelData.id
                                 width: pTxt.implicitWidth + 20; height: 26; radius: 13
+                                activeFocusOnTab: true
+                                Keys.onPressed: ev => { if (Theme.isActivate(ev)) { if (!polBtn.on) hub.runArgvInTerm("Switch AI policy", ["obuntu-ai", "policy", polBtn.modelData.id]); ev.accepted = true; } }
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.name: polBtn.modelData.id === "local" ? "Local only" : "Cloud allowed"
+                                Accessible.checkable: true
+                                Accessible.checked: polBtn.on
+                                Accessible.focusable: true
+                                FocusRing {}
                                 color: on ? (modelData.id === "local" ? Theme.alpha(Theme.c.green, 0.2) : Theme.alpha(Theme.c.yellow, 0.2)) : "transparent"
                                 Text { id: pTxt; anchors.centerIn: parent; text: modelData.label; color: parent.on ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                                 MouseArea {
@@ -857,8 +969,8 @@ PanelWindow {
                         }
                     }
                 }
-                ObButton { kind: "ghost"; icon: "󰑐"; text: ""; implicitWidth: 32; onClicked: hub.refresh() }
-                ObButton { kind: "ghost"; icon: "󰅖"; text: ""; implicitWidth: 32; onClicked: hub.open = false }
+                ObButton { kind: "ghost"; icon: "󰑐"; text: ""; accessibleName: "Refresh"; implicitWidth: 32; onClicked: hub.refresh() }
+                ObButton { kind: "ghost"; icon: "󰅖"; text: ""; accessibleName: "Close"; implicitWidth: 32; onClicked: hub.open = false }
             }
 
             // Tabs
@@ -867,6 +979,7 @@ PanelWindow {
                 Layout.fillHeight: false
                 spacing: 6
                 Repeater {
+                    id: tabRep
                     model: [
                         { id: "providers", label: "Providers" },
                         { id: "search",    label: "Models" },
@@ -877,6 +990,7 @@ PanelWindow {
                     ]
                     delegate: Rectangle {
                         required property var modelData
+                        required property int index
                         readonly property bool on: hub.activeTab === modelData.id
                         implicitWidth: tTxt.implicitWidth + 26
                         implicitHeight: 30
@@ -886,24 +1000,33 @@ PanelWindow {
                         border.color: Theme.c.border
                         Text { id: tTxt; anchors.centerIn: parent; text: modelData.label; color: parent.on ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.text; font.weight: parent.on ? Font.DemiBold : Font.Normal }
                         MouseArea { id: tMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.activeTab = modelData.id }
-                        // Keyboard: Tab to the tabs, Left/Right switch tabs, Enter/Space selects
+                        // Keyboard: the current tab is the Tab stop; Left/Right/Home/End switch tabs
                         id: tabBtn
-                        activeFocusOnTab: true
+                        activeFocusOnTab: on || activeFocus      // keeps a focused tab valid while a click switches tabs
                         Accessible.role: Accessible.PageTab
                         Accessible.name: modelData.label
+                        Accessible.checkable: true
+                        Accessible.checked: on
+                        Accessible.focusable: true
+                        Accessible.onPressAction: hub.activeTab = modelData.id
+                        function pickTab(i) {
+                            const t = tabRep.itemAt(Math.max(0, Math.min(tabRep.count - 1, i)));
+                            if (!t) return;
+                            t.forceActiveFocus(Qt.TabFocusReason);     // focus first, then switch
+                            hub.activeTab = t.tabId;
+                        }
                         Keys.onPressed: ev => {
-                            if (ev.key === Qt.Key_Return || ev.key === Qt.Key_Enter || ev.key === Qt.Key_Space) { hub.activeTab = modelData.id; ev.accepted = true; }
-                            else if (ev.key === Qt.Key_Right || ev.key === Qt.Key_Left) {
-                                const n = tabBtn.nextItemInFocusChain(ev.key === Qt.Key_Right);
-                                if (n && n.parent === tabBtn.parent) { n.forceActiveFocus(Qt.TabFocusReason); hub.activeTab = n.tabId; ev.accepted = true; }
-                            }
+                            const k = ev.key;
+                            if (Theme.isActivate(ev)) hub.activeTab = modelData.id;
+                            else if (k === Qt.Key_Right) tabBtn.pickTab(index + 1);
+                            else if (k === Qt.Key_Left) tabBtn.pickTab(index - 1);
+                            else if (k === Qt.Key_Home) tabBtn.pickTab(0);
+                            else if (k === Qt.Key_End) tabBtn.pickTab(tabRep.count - 1);
+                            else return;
+                            ev.accepted = true;
                         }
                         readonly property string tabId: modelData.id
-                        Rectangle {
-                            anchors.fill: parent; anchors.margins: -3; radius: height / 2; color: "transparent"
-                            border.width: 2; border.color: Theme.c.accent
-                            visible: tabBtn.activeFocus && tabBtn.focusReason !== Qt.MouseFocusReason
-                        }
+                        FocusRing {}
                     }
                 }
                 Item { Layout.fillWidth: true }
@@ -1226,6 +1349,7 @@ PanelWindow {
                         ]
                         delegate: Rectangle {
                             id: rrow
+                            readonly property bool _hubRow: true
                             required property var modelData
                             readonly property string role: modelData.role
                             readonly property bool editing: hub.routeEditing === role
@@ -1242,6 +1366,15 @@ PanelWindow {
                             radius: Theme.radius
                             color: editing ? Theme.c.surface : (rMa.containsMouse ? Theme.alpha(Theme.c.surface, 0.7) : "transparent")
                             MouseArea { id: rMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.routeEditing = rrow.editing ? "" : rrow.role }
+                            // Enter/Space opens or closes the chooser, Up/Down move between jobs
+                            activeFocusOnTab: true
+                            Keys.onPressed: ev => hub.rowKeys(rrow, ev, () => hub.routeEditing = rrow.editing ? "" : rrow.role)
+                            Accessible.role: Accessible.ListItem
+                            Accessible.name: rrow.modelData.name + ", " + (rrow.current === "auto" ? "Automatic" : (rrow.info.current_label || rrow.current))
+                            Accessible.description: (rrow.broken ? rrow.info.problem : rrow.modelData.desc) + (rrow.editing ? ". Choices shown" : ". Enter shows the choices")
+                            Accessible.focusable: true
+                            Accessible.onPressAction: hub.routeEditing = rrow.editing ? "" : rrow.role
+                            FocusRing { gap: -Theme.focusWidth }
                             ColumnLayout {
                                 id: rcol
                                 x: 12; y: 4
@@ -1741,6 +1874,7 @@ PanelWindow {
                             delegate: Chip {
                                 required property var modelData
                                 text: modelData + "  ✕"
+                                radio: false
                                 Accessible.name: "Remove " + modelData
                                 onClicked: hub.voiceCmd(["obuntu-voice", "dictionary", "remove", modelData], "Removing " + modelData + "…")
                             }
@@ -1904,11 +2038,80 @@ PanelWindow {
             }
 
             // ---------- Usage & tools ----------
-            ColumnLayout {
+            Flickable {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: hub.activeTab === "usage"
+                clip: true
+                contentHeight: usageCol.implicitHeight + 8
+                boundsBehavior: Flickable.StopAtBounds
+            ColumnLayout {
+                id: usageCol
+                width: parent.width - 4
+                x: 2
                 spacing: 12
+
+                // Quota left on each signed-in subscription. Thin monochrome bars, coloured only when low.
+                SectionTitle {
+                    visible: limitsRep.count > 0
+                    Layout.topMargin: 0
+                    title: "Limits"
+                    note: "What's left on each subscription. est. = estimated"
+                }
+                Repeater {
+                    id: limitsRep
+                    model: (hub.limits.providers || []).filter(p => p.available && (p.windows || []).length)
+                    delegate: ColumnLayout {
+                        id: lim
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Text {
+                            text: lim.modelData.short + (lim.modelData.plan ? "  ·  " + lim.modelData.plan : "")
+                                  + (lim.modelData.rate_limited ? "  ·  rate-limited" : "")
+                            color: lim.modelData.rate_limited ? Theme.c.red : Theme.c.fg
+                            font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold
+                        }
+                        Repeater {
+                            model: lim.modelData.windows
+                            delegate: RowLayout {
+                                id: win
+                                required property var modelData
+                                readonly property real leftPct: Math.min(modelData.remaining_pct ?? 0, modelData.remaining_now_est ?? 100)
+                                readonly property bool est: !modelData.exact || modelData.remaining_now_est !== undefined
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Accessible.role: Accessible.ProgressBar
+                                Accessible.name: lim.modelData.short + " " + modelData.label + ": " + Math.round(leftPct) + "% left"
+                                                 + (modelData.resets_in != null ? ", resets in " + hub.fmtDur(modelData.resets_in) : "")
+                                Text { text: win.modelData.label; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; Layout.preferredWidth: 130; elide: Text.ElideRight }
+                                Rectangle {
+                                    Layout.fillWidth: true; implicitHeight: 4; radius: 2; color: Theme.c.border
+                                    Rectangle {
+                                        width: parent.width * Math.max(0, Math.min(1, win.leftPct / 100)); height: parent.height; radius: 2
+                                        color: win.leftPct < 10 ? Theme.c.red : (win.leftPct < 25 ? Theme.c.yellow : Theme.c.fg)
+                                    }
+                                }
+                                Text {
+                                    text: Math.round(win.leftPct) + "% left" + (win.est ? " est." : "")
+                                    color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; Layout.preferredWidth: 80
+                                }
+                                Text {
+                                    text: win.modelData.resets_in != null ? "resets " + hub.fmtDur(win.modelData.resets_in) : ""
+                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; Layout.preferredWidth: 90
+                                }
+                            }
+                        }
+                        Repeater {   // notes: staleness, plan source, estimates
+                            model: (lim.modelData.notes || []).slice(0, 2)
+                            delegate: Text {
+                                required property var modelData
+                                text: modelData; color: Theme.c.muted; wrapMode: Text.Wrap
+                                Layout.fillWidth: true; font.family: Theme.font; font.pixelSize: Theme.textXs
+                            }
+                        }
+                    }
+                }
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -1966,7 +2169,7 @@ PanelWindow {
                         }
                     }
                 }
-                Item { Layout.fillHeight: true }
+            }
             }
 
             // Footer

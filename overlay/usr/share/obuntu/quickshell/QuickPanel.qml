@@ -58,6 +58,9 @@ Scope {
         if (section === "tailscale" || section === "share") tsProc.running = true;
         if (section === "voice") { voiceProc.running = true; vmMore = ""; vmListProc.running = true; }
         if (section !== "share") qrPath = "";
+        if (section === "voice") voiceStatusProc.running = true;
+        if (section !== "") qpFocus.restart();
+        Theme.ringHidden = section !== "";
     }
 
     PwObjectTracker {
@@ -102,18 +105,49 @@ Scope {
         }
     }
     // Row of mutually exclusive choices
+    // One radio group: Tab lands on the chosen option, Left/Right/Home/End pick, Space picks
     component Choice: RowLayout {
         id: ch
         property var options: []        // [{value, label}]
         property string value: ""
+        property string label: ""
         signal picked(string v)
         Layout.fillWidth: true
         spacing: 6
+        Accessible.role: Accessible.Grouping
+        Accessible.name: ch.label
+        function pickAt(i) {
+            const n = chRep.count;
+            if (!n) return;
+            const c = chRep.itemAt(Math.max(0, Math.min(n - 1, i)));
+            c.forceActiveFocus();          // focus first: the old chip can then drop out of the Tab order
+            ch.picked(c.modelData.value);
+        }
         Repeater {
+            id: chRep
             model: ch.options
             delegate: Rectangle {
                 required property var modelData
+                required property int index
                 readonly property bool on: ch.value === modelData.value
+                activeFocusOnTab: on || activeFocus || (index === 0 && !ch.options.some(o => o.value === ch.value))
+                Keys.onPressed: ev => {
+                    const k = ev.key;
+                    if (Theme.isActivate(ev)) ch.picked(modelData.value);
+                    else if (k === Qt.Key_Right || k === Qt.Key_Down) ch.pickAt(index + 1);
+                    else if (k === Qt.Key_Left || k === Qt.Key_Up) ch.pickAt(index - 1);
+                    else if (k === Qt.Key_Home) ch.pickAt(0);
+                    else if (k === Qt.Key_End) ch.pickAt(chRep.count - 1);
+                    else return;
+                    ev.accepted = true;
+                }
+                Accessible.role: Accessible.RadioButton
+                Accessible.name: modelData.label
+                Accessible.checkable: true
+                Accessible.checked: on
+                Accessible.focusable: true
+                Accessible.onPressAction: ch.picked(modelData.value)
+                FocusRing {}
                 Layout.fillWidth: true
                 implicitHeight: 28
                 radius: 8
@@ -131,6 +165,47 @@ Scope {
             }
         }
     }
+    // Clickable area that is also a keyboard control: Tab reaches it, Enter/Space
+    // activate it, arrows move to the previous/next control, Delete runs `deleted`
+    // (for removable tiles). Draws the focus ring around itself.
+    component Hit: MouseArea {
+        id: h
+        property string name: ""
+        property string desc: ""
+        property int role: Accessible.Button
+        property bool checkable: false
+        property bool checked: false
+        property bool arrows: true
+        property bool deletable: false
+        property real radius: 6
+        property real ringGap: 2
+        signal activated()
+        signal deleted()
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        activeFocusOnTab: true
+        onClicked: h.activated()
+        Keys.onPressed: ev => {
+            const k = ev.key;
+            if (Theme.isActivate(ev)) h.activated();
+            else if (h.deletable && k === Qt.Key_Delete) h.deleted();
+            else if (h.arrows && (k === Qt.Key_Down || k === Qt.Key_Right || k === Qt.Key_Up || k === Qt.Key_Left)) {
+                const fwd = k === Qt.Key_Down || k === Qt.Key_Right;
+                const n = h.nextItemInFocusChain(fwd);
+                if (n && n !== h) n.forceActiveFocus(fwd ? Qt.TabFocusReason : Qt.BacktabFocusReason);
+            } else return;
+            ev.accepted = true;
+        }
+        Accessible.role: h.role
+        Accessible.name: h.name
+        Accessible.description: h.desc
+        Accessible.checkable: h.checkable
+        Accessible.checked: h.checked
+        Accessible.focusable: true
+        Accessible.onPressAction: h.activated()
+        FocusRing { gap: h.ringGap }
+    }
     // Label on the left, switch on the right
     component SwitchRow: RowLayout {
         id: sr
@@ -147,7 +222,7 @@ Scope {
             Text { text: sr.text; color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 12 }
             Text { visible: sr.sub !== ""; Layout.fillWidth: true; text: sr.sub; wrapMode: Text.WordWrap; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10 }
         }
-        ObToggle { checked: sr.checked; onToggled: sr.toggled() }
+        ObToggle { checked: sr.checked; label: sr.text; description: sr.sub; onToggled: sr.toggled() }
     }
     component Title: Text {
         color: qp.theme.fg
@@ -224,17 +299,19 @@ Scope {
                 font.pixelSize: 10
             }
         }
-        MouseArea {
+        Hit {
             id: ma
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: b.clicked()
+            name: b.label
+            desc: b.detail
+            checked: b.active
+            ringGap: 0
+            onActivated: b.clicked()
         }
     }
     component Toggle: Item {
         id: t
         property bool checked: false
+        property string label: ""
         signal toggled()
         implicitWidth: 34
         implicitHeight: 18
@@ -251,15 +328,43 @@ Scope {
                 Behavior on x { NumberAnimation { duration: 120 } }
             }
         }
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: t.toggled() }
+        Hit {
+            name: t.label; role: Accessible.CheckBox; checkable: true; checked: t.checked
+            arrows: false; radius: 9
+            onActivated: t.toggled()
+        }
     }
     component Slider: Item {
         id: s
         property real value: 0
+        property string label: ""
+        property real step: 0.05
         signal moved(real v)
         Layout.fillWidth: true
         implicitHeight: 20
         readonly property real v: Math.max(0, Math.min(1, value))
+        readonly property real radius: height / 2
+        // Keyboard: arrows step 5%, Page Up/Down 10%, Home/End 0 / 100%
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Slider
+        Accessible.name: s.label
+        Accessible.description: Math.round(s.v * 100) + "%"
+        Accessible.focusable: true
+        Accessible.onIncreaseAction: s.nudge(s.step)
+        Accessible.onDecreaseAction: s.nudge(-s.step)
+        function nudge(d) { s.moved(Math.max(0, Math.min(1, s.v + d))); }
+        Keys.onPressed: ev => {
+            const k = ev.key;
+            if (k === Qt.Key_Right || k === Qt.Key_Up) s.nudge(s.step);
+            else if (k === Qt.Key_Left || k === Qt.Key_Down) s.nudge(-s.step);
+            else if (k === Qt.Key_PageUp) s.nudge(s.step * 2);
+            else if (k === Qt.Key_PageDown) s.nudge(-s.step * 2);
+            else if (k === Qt.Key_Home) s.moved(0);
+            else if (k === Qt.Key_End) s.moved(1);
+            else return;
+            ev.accepted = true;
+        }
+        FocusRing { gap: 0 }
         Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             width: parent.width
@@ -366,22 +471,47 @@ Scope {
         }
     }
     function nm(args, status) {
-        if (netAction.running) return;
+        if (netAction.running || wifiJoin.running) return;
         netStatus = status || "";
         netBusy = true;
         netAction.command = ["nmcli"].concat(args);
         netAction.running = true;
     }
+    // Join through obuntu-network: the password goes to NetworkManager over D-Bus via
+    // stdin, never argv (so it never shows in ps). Prints one plain-English line on failure.
+    Process {
+        id: wifiJoin
+        property string pass: ""
+        stdinEnabled: true
+        stdout: StdioCollector { }
+        stderr: StdioCollector { id: joinErr }
+        onStarted: { write(pass + "\n"); pass = ""; }
+        onExited: code => {
+            pass = "";
+            qp.netBusy = false;
+            qp.netStatus = code === 0 ? "" : (joinErr.text.trim().split("\n").pop() || "Couldn't connect");
+            if (code === 0) qp.wifiPassFor = "";
+            radioProc.running = true; savedProc.running = true; wifiProc.running = true;
+        }
+    }
+    function joinWifi(ssid, password) {
+        if (netAction.running || wifiJoin.running) return;
+        netStatus = "Connecting to " + ssid + "…";
+        netBusy = true;
+        wifiJoin.pass = password || "";
+        wifiJoin.command = ["obuntu-network", "wifi-connect", ssid];
+        wifiJoin.running = true;
+    }
     function wifiClicked(n) {
         if (n.active) nm(["device", "disconnect", wifiDev], "Disconnecting…");
-        else if (savedNets[n.ssid] || !n.secure) nm(["device", "wifi", "connect", n.ssid], "Connecting to " + n.ssid + "…");
+        else if (savedNets[n.ssid] || !n.secure) joinWifi(n.ssid, "");
         else { wifiPassFor = n.ssid; netStatus = ""; }
     }
     Timer {
         interval: 8000
         repeat: true
         running: qp.section === "network"
-        onTriggered: if (!netAction.running) wifiProc.running = true
+        onTriggered: if (!netAction.running && !wifiJoin.running) wifiProc.running = true
     }
 
     // ---------- brightness via brightnessctl ----------
@@ -585,6 +715,34 @@ Scope {
         }
     }
 
+    // Hands-free ("Hey Obuntu") and which engine Alt+Space uses (obuntu-voice status --json)
+    property bool voiceHave: false      // obuntu-voice answered
+    property bool voiceAlwaysOn: false
+    property string altSpace: ""        // voice | openwhispr | builtin
+    property bool owInstalled: false
+    Process {
+        id: voiceStatusProc
+        command: ["bash", "-c", "obuntu-voice status --json 2>/dev/null | tr -d '\\n'; echo; [ -x /opt/OpenWhispr/open-whispr ] && echo OW; true"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const l = this.text.split("\n");
+                qp.owInstalled = l.indexOf("OW") >= 0;
+                try {
+                    const d = JSON.parse(l[0]);
+                    qp.voiceHave = d.always_on !== undefined;
+                    qp.voiceAlwaysOn = d.always_on === true;
+                    qp.altSpace = d.alt_space_backend || qp.altSpace;
+                } catch (e) { qp.voiceHave = false; }
+            }
+        }
+    }
+    Process { id: voiceSet; onExited: voiceStatusProc.running = true }
+    function voiceRun(argv) {
+        if (voiceSet.running) return;
+        voiceSet.command = argv;
+        voiceSet.running = true;
+    }
+
     // ---------- Voice models (obuntu-voice-models: dictation / cleanup / assistant) ----------
     property var vmData: ({})          // obuntu-voice-models list --json
     property var vmProg: ({})          // id -> {pct, text} while downloading
@@ -768,8 +926,8 @@ Scope {
                     text: qp.vmMore === card.role ? "Hide" : "Other models"
                     color: moreMa.containsMouse ? qp.theme.fg : qp.theme.muted
                     font.family: "Inter"; font.pixelSize: 10
-                    MouseArea { id: moreMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: qp.vmMore = qp.vmMore === card.role ? "" : card.role }
+                    Hit { id: moreMa; name: (qp.vmMore === card.role ? "Hide other " : "Other ") + card.roleLabel.toLowerCase() + " models"
+                          onActivated: qp.vmMore = qp.vmMore === card.role ? "" : card.role }
                 }
             }
             Repeater {
@@ -1024,9 +1182,18 @@ Scope {
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
-        WlrLayershell.keyboardFocus: qp.wifiPassFor !== "" ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.OnDemand
+        // Take the keyboard while open (the backdrop click closes it), so Tab, arrows
+        // and Escape work however the panel was opened (bar click, keyboard, IPC).
+        WlrLayershell.keyboardFocus: qp.section !== "" ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+
+        Timer {
+            id: qpFocus
+            interval: 50
+            onTriggered: { const f = Theme.firstFocusable(qpCard); if (f) f.forceActiveFocus(Qt.TabFocusReason); else qpCard.forceActiveFocus(); }
+        }
 
         Rectangle {
+            id: qpCard
             anchors.fill: parent
             radius: 10
             color: qp.theme.bg
@@ -1035,7 +1202,10 @@ Scope {
             focus: true
             Keys.onEscapePressed: qp.close()
             Keys.onPressed: ev => {
+                Theme.ringHidden = false;   // any key shows the focus ring (hidden after a mouse open)
                 if (qp.section !== "session") return;
+                const fi = qpCard.Window.activeFocusItem;
+                if (fi && fi.echoMode !== undefined) return;     // typing in a text field
                 const m = { [Qt.Key_L]: ["lock", "pidof hyprlock || hyprlock"], [Qt.Key_S]: ["suspend", "systemctl suspend"],
                             [Qt.Key_E]: ["logout", "hyprctl dispatch exit"], [Qt.Key_R]: ["reboot", "systemctl reboot"],
                             [Qt.Key_P]: ["poweroff", "systemctl poweroff"] }[ev.key];
@@ -1068,12 +1238,13 @@ Scope {
                             text: m ? "󰖁" : "󰕾"
                             color: m ? qp.theme.muted : qp.theme.fg
                             font.family: "JetBrains Mono"; font.pixelSize: 16
-                            MouseArea {
-                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                onClicked: { const s = parent.parent.parent.sink; if (s && s.audio) s.audio.muted = !s.audio.muted; }
+                            Hit {
+                                name: "Mute output"; checkable: true; checked: parent.m; radius: 4
+                                onActivated: { const s = parent.parent.parent.sink; if (s && s.audio) s.audio.muted = !s.audio.muted; }
                             }
                         }
                         Slider {
+                            label: "Output volume"
                             value: (parent.parent.sink && parent.parent.sink.audio) ? parent.parent.sink.audio.volume : 0
                             onMoved: v => { const s = parent.parent.sink; if (s && s.audio) { s.audio.muted = false; s.audio.volume = v; } }
                         }
@@ -1104,12 +1275,13 @@ Scope {
                             text: m ? "󰍭" : "󰍬"
                             color: m ? qp.theme.red : qp.theme.fg
                             font.family: "JetBrains Mono"; font.pixelSize: 16
-                            MouseArea {
-                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                onClicked: { const s = parent.parent.parent.source; if (s && s.audio) s.audio.muted = !s.audio.muted; }
+                            Hit {
+                                name: "Mute microphone"; checkable: true; checked: parent.m; radius: 4
+                                onActivated: { const s = parent.parent.parent.source; if (s && s.audio) s.audio.muted = !s.audio.muted; }
                             }
                         }
                         Slider {
+                            label: "Microphone volume"
                             value: (parent.parent.source && parent.parent.source.audio) ? parent.parent.source.audio.volume : 0
                             onMoved: v => { const s = parent.parent.source; if (s && s.audio) { s.audio.muted = false; s.audio.volume = v; } }
                         }
@@ -1141,6 +1313,7 @@ Scope {
                         Layout.fillWidth: true
                         Title { text: "Wi-Fi" }
                         Toggle {
+                            label: "Wi-Fi"
                             checked: qp.wifiOn
                             onToggled: qp.nm(["radio", "wifi", qp.wifiOn ? "off" : "on"], qp.wifiOn ? "Turning Wi-Fi off…" : "Turning Wi-Fi on…")
                         }
@@ -1178,9 +1351,14 @@ Scope {
                                     implicitHeight: 28
                                     radius: 6
                                     color: qp.theme.surface
-                                    border.color: pw.activeFocus ? qp.theme.accent : qp.theme.border
+                                    border.width: pw.activeFocus ? Theme.focusWidth : 1
+                                    border.color: pw.activeFocus ? Theme.focusRing : qp.theme.border
                                     TextInput {
                                         id: pw
+                                        activeFocusOnTab: true
+                                        Accessible.role: Accessible.EditableText
+                                        Accessible.passwordEdit: true
+                                        Accessible.name: "Password for " + modelData.ssid
                                         anchors.fill: parent
                                         anchors.leftMargin: 8
                                         anchors.rightMargin: 8
@@ -1207,13 +1385,13 @@ Scope {
                                     implicitWidth: 76
                                     label: "Connect"
                                     tint: qp.theme.accent
-                                    onClicked: if (pw.text.length > 0) qp.nm(["device", "wifi", "connect", modelData.ssid, "password", pw.text], "Connecting to " + modelData.ssid + "…")
+                                    onClicked: if (pw.text.length > 0) { qp.joinWifi(modelData.ssid, pw.text); pw.text = ""; }
                                 }
                             }
                         }
                     }
                     Sep {}
-                    Btn { icon: "󰒓"; label: "Network settings"; tint: qp.theme.muted; onClicked: { qp.close(); qp.run("obuntu-setup network-advanced"); } }
+                    Btn { icon: "󰒓"; label: "Network settings"; tint: qp.theme.muted; onClicked: { qp.close(); qp.run("obuntu-network"); } }
                 }
 
                 // ===== Bluetooth =====
@@ -1226,6 +1404,7 @@ Scope {
                         Layout.fillWidth: true
                         Title { text: "Bluetooth" }
                         Toggle {
+                            label: "Bluetooth"
                             visible: !!parent.parent.adapter
                             checked: !!(parent.parent.adapter && parent.parent.adapter.enabled)
                             onToggled: { const a = parent.parent.adapter; if (a) a.enabled = !a.enabled; }
@@ -1311,6 +1490,7 @@ Scope {
                         spacing: 10
                         Text { text: "󰃠"; color: qp.theme.fg; font.family: "JetBrains Mono"; font.pixelSize: 16 }
                         Slider {
+                            label: "Screen brightness"
                             value: qp.brightness
                             onMoved: v => {
                                 const p = Math.max(5, Math.round(v * 100));
@@ -1352,9 +1532,14 @@ Scope {
                             implicitHeight: 30
                             radius: 6
                             color: qp.theme.surface
-                            border.color: secretIn.activeFocus ? qp.theme.accent : qp.theme.border
+                            border.width: secretIn.activeFocus ? Theme.focusWidth : 1
+                            border.color: secretIn.activeFocus ? Theme.focusRing : qp.theme.border
                             TextInput {
                                 id: secretIn
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.EditableText
+                                Accessible.passwordEdit: true
+                                Accessible.name: qp.taskSecretLabel
                                 anchors.fill: parent
                                 anchors.leftMargin: 8; anchors.rightMargin: 8
                                 verticalAlignment: TextInput.AlignVCenter
@@ -1427,6 +1612,7 @@ Scope {
                         Layout.fillWidth: true
                         Title { text: "Tailscale" }
                         Toggle {
+                            label: "Tailscale"
                             visible: qp.tsInstalled && qp.tsBackend !== "NeedsLogin" && qp.tsBackend !== "NoState"
                             checked: qp.tsBackend === "Running"
                             onToggled: {
@@ -1584,6 +1770,23 @@ Scope {
                         icon: "󰗋"; label: "Voice control (talk to your PC)"; detail: "Super+Alt+V"
                         onClicked: { qp.close(); Quickshell.execDetached(["obuntu-computer", "voice"]); }
                     }
+                    SwitchRow {
+                        visible: qp.voiceHave
+                        text: "Hands-free: say \"Hey Obuntu\""
+                        sub: "Listens for the wake word on this PC only"
+                        checked: qp.voiceAlwaysOn
+                        onToggled: { qp.voiceAlwaysOn = !qp.voiceAlwaysOn; qp.voiceRun(["obuntu-voice", "always-on", qp.voiceAlwaysOn ? "on" : "off"]); }
+                    }
+                    Label { visible: qp.voiceHave; text: "Alt+Space uses" }
+                    Choice {
+                        visible: qp.voiceHave
+                        label: "Alt+Space uses"
+                        options: [{ value: "voice", label: "Obuntu Voice" }]
+                                 .concat(qp.owInstalled || qp.altSpace === "openwhispr" ? [{ value: "openwhispr", label: "OpenWhispr" }] : [])
+                                 .concat([{ value: "builtin", label: "Basic Whisper" }])
+                        value: qp.altSpace
+                        onPicked: v => { if (v !== qp.altSpace) { qp.altSpace = v; qp.voiceRun(["obuntu-dictate", "backend", v]); } }
+                    }
                     // ----- Voice models: three roles that work together, picked for this PC -----
                     RowLayout {
                         Layout.fillWidth: true
@@ -1672,12 +1875,18 @@ Scope {
                                 border.width: expanded ? 1 : 0; border.color: qp.theme.border
                                 color: rowMa.containsMouse ? qp.theme.surface : "transparent"
                             }
-                            MouseArea {
+                            Hit {
                                 id: rowMa
+                                anchors.fill: undefined
                                 anchors { top: parent.top; left: parent.left; right: parent.right }
-                                height: 30; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                height: 30; radius: 8; ringGap: -Theme.focusWidth
+                                role: Accessible.ListItem
+                                name: modelData.name + ", processor " + Math.round(modelData.cpu) + "%, memory " + modelData.rss_mb + " MB"
+                                desc: modelData.mine ? (confirming ? "Press Delete again to end the app" : "Enter shows its processes, Delete ends it") : "Enter shows its processes"
+                                deletable: modelData.mine
                                 // Click to see the app's processes (tabs, GPU, network...)
-                                onClicked: qp.perfOpen = expanded ? "" : modelData.name
+                                onActivated: qp.perfOpen = expanded ? "" : modelData.name
+                                onDeleted: endMa.activated()
                             }
                             RowLayout {
                                 anchors { top: parent.top; left: parent.left; right: parent.right; leftMargin: 8; rightMargin: 6 }
@@ -1705,7 +1914,7 @@ Scope {
                                     Layout.preferredWidth: confirming ? 64 : 26
                                     Layout.preferredHeight: 22
                                     radius: 11
-                                    visible: modelData.mine && (rowMa.containsMouse || endMa.containsMouse || confirming)
+                                    visible: modelData.mine && (rowMa.containsMouse || endMa.containsMouse || confirming || rowMa.activeFocus)
                                     color: confirming ? qp.theme.red : (endMa.containsMouse ? qp.theme.border : "transparent")
                                     Text {
                                         anchors.centerIn: parent
@@ -1714,10 +1923,11 @@ Scope {
                                         font.family: confirming ? "Inter" : "JetBrains Mono"; font.pixelSize: 11
                                         font.bold: confirming
                                     }
-                                    MouseArea {
+                                    Hit {
                                         id: endMa
-                                        anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
+                                        activeFocusOnTab: false     // the row's Delete key does this
+                                        name: "End " + modelData.name
+                                        onActivated: {
                                             if (!confirming) { qp.perfConfirm = modelData.name; return; }
                                             Quickshell.execDetached(["kill", "-TERM"].concat(modelData.pids.map(p => String(p))));
                                             qp.perfConfirm = "";
@@ -1725,7 +1935,7 @@ Scope {
                                         }
                                     }
                                 }
-                                Item { Layout.preferredWidth: 26; visible: !(modelData.mine && (rowMa.containsMouse || endMa.containsMouse || confirming)) }
+                                Item { Layout.preferredWidth: 26; visible: !(modelData.mine && (rowMa.containsMouse || endMa.containsMouse || confirming || rowMa.activeFocus)) }
                             }
                             Column {
                                 id: procCol
@@ -1904,10 +2114,12 @@ Scope {
                                         font.family: "Inter"; font.pixelSize: 11; font.bold: armed
                                     }
                                 }
-                                MouseArea {
+                                Hit {
                                     id: tileMa
-                                    anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                    onClicked: qp.sysAction(modelData.key, modelData.cmd)
+                                    radius: 12
+                                    name: armed ? modelData.label + ": press again to confirm" : modelData.label
+                                    desc: "Key " + ({ lock: "L", suspend: "S", logout: "E", reboot: "R", poweroff: "P" })[modelData.key]
+                                    onActivated: qp.sysAction(modelData.key, modelData.cmd)
                                 }
                             }
                         }
@@ -1986,7 +2198,7 @@ Scope {
                                         Rectangle { width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: on ? qp.theme[modelData.c] : qp.theme.border }
                                         Text { text: modelData.l; color: on ? qp.theme.fg : qp.theme.muted; font.family: "Inter"; font.pixelSize: 11 }
                                     }
-                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: btnChips.col.setBtn(modelData.v, !on) }
+                                    Hit { radius: 8; name: modelData.l + " button"; role: Accessible.CheckBox; checkable: true; checked: on; onActivated: btnChips.col.setBtn(modelData.v, !on) }
                                 }
                             }
                         }
@@ -2071,7 +2283,7 @@ Scope {
                                 border.width: sel ? 2 : 1
                                 border.color: sel ? qp.theme.accent : qp.theme.border
                                 Text { anchors.centerIn: parent; text: index + 1; color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 16; font.bold: true }
-                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: qp.dispSel = modelData.name }
+                                Hit { name: "Screen " + (index + 1) + ", " + (modelData.builtin ? "built-in" : (modelData.label || modelData.name)); role: Accessible.RadioButton; checkable: true; checked: sel; onActivated: qp.dispSel = modelData.name }
                             }
                         }
                     }
@@ -2131,9 +2343,10 @@ Scope {
                                     border.width: 1; border.color: on ? qp.theme.accent : qp.theme.border
                                     Text { id: rTxt; anchors.centerIn: parent; text: modelData.label + (index === 0 ? " (best)" : ""); color: parent.on ? qp.theme.fg : qp.theme.muted; font.family: "Inter"; font.pixelSize: 11; font.bold: parent.on }
                                     required property int index
-                                    MouseArea {
-                                        id: rMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: { const md = dispCol.m.modes.find(x => (x.w + "x" + x.h) === modelData.value); if (md) qp.dispRun(["set", dispCol.m.name, "--mode", md.id], true); }
+                                    Hit {
+                                        id: rMa; radius: 8
+                                        name: modelData.label; role: Accessible.RadioButton; checkable: true; checked: parent.on
+                                        onActivated: { const md = dispCol.m.modes.find(x => (x.w + "x" + x.h) === modelData.value); if (md) qp.dispRun(["set", dispCol.m.name, "--mode", md.id], true); }
                                     }
                                 }
                             }
@@ -2190,6 +2403,7 @@ Scope {
                     Title { text: "Appearance" }
                     Choice {
                         Layout.topMargin: 4
+                        label: "Appearance section"
                         options: [{ value: "theme", label: "Theme" }, { value: "wallpaper", label: "Wallpaper" },
                                   { value: "fonts", label: "Fonts" }, { value: "more", label: "More" }]
                         value: qp.appTab
@@ -2243,7 +2457,14 @@ Scope {
                                         color: tTile.modelData.colors.fg
                                         font.family: "Inter"; font.pixelSize: 10; font.bold: tTile.modelData.current
                                     }
-                                    MouseArea { id: tMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (!tTile.modelData.current) qp.applyTheme([tTile.modelData.name], tTile.modelData.name) }
+                                    Hit {
+                                        id: tMa; radius: 8
+                                        name: tTile.modelData.display_name; role: Accessible.RadioButton; checkable: true; checked: !!tTile.modelData.current
+                                        desc: tTile.modelData.user ? "Delete removes this theme" : ""
+                                        deletable: !!tTile.modelData.user
+                                        onActivated: if (!tTile.modelData.current) qp.applyTheme([tTile.modelData.name], tTile.modelData.name)
+                                        onDeleted: qp.appDetached(["obuntu-theme-set", "--remove-gui", tTile.modelData.name])
+                                    }
                                     // Themes you installed can be removed
                                     Text {
                                         visible: !!tTile.modelData.user && (tMa.containsMouse || tX.containsMouse)
@@ -2254,7 +2475,7 @@ Scope {
                                         MouseArea {
                                             id: tX; anchors.fill: parent; anchors.margins: -4
                                             hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                            onClicked: qp.appDetached(["obuntu-theme-set", "--remove-gui", tTile.modelData.name])
+                                            onClicked: qp.appDetached(["obuntu-theme-set", "--remove-gui", tTile.modelData.name])   // keyboard: Delete on the tile
                                         }
                                     }
                                 }
@@ -2336,9 +2557,14 @@ Scope {
                                             color: Qt.rgba(0, 0, 0, 0.6)
                                             Text { id: wLbl; anchors.centerIn: parent; text: "Theme's"; color: "#ffffff"; font.family: "Inter"; font.pixelSize: 9 }
                                         }
-                                        MouseArea {
-                                            id: wMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                            onClicked: if (!wTile.on) qp.setWall(wTile.modelData)
+                                        Hit {
+                                            id: wMa; radius: 6
+                                            name: wTile.modelData.kind === "theme" ? "Theme's wallpaper" : String(wTile.modelData.path).split("/").pop()
+                                            role: Accessible.RadioButton; checkable: true; checked: wTile.on
+                                            desc: wTile.modelData.removable ? "Delete moves it to the bin" : ""
+                                            deletable: !!wTile.modelData.removable
+                                            onActivated: if (!wTile.on) qp.setWall(wTile.modelData)
+                                            onDeleted: qp.appRun(["obuntu-wallpaper", "remove", wTile.modelData.path], wallProc)
                                         }
                                         // Your own images (~/Pictures/Wallpapers): move to the bin
                                         Rectangle {
@@ -2368,7 +2594,7 @@ Scope {
                                         Text { anchors.horizontalCenter: parent.horizontalCenter; text: "󰐕"; color: qp.theme.fg; font.family: "JetBrains Mono"; font.pixelSize: 14 }
                                         Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Add image…"; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10 }
                                     }
-                                    MouseArea { id: addMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: qp.appDetached(["obuntu-wallpaper", "add"]) }
+                                    Hit { id: addMa; radius: 6; name: "Add image"; onActivated: qp.appDetached(["obuntu-wallpaper", "add"]) }
                                 }
                             }
                         }
@@ -2454,7 +2680,7 @@ Scope {
                                             anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
                                             text: "󰄬"; color: qp.theme.accent; font.family: "JetBrains Mono"; font.pixelSize: 12
                                         }
-                                        MouseArea { id: fMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (!fRow.on) qp.setFont(fRow.modelData, qp.fontCur.size) }
+                                        Hit { id: fMa; ringGap: -Theme.focusWidth; name: fRow.modelData; role: Accessible.RadioButton; checkable: true; checked: fRow.on; onActivated: if (!fRow.on) qp.setFont(fRow.modelData, qp.fontCur.size) }
                                     }
                                 }
                             }
@@ -2537,9 +2763,10 @@ Scope {
                                             anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
                                             text: "󰄬"; color: qp.theme.accent; font.family: "JetBrains Mono"; font.pixelSize: 12
                                         }
-                                        MouseArea {
-                                            id: iMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                            onClicked: if (!iRow.on) {
+                                        Hit {
+                                            id: iMa; ringGap: -Theme.focusWidth
+                                            name: iRow.modelData.label; role: Accessible.RadioButton; checkable: true; checked: iRow.on
+                                            onActivated: if (!iRow.on) {
                                                 qp.iconInfo = Object.assign({}, qp.iconInfo, { current: iRow.modelData.name });
                                                 qp.appRun(["obuntu-icons", "set", iRow.modelData.name], iconProc);
                                             }
@@ -2642,9 +2869,10 @@ Scope {
                                 implicitWidth: 26; implicitHeight: 24; radius: 6
                                 color: navMa.containsMouse ? qp.theme.surface : "transparent"
                                 Text { anchors.centerIn: parent; text: modelData.g; color: qp.theme.fg; font.family: "JetBrains Mono"; font.pixelSize: 13 }
-                                MouseArea {
-                                    id: navMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                    onClicked: qp.calOffset = modelData.d === 0 ? 0 : qp.calOffset + modelData.d
+                                Hit {
+                                    id: navMa
+                                    name: modelData.d < 0 ? "Previous month" : (modelData.d > 0 ? "Next month" : "This month")
+                                    onActivated: qp.calOffset = modelData.d === 0 ? 0 : qp.calOffset + modelData.d
                                 }
                             }
                         }

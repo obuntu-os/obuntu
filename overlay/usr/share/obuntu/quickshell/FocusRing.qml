@@ -20,11 +20,11 @@ Rectangle {
     color: "transparent"
     border.width: Theme.focusWidth
     border.color: Theme.focusRing
-    visible: keyboardFocus
+    visible: keyboardFocus && !Theme.ringHidden
     z: 1000
     Accessible.ignored: true
 
-    onKeyboardFocusChanged: if (keyboardFocus) ensureVisible()
+    onVisibleChanged: if (visible) ensureVisible()
     function ensureVisible() {
         for (let p = target.parent; p; p = p.parent) {
             if (p.contentY === undefined || p.contentItem === undefined || p.flickableDirection === undefined) continue;

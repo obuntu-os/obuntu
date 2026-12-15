@@ -84,6 +84,9 @@ Singleton {
     }
     // Keyboard focus ring: the accent, unless it is too faint on this theme's
     // background (needs 3:1 for a non-text indicator), then the text colour.
+    // Panels opened with the mouse focus their first control but keep the ring hidden
+    // until a key is pressed (like CSS :focus-visible), so mouse users see no outline.
+    property bool ringHidden: false
     readonly property color focusRing: contrast(c.accent, c.bg) >= 3 ? c.accent : c.fg
     readonly property int focusWidth: 2
     // Enter / Return / Space with no modifiers: "activate this control"
