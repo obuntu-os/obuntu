@@ -145,16 +145,8 @@ fc-cache -f /usr/local/share/fonts 2>/dev/null || true
 update-mime-database /usr/share/mime 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
 
-# Ensure greetd PAM opens a systemd-logind seat (required by libseat/Aquamarine for baremetal /dev/input/event* & DRM)
-# and unlocks the headless secret-service keyring on login.
-if [[ -f /etc/pam.d/greetd ]]; then
-  if ! grep -q "pam_systemd.so" /etc/pam.d/greetd && ! grep -q "@include common-session" /etc/pam.d/greetd; then
-    printf '\nsession    optional     pam_systemd.so\n' >> /etc/pam.d/greetd
-  fi
-  if ! grep -q "pam_gnome_keyring.so" /etc/pam.d/greetd; then
-    printf '\n-auth      optional     pam_gnome_keyring.so\n-session   optional     pam_gnome_keyring.so auto_start\n' >> /etc/pam.d/greetd
-  fi
-fi
+# greetd: graphical Obuntu greeter (tuigreet fallback), logind seat + keyring PAM, tmpfiles
+/usr/local/lib/obuntu/setup-greeter.sh || true
 
 # Obuntu branding: our own boot splash + icon instead of the Ubuntu logo.
 # /etc/os-release, lsb-release and the EFI/GRUB distributor stay genuine Ubuntu (Qualys/CE+ and Secure Boot).
@@ -164,11 +156,6 @@ fi
 /usr/local/bin/obuntu-recovery setup-btrfs || true
 /usr/local/bin/obuntu-privacy harden || true
 
-mkdir -p /etc/greetd
-if [[ -f /etc/greetd/config.toml && ! -f /etc/greetd/config.toml.ubuntu-orig ]]; then
-  cp -a /etc/greetd/config.toml /etc/greetd/config.toml.ubuntu-orig
-fi
-cp /usr/share/obuntu/greetd/config.toml /etc/greetd/config.toml
 
 echo "[obuntu 6/7] Enforcing Cyber Essentials Plus v3.3.1 baseline & instant upstream security updates..."
 echo "ubuntu-ceplus" > /etc/obuntu/profile

@@ -87,6 +87,11 @@ if [[ ! -f "${OBUNTU_USER_STATE}/current-theme" ]]; then
   fi
 fi
 
+# Existing users: share the active theme with the graphical login screen once
+if [[ -d /var/lib/obuntu/greeter && ! -f "/var/lib/obuntu/greeter/$(id -u).json" && -f "${OBUNTU_USER_STATE}/current-theme" ]]; then
+  obuntu-theme-set --no-reload "$(tr -d '[:space:]' < "${OBUNTU_USER_STATE}/current-theme")" >/dev/null 2>&1 || true
+fi
+
 # Ensure bashrc sources Obuntu shell integration
 if [[ -f "${HOME}/.bashrc" ]] && ! grep -q "obuntu/shell/bashrc.sh" "${HOME}/.bashrc"; then
   printf '\n# Obuntu shell environment\n[ -f /usr/share/obuntu/shell/bashrc.sh ] && source /usr/share/obuntu/shell/bashrc.sh\n' >> "${HOME}/.bashrc"

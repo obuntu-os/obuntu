@@ -121,6 +121,7 @@ def classify(rel: str) -> str | None:
         "etc/default/grub.d/50-obuntu-splash.cfg",
         "etc/fonts/conf.d/65-obuntu-fonts.conf",
         "etc/fonts/conf.d/65-obuntu-nerdfonts.conf",
+        "etc/systemd/system/greetd.service.d/10-obuntu-vt1.conf",
         "etc/systemd/user/obuntu-appimage-watch.path",
         "etc/systemd/user/obuntu-appimage-watch.service",
         "usr/local/bin/obuntu-appimage",
@@ -129,6 +130,7 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-connect",
         "usr/local/bin/obuntu-cursor",
         "usr/local/bin/obuntu-first-boot",
+        "usr/local/bin/obuntu-greeter",
         "usr/local/bin/obuntu-hotkeys",
         "usr/local/bin/obuntu-launch",
         "usr/local/bin/obuntu-menu",
@@ -146,6 +148,9 @@ def classify(rel: str) -> str | None:
         "usr/local/lib/obuntu/apply-branding.sh",
         "usr/local/lib/obuntu/build-obuntu-cursor.py",
         "usr/local/lib/obuntu/init-user.sh",
+        "usr/local/lib/obuntu/session-env.sh",
+        "usr/local/lib/obuntu/setup-greeter.sh",
+        "usr/lib/tmpfiles.d/obuntu-greeter.conf",
         "usr/share/applications/obuntu-appimage-handler.desktop",
         "usr/share/mime/packages/obuntu-appimage.xml",
         "usr/share/wayland-sessions/obuntu.desktop",
@@ -158,6 +163,7 @@ def classify(rel: str) -> str | None:
         "usr/share/obuntu/foot/",
         "usr/share/obuntu/fuzzel/",
         "usr/share/obuntu/greetd/",
+        "usr/share/obuntu/greeter/",
         "usr/share/obuntu/hypr/",
         "usr/share/obuntu/mako/",
         "usr/share/obuntu/menu/",
@@ -200,6 +206,9 @@ if [ "$1" = "configure" ]; then
   update-desktop-database /usr/share/applications 2>/dev/null || true
   if [ -x /usr/local/lib/obuntu/apply-branding.sh ]; then
     /usr/local/lib/obuntu/apply-branding.sh || true
+  fi
+  if [ -x /usr/local/lib/obuntu/setup-greeter.sh ]; then
+    /usr/local/lib/obuntu/setup-greeter.sh --upgrade || true
   fi
 fi
 exit 0

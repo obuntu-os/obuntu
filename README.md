@@ -94,6 +94,16 @@ Adds Obuntu's GPG-signed APT repo and installs `obuntu-workstation` (`obuntu-cor
 curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/obuntu-customize.sh | sudo bash
 ```
 
+### Repair an installed machine
+
+Login screen glitching, or an install that stopped part-way (for example with no internet)? Switch to a text console with **Ctrl+Alt+F2**, log in, and run the repair script. It fixes the login screen, finishes interrupted package installs, restores missing Obuntu files and re-enables services. Add `--check` to only report problems, or `--offline` to skip downloads:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/obuntu-repair.sh | sudo bash
+```
+
+No internet at all? Copy this repository to a USB stick and run `sudo bash scripts/obuntu-repair.sh` from it: it uses the `overlay/` folder next to it.
+
 ---
 
 ## Repository layout
