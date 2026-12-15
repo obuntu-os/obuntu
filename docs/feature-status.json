@@ -120,6 +120,16 @@
       "status": "experimental"
     },
     {
+      "id": "zen-browser",
+      "name": "Zen as the default browser",
+      "description": "Zen Browser is installed from its official release (checksum-verified) in /opt/zen, opens links and the Browser dock button, and is updated by obuntu-update. Brave stays installed to run web apps such as Teams.",
+      "area": "Apps",
+      "status": "tested",
+      "tested_on": "2026-12-15",
+      "hardware": "precision-7680",
+      "verified": "Installed from the official 1.26b release with the checksum verified, set as the default for links, and the updater correctly reports it as up to date."
+    },
+    {
       "id": "web-apps",
       "name": "Web apps (Teams and others)",
       "description": "Web apps in isolated browser profiles with their own icons, matched to their windows in the dock.",

@@ -12,6 +12,10 @@ run_updates() {
   # fixes were never installed. Non-interactive: no terminal to answer prompts.
   sudo env DEBIAN_FRONTEND=noninteractive apt-get -y --with-new-pkgs \
     -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade
+  if [[ -x /usr/local/bin/obuntu-zen && -f /opt/zen/.obuntu-version ]]; then
+    echo "      Updating Zen Browser..."
+    sudo /usr/local/bin/obuntu-zen update || echo "      Zen update skipped (offline?)."
+  fi
   echo "[3/4] Checking firmware updates (fwupd)..."
   fwupdmgr refresh 2>/dev/null || true
   fwupdmgr get-updates 2>/dev/null || echo "Firmware up to date."

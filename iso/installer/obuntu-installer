@@ -473,13 +473,13 @@ step_network() {
   local iface
   iface="$(wifi_iface)" || iface=""
   # ISOs built with the offline pool (/obuntu-offline) install without internet;
-  # anything online-only (Brave, extra GPU drivers) is queued for first boot.
+  # anything online-only (Zen, Brave, extra GPU drivers) is queued for first boot.
   local offline_ok=0
   [[ -d /cdrom/obuntu-offline || -d /run/live/medium/obuntu-offline ]] && offline_ok=1
   if [[ -z "${iface}" ]]; then
     has_wired_link && return 0
     if (( offline_ok )); then
-      screen "Network" "No network found. That's fine: Obuntu installs from this USB, and Brave and extra drivers download automatically once you're online."
+      screen "Network" "No network found. That's fine: Obuntu installs from this USB, and the browser and extra drivers download automatically once you're online."
       return 0
     fi
     screen "Network" "No network connection found. Obuntu downloads its desktop while it installs, so it needs an internet connection: plug in a network cable now."
@@ -494,7 +494,7 @@ step_network() {
     screen "Network" "A network cable is connected, so Wi-Fi is optional."
   else
     if (( offline_ok )); then
-      screen "Network" "Connecting is optional: Obuntu installs from this USB. Online, it also installs Brave and the latest drivers straight away."
+      screen "Network" "Connecting is optional: Obuntu installs from this USB. Online, it also installs the browser and the latest drivers straight away."
     else
       screen "Network" "Obuntu downloads its desktop while it installs, so it needs an internet connection. Connect to Wi-Fi, or plug in a network cable."
     fi

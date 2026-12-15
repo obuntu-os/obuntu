@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# obuntu-zen: Obuntu's default browser (Zen, https://zen-browser.app), installed
+# system-wide in /opt/zen from the official GitHub release, checked against the
+# SHA-256 that GitHub publishes for the file. obuntu-update keeps it current
+# (Zen's own updater is switched off because /opt is read-only for users).
+#   obuntu-zen install|update [--file zen.tar.xz --sha256 HEX]   (root)
+#   obuntu-zen status | version | latest
+#   obuntu-zen set-default       (current user: links, http/https, HTML files)
+set -euo pipefail
+
+PREFIX=/opt/zen
+REPO="zen-browser/desktop"
+API="https://api.github.com/repos/${REPO}/releases/latest"
+
+case "$(uname -m)" in
+  x86_64|amd64) ASSET="zen.linux-x86_64.tar.xz" ;;
+  aarch64|arm64) ASSET="zen.linux-aarch64.tar.xz" ;;
+  *) echo "Zen has no Linux build for $(uname -m)." >&2; exit 1 ;;
+esac
+
+installed_version() { cat "${PREFIX}/.obuntu-version" 2>/dev/null || true; }
+
+latest_json() {   # prints: tag url sha256
+  curl -fsSL --retry 3 --max-time 30 -H "Accept: application/vnd.github+json" "$API" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+for a in d.get("assets", []):
+    if a["name"] == sys.argv[1]:
+        dig = (a.get("digest") or "").removeprefix("sha256:")
+        print(d["tag_name"], a["browser_download_url"], dig)
+        break
+' "$ASSET"
+}
+
+need_root() {
+  if [[ $(id -u) -ne 0 ]]; then
+    if [[ -t 0 ]]; then exec sudo "$0" "$@"; else exec pkexec "$0" "$@"; fi
+  fi
+}
+
+write_policies() {   # Firefox enterprise policies: privacy defaults, no self-update
+  mkdir -p "$1/distribution"
+  cat > "$1/distribution/policies.json" <<'JSON'
+{
+  "policies": {
+    "DisableAppUpdate": true,
+    "DisableTelemetry": true,
+    "DisableFirefoxStudies": true,
+    "DisableDefaultBrowserAgent": true,
+    "DontCheckDefaultBrowser": true,
+    "EnableTrackingProtection": { "Value": true, "Cryptomining": true, "Fingerprinting": true },
+    "UserMessaging": { "ExtensionRecommendations": false, "FeatureRecommendations": false, "SkipOnboarding": false }
+  }
+}
+JSON
+}
+
+do_install() {
+  local file="" sha="" tag="" url=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --file) file="$2"; shift 2 ;;
+      --sha256) sha="$2"; shift 2 ;;
+      --force) FORCE=1; shift ;;
+      *) shift ;;
+    esac
+  done
+  TMPD="$(mktemp -d /var/tmp/obuntu-zen.XXXXXX)"; local tmp="$TMPD"
+  trap 'rm -rf "${TMPD:-}"' EXIT
+  if [[ -z "$file" ]]; then
+    read -r tag url sha < <(latest_json) || { echo "Couldn't reach GitHub to find the latest Zen release." >&2; exit 1; }
+    [[ -n "$url" && -n "$sha" ]] || { echo "The Zen release has no ${ASSET} with a published checksum; not installing." >&2; exit 1; }
+    if [[ "$(installed_version)" == "$tag" && -x "${PREFIX}/zen" && "${FORCE:-0}" != 1 ]]; then
+      echo "Zen ${tag} is already up to date."; return 0
+    fi
+    echo "Downloading Zen ${tag}..."
+    curl -fL --retry 3 --progress-bar -o "$tmp/zen.tar.xz" "$url"
+    file="$tmp/zen.tar.xz"
+  fi
+  [[ -n "$sha" ]] || { echo "--sha256 is required with --file." >&2; exit 1; }
+  echo "${sha}  ${file}" | sha256sum -c --quiet - || { echo "Checksum mismatch: not installing." >&2; exit 1; }
+  [[ -n "$tag" ]] || tag="$(tar -xJf "$file" zen/application.ini -O 2>/dev/null | sed -n 's/^Version=//p')"
+
+  tar -xJf "$file" -C "$tmp"
+  [[ -x "$tmp/zen/zen" ]] || { echo "Unexpected archive layout." >&2; exit 1; }
+  write_policies "$tmp/zen"
+  echo "$tag" > "$tmp/zen/.obuntu-version"
+  chown -R root:root "$tmp/zen"; chmod -R u=rwX,go=rX "$tmp/zen"
+  # Swap in atomically; a running Zen keeps its files until it restarts
+  rm -rf "${PREFIX}.old"
+  [[ -d "$PREFIX" ]] && mv "$PREFIX" "${PREFIX}.old"
+  mv "$tmp/zen" "$PREFIX"
+  rm -rf "${PREFIX}.old"
+  ln -sf "${PREFIX}/zen" /usr/local/bin/zen
+  command -v update-desktop-database >/dev/null && update-desktop-database -q /usr/share/applications 2>/dev/null || true
+  echo "Zen ${tag} installed."
+}
+
+case "${1:-status}" in
+  install|update) shift; need_root install "$@"; do_install "$@" ;;
+  version) installed_version ;;
+  latest) latest_json | cut -d' ' -f1 ;;
+  status)
+    v="$(installed_version)"
+    if [[ -n "$v" ]]; then echo "Zen ${v} installed in ${PREFIX}"; else echo "Zen is not installed (obuntu-zen install)"; fi ;;
+  set-default)
+    for m in x-scheme-handler/http x-scheme-handler/https text/html application/xhtml+xml x-scheme-handler/about x-scheme-handler/unknown; do
+      xdg-mime default zen.desktop "$m" 2>/dev/null || true
+    done
+    xdg-settings set default-web-browser zen.desktop 2>/dev/null || true
+    echo "Zen is now your default browser." ;;
+  *) echo "usage: obuntu-zen {install|update|status|version|latest|set-default}" >&2; exit 2 ;;
+esac

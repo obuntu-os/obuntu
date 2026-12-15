@@ -103,7 +103,7 @@ ONLINE=1
 if ! obuntu_online; then
   ONLINE=0
   echo "[obuntu] No internet connection detected: installing from the packages bundled on the install media."
-  echo "[obuntu] Anything that needs the internet (Brave, extra GPU drivers) is queued and finishes automatically once you're online."
+  echo "[obuntu] Anything that needs the internet (Zen, Brave, extra GPU drivers) is queued and finishes automatically once you're online."
 fi
 
 export DEBIAN_FRONTEND=noninteractive
@@ -274,6 +274,12 @@ if [[ "${ONLINE}" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1; then
   fi
 fi
 
+# Zen Browser: the default browser (official release, checksum-verified, /opt/zen).
+# Brave above stays as the engine for web apps (Teams, Outlook...), which need Chromium.
+if [[ "${ONLINE}" -eq 1 ]]; then
+  try_step "zen-browser install" /usr/local/bin/obuntu-zen install
+fi
+
 # The server-minimal base ships without the `locales` package, so the
 # installer's locale never gets generated and /etc/default/locale is missing:
 # every session ran with LANG=C (pam_env errors, non-UTF-8 apps). Generate it.
@@ -349,7 +355,7 @@ if command -v systemctl >/dev/null 2>&1; then
     obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer
 fi
 
-# Offline installs: finish the internet-only bits (queued packages, Brave, GPU drivers) on the
+# Offline installs: finish the internet-only bits (queued packages, Zen, Brave, GPU drivers) on the
 # first boot that has a network connection, then switch this off.
 if [[ "${ONLINE}" -eq 0 || -s "${PENDING_FILE}" ]]; then
   cat > /usr/local/sbin/obuntu-finish-install <<'EOF'
@@ -373,6 +379,7 @@ if ! command -v brave-browser >/dev/null 2>&1 && \
     > /etc/apt/sources.list.d/brave-browser-release.list
   apt-get update -qq && apt-get install -y --no-install-recommends brave-browser || ok=0
 fi
+[[ -f /opt/zen/.obuntu-version ]] || /usr/local/bin/obuntu-zen install || ok=0
 command -v ubuntu-drivers >/dev/null 2>&1 && { ubuntu-drivers install || ok=0; }
 # NetworkManager may have only just arrived: hand interfaces over (takes effect next boot).
 if [[ ! -f /etc/netplan/01-network-manager-all.yaml ]] && \
@@ -388,7 +395,7 @@ EOF
   chmod 0755 /usr/local/sbin/obuntu-finish-install
   cat > /etc/systemd/system/obuntu-finish-install.service <<'EOF'
 [Unit]
-Description=Finish Obuntu install once online (queued packages, Brave, GPU drivers)
+Description=Finish Obuntu install once online (queued packages, Zen, Brave, GPU drivers)
 Wants=network-online.target
 After=network-online.target
 ConditionPathExists=/usr/local/sbin/obuntu-finish-install

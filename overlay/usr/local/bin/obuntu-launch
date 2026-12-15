@@ -15,6 +15,8 @@ case "$target" in
         cdp_on=1
       fi
     fi
+    # Zen is the default browser; Computer Pilot's browser control (CDP) needs Chromium
+    if [[ "$cdp_on" -eq 0 ]] && command -v zen >/dev/null 2>&1; then exec zen; fi
     for b in brave-browser chromium chromium-browser google-chrome-stable google-chrome firefox; do
       if command -v "$b" >/dev/null 2>&1; then
         if [[ "$b" != "firefox" && "$cdp_on" -eq 1 ]]; then
@@ -34,7 +36,8 @@ case "$target" in
     exec xdg-open https://ubuntu.com
     ;;
   browser-private)
-    if command -v brave-browser >/dev/null 2>&1; then exec brave-browser --incognito
+    if command -v zen >/dev/null 2>&1; then exec zen --private-window
+    elif command -v brave-browser >/dev/null 2>&1; then exec brave-browser --incognito
     elif command -v chromium >/dev/null 2>&1; then exec chromium --incognito
     elif command -v google-chrome >/dev/null 2>&1; then exec google-chrome --incognito
     elif command -v firefox >/dev/null 2>&1; then exec firefox --private-window

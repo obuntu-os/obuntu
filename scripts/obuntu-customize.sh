@@ -301,6 +301,11 @@ if [[ "$OPT_DESKTOP" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1 && !
   fi
 fi
 
+# Zen Browser is Obuntu's default browser (official release, checksum-verified)
+if [[ "$OPT_DESKTOP" -eq 1 && ! -f /opt/zen/.obuntu-version && -x /usr/local/bin/obuntu-zen ]]; then
+  /usr/local/bin/obuntu-zen install || echo "[obuntu-customize] Zen install skipped (no internet?); run: obuntu-install-item zen"
+fi
+
 # 4. Finalise selected Obuntu modules (all Obuntu files are managed cleanly via dpkg/APT)
 find /usr/local/bin /usr/local/lib/obuntu -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
 fc-cache -f /usr/local/share/fonts 2>/dev/null || true

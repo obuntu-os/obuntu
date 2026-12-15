@@ -148,6 +148,9 @@ install_action() {
       echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main' | sudo tee /etc/apt/sources.list.d/google-chrome.list >/dev/null
       sudo apt-get update && sudo apt-get install -y google-chrome-stable
       ;;
+    zen)
+      sudo /usr/local/bin/obuntu-zen install && obuntu-zen set-default
+      ;;
     brave)
       echo "Adding official Brave Browser signed APT repository (pinned GPG fingerprint)..."
       /usr/local/lib/obuntu/verify-gpg-key.sh \

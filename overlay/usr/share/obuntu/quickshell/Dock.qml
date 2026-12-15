@@ -50,7 +50,7 @@ PanelWindow {
 
     property var pins: [
         { name: "Terminal", hint: "Super+↵",       glyph: "terminal", cmd: "footclient || foot", appIds: ["foot", "footclient", "obuntu-welcome"] },
-        { name: "Browser",  hint: "Super+Shift+B", glyph: "browser",  cmd: "obuntu-launch browser", appIds: ["brave-browser", "chromium", "firefox"] },
+        { name: "Browser",  hint: "Super+Shift+B", glyph: "browser",  cmd: "obuntu-launch browser", appIds: ["zen", "brave-browser", "chromium", "firefox"] },
         { name: "Files",    hint: "Super+Shift+F", glyph: "files",    cmd: "obuntu-launch files", appIds: ["thunar", "Thunar"] },
         { name: "Monitor",  hint: "Super+Shift+T", glyph: "monitor",  cmd: "footclient --app-id=obuntu-float -e btop || foot --app-id=obuntu-float -e btop", appIds: ["obuntu-float"] },
         { name: "Ask AI",   hint: "Super+A",       glyph: "ai",       cmd: "obuntu-ai overlay", appIds: ["obuntu-ai"] },

@@ -366,6 +366,7 @@
       "title": "Install Browser...",
       "parent": "install",
       "items": [
+        {"id": "brw_zen",     "icon": "󰖟", "label": "Zen (Default Browser)",   "action": "obuntu-install-item zen"},
         {"id": "brw_ff",      "icon": "󰈹", "label": "Firefox",                 "action": "obuntu-install-item firefox"},
         {"id": "brw_chr",     "icon": "󰊯", "label": "Chromium",                "action": "obuntu-install-item chromium-browser"},
         {"id": "brw_chrome",  "icon": "󰊯", "label": "Google Chrome (Signed)",  "action": "obuntu-install-item google-chrome"},

@@ -7,5 +7,7 @@ Wants=network-online.target
 Type=oneshot
 ExecStart=/usr/bin/apt-get -q update
 ExecStart=/usr/bin/unattended-upgrade
+# Zen Browser lives outside apt (/opt/zen); keep it patched too
+ExecStart=-/bin/sh -c '[ -f /opt/zen/.obuntu-version ] && /usr/local/bin/obuntu-zen update || true'
 # --refresh writes /run/obuntu/diagnostics.json without printing the JSON into the journal
 ExecStartPost=-/usr/local/bin/obuntu-diag --refresh

@@ -63,6 +63,11 @@ mkdir -p "${HOME}/Applications"
 if command -v xdg-mime >/dev/null 2>&1; then
   xdg-mime default obuntu-appimage-handler.desktop application/vnd.appimage 2>/dev/null || true
   xdg-mime default obuntu-appimage-handler.desktop application/x-iso9660-appimage 2>/dev/null || true
+  # Zen is the default browser; set once so a later personal choice sticks
+  if [[ -x /opt/zen/zen && ! -e "${HOME}/.config/obuntu/.zen-default-set" ]]; then
+    /usr/local/bin/obuntu-zen set-default >/dev/null 2>&1 || true
+    mkdir -p "${HOME}/.config/obuntu" && touch "${HOME}/.config/obuntu/.zen-default-set"
+  fi
   # Double-clicked .deb files install through the GUI (obuntu-deb-install)
   for m in application/vnd.debian.binary-package application/x-deb application/x-debian-package; do
     xdg-mime default obuntu-deb-install.desktop "$m" 2>/dev/null || true
