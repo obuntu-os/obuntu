@@ -235,7 +235,9 @@ PanelWindow {
             if (!i) continue;
             for (const v of [i, i.toLowerCase()]) if (appIds.indexOf(v) < 0) appIds.push(v);
         }
-        return Object.assign({}, pin, { glyph: "", icon: e.icon || "", entryId: e.id, appIds: appIds, cmd: "obuntu-launch " + kind });
+        // Keep the thin monochrome glyph (the dock's look); the default app only decides
+        // which windows count as this pin and what gets launched
+        return Object.assign({}, pin, { entryId: e.id, appIds: appIds, cmd: "obuntu-launch " + kind });
     }
     readonly property var shownPins: {
         DesktopEntries.applications.values.length;      // re-resolve once entries (re)load
@@ -856,6 +858,4 @@ PanelWindow {
         MouseArea { id: miMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: mi.picked() }
     }
 
-    // Notes clicks so a panel opened with the mouse keeps its focus ring hidden
-    PointerSpy {}
 }
