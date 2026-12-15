@@ -31,6 +31,22 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+
+def _ensure_user_bin_on_path() -> None:
+    """Subscription CLIs (codex, gemini, opencode...) install into ~/.local/bin, but the
+    desktop shell (Quickshell) often starts without it on PATH: the Hub then said
+    "installed" while every call failed with "not found"."""
+    home = pathlib.Path.home()
+    parts = os.environ.get("PATH", "").split(os.pathsep)
+    extra = [str(d) for d in (home / ".local/bin", home / ".npm-global/bin", home / ".bun/bin",
+                              home / ".opencode/bin", home / ".cargo/bin")
+             if d.is_dir() and str(d) not in parts]
+    if extra:
+        os.environ["PATH"] = os.pathsep.join([p for p in parts if p] + extra)
+
+
+_ensure_user_bin_on_path()
+
 POLICY_PATH = pathlib.Path("/etc/obuntu/ai-policy.toml")
 USER_CFG_DIR = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", pathlib.Path.home() / ".config")) / "obuntu"
 USER_STATE_DIR = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")) / "obuntu"
@@ -84,7 +100,7 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "supports_vision": False,
         "supports_json_schema": False,
         "login_cmd": ["claude", "auth", "login"],
-        "auth_files": ["~/.claude/.credentials.json", "~/.claude.json"],
+        "auth_files": ["~/.claude/.credentials.json"],
     },
     "codex-sub": {
         "kind": "subscription",
@@ -96,7 +112,7 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "supports_vision": False,
         "supports_json_schema": False,
         "login_cmd": ["codex", "login"],
-        "auth_files": ["~/.codex/auth.json", "~/.codex/config.toml"],
+        "auth_files": ["~/.codex/auth.json"],
     },
     "gemini-sub": {
         "kind": "subscription",
@@ -108,7 +124,7 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "supports_vision": False,
         "supports_json_schema": False,
         "login_cmd": ["gemini"],
-        "auth_files": ["~/.gemini/oauth_creds.json", "~/.gemini/settings.json"],
+        "auth_files": ["~/.gemini/oauth_creds.json"],
     },
     "opencode-sub": {
         "kind": "subscription",
@@ -120,7 +136,7 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "supports_vision": False,
         "supports_json_schema": False,
         "login_cmd": ["opencode", "auth", "login"],
-        "auth_files": ["~/.local/share/opencode/auth.json", "~/.config/opencode/opencode.json"],
+        "auth_files": ["~/.local/share/opencode/auth.json"],
     },
     "antigravity-sub": {
         "kind": "subscription",
@@ -676,6 +692,15 @@ def probe_local_openai(user_url: str = "") -> tuple[str, list[str]]:
 
 
 _CLI_AUTH_CACHE: dict[str, tuple[float, bool]] = {}
+STRICT_AUTH_CLIS = ("claude", "codex", "gemini")
+
+
+def _gemini_account_active() -> bool:
+    try:
+        data = json.loads((pathlib.Path.home() / ".gemini/google_accounts.json").read_text())
+        return bool(data.get("active"))
+    except Exception:
+        return False
 
 
 def _sub_auth_detected(meta: dict[str, Any]) -> tuple[bool, bool]:
@@ -690,8 +715,27 @@ def _sub_auth_detected(meta: dict[str, Any]) -> tuple[bool, bool]:
     if not installed:
         return False, False
     for p in meta.get("auth_files", []):
-        if pathlib.Path(os.path.expanduser(p)).is_file():
+        fp = pathlib.Path(os.path.expanduser(p))
+        if fp.is_file() and fp.stat().st_size > 2:
             return True, True
+    if cli == "gemini" and _gemini_account_active():
+        return True, True
+    if cli == "codex":
+        now = time.monotonic()
+        cached = _CLI_AUTH_CACHE.get("codex")
+        if cached is not None and (now - cached[0]) < 30.0:
+            if cached[1]:
+                return True, True
+        else:
+            authed = False
+            try:
+                r = subprocess.run([shutil.which(cli) or cli, "login", "status"], capture_output=True, text=True, timeout=3)
+                authed = r.returncode == 0 and "not logged in" not in (r.stdout + r.stderr).lower()
+            except Exception:
+                authed = False
+            _CLI_AUTH_CACHE["codex"] = (now, authed)
+            if authed:
+                return True, True
     if cli == "agy":
         # Fast local auth status check (`agy login --status` exits 0 if signed in), cached 30s per process
         now = time.monotonic()
@@ -780,6 +824,7 @@ def inspect_all_providers(cfg: dict[str, Any] | None = None, *, local_only: bool
 
         configured = False
         ready = False
+        sub_installed = True
         detail = ""
         models: list[str] = []
 
@@ -795,7 +840,12 @@ def inspect_all_providers(cfg: dict[str, Any] | None = None, *, local_only: bool
             detail = f"{local_oai_url} ({len(local_oai_models)} models)" if local_oai_url else "no local server on :8080/:1234/:8000"
         elif kind == "subscription":
             cli_ok, auth_ok = _sub_auth_detected(meta)
-            configured = cli_ok and (auth_ok or bool(up.get("enabled")))
+            sub_installed = cli_ok
+            # CLIs whose sign-in we can actually detect must really be signed in: a stale
+            # `enabled = true` from an abandoned sign-in made the Hub offer a model that
+            # then failed (or popped a browser login) on first use.
+            strict = meta.get("cli") in STRICT_AUTH_CLIS
+            configured = cli_ok and (auth_ok or (not strict and bool(up.get("enabled"))))
             ready = configured and allowed
             if not cli_ok:
                 detail = f"CLI '{meta['cli']}' not installed (obuntu-install-item {meta['install_item']})"
@@ -831,8 +881,9 @@ def inspect_all_providers(cfg: dict[str, Any] | None = None, *, local_only: bool
             "models": models[:12],
             "detail": detail,
             # Lets the AI Hub offer a one-click install before sign-in
-            "installed": (kind != "subscription" or not meta.get("cli")
-                          or bool(shutil.which(meta["cli"]) or (pathlib.Path.home() / ".local/bin" / meta["cli"]).exists())),
+            "installed": ((bool(shutil.which("ollama")) or bool(ollama_models)) if pid == "ollama" else
+                          sub_installed),
+            "signed_in": (kind != "subscription") or configured,
             "install_item": meta.get("install_item", ""),
         })
     return out
@@ -1369,7 +1420,11 @@ def _call_subscription_cli(
         try:
             obj = json.loads(raw)
             text = str(obj.get("result") or obj.get("text") or raw).strip()
-        except Exception:
+            if obj.get("is_error"):
+                raise RuntimeError(text[:300] or "claude CLI reported an error")
+        except json.JSONDecodeError:
+            text = raw
+        except AttributeError:
             text = raw
         return text, f"claude-sub:{model or 'default'}"
 
@@ -1390,7 +1445,9 @@ def _call_subscription_cli(
             pathlib.Path(out_path).unlink(missing_ok=True)
 
     if provider_id == "gemini-sub":
-        cmd = ["gemini", "--output-format", "json"]
+        # Headless needs -p (stdin is prepended to it) and --skip-trust: without it Gemini CLI
+        # refuses to run outside a "trusted folder" (exit 55) when called from the desktop.
+        cmd = ["gemini", "--output-format", "json", "--skip-trust", "-p", "Answer the request above."]
         if model and model != "auto":
             cmd.extend(["-m", model])
         r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout)
@@ -1775,3 +1832,416 @@ def sync_mcp_configs(include_computer: bool = True) -> list[str]:
             updated.append(str(cpath))
 
     return updated
+
+
+# ---------------------------------------------------------------------------
+# Model choices per job (AI Hub "Who does what"): what will actually work,
+# plain-language status, one-click fixes, recommendations and validation.
+# ---------------------------------------------------------------------------
+
+ROLE_NAMES = {
+    "default": "Everyday assistant", "fast": "Fast answers", "smart": "Deep thinking",
+    "code": "Coding", "vision": "Seeing the screen", "computer": "Computer control",
+    "grounder": "Finding things",
+}
+VISION_ROLES = ("vision", "grounder")
+SETUP_TOOL = "/usr/local/bin/obuntu-ai-setup"
+_SETUP_TOOLS = {"claude-sub": "claude", "codex-sub": "codex", "gemini-sub": "gemini", "copilot-sub": "copilot",
+                "cursor-sub": "cursor", "opencode-sub": "opencode", "antigravity-sub": "antigravity", "kiro-sub": "kiro"}
+PROVIDER_SHORT = {"claude-sub": "Claude", "codex-sub": "ChatGPT", "gemini-sub": "Gemini", "opencode-sub": "OpenCode",
+                  "antigravity-sub": "Antigravity", "cursor-sub": "Cursor", "kiro-sub": "Kiro", "pi-sub": "Pi",
+                  "copilot-sub": "Copilot", "anthropic": "Anthropic API", "openai": "OpenAI API", "gemini": "Gemini API",
+                  "openrouter": "OpenRouter", "opencode-zen": "OpenCode Zen", "xai": "Grok API", "groq": "Groq",
+                  "deepseek": "DeepSeek", "mistral": "Mistral", "fireworks": "Fireworks", "together": "Together",
+                  "custom": "Custom API", "ollama": "Local", "local-openai": "Local server"}
+
+# Claude Code accepts these aliases (claude --help: "Use an alias for the latest model (e.g.
+# 'fable', 'opus', or 'sonnet') or a model's full name").
+_CLAUDE_MODELS = [
+    {"id": "sonnet", "label": "Sonnet", "note": "Balanced: everyday work and coding",
+     "score": {"default": 85, "code": 90, "smart": 75, "computer": 70, "fast": 45}},
+    {"id": "opus", "label": "Opus", "note": "Most capable Claude; slower, uses more of your plan",
+     "score": {"smart": 92, "code": 80, "default": 60, "computer": 55}},
+    {"id": "haiku", "label": "Haiku", "note": "Fastest Claude for quick answers",
+     "score": {"fast": 90, "default": 55, "computer": 40, "code": 40}},
+    {"id": "fable", "label": "Fable", "note": "Newest Claude family",
+     "score": {"smart": 85, "code": 82, "default": 62, "computer": 50}},
+]
+_GEMINI_FALLBACK = ["auto", "gemini-2.5-pro", "gemini-3.5-flash", "gemini-3.1-flash-lite"]
+_CODEX_FALLBACK = [{"slug": "auto", "display_name": "Default", "description": "Codex's own default model", "priority": 0}]
+_CLI_MODELS_CACHE = pathlib.Path(os.environ.get("XDG_CACHE_HOME", pathlib.Path.home() / ".cache")) / "obuntu" / "ai-cli-models.json"
+
+# Local models to suggest (downloaded on demand) per job and hardware tier.
+_LOCAL_SUGGEST = {
+    "fast":     {"light": "qwen3:4b", "mid": "qwen3:4b", "high": "qwen3:8b"},
+    "default":  {"light": "qwen3:4b", "mid": "qwen3:8b", "high": "qwen3:14b"},
+    "smart":    {"light": "qwen3:8b", "mid": "qwen3:8b", "high": "qwen3:14b"},
+    "code":     {"light": "qwen2.5-coder:3b", "mid": "qwen2.5-coder:7b", "high": "qwen2.5-coder:14b"},
+    "vision":   {"light": "qwen3-vl:2b-instruct", "mid": "qwen3-vl:8b", "high": "qwen3-vl:8b"},
+    "computer": {"light": "qwen3:4b", "mid": "qwen3:8b", "high": "qwen3:14b"},
+    "grounder": {"light": "qwen3-vl:2b-instruct", "mid": "qwen3-vl:4b", "high": "qwen3-vl:8b"},
+}
+_LOCAL_SIZES_GB = {"qwen3:4b": 2.5, "qwen3:8b": 5.2, "qwen3:14b": 9.3, "qwen2.5-coder:3b": 1.9,
+                   "qwen2.5-coder:7b": 4.7, "qwen2.5-coder:14b": 9.0, "qwen3-vl:2b-instruct": 1.9,
+                   "qwen3-vl:4b": 3.3, "qwen3-vl:8b": 6.1}
+
+
+def _cli_models_cached(key: str, loader, ttl: float = 12 * 3600):
+    try:
+        cache = json.loads(_CLI_MODELS_CACHE.read_text())
+    except Exception:
+        cache = {}
+    ent = cache.get(key)
+    if isinstance(ent, dict) and time.time() - float(ent.get("ts", 0)) < ttl and ent.get("models"):
+        return ent["models"]
+    try:
+        models = loader()
+    except Exception:
+        models = None
+    if models:
+        cache[key] = {"ts": time.time(), "models": models}
+        try:
+            _CLI_MODELS_CACHE.parent.mkdir(parents=True, exist_ok=True)
+            _CLI_MODELS_CACHE.write_text(json.dumps(cache))
+        except Exception:
+            pass
+    return models
+
+
+def _load_gemini_models() -> list[str]:
+    r = subprocess.run(["gemini", "--list-models"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+    out = []
+    for ln in r.stdout.splitlines():
+        m = re.match(r"^([a-z0-9][a-z0-9._-]*) \(", ln)
+        if m:
+            out.append(m.group(1))
+    return out
+
+
+def _load_codex_models() -> list[dict[str, Any]]:
+    r = subprocess.run(["codex", "debug", "models"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+    data = json.loads(r.stdout)
+    rows = [m for m in data.get("models", []) if m.get("visibility") == "list" and m.get("slug")]
+    rows.sort(key=lambda m: m.get("priority", 99))
+    return [{"slug": m["slug"], "display_name": m.get("display_name") or m["slug"],
+             "description": (m.get("description") or "").strip(), "priority": m.get("priority", 99)} for m in rows]
+
+
+def provider_models(pid: str, pinfo: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Models a provider can run, as [{id, label, note, score{role: 0-100}}]. Only names the
+    provider really accepts: CLI catalogs come from the CLIs themselves where possible."""
+    meta = PROVIDER_CATALOG.get(pid, {})
+    if pid == "claude-sub":
+        return [dict(m) for m in _CLAUDE_MODELS]
+    if pid == "gemini-sub":
+        names = (_cli_models_cached("gemini", _load_gemini_models) if shutil.which("gemini") else None) or _GEMINI_FALLBACK
+        out = []
+        for n in names:
+            low = n.lower()
+            if n == "auto":
+                out.append({"id": "auto", "label": "Auto", "note": "Gemini picks per request", "score": {"default": 70, "code": 60, "smart": 60}})
+            elif "lite" in low:
+                out.append({"id": n, "label": n.replace("gemini-", "").replace("-", " ").title(), "note": "Fastest Gemini", "score": {"fast": 85, "default": 45}})
+            elif "flash" in low:
+                out.append({"id": n, "label": n.replace("gemini-", "").replace("-", " ").title(), "note": "Fast and capable", "score": {"fast": 75, "default": 72, "code": 60, "computer": 55}})
+            elif "pro" in low:
+                out.append({"id": n, "label": n.replace("gemini-", "").replace("-", " ").title(), "note": "Most capable Gemini", "score": {"smart": 82, "code": 75, "default": 55}})
+            else:
+                out.append({"id": n, "label": n, "note": "", "score": {}})
+        return out
+    if pid == "codex-sub":
+        rows = (_cli_models_cached("codex", _load_codex_models) if shutil.which("codex") else None) or _CODEX_FALLBACK
+        out = []
+        for i, m in enumerate(rows):
+            desc = m.get("description", "")
+            low = desc.lower()
+            score: dict[str, int] = {}
+            if "legacy" in low or "previous generation" in low:
+                score = {"default": 10}
+            elif i == 0 and m["slug"] != "auto":
+                score = {"smart": 86, "code": 80, "default": 60}
+            elif "coding" in low or "everyday" in low:
+                score = {"code": 86, "default": 74, "computer": 55}
+            elif "fast" in low or "affordable" in low:
+                score = {"fast": 80, "default": 50}
+            elif m["slug"] == "auto":
+                score = {"default": 60, "code": 60}
+            out.append({"id": m["slug"], "label": m.get("display_name") or m["slug"], "note": desc, "score": score,
+                        "legacy": score == {"default": 10}})
+        current = [m for m in out if not m.pop("legacy")]
+        return current or out
+    if meta.get("kind") == "subscription":
+        return [{"id": "auto", "label": "Default", "note": "The CLI's own default model", "score": {"default": 50, "code": 50, "smart": 45}}]
+    if meta.get("kind") == "cloud":
+        cfg_model = (pinfo or {}).get("model") or meta.get("default_model", "default")
+        out = [{"id": cfg_model, "label": cfg_model, "note": "Your default model for this key",
+                "score": {"smart": 70, "code": 70, "default": 68, "computer": 50, "vision": 65 if meta.get("supports_vision") else 0}}]
+        fm = meta.get("fast_model")
+        if fm and fm != cfg_model:
+            out.append({"id": fm, "label": fm, "note": "Faster, cheaper", "score": {"fast": 75, "default": 50}})
+        return out
+    return []
+
+
+def _local_model_entry(name: str) -> dict[str, Any]:
+    low = name.lower()
+    vision = is_vision_model_name(name)
+    m = re.search(r"(\d+(?:\.\d+)?)b\b", low)
+    size_b = float(m.group(1)) if m else 7.0
+    score: dict[str, int] = {}
+    if vision:
+        score = {"vision": 82, "grounder": 82 - int(min(size_b, 30)), "computer": 60, "default": 40}
+    elif "coder" in low or "code" in low:
+        score = {"code": 80, "default": 50, "fast": 40}
+    elif "embed" in low:
+        score = {}
+    else:
+        score = {"default": 78, "fast": int(max(40, 85 - size_b * 2)), "smart": int(min(80, 55 + size_b)),
+                 "code": 60, "computer": 80 if "pilot" in low else 72}
+    note = "Runs on this computer · private"
+    return {"id": name, "label": name, "note": note, "score": score, "vision": vision}
+
+
+def _fix(label: str, argv: list[str], kind: str = "run") -> dict[str, Any]:
+    return {"label": label, "argv": argv, "kind": kind}
+
+
+def explain_ai_error(pid: str, raw: str) -> tuple[str, dict[str, Any] | None]:
+    """Turns a provider/CLI error into one plain sentence plus a one-click fix."""
+    name = PROVIDER_SHORT.get(pid, pid)
+    low = (raw or "").lower()
+    tool = _SETUP_TOOLS.get(pid)
+    if pid == "ollama" and not shutil.which("ollama"):
+        return ("No model is available for this: Ollama (local AI) isn't installed, and no cloud model is allowed.",
+                _fix("Install Ollama", ["obuntu-ai", "pull"], "run"))
+    if pid == "ollama" and ("no local ollama model" in low or "pull a model" in low):
+        return ("No local model is downloaded yet. Download one below.", None)
+    if "blocked by" in low and "policy" in low or "mode=local" in low:
+        return (f"Cloud AI is switched off (Local only), so {name} can't be used.",
+                _fix("Allow cloud", ["obuntu-ai", "policy", "hybrid"], "policy"))
+    if "unrecognized_model" in low or "unknown model" in low or "model not found" in low or "invalid model" in low \
+            or ("model" in low and ("not found" in low or "does not exist" in low or "not supported" in low or "not available" in low)):
+        if pid == "ollama":
+            return ("That model isn't downloaded on this computer.", None)
+        return (f"{name} doesn't offer that model on your account. Pick another one.", None)
+    if any(t in low for t in ("not logged in", "login", "log in", "sign in", "signin", "unauthorized", "authenticat",
+                               "oauth", "401", "credentials", "api key", "invalid_api_key", "403")):
+        if tool:
+            return (f"You're not signed in to {name} (or the sign-in expired).", _fix("Sign in", [SETUP_TOOL, tool], "setup"))
+        return (f"{name} rejected the key. Add a new one.", _fix("Add key", ["obuntu-ai", "connect", pid], "connect"))
+    if any(t in low for t in ("rate limit", "usage limit", "quota", "429", "too many requests", "limit reached", "credit")):
+        return (f"You've hit {name}'s usage limit for now. Try again later or pick another model.", None)
+    if "trusted" in low and "folder" in low or "trusted directory" in low:
+        return (f"{name} refused to run outside a trusted folder. Update Obuntu and try again.", None)
+    if any(t in low for t in ("no such file", "not installed", "filenotfound", "command not found", "errno 2")):
+        if tool:
+            return (f"{name}'s app isn't installed.", _fix("Install", [SETUP_TOOL, tool], "setup"))
+        if pid == "ollama":
+            return ("Ollama (local AI) isn't installed.", _fix("Install", ["obuntu-ai", "pull"], "run"))
+    if pid in ("ollama", "local-openai") and any(t in low for t in ("connection refused", "urlopen error", "timed out", "unreachable", "no local")):
+        return ("The local AI engine isn't running.", _fix("Start", ["obuntu-ai", "pull"], "run") if pid == "ollama" else None)
+    if "timed out" in low or "timeout" in low:
+        return (f"{name} took too long to answer. Check your connection and try again.", None)
+    first = (raw or "").strip().splitlines()[0] if (raw or "").strip() else "unknown error"
+    return (f"{name} failed: {first[:160]}", None)
+
+
+def route_options(cfg: dict[str, Any] | None = None, *, hw_tier: str = "mid",
+                  providers_status: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Everything the AI Hub needs to let people pick a model per job safely."""
+    cfg = cfg or load_policy()
+    mode = str(cfg.get("mode", "local")).lower()
+    items = providers_status if providers_status is not None else inspect_all_providers(cfg)
+    by_id = {p["id"]: p for p in items}
+    ucfg = load_user_providers()
+    routes = ucfg.get("routes", {})
+    options: list[dict[str, Any]] = []
+    setup: list[dict[str, Any]] = []
+    cloud_blocked: list[str] = []
+
+    def add_opt(pid: str, m: dict[str, Any], ok: bool, status: str, status_text: str, fix: dict | None, vision: bool) -> None:
+        pmeta = PROVIDER_CATALOG.get(pid, {})
+        spec = f"{pid}:{m['id']}"
+        score = dict(m.get("score") or {})
+        if pmeta.get("kind") == "local":
+            score = {k: v + (20 if mode == "local" else (8 if k in ("default", "fast", "computer", "grounder") else 0)) for k, v in score.items()}
+        roles = [r for r in TASK_ROLES if (vision or r not in VISION_ROLES)]
+        options.append({
+            "spec": spec, "provider": pid, "model": m["id"],
+            "label": (PROVIDER_SHORT.get(pid, pid) + " · " + m["label"]) if pmeta.get("kind") != "local" else m["label"],
+            "group": pmeta.get("kind", "local"), "note": m.get("note", ""), "vision": vision,
+            "ok": ok, "status": status, "status_text": status_text, "fix": fix,
+            "roles": roles, "score": score,
+        })
+
+    # --- Local: Ollama ---
+    ol = by_id.get("ollama", {})
+    ol_installed = bool(ol.get("installed"))
+    ol_models = [n for n in (ol.get("models") or []) if "embed" not in n.lower()]
+    if ol_models:
+        # full list (inspect_all_providers truncates to 12)
+        full = [m["name"] for m in ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"),
+                                                        exclude_cloud=(mode == "local")) if m.get("name")]
+        ol_models = [n for n in (full or ol_models) if "embed" not in n.lower()]
+    for n in ol_models:
+        e = _local_model_entry(n)
+        add_opt("ollama", e, True, "ready", "Ready · on this computer", None, e["vision"])
+    have = set(ol_models) | {n.removesuffix(":latest") for n in ol_models}
+    suggested: set[str] = set()
+    for role in TASK_ROLES:
+        tag = _LOCAL_SUGGEST[role].get(hw_tier) or _LOCAL_SUGGEST[role]["mid"]
+        if tag in have or tag in suggested:
+            continue
+        suggested.add(tag)
+        e = _local_model_entry(tag)
+        size = _LOCAL_SIZES_GB.get(tag)
+        e["note"] = f"Free download{f' · {size} GB' if size else ''} · runs privately on this computer"
+        e["score"] = {k: v - 6 for k, v in e["score"].items()}
+        txt = "Not downloaded" if ol_installed else "Needs Ollama (free, local)"
+        add_opt("ollama", e, False, "download", txt, _fix("Download", ["obuntu-ai", "pull", tag], "download"), e["vision"])
+    # Local OpenAI-compatible server
+    lo = by_id.get("local-openai", {})
+    if lo.get("ready"):
+        for n in (lo.get("models") or [])[:8]:
+            e = _local_model_entry(n)
+            add_opt("local-openai", e, True, "ready", "Ready · local server", None, e["vision"])
+
+    # --- Subscriptions & API keys ---
+    for p in items:
+        pid, kind = p["id"], p["kind"]
+        if kind not in ("subscription", "cloud"):
+            continue
+        meta = PROVIDER_CATALOG[pid]
+        vision = bool(meta.get("supports_vision"))
+        name = PROVIDER_SHORT.get(pid, pid)
+        if kind == "subscription":
+            if not p.get("installed"):
+                continue
+            if not p.get("signed_in"):
+                tool = _SETUP_TOOLS.get(pid)
+                if tool:
+                    setup.append({"id": pid, "title": f"{name} isn't signed in",
+                                  "note": f"Sign in once to use your {name} plan here.",
+                                  "fix": _fix("Sign in", [SETUP_TOOL, tool], "setup")})
+                continue
+        elif not p.get("configured"):
+            continue
+        models = provider_models(pid, p)
+        if p.get("ready"):
+            for m in models:
+                add_opt(pid, m, True, "ready", "Ready", None, vision)
+        else:
+            if not p.get("policy_allowed"):
+                cloud_blocked.append(name)
+                for m in models:
+                    add_opt(pid, m, False, "blocked", "Cloud AI is off",
+                            _fix("Allow cloud", ["obuntu-ai", "policy", "hybrid"], "policy"), vision)
+    if cloud_blocked:
+        setup.insert(0, {"id": "policy", "title": "Cloud AI is switched off",
+                         "note": f"{', '.join(cloud_blocked)} {'is' if len(cloud_blocked) == 1 else 'are'} connected but "
+                                 "Obuntu is set to Local only. Allow cloud to use " + ("it." if len(cloud_blocked) == 1 else "them."),
+                         "fix": _fix("Allow cloud", ["obuntu-ai", "policy", "hybrid"], "policy")})
+    if not ol_installed:
+        setup.append({"id": "ollama", "title": "No local AI engine yet",
+                      "note": "Install Ollama (free) to run models privately on this computer.",
+                      "fix": _fix("Install", ["obuntu-ai", "pull"], "run")})
+
+    # --- Per-job summary ---
+    def label_for(spec: str) -> str:
+        if not spec or spec == "auto":
+            return "Automatic"
+        for o in options:
+            if o["spec"] == spec:
+                return o["label"]
+        pid, mdl = parse_target_spec(spec)
+        pinfo = by_id.get(pid, {})
+        mdl = mdl or pinfo.get("model") or PROVIDER_CATALOG.get(pid, {}).get("default_model", "")
+        if pid == "ollama":
+            return mdl or spec
+        return PROVIDER_SHORT.get(pid, pid) + (f" · {mdl}" if mdl and mdl not in ("auto", "default") else "")
+
+    roles_out: dict[str, Any] = {}
+    for role in TASK_ROLES:
+        cur = routes.get(role, "") or "auto"
+        ok, msg, fix = (True, "", None)
+        if cur != "auto":
+            ok, msg, fix = validate_route(role, cur, cfg, providers_status=items, options=options)
+        chain = build_candidate_chain(cfg, role=role, require_vision=(role in VISION_ROLES), providers_status=items)
+        active = f"{chain[0][0]}:{chain[0][1]}" if chain and chain[0][1] else (chain[0][0] if chain else "")
+        cands = [o for o in options if role in o["roles"] and o["score"].get(role, 0) > 0]
+        good = sorted([o for o in cands if o["ok"]], key=lambda o: -o["score"].get(role, 0))
+        anyc = sorted(cands, key=lambda o: -o["score"].get(role, 0))
+        rec = (good or anyc or [None])[0]
+        roles_out[role] = {
+            "name": ROLE_NAMES[role], "current": cur, "current_label": label_for(cur),
+            "current_ok": ok, "problem": msg, "fix": fix,
+            "active": active, "active_label": label_for(active) if active else "Nothing available",
+            "recommended": rec["spec"] if rec else "", "recommended_label": rec["label"] if rec else "",
+            "recommended_ok": bool(rec and rec["ok"]),
+        }
+    return {"policy": mode, "cloud_allowed": mode != "local", "hw_tier": hw_tier,
+            "roles": roles_out, "options": options, "setup": setup}
+
+
+def validate_route(role: str, spec: str, cfg: dict[str, Any] | None = None, *,
+                   providers_status: list[dict[str, Any]] | None = None,
+                   options: list[dict[str, Any]] | None = None) -> tuple[bool, str, dict[str, Any] | None]:
+    """(ok, plain-language problem, one-click fix) for putting `spec` on `role`."""
+    cfg = cfg or load_policy()
+    job = ROLE_NAMES.get(role, role)
+    spec = (spec or "").strip()
+    if not spec or spec.lower() in ("auto", "clear", "none"):
+        return True, "", None
+    pid, mdl = parse_target_spec(spec)
+    if pid not in PROVIDER_CATALOG:
+        return False, f"'{spec}' isn't a model Obuntu knows.", None
+    meta = PROVIDER_CATALOG[pid]
+    name = PROVIDER_SHORT.get(pid, pid)
+    items = providers_status if providers_status is not None else inspect_all_providers(cfg)
+    p = next((x for x in items if x["id"] == pid), {})
+    if role in VISION_ROLES:
+        if not meta.get("supports_vision"):
+            return False, f"{name} can't look at images, so it can't do “{job}”. Pick a vision model.", None
+        if pid == "ollama" and mdl and not is_vision_model_name(mdl):
+            info = ollama_show_model(mdl, cfg.get("ollama_url", "http://127.0.0.1:11434")) or {}
+            if "vision" not in [str(c).lower() for c in (info.get("capabilities") or [])]:
+                return False, f"{mdl} can't look at images, so it can't do “{job}”. Pick a vision model.", None
+    if pid == "ollama":
+        if not p.get("installed"):
+            return False, "Ollama (local AI) isn't installed yet.", _fix("Install", ["obuntu-ai", "pull"] + ([mdl, "--role", role] if mdl and mdl != "auto" else []), "download")
+        url = cfg.get("ollama_url", "http://127.0.0.1:11434")
+        try:
+            with urllib.request.urlopen(f"{url.rstrip('/')}/api/version", timeout=1.5):
+                pass
+        except Exception:
+            return False, "The local AI engine (Ollama) isn't running.", _fix("Start", ["obuntu-ai", "pull"], "run")
+        names = [m["name"] for m in ollama_list_models(url, exclude_cloud=str(cfg.get("mode", "local")).lower() == "local")]
+        if not mdl or mdl == "auto":
+            if not names:
+                return False, "No local models are downloaded yet.", None
+            return True, "", None
+        if mdl not in names and f"{mdl}:latest" not in names:
+            if str(cfg.get("mode", "local")).lower() == "local" and is_ollama_cloud_tag(mdl):
+                return False, f"{mdl} runs in the cloud, but Obuntu is set to Local only.", _fix("Allow cloud", ["obuntu-ai", "policy", "hybrid"], "policy")
+            return False, f"{mdl} isn't downloaded on this computer yet.", _fix("Download", ["obuntu-ai", "pull", mdl, "--role", role], "download")
+        return True, "", None
+    if pid == "local-openai":
+        if not p.get("ready"):
+            return False, "No local model server is running (llama-server / LM Studio / vLLM).", None
+        return True, "", None
+    if meta["kind"] == "subscription":
+        tool = _SETUP_TOOLS.get(pid)
+        if not p.get("installed"):
+            return False, f"{name}'s app isn't installed.", (_fix("Install", [SETUP_TOOL, tool], "setup") if tool else None)
+        if not p.get("signed_in"):
+            return False, f"You're not signed in to {name}.", (_fix("Sign in", [SETUP_TOOL, tool], "setup") if tool else None)
+    elif not p.get("configured"):
+        return False, f"{name} isn't connected: add an API key first.", _fix("Add key", ["obuntu-ai", "connect", pid], "connect")
+    if meta["kind"] == "subscription" and mdl and mdl != "auto":
+        known = [m["id"] for m in provider_models(pid, p)]
+        full_name_ok = pid == "claude-sub" and mdl.startswith("claude-")
+        if known and mdl not in known and not full_name_ok:
+            return False, f"{name} doesn't have a model called “{mdl}”. Choose one of: {', '.join(k for k in known if k != 'auto')}.", None
+    if not p.get("policy_allowed"):
+        return False, f"Cloud AI is switched off (Local only), so {name} can't be used.", _fix("Allow cloud", ["obuntu-ai", "policy", "hybrid"], "policy")
+    return True, "", None

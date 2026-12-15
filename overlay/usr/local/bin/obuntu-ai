@@ -17,7 +17,9 @@ Subcommands:
   obuntu-ai route [role] [provider[:model]]
   obuntu-ai policy [status|local|hybrid|cloud]
   obuntu-ai agents [status|sync-mcp|local <agent> [model]]
-  obuntu-ai test [provider]
+  obuntu-ai route-options --json
+  obuntu-ai test [provider[:model]] [--role R] [--json]
+  obuntu-ai pull [ollama-tag] [--role R]
   obuntu-ai overlay [initial query]
   obuntu-ai selection
   obuntu-ai vision
@@ -542,7 +544,7 @@ def cmd_disconnect(provider_id: str):
     print(f"Disconnected '{provider_id}' and cleared stored keyring secret.")
 
 
-def cmd_route(role: str | None, target: str | None, cfg: dict):
+def cmd_route(role: str | None, target: str | None, cfg: dict, as_json: bool = False, force: bool = False):
     ucfg = ap.load_user_providers()
     routes = ucfg.setdefault("routes", {})
     if not role and _gui():
@@ -573,11 +575,11 @@ def cmd_route(role: str | None, target: str | None, cfg: dict):
             import io
             buf = io.StringIO()
             try:
-                with contextlib.redirect_stdout(buf):
+                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                     cmd_route(v["role"], v["target"].strip(), cfg)
                 msg = buf.getvalue().strip()
             except SystemExit:
-                msg = f"Couldn't use '{v['target'].strip()}'. Use provider:model, e.g. ollama:qwen3:8b, or auto."
+                msg = buf.getvalue().strip() or f"Couldn't use '{v['target'].strip()}'. Use provider:model, e.g. ollama:qwen3:8b, or auto."
             print(msg)
             if shutil.which("notify-send"):
                 subprocess.run(["notify-send", "-a", "Obuntu AI", "Model for each job", msg], check=False)
@@ -599,8 +601,7 @@ def cmd_route(role: str | None, target: str | None, cfg: dict):
         return
 
     if role not in ap.TASK_ROLES:
-        print(f"Unknown role '{role}'. Valid roles: {', '.join(ap.TASK_ROLES)}", file=sys.stderr)
-        sys.exit(1)
+        _route_fail(f"Unknown job '{role}'. Valid: {', '.join(ap.TASK_ROLES)}", None, as_json)
 
     if not target:
         print(routes.get(role, "auto"))
@@ -609,17 +610,118 @@ def cmd_route(role: str | None, target: str | None, cfg: dict):
     if target.lower() in ("auto", "clear", "none"):
         routes.pop(role, None)
         ap.save_user_providers(ucfg)
-        print(f"Reset route '{role}' to automatic selection.")
+        msg = f"{ap.ROLE_NAMES.get(role, role)} is back on Automatic."
+        print(json.dumps({"ok": True, "message": msg, "spec": "auto"}) if as_json else msg)
         return
 
     pid, mdl = ap.parse_target_spec(target)
     if pid not in ap.PROVIDER_CATALOG:
-        print(f"Unknown provider in '{target}'.", file=sys.stderr)
-        sys.exit(1)
+        _route_fail(f"'{target}' isn't a model Obuntu knows. Use provider:model, e.g. ollama:qwen3:8b or claude-sub:sonnet.", None, as_json)
     spec = f"{pid}:{mdl}" if mdl else pid
+    # Validate before saving: a route that can't work used to be saved silently and every
+    # request then failed (or quietly fell back to another model).
+    ok, problem, fix = ap.validate_route(role, spec, cfg)
+    if not ok and not force:
+        _route_fail(problem, fix, as_json)
     routes[role] = spec
     ap.save_user_providers(ucfg)
-    print(f"Route '{role}' set to: {spec}")
+    job = ap.ROLE_NAMES.get(role, role)
+    nice = spec
+    if pid != "ollama":
+        nice = ap.PROVIDER_SHORT.get(pid, pid) + (f" · {mdl}" if mdl and mdl != "auto" else "")
+    msg = f"{job} now uses {nice}." + ("" if ok else f" (Warning: {problem})")
+    if as_json:
+        print(json.dumps({"ok": True, "message": msg, "spec": spec}))
+    else:
+        print(msg)
+
+
+def _route_fail(message: str, fix, as_json: bool):
+    if as_json:
+        print(json.dumps({"ok": False, "message": message, "fix": fix}))
+    else:
+        print(message, file=sys.stderr)
+    sys.exit(2)
+
+
+def cmd_route_options(cfg: dict):
+    try:
+        sb = int(detect_hardware(allow_wake_gpu=False).get("sweet_spot_b", 8))
+    except Exception:
+        sb = 8
+    tier = "light" if sb <= 4 else ("mid" if sb <= 8 else "high")
+    print(json.dumps(ap.route_options(cfg, hw_tier=tier), indent=1))
+
+
+def cmd_pull(tag: str | None, role: str | None, cfg: dict):
+    """One click from the AI Hub: install Ollama if needed, start it, download a model,
+    and (optionally) put it on a job. Progress lines go to the panel."""
+    if tag and (".." in tag or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,127}", tag)):
+        print(f"'{tag}' isn't a valid model name.", file=sys.stderr)
+        sys.exit(2)
+    if not shutil.which("ollama"):
+        print("Installing Ollama (local AI engine)...", flush=True)
+        inst = ["obuntu-install-item", "ollama", "--inline"]
+        if os.geteuid() != 0 and shutil.which("pkexec") and not sys.stdin.isatty():
+            inst = ["pkexec", "/usr/local/bin/obuntu-install-item", "ollama", "--inline"]
+        subprocess.run(inst, check=False)
+        if not shutil.which("ollama"):
+            print("Couldn't install Ollama. Try again from the AI Hub's Providers tab.", file=sys.stderr)
+            sys.exit(1)
+    url = cfg.get("ollama_url", "http://127.0.0.1:11434").rstrip("/")
+
+    def up() -> bool:
+        try:
+            with urllib.request.urlopen(f"{url}/api/version", timeout=1.5):
+                return True
+        except Exception:
+            return False
+
+    if not up():
+        print("Starting the local AI engine...", flush=True)
+        started = False
+        for c in (["systemctl", "--user", "start", "ollama"], ["systemctl", "start", "ollama"]):
+            if subprocess.run(c, capture_output=True).returncode == 0:
+                started = True
+                break
+        if not started and subprocess.run(["systemctl", "cat", "ollama"], capture_output=True).returncode == 0 \
+                and shutil.which("pkexec") and not sys.stdin.isatty():
+            subprocess.run(["pkexec", "systemctl", "start", "ollama"], check=False)
+        for _ in range(20):
+            if up():
+                break
+            time.sleep(0.5)
+        if not up():
+            subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            for _ in range(30):
+                if up():
+                    break
+                time.sleep(0.5)
+        if not up():
+            print("The local AI engine didn't start. Try restarting the computer.", file=sys.stderr)
+            sys.exit(1)
+    if not tag:
+        print("Local AI is ready.")
+        return
+    if str(cfg.get("mode", "local")).lower() == "local" and ap.is_ollama_cloud_tag(tag):
+        print(f"{tag} runs in the cloud, but Obuntu is set to Local only.", file=sys.stderr)
+        sys.exit(2)
+    print(f"Downloading {tag}...", flush=True)
+    r = subprocess.run(["ollama", "pull", tag])
+    if r.returncode != 0:
+        print(f"Couldn't download {tag}. Check the name and your internet connection.", file=sys.stderr)
+        sys.exit(1)
+    if role:
+        ok, problem, _ = ap.validate_route(role, f"ollama:{tag}", cfg)
+        if ok:
+            ucfg = ap.load_user_providers()
+            ucfg.setdefault("routes", {})[role] = f"ollama:{tag}"
+            ap.save_user_providers(ucfg)
+            print(f"Downloaded {tag}. {ap.ROLE_NAMES.get(role, role)} now uses it.")
+            return
+        print(f"Downloaded {tag}, but couldn't use it for {ap.ROLE_NAMES.get(role, role)}: {problem}")
+        return
+    print(f"Downloaded {tag}.")
 
 
 def cmd_policy(mode: str | None):
@@ -723,18 +825,61 @@ def cmd_agents(args):
         sys.exit(subprocess.call(["obuntu-install-item", args.target_agent, "--inline"]))
 
 
-def cmd_test(provider_id: str | None, cfg: dict):
+def cmd_test(provider_id: str | None, cfg: dict, role: str = "default", as_json: bool = False):
+    """Runs one tiny prompt and reports plainly whether it worked (exit 1 if not)."""
+    spec = provider_id
+    if not spec and role and role != "default":
+        spec = ap.load_user_providers().get("routes", {}).get(role) or None
+    pid = ap.parse_target_spec(spec)[0] if spec else ""
+    fix = None
+    if spec:
+        ok, problem, fix = ap.validate_route(role or "default", spec, cfg)
+        if not ok:
+            _test_report(False, spec, 0.0, "", problem, fix, as_json)
+            return
     t0 = time.monotonic()
     ans, backend = infer(
         "Reply with exactly: OBUNTU_OK",
         "You are a concise health probe.",
         cfg,
-        provider=provider_id,
+        provider=spec,
+        role=role or "default",
         task="test",
     )
-    dt = round(time.monotonic() - t0, 2)
-    print(f"Backend: {backend} ({dt}s)")
-    print(f"Reply:   {ans[:200]}")
+    dt = round(time.monotonic() - t0, 1)
+    if backend == "offline":
+        raw = ans.splitlines()[0] if ans else ""
+        m = re.match(r"\[AI unavailable: (.*)\]$", raw)
+        raw = m.group(1) if m else raw
+        if not pid and ":" in raw:
+            pid = raw.split(":", 1)[0].strip()
+        if raw.startswith(pid + ":"):
+            raw = raw[len(pid) + 1:].strip()
+        if raw == "No AI providers configured.":
+            msg, fix = "Nothing is connected that can do this job yet. Pick a model below.", None
+        else:
+            msg, fix = ap.explain_ai_error(pid or "ollama", raw)
+        _test_report(False, spec or "", dt, "", msg, fix, as_json, detail=raw)
+        return
+    _test_report(True, backend, dt, ans.strip()[:200], "", None, as_json)
+
+
+def _test_report(ok: bool, backend: str, secs: float, reply: str, message: str, fix, as_json: bool, detail: str = ""):
+    if ok:
+        pid, mdl = ap.parse_target_spec(backend)
+        nice = (ap.PROVIDER_SHORT.get(pid, pid) + (f" · {mdl}" if mdl and mdl not in ("auto", "default") else "")) if pid != "ollama" else (mdl or backend)
+        message = f"Works: {nice} answered in {secs}s."
+    if as_json:
+        print(json.dumps({"ok": ok, "backend": backend, "seconds": secs, "reply": reply,
+                          "message": message, "fix": fix, "detail": detail[:300]}))
+    else:
+        print(message)
+        if reply:
+            print(f"Reply: {reply}")
+        if fix:
+            print(f"Fix:   {' '.join(fix['argv'])}")
+    if not ok:
+        sys.exit(1)
 
 
 def compute_usage_summary(cfg: dict) -> dict:
@@ -1367,6 +1512,15 @@ def main():
     p_route = sub.add_parser("route", help="Inspect or set task-based model routes")
     p_route.add_argument("role", nargs="?", default=None)
     p_route.add_argument("target", nargs="?", default=None)
+    p_route.add_argument("--json", action="store_true", help="Machine-readable result (AI Hub)")
+    p_route.add_argument("--force", action="store_true", help="Save even if the model can't be used right now")
+
+    p_ropt = sub.add_parser("route-options", help="Models each job can use, with status and fixes (JSON)")
+    p_ropt.add_argument("--json", action="store_true")
+
+    p_pull = sub.add_parser("pull", help="Install/start local AI if needed and download a model")
+    p_pull.add_argument("tag", nargs="?", default=None)
+    p_pull.add_argument("--role", default=None, choices=ap.TASK_ROLES)
 
     p_pol = sub.add_parser("policy", help="View or switch AI policy mode (local|hybrid|cloud)")
     p_pol.add_argument("mode", nargs="?", default="status")
@@ -1378,7 +1532,9 @@ def main():
     p_ag.add_argument("--read-only", action="store_true", help="For sync-mcp: wire read-only system MCP only")
 
     p_test = sub.add_parser("test", help="Test connectivity & latency for active or named provider")
-    p_test.add_argument("provider", nargs="?", default=None)
+    p_test.add_argument("provider", nargs="?", default=None, help="provider or provider:model")
+    p_test.add_argument("--role", default="default", choices=ap.TASK_ROLES)
+    p_test.add_argument("--json", action="store_true")
 
     p_use = sub.add_parser("usage", help="Show local AI & computer-control usage summary")
     p_use.add_argument("--json", action="store_true")
@@ -1454,13 +1610,17 @@ def main():
     elif cmd == "disconnect":
         cmd_disconnect(args.provider)
     elif cmd == "route":
-        cmd_route(args.role, args.target, cfg)
+        cmd_route(args.role, args.target, cfg, as_json=args.json, force=args.force)
+    elif cmd == "route-options":
+        cmd_route_options(cfg)
+    elif cmd == "pull":
+        cmd_pull(args.tag, args.role, cfg)
     elif cmd == "policy":
         cmd_policy(args.mode)
     elif cmd == "agents":
         cmd_agents(args)
     elif cmd == "test":
-        cmd_test(args.provider, cfg)
+        cmd_test(args.provider, cfg, role=args.role, as_json=args.json)
     elif cmd == "usage":
         cmd_usage(cfg, as_json=args.json)
     elif cmd == "overlay":

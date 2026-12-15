@@ -57,12 +57,14 @@ PanelWindow {
         hub.restartProc(provProc);
         hub.restartProc(usageProc);
         hub.restartProc(modelsProc);
+        hub.restartProc(routeOptsProc);
     }
 
     function openHub() {
         hub.open = true;
         hub.statusToast = "";
         hub.statusKind = "info";
+        hub.statusFix = null;
         hub.refresh();
         keyCatcher.forceActiveFocus();
     }
@@ -77,6 +79,9 @@ PanelWindow {
     function panelPlan(argv) {
         const a0 = argv[0], a1 = argv[1] || "", a2 = argv[2] || "";
         if (a0 === "obuntu-computer" && a1 === "voice") return { direct: true };
+        if (a0 === "/usr/local/bin/obuntu-ai-setup") return { direct: true };
+        if (a0 === "obuntu-ai" && a1 === "pull")
+            return { argv: argv, opts: { doneHint: a2 ? "Downloaded. Open the AI Hub to pick it for a job." : "Local AI is ready." } };
         if (a0 === "obuntu-ai" && a1 === "policy")
             return { argv: ["pkexec", "/usr/local/bin/obuntu-ai", "policy", a2], opts: { doneHint: "AI policy set to " + a2 + "." } };
         if (a0 === "obuntu-ai" && a1 === "connect") {
@@ -200,33 +205,101 @@ PanelWindow {
         }
     }
 
-    // ---- Route chooser: set a role's model without a terminal ----
+    // ---- Who does what: pick a working model per job ----
+    // `obuntu-ai route-options --json` lists only models that can run (or the one click
+    // that makes them run), validates on save and explains failures in plain words.
     property string routeEditing: ""
-    readonly property var routeChoices: {
-        const out = [{ value: "auto", label: "Automatic" }];
-        for (const p of (hub.providers || []))
-            if (p.ready) out.push({ value: p.id, label: hub.shortLabel(p) });
-        const ms = (hub.modelCatalog && hub.modelCatalog.models) || [];
-        for (const m of ms)
-            if (m.engine === "ollama" && m.installed) out.push({ value: "ollama:" + m.pull, label: m.name });
+    property var routeOpts: ({ policy: "local", roles: ({}), options: [], setup: [] })
+    property var testResults: ({})      // role -> { state: running|ok|fail, message, fix }
+    property string testingRole: ""
+    property var statusFix: null        // one-click fix shown next to an error toast
+    property string routeRole: ""
+
+    function roleInfo(role) { return (hub.routeOpts.roles || {})[role] || ({}); }
+    // Working models for a job (best first), then up to 4 that need one click of setup.
+    function readyFor(role) {
+        return (hub.routeOpts.options || []).filter(o => o.ok && o.roles.indexOf(role) >= 0)
+            .sort((a, b) => (b.score[role] || 0) - (a.score[role] || 0));
+    }
+    function setupFor(role) {
+        const seen = {}, out = [];
+        const list = (hub.routeOpts.options || []).filter(o => !o.ok && o.roles.indexOf(role) >= 0 && (o.score[role] || 0) > 0)
+            .sort((a, b) => (b.score[role] || 0) - (a.score[role] || 0));
+        for (const o of list) {
+            const key = o.status === "download" ? o.spec : o.provider;
+            if (seen[key]) continue;
+            seen[key] = true;
+            out.push(o);
+            if (out.length >= 4) break;
+        }
         return out;
     }
+    function runFix(fix, title) {
+        if (!fix || !fix.argv) return;
+        hub.statusFix = null;
+        hub.runArgvInTerm(title || fix.label, fix.argv);
+    }
     function setRoute(role, value) {
-        hub.routeEditing = "";
         hub.statusKind = "info";
-        hub.statusToast = "Setting " + role + " to " + value + "…";
+        hub.statusFix = null;
+        hub.statusToast = "Checking " + value + "…";
         routeProc.running = false;
-        routeProc.command = ["obuntu-ai", "route", "--", role, value];
+        hub.routeRole = role;
+        routeProc.command = ["obuntu-ai", "route", "--json", "--", role, value];
         routeProc.running = true;
+    }
+    function testRole(role) {
+        if (testProc.running) return;
+        const t = Object.assign({}, hub.testResults);
+        t[role] = { state: "running", message: "Sending a tiny test prompt…", fix: null };
+        hub.testResults = t;
+        hub.testingRole = role;
+        testProc.command = ["obuntu-ai", "test", "--role", role, "--json"];
+        testProc.running = true;
+    }
+    Process {
+        id: routeOptsProc
+        command: ["obuntu-ai", "route-options", "--json"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const d = JSON.parse(this.text.trim());
+                    if (d && d.roles) hub.routeOpts = d;
+                } catch (e) {}
+            }
+        }
     }
     Process {
         id: routeProc
         stdout: StdioCollector { id: routeOut }
         stderr: StdioCollector { id: routeErr }
         onExited: code => {
-            hub.statusKind = code === 0 ? "ok" : "error";
-            hub.statusToast = ((code === 0 ? routeOut.text : routeErr.text) || "").trim().split("\n").pop() || (code === 0 ? "Route saved." : "Couldn't set the route.");
-            hub.refresh();
+            let r = null;
+            try { r = JSON.parse((routeOut.text || "").trim()); } catch (e) {}
+            const ok = code === 0 && (!r || r.ok);
+            hub.statusKind = ok ? "ok" : "error";
+            hub.statusToast = (r && r.message) || ((routeErr.text || "").trim().split("\n").pop()) || (ok ? "Saved." : "Couldn't use that model.");
+            hub.statusFix = (!ok && r && r.fix) ? r.fix : null;
+            const t = Object.assign({}, hub.testResults);
+            if (ok) delete t[hub.routeRole];
+            else t[hub.routeRole] = { state: "fail", message: hub.statusToast, fix: hub.statusFix };
+            hub.testResults = t;
+            if (ok) hub.routeEditing = "";
+            hub.restartProc(routeOptsProc);
+            hub.restartProc(provProc);
+        }
+    }
+    Process {
+        id: testProc
+        stdout: StdioCollector { id: testOut }
+        onExited: code => {
+            let r = null;
+            try { r = JSON.parse((testOut.text || "").trim()); } catch (e) {}
+            const t = Object.assign({}, hub.testResults);
+            t[hub.testingRole] = r ? { state: r.ok ? "ok" : "fail", message: r.message, fix: r.fix || null }
+                                   : { state: code === 0 ? "ok" : "fail", message: code === 0 ? "Works." : "The test didn't run.", fix: null };
+            hub.testResults = t;
+            hub.testingRole = "";
         }
     }
 
@@ -279,6 +352,46 @@ PanelWindow {
         radius: 9
         color: Theme.alpha(tone, 0.14)
         Text { id: tagTxt; anchors.centerIn: parent; text: parent.text; color: parent.tone; font.family: Theme.font; font.pixelSize: Theme.textXs; font.weight: Font.DemiBold }
+    }
+
+    component OptRow: Rectangle {
+        id: orow
+        property var opt: ({})
+        property bool isCurrent: false
+        property bool isRec: false
+        property string role: ""
+        Layout.fillWidth: true
+        implicitHeight: 38
+        radius: Theme.radius - 2
+        color: isCurrent ? Theme.alpha(Theme.c.accent, 0.12) : (oMa.containsMouse ? Theme.alpha(Theme.c.bg, 0.6) : "transparent")
+        MouseArea { id: oMa; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 6
+            spacing: 8
+            Rectangle { width: 6; height: 6; radius: 3; color: orow.opt.ok ? Theme.c.green : Theme.c.border; Layout.alignment: Qt.AlignVCenter }
+            Text { text: orow.opt.label || ""; color: orow.opt.ok ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.Medium; Layout.maximumWidth: 220; elide: Text.ElideRight }
+            Tag { visible: orow.isRec; text: "Recommended"; tone: Theme.c.green }
+            Tag { visible: !!orow.opt.vision && orow.role !== "vision" && orow.role !== "grounder"; text: "Vision"; tone: Theme.c.cyan }
+            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: orow.opt.ok ? (orow.opt.note || "") : (orow.opt.status_text + (orow.opt.note ? " · " + orow.opt.note : "")); color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
+            ObButton {
+                Layout.alignment: Qt.AlignVCenter
+                implicitHeight: 26
+                kind: orow.opt.ok && orow.isCurrent ? "ghost" : "secondary"
+                enabled_: !(orow.opt.ok && orow.isCurrent)
+                text: orow.opt.ok ? (orow.isCurrent ? "In use" : "Use") : (orow.opt.fix ? orow.opt.fix.label : "Set up")
+                onClicked: {
+                    if (orow.opt.ok) hub.setRoute(orow.role, orow.opt.spec);
+                    else if (orow.opt.fix) {
+                        const f = orow.opt.fix;
+                        // Downloads also put the model on this job when they finish
+                        const argv = (f.kind === "download" && f.argv.length === 3) ? f.argv.concat(["--role", orow.role]) : f.argv;
+                        hub.runFix({ label: f.label, argv: argv, kind: f.kind }, f.label + " " + orow.opt.label);
+                    }
+                }
+            }
+        }
     }
 
     component SectionTitle: ColumnLayout {
@@ -405,12 +518,22 @@ PanelWindow {
                 Item { Layout.fillWidth: true }
                 Text {
                     visible: hub.statusToast !== ""
-                    Layout.maximumWidth: 300
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.maximumWidth: 380
+                    horizontalAlignment: Text.AlignRight
                     elide: Text.ElideRight
                     text: hub.statusToast
                     color: hub.statusKind === "ok" ? Theme.c.green : (hub.statusKind === "error" ? Theme.c.red : Theme.c.muted)
                     font.family: Theme.font
                     font.pixelSize: Theme.textSm
+                }
+                ObButton {
+                    visible: !!hub.statusFix && hub.statusKind === "error"
+                    implicitHeight: 26
+                    kind: "primary"
+                    text: hub.statusFix ? hub.statusFix.label : ""
+                    onClicked: hub.runFix(hub.statusFix)
                 }
             }
 
@@ -607,7 +730,8 @@ PanelWindow {
                     id: routeCol
                     width: parent.width
                     spacing: 2
-                    SectionTitle { title: "Pick the model for each job"; note: "Automatic picks the best ready model, local first while the policy is Local only." }
+
+                    SectionTitle { title: "Pick the model for each job"; note: "Only models that work right now can be picked. Test sends one tiny prompt." }
                     Item { implicitHeight: 4 }
                     Repeater {
                         model: [
@@ -622,58 +746,179 @@ PanelWindow {
                         delegate: Rectangle {
                             id: rrow
                             required property var modelData
-                            readonly property bool editing: hub.routeEditing === modelData.role
-                            readonly property string current: hub.routes[modelData.role] || "auto"
+                            readonly property string role: modelData.role
+                            readonly property bool editing: hub.routeEditing === role
+                            readonly property var info: hub.roleInfo(role)
+                            readonly property string current: info.current || hub.routes[role] || "auto"
+                            readonly property bool broken: info.current_ok === false
+                            readonly property var test: hub.testResults[role] || null
+                            readonly property var ready: editing ? hub.readyFor(role) : []
+                            readonly property var needs: editing ? hub.setupFor(role) : []
                             Layout.fillWidth: true
-                            implicitHeight: 50 + (editing ? chooser.implicitHeight + 10 : 0)
+                            implicitHeight: rcol.implicitHeight + 8
                             radius: Theme.radius
                             color: editing ? Theme.c.surface : (rMa.containsMouse ? Theme.alpha(Theme.c.surface, 0.7) : "transparent")
-                            MouseArea { id: rMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.routeEditing = rrow.editing ? "" : rrow.modelData.role }
-                            RowLayout {
-                                x: 12; y: 0
+                            MouseArea { id: rMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.routeEditing = rrow.editing ? "" : rrow.role }
+                            ColumnLayout {
+                                id: rcol
+                                x: 12; y: 4
                                 width: parent.width - 22
-                                height: 50
-                                spacing: 12
-                                Text { text: rrow.modelData.icon; color: Theme.c.accent; font.family: Theme.mono; font.pixelSize: 16; Layout.preferredWidth: 20 }
-                                ColumnLayout {
+                                spacing: 4
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 1
-                                    Text { text: rrow.modelData.name; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text; font.weight: Font.Medium }
-                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: rrow.modelData.desc; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                                    Layout.preferredHeight: 44
+                                    spacing: 12
+                                    Text { text: rrow.modelData.icon; color: Theme.c.accent; font.family: Theme.mono; font.pixelSize: 16; Layout.preferredWidth: 20 }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 1
+                                        Text { text: rrow.modelData.name; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text; font.weight: Font.Medium }
+                                        Text {
+                                            Layout.fillWidth: true; elide: Text.ElideRight
+                                            text: rrow.broken ? rrow.info.problem
+                                                : (rrow.current === "auto"
+                                                    ? (rrow.info.active ? "Automatic: using " + rrow.info.active_label : (hub.routeOpts.hw_tier ? "Automatic: nothing can do this yet" : rrow.modelData.desc))
+                                                    : rrow.modelData.desc)
+                                            color: rrow.broken ? Theme.c.yellow : Theme.c.muted
+                                            font.family: Theme.font; font.pixelSize: Theme.textSm
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: 7; height: 7; radius: 4; Layout.alignment: Qt.AlignVCenter
+                                        color: rrow.broken ? Theme.c.yellow : (rrow.info.active ? Theme.c.green : Theme.c.border)
+                                    }
+                                    Text {
+                                        Layout.maximumWidth: 200
+                                        elide: Text.ElideRight
+                                        text: rrow.current === "auto" ? "Automatic" : (rrow.info.current_label || rrow.current)
+                                        color: rrow.current === "auto" ? Theme.c.muted : Theme.c.fg
+                                        font.family: Theme.font
+                                        font.pixelSize: Theme.textSm
+                                    }
+                                    ObButton {
+                                        Layout.alignment: Qt.AlignVCenter
+                                        implicitHeight: 26
+                                        kind: "ghost"
+                                        enabled_: !testProc.running
+                                        text: rrow.test && rrow.test.state === "running" ? "Testing…" : "Test"
+                                        onClicked: hub.testRole(rrow.role)
+                                    }
+                                    Text { text: rrow.editing ? "󰅃" : "󰅀"; color: Theme.c.muted; font.family: Theme.mono; font.pixelSize: 12 }
                                 }
-                                Text {
-                                    Layout.maximumWidth: 240
-                                    elide: Text.ElideRight
-                                    text: rrow.current === "auto" ? "Automatic" : rrow.current
-                                    color: rrow.current === "auto" ? Theme.c.muted : Theme.c.fg
-                                    font.family: Theme.font
-                                    font.pixelSize: Theme.textSm
-                                }
-                                Text { text: rrow.editing ? "󰅃" : "󰅀"; color: Theme.c.muted; font.family: Theme.mono; font.pixelSize: 12 }
-                            }
-                            Flow {
-                                id: chooser
-                                visible: rrow.editing
-                                x: 44; y: 50
-                                width: parent.width - 56
-                                spacing: 6
-                                Repeater {
-                                    model: rrow.editing ? hub.routeChoices : []
-                                    delegate: Chip {
-                                        required property var modelData
-                                        text: modelData.label
-                                        on: rrow.current === modelData.value || (rrow.current.split(":")[0] === modelData.value && rrow.current.indexOf(":") < 0)
-                                        onClicked: hub.setRoute(rrow.modelData.role, modelData.value)
+
+                                // Test result / problem with its one-click fix
+                                RowLayout {
+                                    visible: (!!rrow.test && rrow.test.state !== "running") || (rrow.broken && !!rrow.info.fix)
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 32
+                                    spacing: 8
+                                    Text {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.WordWrap
+                                        text: rrow.test && rrow.test.state !== "running" ? ((rrow.test.state === "ok" ? "󰄬  " : "󰅖  ") + rrow.test.message) : ""
+                                        color: rrow.test && rrow.test.state === "ok" ? Theme.c.green : Theme.c.red
+                                        font.family: Theme.font; font.pixelSize: Theme.textSm
+                                    }
+                                    ObButton {
+                                        readonly property var fx: (rrow.test && rrow.test.state === "fail" && rrow.test.fix) ? rrow.test.fix : (rrow.broken ? rrow.info.fix : null)
+                                        visible: !!fx
+                                        implicitHeight: 26
+                                        kind: "primary"
+                                        text: fx ? fx.label : ""
+                                        onClicked: hub.runFix(fx, rrow.modelData.name)
                                     }
                                 }
-                                Text {
-                                    visible: hub.routeChoices.length <= 1
-                                    text: "Nothing connected yet: connect a provider or download a local model first."
-                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+
+                                // Chooser
+                                ColumnLayout {
+                                    visible: rrow.editing
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 32
+                                    Layout.bottomMargin: 6
+                                    spacing: 2
+
+                                    OptRow {
+                                        role: rrow.role
+                                        opt: ({ spec: "auto", label: "Automatic", ok: true, note: rrow.info.active ? "Best ready model, now " + rrow.info.active_label : "Best ready model (local first while Local only)" })
+                                        isCurrent: rrow.current === "auto"
+                                    }
+                                    Repeater {
+                                        model: rrow.ready
+                                        delegate: OptRow {
+                                            required property var modelData
+                                            role: rrow.role
+                                            opt: modelData
+                                            isCurrent: rrow.current === modelData.spec
+                                            isRec: rrow.info.recommended === modelData.spec
+                                        }
+                                    }
+                                    Text {
+                                        visible: rrow.needs.length > 0
+                                        Layout.topMargin: 6
+                                        text: rrow.ready.length > 0 ? "More options (one click to set up)" : "Nothing can do this job yet. Set one of these up:"
+                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; font.weight: Font.DemiBold
+                                    }
+                                    Repeater {
+                                        model: rrow.needs
+                                        delegate: OptRow {
+                                            required property var modelData
+                                            role: rrow.role
+                                            opt: modelData
+                                            isRec: rrow.info.recommended === modelData.spec
+                                        }
+                                    }
+                                    Text {
+                                        visible: rrow.ready.length === 0 && rrow.needs.length === 0
+                                        text: "Nothing connected can do this job. Connect a provider in the Providers tab."
+                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                                    }
                                 }
                             }
                         }
                     }
+                    SectionTitle {
+                        visible: (hub.routeOpts.setup || []).length > 0
+                        Layout.topMargin: 12
+                        title: "Get more models"
+                        note: "One click each; come back here to pick them"
+                    }
+                    Item { implicitHeight: 4; visible: (hub.routeOpts.setup || []).length > 0 }
+                    // More models: one click each (cloud switched off, CLIs signed out, no local engine)
+                    Repeater {
+                        model: hub.routeOpts.setup || []
+                        delegate: Rectangle {
+                            id: srow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            implicitHeight: 44
+                            radius: Theme.radius
+                            color: Theme.alpha(Theme.c.yellow, 0.07)
+                            border.width: 1
+                            border.color: Theme.alpha(Theme.c.yellow, 0.25)
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 8
+                                spacing: 10
+                                Rectangle { width: 7; height: 7; radius: 4; color: Theme.c.yellow; Layout.alignment: Qt.AlignVCenter }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 0
+                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: srow.modelData.title; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.Medium }
+                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: srow.modelData.note; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
+                                }
+                                ObButton {
+                                    visible: !!srow.modelData.fix
+                                    Layout.alignment: Qt.AlignVCenter
+                                    implicitHeight: 26
+                                    kind: "secondary"
+                                    text: srow.modelData.fix ? srow.modelData.fix.label : ""
+                                    onClicked: hub.runFix(srow.modelData.fix, srow.modelData.title)
+                                }
+                            }
+                        }
+                    }
+
                 }
             }
 

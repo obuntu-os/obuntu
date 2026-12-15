@@ -717,6 +717,13 @@
       "description": "Menu entries such as Hibernate show only when they will work.",
       "area": "Desktop",
       "status": "experimental"
+    },
+    {
+      "id": "ai-model-picker",
+      "name": "AI Hub model picker",
+      "description": "Who does what: each job lists only models that will actually work, with a Recommended pick, a Test button, and plain-language errors with a one-click fix (sign in, allow cloud, download, install).",
+      "area": "AI",
+      "status": "experimental"
     }
   ]
 }
