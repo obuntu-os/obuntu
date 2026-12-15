@@ -277,6 +277,20 @@ if systemctl is-enabled NetworkManager >/dev/null 2>&1; then
   done
   if grep -rqs 'renderer: *networkd' /etc/netplan/; then
     warn "a netplan file still hands interfaces to systemd-networkd: $(grep -rls 'renderer: *networkd' /etc/netplan/ | tr '\n' ' ')"
+    # Full hand-over to NetworkManager (netplan, cloud-init, networkd, wait-online) via the shipped helper
+    HANDOVER=/usr/local/lib/obuntu/network-handover.sh
+    if [[ ! -x $HANDOVER && $ONLINE -eq 1 && $CHECK_ONLY -eq 0 ]]; then
+      for r in "$REF" master; do
+        if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/${REPO}/${r}/overlay/usr/local/lib/obuntu/network-handover.sh" -o /tmp/obuntu-network-handover.sh 2>/dev/null; then
+          HANDOVER=/tmp/obuntu-network-handover.sh; chmod +x "$HANDOVER"; break
+        fi
+      done
+    fi
+    if [[ -x $HANDOVER ]]; then
+      do_or_say "$HANDOVER" --apply && ok "network handed over to NetworkManager"
+    else
+      warn "network-handover helper not available yet; re-run this script after updating"
+    fi
   fi
 fi
 if command -v systemd-analyze >/dev/null 2>&1; then
