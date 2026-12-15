@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""obuntu-policy-sign: make an organisation policy key and sign Obuntu policy bundles.
+
+Run this on an admin machine (ideally offline), never on the policy web server.
+
+  obuntu-policy-sign keygen --org "Example Ltd" [--out DIR] [--no-passphrase]
+        writes DIR/obuntu-policy.pub (give to clients) and DIR/obuntu-policy.key (keep secret, 0600)
+  obuntu-policy-sign sign POLICY.toml --key obuntu-policy.key [--bump] [--days N]
+        checks the policy, optionally bumps serial / refreshes issued+expires, and writes POLICY.toml.minisig
+  obuntu-policy-sign verify POLICY.toml --pub obuntu-policy.pub
+  obuntu-policy-sign fingerprint obuntu-policy.pub
+
+Signatures are minisign format (Ed25519, BLAKE2b prehash), so `minisign -Vm POLICY.toml -p obuntu-policy.pub`
+also verifies them, and a key made with `minisign -G` can be used by clients too (sign with `minisign -S -t`).
+Needs python3-cryptography (Ubuntu main).
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime as dt
+import getpass
+import hashlib
+import os
+import pathlib
+import re
+import sys
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+for _lib in (HERE.parent / "overlay/usr/local/lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if (_lib / "obuntu_policy.py").is_file():
+        sys.path.insert(0, str(_lib))
+        break
+
+import obuntu_policy as op  # noqa: E402
+
+try:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+except ImportError:
+    sys.exit("obuntu-policy-sign needs python3-cryptography (sudo apt install python3-cryptography)")
+
+
+def keygen(org: str, out: pathlib.Path, passphrase: bool):
+    out.mkdir(parents=True, exist_ok=True)
+    pub_p, key_p = out / "obuntu-policy.pub", out / "obuntu-policy.key"
+    if key_p.exists():
+        sys.exit(f"{key_p} already exists; refusing to overwrite a key")
+    sk = Ed25519PrivateKey.generate()
+    pk = sk.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    kid = os.urandom(8)
+    enc = serialization.NoEncryption()
+    if passphrase:
+        pw = getpass.getpass("Passphrase for the new key: ")
+        if pw != getpass.getpass("Again: ") or len(pw) < 8:
+            sys.exit("passphrases differ or are shorter than 8 characters")
+        enc = serialization.BestAvailableEncryption(pw.encode())
+    pem = sk.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, enc).decode()
+    fd = os.open(key_p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(f"untrusted comment: obuntu-policy secret key for {org} (keep offline)\n"
+                f"key-id: {kid.hex()}\n{pem}")
+    pub_p.write_text(f"untrusted comment: obuntu-policy public key for {org}\n"
+                     + base64.b64encode(b"Ed" + kid + pk).decode() + "\n")
+    print(f"Public key:  {pub_p}\nSecret key:  {key_p}  (back it up offline)\n"
+          f"Fingerprint: {op.key_fingerprint(pub_p.read_text())}\n"
+          f"Enrolment code for the Obuntu join form: {pub_p.read_text().splitlines()[1]}")
+
+
+def load_key(path: pathlib.Path):
+    text = path.read_text()
+    m = re.search(r"^key-id: ([0-9a-f]{16})$", text, re.M)
+    if not m:
+        sys.exit(f"{path} is not an obuntu-policy-sign key (for minisign keys use: minisign -S -t ...)")
+    pem = text[text.index("-----BEGIN"):].encode()
+    pw = None
+    if b"ENCRYPTED" in pem:
+        pw = getpass.getpass("Key passphrase: ").encode()
+    return bytes.fromhex(m.group(1)), serialization.load_pem_private_key(pem, password=pw)
+
+
+def bump(text: str, days: int) -> str:
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    m = re.search(r"^serial\s*=\s*(\d+)", text, re.M)
+    if not m:
+        sys.exit("--bump: no 'serial = N' line found")
+    text = text[:m.start(1)] + str(int(m.group(1)) + 1) + text[m.end(1):]
+    for field, when in (("issued", now), ("expires", now + dt.timedelta(days=days))):
+        text, n = re.subn(rf"^{field}\s*=.*$", f"{field} = {when.isoformat().replace('+00:00', 'Z')}", text,
+                          count=1, flags=re.M)
+        if not n:
+            sys.exit(f"--bump: no '{field} = ...' line found")
+    return text
+
+
+def sign(policy: pathlib.Path, key: pathlib.Path, do_bump: bool, days: int):
+    text = policy.read_text()
+    if do_bump:
+        text = bump(text, days)
+        policy.write_text(text)
+    raw = text.encode()
+    pol, warnings = op.validate(op.parse_bundle(raw, policy.name), dt.datetime.now(dt.timezone.utc))
+    for w in warnings:
+        print(f"warning: {w}")
+    left = op._when(pol["expires"], "expires") - dt.datetime.now(dt.timezone.utc)
+    if left.total_seconds() <= 0:
+        sys.exit("policy has already expired; use --bump or edit 'expires'")
+    kid, sk = load_key(key)
+    sig = sk.sign(hashlib.blake2b(raw, digest_size=64).digest())
+    trusted = f"timestamp:{int(time.time())}\tfile:{policy.name}\tserial:{pol['serial']}\torg:{pol['org']}"
+    gsig = sk.sign(sig + trusted.encode())
+    out = policy.with_name(policy.name + ".minisig")
+    out.write_text("untrusted comment: signature from obuntu-policy-sign\n"
+                   + base64.b64encode(b"ED" + kid + sig).decode() + "\n"
+                   + f"trusted comment: {trusted}\n" + base64.b64encode(gsig).decode() + "\n")
+    print(f"Signed {pol['org']} serial {pol['serial']} (expires {pol['expires']}, in {left.days} days) -> {out}")
+    print("Publish both files over HTTPS, e.g. https://policy.example.ltd/obuntu/policy.toml and .minisig")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    k = sub.add_parser("keygen")
+    k.add_argument("--org", required=True)
+    k.add_argument("--out", default=".")
+    k.add_argument("--no-passphrase", action="store_true")
+    s = sub.add_parser("sign")
+    s.add_argument("policy")
+    s.add_argument("--key", required=True)
+    s.add_argument("--bump", action="store_true", help="serial+1, issued=now, expires=now+--days")
+    s.add_argument("--days", type=int, default=30)
+    v = sub.add_parser("verify")
+    v.add_argument("policy")
+    v.add_argument("--pub", required=True)
+    f = sub.add_parser("fingerprint")
+    f.add_argument("pub")
+    a = ap.parse_args()
+    try:
+        if a.cmd == "keygen":
+            keygen(a.org, pathlib.Path(a.out), not a.no_passphrase)
+        elif a.cmd == "sign":
+            sign(pathlib.Path(a.policy), pathlib.Path(a.key), a.bump, a.days)
+        elif a.cmd == "verify":
+            p = pathlib.Path(a.policy)
+            raw = p.read_bytes()
+            info = op.verify_signature(raw, p.with_name(p.name + ".minisig").read_text(),
+                                       [pathlib.Path(a.pub).read_text()])
+            pol, w = op.validate(op.parse_bundle(raw, p.name))
+            print(f"OK: {pol['org']} serial {pol['serial']} signed by {info['key_id']}")
+        else:
+            print(op.key_fingerprint(pathlib.Path(a.pub).read_text()))
+    except op.PolicyError as e:
+        sys.exit(f"error: {e}")
+
+
+if __name__ == "__main__":
+    main()

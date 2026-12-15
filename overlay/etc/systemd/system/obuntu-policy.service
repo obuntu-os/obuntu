@@ -1,0 +1,15 @@
+[Unit]
+Description=Obuntu organisation policy: fetch, verify and apply (Experimental)
+Documentation=file:///usr/share/doc/obuntu/ENTERPRISE.md
+ConditionPathExists=/etc/obuntu/enterprise/policy-source.json
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/obuntu-policy sync --quiet
+Nice=10
+IOSchedulingClass=idle
+PrivateTmp=yes
+ProtectHome=read-only
+TimeoutStartSec=10min

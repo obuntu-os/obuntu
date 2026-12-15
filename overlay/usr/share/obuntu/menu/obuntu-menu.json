@@ -235,6 +235,9 @@
       "title": "Security...",
       "parent": "setup",
       "items": [
+        {"id": "sec_org",    "icon": "󰒃", "label": "Organisation: Join a Domain / Policy (Experimental)", "action": "obuntu-enterprise"},
+        {"id": "sec_policy", "icon": "󰒃", "label": "Organisation Policy Status",                 "action": "obuntu-policy"},
+        {"id": "sec_compl",  "icon": "󰄬", "label": "Compliance Report",                          "action": "obuntu-task --show 'Compliance report' 'obuntu-enterprise compliance'"},
         {"id": "sec_ceplus",  "icon": "󰒃", "label": "Cyber Essentials Plus Audit",    "action": "obuntu-security audit"},
         {"id": "sec_ai",      "icon": "✦", "label": "AI Security Diagnostics",        "action": "obuntu-diag --interactive"},
         {"id": "sec_evid",    "icon": "󰈙", "label": "Export CE+ Assessor Evidence",   "action": "obuntu-security evidence"},

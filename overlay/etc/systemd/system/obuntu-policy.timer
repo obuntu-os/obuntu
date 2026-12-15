@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh the Obuntu organisation policy hourly (Experimental)
+ConditionPathExists=/etc/obuntu/enterprise/policy-source.json
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

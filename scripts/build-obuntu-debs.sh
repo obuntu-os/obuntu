@@ -97,6 +97,16 @@ def classify(rel: str) -> str | None:
 
     # --- obuntu-security ---
     sec_exact = {
+        "usr/local/bin/obuntu-enterprise",
+        "usr/local/bin/obuntu-policy",
+        "usr/local/lib/obuntu/obuntu_enterprise.py",
+        "usr/local/lib/obuntu/obuntu_policy.py",
+        "usr/local/lib/obuntu/policy_enforcers.py",
+        "usr/local/lib/obuntu/enterprise-apply",
+        "usr/local/lib/obuntu/enterprise_tests.py",
+        "usr/local/lib/obuntu/policy_tests.py",
+        "etc/systemd/system/obuntu-policy.service",
+        "etc/systemd/system/obuntu-policy.timer",
         "etc/apt/apt.conf.d/51obuntu-instant-upgrades",
         "etc/apt/apt.conf.d/52obuntu-auto-upgrades",
         "etc/apt/apt.conf.d/85obuntu-trivy-watch",
@@ -132,6 +142,7 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-trivy",
     }
     sec_prefixes = (
+        "usr/share/obuntu/enterprise/",
         "etc/brave/policies/",
         "etc/chromium/policies/",
         "etc/opt/chrome/policies/",
@@ -305,6 +316,10 @@ exit 0
     },
     "obuntu-security": {
         "depends": f"obuntu-core (= {version}), python3, jq",
+        "recommends": "python3-cryptography",
+        # Installed on demand by obuntu-enterprise, so Bare installs stay lean
+        "suggests": "realmd, sssd, sssd-ad, sssd-ipa, sssd-ldap, sssd-tools, libnss-sss, libpam-sss, adcli, "
+                    "samba-common-bin, krb5-user, freeipa-client, usbguard, minisign",
         "description": "Obuntu zero-telemetry privacy controls, Trivy/USN/KEV scanner & CE+ diagnostics\n"
                        " Turns off known Canonical, browser and CLI telemetry and Cyber Essentials Plus checks.",
         "postinst": """#!/bin/sh
@@ -319,7 +334,9 @@ if [ "$1" = "configure" ]; then
   if command -v sysctl >/dev/null 2>&1; then
     sysctl --system >/dev/null 2>&1 || true
   fi
-""" + enable_units_sh("obuntu-instant-update.timer", "obuntu-diagnostics.timer") + """fi
+  mkdir -p /etc/obuntu/managed
+  [ -e /etc/obuntu/managed/hypridle.conf ] || printf '# No managed screen-lock policy.\\n' > /etc/obuntu/managed/hypridle.conf
+""" + enable_units_sh("obuntu-instant-update.timer", "obuntu-diagnostics.timer", "obuntu-policy.timer") + """fi
 exit 0
 """,
     },

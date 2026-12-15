@@ -1011,6 +1011,79 @@
       "description": "Tasks that only need app controls (not the mouse) can run on a hidden workspace while you keep working; a step that needs the mouse asks to come to the front.",
       "area": "AI",
       "status": "experimental"
+    },
+    {
+      "id": "enterprise-join-ad",
+      "name": "Join Active Directory / Samba AD",
+      "description": "No-terminal wizard: realmd + SSSD join with pre-flight checks (DNS, clock, ports, hostname), a plan screen, backups and automatic rollback; Group Policy login rights start in log-only mode so nobody is locked out. Not yet tested against a real domain controller.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "enterprise-join-freeipa",
+      "name": "Join FreeIPA",
+      "description": "Same wizard for FreeIPA (ipa-client-install, password never on a command line). Not tested against a real IPA server.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "enterprise-join-ldap",
+      "name": "Join an LDAP directory",
+      "description": "SSSD with LDAPS or StartTLS only; the CA is checked in pre-flight. Not tested against a real server.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "enterprise-policy-local",
+      "name": "Signed organisation policy",
+      "description": "minisign-signed TOML policy with serial and expiry checks, enforced from a root-owned managed layer: screen lock, USB storage, firewall rules, apt sources, AI/voice limits and browser policies, with receipts and rollback. Settings it locks show \"Managed by <Org>\". Unit-tested offline only.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "enterprise-policy-server",
+      "name": "Policy from your own HTTPS server",
+      "description": "Enrolled PCs fetch the signed policy hourly from any HTTPS host (static files are enough) and keep enforcing the last good policy offline. Not tested against a live server.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "enterprise-compliance-report",
+      "name": "Local compliance report",
+      "description": "Combines the Cyber Essentials Plus checks, active policy and directory status into one local report. Never claims Intune compliance.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "enterprise-usbguard",
+      "name": "USB storage enforcement",
+      "description": "Policy-driven USB storage blocking through usbguard, or a kernel-module block when usbguard isn't installed. Not tested on hardware.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "enterprise-gpo-admx",
+      "name": "Windows Group Policy templates (ADMX)",
+      "description": "Managing Obuntu from the Windows Group Policy console.",
+      "area": "Security",
+      "status": "not-available",
+      "reason": "Not built yet."
+    },
+    {
+      "id": "enterprise-8021x",
+      "name": "802.1X network policy",
+      "description": "Pushing enterprise Wi-Fi/wired 802.1X settings by policy.",
+      "area": "Security",
+      "status": "not-available",
+      "reason": "Not built yet."
+    },
+    {
+      "id": "enterprise-laps",
+      "name": "Local admin password rotation (LAPS)",
+      "description": "Rotating the local admin password and storing it in the directory.",
+      "area": "Security",
+      "status": "not-available",
+      "reason": "Not built yet."
     }
   ]
 }
