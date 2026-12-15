@@ -92,6 +92,7 @@ case "$cmd" in
     fi
     ;;
   menu)
+    obuntu_panel tailscale && exit 0
     choice="$(printf '%s\n' \
       "📊  Tailscale Status & Peers" \
       "🔗  Connect / Authenticate (tailscale up)" \

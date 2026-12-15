@@ -16,6 +16,18 @@ OBUNTU_USER_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu"
 OBUNTU_USER_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/obuntu"
 OBUNTU_USER_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/obuntu"
 
+# Open a Quickshell drop-down panel (audio|network|bluetooth|power|system|
+# tailscale|share|voice). Returns non-zero when the shell isn't running so
+# callers can fall back to their terminal/fuzzel flow.
+obuntu_panel() {
+  [[ -n "${WAYLAND_DISPLAY:-}" ]] || return 1
+  command -v qs >/dev/null 2>&1 || return 1
+  local cfg="/usr/share/obuntu/quickshell/shell.qml"
+  local user_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/obuntu/shell.qml"
+  [[ -f "$user_cfg" ]] && cfg="$user_cfg"
+  qs -p "$cfg" ipc call panel open "$1" >/dev/null 2>&1
+}
+
 obuntu_profile() {
   if [[ -f "${OBUNTU_ETC}/profile" ]]; then
     tr -d '[:space:]' < "${OBUNTU_ETC}/profile"

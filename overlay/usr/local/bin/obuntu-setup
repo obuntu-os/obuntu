@@ -11,6 +11,10 @@ case "$mod" in
     exec obuntu-menu setup
     ;;
   network|wifi)
+    obuntu_panel network && exit 0
+    exec "$0" network-advanced
+    ;;
+  network-advanced)
     obuntu_term_run "Network & Wi-Fi Setup" bash -lc "nmcli radio wifi on 2>/dev/null; nmcli device wifi rescan 2>/dev/null && sleep 2; nmtui || nmcli device wifi list; read -rp 'Press Enter...'"
     ;;
   dns-select)
@@ -73,9 +77,11 @@ case "$mod" in
     obuntu_term_run "AI Data Boundary Policy" bash -lc "cat /etc/obuntu/ai-policy.toml; echo; read -rp 'Edit with sudo? [y/N]: ' yn; [[ \"\$yn\" =~ ^[Yy]$ ]] && sudo ${EDITOR:-nvim} /etc/obuntu/ai-policy.toml"
     ;;
   audio)
+    obuntu_panel audio && exit 0
     obuntu_term_run "PipeWire Audio" bash -lc "wpctl status; echo; read -rp 'Press Enter...'"
     ;;
   bluetooth)
+    obuntu_panel bluetooth && exit 0
     obuntu_term_run "Bluetooth Setup" bash -lc "bluetoothctl devices; echo 'Type: scan on | pair <MAC> | trust <MAC> | connect <MAC> | quit'; bluetoothctl"
     ;;
   display)
@@ -85,6 +91,7 @@ case "$mod" in
     obuntu_term_run "GPU Diagnostics" bash -lc "obuntu-hardware gpu; read -rp 'Press Enter...'"
     ;;
   mem)
+    obuntu_panel system && exit 0
     obuntu_term_run "Memory & ZRAM Footprint" bash -lc "obuntu-mem status; echo; read -rp 'Trim page cache now? [y/N]: ' yn; [[ \"\$yn\" =~ ^[Yy]$ ]] && obuntu-mem trim; read -rp 'Press Enter...'"
     ;;
   keyboard)
@@ -118,6 +125,7 @@ EOF
     obuntu_term_run "Region & Locale" bash -lc "localectl status; echo; timedatectl status; read -rp 'Press Enter...'"
     ;;
   power)
+    obuntu_panel power && exit 0
     exec obuntu-power menu
     ;;
   fingerprint)

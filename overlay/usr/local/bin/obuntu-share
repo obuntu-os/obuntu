@@ -11,6 +11,9 @@ pick() {
   fi
 }
 
+# Graphical Share panel when the desktop shell is running
+obuntu_panel share && exit 0
+
 choice="$(printf '%s\n' \
   "📤  Tailscale Send (Taildrop File)" \
   "📥  Tailscale Receive (Taildrop -> ~/Downloads/Taildrop)" \
