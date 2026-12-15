@@ -263,6 +263,20 @@ done
 for u in greetd NetworkManager; do
   if systemctl is-enabled "$u" >/dev/null 2>&1; then ok "$u enabled"; else bad "$u not enabled"; do_or_say systemctl enable "$u"; fi
 done
+# Slow Wi-Fi after boot: two network managers fighting over the same interfaces
+if systemctl is-enabled NetworkManager >/dev/null 2>&1; then
+  for u in systemd-networkd.service systemd-networkd-wait-online.service iwd.service; do
+    if systemctl is-enabled "$u" >/dev/null 2>&1; then
+      warn "$u is enabled alongside NetworkManager (slow or missing Wi-Fi)"; do_or_say systemctl disable "$u"
+    fi
+  done
+  if grep -rqs 'renderer: *networkd' /etc/netplan/; then
+    warn "a netplan file still hands interfaces to systemd-networkd: $(grep -rls 'renderer: *networkd' /etc/netplan/ | tr '\n' ' ')"
+  fi
+fi
+if command -v systemd-analyze >/dev/null 2>&1; then
+  echo "    slowest boot steps:"; systemd-analyze blame 2>/dev/null | head -5 | sed 's/^/      /'
+fi
 FAILED="$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
 [[ -n "$FAILED" ]] && warn "failed units: $FAILED(see: systemctl status <unit>)" || ok "no failed units"
 for c in Hyprland quickshell tuigreet greetd; do command -v "$c" >/dev/null && ok "$c available" || warn "$c not found"; done
