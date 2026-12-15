@@ -1,0 +1,86 @@
+# syntax=docker/dockerfile:1
+# obuntu-ai-studio: the optional native "Obuntu AI" window (Rust + GPUI).
+# Build context: rust/ (cargo workspace with obuntu-ai-core + obuntu-ai-studio).
+FROM ubuntu:26.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ARG AI_STUDIO_VERSION=0.1.0
+# gpui 0.3 tracks the newest stable Rust (it uses std::mem::DropGuard), newer than
+# Ubuntu 26.04's rustc-1.97, so the toolchain comes from rustup, pinned and checksummed.
+ARG RUST_TOOLCHAIN=1.100.1
+ARG RUSTUP_VERSION=1.29.3
+ARG RUSTUP_SHA256_AMD64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+ARG RUSTUP_SHA256_ARM64=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl \
+    gcc g++ make cmake pkg-config libc6-dev dpkg-dev \
+    libxkbcommon-dev libwayland-dev libfontconfig-dev libfreetype-dev libvulkan-dev \
+    python3-minimal \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+RUN set -eux; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) T=x86_64-unknown-linux-gnu; SUM="${RUSTUP_SHA256_AMD64}" ;; \
+      arm64) T=aarch64-unknown-linux-gnu; SUM="${RUSTUP_SHA256_ARM64}" ;; \
+      *) echo "unsupported arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLo /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${T}/rustup-init"; \
+    echo "${SUM}  /tmp/rustup-init" | sha256sum -c -; \
+    chmod +x /tmp/rustup-init; \
+    /tmp/rustup-init -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" --no-modify-path; \
+    rm /tmp/rustup-init; rustc --version
+
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY obuntu-ai-core ./obuntu-ai-core
+COPY obuntu-ai-studio ./obuntu-ai-studio
+
+# Unit + contract tests (mock backend, headless GPUI test platform: no GPU, no compositor).
+RUN cargo test --locked --workspace
+RUN cargo build --release --locked -p obuntu-ai-studio
+RUN ./target/release/obuntu-ai-studio --version \
+    && OBUNTU_AI_MOCK_DIR=/tmp/mock OBUNTU_AI_BIN=/src/obuntu-ai-studio/dev/obuntu-ai \
+       OBUNTU_AI_USAGE_BIN=/src/obuntu-ai-studio/dev/obuntu-ai-usage \
+       ./target/release/obuntu-ai-studio --self-test
+
+RUN <<'SCRIPT'
+set -eux
+VER="${AI_STUDIO_VERSION#v}"
+PKG_VER="${VER}-1obuntu1~26.04"
+ARCH="$(dpkg --print-architecture)"
+P=/pkg
+mkdir -p $P/usr/bin $P/usr/share/applications $P/usr/share/icons/hicolor/scalable/apps \
+         $P/usr/share/doc/obuntu-ai-studio $P/DEBIAN /out /tmp/shlibs/debian
+install -m 0755 target/release/obuntu-ai-studio $P/usr/bin/obuntu-ai-studio
+install -m 0644 obuntu-ai-studio/packaging/obuntu-ai-studio.desktop $P/usr/share/applications/
+install -m 0644 obuntu-ai-studio/packaging/obuntu-ai-studio.svg $P/usr/share/icons/hicolor/scalable/apps/
+printf 'obuntu-ai-studio: native front end for Obuntu AI threads.\nSource: https://github.com/obuntu-os/obuntu (rust/obuntu-ai-studio). MIT.\nGPUI is Apache-2.0 (Zed Industries).\n' \
+  > $P/usr/share/doc/obuntu-ai-studio/copyright
+printf 'Source: obuntu-ai-studio\n\nPackage: obuntu-ai-studio\nArchitecture: any\n' > /tmp/shlibs/debian/control
+SHLIBS="$(cd /tmp/shlibs && dpkg-shlibdeps -O $P/usr/bin/obuntu-ai-studio | sed 's/^shlibs:Depends=//')"
+# GPUI loads Wayland, Vulkan and fontconfig with dlopen, so dpkg-shlibdeps can't see them.
+RUNTIME="libwayland-client0, libwayland-egl1, libegl1, libfontconfig1, libfreetype6, libvulkan1, mesa-vulkan-drivers | vulkan-icd"
+cat > $P/DEBIAN/control <<EOF
+Package: obuntu-ai-studio
+Version: ${PKG_VER}
+Section: devel
+Priority: optional
+Architecture: ${ARCH}
+Maintainer: Obuntu Maintainers <security@obuntu.local>
+Depends: ${SHLIBS}, ${RUNTIME}, obuntu-ai
+Recommends: xdg-desktop-portal
+Description: Obuntu AI: native window for AI coding threads (optional)
+ A small Rust + GPUI front end for Obuntu's AI threads: run Claude Code,
+ Codex, Gemini, Antigravity, OpenCode and local models side by side, with
+ automatic routing by job and remaining allowance across accounts, context
+ hand-over between providers mid-thread, sandboxed work with a diff to Apply
+ or Discard, and a live paid-allowance strip. All state and routing live in
+ the obuntu-ai backend; this package is only the window.
+EOF
+dpkg-deb --root-owner-group --build $P "/out/obuntu-ai-studio_${PKG_VER}_${ARCH}.deb"
+dpkg-deb -I "/out/obuntu-ai-studio_${PKG_VER}_${ARCH}.deb"
+SCRIPT
+
+CMD ["sh", "-c", "rm -f /export/obuntu-ai-studio_*_$(dpkg --print-architecture).deb && cp -v /out/*.deb /export/"]

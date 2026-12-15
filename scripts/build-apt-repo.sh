@@ -82,6 +82,11 @@ EOF
       echo "ERROR: no waypilot-core_*.deb packages found in /debs" >&2
       exit 1
     fi
+    # obuntu-ai-studio (optional native AI window) is picked up by the obuntu-*.deb glob.
+    as_debs=(/debs/obuntu-ai-studio_*.deb)
+    if [[ ${#as_debs[@]} -eq 0 ]]; then
+      echo "WARNING: no obuntu-ai-studio_*.deb in /debs; the optional Obuntu AI window will not be in this repo" >&2
+    fi
     if [[ ${#ob_debs[@]} -lt 5 ]]; then
       echo "ERROR: expected 5 obuntu-*.deb packages in /debs, found ${#ob_debs[@]}" >&2
       exit 1

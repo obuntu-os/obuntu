@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Obuntu AI
+GenericName=AI coding threads
+Comment=Run Claude, Codex, Gemini, Antigravity, OpenCode and local models side by side
+Exec=obuntu-ai-studio
+Icon=obuntu-ai-studio
+Terminal=false
+Categories=Development;
+Keywords=AI;Claude;Codex;Gemini;Antigravity;OpenCode;Ollama;agent;threads;
+StartupWMClass=obuntu-ai-studio
+SingleMainWindow=true
+Actions=new-thread;
+
+[Desktop Action new-thread]
+Name=New thread
+Exec=obuntu-ai-studio

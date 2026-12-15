@@ -217,6 +217,13 @@
       "status": "experimental"
     },
     {
+      "id": "ai-studio-app",
+      "name": "Obuntu AI window (optional native app)",
+      "description": "obuntu-ai-studio: a light Rust + GPUI window for AI threads. Work list by project with Needs you hand-offs, the thread with tool steps, collapsible diffs and context moves between providers, a composer with Auto routing or a chosen account and model, Sandbox or Direct and a project folder, Stop / Switch / Pin / Apply / Discard / Open folder, and a paid-allowance strip per account. Keyboard first (Ctrl+N, Ctrl+Enter, Ctrl+K, Esc), follows your Obuntu theme, single instance (--thread ID). Optional: the Obuntu AI window add-on in the installer and Setup > Apps. All state and routing stay in the obuntu-ai backend.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
       "id": "ai-agent-installs",
       "name": "Other agent installs",
       "description": "One-click installs for Antigravity, Codex, Gemini CLI, Cursor, Kiro, Pi, OpenCode and GitHub Copilot.",

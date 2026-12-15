@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""Mock Obuntu AI backend for obuntu-ai-studio development and tests.
+
+Implements docs/AI-THREADS-API.md with fake data. No AI is called, nothing
+outside the mock state dir is touched. Dev only: not packaged.
+
+  OBUNTU_AI_MOCK_DIR   state dir (default $XDG_RUNTIME_DIR/obuntu-ai-mock)
+  OBUNTU_AI_MOCK_FAIL  if set, every command fails with {"error": ...}
+
+Installed as both `obuntu-ai` and `obuntu-ai-usage` (dispatch on argv[0]);
+`obuntu-ai-accounts` is also accepted.
+Use: OBUNTU_AI_BIN=dev/obuntu-ai OBUNTU_AI_USAGE_BIN=dev/obuntu-ai-usage obuntu-ai-studio
+"""
+import json
+import os
+import pathlib
+import sys
+import time
+
+D = pathlib.Path(os.environ.get("OBUNTU_AI_MOCK_DIR") or
+                 os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "obuntu-ai-mock"))
+STATE = D / "state.json"
+
+
+def out(v, code=0):
+    print(json.dumps(v))
+    sys.exit(code)
+
+
+def fail(msg):
+    out({"error": msg}, 1)
+
+
+def now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+PATCH = """diff --git a/src/auth/session.rs b/src/auth/session.rs
+--- a/src/auth/session.rs
++++ b/src/auth/session.rs
+@@ -40,9 +40,12 @@ impl Session {
+     pub fn refresh(&mut self) -> Result<()> {
+-        let token = self.store.get("refresh")?;
+-        self.token = exchange(token)?;
++        let Some(token) = self.store.get("refresh")? else {
++            return Err(Error::SignedOut);
++        };
++        self.token = exchange(&token)?;
++        self.expires = now() + self.token.ttl;
+         Ok(())
+     }
+diff --git a/tests/session.rs b/tests/session.rs
+new file mode 100644
+--- /dev/null
++++ b/tests/session.rs
+@@ -0,0 +1,6 @@
++#[test]
++fn refresh_without_token_signs_out() {
++    let mut s = Session::empty();
++    assert!(matches!(s.refresh(), Err(Error::SignedOut)));
++}
+"""
+
+
+def ev(seq, kind, text="", data=None, ts=None):
+    return {"seq": seq, "ts": ts or now(), "kind": kind, "text": text, "data": data}
+
+
+def demo():
+    t = [
+        {"id": "th-7f3a", "title": "Fix token refresh when signed out", "project": "/home/demo/src/webshop",
+         "provider": "codex-sub", "provider_label": "Codex", "account": "codex", "model": "gpt-5-codex", "status": "done",
+         "updated_at": "2026-12-15T16:40:00Z", "sandbox": True, "sandbox_kind": "worktree",
+         "needs_user": "review 2 changed files", "pinned": None,
+         "events": [
+             ev(1, "user", "The app crashes when the refresh token is missing. Fix it and add a test."),
+             ev(2, "status", "Routed to Claude · Work (best for refactors, 41% left)",
+                {"provider": "claude", "account": "claude@work", "model": "sonnet"}),
+             ev(3, "tool", "read src/auth/session.rs", {"tool": "read"}),
+             ev(4, "tool", "cargo test session -- 1 failed", {"tool": "shell"}),
+             ev(5, "assistant", "Found it: `refresh()` unwraps the stored token.\n\n"
+                                "- Return `Error::SignedOut` when there's no refresh token\n"
+                                "- Track `expires` so we refresh before the deadline\n\n"
+                                "```rust\nlet Some(token) = self.store.get(\"refresh\")? else {\n    return Err(Error::SignedOut);\n};\n```"),
+             ev(6, "swap", "", {"frm": "Claude · Work", "to": "Codex", "model": "gpt-5-codex", "how": "replay",
+                                "reason": "Claude · Work 5-hour limit reached; context carried over"}),
+             ev(7, "tool", "cargo test -- 24 passed", {"tool": "shell"}),
+             ev(8, "diff", "2 files changed in the sandbox",
+                {"files": [{"path": "src/auth/session.rs", "status": "modified", "patch": PATCH.split("diff --git a/tests")[0]},
+                           {"path": "tests/session.rs", "status": "added",
+                            "patch": "diff --git a/tests" + PATCH.split("diff --git a/tests")[1]}]}),
+             ev(9, "assistant", "Done. The fix is in the sandbox: review the diff, then Apply or Discard."),
+         ]},
+        {"id": "th-21c9", "title": "Book the dentist on the clinic site", "project": "/home/demo",
+         "provider": "claude-sub", "provider_label": "Claude", "account": "claude", "model": "opus", "status": "running",
+         "updated_at": "2026-12-15T16:52:00Z", "sandbox": False, "sandbox_kind": "direct",
+         "needs_user": "Something needs you: the clinic asks for a one-time code",
+         "pinned": {"provider": "claude-sub", "account": "claude", "label": "Claude", "model": "opus"},
+         "events": [
+             ev(1, "user", "Find a dentist slot next week after 4pm and book it."),
+             ev(2, "tool", "pilot: open browser at clinic booking page", {"tool": "pilot"}),
+             ev(3, "needs_user", "Something needs you: the clinic asks for a one-time code sent to your phone. "
+                                 "Pilot has paused; type the code in the browser, then press Continue.",
+                {"source": "pilot", "action": "continue"}),
+         ]},
+        {"id": "th-90be", "title": "Summarise the Q4 logs", "project": "/home/demo/src/webshop",
+         "provider": "ollama", "provider_label": "Ollama", "account": None, "model": "qwen3:14b", "status": "running",
+         "updated_at": "2026-12-15T16:55:00Z", "sandbox": True, "sandbox_kind": "copy", "needs_user": None, "pinned": None,
+         "events": [ev(1, "user", "Summarise errors in logs/ by day."),
+                    ev(2, "status", "Running on this computer (Ollama, qwen3:14b): private, no quota")]},
+        {"id": "th-4410", "title": "Port ai_usage collectors to Rust", "project": "/home/demo/src/obuntu",
+         "provider": "gemini-sub", "provider_label": "Gemini", "account": "gemini", "model": "gemini-2.5-pro", "status": "failed",
+         "updated_at": "2026-12-14T21:03:00Z", "sandbox": True, "sandbox_kind": "worktree", "needs_user": None, "pinned": None,
+         "events": [ev(1, "user", "Sketch a Rust port of the Claude usage collector."),
+                    ev(2, "error", "Gemini: daily request quota used up (resets 08:00).")]},
+    ]
+    return {"threads": t, "n": 100}
+
+
+def load():
+    if not STATE.exists():
+        D.mkdir(parents=True, exist_ok=True)
+        save(demo())
+    return json.loads(STATE.read_text())
+
+
+def save(s):
+    D.mkdir(parents=True, exist_ok=True)
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(s))
+    tmp.replace(STATE)
+
+
+def find(s, tid):
+    for t in s["threads"]:
+        if t["id"] == tid:
+            return t
+    fail(f"No thread called {tid}.")
+
+
+def opt(args, name, default=None):
+    if name in args:
+        i = args.index(name)
+        if i + 1 < len(args):
+            return args[i + 1]
+    return default
+
+
+def prompt_arg(args):
+    p = opt(args, "--prompt", "")
+    return sys.stdin.read() if p == "-" else p
+
+
+def add(t, kind, text="", data=None):
+    seq = (t["events"][-1]["seq"] + 1) if t["events"] else 1
+    t["events"].append(ev(seq, kind, text, data))
+    t["updated_at"] = now()
+
+
+def summary(t):
+    return {k: v for k, v in t.items() if k != "events"}
+
+
+ACCOUNTS = [
+    {"id": "claude", "provider": "claude", "label": "Claude", "signed_in": True, "kind": "subscription",
+     "models": ["opus", "sonnet", "haiku"]},
+    {"id": "claude@work", "provider": "claude", "label": "Claude · Work", "signed_in": True, "kind": "subscription",
+     "models": ["opus", "sonnet"]},
+    {"id": "codex", "provider": "codex", "label": "Codex · Personal", "signed_in": True, "kind": "subscription",
+     "models": ["gpt-5-codex", "gpt-5"]},
+    {"id": "gemini", "provider": "gemini", "label": "Gemini", "signed_in": True, "kind": "subscription",
+     "models": ["gemini-2.5-pro", "gemini-2.5-flash"]},
+    {"id": "antigravity", "provider": "antigravity", "label": "Antigravity", "signed_in": False, "kind": "subscription"},
+    {"id": "opencode", "provider": "opencode", "label": "OpenCode", "signed_in": True, "kind": "api"},
+    {"id": "ollama", "provider": "ollama", "label": "Ollama (this computer)", "signed_in": True, "kind": "local",
+     "models": ["qwen3:14b", "gpt-oss:20b"]},
+]
+
+PROVIDERS = [
+    {"id": "claude-sub", "provider": "claude-sub", "account": "claude", "account_label": "Default", "label": "Claude",
+     "ready": True, "why": "", "limited": False, "remaining_pct": 64.0, "model": "sonnet"},
+    {"id": "claude-sub@work", "provider": "claude-sub", "account": "claude@work", "account_label": "Work",
+     "label": "Claude · Work", "ready": False, "why": "5-hour limit used up (resets in 47m)", "limited": True,
+     "remaining_pct": 0.0, "model": "sonnet"},
+    {"id": "codex-sub", "provider": "codex-sub", "account": "codex", "account_label": "Personal", "label": "Codex · Personal",
+     "ready": True, "why": "", "limited": False, "remaining_pct": 81.0, "model": "gpt-5-codex"},
+    {"id": "gemini-sub", "provider": "gemini-sub", "account": "gemini", "label": "Gemini", "ready": True, "why": "",
+     "limited": False, "remaining_pct": 22.0, "model": "gemini-2.5-pro"},
+    {"id": "antigravity-sub", "provider": "antigravity-sub", "account": "antigravity", "label": "Antigravity",
+     "ready": False, "why": "signed out: sign in to use it", "limited": False, "remaining_pct": None, "model": ""},
+    {"id": "ollama", "provider": "ollama", "account": None, "label": "Ollama · qwen3:14b", "ready": True, "why": "",
+     "limited": False, "remaining_pct": None, "model": "qwen3:14b", "kind": "local"},
+]
+
+USAGE = {"generated_at": now(), "providers": [
+    {"id": "claude-sub", "short": "Claude", "remaining_pct": 64.0, "resets_in": 2 * 3600 + 1200, "exact": True,
+     "level": "ok", "paid": True, "available": True, "tightest": "5-hour",
+     "account": {"id": "claude", "label": "Default", "default": True, "provider": "claude"}},
+    {"id": "claude-sub@work", "short": "Claude · Work", "remaining_pct": 0.0, "resets_in": 47 * 60, "exact": True,
+     "level": "critical", "paid": True, "available": True, "tightest": "5-hour",
+     "rate_limited": {"reason": "5-hour limit used up"},
+     "account": {"id": "claude@work", "label": "Work", "default": False, "provider": "claude"}},
+    {"id": "codex-sub", "short": "Codex", "remaining_pct": 81.0, "resets_in": 3 * 86400, "exact": True,
+     "level": "ok", "paid": True, "available": True, "tightest": "Weekly",
+     "account": {"id": "codex", "label": "Personal", "default": True, "provider": "codex"}},
+    {"id": "gemini-sub", "short": "Gemini", "remaining_pct": 22.0, "resets_in": 9 * 3600, "exact": False,
+     "level": "warn", "paid": True, "available": True, "tightest": "Daily requests (est.)",
+     "account": {"id": "gemini", "label": "Default", "default": True, "provider": "gemini"}},
+    {"id": "ollama", "short": "Ollama", "kind": "local", "paid": False, "remaining_pct": None},
+]}
+
+
+def threads(args):
+    if not args:
+        fail("threads: missing command")
+    cmd, rest = args[0], args[1:]
+    s = load()
+    if cmd == "list":
+        out(sorted((summary(t) for t in s["threads"]), key=lambda t: t["updated_at"], reverse=True))
+    if cmd == "watch":
+        seen = {t["id"]: (t["events"][-1]["seq"] if t["events"] else 0) for t in s["threads"]}
+        mt = 0.0
+        while True:
+            try:
+                m = STATE.stat().st_mtime
+            except OSError:
+                m = 0
+            if m != mt:
+                mt = m
+                for t in load()["threads"]:
+                    for e in t["events"]:
+                        if e["seq"] > seen.get(t["id"], 0):
+                            print(json.dumps({"thread_id": t["id"], "event": e}), flush=True)
+                    seen[t["id"]] = t["events"][-1]["seq"] if t["events"] else 0
+            time.sleep(0.5)
+    if cmd == "providers":
+        out(PROVIDERS)
+    if cmd == "new":
+        s["n"] += 1
+        tid = f"th-{s['n']:04x}"
+        p = prompt_arg(rest)
+        prov = opt(rest, "--provider", "auto")
+        t = {"id": tid, "title": (p.strip().splitlines() or ["New thread"])[0][:60], "project": opt(rest, "--project", ""),
+             "provider": "claude-sub" if prov == "auto" else prov, "account": opt(rest, "--account", "claude"),
+             "model": opt(rest, "--model", "sonnet"), "status": "running", "updated_at": now(),
+             "sandbox": "--direct" not in rest, "sandbox_kind": "direct" if "--direct" in rest else "worktree",
+             "needs_user": None, "pinned": None, "events": []}
+        add(t, "user", p)
+        add(t, "status", "Auto picked Claude (64% left, good at code)" if prov == "auto" else f"Pinned to {prov}")
+        add(t, "assistant", "(mock backend) I would start working on this now.")
+        t["status"] = "done"
+        s["threads"].append(t)
+        save(s)
+        out({"id": tid})
+    if not rest:
+        fail(f"threads {cmd}: missing thread id")
+    t = find(s, rest[0])
+    if cmd == "show":
+        out(t)
+    if cmd == "send":
+        add(t, "user", prompt_arg(rest))
+        add(t, "assistant", "(mock backend) Got it.")
+        t["needs_user"] = None
+        save(s)
+        out({"ok": True})
+    if cmd == "switch":
+        to = opt(rest, "--provider", "codex-sub")
+        add(t, "swap", "", {"frm": t["provider"], "to": to, "model": opt(rest, "--model", ""), "how": "replay",
+                            "reason": "switched by you; context carried over"})
+        t["provider"], t["account"], t["model"] = to, opt(rest, "--account", None), opt(rest, "--model", "")
+        save(s)
+        out({"ok": True})
+    if cmd == "pin":
+        t["pinned"] = None if "--unpin" in rest else {"provider": opt(rest, "--provider", t["provider"]),
+                                                       "account": opt(rest, "--account", t["account"]),
+                                                       "label": opt(rest, "--provider", t["provider"]), "model": opt(rest, "--model", "")}
+        add(t, "status", "Route pinned" if t["pinned"] else "Route unpinned: Auto again")
+        save(s)
+        out({"ok": True})
+    if cmd in ("stop", "apply", "discard"):
+        t["status"] = {"stop": "stopped", "apply": "applied", "discard": "discarded"}[cmd]
+        t["needs_user"] = None
+        add(t, "status", {"stop": "Stopped by you", "apply": "Changes applied to the project folder",
+                          "discard": "Sandbox discarded"}[cmd])
+        save(s)
+        out({"ok": True})
+    if cmd == "delete":
+        s["threads"] = [x for x in s["threads"] if x["id"] != t["id"]]
+        save(s)
+        out({"ok": True})
+    if cmd == "diff":
+        for e in reversed(t["events"]):
+            if e["kind"] == "diff":
+                out({"files": e["data"]["files"]})
+        out({"files": []})
+    fail(f"threads: unknown command {cmd}")
+
+
+def main():
+    if os.environ.get("OBUNTU_AI_MOCK_FAIL"):
+        fail("Mock backend: simulated failure (OBUNTU_AI_MOCK_FAIL).")
+    me = os.path.basename(sys.argv[0])
+    a = sys.argv[1:]
+    if me == "obuntu-ai-usage":
+        out(USAGE)
+    if me == "obuntu-ai-accounts":
+        out({"ok": True})
+    if a[:1] == ["threads"]:
+        threads(a[1:])
+    if a[:1] == ["accounts"]:
+        out(ACCOUNTS)
+    fail("mock obuntu-ai: unsupported command " + " ".join(a))
+
+
+if __name__ == "__main__":
+    main()

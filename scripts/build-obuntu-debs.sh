@@ -47,8 +47,9 @@ fi
 RELEASE_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["."])' "${ROOT_DIR}/.release-please-manifest.json" 2>/dev/null || true)"
 
 mkdir -p "${OUT_DIR}"
-# Remove any stale obuntu-*.deb before rebuilding
-rm -f "${OUT_DIR}"/obuntu-*.deb
+# Remove any stale obuntu-*.deb before rebuilding (not obuntu-ai-studio: that one is
+# built separately by build-ai-studio-deb.sh and lands in the same folder)
+find "${OUT_DIR}" -maxdepth 1 -name 'obuntu-*.deb' ! -name 'obuntu-ai-studio_*' -delete
 
 python3 - "${OVERLAY_DIR}" "${OUT_DIR}" "${PKG_VERSION}" "${TRACKED_LIST}" "${RELEASE_VERSION}" <<'PY'
 import os

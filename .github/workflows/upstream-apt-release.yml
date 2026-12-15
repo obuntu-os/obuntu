@@ -56,6 +56,9 @@ jobs:
       - name: Build waypilot-core Rust accelerator .deb natively (${{ matrix.arch }}) against official Ubuntu 26.04 LTS
         run: ./scripts/build-waypilot-core-deb.sh
 
+      - name: Build obuntu-ai-studio (optional Rust + GPUI "Obuntu AI" window) .deb natively (${{ matrix.arch }})
+        run: ./scripts/build-ai-studio-deb.sh
+
       - name: Upload built quickshell & waypilot-core (${{ matrix.arch }}) .debs
         uses: actions/upload-artifact@v4
         with:
@@ -63,6 +66,7 @@ jobs:
           path: |
             build/debs/quickshell_*.deb
             build/debs/waypilot-core_*.deb
+            build/debs/obuntu-ai-studio_*.deb
 
   verify-and-package:
     needs: build-quickshell

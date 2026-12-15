@@ -19,7 +19,8 @@
 # Sets:     bare (Hyprland, Obuntu shell, Thunar, Ghostty, settings; nothing else)
 #           standard (bare + mpv, imv, Zathura, archive manager)
 # Browser:  zen ladybird firefox chromium brave chrome none
-# Add-ons:  ai office dev media gaming (gaming is blocked by the Enterprise profile)
+# Add-ons:  ai ai-app office dev media gaming (gaming is blocked by the Enterprise profile)
+#           ai-app = the optional native Obuntu AI window (obuntu-ai-studio, Rust + GPUI)
 #
 # --dry-run (or OBUNTU_APPS_DRY_RUN=1) prints what would run instead of running it.
 # OBUNTU_SETUP_CHOICES overrides the choices file (tests).
@@ -33,7 +34,7 @@ SELF="/usr/local/bin/obuntu-apps-setup"
 
 SETS="bare standard"
 BROWSERS="zen ladybird firefox chromium brave chrome none"
-ADDONS_ALL="ai office dev media gaming"
+ADDONS_ALL="ai ai-app office dev media gaming"
 
 # apt groups. install-obuntu-overlay.sh's "extras" (bundled in the ISO's offline pool) must
 # list standard + dev; tests/test-installer.sh checks they stay in sync.
@@ -43,6 +44,7 @@ group_packages() {
     dev)      echo "neovim gh build-essential podman podman-compose ffmpeg" ;;
     office)   echo "libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3" ;;
     media)    echo "gimp inkscape audacity obs-studio" ;;
+    ai-app)   echo "obuntu-ai-studio" ;;
     *)        return 1 ;;
   esac
 }
@@ -246,7 +248,7 @@ install_system() {
     apt_install $(group_packages standard) || ok=1
   fi
   local g
-  for g in dev office media; do
+  for g in ai-app dev office media; do
     has_addon "$g" || continue
     say "Installing add-on: ${g}..."
     # shellcheck disable=SC2046
@@ -355,6 +357,8 @@ fields = [
     {"id": "addons_info", "type": "info", "label": "Add-ons", "value": "Optional extras. Leave them off for a lean system; you can add them later."},
     {"id": "ai", "type": "toggle", "label": "AI tools", "value": "ai" in addons,
      "help": "Pick and sign in to an AI coding assistant (Claude Code, Codex, Gemini...)"},
+    {"id": "ai-app", "type": "toggle", "label": "Obuntu AI window", "value": "ai-app" in addons,
+     "help": "Optional native app (Rust, light) for AI coding threads: several AIs side by side, auto routing, sandboxed diffs"},
     {"id": "office", "type": "toggle", "label": "Office", "value": "office" in addons,
      "help": "LibreOffice Writer, Calc and Impress"},
     {"id": "dev", "type": "toggle", "label": "Developer tools", "value": "dev" in addons,
@@ -393,7 +397,7 @@ gui_apply() {
   read -r set browser addons < <(python3 -c '
 import json, sys
 v = json.loads(sys.argv[1]).get("values", {})
-add = ",".join(a for a in ("ai", "office", "dev", "media", "gaming") if v.get(a) is True)
+add = ",".join(a for a in ("ai", "ai-app", "office", "dev", "media", "gaming") if v.get(a) is True)
 print(v.get("set") or "bare", v.get("browser") or "zen", add or "-")' "$out")
   [[ "$addons" == "-" ]] && addons=""
   in_list "$set" "$SETS" && in_list "$browser" "$BROWSERS" || return 1

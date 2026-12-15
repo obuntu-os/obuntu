@@ -140,7 +140,7 @@ if app_set:
     if browser not in ("zen", "ladybird", "firefox", "chromium", "brave", "chrome", "none"):
         sys.exit("obuntu-installer: bad browser " + browser)
     addons = [a for a in env("OBI_ADDONS", "").replace(" ", "").split(",") if a]
-    bad = [a for a in addons if a not in ("ai", "office", "dev", "media", "gaming")]
+    bad = [a for a in addons if a not in ("ai", "ai-app", "office", "dev", "media", "gaming")]
     if bad:
         sys.exit("obuntu-installer: bad add-on " + ",".join(bad))
     body = "SET=%s\\nBROWSER=%s\\nADDONS=%s\\nASKED=installer\\n" % (app_set, browser, ",".join(addons))
@@ -757,10 +757,12 @@ step_apps() {
     "AI tools: set up an AI coding assistant after you sign in" \
     "Office: LibreOffice Writer, Calc, Impress" \
     "Developer tools: Neovim, GitHub CLI, compilers, Podman, FFmpeg" \
-    "Media & creative: GIMP, Inkscape, Audacity, OBS Studio")" || return 1
+    "Media & creative: GIMP, Inkscape, Audacity, OBS Studio" \
+    "Obuntu AI window: native app for AI coding threads (light, Rust)")" || return 1
   while IFS= read -r line; do
     case "${line}" in
       AI*) addons+="${addons:+,}ai" ;;
+      "Obuntu AI window"*) addons+="${addons:+,}ai-app" ;;
       Office*) addons+="${addons:+,}office" ;;
       Developer*) addons+="${addons:+,}dev" ;;
       Media*) addons+="${addons:+,}media" ;;
@@ -773,7 +775,9 @@ apps_summary() {
   local set="Bare" b="${OBI_BROWSER}" a="${OBI_ADDONS:-none}"
   [[ "${OBI_APP_SET}" == "standard" ]] && set="Standard"
   case "${b}" in zen) b="Zen" ;; ladybird) b="Ladybird" ;; firefox) b="Firefox" ;; chromium) b="Chromium" ;; brave) b="Brave" ;; chrome) b="Google Chrome" ;; none) b="None" ;; esac
-  a="${a//dev/developer tools}"; a="${a//ai/AI tools}"; a="${a//,/, }"
+  # ai-app before ai, and ai only as a whole item, so "ai-app" isn't mangled.
+  a=",${a//ai-app/Obuntu AI window},"; a="${a//dev/developer tools}"; a="${a//,ai,/,AI tools,}"
+  a="${a#,}"; a="${a%,}"; a="${a//,/, }"
   printf '%s, browser: %s, add-ons: %s' "${set}" "${b}" "${a}"
 }
 
