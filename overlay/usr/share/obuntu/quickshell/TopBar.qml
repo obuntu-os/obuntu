@@ -13,6 +13,13 @@ PanelWindow {
     required property var diagState
     required property var monState
     property var trivyState: ({})
+    property var panel: null
+
+    // Open a drop-down panel; fall back to the old command if the panel isn't loaded
+    function openPanel(name, fallback) {
+        if (bar.panel) bar.panel.toggle(name, bar.screen);
+        else bar.runCmd(fallback);
+    }
     property var pilotState: ({ active: false, status: "idle", step: 0, max_steps: 0 })
 
     anchors {
@@ -57,7 +64,7 @@ PanelWindow {
         command: ["bash", "-lc", "
             command -v obuntu-awake >/dev/null 2>&1 && obuntu-awake sync >/dev/null 2>&1 || true;
             vol=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk '{if($3==\"[MUTED]\") print \"MUTE\"; else printf \"%d%%\", $2*100}');
-            net=$(nmcli -t -f STATE,CONNECTION dev 2>/dev/null | awk -F: '$1==\"connected\"{print $2; exit}');
+            net=$(nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | awk -F: '$1==\"yes\"{print $2; exit}'); [ -z \"$net\" ] && nmcli -t -f TYPE,STATE dev 2>/dev/null | grep -q '^ethernet:connected' && net=Wired;
             bat=$(cat /sys/class/power_supply/BAT*/capacity 2>/dev/null | head -n1);
             dic=$( (test -f /tmp/obuntu-dictate.pid || test -f /tmp/obuntu-dictate-capture.pid) && echo 1 || echo 0);
             ail=$(test -f /tmp/obuntu-ai-active.json && echo 1 || echo 0);
@@ -365,7 +372,7 @@ PanelWindow {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.runCmd((bar.diagState.pending_security || 0) > 0 ? "obuntu-security" : "obuntu-ai triage")
+                    onClicked: bar.openPanel("system", "obuntu-security")
                 }
             }
 
@@ -379,7 +386,7 @@ PanelWindow {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.runCmd("obuntu-setup mem")
+                    onClicked: bar.openPanel("system", "obuntu-setup mem")
                 }
             }
 
@@ -393,7 +400,8 @@ PanelWindow {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.runCmd("obuntu-setup audio")
+                    onClicked: bar.openPanel("audio", "obuntu-setup audio")
+                    onWheel: w => Quickshell.execDetached(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", w.angleDelta.y > 0 ? "5%+" : "5%-"])
                 }
             }
 
@@ -406,7 +414,20 @@ PanelWindow {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.runCmd("obuntu-setup network")
+                    onClicked: bar.openPanel("network", "obuntu-setup network")
+                }
+            }
+
+            // Bluetooth
+            Text {
+                text: "󰂯"
+                color: bar.theme.muted
+                font.family: "JetBrains Mono"
+                font.pixelSize: 11
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.openPanel("bluetooth", "obuntu-setup bluetooth")
                 }
             }
 
@@ -420,7 +441,7 @@ PanelWindow {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.runCmd("obuntu-setup power")
+                    onClicked: bar.openPanel("power", "obuntu-setup power")
                 }
             }
 
@@ -435,7 +456,7 @@ PanelWindow {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.runCmd("obuntu-menu system")
+                    onClicked: bar.openPanel("system", "obuntu-menu system")
                 }
             }
         }
