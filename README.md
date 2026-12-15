@@ -31,7 +31,7 @@ Checksums and signing: [SHA256SUMS-try-apps](https://github.com/obuntu-os/obuntu
 
 ### 1. Fast Wayland desktop (no GNOME or XFCE bloat)
 - **Hyprland + Quickshell + 36px dock:** Legacy GNOME and XFCE desktop sessions are stripped and APT-pinned out so they never creep back in. One command menu (`Super+Space`) covers apps, files, themes, Wi-Fi, Tailscale and AI.
-- **Live theme switcher:** `obuntu-theme-set` switches Hyprland borders, Quickshell, dock, GTK3/4, Foot, Ghostty, Neovim, tmux, Mako and wallpaper together (defaults to `Obuntu Obsidian`).
+- **25 live themes & 10 custom wallpapers:** `obuntu-theme-set` switches Hyprland borders, Quickshell, dock, GTK3/4, Foot, Ghostty, Neovim, tmux, Mako and wallpaper together (defaults to `Obuntu Obsidian`).
 - **Thunar + Tailscale + drop-in AppImages:** Standalone Thunar with `smb://`, `sftp://`, `davs://`, zip extraction and Tailscale peer browsing (`obuntu-connect`). Drop any `.AppImage` into `~/Applications` and `obuntu-appimage` pulls the real SVG/PNG icon, fixes Electron/Wayland and adds it to your launcher with 0 MB idle RAM.
 - **Daily Ubuntu apps stay:** `snapd`, Flatpak, CUPS, ModemManager, Brave, Foot, Ghostty and official Ubuntu hardware/NVIDIA drivers all keep working.
 
