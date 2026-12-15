@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Obuntu — Try the full desktop live in your browser</title>
+<title>Obuntu | Try the full desktop live in your browser</title>
 <meta name="description" content="Boot the real Obuntu workstation in a browser tab: genuine Ubuntu 26.04.1 LTS with Hyprland, Quickshell top bar, slim dock, Thunar and Foot running locally via WebAssembly.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
 <meta name="theme-color" content="#07090d">
@@ -18,7 +18,7 @@
 <meta property="og:locale" content="en_GB">
 <meta property="og:url" content="https://obuntu.dev/try/">
 <meta property="og:title" content="Try Obuntu Live in Your Browser">
-<meta property="og:description" content="Boot real Ubuntu 26.04.1 LTS with Hyprland, Quickshell, the bottom dock, Thunar and Foot straight inside a browser tab via WebAssembly — zero install.">
+<meta property="og:description" content="Boot real Ubuntu 26.04.1 LTS with Hyprland, Quickshell, the bottom dock, Thunar and Foot straight inside a browser tab via WebAssembly. Zero install.">
 <meta property="og:image" content="https://obuntu.dev/img/og-card.png">
 <meta property="og:image:secure_url" content="https://obuntu.dev/img/og-card.png">
 <meta property="og:image:type" content="image/png">
@@ -117,7 +117,7 @@ kbd{font:600 11.5px "Martian Mono",monospace;border:1px solid var(--rule);border
       <button class="tool hide-sm" type="button" id="super" aria-pressed="false" disabled title="Hold Super for the next key you press">Super</button>
       <button class="tool" type="button" id="full" title="Full screen also lets the desktop use the Super key">Full screen</button>
       <a class="tool hide-sm" href="../share/?mode=tried" target="_top" title="Make a 'Just tried Obuntu' share card">Share</a>
-      <a class="tool hide-sm" href="../download/#try-native" target="_top" title="10–20× faster native VM apps for macOS, Windows & Linux">Full-speed app</a>
+      <a class="tool hide-sm" href="../download/#try-native" target="_top" title="10-20x faster native VM apps for macOS, Windows & Linux">Full-speed app</a>
       <a class="tool hide-sm" href="../download/" target="_top">Download</a>
     </div>
   </header>
@@ -133,10 +133,10 @@ kbd{font:600 11.5px "Martian Mono",monospace;border:1px solid var(--rule);border
           <li data-step="desktop">Stream Hyprland, Quickshell, dock &amp; Thunar</li>
         </ol>
         <p id="progress-line" hidden style="font:500 12.5px 'Martian Mono',monospace;color:var(--accent);margin:-6px 0 0"></p>
-        <p id="note"><strong>Instant zero-download preview.</strong> A Linux kernel compiled to WebAssembly boots Canonical's Ubuntu 26.04.1 with Hyprland, Quickshell, the bottom dock, Thunar and Foot locally in your tab. First cold boot streams ~60&nbsp;MB on demand (~15–45s).</p>
-        <p style="font-size:13px"><strong>Want 10–20× faster native speed, audio &amp; real Super key?</strong> Grab the native Try Obuntu app: <a href="https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg" download>macOS (109&nbsp;KB)</a> · <a href="https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe" download>Windows (20&nbsp;KB)</a> · <a href="../download/#try-native" target="_top">Linux KVM &amp; PowerShell →</a></p>
+        <p id="note"><strong>Instant zero-download preview.</strong> A Linux kernel compiled to WebAssembly boots Canonical's Ubuntu 26.04.1 with Hyprland, Quickshell, the bottom dock, Thunar and Foot locally in your tab. First cold boot streams ~60&nbsp;MB on demand (~15-45s).</p>
+        <p style="font-size:13px"><strong>Want 10-20x faster native speed, audio &amp; real Super keys?</strong> Grab the native Try Obuntu app: <a href="https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg" download>macOS (109&nbsp;KB)</a> · <a href="https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe" download>Windows (20&nbsp;KB)</a> · <a href="../download/#try-native" target="_top">Linux KVM &amp; PowerShell →</a></p>
         <div class="keys"><span><kbd>Super</kbd> <kbd>Space</kbd> menu</span><span><kbd>Super</kbd> <kbd>Return</kbd> terminal</span><span><kbd>Super</kbd> <kbd>W</kbd> close</span><span><kbd>Super</kbd> <kbd>K</kbd> all keys</span></div>
-        <p style="font-size:12.5px;opacity:.72">Independent, unofficial project — not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Hyprland, Aqua Security, or any other company or project.</p>
+        <p style="font-size:12.5px;opacity:.72">Independent, unofficial project. Not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Hyprland, Aqua Security, or any other company or project.</p>
       </div>
     </section>
   </main>
@@ -252,7 +252,7 @@ function draw() {
     boot.hidden = true;
     canvas.classList.add("live");
     step("desktop", "done");
-    setStatus("Running: Ubuntu 26.04.1 LTS — loading wallpaper, dock & apps…", "on");
+    setStatus("Running: Ubuntu 26.04.1 LTS (loading wallpaper, dock & apps...)", "on");
     setTimeout(() => setStatus("Running: Ubuntu 26.04.1 LTS with Hyprland", "on"), 8000);
     superBtn.disabled = false;
     canvas.focus();

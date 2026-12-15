@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Share Obuntu — Make your "I'm using Obuntu" card</title>
-<meta name="description" content="Create a custom 1200x630 'I'm using Obuntu' or 'Just installed Obuntu' share card in your browser — zero tracking, instant PNG download for X, LinkedIn, Bluesky, Reddit and Discord.">
+<title>Share Obuntu | Make your "I'm using Obuntu" card</title>
+<meta name="description" content="Create a custom 1200x630 'I'm using Obuntu' or 'Just installed Obuntu' share card locally in your browser. Zero tracking, instant PNG download for X, LinkedIn, Bluesky, Reddit and Discord.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
 <meta name="theme-color" content="#07090d">
 <meta name="author" content="Obuntu Contributors">
@@ -17,19 +17,19 @@
 <meta property="og:site_name" content="Obuntu">
 <meta property="og:locale" content="en_GB">
 <meta property="og:url" content="https://obuntu.dev/share/">
-<meta property="og:title" content="Make your Obuntu share card — Obuntu">
-<meta property="og:description" content="Just installed or running Obuntu? Generate a crisp 1200x630 share card locally in your browser and post it in one click.">
+<meta property="og:title" content="Make your Obuntu share card | Obuntu">
+<meta property="og:description" content="Just installed or running Obuntu? Generate a 1200x630 share card locally in your browser and post it in one click.">
 <meta property="og:image" content="https://obuntu.dev/img/og-card.png">
 <meta property="og:image:secure_url" content="https://obuntu.dev/img/og-card.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Obuntu — Built for you. Approved for work.">
+<meta property="og:image:alt" content="Obuntu: Built for you. Approved for work.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Make your Obuntu share card — Obuntu">
-<meta name="twitter:description" content="Just installed or running Obuntu? Generate a crisp 1200x630 share card locally in your browser and post it in one click.">
+<meta name="twitter:title" content="Make your Obuntu share card | Obuntu">
+<meta name="twitter:description" content="Just installed or running Obuntu? Generate a 1200x630 share card locally in your browser and post it in one click.">
 <meta name="twitter:image" content="https://obuntu.dev/img/og-card.png">
-<meta name="twitter:image:alt" content="Obuntu — Built for you. Approved for work.">
+<meta name="twitter:image:alt" content="Obuntu: Built for you. Approved for work.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=Martian+Mono:wdth,wght@75..112.5,300..600&display=swap" rel="stylesheet">
@@ -39,7 +39,7 @@
 {
   "@context": "https://schema.org",
   "@type": "WebPage",
-  "name": "Share Obuntu — Card Creator",
+  "name": "Share Obuntu | Card Creator",
   "url": "https://obuntu.dev/share/",
   "description": "Generate a custom 1200x630 'I'm using Obuntu' or 'Just installed Obuntu' share card locally in your browser.",
   "isPartOf": { "@type": "WebSite", "name": "Obuntu", "url": "https://obuntu.dev/" },
@@ -76,7 +76,7 @@
   <header class="page-head">
     <p class="eyebrow">Spread the word</p>
     <h1 id="page-h1">Make your Obuntu card.</h1>
-    <p class="lede" id="page-lede">Type your name, pick your theme, and download a crisp 1200×630 PNG for X, LinkedIn, Bluesky, Reddit or Discord. Rendered 100% locally in your browser — zero servers and zero tracking.</p>
+    <p class="lede" id="page-lede">Type your name, pick your theme, and download a 1200x630 PNG for X, LinkedIn, Bluesky, Reddit or Discord. Rendered 100% locally in your browser with zero servers and zero tracking.</p>
   </header>
 
   <section class="sec" style="padding-top:34px">
@@ -139,7 +139,7 @@
           <a class="sbtn" id="sh-hn" target="_blank" rel="noopener">Hacker News</a>
           <button class="sbtn" type="button" id="btn-copy-url">Copy share link</button>
         </div>
-        <p class="small">Tip: attach the downloaded PNG directly when posting to X, LinkedIn, Bluesky, Reddit (<code>r/linux</code>, <code>r/unixporn</code>, <code>r/ubuntu</code>) or Discord — image posts get far more reach than plain links.</p>
+        <p class="small">Tip: attach the downloaded PNG directly when posting to X, LinkedIn, Bluesky, Reddit (<code>r/linux</code>, <code>r/unixporn</code>, <code>r/ubuntu</code>) or Discord. Image posts get far more reach than plain links.</p>
       </div>
     </div>
   </section>
@@ -194,8 +194,8 @@
   if (params.get("mode") && ["using","installed","switched","tried"].indexOf(params.get("mode")) >= 0) {
     state.mode = params.get("mode");
     if (state.mode === "installed") {
-      document.getElementById("page-h1").textContent = "Welcome to Obuntu — share your install.";
-      document.getElementById("page-lede").textContent = "Your card is ready below. Tweak your name, machine or theme, download the PNG, and help spread the word — 100% local, zero tracking.";
+      document.getElementById("page-h1").textContent = "Welcome to Obuntu. Share your install.";
+      document.getElementById("page-lede").textContent = "Your card is ready below. Tweak your name, machine or theme, download the PNG, and post it if you want. 100% local, zero tracking.";
     }
   }
   if (params.get("theme") && THEMES[params.get("theme")]) { state.theme = params.get("theme"); }
@@ -212,11 +212,11 @@
     var hw = state.hw.trim();
     var onHw = hw ? " on " + hw : "";
     var lead =
-      state.mode === "installed" ? "Just installed Obuntu" + onHw + " — " :
-      state.mode === "switched"  ? "Switched to Obuntu" + onHw + " — " :
-      state.mode === "tried"     ? "Just tried Obuntu" + onHw + " — " :
-                                   "Running Obuntu" + onHw + " — ";
-    return lead + "Hyprland, zero telemetry, bootable GRUB rollback and optional local AI on genuine Ubuntu 26.04 LTS.\n\nTry it native or live in your browser: https://obuntu.dev";
+      state.mode === "installed" ? "Just installed Obuntu" + onHw + ". " :
+      state.mode === "switched"  ? "Switched to Obuntu" + onHw + ". " :
+      state.mode === "tried"     ? "Just tried Obuntu" + onHw + ". " :
+                                   "Running Obuntu" + onHw + ". ";
+    return lead + "Real Ubuntu 26.04 LTS underneath with Hyprland, zero telemetry, bootable GRUB rollback and optional local AI out of the box.\n\nTry it native or in your browser: https://obuntu.dev";
   }
 
   function rrect(x, y, w, h, r) {
@@ -392,8 +392,8 @@
     document.getElementById("sh-x").href = "https://x.com/intent/tweet?text=" + encodeURIComponent(text);
     document.getElementById("sh-bsky").href = "https://bsky.app/intent/compose?text=" + encodeURIComponent(text);
     document.getElementById("sh-li").href = "https://www.linkedin.com/sharing/share-offsite/?url=" + encodeURIComponent(shareUrl.href);
-    document.getElementById("sh-reddit").href = "https://www.reddit.com/submit?url=" + encodeURIComponent(shareUrl.href) + "&title=" + encodeURIComponent(headlineParts().join(" ") + " — Built for you. Approved for work.");
-    document.getElementById("sh-hn").href = "https://news.ycombinator.com/submitlink?u=" + encodeURIComponent(shareUrl.href) + "&t=" + encodeURIComponent("Obuntu — Built for you. Approved for work.");
+    document.getElementById("sh-reddit").href = "https://www.reddit.com/submit?url=" + encodeURIComponent(shareUrl.href) + "&title=" + encodeURIComponent(headlineParts().join(" ") + " (Built for you. Approved for work.)");
+    document.getElementById("sh-hn").href = "https://news.ycombinator.com/submitlink?u=" + encodeURIComponent(shareUrl.href) + "&t=" + encodeURIComponent("Obuntu: Built for you. Approved for work.");
     document.getElementById("btn-copy-url").dataset.url = pageUrl.href;
   }
 
