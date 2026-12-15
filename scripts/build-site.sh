@@ -35,6 +35,10 @@ for sub in desktop security download share img; do
   fi
 done
 cp "$ROOT_DIR/site/try/index.html" "$OUT/try/index.html"
+# Short repair one-liner for broken installs, typed by hand at a TTY:
+#   curl -fsSL obuntu.dev/fix | sudo bash
+cp "$ROOT_DIR/scripts/obuntu-repair.sh" "$OUT/fix"
+cp "$ROOT_DIR/scripts/obuntu-repair.sh" "$OUT/repair.sh"
 
 fetch() { # name version -> extracted dir
   local name=$1 ver=$2 dir="$CACHE/${1//\//-}-$2"

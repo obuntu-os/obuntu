@@ -159,6 +159,9 @@ if [[ $CHECK_ONLY -eq 0 && $ONLINE -eq 1 ]]; then
     done
     [[ ${#AVAIL[@]} -gt 0 ]] && { apt-get install -y --no-install-recommends "${AVAIL[@]}" && ok "installed ${#AVAIL[@]} packages" || warn "some packages failed to install"; }
   fi
+  # Already-installed Obuntu packages: pull the latest fixes from the Obuntu repo
+  UPG=(); for p in "${OBUNTU_PKGS[@]}"; do installed "$p" && UPG+=("$p"); done
+  [[ ${#UPG[@]} -gt 0 ]] && { apt-get install -y --only-upgrade "${UPG[@]}" && ok "Obuntu packages up to date" || warn "could not upgrade Obuntu packages"; }
   if [[ ${#MISSING_OB[@]} -gt 0 ]]; then
     cand="$(apt-cache policy obuntu-workstation 2>/dev/null | awk '/Candidate:/ {print $2}')"
     if [[ -n "$cand" && "$cand" != "(none)" ]]; then
@@ -178,7 +181,7 @@ for f in /usr/local/bin/obuntu-session /usr/local/lib/obuntu/init-user.sh /usr/s
          /usr/share/obuntu/greetd/config.toml /usr/share/wayland-sessions/obuntu.desktop; do
   [[ -e $f ]] || { bad "missing $f"; NEED_OVERLAY=1; }
 done
-if [[ "$GREETER" == graphical && ! -x /usr/local/bin/obuntu-greeter ]]; then
+if [[ "$GREETER" != tui && ! -x /usr/local/bin/obuntu-greeter ]]; then
   warn "graphical greeter not installed yet; fetching newer overlay files"; NEED_OVERLAY=1
 fi
 [[ $NEED_OVERLAY -eq 0 ]] && ok "core Obuntu files present"
