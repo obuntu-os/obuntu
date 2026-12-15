@@ -40,7 +40,8 @@ case "${1:---now}" in
     run_updates
     ;;
   --interactive)
-    obuntu_term_run "Obuntu Instant Updates" bash -lc "obuntu-update --now; echo; read -rp 'Press Enter...'"
+    # Progress in the top-bar panel (inline when typed in a terminal)
+    exec obuntu-task "Installing updates" "obuntu-update --now"
     ;;
   --status)
     apt list --upgradable 2>/dev/null || true

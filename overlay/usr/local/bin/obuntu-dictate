@@ -360,7 +360,7 @@ case "${1:-toggle}" in
     ;;
   setup)
     obuntu_panel voice && exit 0
-    obuntu_term_run "AI Voice Dictation & Speech (OpenWhisper)" bash -lc '
+    obuntu-task --show "Voice dictation" '
       echo "=== Obuntu Local OpenWhisper Speech Engine (en-GB, AltGr-safe) ==="
       echo "Active model: $(obuntu-dictate status)"
       echo "Config: /etc/obuntu/dictation.toml"
@@ -381,7 +381,6 @@ case "${1:-toggle}" in
       echo "Switch models anytime (e.g. fast CPU vs RTX CUDA accuracy):"
       echo "  obuntu-dictate model base.en | small.en | distil-large-v3 | large-v3-turbo"
       echo "Custom vocabulary: ~/.config/obuntu/dictation-vocab.txt"
-      read -rp "Press Enter..."
     '
     ;;
   *)

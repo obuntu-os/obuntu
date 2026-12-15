@@ -1,26 +1,87 @@
 #!/usr/bin/env bash
 # Obuntu Reminders (Set / Show / Clear via systemd-run user timers + notify-send)
+#   obuntu-reminder set [when] [message]   e.g. set 15m "Stand-up"  (no args: asks)
+#   obuntu-reminder show | clear
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 
 REM_FILE="${OBUNTU_USER_STATE}/reminders.log"
 mkdir -p "$(dirname "$REM_FILE")"
 
+gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" && -z "${OBUNTU_IN_PANEL:-}" ]] && command -v obuntu-form >/dev/null 2>&1; }
+
+schedule() {
+  local when="$1" msg="$2" spec
+  spec="$when"
+  # "14:30" means a clock time today (or tomorrow if already past)
+  if [[ "$when" =~ ^[0-9]{1,2}:[0-9]{2}$ ]]; then
+    local at now
+    at="$(date -d "$when" +%s 2>/dev/null)" || { echo "Not a valid time: $when" >&2; return 1; }
+    now="$(date +%s)"
+    (( at > now )) || at=$(( at + 86400 ))
+    when="$(( at - now ))s"
+    spec="at $(date -d "@$at" '+%a %H:%M')"
+  else
+    spec="+$when"
+  fi
+  systemd-run --user --on-active="$when" --timer-property=AccuracySec=1s \
+    --description="Obuntu Reminder: $msg" /usr/bin/notify-send -a "Obuntu Reminder" -u critical "Reminder" "$msg" >/dev/null 2>&1 || {
+    [[ "$when" =~ ^[0-9]+[smhd]?$ ]] || { echo "Couldn't understand: $when" >&2; return 1; }
+    (sleep "$when" && notify-send -a "Obuntu Reminder" -u critical "Reminder" "$msg") >/dev/null 2>&1 & disown
+  }
+  printf "%s | %s | %s\n" "$(date '+%F %T')" "$spec" "$msg" >> "$REM_FILE"
+}
+
+show_text() {
+  echo "=== Obuntu Reminders ==="
+  cat "$REM_FILE" 2>/dev/null || echo "No reminders set."
+  echo
+  systemctl --user list-timers --all 'run-*' 2>/dev/null || true
+}
+
 case "${1:-show}" in
   set)
-    obuntu_term_run "Set Reminder" bash -lc '
+    when="${2:-}"; msg="${3:-}"
+    if [[ -z "$when" || -z "$msg" ]] && gui; then
+      spec='{"title":"Set a reminder","icon":"󰀠","ok":"Remind me","fields":[
+        {"id":"msg","type":"text","label":"Remind me to…","placeholder":"Take the bins out"},
+        {"id":"in","type":"choice","label":"When","value":"15m","options":[
+          {"value":"5m","label":"5 min"},{"value":"15m","label":"15 min"},{"value":"30m","label":"30 min"},
+          {"value":"1h","label":"1 hour"},{"value":"2h","label":"2 hours"},{"value":"custom","label":"Other…"}]},
+        {"id":"custom","type":"text","label":"Other time (if chosen above)","placeholder":"45m, 3h, or a clock time like 14:30"}]}'
+      rc=0; res="$(obuntu-form "$spec")" || rc=$?
+      if [[ $rc -ne 2 ]]; then
+        [[ $rc -eq 0 ]] || exit 0
+        IFS=$'\x1f' read -r msg in custom < <(printf '%s' "$res" | python3 -c 'import json,sys; v=json.load(sys.stdin)["values"]; print("\x1f".join(str(v.get(k,"")).replace("\t"," ").strip() for k in ("msg","in","custom")))')
+        when="$in"; [[ "$in" == custom || -n "$custom" ]] && when="$custom"
+        if [[ -z "$msg" || -z "$when" || "$when" == custom ]]; then
+          obuntu-form --info "Reminder not set" "Fill in what to remind you about and when." >/dev/null || true
+          exit 0
+        fi
+        if schedule "$when" "$msg"; then
+          obuntu_notify "Reminder set" "$msg ($([[ $when == *:* ]] && echo "at $when" || echo "in $when"))"
+        else
+          obuntu-form --info "Reminder not set" "Couldn't understand \"$when\". Try something like 15m, 2h or 14:30." >/dev/null || true
+        fi
+        exit 0
+      fi
+    fi
+    if [[ -z "$when" || -z "$msg" ]]; then
+      if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; then
+        obuntu_term_run "Set Reminder" bash -lc 'obuntu-reminder set; echo; read -rp "Press Enter..."'
+        exit 0
+      fi
       read -rp "When (e.g. 15m, 1h, 14:30): " when
       read -rp "Reminder message: " msg
       [[ -n "$when" && -n "$msg" ]] || exit 0
-      systemd-run --user --on-active="$when" --description="Obuntu Reminder: $msg" /usr/bin/notify-send -a "Obuntu Reminder" -u critical "Reminder" "$msg" 2>/dev/null || \
-        (sleep "$when" && notify-send -a "Obuntu Reminder" -u critical "Reminder" "$msg") &
-      printf "%s | +%s | %s\n" "$(date +%F\ %T)" "$when" "$msg" >> "${HOME}/.local/state/obuntu/reminders.log"
-      echo "Reminder scheduled!"
-      read -rp "Press Enter..."
-    '
+    fi
+    schedule "$when" "$msg" && echo "Reminder scheduled!"
     ;;
   show)
-    obuntu_term_run "Reminders" bash -lc "echo '=== Obuntu Reminders ==='; cat '$REM_FILE' 2>/dev/null || echo 'No reminders set.'; echo; systemctl --user list-timers --all 'run-*' 2>/dev/null || true; read -rp 'Press Enter...'"
+    if gui; then
+      exec obuntu-task --show "Reminders" "obuntu-reminder show"
+    fi
+    show_text
     ;;
   clear)
     rm -f "$REM_FILE"

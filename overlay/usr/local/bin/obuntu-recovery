@@ -250,6 +250,46 @@ show_status() {
   echo "Config Snapshots:  ${ccnt} (${SNAP_DIR})"
 }
 
+# Snapshots & rollback as native forms (no terminal). Returns 1 when the Obuntu
+# shell isn't running so the caller can fall back to the terminal flow.
+recovery_menu_gui() {
+  local os_ok=0 info spec act rc=0 v
+  obuntu-recovery rollback-state >/dev/null 2>&1 && os_ok=1
+  info="$(obuntu-recovery status 2>&1)"
+  if (( os_ok )); then
+    info+=$'\n\n--- Bootable system snapshots ---\n'"$(obuntu-recovery os-list 2>&1 | tail -n 15)"
+  fi
+  info+=$'\n\n--- Desktop settings snapshots ---\n'"$(obuntu-recovery list 2>&1)"
+  info="$(printf '%s' "$info" | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g')"
+  spec="$(python3 -c '
+import json,sys
+info,os_ok=sys.argv[1],sys.argv[2]=="1"
+opts=[]
+if os_ok:
+  opts+=[{"value":"o","label":"Take a system snapshot","hint":"A bootable copy of the whole system you can go back to"},
+         {"value":"r","label":"Roll back the system","hint":"Return to an earlier system snapshot (needs a restart)"},
+         {"value":"g","label":"Refresh the boot menu","hint":"Rebuild the snapshot entries in GRUB"}]
+opts+=[{"value":"c","label":"Save my desktop settings","hint":"Snapshot of Hyprland, bar, terminal and launcher settings"}]
+text="" if os_ok else "System snapshots need a Btrfs root, so only desktop settings snapshots are available here."
+print(json.dumps({"title":"Snapshots & rollback","icon":"󰁯","text":text,"ok":"Next","fields":[
+  {"id":"info","type":"info","mono":True,"value":info},
+  {"id":"act","type":"choice","label":"What would you like to do?","value":opts[0]["value"],"options":opts}]}))' "$info" "$os_ok")"
+  act="$(obuntu-form --get act "$spec")" || rc=$?
+  (( rc == 2 )) && return 1
+  (( rc == 0 )) || return 0
+  case "$act" in
+    o) v="$(obuntu_ask "Take a system snapshot" "Description" "manual" "e.g. before driver update")" || return 0
+       obuntu-task "Taking a system snapshot" "obuntu-recovery os-snapshot $(printf '%q' "${v:-manual}")" ;;
+    r) v="$(obuntu-form --get id '{"title":"Roll back the system","icon":"󰁯","danger":true,"ok":"Roll back","text":"Your system will return to the chosen snapshot after a restart. Files in your home folder are not changed.","fields":[{"id":"id","type":"number","label":"Snapshot number (from the list)"}]}')" || return 0
+       v="${v%.0}"; [[ "$v" =~ ^[0-9]+$ ]] || { obuntu_info "Roll back the system" "Please enter a snapshot number from the list."; return 0; }
+       obuntu-task "Rolling back to snapshot ${v}" "obuntu-recovery os-rollback ${v}" ;;
+    g) obuntu-task "Refreshing the boot menu" "pkexec /usr/local/bin/obuntu-recovery refresh-grub && echo 'Boot menu refreshed.'" ;;
+    c) v="$(obuntu_ask "Save my desktop settings" "Snapshot name" "snap-$(date +%Y%m%d-%H%M)")" || return 0
+       obuntu-task "Saving desktop settings" "obuntu-recovery snapshot $(printf '%q' "${v:-snap-$(date +%Y%m%d-%H%M)}")" ;;
+  esac
+  return 0
+}
+
 case "${1:-status}" in
   --apt-pre|--apt-post|refresh-grub|setup-btrfs|rollback-state) ;;
   *) mkdir -p "$SNAP_DIR" ;;
@@ -288,6 +328,7 @@ case "${1:-status}" in
     obuntu_notify "Config Snapshot Restored" "$2"
     ;;
   menu)
+    if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]] && recovery_menu_gui; then exit 0; fi
     obuntu_term_run "Obuntu OS Rollback & Snapshots" bash -lc '
       obuntu-recovery status
       echo

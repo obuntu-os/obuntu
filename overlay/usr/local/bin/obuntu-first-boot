@@ -3,6 +3,41 @@
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 
+# Open the (client-side) "I just installed Obuntu" share card in the browser
+share_card() {
+  local share_url
+  share_url="$(python3 - <<'PY'
+import os, pathlib, pwd, urllib.parse
+try:
+    gecos = pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0].strip()
+except Exception:
+    gecos = ""
+name = (gecos.split()[0] if gecos else os.environ.get("USER", "")).strip()
+hw = ""
+p = pathlib.Path("/sys/class/dmi/id/product_name")
+if p.is_file():
+    raw = p.read_text(errors="ignore").strip()
+    generic = {"", "to be filled by o.e.m.", "default string", "system product name", "not specified", "none", "standard pc (q35 + ich9, 2009)"}
+    if raw.lower() not in generic and len(raw) <= 64:
+        hw = raw
+q = [("mode", "installed")]
+if name:
+    q.append(("name", name))
+if hw:
+    q.append(("hw", hw))
+print("https://obuntu.dev/share/?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote))
+PY
+)"
+  echo "Opening Obuntu Share Card Creator (100% client-side, zero tracking)..."
+  echo "  $share_url"
+  xdg-open "$share_url" >/dev/null 2>&1 &
+}
+
+if [[ "${1:-}" == "--share" ]]; then
+  share_card
+  exit 0
+fi
+
 obuntu_ensure_user_dirs
 MARKER="${OBUNTU_USER_STATE}/first-boot-done"
 
@@ -14,6 +49,61 @@ touch "$MARKER"
 
 # Wait briefly for Quickshell & foot --server to settle on very first boot
 sleep 1.5
+
+# Native welcome window (no terminal). Returns 2 if the shell never came up.
+gui_welcome() {
+  local status keys spec choice rc tries=0
+  status="$( { obuntu-hardware-tune status 2>/dev/null || true; echo; obuntu-recovery status 2>/dev/null || true; } \
+            | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' )"
+  keys="Super + Space      Go... command menu  (?=AI  !cmd  =calc  /files)
+Super + A          Local AI bar (personal details redacted)
+Super + X          AI scratchpad workspace
+Super + Return     Terminal
+Alt + Space        Voice dictation (en-GB)
+Super + Ctrl + S   Security, Qualys & Cyber Essentials Plus
+Super + K          All keyboard shortcuts"
+  spec="$(python3 -c '
+import json, sys
+status, keys = sys.argv[1:3]
+fields = [{"id": "keys", "type": "info", "label": "Handy shortcuts", "mono": True, "value": keys}]
+if status.strip():
+    fields.append({"id": "status", "type": "info", "label": "This computer", "mono": True, "value": status.strip()})
+fields.append({"id": "next", "type": "choice", "label": "Optional one-click setup (you can do these later from the menu)", "value": "none", "options": [
+    {"value": "none", "label": "Nothing for now", "hint": "Just start working"},
+    {"value": "tailscale", "label": "Tailscale", "hint": "Private mesh VPN between your devices"},
+    {"value": "qualys", "label": "Qualys agent", "hint": "Set up the Qualys Cloud Agent"},
+    {"value": "dictate", "label": "Voice dictation", "hint": "Install OpenWhisper (offline)"},
+    {"value": "ollama", "label": "Ollama", "hint": "Run AI models offline"},
+    {"value": "audit", "label": "Security check", "hint": "Cyber Essentials Plus readiness report"},
+    {"value": "share", "label": "Share", "hint": "Make a card saying you installed Obuntu"}]})
+print(json.dumps({"title": "Welcome to Obuntu", "icon": "󰣭", "text": "Ubuntu 26.04 LTS with Hyprland. Everything is set up and ready to go.",
+                  "ok": "Get started", "cancel": "Close", "fields": fields}))
+' "$status" "$keys")"
+  while :; do
+    choice="$(obuntu-form --get next "$spec")"; rc=$?
+    [[ $rc -eq 2 && $tries -lt 10 ]] || break
+    tries=$((tries + 1)); sleep 1
+  done
+  [[ $rc -eq 2 ]] && return 2
+  [[ $rc -eq 0 ]] || return 0
+  case "$choice" in
+    tailscale) obuntu-task "Installing Tailscale" "obuntu-tailscale install" ;;
+    qualys)    obuntu-setup qualys ;;
+    dictate)   obuntu-task "Installing voice dictation" "obuntu-dictate install" ;;
+    ollama)    obuntu-install-item ollama ;;
+    audit)     obuntu-task --show "Security check" "obuntu-diag --ai" ;;
+    share)     share_card >/dev/null ;;
+  esac
+  return 0
+}
+
+if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; then
+  set +e
+  gui_welcome
+  rc=$?
+  set -e
+  [[ $rc -eq 2 ]] || exit 0
+fi
 
 obuntu_term_run "Welcome to Obuntu 26.04 LTS" bash -lc '
   echo "================================================================"
@@ -46,31 +136,7 @@ obuntu_term_run "Welcome to Obuntu 26.04 LTS" bash -lc '
     4) obuntu-install-item ollama ;;
     5) obuntu-diag --ai ;;
     s|S)
-      share_url="$(python3 - <<'PY'
-import os, pathlib, pwd, urllib.parse
-try:
-    gecos = pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0].strip()
-except Exception:
-    gecos = ""
-name = (gecos.split()[0] if gecos else os.environ.get("USER", "")).strip()
-hw = ""
-p = pathlib.Path("/sys/class/dmi/id/product_name")
-if p.is_file():
-    raw = p.read_text(errors="ignore").strip()
-    generic = {"", "to be filled by o.e.m.", "default string", "system product name", "not specified", "none", "standard pc (q35 + ich9, 2009)"}
-    if raw.lower() not in generic and len(raw) <= 64:
-        hw = raw
-q = [("mode", "installed")]
-if name:
-    q.append(("name", name))
-if hw:
-    q.append(("hw", hw))
-print("https://obuntu.dev/share/?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote))
-PY
-)"
-      echo "Opening Obuntu Share Card Creator (100% client-side, zero tracking)..."
-      echo "  $share_url"
-      xdg-open "$share_url" >/dev/null 2>&1 &
+      obuntu-first-boot --share
       ;;
   esac
   [[ -n "$ch" ]] && read -rp "Press Enter to close..."

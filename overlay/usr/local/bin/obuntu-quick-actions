@@ -36,7 +36,7 @@ case "$choice" in
   *"Security"*)         exec obuntu-security ;;
   *"Setup Hub"*)        exec obuntu-setup ;;
   *"Instant Security"*) exec obuntu-update --now ;;
-  *"Qualys"*)           obuntu_term_run "Qualys Readiness" bash -lc "obuntu-qualys-check; read -rp 'Press Enter...'" ;;
+  *"Qualys"*)           exec obuntu-task --show "Qualys readiness" "obuntu-qualys-check" ;;
   *"Dictation"*)        exec obuntu-dictate toggle ;;
   *"Cycle Next"*)       exec obuntu-theme-set --cycle ;;
   *"Night-Light"*)      exec obuntu-toggle nightlight ;;

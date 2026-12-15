@@ -68,7 +68,45 @@ def is_installed() -> bool:
 
 
 def sudo_prefix() -> list[str]:
-    return [] if os.geteuid() == 0 else ["sudo"]
+    if os.geteuid() == 0:
+        return []
+    # No terminal (run from the menu / panel): ask for the password graphically.
+    askpass = "/usr/local/lib/obuntu/askpass"
+    if not sys.stdin.isatty() and os.environ.get("WAYLAND_DISPLAY") and os.access(askpass, os.X_OK) and shutil.which("zenity"):
+        os.environ["SUDO_ASKPASS"] = askpass
+        return ["sudo", "-A"]
+    return ["sudo"]
+
+
+def gui_task(title: str, cmd: str, show: bool = False):
+    """Run an obuntu-trivy step with progress in the top-bar panel (no terminal)."""
+    subprocess.Popen(["obuntu-task", *(["--show"] if show else []), title, cmd],
+                     stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+MODE_HINTS = {
+    "on-demand": "Only when you ask (no background work)",
+    "boot": "Once after each start-up",
+    "boot-autopatch": "After start-up, and install fixes automatically",
+    "daily": "Once a day",
+    "daily-autopatch": "Once a day, and install fixes automatically",
+    "watch": "Check the live security feeds regularly",
+    "watch-autopatch": "Check the feeds regularly, and install fixes automatically",
+    "always": "Continuous scanning",
+    "always-autopatch": "Continuous scanning, and install fixes automatically",
+}
+
+
+def pick_mode(current: str) -> str | None:
+    if shutil.which("obuntu-form"):
+        spec = {"title": "When should security scans run?", "icon": "󰥔", "ok": "Save",
+                "fields": [{"id": "m", "type": "choice", "value": current,
+                            "options": [{"value": m, "label": m, "hint": MODE_HINTS.get(m, "")} for m in VALID_MODES]}]}
+        r = subprocess.run(["obuntu-form", "--get", "m", json.dumps(spec)], capture_output=True, text=True)
+        if r.returncode != 2:
+            return r.stdout.strip() if r.returncode == 0 else None
+    return subprocess.run(["fuzzel", "--dmenu", "--prompt=Trivy Mode ❯ ", "--width=40", f"--lines={len(VALID_MODES)}"],
+                          input="\n".join(VALID_MODES) + "\n", text=True, capture_output=True).stdout.strip() or None
 
 
 def get_cache_dir() -> pathlib.Path:
@@ -948,21 +986,22 @@ def cmd_menu():
         if not sel:
             return
         if "Install Trivy" in sel:
-            subprocess.Popen(["bash", "-lc", "footclient --app-id=obuntu-float -e bash -lc 'obuntu-trivy install; echo; read -rp \"Press Enter...\"'"])
+            gui_task("Installing Trivy", "obuntu-trivy install")
         elif "Open Custom" in sel:
             cmd_dashboard()
         elif "Run Full Scan" in sel or "Check Live Canonical" in sel:
-            subprocess.Popen(["bash", "-lc", "footclient --app-id=obuntu-float -e bash -lc 'obuntu-trivy scan; echo; read -rp \"Press Enter...\"'"])
+            gui_task("Scanning for vulnerabilities", "obuntu-trivy scan")
         elif "Auto-Patch" in sel:
-            subprocess.Popen(["bash", "-lc", "footclient --app-id=obuntu-float -e bash -lc 'obuntu-trivy autopatch; echo; read -rp \"Press Enter...\"'"])
+            gui_task("Installing security fixes", "obuntu-trivy autopatch")
         elif "Schedule Mode" in sel:
-            m = subprocess.run(["fuzzel", "--dmenu", "--prompt=Trivy Mode ❯ ", "--width=40", f"--lines={len(VALID_MODES)}"], input="\n".join(VALID_MODES) + "\n", text=True, capture_output=True).stdout.strip()
-            if m:
-                subprocess.Popen(["bash", "-lc", f"footclient --app-id=obuntu-float -e bash -lc 'obuntu-trivy mode {m}; sleep 1'"])
+            m = pick_mode(mode)
+            if m in VALID_MODES:
+                gui_task("Changing scan schedule", f"obuntu-trivy mode {m}")
         elif "Uninstall" in sel:
-            subprocess.Popen(["bash", "-lc", "footclient --app-id=obuntu-float -e bash -lc 'obuntu-trivy remove; echo; read -rp \"Press Enter...\"'"])
+            if subprocess.run(["obuntu-form", "--confirm", "Uninstall Trivy?", "The live Ubuntu security feed check keeps working without it.", "Uninstall"]).returncode != 1:
+                gui_task("Uninstalling Trivy", "obuntu-trivy remove")
         else:
-            subprocess.Popen(["bash", "-lc", "footclient --app-id=obuntu-float -e bash -lc 'obuntu-trivy status; echo; read -rp \"Press Enter...\"'"])
+            gui_task("Vulnerability scanner status", "obuntu-trivy status", show=True)
     else:
         cmd_status()
 

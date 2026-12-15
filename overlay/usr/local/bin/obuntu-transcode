@@ -1,22 +1,78 @@
 #!/usr/bin/env bash
 # Obuntu Media Transcoder (FFmpeg MP4 / WebM / GIF / MP3)
+#   obuntu-transcode                 ask for a file and format (window, or prompts in a terminal)
+#   obuntu-transcode <file> <format> convert straight away (mp4 / webm / gif / mp3 / png)
 set -euo pipefail
 source /usr/local/lib/obuntu/common.sh
 
-obuntu_term_run "Obuntu Media Transcode" bash -lc '
+convert() {
+  local src="$1" fmt="$2" out
+  [[ -f "$src" ]] || { echo "File not found: $src" >&2; return 1; }
+  out="${src%.*}.${fmt}"
+  [[ "$out" != "$src" ]] || out="${src%.*}-converted.${fmt}"
+  case "$fmt" in
+    mp4)  ffmpeg -hide_banner -nostdin -y -i "$src" -c:v libx264 -crf 22 -c:a aac "$out" ;;
+    webm) ffmpeg -hide_banner -nostdin -y -i "$src" -c:v libvpx-vp9 -crf 30 -b:v 0 -c:a libopus "$out" ;;
+    gif)  ffmpeg -hide_banner -nostdin -y -i "$src" -vf "fps=15,scale=960:-1:flags=lanczos" "$out" ;;
+    mp3)  ffmpeg -hide_banner -nostdin -y -i "$src" -vn -q:a 2 "$out" ;;
+    png)  ffmpeg -hide_banner -nostdin -y -i "$src" "$out" ;;
+    *)    echo "Unsupported format: $fmt" >&2; return 1 ;;
+  esac
+  echo "Saved: $out"
+}
+
+if [[ $# -ge 2 ]]; then
+  convert "$1" "$2"
+  exit $?
+fi
+
+# GUI: one form, then progress in the top-bar panel
+if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
+  mapfile -t recent < <(find "$HOME/Videos" "$HOME/Downloads" "$HOME/Music" "$HOME/Pictures" -maxdepth 2 -type f \
+    \( -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.mov' -o -iname '*.webm' -o -iname '*.avi' -o -iname '*.gif' \
+       -o -iname '*.mp3' -o -iname '*.wav' -o -iname '*.flac' -o -iname '*.m4a' -o -iname '*.ogg' \) \
+    -printf '%T@\t%p\n' 2>/dev/null | sort -rn | head -6 | cut -f2-)
+  spec="$(python3 - "$HOME" "${recent[@]}" <<'PY'
+import json, os, sys
+home, files = sys.argv[1], sys.argv[2:]
+fields = []
+if files:
+    fields.append({"id": "pick", "type": "choice", "label": "Recent media", "value": files[0],
+                   "options": [{"value": f, "label": os.path.basename(f), "hint": os.path.dirname(f).replace(home, "~", 1)} for f in files]})
+fields.append({"id": "path", "type": "text", "label": "Or type a file path" if files else "File to convert",
+               "placeholder": "~/Videos/clip.mov"})
+fields.append({"id": "fmt", "type": "choice", "label": "Convert to", "value": "mp4", "options": [
+    {"value": "mp4", "label": "MP4", "hint": "Video, plays everywhere"},
+    {"value": "webm", "label": "WebM", "hint": "Video for the web"},
+    {"value": "gif", "label": "GIF", "hint": "Short animation"},
+    {"value": "mp3", "label": "MP3", "hint": "Audio only"},
+    {"value": "png", "label": "PNG", "hint": "Image"}]})
+print(json.dumps({"title": "Convert media", "icon": "󰕧", "ok": "Convert",
+                  "text": "The new file is saved next to the original.", "fields": fields}))
+PY
+)"
+  rc=0; res="$(obuntu-form "$spec")" || rc=$?
+  if [[ $rc -ne 2 ]]; then
+    [[ $rc -eq 0 ]] || exit 0
+    IFS=$'\x1f' read -r pick path fmt < <(printf '%s' "$res" | python3 -c 'import json,sys; v=json.load(sys.stdin)["values"]; print("\x1f".join(str(v.get(k,"")) for k in ("pick","path","fmt")))')
+    src="${path:-$pick}"; src="${src/#\~/$HOME}"
+    if [[ -z "$src" || ! -f "$src" ]]; then
+      obuntu-form --info "File not found" "Couldn't find ${src:-that file}. Pick a file or type its full path." >/dev/null || true
+      exit 1
+    fi
+    exec obuntu-task "Converting $(basename "$src") to ${fmt^^}" "$(printf '%q ' "$0" "$src" "$fmt")"
+  fi
+fi
+
+# Terminal fallback
+run_prompt() {
   echo "=== Obuntu Media Transcode (FFmpeg) ==="
   read -rp "Input file path: " src
-  [[ -f "$src" ]] || { echo "File not found."; read -rp "Press Enter..."; exit 1; }
   read -rp "Target format (mp4 / webm / gif / mp3 / png): " fmt
-  out="${src%.*}.${fmt}"
-  case "$fmt" in
-    mp4)  ffmpeg -i "$src" -c:v libx264 -crf 22 -c:a aac "$out" ;;
-    webm) ffmpeg -i "$src" -c:v libvpx-vp9 -crf 30 -b:v 0 -c:a libopus "$out" ;;
-    gif)  ffmpeg -i "$src" -vf "fps=15,scale=960:-1:flags=lanczos" "$out" ;;
-    mp3)  ffmpeg -i "$src" -vn -q:a 2 "$out" ;;
-    png)  ffmpeg -i "$src" "$out" ;;
-    *)    echo "Unsupported format: $fmt" ;;
-  esac
-  echo "Output: $out"
-  read -rp "Press Enter..."
-'
+  convert "${src/#\~/$HOME}" "$fmt" || true
+}
+if [[ -t 0 ]]; then
+  run_prompt
+else
+  obuntu_term_run "Obuntu Media Transcode" bash -lc "$(printf '%q' "$0"); echo; read -rp 'Press Enter...'" </dev/null
+fi

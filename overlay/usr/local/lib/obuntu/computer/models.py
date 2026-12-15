@@ -668,16 +668,54 @@ def print_catalog_table(report: dict[str, Any]) -> None:
     print("  Benchmark installed models: obuntu-computer bench --apply")
 
 
+def _gui_pick_model(report: dict[str, Any]) -> str | None:
+    """Pick a model in a native Obuntu form when there is no terminal.
+
+    Returns the chosen model id, "" if cancelled, or None to fall back to the
+    terminal prompt (stdin is a tty, or no Obuntu shell is running)."""
+    import json as _json
+    import os as _os
+    if sys.stdin.isatty() or not _os.environ.get("WAYLAND_DISPLAY") or not shutil.which("obuntu-form"):
+        return None
+    hw = report["hardware"]
+    opts = []
+    for m in report["models"]:
+        tag = " (in use)" if m.get("active") else (" (installed)" if m.get("installed") else "")
+        kind = "Ollama, 1-click" if m["engine"] == "ollama" else "Hugging Face GUI model"
+        opts.append({
+            "value": m["id"],
+            "label": f"{m['name']}{tag}",
+            "hint": f"{m['size_gb']:.1f} GB · {kind} · {m['fit']} · {m['recommended_for']}",
+        })
+    default = next((m["id"] for m in report["models"] if m.get("active")), opts[0]["value"] if opts else "")
+    spec = {
+        "title": "Computer-use models",
+        "icon": "󰚩",
+        "text": (f"Your machine: {hw['gpu_name']} ({hw['vram_gb']} GiB graphics memory), "
+                 f"{hw['ram_gb']} GiB RAM. Pick a model to download and use for computer control."),
+        "ok": "Download & use",
+        "fields": [{"id": "model", "type": "choice", "options": opts, "value": default}],
+    }
+    r = subprocess.run(["obuntu-form", "--get", "model", _json.dumps(spec)], capture_output=True, text=True)
+    if r.returncode == 2:
+        return None
+    if r.returncode != 0:
+        return ""
+    return r.stdout.strip()
+
+
 def interactive_pick_model(cfg: dict[str, Any] | None = None) -> int:
     report = build_model_catalog_report(cfg)
-    print_catalog_table(report)
     models = report["models"]
-    print()
-    try:
-        choice = input(f"Enter model number (1-{len(models)}) or ID to install/configure [Enter to cancel]: ").strip()
-    except (EOFError, KeyboardInterrupt):
+    choice = _gui_pick_model(report)
+    if choice is None:
+        print_catalog_table(report)
         print()
-        return 0
+        try:
+            choice = input(f"Enter model number (1-{len(models)}) or ID to install/configure [Enter to cancel]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
     if not choice:
         return 0
 

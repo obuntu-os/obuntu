@@ -23,7 +23,19 @@ choice="$(printf '%s\n' \
 
 case "$choice" in
   *"Send"*)      exec obuntu-tailscale send ;;
-  *"Receive"*)   obuntu_term_run "Taildrop Receive" bash -lc "obuntu-tailscale receive; read -rp 'Press Enter...'" ;;
-  *"QR Code"*)   obuntu_term_run "Clipboard QR" bash -lc "wl-paste | qrencode -t ANSIUTF8; echo; read -rp 'Press Enter...'" ;;
+  *"Receive"*)   exec obuntu-task "Receiving Taildrop files" "obuntu-tailscale receive" ;;
+  *"QR Code"*)
+    if [[ -t 0 || -z "${WAYLAND_DISPLAY:-}" ]]; then
+      wl-paste | qrencode -t ANSIUTF8
+    else
+      # Show the QR code as an image rather than in a terminal
+      png="${XDG_RUNTIME_DIR:-/tmp}/obuntu-clipboard-qr.png"
+      if wl-paste | qrencode -s 10 -m 2 -o "$png"; then
+        xdg-open "$png" >/dev/null 2>&1 &
+      else
+        obuntu_notify "Clipboard QR" "Couldn't make a QR code from the clipboard (empty or too long)."
+      fi
+    fi
+    ;;
   *"Tailscale Menu"*) exec obuntu-tailscale menu ;;
 esac

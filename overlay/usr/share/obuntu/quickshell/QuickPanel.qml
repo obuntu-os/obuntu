@@ -470,7 +470,7 @@ Scope {
                         Quickshell.execDetached(["xdg-open", m[0]]);
                     }
                 }
-                const a = qp.taskLines.slice(-13);
+                const a = qp.taskLines.slice(-399);    // whole log, scrollable
                 a.push(l);
                 qp.taskLines = a;
             }
@@ -1067,18 +1067,28 @@ Scope {
                     Rectangle {
                         visible: qp.taskState !== "input"
                         Layout.fillWidth: true
-                        implicitHeight: Math.min(230, logText.implicitHeight + 16)
+                        implicitHeight: Math.min(260, logText.implicitHeight + 16)
                         radius: 6
                         color: qp.theme.surface
                         clip: true
-                        Text {
-                            id: logText
-                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                        // Scroll back through the whole output; follows new lines while at the bottom
+                        Flickable {
+                            id: logFlick
+                            anchors.fill: parent
                             anchors.margins: 8
-                            text: qp.taskLines.length ? qp.taskLines.join("\n") : "Starting…"
-                            color: qp.theme.muted
-                            font.family: "JetBrains Mono"; font.pixelSize: 10
-                            wrapMode: Text.WrapAnywhere
+                            contentHeight: logText.implicitHeight
+                            boundsBehavior: Flickable.StopAtBounds
+                            property bool follow: true
+                            onMovementEnded: follow = contentY >= contentHeight - height - 4
+                            onContentHeightChanged: if (follow) contentY = Math.max(0, contentHeight - height)
+                            Text {
+                                id: logText
+                                width: logFlick.width
+                                text: qp.taskLines.length ? qp.taskLines.join("\n") : "Starting…"
+                                color: qp.theme.muted
+                                font.family: "JetBrains Mono"; font.pixelSize: 10
+                                wrapMode: Text.WrapAnywhere
+                            }
                         }
                     }
                     Label {

@@ -71,6 +71,54 @@ ACTIVE_LOCK = pathlib.Path("/tmp/obuntu-ai-active.json")
 COMPUTER_AUDIT_LOG = USER_STATE_DIR / "computer-audit.jsonl"
 
 
+# ---------------------------------------------------------------------------
+# Native GUI prompts (obuntu-form) — used when launched from the menu/panel
+# (no terminal). Typed in a terminal, the plain text prompts are kept.
+# ---------------------------------------------------------------------------
+
+def _gui() -> bool:
+    return (not sys.stdin.isatty()) and bool(os.environ.get("WAYLAND_DISPLAY")) and bool(shutil.which("obuntu-form"))
+
+
+def _form(spec: dict):
+    """Show an obuntu-form. Returns the values dict, {} if cancelled, None if no shell."""
+    if not _gui():
+        return None
+    r = subprocess.run(["obuntu-form", json.dumps(spec)], capture_output=True, text=True)
+    if r.returncode == 2:
+        return None
+    try:
+        out = json.loads(r.stdout or "{}")
+    except ValueError:
+        out = {}
+    return out.get("values", {}) if out.get("ok") else {}
+
+
+def _show_text(title: str, text: str) -> None:
+    """Show read-only text (AI answers, reports) in a window instead of a terminal."""
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("obuntu-form"):
+        spec = {"title": title, "icon": "󰚩", "ok": "Close", "cancel": "",
+                "fields": [{"id": "out", "type": "info", "mono": True, "value": text}]}
+        # Detached so the caller (a hotkey) returns straight away.
+        proc = subprocess.Popen(
+            ["bash", "-c", 'obuntu-form "$1" >/dev/null; [ $? -eq 2 ] && exit 2; exit 0', "_", json.dumps(spec)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            if proc.wait(timeout=3) != 2:
+                return
+        except subprocess.TimeoutExpired:
+            return  # the form is open
+    fd, tmp_s = tempfile.mkstemp(prefix="obuntu-ai-", suffix=".txt")
+    os.close(fd)
+    pathlib.Path(tmp_s).write_text(text)
+    subprocess.Popen([
+        "footclient", "--app-id=obuntu-float", f"--title={title}",
+        "--", "bash", "-lc", 'cat "$1"; rm -f "$1"; echo; read -rp "Press Enter..."', "_", tmp_s,
+    ])
+
+
 def _proc_running(name: str) -> bool:
     try:
         for p in pathlib.Path("/proc").iterdir():
@@ -293,7 +341,85 @@ def cmd_providers(cfg: dict, as_json: bool = False):
     print("  obuntu-ai agents local claude    Run Claude Code / Codex / OpenCode on local Ollama")
 
 
+def _connect_gui(args, cfg: dict) -> bool:
+    """Collect everything `connect` needs in native forms. False = cancelled."""
+    kinds = {"subscription": "Subscription (sign in with your plan)",
+             "cloud": "API key", "local": "On this computer"}
+    if not args.provider:
+        opts = [{"value": pid, "label": m["label"], "hint": kinds.get(m["kind"], "")}
+                for pid, m in ap.PROVIDER_CATALOG.items()]
+        v = _form({"title": "Connect an AI provider", "icon": "󰐕",
+                   "text": "Pick a subscription, an API key provider or a local engine.",
+                   "ok": "Next", "fields": [{"id": "pid", "type": "choice", "options": opts}]})
+        if not v or not v.get("pid"):
+            return False
+        args.provider = v["pid"]
+    pid = args.provider
+    meta = ap.PROVIDER_CATALOG.get(pid)
+    if not meta:
+        return True  # cmd_connect reports the error
+    pcfg = ap.load_user_providers().get("providers", {}).get(pid, {})
+    fields = []
+    if meta["kind"] == "local" and pid != "ollama":
+        fields += [
+            {"id": "url", "type": "text", "label": "Server address",
+             "value": pcfg.get("base_url") or meta["default_url"]},
+            {"id": "model", "type": "text", "label": "Default model", "value": pcfg.get("model") or "default"},
+        ]
+    elif meta["kind"] == "subscription":
+        cli = meta["cli"]
+        fb = meta.get("fallback_cli", "")
+        if not shutil.which(cli) and not (fb and shutil.which(fb)):
+            fields.append({"id": "install", "type": "toggle", "value": True,
+                           "label": f"Install {cli} now",
+                           "help": "It isn't installed yet. A sign-in window opens afterwards."})
+        else:
+            fields.append({"id": "note", "type": "info",
+                           "value": "A sign-in window opens next. Follow the steps there (usually in your browser)."})
+    elif meta["kind"] == "cloud":
+        if pid == "custom":
+            fields.append({"id": "url", "type": "text", "label": "Base address",
+                           "value": pcfg.get("base_url") or "", "placeholder": "https://gateway.example.com/v1"})
+        has_key = bool(ap.get_api_key(pid))
+        fields += [
+            {"id": "key", "type": "password", "label": "API key",
+             "placeholder": "Leave blank to keep the saved key" if has_key else "Paste your key",
+             "help": "Stored in your keyring, never in a plain text file."},
+            {"id": "model", "type": "text", "label": "Default model",
+             "value": pcfg.get("model") or meta.get("default_model", "default")},
+        ]
+    if meta["kind"] != "local" and cfg.get("mode", "local") == "local":
+        fields.append({"id": "hybrid", "type": "toggle", "value": True,
+                       "label": "Allow cloud AI and subscriptions",
+                       "help": "Your AI policy is local-only right now. This switches it to hybrid (asks for your password)."})
+    if fields:
+        v = _form({"title": f"Connect {meta['label']}", "icon": "󰐕", "ok": "Connect", "fields": fields})
+        if v is None:
+            return True  # no shell: carry on with terminal prompts
+        if not v:
+            return False
+        if v.get("url"):
+            args.url = v["url"].strip()
+        if v.get("model"):
+            args.model = v["model"].strip()
+        if meta["kind"] == "local":
+            args.url = args.url or meta["default_url"]
+            args.model = args.model or "default"
+        if "key" in v:
+            os.environ["OBUNTU_AI_CONNECT_KEY"] = (v.get("key") or "").strip()
+            args.api_key_env = "OBUNTU_AI_CONNECT_KEY"
+        args.install = v.get("install", True)
+        args.hybrid = v.get("hybrid")
+    args.non_interactive = True
+    args.gui = True
+    return True
+
+
 def cmd_connect(args, cfg: dict):
+    if _gui() and not getattr(args, "gui", False):
+        if not _connect_gui(args, cfg):
+            print("Cancelled.")
+            return
     pid = args.provider
     if not pid:
         print("=== Connect an AI Provider or Subscription ===")
@@ -331,7 +457,10 @@ def cmd_connect(args, cfg: dict):
         fb = meta.get("fallback_cli", "")
         if not shutil.which(cli) and not (fb and shutil.which(fb)):
             print(f"CLI '{cli}' is not installed yet.")
-            ans = "y" if args.yes else input(f"Install via `obuntu-install-item {meta['install_item']}` now? [Y/n]: ").strip().lower()
+            if getattr(args, "gui", False):
+                ans = "y" if getattr(args, "install", True) else "n"
+            else:
+                ans = "y" if args.yes else input(f"Install via `obuntu-install-item {meta['install_item']}` now? [Y/n]: ").strip().lower()
             if ans in ("", "y", "yes"):
                 subprocess.run(["obuntu-install-item", meta["install_item"], "--inline"], check=False)
         exe_installed = bool(shutil.which(cli) or (fb and shutil.which(fb)))
@@ -343,7 +472,12 @@ def cmd_connect(args, cfg: dict):
             login_cmd[0] = fb
         if shutil.which(login_cmd[0]) and login_cmd != ["pi", "--help"]:
             print(f"Running subscription sign-in: {' '.join(login_cmd)}")
-            subprocess.run(login_cmd, check=False)
+            if getattr(args, "gui", False) and not sys.stdin.isatty() and shutil.which("footclient"):
+                # CLI sign-ins are interactive (codes, prompts): give them their own window.
+                subprocess.run(["footclient", "--app-id=obuntu-float", f"--title=Sign in: {meta['label']}",
+                                "--", *login_cmd], check=False)
+            else:
+                subprocess.run(login_cmd, check=False)
         mdl = args.model or pcfg.get("model") or meta.get("default_model", "auto")
         pcfg["model"] = mdl
         pcfg["enabled"] = True
@@ -351,7 +485,7 @@ def cmd_connect(args, cfg: dict):
         print(f"Connected subscription provider '{pid}' (model={mdl}).")
     else:
         url = args.url or pcfg.get("base_url") or meta.get("default_url", "")
-        if pid == "custom" and not url:
+        if pid == "custom" and not url and not args.non_interactive:
             url = input("Base URL (e.g. https://gateway.example.com/v1): ").strip()
         if url:
             pcfg["base_url"] = url
@@ -383,7 +517,11 @@ def cmd_connect(args, cfg: dict):
     # Offer to enable hybrid policy if currently locked to local-only
     if cfg.get("mode", "local") == "local" and not ap.is_local_url(pcfg.get("base_url", "")):
         print("\nNote: /etc/obuntu/ai-policy.toml is currently in 'local' mode (cloud & subscriptions blocked).")
-        if args.yes or (not args.non_interactive and input("Switch policy to 'hybrid' now (requires sudo)? [Y/n]: ").strip().lower() in ("", "y", "yes")):
+        if getattr(args, "gui", False):
+            want = bool(getattr(args, "hybrid", False))
+        else:
+            want = args.yes or (not args.non_interactive and input("Switch policy to 'hybrid' now (requires sudo)? [Y/n]: ").strip().lower() in ("", "y", "yes"))
+        if want:
             cmd_policy("hybrid")
         else:
             print("Enable later anytime with: sudo obuntu-ai policy hybrid")
@@ -407,6 +545,43 @@ def cmd_disconnect(provider_id: str):
 def cmd_route(role: str | None, target: str | None, cfg: dict):
     ucfg = ap.load_user_providers()
     routes = ucfg.setdefault("routes", {})
+    if not role and _gui():
+        items = ap.inspect_all_providers(cfg)
+        lines = []
+        for r in ap.TASK_ROLES:
+            chain = ap.build_candidate_chain(cfg, role=r, require_vision=(r in ("vision", "grounder")), providers_status=items)
+            active = f"{chain[0][0]}:{chain[0][1] or 'auto'}" if chain else "offline"
+            lines.append(f"{r:9s} {routes.get(r, 'auto'):24s} → {active}")
+        ready = [p["id"] for p in items if p["ready"]]
+        v = _form({
+            "title": "Which model does which job", "icon": "󰑓",
+            "text": "Each job uses the best available model automatically. Pick a job to pin it to a specific provider and model.",
+            "ok": "Save",
+            "fields": [
+                {"id": "now", "type": "info", "mono": True, "label": "Current set-up (job, setting → in use now)", "value": "\n".join(lines)},
+                {"id": "role", "type": "choice", "label": "Job", "options": list(ap.TASK_ROLES), "value": "default"},
+                {"id": "target", "type": "text", "label": "Provider and model",
+                 "placeholder": "e.g. ollama:qwen3:8b, or auto",
+                 "help": "Type auto to go back to automatic. Ready now: " + (", ".join(ready) or "none")},
+            ],
+        })
+        if v is not None:
+            if not (v and v.get("role") and (v.get("target") or "").strip()):
+                print("No changes made.")
+                return
+            import contextlib
+            import io
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf):
+                    cmd_route(v["role"], v["target"].strip(), cfg)
+                msg = buf.getvalue().strip()
+            except SystemExit:
+                msg = f"Couldn't use '{v['target'].strip()}'. Use provider:model, e.g. ollama:qwen3:8b, or auto."
+            print(msg)
+            if shutil.which("notify-send"):
+                subprocess.run(["notify-send", "-a", "Obuntu AI", "Model for each job", msg], check=False)
+            return
     if not role:
         items = ap.inspect_all_providers(cfg)
         print("=== Obuntu AI Task Routes ('Best Model for the Job') ===")
@@ -481,7 +656,10 @@ def cmd_policy(mode: str | None):
     if os.geteuid() == 0:
         POLICY_PATH.write_text(updated)
     else:
-        r = subprocess.run(["sudo", "tee", str(POLICY_PATH)], input=updated, text=True, stdout=subprocess.DEVNULL)
+        elevate = ["sudo"]
+        if not sys.stdin.isatty() and os.environ.get("WAYLAND_DISPLAY") and shutil.which("pkexec"):
+            elevate = ["pkexec"]  # graphical password prompt (no terminal to type into)
+        r = subprocess.run([*elevate, "tee", str(POLICY_PATH)], input=updated, text=True, stdout=subprocess.DEVNULL)
         if r.returncode != 0:
             print("Failed to update /etc/obuntu/ai-policy.toml (sudo required).", file=sys.stderr)
             sys.exit(r.returncode)
@@ -985,14 +1163,7 @@ def cmd_selection(cfg: dict):
         subprocess.run(["wl-copy"], input=ans, text=True, check=False)
     subprocess.run(["notify-send", "-a", "Obuntu AI", f"Selection AI ({backend})", ans[:220]], check=False)
     if os.environ.get("WAYLAND_DISPLAY"):
-        fd, tmp_s = tempfile.mkstemp(prefix="obuntu-ai-sel-", suffix=".txt")
-        os.close(fd)
-        tmp = pathlib.Path(tmp_s)
-        tmp.write_text(f"=== {choice} ({backend}) ===\n(Copied to clipboard)\n\n{ans}\n")
-        subprocess.Popen([
-            "footclient", "--app-id=obuntu-float", f"--title=Obuntu AI — {choice}",
-            "--", "bash", "-lc", 'cat "$1"; rm -f "$1"; echo; read -rp "Press Enter..."', "_", str(tmp),
-        ])
+        _show_text(f"AI: {choice}", f"{ans}\n\n(Copied to the clipboard. Answered by {backend}.)\n")
 
 
 def cmd_vision(cfg: dict):
@@ -1039,14 +1210,7 @@ def cmd_vision(cfg: dict):
     img_path.unlink(missing_ok=True)
     if shutil.which("wl-copy"):
         subprocess.run(["wl-copy"], input=ans, text=True, check=False)
-    fd_txt, txt_s = tempfile.mkstemp(prefix="obuntu-ai-vis-", suffix=".txt")
-    os.close(fd_txt)
-    tmp = pathlib.Path(txt_s)
-    tmp.write_text(f"=== Screen AI ({backend}) ===\n(Copied to clipboard)\n\n{ans}\n")
-    subprocess.Popen([
-        "footclient", "--app-id=obuntu-float", "--title=Obuntu Screen AI",
-        "--", "bash", "-lc", 'cat "$1"; rm -f "$1"; echo; read -rp "Press Enter..."', "_", str(tmp),
-    ])
+    _show_text("Screen AI", f"{ans}\n\n(Copied to the clipboard. Answered by {backend}.)\n")
 
 
 def cmd_scratchpad(cfg: dict):
@@ -1088,14 +1252,7 @@ def cmd_triage(cfg: dict):
     )
     out = f"=== Obuntu AI System Triage ({backend}) ===\n\n{ans}\n"
     if os.environ.get("WAYLAND_DISPLAY") and sys.stdout.isatty() is False:
-        fd_tr, tr_s = tempfile.mkstemp(prefix="obuntu-triage-", suffix=".txt")
-        os.close(fd_tr)
-        tmp = pathlib.Path(tr_s)
-        tmp.write_text(out)
-        subprocess.Popen([
-            "footclient", "--app-id=obuntu-float", "--title=Obuntu AI Triage",
-            "--", "bash", "-lc", 'cat "$1"; rm -f "$1"; echo; read -rp "Press Enter..."', "_", str(tmp),
-        ])
+        _show_text("AI system check-up", out)
     else:
         print(out)
 

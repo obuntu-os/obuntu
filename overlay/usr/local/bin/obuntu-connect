@@ -202,7 +202,46 @@ def pick(prompt: str, options: list[str]) -> str | None:
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
 
+def form_add() -> bool:
+    """Ask for the server in a native Obuntu form. False when the shell isn't running."""
+    if sys.stdin.isatty() or not os.environ.get("WAYLAND_DISPLAY") or not shutil.which("obuntu-form"):
+        return False
+    spec = {
+        "title": "Add a network server", "icon": "󰒍", "ok": "Add & open",
+        "text": "Pin a file share to the Files sidebar and open it.",
+        "fields": [
+            {"id": "kind", "type": "choice", "label": "Type", "value": "smb", "options": [
+                {"value": "smb", "label": "Windows / Samba (SMB)", "hint": "NAS, TrueNAS, Windows shares"},
+                {"value": "sftp", "label": "SSH / SFTP", "hint": "Linux or macOS machines, Tailscale servers"},
+                {"value": "davs", "label": "WebDAV", "hint": "Nextcloud and similar"}]},
+            {"id": "addr", "type": "text", "label": "Server and folder",
+             "placeholder": "192.168.1.10/media  or  user@my-server/home",
+             "help": "You can also paste a full address such as smb://host/share"},
+            {"id": "label", "type": "text", "label": "Sidebar name (optional)"},
+        ],
+    }
+    r = subprocess.run(["obuntu-form", json.dumps(spec)], capture_output=True, text=True)
+    if r.returncode == 2:
+        return False
+    if r.returncode != 0:
+        return True
+    try:
+        v = json.loads(r.stdout).get("values", {})
+    except ValueError:
+        return True
+    addr = str(v.get("addr", "")).strip()
+    if not addr:
+        return True
+    uri = addr if "://" in addr else f"{v.get('kind') or 'smb'}://{addr.lstrip('/')}"
+    lbl = save_bookmark(uri, str(v.get("label", "")).strip())
+    notify("Pinned to Files", f"{lbl} added to the sidebar")
+    open_uri_in_thunar(uri)
+    return True
+
+
 def interactive_add():
+    if form_add():
+        return
     term = ["footclient", "--app-id=obuntu-float"] if shutil.which("footclient") else (["foot"] if shutil.which("foot") else [])
     wizard = r'''
 echo "=== Connect & Pin SMB / SFTP / WebDAV Server in Thunar ==="

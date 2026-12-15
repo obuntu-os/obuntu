@@ -125,10 +125,59 @@ show_status() {
   upower -i "$(upower -e 2>/dev/null | grep BAT | head -n1)" 2>/dev/null | grep -E 'state|percentage|time to|capacity|energy-full' || echo "AC Desktop (no battery)"
 }
 
+# Native settings form: pick mode, memory compression and battery cap in one go.
+# Returns 2 when no Obuntu shell is running (caller falls back to fuzzel).
+show_form() {
+  local m z cap="" spec out rc=0 cmds=() a
+  m="$(current_mode)"
+  z="$(current_zram)"
+  for f in /sys/class/power_supply/BAT*/charge_control_end_threshold; do
+    [[ -r "$f" ]] && { cap="$(cat "$f")"; break; }
+  done
+  spec="$(python3 -c '
+import json, sys
+m, z, cap = sys.argv[1:4]
+fields = [
+  {"id": "mode", "type": "choice", "label": "Performance mode", "value": m, "options": [
+    {"value": "hyper", "label": "Hyper", "hint": "Maximum speed, uses more power"},
+    {"value": "balanced", "label": "Balanced", "hint": "Snappy, and lets the graphics card sleep (default)"},
+    {"value": "quiet", "label": "Quiet", "hint": "Saves battery, fewer animations"}]},
+  {"id": "zram", "type": "choice", "label": "Memory compression", "value": z, "options": [
+    {"value": "lz4", "label": "Fast", "hint": "LZ4: quickest, lowest delay"},
+    {"value": "zstd", "label": "Most memory", "hint": "ZSTD: squeezes the most in, good for 8 to 16 GB"},
+    {"value": "off", "label": "Off", "hint": "Plain memory only"}]},
+]
+if cap:
+  fields.append({"id": "cap", "type": "choice", "label": "Stop charging the battery at", "value": cap if cap in ("80","90","100") else "",
+    "options": [{"value": "80", "label": "80%", "hint": "Longest battery life"},
+                {"value": "90", "label": "90%", "hint": "Balanced (default)"},
+                {"value": "100", "label": "100%", "hint": "Full charge for travel"}]})
+fields.append({"id": "awake", "type": "toggle", "label": "Set up apps that keep the computer awake", "value": False})
+print(json.dumps({"title": "Performance & battery", "icon": "⚡", "ok": "Apply", "fields": fields}))' "$m" "$z" "$cap")"
+  out="$(obuntu-form "$spec")" || rc=$?
+  [[ $rc -eq 2 ]] && return 2
+  [[ $rc -eq 0 ]] || return 0
+  a="$(python3 -c 'import json,sys; v=json.loads(sys.argv[1]).get("values",{}); print(v.get("mode",""), v.get("zram",""), v.get("cap","") or "-", "1" if v.get("awake") else "0")' "$out")"
+  read -r nm nz nc aw <<<"$a"
+  [[ -n "$nm" && "$nm" != "$m" ]] && cmds+=("obuntu-power mode $nm")
+  [[ -n "$nz" && "$nz" != "$z" ]] && cmds+=("obuntu-power zram $nz")
+  [[ "$nc" != "-" && "$nc" != "$cap" ]] && cmds+=("obuntu-power threshold $nc")
+  if ((${#cmds[@]})); then
+    local joined
+    joined="$(printf '%s && ' "${cmds[@]}")"
+    obuntu-task "Applying performance settings" "${joined% && }"
+  fi
+  [[ "$aw" == "1" ]] && obuntu-awake menu
+  return 0
+}
+
 show_menu() {
   local m z
   m="$(current_mode)"
   z="$(current_zram)"
+  if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
+    show_form && return 0
+  fi
   local items=(
     "⚡  Hyper Performance (Max CPU, swappiness=1, LZ4 ZRAM, VFR off)"
     "◈  Balanced (Default — snappy + RTX D3cold sleep)"
@@ -146,17 +195,17 @@ show_menu() {
     local sel
     sel="$(printf '%s\n' "${items[@]}" | fuzzel --dmenu --prompt="Performance [${m}/${z}] ❯ " --width=62 --lines=11 || true)"
     case "$sel" in
-      *"Hyper Performance"*) obuntu_term_run "Hyper Performance" bash -lc "obuntu-power mode hyper; sleep 1" ;;
-      *"Balanced"*)          obuntu_term_run "Balanced Mode" bash -lc "obuntu-power mode balanced; sleep 1" ;;
-      *"Quiet"*)             obuntu_term_run "Quiet Mode" bash -lc "obuntu-power mode quiet; sleep 1" ;;
-      *"ZRAM: LZ4"*)         obuntu_term_run "ZRAM LZ4" bash -lc "obuntu-power zram lz4; sleep 1" ;;
-      *"ZRAM: ZSTD"*)        obuntu_term_run "ZRAM ZSTD" bash -lc "obuntu-power zram zstd; sleep 1" ;;
-      *"ZRAM: Off"*)         obuntu_term_run "ZRAM Off" bash -lc "obuntu-power zram off; sleep 1" ;;
-      *"Cap: 80%"*)          obuntu_term_run "Battery Cap" bash -lc "obuntu-power threshold 80; sleep 1" ;;
-      *"Cap: 90%"*)          obuntu_term_run "Battery Cap" bash -lc "obuntu-power threshold 90; sleep 1" ;;
-      *"Cap: 100%"*)         obuntu_term_run "Battery Cap" bash -lc "obuntu-power threshold 100; sleep 1" ;;
+      *"Hyper Performance"*) obuntu-task "Hyper performance mode" "obuntu-power mode hyper" ;;
+      *"Balanced"*)          obuntu-task "Balanced mode" "obuntu-power mode balanced" ;;
+      *"Quiet"*)             obuntu-task "Quiet mode" "obuntu-power mode quiet" ;;
+      *"ZRAM: LZ4"*)         obuntu-task "Memory compression: fast" "obuntu-power zram lz4" ;;
+      *"ZRAM: ZSTD"*)        obuntu-task "Memory compression: most memory" "obuntu-power zram zstd" ;;
+      *"ZRAM: Off"*)         obuntu-task "Memory compression: off" "obuntu-power zram off" ;;
+      *"Cap: 80%"*)          obuntu-task "Battery charge limit" "obuntu-power threshold 80" ;;
+      *"Cap: 90%"*)          obuntu-task "Battery charge limit" "obuntu-power threshold 90" ;;
+      *"Cap: 100%"*)         obuntu-task "Battery charge limit" "obuntu-power threshold 100" ;;
       *"Keep-Awake"*)        obuntu-awake menu ;;
-      *"Show Detailed"*)     obuntu_term_run "Performance Status" bash -lc "obuntu-power status; echo; read -rp 'Press Enter...'" ;;
+      *"Show Detailed"*)     obuntu-task --show "Performance status" "obuntu-power status" ;;
     esac
   else
     show_status

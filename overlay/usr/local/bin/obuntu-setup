@@ -6,6 +6,22 @@ source /usr/local/lib/obuntu/common.sh
 
 mod="${1:-menu}"
 
+# ---- GUI helpers (native Obuntu forms instead of terminals) ----
+# gui: launched from the menu/panel (no terminal attached) on a Wayland session.
+gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
+# gui_form '<spec>': exits the script on Cancel, returns 0 on OK (answers in
+# FORM_OUT, read them with fv <id>) and 2 when no Obuntu shell is running.
+FORM_OUT=""
+gui_form() {
+  local rc=0
+  FORM_OUT="$(obuntu-form "$1")" || rc=$?
+  [[ $rc -eq 1 ]] && exit 0
+  return $rc
+}
+fv() { python3 -c 'import json,sys; v=json.loads(sys.argv[1]).get("values",{}).get(sys.argv[2],""); print(("true" if v else "false") if isinstance(v,bool) else v)' "$FORM_OUT" "$1"; }
+# spec: build a form spec from a small Python dict expression (argv as a[0], a[1], ...)
+spec() { local expr="$1"; shift; python3 -c 'import json,sys; a=sys.argv[2:]; print(json.dumps(eval(sys.argv[1])))' "$expr" "$@"; }
+
 case "$mod" in
   menu)
     exec obuntu-menu setup
@@ -15,9 +31,43 @@ case "$mod" in
     exec "$0" network-advanced
     ;;
   network-advanced)
+    gui && obuntu_panel network && exit 0
     obuntu_term_run "Network & Wi-Fi Setup" bash -lc "nmcli radio wifi on 2>/dev/null; nmcli device wifi rescan 2>/dev/null && sleep 2; nmtui || nmcli device wifi list; read -rp 'Press Enter...'"
     ;;
   dns-select)
+    if gui; then
+      con="$(nmcli -t -f NAME connection show --active 2>/dev/null | grep -v '^lo$' | head -n1 || true)"
+      if [[ -z "$con" ]]; then
+        obuntu_info "DNS servers" "You're not connected to a network yet. Connect first, then try again." && exit 0
+        [[ $? -eq 2 ]] || exit 0
+      else
+        dns_now="$(nmcli -g ipv4.dns connection show "$con" 2>/dev/null | tr ',' ' ' || true)"
+        auto_now="$(nmcli -g ipv4.ignore-auto-dns connection show "$con" 2>/dev/null || true)"
+        cur=dhcp
+        if [[ "$auto_now" == yes ]]; then
+          case "$dns_now" in
+            1.1.1.1*) cur=cloudflare ;; 9.9.9.9*) cur=quad9 ;; 8.8.8.8*) cur=google ;;
+          esac
+        fi
+        sp="$(spec '{"title":"DNS servers","icon":"󰇖","ok":"Apply",
+          "text":"Choose who looks up website names for the connection \u201c"+a[0]+"\u201d.",
+          "fields":[{"id":"dns","type":"choice","label":"Provider","value":a[1],"options":[
+            {"value":"dhcp","label":"Automatic","hint":"Whatever your router or network provides"},
+            {"value":"cloudflare","label":"Cloudflare","hint":"1.1.1.1, fast and privacy-focused"},
+            {"value":"quad9","label":"Quad9","hint":"9.9.9.9, blocks known malicious sites"},
+            {"value":"google","label":"Google","hint":"8.8.8.8"}]}]}' "$con" "$cur")"
+        if gui_form "$sp"; then
+          case "$(fv dns)" in
+            cloudflare) d="1.1.1.1 1.0.0.1"; ign=yes ;;
+            quad9)      d="9.9.9.9 149.112.112.112"; ign=yes ;;
+            google)     d="8.8.8.8 8.8.4.4"; ign=yes ;;
+            *)          d=""; ign=no ;;
+          esac
+          printf -v q_con '%q' "$con"
+          exec obuntu-task "Changing DNS servers" "pkexec nmcli connection modify $q_con ipv4.dns '$d' ipv4.ignore-auto-dns $ign && nmcli connection up $q_con && echo 'DNS updated.'"
+        fi
+      fi
+    fi
     obuntu_term_run "DNS Configuration" bash -lc '
       echo "=== DNS Configuration (systemd-resolved) ==="
       resolvectl status | head -n 30
@@ -37,6 +87,27 @@ case "$mod" in
     '
     ;;
   hostname)
+    if gui; then
+      cur="$(hostnamectl --static 2>/dev/null || hostname)"
+      sp="$(spec '{"title":"Computer name","icon":"󰍹","ok":"Rename",
+        "text":"This is how your computer appears to other devices on the network.",
+        "fields":[{"id":"hn","type":"text","label":"Name","value":a[0],"placeholder":"my-laptop",
+          "help":"Letters, numbers and hyphens only."}]}' "$cur")"
+      if gui_form "$sp"; then
+        hn="$(fv hn)"
+        if [[ -z "$hn" || "$hn" == "$cur" ]]; then exit 0; fi
+        if [[ ! "$hn" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]; then
+          obuntu_info "Computer name" "\"$hn\" isn't a valid name. Use letters, numbers and hyphens (not at the start or end)." || true
+          exit 0
+        fi
+        if sudo hostnamectl set-hostname "$hn"; then
+          obuntu_notify "Computer renamed" "This computer is now called $hn."
+        else
+          obuntu_notify "Couldn't rename the computer" "The name was not changed." critical
+        fi
+        exit 0
+      fi
+    fi
     obuntu_term_run "Hostname Setup" bash -lc '
       echo "Current hostname: $(hostnamectl --static)"
       read -rp "New hostname (blank to cancel): " hn
@@ -45,9 +116,50 @@ case "$mod" in
     '
     ;;
   wifi-qr)
+    if gui; then
+      info="$(nmcli device wifi show-password 2>/dev/null || true)"
+      ssid="$(sed -n 's/^SSID: //p' <<<"$info" | head -n1)"
+      sec="$(sed -n 's/^Security: //p' <<<"$info" | head -n1)"
+      pw="$(sed -n 's/^Password: //p' <<<"$info" | head -n1)"
+      if [[ -z "$ssid" ]]; then
+        obuntu_info "Share Wi-Fi" "Connect to a Wi-Fi network first." && exit 0
+        [[ $? -eq 2 ]] || exit 0
+      else
+        esc() { sed -e 's/[\\;,:"]/\\&/g' <<<"$1"; }
+        case "$sec" in *WEP*) t=WEP ;; ""|*[Nn]one*|--) t=nopass ;; *) t=WPA ;; esac
+        payload="WIFI:T:${t};S:$(esc "$ssid");P:$(esc "$pw");;"
+        qr="$(qrencode -t UTF8 -m 1 "$payload" 2>/dev/null || true)"
+        png="${XDG_RUNTIME_DIR:-/tmp}/obuntu-wifi-qr.png"
+        sp="$(spec '{"title":"Share Wi-Fi","icon":"󰖩","ok":"Open as picture" if a[3] else "Close","cancel":"Close" if a[3] else "",
+          "text":"Scan this with a phone camera to join the network.",
+          "fields":[{"id":"net","type":"info","value":"Network:  "+a[0]+"\nPassword: "+(a[1] or "(none)")},
+                    {"id":"qr","type":"info","mono":True,"value":a[2] or "Install qrencode to show a QR code."}]}' "$ssid" "$pw" "$qr" "$([[ -n "$qr" ]] && echo 1)")"
+        if gui_form "$sp"; then
+          if [[ -n "$qr" ]] && qrencode -s 10 -m 2 -o "$png" "$payload" 2>/dev/null; then
+            xdg-open "$png" >/dev/null 2>&1 &
+          fi
+          exit 0
+        fi
+      fi
+    fi
     obuntu_term_run "Wi-Fi QR Code" bash -lc "nmcli device wifi show-password 2>/dev/null || echo 'Connect to a Wi-Fi network first.'; read -rp 'Press Enter...'"
     ;;
   git)
+    if gui; then
+      sp="$(spec '{"title":"Git identity","icon":"󰊢","ok":"Save",
+        "text":"Used to label the commits you make.",
+        "fields":[{"id":"name","type":"text","label":"Your name","value":a[0],"placeholder":"Jane Smith"},
+                  {"id":"email","type":"text","label":"Email","value":a[1],"placeholder":"jane@example.com"}]}' \
+        "$(git config --global user.name 2>/dev/null || true)" "$(git config --global user.email 2>/dev/null || true)")"
+      if gui_form "$sp"; then
+        gn="$(fv name)"; ge="$(fv email)"
+        [[ -n "$gn" ]] && git config --global user.name "$gn"
+        [[ -n "$ge" ]] && git config --global user.email "$ge"
+        git config --global init.defaultBranch master
+        obuntu_notify "Git identity saved" "${gn:-(name unchanged)} <${ge:-email unchanged}>"
+        exit 0
+      fi
+    fi
     obuntu_term_run "Git & GitHub Setup" bash -lc '
       echo "=== Git Identity Setup ==="
       echo "Current name:  $(git config --global user.name 2>/dev/null || echo unset)"
@@ -62,9 +174,55 @@ case "$mod" in
     '
     ;;
   plugins)
-    obuntu_term_run "Quickshell Plugins" bash -lc "echo '=== Obuntu Quickshell Modules ==='; ls -la /usr/share/obuntu/quickshell/; echo; echo 'User overrides: ~/.config/quickshell/obuntu/'; read -rp 'Press Enter...'"
+    exec obuntu-task --show "Desktop shell modules" "echo 'Installed modules (/usr/share/obuntu/quickshell):'; ls -1 /usr/share/obuntu/quickshell/; echo; echo 'Your own overrides go in ~/.config/quickshell/obuntu/'"
     ;;
   input)
+    if gui; then
+      hopt() { hyprctl getoption "$1" -j 2>/dev/null | python3 -c 'import json,sys
+try:
+  d=json.load(sys.stdin); v=d.get("int", d.get("float", ""))
+  print("%g" % v if isinstance(v,float) else v)
+except Exception: print("")' ; }
+      ns="$(hopt input:touchpad:natural_scroll)"; tap="$(hopt input:touchpad:tap-to-click)"
+      sens="$(hopt input:sensitivity)"; rd="$(hopt input:repeat_delay)"; rr="$(hopt input:repeat_rate)"
+      sp="$(spec '{"title":"Mouse, touchpad & keyboard","icon":"󰟸","ok":"Apply",
+        "fields":[{"id":"ns","type":"toggle","label":"Natural scrolling","value":a[0]!="0","help":"Content follows your fingers, like a phone."},
+                  {"id":"tap","type":"toggle","label":"Tap to click","value":a[1]!="0"},
+                  {"id":"sens","type":"choice","label":"Pointer speed","value":a[2],"options":[
+                     {"value":"-0.5","label":"Slow"},{"value":"-0.25","label":"Slower"},{"value":"0","label":"Normal"},
+                     {"value":"0.25","label":"Faster"},{"value":"0.5","label":"Fast"}]},
+                  {"id":"rd","type":"number","label":"Key repeat delay (ms)","value":a[3] or "250","help":"How long to hold a key before it repeats."},
+                  {"id":"rr","type":"number","label":"Key repeat rate (per second)","value":a[4] or "40"},
+                  {"id":"x","type":"info","value":"Saved to ~/.config/hypr/user.conf. For other settings use Setup \u2192 Edit Hyprland config."}]}' \
+        "${ns:-1}" "${tap:-1}" "$(case "${sens:-0}" in -0.5|-0.25|0|0.25|0.5) echo "${sens:-0}" ;; *) echo 0 ;; esac)" "$rd" "$rr")"
+      if gui_form "$sp"; then
+        b() { [[ "$(fv "$1")" == true ]] && echo true || echo false; }
+        num() { local v; v="$(fv "$1")"; [[ "$v" =~ ^[0-9]+$ ]] && echo "$v" || echo "$2"; }
+        n_ns="$(b ns)"; n_tap="$(b tap)"; n_sens="$(fv sens)"; n_rd="$(num rd 250)"; n_rr="$(num rr 40)"
+        [[ "$n_sens" =~ ^-?[0-9.]+$ ]] || n_sens=0
+        uc="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/user.conf"
+        mkdir -p "$(dirname "$uc")"; touch "$uc"
+        tmp="$(mktemp)"
+        awk '/^# >>> obuntu-setup input >>>/{skip=1} !skip{print} /^# <<< obuntu-setup input <<</{skip=0}' "$uc" > "$tmp"
+        cat >> "$tmp" <<EOF
+# >>> obuntu-setup input >>> (managed by Setup > Input; edit there or delete this block)
+input {
+    sensitivity = ${n_sens}
+    repeat_delay = ${n_rd}
+    repeat_rate = ${n_rr}
+    touchpad {
+        natural_scroll = ${n_ns}
+        tap-to-click = ${n_tap}
+    }
+}
+# <<< obuntu-setup input <<<
+EOF
+        cat "$tmp" > "$uc"; rm -f "$tmp"
+        hyprctl reload >/dev/null 2>&1 || true
+        obuntu_notify "Input settings applied"
+        exit 0
+      fi
+    fi
     obuntu_term_run "Input & Touchpad" bash -lc "echo 'Edit input settings in ~/.config/hypr/user.conf (touchpad natural_scroll, tap-to-click, sensitivity, repeat_rate).'; ${EDITOR:-nvim} ~/.config/hypr/user.conf"
     ;;
   edit-hypr)
@@ -74,27 +232,103 @@ case "$mod" in
     obuntu_term_run "Edit Foot Config" bash -lc "${EDITOR:-nvim} ~/.config/foot/foot.ini"
     ;;
   ai-policy)
+    if gui; then
+      sp="$(spec '{"title":"AI data boundary policy","icon":"󰒃","ok":"Edit as administrator","cancel":"Close",
+        "text":"Controls what data Obuntu AI features may send off this computer.",
+        "fields":[{"id":"p","type":"info","mono":True,"value":a[0]}]}' \
+        "$(cat /etc/obuntu/ai-policy.toml 2>/dev/null || echo '(No policy file at /etc/obuntu/ai-policy.toml)')")"
+      if gui_form "$sp"; then
+        # Editing a config file is a genuine text-editor job (no GUI editor ships).
+        obuntu_term_run "AI Data Boundary Policy" bash -lc "sudo ${EDITOR:-nvim} /etc/obuntu/ai-policy.toml"
+        exit 0
+      fi
+    fi
     obuntu_term_run "AI Data Boundary Policy" bash -lc "cat /etc/obuntu/ai-policy.toml; echo; read -rp 'Edit with sudo? [y/N]: ' yn; [[ \"\$yn\" =~ ^[Yy]$ ]] && sudo ${EDITOR:-nvim} /etc/obuntu/ai-policy.toml"
     ;;
   audio)
     obuntu_panel audio && exit 0
-    obuntu_term_run "PipeWire Audio" bash -lc "wpctl status; echo; read -rp 'Press Enter...'"
+    exec obuntu-task --show "Sound devices" "wpctl status"
     ;;
   bluetooth)
     obuntu_panel bluetooth && exit 0
     obuntu_term_run "Bluetooth Setup" bash -lc "bluetoothctl devices; echo 'Type: scan on | pair <MAC> | trust <MAC> | connect <MAC> | quit'; bluetoothctl"
     ;;
   display)
-    obuntu_term_run "Display & Monitors" bash -lc "hyprctl monitors all 2>/dev/null || true; echo; read -rp 'Press Enter...'"
+    obuntu_panel display && exit 0
+    hyprctl monitors all 2>/dev/null || true
+    ;;
+  appearance)
+    obuntu_panel appearance && exit 0
+    exec obuntu-theme-set
     ;;
   gpu)
-    obuntu_term_run "GPU Diagnostics" bash -lc "obuntu-hardware gpu; read -rp 'Press Enter...'"
+    exec obuntu-task --show "Graphics card" "obuntu-hardware gpu"
     ;;
   mem)
     obuntu_panel perf && exit 0
+    if gui; then
+      sp="$(spec '{"title":"Memory","icon":"󰍛","ok":"Free cached memory","cancel":"Close",
+        "fields":[{"id":"s","type":"info","mono":True,"value":a[0]}]}' "$(obuntu-mem status 2>&1 || true)")"
+      gui_form "$sp" && exec obuntu-task "Freeing cached memory" "pkexec obuntu-mem trim"
+    fi
     obuntu_term_run "Memory & ZRAM Footprint" bash -lc "obuntu-mem status; echo; read -rp 'Trim page cache now? [y/N]: ' yn; [[ \"\$yn\" =~ ^[Yy]$ ]] && obuntu-mem trim; read -rp 'Press Enter...'"
     ;;
   keyboard)
+    if gui; then
+      cur_lay="$(awk -F= '/^XKBLAYOUT=/{gsub(/"/,"",$2); print $2}' /etc/default/keyboard 2>/dev/null || true)"
+      cur_var="$(awk -F= '/^XKBVARIANT=/{gsub(/"/,"",$2); print $2}' /etc/default/keyboard 2>/dev/null || true)"
+      cur_opt="$(awk -F= '/^XKBOPTIONS=/{gsub(/"/,"",$2); print $2}' /etc/default/keyboard 2>/dev/null || true)"
+      sp="$(python3 - "${cur_lay:-gb}" "$cur_var" "$cur_opt" <<'PY'
+import json, sys
+lay, var, opt = sys.argv[1:4]
+layouts, sec = [], None
+try:
+    for line in open("/usr/share/X11/xkb/rules/evdev.lst", encoding="utf-8"):
+        if line.startswith("!"):
+            sec = line[1:].strip(); continue
+        if sec == "layout" and line.strip():
+            k, _, d = line.strip().partition(" ")
+            layouts.append({"value": k, "label": d.strip(), "hint": k})
+except OSError:
+    layouts = [{"value": v, "label": v} for v in ("gb", "us", "de", "fr", "es", "it")]
+if lay not in [o["value"] for o in layouts]:
+    layouts.insert(0, {"value": lay, "label": lay, "hint": "current"})
+opts = [{"value": "", "label": "None"},
+        {"value": "ctrl:nocaps", "label": "Caps Lock is Ctrl"},
+        {"value": "caps:escape", "label": "Caps Lock is Escape"},
+        {"value": "ctrl:swapcaps", "label": "Swap Caps Lock and Ctrl"},
+        {"value": "compose:ralt", "label": "Right Alt is Compose"}]
+if opt not in [o["value"] for o in opts]:
+    opts.insert(1, {"value": opt, "label": opt, "hint": "current"})
+print(json.dumps({"title": "Keyboard layout", "icon": "󰌌", "ok": "Apply",
+    "text": "Applies to the login screen, the console and the desktop.",
+    "fields": [
+        {"id": "lay", "type": "choice", "label": "Layout", "value": lay, "options": layouts},
+        {"id": "var", "type": "text", "label": "Variant (optional)", "value": var,
+         "placeholder": "e.g. extd, dvorak, mac", "help": "Leave blank for the standard layout (keeps AltGr)."},
+        {"id": "opt", "type": "choice", "label": "Extra options", "value": opt, "options": opts}]}))
+PY
+)"
+      if gui_form "$sp"; then
+        lay="$(fv lay)"; var="$(fv var)"; opt="$(fv opt)"
+        lay="${lay:-${cur_lay:-gb}}"
+        sudo localectl set-x11-keymap "$lay" "" "$var" "$opt" 2>/dev/null || sudo localectl set-keymap "$lay" 2>/dev/null || true
+        mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+        cat > "${XDG_CONFIG_HOME:-$HOME/.config}/hypr/keyboard.conf" <<EOF
+# auto-synced from /etc/default/keyboard (edit via obuntu-setup keyboard or override in user.conf)
+input {
+    kb_layout = ${lay}
+    kb_variant = ${var}
+    kb_options = ${opt}
+}
+EOF
+        hyprctl keyword input:kb_layout "$lay" >/dev/null 2>&1 || true
+        hyprctl keyword input:kb_variant "$var" >/dev/null 2>&1 || true
+        hyprctl keyword input:kb_options "$opt" >/dev/null 2>&1 || true
+        obuntu_notify "Keyboard layout applied" "Layout: ${lay}${var:+ ($var)}"
+        exit 0
+      fi
+    fi
     obuntu_term_run "Keyboard Setup" bash -lc '
       localectl status 2>/dev/null || true
       echo
@@ -122,35 +356,90 @@ EOF
     '
     ;;
   locale)
-    obuntu_term_run "Region & Locale" bash -lc "localectl status; echo; timedatectl status; read -rp 'Press Enter...'"
+    exec obuntu-task --show "Region & time" "localectl status; echo; timedatectl status"
     ;;
   power)
     obuntu_panel power && exit 0
     exec obuntu-power menu
     ;;
   fingerprint)
+    if gui; then
+      if ! command -v fprintd-enroll >/dev/null; then
+        rc=0; obuntu_confirm "Fingerprint sign-in" "Fingerprint support isn't installed yet. Install it now? You'll be asked for your password." "Install" || rc=$?
+        if (( rc == 0 )); then
+          exec obuntu-task "Installing fingerprint support" "pkexec apt-get install -y fprintd libpam-fprintd && echo 'Installed. Open Setup > Fingerprint again to add your finger.'"
+        fi
+        (( rc == 1 )) && exit 0
+      else
+        rc=0; obuntu_confirm "Fingerprint sign-in" "Touch the sensor repeatedly when asked; progress shows in the top bar. You'll then be asked for your password to turn on fingerprint sign-in." "Start" || rc=$?
+        (( rc == 0 )) && exec obuntu-task "Adding your fingerprint" "fprintd-enroll && pkexec pam-auth-update --enable fprintd && echo 'Fingerprint sign-in is on.'"
+        (( rc == 1 )) && exit 0
+      fi
+    fi
     obuntu_term_run "Fingerprint Setup" bash -lc "echo '=== Fingerprint (fprintd + PAM) ==='; if ! command -v fprintd-enroll >/dev/null; then echo 'Install via: obuntu-pkg install fprintd && sudo apt install -y libpam-fprintd'; else fprintd-enroll && sudo pam-auth-update --enable fprintd; fi; read -rp 'Press Enter...'"
     ;;
   fido2)
+    if gui; then
+      devs="$(systemd-cryptenroll --fido2-device=list 2>/dev/null || true)"
+      sp="$(spec '{"title":"Security key (FIDO2 / YubiKey)","icon":"󰌋","ok":"Register my key","cancel":"Close",
+        "text":"Register a hardware security key so it can be used for signing in.",
+        "fields":[{"id":"d","type":"info","label":"Keys plugged in","mono":True,"value":a[0] or "No security key detected. Plug one in first."},
+                  {"id":"h","type":"info","value":"Registering saves the key to ~/.config/Yubico/u2f_keys (installs libpam-u2f if needed). Touch the key when it blinks.\n\nTo unlock an encrypted disk with the key (advanced): sudo systemd-cryptenroll --fido2-device=auto /dev/<disk>"}]}' "$devs")"
+      if gui_form "$sp"; then
+        exec obuntu-task "Registering security key" "{ command -v pamu2fcfg >/dev/null || pkexec apt-get install -y libpam-u2f; } && mkdir -p ~/.config/Yubico && echo 'Touch your key now...' && pamu2fcfg > ~/.config/Yubico/u2f_keys.new && mv ~/.config/Yubico/u2f_keys.new ~/.config/Yubico/u2f_keys && echo 'Security key registered.'"
+      fi
+    fi
     obuntu_term_run "FIDO2 / YubiKey Setup" bash -lc "echo '=== FIDO2 / Hardware Security Key ==='; echo 'PAM U2F: obuntu-pkg install libpam-u2f && mkdir -p ~/.config/Yubico && pamu2fcfg > ~/.config/Yubico/u2f_keys'; echo 'LUKS2 FIDO2: sudo systemd-cryptenroll --fido2-device=auto /dev/<luks-dev>'; systemd-cryptenroll --fido2-device=list 2>/dev/null || true; read -rp 'Press Enter...'"
     ;;
   qualys)
-    obuntu_term_run "Qualys Cloud Agent Setup" bash -lc "obuntu-qualys-check --setup; read -rp 'Press Enter...'"
+    exec obuntu-task --show "Qualys Cloud Agent" "obuntu-qualys-check --setup"
     ;;
   dns)
-    obuntu_term_run "DNS & Timezone" bash -lc "resolvectl status 2>/dev/null | head -n 35; echo; timedatectl status; read -rp 'Press Enter...'"
+    exec obuntu-task --show "DNS & time zone" "resolvectl status 2>/dev/null | head -n 35; echo; timedatectl status"
     ;;
   printers)
-    obuntu_term_run "Printers" bash -lc "lpstat -p -d 2>/dev/null || echo 'CUPS not installed.'; read -rp 'Press Enter...'"
+    exec obuntu-task --show "Printers" "lpstat -p -d 2>/dev/null || echo 'Printing support (CUPS) is not installed.'"
     ;;
   firmware)
+    if gui; then
+      obuntu_notify "Checking for firmware updates" "This can take a moment."
+      frc=0
+      fout="$( { fwupdmgr refresh --force || true; fwupdmgr get-updates; } 2>&1 )" || frc=$?
+      fout="$(sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' <<<"$fout")"
+      if (( frc == 0 )); then
+        sp="$(spec '{"title":"Firmware updates","icon":"󰍛","ok":"Install updates","cancel":"Not now",
+          "text":"Updates are available for your hardware. Your computer may need to restart.",
+          "fields":[{"id":"o","type":"info","mono":True,"value":a[0]}]}' "$fout")"
+        gui_form "$sp" && exec obuntu-task "Installing firmware updates" "pkexec fwupdmgr update -y --no-reboot-check"
+      else
+        sp="$(spec '{"title":"Firmware updates","icon":"󰍛","ok":"Close","cancel":"",
+          "text":"No firmware updates are available right now.",
+          "fields":[{"id":"o","type":"info","mono":True,"value":a[0]}]}' "$fout")"
+        gui_form "$sp" && exit 0
+      fi
+    fi
     obuntu_term_run "Firmware Updates (fwupd)" bash -lc "fwupdmgr refresh --force || true; fwupdmgr get-updates || true; read -rp 'Apply firmware updates now? [y/N]: ' yn; [[ \"\$yn\" =~ ^[Yy]$ ]] && sudo fwupdmgr update; read -rp 'Press Enter...'"
     ;;
   profile)
+    if gui; then
+      sp="$(spec '{"title":"Obuntu profile","icon":"󰀄","ok":"Switch",
+        "text":"Current profile: "+a[0],
+        "fields":[{"id":"p","type":"choice","label":"Profile","value":a[0],"options":[
+          {"value":"standard","label":"Standard","hint":"Everyday desktop"},
+          {"value":"developer","label":"Developer","hint":"Extra tools for writing code"},
+          {"value":"enterprise","label":"Enterprise","hint":"Stricter, compliance-ready defaults"}]}]}' "$(obuntu profile 2>/dev/null || echo enterprise)")"
+      if gui_form "$sp"; then
+        p="$(fv p)"
+        if out="$(obuntu profile "$p" 2>&1)"; then obuntu_notify "Profile changed" "$out"
+        else obuntu_notify "Couldn't change profile" "$out" critical; fi
+        exit 0
+      fi
+    fi
     obuntu_term_run "Obuntu Profile" bash -lc "echo 'Current profile: '$(obuntu profile); read -rp 'Switch profile (standard / developer / enterprise): ' p; [[ -n \"\$p\" ]] && obuntu profile \"\$p\"; read -rp 'Press Enter...'"
     ;;
   docs-ceplus)
-    obuntu_term_run "CE+ & Qualys Compliance Guide" bash -lc "obuntu-diag --ai; read -rp 'Press Enter...'"
+    gui && obuntu_notify "Preparing the compliance report" "This can take a moment."
+    exec obuntu-task --show "Cyber Essentials Plus & Qualys report" "obuntu-diag --ai"
     ;;
   *)
     exec obuntu-menu setup

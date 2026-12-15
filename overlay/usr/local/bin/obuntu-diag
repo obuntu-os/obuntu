@@ -447,9 +447,18 @@ def main():
     p.add_argument("--interactive", action="store_true", help="Open full interactive AI diagnostics view")
     args = p.parse_args()
 
-    if args.interactive and os.environ.get("WAYLAND_DISPLAY") and shutil.which("foot"):
-        os.execvp("foot", ["foot", "--app-id=obuntu-float", "--title=Obuntu AI & CE+ Diagnostics", "--",
-                           "bash", "-lc", "obuntu-diag --ai; echo; read -rp 'Press Enter to close...'"])
+    if args.interactive and os.environ.get("WAYLAND_DISPLAY") and not sys.stdin.isatty():
+        if shutil.which("obuntu-task"):
+            # Run the check, then show the report in a window (no terminal).
+            if shutil.which("notify-send"):
+                subprocess.run(["notify-send", "-a", "Obuntu", "System check-up",
+                                "Checking your system. The report opens when it's ready."], check=False)
+            os.execvp("obuntu-task", ["obuntu-task", "--show", "System check-up", "obuntu-diag --ai"])
+        if shutil.which("foot"):
+            os.execvp("foot", ["foot", "--app-id=obuntu-float", "--title=Obuntu AI & CE+ Diagnostics", "--",
+                               "bash", "-lc", "obuntu-diag --ai; echo; read -rp 'Press Enter to close...'"])
+    if args.interactive:
+        args.ai = True
 
     report = collect()
     if args.refresh:

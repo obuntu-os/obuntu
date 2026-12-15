@@ -255,7 +255,7 @@ show_menu() {
       [[ -n "$r" ]] && remove_rule "$r"
       ;;
     *"Show Status"*)
-      obuntu_term_run "Obuntu Keep-Awake Status" bash -lc "obuntu-awake list; echo; read -rp 'Press Enter...'"
+      obuntu-task --show "Keep-awake status" "obuntu-awake list"
       ;;
   esac
 }

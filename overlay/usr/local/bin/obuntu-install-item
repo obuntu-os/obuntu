@@ -190,10 +190,11 @@ install_action() {
   esac
 }
 
-if [[ -n "${WAYLAND_DISPLAY:-}" ]] && [[ "${2:-}" != "--inline" ]] && [[ ! -t 0 ]] \
-   && obuntu_panel_run "Installing ${item}" "obuntu-install-item '${item}' --inline"; then
+if [[ -n "${WAYLAND_DISPLAY:-}" ]] && [[ "${2:-}" != "--inline" ]] && [[ ! -t 0 ]] && [[ -z "${OBUNTU_IN_PANEL:-}" ]] \
+   && obuntu_panel_run "Installing ${item}" "OBUNTU_IN_PANEL=1 obuntu-install-item '${item}' --inline"; then
   exit 0
-elif [[ -n "${WAYLAND_DISPLAY:-}" ]] && [[ "${2:-}" != "--inline" ]] && [[ ! -t 0 ]]; then
+elif [[ -n "${WAYLAND_DISPLAY:-}" ]] && [[ "${2:-}" != "--inline" ]] && [[ ! -t 0 ]] && [[ -z "${OBUNTU_IN_PANEL:-}" ]]; then
+  # Shell not running: fall back to a terminal so the install is still visible
   obuntu_term_run "Install ${item}" bash -lc "obuntu-install-item '${item}' --inline; echo; read -rp 'Press Enter...'"
 else
   install_action

@@ -348,7 +348,7 @@ if [[ "$OPT_ROLLBACK" -eq 1 ]]; then
 fi
 
 if [[ "$OPT_CEPLUS" -eq 1 ]]; then
-  echo "ubuntu-ceplus" > /etc/obuntu/profile
+  echo "enterprise" > /etc/obuntu/profile
   cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Download-Upgradeable-Packages "1";

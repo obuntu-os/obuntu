@@ -327,7 +327,7 @@ try_step "obuntu-privacy harden" /usr/local/bin/obuntu-privacy harden
 
 
 echo "[obuntu 6/7] Enforcing Cyber Essentials Plus v3.3.1 baseline & instant upstream security updates..."
-echo "ubuntu-ceplus" > /etc/obuntu/profile
+echo "enterprise" > /etc/obuntu/profile
 
 cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
 APT::Periodic::Update-Package-Lists "1";

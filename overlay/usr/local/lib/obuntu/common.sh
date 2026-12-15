@@ -71,7 +71,10 @@ obuntu_panel() {
 
 obuntu_profile() {
   if [[ -f "${OBUNTU_ETC}/profile" ]]; then
-    tr -d '[:space:]' < "${OBUNTU_ETC}/profile"
+    # Older installers wrote "ubuntu-ceplus" for the enterprise (CE+) profile
+    local p; p="$(tr -d '[:space:]' < "${OBUNTU_ETC}/profile")"
+    [[ "$p" == "ubuntu-ceplus" ]] && p=enterprise
+    echo "$p"
   else
     echo "enterprise"
   fi

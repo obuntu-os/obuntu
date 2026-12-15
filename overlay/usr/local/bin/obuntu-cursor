@@ -199,10 +199,10 @@ show_menu() {
       *"Auto Droplet"*)  "$0" set auto ;;
       *"Droplet Light"*) "$0" set drop-light ;;
       *"Obuntu Droplet"*) "$0" set drop ;;
-      *"Auto Bibata"*)   obuntu_term_run "Switching Cursor (On-Demand)" bash -lc "obuntu-cursor set bibata-auto; sleep 1" ;;
-      *"White Cursor"*)  obuntu_term_run "Switching Cursor (On-Demand)" bash -lc "obuntu-cursor set white; sleep 1" ;;
-      *"Black Cursor"*)  obuntu_term_run "Switching Cursor (On-Demand)" bash -lc "obuntu-cursor set black; sleep 1" ;;
-      *"Cobalt Cursor"*) obuntu_term_run "Switching Cursor (On-Demand)" bash -lc "obuntu-cursor set cobalt; sleep 1" ;;
+      *"Auto Bibata"*)   obuntu-task "Switching cursor" "obuntu-cursor set bibata-auto" ;;
+      *"White Cursor"*)  obuntu-task "Switching cursor" "obuntu-cursor set white" ;;
+      *"Black Cursor"*)  obuntu-task "Switching cursor" "obuntu-cursor set black" ;;
+      *"Cobalt Cursor"*) obuntu-task "Switching cursor" "obuntu-cursor set cobalt" ;;
       *"Size:"*)
         local sz
         sz="$(printf '20\n24\n28\n32\n' | fuzzel --dmenu --prompt="Cursor Size (px) ❯ " --width=28 --lines=4 || true)"

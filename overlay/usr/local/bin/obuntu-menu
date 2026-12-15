@@ -133,7 +133,9 @@ def main():
         return
 
     if arg == "about":
-        run_action("foot --app-id=obuntu-float --title='About Obuntu' -- bash -lc 'obuntu about; echo; fastfetch 2>/dev/null || true; read -rp \"Press Enter...\"'")
+        # Read-only window, no terminal (obuntu-task falls back to one if the shell is down)
+        subprocess.Popen(["obuntu-task", "--show", "About Obuntu",
+                          "obuntu about; echo; fastfetch --logo none --pipe 2>/dev/null || true"])
         return
 
     navigate(arg)

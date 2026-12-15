@@ -121,6 +121,51 @@ cmd_forward() {
 
 cmd_menu() {
   source /usr/local/lib/obuntu/common.sh
+  if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
+    local cur="auto" info spec res rc agent db
+    [[ -f "$AGENT_FILE" ]] && cur="$(cat "$AGENT_FILE")"
+    info="$(cmd_stacks 2>&1; echo; obuntu-scaffold stacks 2>/dev/null || true)"
+    info+=$'\n\n'"New project: Go… → Setup → New Project (Super+Alt+N)"$'\n'"Workspace in a terminal: tdl    Port forward: fip <host> <port>"
+    spec="$(python3 - "$cur" "$info" <<'PY'
+import json, shutil, sys
+cur, info = sys.argv[1:3]
+agents = [("auto", "Automatic", "First one installed")]
+for a, label in [("agy", "Antigravity"), ("claude", "Claude Code"), ("codex", "Codex"), ("gemini", "Gemini"),
+                 ("opencode", "OpenCode"), ("cursor-agent", "Cursor"), ("kiro-cli", "Kiro"), ("copilot", "Copilot"),
+                 ("aider", "Aider"), ("pi", "Pi"), ("ollama", "Ollama")]:
+    if shutil.which(a) or a == cur:
+        agents.append((a, label, "Installed" if shutil.which(a) else "Not installed"))
+if shutil.which("obuntu-ai"):
+    agents += [("local-claude", "Claude Code (local model)", "Runs offline via Ollama"),
+               ("local-codex", "Codex (local model)", "Runs offline via Ollama")]
+fields = [
+    {"id": "info", "type": "info", "mono": True, "value": info},
+    {"id": "agent", "type": "choice", "label": "Default AI coding agent", "value": cur,
+     "options": [{"value": v, "label": l, "hint": h} for v, l, h in agents]},
+]
+if shutil.which("podman"):
+    fields.append({"id": "db", "type": "choice", "label": "Local test databases", "value": "none", "options": [
+        {"value": "none", "label": "Leave as they are"},
+        {"value": "postgres", "label": "Start Postgres", "hint": "127.0.0.1:5432, user/pass dev"},
+        {"value": "redis", "label": "Start Redis", "hint": "127.0.0.1:6379"},
+        {"value": "stop", "label": "Stop them", "hint": "Frees the memory"}]})
+print(json.dumps({"title": "Development setup", "icon": "󰨞", "ok": "Save", "fields": fields}))
+PY
+)"
+    rc=0; res="$(obuntu-form "$spec")" || rc=$?
+    if [[ $rc -ne 2 ]]; then
+      [[ $rc -eq 0 ]] || return 0
+      IFS=$'\x1f' read -r agent db < <(printf '%s' "$res" | python3 -c 'import json,sys; v=json.load(sys.stdin)["values"]; print(v.get("agent",""), v.get("db","none"), sep="\x1f")')
+      if [[ -n "$agent" && "$agent" != "$cur" ]]; then
+        cmd_agent "$agent" >/dev/null && obuntu_notify "Default AI agent" "Now using: $agent"
+      fi
+      case "$db" in
+        postgres|redis) obuntu-task "Starting ${db^}" "obuntu-dev db start $db" ;;
+        stop)           obuntu-task "Stopping test databases" "obuntu-dev db stop all" ;;
+      esac
+      return 0
+    fi
+  fi
   obuntu_term_run "Obuntu Development" bash -lc '
     obuntu-dev stacks; echo; obuntu-dev agent; echo; obuntu-scaffold stacks; echo
     echo "New project: obuntu-scaffold menu (Super+Alt+N)   Workspace: tdl   Port forward: fip <host> <port>"

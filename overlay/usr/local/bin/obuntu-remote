@@ -164,7 +164,7 @@ cmd_menu() {
   case "$choice" in
     *"Lock Screen Now"*) cmd_on --lock ;;
     *"Toggle"*)          [[ -f "$STATE_FILE" ]] && cmd_off || cmd_on ;;
-    *"Show Status"*)     obuntu_term_run "Remote Dev Status" bash -lc "obuntu-remote status; echo; read -rp 'Press Enter...'" ;;
+    *"Show Status"*)     obuntu-task --show "Remote working status" "obuntu-remote status" ;;
     *"Tailscale"*)       exec obuntu-tailscale menu ;;
     *"Keep-Awake"*)      exec obuntu-awake menu ;;
   esac
