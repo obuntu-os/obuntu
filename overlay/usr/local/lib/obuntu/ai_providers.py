@@ -683,6 +683,10 @@ def _sub_auth_detected(meta: dict[str, Any]) -> tuple[bool, bool]:
     cli = meta.get("cli", "")
     fb = meta.get("fallback_cli", "")
     installed = bool((cli and shutil.which(cli)) or (fb and shutil.which(fb)))
+    if installed and fb == "gh" and not (cli and shutil.which(cli)):
+        # `gh` alone is not Copilot: it needs the gh-copilot extension
+        ext = pathlib.Path(os.path.expanduser("~/.local/share/gh/extensions/gh-copilot"))
+        installed = ext.exists()
     if not installed:
         return False, False
     for p in meta.get("auth_files", []):

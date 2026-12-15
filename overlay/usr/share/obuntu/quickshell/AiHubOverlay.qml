@@ -125,15 +125,6 @@ PanelWindow {
         useModelProc.running = true;
     }
 
-    function activeBadgeLabel(m) {
-        const roles = m.active_roles || [];
-        if (roles.length >= 2) return "[Active]";
-        if (roles.indexOf("computer") >= 0) return "[Planner]";
-        if (roles.indexOf("grounder") >= 0) return "[Grounder]";
-        if (m.active) return "[Active]";
-        if (m.engine === "ollama") return m.installed ? "[Use]" : "[Pull]";
-        return "[Serve]";
-    }
 
     FileView {
         id: hubTrigger
@@ -206,309 +197,328 @@ PanelWindow {
         }
     }
 
+    // ---- Route chooser: set a role's model without a terminal ----
+    property string routeEditing: ""
+    readonly property var routeChoices: {
+        const out = [{ value: "auto", label: "Automatic" }];
+        for (const p of (hub.providers || []))
+            if (p.ready) out.push({ value: p.id, label: hub.shortLabel(p) });
+        const ms = (hub.modelCatalog && hub.modelCatalog.models) || [];
+        for (const m of ms)
+            if (m.engine === "ollama" && m.installed) out.push({ value: "ollama:" + m.pull, label: m.name });
+        return out;
+    }
+    function setRoute(role, value) {
+        hub.routeEditing = "";
+        hub.statusKind = "info";
+        hub.statusToast = "Setting " + role + " to " + value + "…";
+        routeProc.running = false;
+        routeProc.command = ["obuntu-ai", "route", "--", role, value];
+        routeProc.running = true;
+    }
+    Process {
+        id: routeProc
+        stdout: StdioCollector { id: routeOut }
+        stderr: StdioCollector { id: routeErr }
+        onExited: code => {
+            hub.statusKind = code === 0 ? "ok" : "error";
+            hub.statusToast = ((code === 0 ? routeOut.text : routeErr.text) || "").trim().split("\n").pop() || (code === 0 ? "Route saved." : "Couldn't set the route.");
+            hub.refresh();
+        }
+    }
+
+    // Friendly names: "Claude Pro / Max (via Claude Code CLI)" -> "Claude Pro / Max"
+    function shortLabel(p) { return String(p.label || p.id).replace(/\s*\(.*\)\s*$/, ""); }
+    function viaLabel(p) { const m = String(p.label || "").match(/\(([^)]*)\)/); return m ? m[1] : ""; }
+    function provState(p) {
+        if (p.ready) return { text: "Ready", tone: Theme.c.green, action: "Test", kind: "secondary" };
+        if (p.kind === "subscription" && !p.installed) return { text: "Not installed", tone: Theme.c.muted, action: "Install", kind: "primary" };
+        if (p.kind === "subscription") return { text: p.configured ? "Blocked by policy" : "Signed out", tone: Theme.c.yellow, action: "Sign in", kind: "primary" };
+        if (p.id === "ollama") return { text: p.installed ? "No models yet" : "Not installed", tone: Theme.c.muted, action: p.installed ? "Set up" : "Install", kind: "primary" };
+        if (p.kind === "local") return { text: "No server running", tone: Theme.c.muted, action: "Connect", kind: "secondary" };
+        return { text: p.configured ? "Blocked by policy" : "No key", tone: p.configured ? Theme.c.yellow : Theme.c.muted, action: "Add key", kind: "secondary" };
+    }
+    readonly property var provGroups: [
+        { kind: "local", title: "On this computer", note: "Private: nothing leaves the machine" },
+        { kind: "subscription", title: "Subscriptions", note: "Use the plans you already pay for" },
+        { kind: "cloud", title: "API keys", note: "Pay per use; keys live in your keyring" }
+    ]
+
+    component Chip: Rectangle {
+        id: chip
+        property string text: ""
+        property bool on: false
+        property color tone: Theme.c.accent
+        signal clicked()
+        implicitWidth: chipTxt.implicitWidth + 22
+        implicitHeight: 26
+        radius: height / 2
+        color: on ? Theme.alpha(tone, 0.18) : (chipMa.containsMouse ? Theme.c.surface : "transparent")
+        border.width: 1
+        border.color: on ? Theme.alpha(tone, 0.6) : Theme.c.border
+        Text {
+            id: chipTxt
+            anchors.centerIn: parent
+            text: chip.text
+            color: chip.on ? Theme.c.fg : Theme.c.muted
+            font.family: Theme.font
+            font.pixelSize: Theme.textSm
+            font.weight: chip.on ? Font.DemiBold : Font.Normal
+        }
+        MouseArea { id: chipMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: chip.clicked() }
+    }
+
+    component Tag: Rectangle {
+        property string text: ""
+        property color tone: Theme.c.muted
+        implicitWidth: tagTxt.implicitWidth + 12
+        implicitHeight: 18
+        radius: 9
+        color: Theme.alpha(tone, 0.14)
+        Text { id: tagTxt; anchors.centerIn: parent; text: parent.text; color: parent.tone; font.family: Theme.font; font.pixelSize: Theme.textXs; font.weight: Font.DemiBold }
+    }
+
+    component SectionTitle: ColumnLayout {
+        property string title: ""
+        property string note: ""
+        spacing: 1
+        Layout.fillWidth: true
+        Layout.topMargin: 6
+        Text { text: parent.title; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text; font.weight: Font.DemiBold }
+        Text { visible: parent.note !== ""; text: parent.note; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+    }
+
     Item {
         id: keyCatcher
         focus: hub.open
         Keys.onEscapePressed: hub.open = false
     }
 
-    MouseArea {
+    Rectangle {
         anchors.fill: parent
-        onClicked: hub.open = false
+        color: Theme.scrim
+        MouseArea { anchors.fill: parent; onClicked: hub.open = false }
     }
 
     Rectangle {
         id: card
-        width: Math.min(780, Math.max(480, parent.width - 40))
-        height: Math.min(570, Math.max(380, parent.height - 60))
+        width: Math.min(840, Math.max(520, parent.width - 40))
+        height: Math.min(620, Math.max(400, parent.height - 60))
         anchors.centerIn: parent
-        radius: 2
-        color: hub.theme.bg
-        border.color: hub.theme.accent
+        radius: Theme.radiusLg
+        color: Theme.c.bg
+        border.color: Theme.c.border
         border.width: 1
 
         MouseArea { anchors.fill: parent }
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: 14
-            spacing: 10
+            anchors.margins: 20
+            spacing: 14
 
-            // Header bar: Title + Policy badge + Rust core badge + Controls
+            // Header
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 8
-
-                Text {
-                    text: "✦ OBUNTU AI HUB"
-                    color: hub.theme.cyan
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 14
-                    font.bold: true
-                }
+                Layout.fillHeight: false
+                spacing: 12
 
                 Rectangle {
-                    radius: 2
-                    color: hub.theme.surface
-                    border.color: hub.policy.mode === "local" ? hub.theme.green : hub.theme.yellow
-                    border.width: 1
-                    implicitWidth: polTxt.implicitWidth + 12
-                    implicitHeight: 20
+                    width: 38; height: 38; radius: Theme.radius
+                    color: Theme.alpha(Theme.c.accent, 0.16)
+                    Text { anchors.centerIn: parent; text: "󰚩"; color: Theme.c.accent; font.family: Theme.mono; font.pixelSize: 20 }
+                }
+                ColumnLayout {
+                    spacing: 1
+                    Text { text: "AI Hub"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textXl; font.weight: Font.DemiBold }
                     Text {
-                        id: polTxt
-                        anchors.centerIn: parent
-                        text: "POLICY: " + (hub.policy.mode || "local").toUpperCase() + (hub.policy.redact_pii ? " · PII" : "")
-                        color: hub.policy.mode === "local" ? hub.theme.green : hub.theme.yellow
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 10
-                        font.bold: true
+                        text: {
+                            const n = (hub.providers || []).filter(p => p.ready).length;
+                            return n === 0 ? "Connect a model to get started" : (n + " connected · choose which model does each job");
+                        }
+                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                     }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            const next = hub.policy.mode === "local" ? "hybrid" : "local";
-                            hub.runArgvInTerm("Switch AI Policy", ["obuntu-ai", "policy", next]);
+                }
+                Item { Layout.fillWidth: true }
+
+                // Privacy policy switch: Local only <-> Hybrid
+                Rectangle {
+                    implicitWidth: polRow.implicitWidth + 4
+                    implicitHeight: 30
+                    radius: 15
+                    color: Theme.c.surface
+                    border.width: 1
+                    border.color: Theme.c.border
+                    Row {
+                        id: polRow
+                        anchors.centerIn: parent
+                        spacing: 2
+                        Repeater {
+                            model: [{ id: "local", label: "󰌾  Local only" }, { id: "hybrid", label: "󰖟  Cloud allowed" }]
+                            delegate: Rectangle {
+                                required property var modelData
+                                readonly property bool on: (hub.policy.mode || "local") === modelData.id
+                                width: pTxt.implicitWidth + 20; height: 26; radius: 13
+                                color: on ? (modelData.id === "local" ? Theme.alpha(Theme.c.green, 0.2) : Theme.alpha(Theme.c.yellow, 0.2)) : "transparent"
+                                Text { id: pTxt; anchors.centerIn: parent; text: modelData.label; color: parent.on ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: if (!parent.on) hub.runArgvInTerm("Switch AI policy", ["obuntu-ai", "policy", modelData.id])
+                                }
+                            }
                         }
                     }
                 }
-
-                Rectangle {
-                    radius: 2
-                    color: hub.theme.surface
-                    border.color: (hub.modelCatalog.tools && hub.modelCatalog.tools.waypilot_core) ? hub.theme.cyan : hub.theme.border
-                    border.width: 1
-                    implicitWidth: wpTxt.implicitWidth + 10
-                    implicitHeight: 20
-                    Text {
-                        id: wpTxt
-                        anchors.centerIn: parent
-                        text: (hub.modelCatalog.tools && hub.modelCatalog.tools.waypilot_core) ? "⚡ RUST CORE" : "PY FALLBACK"
-                        color: (hub.modelCatalog.tools && hub.modelCatalog.tools.waypilot_core) ? hub.theme.cyan : hub.theme.muted
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 10
-                        font.bold: !!(hub.modelCatalog.tools && hub.modelCatalog.tools.waypilot_core)
-                    }
-                }
-
-                Item { Layout.fillWidth: true }
-
-                Text {
-                    text: "[Refresh]"
-                    color: hub.theme.muted
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: hub.refresh()
-                    }
-                }
-
-                Text {
-                    text: "[×]"
-                    color: hub.theme.muted
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 12
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: hub.open = false
-                    }
-                }
+                ObButton { kind: "ghost"; icon: "󰑐"; text: ""; implicitWidth: 32; onClicked: hub.refresh() }
+                ObButton { kind: "ghost"; icon: "󰅖"; text: ""; implicitWidth: 32; onClicked: hub.open = false }
             }
 
-            // Tab bar (4 native tabs)
+            // Tabs
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 14
-
+                Layout.fillHeight: false
+                spacing: 6
                 Repeater {
                     model: [
-                        { id: "providers", label: "Providers & Subs" },
-                        { id: "models",    label: (hub.modelCatalog.models && hub.modelCatalog.models.length > 0) ? ("GUI Models (" + hub.modelCatalog.models.length + ")") : "GUI Models" },
-                        { id: "routes",    label: "Task Routing" },
-                        { id: "usage",     label: "Usage & Tools" }
+                        { id: "providers", label: "Providers" },
+                        { id: "models",    label: "Local models" },
+                        { id: "routes",    label: "Who does what" },
+                        { id: "usage",     label: "Usage & tools" }
                     ]
-                    delegate: Text {
+                    delegate: Rectangle {
                         required property var modelData
-                        text: (hub.activeTab === modelData.id ? "▸ " : "  ") + modelData.label
-                        color: hub.activeTab === modelData.id ? hub.theme.cyan : hub.theme.muted
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 12
-                        font.bold: hub.activeTab === modelData.id
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: hub.activeTab = modelData.id
-                        }
+                        readonly property bool on: hub.activeTab === modelData.id
+                        implicitWidth: tTxt.implicitWidth + 26
+                        implicitHeight: 30
+                        radius: 15
+                        color: on ? Theme.c.surface : (tMa.containsMouse ? Theme.alpha(Theme.c.surface, 0.5) : "transparent")
+                        border.width: on ? 1 : 0
+                        border.color: Theme.c.border
+                        Text { id: tTxt; anchors.centerIn: parent; text: modelData.label; color: parent.on ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.text; font.weight: parent.on ? Font.DemiBold : Font.Normal }
+                        MouseArea { id: tMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.activeTab = modelData.id }
                     }
                 }
                 Item { Layout.fillWidth: true }
+                Text {
+                    visible: hub.statusToast !== ""
+                    Layout.maximumWidth: 300
+                    elide: Text.ElideRight
+                    text: hub.statusToast
+                    color: hub.statusKind === "ok" ? Theme.c.green : (hub.statusKind === "error" ? Theme.c.red : Theme.c.muted)
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textSm
+                }
             }
 
-            Rectangle { Layout.fillWidth: true; height: 1; color: hub.theme.border }
-
-            // TAB 1: Providers & Subscriptions
-            ListView {
+            // ---------- Providers ----------
+            Flickable {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: hub.activeTab === "providers"
                 clip: true
-                spacing: 4
-                model: hub.providers
-
-                delegate: Rectangle {
-                    required property var modelData
-                    width: ListView.view ? ListView.view.width : 0
-                    height: 36
-                    radius: 2
-                    color: ma.containsMouse ? hub.theme.surface : "transparent"
-                    border.color: modelData.ready ? hub.theme.border : "transparent"
-                    border.width: 1
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 8
-                        anchors.rightMargin: 8
-                        spacing: 10
-
-                        Text {
-                            text: modelData.ready ? "●" : (modelData.configured ? "◐" : "○")
-                            color: modelData.ready ? hub.theme.green : (modelData.configured ? hub.theme.yellow : hub.theme.muted)
-                            font.family: "JetBrains Mono"
-                            font.pixelSize: 12
-                        }
-
-                        Text {
-                            Layout.preferredWidth: 120
-                            text: modelData.id
-                            color: hub.theme.fg
-                            font.family: "JetBrains Mono"
-                            font.pixelSize: 12
-                            font.bold: modelData.ready
-                            elide: Text.ElideRight
-                        }
-
-                        Text {
-                            Layout.preferredWidth: 88
-                            text: modelData.kind === "subscription" ? "SUBSCRIPTION" : (modelData.kind === "local" ? "LOCAL" : "API")
-                            color: modelData.kind === "local" ? hub.theme.green : (modelData.kind === "subscription" ? hub.theme.cyan : hub.theme.accent)
-                            font.family: "JetBrains Mono"
-                            font.pixelSize: 10
-                        }
-
-                        Text {
+                contentHeight: provCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ColumnLayout {
+                    id: provCol
+                    width: parent.width
+                    spacing: 2
+                    Repeater {
+                        model: hub.provGroups
+                        delegate: ColumnLayout {
+                            id: grp
+                            required property var modelData
                             Layout.fillWidth: true
-                            text: modelData.detail || modelData.model || ""
-                            color: hub.theme.muted
-                            font.family: "JetBrains Mono"
-                            font.pixelSize: 11
-                            elide: Text.ElideRight
-                        }
-
-                        Text {
-                            text: modelData.ready ? "[Test]" : "[Connect]"
-                            color: modelData.ready ? hub.theme.cyan : hub.theme.accent
-                            font.family: "JetBrains Mono"
-                            font.pixelSize: 11
-                            font.bold: true
-                        }
-                    }
-
-                    MouseArea {
-                        id: ma
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (modelData.ready) {
-                                hub.runArgvInTerm("Test " + modelData.id, ["obuntu-ai", "test", modelData.id]);
-                            } else {
-                                hub.runArgvInTerm("Connect " + modelData.id, ["obuntu-ai", "connect", modelData.id]);
+                            spacing: 2
+                            SectionTitle { title: grp.modelData.title; note: grp.modelData.note }
+                            Item { implicitHeight: 4 }
+                            Repeater {
+                                model: (hub.providers || []).filter(p => p.kind === grp.modelData.kind)
+                                delegate: Rectangle {
+                                    id: prow
+                                    required property var modelData
+                                    readonly property var st: hub.provState(modelData)
+                                    Layout.fillWidth: true
+                                    implicitHeight: 50
+                                    radius: Theme.radius
+                                    color: pMa.containsMouse ? Theme.c.surface : "transparent"
+                                    MouseArea { id: pMa; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 12
+                                        anchors.rightMargin: 10
+                                        spacing: 12
+                                        Rectangle { width: 8; height: 8; radius: 4; color: prow.st.tone; Layout.alignment: Qt.AlignVCenter }
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 1
+                                            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: hub.shortLabel(prow.modelData); color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text; font.weight: Font.Medium }
+                                            Text {
+                                                Layout.fillWidth: true; elide: Text.ElideRight
+                                                text: [hub.viaLabel(prow.modelData), prow.modelData.ready && prow.modelData.model && prow.modelData.model !== "auto" ? prow.modelData.model : ""].filter(s => s).join(" · ") || prow.modelData.id
+                                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                                            }
+                                        }
+                                        Tag { text: prow.st.text; tone: prow.st.tone; Layout.alignment: Qt.AlignVCenter }
+                                        ObButton {
+                                            Layout.alignment: Qt.AlignVCenter
+                                            implicitHeight: 28
+                                            kind: prow.st.kind
+                                            text: prow.st.action
+                                            onClicked: prow.modelData.ready
+                                                ? hub.runArgvInTerm("Test " + hub.shortLabel(prow.modelData), ["obuntu-ai", "test", prow.modelData.id])
+                                                : hub.runArgvInTerm("Connect " + hub.shortLabel(prow.modelData), ["obuntu-ai", "connect", prow.modelData.id])
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // TAB 2: Native Open-Source Computer-Use & GUI-Grounding Models
+            // ---------- Local models ----------
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: hub.activeTab === "models"
-                spacing: 8
+                spacing: 10
 
-                // Hardware fit & filter bar
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 8
-
+                    Layout.fillHeight: false
+                    spacing: 6
                     Text {
                         Layout.fillWidth: true
+                        elide: Text.ElideRight
                         text: {
                             const hw = hub.modelCatalog.hardware || {};
-                            return (hw.gpu_name || "CPU") + " (" + (hw.vram_gb || 0) + "G VRAM · " + (hw.ram_gb || 0) + "G RAM) · Tier: " + String(hw.recommended_tier || "light").toUpperCase();
+                            return (hw.gpu_name || "CPU only") + " · " + (hw.vram_gb || 0) + " GB VRAM · " + (hw.ram_gb || 0) + " GB RAM";
                         }
-                        color: hub.theme.muted
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 11
-                        elide: Text.ElideRight
+                        color: Theme.c.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textSm
                     }
-
                     Repeater {
-                        model: [
-                            { id: "all",         label: "All" },
-                            { id: "recommended", label: "Best Fit" },
-                            { id: "ollama",      label: "Ollama" },
-                            { id: "hf",          label: "HF GGUF" }
-                        ]
-                        delegate: Rectangle {
+                        model: [{ id: "all", label: "All" }, { id: "recommended", label: "Best fit" }, { id: "ollama", label: "Ollama" }, { id: "hf", label: "GGUF" }]
+                        delegate: Chip {
                             required property var modelData
-                            radius: 2
-                            color: hub.modelFilter === modelData.id ? hub.theme.surface : "transparent"
-                            border.color: hub.modelFilter === modelData.id ? hub.theme.cyan : hub.theme.border
-                            border.width: 1
-                            implicitWidth: fTxt.implicitWidth + 12
-                            implicitHeight: 22
-                            Text {
-                                id: fTxt
-                                anchors.centerIn: parent
-                                text: modelData.label
-                                color: hub.modelFilter === modelData.id ? hub.theme.cyan : hub.theme.muted
-                                font.family: "JetBrains Mono"
-                                font.pixelSize: 10
-                                font.bold: hub.modelFilter === modelData.id
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: hub.modelFilter = modelData.id
-                            }
+                            text: modelData.label
+                            on: hub.modelFilter === modelData.id
+                            onClicked: hub.modelFilter = modelData.id
                         }
                     }
-                }
-
-                // Inline activation feedback banner (info / ok / error)
-                Text {
-                    visible: hub.statusToast !== ""
-                    Layout.fillWidth: true
-                    text: (hub.statusKind === "ok" ? "✓ " : (hub.statusKind === "error" ? "✗ " : "◌ ")) + hub.statusToast
-                    color: hub.statusKind === "ok" ? hub.theme.green : (hub.statusKind === "error" ? hub.theme.red : hub.theme.cyan)
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
-                    elide: Text.ElideRight
                 }
 
                 Text {
                     visible: hub.filteredModels.length === 0
                     Layout.fillWidth: true
-                    Layout.topMargin: 18
+                    Layout.topMargin: 30
                     horizontalAlignment: Text.AlignHCenter
-                    text: "No models match this filter — switch to All to browse all open-source options."
-                    color: hub.theme.muted
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
+                    text: "No models match this filter."
+                    color: Theme.c.muted
+                    font.family: Theme.font
+                    font.pixelSize: Theme.text
                 }
 
                 ListView {
@@ -516,115 +526,65 @@ PanelWindow {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
-                    spacing: 4
+                    spacing: 2
+                    boundsBehavior: Flickable.StopAtBounds
                     model: hub.filteredModels
-
                     delegate: Rectangle {
+                        id: mrow
                         required property var modelData
+                        readonly property bool best: (modelData.fit || "").indexOf("RECOMMENDED") >= 0
                         width: ListView.view ? ListView.view.width : 0
-                        height: 46
-                        radius: 2
-                        color: mMa.containsMouse ? hub.theme.surface : "transparent"
-                        border.color: modelData.active ? hub.theme.green : ((modelData.fit || "").indexOf("RECOMMENDED") >= 0 ? hub.theme.border : "transparent")
-                        border.width: 1
-
+                        height: 54
+                        radius: Theme.radius
+                        color: mMa.containsMouse ? Theme.c.surface : (modelData.active ? Theme.alpha(Theme.c.green, 0.08) : "transparent")
+                        MouseArea { id: mMa; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
                         RowLayout {
                             anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            spacing: 8
-
-                            Text {
-                                text: modelData.active ? "●" : (modelData.installed ? "●" : ((modelData.fit || "").indexOf("RECOMMENDED") >= 0 ? "◐" : "○"))
-                                color: modelData.active ? hub.theme.green : (modelData.installed ? hub.theme.cyan : ((modelData.fit || "").indexOf("RECOMMENDED") >= 0 ? hub.theme.accent : hub.theme.muted))
-                                font.family: "JetBrains Mono"
-                                font.pixelSize: 12
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 10
+                            spacing: 12
+                            Rectangle {
+                                width: 8; height: 8; radius: 4; Layout.alignment: Qt.AlignVCenter
+                                color: mrow.modelData.active ? Theme.c.green : (mrow.modelData.installed ? Theme.c.accent : Theme.c.border)
                             }
-
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                spacing: 1
-
+                                spacing: 3
                                 RowLayout {
-                                    Layout.fillWidth: true
-                                    Layout.minimumWidth: 0
-                                    spacing: 8
-                                    Text {
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 80
-                                        Layout.maximumWidth: 270
-                                        text: modelData.name
-                                        color: hub.theme.fg
-                                        font.family: "JetBrains Mono"
-                                        font.pixelSize: 11
-                                        font.bold: modelData.active || modelData.installed || ((modelData.fit || "").indexOf("RECOMMENDED") >= 0)
-                                        elide: Text.ElideRight
-                                    }
-                                    Text {
-                                        text: modelData.engine === "ollama" ? ("OLLAMA · " + modelData.pull) : ("HF GGUF · " + modelData.license)
-                                        color: modelData.engine === "ollama" ? hub.theme.green : hub.theme.cyan
-                                        font.family: "JetBrains Mono"
-                                        font.pixelSize: 10
-                                    }
-                                    Text {
-                                        text: modelData.size_gb + "GB · " + (modelData.vision ? "VISION" : "AT-SPI")
-                                        color: hub.theme.muted
-                                        font.family: "JetBrains Mono"
-                                        font.pixelSize: 10
-                                    }
-                                    Item { Layout.fillWidth: true }
+                                    spacing: 6
+                                    Text { Layout.maximumWidth: 300; elide: Text.ElideRight; text: mrow.modelData.name; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text; font.weight: Font.Medium }
+                                    Tag { visible: mrow.best; text: "Best fit"; tone: Theme.c.green }
+                                    Tag { visible: !!mrow.modelData.vision; text: "Vision"; tone: Theme.c.cyan }
+                                    Tag { text: mrow.modelData.size_gb + " GB"; tone: Theme.c.muted }
                                 }
-
                                 Text {
                                     Layout.fillWidth: true
-                                    text: modelData.recommended_for || ""
-                                    color: hub.theme.muted
-                                    font.family: "JetBrains Mono"
-                                    font.pixelSize: 10
                                     elide: Text.ElideRight
+                                    text: [mrow.modelData.recommended_for || "", (mrow.best ? "" : (mrow.modelData.fit || "").toLowerCase())].filter(s => s).join(" · ")
+                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                                 }
                             }
-
-                            Text {
-                                text: modelData.fit || ""
-                                color: {
-                                    const f = modelData.fit || "";
-                                    if (f.indexOf("RECOMMENDED") >= 0) return hub.theme.green;
-                                    if (f === "FITS GPU") return hub.theme.cyan;
-                                    if (f.indexOf("HYBRID") >= 0 || f === "CPU ONLY") return hub.theme.yellow;
-                                    return hub.theme.muted;
+                            ObButton {
+                                Layout.alignment: Qt.AlignVCenter
+                                implicitHeight: 28
+                                kind: mrow.modelData.active ? "secondary" : (mrow.modelData.installed ? "primary" : "secondary")
+                                enabled_: !mrow.modelData.active || (mrow.modelData.active_roles || []).length < 2
+                                text: {
+                                    const m = mrow.modelData, roles = m.active_roles || [];
+                                    if (roles.length >= 2) return "In use";
+                                    if (roles.indexOf("computer") >= 0) return "Planner";
+                                    if (roles.indexOf("grounder") >= 0) return "Grounder";
+                                    if (m.active) return "In use";
+                                    if (m.engine === "ollama") return m.installed ? "Use" : "Download";
+                                    return "Serve";
                                 }
-                                font.family: "JetBrains Mono"
-                                font.pixelSize: 10
-                                font.bold: (modelData.fit || "").indexOf("RECOMMENDED") >= 0
-                            }
-
-                            Text {
-                                Layout.preferredWidth: 74
-                                horizontalAlignment: Text.AlignRight
-                                text: hub.activeBadgeLabel(modelData)
-                                color: modelData.active ? hub.theme.green : (modelData.installed ? hub.theme.cyan : hub.theme.accent)
-                                font.family: "JetBrains Mono"
-                                font.pixelSize: 11
-                                font.bold: true
-                            }
-                        }
-
-                        MouseArea {
-                            id: mMa
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (modelData.engine === "ollama") {
-                                    if (modelData.installed) {
-                                        hub.activateInstalledModel(modelData.id);
-                                    } else {
-                                        hub.runArgvInTerm("Pull " + modelData.pull, ["obuntu-computer", "models", "--pull", modelData.id]);
-                                    }
-                                } else {
-                                    hub.runArgvInTerm("Serve " + modelData.id, ["obuntu-computer", "models", "--serve", modelData.id]);
+                                onClicked: {
+                                    const m = mrow.modelData;
+                                    if (m.engine === "ollama") {
+                                        if (m.installed) hub.activateInstalledModel(m.id);
+                                        else hub.runArgvInTerm("Download " + m.name, ["obuntu-computer", "models", "--pull", m.id]);
+                                    } else hub.runArgvInTerm("Serve " + m.name, ["obuntu-computer", "models", "--serve", m.id]);
                                 }
                             }
                         }
@@ -632,252 +592,173 @@ PanelWindow {
                 }
             }
 
-            // TAB 3: Task Routing ("Best model for the job")
-            ColumnLayout {
+            // ---------- Who does what (task routing) ----------
+            Flickable {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: hub.activeTab === "routes"
-                spacing: 8
-
-                Text {
-                    text: "Assign the best local, subscription, or API model to each task role:"
-                    color: hub.theme.muted
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
-                }
-
-                Repeater {
-                    model: [
-                        { role: "default",  desc: "General assistant & Super+A overlay" },
-                        { role: "fast",     desc: "Low-latency quick answers & shell commands" },
-                        { role: "smart",    desc: "Complex reasoning & system triage" },
-                        { role: "code",     desc: "Code refactoring & scaffolding" },
-                        { role: "vision",   desc: "Screen understanding & visual extraction" },
-                        { role: "computer", desc: "Desktop computer control planner (works with local text models!)" },
-                        { role: "grounder", desc: "Optional local vision specialist for unlabeled icons/canvases" }
-                    ]
-                    delegate: Rectangle {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        height: 38
-                        radius: 2
-                        color: rMa.containsMouse ? hub.theme.surface : "transparent"
-                        border.color: hub.theme.border
-                        border.width: 1
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 10
-                            spacing: 10
-
-                            Text {
-                                Layout.preferredWidth: 85
-                                text: modelData.role
-                                color: hub.theme.cyan
-                                font.family: "JetBrains Mono"
-                                font.pixelSize: 12
-                                font.bold: true
+                clip: true
+                contentHeight: routeCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ColumnLayout {
+                    id: routeCol
+                    width: parent.width
+                    spacing: 2
+                    SectionTitle { title: "Pick the model for each job"; note: "Automatic picks the best ready model, local first while the policy is Local only." }
+                    Item { implicitHeight: 4 }
+                    Repeater {
+                        model: [
+                            { role: "default",  icon: "󰭹", name: "Everyday assistant", desc: "Super+A and quick questions" },
+                            { role: "fast",     icon: "󱐋", name: "Fast answers",       desc: "Low-latency replies and shell help" },
+                            { role: "smart",    icon: "󰧑", name: "Deep thinking",      desc: "Hard problems and system triage" },
+                            { role: "code",     icon: "󰅩", name: "Coding",             desc: "Refactoring and scaffolding" },
+                            { role: "vision",   icon: "󰈈", name: "Seeing the screen",  desc: "Screenshots and visual extraction" },
+                            { role: "computer", icon: "󰍹", name: "Computer control",   desc: "Plans clicks and typing for Computer Pilot" },
+                            { role: "grounder", icon: "󰆾", name: "Finding things",     desc: "Optional vision helper for unlabelled icons" }
+                        ]
+                        delegate: Rectangle {
+                            id: rrow
+                            required property var modelData
+                            readonly property bool editing: hub.routeEditing === modelData.role
+                            readonly property string current: hub.routes[modelData.role] || "auto"
+                            Layout.fillWidth: true
+                            implicitHeight: 50 + (editing ? chooser.implicitHeight + 10 : 0)
+                            radius: Theme.radius
+                            color: editing ? Theme.c.surface : (rMa.containsMouse ? Theme.alpha(Theme.c.surface, 0.7) : "transparent")
+                            MouseArea { id: rMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.routeEditing = rrow.editing ? "" : rrow.modelData.role }
+                            RowLayout {
+                                x: 12; y: 0
+                                width: parent.width - 22
+                                height: 50
+                                spacing: 12
+                                Text { text: rrow.modelData.icon; color: Theme.c.accent; font.family: Theme.mono; font.pixelSize: 16; Layout.preferredWidth: 20 }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+                                    Text { text: rrow.modelData.name; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text; font.weight: Font.Medium }
+                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: rrow.modelData.desc; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                                }
+                                Text {
+                                    Layout.maximumWidth: 240
+                                    elide: Text.ElideRight
+                                    text: rrow.current === "auto" ? "Automatic" : rrow.current
+                                    color: rrow.current === "auto" ? Theme.c.muted : Theme.c.fg
+                                    font.family: Theme.font
+                                    font.pixelSize: Theme.textSm
+                                }
+                                Text { text: rrow.editing ? "󰅃" : "󰅀"; color: Theme.c.muted; font.family: Theme.mono; font.pixelSize: 12 }
                             }
-                            Text {
-                                Layout.fillWidth: true
-                                text: modelData.desc
-                                color: hub.theme.muted
-                                font.family: "JetBrains Mono"
-                                font.pixelSize: 11
-                                elide: Text.ElideRight
+                            Flow {
+                                id: chooser
+                                visible: rrow.editing
+                                x: 44; y: 50
+                                width: parent.width - 56
+                                spacing: 6
+                                Repeater {
+                                    model: rrow.editing ? hub.routeChoices : []
+                                    delegate: Chip {
+                                        required property var modelData
+                                        text: modelData.label
+                                        on: rrow.current === modelData.value || (rrow.current.split(":")[0] === modelData.value && rrow.current.indexOf(":") < 0)
+                                        onClicked: hub.setRoute(rrow.modelData.role, modelData.value)
+                                    }
+                                }
+                                Text {
+                                    visible: hub.routeChoices.length <= 1
+                                    text: "Nothing connected yet: connect a provider or download a local model first."
+                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                                }
                             }
-                            Text {
-                                Layout.maximumWidth: 240
-                                elide: Text.ElideRight
-                                text: hub.routes[modelData.role] || "auto"
-                                color: hub.theme.fg
-                                font.family: "JetBrains Mono"
-                                font.pixelSize: 11
-                                font.bold: true
-                            }
-                        }
-
-                        MouseArea {
-                            id: rMa
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: hub.runArgvInTerm(
-                                "Route " + modelData.role,
-                                ["bash", "-lc", "obuntu-ai route; echo; read -rp \"Set route for $1 (e.g. ollama:qwen3-vl:8b, claude-sub, or auto): \" v; [[ -n \"$v\" ]] && obuntu-ai route -- \"$1\" \"$v\"", "_", modelData.role]
-                            )
                         }
                     }
                 }
-                Item { Layout.fillHeight: true }
             }
 
-            // TAB 4: Usage & Local Tools
+            // ---------- Usage & tools ----------
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: hub.activeTab === "usage"
-                spacing: 10
+                spacing: 12
 
                 RowLayout {
                     Layout.fillWidth: true
+                    Layout.fillHeight: false
                     spacing: 10
-
                     Repeater {
                         model: [
-                            { title: "24h AI Requests", val: String(hub.usage.requests_24h || 0), sub: "~" + (hub.usage.est_tokens_24h || 0) + " est. tokens" },
-                            { title: "7d AI Requests",  val: String(hub.usage.requests_7d || 0),  sub: "~" + (hub.usage.est_tokens_7d || 0) + " est. tokens" },
-                            { title: "24h Computer Ops", val: String(hub.usage.computer_actions_24h || 0), sub: "Audited desktop actions" }
+                            { title: "Requests today",  val: String(hub.usage.requests_24h || 0), sub: "≈ " + (hub.usage.est_tokens_24h || 0) + " tokens" },
+                            { title: "Requests this week", val: String(hub.usage.requests_7d || 0), sub: "≈ " + (hub.usage.est_tokens_7d || 0) + " tokens" },
+                            { title: "Computer actions today", val: String(hub.usage.computer_actions_24h || 0), sub: "Every action is logged" }
                         ]
                         delegate: Rectangle {
                             required property var modelData
                             Layout.fillWidth: true
-                            height: 66
-                            radius: 2
-                            color: hub.theme.surface
-                            border.color: hub.theme.border
-                            border.width: 1
+                            implicitHeight: 76
+                            radius: Theme.radius
+                            color: Theme.c.surface
                             ColumnLayout {
                                 anchors.fill: parent
-                                anchors.margins: 8
+                                anchors.margins: 12
                                 spacing: 2
-                                Text { text: modelData.title; color: hub.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 10 }
-                                Text { text: modelData.val; color: hub.theme.cyan; font.family: "JetBrains Mono"; font.pixelSize: 18; font.bold: true }
-                                Text { text: modelData.sub; color: hub.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 10 }
+                                Text { text: modelData.title; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                                Text { text: modelData.val; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: 22; font.weight: Font.DemiBold }
+                                Text { text: modelData.sub; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs }
                             }
                         }
                     }
                 }
 
-                Text {
-                    text: "Quick Local & Agent Tools:"
-                    color: hub.theme.fg
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 12
-                    font.bold: true
-                }
+                SectionTitle { title: "Tools"; note: "Each runs in the panel with progress" }
 
                 GridLayout {
                     Layout.fillWidth: true
                     columns: 2
-                    rowSpacing: 8
+                    rowSpacing: 4
                     columnSpacing: 8
-
                     Repeater {
                         model: [
-                            { label: "Score Computer Pilot Models",     argv: ["obuntu-computer", "bench", "--apply"], title: "Computer Pilot Benchmark" },
-                            { label: "Voice Pilot (OpenWhisper)",       argv: ["obuntu-computer", "voice"],            title: "Voice Computer Pilot" },
-                            { label: "Discover Latest Local Models",    argv: ["obuntu-ai", "discover"],               title: "Discover Local Models" },
-                            { label: "Benchmark Local Hardware",        argv: ["obuntu-ai", "benchmark"],              title: "Benchmark Local Models" },
-                            { label: "Optimize Local Assistant + Pilot", argv: ["obuntu-ai", "setup-local"],           title: "Setup Local AI & Pilot" },
-                            { label: "Run Claude Code on Local Ollama", argv: ["obuntu-ai", "agents", "local", "claude"], title: "Local Claude Code (Ollama)" },
-                            { label: "Sync MCP into All AI Agents",     argv: ["obuntu-ai", "agents", "sync-mcp"],     title: "Sync Obuntu MCP" },
-                            { label: "Computer Control Self-Check",     argv: ["obuntu-computer", "doctor"],           title: "Obuntu Computer Doctor" }
+                            { icon: "󰓅", label: "Score Computer Pilot models", argv: ["obuntu-computer", "bench", "--apply"], title: "Computer Pilot benchmark" },
+                            { icon: "󰍬", label: "Voice Pilot",                 argv: ["obuntu-computer", "voice"],            title: "Voice Pilot" },
+                            { icon: "󰍉", label: "Find newer local models",      argv: ["obuntu-ai", "discover"],               title: "Discover local models" },
+                            { icon: "󰾆", label: "Benchmark this hardware",      argv: ["obuntu-ai", "benchmark"],              title: "Benchmark local models" },
+                            { icon: "󰒓", label: "Set up local AI",              argv: ["obuntu-ai", "setup-local"],            title: "Set up local AI" },
+                            { icon: "󰚩", label: "Claude Code on local models",  argv: ["obuntu-ai", "agents", "local", "claude"], title: "Claude Code (Ollama)" },
+                            { icon: "󰒍", label: "Share Obuntu tools with agents", argv: ["obuntu-ai", "agents", "sync-mcp"],   title: "Sync Obuntu MCP" },
+                            { icon: "󰄬", label: "Computer control self-check",  argv: ["obuntu-computer", "doctor"],           title: "Computer control check" }
                         ]
-                        delegate: Rectangle {
+                        delegate: ObRow {
                             required property var modelData
                             Layout.fillWidth: true
-                            height: 36
-                            radius: 2
-                            color: toolMa.containsMouse ? hub.theme.surface : "transparent"
-                            border.color: hub.theme.border
-                            border.width: 1
-                            Text {
-                                anchors.centerIn: parent
-                                text: modelData.label
-                                color: toolMa.containsMouse ? hub.theme.cyan : hub.theme.fg
-                                font.family: "JetBrains Mono"
-                                font.pixelSize: 11
-                            }
-                            MouseArea {
-                                id: toolMa
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: hub.runArgvInTerm(modelData.title, modelData.argv)
-                            }
+                            icon: modelData.icon
+                            label: modelData.label
+                            chevron: true
+                            onClicked: hub.runArgvInTerm(modelData.title, modelData.argv)
                         }
                     }
                 }
-
                 Item { Layout.fillHeight: true }
             }
 
-            Rectangle { Layout.fillWidth: true; height: 1; color: hub.theme.border }
-
-            // Footer action strip
+            // Footer
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 14
-
-                Text {
-                    text: "[+ Connect Provider]"
-                    color: hub.theme.green
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
-                    font.bold: true
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: hub.runArgvInTerm("Connect AI Provider", ["obuntu-ai", "connect"])
-                    }
+                Layout.fillHeight: false
+                spacing: 8
+                ObButton {
+                    kind: "secondary"; icon: "󰍹"; text: "Computer Pilot"
+                    onClicked: { hub.open = false; Quickshell.execDetached(["obuntu-ai", "overlay", "@ "]); }
                 }
-
-                Text {
-                    text: "[Computer Pilot (@)]"
-                    color: hub.theme.cyan
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
-                    font.bold: true
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            hub.open = false;
-                            Quickshell.execDetached(["obuntu-ai", "overlay", "@ "]);
-                        }
-                    }
+                ObButton {
+                    kind: "secondary"; icon: "󰍬"; text: "Voice Pilot"
+                    onClicked: { hub.open = false; Quickshell.execDetached(["obuntu-computer", "voice"]); }
                 }
-
-                Text {
-                    text: "[Voice Pilot]"
-                    color: hub.theme.accent
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
-                    font.bold: true
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            hub.open = false;
-                            Quickshell.execDetached(["obuntu-computer", "voice"]);
-                        }
-                    }
-                }
-
-                Text {
-                    text: "[Terminal Hub]"
-                    color: hub.theme.muted
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            hub.open = false;
-                            Quickshell.execDetached(["obuntu-ai", "panel", "--tui"]);
-                        }
-                    }
-                }
-
                 Item { Layout.fillWidth: true }
-
                 Text {
-                    text: "Super+Ctrl+X · Esc to close"
-                    color: hub.theme.muted
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 10
+                    text: "Super+Ctrl+X  ·  Esc to close"
+                    color: Theme.c.muted
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textXs
                 }
             }
         }
