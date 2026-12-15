@@ -45,6 +45,8 @@ NAMES = ["Sam", "Alex", "Priya", "Tom", "Maria", "Chen", "Fatima", "Jake", "Oliv
 CHAT_APPS = {"teams": "Microsoft Teams", "slack": "Slack", "discord": "Discord", "signal": "Signal",
              "telegram": "Telegram", "whatsapp": "WhatsApp"}
 SHORT_MSGS = ["I'm running ten minutes late", "thanks for today", "can we move our call to 3",
+              "I'm stuck in traffic, be there by half five", "cheers for sorting that", "fancy a brew at 11?",
+              "can we push it to next fortnight", "I'll pop round after work",
               "the build is green", "I'll send the report tomorrow", "happy birthday", "on my way",
               "lunch at 1?", "I've pushed the fix"]
 LONG_MSGS = ["the release moves to Friday because QA found a crash in the installer and we want a full retest",
@@ -54,13 +56,15 @@ LONG_MSGS = ["the release moves to Friday because QA found a crash in the instal
              "an apology that the invoice was late, with a note that it is paid now",
              "that we need to decide on the venue by Thursday and list the two options we found",
              "a short explanation of why the server was down this morning and that it is fixed"]
-LOOKUPS = ["the weather in Manchester tomorrow", "the opening hours of the nearest post office",
+LOOKUPS = ["the weather in Manchester tomorrow", "when the bin collection is this week",
+           "the next train from Leeds to York", "what time the chippy closes", "the price of a TV licence", "the opening hours of the nearest post office",
            "the Hyprland 0.54 changelog", "how to reset a router to factory settings",
            "the price of a Raspberry Pi 5", "who won the match last night", "train times from Leeds to York",
            "the best rated budget headphones", "a recipe for vegan lasagne", "the exchange rate from pounds to euros",
            "the release date of Ubuntu 27.04", "how long to boil an egg"]
 SHOPS = ["amazon", "the shop I usually use", "zalando", "asos", "ebay", "argos", "the website"]
 ITEMS = [("a nice top", True), ("a phone case", False), ("some running shoes", True), ("a USB-C charger", False),
+         ("a new jumper", True), ("some trainers", True), ("a pair of trousers", True), ("a kettle", False),
          ("a birthday present for my sister", False), ("a black hoodie", True), ("printer ink", False),
          ("a desk lamp", False), ("a summer dress", True), ("some socks", True)]
 NETWORKS = ["Mastodon", "LinkedIn", "Bluesky", "X", "Facebook", "Instagram"]
@@ -76,8 +80,11 @@ FILES = [("move the newest pdf in Downloads to Documents", "Move the newest PDF 
          ("zip up the photos folder", "Compress the Pictures/photos folder into a zip", False)]
 CAL = [("book a meeting with {n} tomorrow at 3", "Create a meeting with {n} tomorrow at 15:00 and send the invite"),
        ("set up a call with {n} on Friday morning", "Create a call with {n} on Friday at 10:00 and send the invite")]
-PREFIX = ["", "", "", "please ", "can you ", "could you ", "hey, ", "i need you to ", "go and "]
-JOIN = [" and ", ", then ", " then ", " and then ", ". After that ", ", and ", ". Also ", " and also ", "; "]
+PREFIX = ["", "", "", "please ", "can you ", "could you ", "hey, ", "i need you to ", "go and ",
+          # British English
+          "would you mind ", "could you be a love and ", "can you just ", "right, ", "go on then, "]
+JOIN = [" and ", ", then ", " then ", " and then ", ". After that ", ", and ", ". Also ", " and also ", "; ",
+        ", and once that's done ", ", oh and "]
 
 
 class Ctx:

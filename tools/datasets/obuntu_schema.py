@@ -45,18 +45,18 @@ PILOT_PIXEL_KINDS = (
     "move", "drag", "scroll", "type", "key", "wait", "screenshot",
 )
 PILOT_SEMANTIC_KINDS = (
-    "open_app", "open_url", "focus_window", "switch_tab", "recipe", "macro",
+    "open_app", "open_url", "focus_window", "switch_tab", "recipe", "macro", "set",
     "element_click", "element_type", "hover", "extract_text", "locate_visual",
 )
 PILOT_CONTROL_KINDS = ("done", "ask_user", "noop")
 # jsonplan's one-action-per-turn JSON (what a small local policy model emits)
 PLAN_ELEMENT_ACTIONS = (
     "click", "type", "key", "scroll", "hover", "open_app", "open_url", "focus_window",
-    "switch_tab", "recipe", "macro", "extract_text", "wait", "ask_user", "done",
+    "switch_tab", "recipe", "macro", "set", "extract_text", "wait", "ask_user", "done",
 )
 PLAN_PIXEL_ACTIONS = (
     "click", "double_click", "right_click", "move", "drag", "type", "key", "scroll",
-    "open_app", "open_url", "focus_window", "wait", "ask_user", "done",
+    "open_app", "open_url", "focus_window", "set", "wait", "ask_user", "done",
 )
 
 NUM_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven",

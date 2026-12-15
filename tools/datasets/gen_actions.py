@@ -96,6 +96,30 @@ NATURAL: dict[str, list[tuple[str, dict[str, Any]]]] = {
     "os.open_app": [(f"{verb} {{app}}", {}) for verb in
                     ("open", "launch", "start", "open up", "bring up", "fire up", "run", "can you open", "I want to use")],
 }
+
+# British English: everyday UK phrasing and politeness ("cheers", "a bit", "pop", "telly", "whack").
+BRITISH: dict[str, list[tuple[str, dict[str, Any]]]] = {
+    "os.volume_step": [
+        ("turn the telly up", {"dir": "up"}), ("turn the telly down a bit", {"dir": "down"}),
+        ("whack the volume up", {"dir": "up"}), ("knock the volume down a bit", {"dir": "down"}),
+        ("bit louder, cheers", {"dir": "up"}), ("bit quieter please", {"dir": "down"}),
+        ("can you turn it down a touch", {"dir": "down"}), ("crank it up", {"dir": "up"}),
+        ("that's a bit loud", {"dir": "down"}), ("I can't hear it", {"dir": "up"}),
+    ],
+    "os.brightness": [
+        ("make the screen a bit brighter, cheers", {"dir": "up"}), ("screen's a bit dim", {"dir": "up"}),
+        ("knock the brightness down", {"dir": "down"}), ("the screen's too bright", {"dir": "down"}),
+        ("bump the brightness up a touch", {"dir": "up"}),
+    ],
+    "os.mute": [
+        ("shush", {"state": "mute"}), ("put it on mute", {"state": "mute"}), ("pop it on mute", {"state": "mute"}),
+        ("take it off mute", {"state": "unmute"}), ("sound back on please", {"state": "unmute"}),
+    ],
+    "os.open_app": [(f"{verb} {{app}}", {}) for verb in
+                    ("pop open", "open up", "chuck up", "get up", "could you open", "can I have", "stick on")],
+}
+for _k, _v in BRITISH.items():
+    NATURAL.setdefault(_k, []).extend(_v)
 # Install/remove phrasings stay explicit ("install", "get", "download") so "open X" never means install.
 INSTALL_VERBS = ("install", "get me", "download", "add", "set up")
 
