@@ -45,6 +45,12 @@ Pin-Priority: -1
 EOF
 
 echo "[obuntu 2/7] Configuring GPG-signed Obuntu APT repo (obuntu-*, quickshell, waypilot-core) + official Ubuntu universe..."
+# The Obuntu repo is HTTPS-only: without a CA bundle apt fails with "certificate verify failed"
+# (minimal/container installs ship without ca-certificates).
+if [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
+  apt-get update || true
+  apt-get install -y --no-install-recommends ca-certificates curl || true
+fi
 mkdir -p /etc/apt/keyrings /etc/obuntu /var/lib/obuntu /var/log/obuntu /run/obuntu
 
 if [[ -n "${LOCAL_REPO}" && -d "${LOCAL_REPO}" ]]; then
@@ -95,7 +101,7 @@ apt-get install -y --no-install-recommends \
   hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent \
   xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland \
   greetd tuigreet \
-  quickshell waypilot-core obuntu-workstation waybar mako-notifier fuzzel \
+  quickshell qt6-wayland waypilot-core obuntu-workstation waybar mako-notifier fuzzel \
   foot ghostty neovim \
   bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq \
   grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg \
@@ -140,16 +146,8 @@ fc-cache -f /usr/local/share/fonts 2>/dev/null || true
 update-mime-database /usr/share/mime 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
 
-# Ensure greetd PAM opens a systemd-logind seat (required by libseat/Aquamarine for baremetal /dev/input/event* & DRM)
-# and unlocks the headless secret-service keyring on login.
-if [[ -f /etc/pam.d/greetd ]]; then
-  if ! grep -q "pam_systemd.so" /etc/pam.d/greetd && ! grep -q "@include common-session" /etc/pam.d/greetd; then
-    printf '\nsession    optional     pam_systemd.so\n' >> /etc/pam.d/greetd
-  fi
-  if ! grep -q "pam_gnome_keyring.so" /etc/pam.d/greetd; then
-    printf '\n-auth      optional     pam_gnome_keyring.so\n-session   optional     pam_gnome_keyring.so auto_start\n' >> /etc/pam.d/greetd
-  fi
-fi
+# greetd: graphical Obuntu greeter (tuigreet fallback), logind seat + keyring PAM, tmpfiles
+/usr/local/lib/obuntu/setup-greeter.sh || true
 
 # Obuntu branding: our own boot splash + icon instead of the Ubuntu logo.
 # /etc/os-release, lsb-release and the EFI/GRUB distributor stay genuine Ubuntu (Qualys/CE+ and Secure Boot).
@@ -159,11 +157,6 @@ fi
 /usr/local/bin/obuntu-recovery setup-btrfs || true
 /usr/local/bin/obuntu-privacy harden || true
 
-mkdir -p /etc/greetd
-if [[ -f /etc/greetd/config.toml && ! -f /etc/greetd/config.toml.ubuntu-orig ]]; then
-  cp -a /etc/greetd/config.toml /etc/greetd/config.toml.ubuntu-orig
-fi
-cp /usr/share/obuntu/greetd/config.toml /etc/greetd/config.toml
 
 echo "[obuntu 6/7] Enforcing Cyber Essentials Plus v3.3.1 baseline & instant upstream security updates..."
 echo "ubuntu-ceplus" > /etc/obuntu/profile

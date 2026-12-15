@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# Obuntu graphical login (greetd greeter).
+#
+# greetd runs this as the unprivileged _greetd user on VT 1. It starts a minimal,
+# keybind-free Hyprland whose only client is the Quickshell greeter
+# (/usr/share/obuntu/greeter/greeter.qml), themed with the last user's Obuntu
+# theme and wallpaper. If the graphical stack cannot start or crashes before a
+# session is launched, it falls back to tuigreet so the machine is never locked out.
+set -uo pipefail
+
+SHARE=/usr/share/obuntu/greeter
+PUBLISHED=/var/lib/obuntu/greeter
+STATE_DIR=/var/lib/greetd/obuntu
+SESSION_CMD=/usr/local/bin/obuntu-session
+GREETING="Obuntu 26.04 LTS"
+
+fallback_tui() {
+  echo "obuntu-greeter: $*; falling back to tuigreet" >&2
+  if command -v tuigreet >/dev/null 2>&1; then
+    exec tuigreet --time --remember --remember-user-session --asterisks \
+      --greeting "${GREETING} (Official Ubuntu Base | CE+ Hardened)" --cmd "$SESSION_CMD"
+  fi
+  exec /usr/sbin/agreety --cmd "$SESSION_CMD"
+}
+
+# Debug/escape hatch: `touch /etc/obuntu/greeter-tui` forces the text greeter.
+[[ -e /etc/obuntu/greeter-tui ]] && fallback_tui "text greeter forced by /etc/obuntu/greeter-tui"
+command -v Hyprland >/dev/null 2>&1 || fallback_tui "Hyprland not installed"
+command -v quickshell >/dev/null 2>&1 || fallback_tui "quickshell not installed"
+[[ -f "${SHARE}/greeter.qml" ]] || fallback_tui "greeter.qml missing"
+
+if [[ -z "${XDG_RUNTIME_DIR:-}" || ! -w "${XDG_RUNTIME_DIR:-/nonexistent}" ]]; then
+  XDG_RUNTIME_DIR="$(mktemp -d /tmp/obuntu-greeter-rt.XXXXXX)" || fallback_tui "no runtime dir"
+  export XDG_RUNTIME_DIR
+fi
+if ! mkdir -p "$STATE_DIR" 2>/dev/null || [[ ! -w "$STATE_DIR" ]]; then
+  STATE_DIR="${HOME:-/tmp}/.cache/obuntu-greeter"
+  mkdir -p "$STATE_DIR" 2>/dev/null || STATE_DIR="$XDG_RUNTIME_DIR"
+fi
+
+WORK="$(mktemp -d "${XDG_RUNTIME_DIR}/obuntu-greeter.XXXXXX")" || fallback_tui "cannot create work dir"
+trap 'rm -rf "$WORK"' EXIT
+MARKER="${WORK}/launched"
+
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=Hyprland
+export QT_QPA_PLATFORM=wayland
+export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+export XCURSOR_THEME="Obuntu-Cursor-Drop"
+export XCURSOR_SIZE=24
+export HYPRLAND_NO_SD_NOTIFY=1
+# Same DRM device order as the desktop (iGPU first on hybrid laptops), VM fallbacks
+# shellcheck source=/dev/null
+source /usr/local/lib/obuntu/session-env.sh 2>/dev/null || true
+
+# Keyboard layout must match the console/desktop, or passwords with symbols fail.
+k_lay=gb; k_var=""; k_opt=""
+if [[ -f /etc/default/keyboard ]]; then
+  # shellcheck source=/dev/null
+  source /etc/default/keyboard 2>/dev/null || true
+  [[ -n "${XKBLAYOUT:-}" ]] && k_lay="$XKBLAYOUT"
+  k_var="${XKBVARIANT:-}"
+  k_opt="${XKBOPTIONS:-}"
+fi
+
+# Users, sessions, per-user themes and last login -> one JSON file for the QML greeter
+python3 -I - "$WORK/greeter.json" "$PUBLISHED" "$STATE_DIR/state.json" "$GREETING" <<'PY' || fallback_tui "cannot build greeter data"
+import json, os, pathlib, pwd, socket, stat, sys, tomllib
+
+out, published, state_file, greeting = sys.argv[1:5]
+published = pathlib.Path(published)
+THEMES = pathlib.Path("/usr/share/obuntu/themes")
+DEFAULT_THEME = "obuntu-obsidian"
+NOLOGIN = ("nologin", "false", "sync", "halt", "shutdown")
+
+def system_theme(name):
+    d = THEMES / name
+    try:
+        colors = tomllib.loads((d / "colors.toml").read_text())["colors"]
+    except Exception:
+        return None, None
+    wall = next((str(d / f"wallpaper{e}") for e in (".jpg", ".jpeg", ".png", ".webp")
+                 if (d / f"wallpaper{e}").is_file()), "")
+    return colors, wall
+
+def owned_by(path, uid):
+    # Only trust regular files (no symlinks) that the user themselves wrote.
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_uid == uid and st.st_size < 32 * 1024 * 1024
+
+def user_theme(uid):
+    meta = published / f"{uid}.json"
+    if owned_by(meta, uid):
+        try:
+            data = json.loads(meta.read_text())
+            colors = data.get("colors")
+            wall = data.get("wallpaper", "")
+            wall_ok = wall and pathlib.Path(wall).parent == published and \
+                pathlib.Path(wall).name.startswith(f"{uid}-") and owned_by(wall, uid)
+            if isinstance(colors, dict) and colors.get("bg"):
+                return {"name": data.get("name", ""), "colors": colors, "wallpaper": wall if wall_ok else ""}
+        except Exception:
+            pass
+    return None
+
+d_colors, d_wall = system_theme(DEFAULT_THEME)
+default = {"name": DEFAULT_THEME, "colors": d_colors or {}, "wallpaper": d_wall or ""}
+
+users = []
+for pw in sorted(pwd.getpwall(), key=lambda p: p.pw_uid):
+    if not (1000 <= pw.pw_uid < 60000) or pw.pw_shell.rsplit("/", 1)[-1] in NOLOGIN:
+        continue
+    gecos = pw.pw_gecos.split(",")[0].strip()
+    avatar = ""
+    for cand in (f"/var/lib/AccountsService/icons/{pw.pw_name}", str(published / f"{pw.pw_uid}-avatar.png")):
+        if os.access(cand, os.R_OK) and (not cand.startswith(str(published)) or owned_by(cand, pw.pw_uid)):
+            avatar = cand
+            break
+    users.append({"name": pw.pw_name, "uid": pw.pw_uid, "realName": gecos or pw.pw_name,
+                  "avatar": avatar, "theme": user_theme(pw.pw_uid) or default})
+
+sessions = []
+for d in ("/usr/share/wayland-sessions",):
+    p = pathlib.Path(d)
+    if not p.is_dir():
+        continue
+    for f in sorted(p.glob("*.desktop")):
+        name = exec_ = ""
+        hidden = False
+        for line in f.read_text(errors="replace").splitlines():
+            if line.startswith("Name=") and not name:
+                name = line[5:].strip()
+            elif line.startswith("Exec=") and not exec_:
+                exec_ = line[5:].strip()
+            elif line.strip() in ("Hidden=true", "NoDisplay=true"):
+                hidden = True
+        if exec_ and not hidden:
+            sessions.append({"id": f.stem, "name": name or f.stem, "exec": exec_.split()})
+sessions.sort(key=lambda s: (s["id"] != "obuntu", s["name"].lower()))
+if not sessions:
+    sessions = [{"id": "obuntu", "name": "Obuntu (Hyprland)", "exec": ["/usr/local/bin/obuntu-session"]}]
+
+state = {}
+try:
+    state = json.loads(pathlib.Path(state_file).read_text())
+except Exception:
+    pass
+last_user = state.get("user") if any(u["name"] == state.get("user") for u in users) else \
+    (users[0]["name"] if len(users) == 1 else "")
+
+json.dump({
+    "hostname": socket.gethostname(),
+    "greeting": greeting,
+    "users": users,
+    "sessions": sessions,
+    "lastUser": last_user,
+    "lastSession": state.get("session", "obuntu"),
+    "defaultTheme": default,
+    "stateFile": state_file,
+}, open(out, "w"), indent=1)
+PY
+
+# Locked-down compositor: no keybinds, no terminal, no exec except the greeter.
+cat > "$WORK/hyprland.conf" <<EOF
+monitor = , preferred, auto, auto
+input {
+    kb_layout = ${k_lay}
+    kb_variant = ${k_var}
+    kb_options = ${k_opt}
+    numlock_by_default = true
+    repeat_delay = 250
+    repeat_rate = 40
+    touchpad {
+        tap-to-click = true
+    }
+}
+general {
+    border_size = 0
+    gaps_in = 0
+    gaps_out = 0
+}
+decoration {
+    rounding = 0
+    shadow {
+        enabled = false
+    }
+    blur {
+        enabled = false
+    }
+}
+animations {
+    enabled = false
+}
+misc {
+    force_default_wallpaper = 0
+    disable_hyprland_logo = true
+    disable_splash_rendering = true
+    disable_hyprland_guiutils_check = true
+    disable_watchdog_warning = true
+    background_color = rgb(0b0f17)
+    key_press_enables_dpms = true
+    mouse_move_enables_dpms = true
+}
+ecosystem {
+    no_update_news = true
+    no_donation_nag = true
+}
+cursor {
+    inactive_timeout = 5
+}
+env = OBUNTU_GREETER_DATA,${WORK}/greeter.json
+env = OBUNTU_GREETER_MARKER,${MARKER}
+exec-once = quickshell -p ${SHARE}/greeter.qml > ${WORK}/quickshell.log 2>&1; hyprctl dispatch exit
+EOF
+
+Hyprland --config "$WORK/hyprland.conf" > "$WORK/hyprland.log" 2>&1
+rc=$?
+
+if [[ -f "$MARKER" ]]; then
+  # The greeter handed greetd a session; exit so greetd can start it.
+  exit 0
+fi
+
+# Graphical greeter died without logging anyone in: keep the logs for obuntu-diag, use the TUI.
+mkdir -p "$STATE_DIR" 2>/dev/null && cp -f "$WORK"/*.log "$STATE_DIR/" 2>/dev/null
+fallback_tui "graphical greeter exited (Hyprland rc=${rc}) without starting a session; logs in ${STATE_DIR}"
