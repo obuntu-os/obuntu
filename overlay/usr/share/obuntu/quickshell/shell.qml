@@ -195,6 +195,7 @@ ShellRoot {
     AiOverlay {
         id: aiOverlay
         theme: root.theme
+        pilotState: root.pilotState
     }
 
     // Native AI Hub Dashboard (Super+Ctrl+X — Providers, Subscriptions, APIs, Routing & Usage)

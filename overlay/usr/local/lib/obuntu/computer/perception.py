@@ -13,7 +13,9 @@ budget APIs) control any Linux desktop app with frontier-level accuracy:
 """
 from __future__ import annotations
 
+import base64
 import difflib
+import io
 import json
 import os
 import pathlib
@@ -624,7 +626,7 @@ def capture_screenshot(region: Rect | None = None, out_path: str | None = None) 
         return "", region or Rect(0, 0, 1920, 1080)
     if not out_path:
         out_path = _new_temp_png("cap-")
-    cmd = ["grim"]
+    cmd = ["grim", "-t", "png", "-l", "1"]
     origin = region or Rect(0, 0, 1920, 1080)
     if region and region.w > 10 and region.h > 10:
         cmd.extend(["-g", f"{region.x},{region.y} {region.w}x{region.h}"])
@@ -637,6 +639,36 @@ def capture_screenshot(region: Rect | None = None, out_path: str | None = None) 
         pass
     pathlib.Path(out_path).unlink(missing_ok=True)
     return "", origin
+
+
+def encode_image_for_vlm(image_path: str, *, max_edge: int = 800, quality: int = 78) -> str:
+    """
+    Resizes & JPEG-encodes a captured PNG in memory for fast local VLM inference
+    (3-5x smaller payloads than full-res PNG while preserving sharp UI grounding).
+    Falls back cleanly to raw PNG base64 if Pillow is unavailable.
+    """
+    if not image_path:
+        return ""
+    p = pathlib.Path(image_path)
+    if not p.is_file():
+        return ""
+    try:
+        from PIL import Image  # type: ignore
+        with Image.open(p) as raw:
+            im = raw.convert("RGB")
+            w, h = im.size
+            longest = max(w, h)
+            if longest > max_edge > 0:
+                ratio = max_edge / longest
+                im = im.resize((max(1, int(round(w * ratio))), max(1, int(round(h * ratio)))), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=max(40, min(95, int(quality))), optimize=True)
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        try:
+            return base64.b64encode(p.read_bytes()).decode("ascii")
+        except Exception:
+            return ""
 
 
 def _blackout_sensitive_rects(image_path: str, origin: Rect, elements: list[UIElement]) -> None:
@@ -860,7 +892,8 @@ def render_som_image(
     except Exception:
         return screenshot_path
 
-    if not out_path:
+    is_transient = not out_path
+    if is_transient:
         out_path = _new_temp_png("som-")
 
     with Image.open(screenshot_path) as raw:
@@ -919,7 +952,10 @@ def render_som_image(
             draw.rectangle([x1, ty1, min(im_w - 1, x1 + tag_w), ty1 + 14], fill=color)
             draw.text((x1 + 3, ty1 + 1), el.id, fill=(11, 15, 23))
 
-        im.save(out_path, format="PNG", optimize=True)
+        if is_transient:
+            im.save(out_path, format="PNG", compress_level=1)
+        else:
+            im.save(out_path, format="PNG", optimize=True)
     return out_path
 
 
@@ -1061,7 +1097,8 @@ def observe_desktop(
 
     som_path = ""
     if need_som and shot_path:
-        som_path = render_som_image(shot_path, cap_region, elements, out_path=som_out_path, include_grid=include_grid)
+        som_w = 1280 if som_out_path else 960
+        som_path = render_som_image(shot_path, cap_region, elements, out_path=som_out_path, include_grid=include_grid, max_width=som_w)
         tiers.append("som")
 
     clip_preview = ""

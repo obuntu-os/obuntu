@@ -45,16 +45,17 @@ COMPUTER_MODEL_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "qwen3-vl-2b",
-        "name": "Qwen3-VL 2B (Compact Vision Grounder)",
+        "name": "Qwen3-VL 2B Instruct (Fast Vision Grounder)",
         "engine": "ollama",
-        "pull": "qwen3-vl:2b",
+        "pull": "qwen3-vl:2b-instruct",
+        "aliases": ["qwen3-vl:2b"],
         "role": "grounder",
         "vision": True,
         "tier": "light",
         "min_vram_gb": 2.5,
         "size_gb": 1.9,
         "license": "Apache-2.0",
-        "recommended_for": "Fastest local screenshot & icon grounding on 4 GB VRAM or CPU",
+        "recommended_for": "Fastest non-thinking local screenshot & icon grounder (~2s at 640px JPEG on 4 GB VRAM)",
     },
     {
         "id": "qwen3-vl-4b",
@@ -358,28 +359,40 @@ def _fit_badge(entry: dict[str, Any], hw: dict[str, Any]) -> str:
     return "HEAVY"
 
 
-def _ollama_tag_candidates(tag: str) -> list[str]:
-    t = tag.strip()
-    if t.endswith(":latest"):
-        return [t, t[:-7]]
-    return [t, f"{t}:latest"]
+def _ollama_tag_candidates(tag: str, aliases: list[str] | None = None) -> list[str]:
+    out: list[str] = []
+    for raw in [tag, *(aliases or [])]:
+        t = (raw or "").strip()
+        if not t:
+            continue
+        if t.endswith(":latest"):
+            pair = [t, t[:-7]]
+        elif ":" not in t:
+            pair = [t, f"{t}:latest"]
+        else:
+            pair = [t]
+        for c in pair:
+            if c not in out:
+                out.append(c)
+    return out
 
 
-def _match_route_ollama_model(route_spec: str, tag: str) -> bool:
+def _match_route_ollama_model(route_spec: str, tag: str, aliases: list[str] | None = None) -> bool:
     if not route_spec or route_spec == "auto":
         return False
     prov, mdl = ap.parse_target_spec(route_spec)
     if prov not in (None, "ollama") or not mdl:
         return False
-    return mdl in _ollama_tag_candidates(tag)
+    return mdl in _ollama_tag_candidates(tag, aliases)
 
 
 def build_model_catalog_report(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     cfg = cfg or ap.load_policy()
     hw = detect_local_hardware()
+    is_local_mode = str(cfg.get("mode", "local")).lower() == "local"
     installed_ollama = {
         m.get("name", "")
-        for m in ap.ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"))
+        for m in ap.ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"), exclude_cloud=is_local_mode)
         if m.get("name")
     }
     has_ollama = bool(shutil.which("ollama"))
@@ -396,12 +409,13 @@ def build_model_catalog_report(cfg: dict[str, Any] | None = None) -> dict[str, A
         m["fit"] = _fit_badge(m, hw)
         if m["engine"] == "ollama":
             tag = m["pull"]
-            cands = _ollama_tag_candidates(tag)
+            aliases = m.get("aliases") or []
+            cands = _ollama_tag_candidates(tag, aliases)
             m["installed"] = any(c in installed_ollama for c in cands)
             active_roles: list[str] = []
-            if _match_route_ollama_model(comp_route, tag):
+            if _match_route_ollama_model(comp_route, tag, aliases):
                 active_roles.append("computer")
-            if _match_route_ollama_model(grd_route, tag):
+            if _match_route_ollama_model(grd_route, tag, aliases):
                 active_roles.append("grounder")
             m["active_roles"] = active_roles
             m["active"] = bool(active_roles)
@@ -436,11 +450,13 @@ def lookup_catalog_model(query: str) -> dict[str, Any] | None:
     if not q:
         return None
     for m in COMPUTER_MODEL_CATALOG:
-        if q in (
+        keys = [
             m["id"].lower(),
             m.get("pull", "").lower(),
             m.get("hf_repo", "").lower(),
-        ):
+            *(a.lower() for a in (m.get("aliases") or [])),
+        ]
+        if q in keys:
             return dict(m)
     return None
 
@@ -477,12 +493,21 @@ def use_installed_ollama(spec: str, cfg: dict[str, Any] | None = None) -> tuple[
         return False, f"Invalid Ollama model tag: {spec!r}"
 
     cfg = cfg or ap.load_policy()
+    is_local_mode = str(cfg.get("mode", "local")).lower() == "local"
+    if is_local_mode and (ap.is_ollama_cloud_tag(raw) or ap.is_ollama_cloud_tag(tag)):
+        return False, f"Blocked Ollama cloud-proxied model '{raw or tag}' in mode=local (switch policy to hybrid to allow cloud)."
+
     installed = {
         m.get("name", "")
-        for m in ap.ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"))
+        for m in ap.ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"), exclude_cloud=is_local_mode)
         if m.get("name")
     }
-    matched = next((c for c in _ollama_tag_candidates(tag) if c in installed), None)
+    aliases = (entry.get("aliases") or []) if entry else []
+    if ":" in raw:
+        cands = list(dict.fromkeys(_ollama_tag_candidates(raw) + _ollama_tag_candidates(tag, aliases)))
+    else:
+        cands = _ollama_tag_candidates(tag, aliases)
+    matched = next((c for c in cands if c in installed), None)
     if not matched:
         hint = " (is the Ollama daemon running?)" if not installed else ""
         return False, f"Ollama model '{tag}' is not installed{hint}. Run `obuntu-computer models --pull {entry['id'] if entry else tag}` first."
@@ -496,7 +521,10 @@ def pull_and_route_ollama(spec: str, *, set_route: bool = True) -> tuple[bool, s
     if not shutil.which("ollama"):
         return False, "Ollama is not installed. Run `obuntu-install-item ollama --inline` first."
 
-    entry = lookup_catalog_model(spec)
+    raw = (spec or "").strip()
+    if raw.lower().startswith("ollama:"):
+        raw = raw[7:].strip()
+    entry = lookup_catalog_model(raw)
     if entry and entry["engine"] != "ollama":
         return False, (
             f"'{entry['id']}' is a HuggingFace multimodal GGUF ({entry['hf_repo']}). "
@@ -504,14 +532,24 @@ def pull_and_route_ollama(spec: str, *, set_route: bool = True) -> tuple[bool, s
             f"or load `{entry['hf_repo']}` in LM Studio."
         )
 
-    tag = entry["pull"] if entry else spec.strip()
+    tag = entry["pull"] if entry else raw
     if not tag or ".." in tag or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,127}", tag):
         return False, f"Invalid Ollama model tag: {spec!r}"
+
+    cfg = ap.load_policy()
+    is_local_mode = str(cfg.get("mode", "local")).lower() == "local"
+    if is_local_mode and ap.is_ollama_cloud_tag(tag):
+        return False, f"Blocked pulling Ollama cloud-proxied model '{tag}' in mode=local (switch policy to hybrid to allow cloud)."
 
     print(f"Pulling Ollama model '{tag}'...", flush=True)
     r = subprocess.run(["ollama", "pull", tag])
     if r.returncode != 0:
         return False, f"`ollama pull {tag}` failed (exit {r.returncode})"
+
+    if is_local_mode:
+        info = ap.ollama_show_model(tag, cfg.get("ollama_url", "http://127.0.0.1:11434"))
+        if info is not None and ap._ollama_info_is_remote(info):
+            return False, f"Pulled '{tag}', but it is a remote/cloud-proxied model — refused to route in mode=local."
 
     if not set_route:
         return True, f"Pulled Ollama model '{tag}'."
@@ -608,7 +646,7 @@ def print_catalog_table(report: dict[str, Any]) -> None:
         badge = " [ACTIVE]" if m.get("active") else (" [INSTALLED]" if m["installed"] else "")
         vis = "vision+GUI" if m["vision"] else "text/AT-SPI"
         print(
-            f"  {idx:2d}. {m['id']:17s} | {m['pull']:17s} | {m['size_gb']:4.1f} GB | "
+            f"  {idx:2d}. {m['id']:17s} | {m['pull']:20s} | {m['size_gb']:4.1f} GB | "
             f"{vis:11s} | {m['fit']:17s}{badge}"
         )
         print(f"      {m['name']} — {m['recommended_for']}")

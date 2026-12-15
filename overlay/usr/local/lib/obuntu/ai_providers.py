@@ -589,12 +589,72 @@ def is_local_url(url: str) -> bool:
         return False
 
 
-def ollama_list_models(ollama_url: str = "http://127.0.0.1:11434") -> list[dict[str, Any]]:
+_OLLAMA_SHOW_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_CLOUD_TAG_RE = re.compile(r"(?:^|[-:/.])cloud(?:$|[:/.-])", re.IGNORECASE)
+
+
+def is_ollama_cloud_tag(name: str) -> bool:
+    return bool(_CLOUD_TAG_RE.search((name or "").strip()))
+
+
+def _b64_image_mime(img_b64: str) -> str:
+    s = (img_b64 or "").lstrip()
+    if s.startswith("/9j/"):
+        return "image/jpeg"
+    if s.startswith("UklGR"):
+        return "image/webp"
+    return "image/png"
+
+
+def _ollama_info_is_remote(info: dict[str, Any] | None) -> bool:
+    if not isinstance(info, dict):
+        return False
+    details = info.get("details") if isinstance(info.get("details"), dict) else {}
+    return bool(
+        info.get("remote_host")
+        or info.get("remote_model")
+        or details.get("remote_host")
+        or details.get("remote_model")
+    )
+
+
+def ollama_show_model(model: str, ollama_url: str = "http://127.0.0.1:11434") -> dict[str, Any] | None:
+    """Queries Ollama `/api/show` (cached 30s) to inspect real capabilities & remote-proxy metadata. Returns None on failure."""
+    base = ollama_url.rstrip("/")
+    key = (base, model)
+    now = time.monotonic()
+    cached = _OLLAMA_SHOW_CACHE.get(key)
+    if cached is not None and (now - cached[0]) < 30.0:
+        return cached[1]
+    try:
+        info = _http_post_json(f"{base}/api/show", {"model": model}, {}, timeout=4)
+        if isinstance(info, dict):
+            _OLLAMA_SHOW_CACHE[key] = (now, info)
+            return info
+    except Exception:
+        pass
+    return None
+
+
+def ollama_list_models(ollama_url: str = "http://127.0.0.1:11434", *, exclude_cloud: bool = False) -> list[dict[str, Any]]:
     try:
         with urllib.request.urlopen(f"{ollama_url.rstrip('/')}/api/tags", timeout=2) as resp:
-            return json.loads(resp.read().decode()).get("models", [])
+            raw_models = json.loads(resp.read().decode()).get("models")
+            models = raw_models if isinstance(raw_models, list) else []
     except Exception:
         return []
+    if not exclude_cloud:
+        return [m for m in models if isinstance(m, dict)]
+    out: list[dict[str, Any]] = []
+    for m in models:
+        if not isinstance(m, dict):
+            continue
+        nm = str(m.get("name", ""))
+        mdl_field = str(m.get("model", ""))
+        if _ollama_info_is_remote(m) or is_ollama_cloud_tag(nm) or is_ollama_cloud_tag(mdl_field):
+            continue
+        out.append(m)
+    return out
 
 
 def probe_local_openai(user_url: str = "") -> tuple[str, list[str]]:
@@ -695,7 +755,12 @@ def policy_allows(provider_id: str, cfg: dict[str, Any], custom_url: str = "") -
 def inspect_all_providers(cfg: dict[str, Any] | None = None, *, local_only: bool = False) -> list[dict[str, Any]]:
     cfg = cfg or load_policy()
     ucfg = load_user_providers()
-    ollama_models = [m["name"] for m in ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"))]
+    mode_low = str(cfg.get("mode", "local")).lower()
+    ollama_models = [
+        m["name"]
+        for m in ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"), exclude_cloud=(mode_low == "local"))
+        if m.get("name")
+    ]
     local_oai_cfg_url = (ucfg.get("providers", {}).get("local-openai", {}).get("base_url") or
                          (cfg.get("openai_compat_url", "") if is_local_url(cfg.get("openai_compat_url", "")) else ""))
     local_oai_url, local_oai_models = probe_local_openai(local_oai_cfg_url)
@@ -782,19 +847,31 @@ def is_vision_model_name(name: str) -> bool:
 
 
 def resolve_ollama_model(cfg: dict[str, Any], explicit: str | None = None, require_vision: bool = False, prefer_computer: bool = False) -> str | None:
-    installed = ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"))
-    names = [m["name"] for m in installed]
+    ollama_url = cfg.get("ollama_url", "http://127.0.0.1:11434")
+    is_local_mode = str(cfg.get("mode", "local")).lower() == "local"
+    installed = ollama_list_models(ollama_url, exclude_cloud=is_local_mode)
+    names = [m["name"] for m in installed if m.get("name")]
     if explicit and explicit != "auto":
+        if is_local_mode and is_ollama_cloud_tag(explicit):
+            return None
         return explicit
 
     if require_vision:
         pol_v = cfg.get("vision_model", "auto")
-        if pol_v and pol_v != "auto" and (not names or pol_v in names):
+        if pol_v and pol_v != "auto" and not (is_local_mode and is_ollama_cloud_tag(pol_v)) and (not names or pol_v in names):
             return pol_v
         for hint in VISION_MODEL_HINTS:
             for n in names:
                 if hint in n.lower():
                     return n
+        # Fallback: inspect real Ollama /api/show capabilities for custom/renamed vision models
+        for n in names[:8]:
+            info = ollama_show_model(n, ollama_url)
+            if is_local_mode and _ollama_info_is_remote(info):
+                continue
+            caps = (info or {}).get("capabilities") or []
+            if isinstance(caps, list) and "vision" in [str(c).lower() for c in caps]:
+                return n
         return None
 
     if prefer_computer:
@@ -804,11 +881,11 @@ def resolve_ollama_model(cfg: dict[str, Any], explicit: str | None = None, requi
 
     if USER_MODEL_FILE.is_file():
         u = USER_MODEL_FILE.read_text().strip()
-        if u and (not names or u in names or f"{u}:latest" in names):
+        if u and not (is_local_mode and is_ollama_cloud_tag(u)) and (not names or u in names or f"{u}:latest" in names):
             return u
 
     pol_m = cfg.get("model", cfg.get("ollama_model", "auto"))
-    if pol_m and pol_m != "auto":
+    if pol_m and pol_m != "auto" and not (is_local_mode and is_ollama_cloud_tag(pol_m)):
         return pol_m
 
     for pref in ("obuntu-sys:latest", "obuntu-sys"):
@@ -979,12 +1056,54 @@ def _call_ollama(
     temperature: float,
     timeout: int,
     prefer_computer: bool = False,
+    think: bool | None = None,
+    max_tokens: int | None = None,
+    allow_cloud_screenshots: bool = False,
+    task: str = "",
 ) -> tuple[str, str]:
+    ollama_url = cfg.get("ollama_url", "http://127.0.0.1:11434").rstrip("/")
+    mode = str(cfg.get("mode", "local")).lower()
+    if mode == "local" and model and model != "auto" and is_ollama_cloud_tag(model):
+        raise RuntimeError(f"Blocked Ollama cloud-proxied model '{model}' in mode=local (switch policy to hybrid to allow cloud).")
     chosen = resolve_ollama_model(cfg, explicit=model, require_vision=bool(images_b64), prefer_computer=prefer_computer)
     if not chosen:
         if images_b64:
-            raise RuntimeError("No local Ollama vision model installed (e.g. `ollama pull qwen2.5vl:3b` or `gemma3:4b`)")
+            raise RuntimeError("No local Ollama vision model installed (e.g. `obuntu-computer models --pull qwen3-vl-2b`)")
         raise RuntimeError("No local Ollama model installed (run `obuntu-ai discover` then `ollama pull <model>`)")
+
+    # Enforce strict local-only & computer-screenshot data boundaries across local, hybrid, and cloud policies!
+    approved = [str(p).lower() for p in (cfg.get("approved_cloud_providers") or [])]
+    cloud_allowed_by_policy = (
+        mode != "local"
+        and bool(cfg.get("allow_cloud_providers", False))
+        and (not approved or "ollama" in approved or "ollama-cloud" in approved)
+    )
+    screenshot_blocks_cloud = bool(images_b64) and task.startswith("computer") and not allow_cloud_screenshots
+    forbid_cloud = (not cloud_allowed_by_policy) or screenshot_blocks_cloud
+
+    info: dict[str, Any] | None = None
+    if forbid_cloud:
+        block_reason = (
+            "[computer].allow_cloud_screenshots=false"
+            if screenshot_blocks_cloud and cloud_allowed_by_policy
+            else f"policy mode={mode} / cloud disabled"
+        )
+        if is_ollama_cloud_tag(chosen):
+            raise RuntimeError(f"Blocked Ollama cloud-proxied model '{chosen}' ({block_reason}).")
+        info = ollama_show_model(chosen, ollama_url)
+        if info is None:
+            raise RuntimeError(
+                f"Could not verify Ollama model '{chosen}' via /api/show while remote/cloud proxying is blocked ({block_reason})."
+            )
+        if _ollama_info_is_remote(info):
+            raise RuntimeError(f"Blocked Ollama remote/cloud model '{chosen}' ({block_reason}).")
+    elif images_b64:
+        info = ollama_show_model(chosen, ollama_url)
+
+    if images_b64 and isinstance(info, dict) and isinstance(info.get("capabilities"), list):
+        caps_low = [str(c).lower() for c in info["capabilities"]]
+        if caps_low and "vision" not in caps_low:
+            raise RuntimeError(f"Ollama model '{chosen}' does not advertise vision capability (pick a vision model via `obuntu-computer models --pick`).")
 
     chat_msgs: list[dict[str, Any]] = []
     if system_prompt:
@@ -995,18 +1114,32 @@ def _call_ollama(
             item["images"] = images_b64
         chat_msgs.append(item)
 
+    opts: dict[str, Any] = {"temperature": temperature}
+    if max_tokens is not None and max_tokens > 0:
+        opts["num_predict"] = int(max_tokens)
+
     payload: dict[str, Any] = {
         "model": chosen,
         "messages": chat_msgs,
         "stream": False,
-        "options": {"temperature": temperature},
+        "options": opts,
     }
+    if think is not None:
+        payload["think"] = bool(think)
     if json_schema:
         # Native Ollama GBNF grammar-constrained JSON output — guarantees valid JSON even on 3B-8B local models!
         payload["format"] = json_schema
 
-    url = f"{cfg.get('ollama_url', 'http://127.0.0.1:11434').rstrip('/')}/api/chat"
-    data = _http_post_json(url, payload, {}, timeout=timeout)
+    url = f"{ollama_url}/api/chat"
+    try:
+        data = _http_post_json(url, payload, {}, timeout=timeout)
+    except RuntimeError as e:
+        # Older Ollama builds or models that reject the `think` flag fall back cleanly
+        if "think" in payload and str(e).startswith(("HTTP 400:", "HTTP 422:")):
+            payload.pop("think", None)
+            data = _http_post_json(url, payload, {}, timeout=timeout)
+        else:
+            raise
     ans = (data.get("message", {}).get("content") or data.get("response") or "").strip()
     return ans, f"ollama:{chosen}"
 
@@ -1023,6 +1156,8 @@ def _call_openai_compat(
     temperature: float,
     timeout: int,
     extra_headers: dict[str, str] | None = None,
+    think: bool | None = None,
+    max_tokens: int | None = None,
 ) -> tuple[str, str]:
     headers = dict(extra_headers or {})
     if api_key:
@@ -1035,7 +1170,8 @@ def _call_openai_compat(
         if images_b64 and idx == len(messages) - 1 and m["role"] == "user":
             parts: list[dict[str, Any]] = [{"type": "text", "text": m["content"]}]
             for img in images_b64:
-                parts.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img}"}})
+                mime = _b64_image_mime(img)
+                parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{img}"}})
             oai_msgs.append({"role": "user", "content": parts})
         else:
             oai_msgs.append({"role": m["role"], "content": m["content"]})
@@ -1045,6 +1181,10 @@ def _call_openai_compat(
         "messages": oai_msgs,
         "temperature": temperature,
     }
+    if max_tokens is not None and max_tokens > 0:
+        body["max_tokens"] = int(max_tokens)
+    if think is False and (provider_id == "local-openai" or is_local_url(base_url)):
+        body["chat_template_kwargs"] = {"enable_thinking": False}
     if json_schema and PROVIDER_CATALOG.get(provider_id, {}).get("supports_json_schema", False):
         body["response_format"] = {
             "type": "json_schema",
@@ -1062,8 +1202,18 @@ def _call_openai_compat(
     try:
         data = _http_post_json(url, body, headers, timeout=timeout)
     except RuntimeError as e:
-        # Some OpenAI-compat servers reject response_format json_schema; cleanly retry plain
-        if "response_format" in body and ("400" in str(e) or "422" in str(e)):
+        # Stage fallbacks cleanly: drop chat_template_kwargs first while preserving response_format!
+        if str(e).startswith(("HTTP 400:", "HTTP 422:")) and "chat_template_kwargs" in body:
+            body.pop("chat_template_kwargs", None)
+            try:
+                data = _http_post_json(url, body, headers, timeout=timeout)
+            except RuntimeError as e2:
+                if "response_format" in body and str(e2).startswith(("HTTP 400:", "HTTP 422:")):
+                    body.pop("response_format", None)
+                    data = _http_post_json(url, body, headers, timeout=timeout)
+                else:
+                    raise
+        elif "response_format" in body and str(e).startswith(("HTTP 400:", "HTTP 422:")):
             body.pop("response_format", None)
             data = _http_post_json(url, body, headers, timeout=timeout)
         else:
@@ -1085,6 +1235,7 @@ def _call_anthropic(
     json_schema: dict[str, Any] | None,
     temperature: float,
     timeout: int,
+    max_tokens: int | None = None,
 ) -> tuple[str, str]:
     headers = {
         "x-api-key": api_key,
@@ -1102,7 +1253,7 @@ def _call_anthropic(
             for img in images_b64:
                 parts.append({
                     "type": "image",
-                    "source": {"type": "base64", "media_type": "image/png", "data": img},
+                    "source": {"type": "base64", "media_type": _b64_image_mime(img), "data": img},
                 })
             parts.append({"type": "text", "text": m["content"]})
             ant_msgs.append({"role": "user", "content": parts})
@@ -1111,7 +1262,7 @@ def _call_anthropic(
 
     body: dict[str, Any] = {
         "model": model,
-        "max_tokens": 2048,
+        "max_tokens": int(max_tokens) if (max_tokens is not None and max_tokens > 0) else 2048,
         "temperature": temperature,
         "messages": ant_msgs,
     }
@@ -1137,6 +1288,7 @@ def _call_gemini(
     json_schema: dict[str, Any] | None,
     temperature: float,
     timeout: int,
+    max_tokens: int | None = None,
 ) -> tuple[str, str]:
     contents: list[dict[str, Any]] = []
     for idx, m in enumerate(messages):
@@ -1144,10 +1296,12 @@ def _call_gemini(
         parts: list[dict[str, Any]] = [{"text": m["content"]}]
         if images_b64 and idx == len(messages) - 1 and role == "user":
             for img in images_b64:
-                parts.append({"inlineData": {"mimeType": "image/png", "data": img}})
+                parts.append({"inlineData": {"mimeType": _b64_image_mime(img), "data": img}})
         contents.append({"role": role, "parts": parts})
 
     gen_cfg: dict[str, Any] = {"temperature": temperature}
+    if max_tokens is not None and max_tokens > 0:
+        gen_cfg["maxOutputTokens"] = int(max_tokens)
     if json_schema:
         gen_cfg["responseMimeType"] = "application/json"
         gen_cfg["responseSchema"] = json_schema
@@ -1163,7 +1317,7 @@ def _call_gemini(
     try:
         data = _http_post_json(url, body, {"x-goog-api-key": api_key}, timeout=timeout)
     except RuntimeError as e:
-        if "responseSchema" in gen_cfg and ("400" in str(e) or "422" in str(e)):
+        if "responseSchema" in gen_cfg and str(e).startswith(("HTTP 400:", "HTTP 422:")):
             gen_cfg.pop("responseSchema", None)
             data = _http_post_json(url, body, {"x-goog-api-key": api_key}, timeout=timeout)
         else:
@@ -1346,6 +1500,8 @@ def chat_complete(
     temperature: float = 0.2,
     timeout: int = 90,
     task: str = "ask",
+    think: bool | None = None,
+    max_tokens: int | None = None,
 ) -> tuple[str, str]:
     """
     Universal inference across local Ollama, local OpenAI-compat, all major direct APIs,
@@ -1398,6 +1554,9 @@ def chat_complete(
                 ans, label = _call_ollama(
                     clean_msgs, system_prompt, cfg, use_model, images_b64, json_schema,
                     temperature, timeout, prefer_computer=(role == "computer"),
+                    think=think, max_tokens=max_tokens,
+                    allow_cloud_screenshots=bool(comp_pol.get("allow_cloud_screenshots", False)),
+                    task=task,
                 )
             elif pid == "local-openai":
                 probe_url, probe_models = probe_local_openai(base_url)
@@ -1407,6 +1566,7 @@ def chat_complete(
                 ans, label = _call_openai_compat(
                     pid, probe_url, get_api_key(pid), clean_msgs, system_prompt, m_use,
                     images_b64, json_schema, temperature, timeout,
+                    think=think, max_tokens=max_tokens,
                 )
             elif meta.get("protocol") == "cli":
                 ans, label = _call_subscription_cli(pid, clean_msgs, system_prompt, use_model, json_schema, timeout)
@@ -1417,6 +1577,7 @@ def chat_complete(
                 ans, label = _call_anthropic(
                     base_url, key, clean_msgs, system_prompt, use_model,
                     images_b64, json_schema, temperature, timeout,
+                    max_tokens=max_tokens,
                 )
             elif meta.get("protocol") == "gemini":
                 key = get_api_key(pid)
@@ -1425,6 +1586,7 @@ def chat_complete(
                 ans, label = _call_gemini(
                     base_url, key, clean_msgs, system_prompt, use_model,
                     images_b64, json_schema, temperature, timeout,
+                    max_tokens=max_tokens,
                 )
             else:
                 key = get_api_key(pid)
@@ -1436,6 +1598,8 @@ def chat_complete(
                     pid, base_url, key, clean_msgs, system_prompt, use_model,
                     images_b64, json_schema, temperature, timeout,
                     extra_headers=meta.get("extra_headers"),
+                    think=think if is_local_url(base_url) else None,
+                    max_tokens=max_tokens,
                 )
 
             audit_log(task, pid, label, total_in, len(ans), cfg)

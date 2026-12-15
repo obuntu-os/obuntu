@@ -193,7 +193,8 @@ def run_computer_benchmark(
             label = f"{pid}:{mdl}" if (mdl and mdl != "auto") else pid
             specs.append((pid, mdl, label))
     else:
-        for m in ap.ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434")):
+        is_local = str(cfg.get("mode", "local")).lower() == "local"
+        for m in ap.ollama_list_models(cfg.get("ollama_url", "http://127.0.0.1:11434"), exclude_cloud=is_local):
             name = m.get("name", "")
             if name and "embed" not in name.lower():
                 specs.append(("ollama", name, f"ollama:{name}"))

@@ -195,6 +195,22 @@ def cmd_doctor(as_json: bool = False) -> int:
     return 0
 
 
+WHISPER_HALLUCINATION_RE = re.compile(
+    r"^(?:♪.*|you|thank you|thanks|thanks for watching|thank you for watching|bye|goodbye|subtitles by .*)$",
+    re.IGNORECASE,
+)
+
+
+def filter_whisper_transcript(transcript: str) -> str:
+    """Drops well-known Whisper silence/noise hallucinations without eating bracketed speech commands."""
+    t = re.sub(r"\[[^\[\]]*\]|\([^\(\)]*\)", " ", transcript or "")
+    t = re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"[.!?。…]+$", "", t).strip()
+    if not t or WHISPER_HALLUCINATION_RE.fullmatch(t):
+        return ""
+    return t
+
+
 def parse_voice_intent(transcript: str, force_guide: bool = False) -> tuple[str, str]:
     """
     Routes spoken OpenWhisper transcripts cleanly:
@@ -266,7 +282,7 @@ def cmd_voice(args) -> int:
             [dictate_bin, "capture", "--silence-ms", str(getattr(args, "silence_ms", 1200)), "--max-sec", "20"],
             capture_output=True, text=True,
         )
-        transcript = (cap.stdout or "").strip()
+        transcript = filter_whisper_transcript(cap.stdout or "")
         if not transcript:
             if turns == 1:
                 hud.flash_and_clear("aborted", "No speech detected (install Whisper: obuntu-dictate install)", hold_s=2.0)
@@ -447,7 +463,13 @@ def cmd_self_test() -> int:
     except ImportError:
         pass
 
-    # 6. Voice intent routing (OpenWhisper spoken shortcuts) & zero-LLM fast router
+    # 6. Voice intent routing (OpenWhisper spoken shortcuts), Whisper hallucination filter & zero-LLM fast router
+    assert filter_whisper_transcript("Thank you.") == ""
+    assert filter_whisper_transcript("Thank you…") == ""
+    assert filter_whisper_transcript("[BLANK_AUDIO]") == ""
+    assert filter_whisper_transcript("♪ music") == ""
+    assert filter_whisper_transcript("[cough] scroll down [silence]") == "scroll down"
+    assert filter_whisper_transcript("Scroll down!") == "Scroll down"
     assert parse_voice_intent("stop") == ("stop", "")
     assert parse_voice_intent("Cancel!") == ("stop", "")
     assert parse_voice_intent("Guide me through changing DNS") == ("guide", "changing DNS")
@@ -458,6 +480,33 @@ def cmd_self_test() -> int:
     assert try_deterministic_route("open report.pdf") is None
     assert try_deterministic_route("workspace 3")["arg"] == "3"
     assert try_deterministic_route("mute")["arg"] == "mute"
+    assert try_deterministic_route("scroll down 600") == {"kind": "scroll", "direction": "down", "amount": 6, "arg": "down 6", "say": "Scrolling down"}
+    assert try_deterministic_route("double click")["arg"] == "double_click"
+    assert try_deterministic_route("press primary+a")["arg"] == "ctrl+a"
+    assert try_deterministic_route("press Save") is None, "Must never swallow UI button prose into press_key"
+    assert try_deterministic_route("type Hello World!")["arg"] == "Hello World!"
+    assert try_deterministic_route("type hello into search box") is None, "Must not blindly type target-field prose"
+    assert try_deterministic_route("point to the mute button") == {"kind": "point_only", "arg": "mute button", "say": "Highlighting mute button"}
+    assert try_deterministic_route("take a screenshot")["recipe"] == "screenshot_monitor"
+    assert try_deterministic_route("record 5 seconds")["amount"] == 5
+    # Ollama local-only cloud-alias guard, alias resolution & JPEG VLM encoding
+    assert ap.is_ollama_cloud_tag("qwen3:cloud") and ap.is_ollama_cloud_tag("deepseek-v3.1:671b-cloud")
+    assert not ap.is_ollama_cloud_tag("qwen3-vl:2b-instruct")
+    assert ap._b64_image_mime("/9j/4AAQ") == "image/jpeg" and ap._b64_image_mime("iVBORw0K") == "image/png"
+    assert lookup_catalog_model("qwen3-vl:2b")["pull"] == "qwen3-vl:2b-instruct"
+    try:
+        from PIL import Image  # type: ignore
+        from computer.perception import encode_image_for_vlm
+        with tempfile.TemporaryDirectory() as td:
+            src_j = os.path.join(td, "src.png")
+            Image.new("RGB", (1200, 800), (20, 24, 34)).save(src_j)
+            enc_j = encode_image_for_vlm(src_j, max_edge=640, quality=78)
+            assert enc_j.startswith("/9j/") and ap._b64_image_mime(enc_j) == "image/jpeg"
+    except ImportError:
+        pass
+    # Structurally read-only point-only highlight never clicks
+    pt_res = run_computer_task("point to New pull request", dry_run=True, observe_override=lambda **kw: mock_state)
+    assert pt_res["ok"] and "point-only" in pt_res["summary"], f"point-only failed: {pt_res}"
 
     # 6b. Privileged key blocking (SUPER / CTRL+ALT+F1 / Control+Alt+F2)
     act_chk = WaylandActuator(dry_run=False)
@@ -593,6 +642,25 @@ def cmd_self_test() -> int:
         observe_override=lambda **kw: mock_state,
     )
     assert stuck_res["status"] == "needs_user" and stuck_res["steps"] == 3, f"Stuck auto-pause failed: {stuck_res}"
+
+    # 7b. Late-reply / stale-turn abort guard: abort arriving during model inference drops the action cleanly
+    def _aborting_llm(msgs, sp, imgs):
+        trigger_global_stop("Self-test stale-turn abort")
+        return ('{"action":"click","element_id":"e2","say":"Late click"}', "mock:slow-model")
+
+    ev_after_abort: list[dict[str, Any]] = []
+    try:
+        ab_res = run_computer_task(
+            "Click New pull request",
+            dry_run=True,
+            require_confirmation=False,
+            on_event=ev_after_abort.append,
+            llm_override=_aborting_llm,
+            observe_override=lambda **kw: mock_state,
+        )
+        assert ab_res["status"] == "aborted" and not ev_after_abort, f"Stale-turn abort guard failed: {ab_res} / {ev_after_abort}"
+    finally:
+        clear_control_flags()
 
     print("obuntu-computer self-test PASSED (parser, strict enum, mouse/drag, CDP, macros, recipes, delta, bench, safety, SoM & pilot loop)")
     return 0

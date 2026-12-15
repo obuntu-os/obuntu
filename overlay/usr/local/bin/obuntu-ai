@@ -748,7 +748,7 @@ def cmd_discover(as_json: bool = False):
         print("  Ollama 1-click:  qwen3-vl:8b (best all-round) / qwen3:8b / qwen2.5vl:7b")
         print("  HF GUI GGUF:     GUI-Owl-1.5-8B / Microsoft Fara-7B / UI-TARS-1.5-7B / MAI-UI-8B")
     else:
-        print("  Ollama 1-click:  qwen3-vl:4b / qwen3-vl:2b / qwen3:4b (text-only AT-SPI planner)")
+        print("  Ollama 1-click:  qwen3-vl:4b / qwen3-vl:2b-instruct / qwen3:4b (text-only AT-SPI planner)")
         print("  HF GUI GGUF:     GUI-Owl-1.5-4B (Qwen3-VL backbone, 4–6 GB VRAM)")
 
     print("\nNext steps:")
@@ -760,8 +760,18 @@ def cmd_discover(as_json: bool = False):
 
 def cmd_benchmark(models: list[str], cfg: dict):
     hw = detect_hardware(allow_wake_gpu=True)
-    installed = [m["name"] for m in ap.ollama_list_models(cfg["ollama_url"]) if "embed" not in m["name"].lower()]
+    is_local = str(cfg.get("mode", "local")).lower() == "local"
+    installed = [
+        m["name"]
+        for m in ap.ollama_list_models(cfg["ollama_url"], exclude_cloud=is_local)
+        if "embed" not in m["name"].lower()
+    ]
     targets = models if models else installed
+    if is_local:
+        bad = [m for m in targets if ap.is_ollama_cloud_tag(m)]
+        if bad:
+            print(f"Blocked Ollama cloud-proxied model(s) in mode=local: {', '.join(bad)}", file=sys.stderr)
+            sys.exit(1)
     if not targets:
         print("No local Ollama models installed yet. Run `obuntu-ai discover` then `ollama pull <model>`.")
         sys.exit(1)
@@ -894,7 +904,8 @@ def cmd_setup_local(cfg: dict):
     hw = detect_hardware(allow_wake_gpu=True)
     print("=== Obuntu Local AI & Computer Control Optimizer ===")
     print(f"Hardware: {hw['arch']} | {hw['cpus']}T | {hw['ram_gb']} GiB RAM | {hw['gpu_name']} ({hw['vram_gb']} GiB VRAM)")
-    installed = [m["name"] for m in ap.ollama_list_models(cfg["ollama_url"]) if "embed" not in m["name"].lower()]
+    is_local = str(cfg.get("mode", "local")).lower() == "local"
+    installed = [m["name"] for m in ap.ollama_list_models(cfg["ollama_url"], exclude_cloud=is_local) if "embed" not in m["name"].lower()]
     if not installed:
         print("\nNo local Ollama models installed yet.")
         if hw["sweet_spot_b"] >= 20:
@@ -904,7 +915,7 @@ def cmd_setup_local(cfg: dict):
         elif hw["sweet_spot_b"] >= 7:
             rec, vis = "qwen3-vl:8b", "qwen3-vl:4b"
         else:
-            rec, vis = "qwen3:4b", "qwen3-vl:2b"
+            rec, vis = "qwen3:4b", "qwen3-vl:2b-instruct"
         print("Recommended for this hardware:")
         print(f"  1. 1-click computer-use picker:   obuntu-computer models --pick")
         print(f"  2. Fast planner / vision model:   ollama pull {rec}")
@@ -1091,7 +1102,8 @@ def cmd_triage(cfg: dict):
 
 def cmd_status(cfg: dict, as_json: bool = False):
     hw = detect_hardware(allow_wake_gpu=False)
-    installed = ap.ollama_list_models(cfg["ollama_url"])
+    is_local = str(cfg.get("mode", "local")).lower() == "local"
+    installed = ap.ollama_list_models(cfg["ollama_url"], exclude_cloud=is_local)
     running = ollama_running_models(cfg["ollama_url"])
     providers = ap.inspect_all_providers(cfg)
     ready_providers = [p["id"] for p in providers if p["ready"]]
@@ -1320,7 +1332,8 @@ def main():
     elif cmd == "setup-local":
         cmd_setup_local(cfg)
     elif cmd == "models":
-        for m in ap.ollama_list_models(cfg["ollama_url"]):
+        is_local = str(cfg.get("mode", "local")).lower() == "local"
+        for m in ap.ollama_list_models(cfg["ollama_url"], exclude_cloud=is_local):
             print(m["name"])
     elif cmd == "set-model":
         USER_CFG_DIR.mkdir(parents=True, exist_ok=True)

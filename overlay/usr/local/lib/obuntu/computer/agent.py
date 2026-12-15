@@ -14,14 +14,16 @@ models control any Linux desktop reliably through:
 """
 from __future__ import annotations
 
-import base64
 import collections
+import datetime
 import json
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Callable
 
@@ -29,11 +31,12 @@ from . import Rect, ScreenState, TERMINAL_CLASSES, UIElement
 from .actuator import WaylandActuator
 from .browser_cdp import activate_tab, discover_cdp_port
 from .hud import HudController, clear_control_flags
-from .hypr_ipc import hypr_dispatch, hypr_request
+from .hypr_ipc import cursor_pos, hypr_dispatch, hypr_request
 from .macros import play_macro, save_last_run_trajectory, save_macro as save_user_macro
 from .perception import (
     cleanup_state_files,
     dhash_distance,
+    encode_image_for_vlm,
     extract_screen_text,
     focused_monitor_rect,
     format_for_model,
@@ -168,6 +171,14 @@ def try_deterministic_route(goal: str, active_class: str = "") -> dict[str, Any]
     raw = goal.strip().rstrip(".!?")
     low = raw.lower()
 
+    # 0. Structurally read-only highlight / point-only ("point to the mute button", "highlight Save")
+    if not MULTISTEP_RE.search(raw):
+        m = re.fullmatch(r"(?:please\s+)?(?:point\s+(?:to|at)|highlight)\s+(?:the\s+)?(.{1,140})", raw, flags=re.IGNORECASE)
+        if m:
+            tgt = m.group(1).strip()
+            if tgt:
+                return {"kind": "point_only", "arg": tgt, "say": f"Highlighting {tgt[:48]}"}
+
     # 1. Direct URL (case-preserving!)
     m = re.fullmatch(r"(?:go to|open|visit|navigate to)\s+(\S+)", raw, flags=re.IGNORECASE)
     if m:
@@ -216,6 +227,76 @@ def try_deterministic_route(goal: str, active_class: str = "") -> dict[str, Any]
         tq = m.group(1).strip()
         if tq and tq.lower() not in ("next", "previous", "prev", "new"):
             return {"kind": "switch_tab", "arg": tq, "say": f"Switching to tab '{tq[:30]}'"}
+
+    # 6b. Zero-LLM direct input, callout & capture primitives (0ms, 0 tokens; still safety-gated!)
+    m = re.fullmatch(r"scroll\s+(up|down|left|right)(?:\s+(\d{1,4})(?:\s*(?:px|pixels?|lines?|steps?))?)?", low)
+    if m:
+        direction = m.group(1)
+        raw_amt = int(m.group(2)) if m.group(2) else 4
+        amt = max(1, min(15, round(raw_amt / 100) if raw_amt > 20 else raw_amt))
+        return {"kind": "scroll", "direction": direction, "amount": amt, "arg": f"{direction} {amt}", "say": f"Scrolling {direction}"}
+
+    m = re.fullmatch(r"(double|triple|right|middle|left)?\s*click(?:\s+here)?", low)
+    if m:
+        mod = (m.group(1) or "").strip()
+        kind_arg = f"{mod}_click" if mod and mod != "left" else "click"
+        say_s = f"{mod.capitalize()} clicking" if mod else "Clicking"
+        return {"kind": "click_here", "arg": kind_arg, "say": say_s}
+
+    raw_full = goal.strip()
+    if not MULTISTEP_RE.search(raw):
+        m = re.fullmatch(r"type\s+(.{1,300})", raw_full, flags=re.IGNORECASE)
+        if m:
+            txt_raw = m.group(1).strip()
+            quoted = len(txt_raw) >= 2 and txt_raw[0] == txt_raw[-1] and txt_raw[0] in ("'", '"')
+            txt = txt_raw[1:-1] if quoted else txt_raw
+            has_target_clause = (not quoted) and bool(
+                re.match(r"^(?:into|in)\s+", txt, flags=re.IGNORECASE)
+                or re.search(
+                    r"\b(?:in|into)\s+(?:the\s+)?(?:\w+\s+){0,2}(?:box|field|bar|input|search|textarea|editor|terminal|window)\b",
+                    txt,
+                    flags=re.IGNORECASE,
+                )
+                or re.search(r"\band\s+(?:submit|hit\s+enter|press\s+enter|send)\b", txt, flags=re.IGNORECASE)
+            )
+            if txt and not has_target_clause:
+                return {"kind": "type_text", "arg": txt, "say": f"Typing '{txt[:32]}'"}
+
+        m = re.fullmatch(r"press\s+([a-zA-Z0-9_+ -]{1,40})", raw, flags=re.IGNORECASE)
+        if m:
+            combo_raw = m.group(1).strip()
+            combo = re.sub(r"\b(?:primary|cmd|command)\b", "ctrl", combo_raw, flags=re.IGNORECASE)
+            combo = re.sub(r"\s*\+\s*", "+", combo)
+            tokens = [t.strip() for t in re.split(r"[+\s]+", combo) if t.strip()]
+            valid_mods = {"ctrl", "control", "alt", "shift", "super", "meta", "win", "logo"}
+            valid_keys = {
+                "enter", "return", "ret", "esc", "escape", "tab", "space", "backspace", "bs",
+                "del", "delete", "up", "down", "left", "right", "home", "end",
+                "pageup", "pgup", "page_up", "pagedown", "pgdn", "page_down",
+                "plus", "minus", "insert", "print", "pause", "menu", "kp_enter",
+            }
+            if tokens:
+                mods_ok = all(t.lower() in valid_mods for t in tokens[:-1])
+                last_k = tokens[-1]
+                key_ok = (
+                    (len(last_k) == 1 and last_k.isascii() and last_k.isprintable())
+                    or bool(re.fullmatch(r"f(?:[1-9]|1[0-2])", last_k.lower()))
+                    or (last_k.lower() in valid_keys)
+                )
+                # Require either a modifier or a named key (never swallow bare "press a" prose without modifiers? single-key combos like "press enter" or "press ctrl+a" are fine)
+                if mods_ok and key_ok and (len(tokens) >= 2 or len(last_k) > 1 or last_k.isdigit()):
+                    return {"kind": "press_key", "arg": "+".join(tokens), "say": f"Pressing {'+'.join(tokens)}"}
+
+        m = re.fullmatch(r"(?:label|annotate|callout)\s+(.{1,120})", raw_full, flags=re.IGNORECASE)
+        if m:
+            lbl = m.group(1).strip()
+            if lbl:
+                return {"kind": "label", "arg": lbl, "say": lbl[:64]}
+
+    m = re.fullmatch(r"(?:screen\s+)?record(?:\s+screen)?(?:\s+(?:for\s+)?)?(\d{1,2})\s*(?:s|sec|secs|seconds?)?", low)
+    if m:
+        secs = max(1, min(15, int(m.group(1))))
+        return {"kind": "record", "amount": secs, "arg": str(secs), "say": f"Recording screen ({secs}s)"}
 
     # 7. Curated deterministic App & System Recipes
     rec = match_recipe_goal(goal, active_class=active_class)
@@ -416,12 +497,14 @@ def locate_visual_with_grounder(
 
     win = state.active_window
     origin = Rect(win["x"], win["y"], win["w"], win["h"]) if win.get("w", 0) > 20 else focused_monitor_rect(state.monitors)
-    som_path = render_som_image(state.screenshot_path, origin, state.elements, include_grid=True)
+    som_path = render_som_image(state.screenshot_path, origin, state.elements, include_grid=True, max_width=768)
     try:
-        b64 = base64.b64encode(pathlib.Path(som_path).read_bytes()).decode()
+        b64 = encode_image_for_vlm(som_path, max_edge=768, quality=78)
     finally:
         if som_path and som_path != state.screenshot_path:
             pathlib.Path(som_path).unlink(missing_ok=True)
+    if not b64:
+        return None, "failed to encode screenshot"
 
     visible_ids = [e.id for e in state.elements[:45]]
     grid_cells = [f"{chr(65 + c)}{r + 1}" for r in range(6) for c in range(8)]
@@ -448,6 +531,8 @@ def locate_visual_with_grounder(
         images_b64=[b64],
         json_schema=ground_schema,
         temperature=0.0,
+        think=False,
+        max_tokens=96,
         timeout=45,
         task="computer-grounder",
     )
@@ -544,6 +629,114 @@ def compute_semantic_delta(before: ScreenState, after: ScreenState) -> str:
     return " | ".join(parts)[:180]
 
 
+def _run_point_only(
+    target_desc: str,
+    *,
+    ai_cfg: dict[str, Any],
+    hud: HudController,
+    monitor: HumanOverrideMonitor,
+    provider: str | None = None,
+    model: str | None = None,
+    dry_run: bool = False,
+    observe_override: Callable[..., ScreenState] | None = None,
+) -> dict[str, Any]:
+    """
+    Structurally read-only 'Point / Highlight Only' mode: locates a UI target via
+    AT-SPI2/CDP -> OCR -> visual grounder and highlights it on the HUD without EVER
+    moving the mouse cursor or injecting a click/key.
+    """
+    obs_fn = observe_override or observe_desktop
+    redact = bool(ai_cfg.get("redact_pii", True))
+    states: list[ScreenState] = []
+    backend_used = "semantic"
+    resolved = None
+
+    with SessionA11yScope():
+        monitor.suspend_mouse_takeover(True)
+        monitor.start()
+        try:
+            hud.update(status="guide", caption=f"Locating '{target_desc[:50]}'...", step=1, max_steps=1, model_label="point-only")
+            obs_kw: dict[str, Any] = {"tier": "auto", "redact_pii": redact}
+            if observe_override is None:
+                obs_kw["hud"] = hud
+            st = obs_fn(**obs_kw)
+            states.append(st)
+            if monitor.aborted:
+                hud.flash_and_clear("aborted", f"Stopped: {monitor.reason}", hold_s=1.2)
+                return {"ok": False, "status": "aborted", "summary": f"Stopped: {monitor.reason}", "steps": 1, "backend": "point-only", "history": []}
+
+            active_state = st
+            resolved = resolve_target(target_desc, active_state)
+
+            if not resolved and "ocr" not in active_state.tiers_used:
+                ocr_kw: dict[str, Any] = {"tier": "full", "redact_pii": redact}
+                if observe_override is None:
+                    ocr_kw["hud"] = hud
+                st_ocr = obs_fn(**ocr_kw)
+                states.append(st_ocr)
+                active_state = st_ocr
+                if not monitor.aborted:
+                    resolved = resolve_target(target_desc, active_state)
+                    if resolved:
+                        backend_used = "ocr"
+
+            if not resolved and not dry_run and not monitor.aborted:
+                if not active_state.screenshot_path:
+                    full_kw: dict[str, Any] = {"tier": "full", "redact_pii": redact}
+                    if observe_override is None:
+                        full_kw["hud"] = hud
+                    st_full = obs_fn(**full_kw)
+                    states.append(st_full)
+                    active_state = st_full
+                if not monitor.aborted:
+                    tgt_id, g_backend = locate_visual_with_grounder(target_desc, active_state, ai_cfg)
+                    backend_used = g_backend
+                    if tgt_id:
+                        resolved = resolve_target(tgt_id, active_state)
+
+            if monitor.aborted:
+                hud.flash_and_clear("aborted", f"Stopped: {monitor.reason}", hold_s=1.2)
+                return {"ok": False, "status": "aborted", "summary": f"Stopped: {monitor.reason}", "steps": 1, "backend": backend_used, "history": []}
+
+            if not resolved:
+                detail = f"Could not find '{target_desc}' on screen (point-only)."
+                log_computer_audit("point_only", {"target": target_desc}, model=backend_used, status="err")
+                hud.flash_and_clear("aborted", detail[:90], hold_s=1.5)
+                return {"ok": False, "status": "error", "summary": detail, "steps": 1, "backend": backend_used, "history": []}
+
+            cx, cy, rect, lbl, _ = resolved
+            hud.update(
+                status="guide",
+                caption=f"Pointing to: {lbl}",
+                step=1,
+                max_steps=1,
+                target_rect=rect,
+                target_label=lbl,
+                model_label=f"point-only:{backend_used}",
+            )
+            if not dry_run:
+                deadline = time.monotonic() + 4.0
+                while time.monotonic() < deadline and not monitor.aborted:
+                    time.sleep(0.1)
+            hud.clear()
+            detail = f"Highlighted '{lbl}' (point-only, no click)."
+            log_computer_audit("point_only", {"target": target_desc, "resolved": lbl}, model=backend_used, status="ok")
+            return {
+                "ok": True,
+                "status": "done",
+                "summary": detail,
+                "steps": 1,
+                "backend": backend_used,
+                "history": [f"point-only -> {lbl} ({cx},{cy})"],
+            }
+        finally:
+            monitor.stop()
+            for s in states:
+                cleanup_state_files(s)
+            if hud.active:
+                hud.clear()
+
+
 def run_computer_task(
     goal: str,
     *,
@@ -575,78 +768,280 @@ def run_computer_task(
     monitor = HumanOverrideMonitor(enable_mouse_takeover=mouse_takeover)
     actuator = WaylandActuator(monitor=monitor, dry_run=(dry_run or guide_only))
 
-    # Zero-LLM fast path for obvious 1-shot commands (never bypasses safety policy on sensitive windows!)
-    if not guide_only and llm_override is None:
+    # Zero-LLM fast path for obvious 1-shot commands & read-only point mode (never bypasses safety policy!)
+    if llm_override is None:
         aw0 = hypr_request("activewindow", as_json=True) or {}
-        active_cls0 = str(aw0.get("class", "")) if isinstance(aw0, dict) else ""
+        aw0_dict = aw0 if isinstance(aw0, dict) else {}
+        active_cls0 = str(aw0_dict.get("class", ""))
         fast = try_deterministic_route(goal, active_class=active_cls0)
-        if fast is not None:
+        if fast is not None and fast["kind"] == "point_only":
+            try:
+                return _run_point_only(
+                    fast["arg"],
+                    ai_cfg=ai_cfg,
+                    hud=hud,
+                    monitor=monitor,
+                    provider=provider,
+                    model=model,
+                    dry_run=dry_run,
+                    observe_override=observe_override,
+                )
+            finally:
+                actuator.close()
+        if fast is not None and (not guide_only or fast["kind"] == "label"):
             skip_fast = False
-            if confirm_enabled and fast["kind"] == "recipe":
-                needs_c, _ = classify_action_safety("recipe", {"target": fast["recipe"], "text": fast.get("arg", "")}, active_window=aw0 if isinstance(aw0, dict) else None)
-                if needs_c:
-                    skip_fast = True
+            fast_confirmed = False
             if fast["kind"] == "switch_tab" and discover_cdp_port() is None:
                 skip_fast = True
+
             if not skip_fast:
-                hud.update(status="active", caption=fast["say"], step=1, max_steps=1, model_label="fast-router")
-                ok = False
-                detail = ""
-                if fast["kind"] == "open_url":
-                    ok, detail = actuator.open_url(fast["arg"])
-                elif fast["kind"] == "open_app":
-                    _, wins0, _, _ = get_hyprland_context()
-                    ok, detail = actuator.open_app(fast["arg"], wins0)
-                elif fast["kind"] == "workspace":
-                    ok, detail = (True, f"[dry-run] workspace {fast['arg']}") if dry_run else hypr_dispatch(f"workspace {fast['arg']}")
-                elif fast["kind"] == "switch_tab":
-                    ok, detail = (True, f"[dry-run] switch_tab({fast['arg']})") if dry_run else activate_tab(fast["arg"])
-                elif fast["kind"] == "macro":
-                    with SessionA11yScope():
-                        monitor.start()
-                        try:
-                            ok, detail = play_macro(
-                                fast["macro"],
-                                fast.get("arg", ""),
-                                actuator=actuator,
-                                hud=hud,
-                                monitor=monitor,
-                                confirm_enabled=confirm_enabled,
-                                redact_pii=bool(ai_cfg.get("redact_pii", True)),
-                                observe_override=observe_override,
+                try:
+                    # Capture pre-confirmation cursor coordinates so pointer-only Approve never shifts click target!
+                    pre_click_pos = cursor_pos() if fast["kind"] == "click_here" else None
+
+                    # Enforce full safety gate on fast-path mutating & screen-recording actions
+                    if confirm_enabled and not dry_run:
+                        needs_c = False
+                        conf_reason = ""
+                        s_win = dict(aw0_dict)
+                        s_el: UIElement | None = None
+
+                        if fast["kind"] == "recipe":
+                            needs_c, conf_reason = classify_action_safety(
+                                "recipe",
+                                {"target": fast.get("recipe", ""), "text": fast.get("arg", "")},
+                                active_window=s_win,
                             )
-                        finally:
-                            monitor.stop()
-                elif fast["kind"] == "recipe":
-                    ok, detail = run_recipe(
-                        fast["recipe"],
-                        fast.get("arg", ""),
-                        active_cls0,
-                        actuator,
-                        expected_window_addr=str(aw0.get("address", "")) if isinstance(aw0, dict) else "",
-                        hud=hud,
-                    )
-                elif fast["kind"] == "volume" and shutil.which("wpctl"):
-                    if dry_run:
-                        ok, detail = True, f"[dry-run] volume {fast['arg']}"
-                    else:
-                        if fast["arg"] == "mute":
-                            r = subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], capture_output=True)
-                        elif fast["arg"] == "up":
-                            r = subprocess.run(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"], capture_output=True)
-                        elif fast["arg"] == "down":
-                            r = subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"], capture_output=True)
+                        elif fast["kind"] == "type_text":
+                            with SessionA11yScope():
+                                st0 = (observe_override or observe_desktop)(tier="atspi", redact_pii=bool(ai_cfg.get("redact_pii", True)))
+                            try:
+                                if st0.active_window:
+                                    s_win = st0.active_window
+                                s_el = next((e for e in st0.elements if e.focused), None)
+                            finally:
+                                cleanup_state_files(st0)
+                            needs_c, conf_reason = classify_action_safety(
+                                "type",
+                                {"text": fast.get("arg", ""), "submit": False},
+                                active_window=s_win,
+                                target_element=s_el,
+                            )
+                        elif fast["kind"] == "click_here":
+                            with SessionA11yScope():
+                                st0 = (observe_override or observe_desktop)(tier="atspi", redact_pii=bool(ai_cfg.get("redact_pii", True)))
+                            try:
+                                if st0.active_window:
+                                    s_win = st0.active_window
+                                if pre_click_pos is not None:
+                                    px, py = pre_click_pos
+                                    for w in st0.windows:
+                                        if w.get("x", 0) <= px <= w.get("x", 0) + w.get("w", 0) and w.get("y", 0) <= py <= w.get("y", 0) + w.get("h", 0):
+                                            if is_sensitive_window(w)[0]:
+                                                s_win = w
+                                                break
+                                    hits = [e for e in st0.elements if e.rect.contains(px, py)]
+                                    if hits:
+                                        s_el = min(hits, key=lambda e: e.rect.w * e.rect.h)
+                            finally:
+                                cleanup_state_files(st0)
+                            needs_c, conf_reason = classify_action_safety(
+                                "click",
+                                {"target": s_el.name if s_el else fast.get("arg", "")},
+                                active_window=s_win,
+                                target_element=s_el,
+                            )
+                        elif fast["kind"] == "press_key":
+                            needs_c, conf_reason = classify_action_safety(
+                                "key",
+                                {"text": fast.get("arg", "")},
+                                active_window=s_win,
+                            )
+                            if not needs_c:
+                                win_cls_l = str(s_win.get("class", "")).lower()
+                                is_term_w = any(t == win_cls_l or win_cls_l.startswith((t + ".", t + "-")) for t in TERMINAL_CLASSES)
+                                last_tok = re.split(r"[+\s]+", str(fast.get("arg", "")).strip())[-1].lower()
+                                if is_term_w and last_tok in ("return", "enter", "ret", "kp_enter"):
+                                    needs_c, conf_reason = True, f"Pressing Enter in terminal window {win_cls_l}"
+                        elif fast["kind"] == "record":
+                            sens_a, sens_lbl = is_sensitive_window(s_win)
+                            if sens_a:
+                                needs_c, conf_reason = True, f"Recording while sensitive window active ({sens_lbl})"
+                            else:
+                                _, wins_r, _, _ = get_hyprland_context()
+                                aw_ws = aw0_dict.get("workspace", {}).get("id") if isinstance(aw0_dict.get("workspace"), dict) else None
+                                for w in wins_r:
+                                    if aw_ws is not None and w.get("workspace") not in (None, aw_ws):
+                                        continue
+                                    sw, sl = is_sensitive_window(w)
+                                    if sw:
+                                        needs_c, conf_reason = True, f"Recording while sensitive window visible ({sl})"
+                                        break
+
+                        if needs_c:
+                            decision = hud.request_confirmation(fast["say"], conf_reason)
+                            if decision == "abort":
+                                hud.flash_and_clear("aborted", "Aborted at safety confirmation gate.", hold_s=1.4)
+                                return {"ok": False, "status": "aborted", "summary": "Aborted at safety confirmation gate.", "steps": 1, "backend": "fast-router", "history": []}
+                            if decision != "approve":
+                                log_computer_audit(fast["kind"], {"arg": fast.get("arg", ""), "recipe": fast.get("recipe", "")}, model="fast-router", status="denied", window=str(aw0_dict.get("title", "")))
+                                hud.flash_and_clear("aborted", f"Denied: {conf_reason[:60]}", hold_s=1.4)
+                                return {"ok": False, "status": "denied", "summary": f"Denied at safety gate ({conf_reason}).", "steps": 1, "backend": "fast-router", "history": []}
+                            fast_confirmed = True
+
+                    hud.update(status="active", caption=fast["say"], step=1, max_steps=1, model_label="fast-router")
+                    ok = False
+                    detail = ""
+                    if fast["kind"] == "open_url":
+                        ok, detail = actuator.open_url(fast["arg"])
+                    elif fast["kind"] == "open_app":
+                        _, wins0, _, _ = get_hyprland_context()
+                        ok, detail = actuator.open_app(fast["arg"], wins0)
+                    elif fast["kind"] == "workspace":
+                        ok, detail = (True, f"[dry-run] workspace {fast['arg']}") if dry_run else hypr_dispatch(f"workspace {fast['arg']}")
+                    elif fast["kind"] == "switch_tab":
+                        ok, detail = (True, f"[dry-run] switch_tab({fast['arg']})") if dry_run else activate_tab(fast["arg"])
+                    elif fast["kind"] == "scroll":
+                        ok, detail = actuator.scroll(fast["direction"], fast["amount"])
+                    elif fast["kind"] == "click_here":
+                        pos0 = pre_click_pos if pre_click_pos is not None else cursor_pos()
+                        if pos0 is None and not dry_run:
+                            ok, detail = False, "Could not read cursor position (not under Hyprland?)"
                         else:
-                            r = subprocess.run(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", fast["arg"]], capture_output=True)
-                        ok, detail = r.returncode == 0, fast["say"]
-                log_computer_audit(
-                    fast["kind"],
-                    {"arg": fast.get("arg", ""), "recipe": fast.get("recipe", ""), "macro": fast.get("macro", "")},
-                    model="fast-router",
-                    status="ok" if ok else "err",
-                )
-                hud.flash_and_clear("done" if ok else "aborted", detail, hold_s=1.0)
-                return {"ok": ok, "status": "done" if ok else "error", "summary": detail, "steps": 1, "backend": "fast-router", "history": [detail]}
+                            cx0, cy0 = pos0 or (0, 0)
+                            c_arg = fast["arg"]
+                            btn = "right" if c_arg == "right_click" else ("middle" if c_arg == "middle_click" else "left")
+                            ok, detail = actuator.click(
+                                cx0,
+                                cy0,
+                                button=btn,
+                                double=(c_arg == "double_click"),
+                                triple=(c_arg == "triple_click"),
+                                expected_window_addr=str(aw0_dict.get("address", "")),
+                            )
+                    elif fast["kind"] == "type_text":
+                        ok, detail = actuator.type_text(fast["arg"], expected_window_addr=str(aw0_dict.get("address", "")), submit=False)
+                    elif fast["kind"] == "press_key":
+                        exp_addr = str(aw0_dict.get("address", ""))
+                        if not dry_run and exp_addr and actuator.window_changed(exp_addr):
+                            ok, detail = False, "active window changed before key press — aborted safely"
+                        else:
+                            ok, detail = actuator.press_key(fast["arg"])
+                    elif fast["kind"] == "label":
+                        hud.update(status="guide", caption=fast["arg"], step=1, max_steps=1, model_label="callout")
+                        if not dry_run:
+                            monitor.suspend_mouse_takeover(True)
+                            monitor.start()
+                            try:
+                                deadline = time.monotonic() + 3.5
+                                while time.monotonic() < deadline and not monitor.aborted:
+                                    time.sleep(0.1)
+                            finally:
+                                monitor.stop()
+                        hud.clear()
+                        ok, detail = True, f"Displayed callout: {fast['arg']}"
+                    elif fast["kind"] == "record":
+                        secs = int(fast.get("amount", 5))
+                        ts_s = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+                        rec_dir = pathlib.Path.home() / "Videos" / "Recordings"
+                        out_rec = rec_dir / f"obuntu-{ts_s}.mp4"
+                        if dry_run:
+                            ok, detail = True, f"[dry-run] record {secs}s -> {out_rec}"
+                        elif not shutil.which("wf-recorder"):
+                            ok, detail = False, "wf-recorder not installed (install with: sudo apt install -y wf-recorder)"
+                        else:
+                            rec_dir.mkdir(parents=True, exist_ok=True)
+                            mons_r, _, _, _ = get_hyprland_context()
+                            foc_mon = next((m.get("name") for m in mons_r if m.get("focused") and m.get("name")), "")
+                            rec_cmd = ["wf-recorder"]
+                            if foc_mon:
+                                rec_cmd.extend(["-o", str(foc_mon)])
+                            rec_cmd.extend(["-f", str(out_rec)])
+                            hud.update(status="active", caption=f"Recording screen ({secs}s — Esc Esc to stop)", step=1, max_steps=1, model_label="recorder")
+                            err_b = ""
+                            with tempfile.TemporaryFile() as err_tf:
+                                proc = subprocess.Popen(rec_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err_tf)
+                                monitor.suspend_mouse_takeover(True)
+                                monitor.start()
+                                try:
+                                    deadline = time.monotonic() + secs
+                                    while time.monotonic() < deadline and not monitor.aborted and proc.poll() is None:
+                                        time.sleep(0.1)
+                                finally:
+                                    monitor.stop()
+                                    if proc.poll() is None:
+                                        try:
+                                            proc.send_signal(signal.SIGINT)
+                                            proc.wait(timeout=4)
+                                        except Exception:
+                                            try:
+                                                proc.kill()
+                                                proc.wait(timeout=2)
+                                            except Exception:
+                                                pass
+                                err_tf.seek(0)
+                                err_b = err_tf.read().decode("utf-8", errors="ignore").strip()
+                            if out_rec.is_file() and out_rec.stat().st_size > 0:
+                                ok = True
+                                detail = f"Saved recording: {out_rec}" + (" (stopped early)" if monitor.aborted else "")
+                            else:
+                                out_rec.unlink(missing_ok=True)
+                                ok, detail = False, f"wf-recorder failed: {err_b[-160:] or 'no output file'}"
+                    elif fast["kind"] == "macro":
+                        with SessionA11yScope():
+                            monitor.start()
+                            try:
+                                ok, detail = play_macro(
+                                    fast["macro"],
+                                    fast.get("arg", ""),
+                                    actuator=actuator,
+                                    hud=hud,
+                                    monitor=monitor,
+                                    confirm_enabled=confirm_enabled,
+                                    redact_pii=bool(ai_cfg.get("redact_pii", True)),
+                                    observe_override=observe_override,
+                                )
+                            finally:
+                                monitor.stop()
+                    elif fast["kind"] == "recipe":
+                        ok, detail = run_recipe(
+                            fast["recipe"],
+                            fast.get("arg", ""),
+                            active_cls0,
+                            actuator,
+                            expected_window_addr=str(aw0_dict.get("address", "")),
+                            hud=hud,
+                        )
+                    elif fast["kind"] == "volume":
+                        if dry_run:
+                            ok, detail = True, f"[dry-run] volume {fast['arg']}"
+                        elif not shutil.which("wpctl"):
+                            ok, detail = False, "wpctl not installed"
+                        else:
+                            if fast["arg"] == "mute":
+                                r = subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], capture_output=True)
+                            elif fast["arg"] == "up":
+                                r = subprocess.run(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"], capture_output=True)
+                            elif fast["arg"] == "down":
+                                r = subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"], capture_output=True)
+                            else:
+                                r = subprocess.run(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", fast["arg"]], capture_output=True)
+                            ok, detail = r.returncode == 0, fast["say"]
+                    log_computer_audit(
+                        fast["kind"],
+                        {"arg": fast.get("arg", ""), "recipe": fast.get("recipe", ""), "macro": fast.get("macro", "")},
+                        model="fast-router",
+                        status="ok" if ok else "err",
+                        window=str(aw0_dict.get("title", "")),
+                        confirmed=fast_confirmed,
+                    )
+                    if fast["kind"] != "label":
+                        hud.flash_and_clear("done" if ok else "aborted", detail, hold_s=1.0)
+                    return {"ok": ok, "status": "done" if ok else "error", "summary": detail, "steps": 1, "backend": "fast-router", "history": [detail]}
+                finally:
+                    actuator.close()
+                    if hud.active:
+                        hud.clear()
 
     def emit(ev: dict[str, Any]) -> None:
         if on_event:
@@ -701,6 +1096,12 @@ def run_computer_task(
                 extra_states: list[ScreenState] = []
 
                 try:
+                    if monitor.aborted:
+                        final_status = "aborted"
+                        final_summary = f"Stopped: {monitor.reason}"
+                        hud.flash_and_clear("aborted", final_summary, hold_s=1.8)
+                        break
+
                     compact_mode = not use_vision
                     selected_els = select_model_elements(state, compact=compact_mode, goal_hint=goal)
                     state_txt = format_for_model(state, compact=compact_mode, goal_hint=goal, elements=selected_els)
@@ -729,7 +1130,9 @@ def run_computer_task(
 
                     imgs = None
                     if use_vision and state.som_image_path and pathlib.Path(state.som_image_path).is_file():
-                        imgs = [base64.b64encode(pathlib.Path(state.som_image_path).read_bytes()).decode()]
+                        enc = encode_image_for_vlm(state.som_image_path, max_edge=960, quality=78)
+                        if enc:
+                            imgs = [enc]
 
                     sys_prompt = GUIDE_SYSTEM_PROMPT if guide_only else COMPACT_SYSTEM_PROMPT
                     hud.update(
@@ -752,10 +1155,19 @@ def run_computer_task(
                             model=model,
                             images_b64=imgs,
                             json_schema=step_schema,
-                            temperature=0.1,
+                            temperature=0.0,
+                            think=False,
+                            max_tokens=384,
                             timeout=60,
                             task="computer-step",
                         )
+
+                    # Late-reply / stale-turn abort guard: drop late model responses immediately!
+                    if monitor.aborted:
+                        final_status = "aborted"
+                        final_summary = f"Stopped: {monitor.reason}"
+                        hud.flash_and_clear("aborted", final_summary, hold_s=1.8)
+                        break
 
                     if backend_used == "offline":
                         final_status = "offline"
@@ -778,9 +1190,16 @@ def run_computer_task(
                             model=model,
                             json_schema=step_schema,
                             temperature=0.0,
+                            think=False,
+                            max_tokens=256,
                             timeout=45,
                             task="computer-repair",
                         )
+                        if monitor.aborted:
+                            final_status = "aborted"
+                            final_summary = f"Stopped: {monitor.reason}"
+                            hud.flash_and_clear("aborted", final_summary, hold_s=1.8)
+                            break
                         action = parse_agent_action(raw_retry)
 
                     if action is None:
@@ -839,6 +1258,11 @@ def run_computer_task(
                             ocr_kw["hud"] = hud
                         state_ocr = obs_fn(**ocr_kw)
                         extra_states.append(state_ocr)
+                        if monitor.aborted:
+                            final_status = "aborted"
+                            final_summary = f"Stopped: {monitor.reason}"
+                            hud.flash_and_clear("aborted", final_summary, hold_s=1.8)
+                            break
                         active_state = state_ocr
                         if action["target"]:
                             resolved = resolve_target(action["target"], active_state)
@@ -867,7 +1291,10 @@ def run_computer_task(
                         wait_until = time.monotonic() + 8.0
                         while time.monotonic() < wait_until and not monitor.aborted:
                             time.sleep(0.5)
+                            if monitor.aborted:
+                                break
                             new_st = obs_fn(tier="atspi", redact_pii=bool(ai_cfg.get("redact_pii", True)))
+                            extra_states.append(new_st)
                             if new_st.semantic_fingerprint() != prev_sem:
                                 break
                         continue
@@ -900,6 +1327,12 @@ def run_computer_task(
                                 history.append(f"Step {step}: {act_name} DENIED by user ({conf_reason}). Choose a safe alternative or ask_user.")
                                 continue
                             confirmed = True
+
+                    if monitor.aborted:
+                        final_status = "aborted"
+                        final_summary = f"Stopped: {monitor.reason}"
+                        hud.flash_and_clear("aborted", final_summary, hold_s=1.8)
+                        break
 
                     ok = False
                     detail = ""
@@ -1060,6 +1493,11 @@ def run_computer_task(
                             st_kw["hud"] = hud
                         st_full = obs_fn(**st_kw)
                         extra_states.append(st_full)
+                        if monitor.aborted:
+                            final_status = "aborted"
+                            final_summary = f"Stopped: {monitor.reason}"
+                            hud.flash_and_clear("aborted", final_summary, hold_s=1.8)
+                            break
                         tgt_id, g_backend = locate_visual_with_grounder(action["target"], st_full, ai_cfg)
                         if tgt_id:
                             ok = True
@@ -1073,8 +1511,16 @@ def run_computer_task(
                     elif act_name == "wait":
                         hud.update(status="active", caption=say, step=step, max_steps=steps_limit, model_label=backend_used)
                         if not dry_run:
-                            time.sleep(1.2)
+                            wait_end = time.monotonic() + 1.2
+                            while time.monotonic() < wait_end and not monitor.aborted:
+                                time.sleep(0.1)
                         ok, detail = True, "waited 1.2s"
+
+                    if monitor.aborted:
+                        final_status = "aborted"
+                        final_summary = f"Stopped: {monitor.reason}"
+                        hud.flash_and_clear("aborted", final_summary, hold_s=1.8)
+                        break
 
                     log_computer_audit(
                         act_name, action, model=backend_used, status="ok" if ok else "err",

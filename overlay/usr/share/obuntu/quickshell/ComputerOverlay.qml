@@ -30,6 +30,16 @@ PanelWindow {
     property var confirmObj: null
 
     readonly property bool isVisible: status !== "idle" && (active || status === "done" || status === "aborted")
+    readonly property bool targetOnThisScreen: {
+        if (!hud.targetBox) return false;
+        const sx = hud.screen ? hud.screen.x : 0;
+        const sy = hud.screen ? hud.screen.y : 0;
+        const tx1 = hud.targetBox.x - sx;
+        const ty1 = hud.targetBox.y - sy;
+        const tx2 = tx1 + hud.targetBox.w;
+        const ty2 = ty1 + hud.targetBox.h;
+        return tx2 > 0 && tx1 < hud.width && ty2 > 0 && ty1 < hud.height;
+    }
     readonly property color accentColor: {
         if (status === "confirm" || status === "paused") return hud.theme.yellow;
         if (status === "aborted") return hud.theme.red;
@@ -135,10 +145,10 @@ PanelWindow {
             opacity: 0.72
         }
 
-        // 2. Animated Target Highlight Box + Floating Callout Label (click-through)
+        // 2. Animated Target Highlight Box + Viewport-Clamped Callout Label (click-through)
         Item {
             id: targetHighlight
-            visible: !!hud.targetBox
+            visible: hud.targetOnThisScreen
             x: hud.targetBox ? (hud.targetBox.x - (hud.screen ? hud.screen.x : 0) - 4) : 0
             y: hud.targetBox ? (hud.targetBox.y - (hud.screen ? hud.screen.y : 0) - 4) : 0
             width: hud.targetBox ? (hud.targetBox.w + 8) : 0
@@ -157,21 +167,31 @@ PanelWindow {
                 border.width: 2
             }
 
+            TextMetrics {
+                id: tgtMetrics
+                font: tgtTxt.font
+                text: hud.targetLabel
+            }
+
             Rectangle {
+                id: targetBadge
                 visible: hud.targetLabel.length > 0
-                anchors.left: parent.left
-                anchors.bottom: parent.top
-                anchors.bottomMargin: 4
                 radius: 2
                 color: hud.theme.bg
                 border.color: hud.accentColor
                 border.width: 1
-                implicitWidth: tgtTxt.implicitWidth + 12
-                implicitHeight: 20
+                width: Math.min(Math.max(120, hud.width - 16), Math.ceil(tgtMetrics.width) + 14)
+                height: 20
+                // Clamp horizontally & vertically inside this monitor's viewport (flip below box if near top edge)
+                x: Math.max(8 - targetHighlight.x, Math.min(0, hud.width - targetHighlight.x - width - 8))
+                y: Math.max(4, Math.min(hud.height - height - 4, targetHighlight.y < 30 ? (targetHighlight.y + targetHighlight.height + 4) : (targetHighlight.y - height - 4))) - targetHighlight.y
 
                 Text {
                     id: tgtTxt
                     anchors.centerIn: parent
+                    width: parent.width - 10
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
                     text: hud.targetLabel
                     color: hud.accentColor
                     font.family: "JetBrains Mono"
@@ -195,13 +215,25 @@ PanelWindow {
             opacity: 0.9
         }
 
-        // 4. Compact Interactive Top-Center Control Pill (primary screen only!)
+        // 4. Compact Interactive Control Pill (auto-parks to bottom if target overlaps top-center!)
         Rectangle {
             id: controlPill
             visible: hud.isPrimary
+            readonly property bool parkedBottom: {
+                if (!hud.targetOnThisScreen || hud.confirmObj) return false;
+                const sx = hud.screen ? hud.screen.x : 0;
+                const sy = hud.screen ? hud.screen.y : 0;
+                const tx1 = hud.targetBox.x - sx;
+                const ty1 = hud.targetBox.y - sy;
+                const tx2 = tx1 + hud.targetBox.w;
+                const ty2 = ty1 + hud.targetBox.h;
+                const px1 = (hud.width - width) / 2 - 14;
+                const px2 = px1 + width + 28;
+                return ty2 > 24 && ty1 < 86 && tx2 > px1 && tx1 < px2;
+            }
             anchors.horizontalCenter: parent.horizontalCenter
-            anchors.top: parent.top
-            anchors.topMargin: 32
+            y: parkedBottom ? Math.max(32, parent.height - height - 52) : 32
+            Behavior on y { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
             radius: 3
             color: hud.theme.bg
             border.color: hud.accentColor
