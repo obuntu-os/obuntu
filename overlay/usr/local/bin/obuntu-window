@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""obuntu-window: minimise and restore windows (Hyprland has no minimise of its own).
+
+Minimised windows live on the hidden special:minimized workspace.
+  obuntu-window minimise [address]   minimise the active (or given) window
+  obuntu-window restore [address]    bring back the given window, else the last minimised
+  obuntu-window restore-all          bring every minimised window back here
+  obuntu-window list                 minimised windows as JSON
+
+The special workspace is never shown as an overlay: if it was left open (which
+made minimise look broken and put new windows inside it), it is closed first.
+"""
+import json
+import subprocess
+import sys
+
+WS = "special:minimized"
+
+
+def hj(*a):
+    r = subprocess.run(["hyprctl", "-j", *a], capture_output=True, text=True)
+    try:
+        return json.loads(r.stdout or "null")
+    except json.JSONDecodeError:
+        return None
+
+
+def disp(*a):
+    subprocess.run(["hyprctl", "dispatch", *a], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def close_overlay():
+    for m in hj("monitors") or []:
+        if (m.get("specialWorkspace") or {}).get("name") == WS:
+            disp("togglespecialworkspace", "minimized")
+
+
+def current_ws() -> str:
+    m = next((m for m in hj("monitors") or [] if m.get("focused")), None)
+    return str(m["activeWorkspace"]["id"]) if m else "1"
+
+
+def minimised() -> list:
+    cs = [c for c in hj("clients") or [] if c["workspace"]["name"] == WS]
+    # focusHistoryID: lower = used more recently
+    return sorted(cs, key=lambda c: c.get("focusHistoryID", 0))
+
+
+def main(a: list[str]) -> int:
+    cmd = a[0] if a else "minimise"
+    if cmd in ("minimise", "minimize"):
+        close_overlay()
+        addr = a[1] if len(a) > 1 else (hj("activewindow") or {}).get("address")
+        if not addr:
+            return 1
+        disp("movetoworkspacesilent", f"{WS},address:{addr}")
+    elif cmd == "restore":
+        close_overlay()
+        wins = minimised()
+        addr = a[1] if len(a) > 1 else (wins[0]["address"] if wins else "")
+        if not addr:
+            subprocess.run(["notify-send", "-a", "Obuntu", "Nothing minimised"], stderr=subprocess.DEVNULL)
+            return 1
+        disp("movetoworkspace", f"{current_ws()},address:{addr}")
+        disp("focuswindow", f"address:{addr}")
+    elif cmd == "restore-all":
+        close_overlay()
+        ws = current_ws()
+        for c in minimised():
+            disp("movetoworkspacesilent", f"{ws},address:{c['address']}")
+    elif cmd == "list":
+        print(json.dumps([{"address": c["address"], "class": c["class"], "title": c["title"]} for c in minimised()]))
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

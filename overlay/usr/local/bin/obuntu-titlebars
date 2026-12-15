@@ -95,7 +95,7 @@ btn = {"small": 16, "normal": 18, "large": 22}[s["size"]]
 dot = {"small": 10, "normal": 11, "large": 13}[s["size"]]
 # macOS order and colours: close red, minimise yellow, maximise green; float blue
 actions = {"close": ("󰅖", "red", "hyprctl dispatch killactive"),
-           "minimise": ("󰖰", "yellow", "hyprctl dispatch movetoworkspacesilent special:minimized"),
+           "minimise": ("󰖰", "yellow", "obuntu-window minimise"),
            "maximise": ("󰊓", "green", "hyprctl dispatch fullscreen 1"),
            "float": ("󰖲", "accent", "hyprctl dispatch togglefloating")}
 order = [b for b in s["buttons"].split(",") if b in actions]
