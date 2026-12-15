@@ -156,11 +156,22 @@ apply() {
   hyprctl reload >/dev/null 2>&1 || true
 }
 
+# hyprbars caches each window's title image and only redraws it when the title
+# text changes, so a new alignment or size would only show on new windows.
+# Reloading the plugin rebuilds every bar.
+redraw() {
+  [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" && -n "$PLUGIN" && "$(get enabled)" == "true" ]] || return 0
+  hyprctl plugin unload "$PLUGIN" >/dev/null 2>&1 || true
+  hyprctl plugin load "$PLUGIN" >/dev/null 2>&1 || true
+  hyprctl reload >/dev/null 2>&1 || true
+}
+
 case "${1:-get}" in
   on)     set_key enabled true; apply ;;
   off)    set_key enabled false; apply ;;
   toggle) if [[ "$(get enabled)" == "true" ]]; then set_key enabled false; else set_key enabled true; fi; apply ;;
-  set)    set_key "${2:?key}" "${3?value}"; apply ;;
+  set)    set_key "${2:?key}" "${3?value}"; apply
+          case "$2" in title|size) redraw ;; esac ;;
   get)    shift || true; get "$@" ;;
   write)  write ;;
   panel)  source /usr/local/lib/obuntu/common.sh; obuntu_panel titlebars || get ;;
