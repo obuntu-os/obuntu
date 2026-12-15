@@ -158,7 +158,7 @@ PanelWindow {
         { name: "Terminal", hint: "Super+↵",       glyph: "terminal", cmd: "obuntu-launch terminal", appIds: ["com.mitchellh.ghostty", "foot", "footclient", "obuntu-welcome"] },
         { name: "Browser",  hint: "Super+Shift+B", glyph: "browser",  cmd: "obuntu-launch browser", appIds: ["zen", "brave-browser", "chromium", "org.chromium.Chromium", "google-chrome", "firefox"] },
         { name: "Files",    hint: "Super+Shift+F", glyph: "files",    cmd: "obuntu-launch files", appIds: ["thunar", "Thunar"] },
-        { name: "Monitor",  hint: "Super+Shift+T", glyph: "monitor",  cmd: "footclient --app-id=obuntu-float -e btop || foot --app-id=obuntu-float -e btop", appIds: ["obuntu-float"] },
+        { name: "Monitor",  hint: "Super+Shift+T", glyph: "monitor",  cmd: "obuntu-launch terminal --float btop", appIds: ["obuntu-float", "dev.obuntu.float"] },
         { name: "Ask AI",   hint: "Super+A",       glyph: "ai",       cmd: "obuntu-ai overlay", appIds: ["obuntu-ai"] },
         { name: "Setup",    hint: "Super+Ctrl+Alt+S", glyph: "settings", cmd: "obuntu-menu setup", appIds: [] }
     ]
@@ -212,7 +212,17 @@ PanelWindow {
         return ["browser", "terminal", "files"].indexOf(pin.glyph) >= 0 ? pin.glyph : "";
     }
     function resolvePin(pin) {
+        // Older saved Monitor pins ran btop in foot: use the default terminal (Ghostty) like Super+Shift+T
+        if (/^\s*footclient\b.*-e btop\b/.test(pin.cmd || ""))
+            pin = Object.assign({}, pin, { cmd: "obuntu-launch terminal --float btop", appIds: ["obuntu-float", "dev.obuntu.float"] });
         const kind = dock.defaultKind(pin);
+        // Built-in Terminal/Browser/Files pins always go through obuntu-launch (an older
+        // saved dock.json may still say "footclient || foot")
+        if (kind && pin.cmd !== "obuntu-launch " + kind) {
+            const ids = (pin.appIds || []).slice();
+            if (kind === "terminal" && ids.indexOf("com.mitchellh.ghostty") < 0) ids.unshift("com.mitchellh.ghostty");
+            pin = Object.assign({}, pin, { cmd: "obuntu-launch " + kind, appIds: ids });
+        }
         const desk = kind ? String(dock.defaults[kind] || (kind === "browser" ? dock.sysBrowser : "") || "") : "";
         if (!desk) return pin;
         const e = DesktopEntries.byId(desk.replace(/^.*\//, "").replace(/\.desktop$/, ""));

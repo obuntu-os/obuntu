@@ -167,6 +167,7 @@ PanelWindow {
             }
 
             Flickable {
+                id: flick
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.preferredHeight: fieldCol.implicitHeight
@@ -174,6 +175,15 @@ PanelWindow {
                 clip: true
                 contentHeight: fieldCol.implicitHeight
                 boundsBehavior: Flickable.StopAtBounds
+                // Tab / Enter into a field below the fold scrolls it into view
+                function ensureVisible(item) {
+                    if (!item) return;
+                    const p = item.mapToItem(fieldCol, 0, 0);
+                    const top = p.y - 8, bottom = p.y + item.height + 8;
+                    if (top < contentY) contentY = Math.max(0, top);
+                    else if (bottom > contentY + height)
+                        contentY = Math.min(Math.max(0, contentHeight - height), bottom - height);
+                }
 
                 ColumnLayout {
                     id: fieldCol
@@ -230,6 +240,7 @@ PanelWindow {
                                 input.Keys.onReturnPressed: fieldCol.nextOrSubmit(tf.input)
                                 input.Keys.onEnterPressed: fieldCol.nextOrSubmit(tf.input)
                                 input.Keys.onEscapePressed: form.finish(false)
+                                input.onActiveFocusChanged: if (tf.input.activeFocus) flick.ensureVisible(fld)
                                 RegularExpressionValidator { id: numVal; regularExpression: /-?[0-9]*\.?[0-9]*/ }
                             }
 
@@ -248,6 +259,7 @@ PanelWindow {
                                     description: fld.modelData.help || ""
                                     checked: !!form.values[fld.modelData.id]
                                     onToggled: form.setValue(fld.modelData.id, !form.values[fld.modelData.id])
+                                    onActiveFocusChanged: if (activeFocus) flick.ensureVisible(fld)
                                 }
                             }
 
@@ -309,6 +321,7 @@ PanelWindow {
                                         readonly property bool on: form.values[fld.modelData.id] === modelData.value
                                         // Only one chip per group is a Tab stop (the chosen one, else the first)
                                         activeFocusOnTab: chip.on || (chip.index === 0 && !chips.anyOn)
+                                        onActiveFocusChanged: if (activeFocus) flick.ensureVisible(chip)
                                         Keys.onPressed: ev => {
                                             const k = ev.key;
                                             if (Theme.isActivate(ev) && ev.key === Qt.Key_Space) form.pick(fld.modelData.id, chip.modelData.value);

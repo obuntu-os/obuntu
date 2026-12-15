@@ -751,6 +751,74 @@ def build_pw_vpn(kind, name, gateway, user, password="", psk="", remember=False)
     return vpn_settings(kind, name, gateway, user, data=data, secrets=secrets)
 
 
+def psk_note(psk: str) -> str:
+    """A plain warning when a pre-shared key looks like a copy-paste slip (never shows the key)."""
+    if not psk:
+        return ""
+    if psk != psk.strip():
+        return "The pre-shared key starts or ends with a space."
+    if psk[0] in "\\\"'" or psk[-1] in "\\\"'":
+        ch = psk[0] if psk[0] in "\\\"'" else psk[-1]
+        where = "starts" if psk[0] == ch else "ends"
+        what = {"\\": "a backslash (\\)", '"': "a quote mark (\")", "'": "a quote mark (')"}[ch]
+        return f"The pre-shared key {where} with {what}, which is usually left over from copying it."
+    return ""
+
+
+def change_psk(v: dict, why: str = "") -> bool:
+    """Ask for a new L2TP pre-shared key in a form and save it. True when saved."""
+    if not gui():
+        print("Change the pre-shared key from the VPN menu in the desktop (obuntu-vpn), "
+              "or remove the VPN and add it again with add-l2tp --psk-file.", file=sys.stderr)
+        return False
+    old = str(nm_secrets(v["uuid"], "vpn").get("secrets", {}).get("ipsec-psk", ""))
+    text = why or "Type the pre-shared key (shared secret) exactly as your admin gave it to you."
+    note = psk_note(old)
+    if note:
+        text += "\n\nThe saved one: " + note[0].lower() + note[1:]
+    spec = {"title": f"Pre-shared key for {v['name']}", "ok": "Save and connect" if why else "Save",
+            "icon": "󰌾", "text": text,
+            "fields": [{"id": "psk", "type": "password", "label": "Pre-shared key (shared secret)"}]}
+
+    def build(x):
+        psk = str(x.get("psk", ""))
+        if not psk:
+            raise ValueError("Type the pre-shared key.")
+        n = psk_note(psk)
+        if n and not confirm("Check the pre-shared key", n + " Keep it exactly as typed?", "Keep it"):
+            raise ValueError("Type the pre-shared key again.")
+        return psk
+    psk = form_loop(spec, build)
+    if not psk:
+        return False
+    update_vpn(v["uuid"], data={"ipsec-psk-flags": "0"}, secrets={"ipsec-psk": psk})
+    notify("Pre-shared key saved", v["name"])
+    return True
+
+
+def edit_details(v: dict):
+    """Change the server and user name of a password VPN (L2TP, IKEv2, PPTP)."""
+    kind = v.get("type")
+    s = nm_settings(v["uuid"])
+    d = dict(s.get("vpn", {}).get("data", {}))
+    gkey = "address" if kind == "ikev2" else "gateway"
+    spec = {"title": f"Edit {v['name']}", "ok": "Save",
+            "fields": [{"id": "gateway", "type": "text", "label": "Server", "value": str(d.get(gkey, ""))},
+                       {"id": "user", "type": "text", "label": "User name", "value": str(d.get(USER_KEY[kind], ""))}]}
+
+    def build(x):
+        g, u = str(x.get("gateway", "")).strip(), str(x.get("user", "")).strip()
+        if not g:
+            raise ValueError("Type the VPN server address.")
+        if not u:
+            raise ValueError("Type your VPN user name.")
+        return g, u
+    r = form_loop(spec, build)
+    if r:
+        update_vpn(v["uuid"], data={gkey: r[0], USER_KEY[kind]: r[1]}, user_name=r[1])
+        notify("VPN updated", v["name"])
+
+
 def oc_has_sso() -> bool:
     if not shutil.which("openconnect"):
         return False
@@ -805,13 +873,16 @@ def add_pw_form(kind: str):
                       "The server's certificate is checked against the usual trusted authorities.",
              "pptp": "⚠ PPTP is broken and insecure: anyone on the network can read your traffic. "
                      "Use it only to reach old equipment, and ask for something better."}
+    # Tab order follows the page: server details, then your sign-in, then the options
+    # ("Remember password" sits right under the password it remembers).
     fields = [{"id": "name", "type": "text", "label": "Name", "value": KINDS[kind][2]},
-              {"id": "gateway", "type": "text", "label": "Server", "placeholder": "vpn.example.com"},
-              {"id": "user", "type": "text", "label": "User name"},
-              {"id": "password", "type": "password", "label": "Password",
-               "help": "Leave empty to be asked each time you connect."}]
+              {"id": "gateway", "type": "text", "label": "Server", "placeholder": "vpn.example.com"}]
     if kind == "l2tp":
-        fields.append({"id": "psk", "type": "password", "label": "Pre-shared key (shared secret)"})
+        fields.append({"id": "psk", "type": "password", "label": "Pre-shared key (shared secret)",
+                       "help": "Type or paste it exactly as given to you."})
+    fields += [{"id": "user", "type": "text", "label": "User name"},
+               {"id": "password", "type": "password", "label": "Password",
+                "help": "Leave empty to be asked each time you connect."}]
     fields += [{"id": "remember", "type": "toggle", "label": "Remember password", "value": False},
                {"id": "now", "type": "toggle", "label": "Connect now", "value": True}]
     spec = {"title": titles[kind], "ok": "Add", "text": texts[kind], "danger": kind == "pptp", "fields": fields}
@@ -819,8 +890,12 @@ def add_pw_form(kind: str):
 
     def build(v):
         pw = str(v.get("password", ""))
+        psk = str(v.get("psk", ""))
+        note = psk_note(psk) if kind == "l2tp" else ""
+        if note and not confirm("Check the pre-shared key", note + " Keep it exactly as typed?", "Keep it"):
+            raise ValueError("Type the pre-shared key again.")
         s = build_pw_vpn(kind, str(v.get("name", "")), str(v.get("gateway", "")), str(v.get("user", "")),
-                         pw, str(v.get("psk", "")), bool(v.get("remember")))
+                         pw, psk, bool(v.get("remember")))
         once["pw"] = "" if v.get("remember") else pw
         return s, bool(v.get("now"))
     res = form_loop(spec, build)
@@ -868,7 +943,7 @@ def secret_file(lines: list[str]) -> str:
     return path
 
 
-def nm_up(v: dict, lines: list[str] | None = None) -> bool:
+def nm_up(v: dict, lines: list[str] | None = None, retries: int = 2) -> bool:
     path = secret_file(lines) if lines else None
     notify("Connecting…", v["name"])
     started = int(__import__("time").time()) - 1
@@ -888,9 +963,26 @@ def nm_up(v: dict, lines: list[str] | None = None) -> bool:
     hint = ""
     if re.search(r"secrets were required|no secrets|password", err, re.I):
         hint = " The password (or pre-shared key) was probably wrong."
-    hint = ipsec_hint(started) or hint
+    ih = ipsec_hint(started)
+    hint = ih or hint
+    kind = v.get("type") or vpn_kind(v["uuid"], "vpn")
+    if ih == PSK_HINT and kind == "l2tp":
+        # Let the user fix the key right here, in a form, and try again
+        # (change_psk adds a note when the saved key starts with a backslash etc.)
+        if gui() and retries > 0:
+            if change_psk(v, f"{v['name']} didn't connect.{hint}"):
+                return nm_up(v, lines, retries - 1)
+            return False
+        note = psk_note(str(nm_secrets(v["uuid"], "vpn").get("secrets", {}).get("ipsec-psk", "")))
+        if note:
+            hint += " " + note
     say("Couldn't connect", f"{v['name']} didn't connect.{hint}", err[-800:])
     return False
+
+
+PSK_HINT = (" The VPN server didn't accept the pre-shared key (shared secret) — it isn't the same as the"
+            " server's. Re-enter it exactly as given to you; an extra or missing character, space or"
+            " backslash is the usual cause. Your user name and password weren't checked yet.")
 
 
 def ipsec_hint(since: int) -> str:
@@ -908,9 +1000,7 @@ def ipsec_hint(since: int) -> str:
                 " which IKE/ESP algorithms it uses, or try the other VPN type (IKEv2 vs L2TP).")
     if re.search(r"AUTHENTICATION_FAILED|authentication of .* failed|INVALID_HASH_INFORMATION|"
                  r"received retransmit of response with ID 0, but next request already sent", log):
-        return (" The VPN server didn't accept the pre-shared key (shared secret) — it isn't the same as the"
-                " server's. Re-enter it exactly as given to you; an extra or missing character, space or"
-                " backslash is the usual cause. Your user name and password weren't checked yet.")
+        return PSK_HINT
     if "sending packet" in log and "received packet" not in log:
         return (" The VPN server didn't answer at all. Check the server address, and that this network"
                 " allows VPNs (UDP ports 500 and 4500); some public or work Wi-Fi blocks them.")
@@ -957,6 +1047,7 @@ def ask_password(title: str, text: str, user: str | None, user_label: str = "Use
             out["code"] = input("Code (empty if none): ").strip()
         out["remember"] = False
         return out
+    print(f"{title}: a password is needed. Connect from the desktop (VPN menu) or a terminal.", file=sys.stderr)
     return None
 
 
@@ -1134,6 +1225,10 @@ def vpn_actions(v: dict):
         auto = nm_settings(v["uuid"]).get("connection", {}).get("autoconnect", True)
         opts.append({"value": "auto", "label": "Start automatically: " + ("on" if auto else "off"),
                      "hint": "turn " + ("off" if auto else "on")})
+    if v["type"] == "l2tp":
+        opts.append({"value": "psk", "label": "Change pre-shared key…", "hint": "the shared secret"})
+    if v["type"] in ("l2tp", "ikev2", "pptp"):
+        opts.append({"value": "edit", "label": "Change server or user name…"})
     if has_saved_password(v):
         opts.append({"value": "forget", "label": "Forget saved password"})
     opts.append({"value": "remove", "label": "Remove…"})
@@ -1150,6 +1245,11 @@ def vpn_actions(v: dict):
         n = form({"title": "Rename VPN", "ok": "Rename", "fields": [{"id": "n", "type": "text", "label": "Name", "value": v["name"]}]})
         if n and str(n.get("n", "")).strip():
             run(["nmcli", "connection", "modify", "uuid", v["uuid"], "connection.id", str(n["n"]).strip()])
+    elif act == "psk":
+        if change_psk(v) and not v["active"] and confirm(f"Connect to {v['name']}?", "Try the new key now.", "Connect"):
+            connect(v)
+    elif act == "edit":
+        edit_details(v)
     elif act == "auto":
         auto = nm_settings(v["uuid"]).get("connection", {}).get("autoconnect", True)
         run(["nmcli", "connection", "modify", "uuid", v["uuid"], "connection.autoconnect", "no" if auto else "yes"])
@@ -1308,10 +1408,15 @@ def main() -> int:
               "Use the command-line options instead (obuntu-vpn --help).", file=sys.stderr)
         return 2
     except Exception as e:  # D-Bus errors etc.: say it in words, never a traceback in a GUI flow
+        msg = e.get_dbus_message() if hasattr(e, "get_dbus_message") else str(e)
+        if "PermissionDenied" in str(getattr(e, "get_dbus_name", lambda: "")()) or "Insufficient privileges" in str(msg):
+            msg = ("NetworkManager didn't allow this: VPNs can be added and changed from your own desktop "
+                   "session (not over SSH or sudo).")
         if gui():
-            say("VPN", "Something went wrong.", str(e)[-600:])
+            say("VPN", "Something went wrong.", str(msg)[-600:])
             return 1
-        raise
+        print(f"obuntu-vpn: {msg}", file=sys.stderr)
+        return 1
     return 0
 
 

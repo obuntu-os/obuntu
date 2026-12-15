@@ -37,7 +37,7 @@ load() {
   rc=0
   for p in $PROFILES; do
     [ -f "$D/$p" ] || continue
-    apparmor_parser -r -W "$D/$p" || { echo "obuntu-confine: failed to load $p" >&2; rc=1; }
+    apparmor_parser -r -W -q "$D/$p" || { echo "obuntu-confine: failed to load $p" >&2; rc=1; }
   done
   return $rc
 }
