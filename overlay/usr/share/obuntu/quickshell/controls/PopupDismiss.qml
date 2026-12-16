@@ -68,7 +68,7 @@ Scope {
         function onPopupOpened(who) { if (who !== d && d.active && d.exclusive && who.exclusive) d.dismiss("other"); }
         function onFocusEpochChanged() { if (d.active && d.closeOnFocusChange) d.dismiss("focus"); }
         function onAuthOpenChanged() { if (FocusGuard.authOpen && d.active && d.closeOnAuth) d.dismiss("auth"); }
-        function onBarPressed() { if (d.active && d.grab) d.dismiss("outside"); }
+        function onBarPressed(win) { if (d.active && d.grab && (d.windows || []).indexOf(win) < 0) d.dismiss("outside"); }
     }
 
     PanelWindow {

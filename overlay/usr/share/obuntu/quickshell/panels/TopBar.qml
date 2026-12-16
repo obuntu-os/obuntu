@@ -233,7 +233,7 @@ PanelWindow {
     }
 
     // ---- Keyboard access ----------------------------------------------
-    // `qs ipc call shell bar` (shell.qml) focuses this bar on the focused monitor:
+    // `qs -p /usr/share/obuntu/quickshell/shell.qml ipc call shell bar` (shell.qml) focuses this bar on the focused monitor:
     // Tab/Left/Right/Home/End move between items, Enter/Space click, Shift+F10 or
     // the Menu key is the right-click, Escape leaves. The bar holds the keyboard
     // only in this mode and lets go after 20 s without a key.
@@ -296,7 +296,7 @@ PanelWindow {
     MouseArea {
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton | Qt.RightButton
-        onPressed: mouse => { if (mouse.button === Qt.LeftButton) FocusGuard.barPressed(); }
+        onPressed: mouse => { if (mouse.button === Qt.LeftButton) FocusGuard.barPressed(bar); }
         onClicked: mouse => {
             if (mouse.button !== Qt.RightButton) return;
             if (bar.barPanel) bar.barPanel.toggle(bar.screen);

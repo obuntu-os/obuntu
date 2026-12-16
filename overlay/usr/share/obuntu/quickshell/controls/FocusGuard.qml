@@ -34,12 +34,13 @@ Singleton {
     // A PopupDismiss became active: the others close (one panel at a time)
     signal popupOpened(var who)
 
-    // The top bars: clicks on them pass through every popup's focus grab (Hyprland
-    // swallows the click that clears a grab), so a click on another bar icon
-    // switches panels in one go. A click on an empty part of a bar still closes
-    // the open popup (barPressed).
+    // The top bars and docks: clicks on them pass through every popup's focus grab
+    // (Hyprland swallows the click that clears a grab), so a click on another bar
+    // icon switches panels, and a dock icon opens its app, in one go. A press on a
+    // dock, or on an empty part of a bar, still closes the open popup
+    // (barPressed(window); popups that own that window ignore it).
     property var passWindows: []
-    signal barPressed()
+    signal barPressed(var win)
     function addPassWindow(w) { if (g.passWindows.indexOf(w) < 0) g.passWindows = g.passWindows.concat([w]); }
     function removePassWindow(w) { g.passWindows = g.passWindows.filter(x => x !== w); }
 

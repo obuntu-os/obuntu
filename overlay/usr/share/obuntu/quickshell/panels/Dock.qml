@@ -38,7 +38,7 @@ PanelWindow {
                                   || (autohide === "smart" && !busyDesk)
 
     // ---- Keyboard access ----------------------------------------------
-    // `qs ipc call shell dock` (shell.qml) focuses the dock on the focused monitor:
+    // `qs -p /usr/share/obuntu/quickshell/shell.qml ipc call shell dock` (shell.qml) focuses the dock on the focused monitor:
     // Left/Right/Home/End move, Enter/Space open or focus the app, Shift+F10 /
     // Menu key / Up opens its menu (Up/Down/Enter/Escape inside), Escape leaves.
     // The dock only holds the keyboard while in this mode, and lets go after
@@ -203,7 +203,7 @@ PanelWindow {
         stdout: StdioCollector { onStreamFinished: dock.sysBrowser = this.text.trim() }
     }
     function refreshSysBrowser() { if (!sysBrowserProc.running) sysBrowserProc.running = true; }
-    Component.onCompleted: refreshSysBrowser()
+    Component.onCompleted: { refreshSysBrowser(); FocusGuard.addPassWindow(dock); }
     FileView {     // xdg-settings / xdg-mime write the default here
         path: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/mimeapps.list"
         printErrors: false   // optional file: a missing one is normal, not log spam
@@ -375,6 +375,15 @@ PanelWindow {
         }
         id: content
         width: row.implicitWidth + 16
+        // Last child, on top: sees every press first, closes another open popup
+        // (the dock is let through popups' focus grabs, see FocusGuard) and passes
+        // the press on, so one click both closes the popup and opens the app
+        MouseArea {
+            z: 100
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            onPressed: mouse => { FocusGuard.barPressed(dock); mouse.accepted = false; }
+        }
         height: 36
         scale: dock.k
         transformOrigin: Item.TopLeft
@@ -768,6 +777,7 @@ PanelWindow {
     // itself is allowed, so right-clicking the same icon still toggles), Esc, another
     // panel opening and focus / workspace changes. In keyboard mode keys stay with the
     // dock, so no Hyprland grab then.
+    Component.onDestruction: FocusGuard.removePassWindow(dock)
     PopupDismiss {
         id: menuDismiss
         name: "dock-menu"
