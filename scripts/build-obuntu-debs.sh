@@ -110,6 +110,8 @@ def classify(rel: str) -> str | None:
         "etc/systemd/user/obuntu-dictate.service",
         "usr/local/bin/obuntu-phone",
         "etc/systemd/user/obuntu-phone.service",
+        "usr/local/bin/obuntu-polkit-agent",
+        "etc/systemd/user/obuntu-polkit-agent.service",
         "usr/local/bin/obuntu-doctor",
         "etc/systemd/user/obuntu-doctor.service",
     }

@@ -1,56 +1,114 @@
-# Phone companion, phase 2 (plan only): system password prompts on the phone
+# Phone companion, phase 2: root, permission and USB prompts on the phone
 
-Goal: when the desktop asks for the **administrator password** (polkit: installing a package from the panel,
-changing a system setting, `pkexec`), let the owner answer from the paired phone. Nothing here is built. Phase 1
-(notifications, approval and password cards for Obuntu's own AI cards) must prove itself on a real phone first.
+Status: **Experimental**, built and unit-tested with fakes (a fake polkit helper, a fake desk prompt, the real permission bus and
+the stand-in phone); **not yet run against a live polkitd or on a real phone** (see "Still to prove" below).
 
-## Where prompts come from today
+When the desktop asks for the **administrator password** (polkit: installing a package from a panel, changing a system setting,
+`pkexec`), when a GUI tool runs `sudo -A`, or when the kernel meets a **new USB device**, the same prompt also appears on the paired
+phone. Answer at the desk or on the phone; **the first answer wins** and cancels the other. Off until you switch on
+**Root & permission prompts on phone** (`obuntu-phone polkit on|off [phone]`).
 
-* **polkit** prompts are drawn by the session's polkit authentication agent (`hyprpolkitagent`). One agent per session.
-  The agent calls `polkit-agent-helper-1` (setuid root) which talks to PAM; the agent only supplies the typed text.
-* `sudo` in a terminal uses the tty, not polkit. Out of scope here (a `SUDO_ASKPASS` helper is a possible phase 3).
+## One pipeline for every operating-system permission
 
-## Design
+```
+ requesters                                      phone service (obuntu-phone.service)            paired phone
+ obuntu-polkit-agent  (pkexec, settings, updates) ─┐
+ obuntu-polkit-agent askpass  (GUI `sudo -A`)      ├─ one JSON line per message ─► PermissionBus ─► signed, rate-limited API ─► web app
+ obuntu-phone usb-prompt  (USBGuard hook)          │   0600 unix socket                (cards.py)         (ECDH + AES-GCM answers)
+ any future kernel / privacy hook                  ┘   perm.sock in $XDG_RUNTIME_DIR/obuntu/phone
+```
 
-1. **Obuntu polkit agent** (`obuntu-polkit-agent`, per-user systemd unit) using libpolkit-agent
-   (`PolkitAgent.Listener`, registered at session start; `hyprpolkitagent` is stopped while ours runs and restarted by
-   systemd if ours exits, so a prompt can always be answered at the desk).
-2. It shows the same local prompt as today (the shell's password prompt, which keeps the "prompt always on top" behaviour of
-   popup-dismiss), and, if the phone companion is on and phone prompts are allowed, **also** offers it to the phone as a new
-   card kind `system-auth`: action description (`message`), the polkit action id, **the program that asked** (from
-   polkit's `details`/caller pid, shown as a plain name), and the account being authenticated.
-3. The password path, so it is never stored: phone browser encrypts it (the phase 1 ECDH + AES-GCM scheme, bound to the
-   card id and **the action id**) → the companion server decrypts into a **C buffer via `ctypes` (not a Python `str`)** →
-   `polkit_agent_session_response()` writes it to the helper's stdin pipe → the buffer is zeroed at once. The password is in
-   our memory for milliseconds and never in a file, argument, environment, log or the audit record. A PAM failure goes back
-   as "wrong password" (the helper allows its usual retries). The first answer (desk or phone) wins and cancels the other
-   prompt (`polkit_agent_session_cancel`).
-4. **Never a blind approve**: the phone cannot "approve" a polkit prompt without a password; the phone is just a keyboard.
+Each requester shows its prompt at the desk **and** posts a card to the bus; `permission.ask_round()` (permission.py) is the one place
+where "first answer wins" is implemented. Card kinds:
 
-## Risks and how each is handled
+| kind | needs | phone buttons | requester |
+|---|---|---|---|
+| `system-auth` | a password | **Authenticate** (password encrypted on the phone), **Cancel** | polkit agent, sudo askpass |
+| `usb-auth` | a decision | **Allow** / **Block** | `obuntu-phone usb-prompt` |
+| `os-permission` | a decision | **Approve** / **Deny** | anything else (reserved) |
 
-| Risk | Handling |
+Obuntu's own approval, access and password cards (computer use, risky actions) keep their existing file-based path and the same
+phone UI; `/api/cards` shows an operating-system prompt first, then the Obuntu card.
+
+## The polkit agent
+
+`obuntu-polkit-agent` (per-user unit `obuntu-polkit-agent.service`, enabled by `obuntu-phone polkit on`) registers
+`org.freedesktop.PolicyKit1.AuthenticationAgent` on the system bus at `/org/obuntu/PolkitAgent` for the current session
+(`XDG_SESSION_ID`, else `loginctl`), using `Gio` only. It stops `hyprpolkitagent` while it runs; **`ExecStopPost` starts it again
+however the agent ends**, so the desk is never left without a password prompt. Only polkitd may call it (the caller's bus name is
+checked against the owner of `org.freedesktop.PolicyKit1`).
+
+For each `BeginAuthentication` it picks the account (this user when the identities include them directly or through a group such as
+`sudo`), starts polkit's own helper (`polkit-agent-helper-1`: run directly when it is setuid root; on current Ubuntu it is
+socket-activated, so the same conversation goes over `/run/polkit/agent-helper.socket`), and answers `PAM_PROMPT_ECHO_OFF` with the first
+password from the desk form (Obuntu's `obuntu-form`, zenity as a fallback) or the phone. The helper itself tells polkitd the result.
+`FAILURE` shows "Wrong password, try again." on both (up to PAM's three tries, each with a **new** card id). `CancelAuthentication`
+cancels both at once. On the phone the card shows polkit's message (after the Ask AI redaction), the **program that asked** (a plain
+name; never its arguments), the **action id** and the **account**.
+
+## Where the password goes
+
+* The phone encrypts it in the browser: ECDH P-256 + HKDF + AES-GCM to this computer's separate encryption key (signed by the identity key
+  the phone pinned at pairing). The AES-GCM **AAD (and HKDF info) is the card id**, and the card id is
+  `bind_id(nonce, action id, polkit cookie)`: a hash of all three, so a ciphertext made for another request, action or cookie does not
+  open. The phone never sees the cookie.
+* The phone service **does not decrypt it**: it forwards the ciphertext over the 0600 socket to the requester, which holds the key.
+* The requester opens it into a **`bytearray`**, writes it to the helper from that same buffer and **zeroes it in `finally`** at once.
+  Never in a file, argument, environment variable or log; `PR_SET_DUMPABLE=0` and no core dumps (also `LimitCORE=0`). (A desk password
+  comes back through a pipe as bytes; the bytearray made from it is zeroed the same way. Python still holds the immutable `bytes`
+  from the AEAD library and the pipe until they are collected: no worse than any pure-Python agent.)
+* Per phone **3 password tries a minute** on top of PAM's own delay; one prompt at a time; 60-second cards.
+
+## Switches and policy (all checked by the phone service for every prompt, and by the requester)
+
+| Control | Meaning |
 |---|---|
-| A stolen unlocked phone becomes a root-password keyboard | Separate switch **Allow system password prompts from phones** (default off, per phone, shown in the device list), in addition to phase 1's on/off; organisation key `allow_phone_polkit` (default false); a phone must be paired for 24 hours before it counts; each prompt needs the phone's own screen lock (WebAuthn user-verification with a platform authenticator) before the password field appears |
-| A fake prompt tricks the owner (a program that triggers `pkexec` with a misleading message) | Show the **real** requester (program path and action id) next to polkit's message; high-risk action ids (disk encryption, user and group management, polkit rules, the Obuntu enterprise tooling, `org.freedesktop.policykit.exec` for an unknown program) are **never** offered to a phone, only at the desk |
-| Replay or relay of a phone's answer | Card nonce + action cookie are one-use; the ciphertext's AAD includes card id + action id + cookie; 60 s lifetime; one prompt at a time |
-| Password lingers in memory | `ctypes` buffer, zeroed after `session_response`; no Python `str`; `PR_SET_DUMPABLE=0`, no core dumps (as the secret broker); the agent process is separate from the phone server (the server hands over only ciphertext on a 0600 socket) |
-| The agent is a high-value target (one per session) | Small, no network code of its own (the phone server is a separate unit); AppArmor profile; unit hardening as `obuntu-phone.service`; fail-safe: if it dies, systemd restarts `hyprpolkitagent` |
-| Locked screen | Prompts do not appear while locked; a pending phone prompt is cancelled when the session locks |
-| Brute-forcing from the phone | Same limits as the desk (PAM's own delay/lockout via the helper) plus a per-phone 3 attempts / minute |
-| Notification leakage | The phone shows polkit's message after the Ask-AI redaction; the password is never in a notification |
+| phone companion on, organisation `allow_phone_companion` | the base requirement |
+| **Root & permission prompts on phone** (`obuntu-phone polkit on|off [ID|NAME]`, per phone in `devices.json`) | at least one paired phone must have it on; default **off** |
+| organisation `[computer] allow_phone_polkit = false` | forbids it (`obuntu-phone polkit on` refuses, prompts stay at the desk). Unset means allowed. |
+| **Also while the screen is locked** (`obuntu-phone locked on|off`, `prefs.json: allow_while_locked`) | default **on**, see below |
+| organisation `[computer] allow_phone_while_locked = false` | forbids phone prompts while locked. Unset means allowed. |
+| desk-only actions | disk encryption (`udisks2.encrypted-*`, `modify-device`, `format`), user and group management, polkit rules and `pkexec` of an arbitrary program (`org.freedesktop.policykit.*`), Obuntu enterprise tooling are **never** offered to a phone |
 
-## Safe rollout
+Managed (enterprise) machines: the two `allow_phone_*` keys are read from the effective `[computer]` policy. `ai-policy.toml` passes
+them straight through; to set them from the managed `ai.json`, add them to `_MANAGED_MAP` in `ai/providers.py` (not done here).
 
-1. **2a: mirror only.** The phone shows "Authentication needed: <action>, asked by <program>" with a **Cancel** button (can only
-   cancel). No password flows. Ship behind Experimental; real-phone test.
-2. **2b: password entry** for an allow-list of low-risk action ids (package install/update from Obuntu's panels, network
-   and printer settings), off by default, org-policy gated, VM-tested with a synthetic action (`pkexec true` in a throwaway VM
-   with a test-only polkit rule file) and a leak scan like `phone_e2e.py` (files, journal, argv/environ).
-3. **2c: widen** only after 2b runs for a release with no incident; review the allow-list with the Cyber Essentials Plus notes.
-4. Kill switch at every stage: `obuntu-phone off`, the policy key, or removing the phone, each effective at the next prompt.
+## While the screen is locked
 
-## Tests to write with it
+Phones keep working with the laptop locked, by default: the prompt is still sent to the phone, you authenticate or approve there, and
+background tasks carry on. **The lock screen is never touched**: nothing is typed into it, no keyboard focus is taken, nothing is
+unlocked; the desk prompt waits until you unlock (it is cancelled if the phone answers first). If you (or your organisation) turn it
+off, a card already on the phone is taken back when the screen locks and nothing new is sent while locked. Computer-use mouse and
+keyboard control still pauses on the lock screen (unchanged).
 
-Unit: the allow-list, the AAD binding, expiry, first-answer-wins, "phone prompts" switch/policy off. VM: a real `pkexec`
-prompt answered from the second-namespace stand-in phone, the password absent from everything, and a denied high-risk action id.
+## `sudo -A`
+
+`SUDO_ASKPASS` helper `sh/askpass`: when phone prompts are on (`obuntu-polkit-agent phone-ready`) it runs
+`obuntu-polkit-agent askpass PROMPT`: desk prompt plus a `system-auth` card (action `org.obuntu.sudo`, "program via sudo"), password
+written to stdout for sudo, exit 1 if cancelled (no second prompt). In every other case it is the plain zenity prompt as before. The phone is told
+"sent" as soon as the password is written (sudo, not the helper, checks it, and asks again if it was wrong).
+
+## USB devices (`obuntu-phone usb-prompt`)
+
+A USBGuard hook: `obuntu-phone usb-prompt --rule 'allow id 046d:c31c serial "..." name "..." via-port "1-4" with-interface { 03:01:01 }'
+[--timeout 30] [--apply --device-id N] [--json]` asks at the desk and on the phone, prints `allow` or `block`, exits **0 to allow, 1 to
+block**, and with `--apply` runs `usbguard allow-device|block-device N`. **Nobody answering in time blocks.** The card shows the name,
+ID, class, port and the last four characters of the serial; a device that identifies as a keyboard gets a plain warning (it could type
+commands). Wire it as USBGuard's implicit-policy hook, or from a udev rule for a device you want asked about.
+
+## Still to prove (before this leaves Experimental)
+
+1. A live `pkexec true` on a real session with `obuntu-polkit-agent` registered, answered from a phone in a second network namespace
+   (the VM flow of `tools/vm/guest/phone_e2e.py`; its stand-in phone now needs `OBUNTU_STANDIN_LOGIN_PASSWORD` for pairing), and a leak scan of
+   files, journal, argv and environ.
+2. Real-phone tests of the CA profile on iOS and Android, and of the Tailscale certificate.
+3. Not implemented from the original plan: WebAuthn user-verification before the password field, the "paired for 24 hours" rule, an AppArmor
+   profile for the agent.
+
+## Tests
+
+`companion/polkit_agent_tests.py`: helper protocol parsing, both helper transports (setuid-style stdin and the socket), desk first / phone
+first / wrong password / cancel from either side, **AAD binding** to nonce + action id + cookie, password buffers zeroed and absent from
+files, logs and the audit trail, desk-only actions, org policy, **delivered while locked** (default) and **blocked** when the person or the
+organisation turns it off (also mid-prompt), `sudo -A` (and the askpass script's exit codes), the USB flow (phone allow / block, desk allow,
+timeout blocks, locked), the bus socket's rules, and the web app's own WebCrypto code under Node round-tripping `system-auth` and `usb-auth` cards.

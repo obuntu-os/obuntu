@@ -31,3 +31,8 @@ li b{display:block;font-weight:500}
 li span{color:var(--muted);font-size:.92rem;overflow-wrap:anywhere}
 li small{color:var(--muted)}
 details{margin-top:2rem}summary{color:var(--muted);cursor:pointer}
+.card.os{border-color:#6b5a2a;box-shadow:0 0 0 1px #6b5a2a}
+.oshead{display:flex;align-items:center;gap:10px}.oshead h1{margin:0}.shield{font-size:1.6rem;line-height:1}
+.ossummary{font-size:1.02rem;margin:.7rem 0}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:.2rem .8rem;margin:.6rem 0;font-size:.92rem}
+.facts dt{color:var(--muted)}.facts dd{margin:0;overflow-wrap:anywhere}

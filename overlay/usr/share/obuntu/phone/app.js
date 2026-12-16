@@ -19,7 +19,7 @@
   // ---- the protocol (client.js): signed requests; every answer must carry the computer's signature
   const client = OPhoneClient.create({ dev: null });
   const call = (m, p, o) => client.call(m, p, o);
-  const doPair = async (token, k, name) => { dev = await client.pair(token, k, name); await save(dev); };
+  const doPair = async (token, k, name, pw) => { dev = await client.pair(token, k, name, pw); await save(dev); };
 
   // ---- cards
   function el(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
@@ -39,6 +39,43 @@
       poll(true);
     };
     const answer = (decision, extra) => () => send(() => call('POST', '/api/answer', Object.assign({ id: c.id, seen: c.seen, decision }, extra && extra())));
+    const os = c.kind === 'system-auth' || c.kind === 'usb-auth' || c.kind === 'os-permission';
+    if (os) {
+      // an operating-system prompt (polkit, sudo, USB device, other permission): shown prominently, with who asked and what for
+      card.className = 'card os';
+      const head = el('div', undefined, 'oshead'); const sh = el('span', c.kind === 'usb-auth' ? '\u{1F50C}' : '\u{1F6E1}', 'shield'); sh.setAttribute('aria-hidden', 'true');
+      head.append(sh, el('h1', c.kind === 'system-auth' ? 'Administrator password needed' : (c.kind === 'usb-auth' ? 'New USB device' : 'Permission needed')));
+      card.append(head, el('p', c.summary, 'ossummary'));
+      const facts = el('dl', undefined, 'facts');
+      const fact = (k, v) => { if (v) { facts.append(el('dt', k), el('dd', v)); } };
+      fact('Asked by', c.program); fact('Account', c.account); fact('Action', c.action_id);
+      for (const d of c.details || []) fact(d.label, d.value);
+      card.append(facts);
+      if (c.warn) card.append(el('p', c.warn, 'err'));
+      if (c.notice) card.append(el('p', c.notice, 'err'));
+      const orow = el('div', undefined, 'row');
+      let oprimary;
+      if (c.kind === 'system-auth') {
+        card.append(el('label', 'Password for ' + (c.account || 'your account')));
+        const pw = el('input'); pw.type = 'password'; pw.autocomplete = 'off'; pw.setAttribute('autocapitalize', 'off'); pw.setAttribute('spellcheck', 'false');
+        card.append(pw);
+        oprimary = btn('Authenticate', 'primary', () => {
+          const v = pw.value; if (!v) return;
+          pw.value = '';
+          send(async () => call('POST', '/api/password', { id: c.id, seen: c.seen, ct: C.b64u(await C.encryptPassword(C.unb64u(dev.encPub), v, c.id)) }));
+        });
+        orow.append(oprimary, btn('Cancel', '', answer('deny')));
+        card.append(el('p', 'Encrypted on this phone for your computer only. Never stored here. The screen of the computer is not unlocked by this.', 'reason'));
+      } else {
+        oprimary = btn(c.allow_label || 'Allow', 'primary', answer('approve'));
+        orow.append(oprimary, btn(c.deny_label || 'Deny', 'danger', answer('deny')));
+      }
+      oprimary.disabled = true; setTimeout(() => { if (oprimary.isConnected) oprimary.disabled = false; }, 900);
+      card.append(orow, msg);
+      box.replaceChildren(card);
+      if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
+      return;
+    }
     card.append(el('h1', c.kind === 'secret' ? 'Password needed' : (c.kind === 'access' ? c.client + ' wants access' : 'Please confirm')));
     card.append(el('p', c.kind === 'secret' ? (c.summary || 'A password is needed') : c.summary));
     if (c.reason) card.append(el('p', c.reason, 'reason'));
@@ -109,9 +146,11 @@
       const token = h.get('t'), k = h.get('k');
       history.replaceState(null, '', location.pathname);
       show('pair'); conn('not paired');
+      client.pairKey(k).then((p) => { $('pairUser').textContent = p.user || 'your account'; }).catch((e) => { $('pairErr').textContent = e.message; $('pairBtn').disabled = true; });
       $('pairBtn').addEventListener('click', async () => {
         $('pairBtn').disabled = true; $('pairErr').textContent = '';
-        try { await doPair(token, k, $('devName').value.trim() || 'Phone'); await start(); }
+        const pw = $('loginPw').value; $('loginPw').value = '';
+        try { await doPair(token, k, $('devName').value.trim() || 'Phone', pw); await start(); }
         catch (e) { $('pairErr').textContent = e.message; $('pairBtn').disabled = false; }
       });
       return;
