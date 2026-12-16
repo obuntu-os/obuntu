@@ -12,6 +12,7 @@
   obuntu-policy import FILE [--sig SIG] [--source file|server] [--dry-run]
                                       apply a bundle from a file or USB stick
   obuntu-policy configure --org NAME --pubkey KEY|--pubkey-file F [--url HTTPS-URL]
+                          [--directory-server FQDN --directory-domain DOMAIN]   (policy from an Obuntu Directory)
                 [--host-group G ...] [--dry-run]     trust an organisation's policy key
   obuntu-policy unenrol [--dry-run]   remove all managed policy and its enforcement
   obuntu-policy receipts [--json]     list apply receipts
@@ -66,11 +67,18 @@ def locked_run(paths: op.Paths, dry_run: bool):
 # --------------------------------------------------------------------------- core pipeline
 
 
-def plan(paths: op.Paths, new: tuple[str, dict] | None = None, which=shutil.which):
-    """Build every action for the stored bundles (+ an incoming one). Returns (plan dict, merged, bundles, notes)."""
+def _news(new) -> list:
+    """`new` is one incoming bundle (source, policy, (raw, sig, name)), a list of them, or None."""
+    return [] if not new else ([new] if isinstance(new, tuple) else list(new))
+
+
+def plan(paths: op.Paths, new=None, which=shutil.which, drop: tuple = ()):
+    """Build every action for the stored bundles (+ incoming ones). Returns (plan dict, merged, bundles, notes)."""
     bundles, notes = op.cached_bundles(paths)
-    if new:
-        bundles[new[0]] = new[1]
+    for src in drop:
+        bundles.pop(src, None)
+    for n in _news(new):
+        bundles[n[0]] = n[1]
     merged = op.merge(bundles)
     stale = any(n for n in notes if "expired" in n)
     st = op.load_state(paths)
@@ -90,8 +98,9 @@ def plan(paths: op.Paths, new: tuple[str, dict] | None = None, which=shutil.whic
     return steps, merged, bundles, notes
 
 
-def run_plan(paths: op.Paths, dry_run: bool, label: str, new=None, runner=None, which=shutil.which) -> dict:
-    steps, merged, bundles, notes = plan(paths, new, which)
+def run_plan(paths: op.Paths, dry_run: bool, label: str, new=None, runner=None, which=shutil.which,
+             drop: tuple = ()) -> dict:
+    steps, merged, bundles, notes = plan(paths, new, which, drop)
     eng = pe.Engine(paths, dry_run=dry_run, runner=runner)
     eng.begin(label)
     report = {"dry_run": dry_run, "org": merged["org"], "enforcers": {}, "notes": list(notes), "ok": True}
@@ -106,9 +115,11 @@ def run_plan(paths: op.Paths, dry_run: bool, label: str, new=None, runner=None, 
             report["rolled_back"] = pe.rollback(paths, eng.receipt["id"], dry_run=False)
         return report
     if not dry_run:
-        if new:
-            raw, sig, name = new[2]
-            op.store_bundle(raw, sig, name, new[0], new[1], paths)
+        for n in _news(new):
+            raw, sig, name = n[2]
+            op.store_bundle(raw, sig, name, n[0], n[1], paths)
+        for src in drop:
+            op.drop_bundle(src, paths)
         st = op.load_state(paths)
         st["enforcers"]["firewall"] = pe.firewall_state(merged["settings"])
         st["last_apply"] = {"at": op.now_utc().isoformat(), "ok": True,
@@ -124,6 +135,48 @@ def run_plan(paths: op.Paths, dry_run: bool, label: str, new=None, runner=None, 
 def incoming(raw: bytes, sig: str, name: str, source: str, paths: op.Paths):
     pol, warnings, info = op.accept_bundle(raw, sig, name, source, paths)
     return (source, pol, (raw, sig, name)), warnings, info
+
+
+def directory_sync(a, paths: op.Paths, cfg: dict) -> int:
+    """Fetch the signed policies from the Obuntu Directory's SYSVOL share, verify each, apply the merge."""
+    from directory import client
+    try:
+        got = client.fetch_policies(cfg)
+    except (OSError, op.PolicyError) as e:
+        if not a.dry_run:
+            st = op.load_state(paths)
+            st["last_fetch"] = {"at": op.now_utc().isoformat(), "ok": False, "error": str(e)}
+            op.save_state(paths, st)
+            with locked_run(paths, False):          # directory unreachable: keep enforcing what we have
+                run_plan(paths, False, "apply (directory unreachable)")
+        raise op.PolicyError(f"could not read the policy from the directory: {e}")
+    news, warnings, errors = [], [], []
+    with locked_run(paths, a.dry_run):
+        state = op.load_state(paths)["sources"]
+        for source, (raw, sig, name) in got["bundles"].items():
+            if state.get(source, {}).get("sha256") == __import__("hashlib").sha256(raw).hexdigest():
+                continue
+            try:
+                n, w, _ = incoming(raw, sig, name, source, paths)
+                news.append(n)
+                warnings += w
+            except op.PolicyError as e:
+                errors.append(f"{source}: {e}")
+        # a policy that was removed from the directory stops being enforced (only if the fetch itself worked)
+        drop = tuple(s for s in ("directory", "directory-group") if s in state and s not in got["bundles"]
+                     and not errors and got["complete"])
+        rep = run_plan(paths, a.dry_run, f"sync directory {cfg['directory'].get('server', '')}", new=news, drop=drop)
+        if not a.dry_run:
+            st = op.load_state(paths)
+            st["last_fetch"] = {"at": op.now_utc().isoformat(), "ok": not errors, "url": "directory",
+                                **({"error": "; ".join(errors)} if errors else {})}
+            op.save_state(paths, st)
+    rep["warnings"] = warnings + errors
+    if errors:
+        rep["ok"] = False
+    if not a.quiet or not rep["ok"]:
+        print_report(rep, a.json)
+    return 0 if rep["ok"] else 5
 
 
 # --------------------------------------------------------------------------- output
@@ -243,6 +296,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--sig")
     ap.add_argument("--source", choices=("file", "server"), default="file")
     ap.add_argument("--url")
+    ap.add_argument("--directory-server", help="Obuntu Directory: the domain controller's full name")
+    ap.add_argument("--directory-domain", help="Obuntu Directory: the domain (corp.example)")
     ap.add_argument("--org")
     ap.add_argument("--pubkey")
     ap.add_argument("--pubkey-file")
@@ -346,6 +401,8 @@ def dispatch(a, paths: op.Paths) -> int:
         need_root(a.dry_run)
         cfg = op.load_source_cfg(paths)
         url = cfg.get("url")
+        if cfg.get("directory"):
+            return directory_sync(a, paths, cfg)
         if not url:                                # file-import only: just repair drift
             with locked_run(paths, a.dry_run):
                 rep = run_plan(paths, a.dry_run, "apply (no policy URL)")
@@ -353,6 +410,8 @@ def dispatch(a, paths: op.Paths) -> int:
                 print_report(rep, a.json)
             return 0 if rep["ok"] else 5
         st = op.load_state(paths)
+        if cfg.get("directory"):                   # an Obuntu Directory: policy comes from SYSVOL
+            return directory_sync(a, paths, cfg)
         try:
             raw = op.fetch(url)
             sig = op.fetch(cfg.get("sig_url") or url + ".minisig", 4096).decode("ascii", "replace")
@@ -390,6 +449,9 @@ def dispatch(a, paths: op.Paths) -> int:
             raise op.PolicyError("the policy URL must be https://")
         line = [ln for ln in key.strip().splitlines() if not ln.lower().startswith("untrusted comment:")][0].strip()
         cfg = {"org": a.org, "url": a.url or "", "pubkeys": [line], "host_groups": a.host_group}
+        if a.directory_server:
+            from directory import client
+            cfg["directory"] = client.directory_cfg(a.directory_server, a.directory_domain or "")
         if a.dry_run:
             print(f"would write {paths.source_cfg}:\n{op.dumps(cfg)}key fingerprint: {fp}")
             return 0

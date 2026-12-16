@@ -205,6 +205,21 @@ class TestIsolation(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     V.check_isolation(argv)
 
+    def test_private_vm_link(self) -> None:
+        a = good_argv(link=("listen", 45123, "52:54:00:aa:00:01"))
+        j = " ".join(a)
+        self.assertIn("socket,id=n1,listen=127.0.0.1:45123", j)
+        self.assertIn("user,id=n0,restrict=on,hostfwd=tcp:127.0.0.1:2222-:22", j, "the NAT NIC cannot reach out")
+        V.check_isolation(good_argv(link=("connect", 45123, "52:54:00:aa:00:02")))
+        self.assertNotIn("restrict=on", " ".join(good_argv()))
+        for bad in (("listen", 1, "aa:bb:cc:dd:ee:ff"), ("udp", 45123, "52:54:00:aa:00:01")):
+            with self.assertRaises(SystemExit):
+                good_argv(link=bad)
+        for evil in ("socket,id=n1,listen=0.0.0.0:45123", "socket,id=n1,connect=192.168.1.5:45123",
+                     "socket,id=n1,mcast=230.0.0.1:1234", "socket,id=n1,udp=127.0.0.1:1", "tap,id=n1"):
+            with self.assertRaises(SystemExit, msg=evil):
+                V.check_isolation(a + ["-netdev", evil])
+
     def test_launch_rechecks_and_nices(self) -> None:
         argv = good_argv()
         with mock.patch.object(V.subprocess, "Popen") as po:

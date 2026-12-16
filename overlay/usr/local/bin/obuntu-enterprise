@@ -15,7 +15,7 @@
   obuntu-enterprise permissions plan|apply|show|mine|allowed
                                         roles from domain groups: show the diff, apply (obuntu-policy), who may do what
 
-KIND is ad | ipa | ldap | policy. Options:
+KIND is ad | ipa | ldap | policy. For an Obuntu Directory use: obuntu-directory join --code CODE. Options:
   ad:     --domain D --admin USER [--ou DN] [--computer-name NAME] [--login-groups G,G]
           [--admin-groups G,G] [--membership samba|adcli] [--gpo-enforce] [--fq-names] [--gpo-preview]
   ipa:    --domain D --admin PRINCIPAL [--server S] [--realm R] [--hostname FQDN] [--admin-groups G]
@@ -195,7 +195,8 @@ def cloud_wizard() -> int:
 def directory_wizard() -> int:
     v = form({"title": "Join an organisation", "text": "Connect this computer to your work or school. "
               "Nothing changes until you review the plan.", "ok": "Next", "fields": [
-                  {"id": "kind", "type": "choice", "label": "Directory", "value": "ad", "options": [
+                  {"id": "kind", "type": "choice", "label": "Directory", "value": "obuntu", "options": [
+                      {"value": "obuntu", "label": "Obuntu Directory", "hint": "Your organisation's own server: one join code"},
                       {"value": "ad", "label": "Active Directory / Samba AD", "hint": "Windows domain, or Samba AD DC"},
                       {"value": "ipa", "label": "FreeIPA / Red Hat IdM", "hint": "Linux-native directory"},
                       {"value": "ldap", "label": "LDAP", "hint": "OpenLDAP, 389-DS, LLDAP, Kanidm (TLS only)"},
@@ -205,6 +206,8 @@ def directory_wizard() -> int:
     if v is None:
         return 0
     kind = v.get("kind", "ad")
+    if kind == "obuntu":                      # the Obuntu Directory join (join code) lives in obuntu-directory
+        os.execvp("obuntu-directory", ["obuntu-directory", "join"])
     title, text, fields = DETAIL_FORMS[kind]
     values: dict = {}
     while True:
@@ -426,6 +429,8 @@ def main(argv: list[str]) -> int:
             except NoShell:
                 pass
         argv = ["status"]
+    if argv[:1] == ["center"]:
+        os.execvp("obuntu-enterprise-center", ["obuntu-enterprise-center", *argv[1:]])
     if argv[:2] == ["permissions", "mine"] and gui() and "--json" not in argv:
         try:
             return permissions_card()
@@ -498,6 +503,9 @@ def main(argv: list[str]) -> int:
             if not a.yes and sys.stdin.isatty() and input("Leave the organisation? [y/N] ").lower() not in ("y", "yes"):
                 return 1
             return subprocess.call(["pkexec", helper(), "leave"] if os.geteuid() else [helper(), "leave"])
+        if a.cmd in ("preflight", "join", "plan") and a.kind == "obuntu":
+            rest = [x for x in argv if x not in ("obuntu",)]
+            os.execvp("obuntu-directory", ["obuntu-directory", *rest])     # --code CODE [--domain D] ...
         if a.cmd in ("preflight", "join", "plan"):
             if not a.kind:
                 raise oe.EnterpriseError("which kind? ad | ipa | ldap | policy (or: obuntu, see obuntu-directory join)")

@@ -259,8 +259,12 @@ def qemu_argv(*, disk: pathlib.Path, vars_fd: pathlib.Path, ssh_port: int, seria
               cpus: int = MAX_CPUS, mem_mb: int = MAX_MEM_MB, cdroms: tuple[pathlib.Path, ...] = (),
               kernel: pathlib.Path | None = None, initrd: pathlib.Path | None = None, append: str = "",
               ovmf_code: str | None = None, no_reboot: bool = False, run_id: str = "",
-              vsock_cid: int = 0) -> list[str]:
-    """The full QEMU command line. Pure; check_isolation() and the unit tests hold it to the rules."""
+              vsock_cid: int = 0, link: tuple[str, int, str] | None = None) -> list[str]:
+    """The full QEMU command line. Pure; check_isolation() and the unit tests hold it to the rules.
+
+    `link` = ("listen" | "connect", port, mac) adds a second NIC wired to the other VM of a pair through a
+    loopback TCP socket on 127.0.0.1 (a private VM-to-VM cable: it reaches nothing else), and then the NAT NIC
+    is `restrict=on` too: the guest can only be reached over the SSH forward and cannot reach anything outside."""
     code = ovmf_code or first_existing(OVMF_CODE)
     argv = [
         "qemu-system-x86_64", "-name", "obuntu-datagen", "-nodefaults", "-no-user-config",
@@ -271,11 +275,17 @@ def qemu_argv(*, disk: pathlib.Path, vars_fd: pathlib.Path, ssh_port: int, seria
         "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
         "-drive", f"if=pflash,format=raw,unit=1,file={vars_fd}",
         "-drive", f"file={disk},if=virtio,format=qcow2,discard=unmap,cache=writeback",
-        "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{int(ssh_port)}-:22",
+        "-netdev", f"user,id=n0{',restrict=on' if link else ''},hostfwd=tcp:127.0.0.1:{int(ssh_port)}-:22",
         "-device", "virtio-net-pci,netdev=n0",
         "-device", "virtio-rng-pci",
         "-smbios", f"type=1,manufacturer=Obuntu,product={SMBIOS_PRODUCT},serial={run_id or 'base'}",
     ]
+    if link:
+        role, lport, mac = link
+        if role not in ("listen", "connect") or not re.fullmatch(r"52:54:00:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}", mac):
+            raise VmError(f"bad private link {link!r}")
+        argv += ["-netdev", f"socket,id=n1,{role}=127.0.0.1:{int(lport)}",
+                 "-device", f"virtio-net-pci,netdev=n1,mac={mac}"]
     for i, cd in enumerate(cdroms):
         argv += ["-drive", f"file={cd},media=cdrom,if=ide,index={i},readonly=on"]
     if kernel:
@@ -322,8 +332,10 @@ def check_isolation(argv: list[str]) -> None:
     if len(mem) != 1 or not mem[0].isdigit() or not 512 <= int(mem[0]) <= MAX_MEM_MB:
         raise VmError(f"refusing: -m must be 512..{MAX_MEM_MB} (MiB)")
     for nd in val("-netdev"):
+        if re.fullmatch(r"socket,id=n\d,(listen|connect)=127\.0\.0\.1:\d{2,5}", nd):
+            continue                                       # the private VM-to-VM link: loopback only, nothing else
         if not nd.startswith("user,"):
-            raise VmError("refusing: only user-mode (NAT) networking is allowed")
+            raise VmError("refusing: only user-mode (NAT) networking and the loopback VM-to-VM link are allowed")
         for fwd in re.findall(r"hostfwd=([^,]+)", nd):
             if not fwd.startswith("tcp:127.0.0.1:"):
                 raise VmError(f"refusing host forward {fwd!r}: must be bound to 127.0.0.1")

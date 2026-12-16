@@ -14,6 +14,10 @@ Obuntu has two parts. Use either one, or both:
 
 Neither part needs Ubuntu Pro, ADSys or Landscape.
 
+A third, optional part is **Obuntu Directory** ([OBUNTU-DIRECTORY.md](OBUNTU-DIRECTORY.md)): your own Samba AD and policy
+server, set up from a window on one spare computer, with PCs joining by a one-time code and receiving the signed policy from
+the directory itself. Use it if you do not want to run Windows Server, FreeIPA or your own web server for policy.
+
 **Not running a directory?** A third way, **Obuntu Cloud**, manages computers (policy, inventory, Cyber Essentials Plus
 evidence, remote lock) from a service on Cloudflare Workers, with admins signing in through OIDC; it is not a
 directory. A self-hosted directory can also be reached from outside the office through a Cloudflare Tunnel or
@@ -95,7 +99,9 @@ sudo systemctl unmask samba-ad-dc && sudo systemctl enable --now samba-ad-dc
 sudo samba-tool group add "Obuntu Users"; sudo samba-tool group add "Obuntu Admins"
 ```
 
-Point the clients' DNS at the DC, then join them as in 1a. **Support caveat:** `samba-ad-dc` is in Ubuntu
+Point the clients' DNS at the DC, then join them as in 1a. Prefer a guided way? **Obuntu Directory** does all of this from a
+window (hardened Samba, your own CA and LDAPS, firewall, backups, health page, a users/groups/computers window, one-time join
+codes, and signed policy served from SYSVOL): see [OBUNTU-DIRECTORY.md](OBUNTU-DIRECTORY.md). **Support caveat:** `samba-ad-dc` is in Ubuntu
 **universe**. It is free and maintained by the community, but without Ubuntu Pro (ESM-Apps) Canonical gives no
 security-fix SLA for universe. Keep the DC patched and consider the upstream Samba release notes.
 
@@ -168,6 +174,9 @@ nothing is ever remembered.
 `allow_phone_companion = false` turns the optional phone companion off (`obuntu-phone`: pairing a phone to see
 notifications and answer approval and password cards): the service stops, `obuntu-phone on` refuses, and the Phone companion
 switch is greyed out. Paired phones are kept but cannot connect while the policy is in force. See PHONE-COMPANION.md.
+`allow_problem_reports = false` turns off Obuntu Doctor's "Report to Obuntu": the report drafts can still be read and copied
+for the IT team, but nothing can be sent to GitHub from the computer. The rest of Doctor (history, known fixes, the local AI)
+stays on this computer and is not affected. Cloud AI use follows the `[ai]` mode as everywhere else. See OBUNTU-DOCTOR.md.
 
 ### What a client refuses
 
@@ -364,7 +373,8 @@ available above), restoring `nsswitch.conf` after updates (not needed so far: no
 | Policy parse, validation, signatures (minisign format), serial/expiry rules, targets, merge, locks | Offline unit tests |
 | Each enforcer's dry run, apply into a temporary root, idempotent re-apply, rollback after a failure | Offline unit tests |
 | Join plan, pre-flight logic (with simulated DNS, ports and NTP), sssd/sudoers/polkit/PAM writers, apply and rollback in a temporary root | Offline unit tests |
-| `realm join` against Samba AD DC / Windows Server, FreeIPA enrolment, LDAP sign-in at the greeter | **Not tested** |
+| Obuntu Directory (Samba AD DC setup, join codes, signed policy from SYSVOL, management CLI) | Offline unit tests (37 tests); two-VM proof script ready, live run pending (OBUNTU-DIRECTORY.md) |
+| `realm join` against Windows Server, FreeIPA enrolment, LDAP sign-in at the greeter | **Not tested** |
 | logind `IdleAction=lock` under Hyprland, usbguard rules.d ordering, ufw on a live PC | **Not tested** |
 | Interop with the `minisign` binary | **Not tested** (format implemented from the spec) |
 | Roles from domain groups or Cloud assignment: validation, sudoers (checked with `visudo -cf`), polkit rules (run under Node with a fake polkit), sshd and PAM fragments, plan/apply/rollback/drift in a temporary root, AI and screen-share hooks | Offline unit tests |

@@ -1,0 +1,10 @@
+[Unit]
+Description=Obuntu Directory: renew policies near expiry, weekly backup
+ConditionPathExists=/var/lib/obuntu/directory/server.json
+After=samba-ad-dc.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/obuntu/directory/directory-admin maintain
+Nice=15
+IOSchedulingClass=idle

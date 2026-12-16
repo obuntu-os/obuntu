@@ -41,7 +41,7 @@ import urllib.request
 
 SCHEMA = 1
 MAX_BUNDLE = 1024 * 1024
-SOURCES = ("file", "server")          # merge order: later wins
+SOURCES = ("file", "server", "directory", "directory-group")   # merge order: later wins
 FUTURE_SKEW = dt.timedelta(minutes=10)
 
 # --------------------------------------------------------------------------- paths
@@ -227,7 +227,7 @@ SCHEMA_KEYS: dict[str, dict[str, str]] = {
     "apt": {"sources": "sources", "allowed_origins": "list[str]", "remove_unlisted": "bool"},
     "ai": {"mode": "enum", "allow_cloud_providers": "bool", "approved_cloud_providers": "list[str]",
            "allow_subscriptions": "bool", "computer_control": "bool", "allow_mcp_control": "bool", "allow_remembered_grants": "bool", "allow_secret_requests": "bool", "allow_phone_companion": "bool",
-           "allow_cloud_screenshots": "bool"},
+           "allow_cloud_screenshots": "bool", "allow_problem_reports": "bool"},
     "voice": {"cloud_dictation": "bool"},
     "browser": {"homepage": "url", "chromium_extension_allowlist": "list[str]",
                 "firefox_extension_allowlist": "list[str]", "block_other_extensions": "bool",
@@ -591,6 +591,15 @@ def store_bundle(raw: bytes, sig_text: str, name: str, source: str, policy: dict
     st["sources"][source] = {"serial": policy["serial"], "sha256": hashlib.sha256(raw).hexdigest(),
                              "org": policy["org"], "issued": policy["issued"], "expires": policy["expires"],
                              "accepted": now_utc().isoformat()}
+    save_state(paths, st)
+
+
+def drop_bundle(source: str, paths: Paths):
+    """Forget a stored bundle (the directory stopped publishing it)."""
+    for old in paths.bundles.glob(f"{source}.*") if paths.bundles.is_dir() else []:
+        old.unlink()
+    st = load_state(paths)
+    st["sources"].pop(source, None)
     save_state(paths, st)
 
 
