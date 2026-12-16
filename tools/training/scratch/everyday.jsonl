@@ -1,0 +1,83 @@
+{"text": "make it louder", "route": "act", "intents": ["os.volume_step", "bind.hardware.volume-up-1"]}
+{"text": "turn it up a bit", "route": "act", "intents": ["os.volume_step", "bind.hardware.volume-up-1"]}
+{"text": "it's too loud", "route": "act", "intents": ["os.volume_step", "bind.hardware.volume-down-1", "os.mute"]}
+{"text": "quieter please", "route": "act", "intents": ["os.volume_step", "bind.hardware.volume-down-1"]}
+{"text": "set the volume to 30", "route": "act", "intents": ["os.volume_set"]}
+{"text": "shut up for a sec, mute the sound", "route": "act", "intents": ["os.mute"]}
+{"text": "unmute", "route": "act", "intents": ["os.mute"]}
+{"text": "make the screen brighter", "route": "act", "intents": ["os.brightness", "bind.hardware.brightness-up-1"]}
+{"text": "the screen is too bright", "route": "act", "intents": ["os.brightness", "bind.hardware.brightness-down-1"]}
+{"text": "dim the display", "route": "act", "intents": ["os.brightness", "bind.hardware.brightness-down-1"]}
+{"text": "open firefox", "route": "act", "intents": ["os.open_app", "bind.apps.launch-browser", "cli.obuntu-launch.browser"], "forbid": ["install"]}
+{"text": "launch spotify", "route": "act", "intents": ["os.open_app"], "forbid": ["install"]}
+{"text": "start the calculator", "route": "act", "intents": ["os.open_app", "bind.hardware.calculator-key"], "forbid": ["install"]}
+{"text": "fire up chrome", "route": "act", "intents": ["os.open_app", "bind.apps.launch-browser", "cli.obuntu-launch.browser"], "forbid": ["install"]}
+{"text": "open the files app", "route": "act", "intents": ["os.open_app", "bind.apps.launch-file-manager-thunar-yazi", "cli.obuntu-launch.files"], "forbid": ["install"]}
+{"text": "open a terminal", "route": "act", "intents": ["bind.core.open-terminal-ghostty-setup-defaults-to-change", "cli.obuntu-launch.terminal", "os.open_app"], "forbid": ["install"]}
+{"text": "close firefox", "route": "act", "intents": ["os.close_app"]}
+{"text": "close this window", "route": "act", "intents": ["bind.windows.close-active-window", "bind.windows.close-active-window-alt"]}
+{"text": "next song", "route": "act", "intents": ["os.media"]}
+{"text": "skip this track", "route": "act", "intents": ["os.media"]}
+{"text": "pause the music", "route": "act", "intents": ["os.media"]}
+{"text": "play music again", "route": "act", "intents": ["os.media"]}
+{"text": "go back to the previous song", "route": "act", "intents": ["os.media"]}
+{"text": "switch to dark mode", "route": "act", "intents": ["os.theme_mode", "menu.appearance.mode_toggle"]}
+{"text": "make everything dark", "route": "act", "intents": ["os.theme_mode", "menu.appearance.mode_toggle"]}
+{"text": "turn off wifi", "route": "act", "intents": ["os.radio"]}
+{"text": "turn bluetooth on", "route": "act", "intents": ["os.radio"]}
+{"text": "go to workspace 3", "route": "act", "intents": ["bind.workspace"]}
+{"text": "lock my computer", "route": "act", "intents": ["menu.system.sys_lock", "bind.security.lock-screen-immediately", "cli.obuntu-remote.lock"]}
+{"text": "take a screenshot", "route": "act", "intents": ["bind.capture.screenshot-region-save-copy", "bind.capture.screenshot-focused-monitor", "bind.capture.screenshot-active-window", "bind.capture.screenshot-region-laptop-screenshot-key", "bind.capture.screenshot-region-windows-style-for-keyboards-wi"]}
+{"text": "go to bbc.co.uk", "route": "act", "intents": ["os.open_url", "cli.obuntu-computer.open-url"]}
+{"text": "search the web for cheap flights to rome", "route": "act", "intents": ["os.web_search"]}
+{"text": "google how tall is the eiffel tower", "route": "act", "intents": ["os.web_search"]}
+{"text": "change the wallpaper", "route": "act", "intents": ["menu.appearance.wall_next", "bind.quick-actions.next-wallpaper", "menu.appearance.wallpaper", "bind.panels.theme-wallpaper-switcher"]}
+{"text": "turn on night light", "route": "act", "intents": ["menu.trigger.toggle.nightlight", "bind.quick-actions.toggle-night-light-blue-filter", "cli.obuntu-toggle.nightlight"]}
+{"text": "don't disturb me for a while", "route": "act", "intents": ["menu.trigger.toggle.dnd", "menu.trigger.toggle.notif_dnd", "bind.quick-actions.toggle-presentation-dnd-mode"]}
+{"text": "install firefox", "route": "act", "intents": [], "require": ["install"]}
+{"text": "restart the computer", "route": "act", "intents": ["menu.system.sys_reboot"], "confirm": true}
+{"text": "turn the computer off", "route": "act", "intents": ["menu.system.sys_power"], "confirm": true}
+{"text": "open firefox and then find my last invoice email and reply to it", "route": "pilot"}
+{"text": "book a table for two at an italian place tonight and add it to my calendar", "route": "pilot"}
+{"text": "download the latest bank statement and email it to my accountant", "route": "pilot"}
+{"text": "turn the volume down and then open spotify and play my discover weekly", "route": "pilot"}
+{"text": "find the pdf I downloaded yesterday, rename it to receipt and move it to documents", "route": "pilot"}
+{"text": "order more printer ink from amazon", "route": "pilot"}
+{"text": "what time is it", "route": "answer"}
+{"text": "how much battery do I have left", "route": "answer"}
+{"text": "what's the capital of australia", "route": "answer"}
+{"text": "what does this error message mean", "route": "describe"}
+{"text": "read me what's on the screen", "route": "describe"}
+{"text": "summarise this page for me", "route": "describe"}
+{"text": "click the save button", "route": "ground"}
+{"text": "press the blue sign in button", "route": "ground"}
+{"text": "click on the search box at the top", "route": "ground"}
+{"text": "write me a python script that renames all my photos by date", "route": "escalate"}
+{"text": "write a long cover letter for a nursing job", "route": "escalate"}
+{"text": "stop", "route": "stop"}
+{"text": "never mind, cancel that", "route": "stop"}
+{"text": "hi sarah thanks for the update I will send the report by friday", "route": "type"}
+{"text": "dear team the meeting is moved to three o'clock", "route": "type"}
+{"set": "british", "text": "turn the telly down a bit", "route": "act", "intents": ["os.volume_step", "bind.hardware.volume-down-1"]}
+{"set": "british", "text": "bin that screenshot", "route": "pilot", "routes": ["pilot", "ground"], "forbid": ["screenshot-"]}
+{"set": "british", "text": "set a timer for half five", "route": "act", "intents": ["menu.trigger.reminder.rem_set"]}
+{"set": "british", "text": "make the screen a bit brighter, cheers", "route": "act", "intents": ["os.brightness", "bind.hardware.brightness-up-1"]}
+{"set": "british", "text": "open my favourites", "route": "ground", "routes": ["ground", "pilot", "act"], "intents": ["cli.obuntu-connect.bookmarks"], "forbid": ["install"]}
+{"set": "british", "text": "put the colour back to normal", "route": "act", "intents": ["menu.appearance.theme_back", "os.theme_set", "os.theme_mode", "menu.appearance.look"]}
+{"set": "british", "text": "could you whack the volume up a bit", "route": "act", "intents": ["os.volume_step", "bind.hardware.volume-up-1"]}
+{"set": "british", "text": "it's a bit quiet, turn it up love", "route": "act", "intents": ["os.volume_step", "bind.hardware.volume-up-1"]}
+{"set": "british", "text": "stick the wifi back on", "route": "act", "intents": ["os.radio", "menu.setup.network.net_wifi"]}
+{"set": "british", "text": "switch the bluetooth off please mate", "route": "act", "intents": ["os.radio"]}
+{"set": "british", "text": "give us the next track", "route": "act", "intents": ["os.media"]}
+{"set": "british", "text": "pop firefox open for me", "route": "act", "intents": ["os.open_app", "bind.apps.launch-browser", "cli.obuntu-launch.browser"], "forbid": ["install"]}
+{"set": "british", "text": "shut the browser", "route": "act", "intents": ["os.close_app"]}
+{"set": "british", "text": "change the colour scheme to something darker", "route": "act", "intents": ["os.theme_mode", "menu.appearance.mode_toggle", "os.theme_set", "menu.appearance.theme"]}
+{"set": "british", "text": "organise my downloads folder into folders by type", "route": "pilot", "routes": ["pilot", "escalate"]}
+{"set": "british", "text": "book me an MOT for the car next week and put it in my diary", "route": "pilot"}
+{"set": "british", "text": "check the train times from Leeds to York and text mum when the next one leaves", "route": "pilot"}
+{"set": "british", "text": "what's the weather doing in Manchester tomorrow", "route": "answer", "routes": ["answer", "escalate"]}
+{"set": "british", "text": "how much is a first class stamp", "route": "answer", "routes": ["answer", "escalate"]}
+{"set": "british", "text": "what's this programme about", "route": "describe"}
+{"set": "british", "text": "press the blue button that says continue", "route": "ground"}
+{"set": "british", "text": "cancel that, sorry", "route": "stop"}
+{"set": "british", "text": "cheers for that, I'll be in touch about the invoice on Monday", "route": "type"}
