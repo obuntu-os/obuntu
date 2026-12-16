@@ -374,10 +374,10 @@ def export(a):
     model.eval()
     S = ck["size"]
     torch.onnx.export(model, torch.zeros(1, 3, S, S), a.out, input_names=["image"],
-                      output_names=["heatmap", "size", "offset"], opset_version=17,
+                      output_names=["heatmap", "size", "offset"], opset_version=17, dynamo=False,
                       dynamic_axes={"image": {2: "h", 3: "w"}, "heatmap": {2: "h4", 3: "w4"},
                                     "size": {2: "h4", 3: "w4"}, "offset": {2: "h4", 3: "w4"}})
-    meta = {"classes": CLASSES, "stride": STRIDE, "size": S, "mean": 0.5, "std": 0.25, "eval": ck.get("eval")}
+    meta = {"classes": CLASSES, "stride": STRIDE, "size": S, "mean": 0.5, "std": 0.25, "thresh": a.thresh, "eval": ck.get("eval")}
     pathlib.Path(a.out).with_suffix(".json").write_text(json.dumps(meta, indent=1))
     print(json.dumps({"onnx": a.out, **meta}))
 
@@ -403,6 +403,7 @@ def main(argv=None):
     x = sub.add_parser("export")
     x.add_argument("--ckpt", required=True)
     x.add_argument("--out", required=True)
+    x.add_argument("--thresh", type=float, default=0.34, help="confidence cut-off chosen on held-out screens")
     a = ap.parse_args(argv)
     {"train": train, "eval": cmd_eval, "export": export}[a.cmd](a)
 
