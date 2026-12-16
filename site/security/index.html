@@ -274,8 +274,8 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
       </div>
     </div>
     <div class="fs-callout">
-      <h3>Btrfs snapshots &amp; GRUB rollback <span class="fs-badge fs-not-available" data-feature="rollback" title="The 26.04 installer has no guided Btrfs layout, so Obuntu installs on LUKS2 + LVM + ext4, where Snapper snapshots are not possible.">Not available yet</span></h3>
-      <p>Earlier versions of this page described Snapper snapshots before every <code>apt</code> change that you could boot from GRUB. The Obuntu 26.04 ISO does not deliver that: Ubuntu 26.04's installer has no guided Btrfs layout, so the guided install creates LUKS2-encrypted LVM with ext4, where Snapper snapshots are not possible.</p>
+      <h3>Btrfs snapshots &amp; GRUB rollback <span class="fs-badge fs-tested" data-feature="rollback" title="Tested 2026-12-16 on Obuntu test VM">Tested</span></h3>
+      <p>Choose <strong>Btrfs with snapshots</strong> in the guided installer (ext4 on LVM stays the default). Obuntu then lays the drive out as <code>@</code>, <code>@home</code> and <code>@snapshots</code> (inside LUKS2 when encrypted) with an ext4 <code>/boot</code>. Snapper takes a snapshot before and after every <code>apt</code> change; each one appears in the GRUB menu and boots read-only with your changes kept in memory, and <code>obuntu-recovery os-rollback N</code> makes it the system again after a restart. Your home folder is never rolled back. Hibernation isn't available on this layout.</p>
       <p><code>obuntu-recovery</code> still keeps config snapshots, and tells you plainly when the root filesystem is not Btrfs. See the full <a href="../status/">feature status</a>.</p>
     </div>
   </section>

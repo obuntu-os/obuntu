@@ -47,6 +47,7 @@ secret123
 secret123
 1
 1
+1
 2
 3
 1,3
@@ -95,6 +96,43 @@ PY
 head -n1 "${WORK}/autoinstall.yaml" | grep -qx '#cloud-config' && pass "keeps #cloud-config header" || fail "lost #cloud-config header"
 [[ "$(stat -c %a "${WORK}/autoinstall.yaml")" == "600" ]] && pass "autoinstall is mode 600" || fail "autoinstall not private"
 
+echo "--- Btrfs with snapshots (write-config) ---"
+for enc in 1 0; do
+  cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+  OBUNTU_AUTOINSTALL="${WORK}/autoinstall.yaml" OBI_USERNAME=bt OBI_HOSTNAME=bt-box OBI_PASSWORD_HASH='$6$x$y' \
+    OBI_DISK=/dev/fakedisk0 OBI_ENCRYPT="${enc}" OBI_LUKS_PASSWORD=secret123 OBI_FS=btrfs OBI_APP_SET=bare \
+    bash "${INSTALLER}" write-config || fail "write-config btrfs (encrypt=${enc})"
+  python3 - "${WORK}/autoinstall.yaml" "${enc}" <<'PY' || fail "btrfs storage config wrong (encrypt=${enc})"
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1]))["autoinstall"]
+enc = sys.argv[2] == "1"
+acts = cfg["storage"]["config"]
+assert "layout" not in cfg["storage"]
+by = {a["id"]: a for a in acts}
+assert by["disk0"]["path"] == "/dev/fakedisk0" and by["disk0"]["ptable"] == "gpt"
+assert by["esp-fs"]["fstype"] == "fat32" and by["boot-fs"]["fstype"] == "ext4"
+assert by["rootpart"]["size"] == -1, "Btrfs root must use the rest of the drive"
+assert by["root-fs"]["fstype"] == "btrfs"
+if enc:
+    assert by["rootcrypt"]["key"] == "secret123" and by["root-fs"]["volume"] == "rootcrypt"
+else:
+    assert "rootcrypt" not in by and by["root-fs"]["volume"] == "rootpart"
+mounts = {a["path"]: a["device"] for a in acts if a["type"] == "mount"}
+assert mounts == {"/": "root-fs", "/boot": "boot-fs", "/boot/efi": "esp-fs"}, mounts
+late = cfg["late-commands"]
+assert "btrfs-layout.sh /target" in late[0], late[0]          # subvolumes before anything writes /target
+assert "/target/etc/obuntu/setup-choices" in late[1], late[1]
+assert late[-2:] == ["curtin in-target --target=/target -- update-grub",
+                     "curtin in-target --target=/target -- update-initramfs -u -k all"], late[-2:]
+assert sum("btrfs-layout.sh" in str(c) for c in late) == 1
+PY
+done
+pass "Btrfs: ESP + ext4 /boot + whole-drive Btrfs (LUKS2 when encrypted), subvolumes first, boot files rebuilt last"
+cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+OBUNTU_AUTOINSTALL="${WORK}/autoinstall.yaml" OBI_USERNAME=bt OBI_HOSTNAME=b OBI_PASSWORD_HASH=x OBI_DISK=/dev/x OBI_FS=zfs \
+  bash "${INSTALLER}" write-config 2>/dev/null && fail "accepted an unknown filesystem" || pass "rejects unknown filesystems"
+sh -n "${ROOT_DIR}/iso/installer/btrfs-layout.sh" && pass "btrfs-layout.sh parses" || fail "btrfs-layout.sh syntax"
+
 echo "--- Unencrypted, with a typo'd password and reserved username first ---"
 cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
 cat >"${WORK}/answers" <<'EOF'
@@ -113,6 +151,7 @@ password1
 password1
 1
 2
+1
 1
 1
 
@@ -154,6 +193,7 @@ secret123
 1
 2
 1
+1
 2
 
 1
@@ -193,6 +233,7 @@ secret123
 2
 1
 1
+1
 
 1
 ERASE
@@ -228,6 +269,7 @@ Pat
 
 hunter22
 hunter22
+1
 1
 1
 1

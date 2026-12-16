@@ -69,7 +69,7 @@ and genuine Ubuntu 26.04 LTS underneath so vulnerability scanners and Ubuntu sec
 
 | Omarchy has | Obuntu | Status | Why |
 |---|---|---|---|
-| Btrfs snapshots you can boot into (Snapper + Limine) | Config rollback and Obuntu's own receipts | <!--fs:rollback-->Not available yet | The Ubuntu 26.04 installer has no guided Btrfs layout; Obuntu installs on LUKS2 + LVM + ext4 with GRUB. Needs installer work first |
+| Btrfs snapshots you can boot into (Snapper + Limine) | Config rollback and Obuntu's own receipts | <!--fs:rollback-->Tested | Optional at install: 'Btrfs with snapshots' (ext4 stays the default). Snapper snapshots before and after apt, bootable from the GRUB menu (read-only, changes in memory), and obuntu-recovery os-rollback to keep one |
 | A rolling Arch base and the AUR | Ubuntu 26.04 LTS with signed apt and Obuntu's own update jobs | By design | Obuntu is genuine Ubuntu, so scanners and security notices work as normal |
 | LocalSend-style LAN sharing | Taildrop (over Tailscale), QR code, SMB / SFTP | Not planned | The Tailscale and SMB forms cover the same jobs |
 | Arch package tools in the menu | `apt`, Flatpak, Snap and AppImage entries | By design | Different distribution |

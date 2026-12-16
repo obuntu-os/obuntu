@@ -406,11 +406,13 @@
     },
     {
       "id": "rollback",
-      "name": "Btrfs snapshots and GRUB rollback",
-      "description": "Snapper snapshots before/after apt, bootable from GRUB.",
+      "name": "Btrfs snapshots and rollback (install option)",
+      "description": "Pick 'Btrfs with snapshots' in the guided installer (ext4 stays the default): @, @home and @snapshots on the whole drive (inside LUKS2 when encrypted), ext4 /boot. Snapper takes a snapshot before and after every apt run; each one is in the boot menu (booted read-only with changes kept in memory), and obuntu-recovery os-rollback N makes a snapshot the system again after a restart. Your home folder is never rolled back. No hibernation on this layout (no swap file in a snapshotted volume; ZRAM is used).",
       "area": "Security",
-      "status": "not-available",
-      "reason": "The 26.04 installer has no guided Btrfs layout, so Obuntu installs on LUKS2 + LVM + ext4, where Snapper snapshots are not possible."
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "Installed encrypted Btrfs in a VM, then: apt snapshots taken, rollback after a restart, booting a snapshot from the boot menu and keeping it all worked; home files untouched."
     },
     {
       "id": "guided-install",
