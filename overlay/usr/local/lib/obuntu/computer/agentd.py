@@ -65,6 +65,12 @@ HYPR_REFRESH_EVENTS = frozenset({
     "moveworkspacev2", "createworkspacev2", "destroyworkspacev2", "configreloaded", "pin",
     "minimized", "togglegroup", "moveintogroup", "moveoutofgroup",
 })
+# socket2 events after which the screen's pixels are still animating (Hyprland fades a closing
+# layer out for ~300 ms after `hyprctl layers` stops listing it). Pixel readers (OCR, SoM) wait
+# for the picture to settle using `settled_ms` in snapshots.
+VISUAL_EVENTS = HYPR_REFRESH_EVENTS | frozenset({
+    "openlayer", "closelayer", "activewindow", "activewindowv2", "changefloatingmode", "fullscreen",
+})
 ATSPI_EVENTS = ("object:children-changed", "object:state-changed", "focus:", "object:text-changed")
 
 
@@ -186,6 +192,7 @@ class DesktopModel:
         self.hypr_at = -1e9
         self.hypr_dirty = True
         self.cache: "collections.OrderedDict[str, CacheEntry]" = collections.OrderedDict()
+        self.changed_at = -1e9          # clock() of the last event that changes what is on screen
         self._gen = 0
         self.walks = 0
         self.walk_ms_total = 0.0
@@ -227,6 +234,8 @@ class DesktopModel:
 
     def on_hypr_event(self, name: str, args: list[str]) -> str:
         """Applies one socket2 event. Returns 'focus' | 'title' | 'refresh' | 'ignore'."""
+        if name in VISUAL_EVENTS:
+            self.changed_at = self.clock()
         if name == "activewindowv2":
             addr = norm_addr(args[0] if args else "")
             for a, w in self.windows.items():
@@ -375,7 +384,8 @@ def build_view(model: DesktopModel, *, elements: bool, remote: bool, redact: boo
         wins = [redact_window(w) for w in wins]
         active = redact_window(active)
     v: dict[str, Any] = {"monitors": [dict(m) for m in model.monitors], "windows": wins, "active": active,
-                         "active_workspace": model.active_workspace}
+                         "active_workspace": model.active_workspace,
+                         "settled_ms": min(3_600_000, int((model.clock() - model.changed_at) * 1000))}
     if elements:
         addr = window or model.active.get("address", "")
         e = model.cache.get(addr)

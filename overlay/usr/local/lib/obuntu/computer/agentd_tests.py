@@ -222,6 +222,17 @@ class ModelTests(unittest.TestCase):
         self.m.elements_entry("0xbb")
         self.assertEqual(list(self.m.cache), ["0xbb"])
 
+    def test_layer_close_resets_settled_ms(self):
+        # A closing layer (AI Hub) is still fading out on screen after it leaves `hyprctl layers`;
+        # snapshots say how long the picture has been still so OCR can wait for it.
+        self.clk.t += 10
+        self.assertGreaterEqual(agentd.build_view(self.m, elements=False, remote=False)["settled_ms"], 10_000)
+        self.assertEqual(self.m.on_hypr_event("closelayer", ["quickshell"]), "ignore")
+        self.clk.t += 0.1
+        self.assertEqual(agentd.build_view(self.m, elements=False, remote=False)["settled_ms"], 100)
+        self.m.on_hypr_event("windowtitlev2", ["aa", "x"])               # a title change: no repaint wait
+        self.assertEqual(agentd.build_view(self.m, elements=False, remote=False)["settled_ms"], 100)
+
     def test_hyprland_down(self):
         m = agentd.DesktopModel(lambda cmd: None, self.w)
         self.assertFalse(m.refresh_hypr())

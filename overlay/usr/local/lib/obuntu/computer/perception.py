@@ -25,7 +25,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from . import Rect, ScreenState, UIElement, get_runtime_dir, waypilot_bin
 from .hypr_ipc import hypr_request
@@ -164,7 +164,10 @@ def _agentd_snapshot(
         if not d.get("ok"):
             return None
         cur = d.get("cursor") or [0, 0]
-        ctx = (d.get("monitors") or [], d.get("windows") or [], d.get("active") or {}, (int(cur[0]), int(cur[1])))
+        active = dict(d.get("active") or {})
+        if isinstance(d.get("settled_ms"), (int, float)):
+            active["_settled_ms"] = int(d["settled_ms"])   # popped by observe_desktop
+        ctx = (d.get("monitors") or [], d.get("windows") or [], active, (int(cur[0]), int(cur[1])))
         els = [agentd_client.element_from_wire(e) for e in d.get("elements") or []] if elements else None
         return ctx, els
     except Exception:
@@ -174,7 +177,9 @@ def _agentd_snapshot(
 def get_hyprland_context() -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], tuple[int, int]]:
     via_daemon = _agentd_snapshot(elements=False)
     if via_daemon is not None:
-        return via_daemon[0]
+        ctx = via_daemon[0]
+        ctx[2].pop("_settled_ms", None)
+        return ctx
     monitors = hypr_request("monitors", as_json=True) or []
     clients = hypr_request("clients", as_json=True) or []
     active = hypr_request("activewindow", as_json=True) or {}
@@ -695,6 +700,53 @@ def capture_screenshot(region: Rect | None = None, out_path: str | None = None) 
     return "", origin
 
 
+# Hyprland keeps drawing a closing layer (AI Hub, launcher, a panel) or window for its fade/popin
+# animation (fade 300 ms, windows 400 ms in hyprland.conf) after `hyprctl layers`/`clients` stop
+# listing it. A capture inside that window OCRs a screen that no longer exists.
+SETTLE_MS = 450
+CONFIRM_GAP_S = 0.15
+CONFIRM_MAX_SHOTS = 4
+CONFIRM_SAME_BITS = 2
+
+
+def capture_settled(
+    region: Rect | None = None,
+    *,
+    settled_ms: int | None = None,
+    capture: Callable[[Rect | None], tuple[str, Rect]] | None = None,
+    dhash: Callable[[str], str] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[str, Rect]:
+    """A screenshot of a screen that has stopped changing.
+
+    settled_ms (from obuntu-agentd: ms since the last open/close/move/focus/layer event) known:
+    wait out the rest of SETTLE_MS, then one capture. Unknown (agent layer off): capture until two
+    shots a short gap apart have the same dHash (at most CONFIRM_MAX_SHOTS), keep the newest."""
+    capture = capture or capture_screenshot
+    dhash = dhash or compute_dhash
+    if settled_ms is not None:
+        if 0 <= settled_ms < SETTLE_MS:
+            sleep((SETTLE_MS - settled_ms) / 1000.0)
+        return capture(region)
+    path, origin = capture(region)
+    if not path:
+        return path, origin
+    prev = dhash(path)
+    for _ in range(CONFIRM_MAX_SHOTS - 1):
+        sleep(CONFIRM_GAP_S)
+        nxt, n_origin = capture(region)
+        if not nxt:
+            break
+        pathlib.Path(path).unlink(missing_ok=True)
+        path, origin = nxt, n_origin
+        cur = dhash(path)
+        dist = dhash_distance(prev, cur)
+        if dist is None or dist <= CONFIRM_SAME_BITS:
+            break
+        prev = cur
+    return path, origin
+
+
 def encode_image_for_vlm(image_path: str, *, max_edge: int = 800, quality: int = 78) -> str:
     """
     Resizes & JPEG-encodes a captured PNG in memory for fast local VLM inference
@@ -1037,6 +1089,7 @@ def observe_desktop(
         (monitors, windows, active, cursor), daemon_els = via_daemon
     else:
         monitors, windows, active, cursor = get_hyprland_context()
+    settled_ms: int | None = active.pop("_settled_ms", None) if isinstance(active, dict) else None
     tiers: list[str] = ["hyprland"]
     elements: list[UIElement] = []
     browser_tabs: list[dict[str, Any]] = []
@@ -1065,7 +1118,7 @@ def observe_desktop(
     def _capture_worker(region: Rect) -> None:
         res = ("", region)
         try:
-            res = capture_screenshot(region)
+            res = capture_settled(region, settled_ms=settled_ms)
         finally:
             _restore_hud()
             with cap_lock:
@@ -1143,7 +1196,7 @@ def observe_desktop(
         if hud is not None:
             hud.hide_for_capture(True)
         try:
-            shot_path, cap_region = capture_screenshot(cap_region)
+            shot_path, cap_region = capture_settled(cap_region, settled_ms=settled_ms)
         finally:
             if hud is not None:
                 hud.hide_for_capture(False)
