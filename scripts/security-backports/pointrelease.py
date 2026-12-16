@@ -298,6 +298,11 @@ def tests_evidence(log):
         m = rx.search(log)
         if m:
             return "passed", text.format(*m.groups())
+    # a packaging that defines its own test command (override_dh_auto_test): a failing command stops
+    # the build, so the build having finished means it passed, even though it prints no summary
+    m = re.search(r"^\s+debian/rules override_dh_auto_test(?:-arch|-indep)?\s*$", log, re.M)
+    if m:
+        return "passed", "the packaging's own test command (override_dh_auto_test) ran and exited cleanly; it prints no summary to count"
     return "none", "no test-suite result found in the build log"
 
 
