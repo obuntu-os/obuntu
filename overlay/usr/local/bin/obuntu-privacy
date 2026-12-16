@@ -604,7 +604,10 @@ cmd_camera() {
         rm -f "$2"
         for d in $(cat "$1" 2>/dev/null); do [ -e "$d/authorized" ] && echo 1 > "$d/authorized"; done
         for i in /sys/bus/usb/devices/*:*; do
-          [ "$(cat "$i/bInterfaceClass" 2>/dev/null)" = 0e ] && [ "$(cat "$i/authorized" 2>/dev/null)" = 0 ] && echo 1 > "$i/authorized"
+          if [ "$(cat "$i/bInterfaceClass" 2>/dev/null)" = 0e ] && [ ! -e "$i/driver" ]; then
+            [ "$(cat "$i/authorized" 2>/dev/null)" = 0 ] && echo 1 > "$i/authorized"
+            basename "$i" > /sys/bus/usb/drivers_probe 2>/dev/null   # re-authorising alone does not rebind the driver
+          fi
         done
         rm -f "$1"
         modprobe uvcvideo 2>/dev/null
