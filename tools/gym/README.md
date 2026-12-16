@@ -189,6 +189,11 @@ would reward doing nothing), `fails_after` (the checker or oracle is wrong), `or
 the Pilot's step logs) skips them, and the trajectory recorder keeps them with `"source": "oracle"`. `tests/test_gym.py` also replays every mock-web and game oracle
 against a local mock server, without a VM.
 
+Status (2026-12-16): 337 of 338 sampled generated checkers proven in the VM, covering all 66 families (5
+or more per family, 10 for some heldout ones). The one that fails is an install-and-launch of SuperTux, which
+opened no window within 3 minutes. Krita, Audacity and mtPaint are left out of install-and-launch for the
+same reason (`NO_LAUNCH`).
+
 ## What `run` does
 
 1. It clones and boots a VM (`obuntu_vm.clone`, `boot` and `wait_for_session`), then syncs this

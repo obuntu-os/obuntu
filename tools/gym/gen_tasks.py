@@ -979,8 +979,8 @@ def fam_uninstall(rng: random.Random, i: int) -> dict:
                 requires=[APT_REQ], oracle=[PURGE.format(p=deb).replace("; true", "")], notes=INSTALL_NOTES)
 
 
-# never opened a window within 3 minutes in the VM's software rendering (installed --no-install-recommends)
-NO_LAUNCH = {"krita"}
+# never opened a window within 3 minutes in the VM (software rendering, no sound card; --no-install-recommends)
+NO_LAUNCH = {"krita", "audacity", "mtpaint"}
 
 
 def fam_install_launch(rng: random.Random, i: int) -> dict:  # heldout
