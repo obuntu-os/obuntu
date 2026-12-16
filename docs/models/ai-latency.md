@@ -21,6 +21,21 @@ Measured on the development laptop (Intel 28-thread CPU, desktop idle, other bac
 
 A Pilot step is the model call (3-20 s) plus reading the screen (60-100 ms with the accessibility tree, +0.17-0.5 s with the detector or OCR, +~3 s for a local screenshot model). Everything on this page is below 1% of a step except the 400 ms model load that every new process used to pay, the detector and the LLM call itself. So the biggest wins are (1) the resident S1 and (2) not calling the LLM at all when the decision model is sure (about 57% of Obuntu's own one-step commands; about 1 in 50 of arbitrary real requests, which are mostly not Obuntu actions).
 
-## GUI-Owl on the GPU (llama.cpp)
+## GUI-Owl-1.5 2B on the GPU (llama.cpp, RTX 2000 Ada 8 GB)
 
-See the section below once measured (the GPU was busy with training during this task).
+`tools/bench/owl_gpu_bench.py`: llama-server (CUDA build, own process, stopped afterwards) with the converted GGUFs and the mmproj, 100 screens sampled evenly from Obuntu's own grounding set (EVAL_ONLY: used only to compare engine settings, nothing was trained or tuned on it). Accuracy = the predicted click lands inside the target box. With n=100 the noise is about +-3.5 points, so only the big differences count.
+
+| Setting | Grounding accuracy (100 held-back Obuntu screens) | Seconds per screen (median) | VRAM |
+|---|---|---|---|
+| Q8_0, flash-attn, full 1920x1080 | 86 % | 2.28 s | 4096 MiB |
+| Q4_K_M, flash-attn, full size | 82 % | 2.32 s | 3406 MiB |
+| Q4_K_M, no flash-attn, full size | 84 % | 5.83 s | 7746 MiB |
+| Q4_K_M, flash-attn, 8-bit KV cache | 81 % | 2.24 s | 3004 MiB |
+| Q4_K_M, image long edge 1280 | 78 % | 0.78 s | 3362 MiB |
+| Q4_K_M, image long edge 1024 | 78 % | 0.51 s | 3350 MiB |
+| Q4_K_M, image long edge 768 | 74 % | 0.33 s | 3300 MiB |
+| **Q8_0, flash-attn, image long edge 1536 (new default)** | 87 % | 1.26 s | 4068 MiB |
+| Q8_0, image long edge 1280 | 79 % | 0.80 s | 4052 MiB |
+| Q8_0, image long edge 1024 | 81 % | 0.56 s | 4040 MiB |
+
+What it shows: (1) **flash attention is worth 2.5x** (no flash-attn: 5.8 s and nearly all 8 GB); (2) the time is the image, not the answer (about 2,100 image tokens at full size, ~1,000 prompt tokens/s): cutting the long edge cuts time almost in proportion; (3) Q4_K_M is no faster than Q8_0 here (the image encoding dominates) and 4 points less accurate, so Q8_0 stays; (4) an 8-bit KV cache saves ~0.4 GB and nothing else; (5) below 1536 px accuracy drops by 6-8 points on small controls, so 1536 is the knee: **Q8_0 + flash attention + image long edge 1536 = 87 % at 1.26 s per screen, versus 86 % at 2.28 s** (1.8x faster, same accuracy). That is now the default profile for the 2B model (`overlay/usr/share/obuntu/ai/gui-owl-2b-profile.json`; llama-server flags and image size). It is a profile file only: nothing in Obuntu serves the 2B model yet (the catalogue has the 4B/8B/32B entries), and the local VLM provider still sends images with a 1280 px long edge, which this test says is a bad size for the 2B model. To be revisited once the fine-tuned actor exists. Custom kernels: not warranted, since llama.cpp's CUDA path is already at full GPU utilisation during the encode and the cost is the token count.

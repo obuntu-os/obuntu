@@ -32,6 +32,9 @@ CONFIGS = {
     "q4_fa_edge1280": dict(model="Q4_K_M", fa="on", kv="f16", edge=1280),
     "q4_fa_edge1024": dict(model="Q4_K_M", fa="on", kv="f16", edge=1024),
     "q4_fa_edge768": dict(model="Q4_K_M", fa="on", kv="f16", edge=768),
+    "q8_fa_edge1536": dict(model="Q8_0", fa="on", kv="f16", edge=1536),
+    "q8_fa_edge1280": dict(model="Q8_0", fa="on", kv="f16", edge=1280),
+    "q8_fa_edge1024": dict(model="Q8_0", fa="on", kv="f16", edge=1024),
 }
 
 
