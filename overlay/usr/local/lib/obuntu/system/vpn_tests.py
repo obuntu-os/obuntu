@@ -40,6 +40,7 @@ sys.exit(0)
 '''
 
 
+sys.dont_write_bytecode = True     # never leave a __pycache__ next to /usr/local/bin
 def load():
     loader = importlib.machinery.SourceFileLoader("obuntu_vpn_under_test", str(BIN))
     spec = importlib.util.spec_from_loader(loader.name, loader)

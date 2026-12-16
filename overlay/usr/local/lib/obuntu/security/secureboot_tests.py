@@ -19,6 +19,7 @@ from unittest import mock
 
 from security import secureboot as sb
 
+sys.dont_write_bytecode = True     # never leave a __pycache__ next to /usr/local/bin
 BIN = pathlib.Path(__file__).resolve().parents[3] / "bin" / "obuntu-secureboot"
 DANGEROUS = ("--import", "--delete", "--revoke-import", "--revoke-delete", "reboot", "install", "req")
 
