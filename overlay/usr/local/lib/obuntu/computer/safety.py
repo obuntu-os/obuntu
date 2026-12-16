@@ -23,6 +23,7 @@ from typing import Any
 from . import (
     ABORT_FLAG_PATH,
     ACTIVE_FLAG_PATH,
+    AGENT_TYPING_PATH,
     COMPUTER_AUDIT_LOG,
     LAST_ESC_PATH,
     PAUSE_FLAG_PATH,
@@ -292,6 +293,18 @@ class SessionA11yScope:
                 pass
 
 
+def agent_typing_active(now_ms: int | None = None) -> bool:
+    """True while Pilot itself is typing (actuator.agent_typing writes an expiry in ms)."""
+    try:
+        if AGENT_TYPING_PATH.is_symlink():
+            return False
+        raw = AGENT_TYPING_PATH.read_text().strip()
+        until = int(raw) if raw.isascii() and raw.isdigit() else 0
+    except (OSError, ValueError):
+        return False
+    return (now_ms if now_ms is not None else int(time.time() * 1000)) <= until
+
+
 def handle_escape_press() -> bool:
     """
     Fallback handler matching `obuntu-computer-esc` (flock-serialized millisecond epoch in `last-esc`).
@@ -299,6 +312,8 @@ def handle_escape_press() -> bool:
     """
     if not (ACTIVE_FLAG_PATH.is_file() and not ACTIVE_FLAG_PATH.is_symlink()):
         return False
+    if agent_typing_active():
+        return False  # wtype's keymap makes Pilot's own typing look like Escape (see agent_typing)
     get_runtime_dir()
     lock_path = RUNTIME_DIR / ".esc.lock"
     fd_lock = None

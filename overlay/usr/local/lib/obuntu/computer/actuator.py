@@ -16,6 +16,7 @@ Security & CE+ design:
 from __future__ import annotations
 
 import configparser
+import os
 import pathlib
 import re
 import shutil
@@ -23,7 +24,7 @@ import subprocess
 import time
 from typing import Any
 
-from . import UIElement, waypilot_bin
+from . import AGENT_TYPING_PATH, UIElement, waypilot_bin
 from .browser_cdp import cdp_click_element, cdp_fill_element
 from .hypr_ipc import cursor_pos, hypr_dispatch, hypr_request
 from .perception import atspi_invoke_click, atspi_set_text
@@ -86,6 +87,38 @@ def _agentd_wait_focused(addr: str, within: float) -> bool | None:
     except Exception:
         return None
 
+
+
+AGENT_TYPING_GRACE_MS = 400
+
+
+def _mark_agent_typing(ms_from_now: int) -> None:
+    """Escape presses until then are Pilot's own wtype keystrokes, not the person (see safety.agent_typing_active).
+    wtype uploads its own keymap; the first key it uses lands on keycode 9, which Hyprland reports as Escape."""
+    try:
+        AGENT_TYPING_PATH.parent.mkdir(parents=True, exist_ok=True)
+        if AGENT_TYPING_PATH.is_symlink():
+            return
+        tmp = AGENT_TYPING_PATH.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(f"{int(time.time() * 1000) + max(0, ms_from_now)}\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, AGENT_TYPING_PATH)
+    except OSError:
+        pass
+
+
+class agent_typing:
+    """with agent_typing(len(text)): ... wtype ...   (expiry, so a crash never disables Esc Esc for long)"""
+
+    def __init__(self, chars: int = 1) -> None:
+        self.ms = 1500 + 40 * max(1, chars)
+
+    def __enter__(self) -> "agent_typing":
+        _mark_agent_typing(self.ms)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        _mark_agent_typing(AGENT_TYPING_GRACE_MS)
 
 class WaylandActuator:
     def __init__(self, monitor: HumanOverrideMonitor | None = None, dry_run: bool = False):
@@ -572,13 +605,15 @@ class WaylandActuator:
                 if self.window_changed(expected_window_addr):
                     return False, "active window changed mid-typing — aborted safely"
                 chunk = line[offset:offset + 32]
-                r = subprocess.run(["wtype", "--", chunk], capture_output=True, text=True, timeout=4)
+                with agent_typing(len(chunk)):
+                    r = subprocess.run(["wtype", "--", chunk], capture_output=True, text=True, timeout=4)
                 if r.returncode != 0:
                     return False, f"wtype failed: {(r.stderr or r.stdout).strip()}"
             if li + 1 < len(lines):
                 if self.window_changed(expected_window_addr):
                     return False, "active window changed before newline — aborted safely"
-                subprocess.run(["wtype", "-k", "Return"], capture_output=True, timeout=2)
+                with agent_typing():
+                    subprocess.run(["wtype", "-k", "Return"], capture_output=True, timeout=2)
 
         if submit:
             if self.window_changed(expected_window_addr):
@@ -636,7 +671,8 @@ class WaylandActuator:
             cmd.extend(["-k", key_norm])
             for wm in reversed(wmods):
                 cmd.extend(["-m", wm])
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+            with agent_typing():
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
             if r.returncode == 0:
                 return True, f"pressed {combo}"
 

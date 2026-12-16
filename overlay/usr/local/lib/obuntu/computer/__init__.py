@@ -47,6 +47,7 @@ ACTIVE_FLAG_PATH = RUNTIME_DIR / "active"
 ABORT_FLAG_PATH = RUNTIME_DIR / "abort"
 PAUSE_FLAG_PATH = RUNTIME_DIR / "pause"
 LAST_ESC_PATH = RUNTIME_DIR / "last-esc"
+AGENT_TYPING_PATH = RUNTIME_DIR / "agent-typing"  # expiry (ms): Escape events while Pilot types are its own
 CONFIRM_REQ_PATH = RUNTIME_DIR / "confirm.req.json"
 CONFIRM_RESP_PATH = RUNTIME_DIR / "confirm.resp.json"
 CDP_PORT_PATH = RUNTIME_DIR / "cdp-port"
