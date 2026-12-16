@@ -405,7 +405,11 @@ class ComputerSession:
             clear_control_flags()
             self._a11y = SessionA11yScope()
             self._a11y.__enter__()
-            self._hud = HudController(model_label="mcp-agent")
+            # An outside agent, not Obuntu's Pilot: its own pill label, and the pill goes idle 25 s
+            # after its last action (or when this process exits) instead of staying "in control".
+            self._hud = HudController(model_label="mcp-agent", owner="mcp", owner_label="An AI agent",
+                                      idle_after_s=25.0, on_idle=self._release_control)
+            self._hud.extra["control"] = "mcp"
             self._monitor = HumanOverrideMonitor(enable_mouse_takeover=mouse_takeover)
             self._monitor.start()
             self._act = WaylandActuator(monitor=self._monitor)
@@ -416,7 +420,15 @@ class ComputerSession:
             cleanup_state_files(self._last_state)
             self._last_state = None
 
+    def _release_control(self):
+        try:
+            from computer import control
+            control.release("mcp")
+        except Exception:
+            pass
+
     def close(self):
+        self._release_control()
         self._clear_last_state()
         if self._monitor is not None:
             self._monitor.stop()
@@ -531,6 +543,14 @@ class ComputerSession:
                 self.close()
                 return f"MCP computer-control session {dec.upper()} by user."
             self._session_consented = True
+
+        if is_mutating:
+            # One owner of the computer at a time, and the HUD says the same as `obuntu-computer control`.
+            from computer import control
+            if not control.acquire("mcp", f"MCP agent: {name}", wait=False):
+                cur = control.read() or {}
+                return (f"Not now: {control.friendly(str(cur.get('owner', '')))} is in control of the computer. "
+                        "Try again when they are done.")
 
         if name == "obuntu_set":
             return self._set(args, cpol)

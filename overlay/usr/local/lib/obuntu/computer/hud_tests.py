@@ -143,6 +143,67 @@ class ConfirmQueueTests(unittest.TestCase):
         self.assertTrue(CONFIRM_REQ_PATH.exists())
         CONFIRM_REQ_PATH.unlink()
 
+    def test_pill_names_its_owner_and_pid(self):
+        h = hud.HudController("mcp-agent", owner="mcp", owner_label="An AI agent")
+        h.update(status="active", caption="Test 10: close desktop menu")
+        st = json.loads(HUD_STATE_PATH.read_text())
+        self.assertEqual((st["owner"], st["owner_label"], st["pid"]), ("mcp", "An AI agent", os.getpid()))
+        self.assertEqual(hud.HudController().owner_label, "Pilot")
+        h.clear()
+
+    def test_outside_agent_pill_goes_idle_after_its_last_action(self):
+        idled = threading.Event()
+        h = hud.HudController("mcp-agent", owner="mcp", idle_after_s=0.3, on_idle=idled.set)
+        h.update(status="active", caption="click")
+        time.sleep(0.2)
+        h.update(status="active", caption="type")            # still working: timer restarts
+        time.sleep(0.2)
+        self.assertTrue(json.loads(HUD_STATE_PATH.read_text())["active"])
+        self.assertTrue(idled.wait(2))
+        st = json.loads(HUD_STATE_PATH.read_text())
+        self.assertEqual((st["active"], st["status"]), (False, "idle"))
+
+    def test_stale_pill_rules(self):
+        import subprocess
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        now = time.time()
+        live = {"active": True, "status": "active", "pid": os.getpid(), "ts": now, "owner": "mcp"}
+        self.assertFalse(hud.hud_is_stale(live, now))
+        self.assertTrue(hud.hud_is_stale({**live, "pid": None}, now))            # the bug: owner unknown
+        self.assertTrue(hud.hud_is_stale({**live, "pid": dead.pid}, now))        # owner exited
+        self.assertTrue(hud.hud_is_stale({**live, "ts": now - 61}, now))         # agent silent > 60 s
+        self.assertFalse(hud.hud_is_stale({**live, "owner": "pilot", "ts": now - 600}, now))  # Pilot thinks long
+        self.assertFalse(hud.hud_is_stale({**live, "active": False, "pid": None}, now))
+        HUD_STATE_PATH.write_text(json.dumps({**live, "pid": None, "caption": "Test 10: close desktop menu"}))
+        self.assertTrue(hud.clear_stale_hud())
+        self.assertEqual(json.loads(HUD_STATE_PATH.read_text())["status"], "idle")
+        self.assertFalse(hud.clear_stale_hud())
+
+    def test_clear_never_blanks_another_live_session(self):
+        import subprocess
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            HUD_STATE_PATH.write_text(json.dumps({"active": True, "status": "active", "pid": other.pid,
+                                                  "ts": time.time(), "owner": "pilot", "caption": "Pilot step"}))
+            hud.HudController().clear()
+            self.assertTrue(json.loads(HUD_STATE_PATH.read_text())["active"])
+            hud.HudController().clear(force=True)                     # obuntu-computer stop
+            self.assertFalse(json.loads(HUD_STATE_PATH.read_text())["active"])
+        finally:
+            other.kill()
+            other.wait()
+
+    def test_pill_is_cleared_when_the_process_exits(self):
+        import subprocess
+        code = ("import sys; sys.path.insert(0, %r); from computer.hud import HudController as H;"
+                "H('mcp-agent', owner='mcp').update(status='active', caption='working')" % str(pathlib.Path(hud.__file__).parents[1]))
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=30,
+                       env={**{k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY"},
+                            "XDG_RUNTIME_DIR": str(HUD_STATE_PATH.parents[2])})
+        st = json.loads(HUD_STATE_PATH.read_text())
+        self.assertEqual((st["active"], st["status"]), (False, "idle"))
+
     def test_stop_while_waiting_for_a_turn(self):
         holder = hud._ConfirmTurn(1.0)
         self.assertEqual(holder.acquire(), "ok")

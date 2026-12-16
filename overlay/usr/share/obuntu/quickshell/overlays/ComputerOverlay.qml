@@ -36,6 +36,10 @@ PanelWindow {
     property string pausedReason: ""   // takeover | user | needs_foreground | question | handoff
     property var handoff: null         // {kind, reason, accepted}: something only the person can do
     property string controlOwner: ""   // pilot | user | <tool>: who is in control right now
+    property string hudOwner: "pilot"  // who writes the HUD: "pilot" or an outside agent ("mcp")
+    property string hudOwnerLabel: ""
+    property int hudPid: 0
+    property real hudTs: 0
     property var backendInfo: null     // {id,label,model,privacy}
 
     readonly property bool isVisible: status !== "idle" && (active || status === "done" || status === "aborted")
@@ -73,6 +77,7 @@ PanelWindow {
         if (status === "guide") return "Guide";
         if (status === "done") return "Done";
         if (status === "aborted") return "Stopped";
+        if (hud.hudOwner && hud.hudOwner !== "pilot") return (hud.hudOwnerLabel || "An AI agent") + " is using the computer";
         return "Pilot is in control";
     }
     readonly property string privacyGlyph: {
@@ -156,6 +161,10 @@ PanelWindow {
                 hud.pausedReason = s.paused_reason || "";
                 hud.handoff = s.handoff || null;
                 hud.controlOwner = s.control || "";
+                hud.hudOwner = s.owner || "pilot";
+                hud.hudOwnerLabel = s.owner_label || "";
+                hud.hudPid = s.pid || 0;
+                hud.hudTs = s.ts || 0;
                 hud.backendInfo = s.backend || null;
                 const wasOpen = !!hud.confirmObj;
                 hud.confirmObj = hud.cardLive(s.confirm) ? s.confirm : null;
@@ -188,6 +197,28 @@ PanelWindow {
     Process {
         id: cardPidCheck
         onExited: (code, status) => { if (code !== 0 && hud.confirmObj) { hud.confirmObj = null; Quickshell.execDetached(["obuntu-computer", "clear-stale-card"]); } }
+    }
+
+    // An "in control" pill must never outlive its owner: no pid, a dead pid, or (agents other than
+    // Pilot) no update for 60 s means idle. obuntu-computer then rewrites hud.json to match.
+    function goIdle() {
+        hud.active = false;
+        hud.status = "idle";
+        hud.confirmObj = null;
+        Quickshell.execDetached(["obuntu-computer", "clear-stale-card"]);
+    }
+    Timer {
+        interval: 5000; repeat: true
+        running: hud.active && hud.isPrimary
+        onTriggered: {
+            if (hud.hudPid <= 0) { hud.goIdle(); return; }
+            if (hud.hudOwner !== "pilot" && Date.now() / 1000 - hud.hudTs > 60) { hud.goIdle(); return; }
+            if (!ownerPidCheck.running) { ownerPidCheck.command = ["test", "-d", "/proc/" + hud.hudPid]; ownerPidCheck.running = true; }
+        }
+    }
+    Process {
+        id: ownerPidCheck
+        onExited: (code, status) => { if (code !== 0 && hud.active) hud.goIdle(); }
     }
 
     // Approve only becomes clickable 600 ms after the card appears (no reflex approvals)

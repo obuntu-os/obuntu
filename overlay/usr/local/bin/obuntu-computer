@@ -1101,8 +1101,9 @@ def main() -> int:
     args = p.parse_args()
     cmd = args.cmd or "doctor"
     try:   # a card on screen must always be answerable: drop one left by a dead/timed-out requester
-        from computer.hud import clear_stale_confirm
+        from computer.hud import clear_stale_confirm, clear_stale_hud
         stale_removed = clear_stale_confirm()
+        clear_stale_hud()       # an "in control" pill whose owner is gone goes idle
     except Exception:
         stale_removed = False
     if cmd == "clear-stale-card":

@@ -6,6 +6,7 @@ and fail-closed confirmation gates (never defaults Enter to Approve!).
 """
 from __future__ import annotations
 
+import atexit
 import fcntl
 import json
 import os
@@ -174,10 +175,62 @@ def _quickshell_running() -> bool:
     return False
 
 
+HUD_STALE_S = 60.0          # a non-Pilot owner that has not updated the HUD for this long is gone
+
+
+def _read_hud() -> dict[str, Any] | None:
+    try:
+        d = json.loads(HUD_STATE_PATH.read_text())
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def hud_is_stale(st: dict[str, Any] | None, now: float | None = None) -> bool:
+    """An active HUD whose owner is gone: no pid, a dead pid, or (for agents other than Pilot,
+    which can think for a long time between updates) no update for HUD_STALE_S."""
+    if not st or not st.get("active"):
+        return False
+    if not _pid_alive(st.get("pid")):
+        return True
+    t = time.time() if now is None else now
+    return st.get("owner", "pilot") != "pilot" and t - float(st.get("ts") or 0) > HUD_STALE_S
+
+
+def _idle_state(confirm: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {"ts": time.time(), "active": False, "status": "idle", "capturing": False, "model": "", "caption": "",
+            "step": 0, "max_steps": 0, "target": None, "target_label": "", "ripple": None, "confirm": confirm,
+            "pid": None, "owner": None}
+
+
+def clear_stale_hud() -> bool:
+    """obuntu-computer runs this: an 'in control' pill left by a process that is gone goes idle."""
+    st = _read_hud()
+    if not hud_is_stale(st):
+        return False
+    try:
+        _atomic_write(HUD_STATE_PATH, _idle_state(_pending_confirm()))
+    except Exception:
+        return False
+    ACTIVE_FLAG_PATH.unlink(missing_ok=True)
+    return True
+
+
 class HudController:
-    def __init__(self, model_label: str = "local", mode: str = "active"):
+    def __init__(self, model_label: str = "local", mode: str = "active", *, owner: str = "pilot",
+                 owner_label: str = "", idle_after_s: float | None = None,
+                 on_idle: Any = None):
         self.model_label = model_label
         self.mode = mode  # active | guide
+        # Who the pill names: "pilot" (Obuntu's Pilot) or an outside agent ("mcp": "An AI agent").
+        self.owner = owner
+        self.owner_label = owner_label or ("Pilot" if owner == "pilot" else "An AI agent")
+        # Agents without a task loop (MCP): the HUD goes idle this long after their last action.
+        self.idle_after_s = idle_after_s
+        self.on_idle = on_idle
+        self._seq = 0
+        self._idle_timer: threading.Timer | None = None
+        self._atexit = False
         self.active = False
         self._last_state: dict[str, Any] = {}
         self._lock = threading.Lock()
@@ -203,6 +256,12 @@ class HudController:
         if model_label:
             self.model_label = model_label
         self.active = status in ("active", "guide", "paused", "confirm")
+        if self.active and not self._atexit:
+            atexit.register(self._exit_clear)     # the pill never outlives this process
+            self._atexit = True
+        self._seq += 1
+        if self.active and self.idle_after_s:
+            self._arm_idle(self._seq)
         if self.active:
             try:
                 get_runtime_dir()
@@ -236,6 +295,8 @@ class HudController:
             "ripple": {"x": ripple[0], "y": ripple[1], "ts": time.time()} if ripple else None,
             "confirm": confirm,
             "pid": os.getpid(),
+            "owner": self.owner,
+            "owner_label": self.owner_label,
             **self.extra,
         }
         with self._lock:
@@ -266,25 +327,44 @@ class HudController:
             time.sleep(min(hold_s, 3.0))
         self.clear()
 
-    def clear(self) -> None:
+    def _arm_idle(self, seq: int) -> None:
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+        t = threading.Timer(float(self.idle_after_s or 0), self._idle_fire, args=(seq,))
+        t.daemon = True
+        self._idle_timer = t
+        t.start()
+
+    def _idle_fire(self, seq: int) -> None:
+        if seq != self._seq or not self.active:
+            return                                   # something happened since: not idle
+        self.clear()
+        if self.on_idle is not None:
+            try:
+                self.on_idle()
+            except Exception:
+                pass
+
+    def _exit_clear(self) -> None:
+        cur = _read_hud()
+        if cur and cur.get("active") and cur.get("pid") == os.getpid():
+            self.clear()
+
+    def clear(self, force: bool = False) -> None:
         self.active = False
-        ACTIVE_FLAG_PATH.unlink(missing_ok=True)
+        self._seq += 1
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+        cur = _read_hud()
+        others = not force and bool(cur and cur.get("active") and cur.get("pid") not in (None, os.getpid())
+                      and _pid_alive(cur.get("pid")))
+        if not others:                               # never blank another live session's pill
+            ACTIVE_FLAG_PATH.unlink(missing_ok=True)
         with self._lock:
             try:
-                _atomic_write(HUD_STATE_PATH, {
-                    "ts": time.time(),
-                    "active": False,
-                    "status": "idle",
-                    "capturing": False,
-                    "model": "",
-                    "caption": "",
-                    "step": 0,
-                    "max_steps": 0,
-                    "target": None,
-                    "target_label": "",
-                    "ripple": None,
-                    "confirm": _pending_confirm(),
-                })
+                if not others:
+                    _atomic_write(HUD_STATE_PATH, _idle_state(_pending_confirm()))
             except Exception:
                 pass
         pend = _pending_confirm()
@@ -388,7 +468,7 @@ def trigger_global_stop(reason: str = "User stopped session") -> None:
         pass
     PAUSE_FLAG_PATH.unlink(missing_ok=True)
     ACTIVE_FLAG_PATH.unlink(missing_ok=True)
-    HudController().clear()
+    HudController().clear(force=True)
 
 
 def clear_control_flags() -> None:
