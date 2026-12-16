@@ -9,6 +9,8 @@
                                     make or reuse the machine key, have DKMS sign with it,
                                     sign every DKMS driver, queue the key with a one-time code.
                                     One password prompt (pkexec). Never restarts by itself.
+  obuntu-secureboot enable [--dry-run]  switch Secure Boot on in the firmware from Linux (Dell/Lenovo/HP
+                                    firmware settings interface); one password, takes effect at restart
   obuntu-secureboot remove [--dry-run]   undo: queue the machine key for removal
   obuntu-secureboot cancel          cancel a waiting enrolment or removal
   obuntu-secureboot restart         restart now (only when you ask)
@@ -84,6 +86,21 @@ def user_action(kind: str, dry: bool) -> int:
     if not facts["uefi"]:
         print("This PC started in legacy BIOS mode: Secure Boot needs UEFI.", file=sys.stderr)
         return 1
+    if kind == "enable":
+        steps = sb.plan_enable(facts)
+        if not steps:
+            print("This firmware can't be switched from Linux: use obuntu-secureboot firmware.", file=sys.stderr)
+            return 1
+        if dry:
+            print(json.dumps({"dry_run": True, "action": "enable", "password_prompts": 1, "restarts": False,
+                              "steps": sb.explain_plan(steps)}, indent=2))
+            return 0
+        rc = subprocess.call(["pkexec", SELF, "root-enable"])
+        if rc == 0:
+            print("Secure Boot is switched on in the firmware. Restart to finish.")
+        elif rc in (126, 127):
+            print("Cancelled: the password wasn't given.", file=sys.stderr)
+        return rc
     if kind == "remove" and facts["key"] != "enrolled":
         print("There's no enrolled Obuntu machine key to remove.", file=sys.stderr)
         return 1
@@ -127,6 +144,8 @@ def root_action(kind: str, hf: str, dry: bool) -> int:
         steps = sb.plan_setup(facts, hf)
     elif kind == "remove":
         steps = sb.plan_remove(hf)
+    elif kind == "enable":
+        steps = sb.plan_enable(facts)
     else:
         steps = sb.plan_cancel(facts)
     if dry:
@@ -143,13 +162,13 @@ def main() -> int:
     ap = argparse.ArgumentParser(prog="obuntu-secureboot", description="One-click Secure Boot.")
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("status"); p.add_argument("--json", action="store_true")
-    for c in ("setup", "remove"):
+    for c in ("setup", "remove", "enable"):
         sub.add_parser(c).add_argument("--dry-run", action="store_true")
     sub.add_parser("cancel")
     sub.add_parser("restart")
     sub.add_parser("firmware")
     sub.add_parser("open")
-    for c in ("root-setup", "root-remove", "root-cancel"):
+    for c in ("root-setup", "root-remove", "root-cancel", "root-enable"):
         p = sub.add_parser(c); p.add_argument("--hash-file", default=""); p.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     c = a.cmd or "open"
@@ -170,7 +189,7 @@ def main() -> int:
             if st["code"]:
                 print(f"\nOne-time code: {st['code']}\nAt the blue screen: Enroll MOK › Continue › Yes › type the code › Reboot")
         return 0
-    if c in ("setup", "remove"):
+    if c in ("setup", "remove", "enable"):
         return user_action(c, a.dry_run)
     if c == "cancel":
         return subprocess.call(["pkexec", SELF, "root-cancel"])

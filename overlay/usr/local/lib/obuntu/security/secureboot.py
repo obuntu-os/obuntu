@@ -32,6 +32,8 @@ MOK_PRIV = MOK_DIR + "/MOK.priv"
 MOK_DER = MOK_DIR + "/MOK.der"
 DKMS_CONF = "/etc/dkms/framework.conf.d/obuntu-secureboot.conf"
 CODE_DIGITS = 8
+# Firmware settings Linux can change itself (dell-wmi-sysman, think-lmi, hp-bioscfg, …)
+FW_ATTR_ROOT = "/sys/class/firmware-attributes"
 CERT_SUBJECT = "/CN=Obuntu module signing key/"
 # Code signing + the kernel's "module signing only" EKU (as Ubuntu's update-secureboot-policy)
 CERT_EKU = "extendedKeyUsage=codeSigning,1.3.6.1.4.1.2312.16.1.2"
@@ -125,11 +127,42 @@ def nvidia_driver(env: Env) -> dict:
             "filename": fn}
 
 
+def _read(p: pathlib.Path) -> str:
+    try:
+        return p.read_text().strip()
+    except OSError:
+        return ""
+
+
+def fw_secureboot(env: Env) -> dict:
+    """The firmware's own Secure Boot switch, when the kernel exposes it (no BIOS menus needed).
+
+    Empty when there is none, or when a BIOS admin password guards it (Linux can't pass that)."""
+    root = env.path(FW_ATTR_ROOT)
+    try:
+        drivers = sorted(p for p in root.iterdir() if p.is_dir())
+    except OSError:
+        return {}
+    for d in drivers:
+        a = d / "attributes" / "SecureBoot"
+        if "Enabled" not in _read(a / "possible_values").split(";"):
+            continue
+        rel = "/" + str(a.relative_to(env.root)).lstrip("/")
+        mode = d / "attributes" / "SecureBootMode"
+        mode_ok = "DeployedMode" in _read(mode / "possible_values").split(";")
+        return {"driver": d.name, "attr": rel + "/current_value",
+                "mode_attr": ("/" + str(mode.relative_to(env.root)).lstrip("/") + "/current_value") if mode_ok else "",
+                "admin_pw": _read(d / "authentication" / "Admin" / "is_enabled") == "1",
+                "pending": _read(d / "attributes" / "pending_reboot") == "1",
+                "current": _read(a / "current_value")}       # root-only on some firmware: "" as a user
+    return {}
+
+
 def gather(env: Env) -> dict:
     return {"uefi": env.path("/sys/firmware/efi").is_dir(), "sb": sb_state(env), "key": key_state(env),
             "has_priv": env.path(MOK_PRIV).exists() or env.path(MOK_DER).exists(),
             "dkms_conf": env.path(DKMS_CONF).exists(), "dkms": dkms_modules(env), "nvidia": nvidia_driver(env),
-            "kernel": env.kver()}
+            "kernel": env.kver(), "fw": fw_secureboot(env)}
 
 
 # ---------------------------------------------------------------- what the panel shows
@@ -151,8 +184,16 @@ def status(facts: dict, mine: dict | None = None) -> dict:
         checks.append(item("firmware", "Firmware (UEFI)", "warn",
                            "UEFI in setup mode (no platform key). Restore the factory keys in the firmware settings."))
     else:
-        checks.append(item("firmware", "Firmware (UEFI)", "todo",
-                           "UEFI. Secure Boot is off in the firmware: turn it on there after the key is enrolled."))
+        fw = facts.get("fw") or {}
+        if fw and (fw.get("pending") or fw.get("current") == "Enabled"):
+            checks.append(item("firmware", "Firmware (UEFI)", "restart",
+                               "Switched on in the firmware: it takes effect at the next restart."))
+        elif fw and not fw.get("admin_pw"):
+            checks.append(item("firmware", "Firmware (UEFI)", "todo",
+                               "UEFI. Secure Boot is off: Obuntu can switch it on for you, no firmware menus."))
+        else:
+            checks.append(item("firmware", "Firmware (UEFI)", "todo",
+                               "UEFI. Secure Boot is off in the firmware: turn it on there after the key is enrolled."))
 
     # A machine key is only needed for drivers built here (DKMS); Ubuntu signs the rest
     needs_key = bool(facts["dkms"]) or bool(nv.get("present") and nv.get("dkms"))
@@ -191,14 +232,23 @@ def status(facts: dict, mine: dict | None = None) -> dict:
     elif ready and sb["enabled"]:
         state, step, action = "on", "done", "remove" if key == "enrolled" else ""
     elif ready:
-        # Drivers are fine; Secure Boot itself is switched off in the firmware
-        state, step, action = "off", "restart", "firmware"
+        # Drivers are fine; Secure Boot itself is switched off in the firmware. Where the
+        # firmware exposes its switch to Linux, flip it here (one password) instead of the menus.
+        fw = facts.get("fw") or {}
+        if fw and (fw.get("pending") or fw.get("current") == "Enabled"):
+            state, step, action = "restart", "restart", "restart"
+        elif fw and not fw.get("admin_pw"):
+            state, step, action = "off", "prepare", "enable"
+        else:
+            state, step, action = "off", "restart", "firmware"
     else:
         state, step, action = "off", "prepare" if facts["has_priv"] or mine.get("started") else "check", "setup"
     code = mine.get("code", "") if state == "restart" else ""
     return {"state": state, "step": step, "action": action, "checks": checks, "code": code,
             "removing": key == "delete-pending", "sb_enabled": sb["enabled"], "uefi": facts["uefi"],
-            "key": key, "needs_key": needs_key, "unsigned": unsigned, "kernel": facts.get("kernel", "")}
+            "key": key, "needs_key": needs_key, "unsigned": unsigned, "kernel": facts.get("kernel", ""),
+            "firmware_switch": bool(facts.get("fw")) and not (facts.get("fw") or {}).get("admin_pw"),
+            "fw_pending": state == "restart" and key not in ("pending", "delete-pending")}
 
 
 def item(id_: str, label: str, st: str, text: str) -> dict:
@@ -240,6 +290,18 @@ def plan_setup(facts: dict, hash_file: str) -> list[dict]:
     return steps
 
 
+def plan_enable(facts: dict) -> list[dict]:
+    """Switch Secure Boot on through the firmware's own settings interface (takes effect at restart)."""
+    fw = facts.get("fw") or {}
+    if not fw or fw.get("admin_pw"):
+        return []
+    steps = []
+    if fw.get("mode_attr"):
+        steps.append({"desc": "Set Secure Boot to enforce (deployed mode)", "sysfs": (fw["mode_attr"], "DeployedMode")})
+    steps.append({"desc": "Switch Secure Boot on in the firmware", "sysfs": (fw["attr"], "Enabled")})
+    return steps
+
+
 def plan_remove(hash_file: str) -> list[dict]:
     return [{"desc": "Queue the key for removal at the next start",
              "argv": ["mokutil", "--delete", MOK_DER, "--hash-file", hash_file]}]
@@ -258,6 +320,13 @@ def apply(env: Env, steps: list[dict], out=print) -> tuple[bool, str]:
     n = len(steps)
     for i, s in enumerate(steps):
         out(f"{int(i * 100 / max(1, n))}% {s['desc']}…")
+        if "sysfs" in s:                       # firmware attribute: plain write, no mkdir/chmod
+            p, value = s["sysfs"]
+            try:
+                env.path(p).write_text(value)
+            except OSError as e:
+                return False, f"{s['desc']}: the firmware refused ({e.strerror or e})"
+            continue
         if "write" in s:
             p, text, mode = s["write"]
             fp = env.path(p)
@@ -279,7 +348,9 @@ def explain_plan(steps: list[dict]) -> list[dict]:
     """--dry-run: what would run, never the secrets (there are none in argv anyway)."""
     out = []
     for s in steps:
-        if "write" in s:
+        if "sysfs" in s:
+            out.append({"step": s["desc"], "firmware": s["sysfs"][0], "value": s["sysfs"][1]})
+        elif "write" in s:
             out.append({"step": s["desc"], "write": s["write"][0], "text": s["write"][1]})
         else:
             out.append({"step": s["desc"], "run": " ".join(s["argv"])})

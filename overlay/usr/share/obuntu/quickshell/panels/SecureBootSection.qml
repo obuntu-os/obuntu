@@ -30,7 +30,15 @@ ColumnLayout {
     readonly property int stepAt: sbs.working ? 1 : !sbs.st ? 0
         : ({ check: 0, prepare: 1, restart: 2, done: 3 })[sbs.st.step] || 0
 
+    // Set by "Secure Boot is off" in the Security popup: do the next step straight away
+    property bool autoStart: false
     function refresh() { if (!statusProc.running) statusProc.running = true; }
+    function autoGo() {
+        if (!sbs.autoStart || !sbs.st || sbs.working) return;
+        sbs.autoStart = false;
+        if (sbs.st.action === "enable") sbs.run("Turning on Secure Boot", ["enable"]);
+        else if (sbs.st.action === "setup") sbs.run("Setting up Secure Boot", ["setup"]);
+    }
     onShownChanged: if (shown) { confirmRemove = false; refresh(); }
     Connections {
         target: sbs.qp
@@ -39,10 +47,10 @@ ColumnLayout {
     Process {
         id: statusProc
         command: ["obuntu-secureboot", "status", "--json"]
-        stdout: StdioCollector { onStreamFinished: { try { sbs.st = JSON.parse(this.text); } catch (e) {} } }
+        stdout: StdioCollector { onStreamFinished: { try { sbs.st = JSON.parse(this.text); } catch (e) {} sbs.autoGo(); } }
     }
     function run(title, args) {
-        sbs.qp.runTask(title, ["obuntu-secureboot"].concat(args).concat(sbs.dry && (args[0] === "setup" || args[0] === "remove") ? ["--dry-run"] : []),
+        sbs.qp.runTask(title, ["obuntu-secureboot"].concat(args).concat(sbs.dry && (args[0] === "setup" || args[0] === "remove" || args[0] === "enable") ? ["--dry-run"] : []),
                        { after: code => sbs.refresh() });
     }
 
@@ -137,6 +145,24 @@ ColumnLayout {
 
     Rectangle { visible: !!sbs.st; Layout.fillWidth: true; implicitHeight: 1; color: Theme.c.border }
 
+    // ---------------- the one action when the firmware can be switched from Linux
+    ColumnLayout {
+        visible: !!sbs.st && sbs.st.action === "enable" && !sbs.working
+        Layout.fillWidth: true
+        spacing: 6
+        ObButton {
+            Layout.fillWidth: true
+            kind: "primary"; icon: "󰒃"; text: "Turn on Secure Boot"
+            description: "Switches Secure Boot on in this computer's firmware for you; it takes effect at the next restart"
+            onClicked: sbs.run("Turning on Secure Boot", ["enable"])
+        }
+        Text {
+            Layout.fillWidth: true
+            text: "Every driver here is already signed, so nothing else is needed. Your password is asked once; nothing restarts by itself." + (sbs.dry ? " (Dry run: nothing is changed.)" : "")
+            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; wrapMode: Text.WordWrap
+        }
+    }
+
     // ---------------- the one action: Set up
     ColumnLayout {
         visible: !!sbs.st && sbs.st.action === "setup" && !sbs.working
@@ -157,13 +183,30 @@ ColumnLayout {
     Text {
         visible: sbs.working
         Layout.fillWidth: true
-        text: "Preparing: making the key and signing drivers. Progress is in the top bar."
+        text: /Turning on/.test(sbs.qp.taskTitle) ? "Switching Secure Boot on in the firmware…" : "Preparing: making the key and signing drivers. Progress is in the top bar."
         color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; wrapMode: Text.WordWrap
+    }
+
+    // ---------------- Restart: firmware switched on from Linux (no code needed)
+    ColumnLayout {
+        visible: !!sbs.st && sbs.st.state === "restart" && !!sbs.st.fw_pending
+        Layout.fillWidth: true
+        spacing: 8
+        Text {
+            Layout.fillWidth: true
+            text: "Secure Boot is switched on. Restart to finish: nothing to type, the computer starts normally."
+            color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text; wrapMode: Text.WordWrap
+        }
+        RowLayout {
+            spacing: 6
+            ObButton { kind: "primary"; icon: "󰜉"; text: "Restart now"; onClicked: Quickshell.execDetached(["obuntu-secureboot", "restart"]) }
+            ObButton { kind: "ghost"; text: "Later"; onClicked: sbs.qp.close() }
+        }
     }
 
     // ---------------- Restart: the one-time code
     ColumnLayout {
-        visible: !!sbs.st && sbs.st.state === "restart"
+        visible: !!sbs.st && sbs.st.state === "restart" && !sbs.st.fw_pending
         Layout.fillWidth: true
         spacing: 8
         Text {

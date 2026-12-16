@@ -5,6 +5,7 @@
 #   obuntu-restart wifi         NetworkManager (asks for your password)
 #   obuntu-restart bluetooth    the Bluetooth service (asks for your password)
 #   obuntu-restart bar          the top bar, dock and panels (Quickshell)
+#   obuntu-restart failed       restart every failed service (one password for system ones)
 #   obuntu-restart input        reload Hyprland input settings (keyboard, mouse, touchpad)
 #                               and the input method (Fcitx), if running
 #   obuntu-restart nightlight   restart the night light with the same settings
@@ -70,6 +71,20 @@ case "${1:-}" in
     detach obuntu-shell-launcher
     ok "Top bar restarted"
     ;;
+  failed)
+    # Restart whatever has failed: your own services directly, system ones with one password
+    mapfile -t ufail < <(systemctl --user list-units --state=failed --no-legend --plain 2>/dev/null | awk '{print $1}')
+    mapfile -t sfail < <(systemctl list-units --state=failed --no-legend --plain 2>/dev/null | awk '{print $1}')
+    if (( ${#ufail[@]} == 0 && ${#sfail[@]} == 0 )); then ok "Nothing has failed" "Every service is running normally."; exit 0; fi
+    for u in "${ufail[@]}"; do systemctl --user reset-failed "$u" 2>/dev/null; systemctl --user restart "$u" 2>/dev/null; done
+    if (( ${#sfail[@]} )); then
+      # Timer-driven jobs (like updates) just need their failed mark cleared and one fresh run
+      as_root sh -c 'for u in "$@"; do systemctl reset-failed "$u"; systemctl restart "$u" || true; done' _ "${sfail[@]}" \
+        || fail "Services not restarted" "Cancelled, or the password wasn't given."
+    fi
+    still="$( { systemctl --user list-units --state=failed --no-legend --plain; systemctl list-units --state=failed --no-legend --plain; } 2>/dev/null | awk '{print $1}' | paste -sd, -)"
+    [[ -z "$still" ]] && ok "Services fixed" "$(( ${#ufail[@]} + ${#sfail[@]} )) restarted." || fail "Still failing" "$still: see Help › Advanced › Diagnostics."
+    ;;
   input)
     [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] || fail "Input not reloaded" "Hyprland isn't running in this session."
     hyprctl reload >/dev/null 2>&1 || fail "Input not reloaded" "hyprctl reload failed."
@@ -102,7 +117,7 @@ case "${1:-}" in
     [[ -n "${1:-}" ]] || exit 2
     ;;
   *)
-    echo "Usage: obuntu-restart audio|wifi|bluetooth|bar|input|nightlight" >&2
+    echo "Usage: obuntu-restart audio|wifi|bluetooth|bar|input|nightlight|failed" >&2
     exit 2
     ;;
 esac

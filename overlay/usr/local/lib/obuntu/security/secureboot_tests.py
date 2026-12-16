@@ -288,6 +288,57 @@ class SecureBootTests(unittest.TestCase):
         self.assertTrue(code.isdigit() and len(code) == 8)
         self.assertNotIn(code, " ".join(seen[0]))
 
+    # ---------------------------------------------------------------- firmware switch from Linux
+    def fw(self, admin=False, pending=False, current="Disabled"):
+        d = self.root / "sys/class/firmware-attributes/dell-wmi-sysman"
+        a = d / "attributes"
+        (a / "SecureBoot").mkdir(parents=True, exist_ok=True)
+        (a / "SecureBoot/possible_values").write_text("Disabled;Enabled;\n")
+        (a / "SecureBoot/current_value").write_text(current + "\n")
+        (a / "SecureBootMode").mkdir(exist_ok=True)
+        (a / "SecureBootMode/possible_values").write_text("DeployedMode;AuditMode;\n")
+        (a / "SecureBootMode/current_value").write_text("AuditMode\n")
+        (a / "pending_reboot").write_text("1\n" if pending else "0\n")
+        (d / "authentication/Admin").mkdir(parents=True, exist_ok=True)
+        (d / "authentication/Admin/is_enabled").write_text("1\n" if admin else "0\n")
+        return a
+
+    def test_firmware_switch_offers_enable_instead_of_menus(self):
+        self.fw()
+        st, e = self.st(nvidia="ubuntu", dkms=())
+        self.assertEqual((st["state"], st["action"]), ("off", "enable"))
+        self.assertTrue(st["firmware_switch"])
+        steps = sb.plan_enable(sb.gather(e))
+        self.assertEqual([s["sysfs"][1] for s in steps], ["DeployedMode", "Enabled"])
+
+    def test_enable_writes_the_firmware_attributes_then_asks_for_a_restart(self):
+        a = self.fw()
+        e = self.env(nvidia="ubuntu", dkms=())
+        ok, why = sb.apply(e, sb.plan_enable(sb.gather(e)), out=lambda _s: None)
+        self.assertTrue(ok, why)
+        self.assertEqual((a / "SecureBoot/current_value").read_text(), "Enabled")
+        self.assertEqual((a / "SecureBootMode/current_value").read_text(), "DeployedMode")
+        st = sb.status(sb.gather(e))
+        self.assertEqual((st["state"], st["action"]), ("restart", "restart"))
+        self.assertTrue(st["fw_pending"])
+        self.assertEqual(st["code"], "")              # no blue screen, nothing to type
+
+    def test_bios_admin_password_falls_back_to_the_firmware_menus(self):
+        self.fw(admin=True)
+        st, e = self.st(nvidia="ubuntu", dkms=())
+        self.assertEqual(st["action"], "firmware")
+        self.assertEqual(sb.plan_enable(sb.gather(e)), [])
+
+    def test_drivers_needing_a_key_still_set_up_first(self):
+        self.fw()
+        st, _ = self.st()                             # DKMS drivers: the key comes before the switch
+        self.assertEqual(st["action"], "setup")
+
+    def test_no_firmware_interface_keeps_the_old_path(self):
+        st, _ = self.st(nvidia="ubuntu", dkms=())
+        self.assertEqual(st["action"], "firmware")
+        self.assertFalse(st["firmware_switch"])
+
 
 if __name__ == "__main__":
     unittest.main()

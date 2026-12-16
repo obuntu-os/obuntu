@@ -2305,7 +2305,14 @@ Scope {
                             tint: qp.theme.yellow
                             label: modelData.fail_name || modelData.name     // the problem, not the goal
                             sublabel: modelData.detail || modelData.id
-                            onClicked: { qp.close(); qp.run("obuntu-security"); }
+                            // Each problem goes straight to its fix, not a general report
+                            onClicked: {
+                                const id = modelData.id || "";
+                                if (id === "CE-06") { sbSection.autoStart = true; qp.section = "secureboot"; }
+                                else if (id === "CE-03") qp.runTask("Installing updates", ["bash", "-lc", "OBUNTU_IN_PANEL=1 obuntu-update --now"], { doneHint: "Updates installed." });
+                                else if (id === "SY-01") qp.runTask("Fixing failed services", ["obuntu-restart", "failed"], { doneHint: "Failed services restarted." });
+                                else { qp.close(); qp.run("obuntu-security"); }
+                            }
                         }
                     }
                     RowLayout {
@@ -2329,6 +2336,7 @@ Scope {
 
                 // ===== Privacy & security > Secure Boot (SecureBootSection.qml) =====
                 SecureBootSection {
+                    id: sbSection
                     qp: qp
                     visible: qp.section === "secureboot"
                 }
