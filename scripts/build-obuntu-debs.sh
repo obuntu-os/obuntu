@@ -138,8 +138,11 @@ def classify(rel: str) -> str | None:
         "usr/local/lib/obuntu/sh/obuntu-confine",
         "usr/local/bin/obuntu-enterprise",
         "usr/local/bin/obuntu-policy",
+        "usr/local/bin/obuntu-tunnel",
         "etc/systemd/system/obuntu-policy.service",
         "etc/systemd/system/obuntu-policy.timer",
+        "etc/systemd/system/obuntu-cloud.service",
+        "etc/systemd/system/obuntu-cloud.timer",
         "etc/apt/apt.conf.d/51obuntu-instant-upgrades",
         "etc/apt/apt.conf.d/52obuntu-auto-upgrades",
         "etc/apt/apt.conf.d/85obuntu-trivy-watch",
@@ -398,7 +401,7 @@ if [ "$1" = "configure" ]; then
   fi
   mkdir -p /etc/obuntu/managed
   [ -e /etc/obuntu/managed/hypridle.conf ] || printf '# No managed screen-lock policy.\\n' > /etc/obuntu/managed/hypridle.conf
-""" + enable_units_sh("obuntu-instant-update.timer", "obuntu-diagnostics.timer", "obuntu-policy.timer") + """fi
+""" + enable_units_sh("obuntu-instant-update.timer", "obuntu-diagnostics.timer", "obuntu-policy.timer", "obuntu-cloud.timer") + """fi
 exit 0
 """,
     },

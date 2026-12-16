@@ -1,0 +1,30 @@
+# Obuntu Cloud: Cloudflare Workers + D1. PLACEHOLDERS ONLY: nothing here is a real account,
+# database, domain or secret, and nothing is deployed. See docs/OBUNTU-CLOUD.md ("Deploying").
+name = "obuntu-cloud"
+main = "src/index.ts"
+compatibility_date = "2025-06-01"
+workers_dev = false                       # no *.workers.dev URL; use your own route below
+
+# routes = [{ pattern = "cloud.example.com", custom_domain = true }]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "obuntu-cloud"
+database_id = "00000000-0000-0000-0000-000000000000"   # placeholder: `wrangler d1 create obuntu-cloud`
+migrations_dir = "migrations"
+
+[vars]
+# JSON list of accepted OIDC issuers for administrators. `audience` is the client id (or the
+# Cloudflare Access application AUD tag). `jwks_uri` is optional (defaults to <issuer>/.well-known/jwks.json).
+OIDC_ISSUERS = '[{"issuer":"https://example.cloudflareaccess.com","audience":"00000000placeholder","jwks_uri":"https://example.cloudflareaccess.com/cdn-cgi/access/certs","name":"Cloudflare Access"}]'
+ALLOW_SIGNUP = "0"                        # "1" lets any signed-in admin create a tenant (SaaS mode)
+PUBLIC_URL = "https://cloud.example.com"
+
+# Secrets (never in this file):  wrangler secret put MASTER_KEY
+#   MASTER_KEY = 32 random bytes, base64. Wraps each tenant's policy-signing key at rest.
+
+[triggers]
+crons = ["17 */6 * * *"]                  # re-sign policies that are about to expire
+
+# Optional, phase 2: rate-limit enrolment per IP with a Durable Object or a Cloudflare WAF rule.
+# [[durable_objects.bindings]] ...

@@ -1,0 +1,16 @@
+[Unit]
+Description=Obuntu Cloud: fetch the signed policy and send the check-in (Experimental)
+Documentation=file:///usr/share/doc/obuntu/OBUNTU-CLOUD.md
+ConditionPathExists=/etc/obuntu/enterprise/cloud.json
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/obuntu/enterprise/cloud-apply sync --quiet
+Nice=10
+IOSchedulingClass=idle
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+TimeoutStartSec=10min

@@ -9,6 +9,9 @@
         (the password is read from stdin, or asked for when stdin is a terminal)
   obuntu-enterprise leave [--dry-run]   leave the organisation (local accounts are kept)
   obuntu-enterprise compliance [--json] local compliance report (obuntu-diag + policy + directory)
+  obuntu-enterprise join --cloud URL --code CODE [--fingerprint FP] [--dry-run]
+                                        join Obuntu Cloud (a service run for your organisation) with a one-time code
+  obuntu-enterprise cloud status|sync   Obuntu Cloud: show state / fetch policy and check in now
 
 KIND is ad | ipa | ldap | policy. Options:
   ad:     --domain D --admin USER [--ou DN] [--computer-name NAME] [--login-groups G,G]
@@ -40,10 +43,15 @@ for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", path
         sys.path.insert(0, str(_lib))
 
 from enterprise import join as oe  # noqa: E402
+from enterprise import cloud as oc  # noqa: E402
 
 ICON = "󰒃"
 HELPER_CANDIDATES = ("/usr/local/lib/obuntu/enterprise/enterprise-apply",
                      str(pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu/enterprise/enterprise-apply"))
+
+
+def cloud_helper() -> str:
+    return str(pathlib.Path(helper()).with_name("cloud-apply"))
 
 
 def helper() -> str:
@@ -141,6 +149,47 @@ DETAIL_FORMS = {
 
 
 def wizard() -> int:
+    v = form({"title": "Join an organisation", "text": "How is your organisation managed?", "ok": "Next", "fields": [
+        {"id": "how", "type": "choice", "label": "Join", "value": "directory", "options": [
+            {"value": "directory", "label": "Join a directory (self-hosted)",
+             "hint": "Obuntu Directory, Active Directory / Samba AD, FreeIPA, LDAP, or a policy server of your own"},
+            {"value": "cloud", "label": "Join Obuntu Cloud",
+             "hint": "Managed by a cloud service run for your organisation; you need a one-time join code"}]}]})
+    if v is None:
+        return 0
+    if v.get("how") == "cloud":
+        return cloud_wizard()
+    return directory_wizard()
+
+
+def cloud_wizard() -> int:
+    values: dict = {}
+    while True:
+        fields = [_t("url", "Service address", values.get("url", ""), "https://cloud.example.com"),
+                  _t("code", "One-time join code", values.get("code", ""), "ABCD-EFGH-JKLM-NPQR",
+                     "Your administrator creates it in Obuntu Cloud; it works once and expires."),
+                  _t("fingerprint", "Organisation key fingerprint (optional)", values.get("fingerprint", ""), "",
+                     "If your administrator gave you one, it is checked before anything is trusted.")]
+        v = form({"title": "Join Obuntu Cloud", "ok": "Review", "text": "Your organisation's cloud service will send this "
+                  "computer a signed policy and receive a small hourly report: OS version, pending updates, "
+                  "firewall/encryption state and security checks. Never your files, browsing or user names.", "fields": fields})
+        if v is None:
+            return 0
+        values = v
+        try:
+            url, code = oc.check_url(v.get("url", "")), oc.check_code(v.get("code", ""))
+        except oc.CloudError as e:
+            info("Please check the form", str(e))
+            continue
+        r = form({"title": "Review the plan", "ok": "Join", "danger": True,
+                  "text": "This is everything that will happen. You'll be asked for this computer's admin password once.",
+                  "fields": [{"id": "p", "type": "info", "mono": True, "value": oc.plan_text(url)}]})
+        if r is None:
+            return 0
+        return launch_cloud_join(url, code, v.get("fingerprint", ""))
+
+
+def directory_wizard() -> int:
     v = form({"title": "Join an organisation", "text": "Connect this computer to your work or school. "
               "Nothing changes until you review the plan.", "ok": "Next", "fields": [
                   {"id": "kind", "type": "choice", "label": "Directory", "value": "ad", "options": [
@@ -194,6 +243,56 @@ def wizard() -> int:
         return launch_join(params, r.get("pw", ""))
 
 
+def launch_cloud_join(url: str, code: str, fingerprint: str = "") -> int:
+    """Same hand-off as launch_join: the code goes on stdin through a 0600 file, never on a command line."""
+    fd, path = tempfile.mkstemp(prefix="enterprise-", dir=runtime_dir())
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps({"url": url, "code": code, "fingerprint": fingerprint}) + "\n")
+    q = shlex.quote(path)
+    cmd = f"exec 3<{q}; rm -f {q}; pkexec {shlex.quote(cloud_helper())} join <&3"
+    if gui():
+        os.execvp("obuntu-task", ["obuntu-task", "--show", "Joining Obuntu Cloud", cmd])
+    return subprocess.call(["bash", "-c", cmd])
+
+
+def cloud_status_text(s: dict) -> str:
+    rows = [("Managed by", f"{s['org']} (Obuntu Cloud)"), ("Service", s["url"]), ("Org key", s["fingerprint"]),
+            ("Ring", s["ring"] + (f"  groups: {', '.join(s['groups'])}" if s["groups"] else "")),
+            ("Policy", f"serial {s['policy_serial']}, expires {s['policy_expires'] or '-'}"),
+            ("Last sync", ("ok " if s["last_sync"].get("ok") else "FAILED ") + s["last_sync"].get("at", "never") +
+             (f": {s['last_sync']['detail']}" if s["last_sync"].get("detail") else ""))]
+    if s["revoked"]:
+        rows.append(("Status", "REMOVED by an administrator: policy is no longer updated"))
+    if s["wipe_requested"]:
+        rows.append(("Wipe request", "your administrator asked for this computer to be wiped; nothing was erased"))
+    return "\n".join(f"{k:<12}{v}" for k, v in rows)
+
+
+def cloud_card() -> int:
+    s = oc.status(oc.Root())
+    v = form({"title": "Organisation", "text": f"Managed by {s['org']} through Obuntu Cloud.", "ok": "Go", "cancel": "Close",
+              "fields": [{"id": "s", "type": "info", "mono": True, "value": cloud_status_text(s)},
+                         {"id": "act", "type": "choice", "label": "Action", "value": "sync", "options": [
+                             {"value": "sync", "label": "Sync now", "hint": "Fetch signed policy and send the check-in"},
+                             {"value": "report", "label": "Compliance report", "hint": "obuntu-diag + policy (local)"},
+                             {"value": "leave", "label": "Leave Obuntu Cloud…", "hint": "Local accounts stay"}]}]})
+    if v is None:
+        return 0
+    me = shutil.which("obuntu-enterprise") or os.path.abspath(__file__)
+    act = v.get("act")
+    if act == "sync":
+        os.execvp("obuntu-task", ["obuntu-task", "--show", "Syncing with Obuntu Cloud", f"pkexec {shlex.quote(cloud_helper())} sync"])
+    if act == "report":
+        os.execvp("obuntu-task", ["obuntu-task", "--show", "Compliance report", f"{shlex.quote(me)} compliance"])
+    if act == "leave":
+        r = form({"title": "Leave Obuntu Cloud?", "danger": True, "ok": "Leave", "icon": "󰀦",
+                  "text": "The managed policy is removed and this computer's device key is deleted. "
+                          "Local accounts and files are kept.", "fields": []})
+        if r is not None:
+            os.execvp("obuntu-task", ["obuntu-task", "--show", "Leaving Obuntu Cloud", f"pkexec {shlex.quote(cloud_helper())} leave"])
+    return 0
+
+
 def run_preflight(params: dict) -> list[dict]:
     try:
         return oe.preflight(params)
@@ -234,6 +333,8 @@ def status_lines(s: dict) -> str:
 
 
 def card() -> int:
+    if oc.enrolled(oc.Root()):
+        return cloud_card()
     s = oe.status(with_trust=True)
     if not s["enrolled"]:
         return wizard()
@@ -313,7 +414,7 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="obuntu-enterprise", add_help=False)
     ap.add_argument("cmd")
     ap.add_argument("kind", nargs="?")
-    for opt in ("domain", "admin", "ou", "computer-name", "login-groups", "admin-groups", "membership", "server",
+    for opt in ("cloud", "fingerprint", "domain", "admin", "ou", "computer-name", "login-groups", "admin-groups", "membership", "server",
                 "realm", "hostname", "uri", "base-dn", "ca-file", "bind-dn", "url", "code", "org"):
         ap.add_argument(f"--{opt}")
     ap.add_argument("--host-group", action="append", default=[])
@@ -325,8 +426,29 @@ def main(argv: list[str]) -> int:
         print(__doc__.strip())
         return 0
     try:
+        if a.cmd == "cloud":
+            if a.kind == "status" or not a.kind:
+                s = oc.status(oc.Root())
+                print(json.dumps(s, indent=2) if a.json else (cloud_status_text(s) if s["enrolled"] else "Not joined to Obuntu Cloud."))
+                return 0
+            if a.kind == "sync":
+                return subprocess.call(["pkexec", cloud_helper(), "sync"] if os.geteuid() else [cloud_helper(), "sync"])
+            raise oe.EnterpriseError("obuntu-enterprise cloud status | sync")
+        if a.cmd == "join" and a.cloud:
+            url, code = oc.check_url(a.cloud), oc.check_code(a.code or "")
+            print(oc.plan_text(url))
+            if a.dry_run:
+                print("\n(dry run: nothing was changed)")
+                return 0
+            if not a.yes and sys.stdin.isatty() and input("\nJoin now? [y/N] ").lower() not in ("y", "yes"):
+                return 1
+            return launch_cloud_join(url, code, a.fingerprint or "")
         if a.cmd == "status":
             s = oe.status(with_trust=not a.json)
+            if oc.enrolled(oc.Root()):
+                cs = oc.status(oc.Root())
+                print(json.dumps(cs, indent=2) if a.json else cloud_status_text(cs))
+                return 0
             print(json.dumps(s, indent=2) if a.json else (status_lines(s) if s["enrolled"] else
                   "Not joined to an organisation.\n" + status_lines(s)))
             return 0
@@ -335,6 +457,13 @@ def main(argv: list[str]) -> int:
             print(json.dumps(rep, indent=2) if a.json else compliance_text(rep))
             return 0
         if a.cmd == "leave":
+            if oc.enrolled(oc.Root()):
+                if a.dry_run:
+                    print("would tell the service, remove the managed policy, and delete the device key")
+                    return 0
+                if not a.yes and sys.stdin.isatty() and input("Leave Obuntu Cloud? [y/N] ").lower() not in ("y", "yes"):
+                    return 1
+                return subprocess.call(["pkexec", cloud_helper(), "leave"] if os.geteuid() else [cloud_helper(), "leave"])
             if a.dry_run:
                 oe.leave(dry_run=True)
                 return 0
@@ -343,7 +472,7 @@ def main(argv: list[str]) -> int:
             return subprocess.call(["pkexec", helper(), "leave"] if os.geteuid() else [helper(), "leave"])
         if a.cmd in ("preflight", "join", "plan"):
             if not a.kind:
-                raise oe.EnterpriseError("which kind? ad | ipa | ldap | policy")
+                raise oe.EnterpriseError("which kind? ad | ipa | ldap | policy (or: obuntu, see obuntu-directory join)")
             params = oe.validate_params(a.kind, params_from_args(a))
             checks = run_preflight(params)
             if a.cmd == "preflight":
@@ -368,7 +497,7 @@ def main(argv: list[str]) -> int:
                 return 1
             return launch_join(params, secret)
         raise oe.EnterpriseError(f"unknown command {a.cmd!r} (see --help)")
-    except oe.EnterpriseError as e:
+    except (oe.EnterpriseError, oc.CloudError) as e:
         print(f"obuntu-enterprise: {e}", file=sys.stderr)
         return 2
 

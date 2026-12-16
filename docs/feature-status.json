@@ -1333,6 +1333,27 @@
       "status": "experimental"
     },
     {
+      "id": "cloud-service",
+      "name": "Obuntu Cloud service (Cloudflare Workers)",
+      "description": "A device-management and signed-policy service as a Cloudflare Worker with D1, as an alternative to a self-hosted directory: tenants, one-time join codes, device keys, signed policy with update rings, hourly check-in, Cyber Essentials Plus evidence export and OIDC sign-in for admins. Tested locally against an in-memory database; never deployed to Cloudflare. Not a Samba AD replacement.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "cloud-join",
+      "name": "Join Obuntu Cloud",
+      "description": "obuntu-enterprise join --cloud, or \"Join Obuntu Cloud\" in the join wizard: a root-only device key, signed requests, an hourly signed-policy fetch checked like a self-hosted policy, a check-in with no personal data, remote lock and leave. Tested against the local service; not tested on screen or against Cloudflare.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "directory-tunnel",
+      "name": "Reach a self-hosted directory through Cloudflare Tunnel",
+      "description": "obuntu-tunnel sets up the cloudflared connector on the directory server, only when chosen: token in a root-only file, sandboxed service, no inbound port opened. Unit-tested in a temporary root; not tested against Cloudflare.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
       "id": "enterprise-compliance-report",
       "name": "Local compliance report",
       "description": "Combines the Cyber Essentials Plus checks, active policy and directory status into one local report. Never claims Intune compliance.",

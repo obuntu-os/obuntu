@@ -9,7 +9,7 @@
                                       with no FILE, re-check the stored bundles and drift
   obuntu-policy apply [--dry-run]     enforce the stored bundles again (repairs drift)
   obuntu-policy sync [--dry-run]      fetch from the policy URL (HTTPS), verify, apply
-  obuntu-policy import FILE [--sig SIG] [--dry-run]
+  obuntu-policy import FILE [--sig SIG] [--source file|server] [--dry-run]
                                       apply a bundle from a file or USB stick
   obuntu-policy configure --org NAME --pubkey KEY|--pubkey-file F [--url HTTPS-URL]
                 [--host-group G ...] [--dry-run]     trust an organisation's policy key
@@ -241,6 +241,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--sig")
+    ap.add_argument("--source", choices=("file", "server"), default="file")
     ap.add_argument("--url")
     ap.add_argument("--org")
     ap.add_argument("--pubkey")
@@ -334,11 +335,12 @@ def dispatch(a, paths: op.Paths) -> int:
         raw = f.read_bytes()
         sig = pathlib.Path(a.sig or str(f) + ".minisig").read_text()
         with locked_run(paths, a.dry_run):
-            new, warnings, info = incoming(raw, sig, f.name, "file", paths)
+            new, warnings, info = incoming(raw, sig, f.name, a.source, paths)
             rep = run_plan(paths, a.dry_run, f"import {f.name}", new=new)
         rep["warnings"] = warnings
         rep["signed_by"] = info["key_id"]
-        print_report(rep, a.json)
+        if not a.quiet or not rep["ok"]:
+            print_report(rep, a.json)
         return 0 if rep["ok"] else 5
     if a.cmd in ("sync", "fetch"):
         need_root(a.dry_run)

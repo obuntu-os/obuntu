@@ -14,6 +14,11 @@ Obuntu has two parts. Use either one, or both:
 
 Neither part needs Ubuntu Pro, ADSys or Landscape.
 
+**Not running a directory?** A third way, **Obuntu Cloud**, manages computers (policy, inventory, Cyber Essentials Plus
+evidence, remote lock) from a service on Cloudflare Workers, with admins signing in through OIDC; it is not a
+directory. A self-hosted directory can also be reached from outside the office through a Cloudflare Tunnel or
+Tailscale. Both are described in [OBUNTU-CLOUD.md](OBUNTU-CLOUD.md).
+
 ---
 
 ## 1. Joining a directory
@@ -276,6 +281,7 @@ obuntu-policy locked KEY [--json] | self-test
 | logind `IdleAction=lock` under Hyprland, usbguard rules.d ordering, ufw on a live PC | **Not tested** |
 | Interop with the `minisign` binary | **Not tested** (format implemented from the spec) |
 | GUI forms (wizard, Organisation card) | **Not tested on screen** |
+| Obuntu Cloud: service code, client, signature compatibility with `policy.py`, tamper rejection (see OBUNTU-CLOUD.md) | Offline tests against a local copy of the service; **not deployed or tested on Cloudflare**, signatures not checked with the `minisign` binary |
 
 Minimum test before any of this is marked "tested": a Samba AD DC 4.23 VM and a Windows Server DC, a FreeIPA
 container, OpenLDAP with LDAPS. Each should be tested with greeter sign-in, offline sign-in, policy apply and
