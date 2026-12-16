@@ -29,7 +29,7 @@ Scope {
     function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : n; }
     function toggle(name, scr, x) {
         name = norm(name);
-        if (grabShut.running && grabShut.section === name && grabShut.screen === scr) return;   // that click already closed it
+        if (dismiss.justClosed(scr) && dismiss.lastSection === name) return;   // that click already closed it
         if (section === name && targetScreen === scr) { close(); return; }
         targetScreen = scr || Quickshell.screens[0];
         anchorX = (x === undefined || x === null) ? -1 : x;
@@ -64,6 +64,8 @@ Scope {
         if (section === "voice") { voiceProc.running = true; vmMore = ""; vmListProc.running = true; }
         if (section !== "share") qrPath = "";
         if (section === "voice") voiceStatusProc.running = true;
+        // Closing the panel while a task waits for a typed answer cancels that task
+        if (section !== "task" && taskState === "input") { taskState = ""; nextTaskTimer.restart(); }
         if (section !== "") qpFocus.restart();
         Theme.ringHidden = section !== "";     // sticks only for a mouse open (Theme.pointerOpen)
     }
@@ -588,10 +590,22 @@ Scope {
     property string taskAsk: ""
     signal taskFinished(string title, int code)
 
+    // Progress shows in the top-bar chip (TopBar.qml), never as a window that takes the
+    // keyboard: an install that asks for a password (pkexec) must find the prompt free.
+    // The panel only opens when the task needs an answer typed here (secretLabel,
+    // interactive sign-ins) or someone clicks the chip. Tasks started while one runs
+    // wait their turn (taskQueue) instead of being dropped.
+    property var taskQueue: []
+    property real taskPct: -1            // last "NN%" the task printed; -1 = unknown
+    property bool taskSeen: false        // a failure stays red in the bar until looked at
+    property real taskEndedAt: 0
     function runTask(title, argv, opts) {
         opts = opts || {};
+        if (taskProc.running || taskState === "input") {
+            taskQueue = taskQueue.concat([{ title: title, argv: argv, opts: opts }]);
+            return;
+        }
         targetScreen = opts.screen || targetScreen || Quickshell.screens[0];
-        if (taskProc.running) { section = "task"; return; }
         taskTitle = title;
         taskArgv = argv;
         taskLines = [];
@@ -605,10 +619,24 @@ Scope {
         taskStatus = "";
         taskCode = "";
         taskAsk = "";
-        section = "task";
+        taskPct = -1;
+        taskSeen = false;
+        if (taskSecretLabel !== "" || taskInteractive) section = "task";
         if (taskSecretLabel !== "") { taskState = "input"; return; }
         startTask("");
     }
+    // The chip was clicked: show the details under it
+    function showTask(scr, x) {
+        taskSeen = true;
+        toggle("task", scr, x);
+    }
+    function nextTask() {
+        if (!taskQueue.length || taskProc.running) return;
+        const t = taskQueue[0];
+        taskQueue = taskQueue.slice(1);
+        runTask(t.title, t.argv, t.opts);
+    }
+    Timer { id: nextTaskTimer; interval: 600; onTriggered: qp.nextTask() }
     function startTask(secret) {
         const env = {};
         if (taskSecretEnv !== "") env[taskSecretEnv] = secret;
@@ -629,7 +657,7 @@ Scope {
                     if (cm[1] === "status") qp.taskStatus = cm[2];
                     else if (cm[1] === "url") qp.taskUrl = cm[2];
                     else if (cm[1] === "code") qp.taskCode = cm[2];
-                    else if (cm[1] === "ask") { qp.taskAsk = cm[2] || "Answer"; qp.section = "task"; }
+                    else if (cm[1] === "ask") qp.taskAsk = cm[2] || "Answer";   // the chip asks for it
                     return;
                 }
                 const m = qp.taskInteractive ? null : l.match(/https:\/\/[^\s"'<>]+/);
@@ -641,6 +669,8 @@ Scope {
                         Quickshell.execDetached(["xdg-open", m[0]]);
                     }
                 }
+                const pm = l.match(/(\d{1,3}(?:[.,]\d+)?)\s?%/g);
+                if (pm) { const v = parseFloat(pm[pm.length - 1].replace(",", ".")); if (v >= 0 && v <= 100) qp.taskPct = v; }
                 const a = qp.taskLines.slice(-399);    // whole log, scrollable
                 a.push(l);
                 qp.taskLines = a;
@@ -649,8 +679,13 @@ Scope {
         onExited: code => {
             qp.taskState = code === 0 ? "done" : "failed";
             qp.taskAsk = "";
-            if (qp.section !== "task")
-                Quickshell.execDetached(["notify-send", "-a", "Obuntu", qp.taskTitle, code === 0 ? "Finished" : "Failed: open the panel for details"]);
+            qp.taskEndedAt = Date.now();
+            if (qp.section === "task") qp.taskSeen = true;
+            // Success is a 4-second toast in the bar; a failure stays red there (and
+            // says so once in a notification, for a hidden bar)
+            if (code !== 0 && qp.section !== "task")
+                Quickshell.execDetached(["notify-send", "-a", "Obuntu", qp.taskTitle, "Didn't finish: click the red item in the top bar for details"]);
+            nextTaskTimer.restart();
             const after = qp.taskAfter;
             qp.taskAfter = null;
             if (after) after(code);
@@ -1233,26 +1268,18 @@ Scope {
     FileView { id: hostFile; path: "/etc/hostname" }
 
     // ---------- windows ----------
-    // Transparent click-catcher: clicking anywhere else closes the panel
-    PanelWindow {
-        id: qpBackdrop
-        visible: qp.section !== ""
-        screen: qp.targetScreen
-        color: "transparent"
-        anchors { top: true; bottom: true; left: true; right: true }
-        WlrLayershell.layer: WlrLayer.Top
-        WlrLayershell.exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "obuntu-panel-backdrop"
-        MouseArea { anchors.fill: parent; onClicked: qp.close() }
-    }
-    // A click on any other window or monitor (apps, dock, another screen) closes it too.
-    // grabShut stops the bar icon whose press ended the grab from reopening the panel.
-    HyprlandFocusGrab {
-        windows: [qpBackdrop, win]
+    // Closes on a click outside (this monitor, other apps, the dock, other monitors),
+    // Esc, another panel opening, focus or workspace changes and password prompts.
+    // justClosed() stops the bar icon whose press closed it from reopening it.
+    PopupDismiss {
+        id: dismiss
+        name: "quickpanel"
         active: qp.section !== ""
-        onCleared: { grabShut.section = qp.section; grabShut.screen = qp.targetScreen; grabShut.restart(); qp.close(); }
+        screen: qp.targetScreen
+        windows: [win]
+        onDismissed: why => { dismiss.lastSection = qp.section; qp.close(); }
+        property string lastSection: ""
     }
-    Timer { id: grabShut; interval: 400; property string section: ""; property var screen: null }
 
     PanelWindow {
         id: win
@@ -1273,7 +1300,7 @@ Scope {
         WlrLayershell.namespace: "obuntu-panel"
         // Take the keyboard while open (the backdrop click closes it), so Tab, arrows
         // and Escape work however the panel was opened (bar click, keyboard, IPC).
-        WlrLayershell.keyboardFocus: qp.section !== "" ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
         Timer {
             id: qpFocus
@@ -1629,10 +1656,33 @@ Scope {
                         Layout.fillWidth: true
                         Title { text: qp.taskTitle; elide: Text.ElideRight }
                         Text {
-                            text: qp.taskState === "running" ? "Working…" : qp.taskState === "done" ? "Done" : qp.taskState === "failed" ? "Failed" : ""
+                            text: qp.taskState === "running" ? (qp.taskPct >= 0 ? Math.round(qp.taskPct) + "%" : "Working…") : qp.taskState === "done" ? "Done" : qp.taskState === "failed" ? "Failed" : ""
                             color: qp.taskState === "done" ? qp.theme.green : qp.taskState === "failed" ? qp.theme.red : qp.theme.muted
                             font.family: "Inter"; font.pixelSize: 11; font.bold: true
                         }
+                    }
+                    // Same thin bar as the top-bar chip: filled to the last NN% printed,
+                    // or a slow pulse when the task doesn't say how far it is
+                    Rectangle {
+                        visible: qp.taskState === "running"
+                        Layout.fillWidth: true
+                        implicitHeight: 3; radius: 2; color: qp.theme.border
+                        Rectangle {
+                            height: 3; radius: 2; color: qp.theme.accent
+                            width: qp.taskPct >= 0 ? parent.width * qp.taskPct / 100 : parent.width
+                            SequentialAnimation on opacity {
+                                running: qp.taskState === "running" && qp.taskPct < 0 && qp.section === "task"
+                                loops: Animation.Infinite
+                                NumberAnimation { to: 0.3; duration: 700 }
+                                NumberAnimation { to: 1; duration: 700 }
+                            }
+                        }
+                    }
+                    Label {
+                        visible: qp.taskQueue.length > 0
+                        text: "Next: " + qp.taskQueue.map(t => t.title).join(", ")
+                        Layout.topMargin: 0
+                        elide: Text.ElideRight
                     }
                     // Secret entry (API key / password), passed via environment only
                     ColumnLayout {

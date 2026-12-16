@@ -19,7 +19,7 @@ Scope {
     property bool dnd: false
 
     function toggle(scr, x) {
-        if (grabShut.running && (!scr || grabShut.screen === scr)) return;   // that click already closed it
+        if (dismiss.justClosed(scr)) return;   // that click already closed it
         if (open && (!scr || targetScreen === scr)) { open = false; return; }
         targetScreen = scr || Quickshell.screens[0];
         anchorX = (x === undefined || x === null) ? -1 : x;
@@ -57,25 +57,16 @@ Scope {
     Timer { interval: nc.open ? 3000 : 20000; running: true; repeat: true; triggeredOnStart: true
             onTriggered: { if (nc.open) nc.refresh(); else if (!dndProc.running) dndProc.running = true; } }
 
-    PanelWindow {
-        id: ncBackdrop
-        visible: nc.open
-        screen: nc.targetScreen
-        color: "transparent"
-        anchors { top: true; bottom: true; left: true; right: true }
-        WlrLayershell.layer: WlrLayer.Top
-        WlrLayershell.exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "obuntu-panel-backdrop"
-        MouseArea { anchors.fill: parent; onClicked: nc.open = false }
-    }
-    // A click on other apps, the dock or another monitor closes it too (Hyprland focus grab).
-    // grabShut stops the bell click whose press ended the grab from reopening it.
-    HyprlandFocusGrab {
-        windows: [ncBackdrop, win]
+    // Closes on a click outside (this monitor, other apps, the dock, other monitors),
+    // Esc, another panel opening, focus or workspace changes and password prompts.
+    PopupDismiss {
+        id: dismiss
+        name: "notifications"
         active: nc.open
-        onCleared: { grabShut.screen = nc.targetScreen; grabShut.restart(); nc.open = false; }
+        screen: nc.targetScreen
+        windows: [win]
+        onDismissed: nc.open = false
     }
-    Timer { id: grabShut; interval: 400; property var screen: null }
 
     PanelWindow {
         id: win
@@ -94,7 +85,7 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
         // Keyboard while open (outside clicks close it); starts on the first control
-        WlrLayershell.keyboardFocus: nc.open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         onVisibleChanged: if (visible) ncFocus.restart()
         Timer { id: ncFocus; interval: 50; onTriggered: { const f = Theme.firstFocusable(ncCard); if (f) f.forceActiveFocus(); else ncCard.forceActiveFocus(); } }
 

@@ -51,7 +51,7 @@ PanelWindow {
     }
     color: "transparent"
     WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     function restartProc(proc) {
         proc.running = false;
@@ -1088,7 +1088,17 @@ PanelWindow {
         MouseArea { anchors.fill: parent; onClicked: hub.open = false }
     }
     // A click on another app or monitor closes it too (Hyprland focus grab)
-    HyprlandFocusGrab { windows: [hub]; active: hub.open; onCleared: hub.open = false }
+    // Closes on Esc, a click on another monitor or app, another panel opening,
+    // focus / workspace changes and password prompts (PopupDismiss).
+    PopupDismiss {
+        id: dismiss
+        name: "AiHubOverlay"
+        active: hub.open
+        screen: hub.screen
+        backdrop: false            // full-screen: its own scrim takes outside clicks
+        windows: [hub]
+        onDismissed: hub.open = false
+    }
 
     Rectangle {
         id: card

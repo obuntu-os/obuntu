@@ -88,7 +88,7 @@ PanelWindow {
     color: "transparent"
     WlrLayershell.layer: WlrLayer.Top
     WlrLayershell.namespace: "obuntu-pilot-panel"
-    WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
     function focusedScreen() {
         const mon = Hyprland.focusedMonitor;
@@ -114,7 +114,19 @@ PanelWindow {
     // task ends, so the panel never pulls keyboard focus out of an app by itself.
     property bool grabArmed: false
     onRunningChanged: if (running) pp.grabArmed = false
-    HyprlandFocusGrab { windows: [pp]; active: pp.open && pp.grabArmed && !pp.running; onCleared: pp.hide() }
+    // Closes on Esc, a click on another monitor or app, another panel opening,
+    // focus / workspace changes and password prompts (PopupDismiss).
+    PopupDismiss {
+        id: dismiss
+        name: "PilotPanel"
+        active: pp.open
+        screen: pp.screen
+        backdrop: false            // a side panel: Pilot must still click the apps
+        windows: [pp]
+        grab: pp.grabArmed && !pp.running
+        closeOnFocusChange: !pp.running    // a running task moves focus itself
+        onDismissed: pp.hide()
+    }
     function toggle() { if (pp.open) pp.hide(); else pp.show(); }
 
     function refreshBackends() {

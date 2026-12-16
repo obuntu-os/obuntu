@@ -2,6 +2,7 @@ import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
 import QtQuick
+import qs.controls
 import qs.theme
 
 // Idle screensaver: a full-screen layer with slow drifting colour glows and a
@@ -12,6 +13,11 @@ Scope {
     id: ss
 
     property bool active: false
+    // A password prompt ends the screensaver so the prompt can be seen and typed into
+    Connections {
+        target: FocusGuard
+        function onAuthOpenChanged() { if (FocusGuard.authOpen) ss.active = false; }
+    }
 
     IpcHandler {
         target: "screensaver"

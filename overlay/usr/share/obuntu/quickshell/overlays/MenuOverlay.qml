@@ -4,6 +4,7 @@ import Quickshell.Io
 import Quickshell.Hyprland
 import QtQuick
 import QtQuick.Layouts
+import qs.controls
 import qs.theme
 
 // Obuntu launcher & command menu (Super+Space, Super+Alt+Space for apps).
@@ -26,6 +27,7 @@ PanelWindow {
     property var fileResults: []
     property var recent: ({})          // desktop entry id -> { n: launches, t: last launch ms }
     property var lastTriggerTs: null
+    property bool triggerPrimed: false
 
     readonly property string trimmedQuery: query.trim()
     readonly property bool aiPrefixActive: /^[?!@]/.test(trimmedQuery)
@@ -38,7 +40,7 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "obuntu-launcher"
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     function show(menuId) {
         // Re-read the menu every time it opens: the file watch can be lost when a
@@ -122,13 +124,18 @@ PanelWindow {
         path: "/tmp/obuntu-qs-menu.trigger"
         watchChanges: true
         onFileChanged: reload()
+        onLoadFailed: overlay.triggerPrimed = true
         onLoaded: {
             try {
                 const msg = JSON.parse(text());
                 if (!msg || !msg.menu) return;
                 // A write can fire twice; act once per request
                 if (msg.ts !== undefined && msg.ts === overlay.lastTriggerTs) return;
+                const first = !overlay.triggerPrimed;
+                overlay.triggerPrimed = true;
                 overlay.lastTriggerTs = msg.ts;
+                // The file outlives a shell restart: an old request must not pop the menu open
+                if (first) return;
                 if (overlay.open && overlay.currentMenuId === msg.menu) overlay.open = false;
                 else overlay.show(msg.menu);
             } catch (e) {}
@@ -421,8 +428,17 @@ PanelWindow {
 
     // ---------- UI ----------
     MouseArea { anchors.fill: parent; onClicked: overlay.open = false }
-    // A click on another app or monitor closes it too (Hyprland focus grab)
-    HyprlandFocusGrab { windows: [overlay]; active: overlay.open; onCleared: overlay.open = false }
+    // Closes on Esc, a click on another monitor or app, another panel opening,
+    // focus / workspace changes and password prompts (PopupDismiss).
+    PopupDismiss {
+        id: dismiss
+        name: "MenuOverlay"
+        active: overlay.open
+        screen: overlay.screen
+        backdrop: false            // full-screen: its own scrim takes outside clicks
+        windows: [overlay]
+        onDismissed: overlay.open = false
+    }
     Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.35) }
 
     Rectangle {

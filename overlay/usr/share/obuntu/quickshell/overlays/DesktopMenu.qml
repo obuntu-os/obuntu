@@ -121,6 +121,20 @@ PanelWindow {
     }
     component Line: Rectangle { Layout.fillWidth: true; Layout.topMargin: 3; Layout.bottomMargin: 3; implicitHeight: 1; color: Theme.c.border }
 
+    // Closes on a click elsewhere (an app window, the bar, another monitor), Esc,
+    // another panel opening and focus / workspace changes. Keyboard-opened menus
+    // already hold the xdg popup grab, so no Hyprland grab on top of it.
+    PopupDismiss {
+        id: dismiss
+        name: "desktop-menu"
+        active: menu.visible
+        screen: desk.screen
+        backdrop: false
+        grab: !desk.kbOpen
+        windows: [menu, desk]
+        onDismissed: menu.visible = false
+    }
+
     PopupWindow {
         id: menu
         visible: false
@@ -136,9 +150,6 @@ PanelWindow {
             if (!visible) desk.kbOpen = false;
         }
         Timer { id: kbFocusTimer; interval: 30; onTriggered: desk.focusItem("first", null) }
-        // Mouse-opened menu: a click on an app window or another monitor closes it too
-        // (keyboard-opened ones already have the popup grab above)
-        HyprlandFocusGrab { windows: [menu, desk]; active: menu.visible && !desk.kbOpen; onCleared: menu.visible = false }
 
         Rectangle {
             anchors.fill: parent

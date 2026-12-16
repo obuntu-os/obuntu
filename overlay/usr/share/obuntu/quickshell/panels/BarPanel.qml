@@ -19,7 +19,7 @@ Scope {
     property var cfg: ({})
 
     function toggle(scr) {
-        if (grabShut.running && (!scr || grabShut.screen === scr)) return;   // that click already closed it
+        if (dismiss.justClosed(scr)) return;   // that click already closed it
         if (open && (!scr || targetScreen === scr)) { open = false; return; }
         targetScreen = scr || Quickshell.screens[0];
         open = true;
@@ -131,26 +131,16 @@ Scope {
     }
     component Sep: Rectangle { Layout.fillWidth: true; Layout.topMargin: 4; Layout.bottomMargin: 4; implicitHeight: 1; color: Theme.c.border }
 
-    // Click anywhere else to close
-    PanelWindow {
-        id: bpBackdrop
-        visible: bp.open
-        screen: bp.targetScreen
-        color: "transparent"
-        anchors { top: true; bottom: true; left: true; right: true }
-        WlrLayershell.layer: WlrLayer.Top
-        WlrLayershell.exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "obuntu-panel-backdrop"
-        MouseArea { anchors.fill: parent; onClicked: bp.open = false }
-    }
-    // ...including other apps, the dock and other monitors (Hyprland focus grab).
-    // grabShut stops the bar click whose press ended the grab from reopening it.
-    HyprlandFocusGrab {
-        windows: [bpBackdrop, bpWin]
+    // Closes on a click outside (this monitor, other apps, the dock, other monitors),
+    // Esc, another panel opening, focus or workspace changes and password prompts.
+    PopupDismiss {
+        id: dismiss
+        name: "barsettings"
         active: bp.open
-        onCleared: { grabShut.screen = bp.targetScreen; grabShut.restart(); bp.open = false; }
+        screen: bp.targetScreen
+        windows: [bpWin]
+        onDismissed: bp.open = false
     }
-    Timer { id: grabShut; interval: 400; property var screen: null }
 
     PanelWindow {
         id: bpWin
@@ -165,7 +155,7 @@ Scope {
         WlrLayershell.namespace: "obuntu-panel"
         // Take the keyboard while open (a click outside closes it anyway), and
         // start on the first control so Tab / Space / arrows work immediately
-        WlrLayershell.keyboardFocus: bp.open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         onVisibleChanged: if (visible) bpFocus.restart()
         Timer { id: bpFocus; interval: 50; onTriggered: { const f = Theme.firstFocusable(bpCard); if (f) f.forceActiveFocus(); else bpCard.forceActiveFocus(); } }
 

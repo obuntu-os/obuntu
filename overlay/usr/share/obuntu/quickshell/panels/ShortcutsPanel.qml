@@ -53,7 +53,7 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "obuntu-shortcuts"
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     function focusedScreen() {
         const mon = Hyprland.focusedMonitor;
@@ -215,7 +215,7 @@ PanelWindow {
     readonly property var current: sp.results[sp.sel] || null
     readonly property var currentRow: sp.current ? (sp.current.row || null) : null
     function selectable(i) { const r = sp.results[i]; return !!r && r.kind !== "header" && r.kind !== "hint"; }
-    function firstSelectable() { for (let i = 0; i < sp.results.length; i++) if (selectable(i)) return i; return 0; }
+    function firstSelectable() { for (let i = 0; i < (sp.results || []).length; i++) if (selectable(i)) return i; return 0; }
     function move(d) {
         sp.kbSel = true;
         Theme.keyed();
@@ -227,7 +227,7 @@ PanelWindow {
         list.positionViewAtIndex(sp.sel, ListView.Contain);
     }
     onQueryChanged: sel = firstSelectable()
-    onHkChanged: if (sel >= results.length || !selectable(sel)) sel = firstSelectable()
+    onHkChanged: if (!results || sel >= results.length || !selectable(sel)) sel = firstSelectable()
 
     // ---------- actions ----------
     function activate(it) {
@@ -386,6 +386,20 @@ PanelWindow {
         });
     }
     readonly property bool clashLocked: !!sp.clash && sp.clash.conflicts.some(c => !c.editable)
+
+    // Closes on Esc, a click on another monitor or app, another panel opening,
+    // focus / workspace changes and password prompts (PopupDismiss).
+    PopupDismiss {
+        id: dismiss
+        name: "ShortcutsPanel"
+        active: sp.open
+        screen: sp.screen
+        backdrop: false            // full-screen: its own scrim takes outside clicks
+        windows: [sp]
+        grab: sp.mode !== "capture"
+        closeOnFocusChange: sp.mode !== "capture"
+        onDismissed: sp.hide()
+    }
 
     // ---------- UI ----------
     MouseArea { anchors.fill: parent; onClicked: if (sp.mode !== "capture") sp.hide() }

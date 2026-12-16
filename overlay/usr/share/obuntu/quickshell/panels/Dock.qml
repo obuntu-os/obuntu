@@ -759,6 +759,27 @@ PanelWindow {
         }
     }
 
+    // The menu closes on a click on an app window, the bar or another monitor (the dock
+    // itself is allowed, so right-clicking the same icon still toggles), Esc, another
+    // panel opening and focus / workspace changes. In keyboard mode keys stay with the
+    // dock, so no Hyprland grab then.
+    PopupDismiss {
+        id: menuDismiss
+        name: "dock-menu"
+        active: menu.visible
+        screen: dock.screen
+        backdrop: false
+        grab: !dock.kbActive
+        windows: [menu, dock]
+        onDismissed: menu.visible = false
+    }
+    // Keyboard mode lets go when a password prompt opens or focus moves to an app
+    Connections {
+        target: FocusGuard
+        function onAuthOpenChanged() { if (FocusGuard.authOpen && dock.kbActive) dock.kbRelease(); }
+        function onFocusEpochChanged() { if (dock.kbActive) dock.kbRelease(); }
+    }
+
     // Right-click menu: the app's windows, New window, Pin/Unpin, Close
     PopupWindow {
         id: menu
@@ -773,9 +794,6 @@ PanelWindow {
         property int kbIndex: -1            // keyboard-highlighted item (keys stay with the dock window)
         onVisibleChanged: { if (visible) menuTimer.restart(); else dock.menuSel(-1); }
         Timer { id: menuTimer; interval: 5000; onTriggered: if (!menuHover.containsMouse && !dock.kbActive) menu.visible = false }
-        // A click on an app window, the bar or another monitor closes it (the dock itself is allowed,
-        // so right-clicking the same icon still toggles). Off in keyboard mode: keys stay with the dock.
-        HyprlandFocusGrab { windows: [menu, dock]; active: menu.visible && !dock.kbActive; onCleared: menu.visible = false }
 
         Rectangle {
             anchors.fill: parent

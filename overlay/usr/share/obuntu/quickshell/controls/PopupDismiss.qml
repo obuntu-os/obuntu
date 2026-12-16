@@ -1,0 +1,86 @@
+import Quickshell
+import Quickshell.Wayland
+import Quickshell.Hyprland
+import QtQuick
+
+// The one way every Obuntu panel, menu and overlay closes. Put one inside the
+// Scope (or window) that owns the popup:
+//
+//   PopupDismiss {
+//       id: dismiss
+//       active: thing.open
+//       screen: thing.targetScreen
+//       windows: [thingWin]              // the popup's own window(s)
+//       onDismissed: why => thing.open = false
+//   }
+//   function toggle(scr) { if (dismiss.justClosed(scr)) return; ... }
+//
+// It closes the popup when:
+//   - the user clicks anywhere else: a transparent full-screen catcher on the popup's
+//     monitor (backdrop: true), plus a Hyprland focus grab for other apps, the dock,
+//     the bar and other monitors;
+//   - another app window takes focus or the workspace changes (FocusGuard.focusEpoch);
+//   - a password prompt opens (FocusGuard.authOpen), so the prompt gets the keyboard;
+//   - another panel opens (exclusive: true; only one panel at a time);
+//   - dismiss() is called (Escape handlers call it, or set open = false directly).
+// The catcher and the grab exist only while active, so a closed popup never leaves
+// an invisible layer behind that eats clicks or keys.
+Scope {
+    id: d
+
+    property bool active: false
+    property var screen: null
+    property var windows: []
+    property bool backdrop: true          // false for full-screen overlays and xdg popups
+    property bool grab: true              // false while the popup must not hold the pointer
+    property bool closeOnFocusChange: true
+    property bool closeOnAuth: true
+    property bool exclusive: true         // closes when another exclusive popup opens
+    property string name: ""
+    signal dismissed(string why)
+
+    readonly property bool held: d.active && !FocusGuard.authOpen
+
+    function dismiss(why) {
+        if (!d.active) return;
+        shut.screen = d.screen;
+        shut.restart();
+        d.dismissed(why || "close");
+    }
+    // True right after an outside click closed us: the same click landing on the
+    // button that opens this popup must not reopen it.
+    function justClosed(scr) { return shut.running && (!scr || !shut.screen || shut.screen === scr); }
+
+    Timer { id: shut; interval: 400; property var screen: null }
+
+    onActiveChanged: if (d.active && d.exclusive) FocusGuard.popupOpened(d)
+    Connections {
+        target: FocusGuard
+        function onPopupOpened(who) { if (who !== d && d.active && d.exclusive && who.exclusive) d.dismiss("other"); }
+        function onFocusEpochChanged() { if (d.active && d.closeOnFocusChange) d.dismiss("focus"); }
+        function onAuthOpenChanged() { if (FocusGuard.authOpen && d.active && d.closeOnAuth) d.dismiss("auth"); }
+    }
+
+    PanelWindow {
+        id: catcher
+        visible: d.held && d.backdrop
+        screen: d.screen
+        color: "transparent"
+        anchors { top: true; bottom: true; left: true; right: true }
+        WlrLayershell.layer: WlrLayer.Top
+        WlrLayershell.exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        WlrLayershell.namespace: "obuntu-panel-backdrop"
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            onPressed: d.dismiss("outside")
+        }
+    }
+
+    HyprlandFocusGrab {
+        windows: (d.backdrop ? [catcher] : []).concat(d.windows || [])
+        active: d.held && d.grab
+        onCleared: d.dismiss("outside")
+    }
+}

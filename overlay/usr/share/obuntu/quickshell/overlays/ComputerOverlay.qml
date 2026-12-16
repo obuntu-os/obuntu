@@ -95,7 +95,9 @@ PanelWindow {
     WlrLayershell.namespace: "obuntu-computer-hud"
     // Approval: exclusive (Esc stops). Paused: on demand only, so a click on the pill/card lets Enter
     // hand back, but the person's password prompt elsewhere keeps the keyboard.
-    WlrLayershell.keyboardFocus: (confirmObj && isPrimary) ? WlrKeyboardFocus.Exclusive
+    // A password prompt always gets the keyboard first (FocusGuard.authOpen)
+    WlrLayershell.keyboardFocus: FocusGuard.authOpen ? WlrKeyboardFocus.None
+                                : (confirmObj && isPrimary) ? WlrKeyboardFocus.Exclusive
                                 : ((status === "paused" && isPrimary) ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None)
 
     // Click-through everywhere except the pill and the approval card (primary screen only)

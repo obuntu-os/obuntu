@@ -50,7 +50,7 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "obuntu-voice-profiles"
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     function focusedScreen() {
         const mon = Hyprland.focusedMonitor;
@@ -322,6 +322,20 @@ PanelWindow {
             Text { text: pr.title; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: pr.hint; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
         }
+    }
+
+    // Closes on Esc, a click on another monitor or app, another panel opening,
+    // focus / workspace changes and password prompts (PopupDismiss).
+    PopupDismiss {
+        id: dismiss
+        name: "VoiceProfiles"
+        active: vpp.open
+        screen: vpp.screen
+        backdrop: false            // full-screen: its own scrim takes outside clicks
+        windows: [vpp]
+        grab: !vpp.recording
+        closeOnFocusChange: !vpp.recording
+        onDismissed: vpp.hide()
     }
 
     // ---------- UI ----------

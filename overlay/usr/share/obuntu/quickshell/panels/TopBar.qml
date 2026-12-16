@@ -258,6 +258,12 @@ PanelWindow {
         if (fi && fi !== barRow) barRow.forceActiveFocus();
         bar.kbActive = false;
     }
+    // Keyboard mode lets go when a password prompt opens or focus moves to an app
+    Connections {
+        target: FocusGuard
+        function onAuthOpenChanged() { if (FocusGuard.authOpen && bar.kbActive) bar.kbRelease(); }
+        function onFocusEpochChanged() { if (bar.kbActive) bar.kbRelease(); }
+    }
     Timer { id: kbRegrab; interval: 30; onTriggered: bar.kbActive = true }
     Timer { id: kbFocusTimer; interval: 60; onTriggered: if (bar.kbActive) logoMark.forceActiveFocus(Qt.TabFocusReason) }
     Timer { id: kbIdle; interval: 20000; onTriggered: bar.kbRelease() }
@@ -784,6 +790,86 @@ PanelWindow {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: bar.openPanel("audio", "obuntu-setup audio", parent)
                     onWheel: w => Quickshell.execDetached(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", w.angleDelta.y > 0 ? "5%+" : "5%-"])
+                }
+            }
+
+            // Progress chip: installs, downloads, VPN connects ("Installing Brave · 62%").
+            // Never takes the keyboard (only the bar's own keyboard mode reaches it), so a
+            // password prompt for that install always gets the keys. Click: details.
+            // Success: a 4-second toast. Failure: stays red until someone looks.
+            Item {
+                id: taskChip
+                readonly property var qp: bar.panel
+                readonly property string st: qp ? qp.taskState : ""
+                readonly property bool asking: !!qp && (st === "input" || qp.taskAsk !== "")
+                property bool toast: false
+                readonly property bool show: !!qp && (st === "running" || asking || toast || (st === "failed" && !qp.taskSeen))
+                visible: show
+                implicitWidth: show ? chipRow.implicitWidth : 0
+                implicitHeight: 16
+                Layout.maximumWidth: 260
+                clip: true
+                Connections {
+                    target: taskChip.qp
+                    function onTaskStateChanged() {
+                        if (taskChip.qp.taskState === "done") { taskChip.toast = true; toastTimer.restart(); }
+                        else if (taskChip.qp.taskState === "running") taskChip.toast = false;
+                    }
+                }
+                Timer { id: toastTimer; interval: 4000; onTriggered: taskChip.toast = false }
+                readonly property color tone: st === "failed" ? bar.theme.red : st === "done" ? bar.theme.green : asking ? bar.theme.yellow : bar.theme.fg
+                readonly property string pct: qp && st === "running" && qp.taskPct >= 0 ? " · " + Math.round(qp.taskPct) + "%" : ""
+                readonly property string label: !qp ? "" : asking ? qp.taskTitle + " · needs your answer"
+                    : st === "failed" ? qp.taskTitle + " · didn't finish"
+                    : st === "done" ? qp.taskTitle + " · done"
+                    : qp.taskTitle + pct + (qp.taskQueue.length ? "  +" + qp.taskQueue.length : "")
+                activeFocusOnTab: bar.kbActive && show
+                Keys.onPressed: ev => bar.itemKey(ev, it => taskChip.open(it), null)
+                Accessible.role: Accessible.Button
+                Accessible.name: label + ". Show details"
+                FocusRing {}
+                function open(from) {
+                    if (!qp) return;
+                    const x = from ? from.mapToItem(null, from.width / 2, 0).x : -1;
+                    qp.showTask(bar.screen, x);
+                }
+                RowLayout {
+                    id: chipRow
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 5
+                    Text {
+                        text: taskChip.st === "failed" ? "󰀦" : taskChip.st === "done" ? "󰄬" : taskChip.asking ? "󰌾" : "󰇚"
+                        color: taskChip.tone
+                        font.family: "JetBrains Mono"; font.pixelSize: 11
+                    }
+                    Text {
+                        text: taskChip.label
+                        color: taskChip.tone
+                        font.family: "JetBrains Mono"; font.pixelSize: 11
+                        elide: Text.ElideMiddle
+                        Layout.maximumWidth: 200
+                    }
+                    // Mini bar: how far along (a slow pulse when the task doesn't say)
+                    Rectangle {
+                        visible: taskChip.st === "running" && !taskChip.asking
+                        implicitWidth: 34; implicitHeight: 3; radius: 2
+                        color: bar.theme.border
+                        Rectangle {
+                            height: 3; radius: 2; color: bar.theme.accent
+                            width: taskChip.qp && taskChip.qp.taskPct >= 0 ? parent.width * taskChip.qp.taskPct / 100 : parent.width
+                            SequentialAnimation on opacity {
+                                running: taskChip.visible && taskChip.st === "running" && !!taskChip.qp && taskChip.qp.taskPct < 0
+                                loops: Animation.Infinite
+                                NumberAnimation { to: 0.25; duration: 800 }
+                                NumberAnimation { to: 1; duration: 800 }
+                            }
+                        }
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: taskChip.open(taskChip)
                 }
             }
 
