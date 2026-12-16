@@ -18,6 +18,13 @@ class ScreenBoxes(unittest.TestCase):
         self.assertEqual(C[sb.cls_of("menu item")], "list_item")
         self.assertEqual(C[sb.cls_of("something-unknown")], "other")
 
+    def test_groundcua_uncategorised(self):
+        C = sb.CLASSES
+        self.assertEqual(C[sb.groundcua_class("", [0, 0, 80, 20], "Open file")], "text")
+        self.assertEqual(C[sb.groundcua_class("", [0, 0, 24, 24], "")], "icon")
+        self.assertEqual(C[sb.groundcua_class("", [0, 0, 300, 200], "")], "other")
+        self.assertEqual(C[sb.groundcua_class("Button", [0, 0, 24, 24], "")], "button")
+
     def test_box_cleaning(self):
         self.assertEqual(sb.ok_box([-5, -5, 20, 20], 100, 100), [0, 0, 20, 20])   # clipped
         self.assertIsNone(sb.ok_box([10, 10, 12, 40], 100, 100))                 # too thin

@@ -59,6 +59,18 @@ def text_of(t: str) -> str:
     return re.sub(r"\s+", " ", t or "").strip()[:80]
 
 
+def groundcua_class(category: str, box: list[int], text: str) -> int:
+    """About half of GroundCUA's elements have no category: a labelled one is text, a small square one an icon."""
+    if category:
+        return cls_of(category)
+    bw, bh = box[2] - box[0], box[3] - box[1]
+    if text_of(text):
+        return CLASSES.index("text")
+    if bw <= 48 and bh <= 48 and 0.6 <= bw / max(1, bh) <= 1.6:
+        return CLASSES.index("icon")
+    return CLASSES.index("other")
+
+
 def groundcua(root: pathlib.Path):
     for jf in sorted((root / "data").glob("*/*.json")):
         try:
@@ -76,7 +88,7 @@ def groundcua(root: pathlib.Path):
         for a in ann:
             b = ok_box(a["bbox"], w, h) if a.get("bbox") and len(a["bbox"]) == 4 else None
             if b:
-                boxes.append(b + [cls_of(a.get("category") or ""), text_of(a.get("text", ""))])
+                boxes.append(b + [groundcua_class(a.get("category") or "", b, a.get("text", "")), text_of(a.get("text", ""))])
         if boxes:
             yield {"image": str(img), "width": w, "height": h, "source": "groundcua", "license": "MIT",
                    "app": jf.parent.name, "boxes": boxes}
