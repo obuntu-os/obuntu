@@ -100,6 +100,7 @@ class UIElement:
     _atspi_node: Any = dataclasses.field(default=None, repr=False, compare=False)
     _atspi_ref: tuple[str, str] | None = dataclasses.field(default=None, repr=False, compare=False)
     _cdp_meta: dict[str, Any] | None = dataclasses.field(default=None, repr=False, compare=False)
+    _agentd_ref: str | None = dataclasses.field(default=None, repr=False, compare=False)  # obuntu-agentd element ref
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {

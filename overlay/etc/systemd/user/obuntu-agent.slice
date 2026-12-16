@@ -1,0 +1,12 @@
+[Unit]
+Description=Obuntu agent work (agent layer daemon, local model inference): never starves the desktop
+Documentation=man:systemd.resource-control(5)
+
+# Weights are relative to the user's other slices (app.slice, session.slice: 100 by default).
+# Under contention the desktop gets ~4x the CPU and I/O of agent work; when the machine is idle
+# agent work may still use every core (weights are not caps).
+# Run a local model server in it with:
+#   systemd-run --user --slice=obuntu-agent.slice --unit=obuntu-llm -- llama-server ...
+[Slice]
+CPUWeight=25
+IOWeight=25

@@ -76,6 +76,17 @@ BLOCKED_MODS = {"super", "meta", "win", "logo"}
 A11Y_ENV_PREFIX = "env ACCESSIBILITY_ENABLED=1 GNOME_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1"
 
 
+def _agentd_wait_focused(addr: str, within: float) -> bool | None:
+    """Event-driven focus wait through obuntu-agentd (agent layer on). None: daemon off, poll instead."""
+    try:
+        from . import agentd_client
+        if not agentd_client.available():
+            return None
+        return bool(agentd_client.wait_for({"window": {"address": addr}, "state": "focused"}, within).get("ok"))
+    except Exception:
+        return None
+
+
 class WaylandActuator:
     def __init__(self, monitor: HumanOverrideMonitor | None = None, dry_run: bool = False):
         self.monitor = monitor
@@ -659,6 +670,13 @@ class WaylandActuator:
                 ok, _ = hypr_dispatch(f"focuswindow address:{addr}")
                 if not ok:
                     break
+                if _agentd_wait_focused(addr, 0.3) is not None:
+                    time.sleep(0.05)  # a thief usually strikes within a frame or two: re-check once
+                    aw = hypr_request("activewindow", as_json=True) or {}
+                    if isinstance(aw, dict) and aw.get("address") == addr:
+                        return True, f"focused {best['class']} (\"{best['title'][:40]}\")"
+                    thief = str(aw.get("class", "") if isinstance(aw, dict) else "")
+                    continue
                 for _ in range(6):
                     time.sleep(0.05)
                     aw = hypr_request("activewindow", as_json=True) or {}

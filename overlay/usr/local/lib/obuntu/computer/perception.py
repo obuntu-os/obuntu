@@ -90,13 +90,8 @@ def _quickshell_pids() -> set[int]:
     return pids
 
 
-def get_hyprland_context() -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], tuple[int, int]]:
-    monitors = hypr_request("monitors", as_json=True) or []
-    clients = hypr_request("clients", as_json=True) or []
-    active = hypr_request("activewindow", as_json=True) or {}
-    cpos = hypr_request("cursorpos", as_json=True) or {}
-    cursor = (int(cpos.get("x", 0)), int(cpos.get("y", 0))) if isinstance(cpos, dict) else (0, 0)
-
+def compact_monitors(monitors: Any) -> list[dict[str, Any]]:
+    """Hyprland `j/monitors` -> logical-pixel monitor rects (rotation and scale applied)."""
     compact_mons = []
     for m in monitors if isinstance(monitors, list) else []:
         scale = float(m.get("scale", 1.0) or 1.0)
@@ -113,28 +108,35 @@ def get_hyprland_context() -> tuple[list[dict[str, Any]], list[dict[str, Any]], 
             "scale": scale,
             "focused": bool(m.get("focused", False)),
         })
+    return compact_mons
 
-    compact_wins = []
-    for c in clients if isinstance(clients, list) else []:
-        at = c.get("at") or [0, 0]
-        sz = c.get("size") or [0, 0]
-        ws = c.get("workspace") or {}
-        compact_wins.append({
-            "address": c.get("address", ""),
-            "class": c.get("class", ""),
-            "title": c.get("title", ""),
-            "pid": int(c.get("pid", 0) or 0),
-            "workspace": ws.get("name", str(ws.get("id", ""))),
-            "x": int(at[0]),
-            "y": int(at[1]),
-            "w": int(sz[0]),
-            "h": int(sz[1]),
-            "focused": bool(c.get("address") and c.get("address") == (active.get("address") if isinstance(active, dict) else "")),
-        })
 
-    at = (active.get("at") or [0, 0]) if isinstance(active, dict) else [0, 0]
-    sz = (active.get("size") or [0, 0]) if isinstance(active, dict) else [0, 0]
-    active_info = {
+def compact_client(c: dict[str, Any], active_addr: str = "") -> dict[str, Any]:
+    """One Hyprland client (from `j/clients`) in the shape the rest of Pilot uses."""
+    at = c.get("at") or [0, 0]
+    sz = c.get("size") or [0, 0]
+    ws = c.get("workspace") or {}
+    return {
+        "address": c.get("address", ""),
+        "class": c.get("class", ""),
+        "title": c.get("title", ""),
+        "pid": int(c.get("pid", 0) or 0),
+        "workspace": ws.get("name", str(ws.get("id", ""))),
+        "x": int(at[0]),
+        "y": int(at[1]),
+        "w": int(sz[0]),
+        "h": int(sz[1]),
+        "focused": bool(c.get("address") and c.get("address") == active_addr),
+    }
+
+
+def compact_active(active: Any) -> dict[str, Any]:
+    """Hyprland `j/activewindow` -> the active-window dict ({} when nothing is focused)."""
+    if not isinstance(active, dict) or not active:
+        return {}
+    at = active.get("at") or [0, 0]
+    sz = active.get("size") or [0, 0]
+    return {
         "address": active.get("address", ""),
         "class": active.get("class", ""),
         "title": active.get("title", ""),
@@ -144,9 +146,43 @@ def get_hyprland_context() -> tuple[list[dict[str, Any]], list[dict[str, Any]], 
         "y": int(at[1]),
         "w": int(sz[0]),
         "h": int(sz[1]),
-    } if isinstance(active, dict) and active else {}
+    }
 
-    return compact_mons, compact_wins, active_info, cursor
+
+def _agentd_snapshot(
+    *, elements: bool, max_elements: int = 65, redact_pii: bool = True,
+) -> tuple[tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], tuple[int, int]], list[UIElement] | None] | None:
+    """The Hyprland context (and, with elements=True, the focused window's AT-SPI elements in global
+    coordinates) from obuntu-agentd's live model when the agent layer is on; None means use the
+    direct path (daemon off, unreachable or answering an error)."""
+    try:
+        from . import agentd_client
+        if not agentd_client.available():
+            return None
+        d = agentd_client.call("snapshot", elements=elements, max_elements=max_elements,
+                               redact=redact_pii, timeout=2.5 if elements else 0.5)
+        if not d.get("ok"):
+            return None
+        cur = d.get("cursor") or [0, 0]
+        ctx = (d.get("monitors") or [], d.get("windows") or [], d.get("active") or {}, (int(cur[0]), int(cur[1])))
+        els = [agentd_client.element_from_wire(e) for e in d.get("elements") or []] if elements else None
+        return ctx, els
+    except Exception:
+        return None
+
+
+def get_hyprland_context() -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], tuple[int, int]]:
+    via_daemon = _agentd_snapshot(elements=False)
+    if via_daemon is not None:
+        return via_daemon[0]
+    monitors = hypr_request("monitors", as_json=True) or []
+    clients = hypr_request("clients", as_json=True) or []
+    active = hypr_request("activewindow", as_json=True) or {}
+    cpos = hypr_request("cursorpos", as_json=True) or {}
+    cursor = (int(cpos.get("x", 0)), int(cpos.get("y", 0))) if isinstance(cpos, dict) else (0, 0)
+    active_addr = active.get("address", "") if isinstance(active, dict) else ""
+    compact_wins = [compact_client(c, active_addr) for c in (clients if isinstance(clients, list) else [])]
+    return compact_monitors(monitors), compact_wins, compact_active(active), cursor
 
 
 def focused_monitor_rect(monitors: list[dict[str, Any]]) -> Rect:
@@ -496,6 +532,24 @@ def _atspi_grab_focus(node: Any) -> bool:
         return False
 
 
+def _agentd_call_act(params: dict[str, Any]) -> dict[str, Any] | None:
+    """Runs an action through obuntu-agentd (agent layer on); None when it is off or unreachable."""
+    try:
+        from . import agentd_client
+        if not agentd_client.available():
+            return None
+        return agentd_client.call("act", timeout=3.0, **params)
+    except Exception:
+        return None
+
+
+def _agentd_act(params: dict[str, Any]) -> tuple[bool, str]:
+    d = _agentd_call_act(params)
+    if d is None:
+        return False, "agentd unavailable"
+    return bool(d.get("ok")), str(d.get("msg") or d.get("error") or "agentd act")
+
+
 def atspi_invoke_click(el: UIElement | None) -> tuple[bool, str]:
     """
     Directly invokes a widget's semantic AT-SPI2 Action (click/press/activate/toggle)
@@ -504,6 +558,10 @@ def atspi_invoke_click(el: UIElement | None) -> tuple[bool, str]:
     """
     if el is None or el.source != "atspi" or el.sensitive:
         return False, "no direct AT-SPI node"
+    if el._agentd_ref:
+        ok, msg = _agentd_act({"op": "invoke", "ref": el._agentd_ref})
+        if ok:
+            return True, f"{msg} on {el.name} [{el.id}]"
     if el._atspi_ref is not None:
         wp = waypilot_bin()
         if wp:
@@ -564,6 +622,10 @@ def atspi_set_text(el: UIElement | None, text: str, *, focus: bool = False) -> t
     if "\n" in (text or "") or "\r" in (text or ""):
         return "noop", "multiline text uses focus-checked wtype", False
     clean = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text or "")
+    if el._agentd_ref:
+        d = _agentd_call_act({"op": "set_text", "ref": el._agentd_ref, "text": clean, "focus": bool(focus)})
+        if d is not None and d.get("status") in ("ok", "mutated"):
+            return str(d["status"]), f"{d.get('msg', 'agentd set_text')} in {el.name} [{el.id}]", bool(d.get("focused"))
     if el._atspi_ref is not None:
         wp = waypilot_bin()
         if wp:
@@ -966,7 +1028,15 @@ def observe_desktop(
     max_elements: int = 65,
     hud: Any = None,
 ) -> ScreenState:
-    monitors, windows, active, cursor = get_hyprland_context()
+    # Agent layer on: one call to obuntu-agentd returns the Hyprland context and the cached,
+    # event-refreshed AT-SPI elements (no fresh tree walk). Off or unreachable: the direct path.
+    daemon_els: list[UIElement] | None = None
+    via_daemon = _agentd_snapshot(elements=tier in ("auto", "atspi", "full"), max_elements=max_elements,
+                                  redact_pii=redact_pii)
+    if via_daemon is not None:
+        (monitors, windows, active, cursor), daemon_els = via_daemon
+    else:
+        monitors, windows, active, cursor = get_hyprland_context()
     tiers: list[str] = ["hyprland"]
     elements: list[UIElement] = []
     browser_tabs: list[dict[str, Any]] = []
@@ -1035,7 +1105,8 @@ def observe_desktop(
                 pass
 
         if tier in ("auto", "atspi", "full"):
-            atspi_els = collect_atspi_elements(active, max_elements=max_elements, redact_pii=redact_pii)
+            atspi_els = daemon_els if daemon_els is not None else \
+                collect_atspi_elements(active, max_elements=max_elements, redact_pii=redact_pii)
             if atspi_els:
                 tiers.append("atspi")
                 for ael in atspi_els:
