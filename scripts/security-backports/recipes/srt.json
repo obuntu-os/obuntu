@@ -1,7 +1,7 @@
 {
   "source": "srt",
-  "status": "trial",
-  "approved_by": "",
+  "status": "approved",
+  "approved_by": "repository owner, 2026-12-16",
   "archive_version": "1.5.4-3",
   "anchor_esm_version": "1.5.4-3ubuntu0.1~esm1",
   "respin": 1,

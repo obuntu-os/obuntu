@@ -1,7 +1,7 @@
 {
   "source": "mpv",
-  "status": "trial",
-  "approved_by": "",
+  "status": "approved",
+  "approved_by": "repository owner, 2026-12-16",
   "archive_version": "0.41.0-2ubuntu4",
   "anchor_esm_version": "0.41.0-2ubuntu4+esm1",
   "respin": 1,
