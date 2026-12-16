@@ -94,7 +94,7 @@
     </div>
     <div class="sheet" id="sheet">
       <div class="row">
-        <h3>Genuine Ubuntu base <span class="fs-badge fs-experimental" data-feature="signed-apt-packages" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <h3>Genuine Ubuntu base <span class="fs-badge fs-tested" data-feature="signed-apt-packages" title="Tested 2026-12-16 on Obuntu test VM">Tested</span></h3>
         <p>Official Ubuntu 26.04 LTS packages supported to 2031. We never edit <code>/etc/os-release</code> or replace Ubuntu's kernel or base packages, so scanners match straight to Canonical Security Notices. Obuntu adds its own 7 GPG-signed APT packages (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>obuntu-workstation</code>, <code>quickshell</code> and <code>waypilot-core</code>), updated via standard <code>sudo apt upgrade</code>, plus APT pins that keep telemetry and GNOME out.</p>
         <div class="check"><code>grep ^ID= /etc/os-release</code><span class="btns"><button class="run" type="button" data-run="grep -E '^(ID|VERSION)=' /etc/os-release">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
@@ -104,7 +104,7 @@
         <div class="check"><code>obuntu-update</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>4-hour automatic updates <span class="fs-badge fs-experimental" data-feature="auto-security-updates" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <h3>4-hour automatic updates <span class="fs-badge fs-tested" data-feature="auto-security-updates" title="Tested 2026-12-16 on Obuntu test VM">Tested</span></h3>
         <p>Every 4 hours a timer installs Ubuntu security and regular updates, Obuntu updates, updates from third-party repos you've added, and Zen, AI CLI, Flatpak and snap updates, catching up after sleep. <code>obuntu-update</code> also checks for firmware updates (<code>fwupd</code>).</p>
         <div class="check"><code>systemctl status obuntu-instant-update.timer</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>

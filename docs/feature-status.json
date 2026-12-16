@@ -360,7 +360,10 @@
       "name": "Automatic security updates",
       "description": "A timer installs security, updates and Obuntu-repo upgrades with unattended-upgrade every 4 hours (with catch-up after sleep) and also updates Zen. obuntu-update checks for firmware updates (fwupd); install them from Update › Firmware.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the practice VM, security updates published after the install were installed by the update service on its own (with snapshots before and after on Btrfs)."
     },
     {
       "id": "privacy-baseline",
@@ -478,7 +481,10 @@
       "name": "Signed Obuntu APT packages",
       "description": "obuntu-* packages, quickshell and waypilot-core from Obuntu's GPG-signed repo (the repo metadata is signed), updated with sudo apt upgrade.",
       "area": "System",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the practice VM the Obuntu packages updated from the signed online repo and the signed local repo with no warnings."
     },
     {
       "id": "dev-tools",
@@ -837,14 +843,20 @@
       "name": "Choose apps while installing",
       "description": "The guided installer asks Bare or Standard, the default browser (Zen, Firefox, Chromium, Brave, Chrome or none) and optional add-ons (AI tools, Office, Developer tools, Media & creative). Only what you pick is installed.",
       "area": "Install",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "Bare + Firefox + Office chosen through the installer's answers installed exactly those, with Firefox as the default browser."
     },
     {
       "id": "lean-bare-install",
       "name": "Lean Bare install",
       "description": "A default install is just Hyprland, the Obuntu shell, Thunar, the Ghostty terminal, settings, network/audio/Bluetooth and security updates. Viewers, dev tools and other apps are only installed when chosen.",
       "area": "Install",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "A Bare install in the practice VM had Hyprland, the shell, Thunar, Ghostty and the security baseline, and none of the optional apps."
     },
     {
       "id": "apps-setup-form",
@@ -872,7 +884,10 @@
       "name": "Installs finish fully up to date",
       "description": "When online, the installer installs every available update (not just security fixes) and upgrades every package before first boot; offline installs upgrade everything on the first boot with internet.",
       "area": "Install",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "A fresh online install in the practice VM finished with no package left to upgrade."
     },
     {
       "id": "xwayland-scaling",
@@ -886,14 +901,20 @@
       "name": "WireGuard VPN (import or type in)",
       "description": "Add WireGuard VPNs from a .conf file or a form (with key-pair generation), then connect from the menu or the CLI. Uses NetworkManager, no extra apps; VPNs belong to the user, so no admin password is needed.",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the practice VM, against a test WireGuard server: added from the form and from a .conf file, connected, traffic passed, disconnected and removed as a normal user with no admin password."
     },
     {
       "id": "vpn-openvpn-import",
       "name": "OpenVPN import",
       "description": "Import a provider's .ovpn file through NetworkManager's OpenVPN plugin (installed on demand) and connect with a password prompt in a native form.",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the practice VM, against a test OpenVPN server: imported a provider-style .ovpn with inline certificates, connected, traffic passed, disconnected and removed as a normal user."
     },
     {
       "id": "vpn-work-openconnect",
@@ -905,7 +926,7 @@
     {
       "id": "vpn-l2tp-ikev2",
       "name": "L2TP/IPsec and IKEv2 VPNs",
-      "description": "L2TP with a pre-shared key and IKEv2 with user name and password, through NetworkManager's official plugins (installed on demand). PPTP is only offered if its plugin is already installed, with an insecurity warning.",
+      "description": "L2TP with a pre-shared key and IKEv2 with user name and password, through NetworkManager's official plugins (installed on demand). PPTP is only offered if its plugin is already installed, with an insecurity warning. IKEv2 (user name + password) connected and passed traffic against a test server in the practice VM; L2TP has not been tested yet.",
       "area": "Networking",
       "status": "experimental"
     },
