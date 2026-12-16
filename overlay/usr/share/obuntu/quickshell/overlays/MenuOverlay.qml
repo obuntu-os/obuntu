@@ -244,7 +244,10 @@ PanelWindow {
         const flat = t.replace(/[^a-z0-9]/g, ""), qf = q.replace(/[^a-z0-9]/g, "");
         if (t === q || (qf && flat === qf)) return 100;
         if (t.startsWith(q) || (qf.length > 1 && flat.startsWith(qf))) return 80;
-        if (t.split(/[\s\-_./()]+/).some(w => w.startsWith(q))) return 60;
+        const words = t.split(/[\s\-_./()]+/);
+        if (words.some(w => w.startsWith(q))) return 60;
+        // plurals and endings: "files" finds "File Manager", "browsers" "Web Browser"
+        if (q.length >= 4 && words.some(w => w.length >= 3 && q.startsWith(w) && q.length - w.length <= 2)) return 50;
         if (t.indexOf(q) >= 0 || (qf.length > 2 && flat.indexOf(qf) >= 0)) return 40;
         if (!fuzzy || qf.length < 2) return 0;
         // initials: "vsc" -> "Visual Studio Code"
@@ -254,7 +257,7 @@ PanelWindow {
     function matchApp(a, q) {
         return Math.max(score(a.name, q, true),
                         score(a.genericName, q) * 0.7,
-                        (a.keywords || []).reduce((m, k) => Math.max(m, score(k, q) >= 60 ? score(k, q) * 0.6 : 0), 0),
+                        (a.keywords || []).reduce((m, k) => Math.max(m, score(k, q) >= 50 ? score(k, q) * 0.6 : 0), 0),
                         score(a.comment, q) >= 60 ? 15 : 0);
     }
 

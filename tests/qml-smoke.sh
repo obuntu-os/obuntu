@@ -151,6 +151,8 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "launcher search leaves out apps that don't match (even recent ones)" no_rows "Zyxqa"
   ipc launcher search "zyxqa" >/dev/null; sleep 0.5
   expect "launcher search finds the app by name" grep -q 'app|Zyxqa Recent App' <<<"$(ipc launcher rows)"
+  ipc launcher search "zyxqas" >/dev/null; sleep 0.5
+  expect "launcher search tolerates plurals (zyxqas finds Zyxqa Recent App)" grep -q 'app|Zyxqa Recent App' <<<"$(ipc launcher rows)"
   ipc launcher close >/dev/null; sleep 0.3
   ipc panel run "Installing Test" "echo 10%; sleep 2; echo 60%; sleep 2" >/dev/null; sleep 0.6
   expect "a background task does not open a window" no_vis "obuntu-panel"
