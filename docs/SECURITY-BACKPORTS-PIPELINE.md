@@ -1,0 +1,102 @@
+# Security backports pipeline
+
+> **Status: Experimental.** The decision logic is unit-tested offline. The workflow itself has not
+> run end to end yet: the first runs will be the real test, which is why the default only lets one
+> kind of backport approve itself.
+
+Ubuntu ships some universe-package security fixes only in Ubuntu Pro. Obuntu rebuilds those
+packages and serves them from its own signed APT suite, without Ubuntu Pro
+(see `scripts/security-backports/README.md` for the recipe kinds and build gates). This page is
+about how that happens **automatically** when a new notice appears.
+
+## What happens, step by step
+
+Every day (and on demand: Actions -> Security backports -> Run workflow):
+
+1. **watch** finds Pro-only notices for packages an Obuntu install contains (`status.json`).
+2. **plan** (`pipeline.py plan`) picks the packages that need work: a new notice, a recipe older
+   than the newest notice, or a trial recipe nobody has built yet. One open pull request per
+   package, at most `max_new_per_run` per day, and packages with no route are left alone until a
+   newer notice arrives.
+3. **draft** (`draft-recipe.py --kind auto`) chooses the route and records the evidence per CVE:
+   Debian's fixed release (`debian-rebuild`) > the upstream point release of the same branch >
+   fix patches. No route: one issue ("No automatic backport route"), no pull request.
+4. **build** runs `build-backport.sh` in a clean `ubuntu:26.04` container. The gates are:
+
+   | gate | meaning |
+   |---|---|
+   | `patches` | every Ubuntu and recipe patch applies with fuzz 0 |
+   | `build` | the package builds |
+   | `tests` | the package's own test suite ran and passed |
+   | `closure` | the allow-list covers every sibling needed at the exact same version |
+   | `abi` | shared libraries keep their SONAME and lose no exported symbol compared with Ubuntu's binary |
+   | `smoke` | installs over Ubuntu's package, versions are right, every `.so` resolves |
+
+   A failed gate: one issue ("Automatic backport build failed"), nothing approved or published.
+5. **pull request** `backport/<package>`: the recipe (gate results recorded in its `evidence`),
+   and a description with the route, CVEs, evidence, gate table and what happens next.
+6. **decision** (`pipeline.py evaluate`, rules from `policy.json` on the **default branch**):
+   * every gate passed **and** the route is in `auto_approve_routes` **and** every CVE is shown
+     fixed **and** nothing needs a person's eye -> the recipe is approved with
+     `approved_by: "policy:auto-approve (<route>)"`, the pull request is merged and the package is
+     published (`publish-auto`, environment `security-backports-auto`);
+   * anything else -> the pull request waits. The owner reads the evidence and adds the label
+     **`approve-backport`** (people with write access only). The label approves the evidence, it can
+     never override a failed gate. The recipe is then approved as `owner via PR #N`, merged and
+     published (`publish`, environment `security-backports`, which can also require a reviewer).
+7. **publish** builds the approved recipes that are not in the live suite yet, uploads them to the
+   `security-backports` release, and the APT repository build signs them into
+   `resolute-security-backports` with the Obuntu archive key. Machines pick them up through the
+   updater (`obuntu-security backports auto` turns the suite on once it is published and signed).
+8. **retire**, daily: when Ubuntu's own archive (release, security or updates pocket) has a
+   version at least as new as ours, the recipe is set to `status: retired` (file and history kept),
+   dropped from the APT allow-list, its packages are pruned from the release, and the suite is
+   rebuilt. Our versions are always below any Ubuntu build of the same fix, so apt already prefers
+   Ubuntu's package before this happens; retiring just stops serving ours.
+
+Notifications are pull requests and issues only. Nothing is sent anywhere else.
+
+## Safe by default
+
+* Default policy (`scripts/security-backports/policy.json`): only `debian-rebuild` (Debian's fixed
+  release plus Ubuntu's packaging) can approve itself. Upstream point releases, patches and
+  anything partly unproven (CVEs without evidence, Ubuntu patches only partly in the new release,
+  feature releases, tests that did not run) wait for the owner.
+* The policy is read from the default branch, so a pull request cannot loosen the rules it is
+  judged by. A missing or unreadable `policy.json` means nothing auto-approves.
+* A pipeline pull request may only change `recipes/<package>.json` and the generated APT pin
+  (`pipeline.py files-ok`); the owner-approval workflow runs the default branch's scripts on the
+  pull request's files, never the pull request's own scripts.
+* Only binaries named in an approved recipe are installable (APT pin priority 1 for everything
+  else in the suite); versions stay below any later Ubuntu build; CI builds in a throwaway
+  container; the suite is signed with the Obuntu archive key.
+
+## How to turn things off
+
+| to stop | do |
+|---|---|
+| automatic approval, keep the pull requests | set `"auto_approve_routes": []` (or `"enabled": false`) in `scripts/security-backports/policy.json` on the default branch |
+| automatic publishing of policy-approved recipes | give the `security-backports-auto` environment a required reviewer |
+| the whole pipeline (plan, build, retire, owner approval) | set the repository variable `BACKPORTS_PIPELINE` to `off` |
+| automatic retirement only | `"auto_retire": false` in `policy.json` |
+| allow another route to approve itself | add it to `auto_approve_routes` (known routes: `debian-rebuild`, `debian-patch`, `upstream-point-release`, `upstream-patch`, `hand-patch`) |
+
+## One-time repository setup
+
+* Settings -> Actions -> General: "Allow GitHub Actions to create and approve pull requests".
+* No required status checks on `backport/*` pull requests (pull requests created with the workflow
+  token do not start other workflows); otherwise the merge waits and the daily run publishes it
+  after it is merged.
+* Environments: `security-backports` (required reviewer, for owner-approved recipes) and
+  `security-backports-auto` (no reviewer, for policy-approved ones).
+
+## Files
+
+| file | job |
+|---|---|
+| `.github/workflows/security-backports.yml` | watch, plan, build, retire, select, publish, publish-auto |
+| `.github/workflows/security-backports-approve.yml` | the `approve-backport` label |
+| `scripts/security-backports/pipeline.py` | every decision (plan, evaluate, body, owner-approve, retire, unpublished, files-ok), tested by `pipeline_tests.py` |
+| `scripts/security-backports/policy.json` | which routes may approve themselves |
+| `scripts/security-backports/routes.py`, `upstreams.json`, `draft-recipe.py` | route choice and evidence |
+| `scripts/security-backports/build-backport.sh`, `build-in-container.sh` | the build and the gates (`gates.tsv`) |

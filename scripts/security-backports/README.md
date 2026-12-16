@@ -50,3 +50,8 @@ The result is written to `BACKPORT-REPORT.txt` next to the packages.
     build-backport.sh recipes/SOURCE.json [out-dir]     # container build + gates
     make-pin.py                                         # after approving
     tools_tests.py                                      # offline tests of the tooling
+
+## Automatic pipeline
+
+New notices are drafted, built, gated and turned into pull requests by the daily workflow; see
+`docs/SECURITY-BACKPORTS-PIPELINE.md` (what happens, the approval policy `policy.json`, how to turn it off).
