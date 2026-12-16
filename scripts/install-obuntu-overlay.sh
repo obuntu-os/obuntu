@@ -7,6 +7,18 @@
 #   Vulkan/VA-API, NetworkManager Wi-Fi/VPN, PipeWire audio, Bluetooth) + Hyprland + Quickshell.
 set -euo pipefail
 
+# apt-get update that survives an Ubuntu mirror mid-sync ("File has unexpected size",
+# "Hash Sum mismatch"): retry a few times with a pause instead of failing the install.
+apt_update() {
+  local i
+  for i in 1 2 3 4 5; do
+    if apt-get -o Acquire::Retries=3 update "$@"; then return 0; fi
+    echo "[obuntu] Package index download failed (mirror syncing?), retry ${i}/5 in 30 s..." >&2
+    sleep 30
+  done
+  return 1
+}
+
 # Packages the provisioner installs, in three tiers:
 #  - core:   the "Bare" set: everything needed to boot into a working Obuntu desktop (drivers,
 #            network, audio, Hyprland, greeter, Quickshell, obuntu-*, Thunar, Ghostty, security
@@ -206,7 +218,7 @@ echo "[obuntu 2/7] Configuring GPG-signed Obuntu APT repo (obuntu-*, quickshell,
 # The Obuntu repo is HTTPS-only: without a CA bundle apt fails with "certificate verify failed"
 # (minimal/container installs ship without ca-certificates).
 if [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
-  apt-get update || true
+  apt_update || true
   apt-get install -y --no-install-recommends ca-certificates curl || true
 fi
 mkdir -p /etc/apt/keyrings /etc/obuntu /var/lib/obuntu /var/log/obuntu /run/obuntu
@@ -255,7 +267,7 @@ EOF
 
 command -v add-apt-repository >/dev/null 2>&1 && add-apt-repository -y -n universe || true
 # Offline, the internet sources fail to refresh; that's expected, the local pools still index fine.
-apt-get update || echo "[obuntu] Some APT sources could not be refreshed (offline?); continuing with local sources."
+apt_update || echo "[obuntu] Some APT sources could not be refreshed (offline?); continuing with local sources."
 
 echo "[obuntu 3/7] Installing official Ubuntu 26.04 LTS desktop drivers, Hyprland, desktop tools & CE+ security + Obuntu APT packages..."
 CPU_VENDOR=""
@@ -382,7 +394,7 @@ fi
 mkdir -p /var/lib/obuntu
 if [[ "${ONLINE}" -eq 1 ]]; then
   echo "[obuntu] Bringing everything up to date (latest versions of all installed packages)..."
-  if apt-get update && apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+  if apt_update && apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
        --no-install-recommends full-upgrade; then
     apt-get -y autoremove --purge || true
   else
@@ -405,7 +417,7 @@ set -uo pipefail
 export DEBIAN_FRONTEND=noninteractive
 PENDING_FILE=/var/lib/obuntu/pending-packages
 ok=1
-apt-get update || ok=0
+apt_update || ok=0
 if [[ -s "${PENDING_FILE}" ]]; then
   mapfile -t pkgs < "${PENDING_FILE}"
   apt-get install -y --no-install-recommends "${pkgs[@]}" && : > "${PENDING_FILE}" || ok=0

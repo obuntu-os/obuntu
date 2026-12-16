@@ -23,7 +23,7 @@ echo "[iso-test:${ARCH}] Verifying UEFI Secure Boot, GRUB, autoinstall, overlay 
 docker run --rm -e "ARCH=${ARCH}" -v "${DIST_DIR}:/dist:ro" "${OBUNTU_BASE_IMAGE:-public.ecr.aws/docker/library/ubuntu:26.04}" bash -lc '
   set -euo pipefail
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
+  for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update -qq && break; echo "apt index retry $i" >&2; sleep 30; done
   apt-get install -y -qq --no-install-recommends xorriso >/dev/null
 
   echo "--- El Torito / UEFI Boot Record ---"

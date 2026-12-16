@@ -43,7 +43,7 @@ docker run --rm \
   ${OBUNTU_BASE_IMAGE:-public.ecr.aws/docker/library/ubuntu:26.04} bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
+    for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update -qq && break; echo "apt index retry $i" >&2; sleep 30; done
     apt-get install -y -qq --no-install-recommends xorriso apt-utils gnupg ca-certificates >/dev/null
 
     # 1. What the installer already lays down: the server-minimal layer manifest from the ISO.
