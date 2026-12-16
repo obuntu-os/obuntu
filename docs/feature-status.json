@@ -38,6 +38,20 @@
       "verified": "Every panel opens and its controls work, including lock, suspend, log out, restart and shut down."
     },
     {
+      "id": "popup-dismiss",
+      "name": "Popups that close properly and never block a password prompt",
+      "description": "Every panel, menu and overlay closes on a click outside, Esc, another panel opening (one at a time), or an app or workspace change, and lets go of the keyboard at once. While a password prompt (polkit, keyring, pinentry) is open, the shell steps aside so the prompt is always on top and focused.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "progress-chip",
+      "name": "Top-bar progress chip",
+      "description": "Installs, downloads and VPN connects show as a small top-bar item ('Installing Brave · 62%' with a mini bar) instead of a window. It never takes the keyboard; click it for details. Success shows for 4 seconds, a failure stays red until you look.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
       "id": "dock-options",
       "name": "Dock size, auto-hide and pinning",
       "description": "Small/Medium/Large dock, hide it always or only while windows are open (bottom edge brings it back), and pin apps from the dock's right-click menu or with Pin to dock in Super+Space search.",
@@ -810,6 +824,13 @@
       "id": "vpn-l2tp-ikev2",
       "name": "L2TP/IPsec and IKEv2 VPNs",
       "description": "L2TP with a pre-shared key and IKEv2 with user name and password, through NetworkManager's official plugins (installed on demand). PPTP is only offered if its plugin is already installed, with an insecurity warning.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
+      "id": "network-panel",
+      "name": "Network panel with Wi-Fi, VPN, Tailscale and Wired tabs",
+      "description": "One panel from the top-bar network item. VPNs connect with a switch, no dialog; a password, one-time code or pre-shared key is asked right in the row, and a failure says why in plain words with the field to fix it and Retry. Add a VPN (WireGuard, L2TP/IPsec, IKEv2, company SSL VPNs) or import a .conf/.ovpn file inline. Aeroplane mode switch in the header.",
       "area": "Networking",
       "status": "experimental"
     },

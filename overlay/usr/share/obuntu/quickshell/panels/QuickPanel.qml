@@ -43,6 +43,18 @@ Scope {
         function open(name: string): void { qp.targetScreen = qp.targetScreen || Quickshell.screens[0]; qp.anchorX = -1; qp.section = qp.norm(name); }
         function toggle(name: string): void { qp.toggle(name, Quickshell.screens[0]); }
         function close(): void { qp.close(); }
+        // VPN tab with its inline form open: qs ipc call panel vpn add | import | list
+        function vpn(action: string): void {
+            network("vpn");
+            if (action === "add") { netSection.addType = "wireguard"; netSection.adding = true; }
+            else if (action === "import") netSection.openImport();
+        }
+        // Network panel on a tab: qs ipc call panel network vpn   (wifi | vpn | tailscale | wired)
+        function network(tab: string): void {
+            qp.targetScreen = qp.targetScreen || Quickshell.screens[0]; qp.anchorX = -1;
+            if (tab === "tailscale") { qp.section = "tailscale"; return; }
+            qp.netTab = tab || "wifi"; qp.section = "network";
+        }
         // Show a shell command's progress in the panel: qs ipc call panel run "<title>" "<command>"
         function run(title: string, command: string): void { qp.runTask(title, ["bash", "-c", command]); }
         // A sign-in (obuntu-ai-signin): status, link and device code as buttons, answers via stdin
@@ -510,6 +522,7 @@ Scope {
         wifiJoin.command = ["obuntu-network", "wifi-connect", ssid];
         wifiJoin.running = true;
     }
+    function refreshWifi() { radioProc.running = true; savedProc.running = true; wifiProc.running = true; }
     function wifiClicked(n) {
         if (n.active) nm(["device", "disconnect", wifiDev], "Disconnecting…");
         else if (savedNets[n.ssid] || !n.secure) joinWifi(n.ssid, "");
@@ -637,6 +650,45 @@ Scope {
         runTask(t.title, t.argv, t.opts);
     }
     Timer { id: nextTaskTimer; interval: 600; onTriggered: qp.nextTask() }
+
+    // ---------- top-bar progress chip (TopBar.qml draws it) ----------
+    // One model for everything long-running: the task runner above and VPN connects
+    // from the Network panel. state: running | asking | done | failed.
+    property string vpnActName: ""
+    property string vpnActState: ""      // running | done | failed
+    property bool vpnActSeen: false
+    function vpnActivity(name, state) {
+        vpnActName = name;
+        vpnActState = state;
+        if (state === "failed") vpnActSeen = section === "network";
+        if (state === "done") { chipToast.kind = "vpn"; chipToast.restart(); }
+    }
+    onTaskStateChanged: if (taskState === "done") { chipToast.kind = "task"; chipToast.restart(); }
+    Timer { id: chipToast; interval: 4000; property string kind: "" }
+    readonly property var chip: {
+        if (vpnActState === "running")
+            return { show: true, kind: "vpn", state: "running", title: "Connecting " + vpnActName, pct: -1, queue: 0 };
+        if (vpnActState === "failed" && !vpnActSeen)
+            return { show: true, kind: "vpn", state: "failed", title: vpnActName + " · didn't connect", pct: -1, queue: 0 };
+        const asking = taskState === "input" || (taskState === "running" && taskAsk !== "");
+        if (asking)
+            return { show: true, kind: "task", state: "asking", title: taskTitle + " · needs your answer", pct: -1, queue: taskQueue.length };
+        if (taskState === "running")
+            return { show: true, kind: "task", state: "running", title: taskTitle, pct: taskPct, queue: taskQueue.length };
+        if (chipToast.running && chipToast.kind === "vpn" && vpnActState === "done")
+            return { show: true, kind: "vpn", state: "done", title: vpnActName + " · connected", pct: -1, queue: 0 };
+        if (chipToast.running && chipToast.kind === "task" && taskState === "done")
+            return { show: true, kind: "task", state: "done", title: taskTitle + " · done", pct: -1, queue: 0 };
+        if (taskState === "failed" && !taskSeen)
+            return { show: true, kind: "task", state: "failed", title: taskTitle + " · didn't finish", pct: -1, queue: 0 };
+        return { show: false, kind: "", state: "", title: "", pct: -1, queue: 0 };
+    }
+    // The chip was clicked
+    function openChip(scr, x) {
+        if (chip.kind === "vpn") { vpnActSeen = true; netTab = "vpn"; if (section !== "network") toggle("network", scr, x); }
+        else showTask(scr, x);
+    }
+    property string netTab: "wifi"       // Network panel tab: wifi | vpn | tailscale | wired
     function startTask(secret) {
         const env = {};
         if (taskSecretEnv !== "") env[taskSecretEnv] = secret;
@@ -1294,7 +1346,8 @@ Scope {
             left: qp.anchorX < 0 ? win.sw - win.implicitWidth - 8
                 : Math.max(8, Math.min(win.sw - win.implicitWidth - 8, Math.round(qp.anchorX - win.implicitWidth / 2)))
         }
-        implicitWidth: qp.section === "session" ? 440 : qp.section === "calendar" ? 300 : (qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice") ? 380 : 340
+        implicitWidth: qp.section === "session" ? 440 : qp.section === "calendar" ? 300 : (qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice") ? 380
+            : (qp.section === "network" || qp.section === "tailscale") ? 400 : 340
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
@@ -1421,94 +1474,11 @@ Scope {
                     }
                 }
 
-                // ===== Wi-Fi =====
-                ColumnLayout {
+                // ===== Network: Wi-Fi | VPN | Tailscale | Wired (NetworkSection.qml) =====
+                NetworkSection {
+                    id: netSection
+                    qp: qp
                     visible: qp.section === "network"
-                    Layout.fillWidth: true
-                    spacing: 4
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Title { text: "Wi-Fi" }
-                        Toggle {
-                            label: "Wi-Fi"
-                            checked: qp.wifiOn
-                            onToggled: qp.nm(["radio", "wifi", qp.wifiOn ? "off" : "on"], qp.wifiOn ? "Turning Wi-Fi off…" : "Turning Wi-Fi on…")
-                        }
-                    }
-                    Label {
-                        visible: qp.netStatus !== ""
-                        text: qp.netStatus
-                        color: qp.netBusy ? qp.theme.muted : qp.theme.red
-                        wrapMode: Text.WordWrap
-                        elide: Text.ElideNone
-                    }
-                    Label { visible: !qp.wifiOn; text: "Wi-Fi is off." }
-                    Label { visible: qp.wifiOn && qp.wifiList.length === 0; text: "Scanning…" }
-                    Repeater {
-                        model: qp.wifiOn ? qp.wifiList : []
-                        delegate: ColumnLayout {
-                            required property var modelData
-                            Layout.fillWidth: true
-                            spacing: 2
-                            Btn {
-                                icon: modelData.signal >= 70 ? "󰤨" : modelData.signal >= 45 ? "󰤥" : modelData.signal >= 20 ? "󰤢" : "󰤟"
-                                label: modelData.ssid
-                                detail: (modelData.secure ? "󰌾 " : "") + (modelData.active ? "Connected" : (qp.savedNets[modelData.ssid] ? "Saved" : ""))
-                                active: modelData.active
-                                onClicked: qp.wifiClicked(modelData)
-                            }
-                            // Inline password entry for a new secured network
-                            RowLayout {
-                                visible: qp.wifiPassFor === modelData.ssid
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 38
-                                spacing: 6
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    implicitHeight: 28
-                                    radius: 6
-                                    color: qp.theme.surface
-                                    border.width: pw.activeFocus ? Theme.focusWidth : 1
-                                    border.color: pw.activeFocus ? Theme.focusRing : qp.theme.border
-                                    TextInput {
-                                        id: pw
-                                        activeFocusOnTab: true
-                                        Accessible.role: Accessible.EditableText
-                                        Accessible.passwordEdit: true
-                                        Accessible.name: "Password for " + modelData.ssid
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 8
-                                        anchors.rightMargin: 8
-                                        verticalAlignment: TextInput.AlignVCenter
-                                        echoMode: TextInput.Password
-                                        color: qp.theme.fg
-                                        font.family: "Inter"; font.pixelSize: 12
-                                        clip: true
-                                        onVisibleChanged: if (visible) { text = ""; forceActiveFocus(); }
-                                        Keys.onReturnPressed: go.clicked()
-                                        Keys.onEscapePressed: qp.wifiPassFor = ""
-                                        Text {
-                                            visible: pw.text === ""
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: "Password"
-                                            color: qp.theme.muted
-                                            font: pw.font
-                                        }
-                                    }
-                                }
-                                Btn {
-                                    id: go
-                                    Layout.fillWidth: false
-                                    implicitWidth: 76
-                                    label: "Connect"
-                                    tint: qp.theme.accent
-                                    onClicked: if (pw.text.length > 0) { qp.joinWifi(modelData.ssid, pw.text); pw.text = ""; }
-                                }
-                            }
-                        }
-                    }
-                    Sep {}
-                    Btn { icon: "󰒓"; label: "Network settings"; tint: qp.theme.muted; onClicked: { qp.close(); qp.run("obuntu-network"); } }
                 }
 
                 // ===== Bluetooth =====
@@ -1846,6 +1816,12 @@ Scope {
                     visible: qp.section === "tailscale"
                     Layout.fillWidth: true
                     spacing: 4
+                    // Tailscale is a tab of the Network panel
+                    NetTabs {
+                        qp: qp
+                        airplane: netSection.airplane
+                        onAirplaneToggled: netSection.setAirplane()
+                    }
                     RowLayout {
                         Layout.fillWidth: true
                         Title { text: "Tailscale" }

@@ -159,6 +159,7 @@ PanelWindow {
     }
     property string awakeLabel: ""
     property string tsState: ""          // "" = not installed, else Running / Stopped / NeedsLogin ...
+    property bool vpnUp: false            // a VPN or WireGuard connection is up (green dot + "VPN")
     // Live CPU / memory / every GPU (NVIDIA, AMD, Intel) every 3 s; obuntu-monitor (1 min) is only the fallback
     property var live: ({})
     Process {
@@ -205,7 +206,8 @@ PanelWindow {
             ail=$(test -f /tmp/obuntu-ai-active.json && echo 1 || echo 0);
             awk_lbl=$(cat /tmp/obuntu-awake.active 2>/dev/null | head -n1);
             ts=; command -v tailscale >/dev/null 2>&1 && { ts=$(timeout 2 tailscale status --json --peers=false 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null); ts=${ts:-Stopped}; };
-            printf '%s|%s|%s|%s|%s|%s|%s' \"${vol:-}\" \"${net:-}\" \"${bat:-}\" \"$dic\" \"$ail\" \"${awk_lbl:-}\" \"${ts:-}\"
+            vpn=$(nmcli -t -f TYPE,STATE connection show --active 2>/dev/null | grep -cE '^(vpn|wireguard):activated');
+            printf '%s|%s|%s|%s|%s|%s|%s|%s' \"${vol:-}\" \"${net:-}\" \"${bat:-}\" \"$dic\" \"$ail\" \"${awk_lbl:-}\" \"${ts:-}\" \"${vpn:-0}\"
         "]
         stdout: SplitParser {
             onRead: data => {
@@ -218,6 +220,7 @@ PanelWindow {
                     bar.aiLive = parts[4] === "1";
                     bar.awakeLabel = parts[5] || "";
                     bar.tsState = parts[6] || "";
+                    bar.vpnUp = (parseInt(parts[7]) || 0) > 0;
                 }
             }
         }
@@ -799,46 +802,35 @@ PanelWindow {
             // Success: a 4-second toast. Failure: stays red until someone looks.
             Item {
                 id: taskChip
-                readonly property var qp: bar.panel
-                readonly property string st: qp ? qp.taskState : ""
-                readonly property bool asking: !!qp && (st === "input" || qp.taskAsk !== "")
-                property bool toast: false
-                readonly property bool show: !!qp && (st === "running" || asking || toast || (st === "failed" && !qp.taskSeen))
+                readonly property var c: bar.panel ? bar.panel.chip : ({ show: false })
+                readonly property bool show: !!c.show
                 visible: show
                 implicitWidth: show ? chipRow.implicitWidth : 0
                 implicitHeight: 16
                 Layout.maximumWidth: 260
                 clip: true
-                Connections {
-                    target: taskChip.qp
-                    function onTaskStateChanged() {
-                        if (taskChip.qp.taskState === "done") { taskChip.toast = true; toastTimer.restart(); }
-                        else if (taskChip.qp.taskState === "running") taskChip.toast = false;
-                    }
-                }
-                Timer { id: toastTimer; interval: 4000; onTriggered: taskChip.toast = false }
-                readonly property color tone: st === "failed" ? bar.theme.red : st === "done" ? bar.theme.green : asking ? bar.theme.yellow : bar.theme.fg
-                readonly property string pct: qp && st === "running" && qp.taskPct >= 0 ? " · " + Math.round(qp.taskPct) + "%" : ""
-                readonly property string label: !qp ? "" : asking ? qp.taskTitle + " · needs your answer"
-                    : st === "failed" ? qp.taskTitle + " · didn't finish"
-                    : st === "done" ? qp.taskTitle + " · done"
-                    : qp.taskTitle + pct + (qp.taskQueue.length ? "  +" + qp.taskQueue.length : "")
+                readonly property color tone: c.state === "failed" ? bar.theme.red : c.state === "done" ? bar.theme.green
+                    : c.state === "asking" ? bar.theme.yellow : bar.theme.fg
+                readonly property string label: !show ? "" : c.title
+                    + (c.state === "running" && c.pct >= 0 ? " · " + Math.round(c.pct) + "%" : "")
+                    + (c.queue ? "  +" + c.queue : "")
                 activeFocusOnTab: bar.kbActive && show
                 Keys.onPressed: ev => bar.itemKey(ev, it => taskChip.open(it), null)
                 Accessible.role: Accessible.Button
                 Accessible.name: label + ". Show details"
                 FocusRing {}
                 function open(from) {
-                    if (!qp) return;
+                    if (!bar.panel) return;
                     const x = from ? from.mapToItem(null, from.width / 2, 0).x : -1;
-                    qp.showTask(bar.screen, x);
+                    bar.panel.openChip(bar.screen, x);
                 }
                 RowLayout {
                     id: chipRow
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 5
                     Text {
-                        text: taskChip.st === "failed" ? "󰀦" : taskChip.st === "done" ? "󰄬" : taskChip.asking ? "󰌾" : "󰇚"
+                        text: taskChip.c.state === "failed" ? "󰀦" : taskChip.c.state === "done" ? "󰄬"
+                            : taskChip.c.state === "asking" ? "󰌾" : taskChip.c.kind === "vpn" ? "󰖂" : "󰇚"
                         color: taskChip.tone
                         font.family: "JetBrains Mono"; font.pixelSize: 11
                     }
@@ -851,14 +843,14 @@ PanelWindow {
                     }
                     // Mini bar: how far along (a slow pulse when the task doesn't say)
                     Rectangle {
-                        visible: taskChip.st === "running" && !taskChip.asking
+                        visible: taskChip.c.state === "running"
                         implicitWidth: 34; implicitHeight: 3; radius: 2
                         color: bar.theme.border
                         Rectangle {
                             height: 3; radius: 2; color: bar.theme.accent
-                            width: taskChip.qp && taskChip.qp.taskPct >= 0 ? parent.width * taskChip.qp.taskPct / 100 : parent.width
+                            width: taskChip.c.pct >= 0 ? parent.width * taskChip.c.pct / 100 : parent.width
                             SequentialAnimation on opacity {
-                                running: taskChip.visible && taskChip.st === "running" && !!taskChip.qp && taskChip.qp.taskPct < 0
+                                running: taskChip.visible && taskChip.c.state === "running" && taskChip.c.pct < 0
                                 loops: Animation.Infinite
                                 NumberAnimation { to: 0.25; duration: 800 }
                                 NumberAnimation { to: 1; duration: 800 }
@@ -873,21 +865,47 @@ PanelWindow {
                 }
             }
 
-            // Network
-            Text {
-                text: bar.netText ? ("󰖩 " + bar.netText) : "󰖪"
-                color: bar.netText ? bar.theme.fg : bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+            // Network chip: "Wi-Fi" (or Wired / Offline), plus a green dot and "VPN" while a
+            // VPN is up. Opens the Network panel (Wi-Fi | VPN | Tailscale | Wired).
+            Item {
+                id: netChip
+                readonly property bool wired: bar.netText === "Wired"
+                implicitWidth: netRow.implicitWidth
+                implicitHeight: 16
                 activeFocusOnTab: bar.kbActive
-                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("network", "obuntu-setup network", it), null)
+                Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("network", "obuntu-network", it), null)
                 Accessible.role: Accessible.Button
-                Accessible.name: "Network, " + (bar.netText || "disconnected")
+                Accessible.name: "Network, " + (bar.netText ? (netChip.wired ? "wired" : "Wi-Fi " + bar.netText) : "disconnected")
+                    + (bar.vpnUp ? ", VPN connected" : "")
                 FocusRing {}
+                RowLayout {
+                    id: netRow
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
+                    Text {
+                        text: !bar.netText ? "󰖪 Offline" : netChip.wired ? "󰈀 Wired" : "󰖩 Wi-Fi"
+                        color: bar.netText ? bar.theme.fg : bar.theme.muted
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 11
+                    }
+                    Rectangle {
+                        visible: bar.vpnUp
+                        implicitWidth: 6; implicitHeight: 6; radius: 3
+                        color: bar.theme.green
+                        Layout.leftMargin: 2
+                    }
+                    Text {
+                        visible: bar.vpnUp
+                        text: "VPN"
+                        color: bar.theme.fg
+                        font.family: "JetBrains Mono"
+                        font.pixelSize: 11
+                    }
+                }
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.openPanel("network", "obuntu-setup network", parent)
+                    onClicked: bar.openPanel("network", "obuntu-network", parent)
                 }
             }
 

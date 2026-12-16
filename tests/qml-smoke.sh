@@ -130,5 +130,5 @@ fi
 if (( ${#fails[@]} )); then
   echo "Behaviour checks failed:"; printf '  - %s\n' "${fails[@]}"; exit 1
 fi
-[[ -n "${QML_SMOKE_VERBOSE:-}" ]] && echo "visible: $(vis)"
+[[ -n "${QML_SMOKE_VERBOSE:-}" ]] && echo "visible: $(ipc harness describe)"
 echo "qml smoke ok ($(ipc harness count) windows visible at the end)"

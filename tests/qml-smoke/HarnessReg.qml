@@ -9,7 +9,7 @@ Singleton {
     function add(w) { r.wins = r.wins.concat([w]); }
     function visibleCount() { return r.wins.filter(w => w && w.visible).length; }
     function describe() {
-        return r.wins.filter(w => w && w.visible).map(w => (w.stubName || "win") + " " + w.width + "x" + w.height).join("; ");
+        return r.wins.filter(w => w && w.visible).map(w => (w.stubName || "win") + " " + w.width + "x" + w.height + (w.implicitHeight !== w.height ? "(implicit " + w.implicitHeight + ")" : "")).join("; ");
     }
     function keyboard() {
         return r.wins.filter(w => w && w.visible && w.stubKeyboard).map(w => w.stubName || "win").join("; ");
