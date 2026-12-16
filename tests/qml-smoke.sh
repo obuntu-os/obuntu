@@ -32,6 +32,10 @@ mkdir -p "$T/home" "$T/rt"; chmod 700 "$T/rt"
 mkdir -p "$T/home/.local/share/applications" "$T/home/.local/state/obuntu"
 printf '[Desktop Entry]\nType=Application\nName=Zyxqa Recent App\nExec=true\n' > "$T/home/.local/share/applications/zyxqa-recent.desktop"
 printf '{"zyxqa-recent":{"n":9,"t":%s000}}' "$(date +%s)" > "$T/home/.local/state/obuntu/launcher-recent.json"
+# QML_SMOKE_THEME=<file>: a shell.json ({"colors":{...},"appearance":"light"}) in place before the shell starts
+if [[ -n "${QML_SMOKE_THEME:-}" ]]; then
+  mkdir -p "$T/home/.config/obuntu/current" && cp "$QML_SMOKE_THEME" "$T/home/.config/obuntu/current/shell.json"
+fi
 cp -r "$SRC" "$T/cfg"
 # the launcher reads the menu from the repo, not the installed copy
 mkdir -p "$T/share/menu" && cp "$ROOT/overlay/usr/share/obuntu/menu/obuntu-menu.json" "$T/share/menu/"
