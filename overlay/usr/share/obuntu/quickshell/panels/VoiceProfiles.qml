@@ -408,7 +408,7 @@ PanelWindow {
                         visible: vpp.loaded && !vpp.vd.backend.available
                         Layout.fillWidth: true
                         spacing: 8
-                        Rectangle { width: 7; height: 7; radius: 4; color: Theme.c.yellow }
+                        Rectangle { width: 7; height: 7; radius: width / 2; color: Theme.c.yellow }
                         Note {
                             text: "Speaker recognition isn't installed yet, so Obuntu can't tell voices apart. You can still add voices and record them now."
                         }
@@ -438,7 +438,7 @@ PanelWindow {
                                 anchors.fill: parent
                                 anchors.leftMargin: 10; anchors.rightMargin: 6
                                 spacing: 10
-                                Rectangle { width: 7; height: 7; radius: 4; color: prow.modelData.recognised ? Theme.c.green : Theme.c.border }
+                                Rectangle { width: 7; height: 7; radius: width / 2; color: prow.modelData.recognised ? Theme.c.green : Theme.c.border }
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 1
@@ -600,7 +600,7 @@ PanelWindow {
                                 radius: 1.5
                                 anchors.verticalCenter: parent.verticalCenter
                                 color: v > 0.92 ? Theme.c.yellow : Theme.alpha(Theme.c.fg, 0.3 + Math.min(1, v) * 0.6)
-                                Behavior on height { NumberAnimation { duration: 90 } }
+                                Behavior on height { NumberAnimation { duration: Theme.fast } }
                             }
                         }
                     }
@@ -610,7 +610,7 @@ PanelWindow {
                         text: vpp.recording ? "Listening… read the sentence now"
                             : vpp.lastTake ? (vpp.lastTake.status === "ok" ? "Good take." : "Please record that one again: " + ((vpp.lastTake.quality || {}).problems || []).join("; ") + ".")
                             : ((vpp.prog.last_problem || []).length ? "Last try: " + vpp.prog.last_problem.join("; ") : "")
-                        color: vpp.lastTake && vpp.lastTake.status !== "ok" ? Theme.c.yellow : Theme.c.muted
+                        color: vpp.lastTake && vpp.lastTake.status !== "ok" ? Theme.yellowText : Theme.c.muted
                         font.family: Theme.font; font.pixelSize: Theme.textSm
                         Accessible.role: Accessible.StaticText
                         Accessible.name: text
@@ -812,7 +812,7 @@ PanelWindow {
                 visible: vpp.toast !== ""
                 wrapMode: Text.WordWrap
                 text: vpp.toast
-                color: vpp.toastBad ? Theme.c.red : Theme.c.fg
+                color: vpp.toastBad ? Theme.redText : Theme.c.fg
                 font.family: Theme.font; font.pixelSize: Theme.textSm
                 Accessible.role: Accessible.AlertMessage
                 Accessible.name: text

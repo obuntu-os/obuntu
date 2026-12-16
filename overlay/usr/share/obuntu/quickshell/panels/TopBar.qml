@@ -376,8 +376,8 @@ PanelWindow {
                         anchors.centerIn: parent
                         text: wsId === 10 ? "0" : wsId.toString()
                         color: isFocused ? bar.theme.fg : bar.theme.muted
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 11
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textSm
                         font.bold: isFocused
                     }
                     Rectangle {
@@ -426,7 +426,7 @@ PanelWindow {
                     horizontalAlignment: Text.AlignHCenter
                     text: modelData.glyph
                     color: ctlMa.containsMouse ? bar.theme[modelData.hot] : bar.theme.muted
-                    font.family: "JetBrains Mono"
+                    font.family: Theme.mono
                     font.pixelSize: modelData.size
                     font.bold: modelData.glyph === "×"
                     activeFocusOnTab: bar.kbActive
@@ -456,7 +456,7 @@ PanelWindow {
                             color: bar.theme.bg
                             border.width: 1
                             border.color: bar.theme.border
-                            Text { id: ctlTip; anchors.centerIn: parent; text: ctl.modelData.tip; color: bar.theme.fg; font.family: "JetBrains Mono"; font.pixelSize: 11 }
+                            Text { id: ctlTip; anchors.centerIn: parent; text: ctl.modelData.tip; color: bar.theme.fg; font.family: Theme.mono; font.pixelSize: Theme.textSm }
                         }
                     }
                 }
@@ -470,8 +470,8 @@ PanelWindow {
                 elide: Text.ElideRight
                 text: activeWin.winTitle
                 color: bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 MouseArea {
                     anchors.fill: parent
                     onDoubleClicked: Hyprland.dispatch("fullscreen 1")
@@ -483,9 +483,9 @@ PanelWindow {
         Text {
             visible: bar.dictateActive
             text: "● DICT"
-            color: bar.theme.red
-            font.family: "JetBrains Mono"
-            font.pixelSize: 11
+            color: Theme.redText
+            font.family: Theme.mono
+            font.pixelSize: Theme.textSm
             font.bold: true
             activeFocusOnTab: bar.kbActive
             Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-dictate capture-stop; obuntu-dictate stop"), null)
@@ -503,9 +503,9 @@ PanelWindow {
         Text {
             visible: bar.voiceListen.on === true && bar.voiceListen.listening === true
             text: "󰍬 Hey Obuntu"
-            color: bar.theme.red
-            font.family: "JetBrains Mono"
-            font.pixelSize: 11
+            color: Theme.redText
+            font.family: Theme.mono
+            font.pixelSize: Theme.textSm
             font.bold: true
             activeFocusOnTab: bar.kbActive
             Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-voice always-on off"), null)
@@ -533,15 +533,15 @@ PanelWindow {
             }
             TextMetrics {
                 id: pilotBaseMetrics
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 font.bold: true
                 text: pilotBox.baseLabel
             }
             TextMetrics {
                 id: pilotStopMetrics
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 font.bold: true
                 text: "× STOP PILOT"
             }
@@ -558,8 +558,8 @@ PanelWindow {
                     if (bar.pilotStatus === "guide") return bar.theme.green;
                     return bar.theme.cyan;
                 }
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 font.bold: true
             }
             activeFocusOnTab: bar.kbActive
@@ -583,8 +583,8 @@ PanelWindow {
             visible: bar.worldText !== ""
             text: bar.worldLabel + " " + bar.worldText
             color: bar.theme.muted
-            font.family: "JetBrains Mono"
-            font.pixelSize: 11
+            font.family: Theme.mono
+            font.pixelSize: Theme.textSm
             activeFocusOnTab: bar.kbActive
             Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
             Accessible.role: Accessible.Button
@@ -599,8 +599,8 @@ PanelWindow {
         Text {
             text: bar.clockText
             color: bar.theme.fg
-            font.family: "JetBrains Mono"
-            font.pixelSize: 11
+            font.family: Theme.mono
+            font.pixelSize: Theme.textSm
             font.bold: true
             activeFocusOnTab: bar.kbActive
             Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
@@ -624,8 +624,8 @@ PanelWindow {
             Text {
                 text: bar.awakeLabel !== "" ? ("󰅶 " + bar.awakeLabel) : "󰅶"
                 color: bar.awakeLabel !== "" ? bar.theme.accent : bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 font.bold: bar.awakeLabel !== ""
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-awake menu"), it => bar.runCmd("obuntu-awake force toggle"))
@@ -676,8 +676,8 @@ PanelWindow {
                         visible: bar.aiLimits.level === "warn" || bar.aiLimits.level === "crit"     // number only when it matters
                         text: bar.aiLimits.text || ""
                         color: aiGauge.tone
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 11
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textSm
                     }
                 }
                 MouseArea {
@@ -696,8 +696,8 @@ PanelWindow {
                     ? ("✦ " + Math.max(1, bar.aiCount))
                     : "✦"
                 color: busy ? bar.theme.cyan : bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 font.bold: busy
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => Quickshell.execDetached(["obuntu-ai", "overlay"]), it => Quickshell.execDetached(["obuntu-ai", "panel"]))
@@ -720,9 +720,9 @@ PanelWindow {
             Text {
                 visible: bar.trivyCritHigh > 0
                 text: "󰒃 " + bar.trivyCritHigh + " CVE"
-                color: ((bar.trivyState && bar.trivyState.critical) || 0) > 0 ? bar.theme.red : bar.theme.yellow
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                color: ((bar.trivyState && bar.trivyState.critical) || 0) > 0 ? Theme.redText : Theme.yellowText
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 font.bold: true
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-trivy dashboard"), it => bar.runCmd("obuntu-trivy menu"))
@@ -746,9 +746,9 @@ PanelWindow {
                 text: (bar.diagState.pending_security || 0) > 0
                     ? ("● " + bar.diagState.pending_security + " sec")
                     : "● alert"
-                color: bar.theme.yellow
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                color: Theme.yellowText
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 font.bold: true
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("security", "obuntu-security", it), null)
@@ -768,9 +768,9 @@ PanelWindow {
                 // CPU always; GPU whenever one is awake; memory only joins in when it's getting full
                 text: "󰻠 " + bar.cpuPct + "%" + (bar.gpuPct >= 0 ? "  󰢮 " + bar.gpuPct + "%" : "")
                     + (bar.ramPct >= 70 ? "  󰍛 " + bar.ramPct + "%" : "")
-                color: hot ? bar.theme.red : bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                color: hot ? Theme.redText : bar.theme.muted
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 font.bold: hot
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("perf", "obuntu-setup mem", it), null)
@@ -789,8 +789,8 @@ PanelWindow {
                 visible: bar.volText !== ""
                 text: (bar.volText === "MUTE" ? "󰖁 " : "󰕾 ") + bar.volText
                 color: bar.volText === "MUTE" ? bar.theme.muted : bar.theme.fg
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("audio", "obuntu-setup audio", it), null)
                 Accessible.role: Accessible.Button
@@ -840,12 +840,12 @@ PanelWindow {
                         text: taskChip.c.state === "failed" ? "󰀦" : taskChip.c.state === "done" ? "󰄬"
                             : taskChip.c.state === "asking" ? "󰌾" : taskChip.c.kind === "vpn" ? "󰖂" : "󰇚"
                         color: taskChip.tone
-                        font.family: "JetBrains Mono"; font.pixelSize: 11
+                        font.family: Theme.mono; font.pixelSize: Theme.textSm
                     }
                     Text {
                         text: taskChip.label
                         color: taskChip.tone
-                        font.family: "JetBrains Mono"; font.pixelSize: 11
+                        font.family: Theme.mono; font.pixelSize: Theme.textSm
                         elide: Text.ElideMiddle
                         Layout.maximumWidth: 200
                     }
@@ -858,10 +858,10 @@ PanelWindow {
                             height: 3; radius: 2; color: bar.theme.accent
                             width: taskChip.c.pct >= 0 ? parent.width * taskChip.c.pct / 100 : parent.width
                             SequentialAnimation on opacity {
-                                running: taskChip.visible && taskChip.c.state === "running" && taskChip.c.pct < 0
+                                running: taskChip.visible && taskChip.c.state === "running" && taskChip.c.pct < 0 && !Theme.reduceMotion
                                 loops: Animation.Infinite
-                                NumberAnimation { to: 0.25; duration: 800 }
-                                NumberAnimation { to: 1; duration: 800 }
+                                NumberAnimation { to: 0.25; duration: Theme.pulse / 2; easing.type: Easing.InOutSine }
+                                NumberAnimation { to: 1; duration: Theme.pulse / 2; easing.type: Easing.InOutSine }
                             }
                         }
                     }
@@ -893,8 +893,8 @@ PanelWindow {
                     Text {
                         text: !bar.netText ? "󰖪 Offline" : netChip.wired ? "󰈀 Wired" : "󰖩 Wi-Fi"
                         color: bar.netText ? bar.theme.fg : bar.theme.muted
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 11
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textSm
                     }
                     Rectangle {
                         visible: bar.vpnUp
@@ -906,8 +906,8 @@ PanelWindow {
                         visible: bar.vpnUp
                         text: "VPN"
                         color: bar.theme.fg
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 11
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textSm
                     }
                 }
                 MouseArea {
@@ -922,8 +922,8 @@ PanelWindow {
                 visible: bar.tsState !== ""
                 text: "󰖂"
                 color: bar.tsState === "Running" ? bar.theme.accent : bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("tailscale", "obuntu-tailscale menu", it), null)
                 Accessible.role: Accessible.Button
@@ -940,8 +940,8 @@ PanelWindow {
             Text {
                 text: "󰂯"
                 color: bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("bluetooth", "obuntu-setup bluetooth", it), null)
                 Accessible.role: Accessible.Button
@@ -959,8 +959,8 @@ PanelWindow {
                 visible: bar.cfg.notifications !== false && bar.notifyPanel !== null
                 text: (bar.notifyPanel && bar.notifyPanel.dnd) ? "󰂛" : "󰂚"
                 color: bellMa.containsMouse ? bar.theme.fg : bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.notifyPanel.toggle(bar.screen, it.mapToItem(null, it.width / 2, 0).x), it => bar.notifyPanel.setDnd(!bar.notifyPanel.dnd))
                 Accessible.role: Accessible.Button
@@ -984,8 +984,8 @@ PanelWindow {
                 visible: bar.batText !== ""
                 text: bar.cfg.battery_pct === false ? "󰁹" : ("󰁹 " + bar.batText)
                 color: bar.theme.fg
-                font.family: "JetBrains Mono"
-                font.pixelSize: 11
+                font.family: Theme.mono
+                font.pixelSize: Theme.textSm
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("power", "obuntu-setup power", it), null)
                 Accessible.role: Accessible.Button
@@ -1001,9 +1001,9 @@ PanelWindow {
             // Power glyph
             Text {
                 text: "󰐥"
-                color: pwrMa.containsMouse ? bar.theme.red : bar.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 12
+                color: pwrMa.containsMouse ? Theme.redText : bar.theme.muted
+                font.family: Theme.mono
+                font.pixelSize: Theme.textMd
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("session", "obuntu-menu system", it), null)
                 Accessible.role: Accessible.Button

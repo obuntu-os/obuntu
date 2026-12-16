@@ -271,10 +271,10 @@ PanelWindow {
             width: hud.targetBox ? (hud.targetBox.w + 8) : 0
             height: hud.targetBox ? (hud.targetBox.h + 8) : 0
 
-            Behavior on x { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-            Behavior on y { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-            Behavior on width { NumberAnimation { duration: 140 } }
-            Behavior on height { NumberAnimation { duration: 140 } }
+            Behavior on x { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
+            Behavior on y { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
+            Behavior on width { NumberAnimation { duration: Theme.fast } }
+            Behavior on height { NumberAnimation { duration: Theme.fast } }
 
             Rectangle {
                 anchors.fill: parent
@@ -323,7 +323,7 @@ PanelWindow {
             y: hud.ripplePos ? (hud.ripplePos.y - (hud.screen ? hud.screen.y : 0) - 14) : -100
             width: 28
             height: 28
-            radius: 14
+            radius: Theme.radiusLg
             color: "transparent"
             border.color: hud.accentColor
             border.width: 1
@@ -348,7 +348,7 @@ PanelWindow {
             }
             anchors.horizontalCenter: parent.horizontalCenter
             y: parkedBottom ? Math.max(32, parent.height - height - 52) : 32
-            Behavior on y { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            Behavior on y { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
             radius: height / 2
             color: Theme.c.bg
             border.color: Theme.c.border
@@ -489,7 +489,7 @@ PanelWindow {
                             id: approveTxt
                             anchors.centerIn: parent
                             text: "Approve"
-                            color: "#ffffff"
+                            color: Theme.onAccent
                             font.family: Theme.font
                             font.pixelSize: Theme.textSm + 1
                             font.weight: Font.DemiBold

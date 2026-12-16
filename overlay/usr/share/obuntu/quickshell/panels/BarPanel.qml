@@ -93,7 +93,7 @@ Scope {
                 FocusRing {}
                 Layout.fillWidth: true
                 implicitHeight: 28
-                radius: 8
+                radius: Theme.radiusMd
                 color: on ? Theme.alpha(Theme.c.accent, 0.18) : (chMa.containsMouse ? Theme.c.surface : "transparent")
                 border.width: 1
                 border.color: on ? Theme.c.accent : Theme.c.border
@@ -101,7 +101,7 @@ Scope {
                     anchors.centerIn: parent
                     text: modelData.label
                     color: on ? Theme.c.fg : Theme.c.muted
-                    font.family: Theme.font; font.pixelSize: 11; font.bold: on
+                    font.family: Theme.font; font.pixelSize: Theme.textSm; font.bold: on
                 }
                 MouseArea { id: chMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ch.picked(modelData.value) }
             }
@@ -119,15 +119,15 @@ Scope {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 0
-            Text { Layout.fillWidth: true; text: sr.text; wrapMode: Text.WordWrap; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: 12 }
-            Text { visible: sr.sub !== ""; Layout.fillWidth: true; text: sr.sub; wrapMode: Text.WordWrap; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: 10 }
+            Text { Layout.fillWidth: true; text: sr.text; wrapMode: Text.WordWrap; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+            Text { visible: sr.sub !== ""; Layout.fillWidth: true; text: sr.sub; wrapMode: Text.WordWrap; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs }
         }
         ObToggle { checked: sr.checked; label: sr.text; description: sr.sub; onToggled: sr.toggled() }
     }
     component Label: Text {
         color: Theme.c.muted
         font.family: Theme.font
-        font.pixelSize: 11
+        font.pixelSize: Theme.textSm
         Layout.fillWidth: true
         Layout.topMargin: 6
     }
@@ -164,7 +164,7 @@ Scope {
         Rectangle {
             id: bpCard
             anchors.fill: parent
-            radius: 10
+            radius: Theme.radius
             color: Theme.c.bg
             border.color: Theme.c.border
             border.width: 1
@@ -228,7 +228,7 @@ Scope {
                         text: bp.cfg.world_tz ? ((bp.cfg.world_label || bp.cfg.world_tz.split("/").pop().replace(/_/g, " ")) + "  ·  " + bp.cfg.world_tz) : "Off"
                         color: bp.cfg.world_tz ? Theme.c.fg : Theme.c.muted
                         elide: Text.ElideRight
-                        font.family: Theme.font; font.pixelSize: 12
+                        font.family: Theme.font; font.pixelSize: Theme.textMd
                     }
                     ObButton {
                         text: bp.cfg.world_tz ? "Change…" : "Add city…"

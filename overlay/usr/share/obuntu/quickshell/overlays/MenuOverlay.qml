@@ -518,7 +518,7 @@ PanelWindow {
                 Text {
                     text: overlay.aiPrefixActive ? "✦" : "󰍉"
                     color: overlay.aiPrefixActive ? overlay.theme.cyan : overlay.theme.muted
-                    font.family: "JetBrains Mono"; font.pixelSize: 20
+                    font.family: Theme.mono; font.pixelSize: Theme.textXl
                 }
                 // Where we are (click or Backspace to go up)
                 Rectangle {
@@ -531,8 +531,8 @@ PanelWindow {
                         id: placeRow
                         anchors.centerIn: parent
                         spacing: 4
-                        Text { text: "󰁍"; color: overlay.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
-                        Text { text: overlay.placeTitle; color: overlay.theme.fg; font.family: "Inter"; font.pixelSize: 12; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                        Text { text: "󰁍"; color: overlay.theme.muted; font.family: Theme.mono; font.pixelSize: Theme.textMd; anchors.verticalCenter: parent.verticalCenter }
+                        Text { text: overlay.placeTitle; color: overlay.theme.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
                     }
                     MouseArea { id: placeMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { overlay.query = ""; overlay.goBack(); } }
                 }
@@ -547,7 +547,7 @@ PanelWindow {
                         onTextChanged: overlay.query = text
                         color: overlay.theme.fg
                         selectionColor: overlay.theme.accent
-                        font.family: "Inter"; font.pixelSize: 17
+                        font.family: Theme.font; font.pixelSize: 17
                         focus: overlay.open
                         clip: true
                         Accessible.role: Accessible.EditableText
@@ -580,7 +580,7 @@ PanelWindow {
                         text: overlay.currentMenuId === "apps" ? "Search apps…"
                             : overlay.currentMenuId === "root" ? "Search apps, settings, files…" : "Search " + overlay.placeTitle.toLowerCase() + " and everything else…"
                         color: overlay.theme.muted
-                        font.family: "Inter"; font.pixelSize: 17
+                        font.family: Theme.font; font.pixelSize: 17
                     }
                 }
             }
@@ -618,12 +618,12 @@ PanelWindow {
                         anchors.bottom: parent.bottom; anchors.bottomMargin: 5
                         text: modelData.label
                         color: overlay.theme.muted
-                        font.family: "Inter"; font.pixelSize: 11; font.weight: Font.DemiBold
+                        font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold
                     }
                     Rectangle {
                         visible: !parent.isHeader
                         anchors.fill: parent
-                        radius: 10
+                        radius: Theme.radius
                         color: parent.sel ? Qt.rgba(Qt.color(overlay.theme.accent).r, Qt.color(overlay.theme.accent).g, Qt.color(overlay.theme.accent).b, 0.16)
                              : (rowMa.containsMouse ? overlay.theme.surface : "transparent")
                         // Keyboard focus ring on the picked row (only after arrow keys, never for the mouse)
@@ -654,7 +654,7 @@ PanelWindow {
                                 visible: !img.visible
                                 text: modelData.icon || "•"
                                 color: parent.parent.parent.sel ? overlay.theme.accent : overlay.theme.fg
-                                font.family: "JetBrains Mono"; font.pixelSize: 17
+                                font.family: Theme.mono; font.pixelSize: 17
                             }
                         }
                         ColumnLayout {
@@ -664,7 +664,7 @@ PanelWindow {
                                 Layout.fillWidth: true
                                 text: modelData.label || ""
                                 color: overlay.theme.fg
-                                font.family: "Inter"; font.pixelSize: 14
+                                font.family: Theme.font; font.pixelSize: 14
                                 font.weight: parent.parent.parent.sel ? Font.DemiBold : Font.Normal
                                 elide: Text.ElideRight
                             }
@@ -673,7 +673,7 @@ PanelWindow {
                                 visible: !!modelData.sub
                                 text: modelData.sub || ""
                                 color: overlay.theme.muted
-                                font.family: "Inter"; font.pixelSize: 11
+                                font.family: Theme.font; font.pixelSize: Theme.textSm
                                 elide: Text.ElideRight
                             }
                         }
@@ -685,19 +685,19 @@ PanelWindow {
                             color: on ? Qt.rgba(Qt.color(overlay.theme.accent).r, Qt.color(overlay.theme.accent).g, Qt.color(overlay.theme.accent).b, 0.2) : "transparent"
                             border.width: 1
                             border.color: on ? overlay.theme.accent : overlay.theme.border
-                            Text { id: stT; anchors.centerIn: parent; text: modelData.state || ""; color: parent.on ? overlay.theme.fg : overlay.theme.muted; font.family: "Inter"; font.pixelSize: 10; font.weight: Font.DemiBold }
+                            Text { id: stT; anchors.centerIn: parent; text: modelData.state || ""; color: parent.on ? overlay.theme.fg : overlay.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; font.weight: Font.DemiBold }
                         }
                         Text {
                             visible: !!modelData.hint
                             text: modelData.hint || ""
                             color: overlay.theme.muted
-                            font.family: "JetBrains Mono"; font.pixelSize: 11
+                            font.family: Theme.mono; font.pixelSize: Theme.textSm
                         }
                         Text {
                             visible: !!modelData.chevron || modelData.kind === "app" && parent.parent.sel
                             text: modelData.chevron ? "󰅂" : "↵"
                             color: overlay.theme.muted
-                            font.family: modelData.chevron ? "JetBrains Mono" : "Inter"; font.pixelSize: 13
+                            font.family: modelData.chevron ? "JetBrains Mono" : "Inter"; font.pixelSize: Theme.text
                         }
                     }
                     MouseArea {
@@ -729,7 +729,7 @@ PanelWindow {
                             anchors.centerIn: parent
                             text: parent.pinned ? "󰐃  In dock" : "󰐃  Pin to dock"
                             color: parent.pinned ? overlay.theme.accent : overlay.theme.muted
-                            font.family: "Inter"; font.pixelSize: 11
+                            font.family: Theme.font; font.pixelSize: Theme.textSm
                         }
                         MouseArea { id: pinMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: overlay.togglePin(modelData) }
                     }
@@ -751,11 +751,11 @@ PanelWindow {
                         required property var modelData
                         spacing: 5
                         Rectangle {
-                            width: Math.max(18, k.implicitWidth + 8); height: 18; radius: 4
+                            width: Math.max(18, k.implicitWidth + 8); height: 18; radius: Theme.radiusXs
                             color: overlay.theme.surface; border.color: overlay.theme.border
-                            Text { id: k; anchors.centerIn: parent; text: modelData[0]; color: overlay.theme.fg; font.family: "Inter"; font.pixelSize: 10 }
+                            Text { id: k; anchors.centerIn: parent; text: modelData[0]; color: overlay.theme.fg; font.family: Theme.font; font.pixelSize: Theme.textXs }
                         }
-                        Text { text: modelData[1]; color: overlay.theme.muted; font.family: "Inter"; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
+                        Text { text: modelData[1]; color: overlay.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; anchors.verticalCenter: parent.verticalCenter }
                     }
                 }
                 Item { Layout.fillWidth: true }

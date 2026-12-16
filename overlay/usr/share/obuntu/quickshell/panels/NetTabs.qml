@@ -51,7 +51,7 @@ ColumnLayout {
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: 30
-        radius: Theme.radiusSm + 2
+        radius: Theme.radiusMd
         color: Theme.c.surface
         Accessible.role: Accessible.PageTabList
         Accessible.name: "Network"

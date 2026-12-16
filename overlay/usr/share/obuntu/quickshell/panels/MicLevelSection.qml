@@ -99,7 +99,7 @@ ColumnLayout {
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: 8
-            radius: 4
+            radius: Theme.radiusXs
             color: Theme.c.surface
             border.color: Theme.c.border
             visible: ml.testing || ml.verdict !== ""
@@ -107,10 +107,10 @@ ColumnLayout {
             Accessible.name: "Microphone level"
             Rectangle {
                 height: parent.height
-                radius: 4
+                radius: Theme.radiusXs
                 width: parent.width * Math.max(0, Math.min(1, (ml.level + 60) / 60))
                 color: (ml.clipped > 0 || ml.level >= -1) ? Theme.c.red : ml.level > -6 ? Theme.c.yellow : Theme.c.green
-                Behavior on width { NumberAnimation { duration: 80 } }
+                Behavior on width { NumberAnimation { duration: Theme.fast } }
             }
         }
     }
@@ -119,7 +119,7 @@ ColumnLayout {
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
         text: ml.verdict
-        color: ml.clipped > 0 ? Theme.c.red : Theme.c.muted
+        color: ml.clipped > 0 ? Theme.redText : Theme.c.muted
         font.family: Theme.font; font.pixelSize: Theme.textSm
     }
 }

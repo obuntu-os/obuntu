@@ -526,7 +526,7 @@ PanelWindow {
                                 Layout.fillWidth: true
                                 visible: !!modelData.sub
                                 text: modelData.sub || ""
-                                color: rowItem.r && rowItem.r.conflict ? Theme.c.yellow : Theme.c.muted
+                                color: rowItem.r && rowItem.r.conflict ? Theme.yellowText : Theme.c.muted
                                 font.family: Theme.font; font.pixelSize: Theme.textXs + 1
                                 elide: Text.ElideRight
                             }
@@ -579,7 +579,7 @@ PanelWindow {
                 Text {
                     Layout.fillWidth: true
                     elide: Text.ElideRight
-                    color: sp.toast ? (sp.toastBad ? Theme.c.red : Theme.c.fg) : Theme.c.muted
+                    color: sp.toast ? (sp.toastBad ? Theme.redText : Theme.c.fg) : Theme.c.muted
                     font.family: Theme.font; font.pixelSize: Theme.textSm
                     text: sp.toast !== "" ? sp.toast
                         : sp.loading ? "Reading your shortcuts…"

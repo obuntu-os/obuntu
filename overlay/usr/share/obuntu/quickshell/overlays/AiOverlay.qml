@@ -395,8 +395,8 @@ PanelWindow {
                             anchors.centerIn: parent
                             text: modelData.label
                             color: selected ? aiOverlay.modeAccent : aiOverlay.theme.muted
-                            font.family: "JetBrains Mono"
-                            font.pixelSize: 10
+                            font.family: Theme.mono
+                            font.pixelSize: Theme.textXs
                             font.bold: selected
                         }
                         MouseArea {
@@ -418,9 +418,9 @@ PanelWindow {
                     Accessible.name: "Stop computer pilot"
                     Accessible.onPressAction: Quickshell.execDetached(["obuntu-computer-esc", "--stop"])
                     FocusRing {}
-                    color: aiOverlay.theme.red
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 10
+                    color: Theme.redText
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.textXs
                     font.bold: true
                     MouseArea {
                         anchors.fill: parent
@@ -438,8 +438,8 @@ PanelWindow {
                     Accessible.onPressAction: aiOverlay.openHub()
                     FocusRing {}
                     color: hubBtnMa.containsMouse ? aiOverlay.theme.cyan : aiOverlay.theme.muted
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 10
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.textXs
                     MouseArea {
                         id: hubBtnMa
                         anchors.fill: parent
@@ -458,8 +458,8 @@ PanelWindow {
                 Text {
                     text: aiOverlay.loading ? "◌" : (aiOverlay.mode === "guide" ? "◈" : (aiOverlay.mode === "pilot" ? "@" : (aiOverlay.mode === "cmd" ? "!" : "✦")))
                     color: aiOverlay.modeAccent
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 15
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.textLg
                     font.bold: true
                 }
 
@@ -473,8 +473,8 @@ PanelWindow {
                         : aiOverlay.mode === "guide" ? "Ask for a visual guide"
                         : aiOverlay.mode === "cmd" ? "Describe a shell command" : "Ask AI"
                     color: aiOverlay.theme.fg
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 13
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.text
                     clip: true
                     onTextChanged: {
                         const t = text;
@@ -517,8 +517,8 @@ PanelWindow {
                             return "Ask AI...  (or click 🎙 for local Voice Pilot)";
                         }
                         color: aiOverlay.theme.muted
-                        font.family: "JetBrains Mono"
-                        font.pixelSize: 12
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textMd
                         elide: Text.ElideRight
                         visible: promptInput.text.length === 0
                     }
@@ -547,7 +547,7 @@ PanelWindow {
                         anchors.centerIn: parent
                         text: parent.hasText ? "↑" : "🎙"
                         color: parent.hasText ? aiOverlay.modeAccent : (actBtnMa.containsMouse ? aiOverlay.theme.cyan : aiOverlay.theme.muted)
-                        font.family: "JetBrains Mono"
+                        font.family: Theme.mono
                         font.pixelSize: parent.hasText ? 13 : 12
                         font.bold: true
                     }
@@ -609,8 +609,8 @@ PanelWindow {
                     width: parent.width
                     text: aiOverlay.answer
                     color: aiOverlay.theme.fg
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 12
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.textMd
                     wrapMode: Text.Wrap
                 }
             }
@@ -628,9 +628,9 @@ PanelWindow {
                     Accessible.name: "Model " + aiOverlay.activeModelShown + ", " + aiOverlay.policyMode + ". Open AI Hub"
                     Accessible.onPressAction: aiOverlay.openHub()
                     FocusRing {}
-                    color: idMa.containsMouse ? aiOverlay.theme.cyan : (aiOverlay.policyMode === "local" ? aiOverlay.theme.green : aiOverlay.theme.yellow)
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 10
+                    color: idMa.containsMouse ? aiOverlay.theme.cyan : (aiOverlay.policyMode === "local" ? Theme.greenText : Theme.yellowText)
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.textXs
                     elide: Text.ElideRight
                     Layout.maximumWidth: 260
                     MouseArea {
@@ -651,9 +651,9 @@ PanelWindow {
                     Accessible.name: "Run command in terminal: " + aiOverlay.proposedCmd
                     Accessible.onPressAction: aiOverlay.runProposed()
                     FocusRing {}
-                    color: aiOverlay.theme.green
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
+                    color: Theme.greenText
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.textSm
                     font.bold: true
                     MouseArea {
                         anchors.fill: parent
@@ -672,8 +672,8 @@ PanelWindow {
                     Accessible.onPressAction: aiOverlay.copyResult()
                     FocusRing {}
                     color: aiOverlay.theme.cyan
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 11
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.textSm
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
@@ -686,8 +686,8 @@ PanelWindow {
                 Text {
                     text: "Esc to close"
                     color: aiOverlay.theme.muted
-                    font.family: "JetBrains Mono"
-                    font.pixelSize: 10
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.textXs
                 }
             }
         }

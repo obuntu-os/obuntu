@@ -284,7 +284,7 @@ ColumnLayout {
             text: ns.speed.running ? "Speed test running… " + (ns.speed.pct >= 0 ? ns.speed.pct + "%" : "")
                 : ns.speed.failed ? "Speed test failed: no connection to the test server."
                 : "Speed test: ↓ " + (ns.speed.down || "–") + "  ·  ↑ " + (ns.speed.up || "–") + "  ·  ping " + (ns.speed.ping || "–")
-            color: ns.speed.failed && !ns.speed.running ? Theme.c.red : Theme.c.muted
+            color: ns.speed.failed && !ns.speed.running ? Theme.redText : Theme.c.muted
             Accessible.role: Accessible.StaticText
             Accessible.name: text
         }
@@ -328,7 +328,7 @@ ColumnLayout {
         Sub {
             visible: ns.dnsBusy !== "" || ns.dnsMsg !== ""
             text: ns.dnsBusy !== "" ? "Changing DNS…" : ns.dnsMsg
-            color: ns.dnsBusy !== "" ? Theme.c.muted : Theme.c.red
+            color: ns.dnsBusy !== "" ? Theme.c.muted : Theme.redText
         }
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.c.border }
     }
@@ -415,14 +415,14 @@ ColumnLayout {
     }
     component Dot: Rectangle {
         property string st: "off"
-        implicitWidth: 8; implicitHeight: 8; radius: 4
+        implicitWidth: 8; implicitHeight: 8; radius: width / 2
         color: st === "on" ? Theme.c.green : st === "failed" ? Theme.c.red : st === "connecting" ? Theme.c.yellow : Theme.c.border
         Accessible.ignored: true
         SequentialAnimation on opacity {
-            running: st === "connecting"
+            running: st === "connecting" && !Theme.reduceMotion
             loops: Animation.Infinite
-            NumberAnimation { to: 0.3; duration: 600 }
-            NumberAnimation { to: 1; duration: 600 }
+            NumberAnimation { to: 0.3; duration: Theme.pulse / 2; easing.type: Easing.InOutSine }
+            NumberAnimation { to: 1; duration: Theme.pulse / 2; easing.type: Easing.InOutSine }
         }
     }
     // A small text link-button ("Show details", "All network settings")
@@ -496,7 +496,7 @@ ColumnLayout {
     Sub {
         visible: ns.airplane
         text: "Aeroplane mode is on: Wi-Fi, Bluetooth and mobile broadband are off."
-        color: Theme.c.yellow
+        color: Theme.yellowText
     }
 
     // ============================================================ Wi-Fi
@@ -515,7 +515,7 @@ ColumnLayout {
                 onToggled: ns.qp.nm(["radio", "wifi", ns.qp.wifiOn ? "off" : "on"], ns.qp.wifiOn ? "Turning Wi-Fi off…" : "Turning Wi-Fi on…")
             }
         }
-        Sub { visible: ns.qp.netStatus !== ""; text: ns.qp.netStatus; color: ns.qp.netBusy ? Theme.c.muted : Theme.c.red }
+        Sub { visible: ns.qp.netStatus !== ""; text: ns.qp.netStatus; color: ns.qp.netBusy ? Theme.c.muted : Theme.redText }
         ConnCard { visible: ns.cur.ok && ns.cur.kind === "wifi" && ns.qp.wifiOn }
         Sub { visible: !ns.qp.wifiOn; text: "Wi-Fi is off." }
         Sub { visible: ns.qp.wifiOn && ns.qp.wifiList.length === 0; text: "Looking for networks…" }
@@ -565,8 +565,12 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 4
 
-        Sub { visible: !ns.vpnLoaded; text: "Loading your VPNs…" }
-        Sub { visible: ns.vpnLoaded && ns.vpn.total === 0 && !ns.adding && !ns.importing; text: "No VPNs yet. Add one below, or import the file your VPN provider or IT team gave you." }
+        ObState { visible: !ns.vpnLoaded; kind: "loading"; title: "Loading your VPNs" }
+        ObState {
+            visible: ns.vpnLoaded && ns.vpn.total === 0 && !ns.adding && !ns.importing
+            kind: "empty"; title: "No VPNs yet"
+            hint: "Add one below, or import the file your VPN provider or IT team gave you."
+        }
 
         Repeater {
             model: ns.vpn.vpns || []
@@ -585,7 +589,7 @@ ColumnLayout {
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: 46
-                    radius: Theme.radiusSm + 2
+                    radius: Theme.radiusMd
                     color: vr.st === "on" ? Theme.alpha(Theme.c.accent, 0.12) : (rowHover.hovered ? Theme.c.surface : "transparent")
                     HoverHandler { id: rowHover }
                     RowLayout {
@@ -602,7 +606,7 @@ ColumnLayout {
                                 Layout.fillWidth: true
                                 text: vr.v.label + " · " + (vr.st === "on" ? (vr.busyAs === "disconnecting" ? "disconnecting…" : ns.since(vr.v.since))
                                                             : vr.st === "connecting" ? "connecting…" : vr.failed ? "didn't connect" : "off")
-                                color: vr.failed ? Theme.c.red : Theme.c.muted
+                                color: vr.failed ? Theme.redText : Theme.c.muted
                                 font.family: Theme.font; font.pixelSize: Theme.textSm
                                 elide: Text.ElideRight
                             }
@@ -630,7 +634,7 @@ ColumnLayout {
                     spacing: 0
                     ObRow { icon: "󰏫"; label: "Edit…"; height_: 30; onClicked: { ns.menuFor = ""; ns.editFor = vr.v.uuid; } }
                     ObRow { icon: "󰋼"; label: ns.detailsFor === vr.v.uuid ? "Hide details" : "Show details"; height_: 30; onClicked: ns.showDetails(vr.v) }
-                    ObRow { icon: "󰆴"; label: "Delete…"; tint: Theme.c.red; height_: 30; onClicked: { ns.menuFor = ""; ns.deleteFor = vr.v.uuid; } }
+                    ObRow { icon: "󰆴"; label: "Delete…"; tint: Theme.redText; height_: 30; onClicked: { ns.menuFor = ""; ns.deleteFor = vr.v.uuid; } }
                 }
                 // Delete: confirm inline
                 RowLayout {
@@ -653,7 +657,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.leftMargin: 18
                     implicitHeight: boxCol.implicitHeight + 16
-                    radius: Theme.radiusSm + 2
+                    radius: Theme.radiusMd
                     color: vr.failed ? Theme.alpha(Theme.c.red, 0.1) : Theme.c.surface
                     border.width: 1
                     border.color: vr.failed ? Theme.c.red : Theme.c.border
@@ -749,7 +753,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.leftMargin: 18
                     implicitHeight: detCol.implicitHeight + 16
-                    radius: Theme.radiusSm + 2
+                    radius: Theme.radiusMd
                     color: Theme.c.surface
                     ColumnLayout {
                         id: detCol
@@ -806,7 +810,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.leftMargin: 18
                     implicitHeight: edCol.implicitHeight + 16
-                    radius: Theme.radiusSm + 2
+                    radius: Theme.radiusMd
                     color: Theme.c.surface
                     onVisibleChanged: if (visible) { edName.text = vr.v.name; edServer.text = ""; edUser.text = ""; edPsk.text = ""; edName.input.forceActiveFocus(); }
                     readonly property bool full: ["l2tp", "ikev2", "pptp", "openconnect"].indexOf(vr.v.type) >= 0
@@ -868,7 +872,7 @@ ColumnLayout {
             ObField { id: addAddr; visible: ns.addType === "wireguard"; placeholder: "Your VPN address, e.g. 10.0.0.2/32"; implicitHeight: 30 }
             ObField { id: addUser; visible: ["l2tp", "ikev2", "openconnect"].indexOf(ns.addType) >= 0; placeholder: "Your user name"; implicitHeight: 30 }
             ObField { id: addPsk; visible: ns.addType === "l2tp"; password: true; placeholder: "Pre-shared key (shared secret)"; implicitHeight: 30 }
-            Sub { visible: ns.addMsg !== ""; text: ns.addMsg; color: ns.addBad ? Theme.c.red : Theme.c.fg }
+            Sub { visible: ns.addMsg !== ""; text: ns.addMsg; color: ns.addBad ? Theme.redText : Theme.c.fg }
             TextEdit {
                 visible: ns.addPub !== ""
                 Layout.fillWidth: true
@@ -930,7 +934,7 @@ ColumnLayout {
                     }
                 }
             }
-            Sub { visible: ns.addMsg !== "" && ns.importing; text: ns.addMsg; color: ns.addBad ? Theme.c.red : Theme.c.fg }
+            Sub { visible: ns.addMsg !== "" && ns.importing; text: ns.addMsg; color: ns.addBad ? Theme.redText : Theme.c.fg }
             RowLayout { Item { Layout.fillWidth: true } ObButton { kind: "ghost"; text: "Cancel"; implicitHeight: 28; onClicked: ns.importing = false } }
         }
 

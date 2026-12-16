@@ -179,7 +179,7 @@ PanelWindow {
                     visible: !!(form.spec && form.spec.icon)
                     width: 36; height: 36; radius: Theme.radius
                     color: Theme.alpha(form.spec && form.spec.danger ? Theme.c.red : Theme.c.accent, 0.16)
-                    Text { anchors.centerIn: parent; text: (form.spec && form.spec.icon) || ""; color: form.spec && form.spec.danger ? Theme.c.red : Theme.c.accent; font.family: Theme.mono; font.pixelSize: 18 }
+                    Text { anchors.centerIn: parent; text: (form.spec && form.spec.icon) || ""; color: form.spec && form.spec.danger ? Theme.redText : Theme.c.accent; font.family: Theme.mono; font.pixelSize: 18 }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true

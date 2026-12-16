@@ -62,16 +62,12 @@ ColumnLayout {
             text: "Secure Boot"
             color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textLg; font.weight: Font.DemiBold
         }
-        Rectangle {
+        ObChip {
             visible: sbs.badge !== ""
-            implicitWidth: badgeT.implicitWidth + 16; implicitHeight: 20; radius: 10
-            readonly property color tone: sbs.badge === "On" ? Theme.c.green : sbs.badge === "Restart needed" ? Theme.c.yellow
-                : sbs.badge === "Working" ? Theme.c.accent : Theme.c.muted
-            color: Theme.alpha(tone, 0.16)
-            border.width: 1; border.color: tone
-            Accessible.role: Accessible.StaticText
-            Accessible.name: "Secure Boot: " + sbs.badge
-            Text { id: badgeT; anchors.centerIn: parent; text: sbs.badge; color: parent.tone; font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold }
+            text: sbs.badge
+            selected: true
+            tone: sbs.badge === "On" ? "ok" : sbs.badge === "Restart needed" ? "warn" : sbs.badge === "Working" ? "accent" : "neutral"
+            accessibleName: "Secure Boot: " + sbs.badge
         }
     }
 
@@ -98,8 +94,8 @@ ColumnLayout {
                     Text {
                         anchors.centerIn: parent
                         text: parent.parent.past ? "󰄬" : (parent.parent.index + 1)
-                        color: parent.parent.past ? Theme.c.bg : parent.parent.now ? "#ffffff" : Theme.c.muted
-                        font.family: parent.parent.past ? Theme.mono : Theme.font; font.pixelSize: 10; font.weight: Font.DemiBold
+                        color: parent.parent.past ? Theme.c.bg : parent.parent.now ? Theme.onAccent : Theme.c.muted
+                        font.family: parent.parent.past ? Theme.mono : Theme.font; font.pixelSize: Theme.textXs; font.weight: Font.DemiBold
                     }
                 }
                 Text {
@@ -131,7 +127,7 @@ ColumnLayout {
                 Layout.alignment: Qt.AlignTop
                 Layout.preferredWidth: 16
                 text: ({ ok: "󰄬", todo: "󰄰", restart: "󰜉", fail: "󰅖", warn: "󰀦", na: "󰍴" })[modelData.status] || "󰄰"
-                color: ({ ok: Theme.c.green, restart: Theme.c.yellow, fail: Theme.c.red, warn: Theme.c.yellow })[modelData.status] || Theme.c.muted
+                color: ({ ok: Theme.greenText, restart: Theme.yellowText, fail: Theme.redText, warn: Theme.yellowText })[modelData.status] || Theme.c.muted
                 font.family: Theme.mono; font.pixelSize: 14
             }
             ColumnLayout {
@@ -240,7 +236,7 @@ ColumnLayout {
             visible: !!sbs.st && !sbs.st.code
             Layout.fillWidth: true
             text: "The code was made on another account or has been cleared: cancel and set up again to get a new one."
-            color: Theme.c.yellow; font.family: Theme.font; font.pixelSize: Theme.textSm; wrapMode: Text.WordWrap
+            color: Theme.yellowText; font.family: Theme.font; font.pixelSize: Theme.textSm; wrapMode: Text.WordWrap
         }
         RowLayout {
             Layout.fillWidth: true

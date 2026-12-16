@@ -93,7 +93,7 @@ Scope {
         Rectangle {
             id: ncCard
             anchors.fill: parent
-            radius: 10
+            radius: Theme.radius
             color: Theme.c.bg
             border.color: Theme.c.border
             border.width: 1
@@ -114,18 +114,18 @@ Scope {
                     Layout.fillWidth: true
                     spacing: 10
                     Text { Layout.fillWidth: true; text: "Notifications"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: 14; font.bold: true }
-                    Text { text: "Do not disturb"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: 11 }
+                    Text { text: "Do not disturb"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                     ObToggle { checked: nc.dnd; label: "Do not disturb"; onToggled: nc.setDnd(!nc.dnd) }
                 }
 
-                Text {
+                ObState {
                     visible: nc.items.length === 0
-                    Layout.fillWidth: true
-                    Layout.topMargin: 10
-                    Layout.bottomMargin: 10
-                    horizontalAlignment: Text.AlignHCenter
-                    text: nc.dnd ? "Nothing new. Pop-ups are paused." : "Nothing new."
-                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: 12
+                    kind: "empty"
+                    icon: nc.dnd ? "󰂛" : "󰂜"
+                    title: "Nothing new"
+                    hint: nc.dnd ? "Pop-ups are paused." : ""
+                    Layout.topMargin: Theme.space2
+                    Layout.bottomMargin: Theme.space2
                 }
 
                 Flickable {
@@ -150,7 +150,7 @@ Scope {
                                 required property int index
                                 Layout.fillWidth: true
                                 implicitHeight: col.implicitHeight + 14
-                                radius: 8
+                                radius: Theme.radiusMd
                                 activeFocusOnTab: true
                                 Keys.onPressed: ev => {
                                     const k = ev.key, n = noteRep.count;
@@ -185,14 +185,14 @@ Scope {
                                         Layout.fillWidth: true
                                         text: (modelData.app || "Notification") + (modelData.on_screen ? "  ·  on screen" : "")
                                         textFormat: Text.PlainText
-                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: 10
+                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
                                         elide: Text.ElideRight
                                     }
                                     Text {
                                         Layout.fillWidth: true
                                         text: modelData.summary
                                         textFormat: Text.PlainText
-                                        color: Theme.c.fg; font.family: Theme.font; font.pixelSize: 12; font.weight: Font.DemiBold
+                                        color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.DemiBold
                                         elide: Text.ElideRight
                                     }
                                     Text {
@@ -203,7 +203,7 @@ Scope {
                                         wrapMode: Text.WordWrap
                                         maximumLineCount: 2
                                         elide: Text.ElideRight
-                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: 11
+                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                                     }
                                 }
                             }

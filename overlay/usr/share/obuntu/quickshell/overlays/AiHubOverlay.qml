@@ -1103,7 +1103,7 @@ FloatingWindow {
         color: Theme.alpha(Theme.c.fg, 0.06)
         border.width: 1
         border.color: Theme.c.border
-        Text { anchors.centerIn: parent; text: hub.provGlyph(parent.pid); color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: 13; font.weight: Font.DemiBold }
+        Text { anchors.centerIn: parent; text: hub.provGlyph(parent.pid); color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: Theme.text; font.weight: Font.DemiBold }
     }
 
     // One model in search results: status, tags and its one-click action for `role`
@@ -1150,7 +1150,7 @@ FloatingWindow {
                 Text {
                     Layout.fillWidth: true; elide: Text.ElideRight
                     text: [crow.e.provider_name, crow.e.status_text, crow.e.note].filter(x => x).join(" · ")
-                    color: crow.e.status === "too_big" ? Theme.c.yellow : Theme.c.muted
+                    color: crow.e.status === "too_big" ? Theme.yellowText : Theme.c.muted
                     font.family: Theme.font; font.pixelSize: Theme.textXs + 1
                 }
             }
@@ -1206,7 +1206,7 @@ FloatingWindow {
                 Rectangle {
                     width: 38; height: 38; radius: Theme.radius
                     color: Theme.alpha(Theme.c.accent, 0.16)
-                    Text { anchors.centerIn: parent; text: "󰚩"; color: Theme.c.accent; font.family: Theme.mono; font.pixelSize: 20 }
+                    Text { anchors.centerIn: parent; text: "󰚩"; color: Theme.c.accent; font.family: Theme.mono; font.pixelSize: Theme.textXl }
                 }
                 ColumnLayout {
                     spacing: 1
@@ -1339,7 +1339,7 @@ FloatingWindow {
                     horizontalAlignment: Text.AlignRight
                     elide: Text.ElideRight
                     text: hub.statusToast
-                    color: hub.statusKind === "ok" ? Theme.c.green : (hub.statusKind === "error" ? Theme.c.red : Theme.c.muted)
+                    color: hub.statusKind === "ok" ? Theme.greenText : (hub.statusKind === "error" ? Theme.redText : Theme.c.muted)
                     font.family: Theme.font
                     font.pixelSize: Theme.textSm
                 }
@@ -1390,7 +1390,7 @@ FloatingWindow {
                                         anchors.rightMargin: 10
                                         spacing: 12
                                         ProvBadge { pid: prow.modelData.id; Layout.alignment: Qt.AlignVCenter }
-                                        Rectangle { width: 8; height: 8; radius: 4; color: prow.st.tone; Layout.alignment: Qt.AlignVCenter }
+                                        Rectangle { width: 8; height: 8; radius: width / 2; color: prow.st.tone; Layout.alignment: Qt.AlignVCenter }
                                         ColumnLayout {
                                             Layout.fillWidth: true
                                             spacing: 1
@@ -1575,7 +1575,7 @@ FloatingWindow {
                             anchors.rightMargin: 10
                             spacing: 12
                             Rectangle {
-                                width: 8; height: 8; radius: 4; Layout.alignment: Qt.AlignVCenter
+                                width: 8; height: 8; radius: width / 2; Layout.alignment: Qt.AlignVCenter
                                 color: mrow.modelData.active ? Theme.c.green : (mrow.modelData.installed ? Theme.c.accent : Theme.c.border)
                             }
                             ColumnLayout {
@@ -1696,12 +1696,12 @@ FloatingWindow {
                                                 : (rrow.current === "auto"
                                                     ? (rrow.info.active ? "Automatic: using " + rrow.info.active_label : (hub.routeOpts.hw_tier ? "Automatic: nothing can do this yet" : rrow.modelData.desc))
                                                     : rrow.modelData.desc)
-                                            color: rrow.broken ? Theme.c.yellow : Theme.c.muted
+                                            color: rrow.broken ? Theme.yellowText : Theme.c.muted
                                             font.family: Theme.font; font.pixelSize: Theme.textSm
                                         }
                                     }
                                     Rectangle {
-                                        width: 7; height: 7; radius: 4; Layout.alignment: Qt.AlignVCenter
+                                        width: 7; height: 7; radius: width / 2; Layout.alignment: Qt.AlignVCenter
                                         color: rrow.broken ? Theme.c.yellow : (rrow.info.active ? Theme.c.green : Theme.c.border)
                                     }
                                     Text {
@@ -1720,7 +1720,7 @@ FloatingWindow {
                                         text: rrow.test && rrow.test.state === "running" ? "Testing…" : "Test"
                                         onClicked: hub.testRole(rrow.role)
                                     }
-                                    Text { text: rrow.editing ? "󰅃" : "󰅀"; color: Theme.c.muted; font.family: Theme.mono; font.pixelSize: 12 }
+                                    Text { text: rrow.editing ? "󰅃" : "󰅀"; color: Theme.c.muted; font.family: Theme.mono; font.pixelSize: Theme.textMd }
                                 }
 
                                 // Test result / problem with its one-click fix
@@ -1733,7 +1733,7 @@ FloatingWindow {
                                         Layout.fillWidth: true
                                         wrapMode: Text.WordWrap
                                         text: rrow.test && rrow.test.state !== "running" ? ((rrow.test.state === "ok" ? "󰄬  " : "󰅖  ") + rrow.test.message) : ""
-                                        color: rrow.test && rrow.test.state === "ok" ? Theme.c.green : Theme.c.red
+                                        color: rrow.test && rrow.test.state === "ok" ? Theme.greenText : Theme.redText
                                         font.family: Theme.font; font.pixelSize: Theme.textSm
                                     }
                                     ObButton {
@@ -1842,7 +1842,7 @@ FloatingWindow {
                                 anchors.leftMargin: 12
                                 anchors.rightMargin: 8
                                 spacing: 10
-                                Rectangle { width: 7; height: 7; radius: 4; color: Theme.c.yellow; Layout.alignment: Qt.AlignVCenter }
+                                Rectangle { width: 7; height: 7; radius: width / 2; color: Theme.c.yellow; Layout.alignment: Qt.AlignVCenter }
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 0
@@ -1916,7 +1916,7 @@ FloatingWindow {
                                 anchors.fill: parent
                                 anchors.leftMargin: 10; anchors.rightMargin: 6
                                 spacing: 10
-                                Rectangle { width: 7; height: 7; radius: 4; color: vrow.r.installed ? Theme.c.green : Theme.c.border }
+                                Rectangle { width: 7; height: 7; radius: width / 2; color: vrow.r.installed ? Theme.c.green : Theme.c.border }
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 0
@@ -2045,7 +2045,7 @@ FloatingWindow {
                             Rectangle {
                                 width: parent.width * Math.max(0, hub.vMicLevel); height: parent.height; radius: 3
                                 color: hub.vMicLevel > 0.9 ? Theme.c.yellow : Theme.c.fg
-                                Behavior on width { NumberAnimation { duration: 120 } }
+                                Behavior on width { NumberAnimation { duration: Theme.fast } }
                             }
                         }
                         Text { Layout.fillWidth: true; elide: Text.ElideRight; text: hub.vMicMsg; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
@@ -2332,7 +2332,7 @@ FloatingWindow {
                                         : ((voiceView.ow.models || []).filter(m => m.downloaded).length + " model(s) downloaded"
                                            + (voiceView.ow.transcription ? " · speech engine: " + voiceView.ow.transcription : "")
                                            + (voiceView.ow.language ? " · " + voiceView.ow.language : ""))
-                                    color: voiceView.ow.installed && !voiceView.ow.set_up ? Theme.c.yellow : Theme.c.muted
+                                    color: voiceView.ow.installed && !voiceView.ow.set_up ? Theme.yellowText : Theme.c.muted
                                     font.family: Theme.font; font.pixelSize: Theme.textSm
                                 }
                             }
@@ -2434,7 +2434,7 @@ FloatingWindow {
                                          : (!lim.modelData.plan_label && lim.modelData.plan ? "  ·  " + lim.modelData.plan : ""))
                                       + (lim.modelData.rate_limited ? "  ·  rate-limited" : "")
                                       + (lim.modelData.api_key ? "  ·  API key" : "")
-                                color: lim.modelData.rate_limited ? Theme.c.red : (lim.signedOut ? Theme.c.muted : Theme.c.fg)
+                                color: lim.modelData.rate_limited ? Theme.redText : (lim.signedOut ? Theme.c.muted : Theme.c.fg)
                                 font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold
                             }
                             ObField {

@@ -401,8 +401,8 @@ PanelWindow {
         transformOrigin: Item.TopLeft
         y: dock.shown ? 0 : dock.implicitHeight + 8
         opacity: dock.shown ? 1 : 0
-        Behavior on y { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-        Behavior on opacity { NumberAnimation { duration: 160 } }
+        Behavior on y { NumberAnimation { duration: Theme.normal; easing.type: Theme.easing } }
+        Behavior on opacity { NumberAnimation { duration: Theme.normal } }
 
         // Crisp flat obsidian strip matching TopBar & Go... card
         Rectangle {
@@ -439,8 +439,8 @@ PanelWindow {
                     radius: 4
                     color: menuMouse.containsMouse ? dock.theme.surface : "transparent"
                     scale: menuMouse.containsMouse ? 1.12 : 1.0
-                    Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
-                    Behavior on color { ColorAnimation { duration: 120 } }
+                    Behavior on scale { NumberAnimation { duration: Theme.fast; easing.type: Easing.OutBack } }
+                    Behavior on color { ColorAnimation { duration: Theme.fast } }
 
                     Shape {
                         anchors.centerIn: parent
@@ -489,7 +489,7 @@ PanelWindow {
                             anchors.centerIn: parent
                             text: "Go...  Super+Space"
                             color: dock.theme.fg
-                            font.family: "JetBrains Mono"
+                            font.family: Theme.mono
                             font.pixelSize: 11
                         }
                     }
@@ -536,8 +536,8 @@ PanelWindow {
                         radius: 4
                         color: mouse.containsMouse ? dock.theme.surface : "transparent"
                         scale: mouse.containsMouse ? 1.12 : 1.0
-                        Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
-                        Behavior on color { ColorAnimation { duration: 120 } }
+                        Behavior on scale { NumberAnimation { duration: Theme.fast; easing.type: Easing.OutBack } }
+                        Behavior on color { ColorAnimation { duration: Theme.fast } }
 
                         Shape {
                             anchors.centerIn: parent
@@ -589,7 +589,7 @@ PanelWindow {
                                 color: parent.hidden ? "transparent" : (slot.isFocused ? dock.theme.accent : dock.theme.muted)
                                 border.width: parent.hidden ? 1 : 0
                                 border.color: dock.theme.muted
-                                Behavior on width { NumberAnimation { duration: 100 } }
+                                Behavior on width { NumberAnimation { duration: Theme.fast } }
                             }
                         }
                     }
@@ -628,7 +628,7 @@ PanelWindow {
                                     ? (slot.modelData.name + "  " + slot.modelData.hint)
                                     : slot.modelData.name
                                 color: dock.theme.fg
-                                font.family: "JetBrains Mono"
+                                font.family: Theme.mono
                                 font.pixelSize: 11
                             }
                         }
@@ -671,8 +671,8 @@ PanelWindow {
                         radius: 4
                         color: runMouse.containsMouse ? dock.theme.surface : "transparent"
                         scale: runMouse.containsMouse ? 1.12 : 1.0
-                        Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
-                        Behavior on color { ColorAnimation { duration: 120 } }
+                        Behavior on scale { NumberAnimation { duration: Theme.fast; easing.type: Easing.OutBack } }
+                        Behavior on color { ColorAnimation { duration: Theme.fast } }
 
                         Image {
                             id: runIcon
@@ -684,7 +684,7 @@ PanelWindow {
                             asynchronous: true
                             visible: status === Image.Ready
                             opacity: runMouse.containsMouse || run.isFocused ? 1 : 0.6
-                            Behavior on opacity { NumberAnimation { duration: 120 } }
+                            Behavior on opacity { NumberAnimation { duration: Theme.fast } }
                         }
                         // No icon: initial letter in the dock's mono style
                         Text {
@@ -692,7 +692,7 @@ PanelWindow {
                             visible: !runIcon.visible
                             text: (run.modelData.name || "?").charAt(0).toUpperCase()
                             color: runMouse.containsMouse ? dock.theme.cyan : (run.isFocused ? dock.theme.accent : dock.theme.fg)
-                            font.family: "JetBrains Mono"
+                            font.family: Theme.mono
                             font.pixelSize: 13
                             font.bold: true
                         }
@@ -716,7 +716,7 @@ PanelWindow {
                                 color: parent.hidden ? "transparent" : (run.isFocused ? dock.theme.accent : dock.theme.muted)
                                 border.width: parent.hidden ? 1 : 0
                                 border.color: dock.theme.muted
-                                Behavior on width { NumberAnimation { duration: 100 } }
+                                Behavior on width { NumberAnimation { duration: Theme.fast } }
                             }
                         }
                     }
@@ -753,7 +753,7 @@ PanelWindow {
                                 anchors.centerIn: parent
                                 text: run.modelData.name + (run.wins.length > 1 ? "  ×" + run.wins.length : "")
                                 color: dock.theme.fg
-                                font.family: "JetBrains Mono"
+                                font.family: Theme.mono
                                 font.pixelSize: 11
                             }
                         }
@@ -908,7 +908,7 @@ PanelWindow {
             text: mi.text
             elide: Text.ElideRight
             color: mi.danger ? dock.theme.red : (miMa.containsMouse ? dock.theme.cyan : dock.theme.fg)
-            font.family: "JetBrains Mono"
+            font.family: Theme.mono
             font.pixelSize: 11
         }
         MouseArea { id: miMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: mi.picked() }

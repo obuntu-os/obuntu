@@ -826,7 +826,7 @@ PanelWindow {
                         ObRow {
                             required property var modelData
                             icon: modelData.ok ? "󰄬" : "󰅖"
-                            tint: modelData.ok ? Theme.c.fg : Theme.c.red
+                            tint: modelData.ok ? Theme.c.fg : Theme.redText
                             label: modelData.caption
                             sublabel: modelData.approval ? ("Approval: " + modelData.approval) : (modelData.ok ? "" : (modelData.detail || ""))
                             detail: pp.since(modelData.ts)

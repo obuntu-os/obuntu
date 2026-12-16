@@ -275,8 +275,8 @@ RowLayout {
         border.color: Theme.c.muted
         Accessible.ignored: true
         SequentialAnimation on opacity {
-            running: dot.t.state === "running" && dot.pulse && tab.hub.visible; loops: Animation.Infinite
-            NumberAnimation { to: 0.25; duration: 700 } NumberAnimation { to: 1; duration: 700 }
+            running: dot.t.state === "running" && dot.pulse && tab.hub.visible && !Theme.reduceMotion; loops: Animation.Infinite
+            NumberAnimation { to: 0.25; duration: Theme.pulse / 2 } NumberAnimation { to: 1; duration: Theme.pulse / 2 }
         }
     }
 
@@ -384,7 +384,7 @@ RowLayout {
                                 spacing: 8
                                 Text {
                                     visible: (modelData.depth || 0) > 0
-                                    text: "󰘍"; color: Theme.c.muted; font.family: Theme.mono; font.pixelSize: 12
+                                    text: "󰘍"; color: Theme.c.muted; font.family: Theme.mono; font.pixelSize: Theme.textMd
                                     Accessible.ignored: true
                                 }
                                 StateDot { t: row.t; Layout.alignment: Qt.AlignVCenter }
@@ -396,7 +396,7 @@ RowLayout {
                                     Text {
                                         Layout.fillWidth: true; elide: Text.ElideRight
                                         text: (row.t.needs_user ? "Needs you  ·  " : "") + tab.infoLine(row.t)
-                                        color: row.t.needs_user ? Theme.c.yellow : Theme.c.muted
+                                        color: row.t.needs_user ? Theme.yellowText : Theme.c.muted
                                         font.family: Theme.font; font.pixelSize: Theme.textXs + 1
                                     }
                                 }
@@ -488,10 +488,10 @@ RowLayout {
                             anchors.leftMargin: 10; anchors.rightMargin: 10
                             spacing: 10
                             Rectangle {
-                                width: 16; height: 16; radius: 4
+                                width: 16; height: 16; radius: Theme.radiusXs
                                 color: irow.picked ? Theme.c.accent : "transparent"
                                 border.width: 1; border.color: irow.picked ? Theme.c.accent : Theme.c.border
-                                Text { anchors.centerIn: parent; visible: irow.picked; text: "✓"; color: Theme.c.bg; font.pixelSize: 11; font.weight: Font.Bold }
+                                Text { anchors.centerIn: parent; visible: irow.picked; text: "✓"; color: Theme.c.bg; font.pixelSize: Theme.textSm; font.weight: Font.Bold }
                                 Accessible.ignored: true
                             }
                             ColumnLayout {
@@ -631,7 +631,7 @@ RowLayout {
                 visible: (hub.threadProviders || []).length > 0 && (hub.threadProviders || []).filter(p => p.ready).length === 0
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 text: "No AI coding tool is ready yet. Sign in to one on the Providers tab."
-                color: Theme.c.yellow; font.family: Theme.font; font.pixelSize: Theme.textSm
+                color: Theme.yellowText; font.family: Theme.font; font.pixelSize: Theme.textSm
             }
             // AI tools that aren't installed here: one click installs and signs in (in the top-bar panel, no terminal)
             Flow {
@@ -687,7 +687,7 @@ RowLayout {
                     Accessible.ignored: true
                     width: 26; height: 26; radius: 7
                     color: Theme.alpha(Theme.c.fg, 0.06); border.width: 1; border.color: Theme.c.border
-                    Text { anchors.centerIn: parent; text: hub.provGlyph(tFlick.t.provider || ""); color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: 13; font.weight: Font.DemiBold }
+                    Text { anchors.centerIn: parent; text: hub.provGlyph(tFlick.t.provider || ""); color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: Theme.text; font.weight: Font.DemiBold }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -936,7 +936,7 @@ RowLayout {
                             x: ev.child ? 6 : 0; y: ev.child ? 6 : 0; width: parent.width - (ev.child ? 12 : 0)
                             wrapMode: Text.Wrap; textFormat: Text.PlainText
                             text: (ev.turn || ev.child) ? ev.modelData.text : ("— " + ev.modelData.text)
-                            color: (ev.turn || ev.child) ? Theme.c.fg : (ev.modelData.kind === "error" ? Theme.c.red : (ev.modelData.kind === "needs_user" ? Theme.c.yellow : Theme.c.muted))
+                            color: (ev.turn || ev.child) ? Theme.c.fg : (ev.modelData.kind === "error" ? Theme.redText : (ev.modelData.kind === "needs_user" ? Theme.yellowText : Theme.c.muted))
                             font.family: Theme.font; font.pixelSize: (ev.turn || ev.child) ? Theme.textSm + 1 : Theme.textXs + 1
                             font.italic: !(ev.turn || ev.child)
                         }
