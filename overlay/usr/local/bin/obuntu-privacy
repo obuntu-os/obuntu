@@ -602,18 +602,21 @@ cmd_camera() {
       # udev restore the normal permissions on every camera device file
       as_root sh -c '
         rm -f "$2"
-        for d in $(cat "$1" 2>/dev/null); do [ -e "$d/authorized" ] && echo 1 > "$d/authorized"; done
+        # Every USB device that has a video interface (plus the ones we switched off): reconnect it
+        # cleanly (off, then on) so all its parts come back together and the driver binds normally
+        devs="$(cat "$1" 2>/dev/null)"
         for i in /sys/bus/usb/devices/*:*; do
-          if [ "$(cat "$i/bInterfaceClass" 2>/dev/null)" = 0e ] && [ ! -e "$i/driver" ]; then
-            [ "$(cat "$i/authorized" 2>/dev/null)" = 0 ] && echo 1 > "$i/authorized"
-            basename "$i" > /sys/bus/usb/drivers_probe 2>/dev/null   # re-authorising alone does not rebind the driver
-          fi
+          [ "$(cat "$i/bInterfaceClass" 2>/dev/null)" = 0e ] && devs="$devs $(dirname "$(readlink -f "$i")")"
+        done
+        for d in $(printf "%s\n" $devs | sort -u); do
+          [ -e "$d/authorized" ] || continue
+          echo 0 > "$d/authorized"; sleep 0.3; echo 1 > "$d/authorized"
         done
         rm -f "$1"
         modprobe uvcvideo 2>/dev/null
         udevadm trigger --subsystem-match=video4linux --subsystem-match=media 2>/dev/null; udevadm settle -t 5 2>/dev/null
       ' _ "$CAM_STATE" "$CAM_KEEP" 2>/dev/null
-      for _ in 1 2 3 4 5 6 7 8 9 10; do cam_on && break; sleep 0.3; done
+      for _ in $(seq 1 20); do cam_on && break; sleep 0.3; done
       if cam_on; then
         cam_say "Camera on."
       elif cam_fw && [[ "$(cat "$FW_CAM/current_value" 2>/dev/null)" == Disabled ]]; then
