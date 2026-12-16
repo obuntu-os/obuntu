@@ -134,7 +134,7 @@ Test machine: Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obunt
 | Desktop | Brightness on panels that ignore the default signal | Experimental | Not tested end to end yet. |
 | Desktop | Pop-ups close when you click away | Tested | 2026-12-16 on Obuntu test VM: In the test VM, bar panels, the dock and desktop menus, the AI Hub and an empty form closed on a click elsewhere; a form with typed text stayed open; the Pilot panel only hid. |
 | Desktop | Keyboard shortcuts panel (Super+K) | Experimental | Not tested end to end yet. |
-| Apps | Zen as the default browser | Experimental | Not tested end to end yet. |
+| Apps | Zen browser | Experimental | Not tested end to end yet. |
 | Apps | Web apps (Teams and others) | Tested | 2026-12-15 on Dell Precision 7680: Teams and other web apps open with their icons and are matched to their windows in the dock. |
 | Apps | Thunar with network shares | Experimental | Not tested end to end yet. |
 | Apps | Drop-in AppImages | Experimental | Not tested end to end yet. |

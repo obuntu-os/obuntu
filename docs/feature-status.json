@@ -192,8 +192,8 @@
     },
     {
       "id": "zen-browser",
-      "name": "Zen as the default browser",
-      "description": "Zen is offered as the default browser at install and kept up to date; hardware video decoding policies are applied on install and every update. Your chosen default (any browser) is respected everywhere, including the dock.",
+      "name": "Zen browser",
+      "description": "Zen is one of the browsers you can pick at install (listed first, never forced) and is kept up to date; hardware video decoding policies are applied on install and every update. Your chosen default (any browser) is respected everywhere, including the dock.",
       "area": "Apps",
       "status": "experimental"
     },

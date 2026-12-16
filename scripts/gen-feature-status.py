@@ -9,6 +9,7 @@ Writes:
   docs/ARCHITECTURE-AND-FEATURES.md  between <!-- feature-status:start/end -->
   site/status/index.html             between <!-- feature-status:start/end -->
   site/**/*.html                     every <span class="fs-badge ..." data-feature="ID">..</span>
+  site/download/index.html           between <!-- tested-summary:start/end --> (the "What has actually been tested?" answer)
 
 Status values: tested | experimental | not-available.
 """
@@ -21,6 +22,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / "docs" / "feature-status.json"
 START, END = "<!-- feature-status:start -->", "<!-- feature-status:end -->"
+TESTED_START, TESTED_END = "<!-- tested-summary:start -->", "<!-- tested-summary:end -->"
 LABEL = {"tested": "Tested", "experimental": "Experimental", "not-available": "Not available yet"}
 BADGE_RE = re.compile(r'<span class="fs-badge[^"]*" data-feature="([a-z0-9-]+)"[^>]*>[^<]*</span>')
 
@@ -175,10 +177,32 @@ def render_site_block(data):
     return "\n".join(out)
 
 
-def replace_block(text, block, path):
-    pat = re.compile(re.escape(START) + r".*?" + re.escape(END), re.S)
+def render_tested_summary(data):
+    """One paragraph for the download FAQ: every Tested feature, by test machine and date."""
+    e = html.escape
+    by_hw = {}
+    for f in data["features"]:
+        if f["status"] == "tested":
+            by_hw.setdefault(f["hardware"], []).append(f)
+    parts = []
+    for hw_id, rows in by_hw.items():
+        dates = sorted({f["tested_on"] for f in rows})
+        when = dates[0] if len(dates) == 1 else f"{dates[0]} to {dates[-1]}"
+        names = "; ".join(e(f["name"][0].lower() + f["name"][1:] if not f["name"][:2].isupper() else f["name"]) for f in rows)
+        parts.append(f"On the {e(hw_short(data, rows[0]))} ({when}): {names}.")
+    c = counts(data)
+    return (
+        f"{TESTED_START}\n      <p>{c['tested']} features have been tested end to end. "
+        + " ".join(parts)
+        + f" The other {c['experimental']} shipped features are labelled Experimental, and {c['not-available']} are not available yet. "
+        '<a href="../status/">The feature status page</a> has the full list.</p>\n      ' + TESTED_END
+    )
+
+
+def replace_block(text, block, path, start=START, end=END):
+    pat = re.compile(re.escape(start) + r".*?" + re.escape(end), re.S)
     if not pat.search(text):
-        sys.exit(f"feature-status: no {START} ... {END} markers in {path}")
+        sys.exit(f"feature-status: no {start} ... {end} markers in {path}")
     return pat.sub(lambda _m: block, text, count=1)
 
 
@@ -200,6 +224,8 @@ def main():
         new = old
         if path in targets:
             new = replace_block(new, targets[path], path)
+        if path == ROOT / "site" / "download" / "index.html":
+            new = replace_block(new, render_tested_summary(data), path, TESTED_START, TESTED_END)
 
         def sub(m):
             fid = m.group(1)
