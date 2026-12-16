@@ -92,6 +92,11 @@ ColumnLayout {
     }
     Timer {
         interval: 1000; repeat: true
+        running: ph.shown && !!ph.info.enabled && (ph.info.urls || []).length === 0 && !actProc.running
+        onTriggered: ph.refresh()
+    }
+    Timer {
+        interval: 1000; repeat: true
         running: !!ph.pair
         property int ticks: 0
         onTriggered: {
@@ -217,9 +222,11 @@ ColumnLayout {
         ObSection { text: "Where it listens" }
         Text {
             Layout.fillWidth: true; wrapMode: Text.Wrap
-            text: (ph.info.urls || []).length > 0
-                  ? "Listening on " + (ph.info.urls || []).map(u => u.iface).join(", ") + " only."
-                  : "Not listening yet: connect Tailscale, or choose a private network below."
+            text: {
+                const ifaces = Array.from(new Set((ph.info.urls || []).map(u => u.iface)));
+                if (ifaces.length > 0) return "Listening on " + ifaces.join(", ") + " only.";
+                return ph.info.running ? "Starting…" : "Not listening yet: connect Tailscale, or choose a private network below.";
+            }
             color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
         }
         Repeater {
