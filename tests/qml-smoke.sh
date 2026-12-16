@@ -39,6 +39,9 @@ cp "$H/HarnessReg.qml" "$T/cfg/theme/"
 cp "$H/Harness.qml" "$T/cfg/"
 find "$T/cfg" -name '*.qml' ! -name 'PanelWindowStub.qml' ! -name 'Stub*.qml' ! -name 'Harness*.qml' -print0 |
   xargs -0 python3 "$H/rewrite.py"
+# Login shells (bash -lc) would put /usr/local/bin back on PATH via /etc/profile: use
+# plain shells so the shell only ever reaches the stand-ins in fakebin
+grep -rl '"bash", "-lc"' "$T/cfg" | xargs -r sed -i 's/"bash", "-lc"/"bash", "-c"/g'
 # Add the harness IPC to the shell root (before its final closing brace)
 python3 - "$T/cfg/shell.qml" <<'EOF'
 import sys
