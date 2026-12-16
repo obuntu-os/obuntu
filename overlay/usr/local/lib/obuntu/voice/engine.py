@@ -513,6 +513,10 @@ def describe(route: dict) -> str:
         if a.get("type") == "ask":
             return f"Answer: {a['question']}"
         return f"Do it with Computer control: {a.get('goal', route['payload'])}"
+    if k == "edit":
+        return f"Edit in the text box: {route.get('edit')}"
+    if k == "refuse":
+        return route.get("note") or "Not done"
     return {"wake": "Listening for your request", "stop": "Stop", "ignore": "Nothing to do"}.get(k, k)
 
 

@@ -26,7 +26,8 @@ PanelWindow {
 
     readonly property string hudPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/obuntu/dictate-hud.json"
     property var s: ({ state: "idle", level: 0, levels: [], seconds: 0, text: "", target: "", device: "", message: "",
-                       mode: "", route: "", answer: "", can_flip: false, speaker: "", approval_token: "", approval_owner: "" })
+                       mode: "", route: "", answer: "", can_flip: false, speaker: "", approval_token: "", approval_owner: "",
+                       decision: "", label: "", can_undo: false, can_stop: false })
     property bool dismissed: false
     property bool watchBroken: false
     readonly property bool shown: s.state !== "idle" && !dismissed
@@ -83,6 +84,9 @@ PanelWindow {
     Process { id: ctl }
     function send(cmd) { ctl.command = ["obuntu-dictate", cmd]; ctl.running = true; }
     function flip() { ctl.command = ["obuntu-voice", "flip"]; ctl.running = true; }
+    // One key: Undo takes back typed text, Stop ends the Pilot task the words started
+    function undoTyped() { ctl.command = ["obuntu-voice", "undo"]; ctl.running = true; }
+    function stopAction() { ctl.command = ["obuntu-voice", "stop-action"]; ctl.running = true; }
     function decide(yes) { ctl.command = ["obuntu-voice", yes ? "approve" : "deny", pill.s.approval_token || ""]; ctl.running = true; }
     // Approve becomes clickable 600 ms after the card appears (no reflex approvals)
     property bool approveArmed: false
@@ -234,7 +238,7 @@ PanelWindow {
 
             // Obuntu Voice: what the words were taken as
             Rectangle {
-                visible: pill.voice && (pill.s.route === "text" || pill.s.route === "command")
+                visible: pill.voice && (!!pill.s.label || pill.s.route === "text" || pill.s.route === "command")
                 Layout.alignment: Qt.AlignVCenter
                 radius: height / 2
                 implicitHeight: 22
@@ -243,7 +247,10 @@ PanelWindow {
                 Text {
                     id: chip
                     anchors.centerIn: parent
-                    text: pill.s.route === "command" ? "󰘳 Command" : "󰌌 Typed"
+                    // what the one key decided ("Typed", "Doing: opening firefox", "Asked Pilot", "Copied" ...)
+                    text: pill.s.label ? pill.s.label : (pill.s.route === "command" ? "󰘳 Command" : "󰌌 Typed")
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: "Decided: " + text
                     color: Theme.c.fg
                     font.family: Theme.font
                     font.pixelSize: Theme.textSm
@@ -350,6 +357,24 @@ PanelWindow {
                 icon: pill.s.route === "command" ? "󰌌" : "󰘳"
                 text: pill.s.route === "command" ? "Type it instead" : "Run as command"
                 onClicked: pill.flip()
+            }
+            ObButton {
+                visible: pill.voice && !!pill.s.can_undo && !pill.live
+                Layout.alignment: Qt.AlignVCenter
+                kind: "ghost"
+                icon: "󰕌"
+                text: "Undo"
+                accessibleName: "Undo typed text"
+                onClicked: pill.undoTyped()
+            }
+            ObButton {
+                visible: pill.voice && !!pill.s.can_stop && !pill.live
+                Layout.alignment: Qt.AlignVCenter
+                kind: "ghost"
+                icon: "󰓛"
+                text: "Stop"
+                accessibleName: "Stop the action"
+                onClicked: pill.stopAction()
             }
             ObButton {
                 visible: pill.s.state === "answer"
