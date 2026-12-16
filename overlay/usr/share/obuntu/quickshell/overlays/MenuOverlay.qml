@@ -665,6 +665,8 @@ PanelWindow {
                     required property int index
                     readonly property bool isHeader: modelData.kind === "header"
                     readonly property bool sel: index === overlay.selectedIndex
+                    // A toggle's current state ("On" / "Off"), for UiDescribe: the row's "state" control field
+                    readonly property string uiState: modelData.state || ""
                     width: ListView.view.width
                     height: isHeader ? 28 : (modelData.sub ? 46 : 38)
                     Accessible.role: isHeader ? Accessible.Heading : Accessible.ListItem

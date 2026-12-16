@@ -111,6 +111,13 @@ expect() {  # description, then a command that must succeed
   if ! "$@"; then fails+=("$what"); fi
 }
 kb() { ipc harness keyboard | tr -d '"'; }
+has_vis() { [[ "$(vis)" == *"$1"* ]]; }
+# state of the control with this exact name in ui describe ("none" when absent)
+ui_state() { ipc ui describe | python3 -c 'import json,sys
+for w in json.load(sys.stdin)["windows"]:
+    for c in w["controls"]:
+        if c["name"] == sys.argv[1]: print(c.get("state", "-")); sys.exit()
+print("none")' "$1"; }
 vis() { ipc harness describe | tr -d '"'; }
 has_kb() { [[ "$(kb)" == *"$1"* ]]; }
 no_kb() { [[ "$(kb)" != *"$1"* ]]; }
@@ -129,6 +136,7 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "no click catcher left behind" no_vis "obuntu-panel-backdrop"
   ipc panel open network >/dev/null; sleep 0.5
   expect "open panel takes the keyboard" has_kb "obuntu-panel"
+  expect "a panel opened over IPC becomes visible" has_vis "obuntu-panel "
   ipc harness event openwindow "a1b2,1,hyprpolkitagent,Authenticate" >/dev/null; sleep 0.5
   expect "password prompt is seen" [ "$(ipc harness auth)" = "true" ]
   expect "password prompt closes the panel" no_vis "obuntu-panel"
@@ -160,6 +168,10 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "launcher search finds the app by name" grep -q 'app|Zyxqa Recent App' <<<"$(ipc launcher rows)"
   ipc launcher search "window focus" >/dev/null; sleep 0.5
   expect "launcher finds the window focus setting" grep -q 'action|Window focus: click to focus / follow the mouse' <<<"$(ipc launcher rows)"
+  # a launcher toggle's current state reaches the UI description (agents read it there)
+  ipc launcher search "camera" >/dev/null; sleep 1.2
+  expect "ui describe gives the Camera toggle its state" [ "$(ui_state "Camera")" = "On" ]
+  expect "ui describe gives the keep-off toggle its state" [ "$(ui_state "Keep the camera off after a restart")" = "Off" ]
   ipc launcher search "zyxqas" >/dev/null; sleep 0.5
   expect "launcher search tolerates plurals (zyxqas finds Zyxqa Recent App)" grep -q 'app|Zyxqa Recent App' <<<"$(ipc launcher rows)"
   ipc launcher close >/dev/null; sleep 0.3

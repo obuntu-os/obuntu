@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""Stand-in for obuntu-privacy in the offscreen QML smoke test: the camera is on, not kept off."""
+import json
+import sys
+
+a = sys.argv[1:]
+if a[:2] == ["camera", "status"]:
+    print("--json" in a and json.dumps({"camera": "on", "kept_off": False}) or "on")
+else:
+    sys.exit(0)

@@ -27,7 +27,7 @@ Scope {
     property real anchorX: -1          // screen x of the bar icon that opened us; -1 = right edge
 
     // Old names still work: "system" is now Security, "mem"/"cpu" are Performance
-    function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : (n === "secure-boot" || n === "sb") ? "secureboot" : (n === "antivirus" || n === "av") ? "malware" : n; }
+    function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : (n === "secure-boot" || n === "sb") ? "secureboot" : (n === "antivirus" || n === "av") ? "malware" : (n === "screen-share" || n === "sharing") ? "screenshare" : n; }
     function toggle(name, scr, x) {
         name = norm(name);
         if (dismiss.justClosed(scr) && dismiss.lastSection === name) return;   // that click already closed it
@@ -37,12 +37,26 @@ Scope {
         section = name;
     }
     function close() { section = ""; }
+    // IPC opens (ipc call panel open|network|appearance|toggle): the focused monitor, centred under
+    // the bar because no bar icon is known. Always re-resolved, so a stale screen from an earlier
+    // click can't keep the panel on a monitor the user isn't looking at.
+    function ipcScreen() {
+        const list = Quickshell.screens, mon = Hyprland.focusedMonitor;
+        let scr = list.length ? list[0] : null;
+        for (let i = 0; i < list.length; i++) if (mon && list[i].name === mon.name) scr = list[i];
+        return scr;
+    }
+    function ipcPlace() {
+        const scr = ipcScreen();
+        targetScreen = scr;
+        anchorX = scr ? Math.round(scr.width / 2) : -1;
+    }
     function run(cmd) { Quickshell.execDetached(["bash", "-lc", cmd]); }
 
     IpcHandler {
         target: "panel"
-        function open(name: string): void { qp.targetScreen = qp.targetScreen || Quickshell.screens[0]; qp.anchorX = -1; qp.section = qp.norm(name); }
-        function toggle(name: string): void { qp.toggle(name, Quickshell.screens[0]); }
+        function open(name: string): void { qp.ipcPlace(); qp.section = qp.norm(name); }
+        function toggle(name: string): void { const s = qp.ipcScreen(); qp.toggle(name, s, s ? s.width / 2 : undefined); }
         function close(): void { qp.close(); }
         // The "Ask AI" buttons' actions (also for the offscreen smoke test): the failed task / a Security check
         function askaitask(): void { qp.askAiTask(); }
@@ -55,7 +69,7 @@ Scope {
         }
         // Network panel on a tab: qs -p /usr/share/obuntu/quickshell/shell.qml ipc call panel network vpn   (wifi | vpn | tailscale | wired)
         function network(tab: string): void {
-            qp.targetScreen = qp.targetScreen || Quickshell.screens[0]; qp.anchorX = -1;
+            qp.ipcPlace();
             if (tab === "tailscale") { qp.section = "tailscale"; return; }
             qp.netTab = tab || "wifi"; qp.section = "network";
         }
@@ -1272,8 +1286,7 @@ Scope {
         else if (qp.appTab === "more") { iconProc.running = true; extrasProc.running = true; cornersProc.running = true; dockProc.running = true; }
     }
     function openAppearance(tab) {
-        qp.targetScreen = qp.targetScreen || Quickshell.screens[0];
-        qp.anchorX = -1;
+        qp.ipcPlace();
         qp.appTab = tab || "theme";
         if (qp.section === "appearance") qp.appLoad(); else qp.section = "appearance";
     }
@@ -1400,7 +1413,7 @@ Scope {
                 : Math.max(8, Math.min(win.sw - win.implicitWidth - 8, Math.round(qp.anchorX - win.implicitWidth / 2)))
         }
         implicitWidth: qp.section === "calendar" ? Theme.panelNarrow
-            : (qp.section === "session" || qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice" || qp.section === "network" || qp.section === "tailscale" || qp.section === "secureboot" || qp.section === "malware") ? Theme.panelWide : Theme.panelW
+            : (qp.section === "session" || qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice" || qp.section === "network" || qp.section === "tailscale" || qp.section === "secureboot" || qp.section === "malware" || qp.section === "screenshare") ? Theme.panelWide : Theme.panelW
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
@@ -2437,6 +2450,13 @@ Scope {
                         onClicked: qp.section = "secureboot"
                     }
                     ObRow {
+                        icon: "󰹑"
+                        label: "Screen sharing"
+                        sublabel: "Apps allowed to share without asking"
+                        chevron: true
+                        onClicked: qp.section = "screenshare"
+                    }
+                    ObRow {
                         icon: "󰯙"
                         label: "Malware protection"
                         sublabel: parent.avText
@@ -2498,6 +2518,12 @@ Scope {
                     id: sbSection
                     qp: qp
                     visible: qp.section === "secureboot"
+                }
+
+                // ===== Privacy & security > Screen sharing (ScreenShareSection.qml) =====
+                ScreenShareSection {
+                    qp: qp
+                    visible: qp.section === "screenshare"
                 }
 
                 // ===== Security > Malware protection (MalwareSection.qml) =====

@@ -99,6 +99,8 @@ Scope {
             let took = false;
             const extra = {};
             if (it.checked !== undefined && typeof it.checked === "boolean") extra.checked = it.checked;
+            // a row's current state (launcher toggles: "On" / "Off"), set by the item as uiState
+            if (typeof it.uiState === "string" && it.uiState.trim()) extra.state = ui.clean(it.uiState).slice(0, 40);
             // focused = this control gets the next key press: it has focus AND its layer holds the keyboard
             if (it.activeFocus && ui.hasKeyboard(it)) extra.focused = true;
             if (role && (ui.interactive.indexOf(role) >= 0 || (name && role !== "group" && role !== "window" && role !== "dialog" && role !== "list"))) {
