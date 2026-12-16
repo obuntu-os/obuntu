@@ -107,8 +107,19 @@ obuntu_notify() {
   local title="$1"
   local body="${2:-}"
   local urgency="${3:-normal}"
+  local component="${4:-${0##*/}}"
   if command -v notify-send >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]; then
-    notify-send -a "Obuntu" -u "$urgency" "$title" "$body" || true
+    # An error (critical, not a "restart needed" notice) can be put to the AI: clicking it (the
+    # "default" action) or "Ask AI" in the notification list runs `obuntu-ai explain`, which
+    # shows what would be shared before anything is sent. Waits for the click in the background.
+    if [[ "$urgency" == critical && -z "${OBUNTU_NO_ASK_AI:-}" && ! "$title" =~ [Rr]eboot|[Rr]estart ]] \
+       && command -v obuntu-ai >/dev/null 2>&1; then
+      ( act="$(timeout 900 notify-send -a "Obuntu" -u critical -A "default=Ask AI" "$title" "${body:+$body$'\n\n'}Click to ask AI what went wrong" 2>/dev/null)" || exit 0
+        [[ "$act" == default ]] && obuntu-ai explain --from notification --title "$title" --body "$body" --component "$component" ) >/dev/null 2>&1 &
+      disown 2>/dev/null || true
+    else
+      notify-send -a "Obuntu" -u "$urgency" "$title" "$body" || true
+    fi
   fi
 }
 

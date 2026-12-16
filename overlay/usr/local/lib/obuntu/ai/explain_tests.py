@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Offline tests for ai.explain (Ask AI context packs): redaction, size caps, the policy note.
+Everything here is made up (fake names, addresses, tokens); no AI, network or journal is touched."""
+from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
+
+import json
+import os
+import pathlib
+import stat
+import sys
+import tempfile
+import unittest
+import unittest.mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))  # .../lib/obuntu
+
+from ai import explain as ex  # noqa: E402
+from ai import providers as ap  # noqa: E402
+
+NAMES = ex.private_names(extra=["Zyxqa Person", "zyxqa-user", "zyxqa-box"], nm_names=lambda: ["Zyxqa Home Wifi", "Zyxqa Work VPN"])
+SECRETS = [
+    "zyxqa-user", "Zyxqa", "zyxqa-box", "zyxqa.person@example.invalid", "203.0.113.77", "192.0.2.9",
+    "2001:db8::1a2b", "aa:bb:cc:11:22:33", "Zyxqa Home Wifi", "Zyxqa Work VPN",
+    "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4", "sk-ant-" + "zyxqa0123456789abcdef", "hunter2zyxqa",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ6eXhxYSJ9.c2lnbmF0dXJlenl4cWE", "zyxqa-token-9f8e7d6c", "s3cr3tpassw0rd",
+    "0123456789abcdef0123456789abcdef0123456789abcdef", "zyxqa-box.tail1234.ts.net", "zyxqa-nas.local",
+]
+DIRTY = f"""Couldn't connect: user zyxqa-user (Zyxqa Person) on zyxqa-box
+mail zyxqa.person@example.invalid from 203.0.113.77 and 192.0.2.9 via 2001:db8::1a2b mac aa:bb:cc:11:22:33
+connection "Zyxqa Home Wifi" failed; vpn 'Zyxqa Work VPN' dropped; ssid=ZyxqaCafe
+token ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4 key sk-ant-zyxqa0123456789abcdef password=hunter2zyxqa
+Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ6eXhxYSJ9.c2lnbmF0dXJlenl4cWE
+GET https://zyxqa-user:s3cr3tpassw0rd@zyxqa-box.tail1234.ts.net/x?token=zyxqa-token-9f8e7d6c&a=1
+nas zyxqa-nas.local blob 0123456789abcdef0123456789abcdef0123456789abcdef
+opened /home/zyxqa-user/Documents/zyxqa-notes.txt
+"""
+
+
+def runner_for(lines_by_unit: dict | None = None, calls: list | None = None):
+    def run(argv):
+        if calls is not None:
+            calls.append(argv)
+        if argv[:1] == ["journalctl"] and "-u" in argv:
+            return "\n".join(f"Dec 16 10:00:{i:02d} h u[1]: line {i} for zyxqa-user" for i in range(60)) + "\n"
+        return ""
+    return run
+
+
+class Redaction(unittest.TestCase):
+    def test_no_fixture_secret_survives(self):
+        out = ex.redact(DIRTY, NAMES)
+        for s in SECRETS:
+            self.assertNotIn(s, out, s)
+        self.assertIn("10:00:35", ex.redact("Dec 16 10:00:35 up", NAMES))   # clock times are not addresses
+        self.assertIn("std::string", ex.redact("std::string", NAMES))
+        self.assertNotIn("fe80::1a2b:3c4d:5e6f:7a8b", ex.redact("link fe80::1a2b:3c4d:5e6f:7a8b%wlan0", NAMES))
+        self.assertNotIn("2001:db8:0:0:0:0:0:1", ex.redact("addr 2001:db8:0:0:0:0:0:1 up", NAMES))
+        self.assertIn("~/Documents", out)                       # $HOME shortened, folder kept
+        self.assertNotIn("/home/", out)
+
+    def test_ordinary_text_is_left_alone(self):
+        t = "Failed to start Bluetooth service: exit code 1 (apt 2.8). See /usr/lib/systemd/system/bluetooth.service"
+        self.assertEqual(ex.redact(t, NAMES), t)
+
+    def test_short_names_never_mangle_words(self):
+        n = ex.private_names(extra=["to", "a", "on"], nm_names=lambda: [])
+        self.assertNotIn("to", n)
+
+    def test_pack_is_redacted_end_to_end(self):
+        with tempfile.TemporaryDirectory() as d:
+            diag = pathlib.Path(d) / "d.json"
+            diag.write_text(json.dumps({"checks": [{"id": "CE-03", "area": "Updates", "name": "x", "pass": False,
+                                                    "detail": "2 pending for zyxqa-user at 203.0.113.77", "fail_name": "Updates are waiting"}]}))
+            pk = ex.build_pack("check", "CE-03", component="obuntu-update zyxqa-user", log=DIRTY, diag_file=diag,
+                               runner=runner_for(), names=NAMES)
+        text = ex.render(pk)
+        for s in SECRETS + ["zyxqa-user"]:
+            self.assertNotIn(s, text, s)
+        self.assertTrue(pk["title"].startswith("Fix: "))
+        self.assertNotIn("zyxqa", pk["title"].lower())
+
+
+class Caps(unittest.TestCase):
+    def test_log_keeps_the_end_and_is_capped(self):
+        log = "\n".join(f"step {i} " + "x" * 200 for i in range(500)) + "\nFINAL ERROR here"
+        pk = ex.build_pack("task", "", title="Installing updates", log=log, runner=lambda a: "", names=[])
+        sec = {s["name"]: s["text"] for s in pk["sections"]}["Recent output"]
+        self.assertLessEqual(len(sec.splitlines()), ex.CAP_OUTPUT_LINES)
+        self.assertLessEqual(len(sec), ex.CAP_OUTPUT_CHARS + 2)
+        self.assertIn("FINAL ERROR here", sec)
+        self.assertTrue(pk["truncated"])
+
+    def test_total_and_message_caps(self):
+        big = "word " * 5000
+        pk = ex.build_pack("notification", "", title="T" * 5000, body=big, component="c" * 900, log=big,
+                           runner=lambda a: "", names=[])
+        self.assertLessEqual(sum(len(s["text"]) for s in pk["sections"]), ex.CAP_TOTAL + 50)
+        self.assertLessEqual(len(pk["title"]), 70)
+        self.assertLessEqual(pk["bytes"], ex.CAP_TOTAL + 500)
+
+    def test_journal_lines_capped_and_unit_scoped(self):
+        calls: list = []
+        with tempfile.TemporaryDirectory() as d:
+            diag = pathlib.Path(d) / "d.json"
+            diag.write_text(json.dumps({"checks": [{"id": "SY-01", "name": "n", "pass": False, "detail": "bluetooth.service, evil unit;rm"}]}))
+            pk = ex.build_pack("check", "SY-01", diag_file=diag, runner=runner_for(calls=calls), names=NAMES)
+        jr = {s["name"]: s["text"] for s in pk["sections"]}[f"System log (last {ex.JOURNAL_MINUTES} min)"]
+        self.assertLessEqual(len(jr.splitlines()), ex.CAP_JOURNAL_LINES)
+        self.assertNotIn("zyxqa-user", jr)
+        units = [c[c.index("-u") + 1] for c in calls if "-u" in c]
+        self.assertIn("bluetooth.service", units)
+        self.assertFalse([u for u in units if " " in u or ";" in u])      # only well-formed unit names reach journalctl
+        self.assertTrue(all("10 min ago" in c for c in calls if "-u" in c))
+
+    def test_component_skips_wrappers(self):
+        self.assertEqual(ex.component_name("bash -lc OBUNTU_IN_PANEL=1 obuntu-update --now"), "obuntu-update")
+        self.assertEqual(ex.component_name("env OBUNTU_IN_PANEL=1 pkexec /usr/local/bin/obuntu-tailscale install"), "obuntu-tailscale")
+        self.assertEqual(ex.component_name(""), "")
+
+    def test_unknown_source_and_missing_check(self):
+        with self.assertRaises(ValueError):
+            ex.build_pack("clipboard", "x")
+        pk = ex.build_pack("check", "ZZ-99", diag_file=pathlib.Path("/nonexistent"), runner=lambda a: "", names=[])
+        self.assertIn("no result found", ex.render(pk))
+
+    def test_notification_looked_up_by_id(self):
+        hist = json.dumps([{"id": 7, "app": "Obuntu", "summary": "Capture failed", "body": "no screen", "urgency": 2}])
+        pk = ex.build_pack("notification", "7", runner=lambda a: hist if a[0] == ex.NOTIFY_CTL else "", names=[])
+        self.assertIn("Capture failed", ex.render(pk))
+        self.assertIn("no screen", ex.render(pk))
+
+
+CLOUD = {"mode": "hybrid", "allow_cloud_providers": True, "allow_subscriptions": True, "redact_pii": True}
+
+
+class Routing(unittest.TestCase):
+    def test_local_when_a_local_model_is_ready(self):
+        with unittest.mock.patch.object(ap, "build_candidate_chain", return_value=[("ollama", "qwen-test"), ("anthropic", "x")]):
+            r = ex.route_note(dict(CLOUD))
+        self.assertTrue(r["ok"] and r["local"])
+        self.assertIn("Stays on this computer", r["note"])
+        self.assertIn("qwen-test", r["note"])
+
+    def test_cloud_route_names_the_provider(self):
+        with unittest.mock.patch.object(ap, "build_candidate_chain", return_value=[("anthropic", "claude-test")]):
+            r = ex.route_note(dict(CLOUD))
+        self.assertTrue(r["ok"] and not r["local"])
+        self.assertIn("Leaves this computer", r["note"])
+        self.assertIn(ap.PROVIDER_CATALOG["anthropic"]["label"], r["note"])
+
+    def test_policy_wins_over_the_route(self):
+        # mode=local: a cloud candidate is refused by the policy, so nothing is offered
+        with unittest.mock.patch.object(ap, "build_candidate_chain", return_value=[("anthropic", "claude-test")]):
+            r = ex.route_note({"mode": "local"})
+        self.assertFalse(r["ok"])
+        self.assertIn("No AI is ready", r["note"])
+        # an approved-providers list excludes the others
+        with unittest.mock.patch.object(ap, "build_candidate_chain", return_value=[("anthropic", "m")]):
+            r = ex.route_note(dict(CLOUD, approved_cloud_providers=["openai"]))
+        self.assertFalse(r["ok"])
+
+    def test_send_is_pinned_and_redacts_edits(self):
+        seen = {}
+
+        def fake(prompt, system, **kw):
+            seen.update(prompt=prompt, **kw)
+            return "ok answer", "stub"
+        with unittest.mock.patch.object(ap, "build_candidate_chain", return_value=[("ollama", "qwen-test"), ("anthropic", "x")]):
+            res = ex.send("Problem:\nbroke, my key is sk-ant-zyxqa0123456789abcdef and 203.0.113.77", dict(CLOUD), infer=fake)
+        self.assertTrue(res["ok"])
+        self.assertEqual((seen["provider"], seen["model"]), ("ollama", "qwen-test"))   # no fallback to another provider
+        self.assertNotIn("sk-ant-zyxqa", seen["prompt"])
+        self.assertNotIn("203.0.113.77", seen["prompt"])
+
+    def test_nothing_is_sent_without_a_route(self):
+        called = []
+        with unittest.mock.patch.object(ap, "build_candidate_chain", return_value=[]):
+            res = ex.send("x", {"mode": "local"}, infer=lambda *a, **k: called.append(1) or ("", ""))
+        self.assertFalse(res["ok"])
+        self.assertEqual(called, [])
+
+
+class Files(unittest.TestCase):
+    def test_pack_files_are_private_and_ids_are_checked(self):
+        with unittest.mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": tempfile.mkdtemp(prefix="xr")}):
+            pk = ex.build_pack("task", "", title="x", runner=lambda a: "", names=[])
+            p = ex.save_pack(pk)
+            self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(p.parent.stat().st_mode), 0o700)
+            self.assertEqual(ex.load_pack(pk["id"])["id"], pk["id"])
+            ex.discard_pack(pk["id"])
+            self.assertFalse(p.exists())
+            for bad in ("../../etc/passwd", "", "xyz"):
+                with self.assertRaises(ValueError):
+                    ex.load_pack(bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

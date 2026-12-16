@@ -44,6 +44,9 @@ Scope {
         function open(name: string): void { qp.targetScreen = qp.targetScreen || Quickshell.screens[0]; qp.anchorX = -1; qp.section = qp.norm(name); }
         function toggle(name: string): void { qp.toggle(name, Quickshell.screens[0]); }
         function close(): void { qp.close(); }
+        // The "Ask AI" buttons' actions (also for the offscreen smoke test): the failed task / a Security check
+        function askaitask(): void { qp.askAiTask(); }
+        function askaicheck(id: string, name: string, detail: string): void { qp.askAiCheck({ id: id, fail_name: name, detail: detail }); }
         // VPN tab with its inline form open: qs -p /usr/share/obuntu/quickshell/shell.qml ipc call panel vpn add | import | list
         function vpn(action: string): void {
             network("vpn");
@@ -584,6 +587,22 @@ Scope {
     property string taskCode: ""
     property string taskAsk: ""
     signal taskFinished(string title, int code)
+
+    // "Ask AI" on a problem: `obuntu-ai explain` builds a small redacted pack and opens the
+    // quick-ask card, which shows exactly what would be shared; nothing is sent before Send.
+    // kind: task | check | notification; the AI gets the details itself (no copy-paste).
+    function askAi(kind, id, title, body, component, log) {
+        Quickshell.execDetached(["obuntu-ai", "explain", "--from", kind, "--id", id || "",
+                                 "--title", title || "", "--body", body || "",
+                                 "--component", component || "", "--log", (log || "").slice(-6000)]);
+        qp.close();
+    }
+    function askAiTask() {
+        askAi("task", "", qp.taskTitle, "Didn't finish", qp.taskArgv.join(" "), qp.taskLines.slice(-60).join("\n"));
+    }
+    function askAiCheck(c) {
+        askAi("check", c.id || "", c.fail_name || c.name || "", c.detail || "", "", "");
+    }
 
     // Progress shows in the top-bar chip (TopBar.qml), never as a window that takes the
     // keyboard: an install that asks for a password (pkexec) must find the prompt free.
@@ -1932,6 +1951,11 @@ Scope {
                         onClicked: Quickshell.execDetached(["pkill", "-TERM", "-f", "^[^ ]*python3[^ ]* [^ ]*obuntu-ai-signin "])
                     }
                     Btn {
+                        visible: qp.taskState === "failed"
+                        icon: "󰧑"; label: "Ask AI what went wrong"; tint: qp.theme.accent
+                        onClicked: qp.askAiTask()
+                    }
+                    Btn {
                         icon: qp.taskState === "running" ? "󰘕" : "󰅖"
                         // Success shows briefly in the top bar; a failure stays red there
                         // (and sends one notification), so "Hide" promises only that
@@ -2422,20 +2446,31 @@ Scope {
                     Label { visible: parent.failing.length > 0; text: "Needs attention" }
                     Repeater {
                         model: parent.failing
-                        delegate: ObRow {
+                        delegate: RowLayout {
+                            id: failRow
                             required property var modelData
-                            icon: "󰀦"
-                            tint: Theme.yellowText
-                            label: modelData.fail_name || modelData.name     // the problem, not the goal
-                            sublabel: modelData.detail || modelData.id
-                            // Each problem goes straight to its fix, not a general report
-                            onClicked: {
-                                const id = modelData.id || "";
-                                if (id === "CE-06") { sbSection.autoStart = true; qp.section = "secureboot"; }
-                                else if (id === "AV-01") qp.section = "malware";
-                                else if (id === "CE-03") qp.runTask("Installing updates", ["bash", "-lc", "OBUNTU_IN_PANEL=1 obuntu-update --now"], { doneHint: "Updates installed." });
-                                else if (id === "SY-01") qp.runTask("Fixing failed services", ["obuntu-restart", "failed"], { doneHint: "Failed services restarted." });
-                                else { qp.close(); qp.run("obuntu-security"); }
+                            Layout.fillWidth: true
+                            spacing: 6
+                            ObRow {
+                                icon: "󰀦"
+                                tint: Theme.yellowText
+                                label: failRow.modelData.fail_name || failRow.modelData.name     // the problem, not the goal
+                                sublabel: failRow.modelData.detail || failRow.modelData.id
+                                // Each problem goes straight to its fix, not a general report
+                                onClicked: {
+                                    const id = failRow.modelData.id || "";
+                                    if (id === "CE-06") { sbSection.autoStart = true; qp.section = "secureboot"; }
+                                    else if (id === "AV-01") qp.section = "malware";
+                                    else if (id === "CE-03") qp.runTask("Installing updates", ["bash", "-lc", "OBUNTU_IN_PANEL=1 obuntu-update --now"], { doneHint: "Updates installed." });
+                                    else if (id === "SY-01") qp.runTask("Fixing failed services", ["obuntu-restart", "failed"], { doneHint: "Failed services restarted." });
+                                    else { qp.close(); qp.run("obuntu-security"); }
+                                }
+                            }
+                            // Secondary action: the row itself still goes straight to the fix
+                            ObButton {
+                                kind: "ghost"; icon: "󰧑"; text: "Ask AI"
+                                accessibleName: "Ask AI about " + (failRow.modelData.fail_name || failRow.modelData.name)
+                                onClicked: qp.askAiCheck(failRow.modelData)
                             }
                         }
                     }

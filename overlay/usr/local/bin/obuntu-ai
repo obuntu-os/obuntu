@@ -1537,6 +1537,49 @@ def cmd_panel(cfg: dict, force_tui: bool = False):
         cmd_usage(cfg)
 
 
+def cmd_explain(args, cfg: dict):
+    """Ask AI about a problem (notification / failed task / Security check). Builds a redacted
+    context pack and shows it on a card first; nothing is sent until Send (--send)."""
+    from ai import explain as ex
+    def out(obj):
+        print(json.dumps(obj))
+    try:
+        if args.send:
+            pack = ex.load_pack(args.send)
+            text = args.text if args.text is not None else (sys.stdin.read() if args.stdin else ex.render(pack))
+            res = ex.send(text, cfg)
+            ex.discard_pack(args.send)
+            out(res) if args.json else print(res.get("response") or res.get("error") or "")
+            return 0 if res.get("ok") else 1
+        if args.cancel:
+            ex.discard_pack(args.cancel)
+            return 0
+        if args.preview:
+            out(ex.preview(ex.load_pack(args.preview), cfg))
+            return 0
+        if not args.source:
+            print("obuntu-ai explain --from notification|task|check [--id ID]", file=sys.stderr)
+            return 2
+        pack = ex.build_pack(args.source, args.id or "", title=args.title or "", body=args.body or "",
+                             component=args.component or "", log=args.log or "")
+        ex.save_pack(pack)
+        pv = ex.preview(pack, cfg)
+        if args.json:
+            out(pv)
+        elif os.environ.get("WAYLAND_DISPLAY") and _proc_running("quickshell"):
+            QS_AI_TRIGGER.write_text(json.dumps({"explain": pack["id"], "ts": time.time()}) + "\n")
+        else:
+            print(f"{pv['title']}\n{pv['route']['note']}\n\n--- What would be shared ({pv['bytes']} bytes) ---\n{pv['text']}\n")
+            if sys.stdin.isatty() and pv["route"]["ok"] and input("Send? [y/N] ").strip().lower() == "y":
+                res = ex.send(ex.render(pack), cfg)
+                print(res.get("response") or res.get("error") or "")
+            ex.discard_pack(pack["id"])
+        return 0
+    except (ValueError, OSError) as e:
+        print(f"explain: {e}", file=sys.stderr)
+        return 1
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] in ("threads", "tasks", "accounts"):
         # Obuntu AI threads (lib/obuntu/ai/tasks; contract in docs/AI-THREADS-API.md)
@@ -1638,6 +1681,20 @@ def main():
     p_st.add_argument("--json", action="store_true")
     sub.add_parser("threads", help="Obuntu AI threads: several AI coding threads at once, routed and sandboxed (obuntu-ai threads --help)")
     sub.add_parser("accounts", help="AI accounts per provider (--json)")
+    p_ex = sub.add_parser("explain", help="Ask AI about a problem: shows exactly what will be shared first (nothing is sent before Send)")
+    p_ex.add_argument("--from", dest="source", choices=("notification", "task", "check"))
+    p_ex.add_argument("--id", default="", help="notification id, or the Security check id (e.g. CE-03)")
+    p_ex.add_argument("--title", default="")
+    p_ex.add_argument("--body", default="")
+    p_ex.add_argument("--component", default="", help="the program or service that reported it")
+    p_ex.add_argument("--log", default="", help="its recent output (the end of a task log)")
+    p_ex.add_argument("--json", action="store_true")
+    p_ex.add_argument("--preview", metavar="PACK", help="print a prepared pack's card (JSON)")
+    p_ex.add_argument("--send", metavar="PACK", help="send a prepared pack (text on stdin with --stdin = the edited text)")
+    p_ex.add_argument("--stdin", action="store_true")
+    p_ex.add_argument("--text", default=None, help="with --send: the edited text to send instead of the prepared pack")
+    p_ex.add_argument("--cancel", metavar="PACK")
+
     p_pan = sub.add_parser("panel", help="Interactive AI Hub (Quickshell visual dashboard or terminal fallback)")
     p_pan.add_argument("--tui", action="store_true", help="Open terminal AI Hub instead of Quickshell overlay")
 
@@ -1672,6 +1729,8 @@ def main():
             print(json.dumps({"backend": backend, "response": ans, "command": cmd_line}))
         else:
             print(ans)
+    elif cmd == "explain":
+        sys.exit(cmd_explain(args, cfg))
     elif cmd == "providers":
         cmd_providers(cfg, as_json=args.json)
     elif cmd == "connect":

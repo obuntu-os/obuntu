@@ -1190,6 +1190,13 @@
       "status": "experimental"
     },
     {
+      "id": "ask-ai-on-problems",
+      "name": "Ask AI about a problem",
+      "description": "An \"Ask AI\" button wherever Obuntu shows a problem: on error notifications (click it, or the notification list), on a failed panel task next to its log, and on each Security \"Needs attention\" row (next to the direct fix). The AI gets the details itself: Obuntu builds a small pack (the message, which program reported it, the end of its output, the matching Security check result and a few journal lines of the last 10 minutes), hides names, e-mails, computer/Wi-Fi/VPN names, addresses, keys and your home path, and caps the size. A card first shows exactly what will be shared and where it goes (your local model, or which cloud AI your AI policy picks), with Send, Edit and Cancel; nothing leaves the computer before Send, and what you edit is hidden again before sending. obuntu-ai explain --from notification|task|check. Tested with stand-in AI tools and made-up data only; no real AI has answered one yet.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
       "id": "ai-grok-openai-threads",
       "name": "Grok and OpenAI in AI threads",
       "description": "Grok (xAI's Grok Build CLI, signed in with your browser, or an xAI API key) and OpenAI with an API key (through the Codex CLI; ChatGPT Plus/Pro stays as the Codex provider) are Threads providers next to Claude, Codex, Gemini, Antigravity and OpenCode: one-click install and sign-in from the AI Hub, routing by job and quota, and a Grok row in AI Usage with the plan figure from `grok usage` when it reports one. Not tried with a real Grok or OpenAI account yet.",

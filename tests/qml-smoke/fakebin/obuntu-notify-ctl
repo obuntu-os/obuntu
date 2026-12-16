@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""Stand-in for obuntu-notify-ctl in the offscreen QML smoke test: one made-up error and one made-up note."""
+import json
+import sys
+
+a = sys.argv[1:]
+if a[:1] == ["history"]:
+    print(json.dumps([
+        {"id": 7, "app": "Obuntu", "summary": "Zyxqa capture failed", "body": "No screen found", "urgency": 2, "on_screen": False},
+        {"id": 6, "app": "Obuntu", "summary": "Zyxqa saved a file", "body": "", "urgency": 1, "on_screen": False}]))
+elif a[:1] == ["dnd"]:
+    print("off")

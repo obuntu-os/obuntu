@@ -60,7 +60,7 @@ run "test-qml-design-tokens.py" python3 "$ROOT/tests/test-qml-design-tokens.py"
 run "test-package-lists.py" python3 "$ROOT/tests/test-package-lists.py"
 
 # Shell tests that use stand-in programs only
-for t in test-launch-terminal.sh test-connect-remote.sh test-scaffold.sh test-shell-cli.sh test-greeter-directory-user.sh test-model-fetch-turn.sh; do
+for t in test-launch-terminal.sh test-connect-remote.sh test-scaffold.sh test-shell-cli.sh test-greeter-directory-user.sh test-model-fetch-turn.sh test-notify-ask-ai.sh; do
   [[ -f "$ROOT/tests/$t" ]] && run "$t" bash "$ROOT/tests/$t"
 done
 
@@ -71,6 +71,7 @@ run "qml-smoke" bash "$ROOT/tests/qml-smoke.sh"
 run "qml-smoke-aihub" bash "$ROOT/tests/qml-smoke-aihub.sh"
 run "qml-smoke-access" bash "$ROOT/tests/qml-smoke-access.sh"
 run "qml-smoke-cooling" bash "$ROOT/tests/qml-smoke-cooling.sh"
+run "qml-smoke-ask-ai" bash "$ROOT/tests/qml-smoke-ask-ai.sh"
 
 run "feature-status --check" python3 "$ROOT/scripts/gen-feature-status.py" --check
 

@@ -4,7 +4,23 @@ nothing real is read or run. Every other obuntu-ai command just fails quietly (a
 import json
 import sys
 
+import os
+
 a = sys.argv[1:]
+if a[:1] == ["explain"]:
+    # Ask AI (made-up preview/answer; every call is logged for the checks)
+    with open(os.path.join(os.environ["HOME"], "explain-calls.log"), "a") as f:
+        f.write(json.dumps(a) + "\n")
+    cloud = len(a) > 2 and a[2].startswith("b")
+    route = {"ok": True, "local": not cloud, "provider": "stub", "model": None, "label": "Zyxqa Cloud", "mode": "hybrid",
+             "note": "Leaves this computer: sent to Zyxqa Cloud." if cloud else "Stays on this computer: answered by your local model (zyxqa-model)."}
+    if a[1:2] == ["--preview"]:
+        print(json.dumps({"id": a[2], "title": "Fix: Zyxqa update failed", "route": route, "bytes": 640, "truncated": False,
+                          "sections": ["Problem", "Recent output"],
+                          "text": "Problem:\nZyxqa update failed\n\nRecent output:\nE: could not reach <ip>\n\nQuestion: What went wrong and how do I fix it?"}))
+    elif a[1:2] == ["--send"]:
+        print(json.dumps({"ok": True, "backend": "stub", "response": "Made-up answer: reconnect and try again.", "route": route}))
+    sys.exit(0)
 if a[:1] != ["threads"]:
     sys.exit(1)
 T = lambda i, title, state, status, **k: {

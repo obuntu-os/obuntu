@@ -35,8 +35,14 @@ Scope {
 
     onOpenChanged: if (open) refresh()
 
+    function askAi(id) {
+        Quickshell.execDetached(["obuntu-ai", "explain", "--from", "notification", "--id", String(id)]);
+        nc.open = false;
+    }
+
     IpcHandler {
         target: "notifications"
+        function askai(id: string): void { nc.askAi(id); }
         function toggle(): void { nc.toggle(nc.targetScreen || Quickshell.screens[0], -1); }
         function open(): void { nc.targetScreen = nc.targetScreen || Quickshell.screens[0]; nc.anchorX = -1; nc.open = true; }
         function close(): void { nc.open = false; }
@@ -204,6 +210,15 @@ Scope {
                                         maximumLineCount: 2
                                         elide: Text.ElideRight
                                         color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                                    }
+                                    // Errors (critical notifications) can be put to the AI: it gets the details
+                                    // itself, after a card shows what would be shared
+                                    ObButton {
+                                        visible: modelData.urgency >= 2
+                                        Layout.topMargin: 2
+                                        kind: "ghost"; icon: "󰧑"; text: "Ask AI"
+                                        accessibleName: "Ask AI about: " + (modelData.summary || "this notification")
+                                        onClicked: nc.askAi(modelData.id)
                                     }
                                 }
                             }
