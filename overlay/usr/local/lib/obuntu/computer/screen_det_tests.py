@@ -130,6 +130,40 @@ class FallbackTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_NP, "numpy not installed")
+class PreprocessTests(unittest.TestCase):
+    """The input is padded to a multiple of 32 (not to a square): same boxes, about half the work."""
+
+    def _det(self, size=1024):
+        d = object.__new__(sd.Detector)          # no onnxruntime needed for preprocessing
+        d.meta = dict(sd.DEFAULT_META, size=size)
+        return d
+
+    def _shot(self, w, h):
+        from PIL import Image
+        p = pathlib.Path(tempfile.mkdtemp()) / "s.png"
+        Image.new("RGB", (w, h), (10, 20, 30)).save(p)
+        return str(p)
+
+    def test_wide_screen_is_not_padded_to_a_square(self):
+        x, scale = self._det().preprocess(self._shot(1920, 1080))
+        self.assertEqual(x.shape, (1, 3, 576, 1024))
+        self.assertAlmostEqual(scale, 1024 / 1920)
+
+    def test_tall_window_and_small_images(self):
+        x, _ = self._det().preprocess(self._shot(600, 1000))
+        self.assertEqual(x.shape[2:], (1024, 640))
+        x, _ = self._det().preprocess(self._shot(40, 40))
+        self.assertEqual(x.shape[2] % 32, 0)
+
+    def test_size_override(self):
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_SCREEN_DET_SIZE": "768"}):
+            x, scale = self._det().preprocess(self._shot(1920, 1080))
+        self.assertEqual(x.shape, (1, 3, 448, 768))
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_SCREEN_DET_SIZE": "banana"}):
+            self.assertEqual(self._det().input_size(), 1024)
+
+
+@unittest.skipUnless(HAVE_NP, "numpy not installed")
 class DecodeTests(unittest.TestCase):
     def test_decode_peak_box(self):
         import numpy as np

@@ -206,5 +206,74 @@ class ProcessTests(unittest.TestCase):
             self.assertIsNone(s1.suggest("volume up"))
 
 
+class DaemonClientTests(unittest.TestCase):
+    """The shared per-user daemon: answered over its unix socket, no process started per command."""
+
+    def setUp(self):
+        import socket
+        import threading
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.tmp.name)
+        (self.dir / "actions.jsonl").write_text("\n".join(json.dumps(a) for a in ACTIONS.values()))
+        self.sock = self.dir / "s1.sock"
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(str(self.sock))
+        self.sock.chmod(0o600)
+        self.srv.listen(4)
+        self.seen: list[str] = []
+        self.stop = False
+
+        def serve():
+            while not self.stop:
+                try:
+                    c, _ = self.srv.accept()
+                except OSError:
+                    return
+                with c:
+                    line = c.makefile().readline().strip()
+                    self.seen.append(line)
+                    if line.startswith('{"op"'):
+                        c.sendall(b'{"ok": true}\n')
+                    else:
+                        c.sendall(json.dumps({"route": {"label": "act", "p": 1.0}, "text": line,
+                                              "intent": {"label": "os.volume_step", "p": 0.9}}).encode() + b"\n")
+        self.t = threading.Thread(target=serve, daemon=True)
+        self.t.start()
+        self.env = unittest.mock.patch.dict(os.environ, {"OBUNTU_S1_SOCKET": str(self.sock)})
+        self.env.start()
+
+    def tearDown(self):
+        self.stop = True
+        self.env.stop()
+        self.srv.close()
+        self.tmp.cleanup()
+
+    def test_answers_come_from_the_daemon_without_starting_a_process(self):
+        m = s1.S1(self.dir, "/nonexistent/obuntu-s1", daemon=True)   # would fail if it spawned anything
+        with unittest.mock.patch.object(s1.shutil, "which", which_all):
+            self.assertEqual(m.suggest("volume up")["argv"][-1], "10%+")
+        self.assertEqual(self.seen, ["volume up"])
+        self.assertIsNone(m._proc)
+
+    def test_a_socket_others_can_reach_is_not_trusted(self):
+        self.sock.chmod(0o666)
+        m = s1.S1(self.dir, "/nonexistent/obuntu-s1", daemon=True)
+        self.assertIsNone(m.predict("volume up"))
+        self.assertEqual(self.seen, [])
+
+    def test_missing_daemon_and_binary_is_harmless_and_does_not_retry_every_call(self):
+        self.sock.unlink()
+        m = s1.S1(self.dir, "/nonexistent/obuntu-s1", daemon=True)
+        self.assertIsNone(m.predict("volume up"))
+        first = m._daemon_failed_at
+        self.assertGreater(first, 0)
+        self.assertIsNone(m.predict("volume down"))
+        self.assertEqual(m._daemon_failed_at, first)                    # inside the retry back-off
+
+    def test_off_by_default_for_direct_construction(self):
+        m = s1.S1(self.dir, "/nonexistent/obuntu-s1")
+        self.assertFalse(m.daemon)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -16,8 +16,11 @@ import os
 import pathlib
 import re
 import shutil
+import socket
+import stat
 import subprocess
 import threading
+import time
 import urllib.parse
 from typing import Any
 
@@ -153,12 +156,57 @@ def decide(pred: dict[str, Any], actions: dict[str, dict[str, Any]], text: str,
 
 # ------------------------------------------------------------------ runtime
 
-class S1:
-    """Keeps one `obuntu-s1 serve` process (model loaded once) and talks JSON lines to it."""
+DAEMON_IDLE_EXIT_S = 1800     # a daemon started on demand frees its ~100 MB after 30 idle minutes
+DAEMON_RETRY_S = 30.0         # after a failed start, don't try again for this long
 
-    def __init__(self, model_dir: pathlib.Path, binary: str):
+
+def socket_path() -> pathlib.Path:
+    """The shared per-user model daemon (`obuntu-s1 daemon`): one resident model for the voice listener,
+    Pilot, the task router and every CLI -- instead of ~400 ms of model loading in each new process."""
+    if os.environ.get("OBUNTU_S1_SOCKET"):
+        return pathlib.Path(os.environ["OBUNTU_S1_SOCKET"])
+    rt = os.environ.get("XDG_RUNTIME_DIR", "").strip() or f"/run/user/{os.getuid()}"
+    return pathlib.Path(rt) / "obuntu/s1.sock"
+
+
+def _socket_trusted(p: pathlib.Path) -> bool:
+    try:
+        st = p.lstat()
+    except OSError:
+        return False
+    return stat.S_ISSOCK(st.st_mode) and st.st_uid == os.getuid() and not (st.st_mode & 0o077)
+
+
+def ask_socket(path: pathlib.Path, text: str, timeout: float = TIMEOUT_S) -> dict[str, Any] | None:
+    """One line in, one JSON answer out. None when nothing answers (no daemon, wrong owner, timeout)."""
+    if not _socket_trusted(path):
+        return None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(timeout)
+            c.connect(str(path))
+            c.sendall(text.encode("utf-8") + b"\n")
+            buf = b""
+            while b"\n" not in buf:
+                chunk = c.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+        d = json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) else None
+
+
+class S1:
+    """Asks the shared `obuntu-s1 daemon` (started on demand), and otherwise keeps its own
+    `obuntu-s1 serve` process (model loaded once) and talks JSON lines to it."""
+
+    def __init__(self, model_dir: pathlib.Path, binary: str, *, daemon: bool = False):
         self.model_dir = model_dir
         self.binary = binary
+        self.daemon = daemon
+        self._daemon_failed_at = 0.0
         self.actions = {}
         for line in (model_dir / "actions.jsonl").read_text().splitlines():
             if line.strip():
@@ -176,12 +224,48 @@ class S1:
                                           stderr=subprocess.DEVNULL, text=True, bufsize=1, env=env)
         return self._proc
 
+    def _start_daemon(self) -> bool:
+        """Start the shared daemon detached and wait (at most ~2 s) for its socket. Never raises."""
+        if time.monotonic() - self._daemon_failed_at < DAEMON_RETRY_S and self._daemon_failed_at:
+            return False
+        try:
+            proc = subprocess.Popen([self.binary, "daemon", "--idle-exit", str(DAEMON_IDLE_EXIT_S)],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True, env={**os.environ, "OBUNTU_S1_DIR": str(self.model_dir)})
+        except OSError:
+            self._daemon_failed_at = time.monotonic()
+            return False
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 2.0:
+            if ask_socket(socket_path(), '{"op":"ping"}', 0.5) is not None:
+                return True
+            if proc.poll() not in (None, 0):      # an older obuntu-s1 without `daemon`, or no model: give up now
+                break
+            time.sleep(0.03)
+        self._daemon_failed_at = time.monotonic()
+        return False
+
+    def _via_daemon(self, text: str) -> dict[str, Any] | None:
+        d = ask_socket(socket_path(), text)
+        if d is None and self._start_daemon():
+            d = ask_socket(socket_path(), text)
+        if d is None or "error" in d:
+            return None
+        return d
+
     def predict(self, text: str) -> dict[str, Any] | None:
         text = " ".join(str(text).split())[:300]
         if not text:
             return None
+        if self.daemon:
+            d = self._via_daemon(text)
+            if d is not None:
+                return d
         with self._lock:
-            p = self._ensure()
+            try:
+                p = self._ensure()
+            except OSError:
+                return None
             box: dict[str, Any] = {}
 
             def read() -> None:
@@ -237,7 +321,7 @@ def shared() -> S1 | None:
         _shared_failed = True
         return None
     try:
-        _shared = S1(d, binary)
+        _shared = S1(d, binary, daemon=os.environ.get("OBUNTU_S1_DAEMON", "") != "0")
     except Exception:  # noqa: BLE001
         _shared_failed = True
     return _shared

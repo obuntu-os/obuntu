@@ -385,8 +385,10 @@ exit 0
     "obuntu-ai": {
         "depends": f"obuntu-core (= {version}), waypilot-core, python3",
         # agentd's event loop (GLib), the accessibility reader (AT-SPI) and the optional
-        # agent input device rule (setfacl) — the agent layer itself stays off by default
-        "recommends": "python3-gi, gir1.2-atspi-2.0, acl",
+        # agent input device rule (setfacl) — the agent layer itself stays off by default;
+        # python3-onnxruntime (+ numpy) runs the on-device screen element detector (without it that
+        # Pilot source is silently off), libonnxruntime1.23 the S1 command model
+        "recommends": "python3-gi, gir1.2-atspi-2.0, acl, python3-onnxruntime, python3-numpy",
         "description": "Obuntu local AI hub, obuntu-llm 4-tier GGUF splitter, MCP server & Wayland computer control\n"
                        " Includes hardware-tuned LLM profiles, native C/C++ microbench, OpenWhisper & skills.",
         "postinst": """#!/bin/sh
