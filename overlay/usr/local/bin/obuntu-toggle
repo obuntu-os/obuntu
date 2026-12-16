@@ -100,7 +100,9 @@ PY
     obuntu_notify "Layout Switched" "Active layout: ${next}"
     ;;
   nightlight)
-    if pgrep -x gammastep >/dev/null 2>&1 || pgrep -x wlsunset >/dev/null 2>&1 || pgrep -x hyprsunset >/dev/null 2>&1; then
+    # Live processes only (-r): a stopped tool left as a zombie must not count as "on"
+    if pgrep -r R,S,D -x gammastep >/dev/null 2>&1 || pgrep -r R,S,D -x wlsunset >/dev/null 2>&1 \
+       || pgrep -r R,S,D -x hyprsunset >/dev/null 2>&1; then
       pkill -u "$(id -u)" -x 'hyprsunset|gammastep|wlsunset' 2>/dev/null || true
       rm -f "${STATE_DIR}/nightlight"
       obuntu_notify "Night-Light" "Disabled (neutral colour temperature)"
@@ -119,7 +121,7 @@ PY
       # A slow first start can take a second or more: poll for up to 3 s before giving up
       up=0
       for _ in $(seq 1 30); do
-        if pgrep -u "$(id -u)" -x "$tool" >/dev/null 2>&1; then up=1; break; fi
+        if pgrep -r R,S,D -u "$(id -u)" -x "$tool" >/dev/null 2>&1; then up=1; break; fi
         sleep 0.1
       done
       if (( ! up )); then
