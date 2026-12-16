@@ -43,7 +43,9 @@ import shlex
 import subprocess
 import sys
 import time
+import zlib
 from collections import defaultdict
+from itertools import zip_longest
 from typing import Any, Callable, Iterable
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -341,6 +343,23 @@ def gymctl(sub: str) -> str:
 ORACLE = "<oracle>"
 
 
+# Families whose checks or oracles look at windows, the focused window or the terminal itself get no distractor
+# windows; settings and theme families keep their own theme. Everything else varies freely.
+NO_DISTRACTORS = ("gen-window-", "gen-workspace-", "gen-app-open", "gen-default-terminal", "gen-install-launch",
+                  "window-", "workspace-")
+
+
+def perturb_args(task: dict[str, Any], attempt: int) -> str:
+    fam = str(task.get("family", ""))
+    flags = []
+    if "settings" in task.get("tags", []) or "theme" in fam or "settings" in fam or "dock" in fam:
+        flags.append("--no-theme")
+    if fam.startswith(NO_DISTRACTORS) or "terminal" in fam:
+        flags.append("--no-windows")
+    seed = zlib.crc32(f"{task['id']}/{attempt}".encode())
+    return " ".join([str(seed), *flags])
+
+
 def task_sha(task: dict[str, Any]) -> str:
     """Fingerprint of what a checker proof depends on: change the setup, check, oracle or teardown and an
     earlier proof no longer counts."""
@@ -438,7 +457,8 @@ class EpisodeLog:
 
 def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, out_dir: pathlib.Path,
              phrasing: str = "rotate", log: Callable[[str], None] = lambda s: None,
-             ep: EpisodeLog | None = None) -> list[dict[str, Any]]:
+             ep: EpisodeLog | None = None, perturb: bool = False,
+             perturb_share: float = 1.0) -> list[dict[str, Any]]:
     """agent == ORACLE runs the task's own scripted solution instead (a checker test). With an EpisodeLog every
     judged attempt is also recorded as a trajectory (recorder.py decides its split)."""
     ep = ep or EpisodeLog(None, backend, "", False)
@@ -466,6 +486,13 @@ def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, o
         except (json.JSONDecodeError, TypeError):
             keep = None  # unknown: close nothing rather than everything
         try:
+            pert = perturb and zlib.crc32(f"share/{task['id']}/{attempt}".encode()) % 1000 < perturb_share * 1000
+            if pert:
+                rc, pout = backend.run(gymctl("perturb " + perturb_args(task, attempt)), timeout=120)
+                try:
+                    row["perturb"] = json.loads(pout.strip().splitlines()[-1]) if rc == 0 else {}
+                except (json.JSONDecodeError, IndexError):
+                    row["perturb"] = {}
             for cmd in task["setup"]:
                 rc, _ = backend.run(cmd, timeout=180)
                 if rc != 0:
@@ -543,6 +570,8 @@ def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, o
                 backend.run(cmd, timeout=120)
             if keep is not None:
                 backend.run(gymctl(f"close-new {shlex.quote(keep)}"), timeout=60)
+            if pert:
+                backend.run(gymctl("perturb-reset"), timeout=120)
         row["time_s"] = round(time.time() - t0, 1)
         rows.append(row)
         log(f"  {task['id']}#{attempt}: {row['status']} reward={row.get('reward')} "
@@ -552,7 +581,8 @@ def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, o
 
 def run_suite(tasks: list[dict[str, Any]], backend: Any, *, agent: str = DEFAULT_AGENT, attempts: int = 1,
               out_dir: pathlib.Path, phrasing: str = "rotate", log: Callable[[str], None] = print,
-              record: pathlib.Path | None = None, shots: bool = False) -> pathlib.Path:
+              record: pathlib.Path | None = None, shots: bool = False, perturb: bool = False,
+              perturb_share: float = 1.0) -> pathlib.Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     res_path = out_dir / "results.jsonl"
     meta = {"started": time.time(), "backend": backend.name, "agent": agent, "attempts": attempts,
@@ -566,7 +596,7 @@ def run_suite(tasks: list[dict[str, Any]], backend: Any, *, agent: str = DEFAULT
             for t in tasks:
                 log(f"{t['id']} ({t['split']}, d{t['difficulty']})")
                 for row in run_task(t, backend, agent=agent, attempts=attempts, out_dir=out_dir,
-                                    phrasing=phrasing, log=log, ep=ep):
+                                    phrasing=phrasing, log=log, ep=ep, perturb=perturb, perturb_share=perturb_share):
                     row["backend"] = backend.name
                     f.write(json.dumps(row) + "\n")
                     f.flush()
@@ -764,6 +794,20 @@ def main(argv: list[str] | None = None) -> int:
                    help="trajectory dataset directory (train/failures/eval .jsonl; default %(default)s)")
     p.add_argument("--no-record", action="store_true", help="do not record trajectories")
     p.add_argument("--record-shots", action="store_true", help="also save a screenshot of the VM per observation")
+    p.add_argument("--perturb", action="store_true",
+                   help="vary screen size, colour theme and distractor windows per attempt (seeded; checkers unaffected)")
+    p.add_argument("--skip-recorded", type=pathlib.Path, nargs="*", metavar="DIR",
+                   help="skip tasks that already have an episode in these trajectory directories (default: --record)")
+    p.add_argument("--interleave", action="store_true", help="order the selected tasks round-robin across families")
+    p.add_argument("--perturb-share", type=float, default=0.7,
+                   help="with --perturb: the share of attempts that get a variant (seeded; default %(default)s)")
+    p.add_argument("--shard", metavar="I/N", help="run only every N-th selected task, starting at I (two VMs: 0/2 and 1/2)")
+    p.add_argument("--max-tasks", type=int, default=0, help="stop after N selected tasks (after sharding)")
+    p = sub.add_parser("record-merge", help="merge trajectory directories into one, dropping duplicates")
+    p.add_argument("--into", type=pathlib.Path, default=REC.DEFAULT_ROOT)
+    p.add_argument("srcs", type=pathlib.Path, nargs="+")
+    p = sub.add_parser("record-dedupe", help="drop duplicate episodes inside a trajectory directory (rewrites its files)")
+    p.add_argument("dir", type=pathlib.Path, nargs="?", default=REC.DEFAULT_ROOT)
     p = sub.add_parser("record-verify", help="check a trajectory directory's split rules and print its counts")
     p.add_argument("dir", type=pathlib.Path, nargs="?", default=REC.DEFAULT_ROOT)
     p = sub.add_parser("proven", help="merge oracle runs into a checker-proof manifest")
@@ -804,7 +848,23 @@ def main(argv: list[str] | None = None) -> int:
         if a.proven:
             ok = proven_ids(json.loads(a.proven.expanduser().read_text()), ts)
             ts = [t for t in ts if t["id"] in ok]
+        record0 = None if (a.no_record or a.dry_run) else a.record.expanduser().resolve()
+        done_dirs = [d.expanduser() for d in (a.skip_recorded if a.skip_recorded is not None else
+                                              ([record0] if record0 else []))]
+        if done_dirs:
+            have = REC.recorded_tasks(done_dirs)
+            ts = [t for t in ts if t["id"] not in have]
         ts = select_tasks(ts, None, None, None, a.per_family)
+        if a.interleave:
+            byfam: dict[str, list[dict]] = defaultdict(list)
+            for t in ts:
+                byfam[t["family"]].append(t)
+            ts = [t for grp in zip_longest(*byfam.values()) for t in grp if t]
+        if a.shard:
+            i, n = (int(x) for x in a.shard.split("/"))
+            ts = ts[i::n]
+        if a.max_tasks:
+            ts = ts[:a.max_tasks]
         errs = validate_all(ts)
         if errs:
             print("\n".join(errs), file=sys.stderr)
@@ -826,7 +886,7 @@ def main(argv: list[str] | None = None) -> int:
             print("refusing to record trajectories inside the repository", file=sys.stderr)
             return 1
         res = run_suite(ts, backend, agent=ORACLE if a.oracle else a.agent, attempts=max(1, a.attempts), out_dir=out,
-                        phrasing=a.phrasing, record=record, shots=a.record_shots)
+                        phrasing=a.phrasing, record=record, shots=a.record_shots, perturb=a.perturb, perturb_share=a.perturb_share)
         print(format_report(summarize(load_results(res))))
         print(f"results: {res}")
         return 0
@@ -837,6 +897,12 @@ def main(argv: list[str] | None = None) -> int:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(m, indent=1) + "\n")
         print(format_proven(m))
+        return 0
+    if a.cmd == "record-merge":
+        print(json.dumps(REC.merge(a.into.expanduser(), [d.expanduser() for d in a.srcs])))
+        return 0
+    if a.cmd == "record-dedupe":
+        print(json.dumps(REC.dedupe(a.dir.expanduser())))
         return 0
     if a.cmd == "record-verify":
         d = a.dir.expanduser()

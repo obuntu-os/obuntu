@@ -24,6 +24,10 @@ HYPRLAND_INSTANCE_SIGNATURE, the session D-Bus, accessibility on).
   gym_guest.py type TEXT                 type TEXT into the focused window (wtype; oracle solutions)
   gym_guest.py clients                   window addresses as JSON (before a task)
   gym_guest.py close-new ADDR,ADDR,...   close every window NOT in that list (after a task)
+  gym_guest.py perturb SEED [--no-theme] [--no-windows] [--no-monitor]
+                                         cheap layout variety that keeps checkers valid (seeded): screen size,
+                                         a colour theme, 0-2 distractor terminal windows; prints what it did
+  gym_guest.py perturb-reset             undo it (screen size back to the display's own, default theme)
   gym_guest.py observe [--shot PATH]     a compact observation for the trajectory recorder: the active window,
                                          open windows and an element list (AT-SPI + Obuntu's own UI description,
                                          PII-redacted, as computer/perception.py builds it); --shot also saves a
@@ -141,6 +145,11 @@ def observe(s, shot: str = "") -> dict:
     try:
         from computer import perception as P  # noqa: E402
         st = P.observe_desktop(tier="atspi", redact_pii=True, max_elements=OBS_MAX_ELEMENTS)
+        for _ in range(2):  # under host load the shell's ipc sometimes answers late: an empty list is retried
+            if st.elements:
+                break
+            time.sleep(1.5)
+            st = P.observe_desktop(tier="atspi", redact_pii=True, max_elements=OBS_MAX_ELEMENTS)
         obs = {"active": {k: st.active_window.get(k) for k in ("class", "title", "x", "y", "w", "h")
                           if k in st.active_window},
                "windows": [{"class": w.get("class", ""), "title": str(w.get("title", ""))[:80]}
@@ -164,6 +173,61 @@ def observe(s, shot: str = "") -> dict:
         except Exception:
             pass
     return obs
+
+
+PERTURB_MODES = ["1920x1080@75.00", "1920x1200@59.88", "1680x1050@59.95", "1440x900@59.89", "1360x768@60.02",
+                 "1280x1024@60.02", "1024x768@60.00"]
+PERTURB_SCALES = [1, 1, 1, 1.25]
+PERTURB_THEMES = ["catppuccin", "catppuccin-latte", "dracula", "everforest", "gruvbox", "kanagawa", "nord",
+                  "rose-pine", "rose-pine-dawn", "solarized", "tokyo-night", "obuntu-obsidian"]
+PERTURB_TITLES = ["scratch notes", "build log", "todo", "logs", "scratch", "monitor", "tmp", "session 2"]
+DEFAULT_THEME = "obuntu-obsidian"
+PERTURB_STATE = pathlib.Path.home() / ".local/state/obuntu-gym/perturb.json"
+
+
+def perturb(s, seed: int, theme: bool = True, windows: bool = True, monitor: bool = True) -> dict:
+    """Seeded layout variety before a task's setup. None of it touches what the checkers read (files, settings,
+    the mock apps, window classes of the apps tasks use): the screen size, the colour theme (skipped for
+    settings tasks) and distractor terminals of their own class (skipped for window tasks)."""
+    import random
+    rng = random.Random(seed)
+    done: dict = {"seed": seed}
+    if monitor:
+        mons = s.hypr("monitors") or []
+        if mons:
+            mode, scale = rng.choice(PERTURB_MODES), rng.choice(PERTURB_SCALES)
+            r = s.run("hyprctl", "keyword", "monitor", f"{mons[0]['name']},{mode},0x0,{scale}")
+            if r.returncode == 0:
+                done.update(mode=mode.split("@")[0], scale=scale)
+                time.sleep(1.0)
+    th = rng.choice(PERTURB_THEMES)
+    if theme and rng.random() < 0.35:   # a theme switch reloads the whole shell (slow): only some attempts
+        r = s.run("obuntu-theme-set", th, timeout=60)
+        if r.returncode == 0:
+            done["theme"] = th
+    if windows:
+        for i in range(rng.choice([0, 0, 1, 2])):
+            title = rng.choice(PERTURB_TITLES)
+            subprocess.Popen(["setsid", "-f", "foot", "-a", f"gym-distractor-{i}", "-T", title, "sleep", "3600"],
+                             env=s.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+            done.setdefault("windows", []).append(title)
+        if done.get("windows"):
+            time.sleep(2.0)
+    PERTURB_STATE.parent.mkdir(parents=True, exist_ok=True)
+    PERTURB_STATE.write_text(json.dumps(done))
+    return done
+
+
+def perturb_reset(s) -> None:
+    prev = json.loads(PERTURB_STATE.read_text()) if PERTURB_STATE.is_file() else {}
+    if "mode" in prev:
+        mons = s.hypr("monitors") or []
+        if mons:
+            s.run("hyprctl", "keyword", "monitor", f"{mons[0]['name']},1920x1080@75.00,0x0,1")
+    if "theme" in prev:
+        s.run("obuntu-theme-set", DEFAULT_THEME, timeout=60)
+    PERTURB_STATE.unlink(missing_ok=True)
 
 
 def main(argv: list[str]) -> int:
@@ -296,6 +360,13 @@ def main(argv: list[str]) -> int:
         for c in s.hypr("clients") or []:  # anything that ignored the polite close (only windows the task opened)
             if c.get("address") not in keep and c.get("pid", 0) > 1:
                 s.run("kill", str(c["pid"]))
+        return 0
+    if cmd == "perturb":
+        print(json.dumps(perturb(s, int(args[0]), "--no-theme" not in args, "--no-windows" not in args,
+                                 "--no-monitor" not in args)))
+        return 0
+    if cmd == "perturb-reset":
+        perturb_reset(s)
         return 0
     if cmd == "observe":
         shot = args[args.index("--shot") + 1] if "--shot" in args else ""

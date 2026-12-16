@@ -256,6 +256,31 @@ turn it off with `--no-record`):
 * `README.md` in that directory is the dataset card (schema, splits, provenance: our own VM and made-up
   data only, no benchmark tasks; licence MIT), rewritten with counts after each run.
 
+### Collecting variety (`--perturb`, `--interleave`, `--shard`, `record-merge`)
+
+Oracle runs that fill the trajectory dataset can vary the desktop cheaply, without touching what a checker
+reads:
+
+```bash
+python3 tools/gym/gym.py run --oracle --perturb --perturb-share 0.6 --interleave --per-family 28 --shard 0/2 \
+    --tasks '~/obuntu-models/gym/tasks-gen/train/*.json' --skip-recorded ~/obuntu-models/gym/trajectories \
+    --vm-dir ~/obuntu-models/vm-0 --cpus 2 --mem 4096 --record ~/obuntu-models/gym/rec-0
+python3 tools/gym/gym.py record-merge --into ~/obuntu-models/gym/trajectories ~/obuntu-models/gym/rec-0 ...
+python3 tools/gym/gym.py record-dedupe && python3 tools/gym/gym.py record-verify
+```
+
+* `--perturb` (guest `perturb`, seeded per task and attempt): screen size (7 modes, scale 1 or 1.25), a colour
+  theme (35% of variants; never for settings/theme/dock tasks) and 0-2 distractor terminals of their own window
+  class (never for window, workspace, app-open, terminal and install-launch tasks). The choice is stored as
+  `perturb` on the episode. It is not undone between tasks (the next variant replaces it).
+* `--skip-recorded [DIR...]` skips tasks that already have an episode (default: the `--record` directory);
+  `--interleave` orders the selection round-robin across families; `--shard I/N` splits it between VMs. Each VM
+  needs its own `--vm-dir` (a directory whose `base` links to the shared base image) and its own `--record`
+  directory; `record-merge` folds them together through the recorder's split rules.
+* `record-dedupe` drops episodes with the same task, goal wording, variant and actions.
+* Running a task that is not in `proven.json` is fine: the pre-check (must fail) and the checker (must pass after
+  the oracle) are the same proof, and only passes reach `train.jsonl`.
+
 ## How it feeds the training loop
 
 * **Successful trajectories go to SFT.** `export` writes `sft.jsonl`: the goal plus Pilot's step log

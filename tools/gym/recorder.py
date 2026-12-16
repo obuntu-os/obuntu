@@ -102,6 +102,8 @@ def episode(row: dict[str, Any], task: dict[str, Any], *, run_id: str, source: s
         "precheck_passed": bool((row.get("precheck") or {}).get("passed")),
         "time_s": row.get("time_s"), "recorded": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
+    if row.get("perturb"):
+        rec["perturb"] = row["perturb"]   # screen size / theme / distractor windows applied before setup
     if split == "eval":
         rec["EVAL_ONLY"] = True
     return scrub(rec)
@@ -156,6 +158,69 @@ def read_split(root: pathlib.Path, split: str) -> list[dict[str, Any]]:
     return [json.loads(x) for x in p.read_text().splitlines() if x.strip()]
 
 
+def recorded_tasks(roots: Iterable[pathlib.Path]) -> set[str]:
+    """Task ids that already have an episode (any split) in any of these directories."""
+    return {r.get("task", "") for d in roots for s in SPLITS for r in read_split(d, s)}
+
+
+def content_key(r: dict[str, Any]) -> str:
+    """Two episodes are duplicates when the same task, goal wording and screen/theme/distractor variant produced
+    the same actions: re-running the same thing adds nothing. The run id and timing are not part of it."""
+    acts = json.dumps([st.get("action") for st in r.get("steps", [])], sort_keys=True)
+    return json.dumps([r.get("task_sha") or r.get("task"), r.get("goal"), r.get("perturb") or {}, acts], sort_keys=True)
+
+
+def _write_split(root: pathlib.Path, split: str, rows: list[dict[str, Any]]) -> None:
+    (root / f"{split}.jsonl").write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
+
+
+def dedupe(root: pathlib.Path) -> dict[str, int]:
+    """Drop repeated ids and repeated content (content_key) inside one directory, per split, keeping the first."""
+    root = pathlib.Path(root)
+    removed: dict[str, int] = {}
+    seen: set[str] = set()
+    ids: set[str] = set()
+    for s in SPLITS:
+        rows, keep = read_split(root, s), []
+        for r in rows:
+            k = content_key(r)
+            if r.get("id") in ids or k in seen:
+                continue
+            ids.add(r.get("id", ""))
+            seen.add(k)
+            keep.append(r)
+        removed[s] = len(rows) - len(keep)
+        if removed[s]:
+            _write_split(root, s, keep)
+    (root / "README.md").write_text(dataset_card(summarize(root)))
+    return removed
+
+
+def merge(into: pathlib.Path, srcs: list[pathlib.Path]) -> dict[str, int]:
+    """Append every source directory's episodes (screenshots too) to `into` through the Recorder's split rules,
+    skipping repeated ids and repeated content. Returns episodes added per split and duplicates dropped."""
+    rec = Recorder(into)
+    keys = {content_key(r) for s in SPLITS for r in read_split(into, s)}
+    added: dict[str, int] = defaultdict(int)
+    dups = 0
+    for d in srcs:
+        for s in SPLITS:
+            for r in read_split(d, s):
+                k = content_key(r)
+                if k in keys or r.get("id") in rec.seen:
+                    dups += 1
+                    continue
+                if rec.write(r):
+                    keys.add(k)
+                    added[s] += 1
+        shots = pathlib.Path(d) / "shots"
+        if shots.is_dir():
+            import shutil
+            shutil.copytree(shots, pathlib.Path(into) / "shots", dirs_exist_ok=True)
+    rec.finish()
+    return {**added, "duplicates": dups}
+
+
 def verify(root: pathlib.Path) -> list[str]:
     """Problems with a trajectory directory's split rules ([] when it is clean)."""
     probs: list[str] = []
@@ -188,6 +253,7 @@ def summarize(root: pathlib.Path) -> dict[str, Any]:
         out["splits"][s] = {"episodes": len(rows), "steps": sum(len(r.get("steps", [])) for r in rows),
                             "with_elements": sum(1 for r in rows if any((st.get("obs") or {}).get("elements")
                                                                        for st in r.get("steps", []))),
+                            "perturbed": sum(1 for r in rows if r.get("perturb")),
                             "by_source": dict(sorted(_count(r.get("source", "?") for r in rows).items()))}
         for r in rows:
             fam[r.get("family", "?")][s] += 1
@@ -204,15 +270,15 @@ def _count(xs: Iterable[str]) -> dict[str, int]:
 
 def dataset_card(stats: dict[str, Any]) -> str:
     sp = stats["splits"]
-    rows = "\n".join(f"| `{s}` | {sp[s]['episodes']} | {sp[s]['steps']} | {sp[s]['with_elements']} | "
+    rows = "\n".join(f"| `{s}` | {sp[s]['episodes']} | {sp[s]['steps']} | {sp[s]['with_elements']} | {sp[s]['perturbed']} | "
                      f"{', '.join(f'{k} {v}' for k, v in sp[s]['by_source'].items()) or '-'} |" for s in SPLITS)
     return f"""# Obuntu Gym trajectories
 
 Training and evaluation data for Obuntu's own computer-use actor, recorded by the Obuntu Gym
 (`tools/gym/recorder.py`, schema `{SCHEMA}`). Updated {time.strftime("%Y-%m-%d %H:%M")}.
 
-| split | episodes | steps | episodes with element lists | by source |
-|---|---|---|---|---|
+| split | episodes | steps | episodes with element lists | with a layout variant | by source |
+|---|---|---|---|---|---|
 {rows}
 
 ## Splits (by family, enforced by `recorder.verify`)
@@ -232,7 +298,8 @@ show solved end states and API-level actions; GUI-level actions come from agent 
 One JSON object per line: `id` (`run/task/attempt`), `run`, `source`, `dataset_split`, `task`, `family`,
 `task_split`, `task_sha`, `tags`, `difficulty`, `goal`, `goal_index`, `attempt`, `steps`, `final_obs`,
 `verdict` (`passed`, `score`, `detail`), `precheck_passed` (always false: the check failed before the attempt),
-`time_s`, `recorded`, and `EVAL_ONLY` on eval rows. Each step: `n`, `obs`, `action`, `result`.
+`time_s`, `recorded`, `perturb` (when the run used `--perturb`: screen `mode`/`scale`, colour `theme`, `windows` =
+titles of distractor terminals, applied before setup; the checkers never read these) and `EVAL_ONLY` on eval rows. Each step: `n`, `obs`, `action`, `result`.
 
 An observation (`obs`) is `active` (class, title, rect), `windows` (class, title), `elements` (at most 80:
 `id`, `role`, `name`, `value`, `source`, `focused`, `checked`, `editable`, `rect` as `[x, y, w, h]`), `tiers`
@@ -241,6 +308,11 @@ An observation (`obs`) is `active` (class, title, rect), `windows` (class, title
 `qs ipc call ui describe`, the Quickshell UI's own description), PII-redacted. Agent runs carry the Pilot's
 step log as actions; the Gym observes before the first step and after the last, and a step keeps a
 per-step observation only when the agent logged one.
+
+Some episodes have no element list: the observation fell back to the Hyprland window list when the shell's
+accessibility/ipc layer answered late under host load (`with_elements` counts the rest; filter on it for
+perception training). Later runs retry an empty observation. Duplicates (same task, goal wording, layout variant
+and actions) are dropped by `gym.py record-dedupe`.
 
 ## Provenance
 

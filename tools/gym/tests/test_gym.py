@@ -866,6 +866,39 @@ class TestRecorder(unittest.TestCase):
         self.assertIn("<pull /tmp/obuntu-gym-shots/t-ok-0>", b.log)
         self.assertTrue(any(c.startswith("rm -rf /tmp/obuntu-gym-shots/t-ok-0") for c in b.log))
 
+    def test_merge_and_dedupe(self) -> None:
+        a, b = pathlib.Path(self.tmp.name) / "a", pathlib.Path(self.tmp.name) / "b"
+        tasks = [ftask("t-ok", "fam-a", "train"), ftask("h-ok", "fam-h", "heldout")]
+        for d, name in ((a, "runA"), (b, "runB")):
+            gym.run_suite(tasks, FileWorld(), agent=gym.ORACLE, out_dir=pathlib.Path(self.tmp.name) / name,
+                          log=lambda s: None, record=d)
+        self.assertEqual(REC.recorded_tasks([a]), {"t-ok", "h-ok"})
+        out = REC.merge(self.root, [a, b])  # same tasks, goals and actions in a second run: duplicates
+        self.assertEqual((out.get("train"), out.get("eval"), out["duplicates"]), (1, 1, 2))
+        self.assertEqual(REC.verify(self.root), [])
+        self.assertEqual(sum(REC.dedupe(self.root).values()), 0)
+        # a different screen/theme variant of the same task is not a duplicate
+        rows = REC.read_split(self.root, "train")
+        rows.append({**rows[0], "id": "x/t-ok/9", "perturb": {"mode": "1360x768"}})
+        REC._write_split(self.root, "train", rows)
+        self.assertEqual(REC.dedupe(self.root)["train"], 0)
+        rows.append({**rows[0], "id": "y/t-ok/9"})
+        REC._write_split(self.root, "train", rows)
+        self.assertEqual(REC.dedupe(self.root)["train"], 1)
+
+    def test_perturb_flags_by_family(self) -> None:
+        t = lambda fam, tags=(): {"id": fam + "-1", "family": fam, "tags": list(tags)}  # noqa: E731
+        self.assertEqual(gym.perturb_args(t("gen-files-copy"), 0).split()[1:], [])
+        self.assertIn("--no-windows", gym.perturb_args(t("gen-window-close"), 0))
+        self.assertIn("--no-theme", gym.perturb_args(t("gen-settings-one", ["settings"]), 0))
+        self.assertEqual(gym.perturb_args(t("gen-files-copy"), 0), gym.perturb_args(t("gen-files-copy"), 0))
+        self.assertNotEqual(gym.perturb_args(t("gen-files-copy"), 0), gym.perturb_args(t("gen-files-copy"), 1))
+        b = FileWorld()
+        row = gym.run_task(ftask("t-p", "fam-a", "train"), b, agent=gym.ORACLE, attempts=1,
+                           out_dir=pathlib.Path(self.tmp.name) / "p", perturb=True)[0]
+        self.assertEqual(row["status"], "success")
+        self.assertTrue(any("perturb-reset" in c for c in b.log))
+
     def test_guest_compact_element(self) -> None:
         sys.path.insert(0, str(GYM / "guest"))
         import gym_guest  # noqa: E402
