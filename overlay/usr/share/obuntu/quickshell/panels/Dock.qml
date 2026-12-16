@@ -53,6 +53,10 @@ PanelWindow {
     }
     function kbRelease() {
         menu.visible = false;
+        // Qt keeps the last focused tile focused: without this its ring and tooltip
+        // came back on the next right-click (the menu activates the dock window).
+        // Focus first: activeFocusOnTab can't turn off while a tile has the focus.
+        kbSink.forceActiveFocus();
         dock.kbActive = false;
     }
     Timer { id: kbFocusTimer; interval: 40; onTriggered: menuBtn.forceActiveFocus(Qt.TabFocusReason) }
@@ -382,6 +386,7 @@ PanelWindow {
         }
         id: content
         width: row.implicitWidth + 16
+        Item { id: kbSink }
         // Last child, on top: sees every press first, closes another open popup
         // (the dock is let through popups' focus grabs, see FocusGuard) and passes
         // the press on, so one click both closes the popup and opens the app
@@ -471,7 +476,7 @@ PanelWindow {
                     anchor.rect.y: -implicitHeight - 6
                     implicitWidth: menuTip.implicitWidth + 14
                     implicitHeight: menuTip.implicitHeight + 8
-                    visible: menuMouse.containsMouse || menuBtn.activeFocus
+                    visible: menuMouse.containsMouse || (menuBtn.activeFocus && dock.kbActive)
                     color: "transparent"
                     Rectangle {
                         anchors.fill: parent
@@ -608,7 +613,7 @@ PanelWindow {
                         anchor.rect.y: -implicitHeight - 6
                         implicitWidth: label.implicitWidth + 14
                         implicitHeight: label.implicitHeight + 8
-                        visible: (mouse.containsMouse || slot.activeFocus) && !menu.visible
+                        visible: (mouse.containsMouse || (slot.activeFocus && dock.kbActive)) && !menu.visible
                         color: "transparent"
                         Rectangle {
                             anchors.fill: parent
@@ -735,7 +740,7 @@ PanelWindow {
                         anchor.rect.y: -implicitHeight - 6
                         implicitWidth: runLabel.implicitWidth + 14
                         implicitHeight: runLabel.implicitHeight + 8
-                        visible: (runMouse.containsMouse || run.activeFocus) && !menu.visible
+                        visible: (runMouse.containsMouse || (run.activeFocus && dock.kbActive)) && !menu.visible
                         color: "transparent"
                         Rectangle {
                             anchors.fill: parent
@@ -782,8 +787,10 @@ PanelWindow {
 
     // The menu closes on a click on an app window, the bar or another monitor (the dock
     // itself is allowed, so right-clicking the same icon still toggles), Esc, another
-    // panel opening and focus / workspace changes. In keyboard mode keys stay with the
-    // dock, so no Hyprland grab then.
+    // panel opening and focus / workspace changes. The menu holds the xdg popup grab
+    // (an outside click closes it), never a Hyprland focus grab: that blocked the
+    // pointer from the popup, so its items could not be clicked. In keyboard mode
+    // keys stay with the dock, so no grab at all then.
     Component.onDestruction: FocusGuard.removePassWindow(dock)
     PopupDismiss {
         id: menuDismiss
@@ -791,7 +798,7 @@ PanelWindow {
         active: menu.visible
         screen: dock.screen
         backdrop: false
-        grab: !dock.kbActive
+        grab: false
         windows: [menu, dock]
         onDismissed: menu.visible = false
     }
@@ -806,6 +813,7 @@ PanelWindow {
     PopupWindow {
         id: menu
         visible: false
+        grabFocus: !dock.kbActive
         anchor.item: dock.menuAnchor
         anchor.rect.x: dock.menuAnchor ? dock.menuAnchor.width / 2 - implicitWidth / 2 : 0
         anchor.rect.y: -implicitHeight - 6
@@ -824,6 +832,9 @@ PanelWindow {
             border.width: 1
             border.color: dock.theme.border
             MouseArea { id: menuHover; anchors.fill: parent; hoverEnabled: true; onExited: menuTimer.restart() }
+            // A mouse-opened menu holds the keyboard (xdg grab): Up/Down/Enter/Esc
+            focus: true
+            Keys.onPressed: ev => { if (!dock.kbActive) dock.tileKey(ev, null, null, null); }
 
             ColumnLayout {
                 id: menuCol
