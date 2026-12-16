@@ -943,6 +943,19 @@ def _mimeapps_default(ctx: Ctx, mime: str) -> str:
     return ""
 
 
+# Terminals Obuntu opens, best first: obuntu-launch starts Ghostty for a plain window and foot (a
+# hidden helper) only when Ghostty is missing. With no saved choice, the first one installed is the
+# effective default, so a fresh account reads as Ghostty.
+TERMINAL_FALLBACKS = [("com.mitchellh.ghostty.desktop", "ghostty"), ("foot.desktop", "foot")]
+
+
+def _effective_terminal(ctx: Ctx) -> str:
+    for did, binary in TERMINAL_FALLBACKS:
+        if shutil.which(binary, path=ctx.env.get("PATH")):
+            return did
+    return ""
+
+
 def _default_app(kind: str) -> Callable[[Ctx], str]:
     def get(ctx: Ctx) -> str:
         mime = DEFAULT_KINDS[kind]
@@ -952,6 +965,8 @@ def _default_app(kind: str) -> Callable[[Ctx], str]:
                 return v
         d = ctx.read_json(ctx.obuntu_config / "defaults.json")
         v = (d if isinstance(d, dict) else {}).get(kind, "")
+        if not v and kind == "terminal":
+            v = _effective_terminal(ctx)
         if not v:
             raise Unavailable(f"no default {kind} chosen")
         return str(v)
