@@ -458,6 +458,9 @@ def run_ro(cmd: list[str], timeout: int = 8) -> str:
         return f"error: {e}"
 
 
+READ_ONLY_TOOLS = {"computer_observe", "computer_extract_text", "computer_locate_visual", "computer_annotate"}
+
+
 class ComputerSession:
     """Lazy-initialized on-demand computer session (0 MB RAM until a computer_* tool is actually called)."""
 
@@ -487,7 +490,7 @@ class ComputerSession:
             self._hud.extra["control"] = "mcp"
             from computer.trainrec import SessionRecorder
             self._trec = SessionRecorder("mcp")   # opt-in, Obuntu's own UI only (computer/trainrec.py)
-            self._monitor = HumanOverrideMonitor(enable_mouse_takeover=mouse_takeover)
+            self._monitor = HumanOverrideMonitor(enable_mouse_takeover=mouse_takeover, soft_takeover=True)
             self._monitor.start()
             self._act = WaylandActuator(monitor=self._monitor)
 
@@ -567,21 +570,30 @@ class ComputerSession:
         missing = [s for s in needed if s not in have]
         if not missing:
             return list(needed), ""
-        detail: dict = {}
-        dec = self._confirm(f"{client['name']} wants to use your computer",
-                            reason or "An outside AI agent is asking for access",
-                            extra=grants.access_card(client, missing, reason, can_rem, why), detail_out=detail)
-        detail["decision"] = dec
-        detail.setdefault("scopes", missing)
+        def ask() -> dict:
+            d: dict = {}
+            dec_ = self._confirm(f"{client['name']} wants to use your computer",
+                                 reason or "An outside AI agent is asking for access",
+                                 extra=grants.access_card(client, missing, reason, can_rem, why), detail_out=d)
+            d["decision"] = dec_
+            d.setdefault("scopes", missing)
+            return d
+        # One card per request even when the same app started several MCP servers (same app + scopes
+        # asked at once: the others wait for this card's answer instead of showing their own).
+        detail = grants.shared_answer(client["key"], missing, ask)
+        dec = detail.get("decision", "deny")
         choice = grants.read_decision(detail, missing, can_rem)
         log_computer_audit("mcp_consent", {"client": client["name"], "scopes": ",".join(missing)}, source="obuntu-mcp",
                            status=f"user-{choice['decision']}" + (f"-{choice['remember']}" if choice["decision"] == "approve" else ""))
         if choice["decision"] != "approve":
             self.close()
             return [], f"MCP computer-control session {'ABORTED' if choice['decision'] == 'abort' else 'DENIED'} by user."
-        self._session_scopes |= set(choice["scopes"])
         if choice["remember"] in ("always", "30d") and can_rem:
+            # Remembered scopes live in the grants file only, so turning one off in Connected apps
+            # takes effect on the very next call of a running session.
             grants.remember(client, choice["scopes"], days=30 if choice["remember"] == "30d" else None)
+        else:
+            self._session_scopes |= set(choice["scopes"])
         return [s for s in needed if s in have or s in choice["scopes"]], ""
 
     def _secret_tool(self, name: str, args: dict, cpol: dict) -> str:
@@ -738,6 +750,14 @@ class ComputerSession:
             reason = self._monitor.reason
             self.close()
             return f"ABORTED ({reason}). Ask the user before resuming."
+
+        # A person's mouse move is not an abort: read-only calls carry on, an action call pauses once with a
+        # calm note (the next call continues, with the pointer re-baselined).
+        if self._monitor is not None:
+            moved = self._monitor.take_takeover()
+            if isinstance(moved, int) and moved and name not in READ_ONLY_TOOLS and name != "computer_request_access":
+                return (f"Paused: the person moved the mouse ({moved}px). Nothing was done. Tell them and ask whether to "
+                        "continue; calling again continues.")
 
         # The lock screen hides everything and takes every key: computer control is paused until the owner
         # unlocks. Nothing is run (never type into the lock screen); the agent is told, and carries on later.

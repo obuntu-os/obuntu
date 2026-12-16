@@ -231,6 +231,60 @@ def remember(client: dict, scopes: list[str], days: int | None = None) -> dict:
     return cur
 
 
+def set_scope(app: str, scope: str, on: bool) -> int:
+    """Turn one remembered scope of an app on or off (the Connected apps toggles). Returns apps changed."""
+    if scope not in SCOPES or scope in PER_REQUEST:
+        return 0
+    if not on:
+        return revoke(app, scope)
+    app = (app or "").strip().lower()
+    store = load()
+    n = 0
+    for g in store["grants"]:
+        if app in {str(g.get("name", "")).lower(), str(g.get("client", "")).lower(), str(g.get("key", "")).lower()}:
+            g["scopes"] = clean_scopes(set(g.get("scopes") or []) | {scope})
+            n += 1
+    if n:
+        save(store)
+    return n
+
+
+def shared_answer(client_key: str, scopes: list[str], ask) -> dict:
+    """One card per request, however many MCP processes the same app started. The first caller shows
+    the card; callers asking for the same app + scopes meanwhile wait on a lock and then reuse its
+    answer (approve/deny, never an abort). Only callers that were already waiting reuse it; a later,
+    separate request asks again. `ask()` returns the answer dict."""
+    import fcntl
+    import hashlib
+    import time as _t
+    from . import get_runtime_dir
+    d = get_runtime_dir()
+    h = hashlib.sha256((client_key + "|" + ",".join(sorted(scopes))).encode()).hexdigest()[:20]
+    lock, res = d / f"access-{h}.lock", d / f"access-{h}.json"
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    t0 = _t.time()
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)          # waits for the first card's answer
+        try:
+            r = json.loads(res.read_text())
+            if float(r.get("ts", 0)) >= t0 and isinstance(r.get("answer"), dict):
+                return r["answer"]
+        except (OSError, ValueError, TypeError):
+            pass
+        ans = ask()
+        if str(ans.get("decision")) in ("approve", "deny"):
+            try:
+                tmp = res.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"ts": _t.time(), "answer": ans}))
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, res)
+            except OSError:
+                pass
+        return ans
+    finally:
+        os.close(fd)
+
+
 def set_always_ask(on: bool) -> None:
     store = load()
     store["always_ask"] = bool(on)

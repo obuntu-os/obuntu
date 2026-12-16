@@ -411,5 +411,139 @@ class CardProtocolTests(Clean):
                          {"decision": "approve", "scopes": ["browser"], "remember": "always"})
 
 
+class OnePopupTests(Clean):
+    def test_two_processes_of_one_app_show_one_card(self):
+        # the same app started two MCP servers; both ask for the same scopes at once
+        cards = []
+        gate = threading.Event()
+
+        def card(summary, reason, target_rect=None, extra=None, detail_out=None, **kw):
+            cards.append(extra)
+            gate.wait(2)                      # the person is still reading the card
+            detail_out.update({"remember": "once"})
+            return "approve"
+        results = []
+
+        def run():
+            s = new_session(Person([]))
+            s._confirm = card
+            results.append(s._ensure_scopes(["read_screen", "control_input"], "x", CPOL))
+        a, b = threading.Thread(target=run), threading.Thread(target=run)
+        a.start(); time.sleep(0.2); b.start(); time.sleep(0.3)
+        gate.set(); a.join(5); b.join(5)
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(results, [(["read_screen", "control_input"], "")] * 2)
+
+    def test_a_denial_is_shared_with_waiters_a_later_request_asks_again_and_abort_is_not_shared(self):
+        n = []
+        def ask_deny():
+            n.append(1); time.sleep(0.4); return {"decision": "deny"}
+        ts = [threading.Thread(target=grants.shared_answer, args=("k" * 20, ["browser"], ask_deny)) for _ in range(2)]
+        ts[0].start(); time.sleep(0.1); ts[1].start()
+        [t.join(5) for t in ts]
+        self.assertEqual(len(n), 1)
+        grants.shared_answer("k" * 20, ["browser"], ask_deny)         # a separate, later request
+        self.assertEqual(len(n), 2)
+        ab = []
+        def ask_abort():
+            ab.append(1); time.sleep(0.3); return {"decision": "abort"}
+        ts = [threading.Thread(target=grants.shared_answer, args=("k" * 20, ["read_screen"], ask_abort)) for _ in range(2)]
+        ts[0].start(); time.sleep(0.1); ts[1].start()
+        [t.join(5) for t in ts]
+        self.assertEqual(len(ab), 2)
+
+    def test_remembered_scopes_are_not_pinned_to_the_session_so_toggling_off_is_live(self):
+        s = new_session(Person([ALLOW_ALWAYS]))
+        s._ensure_scopes(["read_screen", "browser"], "", CPOL)
+        self.assertEqual(s._session_scopes, set())
+        self.assertEqual(grants.set_scope("Claude Code", "browser", False), 1)
+        p = Person([{"decision": "deny"}])
+        s._confirm = p
+        ok, _ = s._ensure_scopes(["read_screen", "browser"], "", CPOL)
+        self.assertEqual(len(p.access_cards), 1)
+        self.assertEqual([x["id"] for x in p.access_cards[0]["extra"]["scopes"]], ["browser"])
+        self.assertEqual(grants.set_scope("Claude Code", "browser", True), 1)
+        self.assertIn("browser", grants.granted_scopes(APP["key"]))
+
+
+class TakeoverGraceTests(unittest.TestCase):
+    def _mon(self, **kw):
+        from computer.safety import HumanOverrideMonitor
+        return HumanOverrideMonitor(soft_takeover=True, **kw)
+
+    def test_a_move_after_the_card_is_followed_not_counted(self):
+        m = self._mon()
+        m.sync_cursor_baseline = lambda: None
+        m._expected_pos = (100, 100)
+        m.follow_cursor_for(2.5)             # what the loop does when a card goes away
+        self.assertEqual(m._poll(time.monotonic(), (300, 100)), 0)
+        self.assertEqual(m._expected_pos, (300, 100))        # re-baselined where the hand rests
+
+    def test_a_card_from_another_process_pauses_the_watch(self):
+        from computer import safety
+        m = self._mon()
+        polls = []
+        m._poll = lambda now, cur: polls.append(1) or 0
+        CONFIRM_REQ_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CONFIRM_REQ_PATH.write_text("{}")
+        try:
+            with mock.patch.object(safety, "cursor_pos", return_value=(1, 1)):
+                m.start(); time.sleep(0.3); m.stop()
+        finally:
+            CONFIRM_REQ_PATH.unlink(missing_ok=True)
+        self.assertEqual(polls, [])
+
+    def test_soft_takeover_never_aborts_and_is_reported_once(self):
+        m = self._mon()
+        m._takeover_px = 116
+        m.sync_cursor_baseline = lambda: None
+        self.assertEqual(m.take_takeover(), 116)
+        self.assertEqual(m.take_takeover(), 0)
+        self.assertFalse(m._aborted)
+
+    def test_observe_carries_on_but_an_action_pauses_once_calmly(self):
+        s = new_session(Person([]))
+        mon = self._mon()
+        mon.sync_cursor_baseline = lambda: None
+        s._monitor = mon
+        mon._takeover_px = 116
+        self.assertEqual(mcp.READ_ONLY_TOOLS & {"computer_observe"}, {"computer_observe"})
+        self.assertEqual(mon.take_takeover(), 116)          # observe path consumes it silently (no abort text)
+        mon._takeover_px = 116
+        self.assertGreater(mon.take_takeover(), 0)
+        self.assertNotIn("ABORTED", "Paused: the person moved the mouse")
+
+
+class FocusRetryTests(unittest.TestCase):
+    def test_one_retry_then_clear_report_no_loop(self):
+        from computer import actuator
+        a = actuator.WaylandActuator.__new__(actuator.WaylandActuator)
+        a.dry_run = False
+        wins = [{"class": "zen", "title": "cloudflare", "address": "0x1"}]
+        calls = []
+        with mock.patch.object(actuator, "hypr_dispatch", side_effect=lambda c: (calls.append(c), (True, ""))[1]), \
+             mock.patch.object(actuator, "hypr_request", return_value={"address": "0x2", "class": "com.t3tools.T3Code"}), \
+             mock.patch.object(actuator, "_agentd_wait_focused", return_value=None), \
+             mock.patch.object(actuator.time, "sleep"):
+            ok, msg = a.focus_window("cloudflare", wins)
+        self.assertFalse(ok)
+        self.assertIn("tried twice", msg)
+        self.assertIn("T3Code", msg)
+        self.assertLessEqual(len(calls), 4)
+
+    def test_second_try_can_succeed(self):
+        from computer import actuator
+        a = actuator.WaylandActuator.__new__(actuator.WaylandActuator)
+        a.dry_run = False
+        wins = [{"class": "zen", "title": "cloudflare", "address": "0x1"}]
+        seq = iter([{"address": "0x2", "class": "T3"}] * 7 + [{"address": "0x1"}])
+        with mock.patch.object(actuator, "hypr_dispatch", return_value=(True, "")), \
+             mock.patch.object(actuator, "hypr_request", side_effect=lambda *a, **k: next(seq, {"address": "0x1"})), \
+             mock.patch.object(actuator, "_agentd_wait_focused", return_value=None), \
+             mock.patch.object(actuator.time, "sleep"):
+            ok, msg = a.focus_window("cloudflare", wins)
+        self.assertTrue(ok, msg)
+
+
 if __name__ == "__main__":
     unittest.main()

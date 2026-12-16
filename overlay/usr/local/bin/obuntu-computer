@@ -1102,9 +1102,10 @@ def main() -> int:
     p_tr.add_argument("tr_cmd", nargs="?", default="status", choices=["status", "on", "off", "show", "delete"])
     p_tr.add_argument("--json", action="store_true")
 
-    p_gr = sub.add_parser("grants", help="Apps allowed to control the computer: list | revoke APP [--scope S] | revoke-all | always-ask on|off")
-    p_gr.add_argument("gr_cmd", nargs="?", default="list", choices=["list", "revoke", "revoke-all", "always-ask"])
+    p_gr = sub.add_parser("grants", help="Apps allowed to control the computer: list | revoke APP [--scope S] | set APP --scope S on|off | revoke-all | always-ask on|off")
+    p_gr.add_argument("gr_cmd", nargs="?", default="list", choices=["list", "revoke", "set", "revoke-all", "always-ask"])
     p_gr.add_argument("gr_arg", nargs="?", default="")
+    p_gr.add_argument("gr_val", nargs="?", default="")
     p_gr.add_argument("--scope", default="")
     p_gr.add_argument("--json", action="store_true")
 
@@ -1133,6 +1134,13 @@ def main() -> int:
                 return 2
             n = grants.revoke(args.gr_arg, args.scope)
             print(f"Removed {args.gr_arg}. It will ask again." if n else f"No allowed app called '{args.gr_arg}'.")
+            return 0 if n else 1
+        if args.gr_cmd == "set":
+            if not args.gr_arg or args.gr_val not in ("on", "off") or not args.scope:
+                print("Use: obuntu-computer grants set APP --scope SCOPE on|off", file=sys.stderr)
+                return 2
+            n = grants.set_scope(args.gr_arg, args.scope, args.gr_val == "on")
+            print("Done." if n else "No such allowed app or permission.")
             return 0 if n else 1
         if args.gr_cmd == "always-ask":
             if args.gr_arg not in ("on", "off"):

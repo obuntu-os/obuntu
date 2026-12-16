@@ -737,7 +737,15 @@ class WaylandActuator:
                         return True, f"focused {best['class']} (\"{best['title'][:40]}\")"
                     thief = str(aw.get("class", "") if isinstance(aw, dict) else "")
             if thief:
-                return False, (f"'{best['class']}' was focused but '{thief}' took focus straight back; "
+                # The agent's own host window grabbed focus back. One more try after a short pause
+                # (no loop), then say plainly what happened.
+                time.sleep(0.25)
+                hypr_dispatch(f"focuswindow address:{addr}")
+                time.sleep(0.15)
+                aw = hypr_request("activewindow", as_json=True) or {}
+                if isinstance(aw, dict) and aw.get("address") == addr:
+                    return True, f"focused {best['class']} (\"{best['title'][:40]}\") on the second try"
+                return False, (f"'{best['class']}' was focused but '{thief}' took focus straight back (tried twice); "
                                "do not retry focus_window, click inside the target window instead")
         return False, f"failed to focus '{query}'"
 

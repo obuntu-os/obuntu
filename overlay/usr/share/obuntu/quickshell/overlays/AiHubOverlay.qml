@@ -2776,6 +2776,7 @@ FloatingWindow {
                     Repeater {
                         model: hub.grantsInfo.grants || []
                         delegate: RowLayout {
+                            id: grantRow
                             required property var modelData
                             Layout.fillWidth: true
                             spacing: 10
@@ -2788,6 +2789,19 @@ FloatingWindow {
                                     text: hub.scopeWords(modelData.scopes) + " · since " + String(modelData.granted || "").slice(0, 10)
                                           + (modelData.expires ? " · until " + String(modelData.expires).slice(0, 10) : "")
                                     color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                                }
+                            }
+                            Flow {
+                                Layout.maximumWidth: 260
+                                spacing: 8
+                                Repeater {
+                                    model: Object.keys(hub.grantsInfo.scopes || {}).filter(k => k !== "secrets" && k !== "type_secret")
+                                    delegate: ObToggle {
+                                        required property string modelData
+                                        label: (hub.grantsInfo.scopes || {})[modelData] || modelData
+                                        checked: (grantRow.modelData.scopes || []).indexOf(modelData) >= 0
+                                        onToggled: hub.grantsCmd(["set", grantRow.modelData.key, checked ? "off" : "on", "--scope", modelData])
+                                    }
                                 }
                             }
                             ObButton {
