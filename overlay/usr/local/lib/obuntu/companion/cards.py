@@ -188,7 +188,7 @@ class Desk:
     # ---- telling the desk
     def paired(self, name: str) -> None:
         try:
-            self._notify("Phone paired", f"{name} can now see notifications and answer cards. Remove it in AI Hub, Privacy.")
+            self._notify("Phone paired", f"{name} can now see notifications and answer cards. Remove it in Super+Space, Connect, Phone companion.")
         except Exception:
             pass
         try:

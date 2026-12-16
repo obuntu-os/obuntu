@@ -188,11 +188,32 @@ class MenuTests(unittest.TestCase):
     def test_secure_boot_is_under_privacy(self):
         self.assertIn("obuntu-secureboot", [it.get("action") for it in self.menus["privacy"]["items"]])
 
+    def test_phone_companion_is_under_connect_not_the_ai_hub(self):
+        # The phone companion is not an AI feature: Super+Space, Connect opens its panel and shows On/Off; Super+Shift+P too.
+        it = next(i for i in self.menus["setup.network"]["items"] if i["id"] == "net_phone")
+        self.assertEqual(it["action"], "obuntu-phone open")
+        self.assertEqual(it.get("state"), "obuntu-phone state")
+        self.assertEqual(it.get("hint"), "Super+Shift+P")
+        self.assertEqual(bindings().get("Super+Shift+P"), "obuntu-phone open")
+
     def test_printscreen_snips_an_area(self):
         # The owner asked for PrtSc on its own to select an area (snipping tool); the menu is Ctrl+Shift+PrtSc.
         self.assertEqual(bindings().get("PrtSc"), "obuntu-capture region")
         self.assertEqual(bindings().get("Ctrl+Shift+PrtSc"), "obuntu-menu capture")
         self.assertIn(self.data["aliases"].get("capture", "capture"), self.menus)
+
+    def test_all_apps_grid_is_under_apps_and_the_command_knows_it(self):
+        # Super+Space, Apps, All apps opens the icon grid (`obuntu-menu grid`, the shell's appgrid); right-click options
+        # work on every row and tile (see tests/qml-smoke.sh)
+        it = next(i for i in self.menus["apps.menu"]["items"] if i["id"] == "apps_grid")
+        self.assertEqual(it["action"], "obuntu-menu grid")
+        import subprocess
+        out = subprocess.run([_sys.executable, str(SHARE.parents[1] / "local" / "bin" / "obuntu-menu"), "--help"], capture_output=True, text=True).stdout
+        self.assertIn("obuntu-menu grid", out)
+        self.assertIn('"appgrid", "toggle"', (SHARE.parents[1] / "local" / "bin" / "obuntu-menu").read_text())
+        qs = SHARE / "quickshell"
+        self.assertIn('target: "appgrid"', (qs / "overlays" / "AppGrid.qml").read_text())
+        self.assertIn("AppGrid {", (qs / "shell.qml").read_text())
 
 
 if __name__ == "__main__":

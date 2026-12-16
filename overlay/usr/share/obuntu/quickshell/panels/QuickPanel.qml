@@ -14,7 +14,7 @@ import qs.theme
 // Battery & power, System, Tailscale, Share (Taildrop), Voice typing, plus a
 // task runner that shows live progress for installs and sign-ins. Native Pipewire / BlueZ / UPower bindings and nmcli,
 // so nothing opens a terminal. Click outside or press Esc to close.
-//   qs -p /usr/share/obuntu/quickshell/shell.qml ipc call panel open audio|network|bluetooth|power|perf|security|secureboot|malware|session|calendar|titlebars|tailscale|share|voice
+//   qs -p /usr/share/obuntu/quickshell/shell.qml ipc call panel open audio|network|bluetooth|power|perf|security|secureboot|malware|session|calendar|titlebars|tailscale|share|voice|phone
 Scope {
     id: qp
     readonly property var uiWindow: win   // for UiDescribe (qs -p shell.qml ipc call ui describe)
@@ -27,7 +27,7 @@ Scope {
     property real anchorX: -1          // screen x of the bar icon that opened us; -1 = right edge
 
     // Old names still work: "system" is now Security, "mem"/"cpu" are Performance
-    function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : (n === "secure-boot" || n === "sb") ? "secureboot" : (n === "antivirus" || n === "av") ? "malware" : (n === "screen-share" || n === "sharing") ? "screenshare" : n; }
+    function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : (n === "secure-boot" || n === "sb") ? "secureboot" : (n === "antivirus" || n === "av") ? "malware" : (n === "screen-share" || n === "sharing") ? "screenshare" : (n === "phone-companion" || n === "phones") ? "phone" : n; }
     function toggle(name, scr, x) {
         name = norm(name);
         if (dismiss.justClosed(scr) && dismiss.lastSection === name) return;   // that click already closed it
@@ -1413,7 +1413,7 @@ Scope {
                 : Math.max(8, Math.min(win.sw - win.implicitWidth - 8, Math.round(qp.anchorX - win.implicitWidth / 2)))
         }
         implicitWidth: qp.section === "calendar" ? Theme.panelNarrow
-            : (qp.section === "session" || qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice" || qp.section === "network" || qp.section === "tailscale" || qp.section === "secureboot" || qp.section === "malware" || qp.section === "screenshare") ? Theme.panelWide : Theme.panelW
+            : (qp.section === "session" || qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice" || qp.section === "network" || qp.section === "tailscale" || qp.section === "secureboot" || qp.section === "malware" || qp.section === "screenshare" || qp.section === "phone") ? Theme.panelWide : Theme.panelW
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
@@ -2524,6 +2524,12 @@ Scope {
                 ScreenShareSection {
                     qp: qp
                     visible: qp.section === "screenshare"
+                }
+
+                // ===== Connect > Phone companion (PhoneSection.qml) =====
+                PhoneSection {
+                    qp: qp
+                    visible: qp.section === "phone"
                 }
 
                 // ===== Security > Malware protection (MalwareSection.qml) =====

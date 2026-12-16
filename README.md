@@ -234,6 +234,7 @@ Test machine: Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obunt
 | Networking | System proxy | Experimental | Not tested end to end yet. |
 | Networking | Fix my connection | Experimental | Not tested end to end yet. |
 | Networking | Wi-Fi join without the password on the command line | Experimental | Not tested end to end yet. |
+| Networking | Phone companion | Experimental | Not tested end to end yet. |
 | Security | Install updates from the Security panel | Tested | 2026-12-15 on Dell Precision 7680: Password prompt appears, progress shows in the panel and updates install. |
 | Security | Automatic security updates | Tested | 2026-12-16 on Obuntu test VM: In the practice VM, security updates published after the install were installed by the update service on its own (with snapshots before and after on Btrfs). |
 | Security | Telemetry-off privacy baseline | Experimental | Not tested end to end yet. |
@@ -247,7 +248,6 @@ Test machine: Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obunt
 | Security | Lock screen always gets the keyboard; AI control pauses while locked | Experimental | Not tested end to end yet. |
 | Security | Camera privacy switch | Tested | 2026-12-16 on Dell Precision 7680: Turning the camera off disconnects the built-in webcam at USB level (no camera devices, no app can open it); turning it on reconnects it. "Keep off after a restart" stayed blocked through a simulated reconnect and came back on cleanly. No kernel module is touched, so Secure Boot is unaffected. |
 | Security | Ubuntu Pro security updates | Experimental | Not tested end to end yet. |
-| Security | Phone companion | Experimental | Not tested end to end yet. |
 | Security | Join Active Directory / Samba AD | Experimental | Not tested end to end yet. |
 | Security | Join FreeIPA | Experimental | Not tested end to end yet. |
 | Security | Join an LDAP directory | Experimental | Not tested end to end yet. |

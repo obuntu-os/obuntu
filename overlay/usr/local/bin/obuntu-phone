@@ -2,8 +2,10 @@
 """obuntu-phone: the optional phone companion (see docs/PHONE-COMPANION.md). Off by default.
 
 Lets you see Obuntu's notifications and answer its approval and password cards from a paired phone, over Tailscale
-or a private network you choose. AI Hub, Privacy, "Phone companion" does all of this with buttons.
+or a private network you choose. Super+Space, Connect, "Phone companion" (a panel in the top bar) does all of this with buttons.
 
+  obuntu-phone open                  show the Phone companion panel (no terminal)
+  obuntu-phone state                 just "on" or "off" (the menu shows it)
   obuntu-phone status [--json]       on/off, where it listens, paired phones, whether a pairing QR is live
   obuntu-phone on | off              turn it on (starts the per-user service) / off (stops it; phones stay paired)
   obuntu-phone interfaces            private networks it could listen on
@@ -57,6 +59,20 @@ def _status() -> dict:
     }
 
 
+def _open_panel() -> bool:
+    import shutil
+    if not shutil.which("qs"):
+        return False
+    cfg = "/usr/share/obuntu/quickshell/shell.qml"
+    user_cfg = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(pathlib.Path.home() / ".config"))) / "quickshell/obuntu/shell.qml"
+    if user_cfg.is_file():
+        cfg = str(user_cfg)
+    try:
+        return subprocess.run(["qs", "-p", cfg, "ipc", "call", "panel", "open", "phone"], capture_output=True, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _say(obj, as_json: bool, text: str) -> None:
     print(json.dumps(obj) if as_json else text)
 
@@ -74,6 +90,13 @@ def main(argv: list[str]) -> int:
     from companion import core
     if cmd == "allowed":           # the unit's ExecCondition: the service starts only while turned on and allowed
         return 0 if core.load_config()["enabled"] and core.policy_allows()[0] else 1
+    if cmd == "open":
+        if _open_panel():
+            return 0
+        print("The Obuntu desktop isn't running here. Use: obuntu-phone status | on | off | pair", file=sys.stderr)
+        return 1
+    if cmd == "state":             # cheap: the Super+Space menu shows it as the toggle's state
+        return print("on" if core.load_config()["enabled"] and core.policy_allows()[0] else "off") or 0
     if cmd == "status":
         s = _status()
         if js:

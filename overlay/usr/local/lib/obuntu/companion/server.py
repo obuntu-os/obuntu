@@ -1,5 +1,5 @@
 """Phone companion server: a small per-user HTTPS server for a paired phone. Off unless the person turned it on
-(AI Hub, Privacy, Phone companion) and organisation policy allows it.
+(Super+Space, Connect, Phone companion) and organisation policy allows it.
 
 What it serves: the phone web app (static files), pairing, a signed session, the redacted notification list, the
 card that is waiting, an answer to that card, a password for a password card. Nothing else: no shell, no files,

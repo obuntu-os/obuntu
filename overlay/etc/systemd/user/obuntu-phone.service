@@ -1,5 +1,5 @@
 [Unit]
-Description=Obuntu phone companion: answer Obuntu's cards from a paired phone (optional; AI Hub, Privacy, Phone companion)
+Description=Obuntu phone companion: answer Obuntu's cards from a paired phone (optional; Super+Space, Connect, Phone companion)
 Documentation=file:///usr/local/bin/obuntu-phone
 # Off by default: only `obuntu-phone on` enables it. ExecCondition also stops it when it is turned off or
 # organisation policy forbids it, without a failed unit.

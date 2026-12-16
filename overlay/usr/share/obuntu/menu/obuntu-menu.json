@@ -96,6 +96,12 @@
           "hint": "Super+Alt+Space"
         },
         {
+          "id": "apps_grid",
+          "icon": "󰕰",
+          "label": "All apps (icon grid with categories)",
+          "action": "obuntu-menu grid"
+        },
+        {
           "id": "apps_get",
           "icon": "󰏓",
           "label": "Get apps",
@@ -849,6 +855,14 @@
           "icon": "󰢹",
           "label": "Remote desktop",
           "action": "obuntu-connect remote"
+        },
+        {
+          "id": "net_phone",
+          "icon": "󰄜",
+          "label": "Phone companion: notifications on your phone",
+          "action": "obuntu-phone open",
+          "hint": "Super+Shift+P",
+          "state": "obuntu-phone state"
         },
         {
           "id": "net_remote",

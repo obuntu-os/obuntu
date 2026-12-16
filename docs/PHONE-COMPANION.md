@@ -6,7 +6,7 @@ phone). Phase 2 (system password prompts) is only a plan: [PHONE-COMPANION-PHASE
 
 ## How you use it
 
-1. **AI Hub → Usage & tools → Privacy → Phone companion**: switch it on. (It is off until you do, and your organisation
+1. **Super+Space → Connect → Phone companion** (or press **Super+Shift+P**, or `obuntu-phone open`): a panel in the top bar with the switch. Switch it on. (It is off until you do, and your organisation
    can forbid it: `[ai] allow_phone_companion = false`, see ENTERPRISE.md.)
 2. It listens only on **Tailscale** (when you have it) or the private networks you tick under the switch. Nothing else.
    Obuntu's firewall blocks incoming connections: Tailscale's interface is already open if you installed Tailscale from Obuntu;
