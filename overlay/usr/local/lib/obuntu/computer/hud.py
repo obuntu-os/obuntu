@@ -45,6 +45,69 @@ def _atomic_write(path: pathlib.Path, data: dict[str, Any]) -> None:
 CONFIRM_STALE_S = 300.0
 
 
+def _pid_alive(pid: Any) -> bool:
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def card_is_live(card: dict[str, Any] | None, now: float | None = None) -> bool:
+    """A card on screen must be answerable: its requester still waits and its time is not up.
+    (Cards from older code have no pid/deadline: they count as stale.)"""
+    if not isinstance(card, dict) or not card.get("nonce"):
+        return False
+    t = time.time() if now is None else now
+    try:
+        if float(card.get("deadline") or 0) < t:
+            return False
+    except (TypeError, ValueError):
+        return False
+    return _pid_alive(card.get("pid"))
+
+
+def clear_stale_confirm() -> bool:
+    """Remove an approval card whose requester died or whose time ran out (obuntu-computer runs
+    this; the overlay also hides such cards on its own). True when something was removed."""
+    removed = False
+    try:
+        req = json.loads(CONFIRM_REQ_PATH.read_text()) if CONFIRM_REQ_PATH.is_file() else None
+    except (OSError, ValueError):
+        req = {}
+    if req is not None and not card_is_live(req):
+        CONFIRM_REQ_PATH.unlink(missing_ok=True)
+        CONFIRM_RESP_PATH.unlink(missing_ok=True)
+        removed = True
+    try:
+        st = json.loads(HUD_STATE_PATH.read_text()) if HUD_STATE_PATH.is_file() else None
+    except (OSError, ValueError):
+        st = None
+    if isinstance(st, dict) and st.get("confirm") and not card_is_live(st["confirm"]):
+        st["confirm"] = None
+        if st.get("status") == "confirm":
+            owner_alive = _pid_alive(st.get("pid")) if st.get("pid") else False
+            st["status"] = "active" if owner_alive else "idle"
+            st["active"] = owner_alive
+            if not owner_alive:
+                ACTIVE_FLAG_PATH.unlink(missing_ok=True)
+        st["ts"] = time.time()
+        try:
+            _atomic_write(HUD_STATE_PATH, st)
+            removed = True
+        except Exception:
+            pass
+    return removed
+
+
 def _pending_confirm() -> dict[str, Any] | None:
     """The approval card that is up right now (any session's), so a hud.json write from another
     Pilot/MCP session never hides it."""
@@ -54,7 +117,7 @@ def _pending_confirm() -> dict[str, Any] | None:
         if time.time() - CONFIRM_REQ_PATH.stat().st_mtime > CONFIRM_STALE_S:
             return None
         d = json.loads(CONFIRM_REQ_PATH.read_text())
-        return d if isinstance(d, dict) and d.get("nonce") else None
+        return d if card_is_live(d) else None
     except (OSError, ValueError):
         return None
 
@@ -172,6 +235,7 @@ class HudController:
             "target_label": target_label[:80],
             "ripple": {"x": ripple[0], "y": ripple[1], "ts": time.time()} if ripple else None,
             "confirm": confirm,
+            "pid": os.getpid(),
             **self.extra,
         }
         with self._lock:
@@ -251,6 +315,8 @@ class HudController:
                 "nonce": nonce,
                 "summary": summary[:160],
                 "reason": reason[:160],
+                "pid": os.getpid(),                       # the overlay hides the card if this dies
+                "deadline": round(time.time() + timeout_s, 3),
             }
             try:
                 _atomic_write(CONFIRM_REQ_PATH, confirm_obj)

@@ -158,7 +158,7 @@ PanelWindow {
                 hud.controlOwner = s.control || "";
                 hud.backendInfo = s.backend || null;
                 const wasOpen = !!hud.confirmObj;
-                hud.confirmObj = s.confirm || null;
+                hud.confirmObj = hud.cardLive(s.confirm) ? s.confirm : null;
                 if (hud.confirmObj && !wasOpen) approveArm.restart();
                 if (hud.confirmObj && hud.isPrimary) confirmKeyCatcher.forceActiveFocus();
             } catch (e) {}
@@ -169,6 +169,25 @@ PanelWindow {
             hud.status = "idle";
             hud.confirmObj = null;
         }
+    }
+
+    // A card must always be answerable: hide it when its time is up or the process that asked
+    // has gone (a crashed session or a finished test would otherwise leave a dead Approve button).
+    function cardLive(c) {
+        if (!c || !c.nonce || !c.deadline || !c.pid) return false;
+        return Date.now() / 1000 <= c.deadline;
+    }
+    Timer {
+        interval: 1000; repeat: true
+        running: !!hud.confirmObj
+        onTriggered: {
+            if (!hud.cardLive(hud.confirmObj)) { hud.confirmObj = null; return; }
+            if (!cardPidCheck.running) { cardPidCheck.command = ["test", "-d", "/proc/" + hud.confirmObj.pid]; cardPidCheck.running = true; }
+        }
+    }
+    Process {
+        id: cardPidCheck
+        onExited: (code, status) => { if (code !== 0 && hud.confirmObj) { hud.confirmObj = null; Quickshell.execDetached(["obuntu-computer", "clear-stale-card"]); } }
     }
 
     // Approve only becomes clickable 600 ms after the card appears (no reflex approvals)

@@ -7,6 +7,10 @@ thread plays the person answering the card that is on screen.
     cd overlay/usr/local/lib/obuntu && python3 -m unittest -q computer.hud_tests
 """
 from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 
 import json
 import os
@@ -102,6 +106,42 @@ class ConfirmQueueTests(unittest.TestCase):
         t.join(10)
         person.stop.set()
         self.assertEqual(res["a"], "approve")
+
+    def test_card_carries_requester_and_deadline(self):
+        person = Person(["deny"])
+        person.start()
+        self.assertEqual(hud.HudController().request_confirmation("x", "y", timeout_s=5), "deny")
+        person.stop.set()
+        card = person.seen[0]
+        self.assertEqual(card["pid"], os.getpid())
+        self.assertGreater(card["deadline"], time.time())
+
+    def test_stale_cards_are_dropped(self):
+        import subprocess
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        now = time.time()
+        live = {"nonce": "n1", "summary": "s", "pid": os.getpid(), "deadline": now + 30}
+        self.assertTrue(hud.card_is_live(live))
+        self.assertFalse(hud.card_is_live({**live, "pid": dead.pid}))         # the test/session is gone
+        self.assertFalse(hud.card_is_live({**live, "deadline": now - 1}))     # time ran out
+        self.assertFalse(hud.card_is_live({"nonce": "old", "summary": "s"}))  # older cards: no pid/deadline
+        # a card left behind by a process that died: obuntu-computer removes it
+        orphan = {**live, "pid": dead.pid}
+        CONFIRM_REQ_PATH.write_text(json.dumps(orphan))
+        HUD_STATE_PATH.write_text(json.dumps({"status": "confirm", "active": True, "confirm": orphan,
+                                              "pid": dead.pid}))
+        self.assertIsNone(hud._pending_confirm())
+        self.assertTrue(hud.clear_stale_confirm())
+        self.assertFalse(CONFIRM_REQ_PATH.exists())
+        st = json.loads(HUD_STATE_PATH.read_text())
+        self.assertEqual((st["confirm"], st["status"], st["active"]), (None, "idle", False))
+        self.assertFalse(hud.clear_stale_confirm())                          # nothing left to do
+        # a live card is never touched
+        CONFIRM_REQ_PATH.write_text(json.dumps(live))
+        self.assertFalse(hud.clear_stale_confirm())
+        self.assertTrue(CONFIRM_REQ_PATH.exists())
+        CONFIRM_REQ_PATH.unlink()
 
     def test_stop_while_waiting_for_a_turn(self):
         holder = hud._ConfirmTurn(1.0)

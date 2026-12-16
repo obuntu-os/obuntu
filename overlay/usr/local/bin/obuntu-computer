@@ -1091,6 +1091,7 @@ def main() -> int:
 
     sub.add_parser("stop", help="Immediately abort any active computer-control session & clear HUD")
     sub.add_parser("_esc", help=argparse.SUPPRESS)
+    sub.add_parser("clear-stale-card", help="Remove an approval card whose requester has gone or whose time ran out")
 
     p_doc = sub.add_parser("doctor", help="Check Wayland/Hyprland/AT-SPI2/wlrctl/OCR/AI readiness")
     p_doc.add_argument("--json", action="store_true")
@@ -1099,6 +1100,14 @@ def main() -> int:
 
     args = p.parse_args()
     cmd = args.cmd or "doctor"
+    try:   # a card on screen must always be answerable: drop one left by a dead/timed-out requester
+        from computer.hud import clear_stale_confirm
+        stale_removed = clear_stale_confirm()
+    except Exception:
+        stale_removed = False
+    if cmd == "clear-stale-card":
+        print("Removed a stale approval card." if stale_removed else "No stale approval card.")
+        return 0
 
     if cmd == "_esc":
         handle_escape_press()
