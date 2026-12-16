@@ -108,5 +108,65 @@ class TrainingRowTests(unittest.TestCase):
         self.assertEqual(V.rows_from_episode({"status": "success", "steps": [{"n": 1, "obs": None, "action": {}}]}), [])
 
 
+class LearnedLayerTests(unittest.TestCase):
+    """The optional learned check (verifier_model.py): off without a model file, flags a step that moved nowhere near the goal."""
+
+    def setUp(self):
+        import json, tempfile
+        from computer import verifier_model as M
+        self.M = M
+        self.tmp = tempfile.mkdtemp()
+        head = {"features": ["s_changed", "s_cov_added"], "mean": [0, 0], "std": [1, 1], "platt": [1.0, 0.0], "threshold": 0.9,
+                "layers": [{"w": [[0.0], [4.0]], "b": [-3.0]}]}      # p(worked) = sigmoid(4 * cov_added - 3)
+        self.path = f"{self.tmp}/m.json"
+        with open(self.path, "w") as fh:
+            fh.write(json.dumps({"schema": M.MODEL_SCHEMA, "version": "t", "heads": {"step_worked": head}}))
+        self._paths = M.MODEL_PATHS
+
+    def tearDown(self):
+        self.M.MODEL_PATHS = self._paths
+
+    def test_missing_model_means_rules_only(self):
+        self.M.MODEL_PATHS = (f"{self.tmp}/none.json",)
+        self.assertIsNone(self.M.load())
+        r = V.verdict(v(), v(els=(("entry", "Other", ""),) * 3 + (("label", "x", ""),)), {"type": "click"}, True, "send the mail", start=v())
+        self.assertNotIn("not_progress", r)
+
+    def test_unrelated_change_is_flagged_and_related_one_is_not(self):
+        self.M.MODEL_PATHS = (self.path,)
+        goal = "write a message to Sam"
+        unrelated = v(els=(("push button", "Send", ""), ("entry", "To", ""), ("label", "Settings", ""), ("label", "Volume", "")))
+        r = V.verdict(v(), unrelated, {"type": "click"}, True, goal, start=v())
+        self.assertIn("not_progress", r)
+        self.assertTrue(r["ask_llm"])
+        self.assertIn("did not get closer", V.note_for(r, "click"))
+        related = v(els=(("push button", "Send", ""), ("entry", "To", ""), ("label", "Message to Sam", ""), ("label", "Sam", "")))
+        self.assertNotIn("not_progress", V.verdict(v(), related, {"type": "click"}, True, goal, start=v()))
+
+    def test_never_without_start_view_or_when_asked_off_or_for_failed_and_observe_steps(self):
+        self.M.MODEL_PATHS = (self.path,)
+        unrelated = v(els=(("label", "Settings", ""),) * 3 + (("label", "Volume", ""),))
+        self.assertNotIn("not_progress", V.verdict(v(), unrelated, {"type": "click"}, True, "write a message to Sam"))
+        self.assertNotIn("not_progress", V.verdict(v(), unrelated, {"type": "click"}, True, "write a message to Sam", start=v(), learned=False))
+        self.assertNotIn("not_progress", V.verdict(v(), unrelated, {"type": "click"}, False, "write a message to Sam", start=v()))
+        self.assertNotIn("not_progress", V.verdict(v(), unrelated, {"type": "wait"}, True, "write a message to Sam", start=v()))
+
+    def test_ticking_top_bar_readouts_are_not_a_change(self):
+        class S:
+            active_window, windows = {"class": "foot", "title": "t"}, []
+            def __init__(self, cpu): self.elements = [type("E", (), {"role": "button", "name": f"Performance, CPU {cpu} percent", "value": ""})(),
+                                                      type("E", (), {"role": "button", "name": "Send", "value": ""})()]
+        self.assertEqual(V.view(S(10)), V.view(S(90)))
+
+    def test_features_are_cheap_and_pure(self):
+        import time
+        f = self.M.featurize("close the terminal", v(), v(), {"type": "click"}, v(cls="x", title="X", wins=()), True)
+        t = time.perf_counter()
+        for _ in range(100):
+            self.M.featurize("close the terminal", v(), v(), {"type": "click"}, v(cls="x", title="X", wins=()), True)
+        self.assertLess((time.perf_counter() - t) / 100, 0.01)
+        self.assertEqual(f["s_n_removed_w"], 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

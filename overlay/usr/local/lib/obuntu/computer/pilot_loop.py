@@ -568,6 +568,7 @@ def run_native_task(
     _ctx = "\n\n".join(x for x in (cascade_hint, apps_ctx) if x)
     session = be.start(f"{goal}\n\n{_ctx}" if _ctx else goal)
     pending_verify: dict[str, Any] | None = None
+    first_view: dict[str, Any] | None = None   # the task's first screen, for the optional learned verifier layer
     from . import verifier
     try:   # opt-in "Help train Obuntu's model": steps on Obuntu's own UI only (computer/trainrec.py)
         from .trainrec import SessionRecorder
@@ -700,10 +701,13 @@ def run_native_task(
                     cleanup_state_files(state)
                     step -= 1  # handing off is not a step
                     continue
+            if first_view is None:
+                first_view = verifier.view(state)
             if pending_verify is not None:
                 pv, pending_verify = pending_verify, None
                 try:    # cheap "did it work / is something in the way / is the goal done" before asking the LLM
-                    vd = verifier.verdict(pv["before"], verifier.view(state), pv["action"], pv["ok"], goal)
+                    vd = verifier.verdict(pv["before"], verifier.view(state), pv["action"], pv["ok"], goal,
+                                         start=first_view, learned=bool(verify_cfg.get("verify_model", True)))
                     if vd["goal_done"] == "yes" and vd["confidence"] >= 0.9 and verify_cfg.get("verify_finish", True):
                         final_status, final_summary = "done", f"{pv['caption']}: {vd['why']}."
                         task.step(f"Checked: {vd['why']}", "verify", ok=True, detail="goal done (no model call needed)")

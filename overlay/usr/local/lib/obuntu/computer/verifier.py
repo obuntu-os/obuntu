@@ -15,6 +15,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
+try:                                   # the optional learned layer (verifier_model.py); the rules never need it
+    from . import verifier_model as _model
+except Exception:                      # run as a plain module, or damaged: rules only
+    try:
+        import verifier_model as _model  # type: ignore[no-redef]
+    except Exception:
+        _model = None  # type: ignore[assignment]
+
 SCHEMA = "obuntu-verifier/1"
 EFFECT = ("worked", "no_effect", "error")            # what the last action did
 BLOCKER = ("none", "dialog", "error_message", "sign_in")   # what is now in the way
@@ -28,12 +36,17 @@ _OPEN_ONLY = re.compile(r"^(?:please\s+)?(?:open|launch|start|run|go to|navigate
                         r"(?:\s+(?:app|application|website|site|page|please|now))*\s*[.!]?$", re.I)
 
 
+def _ticking(name: Any) -> bool:
+    """The clock / CPU / alert-age readouts of the top bar change by themselves: never a sign that a step did something."""
+    return bool(_model and _model._VOLATILE.match(str(name)))
+
+
 def view(state: Any) -> dict[str, Any]:
     """A small comparable picture of a ScreenState (or None)."""
     if state is None:
         return {}
     aw = getattr(state, "active_window", None) or {}
-    els = getattr(state, "elements", None) or []
+    els = [e for e in (getattr(state, "elements", None) or []) if not _ticking(getattr(e, "name", ""))]
     return {
         "class": str(aw.get("class", "")).lower(), "title": str(aw.get("title", "")), "address": str(aw.get("address", "")),
         "url": str(aw.get("url", "")),
@@ -78,8 +91,41 @@ def goal_is_open_only(goal: str) -> str:
     return m.group("what").strip().lower()
 
 
-def verdict(before: dict[str, Any], after: dict[str, Any], action: dict[str, Any], result_ok: bool, goal: str = "") -> dict[str, Any]:
-    """Rule verdict from the cheap signals. ask_llm is True when it can't tell (confidence < MIN_CONFIDENCE)."""
+def verdict(before: dict[str, Any], after: dict[str, Any], action: dict[str, Any], result_ok: bool, goal: str = "",
+            start: dict[str, Any] | None = None, learned: bool = True) -> dict[str, Any]:
+    """Rule verdict from the cheap signals; then, only when `start` (the task's first view) is given and a model file exists,
+    the learned check may add a `not_progress` flag. ask_llm is True when it can't tell (confidence < MIN_CONFIDENCE)."""
+    v = _rules(before, after, action, result_ok, goal)
+    if learned and start is not None and goal and result_ok and v["effect"] != "error":
+        try:
+            _learned_check(v, before, after, action, goal, start)
+        except Exception:
+            pass
+    return v
+
+
+def _learned_check(v: dict[str, Any], before: dict[str, Any], after: dict[str, Any], action: dict[str, Any], goal: str,
+                   start: dict[str, Any]) -> None:
+    """Learned `step_worked` head (docs/models/cascade.md). Only its confident "no" is used (calibrated precision of "no" >= 95%
+    on out-of-fold train, 96% on held-out families); its "yes" never reaches the precision a skipped LLM call needs. Observation-only
+    actions and anything with a blocker are left to the rules."""
+    kind = str(action.get("type") or action.get("kind") or "")
+    if _model is None or kind in _OBSERVE_ONLY or v["blocker"] != "none":
+        return
+    m = _model.load()
+    if m is None or "step_worked" not in m.heads:
+        return
+    says, p = m.decide("step_worked", _model.featurize(goal, start, before, action, after, True))
+    if says == "no":
+        v["not_progress"] = round(1.0 - p, 3)
+        v["ask_llm"] = True
+        v["why"] += "; a small on-device check thinks it did not get closer to the goal"
+
+
+_OBSERVE_ONLY = ("wait", "screenshot", "extract_text", "zoom", "mouse_move", "hover")
+
+
+def _rules(before: dict[str, Any], after: dict[str, Any], action: dict[str, Any], result_ok: bool, goal: str = "") -> dict[str, Any]:
     s = signals(before, after, action, result_ok)
     kind = str(action.get("type") or action.get("kind") or "")
     blocker = "none"
@@ -91,7 +137,7 @@ def verdict(before: dict[str, Any], after: dict[str, Any], action: dict[str, Any
         blocker = "dialog"
     if not result_ok:
         return _v("error", blocker, "unknown", 0.95, "the action itself reported a failure", s)
-    if kind in ("wait", "screenshot", "extract_text", "zoom", "mouse_move", "hover"):
+    if kind in _OBSERVE_ONLY:
         return _v("worked", blocker, "unknown", 0.9, "observation only", s)
     if kind in ("type", "type_text") and s["typed_text_visible"]:
         return _v("worked", blocker, "unknown", 0.9, "the typed text is on screen", s)
@@ -120,6 +166,9 @@ def note_for(v: dict[str, Any], action_caption: str = "") -> str:
     cap = f" ('{action_caption}')" if action_caption else ""
     if v["effect"] == "no_effect" and v["confidence"] >= MIN_CONFIDENCE:
         return f"Check: the last action{cap} changed nothing on the screen. Try something different."
+    if v.get("not_progress") and v["effect"] != "no_effect":
+        return (f"Check: the screen changed, but a small on-device check thinks the last action{cap} did not get closer to the goal "
+                f"({int(v['not_progress'] * 100)}% sure; it can be wrong). Look again before going on.")
     if v["blocker"] == "dialog":
         return "Check: a dialog or pop-up appeared. Deal with it before going on."
     if v["blocker"] == "error_message":
