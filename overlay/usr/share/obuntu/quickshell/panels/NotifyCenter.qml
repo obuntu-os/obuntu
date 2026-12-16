@@ -182,7 +182,7 @@ Scope {
                                     spacing: 1
                                     Text {
                                         Layout.fillWidth: true
-                                        text: modelData.app || "Notification"
+                                        text: (modelData.app || "Notification") + (modelData.on_screen ? "  ·  on screen" : "")
                                         textFormat: Text.PlainText
                                         color: Theme.c.muted; font.family: Theme.font; font.pixelSize: 10
                                         elide: Text.ElideRight

@@ -4,7 +4,7 @@
   obuntu-notify-ctl dismiss              close the newest notification on screen
   obuntu-notify-ctl dismiss-all          close every notification on screen
   obuntu-notify-ctl restore              bring back the most recently closed one
-  obuntu-notify-ctl history [--json]     recent notifications, newest first
+  obuntu-notify-ctl history [--json]     recent notifications (on screen and closed), newest first
   obuntu-notify-ctl count                "<on screen> <in history>"
   obuntu-notify-ctl clear                empty the history list
   obuntu-notify-ctl dnd [on|off|toggle|status]   Do not disturb (hide pop-ups)
@@ -67,8 +67,17 @@ def cleared_id() -> int:
 
 
 def history() -> list[dict]:
+    """Everything recent, newest first: what is on screen now (on_screen: true) plus what
+    was closed or timed out. mako's own history only has the closed ones, so a list built
+    from it alone said "Nothing new" while pop-ups were still showing."""
     cut = cleared_id()
-    items = [n for n in mako_call("ListHistory") if n["id"] > cut]
+    seen: set[int] = set()
+    items = []
+    for on_screen, n in [(True, n) for n in mako_call("ListNotifications")] + \
+                        [(False, n) for n in mako_call("ListHistory")]:
+        if n["id"] > cut and n["id"] not in seen:
+            seen.add(n["id"])
+            items.append(dict(n, on_screen=on_screen))
     items.sort(key=lambda n: n["id"], reverse=True)
     return items
 
@@ -110,10 +119,10 @@ def main(argv: list[str]) -> int:
                 print(f"[{n['app'] or 'app'}] {n['summary']}" + (f" — {n['body']}" if n["body"] else ""))
         return 0
     if cmd == "count":
-        print(len(mako_call("ListNotifications")), len(history()))
+        print(len(mako_call("ListNotifications")), len([n for n in history() if not n["on_screen"]]))
         return 0
     if cmd == "clear":
-        ids = [n["id"] for n in mako_call("ListHistory")]
+        ids = [n["id"] for n in mako_call("ListHistory") + mako_call("ListNotifications")]
         RUNTIME.mkdir(parents=True, exist_ok=True, mode=0o700)
         CLEARED.write_text(str(max(ids + [cleared_id()])) + "\n")
         return 0
