@@ -7,7 +7,7 @@ import QtQuick.Layouts
 import qs.controls
 import qs.theme
 
-// Voices panel (AI Hub > Voice > "Manage voices" / `qs ipc call voiceprofiles open`).
+// Voices panel (AI Hub > Voice > "Manage voices" / `qs -p /usr/share/obuntu/quickshell/shell.qml ipc call voiceprofiles open`).
 // Obuntu Voice learns several people's voices, recognises who is speaking and answers each
 // person their way (name, reply style, language, what they may do without the owner's OK).
 // Backend: `obuntu-voice profile ... --json` (list / add / record-prompt / skip / stop / more /

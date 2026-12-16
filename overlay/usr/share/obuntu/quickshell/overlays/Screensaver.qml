@@ -8,7 +8,7 @@ import qs.theme
 // Idle screensaver: a full-screen layer with slow drifting colour glows and a
 // wandering clock in the theme's colours. Any key, click or mouse move closes it.
 // Started by hypridle before the lock (obuntu-screensaver), or:
-//   qs ipc call screensaver start | stop | isActive
+//   qs -p /usr/share/obuntu/quickshell/shell.qml ipc call screensaver start | stop | isActive
 Scope {
     id: ss
 

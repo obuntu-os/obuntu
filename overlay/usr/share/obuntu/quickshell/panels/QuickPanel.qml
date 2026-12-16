@@ -14,7 +14,7 @@ import qs.theme
 // Battery & power, System, Tailscale, Share (Taildrop), Voice typing, plus a
 // task runner that shows live progress for installs and sign-ins. Native Pipewire / BlueZ / UPower bindings and nmcli,
 // so nothing opens a terminal. Click outside or press Esc to close.
-//   qs ipc call panel open audio|network|bluetooth|power|perf|security|secureboot|session|calendar|titlebars|tailscale|share|voice
+//   qs -p /usr/share/obuntu/quickshell/shell.qml ipc call panel open audio|network|bluetooth|power|perf|security|secureboot|session|calendar|titlebars|tailscale|share|voice
 Scope {
     id: qp
     required property var theme
@@ -43,19 +43,19 @@ Scope {
         function open(name: string): void { qp.targetScreen = qp.targetScreen || Quickshell.screens[0]; qp.anchorX = -1; qp.section = qp.norm(name); }
         function toggle(name: string): void { qp.toggle(name, Quickshell.screens[0]); }
         function close(): void { qp.close(); }
-        // VPN tab with its inline form open: qs ipc call panel vpn add | import | list
+        // VPN tab with its inline form open: qs -p /usr/share/obuntu/quickshell/shell.qml ipc call panel vpn add | import | list
         function vpn(action: string): void {
             network("vpn");
             if (action === "add") { netSection.addType = "wireguard"; netSection.adding = true; }
             else if (action === "import") netSection.openImport();
         }
-        // Network panel on a tab: qs ipc call panel network vpn   (wifi | vpn | tailscale | wired)
+        // Network panel on a tab: qs -p /usr/share/obuntu/quickshell/shell.qml ipc call panel network vpn   (wifi | vpn | tailscale | wired)
         function network(tab: string): void {
             qp.targetScreen = qp.targetScreen || Quickshell.screens[0]; qp.anchorX = -1;
             if (tab === "tailscale") { qp.section = "tailscale"; return; }
             qp.netTab = tab || "wifi"; qp.section = "network";
         }
-        // Show a shell command's progress in the panel: qs ipc call panel run "<title>" "<command>"
+        // Show a shell command's progress in the panel: qs -p /usr/share/obuntu/quickshell/shell.qml ipc call panel run "<title>" "<command>"
         function run(title: string, command: string): void { qp.runTask(title, ["bash", "-c", command]); }
         // A sign-in (obuntu-ai-signin): status, link and device code as buttons, answers via stdin
         function signin(title: string, command: string): void { qp.runTask(title, ["bash", "-c", command], { interactive: true }); }
@@ -1225,7 +1225,7 @@ Scope {
         themeSet.command = ["obuntu-theme-set"].concat(args);
         themeSet.running = true;
     }
-    // Tabs: theme | wallpaper | fonts | more  (qs ipc call appearance open wallpaper)
+    // Tabs: theme | wallpaper | fonts | more  (qs -p /usr/share/obuntu/quickshell/shell.qml ipc call appearance open wallpaper)
     property string appTab: "theme"
     onAppTabChanged: if (qp.section === "appearance") qp.appLoad()
     function appLoad() {

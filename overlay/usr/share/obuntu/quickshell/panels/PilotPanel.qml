@@ -7,7 +7,7 @@ import QtQuick.Layouts
 import qs.controls
 import qs.theme
 
-// Pilot panel (Super+Alt+P / `obuntu-computer pilot panel` / `qs ipc call pilot toggle`).
+// Pilot panel (Super+Alt+P / `obuntu-computer pilot panel` / `qs -p /usr/share/obuntu/quickshell/shell.qml ipc call pilot toggle`).
 // A slim right-edge panel: the task, which AI drives and what it can see, a live step list with
 // on-device thumbnails, Pause / Hand back / Stop, answers to Pilot's questions, and recent tasks.
 // Reads $XDG_RUNTIME_DIR/obuntu/computer/{hud.json,tasks/index.json,tasks/<id>/steps.jsonl}.
@@ -153,6 +153,13 @@ PanelWindow {
         if (t === "" || !pp.liveTask) return;
         pp.cli(["reply", "--task", pp.liveTask.id, t]);
         replyField.text = "";
+    }
+    // Tokens a task used (counts only; "~" = estimated). Local-only tasks show nothing.
+    function tokenWord(t) {
+        if (!t || !(t.in || t.out)) return "";
+        const n = (t.in || 0) + (t.out || 0);
+        const f = n >= 1000000 ? (n / 1000000).toFixed(1) + "M" : (n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n));
+        return (t.estimated ? "~" : "") + f + " tokens" + (t.cached ? " (" + Math.round(100 * t.cached / Math.max(1, t.in)) + "% cached)" : "");
     }
     function statusWord(s) {
         return ({ running: "Working", paused: "Paused", needs_you: "Needs your answer", handoff: "Needs you", needs_foreground: "Needs the foreground",
@@ -662,7 +669,8 @@ PanelWindow {
                         Text {
                             Layout.fillWidth: true
                             text: pp.shownTask ? ((pp.shownTask.step ? ("step " + pp.shownTask.step + " of " + pp.shownTask.max_steps + " · ") : "")
-                                                  + (pp.shownTask.backend ? pp.shownTask.backend.label : "")) : ""
+                                                  + (pp.shownTask.backend ? pp.shownTask.backend.label : "")
+                                                  + (pp.tokenWord(pp.shownTask.tokens) ? " · " + pp.tokenWord(pp.shownTask.tokens) : "")) : ""
                             color: Theme.c.muted
                             font.family: Theme.font
                             font.pixelSize: Theme.textSm
@@ -855,6 +863,7 @@ PanelWindow {
                             icon: modelData.mode === "background" ? "󰘔" : "󰚩"
                             label: modelData.goal
                             sublabel: pp.statusWord(modelData.status) + " · " + pp.since(modelData.updated)
+                                      + (pp.tokenWord(modelData.tokens) ? " · " + pp.tokenWord(modelData.tokens) : "")
                             selected: pp.shownTask && pp.shownTask.id === modelData.id
                             chevron: true
                             onClicked: pp.viewTaskId = modelData.id

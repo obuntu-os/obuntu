@@ -8,7 +8,7 @@ import qs.controls
 import qs.theme
 
 // Notification history drop-down (mako keeps the history; obuntu-notify-ctl reads it).
-// Bell in the top bar, or:  qs ipc call notifications toggle   (obuntu-notify-ctl center)
+// Bell in the top bar, or:  qs -p /usr/share/obuntu/quickshell/shell.qml ipc call notifications toggle   (obuntu-notify-ctl center)
 Scope {
     id: nc
 

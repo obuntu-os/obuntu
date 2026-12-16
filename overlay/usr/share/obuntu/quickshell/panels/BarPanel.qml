@@ -9,7 +9,7 @@ import qs.theme
 
 // Top bar settings drop-down: show/hide, clock format, battery percentage, world clock,
 // notification bell. Right-click an empty part of the bar, or:
-//   qs ipc call barsettings toggle      (obuntu-bar settings)
+//   qs -p /usr/share/obuntu/quickshell/shell.qml ipc call barsettings toggle      (obuntu-bar settings)
 // Settings live in ~/.config/obuntu/bar.json; TopBar.qml reloads them live.
 Scope {
     id: bp

@@ -30,7 +30,7 @@ PanelWindow {
         onLoaded: { try { desk.light = JSON.parse(text()).appearance === "light"; } catch (e) {} }
     }
 
-    // Keyboard: `qs ipc call shell desktopMenu` (see shell.qml) opens the menu in the
+    // Keyboard: `qs -p /usr/share/obuntu/quickshell/shell.qml ipc call shell desktopMenu` (see shell.qml) opens the menu in the
     // middle of this screen with a focus grab and the first item focused.
     // Up/Down/Home/End move, Enter/Space pick, Escape closes.
     property bool kbOpen: false

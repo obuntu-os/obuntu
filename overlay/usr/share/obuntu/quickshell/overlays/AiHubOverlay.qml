@@ -193,7 +193,7 @@ PanelWindow {
     }
 
 
-    // Scriptable for agents and voice: qs ipc call aihub open usage | toggle threads | close | tab voice
+    // Scriptable for agents and voice: qs -p /usr/share/obuntu/quickshell/shell.qml ipc call aihub open usage | toggle threads | close | tab voice
     // (tabs: providers threads search models routes voice usage)
     IpcHandler {
         target: "aihub"

@@ -7,7 +7,7 @@ import QtQuick.Layouts
 import qs.controls
 import qs.theme
 
-// Keyboard Shortcuts panel (Super+K / `obuntu-hotkeys` / `qs ipc call shortcuts toggle`).
+// Keyboard Shortcuts panel (Super+K / `obuntu-hotkeys` / `qs -p /usr/share/obuntu/quickshell/shell.qml ipc call shortcuts toggle`).
 // Lists the LIVE Hyprland binds (obuntu-hotkeys list --json: hyprctl binds -j + the
 // "# @desc" words), grouped, searchable, with keycaps and clashes. Pick one and press
 // Enter to record new keys; changes go to ~/.config/hypr/obuntu-keys.conf through the same

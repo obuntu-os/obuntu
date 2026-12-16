@@ -121,8 +121,8 @@ PanelWindow {
         }
     }
 
-    // qs ipc call launcher open <menu-id|apps|root>
-    // qs ipc call launcher search "<text>"     open with the search box filled in
+    // qs -p /usr/share/obuntu/quickshell/shell.qml ipc call launcher open <menu-id|apps|root>
+    // qs -p /usr/share/obuntu/quickshell/shell.qml ipc call launcher search "<text>"     open with the search box filled in
     IpcHandler {
         target: "launcher"
         function open(menu: string): void { overlay.show(menu || "root"); }
