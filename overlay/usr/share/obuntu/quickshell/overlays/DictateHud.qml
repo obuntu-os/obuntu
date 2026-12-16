@@ -188,12 +188,14 @@ PanelWindow {
             Text {
                 id: msg
                 readonly property bool isAnswer: pill.s.state === "answer"
+                // Words you are dictating scroll (latest on the right); messages are read whole, so they wrap
+                readonly property bool wraps: isAnswer || pill.s.state === "error" || pill.s.state === "approval"
                 Layout.fillWidth: true
-                Layout.maximumWidth: isAnswer ? 420 : 300
+                Layout.maximumWidth: isAnswer ? 420 : wraps ? 360 : 300
                 Layout.alignment: Qt.AlignVCenter
-                elide: isAnswer ? Text.ElideRight : Text.ElideLeft
-                wrapMode: isAnswer ? Text.WordWrap : Text.NoWrap
-                maximumLineCount: isAnswer ? 5 : 1
+                elide: wraps ? Text.ElideRight : Text.ElideLeft
+                wrapMode: wraps ? Text.WordWrap : Text.NoWrap
+                maximumLineCount: isAnswer ? 5 : wraps ? 3 : 1
                 font.family: Theme.font
                 font.pixelSize: Theme.text
                 color: pill.s.text && pill.s.state !== "error" ? Theme.c.fg : Theme.c.muted
