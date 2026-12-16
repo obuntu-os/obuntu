@@ -1308,7 +1308,8 @@ def run_computer_task(
 
                     compact_mode = not use_vision
                     selected_els = select_model_elements(state, compact=compact_mode, goal_hint=goal)
-                    state_txt = format_for_model(state, compact=compact_mode, goal_hint=goal, elements=selected_els)
+                    state_txt = format_for_model(state, compact=compact_mode, goal_hint=goal, elements=selected_els,
+                                                 redact=bool(ai_cfg.get("redact_pii", True)))
                     step_schema = build_step_schema(selected_els, strict_ids=True)
 
                     coach_hint = ""

@@ -658,7 +658,7 @@ def run_native_task(
                 except Exception:
                     sys_line = ""
                 obs = Observation(
-                    a11y_text=format_for_model(state, compact=True, goal_hint=goal, elements=els,
+                    a11y_text=format_for_model(state, compact=True, goal_hint=goal, elements=els, redact=redact,
                                                system_state=sys_line),
                     element_ids=[e.id for e in els], active_window=state.active_window,
                     url=str(state.active_window.get("url", "")), cursor=state.cursor,

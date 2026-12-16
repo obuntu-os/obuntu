@@ -136,7 +136,8 @@ class ScreenState:
     screenshot_path: str = ""
     som_image_path: str = ""
     dhash: str = ""
-    clipboard_preview: str = ""
+    clipboard_preview: str = ""      # clipboard TEXT: only when the call asked AND policy allows it
+    clipboard_info: str = ""         # what models see by default: "has text" / "empty" / "has an image"...
     browser_tabs: list[dict[str, Any]] = dataclasses.field(default_factory=list)
 
     def semantic_fingerprint(self) -> str:

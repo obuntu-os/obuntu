@@ -134,7 +134,9 @@ COMPUTER_TOOLS = [
         "description": (
             "Observe the live desktop without needing vision: returns active window, open windows, "
             "and a compact numbered UI element map (e1, e2 from AT-SPI2 + t1, t2 from local OCR) "
-            "so you can click/type by ID or visible label instead of guessing pixels. PII-redacted."
+            "so you can click/type by ID or visible label instead of guessing pixels. PII-redacted: other "
+            "apps' window titles are hidden (app names only) and the clipboard's contents are never "
+            "included unless include_clipboard is set AND the owner allowed it ([computer] allow_clipboard_read)."
         ),
         "inputSchema": {
             "type": "object",
@@ -142,6 +144,7 @@ COMPUTER_TOOLS = [
                 "tier": {"type": "string", "enum": ["auto", "atspi", "ocr", "full"], "default": "auto"},
                 "goal_hint": {"type": "string", "description": "Optional goal text to prioritize relevant elements"},
                 "include_som": {"type": "boolean", "default": False, "description": "Generate a Set-of-Mark annotated screenshot inside private 0700 runtime dir"},
+                "include_clipboard": {"type": "boolean", "default": False, "description": "Ask for the clipboard text (first 120 chars, PII-redacted). Refused unless the owner turned on [computer] allow_clipboard_read."},
             },
             "additionalProperties": False,
         },
@@ -535,10 +538,16 @@ class ComputerSession:
         if name == "computer_observe":
             tier = str(args.get("tier", "auto"))
             inc_som = bool(args.get("include_som", False))
+            want_clip = bool(args.get("include_clipboard", False))
+            clip_ok = want_clip and bool(cpol.get("allow_clipboard_read", False))
             self._clear_last_state()
-            st = observe_desktop(tier=tier, need_som=inc_som, redact_pii=redact_pii, hud=self._hud)
+            st = observe_desktop(tier=tier, need_som=inc_som, redact_pii=redact_pii, hud=self._hud,
+                                 include_clipboard=clip_ok)
             self._last_state = st
-            txt = format_for_model(st, compact=False, goal_hint=str(args.get("goal_hint", "")))
+            txt = format_for_model(st, compact=False, goal_hint=str(args.get("goal_hint", "")), redact=redact_pii)
+            if want_clip and not clip_ok:
+                txt += ("\nCLIPBOARD TEXT REFUSED: the owner has not allowed AI to read the clipboard "
+                        "(ai-policy.toml [computer] allow_clipboard_read = false).")
             if st.som_image_path:
                 txt += f"\nSOM_IMAGE: {st.som_image_path}"
             return txt
@@ -799,7 +808,8 @@ class ComputerSession:
                 tabs = list_tabs()
                 if not tabs:
                     return "No CDP browser tabs active. Call computer_browser(action='launch') to open a CDP-enabled browser."
-                return "\n".join(f"#{t['index']} {t['title'][:60]} — {t['url'][:90]}" for t in tabs)
+                red = (lambda v: ap.redact_text(v)) if redact_pii else (lambda v: v)
+                return "\n".join(f"#{t['index']} {red(t['title'])[:60]} — {red(t['url'])[:90]}" for t in tabs)
             live_win = live_active_window()
             if bact == "launch":
                 if u:
@@ -1030,6 +1040,10 @@ def main():
         r2 = handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, computer_enabled=False)
         assert r1["result"]["serverInfo"]["name"] == "obuntu-local"
         assert len(r2["result"]["tools"]) == len(READONLY_TOOLS)
+        obs = next(t for t in COMPUTER_TOOLS if t["name"] == "computer_observe")
+        # privacy: clipboard text is a per-call opt-in, off by default, gated by policy
+        assert obs["inputSchema"]["properties"]["include_clipboard"]["default"] is False
+        assert "allow_clipboard_read" in obs["description"]
         if computer_enabled:
             r3 = handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}}, computer_enabled=True)
             assert len(r3["result"]["tools"]) == len(READONLY_TOOLS) + len(COMPUTER_TOOLS)

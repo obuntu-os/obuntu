@@ -34,6 +34,9 @@ require_confirmation = true
 mouse_takeover = true
 # Keep raw desktop screenshots local unless explicitly opted in (semantic text + OCR still work!)
 allow_cloud_screenshots = false
+# Let AI read the clipboard's text when a call asks for it (MCP computer_observe include_clipboard).
+# Off: AI only learns "clipboard has text", never what is in it.
+allow_clipboard_read = false
 # Maximum automated steps per single task run
 max_steps = 20
 # Allow external MCP clients (Claude Code, Codex, OpenCode, Gemini CLI, etc.) to invoke computer tools

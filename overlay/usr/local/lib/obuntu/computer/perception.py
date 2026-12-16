@@ -1079,6 +1079,7 @@ def observe_desktop(
     redact_pii: bool = True,
     max_elements: int = 65,
     hud: Any = None,
+    include_clipboard: bool = False,
 ) -> ScreenState:
     # Agent layer on: one call to obuntu-agentd returns the Hyprland context and the cached,
     # event-refreshed AT-SPI elements (no fresh tree walk). Off or unreachable: the direct path.
@@ -1230,15 +1231,7 @@ def observe_desktop(
         som_path = render_som_image(shot_path, cap_region, elements, out_path=som_out_path, include_grid=include_grid, max_width=som_w)
         tiers.append("som")
 
-    clip_preview = ""
-    if shutil.which("wl-paste") and os.environ.get("WAYLAND_DISPLAY"):
-        try:
-            r = subprocess.run(["wl-paste", "--type", "text/plain", "--no-newline"], capture_output=True, text=True, timeout=0.6)
-            if r.returncode == 0 and r.stdout:
-                raw_c = r.stdout.strip()[:120]
-                clip_preview = ap.redact_text(raw_c) if redact_pii else raw_c
-        except Exception:
-            pass
+    clip_info, clip_preview = clipboard_state(include_text=include_clipboard, redact_pii=redact_pii)
 
     return ScreenState(
         timestamp=time.time(),
@@ -1252,8 +1245,57 @@ def observe_desktop(
         som_image_path=som_path,
         dhash=dhash,
         clipboard_preview=clip_preview,
+        clipboard_info=clip_info,
         browser_tabs=browser_tabs,
     )
+
+
+def clipboard_state(*, include_text: bool = False, redact_pii: bool = True,
+                    run: Callable[..., Any] | None = None) -> tuple[str, str]:
+    """(info, text). By default the clipboard's CONTENTS are never read: only its MIME types, so a
+    model learns "has text" and nothing more. include_text (one call asked AND the owner turned on
+    [computer] allow_clipboard_read) reads up to 120 chars, PII-redacted unless redaction is off."""
+    run = run or subprocess.run
+    if not shutil.which("wl-paste") or not os.environ.get("WAYLAND_DISPLAY"):
+        return "", ""
+    try:
+        r = run(["wl-paste", "--list-types"], capture_output=True, text=True, timeout=0.6)
+    except Exception:
+        return "", ""
+    types = [t.strip() for t in (r.stdout or "").splitlines() if t.strip()] if r.returncode == 0 else []
+    if not types:
+        return "empty", ""
+    if not any(t.startswith("text/") or t in ("UTF8_STRING", "STRING", "TEXT") for t in types):
+        return ("has an image" if any(t.startswith("image/") for t in types) else "has data"), ""
+    if not include_text:
+        return "has text", ""
+    try:
+        r = run(["wl-paste", "--type", "text/plain", "--no-newline"], capture_output=True, text=True, timeout=0.6)
+    except Exception:
+        return "has text", ""
+    raw_c = (r.stdout or "").strip() if r.returncode == 0 else ""
+    if not raw_c:
+        return "has text", ""
+    clipped = raw_c[:120]
+    return f"has text, {len(raw_c)} chars", (ap.redact_text(clipped) if redact_pii else clipped)
+
+
+# Obuntu's own windows (titles are ours, not the owner's): dev.obuntu.*, obuntu-*, quickshell.
+OBUNTU_CLASS_RE = re.compile(r"^(?:dev\.obuntu\.|org\.obuntu\.|obuntu|quickshell$)", re.I)
+
+
+def window_title_for_model(win: dict[str, Any], *, active: bool, redact: bool = True, limit: int = 80) -> str:
+    """Titles of the owner's own apps leak what they're doing (mail subjects, chats, documents).
+    With redaction on: the focused (target) window's title goes through the PII redactor, other
+    windows show their app class only; Obuntu's own windows keep their titles."""
+    title = str(win.get("title", "") or "")
+    if not redact:
+        return title[:limit]
+    if OBUNTU_CLASS_RE.match(str(win.get("class", "") or "")):
+        return title[:limit]
+    if not active:
+        return ""
+    return ap.redact_text(title)[:limit]
 
 
 def cleanup_state_files(state: ScreenState | None) -> None:
@@ -1522,30 +1564,33 @@ def format_for_model(
     goal_hint: str = "",
     elements: list[UIElement] | None = None,
     system_state: str = "",
+    redact: bool = True,
 ) -> str:
     lines: list[str] = ["<screen untrusted>"]
 
     aw = state.active_window
     if aw:
         lines.append(
-            f"ACTIVE WINDOW: {aw.get('class', '?')} — \"{aw.get('title', '')[:80]}\" "
+            f"ACTIVE WINDOW: {aw.get('class', '?')} — \"{window_title_for_model(aw, active=True, redact=redact)}\" "
             f"(ws:{aw.get('workspace', '?')}, rect:{aw.get('x', 0)},{aw.get('y', 0)} {aw.get('w', 0)}x{aw.get('h', 0)})"
         )
     else:
         lines.append("ACTIVE WINDOW: none")
 
     if state.windows:
-        win_brief = [
-            f"{w['class']}(\"{w['title'][:30]}\",ws:{w['workspace']})"
-            for w in state.windows[:8]
-        ]
+        win_brief = []
+        for w in state.windows[:8]:
+            is_active = bool(aw) and (w.get("focused") or (aw.get("address") and w.get("address") == aw.get("address")))
+            t = window_title_for_model(w, active=bool(is_active), redact=redact, limit=30)
+            win_brief.append(f"{w.get('class', '?')}(" + (f"\"{t}\"," if t else "") + f"ws:{w.get('workspace', '?')})")
         lines.append("OPEN WINDOWS: " + " | ".join(win_brief))
 
     if system_state:  # Obuntu Agent API: settings the model can read and change with "set"
         lines.append(system_state[:400])
 
     if state.browser_tabs:
-        tab_brief = [f"#{t['index']} \"{t['title'][:28]}\"" for t in state.browser_tabs[:6]]
+        tab_brief = [f"#{t['index']} \"{(ap.redact_text(t['title']) if redact else t['title'])[:28]}\""
+                     for t in state.browser_tabs[:6]]
         lines.append("BROWSER TABS (CDP): " + " | ".join(tab_brief))
 
     els = list(elements) if elements is not None else select_model_elements(state, compact=compact, goal_hint=goal_hint)
@@ -1571,8 +1616,10 @@ def format_for_model(
     else:
         lines.append("ELEMENTS: (none exposed — use open_app, open_url, key shortcuts, or locate_visual)")
 
-    if state.clipboard_preview:
-        lines.append(f"CLIPBOARD: \"{state.clipboard_preview[:70]}\"")
+    if state.clipboard_preview:      # only when one call asked for it and policy allows it
+        lines.append(f"CLIPBOARD ({state.clipboard_info or 'text'}): \"{state.clipboard_preview[:70]}\"")
+    elif state.clipboard_info:
+        lines.append(f"CLIPBOARD: {state.clipboard_info} (contents not shared)")
     try:
         from .recipes import list_recipes_for_window
         recs = list_recipes_for_window(str(aw.get("class", "")))

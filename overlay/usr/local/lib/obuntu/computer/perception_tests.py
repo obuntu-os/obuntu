@@ -105,5 +105,86 @@ class CaptureSettledTests(unittest.TestCase):
         self.assertNotIn("_settled_ms", st.active_window)
 
 
+class FakeWlPaste:
+    def __init__(self, types="text/plain\nUTF8_STRING\n", text="Meet Jo at 10, write to owner@example.com " + "x" * 200):
+        self.types, self.text, self.calls = types, text, []
+
+    def __call__(self, argv, **kw):
+        import subprocess
+        self.calls.append(argv)
+        if "--list-types" in argv:
+            return subprocess.CompletedProcess(argv, 0 if self.types else 1, self.types, "")
+        return subprocess.CompletedProcess(argv, 0, self.text, "")
+
+
+def screen(clip_info="", clip_text=""):
+    from computer import ScreenState
+    return ScreenState(
+        timestamp=0.0, monitors=[], cursor=(0, 0), elements=[], tiers_used=["hyprland"],
+        windows=[{"address": "0x1", "class": "thunderbird", "title": "Re: my hospital results - Mail",
+                  "workspace": "1", "focused": True},
+                 {"address": "0x2", "class": "signal", "title": "Chat with my bank adviser", "workspace": "2"},
+                 {"address": "0x3", "class": "dev.obuntu.ai", "title": "Obuntu AI", "workspace": "3"}],
+        active_window={"address": "0x1", "class": "thunderbird", "title": "Re: my hospital results - mail me at owner@example.com",
+                       "workspace": "1", "x": 0, "y": 0, "w": 800, "h": 600},
+        clipboard_info=clip_info, clipboard_preview=clip_text)
+
+
+class PrivacyTests(unittest.TestCase):
+    """Live-check bug: computer_observe said 'PII-redacted' but returned the whole clipboard and the
+    titles of every one of the owner's windows."""
+
+    def setUp(self):
+        self.env = mock.patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-test"})
+        self.env.start()
+        self.which = mock.patch.object(perception.shutil, "which", return_value="/usr/bin/wl-paste")
+        self.which.start()
+
+    def tearDown(self):
+        self.which.stop()
+        self.env.stop()
+
+    def test_clipboard_contents_never_read_by_default(self):
+        wl = FakeWlPaste()
+        info, text = perception.clipboard_state(run=wl)
+        self.assertEqual((info, text), ("has text", ""))
+        self.assertEqual(wl.calls, [["wl-paste", "--list-types"]])        # only MIME types, never contents
+
+    def test_clipboard_opt_in_is_short_and_redacted(self):
+        wl = FakeWlPaste()
+        info, text = perception.clipboard_state(include_text=True, run=wl)
+        self.assertEqual(info, f"has text, {len(wl.text)} chars")
+        self.assertNotIn("owner@example.com", text)
+        self.assertLessEqual(len(text), 120)
+
+    def test_clipboard_kinds(self):
+        self.assertEqual(perception.clipboard_state(run=FakeWlPaste(types=""))[0], "empty")
+        self.assertEqual(perception.clipboard_state(run=FakeWlPaste(types="image/png\n"))[0], "has an image")
+
+    def test_model_text_has_no_clipboard_or_foreign_titles(self):
+        txt = perception.format_for_model(screen(clip_info="has text"), elements=[])
+        self.assertIn("CLIPBOARD: has text (contents not shared)", txt)
+        self.assertNotIn("bank adviser", txt)                         # other apps: class only
+        self.assertIn("signal(ws:2)", txt)
+        self.assertIn('dev.obuntu.ai("Obuntu AI"', txt)               # Obuntu's own window keeps its title
+        self.assertIn("hospital results", txt)                        # the focused target app keeps its title...
+        self.assertNotIn("owner@example.com", txt)                    # ...through the PII redactor
+
+    def test_redaction_off_is_explicit(self):
+        txt = perception.format_for_model(screen(), elements=[], redact=False)
+        self.assertIn("bank adviser", txt)
+
+    def test_observe_does_not_read_clipboard_unless_asked(self):
+        ctx = ([], [], {"address": "0x1", "x": 0, "y": 0, "w": 400, "h": 300}, (0, 0))
+        wl = FakeWlPaste()
+        with mock.patch.object(perception, "_agentd_snapshot", return_value=(ctx, [])), \
+                mock.patch.object(perception, "collect_atspi_elements", return_value=[]), \
+                mock.patch.object(perception, "capture_settled", return_value=("", perception.Rect(0, 0, 1, 1))), \
+                mock.patch.object(perception.subprocess, "run", side_effect=wl):
+            st = perception.observe_desktop(tier="atspi")
+        self.assertEqual((st.clipboard_info, st.clipboard_preview), ("has text", ""))
+        self.assertTrue(all("--list-types" in c for c in wl.calls))
+
+
 if __name__ == "__main__":
     unittest.main()

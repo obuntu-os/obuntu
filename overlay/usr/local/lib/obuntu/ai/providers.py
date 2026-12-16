@@ -372,6 +372,7 @@ def load_full_policy() -> dict[str, Any]:
         "require_confirmation": True,
         "mouse_takeover": True,
         "allow_cloud_screenshots": False,
+        "allow_clipboard_read": False,
         "max_steps": 20,
         "allow_mcp_control": True,
         "browser_cdp": "auto",
