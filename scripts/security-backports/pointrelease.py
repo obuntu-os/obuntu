@@ -20,6 +20,7 @@ CLI (used by the build scripts and the drafting tool):
   pointrelease.py check   <archive-version> <esm-anchor> <new-upstream> [N]
   pointrelease.py plan    <source-tree> <series-file>       (apply/drop/conflict per Ubuntu patch)
   pointrelease.py abi     <old-debs-dir> <new-debs-dir> [include-dir...]   (SONAME + removed exported symbols; env ABI_ALLOW = the recipe's abi_allow_removed)
+  pointrelease.py drop-symbols <debian-dir>                  (symbols-file lines of the recipe's abi_allow_removed)
   pointrelease.py closure <debs-dir> <binaries,comma,separated>   (allow-list covers sibling '= version' deps)
   pointrelease.py tests   <build.log>                       (did the package's tests run and pass)
 """
@@ -202,6 +203,22 @@ def abi_check(old, new, allow=(), public_text=None):
     return problems, accepted
 
 
+def drop_symbols(text, names):
+    """symbols-file text without the lines of the given symbols; (new text, dropped names).
+
+    The packaging's own dpkg-gensymbols check refuses a build that loses a listed symbol, before
+    ours can look at it. For the symbols a recipe explicitly allows (abi_allow_removed) the line
+    has to go; everything else in the symbols file keeps being enforced."""
+    out, dropped = [], []
+    for line in text.splitlines(keepends=True):
+        m = re.match(r"^\s+(?:\([^)]*\))?([A-Za-z0-9_.@]+?)@\S+\s", line)
+        if m and m.group(1) in names:
+            dropped.append(m.group(1))
+            continue
+        out.append(line)
+    return "".join(out), dropped
+
+
 def public_header_text(include_dirs):
     """All text of the header files under the given directories (Ubuntu's -dev packages)."""
     chunks = []
@@ -337,6 +354,16 @@ def main(argv):
               + ("no removed symbols, SONAMEs unchanged" if not probs and not accepted else
                  f"{len(probs)} problem(s)" if probs else f"{len(accepted)} internal symbol(s) removed, allowed by the recipe"))
         return 1 if probs else 0
+    if cmd == "drop-symbols":
+        import json
+        names = {a["symbol"] for a in json.loads(os.environ.get("ABI_ALLOW") or "[]") if a.get("reason")}
+        for path in glob.glob(os.path.join(argv[1], "*.symbols")):
+            text = open(path).read()
+            new, dropped = drop_symbols(text, names)
+            if dropped:
+                open(path, "w").write(new)
+                print(f"[abi] {os.path.basename(path)}: dropped the allowed internal symbol(s) {', '.join(sorted(set(dropped)))}")
+        return 0
     if cmd == "closure":
         allowed = set(argv[2].split(","))
         built = {}

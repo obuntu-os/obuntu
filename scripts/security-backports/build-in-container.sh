@@ -74,6 +74,7 @@ if [[ "$KIND" == point-release && -z "$DEBIAN_DSC" ]]; then
 fi
 
 cd "$dir"
+if [[ "${ABI_ALLOW:-[]}" != "[]" ]]; then python3 /pointrelease.py drop-symbols debian; fi
 fmt="$(cat debian/source/format 2>/dev/null || echo '1.0')"
 [[ "$fmt" == "3.0 (quilt)" ]] || { echo "source format '$fmt' not supported yet (needs 3.0 (quilt))" >&2; exit 1; }
 mkdir -p debian/patches
