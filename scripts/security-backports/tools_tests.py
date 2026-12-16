@@ -133,6 +133,12 @@ class PointRelease(unittest.TestCase):
         self.assertEqual(pr.abi_check(old2, {"p": {"l.so.1": set()}}, [{"library": "l.so.1", "symbol": "foo", "reason": "r"}], "x")[1],
                          ["l.so.1: foo (internal, reviewed in the recipe)"])
 
+    def test_nothing_compared_is_not_a_pass(self):
+        new = {"libx1": {"libx.so.1": {"a"}}}
+        probs = pr.abi_problems({}, new)                                 # Ubuntu's binary was not downloaded
+        self.assertIn("no Ubuntu binary to compare with", probs[0])
+        self.assertEqual(pr.abi_problems({}, {"x": {}}), [])             # a package without libraries has nothing to compare
+
     def test_drop_symbols_only_the_allowed_ones(self):
         text = ("libmbedtls.so.21 libmbedtls21 #MINVER#\n* Build-Depends-Package: libmbedtls-dev\n"
                 " mbedtls_ssl_read@Base 3.6.0\n mbedtls_ssl_tls13_key_schedule_stage_early@Base 3.6.0\n"
