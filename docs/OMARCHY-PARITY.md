@@ -52,7 +52,7 @@ The Status column is generated from [`feature-status.json`](feature-status.json)
 | Full-disk encryption | LUKS2 on LVM at install | <!--fs:disk-encryption-->Experimental |
 | Lock before sleep | Lock before sleep | <!--fs:lock-before-sleep-->Experimental |
 | Keyring and PIN prompts that don't get lost | Keyring and PIN prompts float centred and keep focus | <!--fs:keyring-prompts-->Experimental |
-| Camera on/off | Camera privacy switch | <!--fs:camera-privacy-->Experimental |
+| Camera on/off | Camera privacy switch | <!--fs:camera-privacy-->Tested |
 | Keyboard backlight and fine brightness | Keyboard backlight slider; 1% brightness steps | <!--fs:kbd-backlight-->Experimental |
 | Laptop hardware quirks | Hardware-specific fixes | <!--fs:laptop-hardware-->Experimental |
 | Display scaling and monitors | Displays & scaling app | <!--fs:display-settings-->Experimental |
