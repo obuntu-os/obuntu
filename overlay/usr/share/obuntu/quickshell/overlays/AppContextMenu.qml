@@ -10,7 +10,7 @@ import qs.theme
 //   app      Open, Open in new window (if it has one), Add to favourites, Pin to dock, App info, Uninstall…
 //   webapp   Open, Add to favourites, Pin to dock, Remove web app…
 //   action   (menu groups, settings, toggles) Open, Pin to favourites, Assign keyboard shortcut…, Copy command
-//   file     Open, Open containing folder, Copy path
+//   file     Open, Open with Windows app… (once one is added), Open containing folder, Copy path
 //   calc / ai / files   Copy result, Ask AI / Search files, Copy text
 // Uninstall asks here first, names what will be removed and refuses core apps with a plain reason.
 // The window owns the search box, so keys reach this through handleKey(); everything except
@@ -30,7 +30,7 @@ Rectangle {
     property var info: null             // obuntu-app info, null while it is read
     property bool planned: false        // info includes what else apt would remove
 
-    signal chosen(string id, var row)   // open, new, fav, pin, shortcut, copy, folder, ask, search
+    signal chosen(string id, var row)   // open, new, fav, pin, shortcut, copy, folder, winapp, ask, search
     signal uninstall(var app, var info)
     signal closed()
 
@@ -64,6 +64,7 @@ Rectangle {
             if (cm.canShortcut) out.push({ id: "copy", label: "Copy command", glyph: "󰆏" });
         } else if (k === "file") {
             out.push({ id: "open", label: "Open", glyph: "󰐊" });
+            if (cm.canWindows) out.push({ id: "winapp", label: "Open with Windows app…", glyph: "󰖳" });
             out.push({ id: "folder", label: "Open containing folder", glyph: "󰉋" });
             out.push({ id: "copy", label: "Copy path", glyph: "󰆏" });
         } else if (k === "calc") {
@@ -78,6 +79,7 @@ Rectangle {
         return out;
     }
     property bool canShortcut: true     // an action with a command behind it
+    property bool canWindows: false     // a file row, and the person has added a Windows app (obuntu-winapp)
     // What the confirm step shows: why not, or what goes
     readonly property string removeVerb: cm.kind === "webapp" ? "Remove" : "Uninstall"
     readonly property string confirmText: {

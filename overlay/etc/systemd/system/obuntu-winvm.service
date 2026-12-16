@@ -1,0 +1,20 @@
+[Unit]
+Description=Obuntu Windows VM (optional, for Windows apps Wine cannot run)
+Documentation=file:///usr/share/doc/obuntu/WINDOWS-APPS.md
+ConditionPathExists=/etc/obuntu/winapps/vm.json
+Wants=obuntu-winvm-idle.service
+After=network-online.target
+
+[Service]
+# Started on demand by `obuntu-winapp` (seated users may start/stop only this unit: 50-obuntu-winvm.rules); never enabled at boot.
+Type=simple
+ExecStartPre=/usr/local/bin/obuntu-winapp root-vm-allowed
+ExecStart=/usr/local/bin/obuntu-winapp root-vm-run
+ExecReload=/usr/local/bin/obuntu-winapp root-vm-resume
+ExecStop=/usr/bin/podman stop --time 120 obuntu-winvm
+TimeoutStopSec=150
+Restart=no
+Nice=10
+IOWeight=50
+CPUWeight=50
+KillMode=control-group

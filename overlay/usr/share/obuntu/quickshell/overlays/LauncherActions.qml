@@ -92,6 +92,9 @@ Item {
     // ---------- do things ----------
     function copy(text) { if (text) Quickshell.execDetached(["wl-copy", String(text)]); }
     function openPath(path) { if (path) Quickshell.execDetached(["xdg-open", path]); }
+    // "Open with Windows app…" shows only once a Windows app has been added (its launcher entries are obuntu-winapp-<id>)
+    readonly property bool hasWindowsApps: DesktopEntries.applications.values.some(a => /^obuntu-winapp-/.test(a.id) && !a.noDisplay)
+    function openWithWindows(path) { if (path) Quickshell.execDetached(["obuntu-winapp", "open-with", path]); }
     function openFolder(path) {
         if (!path) return;
         const dir = path.replace(/\/+$/, "").replace(/\/[^\/]*$/, "") || "/";

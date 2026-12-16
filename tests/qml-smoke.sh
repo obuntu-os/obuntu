@@ -14,6 +14,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$ROOT/overlay/usr/share/obuntu/quickshell"
 H="$ROOT/tests/qml-smoke"
 shots=""; steps=""
+ENTRY="${QML_SMOKE_ENTRY:-shell.qml}"       # another app's root file (e.g. center.qml: the Enterprise Center)
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --shots) shots="$2"; shift 2 ;;
@@ -55,10 +56,10 @@ find "$T/cfg" -name '*.qml' ! -name 'PanelWindowStub.qml' ! -name 'Stub*.qml' ! 
 # plain shells so the shell only ever reaches the stand-ins in fakebin
 grep -rl '"bash", "-lc"' "$T/cfg" | xargs -r sed -i 's/"bash", "-lc"/"bash", "-c"/g'
 # Add the harness IPC to the shell root (before its final closing brace)
-python3 - "$T/cfg/shell.qml" <<'EOF'
+python3 - "$T/cfg/$ENTRY" "$ENTRY" <<'EOF'
 import sys
 p = sys.argv[1]; s = open(p).read(); i = s.rstrip().rfind("}")
-open(p, "w").write(s[:i] + "    Harness { docks: docks }\n}\n")
+open(p, "w").write(s[:i] + ("    Harness { docks: docks }\n}\n" if sys.argv[2] == "shell.qml" else "    Harness {}\n}\n"))
 EOF
 
 # fakebin first and no /usr/local/bin: the harness never runs the real obuntu-* tools
@@ -66,9 +67,9 @@ EOF
 ENV=(env -i PATH="$H/fakebin:/usr/bin:/bin" HOME="$T/home" XDG_RUNTIME_DIR="$T/rt" LANG=C.UTF-8
      QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software LIBGL_ALWAYS_SOFTWARE=1
      ${QML_SMOKE_SCALE:+QT_SCALE_FACTOR=$QML_SMOKE_SCALE})   # QML_SMOKE_SCALE=2: 2x renders (site images)
-"${ENV[@]}" qs -p "$T/cfg/shell.qml" >"$T/log.txt" 2>&1 &
+"${ENV[@]}" qs -p "$T/cfg/$ENTRY" >"$T/log.txt" 2>&1 &
 pid=$!
-ipc() { "${ENV[@]}" timeout 10 qs -p "$T/cfg/shell.qml" ipc call "$@" 2>&1; }
+ipc() { "${ENV[@]}" timeout 10 qs -p "$T/cfg/$ENTRY" ipc call "$@" 2>&1; }
 up=0
 for _ in $(seq 1 60); do
   sleep 0.25

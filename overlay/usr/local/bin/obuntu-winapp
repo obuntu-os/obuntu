@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""obuntu-winapp: run Windows apps on Obuntu. An interim, optional layer (Wine first, a light Windows VM when an app needs
+it) that Obuntu's own native Windows layer will replace without changing this command. See docs/WINDOWS-APPS.md.
+Run with --help for the commands; Super+Space, Apps, Windows apps does everything with buttons."""
+import os
+import pathlib
+import sys
+
+_lib = pathlib.Path(os.environ.get("OBUNTU_LIB", "/usr/local/lib/obuntu"))
+if not _lib.is_dir():
+    _lib = pathlib.Path(__file__).resolve().parent.parent / "lib" / "obuntu"
+sys.path.insert(0, str(_lib))
+
+from winapp import cli  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(cli.main(sys.argv[1:]))

@@ -120,6 +120,12 @@
           "action": "obuntu-default-apps"
         },
         {
+          "id": "apps_windows",
+          "icon": "󰖳",
+          "label": "Windows apps",
+          "submenu": "apps.windows"
+        },
+        {
           "id": "apps_games",
           "icon": "󰊗",
           "label": "Games",
@@ -739,6 +745,60 @@
           "icon": "󰊴",
           "label": "Xbox Cloud Gaming (web app)",
           "action": "obuntu-install-item xbox-cloud"
+        }
+      ]
+    },
+    "apps.windows": {
+      "title": "Windows apps",
+      "parent": "apps.menu",
+      "items": [
+        {
+          "id": "win_run",
+          "icon": "󰐊",
+          "label": "Open a Windows app",
+          "action": "obuntu-winapp gui run"
+        },
+        {
+          "id": "win_add",
+          "icon": "󰏓",
+          "label": "Add an app from the approved list",
+          "action": "obuntu-winapp gui catalog"
+        },
+        {
+          "id": "win_file",
+          "icon": "󰈔",
+          "label": "Add from an .exe or .msi file",
+          "action": "obuntu-winapp gui file"
+        },
+        {
+          "id": "win_settings",
+          "icon": "󰒓",
+          "label": "Windows apps settings and backends",
+          "action": "obuntu-winapp gui settings"
+        },
+        {
+          "id": "win_setup",
+          "icon": "󰇚",
+          "label": "Set up Windows apps (installs Wine)",
+          "action": "obuntu-winapp gui setup"
+        },
+        {
+          "id": "win_vm",
+          "icon": "󰍹",
+          "label": "Windows VM for apps Wine can't run",
+          "action": "obuntu-winapp gui vm"
+        },
+        {
+          "id": "win_remove",
+          "icon": "󰆴",
+          "label": "Remove a Windows app",
+          "action": "obuntu-winapp gui remove"
+        },
+        {
+          "id": "win_check",
+          "icon": "󰓙",
+          "label": "Check Windows apps",
+          "action": "obuntu-winapp gui check"
         }
       ]
     },
@@ -2052,6 +2112,12 @@
           "action": "obuntu-task 'Installing Trivy' 'obuntu-trivy install'"
         },
         {
+          "id": "svc_problems",
+          "icon": "󰀦",
+          "label": "Problems and fixes (Obuntu Doctor)",
+          "action": "obuntu-doctor open"
+        },
+        {
           "id": "svc_malware",
           "icon": "󰯙",
           "label": "Antivirus & malware protection (optional)",
@@ -2094,6 +2160,12 @@
       "parent": "privacy",
       "items": [
         {
+          "id": "sec_enterprise_center",
+          "icon": "󰒃",
+          "label": "Enterprise Center (experimental)",
+          "action": "obuntu-enterprise-center"
+        },
+        {
           "id": "sec_org",
           "icon": "󰒃",
           "label": "Join a domain or apply a policy (experimental)",
@@ -2104,6 +2176,12 @@
           "icon": "󰒃",
           "label": "Organisation policy status",
           "action": "obuntu-policy"
+        },
+        {
+          "id": "sec_directory",
+          "icon": "󰒃",
+          "label": "Obuntu Directory: set up or join (experimental)",
+          "action": "obuntu-directory"
         }
       ]
     },

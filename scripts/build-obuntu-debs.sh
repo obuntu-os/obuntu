@@ -110,12 +110,15 @@ def classify(rel: str) -> str | None:
         "etc/systemd/user/obuntu-dictate.service",
         "usr/local/bin/obuntu-phone",
         "etc/systemd/user/obuntu-phone.service",
+        "usr/local/bin/obuntu-doctor",
+        "etc/systemd/user/obuntu-doctor.service",
     }
     ai_prefixes = (
         "etc/obuntu/llm-profiles/",
         "usr/local/lib/obuntu/ai/",
         "usr/local/lib/obuntu/computer/",
         "usr/local/lib/obuntu/companion/",
+        "usr/local/lib/obuntu/doctor/",
         "usr/share/obuntu/phone/",
         "usr/local/lib/obuntu/voice/",
         "usr/share/obuntu/llm-native/",
@@ -137,7 +140,14 @@ def classify(rel: str) -> str | None:
         "etc/apt/sources.list.d/obuntu-security-backports.sources",
         "usr/local/lib/obuntu/sh/obuntu-confine",
         "usr/local/bin/obuntu-enterprise",
+        "usr/local/bin/obuntu-enterprise-center",
         "usr/local/bin/obuntu-policy",
+        "usr/local/bin/obuntu-directory",
+        "usr/share/polkit-1/actions/org.obuntu.directory.policy",
+        "etc/systemd/system/obuntu-directory-sweep.service",
+        "etc/systemd/system/obuntu-directory-sweep.timer",
+        "etc/systemd/system/obuntu-directory-maintenance.service",
+        "etc/systemd/system/obuntu-directory-maintenance.timer",
         "usr/local/bin/obuntu-tunnel",
         "etc/systemd/system/obuntu-policy.service",
         "etc/systemd/system/obuntu-policy.timer",
@@ -190,6 +200,7 @@ def classify(rel: str) -> str | None:
     }
     sec_prefixes = (
         "usr/local/lib/obuntu/enterprise/",
+        "usr/local/lib/obuntu/directory/",
         "usr/local/lib/obuntu/security/",
         "usr/share/obuntu/enterprise/",
         "etc/brave/policies/",
@@ -250,6 +261,13 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-toggle",
         "usr/local/bin/obuntu-transcode",
         "usr/local/bin/obuntu-webapp",
+        "usr/local/bin/obuntu-winapp",
+        "usr/share/applications/obuntu-winapp-install.desktop",
+        "usr/share/applications/obuntu-winapp-open.desktop",
+        "etc/systemd/system/obuntu-winvm.service",
+        "etc/systemd/system/obuntu-winvm-idle.service",
+        "etc/polkit-1/rules.d/50-obuntu-winvm.rules",
+        "usr/share/polkit-1/actions/org.obuntu.winapp.policy",
         "usr/local/lib/obuntu/sh/apply-branding.sh",
         "usr/local/lib/obuntu/sh/init-user.sh",
         "usr/local/lib/obuntu/sh/session-env.sh",
@@ -274,6 +292,8 @@ def classify(rel: str) -> str | None:
     }
     desk_prefixes = (
         "usr/local/lib/obuntu/desktop/",
+        "usr/local/lib/obuntu/winapp/",
+        "usr/share/obuntu/winapp/",
         "usr/share/obuntu/migrations/",
         "usr/local/share/fonts/",
         "usr/share/icons/",
@@ -379,7 +399,9 @@ exit 0
         "recommends": "python3-cryptography, mokutil, openssl",
         # Installed on demand by obuntu-enterprise, so Bare installs stay lean
         "suggests": "realmd, sssd, sssd-ad, sssd-ipa, sssd-ldap, sssd-tools, libnss-sss, libpam-sss, adcli, "
-                    "samba-common-bin, krb5-user, freeipa-client, usbguard, minisign, "
+                    "samba-common-bin, krb5-user, freeipa-client, usbguard, minisign, smbclient, "
+                    # Obuntu Directory server (optional; the setup wizard installs these on the server only)
+                    "samba-ad-dc, samba-ad-provision, samba-dsdb-modules, ldb-tools, chrony, qrencode, "
                     # optional antivirus (obuntu-malware installs them only when Light/Full is chosen)
                     "clamav, clamav-freshclam, clamav-daemon, rkhunter",
         "description": "Obuntu zero-telemetry privacy controls, Trivy/USN/KEV scanner & CE+ diagnostics\n"
@@ -411,7 +433,7 @@ exit 0
         # agent input device rule (setfacl) — the agent layer itself stays off by default;
         # python3-onnxruntime (+ numpy) runs the on-device screen element detector (without it that
         # Pilot source is silently off), libonnxruntime1.23 the S1 command model
-        "recommends": "python3-gi, gir1.2-atspi-2.0, acl, python3-onnxruntime, python3-numpy",
+        "recommends": "python3-gi, gir1.2-atspi-2.0, acl, python3-onnxruntime, python3-numpy, systemd-coredump",
         "description": "Obuntu local AI hub, obuntu-llm 4-tier GGUF splitter, MCP server & Wayland computer control\n"
                        " Includes hardware-tuned LLM profiles, native C/C++ microbench, OpenWhisper & skills.",
         "postinst": """#!/bin/sh

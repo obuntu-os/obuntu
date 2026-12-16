@@ -434,6 +434,7 @@ PanelWindow {
         if (i >= 0) overlay.selectedIndex = i;
         const cmd = overlay.actions ? overlay.actions.commandOf(r) : "";
         appMenu.canShortcut = r.kind !== "action" || !!cmd;
+        appMenu.canWindows = r.kind === "file" && !!overlay.actions && overlay.actions.hasWindowsApps;
         appMenu.openFor(r, overlay.isPinned(r), !!overlay.actions && overlay.actions.isFav(r), !!keyboard);
         appMenu.x = Math.max(8, Math.min(pt.x, card.width - appMenu.width - 8));
         appMenu.y = Math.max(8, Math.min(pt.y, card.height - appMenu.height - 8));
@@ -513,6 +514,7 @@ PanelWindow {
             if (a) a.copy(r.kind === "file" ? r.filepath : r.kind === "calc" ? r.value : r.kind === "action" ? a.commandOf(r) : overlay.trimmedQuery);
         }
         else if (id === "folder") { overlay.open = false; if (a) a.openFolder(r.filepath); }
+        else if (id === "winapp") { overlay.open = false; if (a) a.openWithWindows(r.filepath); }
     }
     onOpenChanged: if (!open) appMenu.close()
 
