@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""Offscreen harness stand-in for obuntu-netinfo: a made-up wired connection on the
+loopback device (its byte counters are real), documentation addresses only. Every call
+is logged to $HOME/netinfo.log so the smoke test can check there is no polling while the
+panel is closed."""
+import json, os, sys
+with open(os.path.join(os.environ.get("HOME", "/tmp"), "netinfo.log"), "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+a = sys.argv[1:]
+if a[:1] == ["active"]:
+    print(json.dumps({"ok": True, "dev": "lo", "kind": "ethernet", "label": "Ethernet", "speed": "1 Gbit",
+                      "ip": "192.0.2.10", "gateway": "192.0.2.1", "connection": "Wired connection 1",
+                      "uuid": "fake-uuid", "dns": {"mode": "auto", "servers": []}}))
+elif a[:1] == ["ping"]:
+    print(json.dumps({"ok": True, "ms": 3.2}))
+elif a[:1] == ["dns"]:
+    print(json.dumps({"ok": True, "mode": a[2] if len(a) > 2 else ""}))

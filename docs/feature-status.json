@@ -908,6 +908,16 @@
       "status": "experimental"
     },
     {
+      "id": "network-connection-stats",
+      "name": "Connection stats, speed test and DNS provider",
+      "description": "The Network panel shows the connection in use (Wi-Fi or Ethernet): link and speed, ping and packet loss, live receive/send rates, totals since start-up, IP address and gateway, refreshed only while the panel is open. A gauge button runs a speed test (download, upload, ping) as a top-bar task with the result shown in the panel, and a DNS provider row switches that connection between Automatic, Cloudflare, Google, Quad9 or your own servers (IPv4 and IPv6). Addresses are shown only in the panel, never logged.",
+      "area": "Networking",
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM on a wired connection, the stats filled in and updated only while the panel was open, the speed test ran from the gauge button with its progress in the top bar and the result in the panel, and Cloudflare, custom servers and Automatic each applied to the live connection at once (a mistyped address was refused)."
+    },
+    {
       "id": "gpu-accel",
       "name": "Graphics acceleration page",
       "description": "obuntu-gpu: one page showing whether video playback, screen recording and AI (CUDA / ROCm / Vulkan) use the GPU, which GPU draws the desktop, and one-click installs for missing drivers (VA-API, Vulkan, nvidia-vaapi-driver, diagnostic tools). `obuntu-gpu status [--json]` in a terminal.",

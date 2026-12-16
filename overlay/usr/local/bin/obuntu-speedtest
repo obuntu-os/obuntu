@@ -18,11 +18,29 @@ case "$mode" in
     '
     ;;
   network|*)
-    exec obuntu-task "Network speed test" '
-      echo "Downloading 25 MB from Cloudflare..."
-      curl -s -o /dev/null -w "%{speed_download} %{time_namelookup} %{time_appconnect} %{time_total}\n" \
-        "https://speed.cloudflare.com/__down?bytes=25000000" |
-        awk "{ printf \"Download: %.1f Mbit/s\nDNS lookup: %.3f s | TLS: %.3f s | Total: %.1f s\n\", \$1*8/1000000, \$2, \$3, \$4 }"
-    '
+    # --plain: measure here and print (the Network panel runs this as a panel task and
+    # reads "Ping:", "Download:" and "Upload:" back); otherwise show it in a panel task.
+    if [[ "${2:-}" != "--plain" ]]; then exec obuntu-task "Network speed test" "obuntu-speedtest network --plain"; fi
+    host="speed.cloudflare.com"
+    echo "5%"
+    echo "Measuring ping..."
+    # median of 5 echo requests (obuntu-netinfo: no ping program needed), else a TCP connect
+    p="$(for _ in 1 2 3 4 5; do obuntu-netinfo ping 1.1.1.1 2>/dev/null; done |
+         python3 -c 'import json,sys
+ms = sorted(json.loads(l)["ms"] for l in sys.stdin if l.strip() and json.loads(l).get("ok"))
+print("%.0f" % ms[len(ms) // 2] if ms else "")' 2>/dev/null || true)"
+    if [[ -z "$p" ]]; then
+      p="$(curl -s -o /dev/null -m 5 -w '%{time_connect}' "https://${host}/__down?bytes=0" 2>/dev/null | awk '{ printf "%.0f", $1*1000 }' || true)"
+    fi
+    [[ -n "$p" ]] && echo "Ping: ${p} ms" || echo "Ping: unavailable"
+    echo "20%"
+    echo "Measuring download (25 MB)..."
+    d="$(curl -s -o /dev/null -m 60 -w '%{speed_download}' "https://${host}/__down?bytes=25000000" 2>/dev/null || true)"
+    awk -v v="${d:-0}" 'BEGIN { if (v > 0) printf "Download: %.1f Mbit/s\n", v*8/1000000; else print "Download: failed" }'
+    echo "60%"
+    echo "Measuring upload (10 MB)..."
+    u="$(head -c 10000000 /dev/zero | curl -s -o /dev/null -m 60 -w '%{speed_upload}' --data-binary @- "https://${host}/__up" 2>/dev/null || true)"
+    awk -v v="${u:-0}" 'BEGIN { if (v > 0) printf "Upload: %.1f Mbit/s\n", v*8/1000000; else print "Upload: failed" }'
+    echo "100%"
     ;;
 esac

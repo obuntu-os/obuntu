@@ -104,6 +104,235 @@ ColumnLayout {
     }
     Process { id: wiredAct; onExited: wiredProc.running = true }
 
+    // ---------------------------------------------------------- this connection
+    // Stats for the connection in use (the default route): link + speed, ping and packet
+    // loss, live receive/send rates, totals since boot, IP address and gateway. Read only
+    // while the panel is open on the Wi-Fi or Wired tab (nothing polls in the background),
+    // and shown only here: never logged or sent anywhere.
+    readonly property bool statsOn: ns.shown && (ns.tab === "wifi" || ns.tab === "wired")
+    property var cur: ({ ok: false })
+    property real rxRate: -1
+    property real txRate: -1
+    property real rxTotal: -1
+    property real txTotal: -1
+    property var lastBytes: null        // { rx, tx, t }
+    property real pingMs: -1
+    property var pings: []              // last 20 answers: true = reply
+    readonly property real loss: ns.pings.length ? 100 * ns.pings.filter(x => !x).length / ns.pings.length : -1
+    property var speed: ({})            // last speed test: { running, pct, ping, down, up, failed }
+    property string dnsBusy: ""
+    property string dnsMsg: ""
+    property bool dnsCustom: false
+    onStatsOnChanged: if (statsOn) { ns.lastBytes = null; ns.rxRate = -1; ns.txRate = -1; ns.pings = []; ns.pingMs = -1; curProc.running = true; }
+
+    Process {
+        id: curProc
+        command: ["obuntu-netinfo", "active"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                let j = null;
+                try { j = JSON.parse(this.text); } catch (e) {}
+                const was = ns.cur.dev;
+                ns.cur = j || { ok: false };
+                if (ns.cur.dev !== was) { ns.lastBytes = null; ns.pings = []; }
+            }
+        }
+    }
+    Timer { interval: 5000; repeat: true; running: ns.statsOn; onTriggered: if (!curProc.running) curProc.running = true }
+
+    FileView { id: rxFile; path: ns.cur.ok ? "/sys/class/net/" + ns.cur.dev + "/statistics/rx_bytes" : ""; printErrors: false }
+    FileView { id: txFile; path: ns.cur.ok ? "/sys/class/net/" + ns.cur.dev + "/statistics/tx_bytes" : ""; printErrors: false }
+    Timer {
+        interval: 1000; repeat: true; triggeredOnStart: true
+        running: ns.statsOn && ns.cur.ok
+        onTriggered: {
+            rxFile.reload(); txFile.reload();
+            const rx = Number(String(rxFile.text()).trim()), tx = Number(String(txFile.text()).trim()), t = Date.now() / 1000;
+            if (!isFinite(rx) || !isFinite(tx) || rx <= 0) return;
+            if (ns.lastBytes && t > ns.lastBytes.t) {
+                ns.rxRate = Math.max(0, (rx - ns.lastBytes.rx) / (t - ns.lastBytes.t));
+                ns.txRate = Math.max(0, (tx - ns.lastBytes.tx) / (t - ns.lastBytes.t));
+            }
+            ns.rxTotal = rx; ns.txTotal = tx;
+            ns.lastBytes = { rx: rx, tx: tx, t: t };
+        }
+    }
+    // Ping the gateway (else 1.1.1.1) every 2 s while open; loss over the last 20
+    Process {
+        id: pingProc
+        command: ["obuntu-netinfo", "ping", ns.cur.gateway || "1.1.1.1"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                let j = null;
+                try { j = JSON.parse(this.text); } catch (e) {}
+                const ok = !!(j && j.ok);
+                ns.pings = ns.pings.concat([ok]).slice(-20);
+                if (ok) ns.pingMs = Number(j.ms);
+            }
+        }
+    }
+    Timer { interval: 2000; repeat: true; triggeredOnStart: true; running: ns.statsOn && ns.cur.ok; onTriggered: if (!pingProc.running) pingProc.running = true }
+
+    function bytes(n) {
+        if (n < 0) return "–";
+        const u = ["B", "KB", "MB", "GB", "TB"];
+        let i = 0;
+        while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+        return (i === 0 || n >= 100 ? n.toFixed(0) : n.toFixed(1)) + " " + u[i];
+    }
+    function rate(n) { return n < 0 ? "–" : ns.bytes(n) + "/s"; }
+
+    // Speed test: the existing obuntu-speedtest, as a panel task (top-bar chip), with
+    // its result read back here
+    function speedTest() {
+        if (ns.speed.running) return;
+        ns.speed = { running: true, pct: 0 };
+        ns.qp.runTask("Network speed test", ["obuntu-speedtest", "network", "--plain"]);
+    }
+    function parseSpeed() {
+        if (ns.qp.taskTitle !== "Network speed test") return;
+        const o = { running: ns.qp.taskState === "running", pct: ns.qp.taskPct };
+        for (const l of ns.qp.taskLines) {
+            let m;
+            if ((m = /^Ping: ([0-9.]+) ms/.exec(l))) o.ping = m[1] + " ms";
+            else if ((m = /^Download: ([0-9.]+ Mbit\/s)/.exec(l))) o.down = m[1];
+            else if ((m = /^Upload: ([0-9.]+ Mbit\/s)/.exec(l))) o.up = m[1];
+        }
+        o.failed = ns.qp.taskState === "failed" || (!o.running && !o.down && !o.up);
+        ns.speed = o;
+    }
+    Connections {
+        target: ns.qp
+        function onTaskLinesChanged() { ns.parseSpeed(); }
+        function onTaskStateChanged() { ns.parseSpeed(); }
+    }
+
+    // DNS provider for this connection (NetworkManager asks for a password only if needed)
+    Process {
+        id: dnsProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                let j = null;
+                try { j = JSON.parse(this.text); } catch (e) {}
+                ns.dnsBusy = "";
+                ns.dnsMsg = j && j.ok ? "" : (j && j.error ? j.error : "Could not change the DNS servers");
+                if (j && j.ok) ns.dnsCustom = false;
+                curProc.running = true;
+            }
+        }
+    }
+    function setDns(mode, servers) {
+        if (!ns.cur.uuid || dnsProc.running) return;
+        ns.dnsBusy = mode; ns.dnsMsg = "";
+        dnsProc.command = ["obuntu-netinfo", "dns", ns.cur.uuid, mode].concat(servers || []);
+        dnsProc.running = true;
+    }
+
+    // One label/value cell of the stats grid
+    component Stat: ColumnLayout {
+        id: st
+        property string label: ""
+        property string value: ""
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        spacing: 0
+        Accessible.role: Accessible.StaticText
+        Accessible.name: st.label + ": " + st.value
+        Text { text: st.label; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; Accessible.ignored: true }
+        Text {
+            Layout.fillWidth: true
+            text: st.value; elide: Text.ElideRight
+            color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: Theme.textSm
+            Accessible.ignored: true
+        }
+    }
+    // Speed test button (gauge), next to the connection switch
+    component SpeedButton: ObButton {
+        kind: "ghost"; icon: "󰓅"; text: ""
+        implicitHeight: 26
+        accessibleName: ns.speed.running ? "Speed test running" : "Run a speed test"
+        description: "Measures download, upload and ping; the result shows below"
+        enabled_: !ns.speed.running && ns.cur.ok
+        onClicked: ns.speedTest()
+    }
+    // The card: stats grid, speed-test result, DNS provider
+    component ConnCard: ColumnLayout {
+        id: cc
+        Layout.fillWidth: true
+        Layout.topMargin: 4
+        Layout.bottomMargin: 4
+        spacing: 6
+        Accessible.role: Accessible.Grouping
+        Accessible.name: "This connection"
+        GridLayout {
+            Layout.fillWidth: true
+            columns: 3
+            columnSpacing: 10
+            rowSpacing: 6
+            Stat { label: "Link"; value: ns.cur.label + (ns.cur.speed ? " (" + ns.cur.speed + ")" : "") }
+            Stat { label: "Ping"; value: ns.pingMs >= 0 ? Math.round(ns.pingMs) + " ms" : "–" }
+            Stat { label: "Packet loss"; value: ns.loss >= 0 ? Math.round(ns.loss) + "%" : "–" }
+            Stat { label: "Receiving"; value: ns.rate(ns.rxRate) }
+            Stat { label: "Sending"; value: ns.rate(ns.txRate) }
+            Stat { label: "Downloaded"; value: ns.bytes(ns.rxTotal) }
+            Stat { label: "Uploaded"; value: ns.bytes(ns.txTotal) }
+            Stat { label: "IP address"; value: ns.cur.ip || "–" }
+            Stat { label: "Gateway"; value: ns.cur.gateway || "–" }
+        }
+        Sub {
+            visible: ns.speed.running !== undefined
+            text: ns.speed.running ? "Speed test running… " + (ns.speed.pct >= 0 ? ns.speed.pct + "%" : "")
+                : ns.speed.failed ? "Speed test failed: no connection to the test server."
+                : "Speed test: ↓ " + (ns.speed.down || "–") + "  ·  ↑ " + (ns.speed.up || "–") + "  ·  ping " + (ns.speed.ping || "–")
+            color: ns.speed.failed && !ns.speed.running ? Theme.c.red : Theme.c.muted
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 4
+            Text { text: "DNS provider"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; Accessible.ignored: true }
+            Choice {
+                label: "DNS provider"
+                value: ns.dnsCustom ? "custom" : (ns.dnsBusy || (ns.cur.dns ? ns.cur.dns.mode : "auto"))
+                options: [{ id: "auto", label: "Automatic" }, { id: "cloudflare", label: "Cloudflare" },
+                          { id: "google", label: "Google" }, { id: "quad9", label: "Quad9" }, { id: "custom", label: "Custom…" }]
+                onPicked: v => {
+                    if (v === "custom") { ns.dnsCustom = true; ns.dnsMsg = ""; return; }
+                    ns.dnsCustom = false;
+                    if (!ns.cur.dns || v !== ns.cur.dns.mode) ns.setDns(v, []);
+                }
+            }
+        }
+        RowLayout {
+            visible: ns.dnsCustom
+            Layout.fillWidth: true
+            spacing: 6
+            ObField {
+                id: dnsF
+                Layout.fillWidth: true
+                implicitHeight: 30
+                placeholder: "DNS servers, e.g. 1.1.1.1, 2606:4700:4700::1111"
+                accessibleName: "Custom DNS servers"
+                onVisibleChanged: if (visible) { text = ns.cur.dns && ns.cur.dns.mode === "custom" ? ns.cur.dns.servers.join(", ") : ""; input.forceActiveFocus(); }
+                Keys.onReturnPressed: dnsSave.clicked()
+                Keys.onEscapePressed: ns.dnsCustom = false
+            }
+            ObButton {
+                id: dnsSave
+                kind: "primary"; text: "Save"; implicitHeight: 30
+                accessibleName: "Save custom DNS servers"
+                onClicked: ns.setDns("custom", dnsF.text.split(/[\s,;]+/).filter(x => x))
+            }
+        }
+        Sub {
+            visible: ns.dnsBusy !== "" || ns.dnsMsg !== ""
+            text: ns.dnsBusy !== "" ? "Changing DNS…" : ns.dnsMsg
+            color: ns.dnsBusy !== "" ? Theme.c.muted : Theme.c.red
+        }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.c.border }
+    }
+
     // One obuntu-vpn action (connect, add, edit…): answers go in on stdin as one JSON
     // line (never argv), one JSON line comes back. Several can run at once.
     Component {
@@ -279,6 +508,7 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.topMargin: 2
             Text { Layout.fillWidth: true; text: "Wi-Fi"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text; font.weight: Font.DemiBold }
+            SpeedButton { visible: ns.cur.ok && ns.cur.kind === "wifi" }
             ObToggle {
                 label: "Wi-Fi"
                 checked: ns.qp.wifiOn
@@ -286,6 +516,7 @@ ColumnLayout {
             }
         }
         Sub { visible: ns.qp.netStatus !== ""; text: ns.qp.netStatus; color: ns.qp.netBusy ? Theme.c.muted : Theme.c.red }
+        ConnCard { visible: ns.cur.ok && ns.cur.kind === "wifi" && ns.qp.wifiOn }
         Sub { visible: !ns.qp.wifiOn; text: "Wi-Fi is off." }
         Sub { visible: ns.qp.wifiOn && ns.qp.wifiList.length === 0; text: "Looking for networks…" }
         Repeater {
@@ -719,6 +950,7 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 2
         Sub { visible: ns.wired.length === 0; text: "This computer has no network cable port (or its adapter is unplugged)." }
+        ConnCard { visible: ns.cur.ok && ns.cur.kind === "ethernet" }
         Repeater {
             model: ns.wired
             delegate: RowLayout {
@@ -733,6 +965,7 @@ ColumnLayout {
                     sublabel: parent.up ? "Connected" : modelData.state === "unavailable" ? "No cable plugged in" : modelData.state === "connecting" ? "Connecting…" : "Not connected"
                     active: parent.up
                 }
+                SpeedButton { visible: parent.up && ns.cur.ok && ns.cur.dev === modelData.dev }
                 ObToggle {
                     visible: modelData.state !== "unavailable"
                     label: "Use cable " + modelData.dev

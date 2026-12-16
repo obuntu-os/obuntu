@@ -106,4 +106,13 @@ if command -v script >/dev/null; then
   [[ "$r" == term ]] && ok "a terminal window (pty) still gets the terminal flow" || bad "gui() in a pty: $r"
 fi
 [[ "$gfn" == *'/dev/tty[0-9]*'* ]] && ok "a key binding (stdin = login VT) counts as desktop" || bad "gui() ignores the VT case"
+# Speed test (Network panel): runs without a ping program and prints what the panel reads
+SP="$T/speed"; mkdir -p "$SP"
+printf '#!/bin/sh\necho 3125000\n' > "$SP/curl"
+printf '#!/bin/sh\necho "{\\"ok\\": true, \\"ms\\": 12.0}"\n' > "$SP/obuntu-netinfo"
+chmod +x "$SP/curl" "$SP/obuntu-netinfo"
+sed "s|/usr/local/lib/obuntu/sh/common.sh|$ROOT/overlay/usr/local/lib/obuntu/sh/common.sh|" "$B/obuntu-speedtest" > "$SP/obuntu-speedtest"
+out="$(env PATH="$SP:/usr/bin:/bin" HOME="$T" bash "$SP/obuntu-speedtest" network --plain 2>&1)"; rc=$?
+[[ $rc -eq 0 && "$out" == *"Ping: 12 ms"* && "$out" == *"Download: 25.0 Mbit/s"* && "$out" == *"Upload: 25.0 Mbit/s"* && "$out" == *"100%"* ]] \
+  && ok "speed test prints ping, download and upload" || bad "speed test: rc=$rc $out"
 exit $fail

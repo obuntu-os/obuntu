@@ -176,6 +176,94 @@ class ShowDesktop(unittest.TestCase):
         self.assertEqual(self.ws["id"], 1)
 
 
+class NetInfo(unittest.TestCase):
+    """obuntu-netinfo: the Network panel's stats and DNS provider (made-up addresses)."""
+
+    def setUp(self):
+        import subprocess
+        self.ni = load("obuntu-netinfo")
+        self.calls = []
+        self.kind = "ethernet"
+        self.dns = ("", "no", "")
+        self.failmsg = ""
+
+        def run(*argv, timeout=8):
+            self.calls.append(list(argv))
+            out, rc = "", 0
+            if argv[:2] == ("ip", "-j"):
+                out = '[{"dst":"default","gateway":"192.0.2.1","dev":"enp9","metric":100}]'
+            elif argv[:3] == ("nmcli", "-t", "-f") and argv[-2:] == ("show", "enp9"):
+                out = (f"GENERAL.TYPE:{self.kind}\nGENERAL.CONNECTION:Demo net\nIP4.ADDRESS[1]:192.0.2.10/24\n"
+                       "IP4.GATEWAY:192.0.2.1\nCAPABILITIES.SPEED:1000 Mb/s")
+            elif "wifi" in argv and "list" in argv:
+                out = "no:65 Mbit/s\nyes:270 Mbit/s"
+            elif argv[-2:] == ("show", "--active"):
+                out = "11111111-2222-3333-4444-555555555555:enp9"
+            elif argv[:3] == ("nmcli", "-t", "-f") and argv[3].startswith("ipv4.dns"):
+                out = f"ipv4.dns:{self.dns[0]}\nipv4.ignore-auto-dns:{self.dns[1]}\nipv6.dns:{self.dns[2]}"
+            elif argv[1:3] == ("connection", "modify") and self.failmsg:
+                return subprocess.CompletedProcess(argv, 1, "", self.failmsg)
+            return subprocess.CompletedProcess(argv, rc, out, "")
+        self.ni.run = run
+
+    def test_ethernet(self):
+        a = self.ni.active()
+        self.assertEqual((a["label"], a["speed"], a["ip"], a["gateway"], a["dns"]["mode"]),
+                         ("Ethernet", "1 Gbit", "192.0.2.10", "192.0.2.1", "auto"))
+        self.assertEqual(a["uuid"], "11111111-2222-3333-4444-555555555555")
+
+    def test_wifi_rate_and_preset_dns(self):
+        self.kind, self.dns = "wifi", ("1.1.1.1,1.0.0.1", "yes", "2606:4700:4700::1111")
+        a = self.ni.active()
+        self.assertEqual((a["label"], a["speed"], a["dns"]["mode"]), ("Wi-Fi", "270 Mbit", "cloudflare"))
+
+    def test_custom_dns_detected(self):
+        self.dns = ("192.0.2.53", "yes", "")
+        self.assertEqual(self.ni.active()["dns"]["mode"], "custom")
+
+    def mod(self):
+        return next(c for c in self.calls if c[1:3] == ["connection", "modify"])
+
+    def test_set_preset_covers_ipv6(self):
+        self.assertTrue(self.ni.set_dns("11111111-2222-3333-4444-555555555555", "quad9", [])["ok"])
+        m = self.mod()
+        self.assertEqual(m[m.index("ipv4.dns") + 1], "9.9.9.9 149.112.112.112")
+        self.assertEqual(m[m.index("ipv6.dns") + 1], "2620:fe::fe 2620:fe::9")
+        self.assertEqual(m[m.index("ipv4.ignore-auto-dns") + 1], "yes")
+        self.assertIn(["nmcli", "device", "reapply", "enp9"], self.calls)
+        self.assertFalse([c for c in self.calls if c[0] in ("pkexec", "sudo")])
+
+    def test_auto_clears(self):
+        self.ni.set_dns("u", "auto", [])
+        m = self.mod()
+        self.assertEqual((m[m.index("ipv4.dns") + 1], m[m.index("ipv4.ignore-auto-dns") + 1],
+                          m[m.index("ipv6.ignore-auto-dns") + 1]), ("", "no", "no"))
+
+    def test_custom_validated_and_split(self):
+        self.assertFalse(self.ni.set_dns("u", "custom", ["not-an-ip"])["ok"])
+        self.assertFalse(self.ni.set_dns("u", "custom", [])["ok"])
+        self.calls.clear()
+        self.assertTrue(self.ni.set_dns("u", "custom", ["192.0.2.53", "2001:db8::53"])["ok"])
+        m = self.mod()
+        self.assertEqual((m[m.index("ipv4.dns") + 1], m[m.index("ipv6.dns") + 1]), ("192.0.2.53", "2001:db8::53"))
+
+    def test_ping_needs_no_ping_program(self):
+        # Obuntu has no ping binary: an unprivileged ICMP socket, loopback only here
+        import socket
+        try:
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP).close()
+        except OSError:
+            self.skipTest("ping sockets not allowed here (net.ipv4.ping_group_range)")
+        self.assertTrue(self.ni.ping("127.0.0.1")["ok"])
+        self.assertFalse(self.ni.ping("not-an-ip")["ok"])
+
+    def test_cancelled_password_is_plain_words(self):
+        self.failmsg = "Error: Failed to modify connection: Insufficient privileges / not authorized"
+        r = self.ni.set_dns("u", "google", [])
+        self.assertFalse(r["ok"])
+        self.assertIn("password prompt was cancelled", r["error"])
+
+
 class PopupRules(unittest.TestCase):
     """Static checks on the Quickshell panels (found by clicking around in the test VM)."""
 

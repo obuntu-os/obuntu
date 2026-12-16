@@ -156,6 +156,13 @@ if [[ -z "${custom_steps:-}" ]]; then
   ipc launcher search "zyxqas" >/dev/null; sleep 0.5
   expect "launcher search tolerates plurals (zyxqas finds Zyxqa Recent App)" grep -q 'app|Zyxqa Recent App' <<<"$(ipc launcher rows)"
   ipc launcher close >/dev/null; sleep 0.3
+  nlog() { cat "$T/home/netinfo.log" 2>/dev/null | wc -l; }
+  ipc panel close >/dev/null; sleep 1; n="$(nlog)"; sleep 6
+  expect "closed Network panel reads no stats (no background polling)" [ "$(nlog)" = "$n" ]
+  ipc panel network wired >/dev/null; sleep 2.5
+  expect "open Network panel reads the active connection" [ "$(nlog)" -gt "$n" ]
+  ipc panel close >/dev/null; sleep 0.5; n="$(wc -l < "$T/home/netinfo.log")"; sleep 6
+  expect "stats stop when the panel closes" [ "$(wc -l < "$T/home/netinfo.log")" = "$n" ]
   ipc panel run "Installing Test" "echo 10%; sleep 2; echo 60%; sleep 2" >/dev/null; sleep 0.6
   expect "a background task does not open a window" no_vis "obuntu-panel"
   expect "a background task never takes the keyboard" [ -z "$(kb)" ]
