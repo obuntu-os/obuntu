@@ -27,8 +27,13 @@ case "$action" in
         obuntu_notify "Workspace ${ws}" "Tiling again"
       else
         # Remember which windows we floated so tiling again leaves the user's own floats alone
-        hyprctl clients -j | jq -r --arg w "$ws" '.[] | select(.workspace.name == $w and (.floating | not)) | .address' > "$flag"
-        while read -r a; do hyprctl dispatch setfloating "address:$a" >/dev/null; done < "$flag"
+        tiled="$(hyprctl clients -j | jq -c --arg w "$ws" '[.[] | select(.workspace.name == $w and (.floating | not))]')"
+        jq -r '.[].address' <<<"$tiled" > "$flag"
+        # Each window floats where it was tiled, at the same size: left alone, Hyprland
+        # used the window's own floating size (could be full-screen and partly off-screen)
+        while read -r a x y w h; do
+          hyprctl --batch "dispatch setfloating address:$a; dispatch resizewindowpixel exact $w $h,address:$a; dispatch movewindowpixel exact $x $y,address:$a" >/dev/null
+        done < <(jq -r '.[] | "\(.address) \(.at[0]) \(.at[1]) \(.size[0]) \(.size[1])"' <<<"$tiled")
         # Windows opened here later float too: a small watcher on Hyprland's event socket,
         # which exits by itself once no workspace is in floating mode.
         if ! pgrep -u "$(id -u)" -f obuntu-floating-ws-watch >/dev/null 2>&1; then
