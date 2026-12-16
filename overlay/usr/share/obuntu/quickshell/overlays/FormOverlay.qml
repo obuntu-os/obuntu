@@ -404,7 +404,7 @@ PanelWindow {
                                     color: Theme.c.fg
                                     font.family: fld.modelData.mono ? Theme.mono : Theme.font
                                     font.pixelSize: Theme.textSm
-                                    wrapMode: Text.WrapAnywhere
+                                    wrapMode: Text.Wrap          // word boundaries; only breaks inside a word too long for the line
                                     textFormat: Text.PlainText
                                 }
                             }

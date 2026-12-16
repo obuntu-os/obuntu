@@ -85,7 +85,7 @@ def make_record(source: str, app: str, img: pathlib.Path, w: int, h: int, name: 
     tpl = rng.choice(TEMPLATES if role else [t for t in TEMPLATES if "{role}" not in t])
     instr = tpl.format(name=name, role=role).replace("  ", " ")
     return {"id": f"{source}-{uid}", "image": str(img), "width": w, "height": h,
-            "scene": f"{source}-{img.stem[:16]}", "theme": app, "task": "ground", "instruction": instr,
+            "scene": f"{source}-{hashlib.sha1(str(img).encode()).hexdigest()[:12]}", "theme": app, "task": "ground", "instruction": instr,
             "target": {"name": name, "role": role or "element", "bbox": [x0, y0, x1, y1], "point": [px, py],
                        "point_norm": [round(px / w * 1000), round(py / h * 1000)]},
             "answer": None, "origin": "public", "source": source, "license": LICENSES[source], "app": app}
@@ -135,7 +135,11 @@ def osatlas(root: pathlib.Path, per_image: int, max_images: int, rng: random.Ran
     """desktop_domain/linux_splited.json: [{"img_filename", "elements":[{"instruction","bbox"}...]}]
     (bbox may be relative 0-1 or pixels; both handled). Images unzipped next to the json."""
     dd = root / "desktop_domain"
-    data = json.loads((dd / "linux_splited.json").read_text())
+    raw = json.loads((dd / "linux_splited.json").read_text())
+    merged: dict[str, list] = {}              # the json repeats each screenshot in several parts
+    for it in raw:
+        merged.setdefault(it.get("img_filename") or it.get("image") or "", []).extend(it.get("elements", []))
+    data = [{"img_filename": k, "elements": v} for k, v in merged.items() if k]
     rng.shuffle(data)
     img_dirs = [p for p in dd.rglob("*") if p.is_dir()] + [dd]
     n = 0
