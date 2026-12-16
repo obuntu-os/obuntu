@@ -632,7 +632,10 @@
       "name": "Camera privacy switch",
       "description": "obuntu-privacy camera on|off|toggle|status unloads/reloads the USB webcam driver (asks for your password); refuses while an app is using the camera. Off lasts until turned back on or restart.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "precision-7680",
+      "verified": "Turning the camera off disconnects the built-in webcam at USB level (no /dev/video devices, no app can open it); turning it on brings it back. No kernel module is touched, so Secure Boot is unaffected."
     },
     {
       "id": "hibernate",
