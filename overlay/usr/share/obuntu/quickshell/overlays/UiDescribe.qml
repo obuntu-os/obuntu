@@ -2,7 +2,7 @@ import Quickshell
 import Quickshell.Io
 import QtQuick
 
-// Obuntu's own UI, described for agents: `qs ipc call ui describe` returns JSON listing every
+// Obuntu's own UI, described for agents: `qs -p shell.qml ipc call ui describe` returns JSON listing every
 // visible shell window (layer namespace, screen, size) and its controls (role, name, stable id,
 // rect inside the window, state). Layer-shell surfaces give no usable accessibility tree, so
 // computer/perception.py merges this as its first element source ("obuntu-ui"), placing each

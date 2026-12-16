@@ -17,7 +17,7 @@ import qs.theme
 //   qs -p /usr/share/obuntu/quickshell/shell.qml ipc call panel open audio|network|bluetooth|power|perf|security|secureboot|session|calendar|titlebars|tailscale|share|voice
 Scope {
     id: qp
-    readonly property var uiWindow: win   // for UiDescribe (qs ipc call ui describe)
+    readonly property var uiWindow: win   // for UiDescribe (qs -p shell.qml ipc call ui describe)
     required property var theme
     property var diagState: ({})
     property var monState: ({})

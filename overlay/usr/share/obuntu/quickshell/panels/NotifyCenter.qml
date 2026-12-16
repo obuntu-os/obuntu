@@ -11,7 +11,7 @@ import qs.theme
 // Bell in the top bar, or:  qs -p /usr/share/obuntu/quickshell/shell.qml ipc call notifications toggle   (obuntu-notify-ctl center)
 Scope {
     id: nc
-    readonly property var uiWindow: win   // for UiDescribe (qs ipc call ui describe)
+    readonly property var uiWindow: win   // for UiDescribe (qs -p shell.qml ipc call ui describe)
 
     property bool open: false
     property var targetScreen: null

@@ -292,7 +292,7 @@ ShellRoot {
     // Voices: learn several people's voices, who may do what (AI Hub > Voice > Manage voices)
     VoiceProfiles { id: voiceProfiles }
 
-    // Obuntu's own UI described for agents (qs ipc call ui describe; merged by computer/perception.py)
+    // Obuntu's own UI described for agents (qs -p shell.qml ipc call ui describe; merged by computer/perception.py)
     UiDescribe {
         roots: [barPanel, notifyCenter, quickPanel, menuOverlay, formOverlay, dictateHud, osd, aiOverlay,
                 aiHubOverlay, pilotPanel, shortcutsPanel, voiceProfiles]

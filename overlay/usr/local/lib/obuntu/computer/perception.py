@@ -1309,7 +1309,7 @@ def _shell_qml() -> str:
 
 
 def describe_obuntu_ui(run: Callable[..., Any] | None = None) -> dict[str, Any] | None:
-    """`qs ipc call ui describe` (overlays/UiDescribe.qml): every visible Obuntu shell window and
+    """`qs -p shell.qml ipc call ui describe` (overlays/UiDescribe.qml): every visible Obuntu shell window and
     its controls. None when Quickshell isn't reachable."""
     run = run or subprocess.run
     if not shutil.which("qs") or not os.environ.get("WAYLAND_DISPLAY"):
