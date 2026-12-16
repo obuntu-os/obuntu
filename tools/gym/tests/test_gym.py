@@ -480,6 +480,204 @@ class TestRunner(unittest.TestCase):
 
 
 
+# ------------------------------------------------------------------------------------------ new checkers
+class TestNewCheckers(unittest.TestCase):
+    def test_state_equals(self) -> None:
+        cap = {"capabilities": {"audio.volume": {"available": True, "value": 40}}}
+        run = fake({r"obuntu-state --json audio\.volume": (0, json.dumps(cap))})
+        self.assertTrue(K.run_check({"type": "state_equals", "id": "audio.volume", "min": 30, "max": 50}, run)["passed"])
+        self.assertFalse(K.run_check({"type": "state_equals", "id": "audio.volume", "value": 41}, run)["passed"])
+        self.assertFalse(K.run_check({"type": "state_equals", "id": "audio.mute", "value": True}, run)["passed"])
+        cap = {"capabilities": {"appearance.mode": {"available": True, "value": "Dark"}}}
+        run = fake({r"obuntu-state": (0, json.dumps(cap))})
+        self.assertTrue(K.run_check({"type": "state_equals", "id": "appearance.mode", "one_of": ["dark"]}, run)["passed"])
+        self.assertTrue(K.validate_check({"type": "state_equals", "id": "x"}))
+
+    def test_app_installed(self) -> None:
+        out = json.dumps({"deb": {"gimp": "ii ", "vlc": "un "}, "flatpak": ["org.videolan.VLC"], "bin": {"tree": ""}})
+        run = fake({r"dpkg-query": (0, out)})
+        self.assertTrue(K.run_check({"type": "app_installed", "deb": ["gimp"]}, run)["passed"])
+        self.assertTrue(K.run_check({"type": "app_installed", "deb": ["vlc"], "flatpak": ["org.videolan.VLC"]}, run)["passed"])
+        self.assertFalse(K.run_check({"type": "app_installed", "deb": ["gimp"], "present": False}, run)["passed"])
+        out = json.dumps({"deb": {"vlc": "rc "}, "flatpak": [], "bin": {}})
+        self.assertTrue(K.run_check({"type": "app_installed", "deb": ["vlc"], "present": False},
+                                    fake({r"dpkg-query": (0, out)}))["passed"])
+        self.assertFalse(K.run_check({"type": "app_installed", "deb": ["vlc"]}, fake({}))["passed"])  # query failed
+        self.assertTrue(K.validate_check({"type": "app_installed"}))
+
+    def test_browser_visited(self) -> None:
+        import sqlite3
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            mark = home / ".local/state/obuntu-gym/task-start"
+            mark.parent.mkdir(parents=True)
+            t0 = time.time()
+            mark.write_text(f"{t0}\n")
+            prof = home / ".config/chromium/Default"
+            prof.mkdir(parents=True)
+            c = sqlite3.connect(prof / "History")
+            c.execute("create table urls (url text, title text, last_visit_time int)")
+            chrome = lambda t: int((t + 11644473600) * 1e6)  # noqa: E731
+            c.execute("insert into urls values (?,?,?)", ("https://old.example/page", "Old", chrome(t0 - 100)))
+            c.execute("insert into urls values (?,?,?)", ("https://www.gutenberg.org/ebooks/84", "Frankenstein", chrome(t0 + 5)))
+            c.commit()
+            c.close()
+            run = LocalRunner(home)
+            self.assertTrue(K.run_check({"type": "browser_visited", "url": r"gutenberg\.org/ebooks/84"}, run)["passed"])
+            self.assertTrue(K.run_check({"type": "browser_visited", "url": "gutenberg", "title": "franken"}, run)["passed"])
+            self.assertFalse(K.run_check({"type": "browser_visited", "url": r"old\.example"}, run)["passed"])
+            mark.unlink()
+            self.assertFalse(K.run_check({"type": "browser_visited", "url": "gutenberg"}, run)["passed"])
+        self.assertTrue(K.validate_check({"type": "browser_visited", "url": "("}))
+
+
+# ------------------------------------------------------------------------------------------ generator
+sys.path.insert(0, str(GYM))
+import gen_tasks as GEN  # noqa: E402
+
+
+class TestGenerator(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tasks = GEN.generate(6, seed=7)
+
+    def test_generated_tasks_validate(self) -> None:
+        self.assertEqual(gym.validate_all(self.tasks), [])
+        self.assertTrue(all(t.get("oracle") for t in self.tasks))
+        fams = {f[0] for f in GEN.FAMILIES}
+        self.assertEqual({t["family"] for t in self.tasks}, fams)  # every family yields tasks
+
+    def test_splits_by_family_and_tags(self) -> None:
+        split = {name: sp for name, _, sp, _ in GEN.FAMILIES}
+        self.assertTrue(all(t["split"] == split[t["family"]] for t in self.tasks))
+        held = {n for n, sp in split.items() if sp == "heldout"}
+        self.assertGreaterEqual(len(held), 8)
+        self.assertFalse(held & GEN.HANDWRITTEN_HELDOUT)  # generated names never clash with hand-written ones
+        for tag in ("install", "games", "internet", "web", "files", "settings", "apps"):
+            self.assertTrue(any(tag in t["tags"] for t in self.tasks if t["split"] == "train"), tag)
+            self.assertTrue(any(tag in t["tags"] for t in self.tasks if t["split"] == "heldout"), tag)
+
+    def test_install_and_remove(self) -> None:
+        inst = [t for t in self.tasks if t["family"] == "gen-install-named"]
+        rem = [t for t in self.tasks if t["family"] == "gen-uninstall"]
+        self.assertTrue(inst and rem)
+        for t in inst + rem:
+            self.assertEqual(t["check"]["type"], "app_installed")
+            self.assertIn("pkgs-before", t["setup"][0])     # the base image's package state is noted ...
+            self.assertIn("pkgs-before", t["teardown"][-1])  # ... and put back afterwards
+        self.assertTrue(all(t["check"]["present"] for t in inst))
+        self.assertFalse(any(t["check"]["present"] for t in rem))
+
+    def test_real_sites_are_read_only_allowlist(self) -> None:
+        for t in self.tasks:
+            if "internet" not in t["tags"]:
+                continue
+            self.assertIn("READ-ONLY", t.get("notes", ""))
+            urls = re.findall(r"open-url '?https?://([^/'\" ]+)", json.dumps(t["oracle"]))
+            self.assertTrue(urls)
+            for host in urls:
+                self.assertTrue(any(host.endswith(s) for s in GEN.REAL_SITES), host)
+            self.assertNotRegex(json.dumps(t["oracle"]), r"(?i)login|signin|checkout|POST")
+
+    def test_write_refuses_repo_and_marks_heldout(self) -> None:
+        with self.assertRaises(SystemExit):
+            GEN.write(self.tasks[:2], GYM / "tasks-gen")
+        with tempfile.TemporaryDirectory() as tmp:
+            m = GEN.write(self.tasks, pathlib.Path(tmp))
+            self.assertTrue((pathlib.Path(tmp) / "heldout" / "EVAL_ONLY").is_file())
+            self.assertEqual(m["total"], len(self.tasks))
+            self.assertEqual(len(list(pathlib.Path(tmp).glob("*/*.json"))), len(self.tasks))
+
+    def test_deterministic(self) -> None:
+        a = GEN.generate(2, seed=3, only="^gen-(files-copy|shop-order)$")
+        b = GEN.generate(2, seed=3, only="^gen-(files-copy|shop-order)$")
+        self.assertEqual(a, b)
+
+
+# ------------------------------------------------------------------------------------------ oracle (host, HTTP only)
+WEB_ONLY = re.compile(r"^\$GYMCTL (mockweb-start|mark-start|open-url \S+|wait-window .*|mock-reset( \d+)?|mock-say .*)$")
+
+
+class TestOracleOnMockWeb(unittest.TestCase):
+    """For every family whose task touches only the mock web suite: the checker fails after setup, the
+    oracle's scripted solution makes it pass. (The VM run proves the rest; this keeps the web/game
+    oracles honest without one.)"""
+
+    def test_web_and_game_oracles(self) -> None:
+        tasks = GEN.generate(1, seed=11)
+        proven: dict[str, int] = {}
+        for t in tasks:
+            if not all(WEB_ONLY.match(c) for c in t["setup"]) or \
+                    not all(c.startswith('python3 "$GYM_HOME/guest/oracle.py"') for c in t["oracle"]):
+                continue
+            with self.subTest(task=t["id"]), tempfile.TemporaryDirectory() as tmp:
+                home = pathlib.Path(tmp)
+                state = home / ".local/state/obuntu-gym/mockweb.json"
+                state.parent.mkdir(parents=True)
+                srv = mockweb.make_server(0, state)
+                port = srv.server_address[1]
+                th = threading.Thread(target=srv.serve_forever, daemon=True)
+                th.start()
+                old = K.MOCK_URL
+                K.MOCK_URL = f"http://127.0.0.1:{port}"
+                try:
+                    url = K.MOCK_URL
+                    for c in t["setup"]:
+                        m = re.match(r"^\$GYMCTL mock-reset ?(\d*)$", c)
+                        if m:
+                            urllib.request.urlopen(urllib.request.Request(
+                                url + "/reset", data=f"seed={m.group(1) or 0}".encode(), method="POST"), timeout=5).read()
+                        m = re.match(r"^\$GYMCTL mock-say (.*)$", c)
+                        if m:
+                            parts = __import__("shlex").split(m.group(1))
+                            data = urllib.parse.urlencode({"contact": parts[0], "text": " ".join(parts[1:])}).encode()
+                            urllib.request.urlopen(urllib.request.Request(url + "/inject", data=data, method="POST"),
+                                                   timeout=5).read()
+                    run = LocalRunner(home)
+                    self.assertFalse(K.run_check(t["check"], run)["passed"], "passes before the task")
+                    env = dict(os.environ, HOME=str(home), GYM_HOME=str(GYM), MOCKWEB=url, PYTHONDONTWRITEBYTECODE="1")
+                    for c in t["oracle"]:
+                        r = subprocess.run(["sh", "-c", c], env=env, capture_output=True, text=True, timeout=60)
+                        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+                    chk = K.run_check(t["check"], run)
+                    self.assertTrue(chk["passed"], json.dumps(chk)[:600])
+                    proven[t["family"]] = proven.get(t["family"], 0) + 1
+                finally:
+                    K.MOCK_URL = old
+                    srv.shutdown()
+                    srv.server_close()
+        self.assertGreaterEqual(len(proven), 15, proven)
+        self.assertTrue(any(f.startswith("gen-game-") for f in proven))
+
+
+class TestProven(unittest.TestCase):
+    def test_manifest(self) -> None:
+        tasks = GEN.generate(2, seed=5, only="^gen-(files-mkdir|chat-send)$")
+        a, b, c, d = tasks
+        with tempfile.TemporaryDirectory() as tmp:
+            run = pathlib.Path(tmp) / "run1"
+            run.mkdir()
+            base = lambda t: {"task": t["id"], "family": t["family"], "split": t["split"], "oracle": True,  # noqa: E731
+                              "task_sha": gym.task_sha(t)}
+            rows = [dict(base(a), status="success", precheck={"passed": False}, agent={"rc": 0}),
+                    dict(base(b), status="discarded_precheck", precheck={"passed": True}),
+                    dict(base(c), status="fail", precheck={"passed": False}, agent={"rc": 0}, check={"detail": "no"}),
+                    dict(base(d), status="skipped_requires"),
+                    {"task": "x", "family": "f", "split": "train", "status": "success"}]  # not an oracle row
+            (run / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            m = gym.build_proven([run], tasks)
+            self.assertEqual({k: v["outcome"] for k, v in m["tasks"].items()},
+                             {a["id"]: "proven", b["id"]: "passes_before", c["id"]: "fails_after", d["id"]: "skipped"})
+            self.assertEqual(gym.proven_ids(m, tasks), {a["id"]})
+            changed = dict(a, check={"type": "file_exists", "path": "~/other"})
+            self.assertEqual(gym.proven_ids(m, [changed]), set())  # a changed checker must be proven again
+            self.assertEqual(gym.build_proven([], [changed], m)["tasks"][a["id"]]["outcome"], "stale")
+            (run / "results.jsonl").write_text(json.dumps(dict(base(a), status="skipped_requires")) + "\n")
+            self.assertEqual(gym.build_proven([run], tasks, m)["tasks"][a["id"]]["outcome"], "proven")  # skip keeps it
+            self.assertIn("proven", gym.format_proven(m))
+
+
 class ModelTunnelTests(unittest.TestCase):
     def test_reverse_tunnel_stays_on_loopback(self):
         b = gym.VmBackend.__new__(gym.VmBackend)
