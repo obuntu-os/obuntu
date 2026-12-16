@@ -1,8 +1,20 @@
 {
   "_comment": "Which backports may approve themselves. Read from the default branch by the pipeline (a pull request cannot change the rules it is judged by). Empty auto_approve_routes, or enabled=false, makes every backport wait for the owner. Routes: debian-rebuild (Debian's fixed release + Ubuntu packaging), debian-patch, upstream-point-release, upstream-patch, hand-patch.",
   "enabled": true,
-  "auto_approve_routes": ["debian-rebuild"],
-  "require_gates": ["patches", "build", "tests", "closure", "abi", "smoke"],
+  "auto_approve_routes": [
+    "debian-rebuild"
+  ],
+  "require_gates": [
+    "patches",
+    "build",
+    "tests",
+    "closure",
+    "abi",
+    "smoke"
+  ],
   "auto_retire": true,
-  "max_new_per_run": 3
+  "max_new_per_run": 3,
+  "blocked": {
+    "tesseract": "Owner decision 2026-12-16, accepted risk: Debian's 5.5.4 libtesseract drops 22 exported symbols whose classes the installed headers name (the ABI gate refuses). Remove this entry to let the pipeline try again."
+  }
 }

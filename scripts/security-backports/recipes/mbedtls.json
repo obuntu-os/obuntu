@@ -1,8 +1,8 @@
 {
   "source": "mbedtls",
   "kind": "point-release",
-  "status": "trial",
-  "approved_by": "",
+  "status": "approved",
+  "approved_by": "repository owner via PR #15 (2026-12-16)",
   "archive_version": "3.6.5-0.1ubuntu2",
   "anchor_esm_version": "3.6.5-0.1ubuntu2+esm3",
   "respin": 1,

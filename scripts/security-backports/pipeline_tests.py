@@ -138,6 +138,12 @@ class Plan(unittest.TestCase):
         work = pl.plan(st, {}, open_branches=["backport/p0", "backport/p1"], policy=AUTO)
         self.assertEqual([w["source"] for w in work], ["p2", "p3", "p4"])
 
+    def test_blocked_packages_are_left_alone(self):
+        st = self.status(("a", "USN-1-1", "1-1~esm2", False), ("b", "USN-2-1", "1-1~esm1", False))
+        pol = dict(AUTO, blocked={"a": "owner decision: accepted risk"})
+        self.assertEqual([w["source"] for w in pl.plan(st, {}, policy=pol)], ["b"])
+        self.assertEqual([w["source"] for w in pl.plan(st, {}, policy=AUTO)], ["a", "b"])
+
     def test_stuck_packages_wait_for_a_newer_notice(self):
         st = self.status(("a", "USN-1-1", "1-1~esm2", False), ("b", "USN-2-1", "1-1~esm1", False))
         self.assertEqual([w["source"] for w in pl.plan(st, {}, policy=AUTO, stuck=["a:2"])], ["b"])

@@ -175,17 +175,28 @@ cp -a ./*"_${nv}"_*.deb ./*"_${nv}".dsc ./*"_${nv}".debian.tar.* ./*.orig.tar.* 
 rm -f /out/*-dev_*.deb /out/*-doc_*.deb /out/*-dbgsym_*.deb /out/*.ddeb
 
 # 3. Smoke test: install over Ubuntu's version, check versions and that every .so resolves.
-apt_retry install -y -qq --no-install-recommends /out/*.deb >/dev/null
 fail=0
+# apt must prefer ours over everything Ubuntu publishes today (release, updates, security): if Ubuntu's
+# own candidate is already as new as ours, the backport is obsolete (retire the recipe) and apt would
+# never pick it.
+for deb in /out/*.deb; do
+  pkg="$(dpkg-deb -f "$deb" Package)"
+  cand="$(apt-cache policy "$pkg" | awk '/Candidate:/{print $2; exit}')"
+  if [[ -n "$cand" && "$cand" != "(none)" ]] && ! dpkg --compare-versions "$NEW_V" gt "$cand"; then
+    echo "FAIL: Ubuntu's archive already has $pkg $cand, not older than ours ($NEW_V): retire this recipe"; fail=1
+  fi
+done
+apt_retry install -y -qq --no-install-recommends /out/*.deb >/dev/null
 for deb in /out/*.deb; do
   pkg="$(dpkg-deb -f "$deb" Package)"
   v="$(dpkg-query -W -f='${Version}' "$pkg")"
-  [[ "$v" == "$NEW_V" ]] || { echo "FAIL: $pkg installed as $v"; fail=1; }
+  ok=ok
+  [[ "$v" == "$NEW_V" ]] || { echo "FAIL: $pkg installed as $v, expected $NEW_V"; fail=1; ok=FAILED; }
   while read -r f; do
     [[ "$f" == *.so* && -f "$f" && ! -L "$f" ]] || continue
-    if ldd "$f" 2>&1 | grep -q 'not found'; then echo "FAIL: unresolved libs in $f"; fail=1; fi
+    if ldd "$f" 2>&1 | grep -q 'not found'; then echo "FAIL: unresolved libs in $f"; fail=1; ok=FAILED; fi
   done < <(dpkg -L "$pkg")
-  echo "[smoke] $pkg $v ok"
+  echo "[smoke] $pkg $v $ok"
 done
 dpkg --compare-versions "$NEW_V" gt "$ARCHIVE_V" || { echo "FAIL: version order"; fail=1; }
 if [[ $fail -eq 0 ]]; then gate smoke pass "installs over Ubuntu's, versions right, every .so resolves"; else gate smoke fail "see the log"; fi

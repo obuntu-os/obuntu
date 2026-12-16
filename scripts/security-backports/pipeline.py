@@ -39,7 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 RECIPES = os.path.join(HERE, "recipes")
 POLICY = os.path.join(HERE, "policy.json")
 REQUIRED_GATES = ("patches", "build", "tests", "closure", "abi", "smoke")
-DEFAULT_POLICY = {"enabled": True, "auto_approve_routes": [], "auto_retire": True, "max_new_per_run": 3,
+DEFAULT_POLICY = {"enabled": True, "blocked": {}, "auto_approve_routes": [], "auto_retire": True, "max_new_per_run": 3,
                   "require_gates": list(REQUIRED_GATES)}
 ALLOWED_PR_FILES = (re.compile(r"^scripts/security-backports/recipes/[a-z0-9][a-z0-9+.\-]*\.json$"),
                     re.compile(r"^overlay/etc/apt/preferences\.d/60-obuntu-security-backports$"))
@@ -99,7 +99,10 @@ def plan(status, recipes, open_branches=(), policy=None, stuck=()):
         if not c.get("covered_by_backport"):
             pending.setdefault(c["source"], []).append(c)
     work = []
+    blocked = policy.get("blocked", {})
     for source in sorted(pending):
+        if source in blocked:
+            continue                                      # the owner decided (policy.json "blocked"): not built again until removed
         notices = pending[source]
         top = max(esm_n(c["pro_fixed_version"]) for c in notices)
         r = recipes.get(source)

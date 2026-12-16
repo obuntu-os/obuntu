@@ -72,6 +72,15 @@ Notifications are pull requests and issues only. Nothing is sent anywhere else.
   else in the suite); versions stay below any later Ubuntu build; CI builds in a throwaway
   container; the suite is signed with the Obuntu archive key.
 
+## Known blocked packages (accepted risk)
+
+A package named in `policy.json` under `blocked` is not built again until the entry is removed.
+
+* **Tesseract** (14 scan findings): the fix exists in Debian's 5.5.4 and the build and its tests pass,
+  but `libtesseract.so.5` exports 22 symbols fewer than Ubuntu's 5.5.0 build whose classes the
+  installed `libtesseract-dev` headers name (for example `BlamerBundle`, `ColPartition`). The ABI gate
+  refuses that. Owner decision 2026-12-16: accepted risk until Ubuntu ships its own fix.
+
 ## How to turn things off
 
 | to stop | do |
