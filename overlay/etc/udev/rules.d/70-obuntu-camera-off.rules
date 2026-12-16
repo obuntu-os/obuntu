@@ -1,0 +1,9 @@
+# Obuntu camera privacy: "keep the camera off after a restart" (obuntu-privacy camera off --keep).
+# Does nothing unless /etc/obuntu/camera-off exists. Works on any computer, no firmware switch needed:
+#  - USB webcams: the video interface is de-authorised as soon as it appears (the kernel never
+#    binds a driver to it; the rest of the device, e.g. a webcam microphone, keeps working);
+#  - any other camera (built-in MIPI/IPU cameras, capture cards): its device files are locked so
+#    no app can open them.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="0e", TEST=="/etc/obuntu/camera-off", ATTR{authorized}="0"
+SUBSYSTEM=="video4linux", TEST=="/etc/obuntu/camera-off", MODE="0000", GROUP="root", TAG-="uaccess"
+SUBSYSTEM=="media", TEST=="/etc/obuntu/camera-off", MODE="0000", GROUP="root", TAG-="uaccess"
