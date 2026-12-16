@@ -1336,6 +1336,13 @@
       "area": "AI",
       "status": "not-available",
       "reason": "Not built yet."
+    },
+    {
+      "id": "agent-layer",
+      "name": "Agent layer (optional, off by default)",
+      "description": "obuntu-agent-layer on starts obuntu-agentd, a live desktop model that stitches Hyprland events and AT-SPI accessibility events into global coordinates, so Pilot and other agents read the screen from a cache, act on widgets directly and wait for events instead of polling; it also turns on GTK, Qt and Chromium accessibility. Off puts everything back.",
+      "area": "AI",
+      "status": "experimental"
     }
   ]
 }

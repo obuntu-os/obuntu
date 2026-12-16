@@ -1,0 +1,7 @@
+# Obuntu agent layer, OPTIONAL. Installed only by `sudo obuntu-agent-layer uinput on`
+# (to /etc/udev/rules.d/); this copy under /usr/share does nothing by itself.
+# Adds read/write on /dev/uinput for the obuntu-agent group with an ACL. The node keeps its
+# existing owner, group and mode: it is never made world-writable, and nobody is added to the group.
+# Obuntu's own actuator does not use uinput (Wayland virtual pointer/keyboard first); this is a
+# last-resort fallback for tools that only speak uinput.
+KERNEL=="uinput", SUBSYSTEM=="misc", RUN+="/usr/bin/setfacl -m g:obuntu-agent:rw /dev/uinput"
