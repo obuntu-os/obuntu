@@ -62,7 +62,15 @@ Scope {
 
     Timer { id: shut; interval: 400; property var screen: null }
 
-    onActiveChanged: if (d.active && d.exclusive) FocusGuard.popupOpened(d)
+    // FocusGuard.openPopups: a new app window opening while any popup is up takes the focus
+    property bool counted: false
+    function recount() {
+        if (d.active === d.counted) return;
+        d.counted = d.active;
+        FocusGuard.openPopups = Math.max(0, FocusGuard.openPopups + (d.active ? 1 : -1));
+    }
+    Component.onDestruction: { d.active = false; d.recount(); }
+    onActiveChanged: { d.recount(); if (d.active && d.exclusive) FocusGuard.popupOpened(d); }
     Connections {
         target: FocusGuard
         function onPopupOpened(who) { if (who !== d && d.active && d.exclusive && who.exclusive) d.dismiss("other"); }

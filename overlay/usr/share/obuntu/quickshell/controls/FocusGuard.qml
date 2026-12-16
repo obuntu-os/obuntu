@@ -12,8 +12,11 @@ import QtQuick
 //                and menus close, forms and HUDs step aside and let go of the
 //                keyboard, and the prompt is given the focus. Nothing the shell draws
 //                may sit above it or hold the keyboard while it is open.
-//   focusEpoch   bumps when another app window becomes active or the workspace
-//                changes: open popups close ("focus moved somewhere else").
+//   focusEpoch   bumps when another app window becomes active, a new app window
+//                opens while a popup is up, or the workspace changes: open popups
+//                close ("focus moved somewhere else"). A new window is then given
+//                the keyboard (a popup holding it would otherwise leave the new
+//                window unfocused, so typing went nowhere).
 //   modalOpen    a shell form (FormOverlay) is asking something; drop-down panels
 //                stop holding the keyboard so the form can have it.
 //
@@ -30,6 +33,7 @@ Singleton {
     property int modalCount: 0
     readonly property bool modalOpen: g.modalCount > 0
     property string lastActive: ""                  // address of the active app window
+    property int openPopups: 0                      // PopupDismiss instances now active
     signal authPrompt(string address, string cls)
     // A PopupDismiss became active: the others close (one panel at a time)
     signal popupOpened(var who)
@@ -51,7 +55,11 @@ Singleton {
     function classify(name, data) {
         if (name === "openwindow") {
             const p = String(data).split(",");
-            return g.isAuthClass(p[2]) ? { kind: "auth-open", address: "0x" + p[0].replace(/^0x/, ""), cls: p[2] } : { kind: "none" };
+            const address = "0x" + p[0].replace(/^0x/, "");
+            if (g.isAuthClass(p[2])) return { kind: "auth-open", address: address, cls: p[2] };
+            // The shell's own windows (org.quickshell) are not "another app"
+            if (/quickshell/i.test(p[2] || "")) return { kind: "none" };
+            return { kind: "app-open", address: address, workspace: p[1] || "" };
         }
         if (name === "closewindow") return { kind: "close", address: "0x" + String(data).replace(/^0x/, "") };
         if (name === "activewindowv2") return { kind: "active", address: data ? "0x" + String(data).replace(/^0x/, "") : "" };
@@ -78,6 +86,16 @@ Singleton {
                 g.lastActive = ev.address;
                 if (!first) g.focusEpoch++;
             }
+        } else if (ev.kind === "app-open") {
+            if (g.openPopups > 0) {
+                g.focusEpoch++;
+                const ws = Hyprland.focusedWorkspace;
+                // only on the visible workspace: never pull the user to another one
+                if (!ws || String(ws.name) === ev.workspace || String(ws.id) === ev.workspace) {
+                    newFocus.address = ev.address;
+                    newFocus.restart();
+                }
+            }
         } else if (ev.kind === "workspace") {
             g.focusEpoch++;
         }
@@ -90,6 +108,12 @@ Singleton {
 
     // Once the panels have let go, hand the keyboard to the prompt explicitly: an
     // exclusive layer that just closed would otherwise leave focus wherever it was.
+    Timer {
+        id: newFocus
+        interval: 150
+        property string address: ""
+        onTriggered: if (!g.authOpen) Hyprland.dispatch("focuswindow address:" + address)
+    }
     Timer {
         id: authFocus
         interval: 120

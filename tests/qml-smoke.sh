@@ -124,6 +124,12 @@ if [[ -z "${custom_steps:-}" ]]; then
   ipc harness event activewindowv2 "c0ffee" >/dev/null; sleep 0.2
   ipc harness event activewindowv2 "beef01" >/dev/null; sleep 0.5
   expect "focus moving to another app closes the panel" no_vis "obuntu-panel"
+  ipc panel open audio >/dev/null; sleep 0.4
+  ipc harness event openwindow "d00d,1,com.mitchellh.ghostty,Terminal" >/dev/null; sleep 0.5
+  expect "a new app window opening closes the panel (it gets the keyboard)" no_vis "obuntu-panel"
+  ipc panel open audio >/dev/null; sleep 0.4
+  ipc harness event openwindow "d00e,1,org.quickshell,Obuntu" >/dev/null; sleep 0.4
+  expect "the shell's own windows do not close it" [ "$(vis | grep -o 'obuntu-panel ' | wc -l)" = "1" ]
   ipc panel open network >/dev/null; sleep 0.4
   ipc harness event workspacev2 "2,2" >/dev/null; sleep 0.5
   expect "workspace change closes the panel" no_vis "obuntu-panel"
