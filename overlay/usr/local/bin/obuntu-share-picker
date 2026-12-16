@@ -43,8 +43,28 @@ def save(d: dict):
 
 
 def requesting_app() -> str:
-    """Who is asking: the app id the portal logs, else the program behind the request's
-    D-Bus connection (some requests arrive with a blank app id)."""
+    """Who is asking. The portal logs it just before starting the picker, but the journal can
+    lag by a moment, so look a few times (up to ~1.5 s) before giving up."""
+    for _ in range(8):
+        app = _requesting_app_once()
+        if app:
+            return app
+        time.sleep(0.2)
+    return ""
+
+
+def _log(msg: str) -> None:
+    """One line per decision (app id and outcome only) for troubleshooting."""
+    try:
+        d = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "obuntu"
+        d.mkdir(parents=True, exist_ok=True)
+        with open(d / "share-picker.log", "a") as f:
+            f.write(time.strftime("%H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
+
+
+def _requesting_app_once() -> str:
     try:
         out = subprocess.run(["journalctl", "--user", "-u", "xdg-desktop-portal-hyprland.service",
                               "--since", "-10s", "-o", "cat", "--no-pager"],
@@ -89,6 +109,7 @@ def remembered(app: str) -> str:
 def pick() -> int:
     app = requesting_app()
     sel = remembered(app)
+    _log(f"app={app or '?'} remembered={'yes' if sel else 'no'}")
     if sel:
         print("[SELECTION]" + sel, flush=True)
         return 0
