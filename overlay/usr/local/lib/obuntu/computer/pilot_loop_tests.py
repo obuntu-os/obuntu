@@ -814,6 +814,7 @@ class TokenSavingTests(unittest.TestCase):
         replies = iter(['{"action":"done","text":"ok","say":"Done"}'])
         be = P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3"))
         be._injected = False          # as in real use: chat_complete has logged the call already
+        be._ready = lambda: (True, "ready")   # don't depend on a real local model being installed (CI has none)
         from ai import usage as au
         before = len(au.read_log())
         res, _h, _a = run(be)
