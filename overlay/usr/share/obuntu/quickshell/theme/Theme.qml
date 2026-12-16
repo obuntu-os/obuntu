@@ -28,23 +28,64 @@ Singleton {
     // Your picks from Appearance > Fonts (obuntu-font) override them.
     property string font: "Inter"
     property string mono: "JetBrains Mono"
-    readonly property int textXs: 10
-    readonly property int textSm: 11
-    readonly property int text: 13
-    readonly property int textLg: 15
-    readonly property int textXl: 20
+    readonly property int textXs: 10       // captions, key hints
+    readonly property int textSm: 11       // secondary lines, chips, section labels
+    readonly property int textMd: 12       // compact body (dense lists, tables)
+    readonly property int text: 13         // body
+    readonly property int textLg: 15       // panel titles
+    readonly property int textXl: 20       // big numbers
+    readonly property int textDisplay: 26  // hero numbers (battery, score)
+    // Glyph (icon font) sizes
+    readonly property int iconSm: 13
+    readonly property int icon: 16
+    readonly property int iconLg: 20
+
+    // Spacing scale (4 px grid). `gap` / `pad` below are the common picks.
+    readonly property int space1: 4
+    readonly property int space2: 8
+    readonly property int space3: 12
+    readonly property int space4: 16
+    readonly property int space5: 24
 
     // Shape & spacing
-    readonly property int radiusSm: 6
-    readonly property int radius: 10
-    readonly property int radiusLg: 14
+    readonly property int radiusXs: 4      // chips, tags, small bars
+    readonly property int radiusSm: 6      // buttons' inner pieces, inputs, rows
+    readonly property int radiusMd: 8      // rows, buttons, inputs
+    readonly property int radius: 10       // cards
+    readonly property int radiusLg: 14     // panels, windows
     readonly property int gap: 8
     readonly property int pad: 14
     readonly property int rowH: 36
+    readonly property int controlH: 32     // buttons, inputs
+    readonly property int chipH: 24        // pills and tags
 
-    // Motion
-    readonly property int fast: 110
-    readonly property int normal: 180
+    // Motion. Reduced motion (appearance.json "reduce_motion": true, set by
+    // `obuntu-toggle animations` or OBUNTU_REDUCE_MOTION=1) makes every duration 0,
+    // so anything bound to these snaps instead of animating. Loading spinners and
+    // the listening indicator use `slow` / `pulse` and stop when it is on.
+    property bool reduceMotion: false
+    readonly property int fast: reduceMotion ? 0 : 110      // hover, press, colour changes
+    readonly property int normal: reduceMotion ? 0 : 180    // toggles, open/close fades
+    readonly property int slow: reduceMotion ? 0 : 280      // panel slide, larger moves
+    readonly property int pulse: reduceMotion ? 0 : 1400    // one breathing cycle (live indicators)
+    readonly property int easing: Easing.OutCubic           // the one curve for everything
+
+    // Interactive states, one vocabulary for every control: hover and the keyboard
+    // cursor share a fill, selected is the accent tint, pressed is a step deeper.
+    readonly property real hoverAlpha: 0.08
+    readonly property real selectedAlpha: 0.13
+    readonly property real activeAlpha: 0.18
+    readonly property real pressAlpha: 0.22
+    readonly property real disabledOpacity: 0.45
+
+    // Text colour for a filled colour (accent button, danger button, chip): white or
+    // near-black, whichever reads better. Bright accents (acid green) get dark text.
+    function onColor(fill) {
+        const w = "#ffffff", k = "#0b0e14";
+        return contrast(w, fill) >= contrast(k, fill) ? w : k;
+    }
+    readonly property color onAccent: onColor(c.accent)
+    readonly property color onRed: onColor(c.red)
 
     // Overlay backdrop dim
     readonly property color scrim: Qt.rgba(0, 0, 0, t.dark ? 0.45 : 0.25)
@@ -66,22 +107,44 @@ Singleton {
         return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
     }
     // Some themes ship a muted grey under 4.5:1 on their background, which is
-    // hard to read at the bar's 10-11px. Nudge it toward fg just far enough;
-    // themes that already pass keep their exact colour.
+    // hard to read at the bar's 10-11px. Panels and cards sit on `surface`, so the
+    // check is against the lower of bg and surface. Nudge muted toward fg just far
+    // enough; themes that already pass keep their exact colour.
     function readable(colors) {
         if (!colors || !colors.muted || !colors.bg || !colors.fg) return colors;
-        if (contrast(colors.muted, colors.bg) >= 4.5) return colors;
+        const worst = m => Math.min(contrast(m, colors.bg), colors.surface ? contrast(m, colors.surface) : 99);
+        if (worst(colors.muted) >= 4.5) return colors;
         const m = Qt.color(String(colors.muted)), f = Qt.color(String(colors.fg));
         let out = colors.muted;
         for (let k = 0.05; k <= 1.0001; k += 0.05) {
             const c = Qt.rgba(m.r + (f.r - m.r) * k, m.g + (f.g - m.g) * k, m.b + (f.b - m.b) * k, 1);
             out = c.toString();
-            if (contrast(c, colors.bg) >= 4.5) break;
+            if (worst(c) >= 4.5) break;
         }
         const copy = Object.assign({}, colors);
         copy.muted = out;
         return copy;
     }
+    // A status colour (red / yellow / green) as TEXT: bright yellow or green that works on a
+    // dark card is unreadable on a light one. Moves the colour toward the text colour until
+    // it reaches 4.5:1 on both bg and surface; colours that already pass stay exactly as themed.
+    // Use these for words and glyphs; keep Theme.c.* for dots, bars and fills.
+    function textTone(col) {
+        const bg = c.bg, sf = c.surface || c.bg;
+        const worst = x => Math.min(contrast(x, bg), contrast(x, sf));
+        const m = Qt.color(String(col)), f = Qt.color(String(c.fg));
+        if (worst(m) >= 4.5) return m;
+        let out = m;
+        for (let k = 0.05; k <= 1.0001; k += 0.05) {
+            out = Qt.rgba(m.r + (f.r - m.r) * k, m.g + (f.g - m.g) * k, m.b + (f.b - m.b) * k, 1);
+            if (worst(out) >= 4.5) break;
+        }
+        return out;
+    }
+    readonly property color redText: textTone(c.red)
+    readonly property color yellowText: textTone(c.yellow)
+    readonly property color greenText: textTone(c.green)
+
     // Keyboard focus ring: the accent, unless it is too faint on this theme's
     // background (needs 3:1 for a non-text indicator), then the text colour.
     // Panels opened with the mouse focus their first control but keep the ring hidden
@@ -148,9 +211,10 @@ Singleton {
                 const p = JSON.parse(text());
                 t.font = (p && p.ui_font) || "Inter";
                 t.mono = (p && p.mono_font) || "JetBrains Mono";
+                t.reduceMotion = !!(p && p.reduce_motion) || Quickshell.env("OBUNTU_REDUCE_MOTION") === "1";
             } catch (e) {}
         }
-        onLoadFailed: { t.font = "Inter"; t.mono = "JetBrains Mono"; }
+        onLoadFailed: { t.font = "Inter"; t.mono = "JetBrains Mono"; t.reduceMotion = Quickshell.env("OBUNTU_REDUCE_MOTION") === "1"; }
     }
 
     FileView {

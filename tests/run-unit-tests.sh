@@ -53,6 +53,9 @@ done < <(find "$ROOT/tools" -path '*/tests/test_*.py' | sort)
 # MCP server self-test (no AI calls)
 run "obuntu-mcp self-test" bash -c "cd '$LIB' && python3 ../../bin/obuntu-mcp --self-test"
 
+# Design-token lint for the shell QML (hard-coded colours/sizes where a token exists; theme contrast)
+run "test-qml-design-tokens.py" python3 "$ROOT/tests/test-qml-design-tokens.py"
+
 # Shell tests that use stand-in programs only
 for t in test-launch-terminal.sh test-connect-remote.sh test-scaffold.sh test-shell-cli.sh test-greeter-directory-user.sh; do
   [[ -f "$ROOT/tests/$t" ]] && run "$t" bash "$ROOT/tests/$t"
