@@ -47,6 +47,7 @@ from voice import engine as ve  # noqa: E402  (Obuntu Voice: models, cleanup, ac
 from voice import router as vr  # noqa: E402
 from voice import store as vs  # noqa: E402
 from voice import profiles as vp  # noqa: E402  (who is speaking; per-person replies and permissions)
+from voice import turn as vt  # noqa: E402  (end-of-turn detection: optional)
 from computer import amend as am  # noqa: E402  (change of plan while Pilot works)
 
 try:  # fast on-device command model (Experimental; off unless obuntu-s1 + its model are installed)
@@ -661,6 +662,8 @@ class Session:
         voice = self.mode == "voice"
         pause_commit = float(ve.setting("voice_pause") or PAUSE_COMMIT) if voice else PAUSE_COMMIT
         followup = float(ve.setting("followup_seconds") or 0) if voice else 0.0
+        # Silero VAD + Smart Turn when installed (voice sessions only): waits through a pause mid-sentence, answers fast at a real end.
+        eot = vt.EndOfTurn.load() if voice and ve.setting("turn_detection") != "off" else None
         assert self.proc and self.proc.stdout
         try:
             while not self.stop_ev.is_set() and time.monotonic() - t0 < MAX_SEC:
@@ -677,6 +680,11 @@ class Session:
                 self.levels = (self.levels + [round(level, 3)])[-28:]
                 now = time.monotonic()
                 speaking = rms >= floor
+                if eot is not None:
+                    try:
+                        speaking = eot.feed(buf) or (speaking and not eot.heard)    # the VAD decides once it has heard speech
+                    except Exception:  # noqa: BLE001
+                        eot = None                                                 # a broken model never stops listening
                 if speaking:
                     last_voice, heard = now, True
                     if voice and now - self.last_speak_note > 0.5:
@@ -692,7 +700,8 @@ class Session:
                                  seconds=int(now - t0), device=self.d.device,
                                  message=("" if ready else "Loading voice model… keep talking")
                                  or ("Listening for the next thing…" if self.acted else ""))
-                if voice and self.pending and not self.phrase and now - last_voice >= 1.2:
+                if voice and self.pending and not self.phrase and (
+                        eot.done(legacy_pause=1.2) if eot is not None and not speaking else now - last_voice >= 1.2):
                     self._flush_pending()           # a longer request is finished: run it, keep listening
                 if self.autostop and not self.stop_ev.is_set():
                     if followup > 0 and self.acted:
@@ -706,7 +715,7 @@ class Session:
                         self.stop_ev.set()
                 if not ready or not self.phrase:
                     continue
-                if now - last_voice >= pause_commit and not speaking:
+                if not speaking and (eot.done(legacy_pause=pause_commit) if eot is not None else now - last_voice >= pause_commit):
                     said = self._commit_phrase()
                     heard = False
                     if voice:
