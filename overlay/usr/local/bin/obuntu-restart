@@ -19,6 +19,17 @@ fail() { obuntu_notify "$1" "${2:-}" critical; echo "$1${2:+: $2}" >&2; exit 1; 
 # Root steps: pkexec gives a graphical password prompt; sudo when typed in a terminal.
 as_root() { if [[ -t 0 ]]; then sudo "$@"; else pkexec "$@"; fi; }
 
+# Start a long-lived desktop process outside this command's systemd scope.
+detach() {
+  if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 2>&1; then
+    hyprctl dispatch exec "$(printf '%q ' "$@")" >/dev/null 2>&1 && return 0
+  fi
+  if command -v systemd-run >/dev/null 2>&1; then
+    systemd-run --user --quiet --collect --scope -- setsid -f "$@" >/dev/null 2>&1 </dev/null && return 0
+  fi
+  setsid -f "$@" >/dev/null 2>&1 </dev/null
+}
+
 case "${1:-}" in
   audio|sound)
     units=()
@@ -53,16 +64,17 @@ case "${1:-}" in
     ;;
   bar|shell|quickshell)
     command -v obuntu-shell-launcher >/dev/null 2>&1 || fail "Top bar not restarted" "obuntu-shell-launcher is missing."
-    # The launcher replaces this display's shell and supervisor; detach it so it
-    # outlives this command (and a menu that started it).
-    setsid -f obuntu-shell-launcher >/dev/null 2>&1 </dev/null
+    # The launcher replaces this display's shell and supervisor. Hyprland starts it, so
+    # it lives in the desktop session: started from a terminal, an agent or a menu,
+    # setsid alone keeps it in that caller's systemd scope and it dies with that scope.
+    detach obuntu-shell-launcher
     ok "Top bar restarted"
     ;;
   input)
     [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] || fail "Input not reloaded" "Hyprland isn't running in this session."
     hyprctl reload >/dev/null 2>&1 || fail "Input not reloaded" "hyprctl reload failed."
     if pgrep -u "$(id -u)" -x fcitx5 >/dev/null 2>&1; then
-      setsid -f fcitx5 -d --replace >/dev/null 2>&1 </dev/null
+      detach fcitx5 -d --replace
     fi
     ok "Input reloaded" "Keyboard, mouse and touchpad settings re-applied."
     ;;
@@ -73,7 +85,7 @@ case "${1:-}" in
       mapfile -d '' -t argv < "/proc/${pid}/cmdline"
       kill "$pid" 2>/dev/null
       for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
-      setsid -f "${argv[@]}" >/dev/null 2>&1 </dev/null
+      detach "${argv[@]}"
       ok "Night light restarted"
       exit 0
     done
