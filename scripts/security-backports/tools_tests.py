@@ -176,6 +176,10 @@ class PointRelease(unittest.TestCase):
         self.assertEqual(pr.tests_evidence("# PASS:  4\n# FAIL:  1\n")[0], "failed")
         self.assertEqual(pr.tests_evidence("Ran 12 tests in 0.5s\n\nOK\n")[0], "passed")
         self.assertEqual(pr.tests_evidence("dh_auto_build\n")[0], "none")
+        log = "   dh_auto_test\n   debian/rules override_dh_auto_test\nmake[1]: Entering directory '/build/x'\n./tesseract -v\n"
+        self.assertEqual(pr.tests_evidence(log)[0], "passed")                    # the packaging's own test step ran
+        self.assertEqual(pr.tests_evidence(log + "5 failed\n")[0], "failed")      # but a failure marker still wins
+        self.assertEqual(pr.tests_evidence("   dh_auto_test\n")[0], "none")        # dh_auto_test alone proves nothing (nocheck prints it too)
 
     def test_evidence_helpers(self):
         notes = {"v2": "fixes CVE-2026-1 and CVE-2026-9", "v1": "fixes CVE-2026-2"}
