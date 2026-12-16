@@ -249,6 +249,12 @@ def x_message_vague(c: Ctx) -> tuple[str, list[dict], str]:
                          "reply to", "write to"])
     out = c.name("message")
     q = f"What would you like me to say to {who}" + ("" if named else ", and on which app") + "?"
+    # its twin (r5): the same request with the message (and an app) given -> no ask, just send it
+    m = c.rng.choice(SHORT_MSGS)
+    twhere = where or c.rng.choice([f" on {key}", f" in {key}", f" over {CHAT_APPS[key]}"])
+    c.twin = (f"{verb} {who}{twhere}{c.rng.choice([' saying ', ' that ', ': '])}{m}",
+              [step("gui", f"Open the chat with {who} and send \"{m}\"", app=CHAT_APPS[key], sensitive=True)],
+              "x-message-given")
     return (f"{verb} {who}{where}",
             [step("ask", q, output=out),
              step("gui", f"Open the chat with {who} and send {{{{{out}}}}}", app=CHAT_APPS[key] if named else "",
@@ -311,13 +317,26 @@ def x_remind(c: Ctx) -> tuple[str, list[dict], str]:
 
 EXTRA: list[Callable[[Ctx], tuple[str, list[dict], str]]] = [x_message_vague, x_post_vague, x_shop_vague, x_food,
                                                               x_settings, x_remind]
-EXTRA_WEIGHTS = [2, 2, 3, 2, 4, 1]
+EXTRA_WEIGHTS = [1, 2, 3, 2, 4, 1]
 
 
-def make_extra_goal(rng: random.Random) -> tuple[str, list[dict], str]:
-    """One round-3 request, alone (60%) or joined with gen sub-requests from train-split families only."""
+def make_extra_goal(rng: random.Random) -> list[tuple[str, list[dict], str]]:
+    """One round-3 request, alone (60%) or joined with gen sub-requests from train-split families only.
+
+    A vague message ("message Sam") always comes with its twin: the same goal with the message given and
+    no ask step, so the model learns to ask only when the content is really missing."""
     c = Ctx(rng)
+    c.twin = None
     t, s, f = rng.choices(EXTRA, weights=EXTRA_WEIGHTS)[0](c)
+    out = [_extra_join(rng, c, t, s, f)]
+    if c.twin:
+        seed, cseed = rng.random(), rng.random()     # same joiners and companion request for both twins
+        out = [_extra_join(random.Random(seed), Ctx(random.Random(cseed)), t, s, f),
+               _extra_join(random.Random(seed), Ctx(random.Random(cseed)), *c.twin)]
+    return out
+
+
+def _extra_join(rng: random.Random, c: Ctx, t: str, s: list[dict], f: str) -> tuple[str, list[dict], str]:
     parts, steps, fams = [t], list(s), [f]
     if rng.random() < 0.4:
         for _ in range(20):
@@ -349,14 +368,15 @@ def generate_extra(n: int, seed: int = 31) -> list[dict[str, Any]]:
     for _ in range(n * 20):
         if len(rows) >= n:
             break
-        goal, steps, fam = make_extra_goal(rng)
-        if goal.lower() in seen or len(steps) > PL.MAX_STEPS:
+        group = make_extra_goal(rng)
+        if any(g.lower() in seen or len(st) > PL.MAX_STEPS for g, st, _ in group):
             continue
-        seen.add(goal.lower())
-        assert PL._clean_steps({"steps": steps}) == steps, steps
-        row = to_row(goal, steps)
-        row["family"] = fam
-        rows.append(row)
+        for goal, steps, fam in group:          # twins are kept together
+            seen.add(goal.lower())
+            assert PL._clean_steps({"steps": steps}) == steps, steps
+            row = to_row(goal, steps)
+            row["family"] = fam
+            rows.append(row)
     return rows
 
 
