@@ -6,6 +6,7 @@ and fail-closed confirmation gates (never defaults Enter to Approve!).
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import pathlib
@@ -41,6 +42,58 @@ def _atomic_write(path: pathlib.Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+CONFIRM_STALE_S = 300.0
+
+
+def _pending_confirm() -> dict[str, Any] | None:
+    """The approval card that is up right now (any session's), so a hud.json write from another
+    Pilot/MCP session never hides it."""
+    try:
+        if CONFIRM_REQ_PATH.is_symlink() or not CONFIRM_REQ_PATH.is_file():
+            return None
+        if time.time() - CONFIRM_REQ_PATH.stat().st_mtime > CONFIRM_STALE_S:
+            return None
+        d = json.loads(CONFIRM_REQ_PATH.read_text())
+        return d if isinstance(d, dict) and d.get("nonce") else None
+    except (OSError, ValueError):
+        return None
+
+
+class _ConfirmTurn:
+    """One approval card on screen at a time across every Pilot/MCP process: an exclusive flock on
+    confirm.lock. The next request waits its turn (Stop still aborts) instead of overwriting the
+    card, so each waiter only ever sees the answer to its own nonce."""
+
+    def __init__(self, wait_s: float) -> None:
+        self.wait_s = wait_s
+        self.fd: int | None = None
+
+    def acquire(self) -> str:
+        get_runtime_dir()
+        path = CONFIRM_REQ_PATH.with_name("confirm.lock")
+        self.fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        deadline = time.monotonic() + self.wait_s
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return "ok"
+            except BlockingIOError:
+                pass
+            if ABORT_FLAG_PATH.exists():
+                return "abort"
+            if time.monotonic() >= deadline:
+                return "timeout"
+            time.sleep(0.05)
+
+    def release(self) -> None:
+        if self.fd is not None:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self.fd)
+                self.fd = None
+
+
 def _quickshell_running() -> bool:
     if not os.environ.get("WAYLAND_DISPLAY"):
         return False
@@ -68,6 +121,7 @@ class HudController:
         # Pilot panel extras merged into every hud.json write: task_id, backend{id,label,privacy},
         # paused_reason, thumb, mode. Set by the Pilot loops; harmless for older readers.
         self.extra: dict[str, Any] = {}
+        self._my_nonce = ""
 
     def update(
         self,
@@ -95,6 +149,10 @@ class HudController:
         else:
             ACTIVE_FLAG_PATH.unlink(missing_ok=True)
 
+        if confirm is None:
+            pend = _pending_confirm()
+            if pend is not None:          # another session's card is up: keep showing it
+                confirm, status = pend, "confirm"
         rect_dict = None
         if isinstance(target_rect, Rect):
             rect_dict = target_rect.to_dict()
@@ -161,12 +219,14 @@ class HudController:
                     "target": None,
                     "target_label": "",
                     "ripple": None,
-                    "confirm": None,
+                    "confirm": _pending_confirm(),
                 })
             except Exception:
                 pass
-        CONFIRM_REQ_PATH.unlink(missing_ok=True)
-        CONFIRM_RESP_PATH.unlink(missing_ok=True)
+        pend = _pending_confirm()
+        if pend is None or pend.get("nonce") == self._my_nonce:   # never another session's card
+            CONFIRM_REQ_PATH.unlink(missing_ok=True)
+            CONFIRM_RESP_PATH.unlink(missing_ok=True)
 
     def request_confirmation(self, summary: str, reason: str, target_rect: Rect | None = None, timeout_s: float = 40.0) -> str:
         """
@@ -178,9 +238,15 @@ class HudController:
         Returns: 'approve' | 'deny' | 'abort'
         """
         nonce = secrets.token_hex(16)
-        CONFIRM_RESP_PATH.unlink(missing_ok=True)
 
         if _quickshell_running():
+            turn = _ConfirmTurn(wait_s=max(timeout_s * 3, 60.0))
+            got = turn.acquire()
+            if got != "ok":
+                turn.release()
+                return "abort" if got == "abort" else "deny"
+            self._my_nonce = nonce
+            CONFIRM_RESP_PATH.unlink(missing_ok=True)
             confirm_obj = {
                 "nonce": nonce,
                 "summary": summary[:160],
@@ -215,6 +281,8 @@ class HudController:
             finally:
                 CONFIRM_RESP_PATH.unlink(missing_ok=True)
                 CONFIRM_REQ_PATH.unlink(missing_ok=True)
+                self._my_nonce = ""
+                turn.release()
 
         if os.environ.get("WAYLAND_DISPLAY") and shutil.which("fuzzel"):
             # Fail-closed: Deny is FIRST so a stray/injected Return never approves!

@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Approval card queue (computer/hud.py): two Pilot/MCP sessions asking at the same time.
+
+No display, no Quickshell: files in a temp runtime dir; _quickshell_running is faked and a
+thread plays the person answering the card that is on screen.
+
+    cd overlay/usr/local/lib/obuntu && python3 -m unittest -q computer.hud_tests
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+_TMP = tempfile.mkdtemp(prefix="obuntu-hud-tests-")
+os.environ["XDG_RUNTIME_DIR"] = _TMP
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))  # .../lib/obuntu
+
+from computer import ABORT_FLAG_PATH, CONFIRM_REQ_PATH, CONFIRM_RESP_PATH, HUD_STATE_PATH, hud  # noqa: E402
+
+
+class Person(threading.Thread):
+    """Answers each card it sees on screen (hud.json 'confirm'), in order, with the next decision."""
+
+    def __init__(self, decisions: list[str], hold_s: float = 0.25) -> None:
+        super().__init__(daemon=True)
+        self.decisions, self.hold_s = list(decisions), hold_s
+        self.seen: list[dict] = []
+        self.overlap = False
+        self.stop = threading.Event()
+
+    def run(self) -> None:
+        while not self.stop.is_set() and self.decisions:
+            try:
+                card = json.loads(HUD_STATE_PATH.read_text()).get("confirm")
+                req = json.loads(CONFIRM_REQ_PATH.read_text())
+            except (OSError, ValueError):
+                card = req = None
+            if card and req and card.get("nonce") == req.get("nonce") \
+                    and not any(c["nonce"] == card["nonce"] for c in self.seen):
+                self.seen.append(card)
+                time.sleep(self.hold_s)                 # reading the card...
+                try:   # nobody may replace the card while it is up
+                    self.overlap |= json.loads(CONFIRM_REQ_PATH.read_text()).get("nonce") != card["nonce"]
+                except (OSError, ValueError):
+                    self.overlap = True
+                CONFIRM_RESP_PATH.write_text(json.dumps({"nonce": card["nonce"], "decision": self.decisions.pop(0)}))
+            time.sleep(0.02)
+
+
+class ConfirmQueueTests(unittest.TestCase):
+    def setUp(self):
+        for p in (ABORT_FLAG_PATH, CONFIRM_REQ_PATH, CONFIRM_RESP_PATH, HUD_STATE_PATH):
+            p.unlink(missing_ok=True)
+        self.qs = mock.patch.object(hud, "_quickshell_running", return_value=True)
+        self.qs.start()
+
+    def tearDown(self):
+        self.qs.stop()
+        ABORT_FLAG_PATH.unlink(missing_ok=True)
+
+    def test_two_sessions_get_one_card_each_with_their_own_answer(self):
+        person = Person(["approve", "deny"])
+        person.start()
+        a, b = hud.HudController("mcp-a"), hud.HudController("mcp-b")
+        out: dict[str, str] = {}
+
+        def ask(name, h, delay):
+            time.sleep(delay)
+            out[name] = h.request_confirmation(f"{name}: send the email", "sends a message", timeout_s=5)
+        ta = threading.Thread(target=ask, args=("a", a, 0.0))
+        tb = threading.Thread(target=ask, args=("b", b, 0.05))     # nearly the same moment
+        ta.start(); tb.start(); ta.join(15); tb.join(15)
+        person.stop.set()
+        self.assertEqual(out, {"a": "approve", "b": "deny"})
+        self.assertEqual([c["summary"][:1] for c in person.seen], ["a", "b"])   # one card at a time, in turn
+        self.assertNotEqual(person.seen[0]["nonce"], person.seen[1]["nonce"])
+        self.assertFalse(person.overlap)
+        self.assertFalse(CONFIRM_REQ_PATH.exists())
+
+    def test_other_session_updates_never_hide_the_card(self):
+        person = Person(["approve"], hold_s=0.6)
+        person.start()
+        a, b = hud.HudController("pilot"), hud.HudController("mcp")
+        res = {}
+        t = threading.Thread(target=lambda: res.setdefault("a", a.request_confirmation("delete file", "deletes", timeout_s=5)))
+        t.start()
+        for _ in range(100):
+            if CONFIRM_REQ_PATH.exists():
+                break
+            time.sleep(0.02)
+        b.update(status="active", caption="Typing")        # the other session keeps working
+        self.assertIsNotNone(json.loads(HUD_STATE_PATH.read_text()).get("confirm"))
+        b.clear()                                            # ...or finishes: still not its card to remove
+        self.assertTrue(CONFIRM_REQ_PATH.exists())
+        t.join(10)
+        person.stop.set()
+        self.assertEqual(res["a"], "approve")
+
+    def test_stop_while_waiting_for_a_turn(self):
+        holder = hud._ConfirmTurn(1.0)
+        self.assertEqual(holder.acquire(), "ok")
+        try:
+            threading.Timer(0.15, lambda: ABORT_FLAG_PATH.write_text("{}")).start()
+            self.assertEqual(hud.HudController().request_confirmation("x", "y", timeout_s=5), "abort")
+        finally:
+            holder.release()
+
+
+if __name__ == "__main__":
+    unittest.main()
