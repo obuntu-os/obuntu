@@ -261,6 +261,12 @@ class Dictation:
             r = vr.route(text, ctx, classify=ve.make_classifier(self.assistant))
         print(f"obuntu-voice: {source}: {r['kind']} ({r['reason']}) {text!r}", file=sys.stderr, flush=True)
         if r["kind"] in ("ignore", "stop"):
+            if r["kind"] == "stop":
+                try:
+                    from voice import speak as vsp
+                    vsp.stop_all()                                   # "stop" also silences a spoken reply
+                except Exception:  # noqa: BLE001
+                    pass
             self.hud.set(force=True, state="done", route="", message="Didn't catch that" if r["kind"] == "ignore" else "Stopped")
             self._idle_later(2.0)
             return r["kind"]
@@ -665,6 +671,12 @@ class Session:
         followup = float(ve.setting("followup_seconds") or 0) if voice else 0.0
         # Silero VAD + Smart Turn when installed (voice sessions only): waits through a pause mid-sentence, answers fast at a real end.
         eot = vt.EndOfTurn.load() if voice and ve.setting("turn_detection") != "off" else None
+        if voice and vs.get("speak_replies"):
+            try:
+                from voice import speak as vsp
+                vsp.warm()                                           # load the voice while you are still talking
+            except Exception:  # noqa: BLE001
+                pass
         ducker = vd.Ducker.from_settings() if voice else None       # setting duck_media (off by default)
         if ducker is not None:
             ducker.duck()

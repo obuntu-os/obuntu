@@ -65,6 +65,7 @@ SCHEMA = {
     "turn_detection": ("enum", "auto", ["auto", "off"], "Know when you have finished speaking (waits through a pause mid-sentence, answers fast at the end); needs the turn models, otherwise a fixed pause"),
     "talk_over": ("bool", False, None, "Talk over the assistant: cancel its own voice from the microphone so you can interrupt it (needs obuntu-voice-duplex on)"),
     "duck_media": ("bool", False, None, "Turn other apps' sound down while the assistant listens or speaks, then put it back exactly"),
+    "corner_effect": ("bool", True, None, "A thin monochrome line in the screen corner while Obuntu listens, thinks or speaks (click-through, hidden on the lock screen)"),
     "speak_replies": ("bool", False, None, "Speak the assistant's replies aloud (local text to speech)"),
     "speak_voice": ("str", "", None, "Voice for spoken replies (empty = the default of the installed speech model)"),
     "speak_speed": ("float", 1.0, None, "Speed of spoken replies (0.7 slow .. 1.4 fast)"),

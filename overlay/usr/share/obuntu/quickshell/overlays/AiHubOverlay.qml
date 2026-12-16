@@ -2140,6 +2140,90 @@ FloatingWindow {
                         }
                     }
 
+                    // --- Talking with it: finishing your sentence, talking over it, media, its own voice (all optional) ---
+                    SectionTitle { Layout.topMargin: 12; title: "Talking with it"; note: "Optional extras for the voice assistant. Everything runs on this computer" }
+                    RowLayout {
+                        visible: voiceView.sOk
+                        Layout.fillWidth: true
+                        spacing: 10
+                        ObToggle {
+                            Accessible.name: "Know when I have finished speaking"
+                            checked: String(hub.vs(["turn_detection"], "auto")) !== "off"
+                            onToggled: hub.vset(["turn_detection"], checked ? "off" : "auto", checked ? "Using a fixed pause…" : "Waiting for the end of your sentence…")
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text { text: "Know when I have finished speaking"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Waits through a pause in the middle of a sentence and answers quickly when you are really done. Needs a small download (11 MB); without it a fixed pause is used."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                        }
+                        ObButton { implicitHeight: 26; kind: "ghost"; text: "Get it"; onClicked: hub.voiceCmd(["obuntu-model-fetch", "turn"], "Downloading the end-of-sentence models…") }
+                    }
+                    RowLayout {
+                        visible: voiceView.sOk
+                        Layout.fillWidth: true
+                        spacing: 10
+                        ObToggle {
+                            Accessible.name: "Talk over the assistant"
+                            checked: !!hub.vs(["talk_over"], false)
+                            onToggled: hub.voiceCmd(["obuntu-voice-duplex", checked ? "off" : "on"], checked ? "Turning talk-over off…" : "Turning talk-over on…")
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text { text: "Talk over the assistant"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Cancels the computer's own sound from the microphone, so you can interrupt a spoken reply. Adds one extra microphone; your own microphone and its level are left alone."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                        }
+                    }
+                    RowLayout {
+                        visible: voiceView.sOk
+                        Layout.fillWidth: true
+                        spacing: 10
+                        ObToggle {
+                            Accessible.name: "Turn other sound down while I talk"
+                            checked: !!hub.vs(["duck_media"], false)
+                            onToggled: hub.vset(["duck_media"], checked ? "off" : "on", checked ? "Leaving other sound alone…" : "Turning other sound down while listening…")
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text { text: "Turn other sound down while I talk"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Music and videos go quieter while Obuntu listens or speaks, then come back exactly as they were."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                        }
+                    }
+                    RowLayout {
+                        visible: voiceView.sOk
+                        Layout.fillWidth: true
+                        spacing: 10
+                        ObToggle {
+                            Accessible.name: "Speak the replies"
+                            checked: !!hub.vs(["speak_replies"], false)
+                            onToggled: hub.vset(["speak_replies"], checked ? "off" : "on", checked ? "Replies stay on screen only…" : "Replies will be spoken…")
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text { text: "Speak the replies"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Answers are read aloud with a voice made on this computer, starting while the answer is still being written. Needs the voice (132 MB). Experimental: slow on a busy processor."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                        }
+                        ObButton { implicitHeight: 26; kind: "ghost"; text: "Get the voice"; onClicked: hub.voiceCmd(["obuntu-voice-models", "download", "kokoro-v1.0-int8"], "Downloading the voice…") }
+                    }
+                    Flow {
+                        visible: voiceView.sOk && !!hub.vs(["speak_replies"], false)
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {
+                            model: [["af_heart", "Heart"], ["af_bella", "Bella"], ["af_nicole", "Nicole"], ["bf_emma", "Emma (UK)"], ["bf_alice", "Alice (UK)"],
+                                    ["am_michael", "Michael"], ["am_adam", "Adam"], ["bm_george", "George (UK)"], ["bm_daniel", "Daniel (UK)"]]
+                            delegate: Chip {
+                                required property var modelData
+                                text: modelData[1]
+                                on: String(hub.vs(["speak_voice"], "") || "af_heart") === modelData[0]
+                                onClicked: if (!on) hub.vset(["speak_voice"], modelData[0], "Voice: " + modelData[1])
+                            }
+                        }
+                    }
+
                     // --- Voices (voice profiles): who is speaking, answered their way ---
                     SectionTitle { Layout.topMargin: 12; title: "Voices"; note: "Several people: Obuntu learns each voice, knows who is speaking and answers them their way" }
                     RowLayout {

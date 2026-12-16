@@ -16,6 +16,11 @@ import qs.theme
 // "approval"): a guest or restricted voice asked for something sensitive. Approve is
 // pointer-only and arms after 600 ms (no key or accessibility action approves); the owner
 // can also say "approve" / "no".
+//
+// Corner indicator (setting corner_effect, default on): while Obuntu is listening, thinking or speaking, two thin
+// monochrome lines hug the bottom-right corner of the screen in the theme's text colour: they follow your voice
+// while listening, breathe while thinking and pulse while Obuntu speaks. It is click-through (never takes a
+// click or a key), draws nothing when the screen is locked and disappears the moment the session ends.
 PanelWindow {
     id: pill
 
@@ -83,6 +88,78 @@ PanelWindow {
     property bool approveArmed: false
     onAskingChanged: { approveArmed = false; if (asking) approveArm.restart(); }
     Timer { id: approveArm; interval: 600; onTriggered: pill.approveArmed = true }
+
+    // ---- corner indicator ----
+    property bool cornerPref: true
+    property bool locked: false
+    property bool speakingNow: false
+    readonly property bool cornerWanted: cornerPref && !locked && ((shown && s.state !== "approval") || speakingNow)
+    readonly property string cornerMode: speakingNow ? "speaking" : s.state === "listening" ? "listening" : "thinking"
+    FileView {
+        path: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/obuntu/voice.json"
+        printErrors: false
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: { try { const j = JSON.parse(text()); pill.cornerPref = !(j && j.corner_effect === false); } catch (e) { pill.cornerPref = true; } }
+    }
+    FileView {
+        path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/obuntu/voice-speaking.json"
+        printErrors: false
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: { try { pill.speakingNow = !!JSON.parse(text()).speaking; } catch (e) { pill.speakingNow = false; } }
+        onLoadFailed: pill.speakingNow = false
+    }
+    // The lock screen is a separate program: look for it while the indicator would be showing (cheap, every 2 s)
+    Process {
+        id: lockProbe
+        command: ["sh", "-c", "pgrep -x hyprlock >/dev/null 2>&1 && echo 1 || echo 0"]
+        stdout: StdioCollector { onStreamFinished: pill.locked = text.trim() === "1" }
+    }
+    Timer { interval: 2000; repeat: true; triggeredOnStart: true; running: pill.cornerPref && (pill.shown || pill.speakingNow); onTriggered: lockProbe.running = true }
+    LazyLoader {
+        active: pill.cornerWanted
+        PanelWindow {
+            id: corner
+            screen: pill.screen
+            anchors.bottom: true
+            anchors.right: true
+            implicitWidth: 168
+            implicitHeight: 168
+            exclusionMode: ExclusionMode.Ignore
+            color: "transparent"
+            mask: Region {}                                  // click-through
+            WlrLayershell.layer: WlrLayer.Overlay
+            WlrLayershell.namespace: "obuntu-voice-corner"
+            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+            // 0..1: how strong the line is now (voice level, or a slow wave while thinking / speaking)
+            property real wave: 0
+            readonly property real lvl: pill.cornerMode === "listening" ? Math.min(1, (pill.s.level || 0) * 1.6) : wave
+            NumberAnimation on wave {
+                running: !Theme.reduceMotion && pill.cornerMode !== "listening"
+                loops: Animation.Infinite
+                from: 0; to: 1; duration: pill.cornerMode === "speaking" ? 900 : 2200
+                easing.type: Easing.InOutSine
+            }
+            readonly property real len: 28 + lvl * 120
+            readonly property color ink: Theme.alpha(Theme.c.fg, pill.cornerMode === "speaking" ? 0.5 : 0.38)
+            Rectangle {                                     // along the bottom edge
+                anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.rightMargin: 10; anchors.bottomMargin: 8
+                height: 2; radius: 1; width: corner.len; color: corner.ink
+                Behavior on width { NumberAnimation { duration: Theme.fast } }
+            }
+            Rectangle {                                     // along the right edge
+                anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.rightMargin: 8; anchors.bottomMargin: 10
+                width: 2; radius: 1; height: corner.len * 0.6; color: corner.ink
+                Behavior on height { NumberAnimation { duration: Theme.fast } }
+            }
+            Rectangle {                                     // a short second line, so it reads as a corner and not a scrollbar
+                anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.rightMargin: 10; anchors.bottomMargin: 13
+                height: 1; radius: 0.5; width: corner.len * 0.5; color: Theme.alpha(corner.ink, 0.5)
+                Behavior on width { NumberAnimation { duration: Theme.fast } }
+            }
+        }
+    }
 
     function clock(n) {
         const m = Math.floor(n / 60), sec = n % 60;

@@ -977,6 +977,46 @@
       "status": "experimental"
     },
     {
+      "id": "voice-end-of-turn",
+      "name": "Voice knows when you have finished speaking",
+      "description": "Two small on-device models (Silero VAD and Smart Turn) decide whether a pause is the end of your sentence: the assistant answers quickly when you are done and waits through a pause in the middle of a sentence. Optional (11 MB, `obuntu-model-fetch turn`); without it the old fixed pause is used.",
+      "area": "Voice",
+      "status": "experimental",
+      "reason": "Measured only on synthetic speech: finished sentences are recognised, but unfinished ones could not be proven (a text-to-speech voice always sounds finished). Needs the owner's real speech to be called accurate."
+    },
+    {
+      "id": "voice-talk-over",
+      "name": "Talk over the assistant, other sound turned down",
+      "description": "Optional echo cancellation (PipeWire WebRTC) adds one extra microphone that does not hear the computer's own sound, so you can interrupt a spoken reply; your own microphone, its level and the Voice Mic filter are left alone. Optionally turns other apps down while Obuntu listens or speaks and puts them back exactly. Both off by default.",
+      "area": "Voice",
+      "status": "experimental",
+      "reason": "Loads and unloads in a private test PipeWire with fake devices; how well it cancels real room echo on real speakers and the real microphone is not tested (no recordings were made)."
+    },
+    {
+      "id": "voice-spoken-replies",
+      "name": "Spoken replies",
+      "description": "The assistant reads its answers aloud with a voice made on this computer (Kokoro, Apache-2.0), starting while the answer is still being written and stopping when you say stop or talk over it. Choose the voice in AI Hub, Voice. Off by default; needs a 132 MB voice download.",
+      "area": "Voice",
+      "status": "experimental",
+      "reason": "Slow on a busy processor (about 4 s to the first word measured while the laptop was loaded) and the installed speech engine skips words missing from its lexicon (for example app names). Never heard by a person: no sound was played in testing."
+    },
+    {
+      "id": "voice-parakeet",
+      "name": "Parakeet speech to text (NVIDIA, permissive licence)",
+      "description": "NVIDIA Parakeet TDT 0.6B v3 as a dictation model in the voice model finder: fast on the processor, 25 European languages, CC-BY-4.0 (credit: NVIDIA). Chosen instead of Ribbon 1 when only permissive licences are wanted.",
+      "area": "Voice",
+      "status": "experimental",
+      "reason": "Transcribed four test clips correctly (English, German, Spanish, French); not measured on real dictation or on a GPU."
+    },
+    {
+      "id": "voice-corner-indicator",
+      "name": "Voice corner indicator",
+      "description": "While Obuntu listens, thinks or speaks, two thin monochrome lines in the bottom-right corner follow your voice, breathe or pulse in the theme's text colour. Click-through, hidden on the lock screen, can be turned off.",
+      "area": "Voice",
+      "status": "experimental",
+      "reason": "Checked in the offscreen test (the window appears, no QML errors); not looked at on a real screen."
+    },
+    {
       "id": "voice-gpu-placement",
       "name": "GPU placement for voice models",
       "description": "Runs the cleanup and assistant models on the dedicated GPU through Vulkan, keeps them off the integrated GPU, budgets GPU memory so they load together, and falls back to the processor on battery.",
