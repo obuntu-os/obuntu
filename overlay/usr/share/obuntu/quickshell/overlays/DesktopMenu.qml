@@ -123,15 +123,16 @@ PanelWindow {
     component Line: Rectangle { Layout.fillWidth: true; Layout.topMargin: 3; Layout.bottomMargin: 3; implicitHeight: 1; color: Theme.c.border }
 
     // Closes on a click elsewhere (an app window, the bar, another monitor), Esc,
-    // another panel opening and focus / workspace changes. Keyboard-opened menus
-    // already hold the xdg popup grab, so no Hyprland grab on top of it.
+    // another panel opening and focus / workspace changes. The menu holds the xdg
+    // popup grab (keys reach it, an outside click closes it), so no Hyprland grab
+    // on top of it.
     PopupDismiss {
         id: dismiss
         name: "desktop-menu"
         active: menu.visible
         screen: desk.screen
         backdrop: false
-        grab: !desk.kbOpen
+        grab: false
         windows: [menu, desk]
         onDismissed: menu.visible = false
     }
@@ -143,9 +144,10 @@ PanelWindow {
         implicitWidth: 260
         implicitHeight: col.implicitHeight + 12
         color: "transparent"
-        // Mouse-opened menus behave as before; keyboard-opened ones grab focus
-        // (so keys reach them) and close when you click elsewhere.
-        grabFocus: desk.kbOpen
+        // Always grab: a mouse-opened menu without the grab never got the keyboard,
+        // so Esc and the arrow keys did nothing. Keyboard-opened ones also focus the
+        // first item; mouse-opened ones wait for the first arrow key.
+        grabFocus: true
         onVisibleChanged: {
             if (visible && desk.kbOpen) kbFocusTimer.restart();
             if (!visible) desk.kbOpen = false;
@@ -160,7 +162,15 @@ PanelWindow {
             border.color: Theme.c.border
             Accessible.role: Accessible.PopupMenu
             Accessible.name: "Desktop"
-            Keys.onEscapePressed: menu.visible = false
+            // Holds the keys of a mouse-opened menu until an item is focused
+            focus: true
+            Keys.onPressed: ev => {
+                if (ev.key === Qt.Key_Escape) menu.visible = false;
+                else if (ev.key === Qt.Key_Down || ev.key === Qt.Key_Home || ev.key === Qt.Key_Tab) desk.focusItem("first", null);
+                else if (ev.key === Qt.Key_Up || ev.key === Qt.Key_End) desk.focusItem("last", null);
+                else return;
+                ev.accepted = true;
+            }
 
             ColumnLayout {
                 id: col
