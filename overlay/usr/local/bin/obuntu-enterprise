@@ -12,6 +12,8 @@
   obuntu-enterprise join --cloud URL --code CODE [--fingerprint FP] [--dry-run]
                                         join Obuntu Cloud (a service run for your organisation) with a one-time code
   obuntu-enterprise cloud status|sync   Obuntu Cloud: show state / fetch policy and check in now
+  obuntu-enterprise permissions plan|apply|show|mine|allowed
+                                        roles from domain groups: show the diff, apply (obuntu-policy), who may do what
 
 KIND is ad | ipa | ldap | policy. Options:
   ad:     --domain D --admin USER [--ou DN] [--computer-name NAME] [--login-groups G,G]
@@ -44,6 +46,7 @@ for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", path
 
 from enterprise import join as oe  # noqa: E402
 from enterprise import cloud as oc  # noqa: E402
+from enterprise import permissions as operm  # noqa: E402
 
 ICON = "󰒃"
 HELPER_CANDIDATES = ("/usr/local/lib/obuntu/enterprise/enterprise-apply",
@@ -275,11 +278,14 @@ def cloud_card() -> int:
                          {"id": "act", "type": "choice", "label": "Action", "value": "sync", "options": [
                              {"value": "sync", "label": "Sync now", "hint": "Fetch signed policy and send the check-in"},
                              {"value": "report", "label": "Compliance report", "hint": "obuntu-diag + policy (local)"},
+                             {"value": "permissions", "label": "What I can do here", "hint": "Your role, what is allowed or blocked, and why"},
                              {"value": "leave", "label": "Leave Obuntu Cloud…", "hint": "Local accounts stay"}]}]})
     if v is None:
         return 0
     me = shutil.which("obuntu-enterprise") or os.path.abspath(__file__)
     act = v.get("act")
+    if act == "permissions":
+        return permissions_card()
     if act == "sync":
         os.execvp("obuntu-task", ["obuntu-task", "--show", "Syncing with Obuntu Cloud", f"pkexec {shlex.quote(cloud_helper())} sync"])
     if act == "report":
@@ -345,6 +351,7 @@ def card() -> int:
                              {"value": "refresh", "label": "Refresh policy now", "hint": "Download, verify and apply"},
                              {"value": "report", "label": "Compliance report", "hint": "obuntu-diag + policy + directory"},
                              {"value": "policy", "label": "Policy details", "hint": "What is managed, and pending changes"},
+                             {"value": "permissions", "label": "What I can do here", "hint": "Your role, what is allowed or blocked, and why"},
                              {"value": "leave", "label": "Leave organisation…", "hint": "Admin only; local accounts stay"}]}]})
     if v is None:
         return 0
@@ -353,6 +360,8 @@ def card() -> int:
         os.execvp("obuntu-task", ["obuntu-task", "Refreshing organisation policy", "pkexec obuntu-policy sync"])
     if act == "report":
         os.execvp("obuntu-task", ["obuntu-task", "--show", "Compliance report", f"{shlex.quote(me)} compliance"])
+    if act == "permissions":
+        return permissions_card()
     if act == "policy":
         os.execvp("obuntu-task", ["obuntu-task", "--show", "Organisation policy", "obuntu-policy status; echo; obuntu-policy apply --dry-run"])
     if act == "leave":
@@ -364,6 +373,18 @@ def card() -> int:
         if r is not None:
             os.execvp("obuntu-task", ["obuntu-task", "--show", "Leaving the organisation",
                                       f"pkexec {shlex.quote(helper())} leave"])
+    return 0
+
+
+def permissions_card() -> int:
+    """What this person may do here, and why (the 'Managed by your organisation' view)."""
+    doc = operm.load_effective()
+    if not doc:
+        info("Your permissions", "Your organisation does not manage permissions on this computer.")
+        return 0
+    eff = operm.effective_for(doc["model"], operm.current_user())
+    info("Your permissions", f"Managed by {doc.get('org') or 'your organisation'}. You are signed in as "
+         f"{eff['role_label']}: {eff['via']}.", operm.mine_text(eff))
     return 0
 
 
@@ -405,6 +426,13 @@ def main(argv: list[str]) -> int:
             except NoShell:
                 pass
         argv = ["status"]
+    if argv[:2] == ["permissions", "mine"] and gui() and "--json" not in argv:
+        try:
+            return permissions_card()
+        except NoShell:
+            pass
+    if argv[:1] == ["permissions"]:
+        return operm.cli(argv[1:])
     if argv == ["join"] and gui():
         try:
             return wizard()

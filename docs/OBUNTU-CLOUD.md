@@ -118,9 +118,23 @@ certificate**: the CE+ assessor still tests a sample of devices themselves.
   codes, policies, compliance and audit across two tenants). An admin of two tenants must say which with `X-Obuntu-Tenant`.
   Tenant signing keys are wrapped with AES-GCM bound to the tenant id. For hard isolation phase 2 offers a D1 database per tenant.
 * **Admin sign-in.** The Worker accepts an OIDC token (RS256/ES256) from an issuer you list, checks signature against the
-  issuer's JWKS, `iss`, `aud` and expiry, and maps `(issuer, sub)` to an admin with a role (`owner`, `admin`, `viewer`).
+  issuer's JWKS, `iss`, `aud` and expiry, and maps `(issuer, sub)` to an admin with a role (`owner`, `admin`, `helpdesk`, `auditor`; the earlier read-only `viewer` is now `auditor`).
   Behind Cloudflare Access the same check is applied to `Cf-Access-Jwt-Assertion`. E-mail invitations bind to the first
   sign-in only for issuers marked `trust_email`. The service never sees a password.
+* **Administrator roles** (one table, `cloud/src/roles.ts`, checked before any handler runs):
+
+  | | owner | admin | helpdesk | auditor |
+  |---|---|---|---|---|
+  | read devices, compliance, tenant | yes | yes | yes | yes |
+  | read audit log, signed policies, administrators | yes | yes | no | yes |
+  | create join codes, request a screen **lock** | yes | yes | yes | no |
+  | publish policy (incl. `[permissions]`), rings, change a device's group or ring, revoke, wipe *request* | yes | yes | no | no |
+  | add, change or remove administrators (`GET/POST /v1/admins`, `PATCH/DELETE /v1/admins/:id`) | yes | no | no | no |
+
+  A change of role applies on the very next request; a tenant always keeps at least one owner. The *same* policy section
+  that a self-hosted directory uses (`[permissions]`, see ENTERPRISE.md section 2b) is published through `POST /v1/policy`:
+  `members` names local users per role, and `targets = ["group:finance"]` gives different people different roles on
+  different groups of computers. Devices enforce it locally.
 * **No admin can read user data**, because the service never receives any: the check-in has no files, browsing, keystrokes, screenshots,
   user names, locations or network addresses, and the API has no endpoint that reaches into a PC. Admin actions are written to an audit log.
 * **Abuse.** Join-code guessing is 80 bits against a one-hour window, but put a Cloudflare rate-limiting rule on `/v1/enrol` anyway.

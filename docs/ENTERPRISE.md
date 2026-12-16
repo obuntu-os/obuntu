@@ -256,6 +256,93 @@ obuntu-policy locked KEY [--json] | self-test
 
 ---
 
+## 2b. Permissions: who may do what, by group (Experimental)
+
+One permission model, enforced on the computer, driven by either way of managing it:
+
+| | Obuntu Directory / Active Directory | Obuntu Cloud |
+|---|---|---|
+| Where the role comes from | the person's **domain groups**, as sssd or winbind report them | the signed policy lists which **local users** hold which role (`members`), per device group (`targets = ["group:finance"]`) |
+| Why | the directory *is* the identity system | Cloud manages computers, not people (accounts stay local) |
+
+Both arrive as the same `[permissions]` section of the signed policy and go through the same planner, so a PC that is
+managed by a directory and a PC managed by Cloud behave the same way.
+
+**Roles.** The group names are yours to choose; these are the defaults.
+
+| Role | Default group | sudo | Default for the capabilities below |
+|---|---|---|---|
+| Administrator | `Obuntu Admins` | full | everything allowed |
+| Helpdesk | `Obuntu Helpdesk` | only an approved list of exact commands, password asked again after 5 minutes | apps, updates, network, printers, USB, VMs allowed; Secure Boot and AI computer use refused |
+| User | everyone else (`Users` is a label) | none | apps, updates, network, printers, Secure Boot, VMs refused; own VPN/Wi-Fi, USB, camera, mic, screen sharing, AI allowed |
+
+A person in several groups gets the highest role. `Obuntu Admins@corp.example`, `CORP\Obuntu Admins` and `obuntu admins` are
+the same group. Local `sudo` members that existed before are not removed (Obuntu only adds): `obuntu-enterprise status`
+lists them.
+
+```toml
+[permissions]
+ssh_login_groups = ["Obuntu Admins", "Obuntu Helpdesk"]   # sshd AllowGroups (+ local sudo group, so nobody is locked out)
+rdp_login_groups = ["Obuntu Admins"]                       # PAM fragment for a remote-desktop server
+helpdesk_actions = ["diagnostics", "updates", "network", "printers", "directory", "policy"]   # + "reboot"
+
+[permissions.groups]                       # only to rename
+admin = "Obuntu Admins"
+helpdesk = "Obuntu Helpdesk"
+
+[permissions.members]                      # Cloud / local accounts: named users (also works next to groups)
+admin = ["alice"]
+helpdesk = ["hank"]
+
+[permissions.roles.helpdesk]
+printers = true
+ai_computer_use = false
+[permissions.roles.user]
+usb_storage = false
+camera = false
+```
+
+**Capabilities** (`apps`, `updates`, `network`, `vpn`, `printers`, `usb_storage`, `secure_boot`, `virtual_machines`, `camera`,
+`microphone`, `screen_sharing`, `phone_companion`, `ai_cloud`, `ai_computer_use`) and `sudo = "full" | "approved" | "none"`
+per role. What each one becomes on the computer:
+
+| Capability | How it is enforced | Strength |
+|---|---|---|
+| sudo | `/etc/sudoers.d/50-obuntu-permissions`: groups and named users, helpdesk gets exact commands only (no wildcards), checked with `visudo -cf` **before** it is written | sudo itself |
+| apps, updates, network, vpn, printers, usb_storage, secure_boot, virtual_machines | `/etc/polkit-1/rules.d/49-obuntu-permissions.rules`: the action is refused (`NO`), or needs the person's **own** password instead of an administrator's, depending on role | polkit |
+| SSH sign-in groups | `/etc/ssh/sshd_config.d/50-obuntu-permissions.conf` (`AllowGroups`), `sshd -t` first | sshd |
+| Remote-desktop sign-in groups | `/etc/pam.d/obuntu-rdp-access` (a PAM `substack` for your remote-desktop server; Obuntu ships none, so you add one line to its PAM service) | PAM, once wired |
+| camera, microphone | refused to **every** role: a udev rule removes the session ACL; for one role only: Obuntu's own tools (below) | kernel only if refused to all |
+| screen sharing, AI (cloud / computer use), phone companion | `/etc/obuntu/managed/permissions.json` read by Obuntu's screen-share picker and AI loader; an AI limit for a role can only **narrow** the organisation-wide `[ai]` policy | Obuntu's tools |
+
+The last row is the honest limit: the kernel cannot tell two people's roles apart for the camera, so a program that does not
+go through Obuntu can still open it unless it is refused to all roles.
+
+**Commands** (`obuntu-enterprise permissions ...`):
+
+```
+plan [--json]       what apply would change on this PC, as unified diffs; changes nothing; exit 4 if there is drift
+apply [--dry-run]   obuntu-policy apply (pkexec): one atomic run with a receipt, undone with `obuntu-policy rollback`
+show [--json]       the roles, groups and the effective table
+mine [--user U]     what this person may do and why (the Organisation card's "What I can do here")
+allowed CAP [--user U]   exit 0 / 1, for scripts
+```
+
+*Atomic and reversible:* every file is written by the policy engine (temporary file, rename, backup in a receipt); a failed
+check (`sshd -t`, a reload) rolls the whole run back. *Drift:* `obuntu-policy verify` and `plan` compare the files with what the
+signed policy generates; a hand-edited sudoers drop-in or polkit rule is reported and `apply` repairs it. *Users* see "Managed
+by your organisation": **What I can do here** in the Organisation card lists each capability as Allowed or Blocked with the
+reason (which group, or which rule), and the AI Hub greys out what the organisation limits.
+
+Not done yet: per-user camera/microphone at the kernel, Samba GPO rights for roles, a polkit-based approval prompt on the phone.
+
+**What was adopted from other projects.** [omarchy-enterprise](https://github.com/piermark/omarchy-enterprise) (MIT; its README
+and docs were read, no code was copied): sign-in to SSH and remote desktop limited to chosen directory groups; privileged
+actions limited to a named list instead of blanket root, with short-lived approvals (here: exact sudo commands that ask for
+the password again after 5 minutes); a polkit rule for virtual-machine control; policy validate / plan / apply as separate steps;
+drift detection against what was generated. Considered and *not* adopted here: LAPS-style rotated admin password (listed as not
+available above), restoring `nsswitch.conf` after updates (not needed so far: nothing in Obuntu's update path rewrites it), profile export from a reference PC (a signed policy is the profile).
+
 ## 3. Packages and support
 
 - **Bare installs stay lean.** Directory packages are installed on demand by the wizard:
@@ -280,6 +367,8 @@ obuntu-policy locked KEY [--json] | self-test
 | `realm join` against Samba AD DC / Windows Server, FreeIPA enrolment, LDAP sign-in at the greeter | **Not tested** |
 | logind `IdleAction=lock` under Hyprland, usbguard rules.d ordering, ufw on a live PC | **Not tested** |
 | Interop with the `minisign` binary | **Not tested** (format implemented from the spec) |
+| Roles from domain groups or Cloud assignment: validation, sudoers (checked with `visudo -cf`), polkit rules (run under Node with a fake polkit), sshd and PAM fragments, plan/apply/rollback/drift in a temporary root, AI and screen-share hooks | Offline unit tests |
+| The same files on a real PC with sssd/winbind groups: sudo, polkit prompts, `sshd` restart, SSH sign-in by group | **Not tested** |
 | GUI forms (wizard, Organisation card) | **Not tested on screen** |
 | Obuntu Cloud: service code, client, signature compatibility with `policy.py`, tamper rejection (see OBUNTU-CLOUD.md) | Offline tests against a local copy of the service; **not deployed or tested on Cloudflare**, signatures not checked with the `minisign` binary |
 

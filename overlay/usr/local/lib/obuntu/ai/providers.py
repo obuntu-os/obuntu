@@ -385,7 +385,12 @@ def load_managed() -> dict[str, Any] | None:
         d = json.loads(MANAGED_AI_PATH.read_text())
     except (OSError, ValueError):
         return None
-    return d if isinstance(d, dict) and d.get("managed") else None
+    d = d if isinstance(d, dict) and d.get("managed") else None
+    try:                                  # a role (helpdesk, user...) can only be limited further, never loosened
+        from enterprise import permissions
+        return permissions.narrow_ai(d)
+    except Exception:
+        return d
 
 
 def apply_managed(pol: dict[str, Any], managed: dict[str, Any] | None) -> dict[str, Any]:

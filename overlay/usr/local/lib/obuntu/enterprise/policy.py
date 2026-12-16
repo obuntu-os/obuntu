@@ -234,6 +234,9 @@ SCHEMA_KEYS: dict[str, dict[str, str]] = {
                 "chromium_policies": "table", "firefox_policies": "table"},
     # Enterprise Wi-Fi (WPA2/WPA3-Enterprise). Passwords are never in a policy: NetworkManager
     # asks the user. ca_cert_pem and server_name are required so the server is always verified.
+    # Roles from domain groups (Directory) or Cloud assignment; deep checks in permissions.validate.
+    "permissions": {"groups": "table", "members": "table", "roles": "table", "helpdesk_actions": "list[str]",
+                    "ssh_login_groups": "list[str]", "rdp_login_groups": "list[str]", "ssh_keep_local_admins": "bool"},
     "wifi_8021x": {"ssid": "ssid", "eap": "enum", "phase2": "enum", "ca_cert_pem": "pem",
                    "server_name": "hostname", "anonymous_identity": "identity"},
 }
@@ -422,6 +425,9 @@ def validate(policy: dict, now: dt.datetime | None = None) -> tuple[dict, list[s
             _check_value(sec, k, kind, v, errors)
             clean[k] = v
         out[sec] = clean
+    if "permissions" in out:
+        from enterprise import permissions as _perm
+        errors += _perm.validate(out["permissions"])
     w = out.get("wifi_8021x")
     if w is not None:
         for need in ("ssid", "ca_cert_pem", "server_name"):

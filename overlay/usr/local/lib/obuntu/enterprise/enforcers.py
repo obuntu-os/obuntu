@@ -375,6 +375,11 @@ def plan_wifi_8021x(settings: dict, ctx: Context):
             reload_cmd], ["the user is asked for their username and password the first time they connect"]
 
 
+def plan_permissions(settings: dict, ctx: Context):
+    from enterprise import permissions          # roles from domain groups / Cloud assignment: see permissions.py
+    return permissions.plan(settings, ctx)
+
+
 ENFORCERS = {
     "screen": plan_screen,
     "usb": plan_usb,
@@ -383,6 +388,7 @@ ENFORCERS = {
     "ai": plan_ai,
     "browser": plan_browser,
     "wifi_8021x": plan_wifi_8021x,
+    "permissions": plan_permissions,
 }
 
 

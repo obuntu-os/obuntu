@@ -3,6 +3,7 @@
 import { minisignFingerprint, newJoinCode, newSigningKey, normaliseCode, parseMinisignPub, randomId, sha256hex, wrapKey } from "./crypto.ts";
 import { actorFromRequest, issuers } from "./oidc.ts";
 import { HttpError, type Actor, type Ctx, type Role } from "./types.ts";
+import { matrix, normaliseRole, require_, ROLES, type Cap } from "./roles.ts";
 import { audit, groupsOf, iso, json, NAME_RE, parseJsonCol, readJson, RING_RE, str } from "./util.ts";
 import { loadTenant, publishByo, publishService } from "./policy.ts";
 import { complianceReport, toCsv } from "./compliance.ts";
@@ -25,14 +26,13 @@ export async function adminAuth(ctx: Ctx, req: Request): Promise<{ actor: Actor;
   return { actor, memberships: results };
 }
 
-async function member(ctx: Ctx, req: Request, need: "read" | "write" | "owner"): Promise<AdminCtx> {
+async function member(ctx: Ctx, req: Request, need: Cap): Promise<AdminCtx> {
   const { actor, memberships } = await adminAuth(ctx, req);
   if (!memberships.length) throw new HttpError(403, "not_an_admin");
   const want = req.headers.get("x-obuntu-tenant");
   const m = want ? memberships.find((x) => x.tenant_id === want) : memberships.length === 1 ? memberships[0] : undefined;
   if (!m) throw new HttpError(want ? 403 : 400, want ? "not_an_admin" : "tenant_required", "send X-Obuntu-Tenant: <tenant id>");
-  if (need === "owner" && m.role !== "owner") throw new HttpError(403, "owner_only");
-  if (need === "write" && m.role === "viewer") throw new HttpError(403, "read_only");
+  require_(m.role, need);
   return { actor, tenantId: m.tenant_id, role: m.role, label: actor.email || actor.sub };
 }
 
@@ -61,7 +61,7 @@ export async function createTenant(ctx: Ctx, req: Request): Promise<Response> {
 }
 
 export async function tenantInfo(ctx: Ctx, req: Request): Promise<Response> {
-  const a = await member(ctx, req, "read");
+  const a = await member(ctx, req, "tenant.read");
   const t = await loadTenant(ctx, a.tenantId);
   const { results: admins } = await ctx.env.DB.prepare("SELECT email, role FROM admins WHERE tenant_id=?").bind(a.tenantId).all();
   return json({ tenant_id: t.id, name: t.name, signing_mode: t.signing_mode, signing_pubkey: t.signing_pub,
@@ -69,7 +69,7 @@ export async function tenantInfo(ctx: Ctx, req: Request): Promise<Response> {
 }
 
 export async function setRings(ctx: Ctx, req: Request): Promise<Response> {
-  const a = await member(ctx, req, "write");
+  const a = await member(ctx, req, "rings.set");
   const b = await readJson(req, 4 * 1024);
   const rings = b.rings as Record<string, unknown>;
   if (!rings || typeof rings !== "object" || Array.isArray(rings) || Object.keys(rings).length > 10 || !("standard" in rings))
@@ -86,10 +86,11 @@ export async function setRings(ctx: Ctx, req: Request): Promise<Response> {
 }
 
 export async function addAdmin(ctx: Ctx, req: Request): Promise<Response> {
-  const a = await member(ctx, req, "owner");
+  const a = await member(ctx, req, "admins.manage");
   const b = await readJson(req, 4 * 1024);
   const email = str(b.email, "email", /^[^\s@]{1,64}@[^\s@]{1,190}$/, 254).toLowerCase();
-  const role = b.role === "viewer" || b.role === "owner" ? b.role : "admin";
+  const role = b.role === undefined ? "admin" : normaliseRole(b.role);
+  if (!role) throw new HttpError(400, "bad_field", `role is one of ${ROLES.join(", ")}`);
   const issuer = typeof b.issuer === "string" && issuers(ctx.env).some((i) => i.issuer === b.issuer) ? b.issuer : a.actor.issuer;
   await ctx.env.DB.prepare("INSERT INTO admins (id, tenant_id, issuer, sub, email, role, created_at) VALUES (?,?,?,?,?,?,?)")
     .bind(randomId(), a.tenantId, issuer, null, email, role, ctx.now).run();
@@ -98,7 +99,7 @@ export async function addAdmin(ctx: Ctx, req: Request): Promise<Response> {
 }
 
 export async function createJoinCode(ctx: Ctx, req: Request): Promise<Response> {
-  const a = await member(ctx, req, "write");
+  const a = await member(ctx, req, "joincode.create");
   const b = await readJson(req, 4 * 1024);
   const ttl = b.ttl_minutes === undefined ? 60 : Number(b.ttl_minutes);
   if (!Number.isInteger(ttl) || ttl < 1 || ttl > 1440) throw new HttpError(400, "bad_field", "ttl_minutes must be 1-1440");
@@ -123,20 +124,20 @@ function deviceView(r: Record<string, unknown>) {
 }
 
 export async function listDevices(ctx: Ctx, req: Request): Promise<Response> {
-  const a = await member(ctx, req, "read");
+  const a = await member(ctx, req, "devices.read");
   const { results } = await ctx.env.DB.prepare("SELECT * FROM devices WHERE tenant_id=? ORDER BY hostname LIMIT 1000").bind(a.tenantId).all();
   return json({ devices: results.map(deviceView) });
 }
 
 export async function getDevice(ctx: Ctx, req: Request, id: string): Promise<Response> {
-  const a = await member(ctx, req, "read");
+  const a = await member(ctx, req, "devices.read");
   const r = await ctx.env.DB.prepare("SELECT * FROM devices WHERE id=? AND tenant_id=?").bind(id, a.tenantId).first();
   if (!r) throw new HttpError(404, "no_device");
   return json({ ...deviceView(r), checkin: parseJsonCol(r.last_checkin, null) });
 }
 
 export async function patchDevice(ctx: Ctx, req: Request, id: string): Promise<Response> {
-  const a = await member(ctx, req, "write");
+  const a = await member(ctx, req, "device.update");
   const b = await readJson(req, 4 * 1024);
   const d = await ctx.env.DB.prepare("SELECT id FROM devices WHERE id=? AND tenant_id=?").bind(id, a.tenantId).first();
   if (!d) throw new HttpError(404, "no_device");
@@ -153,7 +154,7 @@ export async function patchDevice(ctx: Ctx, req: Request, id: string): Promise<R
 }
 
 export async function revokeDevice(ctx: Ctx, req: Request, id: string): Promise<Response> {
-  const a = await member(ctx, req, "write");
+  const a = await member(ctx, req, "device.revoke");
   const r = await ctx.env.DB.prepare("UPDATE devices SET status='revoked' WHERE id=? AND tenant_id=?").bind(id, a.tenantId).run();
   if (!r.meta.changes) throw new HttpError(404, "no_device");
   await audit(ctx, a.tenantId, a.label, "device.revoke", id);
@@ -161,9 +162,10 @@ export async function revokeDevice(ctx: Ctx, req: Request, id: string): Promise<
 }
 
 export async function requestAction(ctx: Ctx, req: Request, id: string): Promise<Response> {
-  const a = await member(ctx, req, "write");
+  const a = await member(ctx, req, "device.lock");           // helpdesk may lock; wipe needs more (below)
   const b = await readJson(req, 1024);
   if (b.kind !== "lock" && b.kind !== "wipe_request") throw new HttpError(400, "bad_field", "kind is lock or wipe_request");
+  if (b.kind === "wipe_request") require_(a.role, "device.wipe_request");
   const d = await ctx.env.DB.prepare("SELECT id FROM devices WHERE id=? AND tenant_id=? AND status='active'").bind(id, a.tenantId).first();
   if (!d) throw new HttpError(404, "no_device");
   const aid = randomId();
@@ -174,7 +176,7 @@ export async function requestAction(ctx: Ctx, req: Request, id: string): Promise
 }
 
 export async function publishPolicy(ctx: Ctx, req: Request): Promise<Response> {
-  const a = await member(ctx, req, "write");
+  const a = await member(ctx, req, "policy.publish");
   const b = await readJson(req, 1024 * 1024);
   const t = await loadTenant(ctx, a.tenantId);
   const r = "bundle" in b ? await publishByo(ctx, t, b, a.label) : await publishService(ctx, t, b, a.label);
@@ -182,20 +184,20 @@ export async function publishPolicy(ctx: Ctx, req: Request): Promise<Response> {
 }
 
 export async function listPolicies(ctx: Ctx, req: Request): Promise<Response> {
-  const a = await member(ctx, req, "read");
+  const a = await member(ctx, req, "policy.read");
   const { results } = await ctx.env.DB.prepare("SELECT serial, targets, created_at, expires_at, created_by FROM policies WHERE tenant_id=? ORDER BY serial DESC LIMIT 100").bind(a.tenantId).all();
   return json({ policies: results.map((p) => ({ serial: p.serial, targets: parseJsonCol(p.targets, []), created_at: iso(Number(p.created_at)), expires: iso(Number(p.expires_at)), created_by: p.created_by })) });
 }
 
 export async function getPolicy(ctx: Ctx, req: Request, serial: number): Promise<Response> {
-  const a = await member(ctx, req, "read");
+  const a = await member(ctx, req, "policy.read");
   const p = await ctx.env.DB.prepare("SELECT serial, body, signature FROM policies WHERE tenant_id=? AND serial=?").bind(a.tenantId, serial).first();
   if (!p) throw new HttpError(404, "no_policy");
   return json({ serial: p.serial, bundle: p.body, signature: p.signature });
 }
 
 export async function compliance(ctx: Ctx, req: Request): Promise<Response> {
-  const a = await member(ctx, req, "read");
+  const a = await member(ctx, req, "compliance.read");
   const url = new URL(req.url);
   const stale = Math.min(Math.max(Number(url.searchParams.get("stale_hours") ?? 48), 1), 720);
   const rep = await complianceReport(ctx, a.tenantId, stale);
@@ -205,7 +207,41 @@ export async function compliance(ctx: Ctx, req: Request): Promise<Response> {
 }
 
 export async function auditLog(ctx: Ctx, req: Request): Promise<Response> {
-  const a = await member(ctx, req, "read");
+  const a = await member(ctx, req, "audit.read");
   const { results } = await ctx.env.DB.prepare("SELECT id, at, actor, action, detail FROM audit WHERE tenant_id=? ORDER BY id DESC LIMIT 200").bind(a.tenantId).all();
   return json({ events: results.map((e) => ({ ...e, at: iso(Number(e.at)) })) });
+}
+
+export async function listAdmins(ctx: Ctx, req: Request): Promise<Response> {
+  const a = await member(ctx, req, "admins.read");
+  const { results } = await ctx.env.DB.prepare("SELECT id, email, role, sub IS NOT NULL AS bound FROM admins WHERE tenant_id=? ORDER BY email").bind(a.tenantId).all();
+  return json({ admins: results.map((r) => ({ id: r.id, email: r.email, role: r.role, signed_in: !!r.bound })), roles: matrix(), you: a.role });
+}
+
+export async function setAdminRole(ctx: Ctx, req: Request, id: string): Promise<Response> {
+  const a = await member(ctx, req, "admins.manage");
+  const b = await readJson(req, 1024);
+  const role = normaliseRole(b.role);
+  if (!role) throw new HttpError(400, "bad_field", `role is one of ${ROLES.join(", ")}`);
+  const cur = await ctx.env.DB.prepare("SELECT role FROM admins WHERE id=? AND tenant_id=?").bind(id, a.tenantId).first<{ role: Role }>();
+  if (!cur) throw new HttpError(404, "no_admin");
+  if (cur.role === "owner" && role !== "owner") await lastOwnerGuard(ctx, a.tenantId, id);
+  await ctx.env.DB.prepare("UPDATE admins SET role=? WHERE id=? AND tenant_id=?").bind(role, id, a.tenantId).run();
+  await audit(ctx, a.tenantId, a.label, "admin.role", `${id} ${cur.role}->${role}`);
+  return json({ ok: true });
+}
+
+export async function removeAdmin(ctx: Ctx, req: Request, id: string): Promise<Response> {
+  const a = await member(ctx, req, "admins.manage");
+  const cur = await ctx.env.DB.prepare("SELECT role FROM admins WHERE id=? AND tenant_id=?").bind(id, a.tenantId).first<{ role: Role }>();
+  if (!cur) throw new HttpError(404, "no_admin");
+  if (cur.role === "owner") await lastOwnerGuard(ctx, a.tenantId, id);
+  await ctx.env.DB.prepare("DELETE FROM admins WHERE id=? AND tenant_id=?").bind(id, a.tenantId).run();
+  await audit(ctx, a.tenantId, a.label, "admin.remove", id);
+  return json({ ok: true });
+}
+
+async function lastOwnerGuard(ctx: Ctx, tenantId: string, id: string) {
+  const o = await ctx.env.DB.prepare("SELECT COUNT(*) AS n FROM admins WHERE tenant_id=? AND role='owner' AND id<>?").bind(tenantId, id).first<{ n: number }>();
+  if (!o || o.n < 1) throw new HttpError(409, "last_owner", "a tenant must keep at least one owner");
 }

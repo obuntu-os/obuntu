@@ -351,10 +351,24 @@ def selection_from_answer(ans: dict) -> str:
                             ans.get("handle") or 0, ans.get("region"))
 
 
+def role_blocks_sharing() -> bool:
+    """Organisation permissions (obuntu-enterprise permissions): this person's role may not share the screen."""
+    try:
+        if "/usr/local/lib/obuntu" not in sys.path:
+            sys.path.append("/usr/local/lib/obuntu")
+        from enterprise import permissions
+        return not permissions.allowed("screen_sharing")
+    except Exception:
+        return False
+
+
 def pick(argv: list = None, environ: dict = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     environ = os.environ if environ is None else environ
     app = requesting_app()
+    if role_blocks_sharing():
+        _log(f"app={app or '?'} refused: the organisation does not allow this role to share the screen")
+        return 1
     screens = screens_from(hypr_monitors())
     sel = remembered(app, screens)
     _log(f"app={app or '?'} remembered={'yes' if sel else 'no'}")

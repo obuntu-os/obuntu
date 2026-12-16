@@ -1354,6 +1354,20 @@
       "status": "experimental"
     },
     {
+      "id": "enterprise-permissions",
+      "name": "Permissions by group (roles)",
+      "description": "One permission model for Obuntu Directory / Active Directory (domain groups through sssd or winbind) and Obuntu Cloud (users named in the signed policy, per device group): Administrator (full sudo), Helpdesk (an approved list of exact sudo commands, asked again after 5 minutes) and User. Generated from the signed policy and enforced locally: sudoers drop-in (checked with visudo first), polkit rules for installing apps, updates, network, printers, USB drives, Secure Boot and VMs, SSH sign-in groups, a PAM fragment for remote desktop, camera/microphone udev rules when refused to everyone, and Obuntu's own screen-share, AI and phone-companion gates. obuntu-enterprise permissions plan|apply|show|mine shows the diff, applies atomically with a receipt and reports drift; the Organisation card shows what you may do and why. Unit-tested in a temporary root (visudo, polkit rules under Node, rollback, drift); not tried on a real PC with a directory, and per-role camera/microphone is enforced by Obuntu's tools only.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "cloud-admin-roles",
+      "name": "Obuntu Cloud administrator roles",
+      "description": "owner, admin, helpdesk and auditor (read-only) enforced on every Obuntu Cloud API route from one table: helpdesk can hand out join codes and lock a screen, auditors can read everything including the audit log, only owners manage administrators. Tested against the local service, not on Cloudflare.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
       "id": "directory-tunnel",
       "name": "Reach a self-hosted directory through Cloudflare Tunnel",
       "description": "obuntu-tunnel sets up the cloudflared connector on the directory server, only when chosen: token in a root-only file, sandboxed service, no inbound port opened. Unit-tested in a temporary root; not tested against Cloudflare.",

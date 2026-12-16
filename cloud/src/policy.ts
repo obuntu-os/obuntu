@@ -7,7 +7,7 @@ import { audit, iso, parseJsonCol, str, targeted } from "./util.ts";
 
 // Section names the device engine knows (enterprise/policy.py SCHEMA_KEYS). Values are validated
 // authoritatively on the device; the service only refuses the obviously wrong.
-export const SECTIONS = ["lock", "screen", "usb", "firewall", "apt", "ai", "voice", "browser", "wifi_8021x"];
+export const SECTIONS = ["lock", "screen", "usb", "firewall", "apt", "ai", "voice", "browser", "wifi_8021x", "permissions"];
 const DAY = 86_400_000;
 
 export interface Tenant {

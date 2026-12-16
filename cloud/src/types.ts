@@ -20,7 +20,7 @@ export interface Env {
   PUBLIC_URL?: string;
 }
 
-export type Role = "owner" | "admin" | "viewer";
+export type Role = "owner" | "admin" | "helpdesk" | "auditor";
 export interface Actor { issuer: string; sub: string; email: string }
 export interface Ctx {
   env: Env;

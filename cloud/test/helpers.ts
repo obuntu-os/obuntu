@@ -8,7 +8,7 @@ import type { D1Like, D1Stmt, Env } from "../src/types.ts";
 
 export function makeDb(): D1Like & { raw: DatabaseSync } {
   const raw = new DatabaseSync(":memory:");
-  raw.exec(readFileSync(`${import.meta.dirname}/../migrations/0001_init.sql`, "utf8"));
+  for (const f of ["0001_init.sql", "0002_roles.sql"]) raw.exec(readFileSync(`${import.meta.dirname}/../migrations/${f}`, "utf8"));
   const mk = (q: string, params: unknown[] = []): D1Stmt => ({
     bind: (...v) => mk(q, v),
     first: async <T>() => (raw.prepare(q).get(...(params as never[])) as T | undefined) ?? null,
