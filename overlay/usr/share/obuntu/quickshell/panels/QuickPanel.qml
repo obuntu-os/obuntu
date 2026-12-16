@@ -1488,6 +1488,7 @@ Scope {
                             onClicked: Pipewire.preferredDefaultAudioSource = modelData
                         }
                     }
+                    MicLevelSection { shown: qp.section === "audio" }
                 }
 
                 // ===== Network: Wi-Fi | VPN | Tailscale | Wired (NetworkSection.qml) =====
