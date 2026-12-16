@@ -679,6 +679,78 @@ class TaskReapTests(unittest.TestCase):
         self.assertEqual(json.loads(PL.TASK_INDEX.read_text())[0]["status"], "aborted")
         PL.TASK_INDEX.unlink()
 
+class TokenSavingTests(unittest.TestCase):
+    """Token-frugal Pilot: counts per task, pictures only when needed, unchanged screens flagged."""
+
+    class Seen(P.PilotProvider):
+        id = "fake-sub"
+        kind = "subscription"
+        route_provider = "fake-sub"
+        needs_screenshot = False
+        coordinate_space = "elements"
+
+        def __init__(self, replies, usage):
+            super().__init__(model="small")
+            self.replies, self.usage, self.seen = list(replies), usage, []
+
+        def _step(self, session, obs):
+            self.seen.append(obs.screen_unchanged)
+            a = self.replies.pop(0)
+            res = P.StepResult(actions=[] if a == "done" else [P.PilotAction("key", text="Ctrl+L")],
+                               label="fake", done=a == "done", message="ok")
+            res.usage = dict(self.usage)
+            return res
+
+    def test_tokens_per_task_on_row_and_in_usage_log(self):
+        from ai import usage as au
+        be = self.Seen(["key", "key", "done"], {"input_tokens": 100, "cache_read_input_tokens": 400,
+                                                 "output_tokens": 20})
+        res, _hud, _act = run(be)
+        self.assertTrue(res["ok"], res)
+        row = next(t for t in PL.load_tasks(reap=False) if t["id"] == res["task_id"])
+        self.assertEqual(row["tokens"], {"in": 1500, "out": 60, "cached": 1200, "calls": 3, "estimated": False})
+        mine = [r for r in au.read_log() if r.get("session") == res["task_id"]]
+        self.assertEqual(len(mine), 3)
+        self.assertEqual({(r["provider"], r["job"], r["src"], r["in"], r["out"]) for r in mine},
+                         {("fake-sub", "computer", "pilot", 500, 20)})
+        self.assertFalse(any("text" in r or "prompt" in r for r in mine))   # counts only
+        self.assertEqual(be.seen, [False, True, True])                      # same screen each step
+
+    def test_text_planner_usage_is_not_logged_twice(self):
+        replies = iter(['{"action":"done","text":"ok","say":"Done"}'])
+        be = P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3"))
+        be._injected = False          # as in real use: chat_complete has logged the call already
+        from ai import usage as au
+        before = len(au.read_log())
+        res, _h, _a = run(be)
+        row = next(t for t in PL.load_tasks(reap=False) if t["id"] == res["task_id"])
+        self.assertTrue(row["tokens"]["estimated"])
+        self.assertGreater(row["tokens"]["in"], 0)
+        self.assertEqual(len(au.read_log()), before)
+
+    def test_picture_only_when_the_tree_is_thin(self):
+        sub = P.ClaudeSubscription()
+        rich = state()
+        rich.elements = [UIElement(id=f"e{i}", role="push button", name=f"B{i}", rect=Rect(i * 40, 0, 30, 30))
+                         for i in range(10)]
+        thin = state()
+        shots = policy(shots=True)
+        self.assertFalse(PL._wants_image(sub, shots, rich))                         # tree says enough
+        self.assertTrue(PL._wants_image(sub, shots, thin))                          # 2 elements: look
+        self.assertTrue(PL._wants_image(sub, shots, rich, need_look=True))          # last step failed
+        self.assertTrue(PL._wants_image(sub, shots, rich, sticky=True))             # keep one session mode
+        self.assertFalse(PL._wants_image(sub, policy(shots=False), thin))           # policy wins
+        self.assertTrue(PL._wants_image(P.AnthropicComputerUse(), shots, rich))     # native tool needs it
+        self.assertFalse(PL._wants_image(P.TextOnlyPlanner(), shots, thin))
+        self.assertTrue(PL._wants_image(P.LocalVisionPilot(), policy(shots=False), thin))  # on-device
+
+    def test_screen_signature(self):
+        a = PL.screen_signature("<screen>x</screen>", "ab")
+        self.assertEqual(a, PL.screen_signature("<screen>x</screen>", "ab"))
+        self.assertNotEqual(a, PL.screen_signature("<screen>x</screen>", "ac"))
+        self.assertNotEqual(a, PL.screen_signature("<screen>y</screen>", "ab"))
+
+
 class ResolveTests(unittest.TestCase):
     def test_auto_without_route_uses_semantic_loop(self):
         self.assertEqual(PL.resolve_backend(None, None, None, policy())[0], None)

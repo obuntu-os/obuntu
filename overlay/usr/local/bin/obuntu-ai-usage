@@ -224,6 +224,22 @@ def cmd_sessions(a) -> int:
     return 0
 
 
+def cmd_tasks(a) -> int:
+    rows = au.task_costs(limit=a.limit)
+    if a.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    if not rows:
+        print("No task costs recorded yet (Pilot tasks and AI Threads are listed here once they run).")
+        return 0
+    print(c(f"{'TASK':<26} {'FROM':<8} {'CALLS':>5} {'IN':>8} {'OUT':>7} {'TIME':>7}  MODEL", "1"))
+    for t in rows:
+        est = "~" if t["estimated"] else ""
+        print(f"{t['id'][:26]:<26} {t['source'][:8]:<8} {t['calls']:>5} {est + au.fmt_tokens(t['in']):>8} "
+              f"{est + au.fmt_tokens(t['out']):>7} {t['ms'] / 1000:>6.1f}s  {', '.join(t['providers'])[:40]}")
+    return 0
+
+
 def cmd_session(a) -> int:
     from ai import orchestrator as ao
     s = ao.get_session(a.id)
@@ -287,6 +303,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--json", action="store_true")
     s.add_argument("--limit", type=int, default=20)
     s.set_defaults(fn=cmd_sessions)
+
+    tk = sub.add_parser("tasks", help="tokens each Pilot task / AI Thread used (counts only)")
+    tk.add_argument("--json", action="store_true")
+    tk.add_argument("--limit", type=int, default=20)
+    tk.set_defaults(fn=cmd_tasks)
 
     s1 = sub.add_parser("session")
     s1.add_argument("id")

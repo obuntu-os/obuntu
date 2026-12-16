@@ -123,6 +123,9 @@ class Observation:
     geometry: Geometry = dataclasses.field(default_factory=Geometry)
     url: str = ""
     cursor: tuple[int, int] | None = None
+    # Same accessibility text (and picture) as the previous step: adapters that keep the
+    # conversation (one CLI per task) send a one-line "unchanged" note instead of it again.
+    screen_unchanged: bool = False
 
     @property
     def has_image(self) -> bool:
@@ -230,6 +233,49 @@ class StepResult:
     @property
     def needs_approval(self) -> list[PilotAction]:
         return [a for a in self.actions if a.approval_reason]
+
+
+def _num(d: Any, *path: str) -> int:
+    for k in path:
+        if not isinstance(d, dict):
+            return 0
+        d = d.get(k)
+    try:
+        return max(0, int(d or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def normalize_usage(usage: dict[str, Any] | None) -> dict[str, Any]:
+    """Token counts from any provider's usage block -> {in, out, cached, estimated}; {} if none.
+    Anthropic (input/output/cache_read_input_tokens, also the claude CLI's result event), OpenAI
+    Responses and Chat (input/prompt, output/completion, *_details.cached_tokens), Gemini
+    (usageMetadata) and Ollama (prompt_eval_count/eval_count). Counts only, never content."""
+    u = usage or {}
+    if not isinstance(u, dict) or not u:
+        return {}
+    if "promptTokenCount" in u or "candidatesTokenCount" in u:
+        tin, tout, cached = _num(u, "promptTokenCount"), _num(u, "candidatesTokenCount"), _num(u, "cachedContentTokenCount")
+    elif "prompt_eval_count" in u or "eval_count" in u:
+        tin, tout, cached = _num(u, "prompt_eval_count"), _num(u, "eval_count"), 0
+    elif "prompt_tokens" in u or "completion_tokens" in u:
+        tin, tout = _num(u, "prompt_tokens"), _num(u, "completion_tokens")
+        cached = _num(u, "prompt_tokens_details", "cached_tokens")
+    elif "input_tokens" in u or "output_tokens" in u or "in" in u:
+        if "in" in u:
+            tin, tout, cached = _num(u, "in"), _num(u, "out"), _num(u, "cached")
+        else:
+            tout = _num(u, "output_tokens")
+            cached = _num(u, "cache_read_input_tokens") or _num(u, "input_tokens_details", "cached_tokens")
+            tin = _num(u, "input_tokens")
+            if "cache_read_input_tokens" in u or "cache_creation_input_tokens" in u:
+                # Anthropic counts cache reads/writes outside input_tokens; OpenAI includes them.
+                tin += _num(u, "cache_read_input_tokens") + _num(u, "cache_creation_input_tokens")
+    else:
+        return {}
+    if not (tin or tout):
+        return {}
+    return {"in": tin, "out": tout, "cached": min(cached, tin), "estimated": bool(u.get("estimated"))}
 
 
 @dataclasses.dataclass

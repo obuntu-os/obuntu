@@ -469,7 +469,9 @@ for line in sys.stdin:
     msg = json.loads(line)
     n += 1
     text = msg["message"]["content"][0]["text"]
-    log.write(f"TURN {n} {len(text)} {'GOAL:' in text}\n"); log.flush()
+    log.write(f"TURN {n} {len(text)} {'GOAL:' in text}\n")
+    imgs = sum(1 for c in msg["message"]["content"] if c.get("type") == "image")
+    log.write(f"META {n} images={imgs} unchanged={'SCREEN: unchanged' in text} chars={len(text)}\n"); log.flush()
     print(json.dumps({"type": "system", "subtype": "init"}), flush=True)
     print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "thinking"}]}}), flush=True)
     if os.environ.get("FAKE_MODE") == "die" and n == 2:
@@ -480,7 +482,10 @@ for line in sys.stdin:
         reply = json.dumps({"action": "key", "text": "Ctrl+L", "say": f"step {n}"})
     else:
         reply = json.dumps({"action": "done", "text": "All done", "say": "Done"})
-    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply}), flush=True)
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply,
+                      "usage": {"input_tokens": 12, "cache_read_input_tokens": 900 * (n > 1),
+                                "cache_creation_input_tokens": 900 * (n == 1), "output_tokens": 30,
+                                "service_tier": "standard"}}), flush=True)
 log.write("EXIT\n")
 """
 
@@ -533,6 +538,39 @@ log.write("EXIT\n")
         self.assertTrue(turns[0].endswith("True"))   # first turn has the full goal prompt
         self.assertTrue(turns[1].endswith("False"))  # later turns only send what changed
         self.assertEqual(lines[-1], "EXIT")          # closed cleanly by end of input
+
+    def test_unchanged_screen_is_not_sent_twice_and_tokens_are_counted(self):
+        b, log = self._stream_provider()
+        s = b.start("open the address bar")
+        o1 = obs(image=True)
+        r1 = b.step(s, o1, policy(shots=True))
+        self.assertEqual(P.normalize_usage(r1.usage), {"in": 912, "out": 30, "cached": 0, "estimated": False})
+        s.record([P.ActionOutcome(r1.actions[0].call_id, ok=True)])
+        o2 = obs(image=True)
+        o2.screen_unchanged = True
+        r2 = b.step(s, o2, policy(shots=True))
+        self.assertEqual(P.normalize_usage(r2.usage)["cached"], 900)   # the CLI's prompt cache is reused
+        b.close(s)
+        meta = [l for l in log.read_text().splitlines() if l.startswith("META")]
+        self.assertIn("images=1 unchanged=False", meta[0])
+        self.assertIn("images=0 unchanged=True", meta[1])           # no second picture, one-line note
+        self.assertLess(int(meta[1].rsplit("=", 1)[1]), 400)
+
+    def test_normalize_usage_shapes(self):
+        n = P.normalize_usage
+        self.assertEqual(n({}), {})
+        self.assertEqual(n(None), {})
+        self.assertEqual(n({"input_tokens": 100, "output_tokens": 5, "input_tokens_details": {"cached_tokens": 60}}),
+                         {"in": 100, "out": 5, "cached": 60, "estimated": False})          # OpenAI Responses
+        self.assertEqual(n({"prompt_tokens": 50, "completion_tokens": 7}),
+                         {"in": 50, "out": 7, "cached": 0, "estimated": False})            # Chat completions
+        self.assertEqual(n({"promptTokenCount": 40, "candidatesTokenCount": 3, "cachedContentTokenCount": 30}),
+                         {"in": 40, "out": 3, "cached": 30, "estimated": False})           # Gemini
+        self.assertEqual(n({"prompt_eval_count": 20, "eval_count": 4}),
+                         {"in": 20, "out": 4, "cached": 0, "estimated": False})            # Ollama
+        self.assertEqual(n({"in": 9, "out": 1, "estimated": True}),
+                         {"in": 9, "out": 1, "cached": 0, "estimated": True})
+        self.assertEqual(n({"input_tokens": 0, "output_tokens": 0}), {})
 
     def test_dead_session_falls_back_to_one_shot(self):
         calls = []

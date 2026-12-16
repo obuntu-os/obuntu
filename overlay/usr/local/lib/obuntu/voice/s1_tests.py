@@ -124,6 +124,29 @@ class PilotFastRouteTests(unittest.TestCase):
             self.assertIsNone(agent.try_deterministic_route("make the screen brighter"))
 
 
+class ZeroCloudTokenTests(unittest.TestCase):
+    """Token saving: everyday commands never reach any AI model, local or cloud."""
+
+    PHRASES = ("turn the volume up", "mute", "open firefox", "make the screen brighter", "next song",
+               "go to workspace 3", "pause the music", "lock the screen", "take a screenshot")
+
+    def test_simple_commands_use_rules_with_no_model_call(self):
+        from ai import providers as ap
+        from computer import agent
+
+        def no_ai(*a, **k):
+            raise AssertionError("a simple command must not call an AI model")
+        with unittest.mock.patch.object(ap, "chat_complete", no_ai), \
+                unittest.mock.patch.object(s1, "suggest", no_ai), \
+                unittest.mock.patch.object(vr, "QUICK_MODEL", None):
+            for t in self.PHRASES:
+                a = vr.instant_action(t)
+                self.assertTrue(a and a.get("argv"), t)
+            for t in ("mute", "open firefox", "go to workspace 3",
+                      "take a screenshot"):          # Pilot's own no-model route (S1 adds more when installed)
+                self.assertIsNotNone(agent.try_deterministic_route(t), t)
+
+
 class AiRouterJobTests(unittest.TestCase):
     """The AI router asks S1's job head only when its own rules have no answer."""
 

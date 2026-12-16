@@ -291,9 +291,9 @@ class ClaudeSubscription(PilotProvider):
             cmd += ["--model", self.model]
         return cmd
 
-    def build_stdin(self, prompt: str, obs: Observation) -> str:
+    def build_stdin(self, prompt: str, obs: Observation, *, with_image: bool = True) -> str:
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-        if obs.has_image:
+        if obs.has_image and with_image:
             content.append({"type": "image", "source": {"type": "base64", "media_type": obs.screenshot_mime,
                                                         "data": obs.screenshot_b64}})
         return json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
@@ -364,10 +364,14 @@ class ClaudeSubscription(PilotProvider):
                 "\nReply with ONLY the JSON object, no prose." if mode == "elements" or obs.has_image else "")
         since = session.history[session.state.get("stream_hist", 0):] or ["(no action ran)"]
         parts = [f"STEP: {session.steps + 1}", "RESULT OF YOUR LAST ACTION:\n" + "\n".join(since[-4:])]
-        if obs.a11y_text:
-            parts.append(obs.a11y_text)
-        if obs.has_image:
-            parts.append("A new screenshot of the current screen is attached.")
+        if obs.screen_unchanged:
+            # The CLI still has the previous screen in its context: don't pay for it twice.
+            parts.append("SCREEN: unchanged since your last step (same elements, same ids, same picture).")
+        else:
+            if obs.a11y_text:
+                parts.append(obs.a11y_text)
+            if obs.has_image:
+                parts.append("A new screenshot of the current screen is attached.")
         parts.append("Return ONE JSON object for the next action (same format as before).")
         return "\n\n".join(parts)
 
@@ -383,8 +387,10 @@ class ClaudeSubscription(PilotProvider):
         if self.persistent:
             st = self._stream(session, mode, system)
             if st is not None:
+                skip_image = obs.screen_unchanged and session.state.get("stream_turns", 0) > 0
                 try:
-                    text = st.ask(self.build_stdin(self.stream_prompt(session, obs, mode), obs), self.timeout)
+                    text = st.ask(self.build_stdin(self.stream_prompt(session, obs, mode), obs,
+                                                   with_image=not skip_image), self.timeout)
                     obj = jsonplan.parse_reply(text)
                 except ProviderError as e:
                     # Bad answer or dead process: this task goes back to one CLI per step.
@@ -394,7 +400,9 @@ class ClaudeSubscription(PilotProvider):
                 else:
                     session.state["stream_turns"] = session.state.get("stream_turns", 0) + 1
                     session.state["stream_hist"] = len(session.history)
-                    return _single(jsonplan.to_action(obj, obs, mode=mode), label)
+                    res = _single(jsonplan.to_action(obj, obs, mode=mode), label)
+                    res.usage = dict(st.last_usage)
+                    return res
         schema = jsonplan.action_schema(mode, obs.element_ids)
         prompt = jsonplan.build_user_prompt(session.goal, obs, session.history, session.steps)
         stdin = self.build_stdin(prompt, obs)
@@ -409,7 +417,21 @@ class ClaudeSubscription(PilotProvider):
             raise ProviderError(scrub((r.stderr or r.stdout or "claude CLI failed").strip())[:240])
         obj = jsonplan.parse_reply(self.parse_cli_output(r.stdout))
         act = jsonplan.to_action(obj, obs, mode=mode)
-        return _single(act, label)
+        res = _single(act, label)
+        res.usage = self.cli_usage(r.stdout)
+        return res
+
+    @staticmethod
+    def cli_usage(stdout: str) -> dict[str, Any]:
+        """The token counts from the CLI's result event (counts only)."""
+        for line in reversed((stdout or "").strip().splitlines()):
+            try:
+                obj = json.loads(line)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if isinstance(obj, dict) and obj.get("type", "result") == "result" and isinstance(obj.get("usage"), dict):
+                return {k: v for k, v in obj["usage"].items() if isinstance(v, (int, float))}
+        return {}
 
 
 class _StreamCLI:
@@ -421,6 +443,7 @@ class _StreamCLI:
         self.proc = spawner(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             text=True, bufsize=1, start_new_session=True)
         self._buf = ""
+        self.last_usage: dict[str, Any] = {}
 
     def alive(self) -> bool:
         return self.proc.poll() is None
@@ -472,6 +495,8 @@ class _StreamCLI:
                 continue
             if obj.get("is_error"):
                 raise ProviderError(scrub(str(obj.get("result") or "claude CLI error"))[:200])
+            u = obj.get("usage")
+            self.last_usage = {k: v for k, v in u.items() if isinstance(v, (int, float))} if isinstance(u, dict) else {}
             so = obj.get("structured_output")
             text = json.dumps(so) if isinstance(so, dict) else str(obj.get("result") or "")
             if not text.strip():

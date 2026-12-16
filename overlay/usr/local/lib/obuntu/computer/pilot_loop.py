@@ -16,6 +16,7 @@ Obuntu Pilot: the native computer-use loop and the task store behind the Pilot p
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import os
@@ -34,7 +35,9 @@ from .perception import (
     atspi_invoke_click,
     atspi_set_text,
     capture_screenshot,
+    capture_settled,
     cleanup_state_files,
+    compute_dhash,
     collect_atspi_elements,
     extract_screen_text,
     focused_monitor_rect,
@@ -56,6 +59,7 @@ from .providers import (
     choose,
     for_route,
     make,
+    normalize_usage,
 )
 from .recipes import run_recipe
 from .safety import classify_action_safety, detect_handoff, log_computer_audit
@@ -229,6 +233,17 @@ class TaskRecorder:
         except Exception:
             return ""
 
+    def add_tokens(self, usage: dict[str, Any]) -> dict[str, Any]:
+        """Adds one model call's token counts (normalised, counts only) to this task's row."""
+        t = dict(self.row.get("tokens") or {"in": 0, "out": 0, "cached": 0, "calls": 0, "estimated": False})
+        t["in"] += int(usage.get("in", 0))
+        t["out"] += int(usage.get("out", 0))
+        t["cached"] += int(usage.get("cached", 0))
+        t["calls"] += 1
+        t["estimated"] = bool(t["estimated"] or usage.get("estimated"))
+        self.update(tokens=t)
+        return t
+
     def finish(self, status: str, summary: str) -> None:
         self.update(status=status, summary=summary[:300], caption=summary[:120], question="")
 
@@ -320,12 +335,46 @@ def _encode_for_backend(path: str, be: PilotProvider) -> tuple[str, int, int, st
         return base64.b64encode(buf.getvalue()).decode("ascii"), w, h, "image/jpeg"
 
 
-def _wants_image(be: PilotProvider, policy: dict[str, Any]) -> bool:
+# A screenshot costs ~1-1.6k input tokens per step; a rich accessibility tree says the same in a
+# few hundred. Backends that can plan from elements only get a picture when the tree is thin.
+RICH_TREE = 8
+
+
+def _wants_image(be: PilotProvider, policy: dict[str, Any], state: ScreenState | None = None, *,
+                 need_look: bool = False, sticky: bool = False) -> bool:
+    """Screenshot for this step? Native computer-use tools always need one. Others: only when policy
+    allows it AND (the tree is thin, the last step failed, or this task already uses pictures:
+    switching modes would restart the provider's session and lose its prompt cache)."""
     if isinstance(be, TextOnlyPlanner):
         return False
     if be.needs_screenshot:
         return True
-    return bool(policy.get("computer", {}).get("allow_cloud_screenshots", False))
+    if not policy.get("computer", {}).get("allow_cloud_screenshots", False) and be.sends_screenshots_off_device():
+        return False
+    if sticky or state is None or need_look:
+        return True
+    return sum(1 for e in state.elements if e.source in ("atspi", "cdp")) < RICH_TREE
+
+
+def screen_signature(a11y_text: str, dhash: str = "") -> str:
+    return hashlib.sha1(f"{a11y_text}\x00{dhash}".encode("utf-8", "replace")).hexdigest()
+
+
+def _record_tokens(be: PilotProvider, task: "TaskRecorder", res: StepResult, ms: float) -> None:
+    """Per-task token counts: on the task row (Pilot panel) and in the usage log tagged with the
+    task id (Usage tab: what each task cost). Counts only; never prompt or reply text."""
+    u = normalize_usage(res.usage)
+    if not u:
+        return
+    task.add_tokens(u)
+    if (res.usage or {}).get("recorded"):
+        return
+    try:
+        from ai import usage as au  # type: ignore
+        au.record(be.route_provider or be.id, be.model or "", u["in"], u["out"], int(ms), True, "computer",
+                  estimated=bool(u.get("estimated")), session=task.id, source="pilot")
+    except Exception:
+        pass
 
 
 def element_at(state: ScreenState, x: int | None, y: int | None) -> UIElement | None:
@@ -505,6 +554,9 @@ def run_native_task(
     handoff_count = 0
     stuck_turns = 0
     last_sig: tuple[str, ...] | None = None
+    prev_screen = ""
+    image_mode = False      # once a task sends pictures it keeps doing so (one provider session per mode)
+    look_next = False       # the last step failed or repeated: show the model the picture
     repeat_count = 0
     empty_turns = 0
     extensions = 0
@@ -613,10 +665,13 @@ def run_native_task(
                 )
                 mon = focused_monitor_rect(state.monitors)
                 obs.geometry = Geometry(mon.x, mon.y, mon.w, mon.h)
-                if not background and _wants_image(be, policy) and observe_override is None:
+                want_img = not background and _wants_image(be, policy, state, need_look=look_next, sticky=image_mode)
+                look_next = False
+                if want_img and observe_override is None:
+                    image_mode = image_mode or not be.needs_screenshot
                     hud.hide_for_capture(True)
                     try:
-                        shot_path, region = capture_screenshot(mon)
+                        shot_path, region = capture_settled(mon)
                     finally:
                         hud.hide_for_capture(False)
                     if shot_path:
@@ -628,11 +683,15 @@ def run_native_task(
                         except Exception:
                             pass
                         task.thumbnail(shot_path, region, state.elements)
+                sig = screen_signature(obs.a11y_text, state.dhash or (compute_dhash(shot_path) if shot_path else ""))
+                obs.screen_unchanged = bool(prev_screen) and sig == prev_screen
+                prev_screen = sig
 
                 # --- think -----------------------------------------------------------
                 hud.update(status="active", caption=f"Thinking (step {step}/{steps_limit})", step=step,
                            max_steps=steps_limit, model_label=be.tag)
                 gen = session.steps
+                t_think = time.monotonic()
                 try:
                     res: StepResult = be.step(session, obs, policy)
                 except ProviderUnavailable as e:
@@ -647,6 +706,7 @@ def run_native_task(
                         break
                     continue
                 retries = 0
+                _record_tokens(be, task, res, (time.monotonic() - t_think) * 1000)
                 if stopped() or monitor.is_paused():
                     # Late reply after Stop / take over: drop it (the provider sees the actions as not run).
                     session.record([ActionOutcome(a.call_id, ok=False, skipped=True,
@@ -711,11 +771,13 @@ def run_native_task(
                     hand_off("stuck", "Pilot kept repeating the same step without the screen changing. "
                              "Sort it out on screen, then Continue.", step)
                 elif repeat_count >= REPEAT_NUDGE and res.actions:
+                    look_next = True
                     session.history.append(f"Note: you have done '{res.actions[0].caption()}' {repeat_count} times "
                                            "and the screen did not change. Do something different, or ask_user.")
                 failed = [o for o in outcomes if not o.ok and not o.skipped and "declined" not in o.detail
                           and not o.detail.startswith("Not executed")]
                 stuck_turns = stuck_turns + 1 if failed else 0
+                look_next = look_next or bool(failed)
                 if stuck_turns >= STUCK_TURNS and not stop_all and not monitor.is_paused():
                     stuck_turns = 0
                     hand_off("stuck", f"Pilot got stuck ({failed[-1].detail[:90]}). Sort it out on screen, then Continue.", step)

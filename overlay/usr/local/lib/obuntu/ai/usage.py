@@ -331,6 +331,34 @@ def read_log(since: float = 0.0) -> list[dict[str, Any]]:
     return out
 
 
+def task_costs(since: float = 0.0, limit: int = 30, rows: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """What each task cost: usage-log rows grouped by their task/session id (Pilot tasks, AI
+    Threads, orchestrated jobs), newest first. Counts only: tokens, calls, time, providers."""
+    by: dict[str, dict[str, Any]] = {}
+    for e in rows if rows is not None else read_log(since):
+        sid = str(e.get("session") or "")
+        if not sid:
+            continue
+        t = by.setdefault(sid, {"id": sid, "source": e.get("src", ""), "job": e.get("job", ""), "in": 0, "out": 0,
+                                "calls": 0, "failed": 0, "ms": 0, "estimated": False, "providers": [],
+                                "first": e.get("ts", 0), "last": e.get("ts", 0)})
+        t["in"] += int(e.get("in") or 0)
+        t["out"] += int(e.get("out") or 0)
+        t["calls"] += 1
+        t["failed"] += 0 if e.get("ok", True) else 1
+        t["ms"] += int(e.get("ms") or 0)
+        t["estimated"] = t["estimated"] or bool(e.get("est"))
+        pm = f"{e.get('provider', '')}:{e.get('model') or 'default'}"
+        if pm not in t["providers"]:
+            t["providers"].append(pm)
+        t["first"] = min(t["first"], e.get("ts", 0))
+        t["last"] = max(t["last"], e.get("ts", 0))
+    out = sorted(by.values(), key=lambda t: -float(t["last"] or 0))[:max(1, limit)]
+    for t in out:
+        t["total"] = t["in"] + t["out"]
+    return out
+
+
 def mark_limited(provider: str, until: float | None = None, reason: str = "rate_limit",
                  model: str | None = None, cooldown: float = 900.0) -> None:
     data = _read_json(LIMITS_FILE) or {}

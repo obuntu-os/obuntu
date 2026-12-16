@@ -103,6 +103,7 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "install_item": "claude-code",
         "label": "Claude Pro / Max (via Claude Code CLI)",
         "default_model": "sonnet",
+        "fast_model": "haiku",           # quick / summarise jobs: the plan's smallest model
         "supports_vision": False,
         "supports_json_schema": False,
         "login_cmd": ["claude", "auth", "login"],
