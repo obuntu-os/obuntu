@@ -13,8 +13,10 @@ import obuntu_testenv  # noqa: E402,F401
 import importlib.machinery
 import importlib.util
 import os
+import subprocess
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parents[2].parent / "bin"   # .../usr/local/bin
@@ -52,6 +54,27 @@ class NotifyHistory(unittest.TestCase):
         self.assertEqual([n["id"] for n in items], [3, 2, 1])
         self.assertTrue(items[0]["on_screen"])
         self.assertFalse(items[1]["on_screen"])
+
+    def test_ask_ai_picks_the_newest_error_on_screen_and_closes_it(self):
+        # mako 1.x passes a right-click binding no notification id: the helper chooses
+        self.live[:] = [note(5, "Zyxqa App stopped"), note(4, "Mia"), note(3, "Sync failed")]
+        calls, launched = [], []
+        self.nc.run = lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(a, 0, "", "")
+        with unittest.mock.patch.object(self.nc.subprocess, "Popen", lambda argv, **k: launched.append(argv)):
+            self.assertEqual(self.nc.main(["ask-ai"]), 0)
+        self.assertEqual(calls, [("makoctl", "dismiss", "-n", "5")])
+        self.assertEqual(launched[0][:6], ["obuntu-ai", "explain", "--from", "notification", "--id", "5"])
+        self.assertIn("Zyxqa App stopped", launched[0])
+        self.assertIn("Demo", launched[0])                       # the app name
+
+    def test_ask_ai_on_an_ordinary_popup_just_closes_it(self):
+        self.live[:] = [note(4, "Mia")]
+        calls, launched = [], []
+        self.nc.run = lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(a, 0, "", "")
+        with unittest.mock.patch.object(self.nc.subprocess, "Popen", lambda argv, **k: launched.append(argv)):
+            self.assertEqual(self.nc.main(["ask-ai"]), 0)
+        self.assertEqual(calls, [("makoctl", "dismiss")])
+        self.assertEqual(launched, [])
 
     def test_clear_hides_on_screen_ones_too(self):
         self.assertEqual(self.nc.main(["clear"]), 0)

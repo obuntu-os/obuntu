@@ -24,6 +24,10 @@ expect "the error notification has Ask AI" grep -q '"name":"Ask AI about: Zyxqa 
 expect "an ordinary notification has none" bash -c '! grep -q "Ask AI about: Zyxqa saved a file" <<<"$0"' "$d"
 ipc notifications askai 7 >/dev/null; sleep 0.8
 expect "it asks explain --from notification --id 7" bash -c 'grep -q "\"--from\", \"notification\", \"--id\", \"7\"" "$0"' "$CALLS"
+expect "another app's pop-up that says it stopped has Ask AI too (urgency normal)" grep -q '"name":"Ask AI about: Zyxqa App stopped"' <<<"$d"
+expect "a chat message has none" bash -c '! grep -q "Ask AI about: Mia" <<<"$0"' "$d"
+ipc notifications askai 9 >/dev/null; sleep 0.8
+expect "it sends the app name and the notification text" bash -c 'grep -q "\"--from\", \"notification\", \"--id\", \"9\", \"--title\", \"Zyxqa App stopped\", \"--body\", \"libc++abi: terminating" "$0" && grep -q "\"--component\", \"Zyxqa App\"" "$0"' "$CALLS"
 ipc notifications close >/dev/null
 
 # 4. The card: what is shared and where it goes, nothing sent before Send

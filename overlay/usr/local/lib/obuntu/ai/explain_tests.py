@@ -9,6 +9,7 @@ import obuntu_testenv  # noqa: E402,F401
 
 import json
 import os
+import re
 import pathlib
 import stat
 import sys
@@ -132,6 +133,62 @@ class Caps(unittest.TestCase):
         pk = ex.build_pack("notification", "7", runner=lambda a: hist if a[0] == ex.NOTIFY_CTL else "", names=[])
         self.assertIn("Capture failed", ex.render(pk))
         self.assertIn("no screen", ex.render(pk))
+
+
+class ForeignApp(unittest.TestCase):
+    def test_what_looks_like_an_error(self):
+        yes = [("Zyxqa App stopped", "", 1), ("Zyxqa", "libc++abi: terminating due to uncaught exception", 1),
+               ("Sync failed", "", 1), ("Zyxqa crashed", "", 1), ("Disk", "I/O error on sda", 1), ("Anything", "", 2),
+               ("Couldn't connect", "", 1), ("Zyxqa Fatal", "", 1)]
+        no = [("Mia", "see you at lunch", 1), ("Download complete", "report.pdf", 1), ("Meeting at 3", "Room terra", 1),
+              ("Terrace booking", "", 1), ("Updated", "no problems found", 1)]
+        for t, b, u in yes:
+            self.assertTrue(ex.looks_like_error("Zyxqa", t, b, u), (t, b))
+        for t, b, u in no:
+            self.assertFalse(ex.looks_like_error("Zyxqa", t, b, u), (t, b))
+        self.assertTrue(ex.looks_like_error("Zyxqa", "Note", "<b>crashed</b>", 1))        # markup is ignored
+
+    def test_app_names_cover_how_a_process_is_named(self):
+        self.assertEqual(ex.app_names("Zyxqa App"), ["zyxqa-app", "zyxqa_app", "zyxqaapp", "zyxqa"])
+        self.assertEqual(ex.app_names("Zyxqa"), ["zyxqa"])
+        self.assertEqual(ex.app_names(""), [])
+        self.assertEqual(ex.app_names("Obuntu"), [])                      # our own name is not an app to search for
+        self.assertFalse([n for n in ex.app_names("x; rm -rf /") if ";" in n or " " in n])
+
+    def test_pack_for_another_apps_notification(self):
+        calls: list = []
+
+        def run(argv):
+            calls.append(argv)
+            if "--user" in argv and "-t" in argv and argv[argv.index("-t") + 1] == "zyxqa-app":
+                return "Dec 16 10:01:02 h zyxqa-app[42]: libc++abi: terminating due to uncaught exception for zyxqa-user at 203.0.113.77\n"
+            return ""
+        pk = ex.build_pack("notification", "9", title="Zyxqa App stopped", body="libc++abi: terminating due to uncaught exception",
+                           component="Zyxqa App", runner=run, names=NAMES)
+        secs = {s["name"]: s["text"] for s in pk["sections"]}
+        self.assertEqual(secs["Where it came from"], "App: Zyxqa App")
+        self.assertIn("Zyxqa App stopped", secs["Problem"])
+        jr = secs[f"System log (last {ex.JOURNAL_MINUTES} min)"]
+        self.assertIn("terminating due to uncaught exception", jr)
+        for s_ in ("zyxqa-user", "203.0.113.77"):
+            self.assertNotIn(s_, jr)
+        self.assertTrue(any("--user" in c for c in calls))
+        self.assertTrue(all(c[0] == "journalctl" for c in calls))
+        self.assertTrue(all(re.fullmatch(r"[a-z0-9_+-]+", c[c.index("-t") + 1]) for c in calls if "-t" in c))
+
+    def test_text_match_when_no_process_name_matches(self):
+        def run(argv):
+            if "-t" in argv:
+                return ""
+            return "Dec 16 10:01:02 h kernel: unrelated\nDec 16 10:01:03 h ZyxqaApp[7]: boom\n" if "--user" in argv else ""
+        pk = ex.build_pack("notification", "", title="Zyxqa App stopped", component="Zyxqa App", runner=run, names=[])
+        jr = {s["name"]: s["text"] for s in pk["sections"]}[f"System log (last {ex.JOURNAL_MINUTES} min)"]
+        self.assertIn("boom", jr)
+        self.assertNotIn("unrelated", jr)
+
+    def test_our_own_notifications_are_not_foreign(self):
+        pk = ex.build_pack("notification", "", title="Capture failed", component="obuntu-capture", runner=lambda a: "", names=[])
+        self.assertEqual({s["name"]: s["text"] for s in pk["sections"]}["Where it came from"], "obuntu-capture")
 
 
 CLOUD = {"mode": "hybrid", "allow_cloud_providers": True, "allow_subscriptions": True, "redact_pii": True}

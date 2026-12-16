@@ -40,6 +40,19 @@ JOURNAL_MINUTES = 10
 DIAG_FILE = pathlib.Path("/run/obuntu/diagnostics.json")
 NOTIFY_CTL = "obuntu-notify-ctl"
 
+# A notification from any app "looks like an error" when it is critical or says so. The same words are
+# in the notification list (NotifyCenter.qml) and mako's right-click rule (mako/config); keep them in step.
+ERROR_RX = re.compile(r"\b(stopped|stops|crash(?:ed|es)?|failed|failure|fail|errors?|exceptions?|terminat(?:ing|ed)|"
+                      r"aborted|segfault|segmentation fault|fatal|panic|not responding|couldn'?t|unable to)\b", re.I)
+
+
+def looks_like_error(app: str = "", summary: str = "", body: str = "", urgency: int = 1) -> bool:
+    """Critical urgency, or the title or text names a failure ("X stopped", "libc++abi: terminating…")."""
+    if int(urgency or 1) >= 2:
+        return True
+    return bool(ERROR_RX.search(f"{summary or ''}\n{re.sub(r'<[^>]*>', ' ', body or '')}"))
+
+
 # obuntu-diag check -> the systemd units whose journal explains it (the check's own detail
 # names the failed units for SY-01)
 CHECK_UNITS = {
@@ -182,15 +195,43 @@ def component_name(command: str) -> str:
     return ""
 
 
+def app_names(app: str) -> list[str]:
+    """How a program's name may appear in the journal, from an app's display name ("Zyxqa App" ->
+    zyxqa-app, zyxqa_app, zyxqaapp, zyxqa): the process name, a desktop-entry name or a unit prefix."""
+    words = re.findall(r"[A-Za-z0-9+]+", (app or "").lower())
+    if not words:
+        return []
+    cands = ["-".join(words), "_".join(words), "".join(words), words[0]]
+    out: list[str] = []
+    for c in cands:
+        if len(c) >= 3 and re.fullmatch(r"[a-z0-9_+-]{3,60}", c) and c not in out and c not in ("obuntu", "app", "the"):
+            out.append(c)
+    return out
+
+
 def journal_lines(units: list[str], component: str, runner: Callable[[list[str]], str] = _run,
-                  minutes: int = JOURNAL_MINUTES) -> str:
-    """The last minutes of the journal for those units, or lines that name the program."""
+                  minutes: int = JOURNAL_MINUTES, app: bool = False) -> str:
+    """The last minutes of the journal for those units, or lines that name the program. `app`: the
+    component is another app's display name (a notification), looked up in your own session's
+    journal as well as the system's, by process name and then by a text match."""
     since = f"{int(minutes)} min ago"
     out: list[str] = []
     for u in units:
         if re.fullmatch(r"[A-Za-z0-9@_.:-]{1,80}", u):
             out += runner(["journalctl", "-u", u, "--since", since, "-n", str(CAP_JOURNAL_LINES), "--no-pager", "-o", "short"]).splitlines()
-    comp = component_name(component)
+    if app:
+        names = app_names(component)[:3]
+        for scope in (["--user"], []):
+            for nm in names:
+                if not out:
+                    out += runner(["journalctl", *scope, "-t", nm, "--since", since, "-n", str(CAP_JOURNAL_LINES), "--no-pager", "-o", "short"]).splitlines()
+        if not out and names:
+            for scope in (["--user"], []):
+                allj = runner(["journalctl", *scope, "--since", since, "-n", "1500", "--no-pager", "-o", "short"]).splitlines()
+                out += [ln for ln in allj if any(nm in ln.lower() for nm in names)][-CAP_JOURNAL_LINES:]
+        comp = ""
+    else:
+        comp = component_name(component)
     if comp and re.fullmatch(r"[A-Za-z0-9@_.+-]{2,60}", comp):
         out += runner(["journalctl", "-t", comp, "--since", since, "-n", str(CAP_JOURNAL_LINES), "--no-pager", "-o", "short"]).splitlines()
         if not out:
@@ -259,6 +300,9 @@ def build_pack(kind: str, ident: str = "", *, title: str = "", body: str = "", c
             body = body or str(c.get("detail") or "")
         else:
             check_text = f"id: {ident}\n(no result found for this check)"
+    # A notification from another app: its name is a display name ("Zyxqa App"), not one of our commands
+    comp_l = (component or "").strip().lower()
+    foreign = kind == "notification" and bool(comp_l) and not comp_l.startswith("obuntu")
     sections: list[dict[str, str]] = []
     truncated = False
 
@@ -274,10 +318,10 @@ def build_pack(kind: str, ident: str = "", *, title: str = "", body: str = "", c
             sections.append({"name": name, "text": text})
 
     add("Problem", (title + ("\n" + body if body else "")).strip() or "(no message)", chars=CAP_MESSAGE)
-    add("Where it came from", component, chars=CAP_COMPONENT)
+    add("Where it came from", ("App: " + component) if foreign else component, chars=CAP_COMPONENT)
     add("Recent output", log, CAP_OUTPUT_LINES, CAP_OUTPUT_CHARS)
     add("Check result", check_text, chars=CAP_CHECK)
-    jr = journal_lines(units, component, runner)
+    jr = journal_lines(units, component, runner, app=foreign)
     add(f"System log (last {JOURNAL_MINUTES} min)", jr, CAP_JOURNAL_LINES, CAP_JOURNAL_CHARS)
     # Total cap: trim the biggest sections (the end of a log is kept) until it fits
     while sum(len(s["text"]) for s in sections) > CAP_TOTAL:
