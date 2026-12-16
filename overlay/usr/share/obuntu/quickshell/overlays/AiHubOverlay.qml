@@ -193,6 +193,21 @@ PanelWindow {
     }
 
 
+    // Scriptable for agents and voice: qs ipc call aihub open usage | toggle threads | close | tab voice
+    // (tabs: providers threads search models routes voice usage)
+    IpcHandler {
+        target: "aihub"
+        function open(tab: string): void { if (hub.validTab(tab)) hub.activeTab = tab; hub.openHub(); }
+        function toggle(tab: string): void {
+            if (hub.open && (!tab || tab === hub.activeTab)) { hub.open = false; return; }
+            if (hub.validTab(tab)) hub.activeTab = tab;
+            hub.openHub();
+        }
+        function close(): void { hub.open = false; }
+        function tab(): string { return hub.open ? hub.activeTab : ""; }
+    }
+    function validTab(t) { return ["providers", "threads", "search", "models", "routes", "voice", "usage"].indexOf(t) >= 0; }
+
     FileView {
         id: hubTrigger
         path: "/tmp/obuntu-qs-ai-hub.trigger"
