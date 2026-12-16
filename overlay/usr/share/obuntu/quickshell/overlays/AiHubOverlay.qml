@@ -193,7 +193,7 @@ PanelWindow {
     }
 
 
-    // Scriptable for agents and voice: qs -p /usr/share/obuntu/quickshell/shell.qml ipc call aihub open usage | toggle threads | close | tab voice
+    // Scriptable for agents and voice: qs -p /usr/share/obuntu/quickshell/shell.qml ipc call aihub open usage | toggle threads | close | tab | thread ID | selected
     // (tabs: providers threads search models routes voice usage)
     IpcHandler {
         target: "aihub"
@@ -205,6 +205,9 @@ PanelWindow {
         }
         function close(): void { hub.open = false; }
         function tab(): string { return hub.open ? hub.activeTab : ""; }
+        // Threads: open one by id ("" = the New thread form); which one is open now.
+        function thread(id: string): void { hub.activeTab = "threads"; hub.selectThread(id || ""); hub.openHub(); }
+        function selected(): string { return hub.threadSel; }
     }
     function validTab(t) { return ["providers", "threads", "search", "models", "routes", "voice", "usage"].indexOf(t) >= 0; }
 
