@@ -102,6 +102,12 @@ class Runner:
             kw["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
                                                            bnb_4bit_compute_dtype=torch.bfloat16)
         remote = kind == "mage"
+        if remote:
+            # Mage-VL-Cowork's checkpoint uses the older flat names (model.layers.*, visual.*); newer
+            # transformers nest them (model.language_model.*, model.visual.*). Without this mapping every
+            # weight is "missing" and gets freshly initialised.
+            kw["key_mapping"] = {r"^model\.(?!language_model\.|visual\.)": "model.language_model.",
+                                 r"^visual\.": "model.visual."}
         self.proc = AutoProcessor.from_pretrained(path, trust_remote_code=remote, max_pixels=max_pixels)
         if remote:
             from transformers import AutoModelForCausalLM
@@ -125,6 +131,16 @@ class Runner:
             max_new = 48
         text = self.proc.apply_chat_template(msgs, add_generation_prompt=True, tokenize=False)
         inputs = self.proc(text=[text], images=[img], return_tensors="pt").to(self.model.device)
+        if self.kind == "mage":
+            inputs.pop("mm_token_type_ids", None)   # newer processors add it; Mage's own code predates it
+            # Mage's vision RoPE wants explicit [t, h, w] per patch in row-major order (its SGLang
+            # harness builds them; the stock Qwen2-VL processor does not)
+            pos = []
+            for t, h, w in inputs["image_grid_thw"].tolist():
+                tt, hh, ww = self.torch.meshgrid(self.torch.arange(t), self.torch.arange(h), self.torch.arange(w),
+                                                 indexing="ij")
+                pos.append(self.torch.stack([tt, hh, ww], dim=-1).reshape(-1, 3))
+            inputs["patch_positions"] = self.torch.cat(pos).to(self.model.device)
         with self.torch.inference_mode():
             out = self.model.generate(**inputs, max_new_tokens=max_new, do_sample=False)
         return self.proc.batch_decode(out[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
