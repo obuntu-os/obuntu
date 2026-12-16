@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # obuntu-ai-studio: the optional native "Obuntu AI" window (Rust + GPUI).
 # Build context: rust/ (cargo workspace with obuntu-ai-core + obuntu-ai-studio).
 FROM public.ecr.aws/docker/library/ubuntu:26.04

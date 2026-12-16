@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # obuntu-gliff: Gliff (github.com/omacom/gliff, MIT), a remote desktop for Hyprland over
 # ssh, packaged for Obuntu as an optional app. Built from a pinned upstream tag whose
 # commit is checked, with the locked dependency set (cargo --locked).
