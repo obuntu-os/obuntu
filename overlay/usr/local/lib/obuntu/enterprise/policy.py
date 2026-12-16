@@ -215,6 +215,8 @@ ENUMS = {
     ("usb", "storage"): ("allow", "audit", "block"),
     ("firewall", "default_incoming"): ("deny", "reject", "allow"),
     ("ai", "mode"): ("local", "hybrid", "cloud"),
+    ("wifi_8021x", "eap"): ("peap", "ttls"),
+    ("wifi_8021x", "phase2"): ("mschapv2", "pap"),
 }
 # section -> key -> type ("bool", "int", "str", "list[str]", "enum", "table", "rules", "sources", "url")
 SCHEMA_KEYS: dict[str, dict[str, str]] = {
@@ -230,10 +232,18 @@ SCHEMA_KEYS: dict[str, dict[str, str]] = {
     "browser": {"homepage": "url", "chromium_extension_allowlist": "list[str]",
                 "firefox_extension_allowlist": "list[str]", "block_other_extensions": "bool",
                 "chromium_policies": "table", "firefox_policies": "table"},
+    # Enterprise Wi-Fi (WPA2/WPA3-Enterprise). Passwords are never in a policy: NetworkManager
+    # asks the user. ca_cert_pem and server_name are required so the server is always verified.
+    "wifi_8021x": {"ssid": "ssid", "eap": "enum", "phase2": "enum", "ca_cert_pem": "pem",
+                   "server_name": "hostname", "anonymous_identity": "identity"},
 }
 # Recognised from the design but not enforced in this release (reported, never applied).
-FUTURE_SECTIONS = ("privacy", "admins", "ssh", "wifi_8021x")
+FUTURE_SECTIONS = ("privacy", "admins", "ssh")
 TOP_KEYS = {"schema", "org", "serial", "issued", "expires", "targets", "description"}
+SSID_RE = re.compile(r"^[\w .:@#()+,-]{1,32}$")
+HOSTNAME_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
+IDENTITY_RE = re.compile(r"^[\w.@+-]{1,64}$")
+PEM_RE = re.compile(r"^-----BEGIN CERTIFICATE-----\n(?:[A-Za-z0-9+/=]{1,128}\n)+-----END CERTIFICATE-----\n?$")
 USB_ID = re.compile(r"^[0-9a-f]{4}:([0-9a-f]{4}|\*)$")
 PROVIDER = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 
@@ -285,6 +295,14 @@ def _check_value(sec: str, key: str, kind: str, v, errors: list[str]):
             errors.append(f"{where} is too large")
     elif kind == "url" and not (isinstance(v, str) and v.startswith("https://") and " " not in v):
         errors.append(f"{where} must be an https:// URL")
+    elif kind == "ssid" and not (isinstance(v, str) and SSID_RE.match(v)):
+        errors.append(f"{where} must be a network name of 1-32 letters, digits, spaces or . : @ # ( ) + , -")
+    elif kind == "hostname" and not (isinstance(v, str) and HOSTNAME_RE.match(v)):
+        errors.append(f"{where} must be a host name such as radius.example.com")
+    elif kind == "identity" and not (isinstance(v, str) and IDENTITY_RE.match(v)):
+        errors.append(f"{where} must be a short identity such as anonymous@example.com")
+    elif kind == "pem" and not (isinstance(v, str) and len(v) <= 16384 and PEM_RE.match(v.replace("\r\n", "\n"))):
+        errors.append(f"{where} must be one PEM certificate (-----BEGIN CERTIFICATE-----)")
     elif kind == "rules":
         if not isinstance(v, list):
             errors.append(f"{where} must be a list of rules")
@@ -404,6 +422,11 @@ def validate(policy: dict, now: dt.datetime | None = None) -> tuple[dict, list[s
             _check_value(sec, k, kind, v, errors)
             clean[k] = v
         out[sec] = clean
+    w = out.get("wifi_8021x")
+    if w is not None:
+        for need in ("ssid", "ca_cert_pem", "server_name"):
+            if not w.get(need):
+                errors.append(f"wifi_8021x.{need} is required (the server must always be verified)")
     sc = out.get("screen", {}).get("lock_after_seconds")
     if isinstance(sc, int) and not 30 <= sc <= 86400:
         errors.append("screen.lock_after_seconds must be between 30 and 86400")

@@ -473,5 +473,80 @@ class EngineTests(Base):
         self.assertEqual(eng.runner(["false"])[0], 0)
 
 
+class Wifi8021xTests(unittest.TestCase):
+    """Enterprise Wi-Fi policy: validated strictly, written as a root-only NetworkManager profile, no password."""
+
+    PEM = "-----BEGIN CERTIFICATE-----\n" + "MIIBszCCAVmgAwIBAgIUQ2FrZUNlcnRGb3JUZXN0cw0BAQsF\n" * 3 + "-----END CERTIFICATE-----\n"
+
+    def bundle(self, **over):
+        w = {"ssid": "Corp-WiFi", "eap": "peap", "phase2": "mschapv2", "ca_cert_pem": self.PEM,
+             "server_name": "radius.example.com"}
+        w.update(over)
+        return {"schema": 1, "org": "Example Ltd", "serial": 3, "issued": "2026-12-15T10:00:00Z",
+                "expires": "2036-01-15T00:00:00Z", "wifi_8021x": w}
+
+    def ctx(self, root):
+        return pe.Context(paths=op.Paths(root), org="Example Ltd", serial=3, which=lambda n: None)
+
+    def test_valid_profile(self):
+        pol, warn = op.validate(self.bundle(), NOW)
+        self.assertEqual(warn, [])
+        self.assertEqual(pol["wifi_8021x"]["ssid"], "Corp-WiFi")
+
+    def test_server_must_always_be_verified(self):
+        for missing in ("ca_cert_pem", "server_name", "ssid"):
+            b = self.bundle()
+            del b["wifi_8021x"][missing]
+            with self.assertRaises(op.PolicyError, msg=missing):
+                op.validate(b, NOW)
+
+    def test_bad_values_are_refused(self):
+        for key, val in (("ssid", "Corp\n[connection]"), ("ssid", "a;b"), ("ssid", "x" * 33),
+                         ("server_name", "radius example.com"), ("server_name", "a.b\nc"),
+                         ("eap", "tls"), ("phase2", "chap"), ("anonymous_identity", "a b\nc"),
+                         ("ca_cert_pem", "not a certificate"),
+                         ("ca_cert_pem", self.PEM + "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")):
+            with self.assertRaises(op.PolicyError, msg=f"{key}={val!r}"):
+                op.validate(self.bundle(**{key: val}), NOW)
+
+    def test_profile_is_root_only_and_has_no_password(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pol, _ = op.validate(self.bundle(anonymous_identity="anonymous@example.com"), NOW)
+            acts, notes = pe.plan_wifi_8021x(pol, self.ctx(pathlib.Path(tmp)))
+            key = next(a for a in acts if a.path == pe.WIFI_KEYFILE)
+            ca = next(a for a in acts if a.path == pe.WIFI_CA)
+            self.assertEqual(key.mode, 0o600)
+            for line in ("key-mgmt=wpa-eap", "eap=peap;", "phase2-auth=mschapv2", "ssid=Corp-WiFi",
+                         "domain-suffix-match=radius.example.com", f"ca-cert={pe.WIFI_CA}",
+                         "anonymous-identity=anonymous@example.com", "password-flags=1"):
+                self.assertIn(line, key.content)
+            self.assertNotIn("password=", key.content.replace("password-flags=1", ""))
+            self.assertIn("BEGIN CERTIFICATE", ca.content)
+            self.assertEqual(acts[-1].argv, ["nmcli", "connection", "reload"])
+            self.assertTrue(notes)
+
+    def test_applies_and_is_removed_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            paths = op.Paths(root)
+            pol, _ = op.validate(self.bundle(), NOW)
+            eng = pe.Engine(paths, dry_run=False)
+            eng.begin("test")
+            acts, _ = pe.plan_wifi_8021x(pol, self.ctx(root))
+            eng.run(acts)
+            eng.finish(True)
+            kf = root / pe.WIFI_KEYFILE.lstrip("/")
+            self.assertEqual(kf.stat().st_mode & 0o777, 0o600)
+            eng2 = pe.Engine(paths, dry_run=False)             # a second apply changes nothing
+            eng2.begin("again")
+            self.assertEqual([d for d in eng2.run(acts) if d.startswith("write")], [])
+            acts, _ = pe.plan_wifi_8021x({}, self.ctx(root))
+            eng3 = pe.Engine(paths, dry_run=False)
+            eng3.begin("remove")
+            eng3.run(acts)
+            self.assertFalse(kf.exists())
+            self.assertFalse((root / pe.WIFI_CA.lstrip("/")).exists())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1186,11 +1186,10 @@
     },
     {
       "id": "enterprise-8021x",
-      "name": "802.1X network policy",
-      "description": "Pushing enterprise Wi-Fi/wired 802.1X settings by policy.",
+      "name": "802.1X enterprise Wi-Fi policy",
+      "description": "A signed policy can set up a WPA-Enterprise Wi-Fi network (PEAP or TTLS): a root-only NetworkManager profile with the organisation's CA certificate and the server name, so the RADIUS server is always verified. No password is stored: NetworkManager asks the user. Wired 802.1X and certificate (EAP-TLS) sign-in are not included. Unit-tested offline only.",
       "area": "Security",
-      "status": "not-available",
-      "reason": "Not built yet."
+      "status": "experimental"
     },
     {
       "id": "enterprise-laps",

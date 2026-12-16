@@ -1,7 +1,7 @@
 # Obuntu Enterprise: join a directory and apply organisation policy
 
 **Status: Experimental.** Nothing here has been tested end to end against a real domain controller yet. The tests
-that do exist run offline (`obuntu-policy self-test`, 57 tests) and cover the policy format, signatures,
+that do exist run offline (`obuntu-policy self-test`) and cover the policy format, signatures,
 serials and expiry, the merge, each enforcer's dry run, and the join plan, backups and rollback. Before you trust it on
 more than one PC, test it on one machine that you can reinstall. See "What is tested" at the end.
 
@@ -10,7 +10,7 @@ Obuntu has two parts. Use either one, or both:
 | Part | Command | What it does |
 |---|---|---|
 | **Join** | `obuntu-enterprise` (Setup → Security → Organisation) | Lets directory users sign in at the Obuntu login screen. Supports Active Directory or Samba AD (realmd + SSSD), FreeIPA (`ipa-client-install`), or LDAP (SSSD, TLS only). |
-| **Policy** | `obuntu-policy` | Applies a policy file that your organisation signs: screen lock, USB storage, firewall rules, apt sources, AI and voice cloud limits, and browser policy. It never needs a directory. |
+| **Policy** | `obuntu-policy` | Applies a policy file that your organisation signs: screen lock, USB storage, firewall rules, apt sources, AI and voice cloud limits, browser policy and an enterprise (802.1X) Wi-Fi network. It never needs a directory. |
 
 Neither part needs Ubuntu Pro, ADSys or Landscape.
 
@@ -215,6 +215,7 @@ GPO Registry.pol into this policy yet; an `Obuntu.admx` is on the roadmap.
 | `firewall` | ufw rules with the comment `obuntu-policy`. Only rules Obuntu added are ever removed. Policy can turn ufw on, never off. | System-level. |
 | `apt.sources` / `allowed_origins` | A managed `/etc/apt/sources.list.d/obuntu-policy.sources`. Off-list source files are reported; with `remove_unlisted = true`, files whose sources are all off-list are renamed to `.disabled`. | System-level. Admins with sudo can still change apt. |
 | `ai.*`, `voice.cloud_dictation` | `/etc/obuntu/managed/ai.json` | Only as strong as the AI tools that read it. The changes `obuntu-ai`, `obuntu-computer` and `obuntu-dictate` need are listed as pending. **Until they land, this is advisory.** |
+| `wifi_8021x` | A root-only NetworkManager profile `/etc/NetworkManager/system-connections/obuntu-policy-wifi.nmconnection` plus the CA certificate in `/etc/obuntu/managed/8021x-ca.pem`; `nmcli connection reload` runs when it changes. PEAP or TTLS only. The CA certificate and server name are required, so the server is always verified. **No password is in the policy**: NetworkManager asks the user the first time they connect. | System-level (NetworkManager). Wired 802.1X and EAP-TLS client certificates are not supported. **Not tested against a real RADIUS server.** |
 | `browser` | Chromium-family `…/policies/managed/50-obuntu-policy.json`. Firefox: managed keys merged into `/etc/firefox/policies/policies.json`, with the shipped file kept and restored when the policy is removed. | Browser-enforced. |
 
 Every apply backs up the files it touches to `/var/lib/obuntu/policy/receipts/<id>/`. `obuntu-policy rollback last`
