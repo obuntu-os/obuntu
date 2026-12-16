@@ -1269,6 +1269,13 @@
       "status": "experimental"
     },
     {
+      "id": "backports-pipeline",
+      "name": "Automatic security backport pipeline",
+      "description": "When a new Ubuntu Pro-only fix appears for a package in an Obuntu install, a daily GitHub workflow drafts a recipe (Debian's fixed release, then the upstream point release, then patches), builds it in a clean container with automatic gates (patches apply, build, package tests, SONAME and symbol check, install test) and opens a pull request with the evidence. Only the routes named in policy.json (default: Debian's fixed release) approve themselves; everything else waits for the owner's label. When Ubuntu ships its own fix the recipe is retired. Not run end to end yet. How to turn it off: docs/SECURITY-BACKPORTS-PIPELINE.md.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
       "id": "vulnerability-self-check",
       "name": "Built-in vulnerability self-check",
       "description": "Obuntu reports, before an outside scanner does, the kinds of findings a Qualys-style scan raises: fixes available only in Ubuntu Pro, app repositories the updater never updates, held-back or kept-back packages, old kernels left installed and hand-installed .deb packages nothing updates. They appear as VS-01 to VS-05 in the Security checks (obuntu-diag) and with obuntu-security vulns. Obuntu's Trivy report no longer counts a Pro-only fix as a patch it can apply.",
