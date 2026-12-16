@@ -56,6 +56,10 @@ for t in test-launch-terminal.sh test-connect-remote.sh test-scaffold.sh; do
   [[ -f "$ROOT/tests/$t" ]] && run "$t" bash "$ROOT/tests/$t"
 done
 
+# Offscreen QML smoke + popup behaviour checks (software rendering, no compositor;
+# skips itself when Quickshell isn't installed)
+run "qml-smoke" bash "$ROOT/tests/qml-smoke.sh"
+
 run "feature-status --check" python3 "$ROOT/scripts/gen-feature-status.py" --check
 
 echo

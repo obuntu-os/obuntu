@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Offscreen harness stand-in: Tailscale installed but stopped; changes nothing.
+case "$*" in
+  *status*) echo '{"BackendState":"Stopped","Self":null,"Peer":{}}' ;;
+esac
+exit 0
