@@ -31,12 +31,20 @@ apt_retry install -y -qq --no-install-recommends dpkg-dev fakeroot quilt ca-cert
 useradd -m builder
 mkdir -p /build && chown builder: /build
 cd /build
-su builder -c "apt-get source -qq --only-source '${SRC}=${ARCHIVE_V}'"
-dir="$(find . -maxdepth 1 -mindepth 1 -type d | head -n1)"
+DEBIAN_DSC="$(ls /upstream/*.dsc 2>/dev/null | head -n1 || true)"
+if [[ -n "$DEBIAN_DSC" ]]; then
+  # Debian's own source package (debian/ + test data + every orig component), checksums pinned by the recipe
+  cp /upstream/* /build/ && chown -R builder: /build
+  su builder -c "cd /build && dpkg-source -x --no-check '$(basename "$DEBIAN_DSC")' debsrc" >/dev/null
+  dir=./debsrc
+else
+  su builder -c "apt-get source -qq --only-source '${SRC}=${ARCHIVE_V}'"
+  dir="$(find . -maxdepth 1 -mindepth 1 -type d | head -n1)"
+fi
 [[ -n "$dir" ]] || { echo "apt-get source produced no tree" >&2; exit 1; }
 apt_retry build-dep -y -qq "$dir" >/dev/null
 
-if [[ "$KIND" == point-release ]]; then
+if [[ "$KIND" == point-release && -z "$DEBIAN_DSC" ]]; then
   # Ubuntu's packaging (debian/) around the fixed upstream release. The new tarball becomes the
   # orig tarball; Ubuntu patches the release already contains are dropped, the rest must apply.
   tarball="$(ls /upstream/*.tar.* | head -n1)"
@@ -140,8 +148,15 @@ done
 chmod -R a+rX /abi
 if python3 /pointrelease.py closure /abi/new "${BINARIES:?}"; then gate closure pass "allow-list covers exact-version siblings"
 else gate closure fail "allow-list incomplete"; [[ "$KIND" == point-release ]] && { echo "REFUSED: allow-list incomplete" >&2; exit 1; }; fi
-if abi_out="$(python3 /pointrelease.py abi /abi/old /abi/new)"; then
+# public headers of Ubuntu's own -dev packages: a removed symbol is only ever "internal" if none of them names it
+mkdir -p /abi/headers
+for deb in /build/*_"${NEW_V#*:}"_*.deb; do
+  name="$(dpkg-deb -f "$deb" Package)"
+  case "$name" in *-dev) su builder -c "cd /abi/headers && apt-get download -qq '$name'" 2>/dev/null && dpkg-deb -x /abi/headers/"$name"_*.deb /abi/headers/x || true ;; esac
+done
+if abi_out="$(ABI_ALLOW="${ABI_ALLOW:-[]}" python3 /pointrelease.py abi /abi/old /abi/new /abi/headers/x)"; then
   gate abi pass "${abi_out##*$'\n'}"
+  grep -q '^ABI ACCEPTED' <<<"$abi_out" && gate abi_internal pass "$(grep '^ABI ACCEPTED' <<<"$abi_out" | head -n 3 | tr '\n' ' ')"
 else
   echo "$abi_out" >&2
   gate abi fail "$(printf '%s' "$abi_out" | head -n 3 | tr '\n' ' ')"
@@ -152,7 +167,7 @@ echo "abi: ${abi_out}" | tee -a /out/BACKPORT-REPORT.txt
 cd /build
 nv="${NEW_V#*:}"   # file names carry no epoch
 # Only our build (+ the unchanged upstream orig tarball), not the Ubuntu .dsc apt-get fetched.
-cp -a ./*"_${nv}"_*.deb ./*"_${nv}".dsc ./*"_${nv}".debian.tar.* ./*.orig.tar.* \
+cp -a ./*"_${nv}"_*.deb ./*"_${nv}".dsc ./*"_${nv}".debian.tar.* ./*.orig.tar.* ./*.orig-*.tar.* \
       ./*"_${nv}"_*.buildinfo ./*"_${nv}"_*.changes /out/ 2>/dev/null || true
 # Drop -dev/-doc/-dbgsym; only runtime libraries/tools go in the suite.
 rm -f /out/*-dev_*.deb /out/*-doc_*.deb /out/*-dbgsym_*.deb /out/*.ddeb

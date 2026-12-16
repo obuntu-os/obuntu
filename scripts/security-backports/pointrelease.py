@@ -19,7 +19,7 @@ CLI (used by the build scripts and the drafting tool):
   pointrelease.py version <archive-version> <new-upstream> [N]
   pointrelease.py check   <archive-version> <esm-anchor> <new-upstream> [N]
   pointrelease.py plan    <source-tree> <series-file>       (apply/drop/conflict per Ubuntu patch)
-  pointrelease.py abi     <old-debs-dir> <new-debs-dir>     (SONAME + removed exported symbols)
+  pointrelease.py abi     <old-debs-dir> <new-debs-dir> [include-dir...]   (SONAME + removed exported symbols; env ABI_ALLOW = the recipe's abi_allow_removed)
   pointrelease.py closure <debs-dir> <binaries,comma,separated>   (allow-list covers sibling '= version' deps)
   pointrelease.py tests   <build.log>                       (did the package's tests run and pass)
 """
@@ -68,6 +68,27 @@ def check_point_version(archive_version, esm_anchor, new_upstream, ours):
         if not dpkg_cmp(ours, "lt", fut):
             problems.append(f"{ours} would shadow a distro build of the same upstream: {fut}")
     return problems
+
+
+# --- Debian's own source package -----------------------------------------------------------------
+
+def parse_dsc_files(dsc_text):
+    """[(sha256, size, name)] from the Checksums-Sha256 block of a (possibly PGP-signed) .dsc."""
+    m = re.search(r"^Checksums-Sha256:\n((?: .*\n?)+)", dsc_text, re.M)
+    out = []
+    for line in (m.group(1).splitlines() if m else []):
+        f = line.split()
+        if len(f) == 3 and re.fullmatch(r"[0-9a-f]{64}", f[0]):
+            out.append((f[0], int(f[1]), f[2]))
+    return out
+
+
+def dsc_upstream_version(dsc_text):
+    """Upstream part of the .dsc's Version (no epoch, no revision)."""
+    m = re.search(r"^Version: (\S+)", dsc_text, re.M)
+    if not m:
+        raise ValueError("no Version in the .dsc")
+    return split_version(m.group(1))[1]
 
 
 # --- Ubuntu patches against the new tree -------------------------------------------------------
@@ -141,7 +162,58 @@ def abi_problems(old, new):
 
     Added symbols are fine (a point release may add API). A missing library, a changed
     SONAME or any removed exported symbol is a refusal."""
-    problems = []
+    return abi_check(old, new)[0]
+
+
+def _symbol_name(sym):
+    return sym.split("@", 1)[0]
+
+
+def abi_check(old, new, allow=(), public_text=None):
+    """(problems, accepted) comparing Ubuntu's binary with ours.
+
+    allow: the recipe's reviewed "abi_allow_removed" entries [{"library", "symbol", "reason"}].
+    A removed symbol is accepted only if ALL of these hold, otherwise it stays a problem:
+      * the recipe names that library and symbol and gives a reason (never inferred);
+      * the symbol does not appear in any public header of Ubuntu's -dev package
+        (public_text is those headers' text): it was never part of the API anyone may use.
+    Accepted removals are returned so the report, the pull request and the policy see them
+    (policy: a recipe with any accepted removal never approves itself)."""
+    allowed = {(a["library"], a["symbol"]) for a in allow if a.get("library") and a.get("symbol") and a.get("reason")}
+    problems, accepted = [], []
+    for pkg, libs in sorted(old.items()):
+        if pkg not in new:
+            problems.append(f"{pkg}: package no longer built")
+            continue
+        for soname, syms in sorted(libs.items()):
+            if soname not in new[pkg]:
+                problems.append(f"{pkg}: SONAME {soname} is gone (new: {', '.join(sorted(new[pkg])) or 'none'})")
+                continue
+            bad = []
+            for sym in sorted(syms - new[pkg][soname]):
+                name = _symbol_name(sym)
+                if public_text and (soname, name) in allowed and not re.search(r"\b" + re.escape(name) + r"\b", public_text):
+                    accepted.append(f"{soname}: {name} (internal, reviewed in the recipe)")
+                else:
+                    bad.append(sym)
+            if bad:
+                problems.append(f"{pkg}: {soname} lost {len(bad)} exported symbol(s): {', '.join(bad[:6])}"
+                                + (" ..." if len(bad) > 6 else ""))
+    return problems, accepted
+
+
+def public_header_text(include_dirs):
+    """All text of the header files under the given directories (Ubuntu's -dev packages)."""
+    chunks = []
+    for d in include_dirs:
+        for root, _dirs, files in os.walk(d):
+            for fn in files:
+                if fn.endswith((".h", ".hpp", ".hxx")):
+                    try:
+                        chunks.append(open(os.path.join(root, fn), errors="replace").read())
+                    except OSError:
+                        pass
+    return "\n".join(chunks)
     for pkg, libs in sorted(old.items()):
         if pkg not in new:
             problems.append(f"{pkg}: package no longer built")
@@ -251,13 +323,19 @@ def main(argv):
             print(f"{v}\t{k}")
         return 1 if "conflict" in plan.values() else 0
     if cmd == "abi":
+        import json
         old, new = libs_in_debs(argv[1]), libs_in_debs(argv[2])
-        probs = abi_problems(old, new)
+        allow = json.loads(os.environ.get("ABI_ALLOW") or "[]")
+        text = public_header_text(argv[3:])         # extracted usr/include of Ubuntu's -dev packages
+        probs, accepted = abi_check(old, new, allow, text)
         n = sum(len(v) for v in old.values())
         for p in probs:
             print("ABI FAIL:", p)
+        for a in accepted:
+            print("ABI ACCEPTED:", a)
         print(f"[abi] {n} shared librar{'y' if n == 1 else 'ies'} compared with Ubuntu's binaries: "
-              + ("no removed symbols, SONAMEs unchanged" if not probs else f"{len(probs)} problem(s)"))
+              + ("no removed symbols, SONAMEs unchanged" if not probs and not accepted else
+                 f"{len(probs)} problem(s)" if probs else f"{len(accepted)} internal symbol(s) removed, allowed by the recipe"))
         return 1 if probs else 0
     if cmd == "closure":
         allowed = set(argv[2].split(","))

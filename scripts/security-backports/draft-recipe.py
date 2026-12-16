@@ -124,18 +124,30 @@ def draft_point(source, status, usns=(), verify=True, fetch=get):
     plan = routes.plan_route(source, cves, ubuntu_up, fetch_fn=fetch)
     if plan["route"] != "point-release":
         return None, plan
-    suffix = re.search(r"[+~](dfsg|ds)\d*$", pointrelease.split_version(top["archive_version"])[1])
-    new_up = plan["target"] + (suffix.group(0) if suffix else "")
-    data = fetch(plan["tarball_url"])
-    sha = hashlib.sha256(data).hexdigest()
+    debian_source = plan["origin"] == "debian"
+    if debian_source:
+        # Debian's own source package, rebuilt as it is (its debian/, its test data): only the version changes
+        dsc_raw = fetch(plan["dsc_url"])
+        dsc_text = dsc_raw.decode()
+        new_up = pointrelease.dsc_upstream_version(dsc_text)
+        upstream = {"version": new_up, "origin": "debian", "packaging": "debian", "debian_version": plan["debian_version"],
+                    "dsc": {"url": plan["dsc_url"], "sha256": hashlib.sha256(dsc_raw).hexdigest()}}
+    else:
+        suffix = re.search(r"[+~](dfsg|ds)\d*$", pointrelease.split_version(top["archive_version"])[1])
+        new_up = plan["target"] + (suffix.group(0) if suffix else "")
+        data = fetch(plan["tarball_url"])
+        upstream = {"version": new_up, "origin": plan["origin"],
+                    "tarball": {"url": plan["tarball_url"], "sha256": hashlib.sha256(data).hexdigest()}}
     evidence = {"route": f"point-release ({plan['origin']})", "release": plan["target"],
+                **({"packaging": f"Debian's own source package {plan['debian_version']} (its debian/ and test data); Ubuntu's packaging is not used"}
+                   if debian_source else {}),
                 "releases_between": plan["versions_between"], "cves": plan["cves"],
                 "uncovered_cves": plan["uncovered_cves"],
                 **({"feature_release": plan["feature_release"]} if plan.get("feature_release") else {}),
                 "abi": "checked by the build: SONAMEs unchanged and no exported symbol removed versus Ubuntu's binaries",
                 "tests": "the package's own test suite must run and pass in the build (recipe tests=run)"}
     drop, all_runtime = [], []
-    if verify:
+    if verify and not debian_source:
         tmp = tempfile.mkdtemp(prefix="obuntu-draft-")
         try:
             tree = routes.ubuntu_source(source, top["archive_version"], os.path.join(tmp, "ubuntu"), fetch)
@@ -161,6 +173,8 @@ def draft_point(source, status, usns=(), verify=True, fetch=get):
             shutil.rmtree(tmp, ignore_errors=True)
     # Every runtime package of the source: a sibling left on Ubuntu's version while one is upgraded would
     # break strict "= version" dependencies; apt only ever upgrades the ones that are installed.
+    if debian_source:
+        all_runtime = routes.runtime_binaries(dsc_text)
     binaries = sorted({b for c in notices for b in c.get("installed_binaries", [])} | set(all_runtime))
     recipe = {"source": source, "kind": "point-release", "status": "trial", "approved_by": "",
               "archive_version": top["archive_version"], "anchor_esm_version": top["pro_fixed_version"], "respin": 1,
@@ -168,7 +182,7 @@ def draft_point(source, status, usns=(), verify=True, fetch=get):
               "cves": {k: (f"fixed in {v['fixed_in']} ({v['by']})" if k in plan["cves"] and v.get("same_branch", True)
                            else "NOT shown to be fixed by this release") for k, v in
                        {c: plan["cves"].get(c, {}) for c in sorted(cves)}.items()},
-              "upstream": {"version": new_up, "origin": plan["origin"], "tarball": {"url": plan["tarball_url"], "sha256": sha}},
+              "upstream": upstream,
               "drop_patches": drop, "tests": plan["tests"], "patches": [], "binaries": binaries, "evidence": evidence}
     return recipe, plan
 
@@ -185,6 +199,9 @@ def main():
     ap.add_argument("--kind", choices=("auto", "patch", "point-release"), default="auto",
                     help="auto: fix patches when they all exist and apply to Ubuntu's source, else the fixed point release")
     ap.add_argument("--no-verify", action="store_true", help="do not download Ubuntu's source to test the patches")
+    ap.add_argument("--abi-allow", action="append", default=[], metavar="LIB=SYMBOL=REASON",
+                    help="a symbol that is internal and that the new release removes; the build only accepts it if no public header names it, "
+                         "and the recipe then never approves itself")
     ap.add_argument("--out")
     a = ap.parse_args()
     if len(a.debian_tar) != len(a.debian_member):
@@ -192,6 +209,8 @@ def main():
     status = json.loads(open(a.status).read() if os.path.exists(a.status) else get(a.status))
     if a.kind in ("auto", "point-release") and not a.debian_tar:
         recipe, plan = draft_point(a.source, status, a.usn, verify=not a.no_verify)
+        if recipe is not None and a.abi_allow:
+            recipe["abi_allow_removed"] = [dict(zip(("library", "symbol", "reason"), x.split("=", 2))) for x in a.abi_allow]
         if recipe is None:
             print(f"{a.source}: no point-release route: {plan['why']}", file=sys.stderr)
             if a.kind == "point-release":

@@ -109,6 +109,40 @@ class PointRelease(unittest.TestCase):
         self.assertIn("SONAME libx.so.1 is gone", pr.abi_problems(old, {"libx1": {"libx.so.2": {"a", "b", "c@V1"}}})[0])
         self.assertIn("no longer built", pr.abi_problems(old, {})[0])
 
+    def test_internal_symbol_removal_is_explicit_and_provable(self):
+        old = {"libssl21": {"libssl.so.21": {"pub_api", "internal_helper", "other_gone"}}}
+        new = {"libssl21": {"libssl.so.21": {"pub_api"}}}
+        allow = [{"library": "libssl.so.21", "symbol": "internal_helper", "reason": "declared in library/x.h only, removed upstream"}]
+        headers = "int pub_api(void);  /* the installed header */"
+        probs, ok = pr.abi_check(old, new, allow, headers)
+        self.assertEqual(ok, ["libssl.so.21: internal_helper (internal, reviewed in the recipe)"])
+        self.assertIn("lost 1 exported symbol(s): other_gone", probs[0])             # unlisted removals still refuse
+        # listed, but the installed public header names it: it IS API, refuse
+        probs, ok = pr.abi_check(old, new, allow, headers + " int internal_helper(void);")
+        self.assertEqual(ok, [])
+        self.assertIn("internal_helper", probs[0])
+        # no headers to prove it with: nothing is accepted
+        self.assertEqual(pr.abi_check(old, new, allow, None)[1], [])
+        self.assertEqual(pr.abi_check(old, new, allow, "")[1], [])
+        # an entry without a reason or for another library never counts
+        for bad in ([{"library": "libssl.so.21", "symbol": "internal_helper"}],
+                    [{"library": "libother.so.1", "symbol": "internal_helper", "reason": "x"}]):
+            self.assertEqual(pr.abi_check(old, new, bad, headers)[1], [])
+        # versioned symbols match by name
+        old2 = {"p": {"l.so.1": {"foo@V1"}}}
+        self.assertEqual(pr.abi_check(old2, {"p": {"l.so.1": set()}}, [{"library": "l.so.1", "symbol": "foo", "reason": "r"}], "x")[1],
+                         ["l.so.1: foo (internal, reviewed in the recipe)"])
+
+    def test_dsc_files(self):
+        dsc = ("-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nFormat: 3.0 (quilt)\nSource: t\nVersion: 1:5.5.4-1\n"
+               "Checksums-Sha1:\n " + "a" * 40 + " 10 t_5.5.4.orig.tar.gz\n"
+               "Checksums-Sha256:\n " + "b" * 64 + " 10 t_5.5.4.orig.tar.gz\n " + "c" * 64 + " 20 t_5.5.4.orig-test.tar.gz\n "
+               + "d" * 64 + " 30 t_5.5.4-1.debian.tar.xz\nFiles:\n " + "e" * 32 + " 10 t_5.5.4.orig.tar.gz\n\n-----BEGIN PGP SIGNATURE-----\n")
+        self.assertEqual([(n, sz) for _h, sz, n in pr.parse_dsc_files(dsc)],
+                         [("t_5.5.4.orig.tar.gz", 10), ("t_5.5.4.orig-test.tar.gz", 20), ("t_5.5.4-1.debian.tar.xz", 30)])
+        self.assertEqual(pr.dsc_upstream_version(dsc), "5.5.4")
+        self.assertEqual(pr.parse_dsc_files("nothing"), [])
+
     def test_closure(self):
         built = {"libx1": "libc6 (>= 2.30), libxcore1 (= 1.2-3~obuntu1)", "libxcore1": "libc6", "libxextra1": "libxcore1 (= 1.2-3~obuntu1)"}
         self.assertEqual(pr.closure_problems(built, {"libx1", "libxcore1", "libxextra1"}), [])
@@ -152,6 +186,9 @@ CFG = {"p": {"repo": "o/p", "tag": "p-{v}", "branch": r"^1\.2\.\d+$", "tarball":
              "debian_orig": "https://d/p_{v}.orig.tar.gz", "notes": True, "tests": "run"}}
 
 
+MADISON = "p          | 1.2.3-1       | unstable   | source\np          | 1.2.2-1~deb13u1 | stable     | source\n"
+
+
 def fake_fetch(pages, notes, tarballs):
     def f(url):
         if url.startswith("https://security-tracker.debian.org/tracker/"):
@@ -161,6 +198,8 @@ def fake_fetch(pages, notes, tarballs):
             if tag in notes:
                 return json.dumps({"body": notes[tag]}).encode()
             raise OSError("404")
+        if url.startswith("https://api.ftp-master.debian.org/madison"):
+            return MADISON.encode()
         if url in tarballs:
             return b"tar"
         raise OSError("404 " + url)
@@ -177,18 +216,25 @@ class Routes(unittest.TestCase):
         pages = {"CVE-2026-1": TRACKER.format(v="1.2.3-1")}
         notes = {"p-1.2.4": "Security: CVE-2026-2 fixed"}
         r = self.run_plan({"CVE-2026-1": [], "CVE-2026-2": [], "CVE-2026-3": []}, pages, notes,
-                          {"https://x/p-1.2.4.tar.gz", "https://d/p_1.2.3.orig.tar.gz"})
+                          {"https://x/p-1.2.4.tar.gz", "https://deb.debian.org/debian/pool/main/p/p/p_1.2.3-1.dsc"})
         self.assertEqual(r["route"], "point-release")
         self.assertEqual(r["target"], "1.2.4")                          # the highest covering release, same branch only
         self.assertEqual(r["uncovered_cves"], ["CVE-2026-3"])
         self.assertEqual(r["cves"]["CVE-2026-1"]["by"], "Debian 1.2.3-1")
-        self.assertEqual(r["origin"], "upstream")                        # Debian has no 1.2.4 orig
+        self.assertEqual(r["origin"], "upstream")                        # Debian has no 1.2.4 source package
         self.assertEqual(r["versions_between"], ["1.2.2", "1.2.3", "1.2.4"])    # 1.3.0 is another branch
 
-    def test_prefers_debian_orig_when_it_exists(self):
+    def test_prefers_debians_own_source_package_when_it_exists(self):
         pages = {"CVE-2026-1": TRACKER.format(v="1.2.3-1")}
-        r = self.run_plan({"CVE-2026-1": []}, pages, {}, {"https://x/p-1.2.3.tar.gz", "https://d/p_1.2.3.orig.tar.gz"})
-        self.assertEqual((r["origin"], r["target"], r["tarball_url"]), ("debian", "1.2.3", "https://d/p_1.2.3.orig.tar.gz"))
+        r = self.run_plan({"CVE-2026-1": []}, pages, {}, {"https://x/p-1.2.3.tar.gz", "https://deb.debian.org/debian/pool/main/p/p/p_1.2.3-1.dsc"})
+        self.assertEqual((r["origin"], r["target"], r["debian_version"]), ("debian", "1.2.3", "1.2.3-1"))
+        self.assertEqual(r["dsc_url"], "https://deb.debian.org/debian/pool/main/p/p/p_1.2.3-1.dsc")
+        self.assertIsNone(r["tarball_url"])                              # never Ubuntu packaging around Debian's tarball
+
+    def test_no_dsc_means_upstream_tarball(self):
+        pages = {"CVE-2026-1": TRACKER.format(v="1.2.3-1")}
+        r = self.run_plan({"CVE-2026-1": []}, pages, {}, {"https://x/p-1.2.3.tar.gz"})
+        self.assertEqual((r["origin"], r["tarball_url"]), ("upstream", "https://x/p-1.2.3.tar.gz"))
 
     def test_other_branch_fix_is_not_a_route(self):
         pages = {"CVE-2026-1": TRACKER.format(v="9.1-3")}
@@ -208,6 +254,13 @@ class Routes(unittest.TestCase):
         self.assertEqual(routes.norm_upstream("1:6.10.3+dfsg-2"), "6.10.3")
         self.assertEqual(routes.runtime_binaries("Package-List:\n libx1 deb libs optional arch=any\n libx-dev deb libdevel optional arch=any\n"
                                                  " x-doc deb doc optional arch=all\n x deb utils optional arch=any\nFiles:\n"), ["libx1", "x"])
+
+    def test_debian_dsc_lookup(self):
+        f = fake_fetch({}, {}, {"https://deb.debian.org/debian/pool/main/p/p/p_1.2.3-1.dsc"})
+        self.assertEqual(routes.debian_dsc("p", "1.2.3", f), ("1.2.3-1", "https://deb.debian.org/debian/pool/main/p/p/p_1.2.3-1.dsc"))
+        self.assertIsNone(routes.debian_dsc("p", "9.9", f))
+        self.assertIsNone(routes.debian_dsc("p", "1.2.3", fake_fetch({}, {}, set())))       # listed but the .dsc is not there
+        self.assertEqual(routes.debian_dsc("lib", "1.2.3", f), None)
 
     def test_shipped_upstreams_are_sane(self):
         for src, cfg in routes.load_upstreams().items():

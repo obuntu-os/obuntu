@@ -9,7 +9,8 @@ on obuntu.dev). No Ubuntu Pro account is involved.
 | kind | what it is | used when |
 |---|---|---|
 | `patch` | Ubuntu's source plus pinned fix patches (Debian's security patches, or upstream fix commits) | the fix is a few commits that apply cleanly (libass, mpv, srt) |
-| `point-release` | Ubuntu's packaging (`debian/`) around the fixed upstream release of the **same branch** (same SONAMEs), pinned by sha256 | upstream/Debian fixed it by cutting a release (mbedTLS 3.6.x, Tesseract 5.5.x) |
+| `point-release` (origin `upstream`) | Ubuntu's packaging (`debian/`) around the fixed upstream release of the **same branch** (same SONAMEs), pinned by sha256 | upstream fixed it by cutting a release (mbedTLS 3.6.x) |
+| `point-release` (origin `debian`, "debian-rebuild") | **Debian's own source package** (its `debian/`, its test data, every orig component) for the fixed release, pinned by the `.dsc` sha256, rebuilt for 26.04 with only the version changed | Debian already ships the fixed release (Tesseract 5.5.4). Ubuntu's packaging is deliberately not mixed with Debian's tarball: its tests and build steps expect the files Ubuntu's own source has |
 
 Route order (`routes.py`, used by `draft-recipe.py --kind auto`): Debian already ships a release
 that fixes every CVE (use Debian's orig tarball) -> the upstream point release of the same branch
@@ -25,7 +26,12 @@ point-release route in `upstreams.json` (branch regex = the only versions Obuntu
    (`drop_patches`) are removed;
 3. the package's own test suite runs and passes (`tests: run`; `none` needs a written reason);
 4. **ABI**: for every shared library Ubuntu ships, the SONAME is unchanged and no exported symbol
-   is missing compared with Ubuntu's own binary (`pointrelease.py abi`);
+   is missing compared with Ubuntu's own binary (`pointrelease.py abi`). The one exception is an
+   explicit, reviewed `abi_allow_removed` entry in the recipe (`library`, `symbol`, `reason`) for a
+   symbol that was never public API: it is accepted only if no header of Ubuntu's `-dev` package
+   names the symbol, it is listed in the report and the pull request, and a recipe with such an
+   entry never approves itself, whatever the policy says. Any other removed symbol still refuses
+   the build;
 5. the allow-list covers every sibling that needs ours at an exact version (`pointrelease.py closure`);
 6. smoke test: install over Ubuntu's, every `.so` resolves.
 

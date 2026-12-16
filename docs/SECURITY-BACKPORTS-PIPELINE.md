@@ -19,8 +19,9 @@ Every day (and on demand: Actions -> Security backports -> Run workflow):
    package, at most `max_new_per_run` per day, and packages with no route are left alone until a
    newer notice arrives.
 3. **draft** (`draft-recipe.py --kind auto`) chooses the route and records the evidence per CVE:
-   Debian's fixed release (`debian-rebuild`) > the upstream point release of the same branch >
-   fix patches. No route: one issue ("No automatic backport route"), no pull request.
+   Debian's fixed release (`debian-rebuild`: Debian's own source package rebuilt as it is, so its
+   build steps and test data come with it) > the upstream point release of the same branch with
+   Ubuntu's packaging > fix patches. No route: one issue ("No automatic backport route"), no pull request.
 4. **build** runs `build-backport.sh` in a clean `ubuntu:26.04` container. The gates are:
 
    | gate | meaning |
@@ -29,7 +30,7 @@ Every day (and on demand: Actions -> Security backports -> Run workflow):
    | `build` | the package builds |
    | `tests` | the package's own test suite ran and passed |
    | `closure` | the allow-list covers every sibling needed at the exact same version |
-   | `abi` | shared libraries keep their SONAME and lose no exported symbol compared with Ubuntu's binary |
+   | `abi` | shared libraries keep their SONAME and lose no exported symbol compared with Ubuntu's binary (only an internal symbol the recipe lists with a reason, and no public header names, is accepted; such a recipe always waits for the owner) |
    | `smoke` | installs over Ubuntu's package, versions are right, every `.so` resolves |
 
    A failed gate: one issue ("Automatic backport build failed"), nothing approved or published.

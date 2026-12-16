@@ -28,9 +28,11 @@
   "upstream": {
     "version": "5.5.4",
     "origin": "debian",
-    "tarball": {
-      "url": "https://deb.debian.org/debian/pool/main/t/tesseract/tesseract_5.5.4.orig.tar.gz",
-      "sha256": "a8dbf8b8c8ee427ff6ad1d99116502feaf59440af1adb893caf60a6576826cf4"
+    "packaging": "debian",
+    "debian_version": "5.5.4-1",
+    "dsc": {
+      "url": "https://deb.debian.org/debian/pool/main/t/tesseract/tesseract_5.5.4-1.dsc",
+      "sha256": "d4b356be8689d004065136e091c823b5e1bd07b84e7d21fee11886bd2fe86e83"
     }
   },
   "drop_patches": [],
@@ -44,6 +46,7 @@
   "evidence": {
     "route": "point-release (debian)",
     "release": "5.5.4",
+    "packaging": "Debian's own source package 5.5.4-1 (its debian/ and test data); Ubuntu's packaging is not used",
     "releases_between": [
       "5.5.1",
       "5.5.2",
@@ -107,9 +110,6 @@
     },
     "uncovered_cves": [],
     "abi": "checked by the build: SONAMEs unchanged and no exported symbol removed versus Ubuntu's binaries",
-    "tests": "the package's own test suite must run and pass in the build (recipe tests=run)",
-    "ubuntu_patches": {
-      "0001_helptext": "keep"
-    }
+    "tests": "the package's own test suite must run and pass in the build (recipe tests=run)"
   }
 }

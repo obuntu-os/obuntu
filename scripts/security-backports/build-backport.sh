@@ -55,8 +55,33 @@ for p in recipe.get("patches", []):
     series.append(p["name"])
     print(f"[backport] patch ok: {p['name']} ({got[:12]})")
 open(os.path.join(dest, "series"), "w").write("\n".join(series) + "\n" if series else "")
-# "point-release" recipes: the fixed upstream release, pinned by sha256, becomes the new orig tarball.
-if recipe.get("kind") == "point-release":
+# "point-release" recipes: the fixed upstream release, pinned by sha256, becomes the new orig tarball
+# (or Debian's own source package, pinned by its .dsc, is rebuilt).
+if recipe.get("kind") == "point-release" and recipe["status"] == "approved" and recipe.get("evidence", {}).get("uncovered_cves"):
+    sys.exit("approved point-release recipe still has CVEs the release is not shown to fix: "
+             + ", ".join(recipe["evidence"]["uncovered_cves"]))
+if recipe.get("kind") == "point-release" and recipe["upstream"].get("dsc"):
+    # Debian's own source package: the .dsc is pinned by sha256, it pins every file it lists
+    sys.path.insert(0, sys.argv[3]); import pointrelease
+    dsc = recipe["upstream"]["dsc"]
+    def get(u):
+        return urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "obuntu-security-backports"}), timeout=900).read()
+    dsc_data = get(dsc["url"])
+    if hashlib.sha256(dsc_data).hexdigest() != dsc["sha256"]:
+        sys.exit("sha256 mismatch for the Debian .dsc: the recipe pins " + dsc["sha256"])
+    base = dsc["url"].rsplit("/", 1)[0] + "/"
+    updir = os.path.join(dest, "..", "upstream")
+    open(os.path.join(updir, os.path.basename(dsc["url"])), "wb").write(dsc_data)
+    for sha, size, name in pointrelease.parse_dsc_files(dsc_data.decode()):
+        if "/" in name or name.startswith("."):
+            sys.exit(f"unexpected file name in the .dsc: {name}")
+        blob = get(base + name)
+        if hashlib.sha256(blob).hexdigest() != sha or len(blob) != size:
+            sys.exit(f"{name}: does not match the checksum in the pinned .dsc")
+        open(os.path.join(updir, name), "wb").write(blob)
+        print(f"[backport] Debian source file ok: {name}")
+    open(os.path.join(dest, "drop"), "w").write("")
+elif recipe.get("kind") == "point-release":
     up = recipe["upstream"]["tarball"]
     req = urllib.request.Request(up["url"], headers={"User-Agent": "obuntu-security-backports"})
     data = urllib.request.urlopen(req, timeout=900).read()
@@ -69,14 +94,12 @@ if recipe.get("kind") == "point-release":
     open(os.path.join(dest, "..", "upstream", name), "wb").write(data)
     open(os.path.join(dest, "drop"), "w").write("\n".join(recipe.get("drop_patches", [])) + "\n")
     print(f"[backport] upstream release ok: {name} ({got[:12]})")
-    if recipe["status"] == "approved" and recipe.get("evidence", {}).get("uncovered_cves"):
-        sys.exit("approved point-release recipe still has CVEs the release is not shown to fix: "
-                 + ", ".join(recipe["evidence"]["uncovered_cves"]))
 PY
 
 read -r ARCHIVE_V ESM_V RESPIN < <(python3 -I -c '
 import json,sys; r=json.load(open(sys.argv[1])); print(r["archive_version"], r["anchor_esm_version"], r.get("respin",1))' "$RECIPE")
 KIND="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("kind","patch"))' "$RECIPE")"
+ABI_ALLOW="$(python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get("abi_allow_removed", [])))' "$RECIPE")"
 BINARIES="$(python3 -I -c 'import json,sys; print(",".join(json.load(open(sys.argv[1]))["binaries"]))' "$RECIPE")"
 NEW_UP=""; TESTS_MODE=run; ORIGIN=upstream
 if [[ "$KIND" == point-release ]]; then
@@ -97,7 +120,7 @@ echo "[backport] ${SRC} ${ARCHIVE_V} -> ${NEW_V} (${USNS}: ${CVES})"
 net=()
 [[ "$CONTAINER" == podman ]] && net=(--network=host)
 "$CONTAINER" run --rm "${net[@]}" \
-  -e BINARIES="$BINARIES" -e KIND="$KIND" -e ORIGIN="$ORIGIN" -e NEW_UP="$NEW_UP" -e TESTS_MODE="$TESTS_MODE" \
+  -e ABI_ALLOW="$ABI_ALLOW" -e BINARIES="$BINARIES" -e KIND="$KIND" -e ORIGIN="$ORIGIN" -e NEW_UP="$NEW_UP" -e TESTS_MODE="$TESTS_MODE" \
   -e SRC="$SRC" -e ARCHIVE_V="$ARCHIVE_V" -e NEW_V="$NEW_V" -e CVES="$CVES" -e USNS="$USNS" \
   -e DEB_BUILD_OPTIONS="${DEB_BUILD_OPTIONS:-parallel=$(nproc)}" \
   -v "$WORK/patches:/patches:ro" -v "$WORK/upstream:/upstream:ro" \
