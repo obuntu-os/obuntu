@@ -27,8 +27,8 @@ IMAGE="${IMAGE:-docker.io/library/ubuntu:26.04}"
 CONTAINER="${CONTAINER:-$(command -v docker >/dev/null 2>&1 && echo docker || echo podman)}"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/obuntu-backport-${SRC}.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
-mkdir -p "$OUT" "$WORK/patches" "$WORK/upstream"
+trap 'rm -rf "$WORK" 2>/dev/null || true' EXIT
+mkdir -p "$OUT" "$WORK/patches" "$WORK/upstream" "$WORK/stage"
 
 # 1. Fetch + verify patches (on the host: no build tooling involved, only curl/tar/sha256sum).
 python3 -I - "$RECIPE" "$WORK/patches" "$HERE" <<'PY'
@@ -126,7 +126,11 @@ net=()
   -v "$WORK/patches:/patches:ro" -v "$WORK/upstream:/upstream:ro" \
   -v "${HERE}/pointrelease.py:/pointrelease.py:ro" \
   -v "${HERE}/build-in-container.sh:/build-in-container.sh:ro" \
-  -v "$OUT:/out" \
+  -v "$WORK/stage:/out" \
   "$IMAGE" bash /build-in-container.sh
 
-echo "[backport] done: $(ls "$OUT" | tr '\n' ' ')"
+# Each recipe is built, and smoke-tested, in an out directory of its own. The publish job builds
+# several recipes into one directory; the install check looks at every .deb it finds in /out, so
+# a second recipe used to fail on the first one's packages ("libass9 installed as ...").
+cp -a "$WORK/stage/." "$OUT/"
+echo "[backport] done: $(ls "$WORK/stage" | tr '\n' ' ')"

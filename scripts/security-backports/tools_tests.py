@@ -322,5 +322,50 @@ class Routes(unittest.TestCase):
             self.assertIn("{v}", cfg["tag"], src)
 
 
+class PatchVersionScheme(unittest.TestCase):
+    """The version of a patch backport must sort ABOVE Ubuntu's current archive version and the Ubuntu Pro
+    (ESM) version of the same fix, and BELOW whatever Ubuntu publishes next, so apt takes ours now and
+    Ubuntu's own fix replaces it later. Checked with dpkg itself."""
+
+    def gt(self, a, b):
+        import subprocess
+        return subprocess.run(["dpkg", "--compare-versions", a, "gt", b]).returncode == 0
+
+    def test_libass_mpv_srt(self):
+        import obvers
+        cases = {
+            # archive version, Pro (ESM) version, ours, Ubuntu's likely next versions
+            "libass": ("1:0.17.4-2", "1:0.17.4-2ubuntu0.1~esm1", "1:0.17.4-2ubuntu0.1~obuntu1",
+                       ["1:0.17.4-2ubuntu0.1", "1:0.17.4-2ubuntu0.2", "1:0.17.4-2ubuntu1"]),
+            "srt": ("1.5.4-3", "1.5.4-3ubuntu0.1~esm1", "1.5.4-3ubuntu0.1~obuntu1",
+                    ["1.5.4-3ubuntu0.1", "1.5.4-3ubuntu0.2", "1.5.4-3ubuntu1"]),
+            "mpv": ("0.41.0-2ubuntu4", "0.41.0-2ubuntu4+esm1", "0.41.0-2ubuntu4+obuntu1",
+                    ["0.41.0-2ubuntu4.1", "0.41.0-2ubuntu5"]),
+        }
+        for name, (archive, esm, ours, later) in cases.items():
+            self.assertEqual(obvers.backport_version(esm), ours, name)
+            self.assertTrue(self.gt(ours, archive), f"{name}: ours must beat the archive version, or apt never picks it")
+            self.assertTrue(self.gt(ours, esm), f"{name}: ours must beat the Pro version, or a scanner still flags it")
+            for nxt in later:
+                self.assertTrue(self.gt(nxt, ours), f"{name}: Ubuntu's {nxt} must replace ours")
+            self.assertEqual(obvers.check(archive, esm, ours), [], name)
+
+    def test_a_plain_rebuild_of_the_old_version_never_replaces_the_fix(self):
+        import obvers
+        # Ubuntu's no-change rebuilds (build1, ...) do not contain the fix: ours must stay above them
+        self.assertTrue(self.gt(obvers.backport_version("1:0.17.4-2ubuntu0.1~esm1"), "1:0.17.4-2build1"))
+        self.assertTrue(self.gt(obvers.backport_version("0.41.0-2ubuntu4+esm1"), "0.41.0-2ubuntu4build1"))
+
+    def test_every_patch_recipe_in_the_repository(self):
+        import glob
+        import obvers
+        for fn in glob.glob(os.path.join(HERE, "recipes", "*.json")):
+            r = json.load(open(fn))
+            if r.get("kind", "patch") != "patch":
+                continue
+            ours = obvers.backport_version(r["anchor_esm_version"], r.get("respin", 1))
+            self.assertEqual(obvers.check(r["archive_version"], r["anchor_esm_version"], ours), [], fn)
+
+
 if __name__ == "__main__":
     unittest.main()

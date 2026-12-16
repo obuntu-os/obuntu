@@ -16,6 +16,7 @@ known = {"debian-rebuild", "debian-patch", "upstream-point-release", "upstream-p
 assert set(p["auto_approve_routes"]) <= known, "unknown route in policy.json"
 assert set(p["require_gates"]) >= {"patches", "build", "tests", "closure", "abi", "smoke"}, "policy must require every gate"
 assert isinstance(p["enabled"], bool) and isinstance(p["max_new_per_run"], int)
+assert all(isinstance(v, str) and len(v) > 20 for v in p.get("blocked", {}).values()), "a blocked package needs the reason written down"
 PY
 python3 -I "$SB/tools_tests.py" >/dev/null 2>&1 || { echo "FAIL: difftools / draft-recipe tests"; python3 -I "$SB/tools_tests.py" 2>&1 | tail -15; fail=1; }
 for f in "$SB"/*.sh "$ROOT/overlay/usr/local/bin/obuntu-security"; do bash -n "$f" || { echo "FAIL: syntax $f"; fail=1; }; done
@@ -80,6 +81,10 @@ if command -v apparmor_parser >/dev/null 2>&1; then
 else
   echo "skip: apparmor_parser not installed"
 fi
+
+# The publish job builds several recipes one after the other: each needs an out directory of its own
+# (its install check looks at every .deb in it), copied into the shared one afterwards.
+grep -q 'WORK/stage:/out' "$SB/build-backport.sh" || { echo "FAIL: build-backport.sh must build into a per-recipe stage directory"; fail=1; }
 
 [[ $fail -eq 0 ]] && echo "security-backports: all checks passed"
 exit "$fail"
