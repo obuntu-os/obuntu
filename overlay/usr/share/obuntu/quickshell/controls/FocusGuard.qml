@@ -1,6 +1,7 @@
 pragma Singleton
 
 import Quickshell
+import Quickshell.Io
 import Quickshell.Hyprland
 import QtQuick
 
@@ -58,6 +59,16 @@ Singleton {
     signal barPressed(var win)
     function addPassWindow(w) { if (g.passWindows.indexOf(w) < 0) g.passWindows = g.passWindows.concat([w]); }
     function removePassWindow(w) { g.passWindows = g.passWindows.filter(x => x !== w); }
+
+    // A screenshot is being taken (obuntu-capture): open popups stay on screen so they can
+    // be captured, and stop catching clicks so the area drag reaches the picker.
+    property bool capturing: false
+    Timer { id: captureSafety; interval: 120000; onTriggered: g.capturing = false }   // never stuck
+    IpcHandler {
+        target: "capture"
+        function begin(): void { g.capturing = true; captureSafety.restart(); }
+        function end(): void { g.capturing = false; captureSafety.stop(); }
+    }
 
     function modalBegin() { g.modalCount++; }
     function modalEnd() { g.modalCount = Math.max(0, g.modalCount - 1); }

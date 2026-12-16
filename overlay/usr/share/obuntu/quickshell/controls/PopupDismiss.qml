@@ -81,7 +81,9 @@ Scope {
     Connections {
         target: FocusGuard
         function onPopupOpened(who) { if (who !== d && d.active && d.exclusive && who.exclusive) d.dismiss("other"); }
-        function onFocusEpochChanged() { if (d.active && d.closeOnFocusChange) d.dismiss("focus"); }
+        function onFocusEpochChanged() { if (d.active && d.closeOnFocusChange && !FocusGuard.capturing) d.dismiss("focus"); }
+        // After a screenshot, take the grab again (the picker's surface briefly had focus)
+        function onCapturingChanged() { if (!FocusGuard.capturing && d.up) { d.regrab = true; regrabTimer.restart(); } }
         function onAuthOpenChanged() { if (FocusGuard.authOpen && d.active && d.closeOnAuth) d.dismiss("auth"); }
         function onCardClosed() { if (d.up) { d.regrab = true; regrabTimer.restart(); } }
         function onBarPressed(win) { if (d.active && d.grab && (d.windows || []).indexOf(win) < 0) d.dismiss("outside"); }
@@ -89,7 +91,7 @@ Scope {
 
     PanelWindow {
         id: catcher
-        visible: d.up && d.backdrop
+        visible: d.up && d.backdrop && !FocusGuard.capturing
         screen: d.screen
         color: "transparent"
         anchors { top: true; bottom: true; left: true; right: true }
@@ -112,7 +114,7 @@ Scope {
     HyprlandFocusGrab {
         windows: (d.backdrop ? [catcher] : []).concat(d.windows || []).concat(FocusGuard.passWindows)
                  .concat(FocusGuard.cardWindows)
-        active: d.up && d.grab
-        onCleared: d.dismiss("outside")
+        active: d.up && d.grab && !FocusGuard.capturing
+        onCleared: if (!FocusGuard.capturing) d.dismiss("outside")
     }
 }
