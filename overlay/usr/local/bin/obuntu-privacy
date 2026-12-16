@@ -496,8 +496,15 @@ cmd_toggle() {
   fi
 }
 
-# ---------- Camera privacy switch (unloads / reloads the USB webcam driver) ----------
+# ---------- Camera privacy switch ----------
+# Off = the camera's USB device is de-authorised (the kernel forgets it: no app can open it),
+# which works whether its driver is a module or built in, touches no kernel module and keeps
+# Secure Boot intact. Cameras that aren't on USB fall back to unloading their driver.
+# "camera bios off|on" also switches it off in the firmware (Dell), so it stays off for good.
 CAM_MOD="uvcvideo"
+CAM_STATE="/run/obuntu-camera-off"          # USB devices we switched off (root-owned, cleared on boot)
+FW_CAM="/sys/class/firmware-attributes/dell-wmi-sysman/attributes/Camera"
+export PATH="$PATH:/usr/sbin:/sbin"         # lsmod/modprobe live there; GUI sessions often lack it
 
 as_root() {
   if [[ "$(id -u)" -eq 0 ]]; then "$@"
@@ -506,9 +513,19 @@ as_root() {
   fi
 }
 
-cam_on() { [[ -d "/sys/module/${CAM_MOD}" ]]; }
+# USB device directories (e.g. /sys/bus/usb/devices/1-3) of the cameras the kernel knows now
+cam_usb_devs() {
+  local v d
+  for v in /sys/class/video4linux/video*; do
+    [[ -e "$v/device" ]] || continue
+    d="$(readlink -f "$v/device")"
+    while [[ "$d" == /sys/devices/* && ! ( -e "$d/authorized" && -e "$d/idVendor" ) ]]; do d="$(dirname "$d")"; done
+    [[ -e "$d/authorized" && -e "$d/idVendor" ]] && echo "$d"
+  done | sort -u
+}
 
-# Names of programs that have a camera open (only your own unless run as root)
+cam_on() { compgen -G "/dev/video*" >/dev/null; }
+
 cam_users() {
   local devs=() pid names=""
   for d in /dev/video*; do [[ -e "$d" ]] && devs+=("$d"); done
@@ -516,7 +533,6 @@ cam_users() {
   for pid in $(fuser "${devs[@]}" 2>/dev/null | tr -s ' ' '\n' | grep -E '^[0-9]+$' | sort -u); do
     names+="$(ps -o comm= -p "$pid" 2>/dev/null) "
   done
-  # Others' processes are invisible to fuser; the driver's use count still shows them
   if [[ -z "${names// /}" && "$(cat "/sys/module/${CAM_MOD}/refcnt" 2>/dev/null || echo 0)" -gt 0 ]]; then
     names="another program"
   fi
@@ -528,13 +544,15 @@ cam_say() {
   echo "$1"
 }
 
+cam_fw() { [[ -r "$FW_CAM/current_value" || -e "$FW_CAM/possible_values" ]]; }
+
 cmd_camera() {
-  local sub="${1:-status}" users
+  local sub="${1:-status}" users devs
   case "$sub" in
     status)
       if [[ "${2:-}" == "--json" ]]; then
-        printf '{"camera_enabled":%s,"in_use":%s}\n' "$(cam_on && echo true || echo false)" \
-          "$( [[ -n "$(cam_on && cam_users)" ]] && echo true || echo false)"
+        printf '{"camera_enabled":%s,"in_use":%s,"firmware_switch":%s}\n' "$(cam_on && echo true || echo false)" \
+          "$( [[ -n "$(cam_on && cam_users)" ]] && echo true || echo false)" "$(cam_fw && echo true || echo false)"
       elif cam_on; then
         users="$(cam_users)"
         echo "on${users:+ (in use by: ${users})}"
@@ -544,26 +562,42 @@ cmd_camera() {
       ;;
     off|disable|block)
       if ! cam_on; then cam_say "The camera is already off." low; return 0; fi
-      if ! lsmod | grep -q "^${CAM_MOD} "; then
-        cam_say "This camera's driver is built into the kernel; it can't be switched off here." critical
-        return 1
-      fi
       users="$(cam_users)"
       if [[ -n "$users" ]]; then
         cam_say "The camera is in use by ${users}. Close it first, then turn the camera off." critical
         return 1
       fi
-      if as_root modprobe -r "$CAM_MOD" 2>/dev/null && ! cam_on; then
+      devs="$(cam_usb_devs)"
+      if [[ -n "$devs" ]]; then
+        # One root step: remember which devices, then de-authorise them
+        as_root sh -c 'printf "%s\n" "$1" > "$2"; for d in $1; do echo 0 > "$d/authorized"; done' _ "$devs" "$CAM_STATE" 2>/dev/null
+      elif lsmod | grep -q "^${CAM_MOD} "; then
+        as_root modprobe -r "$CAM_MOD" 2>/dev/null
+      else
+        cam_say "This camera isn't a USB camera and its driver can't be unloaded: use Privacy & security › Camera › Turn off in firmware." critical
+        return 1
+      fi
+      sleep 0.5
+      if ! cam_on; then
         cam_say "Camera off. No app can use it until you turn it back on (or restart)."
       else
-        cam_on && cam_say "Couldn't turn the camera off (cancelled, or an app grabbed it)." critical
+        cam_say "Couldn't turn the camera off (cancelled, or an app grabbed it)." critical
         return 1
       fi
       ;;
     on|enable|unblock)
       if cam_on; then cam_say "The camera is already on." low; return 0; fi
-      if as_root modprobe "$CAM_MOD" 2>/dev/null && cam_on; then
+      if [[ -s "$CAM_STATE" ]]; then
+        as_root sh -c 'for d in $(cat "$1"); do [ -e "$d/authorized" ] && echo 1 > "$d/authorized"; done; rm -f "$1"' _ "$CAM_STATE" 2>/dev/null
+      else
+        as_root modprobe "$CAM_MOD" 2>/dev/null
+      fi
+      for _ in 1 2 3 4 5 6 7 8 9 10; do cam_on && break; sleep 0.3; done
+      if cam_on; then
         cam_say "Camera on."
+      elif cam_fw && [[ "$(cat "$FW_CAM/current_value" 2>/dev/null)" == Disabled ]]; then
+        cam_say "The camera is switched off in the firmware: turn it back on with Camera › Turn on in firmware, then restart." critical
+        return 1
       else
         cam_say "Couldn't turn the camera back on." critical
         return 1
@@ -572,8 +606,17 @@ cmd_camera() {
     toggle)
       if cam_on; then cmd_camera off; else cmd_camera on; fi
       ;;
+    bios|firmware)
+      # Permanent: the firmware hides the camera from every operating system (takes effect after a restart)
+      cam_fw || { cam_say "This computer's firmware has no camera switch Obuntu can change." critical; return 1; }
+      case "${2:-}" in
+        off) as_root sh -c 'echo Disabled > "$1/current_value"' _ "$FW_CAM" && cam_say "Camera off in the firmware: restart to apply. It stays off until you turn it back on here." ;;
+        on)  as_root sh -c 'echo Enabled > "$1/current_value"' _ "$FW_CAM" && cam_say "Camera on in the firmware: restart to apply." ;;
+        *)   echo "Usage: obuntu-privacy camera bios on|off" >&2; return 2 ;;
+      esac
+      ;;
     *)
-      echo "Usage: obuntu-privacy camera on|off|toggle|status [--json]" >&2
+      echo "Usage: obuntu-privacy camera on|off|toggle|status [--json]|bios on|off" >&2
       return 2
       ;;
   esac
