@@ -157,6 +157,9 @@ AI agent access (`[ai]`): `computer_control = false` or `allow_mcp_control = fal
 desktop altogether. `allow_remembered_grants = false` keeps them but removes "Always allow": every new agent session
 asks again and nothing is stored in `~/.config/obuntu/computer-grants.json`. Risky single steps (send, buy, post, delete,
 sign in) always ask, whatever the policy says.
+`allow_secret_requests = false` stops agents asking the person for a password privately (`computer_request_secret`,
+`computer_type_secret`, `computer_run_with_secret`, `obuntu-secret run`); by default each request shows a private card and
+nothing is ever remembered.
 
 ### What a client refuses
 

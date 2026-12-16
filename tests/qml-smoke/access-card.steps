@@ -17,3 +17,7 @@ harness count
 ! printf '{"active":true,"status":"confirm","owner":"mcp","owner_label":"Zyxqa Agent","pid":1,"ts":%s,"confirm":{"nonce":"abe","summary":"MCP click: Send","reason":"Irreversible or sensitive button","pid":1,"deadline":%s}}' "$(date +%s)" "$(( $(date +%s) + 600 ))" > "$XDG_RUNTIME_DIR/obuntu/computer/hud.json"
 harness count
 harness count
+# secret-card
+! printf '{"active":true,"status":"confirm","owner":"mcp","owner_label":"Zyxqa Agent","pid":1,"ts":%s,"confirm":{"nonce":"abf","summary":"Zyxqa Agent needs a password","reason":"Install a package","pid":1,"deadline":%s,"kind":"secret","client":"Zyxqa Agent","label":"sudo password","secret_kind":"password","secret_nonce":"n0nce123","agent_reason":"Install a package"}}' "$(date +%s)" "$(( $(date +%s) + 600 ))" > "$XDG_RUNTIME_DIR/obuntu/computer/hud.json"
+harness count
+harness count

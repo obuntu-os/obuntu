@@ -1626,6 +1626,13 @@
       "status": "experimental"
     },
     {
+      "id": "ai-private-passwords",
+      "name": "Private passwords for AI agents",
+      "description": "When a task stops at a password, an AI agent (an outside agent over MCP, or Pilot) can ask you for it on a private card instead of giving up: a masked field that names who asks and why, Send privately or Cancel (Esc). The agent gets back only an opaque one-use reference (secret-ref-...), never the password. The password lives only in the memory of a small per-user helper (no root, cannot be dumped), is used once, is dropped after two minutes and wiped from memory, and is never written to a file, log, task history, training recorder, clipboard, command line or the model's context. Two ways to use it: typed into a password field, only after Obuntu confirms the keyboard focus is on a password field of the app the agent was working in (otherwise it refuses and nothing is typed); or fed on standard input to a known command shape (sudo -S -p '', nmcli --ask, obuntu-network wifi-connect, docker/podman --password-stdin, gpg --passphrase-fd 0, openssl -passin/-pass stdin, cryptsetup --key-file -) after you confirm the exact command. Every request shows the card; it is never remembered. On Pilot's Something-needs-you card the first choice is Type your password privately. An organisation can turn it off (allow_secret_requests = false).",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
       "id": "ai-token-saving",
       "name": "Frugal AI token use",
       "description": "Everyday commands run on rules or the on-device S1 model with no AI call. Quick jobs on Claude Pro/Max use Haiku; Pilot uses Haiku for routine steps and moves up to Sonnet only after a hard step. Pilot sends the accessibility list instead of screenshots when it is enough, sends an unchanged screen as one line, keeps one CLI session per task so prompt caching works, and records the tokens each task used (counts only): obuntu-ai-usage tasks, and on each Pilot task.",

@@ -37,6 +37,18 @@ PanelWindow {
     // An access card (an outside AI agent asking for scopes, like an OAuth consent): the person ticks
     // what to allow and chooses once / always. Only the pointer can allow (same rule as Approve).
     readonly property bool isAccess: !!confirmObj && confirmObj.kind === "access"
+    // A private card: an agent needs a password. The person types it into the masked field; it goes straight
+    // to `obuntu-secret submit` on that process's stdin and is never put in hud.json, confirm.resp.json,
+    // argv or a log. The agent only ever gets an opaque one-use reference.
+    readonly property bool isSecret: !!confirmObj && confirmObj.kind === "secret"
+    readonly property bool isPlain: !!confirmObj && !isAccess && !isSecret
+    property bool secretBusy: false
+    function sendSecret() {
+        if (!hud.isSecret || hud.secretBusy || secretField.text === "") return;
+        hud.secretBusy = true;
+        secretSubmit.command = ["obuntu-secret", "submit", String(hud.confirmObj.secret_nonce || "")];
+        secretSubmit.running = true;
+    }
     property var accessTicked: ({})
     property bool accessMonth: false
     function resetAccess() {
@@ -50,7 +62,7 @@ PanelWindow {
         const ids = Object.keys(hud.accessTicked).filter(k => hud.accessTicked[k]);
         hud.sendDecision("approve", { scopes: ids, remember: remember === "always" && hud.accessMonth ? "30d" : remember });
     }
-    onConfirmObjChanged: { hud.resetAccess(); if (hud.confirmObj && hud.isPrimary) FocusGuard.cardShown(hud); else FocusGuard.cardHidden(hud); }
+    onConfirmObjChanged: { hud.resetAccess(); secretField.text = ""; hud.secretBusy = false; if (hud.confirmObj && hud.isPrimary) FocusGuard.cardShown(hud); else FocusGuard.cardHidden(hud); }
     Component.onDestruction: FocusGuard.cardHidden(hud)
     property string pausedReason: ""   // takeover | user | needs_foreground | question | handoff
     property var handoff: null         // {kind, reason, accepted}: something only the person can do
@@ -148,6 +160,7 @@ PanelWindow {
         else Quickshell.execDetached(["obuntu-computer", "pilot", "toggle"]);
     }
     function handleIt() { Quickshell.execDetached(["obuntu-computer", "pilot", "handle"]); }
+    function typePrivately() { Quickshell.execDetached(["obuntu-computer", "pilot", "private-password"]); }
 
     function bringForward() {
         Quickshell.execDetached(["sh", "-c", "hyprctl dispatch togglespecialworkspace pilot >/dev/null; obuntu-computer pilot handback"]);
@@ -188,7 +201,7 @@ PanelWindow {
                 const wasOpen = !!hud.confirmObj;
                 hud.confirmObj = hud.cardLive(s.confirm) ? s.confirm : null;
                 if (hud.confirmObj && !wasOpen) approveArm.restart();
-                if (hud.confirmObj && hud.isPrimary) confirmKeyCatcher.forceActiveFocus();
+                if (hud.confirmObj && hud.isPrimary) (hud.isSecret ? secretField.input : confirmKeyCatcher).forceActiveFocus();
             } catch (e) {}
         }
         onLoadFailed: {
@@ -212,6 +225,12 @@ PanelWindow {
             if (!hud.cardLive(hud.confirmObj)) { hud.confirmObj = null; return; }
             if (!cardPidCheck.running) { cardPidCheck.command = ["test", "-d", "/proc/" + hud.confirmObj.pid]; cardPidCheck.running = true; }
         }
+    }
+    Process {
+        id: secretSubmit
+        stdinEnabled: true
+        onStarted: { secretSubmit.write(secretField.text + "\n"); secretField.text = ""; }
+        onExited: (code, status) => { hud.secretBusy = false; hud.sendDecision(code === 0 ? "approve" : "deny"); }
     }
     Process {
         id: cardPidCheck
@@ -290,7 +309,7 @@ PanelWindow {
     Item {
         id: confirmKeyCatcher
         focus: !!hud.confirmObj && hud.isPrimary
-        Keys.onEscapePressed: hud.sendDecision("abort")
+        Keys.onEscapePressed: hud.sendDecision(hud.isSecret ? "deny" : "abort")
     }
 
     Item {
@@ -480,7 +499,7 @@ PanelWindow {
             color: Theme.c.bg
             border.color: Theme.c.yellow
             border.width: 1
-            Keys.onEscapePressed: hud.sendDecision("abort")     // also while Skip / Stop has focus
+            Keys.onEscapePressed: hud.sendDecision(hud.isSecret ? "deny" : "abort")     // also while Skip / Stop has focus
 
             ColumnLayout {
                 id: confirmCol
@@ -492,7 +511,8 @@ PanelWindow {
                     spacing: 8
                     Rectangle { width: 7; height: 7; radius: 3.5; color: Theme.c.yellow; Layout.alignment: Qt.AlignVCenter }
                     Text {
-                        text: hud.isAccess ? ((hud.confirmObj.client || "An AI agent") + " wants to use your computer") : "Approve this step?"
+                        text: hud.isSecret ? ((hud.confirmObj.client || "An AI agent") + " needs a " + (hud.confirmObj.secret_kind === "code" ? "code" : "password") + " from you")
+                            : hud.isAccess ? ((hud.confirmObj.client || "An AI agent") + " wants to use your computer") : "Approve this step?"
                         color: Theme.c.fg
                         font.family: Theme.font
                         font.pixelSize: Theme.textLg
@@ -501,7 +521,7 @@ PanelWindow {
                 }
                 Text {
                     Layout.fillWidth: true
-                    visible: !hud.isAccess
+                    visible: hud.isPlain
                     text: hud.confirmObj ? (hud.confirmObj.summary || "") : ""
                     color: Theme.c.fg
                     font.family: Theme.font
@@ -510,12 +530,43 @@ PanelWindow {
                 }
                 Text {
                     Layout.fillWidth: true
-                    visible: !hud.isAccess
+                    visible: hud.isPlain
                     text: hud.confirmObj ? ("Why Pilot is asking: " + (hud.confirmObj.reason || "")) : ""
                     color: Theme.c.muted
                     font.family: Theme.font
                     font.pixelSize: Theme.textMd
                     wrapMode: Text.Wrap
+                }
+
+                // ---- private card: a masked field; the AI never sees what is typed ----
+                Text {
+                    Layout.fillWidth: true
+                    visible: hud.isSecret
+                    text: hud.isSecret ? ((hud.confirmObj.agent_reason || "") + (hud.confirmObj.label ? "  For: " + hud.confirmObj.label : "")) : ""
+                    color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text; wrapMode: Text.Wrap
+                }
+                ObField {
+                    id: secretField
+                    visible: hud.isSecret
+                    password: true
+                    placeholder: (hud.isSecret && hud.confirmObj.secret_kind === "code") ? "Code" : "Password"
+                    accessibleName: "Private password"
+                    input.onAccepted: hud.sendSecret()
+                    input.Keys.onEscapePressed: hud.sendDecision("deny")
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: hud.isSecret
+                    spacing: 8
+                    ObButton { kind: "primary"; text: "Send privately"; enabled_: secretField.text !== "" && !hud.secretBusy
+                               description: "Only the app you type it into gets it. The AI never sees it"; onClicked: hud.sendSecret() }
+                    ObButton { kind: "secondary"; text: "Cancel"; description: "The agent is told you said no. Esc also cancels"; onClicked: hud.sendDecision("deny") }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: hud.isSecret
+                    text: "Used once, within two minutes, then forgotten. Not saved, not logged, not shown to the AI."
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; wrapMode: Text.Wrap
                 }
 
                 // ---- access card: what it asks for, one tick box per scope ----
@@ -582,7 +633,7 @@ PanelWindow {
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.topMargin: 4
-                    visible: !hud.isAccess
+                    visible: hud.isPlain
                     spacing: 8
 
                     // Pointer-only on purpose: not focusable, no key handler, no accessible action.
@@ -675,12 +726,20 @@ PanelWindow {
                     font.pixelSize: Theme.text
                     wrapMode: Text.Wrap
                 }
+                ObButton {
+                    visible: !!hud.handoff && !!hud.handoff.secret_offer && !hud.handoff.accepted
+                    kind: "primary"
+                    implicitHeight: 36
+                    text: "Type your password privately"
+                    description: "A private card asks you; Pilot types it into the password field and never sees it"
+                    onClicked: hud.typePrivately()
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.topMargin: 4
                     spacing: 8
                     ObButton {
-                        kind: "primary"
+                        kind: (!!hud.handoff && !!hud.handoff.secret_offer && !hud.handoff.accepted) ? "secondary" : "primary"
                         implicitHeight: 36
                         text: "I'll handle it"
                         description: "You're in control. Pilot touches nothing until you hand back"

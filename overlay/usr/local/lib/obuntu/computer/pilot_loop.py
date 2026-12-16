@@ -432,7 +432,8 @@ def wait_for_control(monitor: Any, hud: Any, task: "TaskRecorder | None", step: 
     return ok
 
 def wait_paused(monitor: Any, hud: Any, task: "TaskRecorder | None", step: int, steps_limit: int,
-                sleep: Callable[[float], None] = time.sleep) -> str:
+                sleep: Callable[[float], None] = time.sleep,
+                private_typer: "Callable[[], tuple[bool, str]] | None" = None) -> str:
     """Blocks while paused. Returns a history note when the user handed back after taking over."""
     info = monitor.pause_info() if hasattr(monitor, "pause_info") else ({"reason": "user"} if monitor.is_paused() else {})
     reason = str(info.get("reason", "")) if info else ""
@@ -450,20 +451,36 @@ def wait_paused(monitor: Any, hud: Any, task: "TaskRecorder | None", step: int, 
     }
     hud.extra["paused_reason"] = reason
     if reason == "handoff":
-        hud.extra["handoff"] = {"kind": str(info.get("kind", "")), "reason": detail, "accepted": bool(info.get("accepted"))}
+        hud.extra["handoff"] = {"kind": str(info.get("kind", "")), "reason": detail, "accepted": bool(info.get("accepted")),
+                                "secret_offer": bool(info.get("secret_offer")) and private_typer is not None}
     status = {"needs_foreground": "needs_foreground", "handoff": "handoff"}.get(reason, "paused")
     if task:
         task.update(status=status, question=detail if reason == "handoff" else "")
     hud.update(status="paused", caption=captions.get(reason, "Pilot is waiting and keeps its plan. Hand back when ready")[:160], step=step, max_steps=steps_limit)
     accepted = bool(info.get("accepted"))
     reminded = False
+    private_note = ""
+    asked_private = False
     while monitor.is_paused() and not monitor.aborted:
         if not reminded and time.monotonic() - t0 > REMIND_AFTER_S:
             reminded = True
             _remind("Pilot is still waiting for you", "You're in control. Hand back when you're ready, or stop the task.")
         if reason == "handoff" and not accepted:
             now_info = monitor.pause_info()
-            if now_info.get("accepted"):
+            if now_info.get("private") and private_typer is not None and not asked_private:
+                # "Type your password privately": the card asks, Pilot types it, the model never sees it (secret_vault.py)
+                asked_private = True
+                hud.update(status="paused", caption="Waiting for your private answer", step=step, max_steps=steps_limit)
+                ok_p, msg_p = private_typer()
+                if ok_p:
+                    private_note = msg_p
+                    handback()
+                    break
+                accepted = True   # it did not work out: the card steps aside and it is the person's turn, as with "I'll handle it"
+                hud.extra["handoff"] = dict(hud.extra.get("handoff") or {}, accepted=True, secret_offer=False)
+                hud.update(status="paused", caption=f"Your turn: {msg_p}"[:160], step=step, max_steps=steps_limit)
+                detail = msg_p
+            elif now_info.get("accepted"):
                 accepted = True  # "I'll handle it": the card steps aside, Pilot stays hands-off
                 hud.extra["handoff"] = dict(hud.extra.get("handoff") or {}, accepted=True)
                 hud.update(status="paused", caption=f"Your turn: {detail}"[:160], step=step, max_steps=steps_limit)
@@ -477,6 +494,8 @@ def wait_paused(monitor: Any, hud: Any, task: "TaskRecorder | None", step: int, 
     _reclaim_after_handback()
     hud.extra["control"] = control.PILOT
     secs = int(time.monotonic() - t0)
+    if private_note:
+        return private_note
     if reason == "handoff":
         return (f"The user dealt with this themselves ({detail}) in {secs}s. Your plan and the earlier steps still "
                 "stand: look at the screen again and carry on from where you left off. Do not start over, and never "
@@ -570,7 +589,15 @@ def run_native_task(
         return bool(monitor.aborted)
 
     def wait_while_paused(step: int) -> str:
-        return wait_paused(monitor, hud, task, step, steps_limit, sleep)
+        typer = None
+        if not dry_run and private_password_allowed():
+            def typer() -> tuple[bool, str]:
+                try:
+                    latest = state                    # the latest observation
+                except NameError:
+                    latest = None
+                return type_private_password(hud, actuator, latest, goal)
+        return wait_paused(monitor, hud, task, step, steps_limit, sleep, private_typer=typer)
 
     handoffs_seen: set[tuple[str, str]] = set()
     handoff_count = 0
@@ -592,7 +619,8 @@ def run_native_task(
             return False
         handoffs_seen.add(sig)
         handoff_count += 1
-        monitor.request_pause("handoff", reason, kind=kind, accepted=False)
+        monitor.request_pause("handoff", reason, kind=kind, accepted=False,
+                              secret_offer=kind in ("sign_in", "password_prompt") and private_password_allowed())
         task.step(f"Needs you: {reason}", "handoff", ok=True, detail=kind)
         history_out.append(f"Step {step}: handed to the user: {reason}")
         log_computer_audit("handoff", {"kind": kind, "reason": reason}, model=be.tag, status="paused")
@@ -1202,6 +1230,78 @@ def handback() -> bool:
     control.hand_back()
     PAUSE_FLAG_PATH.unlink(missing_ok=True)
     return existed
+
+
+def private_password_allowed() -> bool:
+    """Organisation policy ([computer] allow_secret_requests) and the master computer switch."""
+    try:
+        from ai import providers as ap  # type: ignore
+        c = ap.load_full_policy()["computer"]
+        return bool(c.get("enabled", True)) and bool(c.get("allow_secret_requests", True))
+    except Exception:
+        return True
+
+
+def request_private_password() -> bool:
+    """"Type your password privately": Pilot shows the private card and types it. False when no sign-in is waiting."""
+    try:
+        d = json.loads(PAUSE_FLAG_PATH.read_text())
+    except Exception:
+        return False
+    if not isinstance(d, dict) or d.get("reason") != "handoff" or not d.get("secret_offer"):
+        return False
+    d["private"] = True
+    PAUSE_FLAG_PATH.write_text(json.dumps(d) + "\n")
+    os.chmod(PAUSE_FLAG_PATH, 0o600)
+    return True
+
+
+def type_private_password(hud: Any, actuator: Any, state: Any, goal: str = "") -> tuple[bool, str]:
+    """Ask for the password on the private card, then type it into the password field that has the focus.
+    The value goes card -> broker -> wtype; Pilot, its model, its history and the task record never hold it.
+    Returns (typed, history note for the model | plain reason it could not)."""
+    from . import secret_vault as sv
+    from .perception import focus_target_of, keyboard_focus
+
+    def live() -> dict:
+        a = hypr_request("activewindow", as_json=True)
+        return dict(a) if isinstance(a, dict) and a.get("address") else {}
+
+    field = next((e for e in (getattr(state, "elements", None) or []) if e.editable and (e.sensitive or "password" in e.role.lower())), None)
+
+    def refusal() -> tuple[str, dict]:
+        win = live()
+        target = focus_target_of(field, win) if field is not None else ({"kind": "window", "address": win.get("address", ""),
+                                                                           "class": win.get("class", "")} if win else None)
+        return sv.secret_focus_refusal(target, keyboard_focus(active=win), win,
+                                       atspi_focus=sv.atspi_focused(int(win.get("pid", 0) or 0)) if win else None), win
+
+    if field is not None and field.rect is not None:
+        cx, cy = field.rect.x + field.rect.w // 2, field.rect.y + field.rect.h // 2
+        actuator.click(cx, cy)
+        time.sleep(0.25)
+    why, win = refusal()
+    if why:
+        return False, "Pilot could not find the password field to type into. " + why.replace("Refused: ", "")
+    label = (field.name if field is not None and field.name else str(win.get("title") or win.get("class") or "sign-in"))[:50]
+    got, why = sv.ask(hud.request_confirmation, "pilot", "Pilot", label,
+                      f"Pilot needs your password to carry on: {goal[:100]}", "password")
+    if not got:
+        return False, why
+    hud.update(status="active", caption="Typing your password privately")   # takes the card down; it held the keyboard
+    time.sleep(0.6)
+    why, win = refusal()                       # the screen may have changed while the card was open
+    if why:
+        return False, why
+    from .actuator import agent_typing
+    with agent_typing(40):
+        ok, err = sv.type_ref(got["ref"], "pilot")
+    if not ok:
+        return False, err or "typing failed"
+    log_computer_audit("secret_type", {"target": str(win.get("class", ""))[:40]}, model="pilot", status="ok", window=str(win.get("title", "")))
+    return True, ("The user typed their password privately and Pilot entered it into the password field; you never see it. "
+                  "Look at the screen again and carry on from where you left off (for example press Return or click the sign-in "
+                  "button). Never type passwords or codes yourself.")
 
 
 def accept_handoff() -> bool:

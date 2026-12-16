@@ -386,6 +386,9 @@ class HudController:
         """
         nonce = secrets.token_hex(16)
 
+        if (extra or {}).get("kind") == "secret" and not _quickshell_running():
+            return "deny"          # a private password needs the masked card; fuzzel / a terminal cannot hide it from the agent
+
         if _quickshell_running():
             turn = _ConfirmTurn(wait_s=max(timeout_s * 3, 60.0))
             got = turn.acquire()

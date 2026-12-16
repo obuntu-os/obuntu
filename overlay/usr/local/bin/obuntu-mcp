@@ -352,6 +352,58 @@ COMPUTER_TOOLS = [
         },
     },
     {
+        "name": "computer_request_secret",
+        "description": "Ask the person for a password or code PRIVATELY, so you can carry on instead of stopping. They type it "
+                       "on a private card (masked field, your name and reason shown); you get back ONLY an opaque one-use "
+                       "reference like secret-ref-... and never the value. It works once and expires in 2 minutes. Use it with "
+                       "computer_type_secret (types it into a password field that has keyboard focus) or "
+                       "computer_run_with_secret (feeds it on stdin to sudo -S -p '' ..., nmcli ... --ask and similar). "
+                       "Every request shows the card; it is never remembered. If the person cancels, do not ask again.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "label": {"type": "string", "description": "What it is for, e.g. 'Wi-Fi password for Home' or 'sudo password'."},
+                "reason": {"type": "string", "description": "One short sentence for the person: why you need it."},
+                "kind": {"type": "string", "enum": ["password", "code"], "default": "password"},
+            },
+            "required": ["label", "reason"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_type_secret",
+        "description": "Type a private reference (from computer_request_secret) into a password field. Click or name the "
+                       "password field with `target` first; it types only when keyboard focus is confirmed on a password "
+                       "field of that app, otherwise it refuses and the reference stays valid.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string", "description": "The secret-ref-... reference"},
+                "target": {"type": "string", "description": "Element ID or visible label of the password field to focus first"},
+                "submit": {"type": "boolean", "default": False},
+            },
+            "required": ["ref"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_run_with_secret",
+        "description": "Run an allow-listed command that reads its password from standard input, feeding it a private "
+                       "reference (never argv or env). Allowed shapes: sudo -S -p '' COMMAND, nmcli ... --ask, "
+                       "obuntu-network wifi-connect SSID, docker/podman ... --password-stdin, gpg --batch --passphrase-fd 0, "
+                       "openssl ... -passin stdin, cryptsetup ... --key-file -. The person confirms the exact command first. "
+                       "Output is returned with the secret removed.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string"},
+                "command": {"type": "string", "description": "The command line, e.g. sudo -S -p '' apt-get update"},
+            },
+            "required": ["ref", "command"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "computer_request_access",
         "description": "Ask the person ONCE, up front, for everything you will need to do on this computer, instead of "
                        "being stopped at each new kind of action. They see your name and a plain-words list with a tick "
@@ -364,7 +416,7 @@ COMPUTER_TOOLS = [
             "type": "object",
             "properties": {
                 "scopes": {"type": "array", "items": {"type": "string", "enum": ["read_screen", "control_input", "open_apps_urls", "browser", "change_settings", "macros"]},
-                           "description": "Only what you really need."},
+                           "description": "Only what you really need. (Private passwords are asked per request with computer_request_secret.)"},
                 "reason": {"type": "string", "description": "One short sentence for the person: what you are going to do."},
             },
             "required": ["scopes"],
@@ -532,6 +584,87 @@ class ComputerSession:
             grants.remember(client, choice["scopes"], days=30 if choice["remember"] == "30d" else None)
         return [s for s in needed if s in have or s in choice["scopes"]], ""
 
+    def _secret_tool(self, name: str, args: dict, cpol: dict) -> str:
+        """Private passwords (computer/secret_vault.py). The value never passes through this process: the card hands
+        it to the per-user broker, we only hold the opaque reference, and the broker types it / feeds it to a command."""
+        from computer import control, secret_vault as sv
+        from computer.safety import log_computer_audit
+        client = self.client()
+        owner = client["key"]
+        if name == "computer_request_secret":
+            kind = str(args.get("kind", "password"))
+            label = str(args.get("label", ""))
+            got, why = sv.ask(self._confirm, owner, client["name"], label, str(args.get("reason", "")), kind)
+            self._hud.update(status="active", caption="Private answer received" if got else "Nothing was given")   # takes the card down
+            log_computer_audit("secret_request", {"target": label[:60]}, source="obuntu-mcp", status="given" if got else "refused")
+            if not got:
+                return json.dumps({"ok": False, "error": why})
+            return json.dumps({"ok": True, "ref": got["ref"], "kind": got["kind"], "expires_in_s": got["expires_in"],
+                               "note": "Use it once with computer_type_secret or computer_run_with_secret. You never see the value."})
+        ref = str(args.get("ref", ""))
+        if not sv.status(ref, owner):
+            return json.dumps({"ok": False, "error": "That reference is unknown, expired or already used. Ask again with computer_request_secret."})
+        if name == "computer_run_with_secret":
+            argv = sv.parse_command(args.get("command"))
+            ok, why = sv.check_command(argv)
+            if not ok:
+                return json.dumps({"ok": False, "error": why})
+            shown = " ".join(argv)[:140]
+            dec = self._confirm(f"Run with your private password: {shown}",
+                                "An AI agent wants to feed your private password to this command")
+            if dec != "approve":
+                log_computer_audit("secret_run", {"target": argv[0]}, source="obuntu-mcp", status=f"user-{dec}")
+                return json.dumps({"ok": False, "error": f"{dec} by the user at the approval card"})
+            r = sv.run_ref(ref, owner, argv)
+            log_computer_audit("secret_run", {"target": argv[0]}, source="obuntu-mcp", status="ok" if r.get("ok") else "err")
+            return json.dumps({k: r[k] for k in ("ok", "rc", "stdout", "stderr", "error") if k in r})
+        # computer_type_secret
+        from computer.actuator import agent_typing
+        from computer.perception import focus_target_of, keyboard_focus, observe_desktop, resolve_target
+        if not control.acquire("mcp", f"MCP agent: {name}", wait=False):
+            cur = control.read() or {}
+            return json.dumps({"ok": False, "error": f"Not now: {control.friendly(str(cur.get('owner', '')))} is in control of the computer."})
+        from computer.hypr_ipc import hypr_request
+        def live() -> dict:
+            aw = hypr_request("activewindow", as_json=True)
+            return dict(aw) if isinstance(aw, dict) and aw.get("address") else {}
+        tgt = str(args.get("target") or "")
+        if tgt:
+            st = self._last_state or observe_desktop(tier="auto", redact_pii=True, hud=self._hud)
+            res = resolve_target(tgt, st)
+            if not res:
+                self._clear_last_state()
+                st = observe_desktop(tier="full", redact_pii=True, hud=self._hud)
+                self._last_state = st
+                res = resolve_target(tgt, st)
+            if not res:
+                return json.dumps({"ok": False, "error": f"Target field '{tgt}' not found. Nothing was typed."})
+            cx, cy, rect, lbl, el = res
+            self._hud.update(status="active", caption=f"Selecting {lbl}", target_rect=rect, target_label=lbl, ripple=(cx, cy))
+            okc, msgc = self._act.click(cx, cy)
+            if not okc:
+                return json.dumps({"ok": False, "error": msgc})
+            time.sleep(0.25)
+            self._kb_target = focus_target_of(el, live())
+        self._hud.update(status="active", caption="Typing your password privately")   # takes the card down; it held the keyboard
+        time.sleep(0.6)
+        win = live()
+        why = sv.secret_focus_refusal(self._kb_target, keyboard_focus(active=win), win,
+                                      atspi_focus=sv.atspi_focused(int(win.get("pid", 0) or 0)) if win else None)
+        if why:
+            return json.dumps({"ok": False, "error": why, "ref_still_valid": True})
+        if self._act.window_changed(str(win.get("address", ""))):
+            return json.dumps({"ok": False, "error": "The active window changed. Nothing was typed.", "ref_still_valid": True})
+        with agent_typing(40):
+            okt, why = sv.type_ref(ref, owner)
+        log_computer_audit("secret_type", {"target": str(win.get("class", ""))[:40]}, source="obuntu-mcp",
+                           status="ok" if okt else "err", window=str(win.get("title", "")))
+        if okt and args.get("submit"):
+            time.sleep(0.05)
+            self._act.press_key("Return")
+        self._clear_last_state()
+        return json.dumps({"ok": okt, "message": "Typed privately." + (" + Return" if okt and args.get("submit") else "") if okt else why})
+
     def _set(self, args: dict, cpol: dict) -> str:
         """obuntu_set: Agent API change, confirm-class settings behind the HUD approval card."""
         from computer.safety import log_computer_audit
@@ -611,13 +744,19 @@ class ComputerSession:
         redact_pii = bool(ai_cfg.get("redact_pii", True))
 
         is_mutating = (
-            name in {"computer_click", "computer_hover", "computer_drag", "computer_type", "computer_key", "computer_scroll", "computer_open_app", "computer_open_url", "computer_focus_window", "computer_recipe", "obuntu_set"}
+            name in {"computer_click", "computer_hover", "computer_drag", "computer_type", "computer_key", "computer_scroll", "computer_open_app", "computer_open_url", "computer_focus_window", "computer_recipe", "obuntu_set", "computer_type_secret"}
             or (name == "computer_browser" and str(args.get("action", "")) not in ("status", "tabs"))
             or (name == "computer_macro" and str(args.get("action", "")) in ("play", "save_last"))
         )
 
         # Consent is per scope (computer/grants.py): asked once up front, remembered only if the person says so.
         from computer import grants as _grants
+        if name in ("computer_request_secret", "computer_type_secret", "computer_run_with_secret"):
+            if not cpol.get("allow_secret_requests", True):
+                who = ap.managed_label("ai.allow_secret_requests", full)
+                return ("BLOCKED: private passwords for AI agents are turned off" + (f" (s{who[1:]})." if who else
+                        " in /etc/obuntu/ai-policy.toml ([computer].allow_secret_requests is false)."))
+            return self._secret_tool(name, args, cpol)
         if name == "computer_request_access":
             want = _grants.clean_scopes(args.get("scopes"))
             if not want:
@@ -626,12 +765,19 @@ class ComputerSession:
             if not cpol.get("require_confirmation", True):
                 self._session_scopes |= set(want)
                 return json.dumps({"granted": want, "denied": [], "remembered": False})
+            per_req = [s for s in want if s in _grants.PER_REQUEST]
+            want = [s for s in want if s not in _grants.PER_REQUEST]
+            if not want:
+                return json.dumps({"granted": [], "denied": [], "per_request": per_req,
+                                   "note": "Private passwords are never granted ahead: call computer_request_secret and the person gets a card each time."})
             ok, msg = self._ensure_scopes(want, str(args.get("reason", ""))[:200], cpol)
             if msg:
                 return msg
-            return json.dumps({"granted": ok, "denied": [s for s in want if s not in ok],
+            return json.dumps({"granted": ok, "denied": [s for s in want if s not in ok], "per_request": per_req,
                                "remembered": bool(_grants.granted_scopes(self.client()["key"]) >= set(ok)) and bool(ok)})
         need = _grants.scope_for(name, args)
+        if need in _grants.PER_REQUEST:
+            need = None            # the private card is the permission, every time
         if need and cpol.get("require_confirmation", True):
             ok, msg = self._ensure_scopes([need], f"First action: {name}", cpol)
             if msg:

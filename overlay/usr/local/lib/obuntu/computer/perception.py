@@ -1336,7 +1336,7 @@ def keyboard_focus(desc: dict[str, Any] | None = None, active: dict[str, Any] | 
         for c in w.get("controls") or []:
             if c.get("focused"):
                 return {"kind": "obuntu-ui", "ns": w.get("ns", ""), "name": str(c.get("name", ""))[:80],
-                        "role": c.get("role", "")}
+                        "role": c.get("role", ""), "secret": bool(c.get("sensitive"))}
     for w in (desc or {}).get("windows") or []:
         if w.get("keyboard"):
             return {"kind": "obuntu-layer", "ns": w.get("ns", "")}

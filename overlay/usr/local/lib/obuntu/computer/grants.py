@@ -49,8 +49,14 @@ SCOPES: dict[str, dict[str, str]] = {
         "label": "Play and save macros",
         "detail": "Replay or save a saved sequence of steps.",
     },
+    "secrets": {
+        "label": "Ask you for a password privately",
+        "detail": "Shows a private card every time. The AI never sees what you type.",
+    },
 }
 SCOPE_ORDER = list(SCOPES)
+# Never remembered and never ticked on the access card: the private card itself is the permission, every single time.
+PER_REQUEST = frozenset({"secrets"})
 
 _READ_ONLY_BROWSER = ("status", "tabs")
 _TOOL_SCOPE = {
@@ -59,6 +65,7 @@ _TOOL_SCOPE = {
     "computer_click": "control_input", "computer_hover": "control_input", "computer_drag": "control_input",
     "computer_type": "control_input", "computer_key": "control_input", "computer_scroll": "control_input",
     "computer_focus_window": "control_input", "computer_recipe": "control_input",
+    "computer_request_secret": "secrets", "computer_run_with_secret": "secrets", "computer_type_secret": "control_input",
     "computer_open_app": "open_apps_urls", "computer_open_url": "open_apps_urls",
     "obuntu_set": "change_settings",
 }
@@ -202,7 +209,7 @@ def granted_scopes(client_key: str, now: datetime.datetime | None = None, store:
     out: set[str] = set()
     for g in (store if store is not None else load())["grants"]:
         if g.get("key") == client_key and not expired(g, now):
-            out |= set(clean_scopes(g.get("scopes")))
+            out |= set(clean_scopes(g.get("scopes"))) - PER_REQUEST
     return out
 
 
@@ -217,7 +224,7 @@ def remember(client: dict, scopes: list[str], days: int | None = None) -> dict:
                "exe": client.get("exe", ""), "script": client.get("script", ""), "scopes": []}
         store["grants"].append(cur)
     cur["name"] = client["name"]
-    cur["scopes"] = clean_scopes(set(cur.get("scopes") or []) | set(scopes))
+    cur["scopes"] = [s for s in clean_scopes(set(cur.get("scopes") or []) | set(scopes)) if s not in PER_REQUEST]
     cur["granted"] = _iso(now)
     cur["expires"] = _iso(now + datetime.timedelta(days=days)) if days else None
     save(store)
@@ -237,7 +244,7 @@ def list_grants() -> list[dict]:
         if expired(g, now):
             continue
         out.append({"key": g["key"], "name": g.get("name", "?"), "exe": g.get("exe", ""), "script": g.get("script", ""),
-                    "scopes": clean_scopes(g.get("scopes")), "granted": g.get("granted", ""), "expires": g.get("expires")})
+                    "scopes": [s for s in clean_scopes(g.get("scopes")) if s not in PER_REQUEST], "granted": g.get("granted", ""), "expires": g.get("expires")})
     return out
 
 
@@ -275,7 +282,7 @@ def revoke_all() -> int:
 
 def access_card(client: dict, scope_ids: list[str], reason: str, can_remember: bool, why_not: str = "") -> dict:
     """Extra fields for the approval card (hud.request_confirmation(extra=...))."""
-    scope_ids = clean_scopes(scope_ids)
+    scope_ids = [s for s in clean_scopes(scope_ids) if s not in PER_REQUEST]
     return {"kind": "access", "client": client["name"], "scopes": card_scopes(scope_ids),
             "can_remember": bool(can_remember), "remember_note": why_not, "agent_reason": _safe_text(reason, 200)}
 
@@ -285,7 +292,7 @@ def read_decision(resp: dict, offered: list[str], can_remember: bool) -> dict:
     dec = str(resp.get("decision", "deny")).lower()
     if dec not in ("approve", "deny", "abort"):
         dec = "deny"
-    ticked = [s for s in clean_scopes(resp.get("scopes")) if s in offered]
+    ticked = [s for s in clean_scopes(resp.get("scopes")) if s in offered and s not in PER_REQUEST]
     if dec == "approve" and not ticked:
         dec = "deny"
     rem = str(resp.get("remember", "once")).lower()

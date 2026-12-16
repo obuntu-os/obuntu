@@ -327,6 +327,10 @@ def cmd_pilot(args) -> int:
         ok = PL.handback()
         print("Pilot is carrying on." if ok else "Pilot was not paused.")
         return 0
+    if sub_cmd == "private-password":
+        ok = PL.request_private_password()
+        print("Pilot is asking you privately." if ok else "Nothing is waiting for a password.")
+        return 0 if ok else 1
     if sub_cmd == "handle":
         ok = PL.accept_handoff()
         print("Over to you. Pilot keeps its hands off until you press Continue." if ok else "Nothing is waiting for you.")
@@ -1082,7 +1086,7 @@ def main() -> int:
     p_ctl.add_argument("--json", action="store_true")
 
     p_pil.add_argument("pilot_cmd", nargs="?", default="status",
-                       choices=["status", "backends", "tasks", "steps", "continue", "handle", "toggle", "handback", "pause", "reply", "stop", "clear", "panel", "prefs", "amend", "cancel"])
+                       choices=["status", "backends", "tasks", "steps", "continue", "handle", "private-password", "toggle", "handback", "pause", "reply", "stop", "clear", "panel", "prefs", "amend", "cancel"])
     p_pil.add_argument("arg", nargs="*")
     p_pil.add_argument("--task", default="")
     p_pil.add_argument("--json", action="store_true")
