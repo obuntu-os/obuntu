@@ -48,6 +48,7 @@ from voice import router as vr  # noqa: E402
 from voice import store as vs  # noqa: E402
 from voice import profiles as vp  # noqa: E402  (who is speaking; per-person replies and permissions)
 from voice import turn as vt  # noqa: E402  (end-of-turn detection: optional)
+from voice import duck as vd  # noqa: E402  (turn other apps down while listening: optional)
 from computer import amend as am  # noqa: E402  (change of plan while Pilot works)
 
 try:  # fast on-device command model (Experimental; off unless obuntu-s1 + its model are installed)
@@ -664,6 +665,9 @@ class Session:
         followup = float(ve.setting("followup_seconds") or 0) if voice else 0.0
         # Silero VAD + Smart Turn when installed (voice sessions only): waits through a pause mid-sentence, answers fast at a real end.
         eot = vt.EndOfTurn.load() if voice and ve.setting("turn_detection") != "off" else None
+        ducker = vd.Ducker.from_settings() if voice else None       # setting duck_media (off by default)
+        if ducker is not None:
+            ducker.duck()
         assert self.proc and self.proc.stdout
         try:
             while not self.stop_ev.is_set() and time.monotonic() - t0 < MAX_SEC:
@@ -679,6 +683,8 @@ class Session:
                 level = min(1.0, math.log10(1 + rms / 30) / 3)
                 self.levels = (self.levels + [round(level, 3)])[-28:]
                 now = time.monotonic()
+                if ducker is not None:
+                    ducker.refresh()
                 speaking = rms >= floor
                 if eot is not None:
                     try:
@@ -727,6 +733,8 @@ class Session:
                     self._type_phrase((sep + preview) if preview else "")
                     self.hud.set(text=(self.committed + (sep + preview if preview else ""))[-120:])
         finally:
+            if ducker is not None:
+                ducker.restore()
             if voice:
                 am.set_speaking(False)
             vs.play_cue("stop")

@@ -330,6 +330,12 @@ def record_cmd(rate: int = 16000) -> list[str]:
     """pw-record command for the chosen microphone."""
     cmd = ["pw-record", "--format=s16", f"--rate={rate}", "--channels=1"]
     m = get("mic") or "default"
+    if get("talk_over"):                                  # echo-cancelled microphone (voice/duplex.py), only if it exists
+        try:
+            from voice import duplex
+            m = duplex.record_target() or m
+        except Exception:  # noqa: BLE001
+            pass
     if m != "default":
         cmd.append(f"--target={m}")
     return cmd + ["-"]
