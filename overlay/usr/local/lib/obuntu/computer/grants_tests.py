@@ -309,6 +309,27 @@ class RiskyStillAsksTests(Clean):
         self.assertIn("DENY", out)
         s._act.open_url.assert_not_called()
 
+    def test_clicking_send_still_asks_with_every_scope_remembered(self):
+        grants.remember(APP, list(grants.SCOPES))
+        p = Person([{"decision": "deny"}])
+        s = self._session(p)
+        el = mock.MagicMock(sensitive=False, role="push button")
+        el.name = "Send"
+        el.rect = (1, 1, 10, 10)
+        with mock.patch("computer.perception.resolve_target", return_value=(5, 5, (1, 1, 10, 10), "Send", el)):
+            out = self._call(s, "computer_click", {"target": "Send"})
+        self.assertEqual(p.access_cards, [])                       # nothing up front: the grant covers it
+        self.assertEqual(len(p.cards), 1)                          # the Send step itself still asks
+        self.assertIn("sensitive button", p.cards[0]["reason"].lower())
+        self.assertIn("DENY", out)
+        s._act.click_element.assert_not_called()
+        p2 = Person([{"decision": "approve"}])
+        s2 = self._session(p2)
+        s2._act.click_element.return_value = (True, "clicked")
+        with mock.patch("computer.perception.resolve_target", return_value=(5, 5, (1, 1, 10, 10), "Send", el)):
+            self.assertEqual(self._call(s2, "computer_click", {"target": "Send"}), "clicked")   # asked, approved, done
+        self.assertEqual(len(p2.cards), 1)
+
     def test_ordinary_step_with_a_grant_needs_no_card_at_all(self):
         grants.remember(APP, ["open_apps_urls"])
         p = Person([])
