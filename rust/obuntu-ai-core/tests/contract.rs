@@ -189,3 +189,77 @@ fn provider_choices() {
     assert!(v[1].is_local());
     assert_eq!(v[1].account, "");
 }
+
+#[test]
+fn orchestration_fields_parse_and_older_backends_still_work() {
+    let v = r#"[{"id":"a","title":"Release","project":"/work/app","status":"waiting","state":"waiting","group":"Release 2",
+        "children":["b","c"],"tier":"off","tokens":{"in":1200,"out":300,"estimated":false},
+        "tokens_total":{"in":5000,"out":1500,"estimated":true},"queued":1,"archived":false,"provider_label":"Claude Code","model":"sonnet"},
+        {"id":"b","title":"Notes","project":"/work/app","status":"running","state":"running","parent":"a","group":"Release 2","model":"haiku",
+         "tokens":{"in":900,"out":100}},
+        {"id":"old","title":"Plain","project":"/work/other","status":"done"}]"#;
+    let t: Vec<ThreadSummary> = serde_json::from_str(v).unwrap();
+    assert_eq!(t[0].children, vec!["b", "c"]);
+    assert_eq!(t[0].state_class(), StatusClass::Waiting);
+    assert_eq!(t[0].state_label(), "Waiting for sub-threads");
+    assert_eq!(t[0].tokens.label(), "1.5k tokens");
+    assert_eq!(t[0].tokens_total.label(), "~6.5k tokens");
+    assert_eq!(t[0].detail_line(), "Claude Code · sonnet · ~6.5k tokens");
+    assert_eq!(t[0].queued, 1);
+    assert_eq!(t[1].state_class(), StatusClass::Working);
+    assert_eq!(t[1].parent, "a");
+    // a backend without the new fields: same behaviour as before
+    assert_eq!(t[2].state, "");
+    assert_eq!(t[2].state_class(), StatusClass::Done);
+    assert_eq!(t[2].tokens.label(), "");
+    assert!(t[2].children.is_empty());
+}
+
+#[test]
+fn token_counts_read_nicely() {
+    let c = |i, o, e| TokenCount { input: i, out: o, estimated: e };
+    assert_eq!(c(0, 0, false).label(), "");
+    assert_eq!(c(400, 99, false).label(), "499 tokens");
+    assert_eq!(c(15_000, 2_000, false).label(), "17k tokens");
+    assert_eq!(c(1_000_000, 234_000, true).label(), "~1.2M tokens");
+}
+
+#[test]
+fn thread_tree_nests_sub_threads_under_their_parent_and_groups() {
+    let t = |id: &str, parent: &str, group: &str, project: &str, upd: &str, status: &str, state: &str| ThreadSummary {
+        id: id.into(), parent: parent.into(), group: group.into(), project: project.into(), updated_at: upd.into(),
+        status: status.into(), state: state.into(), ..Default::default()
+    };
+    let list = vec![
+        t("p", "", "", "/work/app", "2026-03-01T10:00:00Z", "waiting", "waiting"),
+        t("c1", "p", "", "/work/app", "2026-03-01T10:05:00Z", "running", "running"),
+        t("g1", "c1", "", "/work/app", "2026-03-01T10:06:00Z", "done", "done"),
+        t("c2", "p", "", "/work/app", "2026-03-01T10:07:00Z", "done", "done"),
+        t("x", "", "Release", "/work/other", "2026-03-02T09:00:00Z", "done", "done"),
+        t("orphan", "gone", "", "/work/app", "2026-02-01T09:00:00Z", "done", "done"),
+    ];
+    let rows = thread_tree(&list);
+    let shape: Vec<String> = rows
+        .iter()
+        .map(|r| match r {
+            TreeRow::Group { name, count, running, .. } => format!("G {name} {count}/{running}"),
+            TreeRow::Thread { index, depth } => format!("{}{}", "-".repeat(*depth), list[*index].id),
+        })
+        .collect();
+    // the group named by you first (newest), then the project; children nested in order; orphans stay top level
+    assert_eq!(shape, ["G Release 1/0", "x", "G /work/app 5/1", "p", "-c1", "--g1", "-c2", "orphan"]);
+}
+
+#[test]
+fn child_events_and_import_lists() {
+    let e: Event = serde_json::from_str(r#"{"seq":3,"ts":"2026-03-01T10:00:00Z","kind":"child","text":"Sub-thread done","data":{"child":"b"}}"#).unwrap();
+    assert_eq!(e.kind, EventKind::Child);
+    let l: ImportList = serde_json::from_str(
+        r#"{"source":"claude","label":"Claude Code","found":true,"sessions":[{"id":"s1","title":"Fix login","project":"/w/a","updated":"2026-03-01T10:00:00Z","messages":12,"imported":false,"model":"m"},
+            {"id":"s2","title":"Old","imported":true}]}"#,
+    )
+    .unwrap();
+    assert_eq!(l.sessions.len(), 2);
+    assert_eq!((l.sessions[0].messages, l.sessions[1].imported), (12, true));
+    assert_eq!(IMPORT_SOURCES.iter().map(|s| s.0).collect::<Vec<_>>(), ["claude", "codex", "gemini", "grok", "opencode"]);
+}

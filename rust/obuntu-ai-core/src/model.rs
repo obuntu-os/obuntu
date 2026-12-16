@@ -164,6 +164,8 @@ pub enum StatusClass {
     Done,
     Failed,
     Idle,
+    /// Finished its own turn and waits for its sub-threads to report back.
+    Waiting,
 }
 
 pub fn status_class(status: &str, needs_user: bool) -> StatusClass {
@@ -176,6 +178,7 @@ pub fn status_class(status: &str, needs_user: bool) -> StatusClass {
         }
         // "limited": pinned and out of quota; the user has to unpin or wait.
         "needs_user" | "waiting_user" | "needs_you" | "limited" => StatusClass::NeedsYou,
+        "waiting" => StatusClass::Waiting,
         "done" | "applied" | "finished" | "ok" => StatusClass::Done,
         "failed" | "error" | "unavailable" | "timeout" => StatusClass::Failed,
         _ => StatusClass::Idle,
@@ -214,6 +217,179 @@ pub struct ThreadSummary {
     pub sandbox_kind: String,
     #[serde(deserialize_with = "de_stringish", skip_serializing_if = "String::is_empty")]
     pub reason: String,
+    /// Orchestration: running | waiting | done | failed.
+    #[serde(deserialize_with = "de_stringish", skip_serializing_if = "String::is_empty")]
+    pub state: String,
+    /// The thread that started this one (sub-thread), "" for top-level threads.
+    #[serde(deserialize_with = "de_stringish", skip_serializing_if = "String::is_empty")]
+    pub parent: String,
+    #[serde(deserialize_with = "de_string_list")]
+    pub children: Vec<String>,
+    #[serde(deserialize_with = "de_stringish", skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    #[serde(deserialize_with = "de_bool_lenient")]
+    pub archived: bool,
+    /// Model size: off | auto | local | small | medium | large.
+    #[serde(deserialize_with = "de_stringish", skip_serializing_if = "String::is_empty")]
+    pub tier: String,
+    /// This thread's token counts (counts only) and with all its sub-threads.
+    pub tokens: TokenCount,
+    pub tokens_total: TokenCount,
+    /// Messages waiting to be sent when the current run ends.
+    #[serde(deserialize_with = "de_u64_lenient")]
+    pub queued: u64,
+}
+
+/// Token counts (counts only; `estimated` when the AI tool didn't report them).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TokenCount {
+    #[serde(rename = "in", deserialize_with = "de_u64_lenient")]
+    pub input: u64,
+    #[serde(deserialize_with = "de_u64_lenient")]
+    pub out: u64,
+    #[serde(deserialize_with = "de_bool_lenient")]
+    pub estimated: bool,
+}
+
+impl TokenCount {
+    pub fn total(&self) -> u64 {
+        self.input + self.out
+    }
+    /// "12k tokens", "~1.2M tokens"; "" when nothing was counted.
+    pub fn label(&self) -> String {
+        let n = self.total();
+        if n == 0 {
+            return String::new();
+        }
+        let short = if n >= 1_000_000 {
+            format!("{:.1}M", n as f64 / 1e6)
+        } else if n >= 10_000 {
+            format!("{}k", n / 1000)
+        } else if n >= 1000 {
+            format!("{:.1}k", n as f64 / 1e3)
+        } else {
+            n.to_string()
+        };
+        format!("{}{} tokens", if self.estimated { "~" } else { "" }, short)
+    }
+}
+
+fn de_string_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Array(a) => a.into_iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+        _ => Vec::new(),
+    })
+}
+
+impl ThreadSummary {
+    /// The four states a front end shows as a dot: running | waiting | done | failed.
+    pub fn state_class(&self) -> StatusClass {
+        if self.needs_user.on {
+            return StatusClass::NeedsYou;
+        }
+        match self.state.as_str() {
+            "running" => StatusClass::Working,
+            "done" => StatusClass::Done,
+            "failed" => StatusClass::Failed,
+            "waiting" if self.status == "waiting" => StatusClass::Waiting,
+            "waiting" => StatusClass::Idle,
+            _ => self.status_class(),
+        }
+    }
+    /// "Working", "Waiting for sub-threads", ...
+    pub fn state_label(&self) -> &'static str {
+        match (self.state_class(), self.status.as_str()) {
+            (StatusClass::NeedsYou, _) => "Needs you",
+            (StatusClass::Waiting, _) => "Waiting for sub-threads",
+            (StatusClass::Working, _) => "Working",
+            (StatusClass::Done, _) => "Done",
+            (StatusClass::Failed, _) => "Failed",
+            (_, "queued") => "Queued",
+            (_, "stopped") => "Stopped",
+            (_, "limited") => "Out of quota",
+            _ => "Idle",
+        }
+    }
+    /// Second line of a list row: model and token count.
+    pub fn detail_line(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.provider_label.is_empty() {
+            parts.push(self.provider_label.clone());
+        }
+        if !self.model.is_empty() {
+            parts.push(self.model.clone());
+        }
+        let t = if self.children.is_empty() { self.tokens.label() } else { self.tokens_total.label() };
+        if !t.is_empty() {
+            parts.push(t);
+        }
+        parts.join(" · ")
+    }
+}
+
+/// One line of the thread list: a group heading, or a thread at a nesting depth.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeRow {
+    Group { name: String, is_project: bool, count: usize, running: usize },
+    Thread { index: usize, depth: usize },
+}
+
+/// Groups (yours, else the project folder; most recently active first) with sub-threads
+/// nested under their parent. `index` points into `threads`. A sub-thread whose parent
+/// isn't in the list is shown as a top-level thread.
+pub fn thread_tree(threads: &[ThreadSummary]) -> Vec<TreeRow> {
+    use std::collections::HashMap;
+    let by_id: HashMap<&str, usize> = threads.iter().enumerate().map(|(i, t)| (t.id.as_str(), i)).collect();
+    let mut kids: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut roots: Vec<usize> = Vec::new();
+    for (i, t) in threads.iter().enumerate() {
+        match by_id.get(t.parent.as_str()).filter(|_| !t.parent.is_empty()) {
+            Some(&p) if p != i => kids.entry(p).or_default().push(i),
+            _ => roots.push(i),
+        }
+    }
+    let mut groups: Vec<(String, bool, Vec<usize>)> = Vec::new();
+    for &i in &roots {
+        let t = &threads[i];
+        let (name, is_project) = if t.group.is_empty() { (t.project.clone(), true) } else { (t.group.clone(), false) };
+        match groups.iter_mut().find(|g| g.0 == name && g.1 == is_project) {
+            Some(g) => g.2.push(i),
+            None => groups.push((name, is_project, vec![i])),
+        }
+    }
+    let newest = |g: &(String, bool, Vec<usize>)| g.2.iter().map(|&i| threads[i].updated_at.as_str()).max().unwrap_or("").to_string();
+    groups.sort_by(|a, b| newest(b).cmp(&newest(a)));
+    fn walk(i: usize, depth: usize, kids: &HashMap<usize, Vec<usize>>, out: &mut Vec<TreeRow>, seen: &mut Vec<usize>) {
+        if seen.contains(&i) {
+            return;
+        }
+        seen.push(i);
+        out.push(TreeRow::Thread { index: i, depth });
+        for &c in kids.get(&i).map(|v| v.as_slice()).unwrap_or(&[]) {
+            walk(c, depth + 1, kids, out, seen);
+        }
+    }
+    let mut out = Vec::new();
+    for (name, is_project, items) in groups {
+        let at = out.len();
+        out.push(TreeRow::Group { name, is_project, count: 0, running: 0 });
+        let mut seen = Vec::new();
+        for i in items {
+            walk(i, 0, &kids, &mut out, &mut seen);
+        }
+        let (mut count, mut running) = (0, 0);
+        for r in &out[at + 1..] {
+            if let TreeRow::Thread { index, .. } = r {
+                count += 1;
+                if threads[*index].state_class() == StatusClass::Working {
+                    running += 1;
+                }
+            }
+        }
+        out[at] = TreeRow::Group { name: match &out[at] { TreeRow::Group { name, .. } => name.clone(), _ => String::new() }, is_project, count, running };
+    }
+    out
 }
 
 impl ThreadSummary {
@@ -256,6 +432,8 @@ pub enum EventKind {
     NeedsUser,
     Status,
     Error,
+    /// A sub-thread's report handed back to the thread that started it.
+    Child,
     Other(String),
 }
 
@@ -270,6 +448,7 @@ impl EventKind {
             EventKind::NeedsUser => "needs_user",
             EventKind::Status => "status",
             EventKind::Error => "error",
+            EventKind::Child => "child",
             EventKind::Other(s) => s,
         }
     }
@@ -283,6 +462,7 @@ impl EventKind {
             "needs_user" => EventKind::NeedsUser,
             "status" => EventKind::Status,
             "error" => EventKind::Error,
+            "child" => EventKind::Child,
             other => EventKind::Other(other.to_string()),
         }
     }
@@ -651,3 +831,50 @@ pub fn age(ts: &str, now_epoch: i64) -> String {
         _ => format!("{}d", d / 86400),
     }
 }
+
+
+/// One session another AI tool has (`obuntu-ai threads import --from X --list`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImportSession {
+    #[serde(deserialize_with = "de_stringish")]
+    pub id: String,
+    #[serde(deserialize_with = "de_stringish")]
+    pub title: String,
+    #[serde(deserialize_with = "de_stringish")]
+    pub project: String,
+    #[serde(deserialize_with = "de_stringish")]
+    pub updated: String,
+    #[serde(deserialize_with = "de_u64_lenient")]
+    pub messages: u64,
+    #[serde(deserialize_with = "de_stringish")]
+    pub model: String,
+    #[serde(deserialize_with = "de_bool_lenient")]
+    pub imported: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImportList {
+    #[serde(deserialize_with = "de_stringish")]
+    pub source: String,
+    #[serde(deserialize_with = "de_stringish")]
+    pub label: String,
+    #[serde(deserialize_with = "de_bool_lenient")]
+    pub found: bool,
+    pub sessions: Vec<ImportSession>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImportResult {
+    pub imported: Vec<Value>,
+    pub failed: Vec<Value>,
+}
+
+/// The tools sessions can be imported from: (id for `--from`, label).
+pub const IMPORT_SOURCES: [(&str, &str); 5] =
+    [("claude", "Claude Code"), ("codex", "OpenAI Codex"), ("gemini", "Gemini CLI"), ("grok", "Grok"), ("opencode", "OpenCode")];
+
+/// Model sizes for a sub-thread, cheapest first.
+pub const SIZES: [(&str, &str); 5] = [("auto", "Auto"), ("local", "Local"), ("small", "Small"), ("medium", "Medium"), ("large", "Large")];

@@ -56,6 +56,7 @@ impl Theme {
             StatusClass::Done => self.green,
             StatusClass::Failed => self.red,
             StatusClass::Idle => self.muted.opacity(0.6),
+            StatusClass::Waiting => self.yellow.opacity(0.55),
         }
     }
 
