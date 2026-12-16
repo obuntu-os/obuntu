@@ -265,7 +265,7 @@ PanelWindow {
             }
             // "I meant the other one": undo the typing and run it, or type a command's words instead
             ObButton {
-                visible: pill.voice && pill.s.can_flip && !pill.live
+                visible: pill.voice && !!pill.s.can_flip && !pill.live
                 Layout.alignment: Qt.AlignVCenter
                 kind: "ghost"
                 icon: pill.s.route === "command" ? "󰌌" : "󰘳"
