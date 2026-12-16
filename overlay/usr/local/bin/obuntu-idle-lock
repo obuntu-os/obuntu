@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""obuntu-idle-lock: the idle screen lock (hypridle's 5-minute listener), and its one optional exception.
+
+  obuntu-idle-lock run          idle timeout reached: lock now (or, only if you turned it on, wait while an AI agent works)
+  obuntu-idle-lock cancel       you are active again: stop waiting (hypridle runs this on resume)
+  obuntu-idle-lock status       "on" / "off"  (Don't lock while an AI agent is actively working)
+  obuntu-idle-lock on|off|toggle
+
+Security first: AI activity never holds off the lock unless "Don't lock while an AI agent is actively
+working" is on (off by default). Even then it gives up after 30 minutes, never applies while the lid is
+closed, and is ignored when your organisation sets the lock timeout (obuntu-policy). The lock itself is
+always `loginctl lock-session` (hypridle then shows hyprlock).
+"""
+from __future__ import annotations
+
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import time
+
+for _lib in (pathlib.Path("/usr/local/lib/obuntu"), pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu"):
+    if _lib.is_dir() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+
+MANAGED = pathlib.Path("/etc/obuntu/managed/hypridle.conf")
+LOGIND_DROPIN = pathlib.Path("/etc/systemd/logind.conf.d/50-obuntu-policy.conf")
+
+
+def _lock() -> None:
+    subprocess.run(["loginctl", "lock-session"], check=False)
+
+
+def _pidfile() -> pathlib.Path:
+    d = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "obuntu"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "idle-lock.pid"
+
+
+def _managed() -> bool:
+    try:
+        if LOGIND_DROPIN.exists():
+            return True
+        return any(l.strip().startswith("listener") for l in MANAGED.read_text().splitlines())
+    except OSError:
+        return False
+
+
+def _pid_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def run() -> int:
+    try:
+        import lockstate
+    except Exception:
+        _lock()
+        return 0
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    pf = _pidfile()
+    try:
+        old = int(pf.read_text().strip())
+        if old != os.getpid() and _pid_running(old):
+            return 0                       # already waiting
+    except (OSError, ValueError):
+        pass
+    managed = _managed()
+    since = None
+    try:
+        while True:
+            defer, why = lockstate.defer_idle_lock(since, managed=managed)
+            if not defer:
+                break
+            if since is None:
+                since = time.time()
+                pf.write_text(f"{os.getpid()}\n")
+            time.sleep(15)
+    finally:
+        try:
+            if pf.exists() and pf.read_text().strip() == str(os.getpid()):
+                pf.unlink()
+        except OSError:
+            pass
+    _lock()
+    return 0
+
+
+def cancel() -> int:
+    try:
+        pid = int(_pidfile().read_text().strip())
+    except (OSError, ValueError):
+        return 0
+    if pid != os.getpid() and _pid_running(pid):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    _pidfile().unlink(missing_ok=True)
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[1] if len(argv) > 1 else "status"
+    if cmd == "run":
+        return run()
+    if cmd == "cancel":
+        return cancel()
+    if cmd in ("on", "off", "toggle", "status"):
+        import lockstate
+        if cmd == "toggle":
+            cmd = "off" if lockstate.defer_enabled() else "on"
+        if cmd in ("on", "off"):
+            lockstate.set_defer(cmd == "on")
+        print("on" if lockstate.defer_enabled() else "off")
+        return 0
+    print(__doc__.strip().split("\n\n")[0], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

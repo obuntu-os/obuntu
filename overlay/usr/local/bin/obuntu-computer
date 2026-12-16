@@ -1495,6 +1495,11 @@ def main() -> int:
     # Direct one-shot primitives (voice commands and MCP agents come through here too)
     ctl_name = re.sub(r"[^a-z0-9:_-]", "", os.environ.get("OBUNTU_CONTROL_OWNER", "obuntu-computer").lower())[:40] or "obuntu-computer"
     holds_control = cmd in ACTING_PRIMITIVES and not getattr(args, "dry_run", False)
+    if holds_control:
+        import lockstate
+        if lockstate.is_locked(0):          # nothing is done behind the lock screen (and never typed into it)
+            print(lockstate.refusal(), file=sys.stderr)
+            return 4
     if holds_control and not take_control_or_wait(ctl_name):
         return 3
     hud = HudController(model_label="cli")

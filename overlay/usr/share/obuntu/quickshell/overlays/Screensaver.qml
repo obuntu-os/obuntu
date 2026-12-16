@@ -17,11 +17,13 @@ Scope {
     Connections {
         target: FocusGuard
         function onAuthOpenChanged() { if (FocusGuard.authOpen) ss.active = false; }
+        // The lock screen takes over: the screensaver ends, and never starts over a locked screen
+        function onScreenLocked() { ss.active = false; }
     }
 
     IpcHandler {
         target: "screensaver"
-        function start(): void { ss.active = true; }
+        function start(): void { if (!FocusGuard.locked) ss.active = true; }
         function stop(): void { ss.active = false; }
         function isActive(): bool { return ss.active; }
     }

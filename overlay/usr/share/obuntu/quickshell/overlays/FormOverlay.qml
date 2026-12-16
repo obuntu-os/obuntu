@@ -65,7 +65,8 @@ PanelWindow {
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "obuntu-form"
-    WlrLayershell.keyboardFocus: shown ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    // Pending answers wait: the lock screen (and the moment after unlocking) is not interrupted
+    WlrLayershell.keyboardFocus: (shown && !FocusGuard.keysBlocked) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     function optsOf(f) {
         return (f.options || []).map(o => typeof o === "object" ? o : ({ value: String(o), label: String(o) }));

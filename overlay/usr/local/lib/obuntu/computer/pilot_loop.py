@@ -62,6 +62,7 @@ from .providers import (
     normalize_usage,
 )
 from .recipes import run_recipe
+import lockstate
 from .safety import classify_action_safety, detect_handoff, log_computer_audit
 
 TASKS_DIR = RUNTIME_DIR / "tasks"
@@ -600,6 +601,30 @@ def run_native_task(
                 return type_private_password(hud, actuator, latest, goal)
         return wait_paused(monitor, hud, task, step, steps_limit, sleep, private_typer=typer)
 
+    def wait_while_locked(step: int) -> bool:
+        """The lock screen is up: pause (the agent can't see it and must never type into it), resume after unlock."""
+        if dry_run or not lockstate.is_locked(0):
+            return False
+
+        def locked_now() -> None:
+            hud.extra["paused_reason"] = "locked"
+            hud.update(status="paused", caption=lockstate.PAUSED_TEXT, step=step, max_steps=steps_limit)
+            if task:
+                task.update(status="paused", caption=lockstate.PAUSED_TEXT)
+            log_computer_audit("paused", {"reason": "screen locked"}, model=be.tag, status="paused")
+
+        did = lockstate.wait_while_locked(on_locked=locked_now, should_stop=stopped, sleep=sleep)
+        hud.extra["paused_reason"] = ""
+        if did and not stopped():
+            if task:
+                task.update(status="running", caption="Screen unlocked: carrying on")
+            hud.update(status="active", caption="Screen unlocked: carrying on", step=step, max_steps=steps_limit)
+            try:
+                monitor.sync_cursor_baseline()          # the pointer moved while locked: that is not a take-over
+            except Exception:
+                pass
+        return did
+
     handoffs_seen: set[tuple[str, str]] = set()
     handoff_count = 0
     stuck_turns = 0
@@ -673,6 +698,9 @@ def run_native_task(
                     history_out.append(note)
                     task.step(f"Change of plan: {c['text'][:120]}", "amend", ok=True)
                     hud.update(status="active", caption=f"Changing plan: {c['text'][:90]}", step=step, max_steps=steps_limit)
+            wait_while_locked(step)
+            if stopped():
+                break
             if not monitor.is_paused() and control.blocks(control.read(), control.PILOT):
                 if not wait_for_control(monitor, hud, task, step, steps_limit, sleep):
                     break
@@ -783,10 +811,11 @@ def run_native_task(
                     continue
                 retries = 0
                 _record_tokens(be, task, res, (time.monotonic() - t_think) * 1000)
-                if stopped() or monitor.is_paused():
-                    # Late reply after Stop / take over: drop it (the provider sees the actions as not run).
+                if stopped() or monitor.is_paused() or lockstate.is_locked():
+                    # Late reply after Stop / take over / the screen locking: drop it (the provider sees the actions as not run).
+                    why_not = "the screen locked" if lockstate.is_locked() and not stopped() else "the user took over"
                     session.record([ActionOutcome(a.call_id, ok=False, skipped=True,
-                                                  detail="Not executed: the user took over before this ran.") for a in res.actions])
+                                                  detail=f"Not executed: {why_not} before this ran.") for a in res.actions])
                     continue
                 steps_taken = step
                 if res.done:
@@ -805,8 +834,9 @@ def run_native_task(
                 outcomes: list[ActionOutcome] = []
                 stop_all = False
                 for i, act in enumerate(res.actions):
-                    if stopped() or monitor.is_paused():
-                        reason = "the user stopped the task" if stopped() else "the user took over"
+                    if stopped() or monitor.is_paused() or lockstate.is_locked():
+                        reason = ("the user stopped the task" if stopped() else
+                                  "the screen locked, so it is paused until the owner unlocks" if lockstate.is_locked() else "the user took over")
                         outcomes += [ActionOutcome(a.call_id, ok=False, skipped=True, detail=f"Not executed: {reason}.")
                                      for a in res.actions[i:]]
                         break

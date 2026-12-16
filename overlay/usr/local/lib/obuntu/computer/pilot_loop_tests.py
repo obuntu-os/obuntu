@@ -191,6 +191,42 @@ class NativeLoopTests(unittest.TestCase):
         self.assertTrue(any("took over" in h for h in res["history"]))
         self.assertTrue(any(u.get("status") == "paused" for u in hud.updates))
 
+    def test_lock_screen_pauses_the_task_then_it_resumes_after_unlock(self):
+        import lockstate
+        lockstate.FAKE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        lockstate.FAKE_PATH.write_text("1\n")
+        lockstate.forget()
+        self.addCleanup(lambda: (lockstate.FAKE_PATH.unlink(missing_ok=True), lockstate.forget()))
+        threading.Timer(0.3, lambda: (lockstate.FAKE_PATH.unlink(missing_ok=True), lockstate.forget())).start()
+        rec = Recorder({"content": [tool("t1", "left_click", {"coordinate": [250, 115]})], "stop_reason": "tool_use"}, END)
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        t0 = time.monotonic()
+        res, hud, act = run(be)
+        self.assertEqual(res["status"], "done", res)
+        self.assertGreaterEqual(time.monotonic() - t0, 0.25, "it waited for the unlock")
+        self.assertEqual([c[0] for c in act.calls], ["click"], "and then did the step")
+        paused = [u for u in hud.updates if u.get("status") == "paused"]
+        self.assertTrue(paused and paused[0]["caption"] == "Paused: screen locked", hud.updates)
+        self.assertEqual(len(rec.calls), 2, "the model was not asked anything while locked")
+
+    def test_screen_locking_while_the_model_thinks_drops_the_action(self):
+        import lockstate
+
+        def on_call(n):
+            if n == 1:
+                lockstate.FAKE_PATH.parent.mkdir(parents=True, exist_ok=True)
+                lockstate.FAKE_PATH.write_text("1\n")
+                lockstate.forget()
+                threading.Timer(0.2, lambda: (lockstate.FAKE_PATH.unlink(missing_ok=True), lockstate.forget())).start()
+        self.addCleanup(lambda: (lockstate.FAKE_PATH.unlink(missing_ok=True), lockstate.forget()))
+        rec = Recorder({"content": [tool("t1", "type", {"text": "my password"})], "stop_reason": "tool_use"}, END, on_call=on_call)
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        res, hud, act = run(be)
+        self.assertEqual(act.calls, [], "nothing was typed into the lock screen")
+        block = rec.calls[1]["messages"][2]["content"][0]
+        self.assertTrue(block["is_error"] and "locked" in block["content"], block)
+        self.assertEqual(res["status"], "done")
+
     def test_terminal_command_is_gated_for_text_planner(self):
         replies = iter(['{"action":"type","element_id":"e1","text":"rm -rf ~/build","submit":true,"say":"Cleaning"}',
                         '{"action":"done","text":"Cleaned","say":"Done"}'])

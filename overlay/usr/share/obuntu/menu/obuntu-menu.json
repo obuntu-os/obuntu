@@ -2243,6 +2243,13 @@
           "hint": "Super+Ctrl+L"
         },
         {
+          "id": "sys_lock_ai",
+          "icon": "󰌾",
+          "label": "Don't lock while an AI agent is working",
+          "action": "obuntu-idle-lock toggle",
+          "state": "obuntu-idle-lock status"
+        },
+        {
           "id": "sys_susp",
           "icon": "󰤄",
           "label": "Sleep",

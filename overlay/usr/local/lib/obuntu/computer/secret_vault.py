@@ -335,6 +335,9 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         ref = str(req.get("ref", ""))
         if owner == ANY or not REF_RE.fullmatch(ref):
             return {"ok": False, "error": "that is not a secret reference"}
+        import lockstate
+        if lockstate.is_locked():      # before take(): the one-use reference is not spent, and a password never goes to the lock screen
+            return {"ok": False, "error": lockstate.refusal()}
         val = self.vault.take(ref, owner)
         if val is None:
             return {"ok": False, "error": "unknown, expired or already used reference"}

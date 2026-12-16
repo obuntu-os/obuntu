@@ -913,7 +913,23 @@ def _as_own_input(fn):
     return wrapper
 
 
+# ---- never act on a locked screen -------------------------------------------------------------
+# hyprlock hides every other surface: a key or a click would land in the password box or nowhere. Every
+# input method refuses while the lock screen is up (even in dry-run, so the answer is the same everywhere)
+# and says why; nothing is queued, the agent is told it is paused and resumes after the owner unlocks.
+def _refuse_when_locked(fn):
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(self, *a, **kw):
+        import lockstate
+        if lockstate.is_locked():
+            return False, lockstate.refusal()
+        return fn(self, *a, **kw)
+    return wrapper
+
+
 for _name in ("move_cursor", "hover", "click", "drag", "click_element", "type_into_element", "scroll",
               "type_text", "press_key", "focus_window", "open_app", "open_url"):
     if hasattr(WaylandActuator, _name):
-        setattr(WaylandActuator, _name, _as_own_input(getattr(WaylandActuator, _name)))
+        setattr(WaylandActuator, _name, _refuse_when_locked(_as_own_input(getattr(WaylandActuator, _name))))

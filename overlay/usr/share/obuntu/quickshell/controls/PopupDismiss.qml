@@ -23,6 +23,8 @@ import QtQuick
 //     in one click; an empty part of a bar closes the popup (FocusGuard.barPressed);
 //   - another app window takes focus or the workspace changes (FocusGuard.focusEpoch);
 //   - a password prompt opens (FocusGuard.authOpen), so the prompt gets the keyboard;
+//   - the screen locks (FocusGuard.locked): the lock screen always gets the keyboard, so everything closes
+//     and nothing here holds keys or catches clicks while it is up;
 //     (an approval card is NOT a focus change: the popup stays and gets the keyboard back);
 //   - another panel opens (exclusive: true; only one panel at a time);
 //   - dismiss() is called (Escape handlers call it, or set open = false directly).
@@ -52,7 +54,7 @@ Scope {
     // up: the catcher and focus grab exist. held: the popup asks for the keyboard (bind
     // keyboardFocus to it); it drops for a moment after an approval card closes so the
     // layer shell hands the keyboard back to this popup.
-    readonly property bool up: d.active && !FocusGuard.authOpen
+    readonly property bool up: d.active && !FocusGuard.authOpen && !FocusGuard.locked
     property bool regrab: false
     readonly property bool held: d.up && !d.regrab
     Timer { id: regrabTimer; interval: 60; onTriggered: d.regrab = false }
@@ -77,7 +79,12 @@ Scope {
         FocusGuard.openPopups = Math.max(0, FocusGuard.openPopups + (d.active ? 1 : -1));
     }
     Component.onDestruction: { d.active = false; d.recount(); }
-    onActiveChanged: { d.recount(); if (d.active && d.exclusive) FocusGuard.popupOpened(d); }
+    onActiveChanged: {
+        d.recount();
+        if (d.active && d.exclusive) FocusGuard.popupOpened(d);
+        // Nothing opens over the lock screen (an IPC call or a script can still ask)
+        if (d.active && FocusGuard.locked) Qt.callLater(() => d.dismiss("locked"));
+    }
     Connections {
         target: FocusGuard
         function onPopupOpened(who) { if (who !== d && d.active && d.exclusive && who.exclusive) d.dismiss("other"); }
@@ -85,6 +92,8 @@ Scope {
         // After a screenshot, take the grab again (the picker's surface briefly had focus)
         function onCapturingChanged() { if (!FocusGuard.capturing && d.up) { d.regrab = true; regrabTimer.restart(); } }
         function onAuthOpenChanged() { if (FocusGuard.authOpen && d.active && d.closeOnAuth) d.dismiss("auth"); }
+        // The lock screen takes the keyboard: every popup closes (never closeOnAuth-style opt-outs)
+        function onScreenLocked() { if (d.active) d.dismiss("locked"); }
         function onCardClosed() { if (d.up) { d.regrab = true; regrabTimer.restart(); } }
         function onBarPressed(win) { if (d.active && d.grab && (d.windows || []).indexOf(win) < 0) d.dismiss("outside"); }
     }

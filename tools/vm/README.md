@@ -118,6 +118,18 @@ output is buffered, so the test reads what the picker handed over from `$XDG_RUN
 what the portal made of it from the app's `SelectSources` / `Start` answers. (Window and region `Start` do not finish
 under the VM's software renderer, so those cases stop at the portal accepting the choice.)
 
+## Lock screen and AI control (`guest/lock_e2e.py`)
+
+Proves, with the real hyprlock, the real shell and real keys (wtype), that the lock screen always gets the keyboard and that AI
+control pauses behind it: launcher + approval card then `loginctl lock-session` and the demo user's password typed with real keys
+(it unlocks, nothing re-grabs the keyboard); a keyboard layer appearing while already locked and the screensaver running when the
+lock arrives; the real `obuntu-mcp --computer` over stdio answering `PAUSED: screen locked` with **nothing** reaching wtype (it is
+wrapped and logged), the pill, `obuntu-computer type` refusing, and the same session working after unlock; the optional "don't lock
+while an AI agent is working" (off by default). The first run against the pre-fix overlay reproduced the report: an agent's typing
+went into the lock screen's password box and the owner's password was then refused. Clone, boot, `sync_overlay`, push
+`guest/lock_e2e.py`, `guest/obuntu_capture.py`, `tools/datasets/gen_ui_grounding.py` to `datagen/` and the demo account's password
+(from `base/base.json`, into a 0600 file in the guest), run `python3 datagen/lock_e2e.py --password-file F --out shots`, `pull`, `destroy`.
+
 ## Release shell vs. this checkout
 
 The v1.3.0 release's Quickshell config has no IPC handlers (`qs ipc show` lists nothing), so its panels

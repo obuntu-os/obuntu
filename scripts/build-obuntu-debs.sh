@@ -234,6 +234,8 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-bar",
         "usr/local/bin/obuntu-notify-ctl",
         "usr/local/bin/obuntu-screensaver",
+        "usr/local/bin/obuntu-lockwatch",
+        "usr/local/bin/obuntu-idle-lock",
         "usr/local/bin/obuntu-wallpaper",
         "usr/local/bin/obuntu-font",
         "usr/local/bin/obuntu-icons",

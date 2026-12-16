@@ -49,7 +49,7 @@ PanelWindow {
     // The dock only holds the keyboard while in this mode, and lets go after
     // 20 s without a key so a stray call can never trap typing.
     property bool kbActive: false
-    WlrLayershell.keyboardFocus: kbActive ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: (kbActive && !FocusGuard.locked) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
     function kbFocus() {
         if (!dock.visible) return;
         dock.kbActive = true;
@@ -935,7 +935,7 @@ PanelWindow {
         PanelWindow {
             id: pvKeyWin
             screen: dock.screen
-            visible: dock.pvOpen && dock.pvPicker && !dock.kbActive
+            visible: dock.pvOpen && dock.pvPicker && !dock.kbActive && !FocusGuard.locked
             color: "transparent"
             anchors.bottom: true
             anchors.left: true
@@ -976,6 +976,7 @@ PanelWindow {
         target: FocusGuard
         function onAuthOpenChanged() { if (FocusGuard.authOpen && dock.kbActive) dock.kbRelease(); }
         function onFocusEpochChanged() { if (dock.kbActive) dock.kbRelease(); }
+        function onScreenLocked() { if (dock.kbActive) dock.kbRelease(); if (dock.pvOpen) dock.pvClose(); }   // the lock screen always gets the keyboard
     }
 
     // Right-click menu: the app's windows, New window, Pin/Unpin, Close

@@ -238,7 +238,7 @@ PanelWindow {
     // the Menu key is the right-click, Escape leaves. The bar holds the keyboard
     // only in this mode and lets go after 20 s without a key.
     property bool kbActive: false
-    WlrLayershell.keyboardFocus: kbActive ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: (kbActive && !FocusGuard.locked) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
     function kbFocus() {
         if (!bar.visible) return;
         Theme.keyed();                   // reached from a key binding: show the ring
@@ -268,6 +268,7 @@ PanelWindow {
         target: FocusGuard
         function onAuthOpenChanged() { if (FocusGuard.authOpen && bar.kbActive) bar.kbRelease(); }
         function onFocusEpochChanged() { if (bar.kbActive) bar.kbRelease(); }
+        function onScreenLocked() { if (bar.kbActive) bar.kbRelease(); }   // the lock screen always gets the keyboard
     }
     Timer { id: kbRegrab; interval: 30; onTriggered: bar.kbActive = true }
     Timer { id: kbFocusTimer; interval: 60; onTriggered: if (bar.kbActive) logoMark.forceActiveFocus(Qt.TabFocusReason) }

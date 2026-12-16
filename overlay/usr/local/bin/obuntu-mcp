@@ -739,6 +739,20 @@ class ComputerSession:
             self.close()
             return f"ABORTED ({reason}). Ask the user before resuming."
 
+        # The lock screen hides everything and takes every key: computer control is paused until the owner
+        # unlocks. Nothing is run (never type into the lock screen); the agent is told, and carries on later.
+        if name.startswith("computer_"):
+            import lockstate
+            if lockstate.is_locked():
+                if self._hud is not None:
+                    try:
+                        self._hud.extra["paused_reason"] = "locked"
+                        self._hud.update(status="paused", caption=lockstate.PAUSED_TEXT)
+                    except Exception:
+                        pass
+                log_audit(name, {"paused": "screen locked"})
+                return "PAUSED: " + lockstate.refusal()
+
         self._init(mouse_takeover=bool(cpol.get("mouse_takeover", True)))
         assert self._hud is not None and self._act is not None
         redact_pii = bool(ai_cfg.get("redact_pii", True))

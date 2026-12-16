@@ -76,6 +76,7 @@ run "qml-smoke-ask-ai" bash "$ROOT/tests/qml-smoke-ask-ai.sh"
 run "qml-smoke-phone" bash "$ROOT/tests/qml-smoke-phone.sh"
 run "qml-smoke-dock-previews" bash "$ROOT/tests/qml-smoke-dock-previews.sh"
 run "qml-smoke-share-picker" bash "$ROOT/tests/qml-smoke-share-picker.sh"
+run "qml-smoke-lock" bash "$ROOT/tests/qml-smoke-lock.sh"
 
 run "feature-status --check" python3 "$ROOT/scripts/gen-feature-status.py" --check
 

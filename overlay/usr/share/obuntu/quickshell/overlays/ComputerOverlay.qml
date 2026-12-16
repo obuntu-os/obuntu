@@ -98,6 +98,7 @@ PanelWindow {
     readonly property string statusWord: {
         if (status === "confirm") return "Needs your OK";
         if (status === "paused") {
+            if (pausedReason === "locked") return "Paused";          // the screen is locked: it resumes by itself after unlock
             if (controlOwner !== "" && controlOwner !== "user" && controlOwner !== "pilot") return "Waiting";
             if (pausedReason === "handoff" && hud.handoff && !hud.handoff.accepted) return "Needs you";
             if (pausedReason === "handoff" || pausedReason === "takeover" || pausedReason === "user" || controlOwner === "user") return "You're in control";
@@ -132,7 +133,8 @@ PanelWindow {
     // Approval: exclusive (Esc stops). Paused: on demand only, so a click on the pill/card lets Enter
     // hand back, but the person's password prompt elsewhere keeps the keyboard.
     // A password prompt always gets the keyboard first (FocusGuard.authOpen)
-    WlrLayershell.keyboardFocus: FocusGuard.authOpen ? WlrKeyboardFocus.None
+    // The lock screen always gets it first (cards keep their pending state and take it back a moment after unlocking)
+    WlrLayershell.keyboardFocus: (FocusGuard.authOpen || FocusGuard.keysBlocked) ? WlrKeyboardFocus.None
                                 : (confirmObj && isPrimary) ? WlrKeyboardFocus.Exclusive
                                 : ((status === "paused" && isPrimary) ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None)
 
@@ -467,7 +469,7 @@ PanelWindow {
                     onClicked: hud.bringForward()
                 }
                 ObButton {
-                    visible: hud.active && hud.status !== "confirm" && hud.pausedReason !== "needs_foreground" && hud.pausedReason !== "question"
+                    visible: hud.active && hud.status !== "confirm" && hud.pausedReason !== "needs_foreground" && hud.pausedReason !== "question" && hud.pausedReason !== "locked"
                     implicitHeight: 26
                     kind: hud.status === "paused" ? "primary" : "secondary"
                     text: hud.status === "paused" ? "Hand back" : "Take over"

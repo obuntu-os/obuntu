@@ -20,6 +20,11 @@ import QtQuick
 //                window unfocused, so typing went nowhere).
 //   modalOpen    a shell form (FormOverlay) is asking something; drop-down panels
 //                stop holding the keyboard so the form can have it.
+//   locked       the lock screen (hyprlock) is up. The lock screen must ALWAYS get the keyboard:
+//                every popup closes, and every layer that could take keys (cards, forms, pickers,
+//                the screensaver, the bars) lets go of the keyboard. Cards keep their pending
+//                state and ask again once unlocked, a moment after (keysBlocked, see below), so
+//                the last keys of the password never land in them. Fed by obuntu-lockwatch.
 //
 // Hyprland window classes of the prompts; keep in sync with hypr/windowrules.conf.
 Singleton {
@@ -27,6 +32,30 @@ Singleton {
 
     readonly property var authPattern: /^(hyprpolkitagent|polkit-.*|org\.kde\.polkit-kde-authentication-agent-1|lxqt-policykit-agent|polkit-gnome-authentication-agent-1|xfce-polkit|mate-polkit|gcr-prompter|org\.gnome\.keyring\.(System)?Prompter|pinentry-.*|org\.gnupg\.pinentry-.*|ssh-askpass.*)$/i
     function isAuthClass(cls) { return g.authPattern.test(String(cls || "")); }
+
+    // The lock screen. keysBlocked is also true for a moment after unlocking.
+    property bool locked: false
+    property bool settling: false
+    readonly property bool keysBlocked: g.locked || g.settling
+    signal screenLocked()
+    signal screenUnlocked()
+    function setLocked(v) {
+        v = !!v;
+        if (v === g.locked) return;
+        g.locked = v;
+        if (v) { settleTimer.stop(); g.settling = false; g.screenLocked(); }
+        else { g.settling = true; settleTimer.restart(); g.screenUnlocked(); }
+    }
+    Timer { id: settleTimer; interval: 1200; onTriggered: g.settling = false }
+    Process {
+        id: lockWatch
+        command: ["obuntu-lockwatch"]
+        running: true
+        stdout: SplitParser { onRead: line => { const t = String(line).trim(); if (t === "locked" || t === "unlocked") g.setLocked(t === "locked"); } }
+        // Never leave the shell without the watcher (a crash, or a start before the tool existed)
+        onExited: lockRestart.restart()
+    }
+    Timer { id: lockRestart; interval: 5000; onTriggered: lockWatch.running = true }
 
     property var authWindows: ({})                  // "0xaddr" -> class
     readonly property bool authOpen: Object.keys(g.authWindows).length > 0

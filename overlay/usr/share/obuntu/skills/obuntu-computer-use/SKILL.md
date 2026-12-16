@@ -24,4 +24,5 @@ Obuntu includes a built-in, semantic-first desktop automation stack (`obuntu-com
 5. **Respect human control & safety gates:**
    - The user can take back control at ANY instant by physically moving their mouse, pressing `Esc` twice, pressing `Super+Shift+Escape`, or clicking `[Stop]` on the HUD pill.
    - If a tool reports `ABORTED` or `DENIED`, stop immediately and ask the user how to proceed.
+   - If a tool answers `PAUSED: screen locked`, the owner's screen is locked: nothing was done (never type into a lock screen). Do not retry in a loop; wait, tell the owner you are paused, and carry on once they unlock.
    - Always call `computer_stop()` (or `obuntu-computer stop`) when done so the HUD overlay clears cleanly.
