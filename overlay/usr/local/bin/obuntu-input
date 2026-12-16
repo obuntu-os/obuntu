@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # obuntu-input: turn the touchpad or touchscreen on and off.
 #   obuntu-input touchpad    [on|off|toggle|status]   (default: toggle)
-#   obuntu-input touchscreen [on|off|toggle|status]
+#   obuntu-input touchscreen [on|off|toggle|status|present]
+# status and present are silent (the menu asks them each time it opens): present exits
+# 0 when the device exists, status prints on/off (or "none", exit 1, when it doesn't).
 # Devices are found with `hyprctl devices -j`; the change lasts until the next
 # Hyprland config reload or login (both turn the device back on).
 set -euo pipefail
@@ -12,7 +14,7 @@ action="${2:-toggle}"
 STATE="${XDG_RUNTIME_DIR:-/tmp}/obuntu-input"
 mkdir -p "$STATE"
 
-usage() { sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; }
 
 devices() {
   local j; j="$(hyprctl devices -j 2>/dev/null)" || return 0
@@ -30,6 +32,10 @@ case "$kind" in
 esac
 
 mapfile -t devs < <(devices)
+case "$action" in
+  present) [[ ${#devs[@]} -gt 0 ]]; exit ;;
+  status) if [[ ${#devs[@]} -eq 0 ]]; then echo none; exit 1; fi ;;
+esac
 if [[ ${#devs[@]} -eq 0 ]]; then
   obuntu_notify "$label" "No ${label,,} found on this computer"
   echo "No ${label,,} found" >&2

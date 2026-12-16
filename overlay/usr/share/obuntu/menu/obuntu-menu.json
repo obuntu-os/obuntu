@@ -1055,7 +1055,7 @@
           "icon": "󰘔",
           "label": "Auto-hide the dock",
           "action": "obuntu-dock set autohide toggle",
-          "state": "jq -r '.autohide // \"off\"' \"${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock.json\" 2>/dev/null || echo off"
+          "state": "jq -r '.autohide // \"off\"' \"${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock-settings.json\" 2>/dev/null || echo off"
         },
         {
           "id": "bar_autohide",
@@ -1637,14 +1637,16 @@
           "icon": "󰟸",
           "label": "Touchpad",
           "action": "obuntu-input touchpad toggle",
-          "state": "obuntu-input touchpad status"
+          "state": "obuntu-input touchpad status",
+          "when": "obuntu-input touchpad present"
         },
         {
           "id": "touchscreen",
           "icon": "󰆽",
           "label": "Touchscreen",
           "action": "obuntu-input touchscreen toggle",
-          "state": "obuntu-input touchscreen status"
+          "state": "obuntu-input touchscreen status",
+          "when": "obuntu-input touchscreen present"
         }
       ]
     },

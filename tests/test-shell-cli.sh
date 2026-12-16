@@ -18,4 +18,31 @@ out="$(env -u WAYLAND_DISPLAY python3 "$B/obuntu-menu" --nonsense 2>&1)"; rc=$?
 # variable holding it); comments in QML may show the short form only with -p too
 hits="$(grep -rnE '(^|[^-])\bqs( |", ")ipc' "$ROOT/overlay" "$ROOT/tools/vm/guest" 2>/dev/null | grep -v '\-p' || true)"
 [[ -z "$hits" ]] && ok "every qs ipc call names the shell config (-p)" || { bad "qs ipc without -p:"; echo "$hits" | head; }
+# obuntu-input: the menu asks "status" and "present" every time it opens, so neither
+# may pop up a notification; with no device the row is hidden ("present" fails)
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin" "$T/run"
+sed "s|/usr/local/lib/obuntu/sh/common.sh|$ROOT/overlay/usr/local/lib/obuntu/sh/common.sh|" "$B/obuntu-input" > "$T/obuntu-input"
+printf '#!/bin/sh\necho "$*" >> "%s/notified"\n' "$T" > "$T/bin/notify-send"
+printf '#!/bin/sh\ncat "%s/devices.json"\n' "$T" > "$T/bin/hyprctl"
+chmod +x "$T/bin/"* "$T/obuntu-input"
+inp() { env PATH="$T/bin:/usr/bin:/bin" XDG_RUNTIME_DIR="$T/run" WAYLAND_DISPLAY=wayland-9 bash "$T/obuntu-input" "$@" 2>/dev/null; }
+echo '{"mice":[],"touch":[],"tablets":[]}' > "$T/devices.json"
+inp touchscreen present && bad "present succeeds without a touchscreen" || ok "no touchscreen: present fails (row hidden)"
+[[ "$(inp touchscreen status)" == none ]] && ok "no touchscreen: status says none" || bad "status without a touchscreen"
+[[ ! -e "$T/notified" ]] && ok "status/present never notify" || bad "status/present notified: $(cat "$T/notified")"
+echo '{"mice":[],"touch":[{"name":"elan-touchscreen"}],"tablets":[]}' > "$T/devices.json"
+inp touchscreen present && ok "touchscreen present" || bad "present fails with a touchscreen"
+[[ "$(inp touchscreen status)" == on ]] && ok "touchscreen status on" || bad "touchscreen status"
+[[ ! -e "$T/notified" ]] && ok "still no notification" || bad "notified: $(cat "$T/notified")"
+
+# Menu toggles read the file their setting is really kept in
+python3 - "$ROOT/overlay/usr/share/obuntu/menu/obuntu-menu.json" <<'PY' && ok "menu toggle states read the right files" || bad "menu toggle states"
+import json, sys
+items = {i.get("id"): i for m in json.load(open(sys.argv[1]))["menus"].values() for i in m.get("items", [])}
+assert "dock-settings.json" in items["dock_autohide"]["state"], items["dock_autohide"]["state"]
+assert "bar.json" in items["bar_autohide"]["state"]
+for k in ("touchpad", "touchscreen"):
+    assert items[k]["when"] == f"obuntu-input {k} present", items[k]
+PY
 exit $fail
