@@ -539,6 +539,13 @@ WIN_APPS = [  # apps the window tasks open: (name, class regex, spawn, requires,
 ]
 
 
+def hypr_cls(crx: str) -> str:
+    """A class regex for a Hyprland window selector, which must match the WHOLE class: an unanchored
+    'zathura' never matches 'org.pwmt.zathura', so wrap it in .* on both sides."""
+    rx = crx.replace("(?i)", "")
+    return rx if rx.startswith("^") and rx.endswith("$") else f"^(.*({rx.lstrip('^').rstrip('$')}).*)$"
+
+
 def win_setup(app: tuple, ws: int = 1) -> list[str]:
     name, crx, spawn, _, extra = app
     return [f"hyprctl dispatch workspace {ws} >/dev/null", f"$GYMCTL close-class {q(crx)}", *([extra] if extra else []),
@@ -603,7 +610,7 @@ def fam_window_workspace(rng: random.Random, i: int) -> dict:
                       nth=["", "", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth"][ws])
     return dict(goals=goals, key=app[0] + str(ws), setup=win_setup(app), check={"type": "hypr_client", "class": app[1], "workspace": ws},
                 teardown=["hyprctl dispatch workspace 1 >/dev/null"], tags=["apps"], difficulty=1, max_steps=12,
-                requires=[app[3]], oracle=[f"hyprctl dispatch movetoworkspacesilent {q(str(ws) + ',class:' + app[1].replace('(?i)', ''))}"])
+                requires=[app[3]], oracle=[f"hyprctl dispatch movetoworkspacesilent {q(str(ws) + ',class:' + hypr_cls(app[1]))}"])
 
 
 def fam_workspace_switch(rng: random.Random, i: int) -> dict:
@@ -620,7 +627,7 @@ def fam_window_float(rng: random.Random, i: int) -> dict:
     app = rng.choice(WIN_APPS)
     goals = phrasings(rng, ["Make {n} a floating window", "Float the {n} window", "Pop {n} out of the tiling so it floats",
                             "Can {n} float on top instead of being tiled?", "Turn on floating for {n}"], n=app[0])
-    cls = app[1].replace("(?i)", "")
+    cls = hypr_cls(app[1])
     return dict(goals=goals, key=app[0], setup=win_setup(app), check={"type": "hypr_client", "class": app[1], "floating": True},
                 teardown=["hyprctl dispatch workspace 1 >/dev/null"], tags=["apps"], difficulty=1, max_steps=12,
                 requires=[app[3]], oracle=[f"hyprctl dispatch setfloating {q('class:' + cls)}"])
@@ -630,7 +637,7 @@ def fam_window_fullscreen(rng: random.Random, i: int) -> dict:  # heldout
     app = rng.choice(WIN_APPS)
     goals = phrasings(rng, ["Make {n} fullscreen", "Put {n} in full screen", "Blow {n} up to fill the whole screen",
                             "Go fullscreen with the {n} window"], n=app[0])
-    cls = app[1].replace("(?i)", "")
+    cls = hypr_cls(app[1])
     return dict(goals=goals, key=app[0], setup=win_setup(app), check={"type": "hypr_client", "class": app[1], "fullscreen": True},
                 teardown=["hyprctl dispatch workspace 1 >/dev/null"], tags=["apps"], difficulty=1, max_steps=12,
                 requires=[app[3]], oracle=[f"hyprctl dispatch focuswindow {q('class:' + cls)}", "hyprctl dispatch fullscreen 0"])
@@ -640,7 +647,7 @@ def fam_window_minimise(rng: random.Random, i: int) -> dict:
     app = rng.choice(WIN_APPS)
     goals = phrasings(rng, ["Minimise {n}", "Minimize the {n} window", "Hide {n} for now, don't close it",
                             "Get {n} out of the way without closing it"], n=app[0])
-    cls = app[1].replace("(?i)", "")
+    cls = hypr_cls(app[1])
     return dict(goals=goals, key=app[0], setup=win_setup(app),
                 check={"type": "hypr_client", "class": app[1], "workspace": "special:minimized"},
                 teardown=["hyprctl dispatch workspace 1 >/dev/null", "obuntu-window restore-all >/dev/null 2>&1; true"],

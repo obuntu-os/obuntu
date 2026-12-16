@@ -246,6 +246,14 @@ def main(argv: list[str]) -> int:
             if not any(rx.search(str(c.get("class", ""))) for c in s.hypr("clients") or []):
                 return 0
             time.sleep(0.25)
+        # ignored the polite close (imv sometimes does): end the process, only in this throwaway VM
+        for c in s.hypr("clients") or []:
+            if (rx.search(str(c.get("class", ""))) or rx.search(str(c.get("initialClass", "")))) and c.get("pid", 0) > 1:
+                s.run("kill", str(c["pid"]))
+        for _ in range(12):
+            if not any(rx.search(str(c.get("class", ""))) for c in s.hypr("clients") or []):
+                return 0
+            time.sleep(0.25)
         return 0
     if cmd == "mark-start":
         p = pathlib.Path.home() / ".local/state/obuntu-gym/task-start"
