@@ -56,6 +56,13 @@ class NeedsPlanTests(unittest.TestCase):
 
 
 class MakePlanTests(unittest.TestCase):
+    def test_user_message_without_hints_is_the_trained_prompt(self):
+        self.assertEqual(P.user_message("lock the screen"), "Goal: lock the screen")
+        u = P.user_message("x", context="did A", hints=["command: mute", "gui: Slack"])
+        self.assertTrue(u.startswith("Goal: x\n\nHints from the on-device model"))
+        self.assertIn("- gui: Slack", u)
+        self.assertTrue(u.endswith("Plan only what is still left."))
+
     def test_ai_plan_is_cleaned(self):
         steps, src = P.make_plan(TEAMS_GOAL, FakeAI({"steps": PLAN["steps"] + [{"kind": "weird", "instruction": "x"}, {"kind": "gui"}]}))
         self.assertEqual(src, "ai")

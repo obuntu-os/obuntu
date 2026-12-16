@@ -93,7 +93,7 @@ PH_RE = re.compile(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
 
 
 def user_msg(goal: str) -> str:
-    return f"Goal: {goal}"
+    return PL.user_message(goal)
 
 
 def parse(text: str) -> tuple[list[dict[str, Any]], bool]:

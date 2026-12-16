@@ -202,6 +202,164 @@ PLAIN: list[Callable[[Ctx], tuple[str, list[dict], str]]] = [sub_message, sub_em
 WEIGHTS = [5, 2, 4, 3, 3, 2, 1, 1]
 
 
+# --------------------------------------------------------------- round-3 Obuntu layer (generate_extra)
+# Under-specified requests the planner must not guess (who/what/which), confirm-before-buying shopping,
+# and settings / OS actions as command steps (planner.SYSTEM_PROMPT rules). Kept out of generate() so
+# its train/dev/test split stays byte-identical; combined goals only use gen families whose split_of()
+# is "train".
+
+X_ITEMS = ["a new kettle", "some batteries", "a laptop stand", "a yoga mat", "a winter coat", "a phone tripod",
+           "a water bottle", "some bin bags", "a bike light", "a screen protector", "some coffee beans", "a backpack",
+           "a mouse mat", "an HDMI cable", "a wireless keyboard", "a new duvet", "a cheap monitor", "some plant pots",
+           "a travel adapter", "an umbrella", "some notebooks", "a webcam", "a hair dryer", "a lunch box"]
+X_MODS = ["", "", "", " the cheap one", " a decent one", " nothing too expensive", " the best rated one",
+          " under twenty quid", " something that'll arrive tomorrow", " whatever's on offer"]
+X_SHOPS = ["", "", " on amazon", " from argos", " on ebay", " from currys", " off john lewis", " from the usual place"]
+X_FOOD = ["a curry", "a takeaway", "some sushi", "fish and chips", "a burger", "dinner", "a chinese",
+          "something to eat", "lunch for the office", "breakfast"]
+X_FOOD_APPS = ["", "", " on deliveroo", " on just eat", " from uber eats"]
+X_THINGS = ["the dog", "my garden", "the sunset", "my new desk", "the view from the office", "my lunch",
+            "the kids", "my bike", "the cake I made", "the holiday"]
+X_SETTINGS = [
+    ("lock the computer", "lock the screen"), ("lock my laptop", "lock the screen"),
+    ("put the laptop to sleep", "suspend the computer"), ("turn the wifi off", "turn Wi-Fi off"),
+    ("switch wifi back on", "turn Wi-Fi on"), ("turn bluetooth on", "turn Bluetooth on"),
+    ("bluetooth off please", "turn Bluetooth off"), ("dim the screen", "turn the brightness down"),
+    ("make the screen brighter", "turn the brightness up"), ("volume to 30%", "set the volume to 30%"),
+    ("turn it up a bit", "turn the volume up"), ("night light on", "turn on night light"),
+    ("turn the night light off", "turn off night light"), ("hide the dock", "hide the dock"),
+    ("power saver mode", "turn on power saver mode"), ("switch to light mode", "switch to light mode"),
+    ("go back to dark mode", "switch to dark mode"), ("silence notifications", "turn on do not disturb"),
+    ("turn off do not disturb", "turn off do not disturb"), ("open the file manager", "open Files"),
+    ("open spotify", "open Spotify"), ("launch the terminal", "open the terminal"),
+    ("close this window", "close the focused window"), ("go to workspace 3", "go to workspace 3"),
+    ("mute the mic", "mute the microphone"), ("unmute", "unmute the sound"), ("open chrome", "open Chrome"),
+    ("start thunderbird", "open Thunderbird"), ("make the text bigger", "increase the text size")]
+X_REMIND = [("set me a reminder", ""), ("add a reminder", ""), ("can you set a reminder for tomorrow", "tomorrow"),
+            ("put a reminder in for friday", "Friday"), ("make a reminder for later", "later today"),
+            ("set an alarm", "")]
+
+
+def x_message_vague(c: Ctx) -> tuple[str, list[dict], str]:
+    who = c.rng.choice(NAMES[:20])
+    named = c.rng.random() < 0.5
+    key = c.rng.choice(list(CHAT_APPS))
+    where = c.rng.choice([f" on {key}", f" in {key}", f" over {CHAT_APPS[key]}"]) if named else ""
+    verb = c.rng.choice(["message", "text", "send a message to", "drop a line to", "ping", "get in touch with",
+                         "reply to", "write to"])
+    out = c.name("message")
+    q = f"What would you like me to say to {who}" + ("" if named else ", and on which app") + "?"
+    return (f"{verb} {who}{where}",
+            [step("ask", q, output=out),
+             step("gui", f"Open the chat with {who} and send {{{{{out}}}}}", app=CHAT_APPS[key] if named else "",
+                  sensitive=True)], "x-message-vague")
+
+
+def x_post_vague(c: Ctx) -> tuple[str, list[dict], str]:
+    thing = c.rng.choice(X_THINGS)
+    named = c.rng.random() < 0.4
+    net = c.rng.choice(NETWORKS)
+    where = f" on {net}" if named else c.rng.choice(["", " online", " on social media", " somewhere"])
+    verb = c.rng.choice(["post a photo of", "share a pic of", "put up a picture of", "upload a photo of"])
+    out = c.name("photo")
+    q = f"Which photo of {thing} should I post" + ("" if named else ", and on which social network") + "?"
+    return (f"{verb} {thing}{where}",
+            [step("ask", q, output=out),
+             step("gui", f"Create a new post with {{{{{out}}}}} and publish it", app=net if named else "",
+                  sensitive=True)], "x-post-vague")
+
+
+def x_shop_vague(c: Ctx) -> tuple[str, list[dict], str]:
+    item, mod, shop = c.rng.choice(X_ITEMS), c.rng.choice(X_MODS), c.rng.choice(X_SHOPS)
+    verb = c.rng.choice(["buy me", "order", "get me", "can I get", "pick up", "order me", "grab me"])
+    site = shop.split(" ", 2)[-1] if shop else "a well-known shop"
+    opts, choice = c.name("options"), c.name("choice")
+    want = mod.strip() or "good value"
+    return (f"{verb} {item}{shop}{mod and ',' + mod}",
+            [step("lookup", f"On {site}, search for {item} ({want}) and list the three best options with prices",
+                  app="browser", output=opts),
+             step("ask", f"Which of these do you want? {{{{{opts}}}}}", output=choice),
+             step("gui", f"On {site}, add {{{{{choice}}}}} to the basket and go through checkout", app="browser",
+                  sensitive=True)], "x-shop-vague")
+
+
+def x_food(c: Ctx) -> tuple[str, list[dict], str]:
+    food, app = c.rng.choice(X_FOOD), c.rng.choice(X_FOOD_APPS)
+    verb = c.rng.choice(["order", "order me", "get", "sort out", "can you order"])
+    site = app.split(" ", 2)[-1].title() if app else ""
+    out = c.name("order")
+    q = "What would you like, and from where?" if not site else "What would you like, and from which restaurant?"
+    return (f"{verb} {food}{app}",
+            [step("ask", q, output=out),
+             step("gui", f"{'On ' + site + ', ' if site else ''}put {{{{{out}}}}} in the basket and stop at checkout",
+                  app=site or "browser"),
+             step("gui", "Place the order and pay", app=site or "browser", sensitive=True)], "x-food")
+
+
+def x_settings(c: Ctx) -> tuple[str, list[dict], str]:
+    said, instr = c.rng.choice(X_SETTINGS)
+    return said, [step("command", instr)], "x-settings"
+
+
+def x_remind(c: Ctx) -> tuple[str, list[dict], str]:
+    said, when = c.rng.choice(X_REMIND)
+    out = c.name("reminder")
+    q = "What should I remind you about" + ("" if when else ", and when") + "?"
+    instr = f"Create a reminder for {{{{{out}}}}}" + (f" {when}" if when else "")
+    return said, [step("ask", q, output=out), step("gui", instr, app="Calendar")], "x-remind"
+
+
+EXTRA: list[Callable[[Ctx], tuple[str, list[dict], str]]] = [x_message_vague, x_post_vague, x_shop_vague, x_food,
+                                                              x_settings, x_remind]
+EXTRA_WEIGHTS = [3, 2, 3, 2, 4, 1]
+
+
+def make_extra_goal(rng: random.Random) -> tuple[str, list[dict], str]:
+    """One round-3 request, alone (60%) or joined with gen sub-requests from train-split families only."""
+    c = Ctx(rng)
+    t, s, f = rng.choices(EXTRA, weights=EXTRA_WEIGHTS)[0](c)
+    parts, steps, fams = [t], list(s), [f]
+    if rng.random() < 0.4:
+        for _ in range(20):
+            t2, s2, f2 = rng.choices(PLAIN, weights=WEIGHTS)[0](c)
+            if split_of(f2) == "train":
+                break
+        else:
+            t2 = ""
+        if t2:
+            if rng.random() < 0.5:
+                parts, steps = [t2] + parts, s2 + steps
+            else:
+                parts, steps = parts + [t2], steps + s2
+            fams.append(f2)
+    text = parts[0]
+    for p in parts[1:]:
+        text += rng.choice(JOIN) + p
+    text = rng.choice(PREFIX) + text
+    if rng.random() < 0.15:
+        text = re.sub(r"[,.;:]", "", text)
+    if rng.random() < 0.3:
+        text = text[0].upper() + text[1:]
+    return text, steps, "+".join(sorted(set(fams)))
+
+
+def generate_extra(n: int, seed: int = 31) -> list[dict[str, Any]]:
+    rng = random.Random(seed)
+    rows, seen = [], set()
+    for _ in range(n * 20):
+        if len(rows) >= n:
+            break
+        goal, steps, fam = make_extra_goal(rng)
+        if goal.lower() in seen or len(steps) > PL.MAX_STEPS:
+            continue
+        seen.add(goal.lower())
+        assert PL._clean_steps({"steps": steps}) == steps, steps
+        row = to_row(goal, steps)
+        row["family"] = fam
+        rows.append(row)
+    return rows
+
+
 def make_goal(rng: random.Random) -> tuple[str, list[dict], str]:
     c = Ctx(rng)
     k = rng.choices([1, 2, 3, 4], weights=[1, 4, 4, 2])[0]
@@ -236,7 +394,7 @@ def make_goal(rng: random.Random) -> tuple[str, list[dict], str]:
 
 def to_row(goal: str, steps: list[dict]) -> dict[str, Any]:
     return {"messages": [{"role": "system", "content": PL.SYSTEM_PROMPT},
-                         {"role": "user", "content": f"Goal: {goal}"},
+                         {"role": "user", "content": PL.user_message(goal)},
                          {"role": "assistant", "content": json.dumps({"steps": steps}, ensure_ascii=False)}],
             "goal": goal}
 

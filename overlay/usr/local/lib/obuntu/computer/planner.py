@@ -227,12 +227,26 @@ def default_complete(messages: list[dict[str, str]], system: str, schema: dict[s
     return text
 
 
-def make_plan(goal: str, complete: Callable[..., str] | None = None, *, context: str = "") -> tuple[list[dict[str, Any]], str]:
-    """Returns (steps, source) with source 'ai' or 'fallback'."""
-    complete = complete or default_complete
+def user_message(goal: str, context: str = "", hints: list[str] | None = None) -> str:
+    """The planner's user turn. Training data (gen_plans, build_s2_mix), eval and runtime all build it here.
+
+    hints: optional top-k guesses from the on-device decision model (cascade: the planner gets them only
+    when that model is unsure). With no hints the text is exactly "Goal: ...", as S2 was trained.
+    """
     user = f"Goal: {goal}"
+    if hints:
+        user += "\n\nHints from the on-device model (may be wrong; use one only if it fits the goal):\n" + \
+            "\n".join(f"- {h}" for h in hints[:5])
     if context:
         user += f"\n\nAlready happened:\n{context}\n\nPlan only what is still left."
+    return user
+
+
+def make_plan(goal: str, complete: Callable[..., str] | None = None, *, context: str = "",
+              hints: list[str] | None = None) -> tuple[list[dict[str, Any]], str]:
+    """Returns (steps, source) with source 'ai' or 'fallback'."""
+    complete = complete or default_complete
+    user = user_message(goal, context, hints)
     try:
         steps = _clean_steps(_parse_json(complete([{"role": "user", "content": user}], SYSTEM_PROMPT, PLAN_SCHEMA)))
         if steps:

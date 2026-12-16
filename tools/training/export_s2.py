@@ -111,7 +111,7 @@ def smoke(server_bin: pathlib.Path, model: pathlib.Path, threads: int, gpu: bool
         rows, lat, gen = [], [], 0
         for h in E.HAND_GOALS:
             body = {"messages": [{"role": "system", "content": PL.SYSTEM_PROMPT},
-                                 {"role": "user", "content": f"Goal: {h['goal']}"}],
+                                 {"role": "user", "content": E.user_msg(h['goal'])}],
                     "temperature": 0, "max_tokens": 640, "chat_template_kwargs": {"enable_thinking": False}}
             req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=json.dumps(body).encode(),
                                          headers={"Content-Type": "application/json"})

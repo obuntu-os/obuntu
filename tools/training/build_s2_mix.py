@@ -35,6 +35,14 @@ are written to --eval-dir (marked EVAL_ONLY); training rows whose goal equals on
 (tools/datasets/decontam.py) or nearly equals one (token Jaccard >= 0.8) are dropped. Run
 --filter-only again on train.jsonl after s2_british.py (a rephrased goal must not drift onto an eval goal).
 
+Round 3 (--from-mix): reweight an existing (decontaminated, British-rewritten) mix instead of rebuilding:
+cap each real source (--caps), add more gen_plans rows (--n-gen) and gen_plans.generate_extra() rows
+(--n-extra: vague who/what/which requests -> ask, confirm-before-buying shopping, settings as commands),
+and bring real rows in line with planner.SYSTEM_PROMPT, which the round-2 conversion contradicted:
+a one-step "do X in Settings" toggle becomes a command step; shopping (buy/purchase/order an item)
+without an ask step is dropped (the prompt says: pick options, then ask before anything is bought).
+Bookings with every detail given keep their plan. The result is decontaminated again.
+
 Held-out REAL eval set (EVAL_DIR/real_eval.jsonl): Mind2Web held-out websites, AndroidControl held-out apps,
 GUI-Odyssey held-out meta-tasks, AgentNet held-out tasks, converted the same way, never trained on.
 Excluded on licence grounds: xLAM / APIGen-MT (NC), Multimodal-Mind2Web (OpenRAIL; we use the
@@ -126,7 +134,7 @@ def plan_ok(steps: list[dict[str, Any]]) -> bool:
 
 def row(goal: str, steps: list[dict[str, Any]], source: str, group: str) -> dict[str, Any]:
     return {"messages": [{"role": "system", "content": PL.SYSTEM_PROMPT},
-                         {"role": "user", "content": f"Goal: {goal}"},
+                         {"role": "user", "content": PL.user_message(goal)},
                          {"role": "assistant", "content": json.dumps({"steps": steps}, ensure_ascii=False)}],
             "goal": goal, "source": source, "family": f"{source}:{group}"}
 
@@ -522,6 +530,95 @@ def decontaminate(rows: list[dict[str, Any]], eval_sources: list[pathlib.Path], 
     return kept, dict(dropped)
 
 
+_SHOP = re.compile(r"(?:^|[,;.]\s*|\b(?:and|then|to|please|also|finally|me|i want to|i'd like to|help me)\s+)"
+                   r"(buy|purchase|order|add\b.{1,60}\bto (?:the |my )?(?:cart|basket|bag))\b", re.I)
+_SETTING = re.compile(r"\b(wi-?fi|bluetooth|dark (?:mode|theme)|light (?:mode|theme)|brightness|volume|do not disturb|"
+                      r"do-not-disturb|night (?:light|mode)|airplane mode|aeroplane mode|flight mode|hotspot|"
+                      r"power sav(?:er|ing)|battery saver|screen timeout|auto-?rotat\w*|location services|vibrat\w*|"
+                      r"text size|font size)\b", re.I)
+_SETTINGS_APP = re.compile(r"^(?:settings?|system settings)$", re.I)
+_SET_LEAD = re.compile(r"^(?:go|navigate|head)(?: over)? to (?:the |your )?(?:phone's |device's |computer's )?'?settings?'?"
+                       r"(?: app)?(?: on your (?:phone|device))?(?: and| to)\s+|^use (?:the )?'?settings?'? app to\s+", re.I)
+_SET_VIA = re.compile(r"\s*\b(?:using|via|in|through|by accessing|by going into|from)\s+(?:the\s+|your\s+)?"
+                      r"(?:phone's\s+|device's\s+)?'?settings?'?(?:\s+app)?\b", re.I)
+REAL = ("androidcontrol", "gui-odyssey", "mind2web", "agentnet")
+
+
+def policy_fix(r: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """Bring a real-data row in line with planner.SYSTEM_PROMPT (see module doc). Returns (row|None, action)."""
+    if r.get("source") not in REAL:
+        return r, "keep"
+    steps = json.loads(r["messages"][2]["content"])["steps"]
+    g = _goal_text(r)
+    kinds = [x["kind"] for x in steps]
+    if _SHOP.search(_NOT_SENS.sub(" ", g)) and "ask" not in kinds:
+        return None, "drop_shop_no_ask"
+    changed = False
+    for i, x in enumerate(steps):
+        if x["kind"] != "gui" or not _SETTINGS_APP.match(x["app"]) or not _SETTING.search(x["instruction"]):
+            continue
+        t = _SET_LEAD.sub("", x["instruction"])
+        t = _SET_VIA.sub("", t).strip(" ,.'\"")
+        if re.search(r"setting|\band\b|,|\{\{", t, re.I) or len(t.split()) > 12:
+            continue
+        steps[i] = step("command", t)
+        changed = True
+    if changed and plan_ok(steps):
+        r = dict(r, messages=[r["messages"][0], r["messages"][1],
+                              {"role": "assistant", "content": json.dumps({"steps": steps}, ensure_ascii=False)}])
+        return r, "settings_to_command"
+    return r, "keep"
+
+
+def reweight(a) -> int:
+    sys.path.insert(0, str(ROOT / "tools/datasets"))
+    import gen_plans as G
+    caps = {k: int(v) for k, v in (x.split("=") for x in a.caps.split(",") if x)}
+    rng = random.Random(a.seed)
+    old = [json.loads(ln) for ln in a.from_mix.open() if ln.strip()]
+    rng.shuffle(old)
+    by: dict[str, list] = collections.defaultdict(list)
+    actions: collections.Counter = collections.Counter()
+    for r in old:
+        if r.get("source") == "gen_plans":
+            continue                                   # re-drawn below (--n-gen)
+        r, act = policy_fix(r)
+        actions[act] += 1
+        if r is not None:
+            by[r["source"]].append(r)
+    train = []
+    stats: dict[str, Any] = {"from_mix": str(a.from_mix), "policy": dict(actions), "train": {}}
+    for src, rows in by.items():
+        keep = rows[: caps.get(src, len(rows))]
+        train += keep
+        stats["train"][src] = len(keep)
+    gen = [json.loads(ln) for ln in (a.gen / "plans_train.jsonl").open()]
+    random.Random(a.seed).shuffle(gen)
+    for r in gen[: a.n_gen]:
+        r["source"] = "gen_plans"
+        train.append(r)
+    stats["train"]["gen_plans"] = min(a.n_gen, len(gen))
+    seen = {_goal_text(r).lower() for r in train}
+    extra = [dict(r, source="gen_extra") for r in G.generate_extra(a.n_extra, seed=a.seed)
+             if r["goal"].lower() not in seen]
+    train += extra
+    stats["train"]["gen_extra"] = len(extra)
+    train, stats["decontam_dropped"] = decontaminate(train, [a.eval_dir], a.near)
+    rng.shuffle(train)
+    a.out.mkdir(parents=True, exist_ok=True)
+    with (a.out / "train.jsonl").open("w") as f:
+        for r in train:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    plans = [json.loads(r["messages"][2]["content"])["steps"] for r in train if r.get("source") not in ("toolace", "glaive")]
+    stats["train_total"] = len(train)
+    stats["after_decontam"] = dict(collections.Counter(r.get("source") for r in train))
+    stats["step_kinds"] = dict(collections.Counter(x["kind"] for p in plans for x in p))
+    stats["rows_with_ask"] = sum(any(x["kind"] == "ask" for x in p) for p in plans)
+    (a.out / "stats.json").write_text(json.dumps(stats, indent=1))
+    print(json.dumps(stats, indent=1))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--raw", type=pathlib.Path, required=True)
@@ -543,7 +640,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--near", type=float, default=0.8, help="token-Jaccard threshold for near-duplicate removal")
     ap.add_argument("--filter-only", type=pathlib.Path, default=None,
                     help="only decontaminate this existing train jsonl in place (e.g. after s2_british.py)")
+    ap.add_argument("--from-mix", type=pathlib.Path, default=None,
+                    help="round 3: reweight this existing train.jsonl (see module doc) instead of rebuilding")
+    ap.add_argument("--caps", default="androidcontrol=1000,gui-odyssey=900,mind2web=650,agentnet=800,when2call=450,"
+                                      "toolace=100,glaive=100", help="--from-mix: max rows per source")
+    ap.add_argument("--n-extra", type=int, default=1000, help="--from-mix: gen_plans.generate_extra() rows")
     a = ap.parse_args(argv)
+    if a.from_mix:
+        return reweight(a)
     if a.filter_only:
         rows = [json.loads(ln) for ln in a.filter_only.open() if ln.strip()]
         kept, dropped = decontaminate(rows, [a.eval_dir], a.near)
@@ -583,7 +687,7 @@ def main(argv: list[str] | None = None) -> int:
             g2 = britishise(r["goal"])
             if g2 != r["goal"]:
                 r["goal"] = g2
-                r["messages"][1]["content"] = f"Goal: {g2}"
+                r["messages"][1]["content"] = PL.user_message(g2)
                 brit += 1
     stats["british_rule_rewrites"] = brit
     rng.shuffle(train)

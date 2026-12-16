@@ -58,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     from train_s2 import pick_device, set_py_include
+    from eval_s2 import user_msg
     set_py_include(a.py_include)
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -91,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
                     examples.append({"from": rows[j]["goal"], "to": t})
                 rows[j]["goal_original"] = rows[j]["goal"]
                 rows[j]["goal"] = t
-                rows[j]["messages"][1]["content"] = f"Goal: {t}"
+                rows[j]["messages"][1]["content"] = user_msg(t)
                 rows[j]["british"] = "llm"
                 ok += 1
             else:
