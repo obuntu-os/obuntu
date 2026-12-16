@@ -38,6 +38,11 @@ class Decontam(unittest.TestCase):
             dc.main(["filter", "--train", str(tr / "mix.jsonl"), "--eval", str(ev), "--out", str(out)])
             self.assertEqual(len(out.read_text().splitlines()), 1)
 
+    def test_list_valued_goals(self):
+        dec = dc.Decontaminator([])
+        dec.texts.add(dc.norm_text("turn the clock to 12 hour"))
+        self.assertEqual(dec.why_drop({"goal": ["Switch the bar clock", "Turn the clock to 12-hour"]}, pathlib.Path(".")), "text")
+
     def test_guard_refuses_eval_dir(self):
         with tempfile.TemporaryDirectory() as d:
             (pathlib.Path(d) / "EVAL_ONLY").write_text("x")

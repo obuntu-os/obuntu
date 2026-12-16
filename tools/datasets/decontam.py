@@ -47,7 +47,13 @@ def norm_text(s: str) -> str:
 
 
 def _texts(row: dict) -> list[str]:
-    out = [row[k] for k in TEXT_KEYS if isinstance(row.get(k), str)]
+    out = []
+    for k in TEXT_KEYS:
+        v = row.get(k)
+        if isinstance(v, str):
+            out.append(v)
+        elif isinstance(v, list):                       # e.g. Gym goals: several phrasings
+            out.extend(x for x in v if isinstance(x, str))
     for m in row.get("messages") or []:
         if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str):
             out.append(m["content"])
