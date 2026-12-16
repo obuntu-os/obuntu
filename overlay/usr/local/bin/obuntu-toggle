@@ -144,11 +144,29 @@ PY
     ;;
   animations)
     cur="$(hyprctl getoption animations:enabled -j 2>/dev/null | jq -r '.int' || echo 1)"
+    # The shell's own panels follow the same switch: appearance.json "reduce_motion"
+    # (Theme.qml watches it and drops every shell animation to zero).
+    rm_set() {
+      python3 - "${OBUNTU_USER_CONFIG}/appearance.json" "$1" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+try:
+    d = json.loads(p.read_text()); d = d if isinstance(d, dict) else {}
+except Exception:
+    d = {}
+if sys.argv[2] == "1": d["reduce_motion"] = True
+else: d.pop("reduce_motion", None)
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_text(json.dumps(d, indent=2) + "\n")
+PY
+    }
     if [[ "$cur" == "1" ]]; then
       hyprctl keyword animations:enabled 0 >/dev/null 2>&1 || true
+      rm_set 1
       obuntu_notify "Animations" "Disabled (maximum snappiness)"
     else
       hyprctl keyword animations:enabled 1 >/dev/null 2>&1 || true
+      rm_set 0
       obuntu_notify "Animations" "Enabled"
     fi
     ;;
