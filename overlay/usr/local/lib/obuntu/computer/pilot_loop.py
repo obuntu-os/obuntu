@@ -369,9 +369,10 @@ def _record_tokens(be: PilotProvider, task: "TaskRecorder", res: StepResult, ms:
     task.add_tokens(u)
     if (res.usage or {}).get("recorded"):
         return
+    model = res.label.split(":", 1)[1] if ":" in (res.label or "") else (be.model or "")
     try:
         from ai import usage as au  # type: ignore
-        au.record(be.route_provider or be.id, be.model or "", u["in"], u["out"], int(ms), True, "computer",
+        au.record(be.route_provider or be.id, model, u["in"], u["out"], int(ms), True, "computer",
                   estimated=bool(u.get("estimated")), session=task.id, source="pilot")
     except Exception:
         pass
@@ -699,6 +700,9 @@ def run_native_task(
                     break
                 except ProviderError as e:
                     retries += 1
+                    if be.escalate(session, "unusable answer"):
+                        task.step("Using a stronger model for the rest of this task", "escalate", ok=True,
+                                  detail="the last answer was unusable")
                     history_out.append(f"Step {step}: model error: {e}")
                     session.history.append(f"Previous reply was unusable: {str(e)[:160]}")
                     if retries >= 3:
@@ -772,12 +776,18 @@ def run_native_task(
                              "Sort it out on screen, then Continue.", step)
                 elif repeat_count >= REPEAT_NUDGE and res.actions:
                     look_next = True
+                    if be.escalate(session, "repeating"):
+                        task.step("Using a stronger model for the rest of this task", "escalate", ok=True,
+                                  detail="the same step kept repeating")
                     session.history.append(f"Note: you have done '{res.actions[0].caption()}' {repeat_count} times "
                                            "and the screen did not change. Do something different, or ask_user.")
                 failed = [o for o in outcomes if not o.ok and not o.skipped and "declined" not in o.detail
                           and not o.detail.startswith("Not executed")]
                 stuck_turns = stuck_turns + 1 if failed else 0
                 look_next = look_next or bool(failed)
+                if failed and be.escalate(session, "step failed"):
+                    task.step("Using a stronger model for the rest of this task", "escalate", ok=True,
+                              detail=failed[-1].detail[:120])
                 if stuck_turns >= STUCK_TURNS and not stop_all and not monitor.is_paused():
                     stuck_turns = 0
                     hand_off("stuck", f"Pilot got stuck ({failed[-1].detail[:90]}). Sort it out on screen, then Continue.", step)

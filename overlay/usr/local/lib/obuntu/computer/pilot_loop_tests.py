@@ -6,6 +6,10 @@ Fake HUD, fake actuator, synthetic screen state, recorded provider replies. No n
 screen capture, no input injection, no Hyprland calls.
 """
 from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 
 import atexit
 import json
@@ -715,6 +719,23 @@ class TokenSavingTests(unittest.TestCase):
                          {("fake-sub", "computer", "pilot", 500, 20)})
         self.assertFalse(any("text" in r or "prompt" in r for r in mine))   # counts only
         self.assertEqual(be.seen, [False, True, True])                      # same screen each step
+
+    def test_failed_step_moves_the_task_to_a_bigger_model(self):
+        class Esc(self.Seen):
+            def __init__(self, *a):
+                super().__init__(*a)
+                self.why = []
+
+            def escalate(self, session, why=""):
+                self.why.append(why)
+                return len(self.why) == 1
+        be = Esc(["key", "done"], {})
+        act = FakeActuator()
+        act.press_key = lambda *a, **k: (False, "the key did nothing")
+        res, _h, _a = run(be, act=act)
+        self.assertEqual(be.why[:1], ["step failed"])
+        steps = (PL.TASKS_DIR / res["task_id"] / "steps.jsonl").read_text()
+        self.assertIn("stronger model", steps)
 
     def test_text_planner_usage_is_not_logged_twice(self):
         replies = iter(['{"action":"done","text":"ok","say":"Done"}'])

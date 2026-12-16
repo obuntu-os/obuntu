@@ -254,7 +254,20 @@ class ClaudeSubscription(PilotProvider):
     native = False
     needs_screenshot = False
     coordinate_space = "normalized"
-    default_model = "sonnet"
+    # Routine "what do I click next" steps run on the plan's small model (fewest tokens, quickest
+    # answers). A step that failed or kept repeating moves the rest of the task up one size.
+    # A model the person picked is always used as is.
+    default_model = "haiku"
+    escalate_to = "sonnet"
+
+    def model_for(self, session: Session) -> str:
+        return self.escalate_to if (self.auto_model and session.state.get("escalated")) else self.model
+
+    def escalate(self, session: Session, why: str = "") -> bool:
+        if not self.auto_model or session.state.get("escalated") or self.model == self.escalate_to:
+            return False
+        session.state["escalated"] = why or "hard step"
+        return True
 
     def _ready(self) -> tuple[bool, str]:
         if not shutil.which("claude"):
@@ -276,7 +289,7 @@ class ClaudeSubscription(PilotProvider):
                 self._flags = set()
         return self._flags
 
-    def build_command(self, schema: dict[str, Any], system: str) -> list[str]:
+    def build_command(self, schema: dict[str, Any], system: str, model: str | None = None) -> list[str]:
         cmd = ["claude", "-p", "--output-format", "json", "--input-format", "stream-json",
                "--tools", "", "--no-session-persistence", "--strict-mcp-config",
                "--system-prompt", system, "--json-schema", json.dumps(schema)]
@@ -287,8 +300,9 @@ class ClaudeSubscription(PilotProvider):
             cmd.append("--safe-mode")
         if "--effort" in flags and self.effort in ("low", "medium", "high", "xhigh", "max"):
             cmd += ["--effort", self.effort]
-        if self.model:
-            cmd += ["--model", self.model]
+        model = self.model if model is None else model
+        if model:
+            cmd += ["--model", model]
         return cmd
 
     def build_stdin(self, prompt: str, obs: Observation, *, with_image: bool = True) -> str:
@@ -319,7 +333,9 @@ class ClaudeSubscription(PilotProvider):
     # --- one persistent CLI per task --------------------------------------------
     def __init__(self, *, spawner: Callable[..., Any] | None = None, persistent: bool | None = None,
                  **kw: Any) -> None:
+        picked = str(kw.get("model") or "")
         super().__init__(**kw)
+        self.auto_model = picked in ("", "auto", "default")
         # A test that injects a runner (one-shot stand-in) gets the one-shot path unless it also
         # gives a spawner; real runs keep one CLI per task. OBUNTU_PILOT_PERSISTENT=0 turns it off.
         if persistent is None:
@@ -328,10 +344,10 @@ class ClaudeSubscription(PilotProvider):
         self.persistent = persistent
         self.spawner = spawner or subprocess.Popen
 
-    def build_stream_command(self, system: str) -> list[str]:
+    def build_stream_command(self, system: str, model: str | None = None) -> list[str]:
         """Same lean flags as one-shot, but stream-json out (needs --verbose) and no fixed schema:
         element ids change every step, so they are listed in each prompt instead of an enum."""
-        cmd = self.build_command({}, system)
+        cmd = self.build_command({}, system, model)
         i = cmd.index("--json-schema")
         del cmd[i:i + 2]
         j = cmd.index("--output-format")
@@ -341,15 +357,17 @@ class ClaudeSubscription(PilotProvider):
 
     def _stream(self, session: Session, mode: str, system: str) -> "_StreamCLI | None":
         st = session.state.get("stream")
+        model = self.model_for(session)
         if isinstance(st, _StreamCLI):
-            if st.mode == mode and st.alive():
+            if st.mode == mode and st.alive() and st.model == model:
                 return st
             st.close()
             session.state.pop("stream", None)
         if session.state.get("stream_failed"):
             return None
         try:
-            st = _StreamCLI(self.spawner, self.build_stream_command(system), mode)
+            st = _StreamCLI(self.spawner, self.build_stream_command(system, model), mode)
+            st.model = model
         except (OSError, ValueError) as e:
             session.state["stream_failed"] = f"could not start: {e}"[:120]
             return None
@@ -383,7 +401,8 @@ class ClaudeSubscription(PilotProvider):
     def _step(self, session: Session, obs: Observation) -> StepResult:
         mode = "pixels" if obs.has_image else "elements"
         system = jsonplan.PIXELS_SYSTEM if mode == "pixels" else jsonplan.ELEMENTS_SYSTEM
-        label = f"claude-sub:{self.model or 'default'}"
+        model = self.model_for(session)
+        label = f"claude-sub:{model or 'default'}"
         if self.persistent:
             st = self._stream(session, mode, system)
             if st is not None:
@@ -406,12 +425,12 @@ class ClaudeSubscription(PilotProvider):
         schema = jsonplan.action_schema(mode, obs.element_ids)
         prompt = jsonplan.build_user_prompt(session.goal, obs, session.history, session.steps)
         stdin = self.build_stdin(prompt, obs)
-        cmd = self.build_command(schema, system)
+        cmd = self.build_command(schema, system, model)
         r = self.runner(cmd, input=stdin, capture_output=True, text=True, timeout=self.timeout)
         if r.returncode != 0 and ("--safe-mode" in cmd or "--effort" in cmd):
             # The speed flags are new: if this CLI or account refuses them, drop them for good and retry once.
             self._flags = set()
-            r = self.runner(self.build_command(schema, system), input=stdin, capture_output=True, text=True,
+            r = self.runner(self.build_command(schema, system, model), input=stdin, capture_output=True, text=True,
                             timeout=self.timeout)
         if r.returncode != 0:
             raise ProviderError(scrub((r.stderr or r.stdout or "claude CLI failed").strip())[:240])
@@ -444,6 +463,7 @@ class _StreamCLI:
                             text=True, bufsize=1, start_new_session=True)
         self._buf = ""
         self.last_usage: dict[str, Any] = {}
+        self.model = ""
 
     def alive(self) -> bool:
         return self.proc.poll() is None

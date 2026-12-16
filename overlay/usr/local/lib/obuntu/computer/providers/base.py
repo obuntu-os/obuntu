@@ -498,6 +498,11 @@ class PilotProvider:
     def start(self, goal: str) -> Session:
         return Session(goal=goal, provider_id=self.id, model=self.model)
 
+    def escalate(self, session: Session, why: str = "") -> bool:
+        """A step failed or kept repeating: move the rest of this task to a bigger model, if this
+        backend picked a small one itself. True when it changed."""
+        return False
+
     def close(self, session: Session) -> None:
         """End of task: release anything kept for the session (e.g. a persistent CLI). Idempotent."""
 

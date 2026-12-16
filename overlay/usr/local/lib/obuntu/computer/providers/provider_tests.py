@@ -6,6 +6,10 @@ Recorded / synthetic responses only: no network, no API keys, no CLIs, no screen
 no input injection. A transport or runner that is called when it must not be fails the test.
 """
 from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 
 import atexit
 import base64
@@ -555,6 +559,29 @@ log.write("EXIT\n")
         self.assertIn("images=1 unchanged=False", meta[0])
         self.assertIn("images=0 unchanged=True", meta[1])           # no second picture, one-line note
         self.assertLess(int(meta[1].rsplit("=", 1)[1]), 400)
+
+    def test_haiku_for_routine_steps_then_one_size_up_when_hard(self):
+        b, log = self._stream_provider()
+        self.assertEqual((b.model, b.auto_model), ("haiku", True))
+        s = b.start("open the address bar")
+        r1 = b.step(s, obs(image=False), policy())
+        self.assertEqual(r1.label, "claude-sub:haiku")
+        s.record([P.ActionOutcome(r1.actions[0].call_id, ok=False, detail="nothing happened")])
+        self.assertTrue(b.escalate(s, "step failed"))
+        self.assertFalse(b.escalate(s, "again"))                     # once per task
+        r2 = b.step(s, obs(image=False), policy())
+        self.assertEqual(r2.label, "claude-sub:sonnet")
+        b.close(s)
+        starts = [json.loads(l[6:]) for l in log.read_text().splitlines() if l.startswith("START")]
+        self.assertEqual([a[a.index("--model") + 1] for a in starts], ["haiku", "sonnet"])
+
+    def test_a_model_the_person_picked_is_kept(self):
+        b = P.ClaudeSubscription(model="opus")
+        s = b.start("x")
+        self.assertFalse(b.auto_model)
+        self.assertFalse(b.escalate(s, "step failed"))
+        self.assertEqual(b.model_for(s), "opus")
+        self.assertTrue(P.ClaudeSubscription(model="auto").auto_model)
 
     def test_normalize_usage_shapes(self):
         n = P.normalize_usage
