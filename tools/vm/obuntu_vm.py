@@ -556,7 +556,7 @@ def ssh(vm_dir: pathlib.Path, name: str, cmd: list[str], *, check: bool = True, 
     if stdout is not None:
         kw["stdout"] = stdout
     elif capture:
-        kw.update(capture_output=True, text=True)
+        kw.update(capture_output=True, text=True, errors="replace")
     try:
         r = subprocess.run([*argv, dest, remote], **kw)
     except subprocess.TimeoutExpired:

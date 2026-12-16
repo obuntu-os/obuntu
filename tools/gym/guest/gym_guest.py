@@ -132,7 +132,9 @@ def main(argv: list[str]) -> int:
     s = session()
     if cmd == "exec":
         try:
+            # errors="replace": a check may read a binary file (a PNG with a token appended)
             r = subprocess.run(["sh", "-c", " ".join(args)], env=s.env, capture_output=True, text=True,
+                               errors="replace",
                                timeout=float(os.environ.get("GYM_EXEC_TIMEOUT", "900")))
         except subprocess.TimeoutExpired as e:
             sys.stdout.write(e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or ""))

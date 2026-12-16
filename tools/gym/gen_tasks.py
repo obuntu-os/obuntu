@@ -972,7 +972,7 @@ def fam_install_launch(rng: random.Random, i: int) -> dict:  # heldout
                 teardown=[f"$GYMCTL close-class {q(crx)}", PKG_RESTORE.format(p=deb)], tags=["install", "apps"], difficulty=3,
                 max_steps=50, timeout_s=1500, requires=[APT_REQ],
                 oracle=[APT_INSTALL.format(p=deb), LAUNCH_PKG.format(p=q(deb)),
-                        f"$GYMCTL wait-window {q(crx)} -t 60"], notes=INSTALL_NOTES)
+                        f"$GYMCTL wait-window {q(crx)} -t 180"], notes=INSTALL_NOTES)
 
 
 # ------------------------------------------------------------------------------------------ families: mock web
