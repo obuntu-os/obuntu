@@ -1152,6 +1152,19 @@ def observe_desktop(
         dhash = compute_dhash(shot_path)
     if need_ocr and shot_path:
         ocr_els = collect_ocr_elements(shot_path, cap_region, elements, redact_pii=redact_pii)
+        # Almost no accessibility tree (games, canvas/Electron apps, remote desktops): the optional
+        # on-device element detector adds buttons/fields/tabs with a role. Missing model or
+        # onnxruntime = nothing happens (computer/screen_det.py).
+        if sum(1 for e in elements if e.source in ("atspi", "cdp")) < 3:
+            try:
+                from . import screen_det
+                det_els = screen_det.detect_elements(shot_path, cap_region, existing=elements, text_els=ocr_els)
+            except Exception:
+                det_els = []
+            if det_els:
+                tiers.append("detector")
+                det_els, ocr_els = screen_det.merge_with_ocr(det_els, ocr_els)
+                elements = elements + det_els
         if ocr_els:
             tiers.append("ocr")
             # Reserve slice for OCR on tier='full' so dense CDP+AT-SPI trees never drop OCR labels!

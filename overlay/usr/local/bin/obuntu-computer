@@ -1085,6 +1085,10 @@ def main() -> int:
     p_pil.add_argument("--task", default="")
     p_pil.add_argument("--json", action="store_true")
 
+    p_sd = sub.add_parser("screen-det", help="On-device screen element detector (Experimental): status | detect IMAGE")
+    p_sd.add_argument("sd_cmd", nargs="?", default="status", choices=["status", "detect"])
+    p_sd.add_argument("image", nargs="?", default="")
+
     sub.add_parser("stop", help="Immediately abort any active computer-control session & clear HUD")
     sub.add_parser("_esc", help=argparse.SUPPRESS)
 
@@ -1103,6 +1107,28 @@ def main() -> int:
         return cmd_doctor(as_json=getattr(args, "json", False))
     if cmd == "self-test":
         return cmd_self_test()
+    if cmd == "screen-det":
+        from computer import screen_det
+        if args.sd_cmd == "status":
+            print(json.dumps(screen_det.status(), indent=1))
+            return 0
+        if not args.image or not os.path.isfile(args.image):
+            print("usage: obuntu-computer screen-det detect IMAGE.png", file=sys.stderr)
+            return 2
+        from computer import Rect as _Rect
+        try:
+            from PIL import Image as _Img  # type: ignore
+            with _Img.open(args.image) as _im:
+                iw, ih = _im.size
+        except Exception as e:  # noqa: BLE001
+            print(f"cannot read image: {e}", file=sys.stderr)
+            return 1
+        t0 = time.monotonic()
+        els = screen_det.detect_elements(args.image, _Rect(0, 0, iw, ih))
+        st = screen_det.status()
+        print(json.dumps({"ready": st["ready"], "error": st["error"], "ms": round((time.monotonic() - t0) * 1000),
+                          "elements": [e.to_dict() | {"score": e.score} for e in els]}, indent=1))
+        return 0 if st["ready"] else 1
     if cmd == "stop":
         trigger_global_stop("Stopped via `obuntu-computer stop`")
         print("Stopped active computer-control session and cleared HUD.")
