@@ -133,6 +133,19 @@ class PointRelease(unittest.TestCase):
         self.assertEqual(pr.abi_check(old2, {"p": {"l.so.1": set()}}, [{"library": "l.so.1", "symbol": "foo", "reason": "r"}], "x")[1],
                          ["l.so.1: foo (internal, reviewed in the recipe)"])
 
+    def test_drop_symbols_only_the_allowed_ones(self):
+        text = ("libmbedtls.so.21 libmbedtls21 #MINVER#\n* Build-Depends-Package: libmbedtls-dev\n"
+                " mbedtls_ssl_read@Base 3.6.0\n mbedtls_ssl_tls13_key_schedule_stage_early@Base 3.6.0\n"
+                " (optional)mbedtls_ssl_reset_in_out_pointers@Base 3.6.0\n (c++)\"foo::bar()@Base\" 1.0\n")
+        new, dropped = pr.drop_symbols(text, {"mbedtls_ssl_tls13_key_schedule_stage_early"})
+        self.assertEqual(dropped, ["mbedtls_ssl_tls13_key_schedule_stage_early"])
+        self.assertNotIn("stage_early", new)
+        self.assertIn("mbedtls_ssl_read@Base", new)                     # every other symbol stays enforced
+        self.assertIn("mbedtls_ssl_reset_in_out_pointers", new)
+        self.assertEqual(pr.drop_symbols(text, set())[0], text)
+        new2, d2 = pr.drop_symbols(text, {"mbedtls_ssl_reset_in_out_pointers"})
+        self.assertEqual(d2, ["mbedtls_ssl_reset_in_out_pointers"])      # (optional) lines too
+
     def test_dsc_files(self):
         dsc = ("-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nFormat: 3.0 (quilt)\nSource: t\nVersion: 1:5.5.4-1\n"
                "Checksums-Sha1:\n " + "a" * 40 + " 10 t_5.5.4.orig.tar.gz\n"
