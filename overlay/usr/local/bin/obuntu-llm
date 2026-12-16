@@ -27,7 +27,7 @@ for _lib in (
     if _lib.is_dir() and str(_lib) not in sys.path:
         sys.path.insert(0, str(_lib))
 
-import llm_engine as le  # noqa: E402
+from ai import llm_engine as le  # noqa: E402
 
 
 def _default_tailscale_ip() -> str:

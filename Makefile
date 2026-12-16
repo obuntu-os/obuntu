@@ -1,4 +1,4 @@
-.PHONY: all quickshell repo iso test clean
+.PHONY: all quickshell repo iso test clean feature-status feature-status-check
 
 all: quickshell repo iso test
 
@@ -13,8 +13,18 @@ iso: repo
 
 test:
 	./tests/test-installer.sh
+	./tests/test-launch-terminal.sh
+	./tests/test-connect-remote.sh
+	./tests/test-security-backports.sh
 	./tests/verify-packages.sh
 	./tests/verify-iso.sh
+
+# Refresh README/docs/site feature-status blocks and badges from docs/feature-status.json
+feature-status:
+	python3 scripts/gen-feature-status.py
+
+feature-status-check:
+	python3 scripts/gen-feature-status.py --check
 
 clean:
 	rm -rf build/stage build/apt-repo dist/*.iso dist/*.sha256

@@ -22,7 +22,6 @@ import pathlib
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -31,14 +30,7 @@ from typing import Any
 from . import Rect, ScreenState, UIElement, get_runtime_dir, waypilot_bin
 from .hypr_ipc import hypr_request
 
-for _lib in (
-    pathlib.Path("/usr/local/lib/obuntu"),
-    pathlib.Path(__file__).resolve().parent.parent,
-):
-    if _lib.is_dir() and str(_lib) not in sys.path:
-        sys.path.insert(0, str(_lib))
-
-import ai_providers as ap  # noqa: E402
+from ai import providers as ap
 
 INTERACTIVE_ROLES = {
     "push button", "toggle button", "radio button", "check box",
@@ -1392,6 +1384,7 @@ def format_for_model(
     compact: bool = True,
     goal_hint: str = "",
     elements: list[UIElement] | None = None,
+    system_state: str = "",
 ) -> str:
     lines: list[str] = ["<screen untrusted>"]
 
@@ -1410,6 +1403,9 @@ def format_for_model(
             for w in state.windows[:8]
         ]
         lines.append("OPEN WINDOWS: " + " | ".join(win_brief))
+
+    if system_state:  # Obuntu Agent API: settings the model can read and change with "set"
+        lines.append(system_state[:400])
 
     if state.browser_tabs:
         tab_brief = [f"#{t['index']} \"{t['title'][:28]}\"" for t in state.browser_tabs[:6]]

@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# obuntu-deb-install: install a downloaded .deb with a GUI, never a terminal.
+#   obuntu-deb-install [file.deb ...]   (no file: pick one)
+# Double-clicking a .deb in the file manager or browser downloads runs this.
+# apt resolves the package's dependencies; progress shows in the top-bar panel.
+set -euo pipefail
+# shellcheck source=/dev/null
+source /usr/local/lib/obuntu/sh/common.sh 2>/dev/null || true
+
+case "${1:-}" in
+  -h|--help) sed -n '2,5s/^# \{0,1\}//p' "$0"; exit 0 ;;
+esac
+
+gui=0
+[[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] && command -v zenity >/dev/null 2>&1 && gui=1
+
+say() {   # say <error|info> <text>
+  if (( gui )); then zenity --"$1" --title="Install package" --text="$2" --width=420 2>/dev/null || true
+  else echo "$2" >&2; fi
+}
+
+files=("$@")
+if (( ${#files[@]} == 0 )); then
+  (( gui )) || { echo "usage: obuntu-deb-install file.deb [...]" >&2; exit 2; }
+  pick="$(zenity --file-selection --multiple --separator=$'\n' --title="Choose a .deb package to install" \
+            --filename="${XDG_DOWNLOAD_DIR:-$HOME/Downloads}/" --file-filter="Debian packages (*.deb) | *.deb" 2>/dev/null)" || exit 0
+  mapfile -t files <<<"$pick"
+fi
+
+paths=() summary=""
+for f in "${files[@]}"; do
+  [[ "$f" == file://* ]] && f="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.unquote(sys.argv[1][7:]))' "$f")"
+  f="$(readlink -f -- "$f" 2>/dev/null || echo "$f")"
+  if [[ ! -f "$f" ]] || ! info="$(dpkg-deb -f -- "$f" Package Version Architecture 2>/dev/null)"; then
+    say error "$(basename -- "$f") isn't a valid .deb package."; exit 1
+  fi
+  pkg="$(sed -n 's/^Package: //p' <<<"$info")"; ver="$(sed -n 's/^Version: //p' <<<"$info")"
+  arch="$(sed -n 's/^Architecture: //p' <<<"$info")"
+  if [[ "$arch" != all && "$arch" != "$(dpkg --print-architecture)" ]]; then
+    say error "$pkg is built for $arch and can't run on this $(dpkg --print-architecture) computer."; exit 1
+  fi
+  desc="$(dpkg-deb -f -- "$f" Description 2>/dev/null | head -n1)"
+  cur="$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null || true)"
+  note="new"; [[ -n "$cur" ]] && note="installed: $cur"
+  summary+="<b>${pkg//&/&amp;}</b> ${ver//&/&amp;}  <i>(${note})</i>\n${desc//&/&amp;}\n\n"
+  paths+=("$f")
+done
+
+if (( gui )); then
+  zenity --question --title="Install package" --width=460 --ok-label="Install" --cancel-label="Cancel" \
+    --text="${summary}Packages from outside Ubuntu's archive aren't checked by Ubuntu. Only install software you trust." 2>/dev/null || exit 0
+fi
+
+# apt installs local files and fetches any dependencies; keep existing config files
+cmd="pkexec env DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::=--force-confold"
+for p in "${paths[@]}"; do cmd+=" $(printf '%q' "$p")"; done
+title="Installing $(basename -- "${paths[0]}" .deb)"; (( ${#paths[@]} > 1 )) && title="Installing ${#paths[@]} packages"
+
+if [[ -t 0 ]]; then
+  exec bash -c "${cmd/pkexec /sudo }"
+fi
+if declare -F obuntu_panel_run >/dev/null && obuntu_panel_run "$title" "$cmd"; then
+  exit 0
+fi
+# No shell panel: run it with a progress window
+if (( gui )); then
+  log="$(mktemp)"
+  if bash -c "$cmd" >"$log" 2>&1 | zenity --progress --pulsate --auto-close --no-cancel --title="$title" --text="$title…" 2>/dev/null; [[ "${PIPESTATUS[0]}" == 0 ]]; then
+    say info "Installed."
+  else
+    say error "Install failed:\n$(tail -n 6 "$log" | sed 's/&/\&amp;/g; s/</\&lt;/g')"
+  fi
+  rm -f "$log"
+else
+  bash -c "$cmd"
+fi

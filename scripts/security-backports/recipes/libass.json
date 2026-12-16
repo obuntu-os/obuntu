@@ -1,0 +1,27 @@
+{
+  "source": "libass",
+  "status": "trial",
+  "approved_by": "",
+  "archive_version": "1:0.17.4-2",
+  "anchor_esm_version": "1:0.17.4-2ubuntu0.1~esm1",
+  "respin": 1,
+  "usns": ["USN-8815-1"],
+  "cves": {
+    "CVE-2026-61627": "Debian trixie security patch (1:0.17.3-1+deb13u1), = upstream f2ef597",
+    "CVE-2026-61626": "upstream libass commit 23da65a (in 0.17.5)"
+  },
+  "patches": [
+    {
+      "name": "obuntu-CVE-2026-61627-wrap_lines_measure-oob.patch",
+      "url": "https://deb.debian.org/debian/pool/main/liba/libass/libass_0.17.3-1+deb13u1.debian.tar.xz",
+      "member": "debian/patches/0001-render-wrap_lines_measure-fix-oob-read-and-write.patch",
+      "sha256": "b7715dd403cf896fc4842af4667c057fe928d82909c5338d2edcb1f4b3801a77"
+    },
+    {
+      "name": "obuntu-CVE-2026-61626-negative-readorder.patch",
+      "url": "https://github.com/libass/libass/commit/23da65a130bb8c5b2cf0c7df0dd7d424607f98f1.patch",
+      "sha256": "841edd9470418031498e2b73b3ef496082f3108f7a7397397509bc42d26fe785"
+    }
+  ],
+  "binaries": ["libass9"]
+}

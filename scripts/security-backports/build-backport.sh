@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Build one Obuntu security backport from an approved recipe, in a throwaway ubuntu:26.04
+# container. Nothing is installed on the host.
+#
+#   scripts/security-backports/build-backport.sh recipes/libass.json [out-dir]
+#
+# Steps:
+#   1. download every patch named in the recipe and verify its pinned sha256
+#      (a recipe is only merged after a human has read those patches);
+#   2. in ubuntu:26.04 with deb-src enabled: apt-get source <src>=<archive_version> (the exact
+#      Ubuntu source currently in the archive), build-dep, add the patches to debian/patches,
+#      add a changelog entry with the Obuntu version, dpkg-buildpackage (source + binaries,
+#      upstream test suite runs as normal);
+#   3. smoke test inside the same container: install the built binaries over Ubuntu's and
+#      check every shared library still resolves;
+#   4. leave .deb/.dsc/.debian.tar/.orig/.buildinfo/.changes in out-dir for
+#      assemble-suite.sh (the signed resolute-security-backports suite).
+#
+# Uses docker, or podman when docker is missing (CONTAINER=podman to force).
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RECIPE="$(realpath "${1:?usage: build-backport.sh <recipe.json> [out-dir]}")"
+SRC="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["source"])' "$RECIPE")"
+OUT="$(realpath -m "${2:-${HERE}/../../build/security-backports/${SRC}}")"
+IMAGE="${IMAGE:-docker.io/library/ubuntu:26.04}"
+CONTAINER="${CONTAINER:-$(command -v docker >/dev/null 2>&1 && echo docker || echo podman)}"
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/obuntu-backport-${SRC}.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$OUT" "$WORK/patches"
+
+# 1. Fetch + verify patches (on the host: no build tooling involved, only curl/tar/sha256sum).
+python3 -I - "$RECIPE" "$WORK/patches" <<'PY'
+import hashlib, json, subprocess, sys, tarfile, tempfile, urllib.request, os
+recipe = json.load(open(sys.argv[1])); dest = sys.argv[2]
+series = []
+for p in recipe["patches"]:
+    req = urllib.request.Request(p["url"], headers={"User-Agent": "obuntu-security-backports"})
+    data = urllib.request.urlopen(req, timeout=120).read()
+    if p.get("member"):
+        with tempfile.NamedTemporaryFile() as t:
+            t.write(data); t.flush()
+            with tarfile.open(t.name) as tf:
+                data = tf.extractfile(p["member"]).read()
+    got = hashlib.sha256(data).hexdigest()
+    if got != p["sha256"]:
+        sys.exit(f"sha256 mismatch for {p['name']}: got {got}, recipe pins {p['sha256']}")
+    open(os.path.join(dest, p["name"]), "wb").write(data)
+    series.append(p["name"])
+    print(f"[backport] patch ok: {p['name']} ({got[:12]})")
+open(os.path.join(dest, "series"), "w").write("\n".join(series) + "\n")
+PY
+
+read -r ARCHIVE_V ESM_V RESPIN < <(python3 -I -c '
+import json,sys; r=json.load(open(sys.argv[1])); print(r["archive_version"], r["anchor_esm_version"], r.get("respin",1))' "$RECIPE")
+NEW_V="$(python3 -I "${HERE}/obvers.py" make "$ESM_V" "$RESPIN")"
+python3 -I "${HERE}/obvers.py" check "$ARCHIVE_V" "$ESM_V" "$NEW_V"
+CVES="$(python3 -I -c 'import json,sys; print(", ".join(json.load(open(sys.argv[1]))["cves"]))' "$RECIPE")"
+USNS="$(python3 -I -c 'import json,sys; print(", ".join(json.load(open(sys.argv[1]))["usns"]))' "$RECIPE")"
+echo "[backport] ${SRC} ${ARCHIVE_V} -> ${NEW_V} (${USNS}: ${CVES})"
+
+# 2 + 3. Build and smoke-test in a clean container.
+net=()
+[[ "$CONTAINER" == podman ]] && net=(--network=host)
+"$CONTAINER" run --rm "${net[@]}" \
+  -e SRC="$SRC" -e ARCHIVE_V="$ARCHIVE_V" -e NEW_V="$NEW_V" -e CVES="$CVES" -e USNS="$USNS" \
+  -e DEB_BUILD_OPTIONS="${DEB_BUILD_OPTIONS:-parallel=$(nproc)}" \
+  -v "$WORK/patches:/patches:ro" \
+  -v "${HERE}/build-in-container.sh:/build-in-container.sh:ro" \
+  -v "$OUT:/out" \
+  "$IMAGE" bash /build-in-container.sh
+
+echo "[backport] done: $(ls "$OUT" | tr '\n' ' ')"

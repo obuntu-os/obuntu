@@ -1,0 +1,46 @@
+# Obuntu: confine the FFmpeg command-line tools (ffmpeg, ffprobe, ffplay), which parse
+# untrusted media (obuntu-transcode, scripts, Thunar actions).
+# Installed in COMPLAIN mode (via /etc/apparmor.d/force-complain/): only the explicit "deny"
+# lines apply until you run: sudo obuntu-security confine enforce
+# Local additions: /etc/apparmor.d/local/obuntu.ffmpeg
+abi <abi/4.0>,
+include <tunables/global>
+
+profile obuntu-ffmpeg /usr/bin/{ffmpeg,ffprobe,ffplay} {
+  include <abstractions/base>
+  include <abstractions/audio>
+  include <abstractions/video>
+  include <abstractions/fonts>
+  include <abstractions/wayland>
+  include <abstractions/X>
+  include <abstractions/mesa>
+  include <abstractions/vulkan>
+  include <abstractions/dri-enumerate>
+  include <abstractions/nameservice>
+  include <abstractions/openssl>
+  include <abstractions/ssl_certs>
+  include <abstractions/user-tmp>
+  include <abstractions/obuntu-decoder-secrets>
+
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,
+  network inet6 dgram,
+
+  /usr/bin/{ffmpeg,ffprobe,ffplay} mr,
+
+  # Read inputs and write converted files next to them (obuntu-transcode does that).
+  owner @{HOME}/** rw,
+  /media/** r,
+  /mnt/** r,
+  /run/media/** r,
+  owner /media/** w,
+  owner /run/media/** w,
+  owner @{run}/user/@{uid}/gvfs/** rw,
+
+  /dev/video[0-9]* rw,
+  /sys/devices/**/video4linux/** r,
+  @{PROC}/@{pid}/{mountinfo,mounts} r,
+
+  include if exists <local/obuntu.ffmpeg>
+}

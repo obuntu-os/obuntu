@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""obuntu-gpu: what your graphics hardware accelerates, and one-click fixes.
+
+  obuntu-gpu                        Graphics info page (GUI), or status in a terminal
+  obuntu-gpu status [--json] [--refresh] [--wake]
+                                    --wake lets it wake a sleeping NVIDIA GPU to read VRAM
+  obuntu-gpu encoder [--json]       hardware encoder for screen recording, verified with a
+                                    short test encode (cached until reboot):
+                                    prints "<codec> <device or ->", e.g. "h264_vaapi /dev/dri/renderD128"
+  obuntu-gpu chromium-flags         extra flags for Chromium-family browsers on this GPU
+  obuntu-gpu fixes [--json]         packages that would improve acceleration here
+  obuntu-gpu fix <id>... [--dry-run]
+                                    install them (pkexec, progress in the top-bar panel)
+
+Detection never needs root and never wakes a sleeping NVIDIA GPU (see lib/obuntu/system/gpu_detect.py).
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import shlex
+import shutil
+import subprocess
+import sys
+
+_lib = pathlib.Path("/usr/local/lib/obuntu")
+if not (_lib / "system/gpu_detect.py").is_file():  # running from a source checkout
+    _lib = pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu"
+sys.path.insert(0, str(_lib))
+from system.gpu_detect import detect, gpu_by_pci, _runtime_dir  # noqa: E402
+
+OK, NO = "✓", "✗"
+VENDOR = {"intel": "Intel", "amd": "AMD", "nvidia": "NVIDIA", "other": "GPU"}
+
+
+def gui() -> bool:
+    return not sys.stdin.isatty() and bool(os.environ.get("WAYLAND_DISPLAY"))
+
+
+def dpkg_installed(pkgs: list[str]) -> set[str]:
+    try:
+        out = subprocess.run(["dpkg-query", "-W", "-f=${Package} ${db:Status-Status}\n", *pkgs],
+                             capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return set()
+    return {l.split()[0] for l in out.splitlines() if l.endswith(" installed")}
+
+
+def apt_available(pkg: str) -> bool:
+    try:
+        out = subprocess.run(["apt-cache", "policy", pkg], capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return False
+    return "Candidate:" in out and "Candidate: (none)" not in out
+
+
+# ------------------------------------------------------------------ screen-recording encoder
+def _test_encode(args_in: list[str], codec: str, vf: list[str], env: dict | None = None) -> bool:
+    out = _runtime_dir() / f"gpu-enc-test-{os.getpid()}.mp4"
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args_in,
+           "-f", "lavfi", "-i", "testsrc=duration=0.5:size=640x480:rate=30", *vf,
+           "-c:v", codec, str(out)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=20, env=env)
+        return r.returncode == 0 and out.exists() and out.stat().st_size > 1000
+    except Exception:
+        return False
+    finally:
+        out.unlink(missing_ok=True)
+
+
+def encoder(info: dict, verify: bool = True) -> dict:
+    """Pick wf-recorder's encoder: VA-API on the iGPU/AMD/Intel, NVENC on NVIDIA, else x264.
+    On hybrids the iGPU wins (the NVIDIA GPU can stay asleep and the frames already live there)."""
+    cache = _runtime_dir() / "gpu-encoder.json"
+    try:
+        c = json.loads(cache.read_text())
+        if c.get("_key") == info["_key"]:
+            return c
+    except Exception:
+        pass
+    va = info["vaapi"]
+    # The test encode needs the ffmpeg CLI, which is no longer in the Bare install (only
+    # wf-recorder's libraries are). Without it, pick the hardware encoder unverified and don't
+    # cache that: obuntu-capture already falls back to x264 when wf-recorder can't use it, and
+    # "obuntu-gpu fix" offers to install ffmpeg.
+    if verify and not shutil.which("ffmpeg"):
+        verify = False
+    cands = []
+    if va["device"] and "h264" in va["encode"]:
+        cands.append({"codec": "h264_vaapi", "device": va["device"], "label": f"VA-API ({va['driver'] or 'auto'})"})
+    if info["nvenc"]:
+        cands.append({"codec": "h264_nvenc", "device": None, "label": "NVENC"})
+    pick = {"codec": "libx264", "device": None, "label": "software (x264)", "hardware": False}
+    for c in cands:
+        ok = True
+        if verify and c["codec"] == "h264_vaapi":
+            env = dict(os.environ)
+            if va.get("driver"):
+                env["LIBVA_DRIVER_NAME"] = va["driver"]
+            ok = _test_encode(["-vaapi_device", c["device"]], c["codec"], ["-vf", "format=nv12,hwupload"], env)
+        elif verify:
+            ok = _test_encode([], c["codec"], [])
+        if ok:
+            pick = dict(c, hardware=True)
+            break
+    pick["_key"] = info["_key"]
+    pick["verified"] = verify
+    if verify:
+        try:
+            cache.write_text(json.dumps(pick))
+        except Exception:
+            pass
+    return pick
+
+
+# ------------------------------------------------------------------ browsers
+def chromium_flags(info: dict) -> list[str]:
+    """Chrome 159 / Brave already pick Wayland and VA-API by themselves on Intel (verified: the
+    GPU process loads iHD_drv_video.so with no flags). These only make sure decode *and*
+    encode (video calls in web apps) are on, and relax Chromium's driver allow-list where
+    Mesa/i965 need it. NVIDIA-only: nothing (Chromium's VA-API path doesn't support
+    nvidia-vaapi-driver; the GPU still decodes nothing, but rendering is accelerated)."""
+    va = info["vaapi"]
+    if not va["device"]:
+        return []
+    feats = ["AcceleratedVideoDecodeLinuxGL", "AcceleratedVideoEncoder"]
+    if va.get("driver") in ("radeonsi", "i965"):
+        feats.append("VaapiIgnoreDriverChecks")
+    if va.get("driver") == "nvidia":
+        return []
+    return ["--enable-features=" + ",".join(feats)]
+
+
+# ------------------------------------------------------------------ fixes
+def fixes(info: dict) -> list[dict]:
+    vendors = {g["vendor"] for g in info["gpus"]}
+    drivers = {g["driver"] for g in info["gpus"]}
+    nv_only = vendors == {"nvidia"}
+    want = []
+    d = "/usr/lib/x86_64-linux-gnu/dri"
+    if "intel" in vendors and not os.path.exists(f"{d}/iHD_drv_video.so"):
+        want.append(("vaapi-intel", "Intel video acceleration (intel-media-va-driver)", ["intel-media-va-driver"], True))
+    if "amd" in vendors and not os.path.exists(f"{d}/radeonsi_drv_video.so"):
+        want.append(("vaapi-amd", "AMD video acceleration (mesa-va-drivers)", ["mesa-va-drivers"], True))
+    if nv_only and "nvidia" in drivers and not os.path.exists(f"{d}/nvidia_drv_video.so"):
+        want.append(("vaapi-nvidia", "NVIDIA video playback in Zen/Firefox and mpv (nvidia-vaapi-driver)",
+                     ["nvidia-vaapi-driver"], True))
+    if not info["vulkan"] and drivers & {"i915", "xe", "amdgpu", "radeon", "nouveau"}:
+        want.append(("vulkan", "Vulkan graphics/compute (mesa-vulkan-drivers)", ["mesa-vulkan-drivers", "libvulkan1"], True))
+    if "nvidia" in vendors and "nvidia" not in drivers:
+        want.append(("nvidia-driver", "NVIDIA driver (needed for CUDA, NVENC and full GPU speed; restart after)",
+                     ["ubuntu-drivers:install"], False))
+    if not info["tools"]["ffmpeg"]:
+        want.append(("ffmpeg", "FFmpeg (video tools; screen recording checks)", ["ffmpeg"], True))
+    tools = [p for p, k in (("vainfo", "vainfo"), ("vulkan-tools", "vulkaninfo")) if not info["tools"][k]]
+    if tools:
+        want.append(("tools", "Diagnostic tools (" + ", ".join(tools) + ")", tools, False))
+    out = []
+    have = dpkg_installed([p for w in want for p in w[2] if ":" not in p])
+    for fid, label, pkgs, default in want:
+        missing = [p for p in pkgs if ":" in p or p not in have]
+        if not missing:
+            continue
+        if all(":" in p or apt_available(p) for p in missing):
+            out.append({"id": fid, "label": label, "packages": missing, "default": default})
+    return out
+
+
+def fix_command(items: list[dict]) -> str:
+    pkgs = [p for f in items for p in f["packages"] if ":" not in p]
+    parts = []
+    if pkgs:
+        parts.append("pkexec env DEBIAN_FRONTEND=noninteractive apt-get install -y " + " ".join(shlex.quote(p) for p in pkgs))
+    if any("ubuntu-drivers:install" in f["packages"] for f in items):
+        parts.append("pkexec ubuntu-drivers install && echo 'Restart the PC to start the NVIDIA driver.'")
+    parts.append("rm -f \"${XDG_RUNTIME_DIR:-/tmp}/obuntu/gpu.json\" \"${XDG_RUNTIME_DIR:-/tmp}/obuntu/gpu-encoder.json\"")
+    parts.append("echo 'Done. Restart apps (browsers, video players) to use the new drivers.'")
+    return " && ".join(parts)
+
+
+# ------------------------------------------------------------------ report
+def gpu_label(g: dict | None) -> str:
+    if not g:
+        return "unknown"
+    kind = "integrated" if g["is_igpu"] else "graphics card"
+    v = VENDOR[g["vendor"]]
+    name = g["name"][len(v):].strip() if g["name"].lower().startswith(v.lower() + " ") else g["name"]
+    return f"{v} {kind} ({name})"
+
+
+def dictate_cuda_wheels() -> bool:
+    venv = pathlib.Path(os.environ.get("XDG_DATA_HOME") or pathlib.Path.home() / ".local/share") / "obuntu/dictate-venv"
+    sp = list(venv.glob("lib/python3*/site-packages/nvidia"))
+    return bool(sp and (sp[0] / "cublas").is_dir() and (sp[0] / "cudnn").is_dir())
+
+
+def summary(info: dict, enc: dict) -> list[tuple[str, str]]:
+    va = info["vaapi"]
+    vg = next((g for g in info["gpus"] if g["render_node"] == va["device"]), None) if va["device"] else None
+    rows = []
+    if va["decode"]:
+        rows.append(("Video playback", f"hardware {OK} ({VENDOR[vg['vendor']] if vg else 'VA-API'}"
+                     f"{', ' + ('integrated' if vg and vg['is_igpu'] else 'GPU') if vg else ''}: {', '.join(va['decode'][:6])})"))
+    else:
+        why = "no VA-API driver for this GPU"
+        if any(g["suspended"] for g in info["gpus"]) and not info["hybrid"]:
+            why = "GPU asleep, not checked"
+        rows.append(("Video playback", f"software {NO} ({why})"))
+    if enc.get("hardware"):
+        rows.append(("Screen recording", f"hardware {OK} ({enc['label']}{', verified' if enc.get('verified') else ''})"))
+    else:
+        rows.append(("Screen recording", f"software {NO} (x264 on the CPU)"))
+    ai = []
+    if any(g["vendor"] == "nvidia" for g in info["gpus"]):
+        ai.append(f"CUDA {OK if info['cuda'] else NO}")
+    if any(g["driver"] == "amdgpu" for g in info["gpus"]):
+        ai.append(f"ROCm {OK if info['rocm'] else NO}")
+    ai.append(f"Vulkan {OK if info['vulkan'] else NO}")
+    rows.append(("AI", " / ".join(ai)))
+    if info["cuda"]:
+        rows.append(("Voice typing on GPU", f"CUDA libraries {OK}" if dictate_cuda_wheels()
+                     else f"CUDA libraries not installed yet {NO} (Voice settings installs them)"))
+    dg = gpu_by_pci(info, info.get("desktop_gpu"))
+    rows.append(("Desktop runs on", gpu_label(dg)))
+    for g in info["gpus"]:
+        if dg and g["pci"] == dg["pci"]:
+            continue
+        state = "asleep (saving power)" if g["suspended"] else "awake"
+        vram = f", {round(g['vram_mb'] / 1024)} GB" if g.get("vram_mb") else ""
+        rows.append(("Also present", f"{gpu_label(g)}{vram}: {state}"))
+    if info["hybrid"]:
+        mode = {"on-demand": "Hybrid (NVIDIA on demand)", "nvidia": "NVIDIA always on",
+                "intel": "Integrated only"}.get(info.get("prime_mode") or "", "")
+        if mode:
+            rows.append(("Graphics mode", mode + " (change in Graphics mode)"))
+    rows.append(("Power", "on battery" if info["on_battery"] else "plugged in"))
+    return rows
+
+
+def status(argv: list[str]) -> int:
+    info = detect(refresh="--refresh" in argv, wake="--wake" in argv)
+    enc = encoder(info, verify=True)
+    if "--json" in argv:
+        out = dict(info, recording_encoder={k: v for k, v in enc.items() if k != "_key"},
+                   chromium_flags=chromium_flags(info), fixes=fixes(info))
+        out.pop("_key", None)
+        print(json.dumps(out, indent=2))
+        return 0
+    for k, v in summary(info, enc):
+        print(f"{k + ':':<22}{v}")
+    for f in fixes(info):
+        print(f"{'Can install:':<22}{f['label']}  (obuntu-gpu fix {f['id']})")
+    return 0
+
+
+def page() -> int:
+    info = detect()
+    enc = encoder(info, verify=True)
+    fx = fixes(info)
+    fields = [{"type": "info", "label": k, "value": v} for k, v in summary(info, enc)]
+    if fx:
+        fields.append({"type": "info", "label": "Improve", "value": "Pick what to install. You'll be asked for your password."})
+        fields += [{"id": f["id"], "type": "toggle", "label": f["label"], "value": f["default"],
+                    "help": "Installs: " + ", ".join(p.replace("ubuntu-drivers:install", "the recommended NVIDIA driver") for p in f["packages"])}
+                   for f in fx]
+    spec = {"title": "Graphics acceleration", "icon": "󰢮", "fields": fields,
+            "ok": "Install selected" if fx else "Close", "cancel": "Close" if fx else ""}
+    r = subprocess.run(["obuntu-form", json.dumps(spec)], capture_output=True, text=True)
+    if r.returncode == 2:  # no Obuntu shell: plain report in a read-only window
+        os.execvp("obuntu-task", ["obuntu-task", "--show", "Graphics acceleration", "obuntu-gpu status"])
+    if r.returncode != 0 or not fx:
+        return 0
+    try:
+        vals = json.loads(r.stdout).get("values", {})
+    except Exception:
+        return 0
+    chosen = [f for f in fx if vals.get(f["id"])]
+    if not chosen:
+        return 0
+    os.execvp("obuntu-task", ["obuntu-task", "Installing graphics acceleration", fix_command(chosen)])
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[0] if argv else ""
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    if cmd == "":
+        return page() if gui() else status([])
+    if cmd == "status":
+        return status(argv[1:])
+    if cmd == "encoder":
+        enc = encoder(detect(), verify="--no-verify" not in argv)
+        if "--json" in argv:
+            print(json.dumps({k: v for k, v in enc.items() if k != "_key"}))
+        else:
+            print(enc["codec"], enc["device"] or "-")
+        return 0
+    if cmd == "chromium-flags":
+        print("\n".join(chromium_flags(detect())))
+        return 0
+    if cmd == "fixes":
+        fx = fixes(detect())
+        print(json.dumps(fx, indent=2) if "--json" in argv else "\n".join(f"{f['id']}\t{' '.join(f['packages'])}\t{f['label']}" for f in fx))
+        return 0
+    if cmd == "fix":
+        ids = [a for a in argv[1:] if not a.startswith("--")]
+        fx = [f for f in fixes(detect(refresh=True)) if not ids or f["id"] in ids]
+        if not fx:
+            print("Nothing to install: acceleration packages for this GPU are already in place.")
+            return 0
+        c = fix_command(fx)
+        if "--dry-run" in argv:
+            print("Plan:", c)
+            return 0
+        os.execvp("obuntu-task", ["obuntu-task", "Installing graphics acceleration", c])
+    print(f"Unknown command: {cmd}\n", file=sys.stderr)
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

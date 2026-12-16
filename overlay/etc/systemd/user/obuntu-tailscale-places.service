@@ -1,0 +1,7 @@
+[Unit]
+Description=Show Tailscale machines that share files in the file manager sidebar
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/obuntu-connect sync --quiet

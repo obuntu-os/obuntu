@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# obuntu-task: run a shell command with a GUI instead of a terminal.
+#
+#   obuntu-task "Title" "<shell command>"         live progress in the top-bar panel
+#   obuntu-task --show "Title" "<shell command>"  run it, then show the output in a
+#                                                 read-only window (status reports)
+#
+# Typed in a terminal (stdin is a tty), or already running inside a panel task
+# (OBUNTU_IN_PANEL=1), the command simply runs here. If the Obuntu shell isn't
+# running, it falls back to a floating terminal.
+set -uo pipefail
+source /usr/local/lib/obuntu/sh/common.sh
+set +e
+
+show=0
+if [[ "${1:-}" == "--show" ]]; then show=1; shift; fi
+if [[ $# -lt 2 || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
+title="$1"
+cmd="$2"
+
+gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
+
+# Already in a terminal, or nested inside a panel task: just run it.
+if ! gui || [[ -n "${OBUNTU_IN_PANEL:-}" ]]; then
+  bash -c "$cmd"
+  exit $?
+fi
+
+if (( show )); then
+  out="$(OBUNTU_IN_PANEL=1 bash -c "$cmd" 2>&1 </dev/null)"
+  rc=$?
+  out="$(printf '%s' "$out" | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r//g')"
+  [[ -n "$out" ]] || out="(nothing to show)"
+  spec="$(python3 -c 'import json,sys; t,o,rc=sys.argv[1:4]; print(json.dumps({"title":t,"icon":"󰋼" if rc=="0" else "󰀦","ok":"Close","cancel":"","fields":[{"id":"out","type":"info","mono":True,"value":o}]}))' "$title" "$out" "$rc")"
+  obuntu-form "$spec" >/dev/null
+  [[ $? -eq 2 ]] || exit "$rc"
+  obuntu_term_run "$title" bash -lc "printf '%s\n' \"\$1\"; echo; read -rp 'Press Enter...'" _ "$out"
+  exit "$rc"
+fi
+
+if obuntu_panel_run "$title" "export OBUNTU_IN_PANEL=1; $cmd"; then
+  exit 0
+fi
+obuntu_term_run "$title" bash -lc "$cmd; echo; read -rp 'Press Enter...'"

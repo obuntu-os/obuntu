@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""obuntu-voice-models: find, download and pick the local voice models for this PC.
+
+  obuntu-voice-models                     open the Voice panel (models view)
+  obuntu-voice-models list [--json]       every model per role, with fit/installed/recommended
+  obuntu-voice-models recommend [--json]  best dictation / cleanup / assistant for this hardware
+  obuntu-voice-models path <role>         absolute path of the chosen installed model (exit 1 if none)
+  obuntu-voice-models accel <role> [--json]  backend to run it on now: cuda|vulkan|rocm|sycl|cpu
+  obuntu-voice-models download <id>       resumable, size + sha256 checked ("PROGRESS <pct> <text>")
+  obuntu-voice-models remove <id>
+  obuntu-voice-models use <role> <id|none>
+  obuntu-voice-models setup [--panel]     download + use the recommended set
+  obuntu-voice-models status [--json]
+  obuntu-voice-models dedupe              link our copies to identical ones OpenWhispr / HF / Ollama already have
+
+Models other apps already downloaded (OpenWhispr's ~/.cache/openwhispr, the Hugging
+Face cache, Ollama) are reused: matched by checksum and hard-linked (symlinked
+across filesystems), never copied or downloaded twice.
+
+Roles: dictation (speech to text), cleanup (optional: removes filler words,
+fixes grammar), assistant (optional: answers and acts). Add --wake-gpu to let
+the hardware probe wake a sleeping NVIDIA GPU to read its memory.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, "/usr/local/lib/obuntu")
+_here = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib", "obuntu")
+if os.path.isfile(os.path.join(_here, "voice", "models.py")):
+    sys.path.insert(0, os.path.realpath(_here))
+
+from voice import models as vm  # noqa: E402
+
+ROLE_LABEL = {"dictation": "Dictation", "cleanup": "Cleanup", "assistant": "Assistant"}
+
+
+def human_size(mb: int) -> str:
+    return f"{mb} MB" if mb < 1000 else f"{mb * 1e6 / 2**30:.1f} GB"
+
+
+def open_panel() -> int:
+    cfg = "/usr/share/obuntu/quickshell/shell.qml"
+    user_cfg = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "quickshell/obuntu/shell.qml")
+    if os.path.isfile(user_cfg):
+        cfg = user_cfg
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("qs"):
+        r = subprocess.run(["qs", "-p", cfg, "ipc", "call", "panel", "open", "voice"], capture_output=True)
+        if r.returncode == 0:
+            return 0
+    print(__doc__.strip())
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    wake = "--wake-gpu" in argv
+    as_json = "--json" in argv
+    args = [a for a in argv if a not in ("--json", "--wake-gpu", "--panel")]
+    if not args:
+        return open_panel()
+    cmd, rest = args[0], args[1:]
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+
+    try:
+        if cmd == "list":
+            d = vm.list_models(vm.probe_hardware(wake))
+            if as_json:
+                print(json.dumps(d, indent=1))
+                return 0
+            hw = d["hardware"]
+            print(f"This PC: {hw['ram_gb']:g} GB RAM · {hw['gpu'] or 'no GPU'}"
+                  f"{' · %g GB VRAM' % hw['vram_gb'] if hw['vram_gb'] else ''} · {hw['cpu_threads']} threads"
+                  f"{' · on battery' if hw['on_battery'] else ''} · {hw['disk_free_gb']:g} GB free")
+            for role, models in d["roles"].items():
+                print(f"\n{ROLE_LABEL[role]}{'' if role == 'dictation' else ' (optional)'}")
+                for m in models:
+                    tags = [t for t, on in (("recommended", m["recommended"]), ("in use", m["in_use"]),
+                                            ("installed", m["installed"]), ("from " + str(m["source"]), m["installed"] and m["source"] not in (None, "obuntu")),
+                                            ("doesn't fit", not m["fits"])) if on]
+                    print(f"  {m['id']:<28} {m['name']:<28} {human_size(m['size_mb']):>8}  {m['accel']:<6} "
+                          f"{m['licence']:<10} {', '.join(tags)}")
+            return 0
+
+        if cmd == "recommend":
+            hw = vm.probe_hardware(wake)
+            rt = vm.probe_runtimes()
+            p = vm.plan(hw, rt)
+            out = {r: p[r] for r in vm.ROLES}
+            out["why"] = p["why"]
+            out["placement"] = p["placement"]
+            out["accel"] = {r: (vm.accel_for(vm.find_model(p[r]), hw, rt, p)["accel"] if p[r] else None) for r in vm.ROLES}
+            out["budget"] = p["budget"]
+            if as_json:
+                print(json.dumps(out, indent=1))
+                return 0
+            for r in vm.ROLES:
+                m = vm.find_model(p[r]) if p[r] else None
+                print(f"{ROLE_LABEL[r]:<10} {m['name'] + ' · ' + human_size(m['size_mb']) if m else '(none)':<36} "
+                      f"{out['accel'][r] or '':<7} {p['why'].get(r, '')}")
+            if "battery" in p["why"]:
+                print(p["why"]["battery"])
+            return 0
+
+        if cmd == "path":
+            if not rest or rest[0] not in vm.ROLES:
+                print("usage: obuntu-voice-models path dictation|cleanup|assistant", file=sys.stderr)
+                return 2
+            p = vm.role_path(rest[0])
+            if not p:
+                return 1
+            print(p)
+            return 0
+
+        if cmd == "accel":
+            if not rest or rest[0] not in vm.ROLES:
+                print("usage: obuntu-voice-models accel dictation|cleanup|assistant [--json]", file=sys.stderr)
+                return 2
+            hw, rt = vm.probe_hardware(wake), vm.probe_runtimes()
+            mid = vm.effective_choice().get(rest[0])
+            rec = vm.plan(hw, rt)
+            mid = mid or rec.get(rest[0])
+            if not mid:
+                print("cpu")
+                return 1
+            a = vm.accel_for(vm.find_model(mid), hw, rt, rec)
+            a["id"] = mid
+            print(json.dumps(a) if as_json else a["accel"])
+            return 0
+
+        if cmd == "download":
+            if not rest:
+                print("usage: obuntu-voice-models download <id>", file=sys.stderr)
+                return 2
+            p = vm.download(rest[0])
+            m = vm.find_model(rest[0])
+            vm.ensure_runtime(m, lambda s: print(s, flush=True))
+            print(f"OK {p}")
+            return 0
+
+        if cmd == "dedupe":
+            saved = vm.dedupe()
+            print(f"saved {saved/1e9:.2f} GB" if saved else "nothing to share")
+            return 0
+
+        if cmd == "remove":
+            print(vm.remove(rest[0]))
+            return 0
+
+        if cmd == "use":
+            if len(rest) < 2:
+                print("usage: obuntu-voice-models use <role> <id|none>", file=sys.stderr)
+                return 2
+            print(vm.use(rest[0], rest[1]))
+            return 0
+
+        if cmd == "setup":
+            if "--panel" in argv and not os.environ.get("OBUNTU_IN_PANEL") and shutil.which("obuntu-task"):
+                os.execvp("obuntu-task", ["obuntu-task", "Setting up voice models",
+                                          shlex.join([os.path.realpath(sys.argv[0]), "setup"])])
+            return vm.setup()
+
+        if cmd == "status":
+            s = vm.status()
+            if as_json:
+                print(json.dumps(s, indent=1))
+                return 0
+            for r, v in s["roles"].items():
+                if v.get("id"):
+                    print(f"{ROLE_LABEL[r]:<10} {v['name']:<28} {v['accel']:<7} "
+                          f"{'ready' if v['installed'] and v['runtime_ready'] else ('needs ' + v['runtime'] if v['installed'] else 'not downloaded')}"
+                          f"  {v['path'] or ''}")
+                else:
+                    print(f"{ROLE_LABEL[r]:<10} (none)  recommended: {v['recommended'] or '-'}")
+            for mid, pct in s["downloading"].items():
+                print(f"downloading {mid}: {pct}%")
+            return 0
+    except (ValueError, RuntimeError) as e:
+        print(f"ERROR {e}", file=sys.stderr)
+        if cmd in ("download", "setup", "use", "remove"):
+            print(f"ERROR {e}", flush=True)   # the panel reads stdout
+        return 1
+    except KeyboardInterrupt:
+        print("stopped; run the same command again to resume", file=sys.stderr)
+        return 130
+
+    print(f"unknown command {cmd!r}\n", file=sys.stderr)
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

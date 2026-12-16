@@ -29,14 +29,33 @@ if [[ -f /etc/default/keyboard ]]; then
 fi
 export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-gb}"
 
+# greetd doesn't run pam_env's locale step, so without this every app runs in
+# the "C" locale (foot: "'C' is not a UTF-8 locale"). Load the system locale,
+# let ~/.config/locale.conf override it, and never fall back to a non-UTF-8 one.
+for f in /etc/default/locale /etc/locale.conf "${XDG_CONFIG_HOME:-$HOME/.config}/locale.conf"; do
+  [[ -r "$f" ]] || continue
+  while IFS='=' read -r k v; do
+    [[ "$k" =~ ^(LANG|LANGUAGE|LC_[A-Z]+)$ ]] || continue
+    v="${v%\"}"; v="${v#\"}"
+    export "$k=$v"
+  done < "$f"
+done
+case "${LANG:-}" in *.UTF-8|*.utf8) ;; *) export LANG="C.UTF-8" ;; esac
+
 # Ensure XDG_RUNTIME_DIR exists cleanly under greetd/logind seats
 if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "/run/user/$(id -u)" ]]; then
   export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 fi
 
+# Screen settings from the Display panel; the file must exist before Hyprland reads windowrules.conf
+obuntu-display write 2>/dev/null || { mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/hypr"; touch "${XDG_CONFIG_HOME:-$HOME/.config}/hypr/monitors.conf"; }
+# Window title bars config must exist before Hyprland reads windowrules.conf
+obuntu-titlebars write 2>/dev/null || { mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu"; : > "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/titlebars.conf"; }
+obuntu-theme-set --apply-corners >/dev/null 2>&1 || { mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu"; [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/corners.conf" ]] || echo "# theme default" > "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/corners.conf"; }
+
 # Smart GPU topology + VM fallbacks (shared with the obuntu-greeter login screen)
 # shellcheck source=/dev/null
-source /usr/local/lib/obuntu/session-env.sh
+source /usr/local/lib/obuntu/sh/session-env.sh
 
 # Start headless secret service (org.freedesktop.secrets) unlocked via greetd PAM — zero GNOME desktop bloat
 if command -v gnome-keyring-daemon >/dev/null 2>&1; then
@@ -45,7 +64,18 @@ if command -v gnome-keyring-daemon >/dev/null 2>&1; then
 fi
 
 # Sync user defaults safely on first login / upgrade
-/usr/local/lib/obuntu/init-user.sh || true
+/usr/local/lib/obuntu/sh/init-user.sh || true
 
 # Note: dbus-update-activation-environment runs inside Hyprland exec-once AFTER WAYLAND_DISPLAY is live!
+# Per-user tools (AI CLIs, pipx, cargo, npm --prefix ~/.local) must be visible to
+# the menu, the AI Hub and every app started from the desktop.
+for d in "$HOME/.local/bin" "$HOME/.local/share/npm/bin" "$HOME/.cargo/bin"; do
+  case ":$PATH:" in *":$d:"*) ;; *) PATH="$d:$PATH" ;; esac
+done
+export PATH
+# Per-user environment snippets written by Obuntu tools (proxy, input method).
+for f in "${XDG_CONFIG_HOME:-$HOME/.config}"/environment.d/90-obuntu-*.conf; do
+  [[ -f "$f" ]] && { set -a; . "$f"; set +a; }
+done
+
 exec Hyprland "$@"

@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# obuntu-restart: restart one part of the desktop when it misbehaves.
+#
+#   obuntu-restart audio        PipeWire + WirePlumber (your user's sound services)
+#   obuntu-restart wifi         NetworkManager (asks for your password)
+#   obuntu-restart bluetooth    the Bluetooth service (asks for your password)
+#   obuntu-restart bar          the top bar, dock and panels (Quickshell)
+#   obuntu-restart input        reload Hyprland input settings (keyboard, mouse, touchpad)
+#                               and the input method (Fcitx), if running
+#   obuntu-restart nightlight   restart the night light with the same settings
+# Each one tells you how it went with a notification.
+set -uo pipefail
+source /usr/local/lib/obuntu/sh/common.sh
+set +e
+
+ok()   { obuntu_notify "$1" "${2:-}"; echo "$1${2:+: $2}"; }
+fail() { obuntu_notify "$1" "${2:-}" critical; echo "$1${2:+: $2}" >&2; exit 1; }
+
+# Root steps: pkexec gives a graphical password prompt; sudo when typed in a terminal.
+as_root() { if [[ -t 0 ]]; then sudo "$@"; else pkexec "$@"; fi; }
+
+case "${1:-}" in
+  audio|sound)
+    units=()
+    for u in pipewire.service pipewire-pulse.service wireplumber.service; do
+      systemctl --user cat "$u" >/dev/null 2>&1 && units+=("$u")
+    done
+    (( ${#units[@]} )) || fail "Sound not restarted" "PipeWire user services weren't found."
+    # pipewire.socket/pipewire-pulse.socket stay up, so apps reconnect on their own.
+    if systemctl --user restart "${units[@]}"; then
+      sleep 1
+      systemctl --user is-active --quiet wireplumber.service \
+        && ok "Sound restarted" "PipeWire and WirePlumber are running again." \
+        || fail "Sound restart incomplete" "WirePlumber isn't running: journalctl --user -u wireplumber"
+    else
+      fail "Sound not restarted" "systemctl --user restart failed."
+    fi
+    ;;
+  wifi|network)
+    if as_root systemctl restart NetworkManager.service; then
+      ok "Network restarted" "Wi-Fi reconnects in a few seconds."
+    else
+      fail "Network not restarted" "Cancelled, or NetworkManager failed to restart."
+    fi
+    ;;
+  bluetooth|bt)
+    if as_root systemctl restart bluetooth.service; then
+      rfkill unblock bluetooth 2>/dev/null
+      ok "Bluetooth restarted" "Paired devices reconnect on their own."
+    else
+      fail "Bluetooth not restarted" "Cancelled, or the Bluetooth service failed to restart."
+    fi
+    ;;
+  bar|shell|quickshell)
+    command -v obuntu-shell-launcher >/dev/null 2>&1 || fail "Top bar not restarted" "obuntu-shell-launcher is missing."
+    # The launcher replaces this display's shell and supervisor; detach it so it
+    # outlives this command (and a menu that started it).
+    setsid -f obuntu-shell-launcher >/dev/null 2>&1 </dev/null
+    ok "Top bar restarted"
+    ;;
+  input)
+    [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] || fail "Input not reloaded" "Hyprland isn't running in this session."
+    hyprctl reload >/dev/null 2>&1 || fail "Input not reloaded" "hyprctl reload failed."
+    if pgrep -u "$(id -u)" -x fcitx5 >/dev/null 2>&1; then
+      setsid -f fcitx5 -d --replace >/dev/null 2>&1 </dev/null
+    fi
+    ok "Input reloaded" "Keyboard, mouse and touchpad settings re-applied."
+    ;;
+  nightlight|night-light)
+    for tool in wlsunset hyprsunset gammastep; do
+      pid="$(pgrep -u "$(id -u)" -x "$tool" | head -n1)"
+      [[ -n "$pid" ]] || continue
+      mapfile -d '' -t argv < "/proc/${pid}/cmdline"
+      kill "$pid" 2>/dev/null
+      for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+      setsid -f "${argv[@]}" >/dev/null 2>&1 </dev/null
+      ok "Night light restarted"
+      exit 0
+    done
+    # It was on (obuntu-toggle state) but the process died: start it again the same way.
+    if [[ -f "${OBUNTU_USER_STATE}/toggles/nightlight" ]]; then
+      rm -f "${OBUNTU_USER_STATE}/toggles/nightlight"
+      obuntu-toggle nightlight >/dev/null 2>&1 && { ok "Night light restarted"; exit 0; }
+      fail "Night light not restarted" "wlsunset/hyprsunset didn't start."
+    fi
+    ok "Night light is off" "Nothing to restart. Turn it on from Trigger > Toggle > Nightlight."
+    ;;
+  -h|--help|help|"")
+    sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+    [[ -n "${1:-}" ]] || exit 2
+    ;;
+  *)
+    echo "Usage: obuntu-restart audio|wifi|bluetooth|bar|input|nightlight" >&2
+    exit 2
+    ;;
+esac

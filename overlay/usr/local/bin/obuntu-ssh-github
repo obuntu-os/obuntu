@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# obuntu-ssh-github: your SSH keys on GitHub, without a terminal.
+#   obuntu-ssh-github            a form: upload / list / remove
+#   obuntu-ssh-github upload [~/.ssh/key.pub] [--dry-run]
+#   obuntu-ssh-github list
+#   obuntu-ssh-github remove [key-id] [--dry-run]
+# Uses the GitHub CLI (gh). If you aren't signed in, a sign-in window opens and
+# GitHub's page opens in your browser (gh auth login --web).
+set -euo pipefail
+source /usr/local/lib/obuntu/sh/common.sh
+
+DRY=0
+args=()
+for a in "$@"; do [[ "$a" == "--dry-run" ]] && DRY=1 || args+=("$a"); done
+set -- "${args[@]+"${args[@]}"}"
+cmd="${1:-menu}"
+gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" && -z "${OBUNTU_IN_PANEL:-}" ]]; }
+
+say() {   # title, text
+  if gui; then obuntu_info "$1" "$2" || obuntu_notify "$1" "$2"; else printf '%s\n%s\n' "$1" "$2"; fi
+}
+
+need_gh() {
+  if ! command -v gh >/dev/null 2>&1; then
+    if gui && obuntu_confirm "GitHub CLI needed" "Install the GitHub CLI (gh) now?" "Install"; then
+      obuntu-install-item gh
+    else
+      echo "Install the GitHub CLI first: obuntu-install-item gh" >&2
+    fi
+    exit 1
+  fi
+}
+
+# Signed in with permission to manage SSH keys? If not, sign in (in a small window).
+need_auth() {
+  local st
+  st="$(gh auth status --hostname github.com 2>&1 || true)"
+  if [[ "$st" == *"Logged in"* ]]; then
+    if [[ "$st" != *admin:public_key* && "$st" != *write:public_key* ]]; then
+      (( DRY )) && { echo "would run: gh auth refresh -h github.com -s admin:public_key"; return 0; }
+      obuntu_term_run "GitHub sign-in" gh auth refresh --hostname github.com --scopes admin:public_key
+    fi
+    return 0
+  fi
+  if (( DRY )); then echo "would run: gh auth login --web --git-protocol ssh --scopes admin:public_key"; return 0; fi
+  if gui; then
+    obuntu_confirm "Sign in to GitHub" "A small sign-in window will show a one-time code, and GitHub's page opens in your browser. Paste the code there." "Sign in" || exit 0
+  fi
+  # --web: gh shows the code and opens the browser itself; the window just keeps gh alive
+  obuntu_term_run "GitHub sign-in" bash -c 'gh auth login --hostname github.com --web --git-protocol ssh --skip-ssh-key --scopes admin:public_key || { echo; read -rp "Sign-in failed. Press Enter to close..."; }'
+  gh auth status --hostname github.com >/dev/null 2>&1 || { say "GitHub" "Not signed in, nothing was changed."; exit 1; }
+}
+
+pubkeys() { ls "$HOME"/.ssh/*.pub 2>/dev/null || true; }
+
+cmd_upload() {
+  local key="${1:-}"
+  if [[ -z "$key" ]]; then
+    mapfile -t keys < <(pubkeys)
+    if [[ ${#keys[@]} -eq 0 ]]; then
+      if gui && obuntu_confirm "No SSH key yet" "Create a new ed25519 SSH key (no passphrase prompt here: add one later with ssh-keygen -p)?" "Create key"; then
+        (( DRY )) && { echo "would run: ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ''"; return 0; }
+        mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+        ssh-keygen -q -t ed25519 -C "$(id -un)@${HOSTNAME:-$(uname -n)}" -f "$HOME/.ssh/id_ed25519" -N "" </dev/null
+        keys=("$HOME/.ssh/id_ed25519.pub")
+      else
+        echo "No SSH public key in ~/.ssh. Create one: ssh-keygen -t ed25519" >&2; return 1
+      fi
+    fi
+    if [[ ${#keys[@]} -eq 1 ]] || ! gui; then key="${keys[0]}"
+    else key="$(obuntu_choose "Upload SSH key" "Which public key should GitHub know?" "${keys[@]}")" || return 0
+    fi
+  fi
+  [[ -f "$key" && "$key" == *.pub ]] || { echo "Not a public key file: $key" >&2; return 1; }
+  local title="${HOSTNAME:-$(uname -n)} $(date +%Y-%m-%d)"
+  if gui && (( ! DRY )); then
+    title="$(obuntu_ask "Upload SSH key" "Name for this key on GitHub" "$title")" || return 0
+  fi
+  need_auth
+  if (( DRY )); then echo "would run: gh ssh-key add $key --title \"$title\" --type authentication"; return 0; fi
+  if out="$(gh ssh-key add "$key" --title "$title" --type authentication 2>&1)"; then
+    obuntu_notify "SSH key added to GitHub" "$(basename "$key") as \"$title\""
+    gui || echo "Added $(basename "$key") to GitHub as \"$title\""
+  else
+    say "GitHub didn't accept the key" "$out"; return 1
+  fi
+}
+
+cmd_list() {
+  need_auth
+  (( DRY )) && { echo "would run: gh ssh-key list"; return 0; }
+  gh ssh-key list 2>&1
+}
+
+show_list() { need_auth; exec obuntu-task --show "SSH keys on GitHub" "gh ssh-key list 2>&1"; }
+
+cmd_remove() {
+  local id="${1:-}"
+  need_auth
+  if [[ -z "$id" ]]; then
+    gui || { echo "Usage: obuntu-ssh-github remove <key-id>  (ids: obuntu-ssh-github list)" >&2; return 2; }
+    local spec
+    spec="$(gh api user/keys --jq '.' 2>/dev/null | python3 -c '
+import json, sys
+keys = json.load(sys.stdin)
+print(json.dumps({"title": "Remove an SSH key from GitHub", "icon": "󰌆", "ok": "Remove", "danger": True,
+  "fields": [{"id": "v", "type": "choice", "label": "Key", "options": [
+    {"value": str(k["id"]), "label": k.get("title") or str(k["id"]), "hint": k["key"][:28] + "…" + k["key"][-12:]} for k in keys]}]}))')" || { say "GitHub" "Couldn't read your keys."; return 1; }
+    [[ "$spec" == *'"value"'* ]] || { say "GitHub" "No SSH keys on your GitHub account."; return 0; }
+    id="$(obuntu-form --get v "$spec")" || return 0
+  fi
+  [[ "$id" =~ ^[0-9]+$ ]] || { echo "Key id must be a number" >&2; return 2; }
+  (( DRY )) && { echo "would run: gh ssh-key delete $id --yes"; return 0; }
+  if gui; then obuntu_confirm "Remove this key from GitHub?" "Machines using it will no longer be able to push or pull over SSH." "Remove" || return 0; fi
+  gh ssh-key delete "$id" --yes >/dev/null 2>&1 && obuntu_notify "SSH key removed from GitHub" "Key $id" \
+    || { say "GitHub" "Couldn't remove key $id."; return 1; }
+}
+
+case "$cmd" in
+  upload|add)  need_gh; cmd_upload "${2:-}" ;;
+  list)        need_gh; if gui && (( ! DRY )); then show_list; else cmd_list; fi ;;
+  remove|delete) need_gh; cmd_remove "${2:-}" ;;
+  menu)
+    if ! gui; then sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
+    need_gh
+    choice="$(obuntu_choose "SSH keys on GitHub" "Let GitHub recognise this computer when you push and pull over SSH." \
+      "Upload my public key" "List my keys on GitHub" "Remove a key from GitHub")" || exit 0
+    case "$choice" in
+      Upload*) cmd_upload ;;
+      List*)   show_list ;;
+      Remove*) cmd_remove ;;
+    esac
+    ;;
+  -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

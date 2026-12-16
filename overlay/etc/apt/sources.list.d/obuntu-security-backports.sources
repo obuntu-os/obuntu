@@ -1,0 +1,12 @@
+# Obuntu security backports: a few Ubuntu 26.04 universe packages whose security fixes
+# Ubuntu ships only in Ubuntu Pro, rebuilt by Obuntu from Debian/upstream fixes and signed
+# with the Obuntu archive key. Only the packages allow-listed in
+# /etc/apt/preferences.d/60-obuntu-security-backports are ever taken from here.
+# Turn on/off with: sudo obuntu-security backports enable|disable
+# (Not needed, and refused, when Ubuntu Pro's esm-apps is enabled.)
+Enabled: no
+Types: deb
+URIs: https://obuntu.dev
+Suites: resolute-security-backports
+Components: main
+Signed-By: /etc/apt/keyrings/obuntu-archive-keyring.gpg

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Obuntu desktop behaviour toggles (layout, nightlight, presentation/DND, animations, gaps, focus)
+# Obuntu desktop behaviour toggles (layout, nightlight, presentation/DND, animations, gaps, opacity, dock)
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 STATE_DIR="${OBUNTU_USER_STATE}/toggles"
 mkdir -p "${STATE_DIR}"
@@ -10,22 +10,111 @@ action="${1:-menu}"
 
 case "$action" in
   layout)
+    # obuntu-toggle layout            cycle dwindle -> master -> scrolling (if available) -> dwindle
+    # obuntu-toggle layout floating   this workspace: every window floats (run again to tile)
+    # obuntu-toggle layout <name>     set dwindle|master|scrolling directly
+    sub="${2:-cycle}"
+    if [[ "$sub" == "floating" || "$sub" == "float" ]]; then
+      ws="$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.name')"
+      [[ -n "$ws" && "$ws" != null ]] || exit 1
+      fdir="${XDG_RUNTIME_DIR:-/tmp}/obuntu-floating-ws"   # per login: gone after logout
+      mkdir -p "$fdir"
+      flag="${fdir}/floating-ws-${ws//\//_}"
+      if [[ -f "$flag" ]]; then
+        hyprctl clients -j | jq -r --arg w "$ws" '.[] | select(.workspace.name == $w and .floating) | .address' \
+          | while read -r a; do grep -qx "$a" "$flag" && hyprctl dispatch settiled "address:$a" >/dev/null; done
+        rm -f "$flag"
+        obuntu_notify "Workspace ${ws}" "Tiling again"
+      else
+        # Remember which windows we floated so tiling again leaves the user's own floats alone
+        hyprctl clients -j | jq -r --arg w "$ws" '.[] | select(.workspace.name == $w and (.floating | not)) | .address' > "$flag"
+        while read -r a; do hyprctl dispatch setfloating "address:$a" >/dev/null; done < "$flag"
+        # Windows opened here later float too: a small watcher on Hyprland's event socket,
+        # which exits by itself once no workspace is in floating mode.
+        if ! pgrep -u "$(id -u)" -f obuntu-floating-ws-watch >/dev/null 2>&1; then
+          nohup python3 - "$fdir" obuntu-floating-ws-watch >/dev/null 2>&1 <<'PY' &
+import glob, os, socket, subprocess, sys
+state = sys.argv[1]
+sock = socket.socket(socket.AF_UNIX)
+sock.connect(f"{os.environ['XDG_RUNTIME_DIR']}/hypr/{os.environ['HYPRLAND_INSTANCE_SIGNATURE']}/.socket2.sock")
+buf = b""
+while glob.glob(os.path.join(state, "floating-ws-*")):
+    data = sock.recv(4096)
+    if not data:
+        break
+    buf += data
+    *lines, buf = buf.split(b"\n")
+    for ln in lines:
+        ev, _, arg = ln.decode(errors="replace").partition(">>")
+        if ev != "openwindow":
+            continue
+        addr, ws = arg.split(",", 2)[:2]
+        flag = os.path.join(state, "floating-ws-" + ws.replace("/", "_"))
+        if os.path.exists(flag):
+            subprocess.run(["hyprctl", "dispatch", "setfloating", f"address:0x{addr}"], stdout=subprocess.DEVNULL)
+            with open(flag, "a") as f:
+                f.write(f"0x{addr}\n")
+PY
+        fi
+        obuntu_notify "Workspace ${ws}" "Floating: every window here floats (toggle again to tile)"
+      fi
+      exit 0
+    fi
+    # Scrolling needs the hyprscrolling plugin (hyprpm or a distro package). Load it if it's
+    # installed but not loaded; never build or download anything here.
+    scrolling_ok() {
+      hyprctl plugin list 2>/dev/null | grep -qi hyprscrolling && return 0
+      local so
+      so="$(ls /var/cache/hyprpm/"$(id -un)"/*/hyprscrolling.so /usr/lib/hyprland/plugins/*hyprscrolling*.so \
+             /usr/lib/*/hyprland/plugins/*hyprscrolling*.so /usr/lib/*/hyprland/*hyprscrolling*.so /usr/lib/hyprland-plugins/*hyprscrolling*.so 2>/dev/null | head -1 || true)"
+      [[ -n "$so" ]] || return 1
+      hyprctl plugin load "$so" >/dev/null 2>&1 && hyprctl plugin list 2>/dev/null | grep -qi hyprscrolling
+    }
     cur="$(hyprctl getoption general:layout -j 2>/dev/null | jq -r '.str' || echo dwindle)"
-    next="master"
-    [[ "$cur" == "master" ]] && next="dwindle"
-    hyprctl keyword general:layout "$next" >/dev/null 2>&1 || true
+    case "$sub" in
+      dwindle|master|scrolling) next="$sub" ;;
+      *)
+        case "$cur" in
+          dwindle) next=master ;;
+          master)  next=scrolling ;;
+          *)       next=dwindle ;;
+        esac ;;
+    esac
+    if [[ "$next" == "scrolling" ]] && ! scrolling_ok; then
+      if [[ "$sub" == "scrolling" ]]; then
+        obuntu_notify "Scrolling layout" "Needs the hyprscrolling plugin: install it with obuntu-install-item hyprscrolling. Layout unchanged."
+        exit 1
+      fi
+      next=dwindle
+    fi
+    out="$(hyprctl keyword general:layout "$next" 2>&1 || true)"
+    if [[ "$out" != *ok* ]]; then
+      hyprctl keyword general:layout dwindle >/dev/null 2>&1 || true
+      next=dwindle
+    fi
     obuntu_notify "Layout Switched" "Active layout: ${next}"
     ;;
   nightlight)
     if pgrep -x gammastep >/dev/null 2>&1 || pgrep -x wlsunset >/dev/null 2>&1 || pgrep -x hyprsunset >/dev/null 2>&1; then
-      pkill -x hyprsunset gammastep wlsunset 2>/dev/null || true
+      pkill -u "$(id -u)" -x 'hyprsunset|gammastep|wlsunset' 2>/dev/null || true
       rm -f "${STATE_DIR}/nightlight"
       obuntu_notify "Night-Light" "Disabled (neutral colour temperature)"
     else
-      if command -v hyprsunset >/dev/null 2>&1; then
+      # high/low 1K apart = warm all day, not only after (equator-default) sunset
+      if command -v wlsunset >/dev/null 2>&1; then
+        nohup wlsunset -t 4000 -T 4001 >/dev/null 2>&1 &
+        tool=wlsunset
+      elif command -v hyprsunset >/dev/null 2>&1; then
         nohup hyprsunset -t 4000 >/dev/null 2>&1 &
-      elif command -v wlsunset >/dev/null 2>&1; then
-        nohup wlsunset -T 4500 -t 3800 >/dev/null 2>&1 &
+        tool=hyprsunset
+      else
+        obuntu_notify "Night-Light" "Not available: wlsunset is not installed (sudo apt install wlsunset)"
+        exit 1
+      fi
+      sleep 0.5
+      if ! pgrep -x "$tool" >/dev/null 2>&1; then
+        obuntu_notify "Night-Light" "Could not start ${tool}"
+        exit 1
       fi
       touch "${STATE_DIR}/nightlight"
       obuntu_notify "Night-Light" "Enabled (warm 4000K)"
@@ -89,7 +178,40 @@ case "$action" in
       obuntu_notify "Obuntu Dock" "Hidden (pure keyboard mode)"
     fi
     ;;
+  corners)
+    # Window corners: theme (default) | sharp | rounded. No argument: next in that order.
+    prefs="${OBUNTU_USER_CONFIG}/appearance.json"
+    cur="$(jq -r '.corners // "theme"' "$prefs" 2>/dev/null || echo theme)"
+    want="${2:-}"
+    if [[ "$want" == "get" ]]; then echo "$cur"; exit 0; fi
+    if [[ -z "$want" ]]; then
+      case "$cur" in theme) want=sharp ;; sharp) want=rounded ;; *) want=theme ;; esac
+    fi
+    case "$want" in theme|sharp|rounded) ;; *) echo "Usage: obuntu-toggle corners [theme|sharp|rounded|get]" >&2; exit 2 ;; esac
+    python3 - "$prefs" "$want" <<'PY'
+import json, pathlib, sys
+p, want = pathlib.Path(sys.argv[1]), sys.argv[2]
+try:
+    d = json.loads(p.read_text())
+    d = d if isinstance(d, dict) else {}
+except Exception:
+    d = {}
+if want == "theme":
+    d.pop("corners", None)
+else:
+    d["corners"] = want
+p.parent.mkdir(parents=True, exist_ok=True)
+tmp = p.with_name("." + p.name + ".tmp")
+tmp.write_text(json.dumps(d, indent=2) + "\n")
+tmp.replace(p)
+PY
+    obuntu-theme-set --apply-corners >/dev/null 2>&1 || true
+    if [[ "${3:-}" != "--quiet" ]]; then
+      case "$want" in theme) label="Theme default" ;; sharp) label="Sharp" ;; *) label="Rounded" ;; esac
+      obuntu_notify "Window Corners" "$label"
+    fi
+    ;;
   *)
-    echo "Usage: obuntu-toggle {layout|nightlight|presentation|animations|gaps|opacity|dock}"
+    echo "Usage: obuntu-toggle {layout [floating|dwindle|master|scrolling]|nightlight|presentation|animations|gaps|opacity|dock}"
     ;;
 esac

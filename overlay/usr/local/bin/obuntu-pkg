@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Approved signed APT software catalogue (replaces Arch yay/AUR with CE+ controlled APT)
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 CATALOGUE="/usr/share/obuntu/catalogue/approved-packages.json"
 
@@ -37,11 +37,17 @@ case "$cmd" in
   interactive-install)
     sel="$(list_cat | ( [[ -n "${WAYLAND_DISPLAY:-}" ]] && fuzzel --dmenu --prompt="Install (Approved APT) ❯ " --width=70 --lines=16 || fzf ))" || exit 0
     pkg="$(awk '{print $1}' <<<"$sel")"
-    obuntu_term_run "Install ${pkg}" bash -lc "obuntu-pkg install '${pkg}'; read -rp 'Press Enter...'"
+    [[ -n "$pkg" ]] || exit 0
+    exec obuntu-task "Installing ${pkg}" "obuntu-pkg install '${pkg}'"
     ;;
   interactive-remove)
     sel="$(dpkg-query -W -f='${Package}\n' | ( [[ -n "${WAYLAND_DISPLAY:-}" ]] && fuzzel --dmenu --prompt="Remove Package ❯ " --width=60 --lines=16 || fzf ))" || exit 0
-    obuntu_term_run "Remove ${sel}" bash -lc "obuntu-pkg remove '${sel}'; read -rp 'Press Enter...'"
+    [[ -n "$sel" ]] || exit 0
+    if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; then
+      rc=0; obuntu_confirm "Remove ${sel}?" "This uninstalls the ${sel} package. You can reinstall it later." "Remove" || rc=$?
+      [[ $rc -eq 0 || $rc -eq 2 ]] || exit 0
+    fi
+    exec obuntu-task "Removing ${sel}" "obuntu-pkg remove '${sel}'"
     ;;
   *)
     echo "Usage: obuntu-pkg {list|search <q>|install <pkg>|remove <pkg>|interactive-install|interactive-remove}"

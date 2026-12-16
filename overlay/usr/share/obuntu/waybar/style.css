@@ -1,4 +1,4 @@
-@import url("~/.config/obuntu/current/waybar-colors.css");
+@import url("../obuntu/current/waybar-colors.css");
 
 * {
   font-family: "Inter", "JetBrains Mono", sans-serif;

@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep Tailscale machines in the file manager sidebar up to date
+
+[Timer]
+OnStartupSec=20s
+OnUnitActiveSec=3min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

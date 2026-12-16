@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""obuntu-do: change one Obuntu setting and check that it worked (Obuntu Agent API).
+
+  obuntu-do ID VALUE [--dry-run] [--json] [--yes]
+
+  obuntu-do appearance.mode dark
+  obuntu-do audio.volume 40          (or +10 / -10 / 40%)
+  obuntu-do notifications.dnd on
+  obuntu-do power.profile power-saver
+
+The value is read before and after the change (polled for a moment) and the result says
+whether it was verified. Settings marked "confirm" (Wi-Fi off, Bluetooth off, airplane mode,
+VPN, touchpad off, screen scale) are refused unless you add --yes; inside Pilot they go
+through the approval card instead. See every setting with: obuntu-state --list
+
+Exit status: 0 changed and verified (or already set), 1 failed / not verified,
+2 bad usage or value, 3 needs approval (--yes).
+"""
+import json
+import pathlib
+import sys
+
+# PYTHONPATH first, then the lib next to this script (source checkout), then the installed one.
+for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if (_lib / "system/agent_api.py").is_file() and str(_lib) not in sys.path:
+        sys.path.append(str(_lib))
+
+from system import agent_api as api  # noqa: E402
+
+
+def audit(res: dict) -> None:
+    """Same audit trail as Pilot's actions (~/.local/state/obuntu/computer-audit.jsonl) when available."""
+    try:
+        from computer.safety import log_computer_audit  # type: ignore
+        log_computer_audit("set", {"target": res.get("id", ""), "text": str(res.get("value", ""))},
+                           source="obuntu-do", status="ok" if res.get("ok") else "err",
+                           confirmed=bool(res.get("approved")))
+    except Exception:
+        pass
+
+
+def main(argv: list[str]) -> int:
+    if not argv or "-h" in argv or "--help" in argv:
+        print(__doc__.strip())
+        return 0 if argv else 2
+    flags = {a for a in argv if a in ("--dry-run", "--json", "--yes", "-y", "--names")}
+    rest = [a for a in argv if a not in flags]
+    bad = [a for a in rest if a.startswith("--")]
+    if bad or len(rest) < 2:
+        print("Usage: obuntu-do ID VALUE [--dry-run] [--json] [--yes]", file=sys.stderr)
+        return 2
+    cap_id, value = rest[0], " ".join(rest[1:])
+    approved = bool(flags & {"--yes", "-y"})
+    res = api.apply(cap_id, value, approved=approved, dry_run="--dry-run" in flags, include_names="--names" in flags)
+    res["approved"] = approved
+    if not res.get("dry_run") and not res.get("needs_approval") and "before" in res:
+        audit(res)
+    if "--json" in flags:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        line = api.summarize_result(res)
+        if res.get("needs_approval"):
+            line += ". Run again with --yes if you mean it."
+        print(line, file=sys.stdout if res.get("ok") else sys.stderr)
+    if res.get("needs_approval"):
+        return 3
+    if res.get("ok"):
+        return 0
+    err = str(res.get("error", ""))
+    return 2 if err.startswith(("invalid value", "unknown capability")) or err.endswith("is read-only") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

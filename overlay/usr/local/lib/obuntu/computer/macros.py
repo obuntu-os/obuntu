@@ -22,7 +22,6 @@ import json
 import os
 import pathlib
 import re
-import sys
 import time
 from typing import Any
 
@@ -41,14 +40,7 @@ from .perception import (
 from .recipes import run_recipe
 from .safety import HumanOverrideMonitor, classify_action_safety, is_sensitive_window, log_computer_audit
 
-for _lib in (
-    pathlib.Path("/usr/local/lib/obuntu"),
-    pathlib.Path(__file__).resolve().parent.parent,
-):
-    if _lib.is_dir() and str(_lib) not in sys.path:
-        sys.path.insert(0, str(_lib))
-
-import ai_providers as ap  # noqa: E402
+from ai import providers as ap
 
 MACROS_DIR = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", pathlib.Path.home() / ".config")) / "obuntu" / "computer-macros"
 

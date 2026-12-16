@@ -5,3 +5,14 @@ border-size=2
 default-timeout=5000
 margin=12
 padding=12
+# Keep recent notifications for the history panel (obuntu-notify-ctl / bell in the bar)
+max-history=50
+
+# Volume / brightness pop-ups replace each other and stay out of the history
+[app-name=obuntu-osd]
+history=0
+default-timeout=1500
+
+# Do not disturb (obuntu-notify-ctl dnd): pop-ups hidden, still listed in history
+[mode=do-not-disturb]
+invisible=1

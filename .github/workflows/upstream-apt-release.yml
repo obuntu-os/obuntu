@@ -56,6 +56,12 @@ jobs:
       - name: Build waypilot-core Rust accelerator .deb natively (${{ matrix.arch }}) against official Ubuntu 26.04 LTS
         run: ./scripts/build-waypilot-core-deb.sh
 
+      - name: Build obuntu-ai-studio (optional Rust + GPUI "Obuntu AI" window) + obuntu-s1 (on-device command model runner) .debs natively (${{ matrix.arch }})
+        run: ./scripts/build-ai-studio-deb.sh
+
+      - name: Build obuntu-gliff (optional Gliff remote desktop, pinned upstream tag; amd64 only) .deb
+        run: ./scripts/build-gliff-deb.sh
+
       - name: Upload built quickshell & waypilot-core (${{ matrix.arch }}) .debs
         uses: actions/upload-artifact@v4
         with:
@@ -63,9 +69,26 @@ jobs:
           path: |
             build/debs/quickshell_*.deb
             build/debs/waypilot-core_*.deb
+            build/debs/obuntu-ai-studio_*.deb
+            build/debs/obuntu-s1_*.deb
+            build/debs/obuntu-gliff_*.deb
+
+  unit-tests:
+    # Every Obuntu unit-test suite, each in its own process, on the Ubuntu release we ship
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - name: Install test dependencies
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            python3 python3-yaml python3-pil make git ca-certificates bash coreutils procps
+      - uses: actions/checkout@v4
+      - name: Run all unit tests
+        run: ./tests/run-unit-tests.sh
 
   verify-and-package:
-    needs: build-quickshell
+    needs: [build-quickshell, unit-tests]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -79,6 +102,13 @@ jobs:
           path: build/debs
           merge-multiple: true
 
+      - name: Fetch approved security backports
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/security-backports/published
+          gh release download security-backports -R "${{ github.repository }}" -D build/security-backports/published || echo "No approved security backports yet"
+
       - name: Generate multi-arch (amd64 + arm64) GPG-signed APT repository
         env:
           OBUNTU_GPG_PRIVATE_KEY: ${{ secrets.OBUNTU_GPG_PRIVATE_KEY }}
@@ -88,6 +118,14 @@ jobs:
         run: |
           ./scripts/build-site.sh build/site
           sudo cp -r build/site/. build/apt-repo/
+
+      - name: Publish security-backports status index
+        run: |
+          sudo mkdir -p build/apt-repo/security-backports
+          ./scripts/security-backports/installset.sh all > installset.tsv || true
+          python3 -I scripts/security-backports/watch.py --package-list installset.tsv --json status.json \
+            && sudo cp status.json build/apt-repo/security-backports/status.json \
+            || echo "status index not generated this run"
 
       - name: Verify clean pure-Ubuntu installation on official ubuntu:26.04
         run: ./tests/verify-packages.sh

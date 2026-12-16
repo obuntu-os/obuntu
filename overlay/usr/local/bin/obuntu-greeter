@@ -51,7 +51,7 @@ export XCURSOR_SIZE=24
 export HYPRLAND_NO_SD_NOTIFY=1
 # Same DRM device order as the desktop (iGPU first on hybrid laptops), VM fallbacks
 # shellcheck source=/dev/null
-source /usr/local/lib/obuntu/session-env.sh 2>/dev/null || true
+source /usr/local/lib/obuntu/sh/session-env.sh 2>/dev/null || true
 
 # Keyboard layout must match the console/desktop, or passwords with symbols fail.
 k_lay=gb; k_var=""; k_opt=""
@@ -139,6 +139,12 @@ for d in ("/usr/share/wayland-sessions",):
                 hidden = True
         if exec_ and not hidden:
             sessions.append({"id": f.stem, "name": name or f.stem, "exec": exec_.split()})
+# Only offer the Obuntu session. The plain "Hyprland" and "Hyprland (uwsm)"
+# entries come from the hyprland package and start Hyprland without Obuntu's
+# config, which looks like a broken desktop. Admins who want them anyway:
+# touch /etc/obuntu/greeter-all-sessions
+if any(s["id"] == "obuntu" for s in sessions) and not os.path.exists("/etc/obuntu/greeter-all-sessions"):
+    sessions = [s for s in sessions if s["id"] not in ("hyprland", "hyprland-uwsm")]
 sessions.sort(key=lambda s: (s["id"] != "obuntu", s["name"].lower()))
 if not sessions:
     sessions = [{"id": "obuntu", "name": "Obuntu (Hyprland)", "exec": ["/usr/local/bin/obuntu-session"]}]

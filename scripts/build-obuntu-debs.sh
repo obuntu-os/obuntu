@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds the 5 GPG-signable Obuntu Debian packages (Architecture: all) directly from overlay/:
-#   - obuntu-core        : base CLI, hardware tuning, memory/ZRAM, recovery, sync, project, appimage, connect
-#   - obuntu-desktop     : Hyprland/Quickshell QML, 16 themes, cursors, Plymouth splash, menu, hotkeys, greetd
+#   - obuntu-core        : base CLI, hardware tuning, memory/ZRAM, recovery, sync, project
+#   - obuntu-desktop     : Hyprland/Quickshell QML, 25 themes, appimage, connect, cursors, Plymouth splash, menu, hotkeys, greetd
 #   - obuntu-security    : obuntu-privacy, obuntu-trivy, obuntu-diag, qualys-check, telemetry pins, CE+ hardening
-#   - obuntu-ai          : obuntu-ai, obuntu-llm, obuntu-mcp, obuntu-computer*, obuntu-dictate, skills, llm-native
+#   - obuntu-ai          : obuntu-ai, obuntu-llm, obuntu-mcp, obuntu-computer*, obuntu-state/-do, obuntu-dictate, skills, llm-native
 #   - obuntu-workstation : meta-package pulling in all four (sudo apt install obuntu-workstation)
 #
 # Preserves 100% genuine Ubuntu 26.04 LTS /etc/os-release and never overwrites official Ubuntu base files.
@@ -21,11 +21,37 @@ if [[ "${REV_COUNT}" -le 1 && -n "${GITHUB_RUN_NUMBER:-}" ]]; then
 fi
 PKG_VERSION="${OBUNTU_PKG_VERSION:-26.04.1+r${REV_COUNT}~26.04}"
 
-mkdir -p "${OUT_DIR}"
-# Remove any stale obuntu-*.deb before rebuilding
-rm -f "${OUT_DIR}"/obuntu-*.deb
+# Package exactly what git tracks, so a build from a working tree never ships
+# untracked files (another tool's scratch, an uncommitted new script). Uncommitted
+# edits to tracked files are warned about locally and refused in CI. Outside a git
+# checkout (a source tarball) every overlay file is packaged.
+TRACKED_LIST=""
+if git -C "${ROOT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  TRACKED_LIST="$(mktemp)"
+  trap 'rm -f "${TRACKED_LIST}"' EXIT
+  git -C "${ROOT_DIR}" ls-files -z -- overlay > "${TRACKED_LIST}"
+  dirty="$(git -C "${ROOT_DIR}" status --porcelain --untracked-files=all -- overlay .release-please-manifest.json)"
+  if [[ -n "${dirty}" ]]; then
+    if [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
+      echo "ERROR: the working tree has uncommitted overlay changes; CI builds only from a clean checkout:" >&2
+      printf '%s\n' "${dirty}" | head -20 >&2
+      exit 1
+    fi
+    echo "WARNING: uncommitted overlay changes. Untracked files are left out; modified tracked files are packaged as they are now:" >&2
+    printf '%s\n' "${dirty}" | head -20 | sed 's/^/  /' >&2
+  fi
+fi
 
-python3 - "${OVERLAY_DIR}" "${OUT_DIR}" "${PKG_VERSION}" <<'PY'
+# /etc/obuntu/release carries the release version from .release-please-manifest.json
+# (release-please also bumps the file; stamping it here means it can't drift)
+RELEASE_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["."])' "${ROOT_DIR}/.release-please-manifest.json" 2>/dev/null || true)"
+
+mkdir -p "${OUT_DIR}"
+# Remove any stale obuntu-*.deb before rebuilding (not obuntu-ai-studio / obuntu-s1: those are
+# built separately by build-ai-studio-deb.sh / build-gliff-deb.sh and land in the same folder)
+find "${OUT_DIR}" -maxdepth 1 -name 'obuntu-*.deb' ! -name 'obuntu-ai-studio_*' ! -name 'obuntu-s1_*' ! -name 'obuntu-gliff_*' -delete
+
+python3 - "${OVERLAY_DIR}" "${OUT_DIR}" "${PKG_VERSION}" "${TRACKED_LIST}" "${RELEASE_VERSION}" <<'PY'
 import os
 import shutil
 import stat
@@ -34,9 +60,18 @@ import sys
 import tempfile
 from pathlib import Path
 
+# Never let the builder's umask (e.g. 002) leak group-write into the debs.
+os.umask(0o022)
+
 overlay_dir = Path(sys.argv[1]).resolve()
 out_dir = Path(sys.argv[2]).resolve()
 version = sys.argv[3]
+tracked = None          # None: not a git checkout, package everything
+if len(sys.argv) > 4 and sys.argv[4]:
+    raw = Path(sys.argv[4]).read_bytes().split(b"\0")
+    tracked = {r.decode().removeprefix("overlay/") for r in raw if r}
+release_version = sys.argv[5] if len(sys.argv) > 5 else ""
+skipped_untracked = 0
 
 # Files owned by official Ubuntu base packages (handled safely in obuntu-security.postinst instead)
 POSTINST_MANAGED = {
@@ -53,20 +88,32 @@ def classify(rel: str) -> str | None:
         "etc/obuntu/ai-policy.toml",
         "etc/obuntu/dictation.toml",
         "usr/local/bin/obuntu-ai",
+        "usr/local/bin/obuntu-ai-setup",
+        "usr/local/bin/obuntu-ai-signin",
+        "usr/local/bin/obuntu-ai-workspace",
+        "usr/local/bin/obuntu-ai-usage",
+        "usr/local/bin/obuntu-model-fetch",
+        "usr/local/bin/obuntu-gh-deb",
         "usr/local/bin/obuntu-ai-sandbox",
         "usr/local/bin/obuntu-computer",
         "usr/local/bin/obuntu-computer-esc",
+        "usr/local/bin/obuntu-state",
+        "usr/local/bin/obuntu-do",
         "usr/local/bin/obuntu-dictate",
         "usr/local/bin/obuntu-llm",
         "usr/local/bin/obuntu-mcp",
         "usr/local/bin/obuntu-skills",
-        "usr/local/lib/obuntu/ai_providers.py",
-        "usr/local/lib/obuntu/dictate_live.py",
-        "usr/local/lib/obuntu/llm_engine.py",
+        "usr/local/bin/obuntu-ai-accounts",
+        "usr/local/bin/obuntu-voice-models",
+        "usr/local/bin/obuntu-voice",
+        "etc/systemd/user/obuntu-voice-listen.service",
+        "etc/systemd/user/obuntu-dictate.service",
     }
     ai_prefixes = (
         "etc/obuntu/llm-profiles/",
+        "usr/local/lib/obuntu/ai/",
         "usr/local/lib/obuntu/computer/",
+        "usr/local/lib/obuntu/voice/",
         "usr/share/obuntu/llm-native/",
         "usr/share/obuntu/skills/",
     )
@@ -75,9 +122,25 @@ def classify(rel: str) -> str | None:
 
     # --- obuntu-security ---
     sec_exact = {
+        "etc/apparmor.d/obuntu.mpv",
+        "etc/apparmor.d/obuntu.ffmpeg",
+        "etc/apparmor.d/obuntu.tesseract",
+        "etc/apparmor.d/obuntu.tumblerd",
+        "etc/apparmor.d/obuntu.imv",
+        "etc/apparmor.d/abstractions/obuntu-decoder-secrets",
+        "etc/apt/preferences.d/60-obuntu-security-backports",
+        "etc/apt/sources.list.d/obuntu-security-backports.sources",
+        "usr/local/lib/obuntu/sh/obuntu-confine",
+        "usr/local/bin/obuntu-enterprise",
+        "usr/local/bin/obuntu-policy",
+        "etc/systemd/system/obuntu-policy.service",
+        "etc/systemd/system/obuntu-policy.timer",
         "etc/apt/apt.conf.d/51obuntu-instant-upgrades",
         "etc/apt/apt.conf.d/52obuntu-auto-upgrades",
         "etc/apt/apt.conf.d/85obuntu-trivy-watch",
+        "etc/apt/apt.conf.d/86obuntu-fail2ban-sshd",
+        "etc/systemd/system/fail2ban.service.d/10-obuntu-sshd-jail.conf",
+        "usr/local/lib/obuntu/sh/fail2ban-sshd-jail.sh",
         "etc/apt/preferences.d/99-obuntu-no-telemetry",
         "etc/audit/rules.d/99-obuntu-ceplus.rules",
         "etc/environment.d/99-obuntu-privacy.conf",
@@ -107,6 +170,9 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-trivy",
     }
     sec_prefixes = (
+        "usr/local/lib/obuntu/enterprise/",
+        "usr/local/lib/obuntu/security/",
+        "usr/share/obuntu/enterprise/",
         "etc/brave/policies/",
         "etc/chromium/policies/",
         "etc/opt/chrome/policies/",
@@ -118,6 +184,7 @@ def classify(rel: str) -> str | None:
 
     # --- obuntu-desktop ---
     desk_exact = {
+        "usr/local/bin/obuntu-network",
         "etc/default/grub.d/50-obuntu-splash.cfg",
         "etc/fonts/conf.d/65-obuntu-fonts.conf",
         "etc/fonts/conf.d/65-obuntu-nerdfonts.conf",
@@ -139,24 +206,53 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-reminder",
         "usr/local/bin/obuntu-session",
         "usr/local/bin/obuntu-setup",
+        "usr/local/lib/obuntu/sh/pro-attach",
+        "usr/local/lib/obuntu/sh/update-user-tools.sh",
         "usr/local/bin/obuntu-share",
         "usr/local/bin/obuntu-shell-launcher",
         "usr/local/bin/obuntu-theme-set",
+        "usr/local/bin/obuntu-input",
+        "usr/local/bin/obuntu-default-apps",
+        "usr/local/bin/obuntu-tui",
+        "usr/local/bin/obuntu-ssh-github",
+        "usr/local/bin/obuntu-bar",
+        "usr/local/bin/obuntu-notify-ctl",
+        "usr/local/bin/obuntu-screensaver",
+        "usr/local/bin/obuntu-wallpaper",
+        "usr/local/bin/obuntu-font",
+        "usr/local/bin/obuntu-icons",
+        "usr/local/bin/obuntu-input-method",
+        "usr/local/bin/obuntu-formats",
+        "usr/local/bin/obuntu-restart",
+        "usr/local/bin/obuntu-remove-apps",
+        "usr/local/bin/obuntu-migrate",
         "usr/local/bin/obuntu-toggle",
         "usr/local/bin/obuntu-transcode",
         "usr/local/bin/obuntu-webapp",
-        "usr/local/lib/obuntu/apply-branding.sh",
-        "usr/local/lib/obuntu/build-obuntu-cursor.py",
-        "usr/local/lib/obuntu/init-user.sh",
-        "usr/local/lib/obuntu/session-env.sh",
-        "usr/local/lib/obuntu/setup-greeter.sh",
+        "usr/local/lib/obuntu/sh/apply-branding.sh",
+        "usr/local/lib/obuntu/sh/init-user.sh",
+        "usr/local/lib/obuntu/sh/session-env.sh",
+        "usr/local/lib/obuntu/sh/setup-greeter.sh",
         "usr/lib/tmpfiles.d/obuntu-greeter.conf",
-        "usr/local/lib/obuntu/network-handover.sh",
+        "usr/local/lib/obuntu/sh/network-handover.sh",
         "usr/share/applications/obuntu-appimage-handler.desktop",
+        "usr/share/applications/obuntu-deb-install.desktop",
+        "usr/share/applications/zen.desktop",
+        "usr/local/bin/obuntu-zen",
+        "usr/local/bin/obuntu-display",
+        "usr/local/bin/obuntu-form",
+        "usr/local/bin/obuntu-task",
+        "usr/local/bin/obuntu-dock",
+        "usr/local/bin/obuntu-window",
+        "etc/systemd/user/obuntu-tailscale-places.service",
+        "etc/systemd/user/obuntu-tailscale-places.timer",
+        "usr/local/bin/obuntu-deb-install",
         "usr/share/mime/packages/obuntu-appimage.xml",
         "usr/share/wayland-sessions/obuntu.desktop",
     }
     desk_prefixes = (
+        "usr/local/lib/obuntu/desktop/",
+        "usr/share/obuntu/migrations/",
         "usr/local/share/fonts/",
         "usr/share/icons/",
         "usr/share/plymouth/",
@@ -176,8 +272,35 @@ def classify(rel: str) -> str | None:
     if rel in desk_exact or rel.startswith(desk_prefixes):
         return "obuntu-desktop"
 
-    # --- obuntu-core (default catch-all for remaining base CLI, hardware, memory, shell configs) ---
+    # --- obuntu-core (default catch-all for remaining base CLI, hardware, memory, shell configs;
+    #     includes usr/local/lib/obuntu/system/ and sh/common.sh, sh/askpass, sh/verify-gpg-key.sh) ---
     return "obuntu-core"
+
+def enable_units_sh(*units: str) -> str:
+    """postinst snippet: enable (and start) our timers/services the way
+    dh_installsystemd does, so apt-upgraded machines get them too. Runs on
+    every configure but respects a unit the admin disabled on purpose
+    (deb-systemd-helper remembers what it enabled). Works in a chroot."""
+    return f"""  for unit in {' '.join(units)}; do
+    [ -f "/etc/systemd/system/$unit" ] || continue
+    if command -v deb-systemd-helper >/dev/null 2>&1; then
+      deb-systemd-helper unmask "$unit" >/dev/null || true
+      if deb-systemd-helper --quiet was-enabled "$unit"; then
+        deb-systemd-helper enable "$unit" >/dev/null || true
+      else
+        deb-systemd-helper update-state "$unit" >/dev/null || true
+      fi
+    elif command -v systemctl >/dev/null 2>&1; then
+      systemctl enable "$unit" >/dev/null 2>&1 || true
+    fi
+  done
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload 2>/dev/null || true
+    for unit in {' '.join(u for u in units if u.endswith('.timer'))}; do
+      systemctl is-enabled --quiet "$unit" 2>/dev/null && systemctl start "$unit" 2>/dev/null || true
+    done
+  fi
+"""
 
 PACKAGES = {
     "obuntu-core": {
@@ -187,17 +310,23 @@ PACKAGES = {
         "postinst": """#!/bin/sh
 set -e
 if [ "$1" = "configure" ]; then
-  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-    systemctl daemon-reload 2>/dev/null || true
-    systemctl enable obuntu-hardware-tune.service 2>/dev/null || true
-  fi
-fi
+""" + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer") + """fi
 exit 0
 """,
     },
     "obuntu-desktop": {
-        "depends": f"obuntu-core (= {version}), quickshell, qt6-wayland",
-        "description": "Obuntu Hyprland + Quickshell desktop shell, 16 themes, cursors & Plymouth splash\n"
+        "depends": (
+            f"obuntu-core (= {version}), quickshell, qt6-wayland, mako-notifier, zenity, qrencode, wl-clipboard, brightnessctl, libnotify-bin, "
+            # Runtime tools the shell/scripts call; listed here so `apt upgrade` machines get them too.
+            "alsa-utils, alsa-ucm-conf, locales, less, rfkill, wlsunset, xdg-desktop-portal-hyprland, hyprpolkitagent, "
+            "wtype, grim, slurp, jq, python3-dbus"
+        ),
+        # Window title bars (obuntu-titlebars); optional, the desktop works without it
+        # Kept lean ("Bare"): title bars, QR decode, pactl (mic+desktop audio, OpenWhispr) and Ghostty.
+        "recommends": "hyprland-plugin-hyprbars, python3-pil, pulseaudio-utils, ghostty, x11-xserver-utils, network-manager-openvpn, libsecret-tools, vainfo",
+        # Used when present: webcam overlay (mpv), monitor brightness (ddcutil), rootless Podman (uidmap)
+        "suggests": "mpv, ddcutil, uidmap",
+        "description": "Obuntu Hyprland + Quickshell desktop shell, 25 themes, cursors & Plymouth splash\n"
                        " Zero-GNOME, zero-XFCE Wayland desktop layer for genuine Ubuntu 26.04 LTS.",
         "postinst": """#!/bin/sh
 set -e
@@ -205,11 +334,19 @@ if [ "$1" = "configure" ]; then
   fc-cache -f /usr/local/share/fonts 2>/dev/null || true
   update-mime-database /usr/share/mime 2>/dev/null || true
   update-desktop-database /usr/share/applications 2>/dev/null || true
-  if [ -x /usr/local/lib/obuntu/apply-branding.sh ]; then
-    /usr/local/lib/obuntu/apply-branding.sh || true
+  if [ -x /usr/local/lib/obuntu/sh/apply-branding.sh ]; then
+    /usr/local/lib/obuntu/sh/apply-branding.sh || true
   fi
-  if [ -x /usr/local/lib/obuntu/setup-greeter.sh ]; then
-    /usr/local/lib/obuntu/setup-greeter.sh --upgrade || true
+  if [ -x /usr/local/lib/obuntu/sh/setup-greeter.sh ]; then
+    /usr/local/lib/obuntu/sh/setup-greeter.sh --upgrade || true
+  fi
+  # Zen installed by an older obuntu-zen: bring its policies (GPU video) up to date
+  if [ -x /usr/local/bin/obuntu-zen ] && [ -x /opt/zen/zen ]; then
+    /usr/local/bin/obuntu-zen policies >/dev/null 2>&1 || true
+  fi
+  # Built-in panels that ignore the PWM backlight: use eDP AUX brightness (next boot)
+  if [ -x /usr/local/sbin/obuntu-backlight-quirk ]; then
+    /usr/local/sbin/obuntu-backlight-quirk apply >/dev/null 2>&1 || true
   fi
 fi
 exit 0
@@ -217,8 +354,12 @@ exit 0
     },
     "obuntu-security": {
         "depends": f"obuntu-core (= {version}), python3, jq",
+        "recommends": "python3-cryptography",
+        # Installed on demand by obuntu-enterprise, so Bare installs stay lean
+        "suggests": "realmd, sssd, sssd-ad, sssd-ipa, sssd-ldap, sssd-tools, libnss-sss, libpam-sss, adcli, "
+                    "samba-common-bin, krb5-user, freeipa-client, usbguard, minisign",
         "description": "Obuntu zero-telemetry privacy controls, Trivy/USN/KEV scanner & CE+ diagnostics\n"
-                       " Enforces zero Canonical/browser/CLI telemetry and Cyber Essentials Plus checks.",
+                       " Turns off known Canonical, browser and CLI telemetry and Cyber Essentials Plus checks.",
         "postinst": """#!/bin/sh
 set -e
 if [ "$1" = "configure" ]; then
@@ -231,10 +372,12 @@ if [ "$1" = "configure" ]; then
   if command -v sysctl >/dev/null 2>&1; then
     sysctl --system >/dev/null 2>&1 || true
   fi
-  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-    systemctl daemon-reload 2>/dev/null || true
+  if [ -x /usr/local/lib/obuntu/sh/obuntu-confine ]; then
+    /usr/local/lib/obuntu/sh/obuntu-confine apply || true
   fi
-fi
+  mkdir -p /etc/obuntu/managed
+  [ -e /etc/obuntu/managed/hypridle.conf ] || printf '# No managed screen-lock policy.\\n' > /etc/obuntu/managed/hypridle.conf
+""" + enable_units_sh("obuntu-instant-update.timer", "obuntu-diagnostics.timer", "obuntu-policy.timer") + """fi
 exit 0
 """,
     },
@@ -275,6 +418,9 @@ for root, dirs, files in os.walk(overlay_dir):
             continue
         p = Path(root) / fname
         rel = p.relative_to(overlay_dir).as_posix()
+        if tracked is not None and rel not in tracked:
+            skipped_untracked += 1
+            continue
         pkg = classify(rel)
         if pkg is None:
             skipped_postinst += 1
@@ -289,6 +435,9 @@ for root, dirs, _ in os.walk(overlay_dir):
         if p.is_symlink():
             dirs.remove(dname)
             rel = p.relative_to(overlay_dir).as_posix()
+            if tracked is not None and rel not in tracked:
+                skipped_untracked += 1
+                continue
             pkg = classify(rel)
             if pkg is not None:
                 buckets[pkg].append(p)
@@ -315,11 +464,18 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
             else:
                 shutil.copy2(src, dst)
                 rel_s = rel.as_posix()
+                if rel_s == "etc/obuntu/release" and release_version:
+                    import re
+                    txt = dst.read_text(encoding="utf-8")
+                    txt = re.sub(r'^OBUNTU_VERSION="[^"]*"', f'OBUNTU_VERSION="{release_version}"', txt, count=1, flags=re.M)
+                    dst.write_text(txt, encoding="utf-8")
                 # Normalize permissions cleanly
                 if (
                     rel_s.startswith("usr/local/bin/obuntu")
                     or rel_s == "etc/grub.d/41_obuntu_snapshots"
-                    or (rel_s.startswith("usr/local/lib/obuntu/") and rel_s.count("/") == 4 and (rel_s.endswith(".sh") or rel_s.endswith(".py")))
+                    # lib/obuntu scripts and modules (not computer/, not package __init__.py)
+                    or (rel_s.startswith("usr/local/lib/obuntu/") and not rel_s.startswith("usr/local/lib/obuntu/computer/")
+                        and not rel_s.endswith("/__init__.py") and (rel_s.endswith(".sh") or rel_s.endswith(".py")))
                 ):
                     os.chmod(dst, 0o755)
                 elif rel_s.startswith("usr/local/lib/obuntu/computer/") and rel_s.endswith(".py"):
@@ -342,7 +498,9 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
             f"Maintainer: Obuntu Maintainers <security@obuntu.local>\n"
             f"Homepage: https://github.com/obuntu-os/obuntu\n"
             f"Depends: {meta['depends']}\n"
-            f"Description: {meta['description']}\n"
+            + (f"Recommends: {meta['recommends']}\n" if meta.get("recommends") else "")
+            + (f"Suggests: {meta['suggests']}\n" if meta.get("suggests") else "")
+            + f"Description: {meta['description']}\n"
         )
         (debian_dir / "control").write_text(control, encoding="utf-8")
 
@@ -355,6 +513,18 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
             os.chmod(pi, 0o755)
 
         out_deb = out_dir / f"{pkg_name}_{version}_all.deb"
+        # Never ship group/world-writable paths: a umask-002 checkout made every
+        # directory 775 (dpkg then set /etc, /usr/local/bin... to 775) and files 664.
+        for walk_root, dirnames, filenames in os.walk(pkg_root):
+            for d in dirnames:
+                dp = os.path.join(walk_root, d)
+                if not os.path.islink(dp):
+                    os.chmod(dp, 0o755)
+            for f in filenames:
+                fp = os.path.join(walk_root, f)
+                if not os.path.islink(fp):
+                    os.chmod(fp, os.stat(fp).st_mode & ~0o022)
+        os.chmod(pkg_root, 0o755)
         subprocess.run(
             ["dpkg-deb", "--root-owner-group", "--build", str(pkg_root), str(out_deb)],
             check=True,
@@ -362,5 +532,7 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
         )
         print(f"  [deb] {out_deb.name:48s} ({len(buckets[pkg_name]):3d} files, {out_deb.stat().st_size // 1024:4d} KiB)")
 
+if skipped_untracked:
+    print(f"[obuntu-debs] Left out {skipped_untracked} untracked overlay file(s).", file=sys.stderr)
 print(f"[obuntu-debs] Built 5 signed-ready packages from {total_files} overlay files ({skipped_postinst} managed via postinst).")
 PY

@@ -29,7 +29,7 @@ cp "$ROOT_DIR/site/index.html" "$ROOT_DIR/site/style.css" "$ROOT_DIR/site/theme.
   "$ROOT_DIR/site/robots.txt" "$ROOT_DIR/site/sitemap.xml" "$ROOT_DIR/site/site.webmanifest" \
   "$ROOT_DIR"/site/obuntu-logo.svg "$ROOT_DIR"/site/obuntu-logo-512.png \
   "$ROOT_DIR"/site/obuntu-wordmark-light.svg "$ROOT_DIR"/site/obuntu-wordmark-dark.svg "$OUT/"
-for sub in desktop security download share img; do
+for sub in desktop security download share status img fonts; do
   if [ -d "$ROOT_DIR/site/$sub" ]; then
     rm -rf "$OUT/$sub" && cp -a "$ROOT_DIR/site/$sub" "$OUT/$sub"
   fi

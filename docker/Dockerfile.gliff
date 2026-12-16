@@ -1,0 +1,107 @@
+# syntax=docker/dockerfile:1
+# obuntu-gliff: Gliff (github.com/omacom/gliff, MIT), a remote desktop for Hyprland over
+# ssh, packaged for Obuntu as an optional app. Built from a pinned upstream tag whose
+# commit is checked, with the locked dependency set (cargo --locked).
+# Build context: docker/gliff (the Obuntu launcher entry).
+#
+# Licensing note (also shipped in the package's copyright file): Gliff links OpenH264
+# built from source (openh264-sys2 "source" feature; Gliff 0.5.1 can't load Cisco's
+# prebuilt libopenh264 without patching). Cisco's H.264 patent licence covers only
+# Cisco's own binaries, so it does not cover this build.
+FROM ubuntu:26.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ARG GLIFF_TAG=v0.5.1
+ARG GLIFF_COMMIT=fc8cb3bf7e940ac8820ca16efb3735c150283061
+ARG CARGO_BUILD_JOBS=4
+
+# Ubuntu 26.04's own Rust (1.93 at the time of writing) is newer than Gliff's minimum (1.87).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates git cargo rustc pkg-config nasm g++ make dpkg-dev \
+    libgtk-4-dev libadwaita-1-dev libva-dev libdrm-dev libxkbcommon-dev \
+    libwayland-dev libvulkan-dev libdbus-1-dev libgbm-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+RUN set -eux; \
+    git clone --depth 1 --branch "${GLIFF_TAG}" https://github.com/omacom/gliff.git gliff; \
+    test "$(git -C gliff rev-parse HEAD)" = "${GLIFF_COMMIT}"
+
+WORKDIR /src/gliff
+ENV CARGO_HOME=/opt/cargo SOURCE_DATE_EPOCH=1765843200 \
+    RUSTFLAGS="--remap-path-prefix=/src/gliff=. --remap-path-prefix=/opt/cargo=cargo"
+RUN cargo fetch --locked
+RUN cargo build --release --locked -j "${CARGO_BUILD_JOBS}" -p gliff -p gliff-server -p gliff-probe
+RUN ./target/release/gliff --version && ./target/release/gliff-server --version && ./target/release/gliff-probe --help >/dev/null
+
+COPY gliff.desktop /src/obuntu/gliff.desktop
+
+RUN <<'SCRIPT'
+set -eux
+VER="${GLIFF_TAG#v}"
+PKG_VER="${VER}-1obuntu1~26.04"
+ARCH="$(dpkg --print-architecture)"
+P=/pkg
+D=$P/usr/share/doc/obuntu-gliff
+mkdir -p $P/usr/bin $P/usr/share/applications $P/usr/share/icons/hicolor/scalable/apps $D $P/DEBIAN /out /tmp/shlibs/debian
+for b in gliff gliff-server gliff-probe; do install -m 0755 "target/release/$b" "$P/usr/bin/$b"; done
+install -m 0644 pkgbuild/gliff.svg $P/usr/share/icons/hicolor/scalable/apps/gliff.svg
+install -m 0644 /src/obuntu/gliff.desktop $P/usr/share/applications/gliff.desktop
+install -m 0644 LICENSE $D/LICENSE
+install -m 0644 NOTICE $D/NOTICE
+install -m 0644 README.md $D/README.md
+install -m 0644 docs/hardware-quirks.md $D/hardware-quirks.md
+cat > $D/copyright <<EOF
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: gliff
+Source: https://github.com/omacom/gliff (tag ${GLIFF_TAG}, commit ${GLIFF_COMMIT})
+
+Files: *
+Copyright: gliff authors
+License: MIT
+ See /usr/share/doc/obuntu-gliff/LICENSE.
+
+Files: OpenH264 (linked into the gliff binaries)
+Copyright: 2013, Cisco Systems
+License: BSD-2-Clause
+ See /usr/share/doc/obuntu-gliff/NOTICE.
+
+Comment: Patent note. This package builds OpenH264 from source. Cisco's H.264
+ patent licence only covers the OpenH264 binaries that Cisco itself distributes,
+ so it does not apply to this build. Obuntu ships it as an optional,
+ experimental package that is never installed by default.
+EOF
+printf 'Source: obuntu-gliff\n\nPackage: obuntu-gliff\nArchitecture: any\n' > /tmp/shlibs/debian/control
+SHLIBS="$(cd /tmp/shlibs && dpkg-shlibdeps -O $P/usr/bin/gliff $P/usr/bin/gliff-server $P/usr/bin/gliff-probe | sed 's/^shlibs:Depends=//')"
+# Loaded at run time (dlopen), so dpkg-shlibdeps can't see them: Vulkan loader, ssh.
+RUNTIME="libvulkan1, openssh-client"
+cat > $P/DEBIAN/control <<EOF
+Package: obuntu-gliff
+Version: ${PKG_VER}
+Section: net
+Priority: optional
+Architecture: ${ARCH}
+Maintainer: Obuntu Maintainers <security@obuntu.local>
+Depends: ${SHLIBS}, ${RUNTIME}
+Recommends: obuntu-core, openssh-server
+Suggests: mesa-vulkan-drivers, intel-media-va-driver | mesa-va-drivers, vulkan-tools, vainfo
+Provides: gliff
+Conflicts: gliff
+Replaces: gliff
+Homepage: https://github.com/omacom/gliff
+Description: Gliff remote desktop for Hyprland over ssh (optional, experimental)
+ Shows another computer's Hyprland desktop in a window, with only ssh between
+ the two: no open ports, no accounts, no relay. Full-colour (4:4:4) H.264 so
+ text stays sharp; on the GPU with Vulkan + VA-API on Intel/AMD, otherwise on
+ the CPU. Needs Hyprland on both computers and this package on both (the
+ remote runs gliff-server). Obuntu adds a "Remote desktop" form (obuntu-connect
+ remote) so no terminal is needed.
+ .
+ Built from upstream ${GLIFF_TAG}. Includes OpenH264 built from source: Cisco's
+ H.264 patent licence does not cover this build (see the copyright file).
+EOF
+dpkg-deb --root-owner-group --build $P "/out/obuntu-gliff_${PKG_VER}_${ARCH}.deb"
+dpkg-deb -I "/out/obuntu-gliff_${PKG_VER}_${ARCH}.deb"
+SCRIPT
+
+CMD ["sh", "-c", "rm -f /export/obuntu-gliff_*_$(dpkg --print-architecture).deb && cp -v /out/*.deb /export/"]

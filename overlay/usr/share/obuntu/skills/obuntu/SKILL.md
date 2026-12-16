@@ -13,10 +13,10 @@ Obuntu is genuine **Ubuntu 26.04.1 LTS** with GNOME stripped out and a thin Hypr
 3. **Always put user overrides in `~/.config/`, never overwrite `/usr/share/obuntu/`.**
    - Hyprland overrides: `~/.config/hypr/user.conf` (reload with `hyprctl reload`)
    - Quickshell user plugins: `~/.config/quickshell/obuntu/plugins/`
-   - Custom themes: `~/.config/obuntu/themes/<name>.toml`
+   - Custom themes: `~/.config/obuntu/themes/<name>/colors.toml` (plus `theme.toml`; create one with `obuntu-scaffold theme <name>`)
    - Active live theme tokens (JSON): `~/.config/obuntu/current/shell.json`
    - Keep-Awake apps: `~/.config/obuntu/keep-awake-apps.conf`
-4. **Take a Btrfs snapshot before risky system changes:** `obuntu-recovery os-snapshot "before <change>"`.
+4. **Snapshot before risky changes:** save desktop settings with `obuntu-recovery snapshot "before-<change>"`. Whole-OS snapshots (`obuntu-recovery os-snapshot`) only work on a Btrfs root with Snapper; standard Obuntu installs use LUKS2 + LVM + ext4, so check `obuntu-recovery status` first and otherwise back up the files you change.
 5. **Respect Cyber Essentials Plus:** never add `NOPASSWD` to sudoers, never disable `ufw` or `apparmor`, and keep `obuntu-ai` PII redaction on.
 
 ## Useful Built-in Commands

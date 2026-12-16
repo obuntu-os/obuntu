@@ -1,0 +1,707 @@
+#!/usr/bin/env python3
+"""Offline tests for the Pilot native loop (computer.pilot_loop).
+
+Run:  python3 /usr/local/lib/obuntu/computer/pilot_loop_tests.py
+Fake HUD, fake actuator, synthetic screen state, recorded provider replies. No network, no
+screen capture, no input injection, no Hyprland calls.
+"""
+from __future__ import annotations
+
+import atexit
+import json
+import os
+import pathlib
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import unittest.mock
+
+_TMP = tempfile.mkdtemp(prefix="obuntu-pilot-loop-tests-")
+atexit.register(shutil.rmtree, _TMP, True)
+os.environ.update(HOME=_TMP, XDG_STATE_HOME=f"{_TMP}/state", XDG_CACHE_HOME=f"{_TMP}/cache",
+                  XDG_CONFIG_HOME=f"{_TMP}/config", XDG_RUNTIME_DIR=f"{_TMP}/run")
+os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+os.environ.pop("WAYLAND_DISPLAY", None)
+pathlib.Path(f"{_TMP}/run").mkdir(parents=True)
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))  # .../lib/obuntu
+
+from computer import PAUSE_FLAG_PATH, Rect, ScreenState, UIElement  # noqa: E402
+from computer import pilot_loop as PL  # noqa: E402
+from computer import providers as P  # noqa: E402
+from computer.safety import HumanOverrideMonitor  # noqa: E402
+
+
+def policy(mode="hybrid", shots=True):
+    return {"ai": {"mode": mode, "allow_cloud_providers": True, "allow_subscriptions": True,
+                   "approved_cloud_providers": [], "redact_pii": False},
+            "computer": {"allow_cloud_screenshots": shots}}
+
+
+def state(win_class="firefox"):
+    els = [
+        UIElement(id="e1", role="entry", name="Search", rect=Rect(100, 100, 300, 30), editable=True),
+        UIElement(id="b2", role="push button", name="Send", rect=Rect(500, 100, 80, 30)),
+    ]
+    return ScreenState(
+        timestamp=time.time(),
+        monitors=[{"name": "eDP-1", "x": 0, "y": 0, "w": 1920, "h": 1080, "scale": 1.0, "focused": True}],
+        windows=[{"address": "0x1", "class": win_class, "title": "Mail", "pid": 1, "workspace": "1",
+                  "x": 0, "y": 0, "w": 1920, "h": 1080, "focused": True}],
+        active_window={"address": "0x1", "class": win_class, "title": "Mail", "pid": 1, "workspace": "1",
+                       "x": 0, "y": 0, "w": 1920, "h": 1080},
+        cursor=(5, 5), elements=els, tiers_used=["hyprland", "atspi"])
+
+
+class FakeHud:
+    def __init__(self, decisions=()):
+        self.extra = {}
+        self.updates = []
+        self.confirms = []
+        self.decisions = list(decisions)
+
+    def update(self, **kw):
+        self.updates.append(kw)
+
+    def hide_for_capture(self, hide):
+        pass
+
+    def flash_and_clear(self, status, caption, hold_s=0):
+        self.updates.append({"status": status, "caption": caption})
+
+    def request_confirmation(self, summary, reason, target_rect=None, timeout_s=40):
+        self.confirms.append((summary, reason))
+        return self.decisions.pop(0) if self.decisions else "deny"
+
+
+class FakeActuator:
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        def f(*a, **kw):
+            self.calls.append((name, a, kw))
+            return True, f"{name} ok"
+        return f
+
+
+class Recorder:
+    def __init__(self, *responses, on_call=None):
+        self.responses = list(responses)
+        self.calls = []
+        self.on_call = on_call
+
+    def __call__(self, url, payload, headers, timeout):
+        self.calls.append(json.loads(json.dumps(payload)))
+        if self.on_call:
+            self.on_call(len(self.calls))
+        return self.responses.pop(0)
+
+
+def keys(_pid):
+    return "test-key"
+
+
+def tool(id_, name, inp):
+    return {"type": "tool_use", "id": id_, "name": name, "toolset_name": "computer", "input": inp}
+
+
+END = {"content": [{"type": "text", "text": "All done."}], "stop_reason": "end_turn"}
+
+
+def run(be, hud=None, monitor=None, act=None, st=None, confirm=True, **kw):
+    hud = hud or FakeHud()
+    monitor = monitor or HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True)
+    act = act or FakeActuator()
+    st = st or state()
+    res = PL.run_native_task("send the mail", be, "", hud=hud, monitor=monitor, actuator=act,
+                             policy=kw.pop("pol", policy()), steps_limit=kw.pop("steps", 6), confirm_enabled=confirm,
+                             observe_override=lambda **_k: st, sleep=lambda s: time.sleep(min(s, 0.01)), **kw)
+    return res, hud, act
+
+
+class NativeLoopTests(unittest.TestCase):
+    def setUp(self):
+        PAUSE_FLAG_PATH.unlink(missing_ok=True)
+        (PL.RUNTIME_DIR / "abort").unlink(missing_ok=True)
+
+    def test_actions_run_and_task_is_recorded(self):
+        rec = Recorder({"content": [tool("t1", "left_click", {"coordinate": [250, 115]}),
+                                    tool("t2", "type", {"text": "hello"})], "stop_reason": "tool_use"}, END)
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        res, hud, act = run(be)
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual([c[0] for c in act.calls], ["click", "type_text"])
+        self.assertEqual(act.calls[0][1][:2], (250, 115))
+        results = rec.calls[1]["messages"][2]["content"]
+        self.assertTrue(all(not r.get("is_error") for r in results))
+        task = PL.load_tasks()[0]
+        self.assertEqual((task["id"], task["status"]), (res["task_id"], "done"))
+        steps = (PL.TASKS_DIR / task["id"] / "steps.jsonl").read_text().splitlines()
+        self.assertEqual(len(steps), 2)
+        self.assertEqual(hud.extra, {})
+
+    def test_send_button_needs_approval_and_decline_is_reported(self):
+        rec = Recorder({"content": [tool("t1", "left_click", {"coordinate": [540, 115]})], "stop_reason": "tool_use"}, END)
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        res, hud, act = run(be, hud=FakeHud(decisions=["deny"]))
+        self.assertEqual(len(hud.confirms), 1)
+        self.assertIn("Send", hud.confirms[0][0])
+        self.assertEqual(act.calls, [])
+        self.assertTrue(rec.calls[1]["messages"][2]["content"][0]["is_error"])
+
+    def test_provider_safety_check_always_asks_and_is_acknowledged(self):
+        r1 = {"id": "r1", "output": [{"type": "computer_call", "call_id": "c1",
+                                      "pending_safety_checks": [{"id": "sc", "code": "x", "message": "Odd page"}],
+                                      "actions": [{"type": "click", "button": "left", "x": 10, "y": 10}]}]}
+        r2 = {"id": "r2", "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]}
+        rec = Recorder(r1, r2)
+        be = P.OpenAIComputerUse(transport=rec, key_lookup=keys)
+        res, hud, act = run(be, hud=FakeHud(decisions=["approve"]), confirm=False)
+        self.assertEqual(len(hud.confirms), 1)
+        self.assertEqual(rec.calls[1]["input"][0]["acknowledged_safety_checks"][0]["id"], "sc")
+        self.assertEqual(res["status"], "done")
+
+    def test_stop_at_card_aborts(self):
+        rec = Recorder({"content": [tool("t1", "left_click", {"coordinate": [540, 115]})], "stop_reason": "tool_use"})
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        res, _hud, act = run(be, hud=FakeHud(decisions=["abort"]))
+        self.assertEqual(res["status"], "aborted")
+        self.assertEqual(act.calls, [])
+
+    def test_takeover_pauses_then_hand_back_resumes(self):
+        def on_call(n):
+            if n == 1:  # user grabs the mouse while the model is thinking; hands back shortly after
+                PAUSE_FLAG_PATH.write_text(json.dumps({"reason": "takeover"}))
+                threading.Timer(0.15, lambda: PAUSE_FLAG_PATH.unlink(missing_ok=True)).start()
+        rec = Recorder({"content": [tool("t1", "left_click", {"coordinate": [5, 5]})], "stop_reason": "tool_use"},
+                       END, on_call=on_call)
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        res, hud, act = run(be)
+        self.assertEqual(act.calls, [])  # the late action was dropped
+        self.assertEqual(res["status"], "done")
+        res_block = rec.calls[1]["messages"][2]["content"][0]
+        self.assertTrue(res_block["is_error"] and "took over" in res_block["content"])
+        self.assertTrue(any("took over" in h for h in res["history"]))
+        self.assertTrue(any(u.get("status") == "paused" for u in hud.updates))
+
+    def test_terminal_command_is_gated_for_text_planner(self):
+        replies = iter(['{"action":"type","element_id":"e1","text":"rm -rf ~/build","submit":true,"say":"Cleaning"}',
+                        '{"action":"done","text":"Cleaned","say":"Done"}'])
+        be = P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3"))
+        res, hud, act = run(be, st=state("foot"), pol=policy(mode="local", shots=False), hud=FakeHud(decisions=["approve"]))
+        self.assertEqual(len(hud.confirms), 1)
+        self.assertEqual(act.calls[0][0], "type_into_element")
+        self.assertEqual(res["status"], "done")
+
+    def test_question_waits_for_reply(self):
+        replies = iter(['{"action":"ask_user","text":"Which account?","say":"Need input"}',
+                        '{"action":"done","text":"Used work","say":"Done"}'])
+        seen = []
+
+        def complete(m, s, sc):
+            seen.append(m[0]["content"])
+            return next(replies), "ollama:qwen3"
+        threading.Timer(0.1, lambda: PL.reply("the work one")).start()
+        be = P.TextOnlyPlanner(complete=complete)
+        res, _hud, _act = run(be, pol=policy(mode="local", shots=False))
+        self.assertEqual(res["status"], "done")
+        self.assertIn("the work one", seen[1])
+
+    def test_background_needs_foreground(self):
+        replies = iter(['{"action":"key","text":"Ctrl+S","say":"Saving"}'])
+        be = P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3"))
+        monitor = HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True)
+        threading.Timer(0.2, lambda: monitor.trigger_abort("test stop")).start()
+        res, hud, act = run(be, monitor=monitor, pol=policy(mode="local", shots=False), background=True)
+        self.assertEqual(act.calls, [])
+        self.assertTrue(any("foreground" in str(u.get("caption", "")).lower() for u in hud.updates))
+        self.assertEqual(res["status"], "aborted")
+        PAUSE_FLAG_PATH.unlink(missing_ok=True)
+
+    def test_background_refuses_screenshot_backends(self):
+        be = P.AnthropicComputerUse(transport=Recorder(), key_lookup=keys)
+        res, _h, _a = run(be, background=True)
+        self.assertEqual(res["status"], "error")
+
+    def test_three_bad_replies_stop(self):
+        be = P.TextOnlyPlanner(complete=lambda m, s, sc: ("no idea", "ollama:qwen3"))
+        res, _h, _a = run(be, pol=policy(mode="local", shots=False))
+        self.assertEqual(res["status"], "error")
+
+
+    # ---- hand-offs: "Something needs you" -------------------------------------------------
+    def _auto_continue(self, accept=True, delay=0.05):
+        """Plays the person: waits for a hand-off, presses "I'll handle it", then Continue."""
+        seen = {}
+
+        def worker():
+            t_end = time.time() + 5
+            while time.time() < t_end:
+                try:
+                    d = json.loads(PAUSE_FLAG_PATH.read_text())
+                except Exception:
+                    time.sleep(0.01)
+                    continue
+                if d.get("reason") == "handoff":
+                    seen.setdefault("reasons", []).append(d.get("detail", ""))
+                    if accept:
+                        self.assertTrue(PL.accept_handoff())
+                        time.sleep(delay)
+                        seen["accepted"] = json.loads(PAUSE_FLAG_PATH.read_text()).get("accepted")
+                    PL.handback()
+                    return
+                time.sleep(0.01)
+        th = threading.Thread(target=worker, daemon=True)
+        th.start()
+        return seen, th
+
+    def test_sign_in_page_hands_off_then_resumes_with_plan(self):
+        signed_in = {"v": False}
+        pw = UIElement(id="e3", role="password text", name="Password", rect=Rect(100, 200, 300, 30), editable=True, sensitive=True)
+
+        def observe(**_k):
+            st = state()
+            if not signed_in["v"]:
+                st.elements.append(pw)
+            return st
+        seen_msgs = []
+        replies = iter(['{"action":"done","text":"Sent","say":"Done"}'])
+
+        def complete(m, s, sc):
+            seen_msgs.append(m[0]["content"])
+            return next(replies), "ollama:qwen3"
+        seen, th = self._auto_continue()
+        orig_handback = PL.handback
+
+        def handback_and_sign_in():
+            signed_in["v"] = True
+            return orig_handback()
+        PL.handback = handback_and_sign_in
+        try:
+            hud = FakeHud()
+            res = PL.run_native_task("send the mail", P.TextOnlyPlanner(complete=complete), "", hud=hud,
+                                     monitor=HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True),
+                                     actuator=FakeActuator(), policy=policy(mode="local", shots=False), steps_limit=1,
+                                     confirm_enabled=True, observe_override=observe, sleep=lambda s: time.sleep(min(s, 0.01)))
+        finally:
+            PL.handback = orig_handback
+        th.join(2)
+        self.assertEqual(res["status"], "done", res)           # hand-off did not use up the only step
+        self.assertTrue(seen.get("accepted"))
+        self.assertIn("sign in", seen["reasons"][0])
+        self.assertEqual(len(seen_msgs), 1)                     # never asked the model while the user had it
+        self.assertIn("dealt with this themselves", seen_msgs[0])
+        self.assertIn("Do not start over", seen_msgs[0])
+        self.assertTrue(any(str(u.get("caption", "")).startswith("Something needs you") for u in hud.updates))
+        self.assertTrue(any(str(u.get("caption", "")).startswith("Your turn") for u in hud.updates))
+        self.assertEqual(hud.confirms, [])
+
+    def test_same_window_is_not_handed_off_twice(self):
+        pw = UIElement(id="e3", role="password text", name="Password", rect=Rect(100, 200, 300, 30), editable=True, sensitive=True)
+        st = state()
+        st.elements.append(pw)
+        replies = iter(['{"action":"done","text":"ok","say":"Done"}'])
+        seen, th = self._auto_continue(accept=False)
+        res, hud, _a = run(P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3")),
+                           st=st, pol=policy(mode="local", shots=False))
+        th.join(2)
+        self.assertEqual(res["status"], "done")
+        self.assertEqual(len(seen["reasons"]), 1)
+
+    def test_never_types_into_password_field(self):
+        pw = UIElement(id="e3", role="password text", name="Password", rect=Rect(100, 200, 300, 30), editable=True, sensitive=True)
+        st = state()
+        st.elements.append(pw)
+        st.active_window["address"] = ""
+        st.active_window["title"] = ""
+        replies = iter(['{"action":"type","element_id":"e3","text":"hunter2","say":"Typing"}',
+                        '{"action":"done","text":"ok","say":"Done"}'])
+        # Simulate: the observation-time hand-off was already dismissed for this window
+        with unittest.mock.patch.object(PL, "detect_handoff", lambda *a, **k: None):
+            seen, th = self._auto_continue(accept=False)
+            res, hud, act = run(P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3")),
+                                st=st, pol=policy(mode="local", shots=False))
+            th.join(2)
+        self.assertEqual(act.calls, [])
+        self.assertEqual(hud.confirms, [])
+        self.assertIn("password", seen["reasons"][0].lower())
+        self.assertEqual(res["status"], "done")
+
+    def test_stuck_twice_hands_off_instead_of_flailing(self):
+        class FailingActuator(FakeActuator):
+            def __getattr__(self, name):
+                def f(*a, **kw):
+                    self.calls.append((name, a, kw))
+                    return False, "the button did nothing"
+                return f
+        replies = iter(['{"action":"click","element_id":"b2","say":"Click"}'] * 2 + ['{"action":"done","text":"ok","say":"Done"}'])
+        seen, th = self._auto_continue()
+        hud = FakeHud(decisions=["approve", "approve"])
+        res, _h, act = run(P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3")),
+                           hud=hud, act=FailingActuator(), pol=policy(mode="local", shots=False))
+        th.join(2)
+        self.assertIn("stuck", seen["reasons"][0])
+        self.assertEqual(res["status"], "done")
+
+    def test_repeating_the_same_step_is_nudged_then_handed_off(self):
+        # A step that "succeeds" but changes nothing (focus stolen straight back) must not burn every step.
+        seen_prompts = []
+
+        def complete(m, s, sc):
+            seen_prompts.append(m[0]["content"])
+            if len(seen_prompts) > 5:
+                return '{"action":"done","text":"ok","say":"Done"}', "ollama:qwen3"
+            return '{"action":"focus_window","target":"firefox","say":"Switch"}', "ollama:qwen3"
+        seen, th = self._auto_continue()
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False), steps=12)
+        th.join(2)
+        self.assertTrue(any("did not change" in p for p in seen_prompts[3:]))
+        self.assertIn("repeating", seen.get("reasons", [""])[0])
+        self.assertEqual(res["status"], "done")
+
+    def test_step_limit_asks_to_keep_going(self):
+        n = {"i": 0}
+
+        def complete(m, s, sc):
+            n["i"] += 1
+            if n["i"] > 3:
+                return '{"action":"done","text":"finished","say":"Done"}', "ollama:qwen3"
+            return '{"action":"scroll","direction":"down","say":"Scroll %d"}' % n["i"], "ollama:qwen3"
+        threading.Timer(0.2, lambda: PL.reply("yes keep going")).start()
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False), steps=2)
+        self.assertEqual(res["status"], "done")
+
+    def test_step_limit_no_stops_with_clear_message(self):
+        complete = lambda m, s, sc: ('{"action":"scroll","direction":"down","say":"Scroll"}', "ollama:qwen3")
+        threading.Timer(0.2, lambda: PL.reply("no")).start()
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False), steps=2)
+        self.assertEqual(res["status"], "max_steps")
+        self.assertIn("step limit (2)", res["summary"])
+
+    def test_routine_steps_do_not_ask(self):
+        replies = iter(['{"action":"click","element_id":"e1","say":"Focus search"}',
+                        '{"action":"type","element_id":"e1","text":"invoices","say":"Search"}',
+                        '{"action":"done","text":"ok","say":"Done"}'])
+        st = state()
+        st.active_window["title"] = "Sign in - Mail"  # sensitive-looking title, no password field on screen
+        res, hud, act = run(P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3")),
+                            st=st, pol=policy(mode="local", shots=False))
+        self.assertEqual(res["status"], "done")
+        self.assertEqual(len(hud.confirms), 1)                  # typing on a sign-in page still asks; the click didn't
+
+
+class ChangeOfPlanTests(unittest.TestCase):
+    """What the person says while Pilot works: steer the task, cancel it, or (inside a plan) hand back."""
+
+    def setUp(self):
+        import pathlib
+        import tempfile
+        from computer import amend
+        self.am = amend
+        self.tmp = tempfile.TemporaryDirectory()
+        d = pathlib.Path(self.tmp.name)
+        self.p = [unittest.mock.patch.object(amend, n, d / f) for n, f in
+                  (("AMEND", "amend.jsonl"), ("CURSOR", "amend.cursor"), ("SPEAKING", "speaking.json"))]
+        for x in self.p:
+            x.start()
+
+    def tearDown(self):
+        for x in self.p:
+            x.stop()
+        self.am.IN_PLAN = False
+        self.tmp.cleanup()
+
+    def test_change_mid_task_steers_it(self):
+        prompts = []
+        replies = iter(['{"action":"scroll","direction":"down","say":"Look"}',
+                        '{"action":"done","text":"ok","say":"Done"}'])
+
+        def complete(m, s, sc):
+            prompts.append(m[-1]["content"])
+            if len(prompts) == 1:
+                self.am.post("no, Priya instead", "amend")
+            return next(replies), "ollama:qwen3"
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False))
+        self.assertEqual(res["status"], "done")
+        self.assertIn("no, Priya instead", prompts[1])
+        self.assertTrue(any("changed the request" in h for h in res["history"]))
+
+    def test_scrap_that_cancels(self):
+        def complete(m, s, sc):
+            self.am.post("scrap that")
+            return '{"action":"scroll","direction":"down","say":"Look"}', "ollama:qwen3"
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False))
+        self.assertEqual(res["status"], "cancelled")
+
+    def test_inside_a_plan_the_step_hands_back(self):
+        self.am.IN_PLAN = True
+
+        def complete(m, s, sc):
+            self.am.post("make it Friday")
+            return '{"action":"scroll","direction":"down","say":"Look"}', "ollama:qwen3"
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False))
+        self.assertEqual(res["status"], "amended")
+        self.assertEqual([c["text"] for c in self.am.take()], ["make it Friday"])   # left for the planner
+
+
+class FocusVerifyTests(unittest.TestCase):
+    """focus_window trusts what Hyprland reports as active, not the dispatch's "ok"."""
+    WINS = [{"address": "0xa", "class": "ladybird", "title": "Chat"},
+            {"address": "0xb", "class": "ghostty", "title": "Terminal"}]
+
+    def _run(self, active_after):
+        from computer import actuator as A
+        act = A.WaylandActuator.__new__(A.WaylandActuator)
+        act.dry_run = False
+        with unittest.mock.patch.object(A, "hypr_dispatch", return_value=(True, "ok")), \
+             unittest.mock.patch.object(A, "hypr_request", return_value={"address": active_after, "class":
+                                        "ladybird" if active_after == "0xa" else "ghostty"}), \
+             unittest.mock.patch.object(A.time, "sleep", lambda s: None):
+            return A.WaylandActuator.focus_window(act, "ladybird", self.WINS)
+
+    def test_real_focus_is_ok(self):
+        self.assertTrue(self._run("0xa")[0])
+
+    def test_stolen_focus_is_reported_not_ok(self):
+        ok, msg = self._run("0xb")
+        self.assertFalse(ok)
+        self.assertIn("took focus straight back", msg)
+
+
+class HandoffDetectTests(unittest.TestCase):
+    def test_detect(self):
+        from computer.safety import detect_handoff
+        st = state()
+        self.assertIsNone(detect_handoff(st.active_window, st.elements, st.windows))
+        polkit = {"class": "hyprpolkitagent", "title": "Authentication Required"}
+        self.assertEqual(detect_handoff(st.active_window, st.elements, st.windows + [polkit])[0], "password_prompt")
+        cap = st.elements + [UIElement(id="x", role="frame", name="reCAPTCHA", rect=Rect(0, 0, 10, 10))]
+        self.assertEqual(detect_handoff(st.active_window, cap)[0], "captcha")
+        code = st.elements + [UIElement(id="c", role="label", name="Enter the verification code", rect=Rect(0, 0, 9, 9))]
+        self.assertEqual(detect_handoff(st.active_window, code)[0], "two_factor")
+        pw = st.elements + [UIElement(id="p", role="password text", name="Password", rect=Rect(0, 0, 9, 9), editable=True)]
+        self.assertEqual(detect_handoff(st.active_window, pw)[0], "sign_in")
+
+    def test_routine_click_in_sensitive_window_is_not_gated(self):
+        from computer.safety import classify_action_safety
+        win = {"class": "firefox", "title": "Sign in - Mail"}
+        self.assertFalse(classify_action_safety("click", {"target": "Next"}, active_window=win)[0])
+        self.assertTrue(classify_action_safety("click", {"target": "Delete account"}, active_window=win)[0])
+        self.assertTrue(classify_action_safety("type", {"text": "x"}, active_window=win)[0])
+
+
+class TakeoverThresholdTests(unittest.TestCase):
+    def setUp(self):
+        PAUSE_FLAG_PATH.unlink(missing_ok=True)
+
+    def test_small_nudges_never_take_over(self):
+        m = HumanOverrideMonitor(pause_on_takeover=True)
+        exp, t = (500, 500), 100.0
+        m._expected_pos = exp
+        for i in range(30):                                     # 12 px jitter, many polls
+            self.assertEqual(m._judge_movement((512, 500), exp, t + i * 0.04), 0)
+        self.assertEqual(m._expected_pos, (512, 500))           # came to rest -> new baseline
+        for dx in (20, 25, 30):                                 # second nudge measured from the new baseline
+            self.assertEqual(m._judge_movement((512 + dx, 500), (512, 500), t + 2), 0)
+
+    def test_brief_flick_is_ignored_but_deliberate_move_counts(self):
+        m = HumanOverrideMonitor(pause_on_takeover=True)
+        exp = (500, 500)
+        self.assertEqual(m._judge_movement((560, 500), exp, 1.0), 0)
+        self.assertEqual(m._judge_movement((500, 500), exp, 1.04), 0)   # flick back: reset
+        self.assertEqual(m._judge_movement((600, 500), exp, 1.08), 0)
+        self.assertEqual(m._judge_movement((640, 500), exp, 1.12), 0)
+        self.assertGreaterEqual(m._judge_movement((700, 520), exp, 1.16), 40)
+
+
+
+class ControlOwnerTests(unittest.TestCase):
+    """One clear owner at a time, sticky; Pilot never fights for control."""
+
+    def setUp(self):
+        from computer import control as CT
+        self.CT = CT
+        CT.CONTROL_PATH.unlink(missing_ok=True)
+        PAUSE_FLAG_PATH.unlink(missing_ok=True)
+        (PL.RUNTIME_DIR / "abort").unlink(missing_ok=True)
+        import subprocess
+        self.other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+
+    def tearDown(self):
+        self.other.kill()
+        self.other.wait()
+        self.CT.CONTROL_PATH.unlink(missing_ok=True)
+        PAUSE_FLAG_PATH.unlink(missing_ok=True)
+
+    def _tool_holds(self, name="voice"):
+        self.CT._write({"owner": name, "since": time.time(), "reason": "test", "pid": self.other.pid})
+
+    def test_pilot_waits_for_another_tool_and_never_acts_meanwhile(self):
+        self._tool_holds("macro-recorder")
+        replies = iter(['{"action":"click","element_id":"e1","say":"Click"}', '{"action":"done","text":"ok","say":"Done"}'])
+        calls_while_blocked = []
+        act = FakeActuator()
+
+        def release_later():
+            time.sleep(0.25)
+            calls_while_blocked.extend(act.calls)
+            self.CT.CONTROL_PATH.unlink(missing_ok=True)
+        threading.Thread(target=release_later, daemon=True).start()
+        res, hud, act = run(P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3")),
+                            act=act, pol=policy(mode="local", shots=False))
+        self.assertEqual(calls_while_blocked, [])
+        self.assertTrue(any("Waiting: The macro recorder is in control" in str(u.get("caption", "")) for u in hud.updates))
+        self.assertEqual(res["status"], "done")
+        self.assertIsNone(self.CT.read())                        # released when finished
+
+    def test_tools_wait_for_pilot_but_never_for_the_person(self):
+        self.CT._write({"owner": "pilot", "since": time.time(), "pid": self.other.pid})
+        self.assertTrue(self.CT.blocks(self.CT.read(), "voice"))
+        self.assertFalse(self.CT.acquire("voice", wait=False))
+        self.CT._write({"owner": "user", "since": time.time(), "yielded_by": self.other.pid})
+        self.assertFalse(self.CT.blocks(self.CT.read(), "voice"))
+        self.assertTrue(self.CT.blocks(self.CT.read(), "pilot"))
+        self.assertTrue(self.CT.acquire("voice", wait=False))
+        self.CT.release("voice")
+        self.assertEqual(self.CT.read()["owner"], "user")         # previous owner restored
+
+    def test_stale_records_are_ignored(self):
+        self.other.kill()
+        self.other.wait()
+        self._tool_holds("mcp")
+        self.assertIsNone(self.CT.read())
+        self.assertTrue(self.CT.acquire("pilot", wait=False))
+
+    def test_take_over_is_sticky_until_hand_back(self):
+        from computer import pilot_loop
+        self.assertTrue(self.CT.acquire("pilot", wait=False))
+        mon = HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True)
+        mon.request_pause("takeover", "You moved the mouse")
+        self.assertEqual(self.CT.read()["owner"], "user")
+        reminders = []
+        orig = (pilot_loop.REMIND_AFTER_S, pilot_loop._remind)
+        pilot_loop.REMIND_AFTER_S, pilot_loop._remind = 0.05, lambda *a: reminders.append(a)
+        try:
+            th = threading.Timer(0.6, lambda: mon.trigger_abort("test over"))
+            th.start()
+            note = PL.wait_paused(mon, FakeHud(), None, 1, 5, sleep=lambda s: time.sleep(0.01))
+        finally:
+            pilot_loop.REMIND_AFTER_S, pilot_loop._remind = orig
+        self.assertEqual(note, "")                               # never resumed by itself in 0.6 s
+        self.assertTrue(PAUSE_FLAG_PATH.exists())
+        self.assertEqual(len(reminders), 1)                      # a reminder, not a timeout
+        (PL.RUNTIME_DIR / "abort").unlink(missing_ok=True)
+
+    def test_hand_back_gives_control_back_and_resumes_at_once(self):
+        self.assertTrue(self.CT.acquire("pilot", wait=False))
+        mon = HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True)
+        mon.request_pause("takeover", "You moved the mouse")
+        hud = FakeHud()
+        threading.Timer(0.1, PL.handback).start()
+        t0 = time.monotonic()
+        note = PL.wait_paused(mon, hud, None, 1, 5, sleep=lambda s: time.sleep(0.01))
+        self.assertLess(time.monotonic() - t0, 0.5)
+        self.assertIn("took over", note)
+        self.assertEqual(self.CT.read()["owner"], "pilot")
+        self.assertEqual(hud.extra.get("control"), "pilot")
+        self.assertTrue(any("Hand back when ready" in str(u.get("caption", "")) for u in hud.updates))
+
+
+class FalseTakeoverTests(unittest.TestCase):
+    """Pilot's own input, focus warps and the hand leaving a button must never count as a take-over."""
+
+    def test_own_input_and_focus_warps_are_ignored(self):
+        m = HumanOverrideMonitor(pause_on_takeover=True)
+        m._expected_pos = (100, 100)
+        t = time.monotonic() + 5
+        with m.own_input(settle_s=0.5):
+            for i in range(10):   # Pilot's glide + Hyprland warping the pointer to a focused window
+                self.assertEqual(m._poll(t + i * 0.04, (100 + 90 * i, 100 + 40 * i)), 0)
+        self.assertEqual(m._poll(time.monotonic() + 0.1, (960, 540)), 0)   # still settling
+        m._follow_until = 0
+        base = m._expected_pos
+        self.assertEqual(m._poll(time.monotonic() + 1, base), 0)
+
+    def test_actuator_marks_every_action_as_own_input(self):
+        from computer.actuator import WaylandActuator
+        m = HumanOverrideMonitor(pause_on_takeover=True)
+        seen = []
+        act = WaylandActuator(monitor=m, dry_run=True)
+        orig = m.begin_own_input
+        m.begin_own_input = lambda: (seen.append(1), orig())
+        for call in (lambda: act.click(10, 10), lambda: act.press_key("Ctrl+L"), lambda: act.focus_window("x", []),
+                     lambda: act.open_url("https://example.org"), lambda: act.scroll("down", 2, pos=(5, 5))):
+            call()
+        self.assertGreaterEqual(len(seen), 5)   # nested calls (click -> move_cursor) count too
+        self.assertEqual(m._own, 0)
+
+    def test_hand_leaving_the_button_after_resume_is_ignored(self):
+        m = HumanOverrideMonitor(pause_on_takeover=True)
+        m._expected_pos = (500, 500)
+        m.follow_cursor_for(1.5)       # what the watch loop does after Approve / Hand back
+        now = time.monotonic()
+        for i, x in enumerate(range(500, 800, 30)):
+            self.assertEqual(m._poll(now + i * 0.04, (x, 500)), 0)
+        m._follow_until = 0
+        m._ai_moving_until = 0
+        later = time.monotonic() + 3
+        got = [m._poll(later + i * 0.04, (900, 640)) for i in range(4)]
+        self.assertTrue(any(got))      # but a deliberate move afterwards is a real take-over
+
+    def test_pause_requested_on_real_takeover_hands_control_to_the_person(self):
+        from computer import control as CT
+        CT.CONTROL_PATH.unlink(missing_ok=True)
+        CT.acquire("pilot", wait=False)
+        m = HumanOverrideMonitor(pause_on_takeover=True)
+        m.request_pause("takeover", "You moved the mouse (90px)")
+        self.assertEqual(CT.read()["owner"], "user")
+        PL.handback()
+        self.assertEqual(CT.read()["owner"], "pilot")
+        CT.CONTROL_PATH.unlink(missing_ok=True)
+        PAUSE_FLAG_PATH.unlink(missing_ok=True)
+
+class TaskReapTests(unittest.TestCase):
+    def test_dead_runs_are_marked_stopped(self):
+        import subprocess
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        now = time.time()
+        PL._write_json(PL.TASK_INDEX, [
+            {"id": "a", "goal": "x", "status": "running", "pid": dead.pid, "updated": now},
+            {"id": "b", "goal": "y", "status": "paused", "pid": os.getpid(), "updated": now - 99999},
+            {"id": "c", "goal": "z", "status": "running", "updated": now - 3600},
+            {"id": "d", "goal": "w", "status": "done", "updated": now}])
+        st = {t["id"]: t["status"] for t in PL.load_tasks()}
+        self.assertEqual(st, {"a": "aborted", "b": "paused", "c": "aborted", "d": "done"})
+        self.assertEqual(json.loads(PL.TASK_INDEX.read_text())[0]["status"], "aborted")
+        PL.TASK_INDEX.unlink()
+
+class ResolveTests(unittest.TestCase):
+    def test_auto_without_route_uses_semantic_loop(self):
+        self.assertEqual(PL.resolve_backend(None, None, None, policy())[0], None)
+
+    def test_explicit_cloud_without_screenshots_degrades_to_text(self):
+        be, note = PL.resolve_backend("anthropic-cu", "anthropic", None, policy(shots=False))
+        self.assertIsInstance(be, P.TextOnlyPlanner)
+        self.assertEqual(be.route, "anthropic")
+        self.assertIn("screenshot", note.lower())
+
+    def test_explicit_cloud_in_local_mode_is_refused(self):
+        with self.assertRaises(P.ProviderUnavailable):
+            PL.resolve_backend("gemini-cu", None, None, policy(mode="local"))
+
+    def test_auto_text_route_uses_semantic_loop(self):
+        self.assertIsNone(PL.resolve_backend("auto", "ollama", "qwen3:8b", policy(mode="local"))[0])
+
+    def test_privacy_labels(self):
+        self.assertEqual(PL.privacy_label(P.TextOnlyPlanner()), "on this computer")
+        self.assertEqual(PL.privacy_label(P.TextOnlyPlanner(route_provider="anthropic")), "text to cloud")
+        self.assertEqual(PL.privacy_label(P.LocalVisionPilot()), "on this computer")
+        self.assertEqual(PL.privacy_label(P.GeminiComputerUse()), "screenshots to cloud")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

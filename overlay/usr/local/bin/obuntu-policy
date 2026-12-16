@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""obuntu-policy: apply your organisation's signed policy to this computer (Experimental).
+
+  obuntu-policy                       status window (Refresh / Import / Report)
+  obuntu-policy status [--json]       enrolment, serial, expiry, pending changes
+  obuntu-policy show [--json]         the effective (merged) managed policy
+  obuntu-policy verify [FILE [SIG]] [--json]
+                                      check a bundle's signature and rules (no changes);
+                                      with no FILE, re-check the stored bundles and drift
+  obuntu-policy apply [--dry-run]     enforce the stored bundles again (repairs drift)
+  obuntu-policy sync [--dry-run]      fetch from the policy URL (HTTPS), verify, apply
+  obuntu-policy import FILE [--sig SIG] [--dry-run]
+                                      apply a bundle from a file or USB stick
+  obuntu-policy configure --org NAME --pubkey KEY|--pubkey-file F [--url HTTPS-URL]
+                [--host-group G ...] [--dry-run]     trust an organisation's policy key
+  obuntu-policy unenrol [--dry-run]   remove all managed policy and its enforcement
+  obuntu-policy receipts [--json]     list apply receipts
+  obuntu-policy rollback [ID|last] [--dry-run]
+                                      put back the files a receipt changed
+  obuntu-policy locked KEY [--json]   exit 0 + "Managed by <Org>" if KEY (e.g. ai.mode) is locked
+  obuntu-policy self-test             run the offline tests
+
+Changing anything needs root (pkexec). Every change is backed up in
+/var/lib/obuntu/policy/receipts/. Set OBUNTU_POLICY_ROOT to work on a copy.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import urllib.parse
+
+for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if _lib.is_dir() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+
+from enterprise import policy as op            # noqa: E402
+from enterprise import enforcers as pe         # noqa: E402
+
+ICON = "󰒃"
+
+
+def need_root(dry_run: bool):
+    if dry_run or os.geteuid() == 0 or os.environ.get("OBUNTU_POLICY_ROOT"):
+        return
+    sys.exit("obuntu-policy: this changes the system; run it with pkexec (or add --dry-run)")
+
+
+@contextlib.contextmanager
+def locked_run(paths: op.Paths, dry_run: bool):
+    if dry_run:
+        yield
+        return
+    paths.var.mkdir(parents=True, exist_ok=True)
+    with open(paths.var / ".lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
+# --------------------------------------------------------------------------- core pipeline
+
+
+def plan(paths: op.Paths, new: tuple[str, dict] | None = None, which=shutil.which):
+    """Build every action for the stored bundles (+ an incoming one). Returns (plan dict, merged, bundles, notes)."""
+    bundles, notes = op.cached_bundles(paths)
+    if new:
+        bundles[new[0]] = new[1]
+    merged = op.merge(bundles)
+    stale = any(n for n in notes if "expired" in n)
+    st = op.load_state(paths)
+    serial = max((b["serial"] for b in bundles.values()), default=0)
+
+    def ctx_for(name):
+        return pe.Context(paths=paths, org=merged["org"], serial=serial, state=st["enforcers"].get(name, {}),
+                          which=which, locks=merged["locks"])
+
+    layer = []
+    for path, content in op.write_managed_layer(merged, bundles, paths, stale):
+        rel = "/" + str(path.relative_to(paths.root))
+        layer.append(pe.Action("write", path=rel, content=content) if content else pe.Action("remove", path=rel))
+    steps = {"managed-layer": (layer, [])}
+    if bundles or any(st["enforcers"].values()) or paths.managed.exists():
+        steps.update(pe.plan_all(merged["settings"], ctx_for))
+    return steps, merged, bundles, notes
+
+
+def run_plan(paths: op.Paths, dry_run: bool, label: str, new=None, runner=None, which=shutil.which) -> dict:
+    steps, merged, bundles, notes = plan(paths, new, which)
+    eng = pe.Engine(paths, dry_run=dry_run, runner=runner)
+    eng.begin(label)
+    report = {"dry_run": dry_run, "org": merged["org"], "enforcers": {}, "notes": list(notes), "ok": True}
+    try:
+        for name, (actions, enotes) in steps.items():
+            done = eng.run(actions)
+            report["enforcers"][name] = {"changes": done, "notes": enotes}
+    except Exception as e:                          # roll back everything this run touched
+        report.update(ok=False, error=str(e))
+        if not dry_run:
+            eng.finish(False, {"error": str(e)})
+            report["rolled_back"] = pe.rollback(paths, eng.receipt["id"], dry_run=False)
+        return report
+    if not dry_run:
+        if new:
+            raw, sig, name = new[2]
+            op.store_bundle(raw, sig, name, new[0], new[1], paths)
+        st = op.load_state(paths)
+        st["enforcers"]["firewall"] = pe.firewall_state(merged["settings"])
+        st["last_apply"] = {"at": op.now_utc().isoformat(), "ok": True,
+                            "receipt": eng.receipt["id"] if eng.receipt["files"] or eng.receipt["commands"] else
+                            st.get("last_apply", {}).get("receipt"),
+                            "serial": max((b["serial"] for b in bundles.values()), default=0)}
+        op.save_state(paths, st)
+        if eng.finish(True):
+            report["receipt"] = eng.receipt["id"]
+    return report
+
+
+def incoming(raw: bytes, sig: str, name: str, source: str, paths: op.Paths):
+    pol, warnings, info = op.accept_bundle(raw, sig, name, source, paths)
+    return (source, pol, (raw, sig, name)), warnings, info
+
+
+# --------------------------------------------------------------------------- output
+
+
+def print_report(rep: dict, as_json: bool):
+    if as_json:
+        print(op.dumps(rep), end="")
+        return
+    head = "Dry run, nothing changed" if rep.get("dry_run") else ("Applied" if rep.get("ok") else "FAILED")
+    print(f"{head}{' for ' + rep['org'] if rep.get('org') else ''}")
+    for w in rep.get("warnings", []):
+        print(f"  warning: {w}")
+    for n in rep.get("notes", []):
+        print(f"  note: {n}")
+    for name, e in rep.get("enforcers", {}).items():
+        if not e["changes"] and not e["notes"]:
+            continue
+        print(f"[{name}]")
+        for c in e["changes"]:
+            print(f"  {c}")
+        for n in e["notes"]:
+            print(f"  note: {n}")
+    if not any(e["changes"] for e in rep.get("enforcers", {}).values()):
+        print("  no changes needed")
+    if rep.get("error"):
+        print(f"error: {rep['error']}")
+        for r in rep.get("rolled_back", []):
+            print(f"  rolled back: {r}")
+    if rep.get("receipt"):
+        print(f"receipt: {rep['receipt']}")
+
+
+def status(paths: op.Paths) -> dict:
+    cfg = op.load_source_cfg(paths)
+    st = op.load_state(paths)
+    fps = []
+    for k in cfg.get("pubkeys", []):
+        try:
+            fps.append(op.key_fingerprint(k))
+        except op.PolicyError:
+            fps.append("invalid key")
+    try:
+        steps, merged, bundles, notes = plan(paths)
+        pending = sum(len([a for a in acts if pe.Engine(paths).needed(a)]) for acts, _ in steps.values()) \
+            if bundles else 0
+    except Exception as e:                          # status must never crash a panel
+        merged, bundles, notes, pending = {"org": ""}, {}, [f"error: {e}"], None
+    return {"enrolled": bool(cfg.get("pubkeys")), "org": cfg.get("org") or merged["org"],
+            "url": cfg.get("url", ""), "key_fingerprints": fps, "host_groups": cfg.get("host_groups", []),
+            "managed": bool(bundles), "sources": st["sources"],
+            "serial": max((b["serial"] for b in bundles.values()), default=0),
+            "expires": min((b["expires"] for b in bundles.values()), default=""),
+            "stale": any("expired" in n for n in notes), "notes": notes,
+            "last_fetch": st.get("last_fetch", {}), "last_apply": st.get("last_apply", {}),
+            "pending_changes": pending}
+
+
+# --------------------------------------------------------------------------- GUI
+
+
+def gui() -> bool:
+    return (not sys.stdin.isatty()) and bool(os.environ.get("WAYLAND_DISPLAY")) and bool(shutil.which("obuntu-form"))
+
+
+def gui_status(paths: op.Paths) -> int:
+    s = status(paths)
+    if not s["enrolled"]:
+        text = "This computer is not managed by an organisation. Join one in Setup → Security → Organisation."
+        lines = ""
+    else:
+        text = f"Managed by {s['org']}." + ("  The policy has EXPIRED: still enforced, ask IT to re-sign it." if s["stale"] else "")
+        lines = "\n".join([f"Serial      {s['serial']}", f"Expires     {s['expires'] or '-'}",
+                           f"Source      {s['url'] or 'file import'}",
+                           f"Key         {', '.join(s['key_fingerprints'])}",
+                           f"Last apply  {s['last_apply'].get('at', 'never')}",
+                           f"Pending     {s['pending_changes']}"] + [f"Note        {n}" for n in s["notes"]])
+    spec = {"title": "Organisation policy", "icon": ICON, "text": text, "ok": "Go", "cancel": "Close",
+            "fields": ([{"id": "i", "type": "info", "mono": True, "value": lines}] if lines else []) + [
+                {"id": "act", "type": "choice", "label": "Action", "value": "report", "options": [
+                    {"value": "report", "label": "Show policy report", "hint": "What is managed and what would change"},
+                    {"value": "sync", "label": "Refresh policy now", "hint": "Download, verify and apply (admin)"},
+                    {"value": "import", "label": "Import a policy file…", "hint": "From a USB stick or download (admin)"}]}]}
+    r = subprocess.run(["obuntu-form", json.dumps(spec)], capture_output=True, text=True)
+    if r.returncode != 0:
+        return 0 if r.returncode == 1 else 2
+    act = json.loads(r.stdout).get("values", {}).get("act")
+    me = shutil.which("obuntu-policy") or os.path.abspath(__file__)
+    if act == "report":
+        os.execvp("obuntu-task", ["obuntu-task", "--show", "Organisation policy report", f"{me} apply --dry-run"])
+    if act == "sync":
+        os.execvp("obuntu-task", ["obuntu-task", "Refreshing organisation policy", f"pkexec {me} sync"])
+    if act == "import" and shutil.which("zenity"):
+        p = subprocess.run(["zenity", "--file-selection", "--title=Choose the signed policy file",
+                            "--file-filter=Policy | *.toml *.json"], capture_output=True, text=True).stdout.strip()
+        if p:
+            import shlex
+            os.execvp("obuntu-task", ["obuntu-task", "--show", "Importing policy",
+                                      f"pkexec {me} import {shlex.quote(p)}"])
+    return 0
+
+
+# --------------------------------------------------------------------------- main
+
+
+def main(argv: list[str]) -> int:
+    paths = op.Paths()
+    if not argv:
+        if gui():
+            return gui_status(paths)
+        argv = ["status"]
+    ap = argparse.ArgumentParser(prog="obuntu-policy", add_help=False)
+    ap.add_argument("cmd")
+    ap.add_argument("args", nargs="*")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--sig")
+    ap.add_argument("--url")
+    ap.add_argument("--org")
+    ap.add_argument("--pubkey")
+    ap.add_argument("--pubkey-file")
+    ap.add_argument("--host-group", action="append", default=[])
+    ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("-h", "--help", action="store_true")
+    a = ap.parse_args(argv)
+    if a.help or a.cmd in ("help",):
+        print(__doc__.strip())
+        return 0
+    try:
+        return dispatch(a, paths)
+    except op.PolicyError as e:
+        if a.json:
+            print(json.dumps({"ok": False, "error": str(e)}))
+        else:
+            print(f"obuntu-policy: {e}", file=sys.stderr)
+        return 3
+
+
+def dispatch(a, paths: op.Paths) -> int:
+    if a.cmd == "status":
+        s = status(paths)
+        if a.json:
+            print(op.dumps(s), end="")
+        else:
+            if not s["enrolled"]:
+                print("Not managed by an organisation.")
+                return 0
+            print(f"Managed by {s['org']}  serial {s['serial']}  expires {s['expires'] or '-'}"
+                  + ("  (EXPIRED: still enforced)" if s["stale"] else ""))
+            print(f"source: {s['url'] or 'file import'}   key: {', '.join(s['key_fingerprints'])}")
+            print(f"last apply: {s['last_apply'].get('at', 'never')}   pending changes: {s['pending_changes']}")
+            for n in s["notes"]:
+                print(f"note: {n}")
+        return 0
+    if a.cmd == "show":
+        doc = op.read_json(paths.policy_json, {}) or {}
+        print(op.dumps(doc) if a.json else (op.dumps(doc) if doc else "No managed policy."), end="" if doc or a.json else "\n")
+        return 0
+    if a.cmd == "locked":
+        if not a.args:
+            raise op.PolicyError("usage: obuntu-policy locked KEY")
+        r = op.locked(a.args[0], paths)
+        if a.json:
+            print(json.dumps(r))
+        elif r["locked"]:
+            print(r["label"])
+        return 0 if r["locked"] else 1
+    if a.cmd == "verify":
+        if a.args:
+            f = pathlib.Path(a.args[0])
+            sig = pathlib.Path(a.args[1] if len(a.args) > 1 else (a.sig or str(f) + ".minisig"))
+            raw = f.read_bytes()
+            cfg = op.load_source_cfg(paths)
+            keys = cfg.get("pubkeys", [])
+            if a.pubkey_file:
+                keys = [pathlib.Path(a.pubkey_file).read_text()]
+            elif a.pubkey:
+                keys = [a.pubkey]
+            info = op.verify_signature(raw, sig.read_text(), keys)
+            pol, warnings = op.validate(op.parse_bundle(raw, f.name), op.now_utc())
+            rep = {"ok": True, "org": pol["org"], "serial": pol["serial"], "expires": pol["expires"],
+                   "signed_by": info["key_id"], "trusted_comment": info["trusted_comment"], "warnings": warnings}
+            print(op.dumps(rep) if a.json else
+                  f"OK: {pol['org']} serial {pol['serial']}, signed by key {info['key_id']}, expires {pol['expires']}"
+                  + "".join(f"\nwarning: {w}" for w in warnings), end="" if a.json else "\n")
+            return 0
+        rep = run_plan(paths, True, "verify")
+        rep["compliant"] = rep["ok"] and not any(e["changes"] for e in rep["enforcers"].values())
+        if a.json:
+            print(op.dumps(rep), end="")
+        else:
+            print("Policy is applied and nothing has drifted." if rep["compliant"] else "Drift or pending changes:")
+            if not rep["compliant"]:
+                print_report(rep, False)
+        return 0 if rep["compliant"] else 4
+    if a.cmd == "apply":
+        need_root(a.dry_run)
+        with locked_run(paths, a.dry_run):
+            rep = run_plan(paths, a.dry_run, "apply")
+        if not a.quiet or not rep["ok"]:
+            print_report(rep, a.json)
+        return 0 if rep["ok"] else 5
+    if a.cmd == "import":
+        if not a.args:
+            raise op.PolicyError("usage: obuntu-policy import FILE [--sig SIG]")
+        need_root(a.dry_run)
+        f = pathlib.Path(a.args[0])
+        raw = f.read_bytes()
+        sig = pathlib.Path(a.sig or str(f) + ".minisig").read_text()
+        with locked_run(paths, a.dry_run):
+            new, warnings, info = incoming(raw, sig, f.name, "file", paths)
+            rep = run_plan(paths, a.dry_run, f"import {f.name}", new=new)
+        rep["warnings"] = warnings
+        rep["signed_by"] = info["key_id"]
+        print_report(rep, a.json)
+        return 0 if rep["ok"] else 5
+    if a.cmd in ("sync", "fetch"):
+        need_root(a.dry_run)
+        cfg = op.load_source_cfg(paths)
+        url = cfg.get("url")
+        if not url:                                # file-import only: just repair drift
+            with locked_run(paths, a.dry_run):
+                rep = run_plan(paths, a.dry_run, "apply (no policy URL)")
+            if not a.quiet or not rep["ok"]:
+                print_report(rep, a.json)
+            return 0 if rep["ok"] else 5
+        st = op.load_state(paths)
+        try:
+            raw = op.fetch(url)
+            sig = op.fetch(cfg.get("sig_url") or url + ".minisig", 4096).decode("ascii", "replace")
+        except (OSError, op.PolicyError) as e:
+            if not a.dry_run:
+                st["last_fetch"] = {"at": op.now_utc().isoformat(), "ok": False, "error": str(e)}
+                op.save_state(paths, st)
+                with locked_run(paths, False):          # offline: keep enforcing what we have
+                    run_plan(paths, False, "apply (policy server unreachable)")
+            raise op.PolicyError(f"could not download the policy: {e}")
+        name = urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1] or "policy.toml"
+        with locked_run(paths, a.dry_run):
+            prev = op.load_state(paths)["sources"].get("server", {})
+            if prev.get("sha256") == __import__("hashlib").sha256(raw).hexdigest():
+                rep = run_plan(paths, a.dry_run, "sync (unchanged)")
+                warnings = []
+            else:
+                new, warnings, _ = incoming(raw, sig, name, "server", paths)
+                rep = run_plan(paths, a.dry_run, f"sync {url}", new=new)
+            if not a.dry_run:
+                st = op.load_state(paths)
+                st["last_fetch"] = {"at": op.now_utc().isoformat(), "ok": True, "url": url}
+                op.save_state(paths, st)
+        rep["warnings"] = warnings
+        if not a.quiet or not rep["ok"]:
+            print_report(rep, a.json)
+        return 0 if rep["ok"] else 5
+    if a.cmd == "configure":
+        need_root(a.dry_run)
+        key = pathlib.Path(a.pubkey_file).read_text() if a.pubkey_file else (a.pubkey or "")
+        fp = op.key_fingerprint(key)
+        if not a.org:
+            raise op.PolicyError("--org is required")
+        if a.url and urllib.parse.urlsplit(a.url).scheme != "https":
+            raise op.PolicyError("the policy URL must be https://")
+        line = [ln for ln in key.strip().splitlines() if not ln.lower().startswith("untrusted comment:")][0].strip()
+        cfg = {"org": a.org, "url": a.url or "", "pubkeys": [line], "host_groups": a.host_group}
+        if a.dry_run:
+            print(f"would write {paths.source_cfg}:\n{op.dumps(cfg)}key fingerprint: {fp}")
+            return 0
+        op.atomic_write(paths.source_cfg, op.dumps(cfg), 0o644)
+        print(f"Trusting policy key {fp} for {a.org}.")
+        return 0
+    if a.cmd == "unenrol":
+        need_root(a.dry_run)
+        with locked_run(paths, a.dry_run):
+            if a.dry_run:
+                print("would remove stored bundles and", paths.source_cfg)
+                return 0
+            shutil.rmtree(paths.bundles, ignore_errors=True)
+            rep = run_plan(paths, False, "unenrol")
+            st = op.load_state(paths)
+            st["sources"] = {}
+            st["enforcers"] = {}
+            op.save_state(paths, st)
+            paths.source_cfg.unlink(missing_ok=True)
+        print_report(rep, a.json)
+        return 0 if rep["ok"] else 5
+    if a.cmd == "receipts":
+        recs = []
+        if paths.receipts.is_dir():
+            for d in sorted(paths.receipts.iterdir()):
+                r = op.read_json(d / "receipt.json")
+                if r:
+                    recs.append({"id": r["id"], "label": r["label"], "ok": r["ok"], "files": len(r["files"])})
+        print(op.dumps(recs) if a.json else "\n".join(f"{r['id']}  {'ok ' if r['ok'] else 'ERR'}  {r['label']}"
+                                                       for r in recs) or "No receipts.", end="" if a.json else "\n")
+        return 0
+    if a.cmd == "rollback":
+        need_root(a.dry_run)
+        rid = a.args[0] if a.args else "last"
+        if rid == "last":
+            ids = sorted(d.name for d in paths.receipts.iterdir()) if paths.receipts.is_dir() else []
+            if not ids:
+                raise op.PolicyError("no receipts")
+            rid = ids[-1]
+        for line in pe.rollback(paths, rid, a.dry_run):
+            print(("would " if a.dry_run else "") + line)
+        return 0
+    if a.cmd == "self-test":
+        import unittest
+        from enterprise import enterprise_tests
+        from enterprise import policy_tests
+        suite = unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromModule(m)
+                                    for m in (policy_tests, enterprise_tests)])
+        r = unittest.TextTestRunner(verbosity=1).run(suite)
+        return 0 if r.wasSuccessful() else 1
+    raise op.PolicyError(f"unknown command {a.cmd!r} (see obuntu-policy --help)")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

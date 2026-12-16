@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""obuntu-default-apps: choose the default browser, terminal, file manager, text
+editor, image viewer and video player in a form (from the installed apps).
+
+  obuntu-default-apps [menu] [--dry-run]     the form
+  obuntu-default-apps list <kind>            installed apps for a kind (id<TAB>name)
+  obuntu-default-apps get <kind>             path of the chosen app's .desktop file
+  obuntu-default-apps set <kind> <id.desktop> [--dry-run]
+  obuntu-default-apps sync [--dry-run]       pick up defaults changed outside Obuntu
+  obuntu-default-apps installable            browsers the form can install (key<TAB>name<TAB>id)
+
+Kinds: browser terminal files editor image video
+Applied with xdg-settings / xdg-mime and saved to ~/.config/obuntu/defaults.json
+(obuntu-launch reads it). --dry-run prints the commands instead of running them.
+A default changed elsewhere (an app's own "make default", xdg-settings, another
+settings tool) wins: `get` and `sync` copy it into defaults.json, so the launcher
+and the dock follow the system's real default.
+"""
+import configparser
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+HOME = pathlib.Path.home()
+CFG = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))
+DEFAULTS = CFG / "obuntu" / "defaults.json"
+
+KINDS = {
+    # kind: (label, categories that qualify, mime types that qualify / get set)
+    "browser": ("Web browser", {"WebBrowser"},
+                ["x-scheme-handler/http", "x-scheme-handler/https", "text/html"]),
+    "terminal": ("Terminal", {"TerminalEmulator"}, []),
+    "files": ("File manager", {"FileManager"}, ["inode/directory"]),
+    "editor": ("Text editor", {"TextEditor"},
+               ["text/plain", "text/markdown", "text/x-python", "application/x-shellscript", "application/json"]),
+    "image": ("Image viewer", set(),
+              ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/tiff", "image/svg+xml"]),
+    "video": ("Video player", set(),
+              ["video/mp4", "video/webm", "video/x-matroska", "video/quicktime", "video/x-msvideo", "video/mpeg"]),
+}
+# Browsers the form can also offer when they aren't installed yet: picking one installs it from
+# its official source (obuntu-apps-setup install-browser, with progress in the top bar) and then
+# makes it the default. Same list as the installer and Apps & Browser.
+INSTALLABLE_BROWSERS = [
+    ("zen", "Zen", "zen.desktop", "Firefox-based, privacy-first (Obuntu's pick)"),
+    ("ladybird", "Ladybird", "org.ladybird.Ladybird.desktop", "Independent new engine, from Ladybird's APT repository (alpha)"),
+    ("firefox", "Firefox", "firefox.desktop", "From Mozilla's own APT repository"),
+    ("chromium", "Chromium", "org.chromium.Chromium.desktop", "Open-source Chrome, from Flathub"),
+    ("brave", "Brave", "brave-browser.desktop", "Chromium-based, blocks ads and trackers"),
+    ("chrome", "Google Chrome", "google-chrome.desktop", "Google's official build (Intel/AMD only)"),
+]
+APPS_SETUP = "/usr/local/bin/obuntu-apps-setup"
+
+# The mime type an app must handle to be offered (for kinds matched by mime type)
+KEY_MIME = {"browser": "x-scheme-handler/https", "files": "inode/directory", "editor": "text/plain",
+            "image": "image/png", "video": "video/mp4"}
+
+
+def app_dirs() -> list[pathlib.Path]:
+    data_home = pathlib.Path(os.environ.get("XDG_DATA_HOME", HOME / ".local/share"))
+    dirs = [data_home] + [pathlib.Path(d) for d in os.environ.get(
+        "XDG_DATA_DIRS", "/usr/local/share:/usr/share:/var/lib/flatpak/exports/share").split(":") if d]
+    for extra in (HOME / ".local/share/flatpak/exports/share", pathlib.Path("/var/lib/flatpak/exports/share"),
+                  pathlib.Path("/var/lib/snapd/desktop")):
+        if extra not in dirs:
+            dirs.append(extra)
+    return [d / "applications" for d in dirs]
+
+
+def desktop_entries() -> dict[str, tuple[pathlib.Path, dict]]:
+    seen: dict[str, tuple[pathlib.Path, dict]] = {}
+    for d in app_dirs():
+        if not d.is_dir():
+            continue
+        for f in sorted(d.rglob("*.desktop")):
+            did = str(f.relative_to(d)).replace("/", "-")
+            if did in seen:   # earlier dirs take precedence (user overrides)
+                continue
+            cp = configparser.ConfigParser(interpolation=None, strict=False)
+            cp.optionxform = str
+            try:
+                cp.read(f, encoding="utf-8")
+                e = dict(cp["Desktop Entry"])
+            except Exception:
+                continue
+            seen[did] = (f, e)
+    return seen
+
+
+def candidates(kind: str, entries=None) -> list[tuple[str, str]]:
+    entries = entries if entries is not None else desktop_entries()
+    cats, key = KINDS[kind][1], KEY_MIME.get(kind)
+    out = []
+    for did, (_, e) in entries.items():
+        if e.get("Type", "Application") != "Application" or e.get("Hidden", "").lower() == "true":
+            continue
+        if e.get("NoDisplay", "").lower() == "true":
+            continue
+        ecats = set(filter(None, e.get("Categories", "").split(";")))
+        mimes = set(filter(None, e.get("MimeType", "").split(";")))
+        ex = e.get("Exec", "")
+        # Web apps, browsers-as-image-viewers and foot's background server aren't real choices
+        if did.startswith("obuntu-webapp-") or "--app=" in ex or " --server" in ex:
+            continue
+        if kind != "browser" and "WebBrowser" in ecats:
+            continue
+        if (cats & ecats) or (key and key in mimes):
+            out.append((did, e.get("Name", did)))
+    return sorted(out, key=lambda x: x[1].lower())
+
+
+def load() -> dict:
+    try:
+        return json.loads(DEFAULTS.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def system_default(kind: str) -> str:
+    """The default the system itself uses for a kind (xdg-settings / xdg-mime), or ""."""
+    try:
+        if kind == "browser" and shutil.which("xdg-settings"):
+            r = subprocess.run(["xdg-settings", "get", "default-web-browser"],
+                               capture_output=True, text=True, timeout=10)
+            if r.stdout.strip():
+                return r.stdout.strip()
+        mimes = KINDS[kind][2]
+        if mimes and shutil.which("xdg-mime"):
+            r = subprocess.run(["xdg-mime", "query", "default", mimes[0]],
+                               capture_output=True, text=True, timeout=10)
+            return r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def current(kind: str, saved: dict) -> str:
+    live = system_default(kind)
+    if live and (kind == "browser" or saved.get(kind)) and find_path(live):
+        return live
+    return saved.get(kind) or live
+
+
+def sync(dry: bool = False, kinds=None) -> dict:
+    """Copy defaults changed outside Obuntu into defaults.json. The browser always
+    follows the system default; other kinds only once they've been chosen here
+    (unchosen ones keep obuntu-launch's own fallbacks). Returns what changed."""
+    saved = load()
+    changes = {}
+    for kind in kinds or KINDS:
+        if kind == "terminal" or (kind != "browser" and not saved.get(kind)):
+            continue
+        live = system_default(kind)
+        if live and live != saved.get(kind) and find_path(live):
+            changes[kind] = live
+    if changes:
+        save(changes, dry)
+    return changes
+
+
+def apply(kind: str, did: str, dry: bool) -> list[list[str]]:
+    cmds = []
+    if kind == "browser":
+        cmds.append(["xdg-settings", "set", "default-web-browser", did])
+    mimes = KINDS[kind][2]
+    if mimes:
+        cmds.append(["xdg-mime", "default", did, *mimes])
+    for c in cmds:
+        if dry:
+            print("would run:", " ".join(c))
+        elif shutil.which(c[0]):
+            subprocess.run(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if kind == "terminal":
+        # xdg-terminal-exec reads this list (first entry wins)
+        tl = CFG / "xdg-terminals.list"
+        if dry:
+            print(f"would write {tl}: {did}")
+        else:
+            old = [ln for ln in (tl.read_text().splitlines() if tl.exists() else []) if ln.strip() and ln.strip() != did]
+            tl.write_text("\n".join([did] + old) + "\n")
+    return cmds
+
+
+def save(changes: dict, dry: bool) -> None:
+    data = load()
+    data.update(changes)
+    if dry:
+        print(f"would save {DEFAULTS}: {json.dumps(data)}")
+        return
+    DEFAULTS.parent.mkdir(parents=True, exist_ok=True)
+    DEFAULTS.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def notify(title: str, body: str = "") -> None:
+    subprocess.run(["notify-send", "-a", "Obuntu", title, body], stderr=subprocess.DEVNULL)
+
+
+def installable(entries=None) -> list[tuple[str, str, str, str]]:
+    """Browsers from INSTALLABLE_BROWSERS that aren't installed yet (none if Obuntu's
+    installer helper is missing)."""
+    if not os.path.exists(APPS_SETUP):
+        return []
+    entries = entries if entries is not None else desktop_entries()
+    out = []
+    for key, name, did, hint in INSTALLABLE_BROWSERS:
+        if did in entries or find_path(did):
+            continue
+        if key == "chrome" and os.uname().machine not in ("x86_64", "amd64"):
+            continue   # no Linux build for this processor
+        out.append((key, name, did, hint))
+    return out
+
+
+def install_and_set(key: str, dry: bool) -> int:
+    """Install a browser with progress in the top bar, then make it the default."""
+    match = [b for b in INSTALLABLE_BROWSERS if b[0] == key]
+    if not match:
+        return 2
+    _, name, did, _ = match[0]
+    cmd = (f"pkexec {APPS_SETUP} install-browser {key} && "
+           f"obuntu-default-apps set browser {did} && echo '{name} is now your default browser.'")
+    if dry:
+        print(f"would run: obuntu-task 'Installing {name}' \"{cmd}\"")
+        return 0
+    subprocess.Popen(["obuntu-task", f"Installing {name}", cmd], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return 0
+
+
+def menu(dry: bool) -> int:
+    entries = desktop_entries()
+    saved = load()
+    fields = [{"id": "info", "type": "info",
+               "value": "Pick the app Obuntu opens for each job. Browsers marked \"install\" are "
+                        "downloaded from their official source first."}]
+    cur_of = {}
+    for kind, (label, _, _) in KINDS.items():
+        opts = candidates(kind, entries)
+        cur = current(kind, saved)
+        cur_of[kind] = cur
+        if cur and cur not in {o[0] for o in opts} and cur in entries:
+            opts.insert(0, (cur, entries[cur][1].get("Name", cur)))
+        extra = []
+        if kind == "browser":
+            extra = [{"value": "install:" + key, "label": f"{name} (install)", "hint": hint}
+                     for key, name, _, hint in installable(entries)]
+        if not opts and not extra:
+            fields.append({"id": kind, "type": "info", "label": label, "value": "Nothing installed for this yet."})
+            continue
+        fields.append({"id": kind, "type": "choice", "label": label,
+                       "value": cur if cur in {o[0] for o in opts} else "",
+                       "options": [{"value": "", "label": "Leave as it is"}] +
+                                  [{"value": d, "label": n, "hint": d} for d, n in opts] + extra})
+    spec = {"title": "Default apps", "icon": "󰀻", "ok": "Save", "fields": fields}
+    r = subprocess.run(["obuntu-form", json.dumps(spec)], capture_output=True, text=True)
+    if r.returncode == 2:
+        print("The Obuntu shell isn't running; use: obuntu-default-apps set <kind> <id.desktop>", file=sys.stderr)
+        return 2
+    if r.returncode != 0:
+        return 0
+    vals = json.loads(r.stdout).get("values", {})
+    to_install = ""
+    if str(vals.get("browser", "")).startswith("install:"):
+        to_install = vals.pop("browser")[len("install:"):]
+    changes = {k: v for k, v in vals.items() if k in KINDS and v and v != cur_of.get(k)}
+    for k, v in changes.items():
+        apply(k, v, dry)
+    if changes:
+        save(changes, dry)
+        if not dry:
+            notify("Default apps saved", ", ".join(f"{KINDS[k][0]}: {entries[v][1].get('Name', v) if v in entries else v}"
+                                                   for k, v in changes.items()))
+    if to_install:
+        install_and_set(to_install, dry)
+    return 0
+
+
+def find_path(did: str) -> str:
+    for d in app_dirs():
+        p = d / did
+        if p.is_file():
+            return str(p)
+        # nested ids (vendor-app.desktop stored as vendor/app.desktop)
+        if "-" in did:
+            q = d / did.replace("-", "/", 1)
+            if q.is_file():
+                return str(q)
+    return ""
+
+
+def main(a: list[str]) -> int:
+    dry = "--dry-run" in a
+    a = [x for x in a if x != "--dry-run"]
+    cmd = a[0] if a else "menu"
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    if cmd == "menu":
+        return menu(dry)
+    if cmd in ("list", "get", "set") and (len(a) < 2 or a[1] not in KINDS):
+        print(f"Kind must be one of: {' '.join(KINDS)}", file=sys.stderr)
+        return 2
+    if cmd == "list":
+        for d, n in candidates(a[1]):
+            print(f"{d}\t{n}")
+        return 0
+    if cmd == "installable":
+        for key, name, did, _ in installable():
+            print(f"{key}\t{name}\t{did}")
+        return 0
+    if cmd == "sync":
+        for k, v in sync(dry).items():
+            print(f"{k}\t{v}")
+        return 0
+    if cmd == "get":
+        sync(kinds=[a[1]])
+        did = load().get(a[1], "")
+        p = find_path(did) if did else ""
+        if p:
+            print(p)
+            return 0
+        return 1
+    if cmd == "set":
+        if len(a) < 3:
+            print("Usage: obuntu-default-apps set <kind> <id.desktop>", file=sys.stderr)
+            return 2
+        did = a[2] if a[2].endswith(".desktop") else a[2] + ".desktop"
+        if not find_path(did):
+            print(f"No installed app called {did}", file=sys.stderr)
+            return 1
+        apply(a[1], did, dry)
+        save({a[1]: did}, dry)
+        return 0
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,25 +1,211 @@
 #!/usr/bin/env bash
-# On-Screen Display helper for volume, mic, brightness, dictation, and CE+ alerts
+# On-Screen Display helper for volume, mic, brightness, keyboard backlight, dictation, and CE+ alerts
+#   obuntu-osd volume | mic                          show the current level
+#   obuntu-osd brightness [up|down] [--fine]         screen brightness (+ external monitors via ddcutil)
+#   obuntu-osd kbd [up|down|toggle]                  keyboard backlight
+#   obuntu-osd external [up|down] [--fine]           external monitors only (ddcutil)
+#   obuntu-osd fine-steps [on|off|toggle|status]     1% brightness steps instead of 5%
+# Pop-ups replace each other and stay out of the notification history.
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
+
+OSD_CONF="${OBUNTU_USER_CONFIG}/osd.conf"
+RUNTIME="${XDG_RUNTIME_DIR:-/tmp}/obuntu"
+
+osd_notify() {
+  # osd_notify <tag> <title> <body> [percent]
+  local tag="$1" title="$2" body="$3" pct="${4:-}"
+  # Prefer the shell's own OSD: click-through, never takes focus, so repeated key
+  # presses don't fight with pop-ups. Fall back to a notification without the shell.
+  local cfg=/usr/share/obuntu/quickshell/shell.qml kind="$tag"
+  [[ "$tag" == volume && "$body" == *[Mm]uted* ]] && kind=mute
+  [[ "$tag" == mic && "$body" == *[Mm]uted* ]] && kind=micmute
+  if command -v qs >/dev/null 2>&1 && pgrep -u "$(id -u)" -f "quickshell.*shell.qml|qs .*shell.qml" >/dev/null 2>&1; then
+    local p=-1; [[ "$pct" =~ ^[0-9]+$ ]] && p="$pct"
+    timeout 2 qs -p "$cfg" ipc call osd pop "$kind" "$p" "$body" >/dev/null 2>&1 && return 0
+  fi
+  command -v notify-send >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] || return 0
+  local hints=(-h "string:x-canonical-private-synchronous:obuntu-osd-${tag}")
+  [[ "$pct" =~ ^[0-9]+$ ]] && hints+=(-h "int:value:${pct}")
+  notify-send -a obuntu-osd -u low -t 1500 "${hints[@]}" "$title" "$body" 2>/dev/null || true
+}
+
+fine_on() { [[ -f "$OSD_CONF" ]] && grep -qx 'brightness_step=1' "$OSD_CONF"; }
+
+# Step in percent: --fine forces 1%, otherwise the saved preference (default 5%)
+step_for() {
+  local s=5
+  fine_on && s=1
+  for a in "$@"; do [[ "$a" == "--fine" ]] && s=1; done
+  echo "$s"
+}
+
+has_backlight() { brightnessctl -c backlight -m >/dev/null 2>&1 && [[ -n "$(brightnessctl -c backlight -m 2>/dev/null)" ]]; }
+
+# ---- external monitors (DDC/CI); silently skipped without ddcutil or i2c access ----
+ddc_displays() {
+  command -v ddcutil >/dev/null 2>&1 || return 0
+  mkdir -p -m 0700 "$RUNTIME"
+  local cache="${RUNTIME}/ddc-displays"
+  # Re-detect at most every 10 minutes (detection takes a few seconds)
+  if [[ ! -f "$cache" || -n "$(find "$cache" -mmin +10 2>/dev/null)" ]]; then
+    timeout 15 ddcutil detect --terse 2>/dev/null | awk '/^Display [0-9]+/{print $2}' > "${cache}.tmp" || true
+    mv -f "${cache}.tmp" "$cache"
+  fi
+  cat "$cache"
+}
+
+ddc_change() {
+  # ddc_change <+|-> <step>; prints the new level of the first display
+  local sign="$1" step="$2" d first=""
+  for d in $(ddc_displays); do
+    timeout 6 ddcutil --display "$d" --noverify setvcp 10 "$sign" "$step" >/dev/null 2>&1 || continue
+    if [[ -z "$first" ]]; then
+      first="$(timeout 6 ddcutil --display "$d" getvcp 10 --terse 2>/dev/null | awk '{print $4}')"
+    fi
+  done
+  echo "$first"
+}
+
+# Serialise DDC writes; key repeat while one is running is simply dropped
+ddc_change_locked() {
+  mkdir -p -m 0700 "$RUNTIME"
+  exec 9>"${RUNTIME}/ddc.lock"
+  flock -n 9 || return 0
+  ddc_change "$@"
+}
+
+brightness_show() {
+  local pct
+  pct="$(brightnessctl -c backlight -m 2>/dev/null | head -n1 | cut -d, -f4 | tr -d '%')"
+  if [[ -n "$pct" ]]; then
+    osd_notify brightness "Display Brightness" "${pct}%" "$pct"
+  else
+    osd_notify brightness "Display Brightness" "No built-in backlight"
+  fi
+}
+
+brightness_change() {
+  local dir="$1"; shift
+  local step sign ext pct max
+  step="$(step_for "$@")"
+  sign="+"; [[ "$dir" == "down" ]] && sign="-"
+  if has_backlight; then
+    max="$(brightnessctl -c backlight max 2>/dev/null || echo 100)"
+    # Never go fully black: keep at least 1% of the panel's range
+    brightnessctl -q -c backlight --min-value="$(( max / 100 > 1 ? max / 100 : 1 ))" set "${step}%${sign}" >/dev/null 2>&1 || true
+    brightness_show
+    # External monitors follow in the background (DDC is slow)
+    if command -v ddcutil >/dev/null 2>&1; then
+      ( ddc_change_locked "$sign" "$step" >/dev/null 2>&1 & ) || true
+    fi
+  else
+    ext="$(ddc_change_locked "$sign" "$step" 2>/dev/null || true)"
+    if [[ -n "$ext" ]]; then
+      osd_notify brightness "Monitor Brightness" "${ext}%" "$ext"
+    elif ! command -v ddcutil >/dev/null 2>&1; then
+      osd_notify brightness "Display Brightness" "No adjustable screen found (install ddcutil for external monitors)"
+    fi
+  fi
+}
+
+external_change() {
+  local dir="${1:-}"; shift || true
+  command -v ddcutil >/dev/null 2>&1 || exit 0
+  local step sign ext
+  step="$(step_for "$@")"
+  sign="+"; [[ "$dir" == "down" ]] && sign="-"
+  if [[ "$dir" != "up" && "$dir" != "down" ]]; then
+    local d
+    d="$(ddc_displays | head -n1)"
+    [[ -n "$d" ]] || exit 0
+    ext="$(timeout 6 ddcutil --display "$d" getvcp 10 --terse 2>/dev/null | awk '{print $4}')"
+  else
+    ext="$(ddc_change_locked "$sign" "$step" 2>/dev/null || true)"
+  fi
+  [[ -n "$ext" ]] && osd_notify brightness "Monitor Brightness" "${ext}%" "$ext"
+  return 0
+}
+
+kbd() {
+  local dev=(-d '*kbd_backlight*')
+  local line cur max pct
+  line="$(brightnessctl "${dev[@]}" -m 2>/dev/null | head -n1)"
+  if [[ -z "$line" ]]; then
+    osd_notify kbd "Keyboard Backlight" "No keyboard backlight found"
+    return 0
+  fi
+  max="$(cut -d, -f5 <<<"$line")"
+  cur="$(cut -d, -f3 <<<"$line")"
+  case "${1:-}" in
+    up)   brightnessctl -q "${dev[@]}" set 1+ >/dev/null 2>&1 || true ;;
+    down) brightnessctl -q "${dev[@]}" -n 0 set 1- >/dev/null 2>&1 || true ;;
+    toggle)
+      mkdir -p -m 0700 "$RUNTIME"
+      if [[ "$cur" -gt 0 ]]; then
+        echo "$cur" > "${RUNTIME}/kbd-backlight.last"
+        brightnessctl -q "${dev[@]}" -n 0 set 0 >/dev/null 2>&1 || true
+      else
+        brightnessctl -q "${dev[@]}" set "$(cat "${RUNTIME}/kbd-backlight.last" 2>/dev/null || echo "$max")" >/dev/null 2>&1 || true
+      fi
+      ;;
+  esac
+  line="$(brightnessctl "${dev[@]}" -m 2>/dev/null | head -n1)"
+  cur="$(cut -d, -f3 <<<"$line")"
+  pct="$(cut -d, -f4 <<<"$line" | tr -d '%')"
+  if [[ "$cur" == "0" ]]; then
+    osd_notify kbd "Keyboard Backlight" "Off" 0
+  else
+    osd_notify kbd "Keyboard Backlight" "Level ${cur} of ${max}" "$pct"
+  fi
+}
+
+fine_steps() {
+  case "${1:-status}" in
+    on)  mkdir -p "$(dirname "$OSD_CONF")"; echo "brightness_step=1" > "$OSD_CONF"
+         osd_notify brightness "Brightness Steps" "Fine: 1% per key press" ;;
+    off) rm -f "$OSD_CONF"
+         osd_notify brightness "Brightness Steps" "Normal: 5% per key press" ;;
+    toggle) if fine_on; then fine_steps off; else fine_steps on; fi ;;
+    status) fine_on && echo on || echo off ;;
+    *) echo "Usage: obuntu-osd fine-steps on|off|toggle|status" >&2; exit 2 ;;
+  esac
+}
 
 kind="${1:-volume}"
 case "$kind" in
   volume)
     info="$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null || echo 'Volume: 0.50')"
-    pct="$(awk '{printf "%d%%", $2 * 100}' <<<"$info")"
-    [[ "$info" == *MUTED* ]] && pct="Muted"
-    obuntu_notify "Audio Output" "Volume: ${pct}" "low"
+    pct="$(awk '{printf "%d", $2 * 100}' <<<"$info")"
+    if [[ "$info" == *MUTED* ]]; then
+      osd_notify volume "Audio Output" "Muted" 0
+    else
+      osd_notify volume "Audio Output" "Volume: ${pct}%" "$pct"
+    fi
     ;;
   mic)
     info="$(wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null || echo 'Volume: 0.50')"
     state="Active"
     [[ "$info" == *MUTED* ]] && state="Muted"
-    obuntu_notify "Microphone" "Status: ${state}" "low"
+    osd_notify mic "Microphone" "Status: ${state}"
     ;;
   brightness)
-    pct="$(brightnessctl -m 2>/dev/null | cut -d, -f4 || echo 'N/A')"
-    obuntu_notify "Display Brightness" "${pct}" "low"
+    case "${2:-}" in
+      up|down) brightness_change "$2" "${@:3}" ;;
+      *) brightness_show ;;
+    esac
+    ;;
+  kbd|keyboard|kbd-backlight)
+    kbd "${2:-}"
+    ;;
+  external|monitor|ddc)
+    external_change "${2:-}" "${@:3}"
+    ;;
+  fine-steps|fine)
+    fine_steps "${2:-status}"
+    ;;
+  -h|--help|help)
+    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
     ;;
   *)
     obuntu_notify "Obuntu" "$*" "low"

@@ -1,0 +1,2 @@
+// Re-evaluate fail2ban's sshd jail after package changes (e.g. openssh-server installed/removed)
+DPkg::Post-Invoke { "if [ -x /usr/local/lib/obuntu/sh/fail2ban-sshd-jail.sh ]; then /usr/local/lib/obuntu/sh/fail2ban-sshd-jail.sh --reload || true; fi"; };

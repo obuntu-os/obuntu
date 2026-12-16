@@ -1,27 +1,28 @@
 #!/usr/bin/env bash
 # Obuntu Speed Test (Network & Disk)
+# Results show in the top-bar panel (or inline when run from a terminal).
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 mode="${1:-network}"
 case "$mode" in
   disk)
-    obuntu_term_run "Disk Speed Test" bash -lc '
-      echo "=== Disk Speed Test (~256 MB sequential) ==="
+    exec obuntu-task "Disk speed test" '
+      echo "Disk speed test (~256 MB sequential)"
       tmp=$(mktemp /tmp/obuntu-speedtest.XXXXXX)
-      dd if=/dev/zero of="$tmp" bs=1M count=256 oflag=direct status=progress 2>&1
-      echo
-      dd if="$tmp" of=/dev/null bs=1M count=256 iflag=direct status=progress 2>&1
+      echo "Writing..."
+      dd if=/dev/zero of="$tmp" bs=1M count=256 oflag=direct 2>&1 | tail -n1
+      echo "Reading..."
+      dd if="$tmp" of=/dev/null bs=1M count=256 iflag=direct 2>&1 | tail -n1
       rm -f "$tmp"
-      read -rp "Press Enter..."
     '
     ;;
   network|*)
-    obuntu_term_run "Network Speed Test" bash -lc '
-      echo "=== Network Download Speed Test (Cloudflare 25 MB) ==="
-      curl -o /dev/null -w "Download speed: %{speed_download} bytes/sec | DNS: %{time_namelookup}s | TLS: %{time_appconnect}s | Total: %{time_total}s\n" \
-        "https://speed.cloudflare.com/__down?bytes=25000000"
-      read -rp "Press Enter..."
+    exec obuntu-task "Network speed test" '
+      echo "Downloading 25 MB from Cloudflare..."
+      curl -s -o /dev/null -w "%{speed_download} %{time_namelookup} %{time_appconnect} %{time_total}\n" \
+        "https://speed.cloudflare.com/__down?bytes=25000000" |
+        awk "{ printf \"Download: %.1f Mbit/s\nDNS lookup: %.3f s | TLS: %.3f s | Total: %.1f s\n\", \$1*8/1000000, \$2, \$3, \$4 }"
     '
     ;;
 esac

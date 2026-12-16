@@ -30,9 +30,13 @@ Usage:
   obuntu-computer recipe <name> [arg...]
   obuntu-computer browser {status|launch [url]|tabs|tab <q>|open <url>|close <q>|enable|disable}
   obuntu-computer macro {list|show <name>|record <name>|save-last <name>|play <name> [params...]|delete <name>}
+  obuntu-computer macro record [name] --gui   record step by step in Obuntu forms (no terminal)
   obuntu-computer annotate <x> <y> <w> <h> <label...> [--duration 4]
   obuntu-computer bench [targets...] [--apply] [--json]
   obuntu-computer models [--pick] [--use ID] [--pull ID] [--serve ID] [--port 8080] [--json]
+  obuntu-computer run --backend {auto,legacy,anthropic-cu,openai-cu,gemini-cu,claude-sub,codex-sub,local-vlm,text} [--background] <goal...>
+  obuntu-computer control {status|take NAME [--pid P]|release NAME|handback} [--json]
+  obuntu-computer pilot {status|backends|tasks|steps ID|continue|handle|toggle|handback|pause|reply TEXT|stop|clear|panel} [--json]
   obuntu-computer stop
   obuntu-computer doctor [--json]
   obuntu-computer self-test
@@ -57,7 +61,7 @@ for _lib in (
     if _lib.is_dir() and str(_lib) not in sys.path:
         sys.path.insert(0, str(_lib))
 
-import ai_providers as ap  # noqa: E402
+from ai import providers as ap  # noqa: E402
 from computer import Rect, ScreenState, UIElement, waypilot_bin  # noqa: E402
 from computer.actuator import WaylandActuator  # noqa: E402
 from computer.agent import (  # noqa: E402
@@ -122,6 +126,254 @@ from computer.safety import (  # noqa: E402
 from computer.wl_pointer import WaylandVirtualPointer, _wl_fixed, _wl_msg, _wl_str  # noqa: E402
 
 
+PILOT_BACKEND_IDS = ("auto", "legacy", "anthropic-cu", "openai-cu", "gemini-cu", "claude-sub", "codex-sub", "local-vlm", "text")
+
+
+def pilot_readiness(pol: dict | None = None, chain: list | None = None) -> dict:
+    """Plain-words readiness for the doctor and the Pilot panel, with one-click fixes."""
+    pol = pol or ap.load_full_policy()
+    ai, comp = pol["ai"], pol["computer"]
+    if chain is None:
+        try:
+            chain = ap.build_candidate_chain(ai, role="computer", providers_status=ap.inspect_all_providers(ai))
+        except Exception:
+            chain = []
+    try:
+        route = str((ap.load_user_providers().get("routes") or {}).get("computer") or "")
+    except Exception:
+        route = ""
+    shots = bool(comp.get("allow_cloud_screenshots", False))
+    out = {
+        "ready": bool(chain) and bool(comp.get("enabled", True)),
+        "planner": f"{chain[0][0]}:{chain[0][1] or 'auto'}" if chain else "",
+        "route": route,
+        "mode": str(ai.get("mode", "local")),
+        "cloud_screenshots": shots,
+        "privacy": ("Screenshots may be sent to the cloud AI you picked." if shots else
+                    "Screenshots stay on this computer. Cloud AI only gets the window structure as text."),
+        "headline": "",
+        "detail": "",
+        "actions": [],
+    }
+    hub = {"label": "Open AI Hub", "argv": ["obuntu-ai", "panel"]}
+    local = {"label": "Install a local model", "argv": ["obuntu-computer", "models", "--pick"]}
+    if not comp.get("enabled", True):
+        out.update(headline="Pilot is turned off.",
+                   detail="Computer control is disabled in the AI policy. Turn it back on in AI Hub.",
+                   actions=[hub])
+    elif chain:
+        out.update(headline=f"Ready. Pilot plans with {out['planner']}.", detail=out["privacy"])
+    elif out["mode"] == "local":
+        out.update(headline="Pilot has no AI model to plan with yet.",
+                   detail=("Your AI policy keeps everything on this computer and no local model is installed. "
+                           "Install a local model (it runs offline), or allow a subscription or cloud AI in AI Hub "
+                           "and pick it for Computer control."),
+                   actions=[local, hub])
+    else:
+        out.update(headline="Pilot has no AI model to plan with yet.",
+                   detail=("No AI route can plan right now. Sign in to a subscription or add an API key in AI Hub, "
+                           "then pick it for Computer control. Or install a local model."),
+                   actions=[hub, local])
+    return out
+
+
+ACTING_PRIMITIVES = ("click", "hover", "drag", "scroll", "type", "recipe", "key", "open-app", "open-url", "focus")
+
+
+def take_control_or_wait(name: str, *, timeout_s: float | None = 30.0) -> bool:
+    """Tools never fight for control: wait while Pilot or another tool holds it."""
+    from computer import control as CT
+
+    def on_wait(rec):
+        print(f"Waiting: {CT.friendly(rec.get('owner', ''))} is in control.", file=sys.stderr, flush=True)
+    if CT.acquire(name, f"obuntu-computer {name}", timeout_s=timeout_s, on_wait=on_wait):
+        return True
+    rec = CT.read() or {}
+    print(f"Not done: {CT.friendly(rec.get('owner', ''))} is still in control. Try again when it hands back.", file=sys.stderr)
+    return False
+
+
+def cmd_control(args) -> int:
+    from computer import control as CT
+    sub_cmd = args.control_cmd or "status"
+    if sub_cmd == "status":
+        rec = CT.read()
+        if args.json:
+            print(json.dumps({"owner": (rec or {}).get("owner", ""), "label": CT.friendly((rec or {}).get("owner", "")) if rec else "",
+                              "since": (rec or {}).get("since"), "reason": (rec or {}).get("reason", ""),
+                              "line": CT.status_line(rec)}, indent=2))
+        else:
+            print(CT.status_line(rec))
+        return 0
+    name = re.sub(r"[^a-z0-9:_-]", "", (args.name or "").lower())[:40]
+    if sub_cmd == "take":
+        if not name:
+            print("Usage: obuntu-computer control take NAME [--pid PID] [--no-wait]", file=sys.stderr)
+            return 2
+        if name == CT.USER:
+            CT.yield_to_user("You took control")
+            return 0
+        pid = int(args.pid or os.getppid())
+
+        def on_wait(rec):
+            print(f"Waiting: {CT.friendly(rec.get('owner', ''))} is in control.", file=sys.stderr, flush=True)
+        while True:
+            cur = CT.read()
+            if not CT.blocks(cur, name, pid):
+                rec = {"owner": name, "since": time.time(), "reason": args.reason or "", "pid": pid}
+                if cur:
+                    rec["previous"] = cur
+                CT._write(rec)
+                return 0
+            if args.no_wait:
+                on_wait(cur or {})
+                return 3
+            on_wait(cur or {})
+            time.sleep(1.0)
+    if sub_cmd == "release":
+        cur = CT.read()
+        if cur and cur.get("owner") == name:
+            prev = cur.get("previous")
+            CT._write(CT._valid(prev) if isinstance(prev, dict) else None)
+        return 0
+    if sub_cmd == "handback":
+        from computer import pilot_loop as PL
+        ok = PL.handback()
+        print("Handed back. Pilot takes a fresh look and carries on." if ok else CT.status_line())
+        return 0
+    return 2
+
+
+def cmd_pilot(args) -> int:
+    from computer import PAUSE_FLAG_PATH, RUNTIME_DIR
+    from computer import pilot_loop as PL
+    from computer import providers as PV
+    sub_cmd = args.pilot_cmd or "status"
+    as_json = getattr(args, "json", False)
+    if sub_cmd == "status":
+        rd = pilot_readiness()
+        if as_json:
+            print(json.dumps(rd, indent=2))
+        else:
+            print(rd["headline"])
+            if rd["detail"] and rd["detail"] != rd["headline"]:
+                print(rd["detail"])
+            for a in rd["actions"]:
+                print(f"  {a['label']}: {' '.join(a['argv'])}")
+        return 0 if rd["ready"] else 1
+    if sub_cmd in ("amend", "cancel"):
+        from computer import amend as AM
+        text = " ".join(args.arg).strip()
+        if sub_cmd == "amend" and not text:
+            print("obuntu-computer: say what changed, e.g. pilot amend \"message Priya instead\"", file=sys.stderr)
+            return 2
+        item = AM.post(text or "cancel", "cancel" if sub_cmd == "cancel" else None)
+        print(json.dumps(item) if as_json else (f"Cancelling the task." if item["kind"] == "cancel" else f"Changing plan: {item['text']}"))
+        return 0
+    if sub_cmd == "prefs":
+        from computer import planner as PLN
+        prefs = PLN.load_prefs()
+        if len(args.arg) >= 2:
+            key, val = args.arg[0], args.arg[1]
+            allowed = {"mode": ("do", "guide", "background"), "plan_long_tasks": ("true", "false")}
+            if key == "backend" and re.fullmatch(r"[a-z0-9-]{1,32}", val):
+                prefs[key] = val
+            elif key in allowed and val in allowed[key]:
+                prefs[key] = (val == "true") if key == "plan_long_tasks" else val
+            else:
+                print(f"obuntu-computer: unknown preference {key}={val}", file=sys.stderr)
+                return 2
+            PLN.save_prefs(prefs)
+        out = {"mode": "do", "backend": "auto", "plan_long_tasks": True, **prefs}
+        print(json.dumps(out, indent=2) if as_json else "\n".join(f"{k} = {v}" for k, v in out.items()))
+        return 0
+    if sub_cmd == "backends":
+        pol = ap.load_full_policy()
+        rows = PV.list_backends(pol)
+        try:
+            route = str((ap.load_user_providers().get("routes") or {}).get("computer") or "")
+        except Exception:
+            route = ""
+        for r in rows:
+            r["privacy"] = {"on-device": "on this computer"}.get(r.get("privacy", ""), r.get("privacy", ""))
+        data = {"route": route, "backends": rows, "readiness": pilot_readiness(pol)}
+        if as_json:
+            print(json.dumps(data, indent=2))
+        else:
+            print(f"Computer route: {route or '(not set)'}")
+            for r in rows:
+                print(f"  {'[ready]' if r['ready'] else '[  -  ]'} {r['id']:13s} {r['label']}  ({r['privacy']})"
+                      + ("" if r["ready"] else f"\n                  {r['reason']}"))
+        return 0
+    if sub_cmd == "tasks":
+        tasks = PL.load_tasks()
+        if as_json:
+            print(json.dumps(tasks, indent=2))
+        else:
+            for t in tasks:
+                print(f"  {t.get('status', '?'):16s} {t.get('goal', '')[:60]}  ({t.get('id')})")
+            if not tasks:
+                print("No Pilot tasks yet.")
+        return 0
+    if sub_cmd == "steps":
+        tid = re.sub(r"[^0-9A-Za-z-]", "", args.arg[0] if args.arg else "")
+        p = PL.TASKS_DIR / tid / "steps.jsonl"
+        lines = [json.loads(ln) for ln in p.read_text().splitlines() if ln.strip()] if tid and p.is_file() else []
+        print(json.dumps(lines, indent=2) if as_json else "\n".join(f"{x['n']:3d}. {'ok ' if x['ok'] else 'err'} {x['caption']}" for x in lines))
+        return 0
+    if sub_cmd in ("handback", "continue"):
+        ok = PL.handback()
+        print("Pilot is carrying on." if ok else "Pilot was not paused.")
+        return 0
+    if sub_cmd == "handle":
+        ok = PL.accept_handoff()
+        print("Over to you. Pilot keeps its hands off until you press Continue." if ok else "Nothing is waiting for you.")
+        return 0 if ok else 1
+    if sub_cmd == "toggle":
+        # One shortcut for everything: paused/waiting -> continue; running -> take over.
+        if PAUSE_FLAG_PATH.exists():
+            PL.handback()
+            print("Pilot is carrying on.")
+            return 0
+        if not (RUNTIME_DIR / "active").exists():
+            print("No Pilot task is running.")
+            return 1
+        PL.pause("takeover")
+        print("Paused. Press the same shortcut, or Continue, when you're done.")
+        return 0
+    if sub_cmd == "pause":
+        if not (RUNTIME_DIR / "active").exists():
+            print("No Pilot task is running.")
+            return 1
+        PL.pause("user")
+        print("Paused. Carry on with: obuntu-computer pilot continue")
+        return 0
+    if sub_cmd == "reply":
+        text = " ".join(args.arg).strip()
+        if not text:
+            print("Usage: obuntu-computer pilot reply <answer>", file=sys.stderr)
+            return 2
+        PL.reply(text, getattr(args, "task", "") or "")
+        return 0
+    if sub_cmd == "stop":
+        from computer import control as CT
+        trigger_global_stop("Stopped from the Pilot panel")
+        PAUSE_FLAG_PATH.unlink(missing_ok=True)
+        CT.clear_if_pilot()
+        print("Stopped.")
+        return 0
+    if sub_cmd == "clear":
+        n = PL.clear_history()
+        print(f"Cleared {n} finished task(s) and their thumbnails.")
+        return 0
+    if sub_cmd == "panel":
+        trig = RUNTIME_DIR / "panel.trigger"
+        trig.write_text(json.dumps({"ts": time.time(), "toggle": True}) + "\n")
+        os.chmod(trig, 0o600)
+        return 0
+    return 2
+
+
 def cmd_doctor(as_json: bool = False) -> int:
     checks = {}
     checks["wayland"] = bool(os.environ.get("WAYLAND_DISPLAY"))
@@ -177,7 +429,14 @@ def cmd_doctor(as_json: bool = False) -> int:
         "browser_cdp_port": cdp_port,
         "saved_macros": list_macro_names(),
         "checks": checks,
+        "pilot": pilot_readiness(pol, chain),
     }
+    try:
+        from computer import providers as _pv
+        report["pilot_backends"] = [{k: r.get(k) for k in ("id", "label", "ready", "reason", "privacy")}
+                                    for r in _pv.list_backends(pol)]
+    except Exception as e:
+        report["pilot_backends"] = [{"id": "error", "ready": False, "reason": str(e)[:120]}]
     if as_json:
         print(json.dumps(report, indent=2))
         return 0
@@ -189,9 +448,17 @@ def cmd_doctor(as_json: bool = False) -> int:
     for k, v in checks.items():
         tag = "[OK]" if v else "[--]"
         print(f"  {tag} {k}")
-    if not chain:
-        print("\nNext step: Pick & pull an open-source computer-use model (`obuntu-computer models --pick`)")
-        print("           or connect a subscription/API (`obuntu-ai connect`).")
+    rd = report["pilot"]
+    print("\nPilot")
+    print(f"  {rd['headline']}")
+    if rd["detail"] and rd["detail"] != rd["headline"]:
+        print(f"  {rd['detail']}")
+    for a in rd["actions"]:
+        print(f"  -> {a['label']}: {' '.join(a['argv'])}")
+    print("\nPilot backends")
+    for r in report["pilot_backends"]:
+        print(f"  {'[OK]' if r.get('ready') else '[--]'} {str(r.get('id')):13s} {r.get('label', '')}"
+              + ("" if r.get("ready") else f" — {r.get('reason', '')}"))
     return 0
 
 
@@ -662,7 +929,15 @@ def cmd_self_test() -> int:
     finally:
         clear_control_flags()
 
-    print("obuntu-computer self-test PASSED (parser, strict enum, mouse/drag, CDP, macros, recipes, delta, bench, safety, SoM & pilot loop)")
+    # 8. Pilot backends + native loop (recorded replies only; no network, capture or input)
+    lib_dir = pathlib.Path(sys.modules["computer"].__file__).resolve().parent
+    for suite in (lib_dir / "providers" / "provider_tests.py", lib_dir / "pilot_loop_tests.py", lib_dir / "macro_gui_tests.py", lib_dir / "apps_tests.py"):
+        if suite.is_file():
+            r = subprocess.run([sys.executable, "-I", str(suite)], capture_output=True, text=True, timeout=180,
+                               cwd=tempfile.gettempdir())
+            assert r.returncode == 0, f"{suite.name} failed:\n{(r.stderr or r.stdout)[-1500:]}"
+
+    print("obuntu-computer self-test PASSED (parser, strict enum, mouse/drag, CDP, macros, recipes, delta, bench, safety, SoM, pilot loop, control owner, apps-first, Pilot backends & macro recorder)")
     return 0
 
 
@@ -679,6 +954,15 @@ def main() -> int:
     p_run.add_argument("--no-confirm", action="store_true")
     p_run.add_argument("--save-macro", default=None, help="Save successful semantic steps as a reusable macro")
     p_run.add_argument("--json", action="store_true")
+    p_run.add_argument("--backend", choices=PILOT_BACKEND_IDS, default="auto",
+                       help="Pilot backend: auto (route decides), legacy (semantic planner), or a native backend")
+    p_run.add_argument("--background", action="store_true",
+                       help="Work out of sight on a hidden workspace (text-only planner, no mouse); asks to come forward when needed")
+    p_run.add_argument("--task-id", default=None, help=argparse.SUPPRESS)
+    p_run.add_argument("--plan", dest="plan", action="store_true", default=None,
+                       help="Split the goal into steps first (default: automatic for long multi-step goals)")
+    p_run.add_argument("--no-plan", dest="plan", action="store_false",
+                       help="Never split the goal; run it as one Pilot task")
     p_run.add_argument("goal", nargs="+")
 
     p_guide = sub.add_parser("guide", help="Visual Co-Pilot: highlight steps on screen without moving mouse")
@@ -687,6 +971,7 @@ def main() -> int:
     p_guide.add_argument("--vision", action="store_true")
     p_guide.add_argument("--max-steps", type=int, default=12)
     p_guide.add_argument("--json", action="store_true")
+    p_guide.add_argument("--backend", choices=PILOT_BACKEND_IDS, default="legacy", help=argparse.SUPPRESS)
     p_guide.add_argument("goal", nargs="+")
 
     p_voice = sub.add_parser("voice", help="Hands-free voice-to-computer control (local OpenWhisper + auto-VAD)")
@@ -740,6 +1025,7 @@ def main() -> int:
     p_mac.add_argument("--desc", default="")
     p_mac.add_argument("--dry-run", action="store_true")
     p_mac.add_argument("--no-confirm", action="store_true")
+    p_mac.add_argument("--gui", action="store_true", help="record: step-by-step in Obuntu forms instead of a terminal")
 
     p_typ = sub.add_parser("type", help="Type text (optionally clicking target first and pressing Enter)")
     p_typ.add_argument("text")
@@ -784,6 +1070,21 @@ def main() -> int:
     p_mods.add_argument("--no-route", action="store_true", help="Do not update computer/grounder routes after --pull")
     p_mods.add_argument("--json", action="store_true")
 
+    p_pil = sub.add_parser("pilot", help="Pilot panel helpers: readiness, backends, tasks, pause / hand back / reply")
+    p_ctl = sub.add_parser("control", help="Who controls the computer: status | take NAME | release NAME | handback")
+    p_ctl.add_argument("control_cmd", nargs="?", default="status", choices=["status", "take", "release", "handback"])
+    p_ctl.add_argument("name", nargs="?", default="")
+    p_ctl.add_argument("--pid", type=int, default=0, help="take: process that holds control (default: the caller)")
+    p_ctl.add_argument("--reason", default="")
+    p_ctl.add_argument("--no-wait", action="store_true")
+    p_ctl.add_argument("--json", action="store_true")
+
+    p_pil.add_argument("pilot_cmd", nargs="?", default="status",
+                       choices=["status", "backends", "tasks", "steps", "continue", "handle", "toggle", "handback", "pause", "reply", "stop", "clear", "panel", "prefs", "amend", "cancel"])
+    p_pil.add_argument("arg", nargs="*")
+    p_pil.add_argument("--task", default="")
+    p_pil.add_argument("--json", action="store_true")
+
     sub.add_parser("stop", help="Immediately abort any active computer-control session & clear HUD")
     sub.add_parser("_esc", help=argparse.SUPPRESS)
 
@@ -808,6 +1109,10 @@ def main() -> int:
         return 0
     if cmd == "voice":
         return cmd_voice(args)
+    if cmd == "pilot":
+        return cmd_pilot(args)
+    if cmd == "control":
+        return cmd_control(args)
     if cmd == "models":
         cfg = ap.load_policy()
         if args.use:
@@ -912,6 +1217,29 @@ def main() -> int:
                 ps = f" params={m.get('params')}" if m.get("params") else ""
                 print(f"  - {nm:20s} ({len(m.get('steps') or [])} steps{ps})  {m.get('description', '')}")
             return 0
+        if mcmd == "record" and (args.gui or not sys.stdin.isatty()):
+            from computer import control as CT
+            from computer.macro_gui import form_ask, record_macro_gui
+            if not CT.acquire("macro-recorder", "recording a macro", wait=False):
+                who = CT.friendly((CT.read() or {}).get("owner", ""))
+                r = form_ask({"title": "Waiting for control", "icon": "󰑋",
+                              "text": f"{who} is in control right now. The recorder starts as soon as it hands back.",
+                              "ok": "Wait", "cancel": "Cancel"})
+                if not r or not r.get("ok") or not CT.acquire("macro-recorder", "recording a macro"):
+                    print(f"Not started: {who} is in control.")
+                    return 3
+            try:
+                with SessionA11yScope():
+                    ok, msg = record_macro_gui(args.name, description=args.desc)
+            finally:
+                CT.release("macro-recorder")
+            if msg != "no-gui":
+                print(msg)
+                return 0 if ok else 1
+            if not sys.stdin.isatty():
+                print("The Obuntu shell isn't running, so the recorder can't open. "
+                      "Run `obuntu-computer macro record NAME` in a terminal instead.", file=sys.stderr)
+                return 1
         if not args.name:
             print(f"Usage: obuntu-computer macro {mcmd} <name>", file=sys.stderr)
             return 1
@@ -936,6 +1264,8 @@ def main() -> int:
             print(msg)
             return 0 if ok else 1
         if mcmd == "play":
+            if not args.dry_run and not take_control_or_wait("macro", timeout_s=None):
+                return 3
             pol = ap.load_full_policy()
             confirm_en = False if args.no_confirm else bool(pol["computer"].get("require_confirmation", True))
             clear_control_flags()
@@ -958,6 +1288,9 @@ def main() -> int:
                 finally:
                     mon_m.stop()
                     act_m.close()
+                    if not args.dry_run:
+                        from computer import control as CT
+                        CT.release("macro")
             print(msg)
             return 0 if ok else 1
         return 1
@@ -1006,6 +1339,16 @@ def main() -> int:
         goal = " ".join(args.goal)
         def on_ev(ev):
             if not args.json:
+                if ev.get("type") == "plan":
+                    print("Plan:", flush=True)
+                    for n, st in enumerate(ev.get("steps", []), 1):
+                        print(f"  {n}. [{st['kind']}] {st['instruction']}", flush=True)
+                    return
+                if ev.get("type") == "plan_step":
+                    print(f"-- step {ev['index'] + 1}/{ev['total']}: {ev['state']}", flush=True)
+                    return
+                if "action" not in ev:
+                    return
                 a = ev["action"]
                 print(f"[{ev['step']}] ({ev['backend']}) {a['action']} {a.get('target') or a.get('text', '')[:40]} — {a['say']}", flush=True)
         res = run_computer_task(
@@ -1019,16 +1362,30 @@ def main() -> int:
             require_confirmation=(False if getattr(args, "no_confirm", False) else None),
             save_macro=getattr(args, "save_macro", None),
             on_event=on_ev,
+            backend=getattr(args, "backend", "auto"),
+            background=getattr(args, "background", False),
+            task_id=getattr(args, "task_id", None),
+            plan=getattr(args, "plan", None),
         )
         if args.json:
             print(json.dumps(res, indent=2))
         else:
+            if res.get("note"):
+                print(f"Note: {res['note']}")
             print(f"\n[{res['status'].upper()}] {res['summary']} ({res['steps']} step(s), {res['backend']})")
+            if res["status"] == "offline":
+                rd = pilot_readiness()
+                if not rd["ready"]:
+                    print(rd["detail"])
             if res.get("macro_saved"):
                 print(f"Macro: {res['macro_saved']}")
         return 0 if res["ok"] else 1
 
-    # Direct one-shot primitives
+    # Direct one-shot primitives (voice commands and MCP agents come through here too)
+    ctl_name = re.sub(r"[^a-z0-9:_-]", "", os.environ.get("OBUNTU_CONTROL_OWNER", "obuntu-computer").lower())[:40] or "obuntu-computer"
+    holds_control = cmd in ACTING_PRIMITIVES and not getattr(args, "dry_run", False)
+    if holds_control and not take_control_or_wait(ctl_name):
+        return 3
     hud = HudController(model_label="cli")
     act = WaylandActuator()
     st_list: list[ScreenState] = []
@@ -1192,6 +1549,9 @@ def main() -> int:
         for s in st_list:
             cleanup_state_files(s)
         act.close()
+        if holds_control:
+            from computer import control as CT
+            CT.release(ctl_name)
 
     return 0
 

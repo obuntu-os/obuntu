@@ -1,0 +1,22 @@
+[package]
+name = "obuntu-ai-studio"
+description = "Obuntu AI: native front end for Obuntu's AI threads (Rust + GPUI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "obuntu-ai-studio"
+path = "src/main.rs"
+
+[dependencies]
+obuntu-ai-core = { path = "../obuntu-ai-core" }
+# Wayland only (Obuntu runs Hyprland); no X11, no screen capture, no hot reload.
+gpui = { version = "=0.3.0", default-features = false, features = ["wayland", "font-kit"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["wayland", "font-kit"] }
+async-channel = "2"
+unicode-segmentation = "1"
+
+[dev-dependencies]
+# Headless GPUI test platform: renders the window with no compositor or GPU.
+gpui = { version = "=0.3.0", default-features = false, features = ["wayland", "font-kit", "test-support"] }

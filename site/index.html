@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Obuntu | Built for you. Approved for work.</title>
-<meta name="description" content="Obuntu is genuine Ubuntu 26.04 LTS underneath with Hyprland, 25 themes, zero telemetry, bootable GRUB rollback, dev tools and optional local AI sorted out of the box.">
+<title>Obuntu | Built for you. Ready for work.</title>
+<meta name="description" content="Obuntu is genuine Ubuntu 26.04 LTS underneath with Hyprland, 25 themes, zero telemetry, full-disk encryption, dev tools and optional local AI on top. Every feature on the status page is labelled Tested, Experimental or Not available yet.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
 <meta name="theme-color" content="#07090d">
 <meta name="author" content="Obuntu Contributors">
@@ -17,22 +17,20 @@
 <meta property="og:site_name" content="Obuntu">
 <meta property="og:locale" content="en_GB">
 <meta property="og:url" content="https://obuntu.dev/">
-<meta property="og:title" content="Obuntu: Built for you. Approved for work.">
-<meta property="og:description" content="Real Ubuntu 26.04 LTS underneath. Hyprland, zero telemetry, bootable GRUB rollback, dev tools and optional local AI sorted out of the box. Try native or in your browser.">
+<meta property="og:title" content="Obuntu: Built for you. Ready for work.">
+<meta property="og:description" content="Real Ubuntu 26.04 LTS underneath. Hyprland, zero telemetry, full-disk encryption, dev tools and optional local AI on top. Try native or in your browser.">
 <meta property="og:image" content="https://obuntu.dev/img/og-card.png">
 <meta property="og:image:secure_url" content="https://obuntu.dev/img/og-card.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Obuntu: Built for you. Approved for work. Hyprland desktop on genuine Ubuntu 26.04 LTS.">
+<meta property="og:image:alt" content="Obuntu: Built for you. Ready for work. Hyprland desktop on genuine Ubuntu 26.04 LTS.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Obuntu: Built for you. Approved for work.">
-<meta name="twitter:description" content="Real Ubuntu 26.04 LTS underneath. Hyprland, zero telemetry, bootable GRUB rollback, dev tools and optional local AI sorted out of the box.">
+<meta name="twitter:title" content="Obuntu: Built for you. Ready for work.">
+<meta name="twitter:description" content="Real Ubuntu 26.04 LTS underneath. Hyprland, zero telemetry, full-disk encryption, dev tools and optional local AI on top.">
 <meta name="twitter:image" content="https://obuntu.dev/img/og-card.png">
-<meta name="twitter:image:alt" content="Obuntu: Built for you. Approved for work.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=Martian+Mono:wdth,wght@75..112.5,300..600&display=swap" rel="stylesheet" crossorigin="anonymous">
+<meta name="twitter:image:alt" content="Obuntu: Built for you. Ready for work.">
+<link rel="stylesheet" href="fonts/fonts.css">
 <meta name="color-scheme" content="dark">
 <link rel="stylesheet" href="style.css">
 <script src="coi-serviceworker.js"></script>
@@ -44,14 +42,14 @@
       "@type": "WebSite",
       "name": "Obuntu",
       "url": "https://obuntu.dev/",
-      "description": "Built for you. Approved for work. Real Ubuntu 26.04 LTS underneath with Hyprland, zero telemetry, bootable GRUB rollback and optional local AI."
+      "description": "Built for you. Ready for work. Real Ubuntu 26.04.1 LTS underneath with Hyprland, zero telemetry, full-disk encryption and optional local AI."
     },
     {
       "@type": "SoftwareApplication",
       "name": "Obuntu",
       "operatingSystem": "Linux (Ubuntu 26.04 LTS)",
       "applicationCategory": "OperatingSystem",
-      "softwareVersion": "26.04.1",
+      "softwareVersion": "1.3.0",
       "url": "https://obuntu.dev/",
       "downloadUrl": "https://obuntu.dev/download/",
       "screenshot": "https://obuntu.dev/img/obuntu-desktop.png",
@@ -75,8 +73,9 @@
         <ul>
           <li><a href="desktop/">Desktop</a></li>
           <li><a href="security/">Security</a></li>
+          <li><a href="status/">Status</a></li>
           <li><a href="download/">Download</a></li>
-          <li><a href="share/">Share</a></li>
+          <li class="opt"><a href="share/">Share</a></li>
           <li class="opt"><a href="https://github.com/obuntu-os/obuntu">GitHub</a></li>
           <li><a class="nav-cta" href="try/?boot=1">Try live</a></li>
         </ul>
@@ -89,12 +88,12 @@
   <header class="hero">
     <div class="hero-grid">
       <div>
-        <p class="kicker"><i></i>Obuntu 26.04 · Hyprland · Zero Telemetry · Rollback</p>
+        <p class="kicker"><i></i>Obuntu 26.04 · Hyprland · Zero Telemetry · Encrypted</p>
         <h1 class="brand-hero"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></h1>
-        <p class="hero-tag"><strong>Built for you.</strong> Approved for work.</p>
+        <p class="hero-tag"><strong>Built for you.</strong> Ready for work.</p>
       </div>
       <div class="hero-side">
-        <p class="lede"><strong>Obuntu isn't a fork and it isn't a stripped-back shell.</strong> You get real Ubuntu 26.04 LTS underneath so work scanners pass out of the box, with Hyprland, zero telemetry, bootable GRUB rollback, dev tools and optional local AI already sorted on top.</p>
+        <p class="lede"><strong>Obuntu isn't a fork and it isn't a stripped-back shell.</strong> You get real Ubuntu 26.04 LTS underneath so work vulnerability scanners see standard Ubuntu, with Hyprland, zero telemetry, full-disk encryption, dev tools and optional local AI on top. Every feature on the <a href="status/">status page</a> is labelled Tested, Experimental or Not available yet.</p>
         <div class="hero-actions">
           <a class="btn" href="#try">Try Obuntu</a>
           <a class="btn btn-ghost" id="dl-hero" href="https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-amd64.iso" download>Download Obuntu <span class="sz">2.5&nbsp;GB</span></a>
@@ -109,7 +108,10 @@
 
     <figure class="showcase">
       <div class="shot-wrap">
-        <img src="img/obuntu-desktop.png" width="1920" height="1032" alt="Real Obuntu 26.04.1 LTS desktop showing Hyprland, Quickshell top bar, 36px obsidian dock, open-tip droplet cursor, dark Thunar, Foot terminal and Mako notification">
+        <picture>
+          <source type="image/webp" srcset="img/obuntu-desktop.webp">
+          <img src="img/obuntu-desktop.png" width="1920" height="1080" alt="Obuntu 26.04.1 LTS desktop on Hyprland: Quickshell top bar with Wi-Fi, Tailscale and battery status, the 36px dock, dark Thunar, a Foot terminal in a git project and the open-tip droplet cursor">
+        </picture>
       </div>
       <figcaption class="shot-bar">
         <span><strong>Real capture from Obuntu 26.04.1 LTS.</strong> Quickshell top bar, 36px dock, dark Thunar, Foot and our open-tip Droplet cursor.</span>
@@ -119,7 +121,7 @@
 
     <div class="proof-strip" aria-label="Core numbers">
       <div class="proof-item">
-        <span class="proof-val"><em>16</em> live themes</span>
+        <span class="proof-val"><em>25</em> live themes</span>
         <span class="proof-lbl">Hyprland, slim dock, Thunar with Tailscale shares and drop-in AppImages. No GNOME bloat.</span>
       </div>
       <div class="proof-item">
@@ -127,12 +129,12 @@
         <span class="proof-lbl">OS reporters stripped out, browser privacy policies on, live CVE checks at 0&nbsp;MB idle RAM.</span>
       </div>
       <div class="proof-item">
-        <span class="proof-val">GRUB <em>rollback</em></span>
-        <span class="proof-lbl">Encrypted Btrfs snapshots before every apt change, on real Ubuntu 26.04 LTS to 2031.</span>
+        <span class="proof-val"><em>Honest</em> status</span>
+        <span class="proof-lbl">Every feature labelled Tested (with date and hardware), Experimental or Not available yet. <a href="status/">See the list</a>.</span>
       </div>
       <div class="proof-item">
-        <span class="proof-val">Try in <em>10s</em></span>
-        <span class="proof-lbl">109&nbsp;KB Mac app, 20&nbsp;KB Windows runner (VM + WSL2), 4&nbsp;KB Linux KVM script, or in this tab.</span>
+        <span class="proof-val">Try it <em>first</em></span>
+        <span class="proof-lbl">109&nbsp;KB Mac app, 30&nbsp;KB Windows runner (VM + WSL2), 4&nbsp;KB Linux KVM script, or in this tab.</span>
       </div>
     </div>
   </header>
@@ -150,7 +152,7 @@
       <div class="tabs" role="tablist" aria-label="Obuntu layers">
         <button class="tab" type="button" role="tab" data-tab="desktop" aria-selected="true"><span class="n">01</span> Desktop</button>
         <button class="tab" type="button" role="tab" data-tab="security" aria-selected="false"><span class="n">02</span> Privacy &amp; Security</button>
-        <button class="tab" type="button" role="tab" data-tab="dev" aria-selected="false"><span class="n">03</span> Rollback &amp; Dev</button>
+        <button class="tab" type="button" role="tab" data-tab="dev" aria-selected="false"><span class="n">03</span> Dev Tools</button>
         <button class="tab" type="button" role="tab" data-tab="ai" aria-selected="false"><span class="n">04</span> Local AI &amp; Voice</button>
       </div>
 
@@ -158,13 +160,14 @@
       <div class="panel" role="tabpanel" data-panel="desktop">
         <div class="bento bento-asym">
           <article class="cell hi">
-            <span class="cell-k">WAYLAND WORKSTATION</span>
+            <span class="cell-k">WAYLAND WORKSTATION <span class="fs-badge fs-tested" data-feature="desktop-shell" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span></span>
             <h3>Fast GUI desktop. Zero GNOME or XFCE bloat.</h3>
             <p>We strip GNOME and XFCE desktop sessions and APT-pin them out so they never creep back in. You get Hyprland tiling and floating windows, a 24px Quickshell top bar, a 36px dock, and one command menu (<kbd>Super</kbd> <kbd>Space</kbd>) for apps, files, Wi-Fi, themes and AI.</p>
             <ul class="specs">
-              <li><strong>25 live themes</strong><span>Borders, bar, dock, GTK, Foot, Ghostty, Neovim and 10 custom wallpapers switch in one go.</span></li>
-              <li><strong>Thunar + Tailscale</strong><span>Built-in <code>smb://</code>, <code>sftp://</code>, <code>davs://</code> and Tailscale peer browsing via <code>obuntu-connect</code>.</span></li>
-              <li><strong>Drop-in AppImages</strong><span>Drop a file into <code>~/Applications</code> and it pulls the real icon, fixes Wayland and adds it to your launcher.</span></li>
+              <li><strong>Top bar panels <span class="fs-badge fs-tested" data-feature="topbar-panels" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span></strong><span>Sound, Wi-Fi, Bluetooth, battery, performance, security, session and calendar drop-downs, plus a dock with running apps.</span></li>
+              <li><strong>25 live themes <span class="fs-badge fs-experimental" data-feature="themes" title="Shipped but not yet tested end to end">Experimental</span></strong><span>Borders, bar, dock, GTK, Foot, Ghostty, Neovim and 10 custom wallpapers switch in one go.</span></li>
+              <li><strong>Thunar + Tailscale <span class="fs-badge fs-experimental" data-feature="thunar-remote" title="Shipped but not yet tested end to end">Experimental</span></strong><span>Built-in <code>smb://</code>, <code>sftp://</code>, <code>davs://</code> and Tailscale peer browsing via <code>obuntu-connect</code> (after installing Tailscale from the top bar).</span></li>
+              <li><strong>Drop-in AppImages <span class="fs-badge fs-experimental" data-feature="appimages" title="Shipped but not yet tested end to end">Experimental</span></strong><span>Drop a file into <code>~/Applications</code> and it pulls the real icon, adds Wayland hints and puts it in your launcher.</span></li>
             </ul>
             <div class="cell-foot">
               <a class="cell-link" href="desktop/">See desktop &amp; live theme switcher →</a>
@@ -172,14 +175,14 @@
           </article>
           <div class="bento" style="border:0;border-radius:0">
             <article class="cell">
-              <span class="cell-k">CURSORS &amp; HARDWARE</span>
+              <span class="cell-k">CURSORS &amp; HARDWARE <span class="fs-badge fs-experimental" data-feature="laptop-hardware" title="Shipped but not yet tested end to end">Experimental</span></span>
               <h3>Lean cursors and real laptop support</h3>
-              <p>Ships with our dark and light open-tip Droplet cursor and swaps styles on demand. Hybrid-GPU laptops keep the discrete NVIDIA card asleep until needed. Thunderbolt docks, lid handling, TPM 2.0 unlock and battery charge caps work out of the box.</p>
+              <p>Ships with our dark and light open-tip Droplet cursor and swaps styles on demand. Hybrid-GPU laptops keep the discrete NVIDIA card asleep until needed. Thunderbolt docks, lid handling, TPM 2.0 unlock and battery charge caps are wired in.</p>
             </article>
             <article class="cell">
-              <span class="cell-k">NORMAL APPS KEPT</span>
-              <h3>Printers, snaps and daily apps still work</h3>
-              <p><code>snapd</code>, Flatpak, CUPS, ModemManager, Brave, Foot and Ghostty stay untouched. We only cut the heavy desktop bloat, not the tools people need for work.</p>
+              <span class="cell-k">NORMAL APPS KEPT <span class="fs-badge fs-experimental" data-feature="everyday-apps" title="Shipped but not yet tested end to end">Experimental</span></span>
+              <h3>Snaps, your browser and daily apps work</h3>
+              <p><code>snapd</code> and the Ghostty terminal come installed, and you pick your browser while installing (Zen by default, or Firefox, Chromium, Brave, Chrome or none). Flatpak, CUPS printing and ModemManager aren't preinstalled but install normally with apt; we don't block them. We only cut the heavy desktop bloat, not the tools people need for work.</p>
             </article>
           </div>
         </div>
@@ -189,13 +192,13 @@
       <div class="panel" role="tabpanel" data-panel="security" hidden>
         <div class="bento bento-asym">
           <article class="cell hi">
-            <span class="cell-k">ZERO TELEMETRY &amp; LIVE CVE CHECKS</span>
+            <span class="cell-k">ZERO TELEMETRY &amp; LIVE CVE CHECKS <span class="fs-badge fs-experimental" data-feature="privacy-baseline" title="Shipped but not yet tested end to end">Experimental</span></span>
             <h3>Locked down on boot one. Check everything yourself.</h3>
-            <p>We don't touch <code>/etc/os-release</code> or any Canonical Ubuntu base packages, so security scanners match straight to Ubuntu Security Notices. Obuntu itself ships as 7 GPG-signed APT packages (<code>obuntu-workstation</code>, <code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>quickshell</code> and <code>waypilot-core</code>). Standard <code>sudo apt upgrade</code> updates both Ubuntu and Obuntu cleanly.</p>
+            <p>We never edit <code>/etc/os-release</code> or replace Ubuntu's kernel or base packages, so security scanners match straight to Ubuntu Security Notices. Obuntu adds its own 7 GPG-signed APT packages (<code>obuntu-workstation</code>, <code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>quickshell</code> and <code>waypilot-core</code>) plus APT pins that keep telemetry and GNOME out. Standard <code>sudo apt upgrade</code> updates both Ubuntu and Obuntu cleanly.</p>
             <ul class="specs">
-              <li><strong><code>obuntu-privacy</code></strong><span>Strips and APT-pins OS telemetry, locks down 6 browsers and sets 17 CLI opt-outs.</span></li>
-              <li><strong><code>obuntu-trivy</code></strong><span>Trivy plus live Canonical USN and CISA KEV feeds, local HTML dashboard and Btrfs-backed autopatch.</span></li>
-              <li><strong>Pinned GPG &amp; clipboard</strong><span>40-char repo key checks over TLS 1.2+, plus <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd> to strip secrets and PII from your clipboard.</span></li>
+              <li><strong><code>obuntu-privacy</code> <span class="fs-badge fs-experimental" data-feature="privacy-baseline" title="Shipped but not yet tested end to end">Experimental</span></strong><span>Strips and APT-pins OS telemetry, locks down 7 browsers (including Zen) and sets 17 CLI opt-outs.</span></li>
+              <li><strong><code>obuntu-trivy</code> <span class="fs-badge fs-experimental" data-feature="trivy" title="Shipped but not yet tested end to end">Experimental</span></strong><span>Trivy plus live Canonical USN and CISA KEV feeds, a local HTML dashboard, and autopatch for fixable Critical/High CVEs.</span></li>
+              <li><strong>Pinned GPG &amp; clipboard <span class="fs-badge fs-experimental" data-feature="clipboard-redaction" title="Shipped but not yet tested end to end">Experimental</span></strong><span>Third-party APT keys (Brave, Tailscale, Trivy and more) checked against pinned 40-character fingerprints over TLS 1.2+, plus <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd> to strip secrets and PII from your clipboard.</span></li>
             </ul>
             <div class="cell-foot">
               <a class="cell-link" href="security/">Run live security checks in your browser →</a>
@@ -203,43 +206,43 @@
           </article>
           <div class="bento" style="border:0;border-radius:0">
             <article class="cell">
-              <span class="cell-k">AGENT ISOLATION</span>
+              <span class="cell-k">AGENT ISOLATION <span class="fs-badge fs-experimental" data-feature="ai-mcp-sandbox" title="Shipped but not yet tested end to end">Experimental</span></span>
               <h3>Offline sandbox and gated MCP</h3>
-              <p><code>obuntu-mcp</code> gives coding agents read-only system and LLM tools, or 17 human-consented desktop/CDP/macro tools with <code>--computer</code>. Untrusted tools go in <code>obuntu-ai-sandbox --offline</code> with no network and no <code>~/.ssh</code> access.</p>
+              <p><code>obuntu-mcp</code> gives coding agents read-only system and LLM tools, or 17 gated desktop/CDP/macro tools with <code>--computer</code> (you approve each session and every sensitive action). Untrusted tools go in <code>obuntu-ai-sandbox --offline</code> with no network and no <code>~/.ssh</code> access.</p>
             </article>
             <article class="cell">
-              <span class="cell-k">SELF-CHECK</span>
+              <span class="cell-k">SELF-CHECK <span class="fs-badge fs-experimental" data-feature="compliance-checks" title="Shipped but not yet tested end to end">Experimental</span></span>
               <h3><code>obuntu-diag</code></h3>
-              <p>One pass/fail check across OS identity, patches, privacy, firewall, AppArmor, Secure Boot and disk encryption so you spot drift fast.</p>
+              <p>Reports pass/fail across OS identity, patches, privacy, firewall, AppArmor, Secure Boot and disk encryption so you can spot drift. It reports what it finds; it does not certify compliance.</p>
             </article>
           </div>
         </div>
       </div>
 
-      <!-- 03 ROLLBACK & DEV -->
+      <!-- 03 DEV TOOLS -->
       <div class="panel" role="tabpanel" data-panel="dev" hidden>
         <div class="bento bento-asym">
           <article class="cell hi">
-            <span class="cell-k">BOOTABLE BTRFS ROLLBACK</span>
-            <h3>Update broke your machine? Reboot to 5 minutes ago.</h3>
-            <p>The installer sets up encrypted Btrfs (<code>@</code> + <code>@home</code>) with Snapper taking snapshots before and after every <code>apt</code> change. If a kernel or driver update breaks your display, pick the earlier snapshot right from GRUB and carry on working.</p>
+            <span class="cell-k">DAILY DEV TOOLS <span class="fs-badge fs-experimental" data-feature="dev-tools" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <h3>Git projects, remote dev and encrypted sync.</h3>
+            <p>Small, plain-text tools for the jobs you do every day: jump into a repo, work from your phone over Tailscale, and back up your configs without touching your keys.</p>
             <ul class="specs">
               <li><strong><code>obuntu-project</code></strong><span><kbd>Super</kbd> <kbd>P</kbd> scans your git repos with branch and stack and drops you into a named tmux session.</span></li>
               <li><strong><code>obuntu-remote</code></strong><span><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>R</kbd> keeps the laptop awake on AC with the lid shut for Tailscale dev, while screen lock stays on.</span></li>
               <li><strong><code>obuntu-sync</code></strong><span>AES-256 encrypted backup and restore of configs and manifests. Never touches <code>~/.ssh</code>.</span></li>
             </ul>
             <div class="cell-foot">
-              <a class="cell-link" href="security/#snapshots">Try the GRUB rollback simulator →</a>
+              <span class="small">Bootable GRUB rollback <span class="fs-badge fs-not-available" data-feature="rollback" title="The 26.04 installer has no guided Btrfs layout, so Obuntu installs on LUKS2 + LVM + ext4, where Snapper snapshots are not possible.">Not available yet</span> The 26.04 installer has no guided Btrfs layout, so Obuntu installs on LUKS2 + LVM + ext4. <a href="status/#rollback">Why</a></span>
             </div>
           </article>
           <div class="bento" style="border:0;border-radius:0">
             <article class="cell">
-              <span class="cell-k">OFFLINE SCAFFOLDING</span>
+              <span class="cell-k">PROJECT SCAFFOLDING <span class="fs-badge fs-experimental" data-feature="dev-tools" title="Shipped but not yet tested end to end">Experimental</span></span>
               <h3><code>obuntu-scaffold</code></h3>
-              <p>Spins up Qt6/QML, Python, Rust, Go, Node, Laravel, Rails or .NET projects offline with tests, a <code>Makefile</code> and <code>AGENTS.md</code>. Local services bind to <code>127.0.0.1</code> with rootless Podman databases.</p>
+              <p>Spins up Qt6/QML, Python, Rust, Go and Node projects offline, and Laravel, Rails or .NET once their toolchains are installed (these may need the internet), with tests, a <code>Makefile</code> and <code>AGENTS.md</code>. Local services bind to <code>127.0.0.1</code> with rootless Podman databases.</p>
             </article>
             <article class="cell">
-              <span class="cell-k">TERMINAL WORKFLOW</span>
+              <span class="cell-k">TERMINAL WORKFLOW <span class="fs-badge fs-experimental" data-feature="dev-tools" title="Shipped but not yet tested end to end">Experimental</span></span>
               <h3><code>tdl</code> &amp; <code>fip</code></h3>
               <p><code>tdl</code> opens a 3-pane tmux setup (editor, AI agent, shell). <code>fip</code> forwards remote ports straight to <code>127.0.0.1</code> over SSH without remembering flags.</p>
             </article>
@@ -251,12 +254,12 @@
       <div class="panel" role="tabpanel" data-panel="ai" hidden>
         <div class="bento bento-asym">
           <article class="cell hi">
-            <span class="cell-k">MODEL-AGNOSTIC COMPUTER CONTROL</span>
+            <span class="cell-k">MODEL-AGNOSTIC COMPUTER CONTROL <span class="fs-badge fs-experimental" data-feature="ai-computer-pilot" title="Shipped but not yet tested end to end">Experimental</span></span>
             <h3>AI that can use your desktop, with hard human brakes.</h3>
-            <p><code>obuntu-computer</code> combines direct AT-SPI2 actions, pure-Wayland virtual mouse control (glides, hover, drag-and-drop and scroll with zero <code>/dev/uinput</code>), loopback Browser CDP on <code>127.0.0.1</code>, local OCR and reusable macros so even small local models get real work done.</p>
+            <p><code>obuntu-computer</code> combines direct AT-SPI2 actions, pure-Wayland virtual mouse control (glides, hover, drag-and-drop and scroll with zero <code>/dev/uinput</code>), loopback Browser CDP on <code>127.0.0.1</code> for Chromium-based browsers, local OCR and reusable macros so even small local models get real work done.</p>
             <ul class="specs">
               <li><strong>Hard human gates</strong><span>Pointer-only confirmation for passwords, delete, send, pay and terminal commands.</span></li>
-              <li><strong>Instant stop</strong><span>Sub-1&nbsp;ms Rust <kbd>Esc</kbd> <kbd>Esc</kbd> kill switch (<code>waypilot-core</code>), or just move your physical mouse mid-drag.</span></li>
+              <li><strong>Fast stop</strong><span>Rust <kbd>Esc</kbd> <kbd>Esc</kbd> kill switch (<code>waypilot-core</code>), or just move your physical mouse mid-drag.</span></li>
               <li><strong>Visual Guide mode</strong><span>Prefix <code>@@</code> to highlight where to click without touching anything for you.</span></li>
             </ul>
             <div class="cell-foot">
@@ -265,14 +268,14 @@
           </article>
           <div class="bento" style="border:0;border-radius:0">
             <article class="cell">
-              <span class="cell-k">UNIVERSAL AI HUB · SUPER+CTRL+X</span>
+              <span class="cell-k">UNIVERSAL AI HUB · SUPER+CTRL+X <span class="fs-badge fs-experimental" data-feature="ai-hub" title="Shipped but not yet tested end to end">Experimental</span></span>
               <h3>23 providers + <code>obuntu-llm</code> hardware tuner.</h3>
-              <p>Runs Ollama, llama-server, vLLM and LM Studio offline with PII redaction on. <code>obuntu-llm</code> plans 4-tier VRAM → RAM → NVMe → Tailscale RPC GGUF splits for your exact hardware. Cloud APIs and subscription CLIs stay off until you opt in.</p>
+              <p>Runs Ollama, llama-server, vLLM and LM Studio offline with secret and contact-detail redaction on. <code>obuntu-llm</code> plans 4-tier VRAM → RAM → NVMe → Tailscale RPC GGUF splits for your exact hardware. Cloud APIs and subscription CLIs stay off until you opt in. Claude subscription sign-in <span class="fs-badge fs-tested" data-feature="ai-claude" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span> · offline local models <span class="fs-badge fs-experimental" data-feature="ai-local-models" title="Shipped but not yet tested end to end">Experimental</span></p>
             </article>
             <article class="cell">
-              <span class="cell-k">OPENWHISPER VOICE</span>
-              <h3>Voice Pilot &amp; live dictation</h3>
-              <p><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd> drives desktop tasks by voice and stops when you pause. <kbd>Alt</kbd> <kbd>Space</kbd> streams local OpenWhisper straight into any text box (never password fields) with spoken edits like <em>"scratch that"</em>.</p>
+              <span class="cell-k">LOCAL VOICE</span>
+              <h3>Obuntu Voice &amp; dictation</h3>
+              <p><kbd>Alt</kbd> <kbd>Space</kbd>, speak, <kbd>Alt</kbd> <kbd>Space</kbd>: Obuntu Voice types cleaned-up words into the focused text box, or carries out requests like <em>"turn on dark mode"</em>, with speech models on your own machine <span class="fs-badge fs-experimental" data-feature="obuntu-voice" title="Shipped but not yet tested end to end">Experimental</span>. <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd> turns optional hands-free <em>"Hey Obuntu"</em> listening on or off <span class="fs-badge fs-experimental" data-feature="voice-hands-free" title="Shipped but not yet tested end to end">Experimental</span>. Classic Whisper dictation types each phrase when you pause (never into password fields) with spoken edits like <em>"scratch that"</em>. Whisper transcription <span class="fs-badge fs-tested" data-feature="voice-transcription" title="Tested 2026-12-16 on Dell Precision 7680">Tested</span> · classic dictation <span class="fs-badge fs-experimental" data-feature="voice-dictation" title="Shipped but not yet tested end to end">Experimental</span></p>
             </article>
           </div>
         </div>
@@ -285,14 +288,14 @@
       <div class="sec-head-copy">
         <p class="eyebrow">Try Obuntu</p>
         <h2>Try it properly before you wipe a drive.</h2>
-        <p class="intro">Use our tiny native launcher for full hardware speed, audio and real <kbd>Super</kbd> keys, or boot the instant WebAssembly preview right here in this tab.</p>
+        <p class="intro">Use our tiny native launcher for full hardware speed, audio and real <kbd>Super</kbd> keys, or boot the WebAssembly preview right here in this tab.</p>
       </div>
       <a class="btn btn-ghost btn-sm" href="download/">All ISOs &amp; checksums →</a>
     </div>
 
     <div class="try-split">
       <div class="runner-box" data-tabs="os-runner">
-        <span class="card-k">RECOMMENDED · 10-20x FASTER</span>
+        <span class="card-k">RECOMMENDED · NATIVE SPEED <span class="fs-badge fs-experimental" data-feature="try-native" title="Shipped but not yet tested end to end">Experimental</span></span>
         <h3>Full-speed native Try app</h3>
         <p>Downloads and SHA-256 checks the official Obuntu ISO onto a thin 32&nbsp;GB sparse disk for you. Delete one folder when you're done.</p>
 
@@ -308,21 +311,20 @@
             <span class="chip">Homebrew Tap</span>
             <span class="chip">109 KB Swift app</span>
           </div>
-          <p>Runs straight on Apple's <code>Virtualization.framework</code> (macOS 14+). No UTM or QEMU needed. Gives you Retina VirtIO GPU, audio, clipboard sharing, <code>~/ObuntuShared</code> and real <kbd>Super</kbd>/Command keys.</p>
+          <p>Runs straight on Apple's <code>Virtualization.framework</code> (macOS 14+). No UTM or QEMU needed. Gives you a VirtIO GPU, audio, a shared <code>~/ObuntuShared</code> folder (mount it in the guest) and real <kbd>Super</kbd>/Command keys.</p>
           <div class="term"><pre id="home-mac-brew">brew install --cask obuntu-os/obuntu/try-obuntu</pre><button class="copy" type="button" data-copy="home-mac-brew">Copy</button></div>
-          <p class="small">No Gatekeeper nag with Homebrew, or <a href="https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-macOS-arm64.dmg" download>grab the 109&nbsp;KB .dmg directly</a>.</p>
+          <p class="small">The Homebrew cask removes the quarantine flag, so there's no Gatekeeper popup. Or <a href="https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-macOS-arm64.dmg" download>grab the 109&nbsp;KB .dmg directly</a> (not notarised: on macOS 15 use System Settings → Privacy &amp; Security → Open Anyway).</p>
         </div>
 
         <div class="os-pane" role="tabpanel" data-panel="win" hidden>
           <div class="os-specs">
             <span class="chip">Desktop VM (WHPX)</span>
             <span class="chip">WSL2 Mode</span>
-            <span class="chip">20 KB .exe / .msix</span>
+            <span class="chip">30 KB .exe (unsigned)</span>
           </div>
-          <p>Pick <strong>Boot Desktop VM</strong> (WHPX + UEFI) or <strong>Install Obuntu in WSL2</strong> (official Ubuntu 26.04.1 LTS rootfs with Obuntu's CLI, AI, LLM, MCP and zero-telemetry stack).</p>
+          <p>Pick <strong>Boot Desktop VM</strong> (WHPX + UEFI; needs Windows Hypervisor Platform turned on, otherwise QEMU falls back to slow software emulation) or <strong>Install Obuntu in WSL2</strong> (official Ubuntu 26.04.1 LTS rootfs with Obuntu's CLI, AI, LLM, MCP and zero-telemetry stack).</p>
           <div style="display:flex;flex-wrap:wrap;gap:8px">
-            <a class="btn btn-sm" href="https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.exe" download>Download .exe <span class="sz">20&nbsp;KB</span></a>
-            <a class="btn btn-ghost btn-sm" href="https://github.com/obuntu-os/obuntu/releases/latest/download/Try-Obuntu-Windows-x64.msix" download>MSIX <span class="sz">20&nbsp;KB</span></a>
+            <a class="btn btn-sm" href="https://github.com/obuntu-os/obuntu/releases/download/rolling/Try-Obuntu-Windows-x64.exe" download>Download .exe (unsigned) <span class="sz">30&nbsp;KB</span></a>
           </div>
           <div class="term"><pre id="home-win-ps">irm https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.ps1 | iex</pre><button class="copy" type="button" data-copy="home-win-ps">Copy</button></div>
         </div>
@@ -335,7 +337,7 @@
           </div>
           <p>Boots a hardware-accelerated KVM + QEMU VM with <code>virtio-vga-gl</code>, OVMF UEFI, PipeWire audio and automatic SHA-256 verification.</p>
           <div class="term"><pre id="home-linux-sh">curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/try-obuntu.sh | bash</pre><button class="copy" type="button" data-copy="home-linux-sh">Copy</button></div>
-          <p class="small"><a href="https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS-try-apps" download>Verify SHA256SUMS-try-apps</a></p>
+          <p class="small"><a href="https://github.com/obuntu-os/obuntu/releases/download/rolling/SHA256SUMS-try-apps" download>Verify SHA256SUMS-try-apps</a></p>
         </div>
       </div>
 
@@ -343,9 +345,9 @@
         <div class="desk-stage" id="desk-stage">
           <div class="desk-cover" id="desk-cover">
             <div class="desk-cover-in">
-              <span class="card-k">ZERO DOWNLOAD · BROWSER PREVIEW</span>
+              <span class="card-k">NO INSTALL · BROWSER PREVIEW <span class="fs-badge fs-experimental" data-feature="try-browser" title="Shipped but not yet tested end to end">Experimental</span></span>
               <h3>Boot Obuntu live in this tab</h3>
-              <p>A real Linux kernel compiled to WebAssembly boots Ubuntu 26.04.1 with Hyprland, the dock, Thunar and Foot locally over WebGL. Close the tab and it wipes itself.</p>
+              <p>A real Linux kernel compiled to WebAssembly boots a cut-down arm64 build of the desktop (Ubuntu 26.04.1 with Hyprland, the dock, Thunar and Foot) locally over WebGL. Close the tab and it wipes itself.</p>
               <div class="desk-cover-btns">
                 <button class="btn" type="button" id="boot-inline-desk">Boot here</button>
                 <a class="btn btn-ghost" href="try/?boot=1">Full screen →</a>
@@ -369,12 +371,12 @@
       <table class="cmp">
         <thead><tr><th scope="col"><span class="vh">Feature</span></th><th scope="col" class="us">Obuntu</th><th scope="col">Stock Ubuntu 26.04</th><th scope="col">DIY Arch + Hyprland</th></tr></thead>
         <tbody>
-          <tr><th scope="row">OS base &amp; packages</th><td class="us">Untouched Ubuntu 26.04 LTS + 7 signed <code>obuntu-*</code> APT packages</td><td>Ubuntu 26.04 LTS</td><td>Rolling, manual exceptions</td></tr>
+          <tr><th scope="row">OS base &amp; packages</th><td class="us">Genuine Ubuntu 26.04 LTS + 7 signed <code>obuntu-*</code> APT packages <span class="fs-badge fs-experimental" data-feature="signed-apt-packages" title="Shipped but not yet tested end to end">Experimental</span></td><td>Ubuntu 26.04 LTS</td><td>Rolling, manual exceptions</td></tr>
           <tr><th scope="row">Desktop</th><td class="us">Hyprland + 36px dock + 25 live themes</td><td>Stock GNOME</td><td>Build &amp; maintain yourself</td></tr>
-          <tr><th scope="row">OS rollback</th><td class="us">Bootable Btrfs Snapper in GRUB</td><td>Not set up</td><td>Hand-rolled</td></tr>
-          <tr><th scope="row">AI Hub &amp; computer control</th><td class="us">23 providers, Wayland control, CDP, macros &amp; voice (0 MB idle)</td><td>Not included</td><td>DIY setup</td></tr>
-          <tr><th scope="row">Privacy &amp; CVE scanning</th><td class="us">Zero telemetry + Trivy/USN/KEV + autopatch</td><td>Telemetry on by default</td><td>Manual per tool</td></tr>
-          <tr><th scope="row">Try before installing</th><td class="us">109 KB Mac / 20 KB Win / KVM apps + browser tab</td><td>Manual VM + ISO setup</td><td>Manual ISO + install</td></tr>
+          <tr><th scope="row">OS rollback</th><td class="us">Not available yet (installs on LUKS2 + LVM + ext4)</td><td>Not set up</td><td>Hand-rolled</td></tr>
+          <tr><th scope="row">AI Hub &amp; computer control</th><td class="us">23 providers, Wayland control, CDP, macros &amp; voice (started on demand)</td><td>Not included</td><td>DIY setup</td></tr>
+          <tr><th scope="row">Privacy &amp; CVE scanning</th><td class="us">Zero telemetry + Trivy/USN/KEV + autopatch</td><td>Crash reporting and phone-home checks on by default</td><td>Manual per tool</td></tr>
+          <tr><th scope="row">Try before installing</th><td class="us">109 KB Mac / 30 KB Win / KVM apps + browser tab <span class="fs-badge fs-experimental" data-feature="try-native" title="Shipped but not yet tested end to end">Experimental</span></td><td>Manual VM + ISO setup</td><td>Manual ISO + install</td></tr>
         </tbody>
       </table>
     </div>
@@ -394,10 +396,10 @@
         <span class="mini-card-k"><i></i><span id="hs-kicker">USING OBUNTU</span></span>
         <div class="word" style="font-size:20px"><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></div>
         <h3 class="mini-card-h" id="hs-head">I'm using Obuntu.</h3>
-        <p class="mini-card-sub">Built for you. Approved for work.</p>
+        <p class="mini-card-sub">Built for you. Ready for work.</p>
         <div class="mini-card-foot">
           <b>obuntu.dev</b>
-          <span>Ubuntu 26.04 LTS · Hyprland · Rollback</span>
+          <span>Ubuntu 26.04 LTS · Hyprland · Encrypted</span>
         </div>
       </div>
 
@@ -413,10 +415,10 @@
         </div>
         <div class="share-btns">
           <button class="sbtn hi" type="button" id="hs-copy-post">Copy post</button>
-          <a class="sbtn" id="hs-x" href="https://x.com/intent/tweet?text=I%27m%20using%20Obuntu.%20Built%20for%20you.%20Approved%20for%20work.%20https%3A%2F%2Fobuntu.dev" target="_blank" rel="noopener">Post on X</a>
-          <a class="sbtn" id="hs-bsky" href="https://bsky.app/intent/compose?text=I%27m%20using%20Obuntu.%20Built%20for%20you.%20Approved%20for%20work.%20https%3A%2F%2Fobuntu.dev" target="_blank" rel="noopener">Bluesky</a>
+          <a class="sbtn" id="hs-x" href="https://x.com/intent/tweet?text=I%27m%20using%20Obuntu.%20Built%20for%20you.%20Ready%20for%20work.%20https%3A%2F%2Fobuntu.dev" target="_blank" rel="noopener">Post on X</a>
+          <a class="sbtn" id="hs-bsky" href="https://bsky.app/intent/compose?text=I%27m%20using%20Obuntu.%20Built%20for%20you.%20Ready%20for%20work.%20https%3A%2F%2Fobuntu.dev" target="_blank" rel="noopener">Bluesky</a>
           <a class="sbtn" href="https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fobuntu.dev%2F" target="_blank" rel="noopener">LinkedIn</a>
-          <a class="sbtn" href="https://www.reddit.com/submit?url=https%3A%2F%2Fobuntu.dev%2F&amp;title=Obuntu%3A%20Built%20for%20you.%20Approved%20for%20work." target="_blank" rel="noopener">Reddit</a>
+          <a class="sbtn" href="https://www.reddit.com/submit?url=https%3A%2F%2Fobuntu.dev%2F&amp;title=Obuntu%3A%20Built%20for%20you.%20Ready%20for%20work." target="_blank" rel="noopener">Reddit</a>
           <button class="sbtn" type="button" data-copy-page>Copy link</button>
         </div>
       </div>
@@ -444,11 +446,11 @@
       <div class="share-btns">
         <a class="sbtn hi" href="share/">Make your card</a>
         <button class="sbtn" type="button" data-share-page>Share</button>
-        <a class="sbtn" href="https://x.com/intent/tweet?text=Obuntu%3A%20Built%20for%20you.%20Approved%20for%20work.%20Hyprland%2C%20zero%20telemetry%2C%20bootable%20GRUB%20rollback%20and%20optional%20local%20AI%20on%20real%20Ubuntu%2026.04%20LTS%3A%20https%3A%2F%2Fobuntu.dev" target="_blank" rel="noopener">X</a>
-        <a class="sbtn" href="https://bsky.app/intent/compose?text=Obuntu%3A%20Built%20for%20you.%20Approved%20for%20work.%20https%3A%2F%2Fobuntu.dev" target="_blank" rel="noopener">Bluesky</a>
+        <a class="sbtn" href="https://x.com/intent/tweet?text=Obuntu%3A%20Built%20for%20you.%20Ready%20for%20work.%20Hyprland%2C%20zero%20telemetry%2C%20full-disk%20encryption%20and%20optional%20local%20AI%20on%20real%20Ubuntu%2026.04%20LTS%3A%20https%3A%2F%2Fobuntu.dev" target="_blank" rel="noopener">X</a>
+        <a class="sbtn" href="https://bsky.app/intent/compose?text=Obuntu%3A%20Built%20for%20you.%20Ready%20for%20work.%20https%3A%2F%2Fobuntu.dev" target="_blank" rel="noopener">Bluesky</a>
         <a class="sbtn" href="https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fobuntu.dev%2F" target="_blank" rel="noopener">LinkedIn</a>
-        <a class="sbtn" href="https://www.reddit.com/submit?url=https%3A%2F%2Fobuntu.dev%2F&amp;title=Obuntu%3A%20Built%20for%20you.%20Approved%20for%20work." target="_blank" rel="noopener">Reddit</a>
-        <a class="sbtn" href="https://news.ycombinator.com/submitlink?u=https%3A%2F%2Fobuntu.dev%2F&amp;t=Obuntu%3A%20Built%20for%20you.%20Approved%20for%20work." target="_blank" rel="noopener">HN</a>
+        <a class="sbtn" href="https://www.reddit.com/submit?url=https%3A%2F%2Fobuntu.dev%2F&amp;title=Obuntu%3A%20Built%20for%20you.%20Ready%20for%20work." target="_blank" rel="noopener">Reddit</a>
+        <a class="sbtn" href="https://news.ycombinator.com/submitlink?u=https%3A%2F%2Fobuntu.dev%2F&amp;t=Obuntu%3A%20Built%20for%20you.%20Ready%20for%20work." target="_blank" rel="noopener">HN</a>
         <button class="sbtn" type="button" data-copy-page>Copy link</button>
       </div>
     </div>
@@ -458,6 +460,7 @@
         <a href="./">Home</a>
         <a href="desktop/">Desktop &amp; AI</a>
         <a href="security/">Security</a>
+        <a href="status/">Feature status</a>
         <a href="download/">Download</a>
         <a href="share/">Share</a>
         <a href="try/?boot=1">Try live</a>
@@ -497,7 +500,7 @@ document.getElementById("boot-inline-desk").addEventListener("click", function()
     var lead = mode === "installed"
       ? (n ? n + " just installed Obuntu." : "Just installed Obuntu.")
       : (n ? n + " is using Obuntu." : "I'm using Obuntu.");
-    return lead + " Built for you. Approved for work. Hyprland, zero telemetry, GRUB rollback and optional local AI on Ubuntu 26.04 LTS: https://obuntu.dev";
+    return lead + " Built for you. Ready for work. Hyprland, zero telemetry, full-disk encryption and optional local AI on Ubuntu 26.04 LTS: https://obuntu.dev";
   }
 
   function sync() {
@@ -509,7 +512,7 @@ document.getElementById("boot-inline-desk").addEventListener("click", function()
     var q = new URLSearchParams();
     q.set("mode", mode);
     if (n) q.set("name", n);
-    studio.href = "share/?" + q.toString();
+    studio.href = "share/#" + q.toString();
     var post = buildPost(n);
     xLink.href = "https://x.com/intent/tweet?text=" + encodeURIComponent(post);
     bskyLink.href = "https://bsky.app/intent/compose?text=" + encodeURIComponent(post);

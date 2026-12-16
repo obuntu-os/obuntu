@@ -1,0 +1,711 @@
+#!/usr/bin/env python3
+"""obuntu-ai-workspace: start an AI coding agent from a form, never from a typed command.
+
+  obuntu-ai-workspace local   [--agent A] [--model M] [--dir D] [--dry-run]
+        Pick a coding agent (Claude Code, Codex, OpenCode, Aider), a local Ollama
+        model that fits this PC and a project folder. Missing pieces (the agent,
+        Ollama, the model) are installed with one click and progress in the top bar.
+        Your default terminal then opens straight into the agent, in that folder.
+  obuntu-ai-workspace sandbox [--dir D] [--net on|off] [--run R] [--model M] [--dry-run]
+        Pick a project folder, network on/off and what to run (plain shell, an AI
+        CLI, or an agent on local Ollama); it runs in obuntu-ai-sandbox, where only
+        that folder can be written and your personal files are hidden.
+        R is: shell | <cli> (claude, codex, gemini, ...) | local:<agent>
+
+  With every choice given on the command line, no form is shown.
+  --dry-run prints what would be installed/downloaded/launched and changes nothing.
+"""
+import json
+import os
+import pathlib
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+HOME = pathlib.Path.home()
+CFG = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config")))
+STATE = CFG / "obuntu/ai-workspace.json"
+DEFAULTS = CFG / "obuntu/defaults.json"
+POLICY = pathlib.Path("/etc/obuntu/ai-policy.toml")
+SELF = os.path.realpath(__file__)
+PICK = "__pick__"
+DRY = False
+
+# Agents `obuntu-ai agents local` can point at Ollama: id -> (name, command, install item, note)
+LOCAL_AGENTS = {
+    "claude": ("Claude Code", "claude", "claude-code", ""),
+    "codex": ("OpenAI Codex", "codex", "codex-cli", ""),
+    "opencode": ("OpenCode", "opencode", "opencode", "picks its model inside the app"),
+    "aider": ("Aider", "aider", "aider", ""),
+}
+# AI CLIs that can run inside the sandbox: command -> name (they use your subscription / API key)
+SANDBOX_CLIS = {
+    "claude": "Claude Code", "codex": "OpenAI Codex", "gemini": "Gemini CLI", "opencode": "OpenCode",
+    "aider": "Aider", "cursor-agent": "Cursor Agent", "copilot": "Copilot CLI", "kiro-cli": "Kiro",
+    "agy": "Antigravity", "pi": "Pi",
+}
+# Folders obuntu-ai-sandbox refuses (it would expose everything); same rule for the local agent
+UNSAFE = {"/", "/home", "/root", "/etc", "/usr", "/var", "/tmp", "/opt", "/boot", "/srv"}
+
+
+# ---------------------------------------------------------------- UI helpers (same style as obuntu-network)
+class NoShell(Exception):
+    pass
+
+
+def gui() -> bool:
+    return bool(os.environ.get("WAYLAND_DISPLAY")) and bool(shutil.which("obuntu-form"))
+
+
+def form(spec: dict) -> dict | None:
+    spec.setdefault("icon", "󰚩")
+    r = subprocess.run(["obuntu-form", json.dumps(spec)], capture_output=True, text=True)
+    if r.returncode == 2:
+        raise NoShell()
+    if r.returncode != 0:
+        return None
+    try:
+        return json.loads(r.stdout).get("values", {})
+    except ValueError:
+        return None
+
+
+def notify(title: str, body: str = "", urgency: str = "normal"):
+    if DRY:
+        print(f"[dry-run] notify: {title}: {body}", file=sys.stderr)
+        return
+    if shutil.which("notify-send") and (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+        subprocess.run(["notify-send", "-a", "Obuntu", "-u", urgency, title, body],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def say(title: str, text: str, mono: str = ""):
+    if gui():
+        fields = [{"id": "o", "type": "info", "mono": True, "value": mono}] if mono else []
+        try:
+            form({"title": title, "text": text, "ok": "OK", "cancel": "", "fields": fields})
+            return
+        except NoShell:
+            pass
+        notify(title, text)
+    print(f"{title}: {text}" + (f"\n{mono}" if mono else ""), file=sys.stderr)
+
+
+def confirm(title: str, text: str, ok: str = "OK") -> bool:
+    if gui():
+        try:
+            return form({"title": title, "text": text, "ok": ok, "fields": []}) is not None
+        except NoShell:
+            pass
+    if sys.stdin.isatty():
+        return input(f"{title}: {text} [y/N] ").strip().lower() in ("y", "yes")
+    return DRY
+
+
+def state_load() -> dict:
+    try:
+        return json.loads(STATE.read_text())
+    except Exception:
+        return {}
+
+
+def state_save(st: dict):
+    if DRY:
+        print(f"[dry-run] would save {STATE}: {json.dumps(st)}", file=sys.stderr)
+        return
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(st, indent=1) + "\n")
+
+
+def runtime_dir() -> pathlib.Path:
+    d = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / "obuntu"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return d
+
+
+def shell_cfg() -> str:
+    user = CFG / "quickshell/obuntu/shell.qml"
+    return str(user) if user.is_file() else "/usr/share/obuntu/quickshell/shell.qml"
+
+
+def with_progress(title: str, argv: list[str], timeout: int = 6 * 3600) -> tuple[bool, str]:
+    """Run argv with live progress in the top-bar panel and wait for it. Returns (ok, last output)."""
+    if DRY:
+        print(f"[dry-run] would run with top-bar progress ({title}): {shlex.join(argv)}")
+        return True, ""
+    rt = runtime_dir()
+    tag = f"aiws-{os.getpid()}-{int(time.time())}"
+    log, st = rt / f"{tag}.log", rt / f"{tag}.rc"
+    cmd = (f"export OBUNTU_IN_PANEL=1; {shlex.join(argv)} 2>&1 | tee {shlex.quote(str(log))}; "
+           f"echo ${{PIPESTATUS[0]}} > {shlex.quote(str(st))}")
+    started = False
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("qs"):
+        started = subprocess.run(["qs", "-p", shell_cfg(), "ipc", "call", "panel", "run", title, cmd],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    if not started:   # no Obuntu shell: run it here, quietly
+        notify(title, "Working on it… you'll get a message when it's done.")
+        subprocess.run(["bash", "-c", cmd], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    end = time.monotonic() + timeout
+    while time.monotonic() < end and not st.exists():
+        time.sleep(1)
+    try:
+        rc = int(st.read_text().strip() or 1)
+    except Exception:
+        rc = 1
+    out = ""
+    try:
+        out = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\r", "", log.read_text(errors="ignore"))
+        out = "\n".join([ln for ln in out.splitlines() if ln.strip()][-15:])
+    except Exception:
+        pass
+    for p in (st, log):
+        p.unlink(missing_ok=True)
+    return rc == 0, out
+
+
+# ---------------------------------------------------------------- facts about this PC
+def policy_mode() -> str:
+    try:
+        m = re.search(r'^\s*mode\s*=\s*"?([a-z-]+)', POLICY.read_text(), re.M)
+        return m.group(1) if m else "local"
+    except Exception:
+        return "local"
+
+
+def ollama_url() -> str:
+    try:
+        m = re.search(r'^\s*ollama_url\s*=\s*"([^"]+)"', POLICY.read_text(), re.M)
+        if m:
+            return m.group(1).rstrip("/")
+    except Exception:
+        pass
+    return "http://127.0.0.1:11434"
+
+
+def ollama_up() -> bool:
+    try:
+        with urllib.request.urlopen(ollama_url() + "/api/version", timeout=1.5):
+            return True
+    except Exception:
+        return False
+
+
+def model_catalog() -> dict:
+    """Local Ollama models from `obuntu-ai models --json` (installed + library, with fit-this-PC info)."""
+    try:
+        r = subprocess.run(["obuntu-ai", "models", "--json", "--no-voice", "--search", "local"],
+                           capture_output=True, text=True, timeout=90)
+        d = json.loads(r.stdout)
+    except Exception:
+        return {"hardware": {}, "models": []}
+    d["models"] = [m for m in d.get("models", []) if m.get("provider") == "ollama"]
+    return d
+
+
+def model_options(cat: dict, installed_only: bool = False) -> tuple[list[dict], str]:
+    """Choice options (installed first, then what fits, coding models first) and the recommended value."""
+    ready, lib = [], []
+    for m in cat.get("models", []):
+        if m.get("status") == "ready":
+            ready.append(m)
+        elif not installed_only and m.get("status") == "download" and m.get("fit") != "too_big":
+            lib.append(m)
+
+    def coding(m):
+        return "coding" in (m.get("tags") or [])
+
+    fit_rank = {"gpu": 0, "cpu": 1, "hybrid": 2}
+    ready.sort(key=lambda m: (not coding(m), -(m.get("size_gb") or 0)))
+    lib.sort(key=lambda m: (not coding(m), fit_rank.get(m.get("fit"), 3), -(m.get("size_gb") or 0)))
+    opts = []
+    for m in ready:
+        hint = "Downloaded" + (" · good at code" if coding(m) else "")
+        opts.append({"value": m["model"], "label": m["model"], "hint": hint})
+    for m in lib:
+        fit = m.get("status_text", "").split("·")[-1].strip()
+        size = f"{m['size_gb']} GB download" if m.get("size_gb") else "Download"
+        opts.append({"value": m["model"], "label": m["model"],
+                     "hint": f"{size} · {fit}" + (" · good at code" if coding(m) else "")})
+    rec = ""
+    if ready:
+        rec = ready[0]["model"]
+    elif lib:
+        rec = lib[0]["model"]   # biggest coding model that fits the GPU
+    return opts, rec
+
+
+def default_terminal() -> str:
+    """Executable of the terminal chosen in Default apps (defaults.json), else ''."""
+    path = ""
+    if shutil.which("obuntu-default-apps"):
+        r = subprocess.run(["obuntu-default-apps", "get", "terminal"], capture_output=True, text=True)
+        path = r.stdout.strip() if r.returncode == 0 else ""
+    if not path:
+        return ""
+    try:
+        for ln in pathlib.Path(path).read_text(errors="ignore").splitlines():
+            if ln.startswith("Exec="):
+                exe = shlex.split(ln[5:])[0]
+                if exe == "env":   # Exec=env FOO=1 app
+                    exe = next((w for w in shlex.split(ln[5:])[1:] if "=" not in w), "")
+                return os.path.basename(exe)
+    except Exception:
+        pass
+    return ""
+
+
+def terminal_argv(title: str, argv: list[str]) -> list[str]:
+    """argv that opens the user's default terminal running argv (title set where supported)."""
+    term = default_terminal()
+    if term == "footclient" and subprocess.run(["pgrep", "-x", "foot"], stdout=subprocess.DEVNULL).returncode != 0:
+        term = "foot"   # no foot server running: footclient would fail silently
+    known = {
+        "ghostty": lambda: ["ghostty", f"--title={title}", "-e", *argv],
+        "foot": lambda: ["foot", f"--title={title}", "--", *argv],
+        "footclient": lambda: ["footclient", f"--title={title}", "--", *argv],
+        "kitty": lambda: ["kitty", "--title", title, *argv],
+        "alacritty": lambda: ["alacritty", "--title", title, "-e", *argv],
+        "wezterm": lambda: ["wezterm", "start", "--", *argv],
+        "gnome-terminal": lambda: ["gnome-terminal", f"--title={title}", "--", *argv],
+        "kgx": lambda: ["kgx", f"--title={title}", "-e", shlex.join(argv)],
+        "ptyxis": lambda: ["ptyxis", "--new-window", "-x", shlex.join(argv)],
+        "konsole": lambda: ["konsole", "-p", f"tabtitle={title}", "-e", *argv],
+        "xfce4-terminal": lambda: ["xfce4-terminal", f"--title={title}", "-x", *argv],
+        "tilix": lambda: ["tilix", "-t", title, "-e", shlex.join(argv)],
+        "xterm": lambda: ["xterm", "-T", title, "-e", *argv],
+    }
+    if term in known and shutil.which(term):
+        return known[term]()
+    if term and shutil.which("xdg-terminal-exec"):   # some other terminal: the standard launcher knows it
+        return ["xdg-terminal-exec", *argv]
+    for t in ("ghostty", "foot"):   # Obuntu's terminal, then the always-there helper
+        if shutil.which(t):
+            return known[t]()
+    return argv
+
+
+def launch_terminal(title: str, argv: list[str]):
+    full = terminal_argv(title, argv)
+    if DRY:
+        print("[dry-run] would open terminal: " + shlex.join(full))
+        return
+    subprocess.Popen(full, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+# ---------------------------------------------------------------- folder choice
+def folder_options(st: dict, extra: str = "") -> list[dict]:
+    seen, opts = set(), []
+    cands = ([extra] if extra else []) + list(st.get("recent", [])) + [str(HOME / "Projects")]
+    for p in cands:
+        if not p or p in seen:
+            continue
+        seen.add(p)
+        if p != str(HOME / "Projects") and not os.path.isdir(p):
+            continue
+        short = p.replace(str(HOME), "~", 1) if p.startswith(str(HOME)) else p
+        hint = "" if os.path.isdir(p) else "will be created"
+        opts.append({"value": p, "label": short, "hint": hint})
+    opts.append({"value": PICK, "label": "Choose another folder…", "hint": "opens a folder picker"})
+    return opts
+
+
+def pick_folder() -> str | None:
+    if DRY and not gui():
+        return str(HOME / "Projects")
+    if not shutil.which("zenity"):
+        say("Choose a folder", "The folder picker (zenity) isn't installed, so pick one from the list instead.")
+        return None
+    r = subprocess.run(["zenity", "--file-selection", "--directory", "--title=Choose your project folder",
+                        f"--filename={HOME / 'Projects'}/"], capture_output=True, text=True)
+    p = r.stdout.strip()
+    return p if r.returncode == 0 and p else None
+
+
+def check_folder(p: str) -> str:
+    """Resolved folder, or raises ValueError with a plain reason."""
+    if not p:
+        raise ValueError("Pick a project folder.")
+    p = os.path.realpath(os.path.expanduser(p))
+    if p in UNSAFE or p == os.path.realpath(HOME):
+        raise ValueError(f"{p} is too broad: the AI could change everything in it. Pick (or create) a "
+                         "folder for just this project, e.g. ~/Projects/myapp.")
+    if os.path.exists(p) and not os.path.isdir(p):
+        raise ValueError(f"{p} is a file, not a folder.")
+    return p
+
+
+def ensure_folder(p: str):
+    if os.path.isdir(p):
+        return
+    if DRY:
+        print(f"[dry-run] would create folder {p}")
+        return
+    os.makedirs(p, exist_ok=True)
+
+
+def remember_folder(st: dict, p: str):
+    st["recent"] = [p] + [x for x in st.get("recent", []) if x != p][:7]
+
+
+def ask_loop(build_spec, values: dict, handle):
+    """Show build_spec(values, error) until handle(values) returns True; handle raises ValueError to re-ask."""
+    err = ""
+    while True:
+        spec = build_spec(values, err)
+        v = form(spec)
+        if v is None:
+            return False
+        values.update(v)
+        if values.get("dir") == PICK:
+            p = pick_folder()
+            values["dir"] = p or ""
+            values["_picked"] = p or ""
+            if not p:
+                err = ""
+                continue
+        try:
+            if handle(values):
+                return True
+        except ValueError as e:
+            err = str(e)
+
+
+# ---------------------------------------------------------------- one-click fixes
+def ensure_agent(agent: str) -> bool:
+    name, cli, item, _ = LOCAL_AGENTS[agent]
+    if shutil.which(cli) or (HOME / ".local/bin" / cli).exists():
+        return True
+    ok, out = with_progress(f"Installing {name}", ["obuntu-install-item", item, "--inline"])
+    if DRY:
+        return True
+    os.environ["PATH"] = f"{HOME / '.local/bin'}:{os.environ.get('PATH', '')}"
+    if ok and shutil.which(cli):
+        return True
+    say(f"Couldn't install {name}", "Check your internet connection and try again.", out)
+    return False
+
+
+def ensure_ollama() -> bool:
+    if shutil.which("ollama") and ollama_up():
+        return True
+    if not shutil.which("ollama"):
+        if not confirm("Install Ollama?",
+                       "Local models run in Ollama, the free local AI engine. It isn't installed yet. "
+                       "Install it now? (asks for your password once)", "Install Ollama"):
+            return False
+        title = "Installing Ollama"
+    else:
+        title = "Starting the local AI engine"
+    ok, out = with_progress(title, ["obuntu-ai", "pull"])
+    if ok:
+        return True
+    say("Local AI isn't ready", "Ollama couldn't be installed or started.", out)
+    return False
+
+
+def ensure_model(model: str, cat: dict) -> bool:
+    have = {m["model"] for m in cat.get("models", []) if m.get("status") == "ready"}
+    if model in have or f"{model}:latest" in have:
+        return True
+    size = next((m.get("size_gb") for m in cat.get("models", []) if m.get("model") == model), None)
+    if not confirm(f"Download {model}?",
+                   f"{model} isn't on this PC yet" + (f" ({size} GB)" if size else "") +
+                   ". It downloads once, then runs offline.", "Download and start"):
+        return False
+    ok, out = with_progress(f"Downloading {model}", ["obuntu-ai", "pull", model])
+    if ok:
+        return True
+    say(f"Couldn't download {model}", "Check your internet connection and the free disk space, then try again.", out)
+    return False
+
+
+# ---------------------------------------------------------------- local agent flow
+def cmd_local(opts: dict) -> int:
+    st = state_load()
+    cat = model_catalog()
+    mopts, rec = model_options(cat)
+    hw = cat.get("hardware") or {}
+    hwtxt = ""
+    if hw:
+        hwtxt = f"This PC: {hw.get('ram_gb', '?')} GB memory" + (
+            f", {hw.get('vram_gb')} GB graphics memory" if hw.get("vram_gb") else "") + "."
+    values = {
+        "agent": opts.get("agent") or st.get("agent") or "claude",
+        "model": opts.get("model") or (st.get("model") if any(o["value"] == st.get("model") for o in mopts) else "") or rec,
+        "dir": opts.get("dir") or (st.get("recent") or [str(HOME / "Projects")])[0],
+    }
+
+    def build(v: dict, err: str) -> dict:
+        aopts = []
+        for aid, (name, cli, _, note) in LOCAL_AGENTS.items():
+            have = bool(shutil.which(cli) or (HOME / ".local/bin" / cli).exists())
+            hint = "installed" if have else "installs first (free)"
+            aopts.append({"value": aid, "label": name, "hint": hint + (f" · {note}" if note else "")})
+        text = ("Runs a coding agent on an AI model on this computer: private and free, works offline. "
+                "Your terminal opens straight into the agent, in the folder you pick.")
+        if not shutil.which("ollama"):
+            text += "\n\nOllama (the local AI engine) isn't installed yet: it's set up for you when you start."
+        if err:
+            text = f"⚠ {err}\n\n{text}"
+        fields = [
+            {"id": "agent", "type": "choice", "label": "Coding agent", "value": v["agent"], "options": aopts},
+            {"id": "model", "type": "choice", "label": "Model", "value": v["model"], "options": mopts or
+             [{"value": "", "label": "No model list", "hint": "obuntu-ai didn't answer"}],
+             "help": hwtxt + " Bigger models are smarter but slower; ones marked GPU run fastest."},
+            {"id": "dir", "type": "choice", "label": "Project folder", "value": v["dir"],
+             "options": folder_options(st, v.get("_picked", "") or (v.get("dir", "") if v.get("dir") != PICK else ""))},
+        ]
+        return {"title": "Local AI coding agent", "icon": "󰚩", "ok": "Start", "text": text, "fields": fields}
+
+    def handle(v: dict) -> bool:
+        if v["agent"] not in LOCAL_AGENTS:
+            raise ValueError("Pick a coding agent.")
+        if not v.get("model"):
+            raise ValueError("Pick a model.")
+        v["dir"] = check_folder(v["dir"])
+        return True
+
+    if opts.get("agent") and opts.get("model") and opts.get("dir"):
+        try:
+            handle(values)
+        except ValueError as e:
+            say("Can't start the agent", str(e))
+            return 2
+    else:
+        try:
+            if not ask_loop(build, values, handle):
+                return 1
+        except NoShell:
+            print("No Obuntu shell is running: give --agent, --model and --dir.", file=sys.stderr)
+            return 2
+
+    agent, model, folder = values["agent"], values["model"], values["dir"]
+    if not ensure_agent(agent) or not ensure_ollama():
+        return 1
+    if not DRY:
+        cat = model_catalog()   # Ollama may be new: refresh what's downloaded
+    if not ensure_model(model, cat):
+        return 1
+    ensure_folder(folder)
+    st.update(agent=agent, model=model)
+    remember_folder(st, folder)
+    state_save(st)
+    name = LOCAL_AGENTS[agent][0]
+    launch_terminal(f"{name} · {model} · {os.path.basename(folder)}", [SELF, "_run-local", agent, model, folder])
+    return 0
+
+
+# ---------------------------------------------------------------- sandbox flow
+def visible_in_sandbox(cli: str) -> str:
+    """'' if the sandbox can run cli; else why not."""
+    p = shutil.which(cli)
+    if not p:
+        return "not installed"
+    real = os.path.realpath(p)
+    home = os.path.realpath(HOME)
+    if real.startswith(home + "/") or p.startswith(home + "/") or real.startswith("/tmp/"):
+        return "installed in your home folder, which the sandbox hides"
+    return ""
+
+
+def cmd_sandbox(opts: dict) -> int:
+    st = state_load()
+    sb = st.get("sandbox", {})
+    cloud_ok = policy_mode() != "local"
+    run_opts = [{"value": "shell", "label": "Plain shell", "hint": "a terminal locked to the folder"}]
+    hidden = []
+    for cli, name in SANDBOX_CLIS.items():
+        why = visible_in_sandbox(cli)
+        if why == "not installed":
+            continue
+        if why:
+            hidden.append(name)
+            continue
+        run_opts.append({"value": cli, "label": name,
+                         "hint": "your plan / API key · needs network" + ("" if cloud_ok else " · cloud AI is off")})
+    for aid, (name, cli, _, _) in LOCAL_AGENTS.items():
+        if shutil.which(cli) and not visible_in_sandbox(cli):
+            run_opts.append({"value": f"local:{aid}", "label": f"{name} on local Ollama",
+                             "hint": "private model on this PC · needs network on"})
+    cat = model_catalog() if any(o["value"].startswith("local:") for o in run_opts) else {"models": []}
+    mopts, rec = model_options(cat, installed_only=True)
+    values = {
+        "dir": opts.get("dir") or (st.get("recent") or [str(HOME / "Projects")])[0],
+        "net": (opts["net"] == "on") if opts.get("net") else bool(sb.get("net", False)),
+        "run": opts.get("run") or sb.get("run") or "shell",
+        "model": opts.get("model") or sb.get("model") or rec,
+    }
+    if not any(o["value"] == values["run"] for o in run_opts) and not opts.get("run"):
+        values["run"] = "shell"
+
+    explain = ("What the sandbox does:\n"
+               "• Only the project folder can be changed. Programs and system files are read-only.\n"
+               "• Your home folder is hidden: documents, SSH and GPG keys, cloud logins, browser "
+               "profiles and saved passwords can't be seen.\n"
+               "• It can't see your other programs or your desktop, and everything it leaves outside "
+               "the folder is wiped when it ends.\n"
+               "• Network off: nothing gets in or out, not even local Ollama.\n"
+               "• Network on: it can reach the internet and services on this PC (like Ollama), "
+               "but still can't see your files.")
+
+    def build(v: dict, err: str) -> dict:
+        text = explain
+        if hidden:
+            text += ("\n\nNot available inside: " + ", ".join(hidden) +
+                     " (installed in your home folder, which the sandbox hides).")
+        if err:
+            text = f"⚠ {err}\n\n{text}"
+        fields = [
+            {"id": "dir", "type": "choice", "label": "Project folder", "value": v["dir"],
+             "options": folder_options(st, v.get("_picked", "") or (v.get("dir", "") if v.get("dir") != PICK else ""))},
+            {"id": "net", "type": "toggle", "label": "Allow network", "value": v["net"],
+             "help": "Off = fully offline. AI tools that use your subscription, and local Ollama, need it on."},
+            {"id": "run", "type": "choice", "label": "Run inside", "value": v["run"], "options": run_opts},
+        ]
+        if len(run_opts) > 1 and any(o["value"].startswith("local:") for o in run_opts):
+            fields.append({"id": "model", "type": "choice", "label": "Local model (for “on local Ollama”)",
+                           "value": v["model"], "options": mopts or
+                           [{"value": "", "label": "None downloaded yet", "hint": "use Local AI coding agent first"}]})
+        return {"title": "AI sandbox", "icon": "󰌾", "ok": "Open sandbox", "text": text, "fields": fields}
+
+    def handle(v: dict) -> bool:
+        v["dir"] = check_folder(v["dir"])
+        run = v.get("run") or "shell"
+        if run != "shell" and run not in {o["value"] for o in run_opts}:
+            raise ValueError(f"{run} can't run inside the sandbox on this PC.")
+        if run != "shell" and not v.get("net"):
+            raise ValueError("That AI needs the network (even local Ollama is outside the sandbox). "
+                             "Turn on “Allow network”, or pick Plain shell for a fully offline sandbox.")
+        if run in SANDBOX_CLIS and not cloud_ok:
+            raise ValueError("Cloud AI is off in your AI policy (Local only). Pick an agent on local Ollama, "
+                             "or allow cloud AI in the AI Hub.")
+        if run.startswith("local:") and not v.get("model"):
+            raise ValueError("No local model is downloaded yet. Start “Local AI coding agent” once to get one.")
+        return True
+
+    if opts.get("dir") and opts.get("run"):
+        try:
+            handle(values)
+        except ValueError as e:
+            say("Can't open the sandbox", str(e))
+            return 2
+    else:
+        try:
+            if not ask_loop(build, values, handle):
+                return 1
+        except NoShell:
+            print("No Obuntu shell is running: give --dir and --run.", file=sys.stderr)
+            return 2
+
+    if not shutil.which("bwrap"):
+        if not confirm("Install Bubblewrap?", "The sandbox uses Bubblewrap, a small Ubuntu tool. Install it now? "
+                       "(asks for your password)", "Install"):
+            return 1
+        ok, out = with_progress("Installing Bubblewrap", ["pkexec", "apt-get", "install", "-y", "bubblewrap"])
+        if not ok and not DRY:
+            say("Couldn't install Bubblewrap", "Check your internet connection and try again.", out)
+            return 1
+    if values["run"].startswith("local:") and not ensure_ollama():
+        return 1
+    folder = values["dir"]
+    ensure_folder(folder)
+    st["sandbox"] = {"net": bool(values["net"]), "run": values["run"], "model": values.get("model", "")}
+    remember_folder(st, folder)
+    state_save(st)
+    label = next((o["label"] for o in run_opts if o["value"] == values["run"]), values["run"])
+    net = "on" if values["net"] else "off"
+    launch_terminal(f"Sandbox · {label} · {os.path.basename(folder)}",
+                    [SELF, "_run-sandbox", net, values["run"], values.get("model") or "auto", folder])
+    return 0
+
+
+# ---------------------------------------------------------------- what runs inside the terminal
+def pause_on_error(rc: int) -> int:
+    if rc != 0 and sys.stdin.isatty():
+        try:
+            input("\nThe agent stopped with an error (see above). Press Enter to close this window… ")
+        except (EOFError, KeyboardInterrupt):
+            pass
+    return rc
+
+
+def run_local(agent: str, model: str, folder: str) -> int:
+    os.chdir(folder)
+    os.environ["PATH"] = f"{HOME / '.local/bin'}:{os.environ.get('PATH', '')}"   # per-user installs
+    print(f"\033[1m{LOCAL_AGENTS.get(agent, (agent,))[0]} · {model} (local, private) · {folder}\033[0m\n", flush=True)
+    return pause_on_error(subprocess.call(["obuntu-ai", "agents", "local", agent, model]))
+
+
+def run_sandbox(net: str, run: str, model: str, folder: str) -> int:
+    os.chdir(folder)
+    argv = ["obuntu-ai-sandbox"] + (["--offline"] if net != "on" else [])
+    if run == "shell":
+        argv.append("bash")
+    elif run.startswith("local:"):
+        argv += ["obuntu-ai", "agents", "local", run.split(":", 1)[1]] + ([model] if model and model != "auto" else [])
+    else:
+        argv.append(run)
+    print("\033[1mObuntu AI sandbox\033[0m  ·  " + folder)
+    print("  Only this folder can be changed. Your home folder, keys and logins are hidden.")
+    print("  Network: " + ("ON (internet and local Ollama reachable)" if net == "on" else "OFF (fully offline)"))
+    print("  Type exit to leave.\n", flush=True)
+    return pause_on_error(subprocess.call(argv))
+
+
+# ---------------------------------------------------------------- main
+def parse(argv: list[str]) -> tuple[str, dict]:
+    global DRY
+    cmd, opts, rest = "", {}, []
+    it = iter(argv)
+    for a in it:
+        if a == "--dry-run":
+            DRY = True
+        elif a in ("--agent", "--model", "--dir", "--net", "--run"):
+            opts[a[2:]] = next(it, "")
+        elif a.startswith("--") and "=" in a and a.split("=", 1)[0][2:] in ("agent", "model", "dir", "net", "run"):
+            k, val = a[2:].split("=", 1)
+            opts[k] = val
+        elif not cmd:
+            cmd = a
+        else:
+            rest.append(a)
+    opts["_rest"] = rest
+    return cmd, opts
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    if argv[0] == "_run-local" and len(argv) == 4:
+        return run_local(*argv[1:])
+    if argv[0] == "_run-sandbox" and len(argv) == 5:
+        return run_sandbox(*argv[1:])
+    cmd, opts = parse(argv)
+    if opts.get("dir"):
+        opts["dir"] = os.path.expanduser(opts["dir"])
+    if opts.get("net") and opts["net"] not in ("on", "off"):
+        print("--net must be on or off", file=sys.stderr)
+        return 2
+    if opts.get("agent") and opts["agent"] not in LOCAL_AGENTS:
+        print(f"--agent must be one of: {', '.join(LOCAL_AGENTS)}", file=sys.stderr)
+        return 2
+    if cmd == "local":
+        return cmd_local(opts)
+    if cmd == "sandbox":
+        return cmd_sandbox(opts)
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)

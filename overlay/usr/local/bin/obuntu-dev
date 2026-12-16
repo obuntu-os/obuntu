@@ -2,7 +2,8 @@
 # Obuntu Dev Environment, Default AI Agent & Disposable Rootless DB Controller
 # Usage:
 #   obuntu-dev agent [auto|claude|codex|opencode|aider|ollama]
-#   obuntu-dev db <start|stop|status> <postgres|redis>
+#   obuntu-dev db <start|stop|remove|status> [postgres|mysql|mariadb|mongodb|redis|valkey|elasticsearch|opensearch|clickhouse...] [--dry-run]
+#   obuntu-dev db menu [--dry-run]     a form: tick databases, then start/stop/remove
 #   obuntu-dev layout [dir]            (alias: tdl)  tmux: editor | AI agent | shell
 #   obuntu-dev forward <host> <port...> (alias: fip)  SSH-forward remote ports to 127.0.0.1
 #   obuntu-dev stacks
@@ -32,37 +33,134 @@ cmd_agent() {
   echo "Default Obuntu AI coding agent set to: $1"
 }
 
+# Disposable local test databases: one container each, bound to 127.0.0.1 only.
+# name|container|image|host port:container port[,more]|env (space separated)|what to tell the user
+DB_DEFS=(
+  "postgres|obuntu-dev-pg|docker.io/library/postgres:17-alpine|5432:5432|POSTGRES_USER=dev POSTGRES_PASSWORD=dev POSTGRES_DB=dev|Postgres 17 on 127.0.0.1:5432 (user=dev pass=dev db=dev)"
+  "mysql|obuntu-dev-mysql|docker.io/library/mysql:8.4|3306:3306|MYSQL_ROOT_PASSWORD=dev MYSQL_DATABASE=dev MYSQL_USER=dev MYSQL_PASSWORD=dev|MySQL 8.4 on 127.0.0.1:3306 (user=dev pass=dev db=dev, root pass=dev)"
+  "mariadb|obuntu-dev-mariadb|docker.io/library/mariadb:11|3307:3306|MARIADB_ROOT_PASSWORD=dev MARIADB_DATABASE=dev MARIADB_USER=dev MARIADB_PASSWORD=dev|MariaDB 11 on 127.0.0.1:3307 (user=dev pass=dev db=dev)"
+  "mongodb|obuntu-dev-mongo|docker.io/library/mongo:8|27017:27017|MONGO_INITDB_ROOT_USERNAME=dev MONGO_INITDB_ROOT_PASSWORD=dev|MongoDB 8 on 127.0.0.1:27017 (mongodb://dev:dev@127.0.0.1:27017)"
+  "redis|obuntu-dev-redis|docker.io/library/redis:7-alpine|6379:6379||Redis 7 on 127.0.0.1:6379"
+  "valkey|obuntu-dev-valkey|docker.io/valkey/valkey:8-alpine|6380:6379||Valkey 8 (Redis-compatible) on 127.0.0.1:6380"
+  "elasticsearch|obuntu-dev-elastic|docker.elastic.co/elasticsearch/elasticsearch:8.15.0|9200:9200|discovery.type=single-node xpack.security.enabled=false ES_JAVA_OPTS=-Xms512m_-Xmx512m|Elasticsearch 8 on http://127.0.0.1:9200 (no auth, 512 MB heap)"
+  "opensearch|obuntu-dev-opensearch|docker.io/opensearchproject/opensearch:2|9201:9200|discovery.type=single-node DISABLE_SECURITY_PLUGIN=true DISABLE_INSTALL_DEMO_CONFIG=true OPENSEARCH_JAVA_OPTS=-Xms512m_-Xmx512m|OpenSearch 2 on http://127.0.0.1:9201 (no auth, 512 MB heap)"
+  "clickhouse|obuntu-dev-clickhouse|docker.io/clickhouse/clickhouse-server:24.8|8123:8123,9000:9000|CLICKHOUSE_USER=dev CLICKHOUSE_PASSWORD=dev CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1|ClickHouse on http://127.0.0.1:8123 and native 127.0.0.1:9000 (user=dev pass=dev)"
+)
+DB_NAMES="postgres mysql mariadb mongodb redis valkey elasticsearch opensearch clickhouse"
+DB_DRY=0
+
+# Docker if it's installed and usable by this user, else Podman (rootless)
+db_engine() {
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then echo docker
+  elif command -v podman >/dev/null 2>&1; then echo podman
+  elif command -v docker >/dev/null 2>&1; then echo docker
+  else echo ""; fi
+}
+
+db_def() {   # db_def <name> -> sets D_NAME D_CTR D_IMG D_PORTS D_ENV D_INFO
+  local d
+  for d in "${DB_DEFS[@]}"; do
+    IFS='|' read -r D_NAME D_CTR D_IMG D_PORTS D_ENV D_INFO <<<"$d"
+    [[ "$D_NAME" == "$1" ]] && return 0
+  done
+  return 1
+}
+
+db_run() {   # prints instead of running with --dry-run
+  if (( DB_DRY )); then echo "would run: $*"; else "$@"; fi
+}
+
 cmd_db() {
-  local action="${1:-status}" db="${2:-all}"
-  command -v podman >/dev/null 2>&1 || { echo "podman required (sudo apt install -y podman)" >&2; exit 1; }
+  local args=() a
+  for a in "$@"; do [[ "$a" == "--dry-run" ]] && DB_DRY=1 || args+=("$a"); done
+  local action="${args[0]:-status}"
+  local dbs=("${args[@]:1}")
+  [[ ${#dbs[@]} -eq 0 ]] && dbs=(all)
+  [[ "$action" == menu ]] && { db_menu; return; }
+  local eng; eng="$(db_engine)"
+  if [[ -z "$eng" ]]; then
+    echo "Docker or Podman is needed (Install... -> Development -> Podman, or: sudo apt install -y podman)" >&2; exit 1
+  fi
+  if [[ "$eng" == podman ]] && ! command -v newuidmap >/dev/null 2>&1; then
+    echo "Rootless Podman needs the uidmap package: sudo apt install -y uidmap" >&2
+    (( DB_DRY )) || exit 1
+  fi
+  [[ "${dbs[0]}" == all ]] && { [[ "$action" == start ]] && { echo "Name the database(s) to start: $DB_NAMES" >&2; exit 1; }; read -ra dbs <<<"$DB_NAMES"; }
+  local db e p rc=0
+  for db in "${dbs[@]}"; do
+    [[ "$db" == mongo ]] && db=mongodb; [[ "$db" == elastic ]] && db=elasticsearch
+    db_def "$db" || { echo "Unknown database: $db (choose from: $DB_NAMES)" >&2; rc=1; continue; }
+    case "$action" in
+      start)
+        if (( ! DB_DRY )) && "$eng" container inspect "$D_CTR" >/dev/null 2>&1; then
+          "$eng" start "$D_CTR" >/dev/null || { rc=1; continue; }
+        else
+          local run=("$eng" run -d --name "$D_CTR")
+          IFS=',' read -ra ps <<<"$D_PORTS"
+          for p in "${ps[@]}"; do run+=(-p "127.0.0.1:${p}"); done
+          for e in $D_ENV; do run+=(-e "${e//_-/ -}"); done
+          [[ "$db" == clickhouse ]] && run+=(--ulimit nofile=262144:262144)
+          run+=("$D_IMG")
+          db_run "${run[@]}" || { rc=1; continue; }
+        fi
+        echo "$D_INFO"
+        ;;
+      stop)
+        if (( DB_DRY )); then echo "would run: $eng stop $D_CTR"
+        else "$eng" stop "$D_CTR" >/dev/null 2>&1 || true; fi
+        ;;
+      remove|rm)
+        db_run "$eng" rm -f "$D_CTR" >/dev/null 2>&1 || true
+        ;;
+      status) ;;
+      *) echo "Usage: obuntu-dev db <start|stop|remove|status|menu> [${DB_NAMES// /|}...] [--dry-run]" >&2; exit 1 ;;
+    esac
+  done
   case "$action" in
-    start)
-      case "$db" in
-        postgres)
-          podman start obuntu-dev-pg 2>/dev/null || \
-            podman run -d --name obuntu-dev-pg -p 127.0.0.1:5432:5432 \
-              -e POSTGRES_USER=dev -e POSTGRES_PASSWORD=dev -e POSTGRES_DB=dev \
-              docker.io/library/postgres:17-alpine
-          echo "Postgres 17 listening on 127.0.0.1:5432 (user=dev pass=dev db=dev)"
-          ;;
-        redis)
-          podman start obuntu-dev-redis 2>/dev/null || \
-            podman run -d --name obuntu-dev-redis -p 127.0.0.1:6379:6379 \
-              docker.io/library/redis:7-alpine
-          echo "Redis 7 listening on 127.0.0.1:6379"
-          ;;
-        *) echo "Usage: obuntu-dev db start <postgres|redis>" >&2; exit 1 ;;
-      esac
-      ;;
-    stop)
-      [[ "$db" == "postgres" || "$db" == "all" ]] && podman stop obuntu-dev-pg 2>/dev/null || true
-      [[ "$db" == "redis" || "$db" == "all" ]] && podman stop obuntu-dev-redis 2>/dev/null || true
-      echo "Stopped local dev database container(s) — 0 MB idle RAM."
-      ;;
-    status)
-      podman ps -a --filter "name=obuntu-dev-" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
-      ;;
+    stop)   (( DB_DRY )) || echo "Stopped local dev database container(s): they use no memory until started again." ;;
+    remove|rm) (( DB_DRY )) || echo "Removed the container(s) and their data." ;;
+    status) "$eng" ps -a --filter "name=obuntu-dev-" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}" ;;
   esac
+  return $rc
+}
+
+# A form: tick the databases, pick start / stop / remove
+db_menu() {
+  source /usr/local/lib/obuntu/sh/common.sh
+  local eng spec res rc=0 action picked
+  eng="$(db_engine)"
+  if [[ -z "$eng" ]]; then
+    obuntu_info "Test databases" "Docker or Podman is needed first: Install... -> Development -> Podman." || true
+    return 1
+  fi
+  local running
+  running="$("$eng" ps --filter "name=obuntu-dev-" --format '{{.Names}}' 2>/dev/null | tr '\n' ' ' || true)"
+  spec="$(python3 - "$eng" "$running" "${DB_DEFS[@]}" <<'PY'
+import json, sys
+eng, running, defs = sys.argv[1], sys.argv[2].split(), sys.argv[3:]
+fields = [{"id": "info", "type": "info",
+           "value": f"Throwaway databases for development, in {eng} containers listening on this computer only (127.0.0.1). Tick the ones you want."}]
+for d in defs:
+    name, ctr, img, ports, env, info = d.split("|")
+    on = ctr in running
+    fields.append({"id": name, "type": "toggle", "label": info.split(" on ")[0] + ("  (running)" if on else ""),
+                   "value": False, "help": info})
+fields.append({"id": "action", "type": "choice", "label": "Do this with the ticked ones", "value": "start", "options": [
+    {"value": "start", "label": "Start", "hint": "Downloads the image the first time"},
+    {"value": "stop", "label": "Stop", "hint": "Frees the memory, keeps the data"},
+    {"value": "remove", "label": "Remove", "hint": "Deletes the container and its data"}]})
+print(json.dumps({"title": "Test databases", "icon": "󰆼", "ok": "Go", "fields": fields}))
+PY
+)"
+  res="$(obuntu-form "$spec")" || rc=$?
+  [[ $rc -eq 0 ]] || return 0
+  read -r action picked < <(printf '%s' "$res" | python3 -c '
+import json, sys
+v = json.load(sys.stdin)["values"]
+print(v.get("action", "start"), " ".join(k for k, x in v.items() if x is True))')
+  [[ -n "${picked// /}" ]] || { obuntu_notify "Test databases" "Nothing ticked"; return 0; }
+  local dry=""; (( DB_DRY )) && dry=" --dry-run"
+  obuntu-task --show "Test databases: ${action}" "obuntu-dev db ${action} ${picked}${dry}"
 }
 
 cmd_stacks() {
@@ -120,7 +218,54 @@ cmd_forward() {
 }
 
 cmd_menu() {
-  source /usr/local/lib/obuntu/common.sh
+  source /usr/local/lib/obuntu/sh/common.sh
+  if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
+    local cur="auto" info spec res rc agent db
+    [[ -f "$AGENT_FILE" ]] && cur="$(cat "$AGENT_FILE")"
+    info="$(cmd_stacks 2>&1; echo; obuntu-scaffold stacks 2>/dev/null || true)"
+    info+=$'\n\n'"New project: Go… → Setup → New Project (Super+Alt+N)"$'\n'"Workspace in a terminal: tdl    Port forward: fip <host> <port>"
+    spec="$(python3 - "$cur" "$info" <<'PY'
+import json, shutil, sys
+cur, info = sys.argv[1:3]
+agents = [("auto", "Automatic", "First one installed")]
+for a, label in [("agy", "Antigravity"), ("claude", "Claude Code"), ("codex", "Codex"), ("gemini", "Gemini"),
+                 ("opencode", "OpenCode"), ("cursor-agent", "Cursor"), ("kiro-cli", "Kiro"), ("copilot", "Copilot"),
+                 ("aider", "Aider"), ("pi", "Pi"), ("ollama", "Ollama")]:
+    if shutil.which(a) or a == cur:
+        agents.append((a, label, "Installed" if shutil.which(a) else "Not installed"))
+if shutil.which("obuntu-ai"):
+    agents += [("local-claude", "Claude Code (local model)", "Runs offline via Ollama"),
+               ("local-codex", "Codex (local model)", "Runs offline via Ollama")]
+fields = [
+    {"id": "info", "type": "info", "mono": True, "value": info},
+    {"id": "agent", "type": "choice", "label": "Default AI coding agent", "value": cur,
+     "options": [{"value": v, "label": l, "hint": h} for v, l, h in agents]},
+]
+if shutil.which("podman") or shutil.which("docker"):
+    fields.append({"id": "db", "type": "choice", "label": "Local test databases", "value": "none", "options": [
+        {"value": "none", "label": "Leave as they are"},
+        {"value": "postgres", "label": "Start Postgres", "hint": "127.0.0.1:5432, user/pass dev"},
+        {"value": "redis", "label": "Start Redis", "hint": "127.0.0.1:6379"},
+        {"value": "more", "label": "More databases…", "hint": "MySQL, MariaDB, MongoDB, Valkey, Elasticsearch, OpenSearch, ClickHouse"},
+        {"value": "stop", "label": "Stop them", "hint": "Frees the memory"}]})
+print(json.dumps({"title": "Development setup", "icon": "󰨞", "ok": "Save", "fields": fields}))
+PY
+)"
+    rc=0; res="$(obuntu-form "$spec")" || rc=$?
+    if [[ $rc -ne 2 ]]; then
+      [[ $rc -eq 0 ]] || return 0
+      IFS=$'\x1f' read -r agent db < <(printf '%s' "$res" | python3 -c 'import json,sys; v=json.load(sys.stdin)["values"]; print(v.get("agent",""), v.get("db","none"), sep="\x1f")')
+      if [[ -n "$agent" && "$agent" != "$cur" ]]; then
+        cmd_agent "$agent" >/dev/null && obuntu_notify "Default AI agent" "Now using: $agent"
+      fi
+      case "$db" in
+        postgres|redis) obuntu-task "Starting ${db^}" "obuntu-dev db start $db" ;;
+        stop)           obuntu-task "Stopping test databases" "obuntu-dev db stop all" ;;
+        more)           db_menu ;;
+      esac
+      return 0
+    fi
+  fi
   obuntu_term_run "Obuntu Development" bash -lc '
     obuntu-dev stacks; echo; obuntu-dev agent; echo; obuntu-scaffold stacks; echo
     echo "New project: obuntu-scaffold menu (Super+Alt+N)   Workspace: tdl   Port forward: fip <host> <port>"
@@ -129,13 +274,13 @@ cmd_menu() {
 
 case "${1:-stacks}" in
   agent)   cmd_agent "${2:-}" ;;
-  db)      cmd_db "${2:-status}" "${3:-all}" ;;
+  db)      shift; cmd_db "$@" ;;
   layout)  cmd_layout "${2:-$PWD}" ;;
   forward) shift; cmd_forward "$@" ;;
   stacks|status) cmd_stacks ;;
   menu)    cmd_menu ;;
   *)
-    echo "Usage: obuntu-dev {agent [name]|db <start|stop|status> <postgres|redis>|layout [dir]|forward <host> <port...>|stacks|menu}"
+    echo "Usage: obuntu-dev {agent [name]|db <start|stop|remove|status|menu> [name...]|layout [dir]|forward <host> <port...>|stacks|menu}"
     exit 1
     ;;
 esac

@@ -2,8 +2,8 @@
 Description=Run continuous hourly Trivy + Canonical USN + CISA KEV scans
 
 [Timer]
-OnBootSec=3min
-OnUnitActiveSec=1h
+# Wall-clock schedule so Persistent=true catches up after suspend/power-off.
+OnCalendar=hourly
 RandomizedDelaySec=5min
 Persistent=true
 

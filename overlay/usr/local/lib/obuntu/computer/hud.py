@@ -65,6 +65,9 @@ class HudController:
         self.active = False
         self._last_state: dict[str, Any] = {}
         self._lock = threading.Lock()
+        # Pilot panel extras merged into every hud.json write: task_id, backend{id,label,privacy},
+        # paused_reason, thumb, mode. Set by the Pilot loops; harmless for older readers.
+        self.extra: dict[str, Any] = {}
 
     def update(
         self,
@@ -111,6 +114,7 @@ class HudController:
             "target_label": target_label[:80],
             "ripple": {"x": ripple[0], "y": ripple[1], "ts": time.time()} if ripple else None,
             "confirm": confirm,
+            **self.extra,
         }
         with self._lock:
             self._last_state = state

@@ -1,0 +1,4 @@
+#!/bin/sh
+# SUDO_ASKPASS helper: graphical password prompt for Obuntu tools started from
+# the desktop (panel buttons, menus) where there is no terminal to type into.
+exec zenity --password --title="Obuntu" --text="${1:-Enter your password to continue}" 2>/dev/null

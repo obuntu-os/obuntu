@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""obuntu-bar: top bar settings (the bar reloads them live).
+
+  obuntu-bar get [key]                    settings as JSON (or one value)
+  obuntu-bar set <key> <value>            change one setting
+  obuntu-bar toggle | show | hide         show/hide the top bar (bind to a key)
+  obuntu-bar settings                     open the Top bar settings panel
+  obuntu-bar pick-timezone                choose the world clock city in a form
+  obuntu-bar reset                        back to the defaults
+
+Keys:
+  visible       true | false
+  autohide      true | false   hide until the mouse touches the top edge
+  clock         24h | 12h
+  seconds       true | false
+  date          long | short | off       "Mon 15 Dec" | "Mon 15" | hidden
+  battery_pct   true | false             battery percentage next to the icon
+  world_tz      <Area/City> | ""         second clock, e.g. America/New_York
+  world_label   <text> | ""              its label (default: the city name)
+  notifications true | false             bell icon for the notification history
+
+Stored in ~/.config/obuntu/bar.json.
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+HOME = pathlib.Path.home()
+CFG = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config"))) / "obuntu"
+PATH = CFG / "bar.json"
+ZONEINFO = pathlib.Path("/usr/share/zoneinfo")
+DEFAULTS = {
+    "visible": True,
+    "autohide": False,
+    "clock": "24h",
+    "seconds": False,
+    "date": "long",
+    "battery_pct": True,
+    "world_tz": "",
+    "world_label": "",
+    "notifications": True,
+}
+CHOICES = {"clock": ("24h", "12h"), "date": ("long", "short", "off")}
+BOOLS = {"visible", "autohide", "seconds", "battery_pct", "notifications"}
+
+
+def load() -> dict:
+    try:
+        data = json.loads(PATH.read_text())
+        if isinstance(data, dict):
+            return {**DEFAULTS, **{k: v for k, v in data.items() if k in DEFAULTS}}
+    except Exception:
+        pass
+    return dict(DEFAULTS)
+
+
+def save(data: dict) -> None:
+    PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(PATH)
+
+
+def to_bool(v: str) -> bool:
+    s = str(v).strip().lower()
+    if s in ("1", "true", "on", "yes", "show"):
+        return True
+    if s in ("0", "false", "off", "no", "hide"):
+        return False
+    raise ValueError(f"expected true/false, got {v!r}")
+
+
+def valid_tz(tz: str) -> bool:
+    if not tz or tz.startswith("/") or ".." in tz:
+        return False
+    f = ZONEINFO / tz
+    return f.is_file()
+
+
+def set_key(key: str, value: str) -> dict:
+    data = load()
+    if key not in DEFAULTS:
+        raise ValueError(f"unknown key {key!r} (keys: {', '.join(DEFAULTS)})")
+    if key in BOOLS:
+        data[key] = to_bool(value) if value != "toggle" else not data[key]
+    elif key in CHOICES:
+        if value not in CHOICES[key]:
+            raise ValueError(f"{key} must be one of: {', '.join(CHOICES[key])}")
+        data[key] = value
+    elif key == "world_tz":
+        value = value.strip()
+        if value in ("", "off", "none"):
+            data["world_tz"] = ""
+            data["world_label"] = ""
+        elif not valid_tz(value):
+            raise ValueError(f"unknown time zone {value!r} (e.g. Europe/London, America/New_York)")
+        else:
+            data["world_tz"] = value
+    elif key == "world_label":
+        data[key] = value.strip()[:16]
+    save(data)
+    return data
+
+
+def all_zones() -> list[str]:
+    try:
+        out = subprocess.run(["timedatectl", "list-timezones"], capture_output=True, text=True, timeout=5).stdout
+        zones = [z for z in out.split() if "/" in z]
+        if zones:
+            return zones
+    except Exception:
+        pass
+    zones = []
+    for p in ZONEINFO.rglob("*"):
+        rel = str(p.relative_to(ZONEINFO))
+        if p.is_file() and "/" in rel and rel[0].isupper() and not rel.startswith(("posix/", "right/", "Etc/")):
+            zones.append(rel)
+    return sorted(zones)
+
+
+def pick_timezone() -> int:
+    data = load()
+    opts = [{"value": "", "label": "Off", "hint": "No second clock"}]
+    opts += [{"value": z, "label": z.split("/")[-1].replace("_", " "), "hint": z} for z in all_zones()]
+    spec = {
+        "title": "World clock",
+        "icon": "󰥔",
+        "text": "Show the time in a second city next to the clock.",
+        "ok": "Save",
+        "fields": [
+            {"id": "tz", "type": "choice", "label": "City", "options": opts, "value": data["world_tz"]},
+            {"id": "label", "type": "text", "label": "Label (optional)", "value": data["world_label"],
+             "placeholder": "e.g. NYC"},
+        ],
+    }
+    try:
+        res = subprocess.run(["obuntu-form", json.dumps(spec)], capture_output=True, text=True)
+    except FileNotFoundError:
+        print("obuntu-form is not installed", file=sys.stderr)
+        return 1
+    if res.returncode != 0:
+        return 0
+    try:
+        vals = json.loads(res.stdout).get("values", {})
+    except Exception:
+        return 0
+    set_key("world_tz", vals.get("tz", ""))
+    if vals.get("tz"):
+        set_key("world_label", vals.get("label", ""))
+    return 0
+
+
+def qs_ipc(*args: str) -> bool:
+    cfg = "/usr/share/obuntu/quickshell/shell.qml"
+    user_cfg = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config"))) / "quickshell/obuntu/shell.qml"
+    if user_cfg.is_file():
+        cfg = str(user_cfg)
+    try:
+        return subprocess.run(["qs", "-p", cfg, "ipc", "call", *args],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+    except Exception:
+        return False
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[0] if argv else "get"
+    try:
+        if cmd == "get":
+            data = load()
+            if len(argv) > 1:
+                v = data.get(argv[1])
+                print(json.dumps(v) if isinstance(v, bool) else (v if v is not None else ""))
+            else:
+                print(json.dumps(data))
+        elif cmd == "set" and len(argv) >= 3:
+            set_key(argv[1], " ".join(argv[2:]))
+        elif cmd == "set" and len(argv) == 2 and argv[1] in ("world_tz", "world_label"):
+            set_key(argv[1], "")
+        elif cmd == "toggle":
+            set_key("visible", "toggle")
+        elif cmd in ("show", "hide"):
+            set_key("visible", "true" if cmd == "show" else "false")
+        elif cmd == "reset":
+            save(dict(DEFAULTS))
+        elif cmd in ("settings", "panel", "menu"):
+            if not qs_ipc("barsettings", "toggle"):
+                print("The Obuntu shell is not running.", file=sys.stderr)
+                return 1
+        elif cmd in ("pick-timezone", "pick-tz", "world-clock"):
+            return pick_timezone()
+        elif cmd in ("-h", "--help", "help"):
+            print(__doc__.strip())
+        else:
+            print(__doc__.strip(), file=sys.stderr)
+            return 2
+    except ValueError as e:
+        print(f"obuntu-bar: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

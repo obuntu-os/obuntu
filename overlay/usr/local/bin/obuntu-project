@@ -118,13 +118,8 @@ def open_repo(repo: dict, mode: str = "tmux"):
                 subprocess.Popen([ed, path], start_new_session=True)
                 return
 
-    term_cmd = []
-    if shutil.which("footclient"):
-        term_cmd = ["footclient", "-D", path]
-    elif shutil.which("foot"):
-        term_cmd = ["foot", "-D", path]
-    elif shutil.which("ghostty"):
-        term_cmd = ["ghostty", f"--working-directory={path}"]
+    # Obuntu's terminal (Ghostty; foot only when it's missing), opened in the project folder
+    term_cmd = ["obuntu-launch", "terminal", "--cwd", path, "--"] if shutil.which("obuntu-launch") else []
 
     if shutil.which("tmux"):
         inner = ["tmux", "new-session", "-A", "-s", slug, "-c", path]
@@ -132,7 +127,7 @@ def open_repo(repo: dict, mode: str = "tmux"):
         inner = [os.environ.get("SHELL", "/bin/bash")]
 
     if os.environ.get("WAYLAND_DISPLAY") and term_cmd:
-        subprocess.Popen([*term_cmd, "-e", *inner], start_new_session=True)
+        subprocess.Popen([*term_cmd, *inner], start_new_session=True)
     else:
         os.chdir(path)
         os.execvp(inner[0], inner)

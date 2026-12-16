@@ -25,7 +25,6 @@ import shutil
 import socket
 import struct
 import subprocess
-import sys
 import time
 import urllib.parse
 import urllib.request
@@ -34,14 +33,7 @@ from typing import Any
 from . import CDP_PORT_PATH, Rect, UIElement
 from .hypr_ipc import hypr_dispatch, hypr_request
 
-for _lib in (
-    pathlib.Path("/usr/local/lib/obuntu"),
-    pathlib.Path(__file__).resolve().parent.parent,
-):
-    if _lib.is_dir() and str(_lib) not in sys.path:
-        sys.path.insert(0, str(_lib))
-
-import ai_providers as ap  # noqa: E402
+from ai import providers as ap
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 DEFAULT_CDP_PORT = 9222

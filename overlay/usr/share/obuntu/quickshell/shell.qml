@@ -1,6 +1,10 @@
 import Quickshell
 import Quickshell.Io
+import Quickshell.Hyprland
 import QtQuick
+import qs.theme
+import qs.panels
+import qs.overlays
 
 ShellRoot {
     id: root
@@ -37,7 +41,7 @@ ShellRoot {
         onLoaded: {
             try {
                 const parsed = JSON.parse(text());
-                if (parsed && parsed.colors) root.theme = parsed.colors;
+                if (parsed && parsed.colors) root.theme = Theme.readable(parsed.colors);
             } catch (e) {}
         }
     }
@@ -140,8 +144,34 @@ ShellRoot {
         onTriggered: pilotHudFile.reload()
     }
 
+    // Keyboard way into the always-on surfaces (they never take focus otherwise):
+    //   qs -p /usr/share/obuntu/quickshell/shell.qml ipc call shell bar | dock | desktopMenu | cycle
+    // Each acts on the focused monitor; Escape (or 20 s idle) hands the keyboard back.
+    function onFocusedScreen(variants) {
+        const mon = Hyprland.focusedMonitor;
+        const list = variants.instances || [];
+        for (let i = 0; i < list.length; i++)
+            if (list[i] && list[i].screen && mon && list[i].screen.name === mon.name) return list[i];
+        return list.length ? list[0] : null;
+    }
+    IpcHandler {
+        target: "shell"
+        function bar(): void { const b = root.onFocusedScreen(bars); if (b) b.kbFocus(); }
+        function dock(): void { const d = root.onFocusedScreen(docks); if (d) d.kbFocus(); }
+        function desktopMenu(): void { const d = root.onFocusedScreen(desks); if (d) d.openFromKeyboard(); }
+        // One key for both: bar first, pressed again moves to the dock, then lets go
+        function cycle(): void {
+            const b = root.onFocusedScreen(bars), d = root.onFocusedScreen(docks);
+            if (b && b.kbActive) { b.kbRelease(); if (d) d.kbFocus(); }
+            else if (d && d.kbActive) d.kbRelease();
+            else if (b && b.visible) b.kbFocus();
+            else if (d) d.kbFocus();
+        }
+    }
+
     // Razor-thin 24px Obuntu top bar on every monitor
     Variants {
+        id: bars
         model: Quickshell.screens
         TopBar {
             required property var modelData
@@ -151,11 +181,43 @@ ShellRoot {
             monState: root.monState
             trivyState: root.trivyState
             pilotState: root.pilotState
+            panel: quickPanel
+            barPanel: barPanel
+            notifyPanel: notifyCenter
+        }
+    }
+
+    // Top bar settings (right-click the bar; obuntu-bar settings)
+    BarPanel { id: barPanel }
+
+    // Notification history drop-down (bell in the bar; obuntu-notify-ctl center)
+    NotifyCenter { id: notifyCenter }
+
+    // Idle screensaver layer (hypridle -> obuntu-screensaver start)
+    Screensaver {}
+
+    // Drop-down Sound / Wi-Fi / Bluetooth / Power / System panels opened from the bar
+    QuickPanel {
+        id: quickPanel
+        theme: root.theme
+        diagState: root.diagState
+        monState: root.monState
+    }
+
+    // Right-click the empty desktop for theme, display and dock settings
+    Variants {
+        id: desks
+        model: Quickshell.screens
+        DesktopMenu {
+            required property var modelData
+            screen: modelData
+            panel: quickPanel
         }
     }
 
     // Bottom dock with pinned apps on every monitor
     Variants {
+        id: docks
         model: Quickshell.screens
         Dock {
             required property var modelData
@@ -191,6 +253,13 @@ ShellRoot {
         }
     }
 
+    // Native forms for scripts (obuntu-form): replaces terminal prompts
+    FormOverlay {}
+
+    // Voice typing pill above the dock (Alt+Space / obuntu-dictate)
+    DictateHud {}
+    Osd {}
+
     // Native AI-First Obsidian Ask, Safe Command & Computer Control Overlay (Super+A)
     AiOverlay {
         id: aiOverlay
@@ -200,9 +269,22 @@ ShellRoot {
 
     // Native AI Hub Dashboard (Super+Ctrl+X — Providers, Subscriptions, APIs, Routing & Usage)
     AiHubOverlay {
+        panel: quickPanel
         id: aiHubOverlay
         theme: root.theme
     }
+
+    // Pilot panel: tasks, live steps, take over / hand back (Super+Alt+P)
+    PilotPanel {
+        id: pilotPanel
+        theme: root.theme
+    }
+
+    // Keyboard shortcuts: see, search and change them (Super+K / obuntu-hotkeys)
+    ShortcutsPanel {}
+
+    // Voices: learn several people's voices, who may do what (AI Hub > Voice > Manage voices)
+    VoiceProfiles {}
 
     // Transparent Click-Through Computer Control HUD on every monitor (0 CPU when idle)
     Variants {
@@ -211,6 +293,7 @@ ShellRoot {
             required property var modelData
             screen: modelData
             theme: root.theme
+            panelOpen: pilotPanel.open && !!pilotPanel.screen && pilotPanel.screen.name === modelData.name
         }
     }
 }

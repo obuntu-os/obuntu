@@ -21,10 +21,23 @@ case "${1:-status}" in
     pgrep -x foot >/dev/null 2>&1 && echo "  [PASS] Foot server active (shared ~2-4 MB per terminal)" || true
     ;;
   trim)
+    # Needs root. Previously sudo ran with stderr hidden (an invisible password prompt)
+    # and "Page cache trimmed." was printed even when it failed.
     sync
-    echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null 2>&1 || true
-    echo "Page cache trimmed."
+    if [[ "$(id -u)" -eq 0 ]]; then
+      ok=0; echo 3 > /proc/sys/vm/drop_caches && ok=1
+    elif [[ -t 0 ]]; then
+      ok=0; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null && ok=1
+    else
+      ok=0; echo 3 | sudo -n tee /proc/sys/vm/drop_caches >/dev/null 2>&1 && ok=1
+    fi
+    if (( ok )); then
+      echo "Page cache trimmed."
+    else
+      echo "Page cache NOT trimmed (needs root: sudo obuntu-mem trim)." >&2
+    fi
     free -h
+    (( ok )) || exit 1
     ;;
   *)
     echo "Usage: obuntu-mem {status|trim}"

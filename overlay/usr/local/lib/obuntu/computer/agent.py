@@ -22,7 +22,6 @@ import re
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 from typing import Any, Callable
@@ -48,16 +47,9 @@ from .perception import (
     suggest_closest_elements,
 )
 from .recipes import MULTISTEP_RE, match_recipe_goal, run_recipe
-from .safety import HumanOverrideMonitor, SessionA11yScope, classify_action_safety, is_sensitive_window, log_computer_audit
+from .safety import HumanOverrideMonitor, SessionA11yScope, classify_action_safety, detect_handoff, is_sensitive_window, log_computer_audit
 
-for _lib in (
-    pathlib.Path("/usr/local/lib/obuntu"),
-    pathlib.Path(__file__).resolve().parent.parent,
-):
-    if _lib.is_dir() and str(_lib) not in sys.path:
-        sys.path.insert(0, str(_lib))
-
-import ai_providers as ap  # noqa: E402
+from ai import providers as ap
 
 ACTION_NAMES = (
     "open_app",
@@ -302,6 +294,18 @@ def try_deterministic_route(goal: str, active_class: str = "") -> dict[str, Any]
     rec = match_recipe_goal(goal, active_class=active_class)
     if rec is not None:
         return {"kind": "recipe", "recipe": rec["recipe"], "arg": rec.get("arg", ""), "say": rec["say"]}
+
+    # 8. Obuntu's on-device command model (Experimental, ~2 ms): one known, safe Obuntu action that it
+    #    is confident about with every detail understood. Never for anything that sounds multi-step.
+    if not MULTISTEP_RE.search(raw) and not re.search(r"\b(?:and|then|after|before|also|afterwards)\b|[,;]", low):
+        try:
+            from voice import s1 as _s1  # type: ignore
+            act = _s1.suggest(raw)
+        except Exception:  # noqa: BLE001
+            act = None
+        if act and act.get("argv"):
+            return {"kind": "command", "argv": list(act["argv"]), "arg": " ".join(act["argv"])[:120],
+                    "say": str(act.get("say") or "Done")[:80], "action_id": act.get("action_id", "")}
 
     return None
 
@@ -737,6 +741,89 @@ def _run_point_only(
                 hud.clear()
 
 
+def _direct_setting(text: str, *, dry_run: bool = False) -> dict[str, Any] | None:
+    """A plan's command step that is plainly one setting ("dark mode", "volume 40%") is changed
+    through the Obuntu Agent API and verified, without a Pilot run. Only safe-class settings;
+    anything else (or anything looser) returns None and goes to Pilot as before."""
+    try:
+        from system import agent_api  # type: ignore
+    except Exception:
+        return None
+    hit = agent_api.match_intent(text)
+    if not hit:
+        return None
+    cap_id, value = hit
+    cls, _why = agent_api.safety_of(cap_id, value)
+    if cls != agent_api.SAFE:
+        return None
+    res = agent_api.apply(cap_id, value, dry_run=dry_run)
+    line = agent_api.summarize_result(res)
+    log_computer_audit("set", {"target": cap_id, "text": str(value)}, model="agent-api",
+                       status="ok" if res.get("ok") else "err")
+    return {"ok": bool(res.get("ok")), "status": "done" if res.get("ok") else "error", "summary": line,
+            "steps": 1, "backend": "agent-api", "history": [line], "setting": res}
+
+
+def _run_planned(goal: str, pl: Any, *, on_event: Callable[[dict[str, Any]], None] | None, max_steps: int | None,
+                 **kw: Any) -> dict[str, Any]:
+    board = pl.PlanBoard(goal)
+
+    def emit(ev: dict[str, Any]) -> None:
+        board.event(ev)
+        if on_event:
+            try:
+                on_event(ev)
+            except Exception:
+                pass
+
+    def run_step(sub: str, step: dict[str, Any]) -> dict[str, Any]:
+        if step.get("kind") == "command":
+            direct = _direct_setting(sub, dry_run=bool(kw.get("dry_run")))
+            if direct is not None:
+                return direct
+        return run_computer_task(sub, plan=False, max_steps=min(int(max_steps or pl.STEP_PILOT_LIMIT), pl.STEP_PILOT_LIMIT),
+                                 on_event=on_event, **kw)
+
+    def ask(question: str) -> str | None:
+        """Plan questions use Pilot's normal question box (panel / HUD reply field)."""
+        if kw.get("dry_run"):
+            return "(dry run)"
+        from .pilot_loop import TaskRecorder, _ask_user
+        task = TaskRecorder(goal, backend={"id": "planner", "label": "Obuntu planner", "model": "", "privacy": "", "native": False},
+                            mode="foreground", max_steps=1)
+        hud = HudController(model_label="planner", mode="active")
+        mon = HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=False)
+        mon.start()
+        try:
+            ans = _ask_user(question, hud, task, mon, 0, 1, time.sleep)
+        finally:
+            mon.stop()
+            task.update(status="done" if ans else "aborted", summary=f"Asked: {question[:200]}")
+            try:
+                hud.update(status="idle", caption="", step=0, max_steps=1)
+            except Exception:
+                pass
+        return ans
+
+    from . import amend
+    amend.clear()
+    amend.IN_PLAN = True
+    try:
+        res = pl.run_plan(goal, run_step=run_step, on_event=emit, ask=ask,
+                          changes=amend.take, hold=amend.still_speaking)
+    except Exception as e:
+        res = {"ok": False, "status": "error", "summary": f"Planner failed: {e}", "steps": 0, "backend": "planner", "history": []}
+    finally:
+        amend.IN_PLAN = False
+    board.finish(res)
+    try:
+        log_computer_audit("plan", {"steps": [s.get("kind") for s in res.get("plan", [])]}, model="planner",
+                           status=str(res.get("status")))
+    except Exception:
+        pass
+    return res
+
+
 def run_computer_task(
     goal: str,
     *,
@@ -751,7 +838,17 @@ def run_computer_task(
     on_event: Callable[[dict[str, Any]], None] | None = None,
     llm_override: Callable[[list[dict[str, str]], str, list[str] | None], tuple[str, str]] | None = None,
     observe_override: Callable[..., ScreenState] | None = None,
+    backend: str | None = None,
+    background: bool = False,
+    task_id: str | None = None,
+    plan: bool | None = None,
 ) -> dict[str, Any]:
+    """plan: None = split long multi-step goals automatically (computer.planner, preference
+    plan_long_tasks), True = always plan, False = never (used for the plan's own steps).
+    backend: None/"auto" (native Pilot backend when the computer route has one, else the
+    semantic loop below), "legacy", or a computer.providers backend id (anthropic-cu, openai-cu,
+    gemini-cu, claude-sub, codex-sub, local-vlm, text). background: text-only planner on a hidden
+    workspace (see computer.pilot_loop)."""
     full_pol = ap.load_full_policy()
     ai_cfg = full_pol["ai"]
     comp_pol = full_pol["computer"]
@@ -759,17 +856,36 @@ def run_computer_task(
     if not comp_pol.get("enabled", True):
         return {"ok": False, "status": "disabled", "summary": "Computer control disabled in /etc/obuntu/ai-policy.toml ([computer].enabled = false)."}
 
+    # Long goals ("in Teams message Sam ..., then look up ...") are planned into steps first;
+    # each step then runs as its own visible Pilot run on this desktop.
+    if (plan is not False and llm_override is None and observe_override is None and not guide_only
+            and backend != "legacy"):
+        from . import planner as _pl
+        want = bool(plan)
+        if not want and _pl.enabled():
+            try:
+                from voice import s1 as _s1
+                _suggest = _s1.suggest
+            except Exception:
+                _suggest = None
+            want = _pl.needs_plan(goal, _suggest)
+        if want:
+            return _run_planned(goal, _pl, provider=provider, model=model, use_vision=use_vision,
+                                max_steps=max_steps, dry_run=dry_run, require_confirmation=require_confirmation,
+                                on_event=on_event, backend=backend, background=background)
+
     steps_limit = int(max_steps or comp_pol.get("max_steps", 20))
     confirm_enabled = comp_pol.get("require_confirmation", True) if require_confirmation is None else require_confirmation
     mouse_takeover = bool(comp_pol.get("mouse_takeover", True)) and not guide_only and not dry_run
 
     clear_control_flags()
     hud = HudController(model_label=model or provider or "auto", mode="guide" if guide_only else "active")
-    monitor = HumanOverrideMonitor(enable_mouse_takeover=mouse_takeover)
+    # Take over = pause (hand back resumes with a fresh look); Esc Esc / Stop still abort.
+    monitor = HumanOverrideMonitor(enable_mouse_takeover=mouse_takeover, pause_on_takeover=llm_override is None)
     actuator = WaylandActuator(monitor=monitor, dry_run=(dry_run or guide_only))
 
     # Zero-LLM fast path for obvious 1-shot commands & read-only point mode (never bypasses safety policy!)
-    if llm_override is None:
+    if llm_override is None and not background:
         aw0 = hypr_request("activewindow", as_json=True) or {}
         aw0_dict = aw0 if isinstance(aw0, dict) else {}
         active_cls0 = str(aw0_dict.get("class", ""))
@@ -1012,6 +1128,16 @@ def run_computer_task(
                             expected_window_addr=str(aw0_dict.get("address", "")),
                             hud=hud,
                         )
+                    elif fast["kind"] == "command":
+                        if dry_run:
+                            ok, detail = True, f"[dry-run] {fast['arg']}"
+                        else:
+                            try:
+                                r = subprocess.run(fast["argv"], capture_output=True, text=True, timeout=20)
+                                ok = r.returncode == 0
+                                detail = fast["say"] if ok else (r.stderr or r.stdout or "command failed").strip()[:160]
+                            except (OSError, subprocess.TimeoutExpired) as e:
+                                ok, detail = False, f"{fast['say']}: {e}"[:160]
                     elif fast["kind"] == "volume":
                         if dry_run:
                             ok, detail = True, f"[dry-run] volume {fast['arg']}"
@@ -1029,8 +1155,9 @@ def run_computer_task(
                             ok, detail = r.returncode == 0, fast["say"]
                     log_computer_audit(
                         fast["kind"],
-                        {"arg": fast.get("arg", ""), "recipe": fast.get("recipe", ""), "macro": fast.get("macro", "")},
-                        model="fast-router",
+                        {"arg": fast.get("arg", ""), "recipe": fast.get("recipe", ""), "macro": fast.get("macro", ""),
+                         **({"action_id": fast["action_id"]} if fast.get("action_id") else {})},
+                        model="s1" if fast["kind"] == "command" else "fast-router",
                         status="ok" if ok else "err",
                         window=str(aw0_dict.get("title", "")),
                         confirmed=fast_confirmed,
@@ -1043,9 +1170,51 @@ def run_computer_task(
                     if hud.active:
                         hud.clear()
 
+    # Native Pilot backends (computer.providers): Claude / OpenAI / Gemini computer use, plans,
+    # local vision models, text-only planner. Explicit --backend, or auto when the route has one.
+    if llm_override is None and not guide_only and backend != "legacy":
+        from .pilot_loop import resolve_backend, run_native_task
+        from .providers import ProviderUnavailable as _PU
+        native_be = None
+        native_note = ""
+        try:
+            native_be, native_note = resolve_backend("text" if (background and backend in (None, "", "auto")) else backend,
+                                                     provider, model, full_pol)
+        except _PU as e:
+            actuator.close()
+            return {"ok": False, "status": "offline", "summary": str(e), "steps": 0, "backend": backend or "auto", "history": []}
+        if native_be is not None:
+            try:
+                with SessionA11yScope():
+                    monitor.start()
+                    try:
+                        return run_native_task(
+                            goal, native_be, native_note, hud=hud, monitor=monitor, actuator=actuator,
+                            policy=full_pol, steps_limit=steps_limit, confirm_enabled=bool(confirm_enabled),
+                            dry_run=dry_run, background=background, on_event=on_event,
+                            observe_override=observe_override, task_id=task_id,
+                        )
+                    finally:
+                        monitor.stop()
+            finally:
+                actuator.close()
+                clear_control_flags()
+
     def emit(ev: dict[str, Any]) -> None:
         if on_event:
             on_event(ev)
+
+    task_rec = None
+    if llm_override is None:
+        try:
+            from .pilot_loop import TaskRecorder
+            task_rec = TaskRecorder(goal, backend={"id": "semantic", "label": "Obuntu planner", "model": model or provider or "auto",
+                                                   "privacy": "on this computer" if str(ai_cfg.get("mode", "local")) == "local" else "text to AI route",
+                                                   "native": False},
+                                    mode="guide" if guide_only else "foreground", max_steps=steps_limit, task_id=task_id)
+            hud.extra = {"task_id": task_rec.id, "backend": task_rec.row["backend"], "mode": task_rec.row["mode"], "paused_reason": ""}
+        except Exception:
+            task_rec = None
 
     history: list[str] = []
     recorded_steps: list[dict[str, Any]] = []
@@ -1067,16 +1236,38 @@ def run_computer_task(
                 max_steps=steps_limit,
             )
 
+            handoffs_seen: set[tuple[str, str]] = set()
+            apps_ctx = ""
+            if llm_override is None:
+                try:
+                    from .apps import inventory_text
+                    apps_ctx = inventory_text()
+                except Exception:
+                    apps_ctx = ""
+                try:
+                    actuator.task_goal = goal
+                except Exception:
+                    pass
+            from . import control as _control
+            from .pilot_loop import wait_for_control
+            _owns_control = llm_override is None
             for step in range(1, steps_limit + 1):
+                if _owns_control and not monitor.is_paused():  # takes control, or waits while someone else has it
+                    if not wait_for_control(monitor, hud, task_rec, step, steps_limit):
+                        final_status = "aborted"
+                        final_summary = f"Stopped: {monitor.reason}"
+                        break
                 if monitor.aborted:
                     final_status = "aborted"
                     final_summary = f"Stopped: {monitor.reason}"
                     hud.flash_and_clear("aborted", final_summary, hold_s=1.8)
                     break
 
-                while monitor.is_paused() and not monitor.aborted:
-                    hud.update(status="paused", caption="Paused — click Resume or Stop", step=step, max_steps=steps_limit)
-                    time.sleep(0.2)
+                if monitor.is_paused() and not monitor.aborted:
+                    from .pilot_loop import wait_paused
+                    back_note = wait_paused(monitor, hud, task_rec, step, steps_limit)
+                    if back_note:
+                        history.append(f"Step {step}: {back_note}")
                 if monitor.aborted:
                     final_status = "aborted"
                     final_summary = f"Stopped: {monitor.reason}"
@@ -1094,6 +1285,19 @@ def run_computer_task(
                     obs_kwargs["hud"] = hud
                 state = obs_fn(**obs_kwargs)
                 extra_states: list[ScreenState] = []
+                # Password prompts, CAPTCHAs, sign-in and code pages are the person's job: hand off once per window.
+                if llm_override is None and not guide_only:
+                    ho = detect_handoff(state.active_window, state.elements, state.windows)
+                    ho_key = (ho[0], str(state.active_window.get("address") or state.active_window.get("title") or "")) if ho else None
+                    if ho and ho_key not in handoffs_seen and len(handoffs_seen) < 8:
+                        handoffs_seen.add(ho_key)
+                        monitor.request_pause("handoff", ho[1], kind=ho[0], accepted=False)
+                        history.append(f"Step {step}: handed to the user: {ho[1]}")
+                        if task_rec:
+                            task_rec.step(f"Needs you: {ho[1]}", "handoff", ok=True, detail=ho[0])
+                        log_computer_audit("handoff", {"kind": ho[0], "reason": ho[1]}, model=backend_used, status="paused")
+                        cleanup_state_files(state)
+                        continue
 
                 try:
                     if monitor.aborted:
@@ -1122,6 +1326,7 @@ def run_computer_task(
                     hist_block = "\n".join(history[-5:]) if history else "(none yet)"
                     user_msg = (
                         f"GOAL: {goal}\n"
+                        + (f"APPS:\n{apps_ctx}\n" if apps_ctx else "") +
                         f"STEP: {step}/{steps_limit}\n"
                         f"HISTORY:\n{hist_block}\n\n"
                         f"{state_txt}{coach_hint}\n\n"
@@ -1609,6 +1814,9 @@ def run_computer_task(
                         chg_tag = " (screen unchanged)"
                     hist_detail = detail[:550] if act_name == "extract_text" else detail[:220]
                     history.append(f"Step {step}: {act_name}({action['target'] or action['text'][:30]}) -> {status_tag}: {hist_detail}{chg_tag}")
+                    if task_rec:
+                        task_rec.step(say or act_name, act_name, ok=ok, detail=detail[:200],
+                                      target=str(action.get("target") or "")[:60], approval="approved" if confirmed else "")
 
                     if no_change_streak >= 3 and step < steps_limit:
                         final_status = "needs_user"
@@ -1623,10 +1831,17 @@ def run_computer_task(
         finally:
             monitor.stop()
             actuator.close()
+            if llm_override is None:
+                from . import control as _control_rel
+                _control_rel.release(_control_rel.PILOT)
             if final_status == "max_steps":
                 hud.flash_and_clear("done", f"Stopped after {steps_limit} steps", hold_s=1.5)
             elif hud.active:
                 hud.clear()
+
+    if task_rec:
+        task_rec.finish(final_status, final_summary)
+        hud.extra = {}
 
     macro_saved_msg = ""
     if final_status == "done" and recorded_steps and not dry_run and llm_override is None:

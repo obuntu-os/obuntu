@@ -50,8 +50,8 @@ final class ObuntuDownloader: NSObject, URLSessionDownloadDelegate {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, VZVirtualMachineDelegate {
-    private let isoURL = URL(string: "https://github.com/obuntu-os/obuntu/releases/latest/download/obuntu-26.04.1-arm64.iso")!
-    private let sumsURL = URL(string: "https://github.com/obuntu-os/obuntu/releases/latest/download/SHA256SUMS")!
+    private let isoURL = URL(string: "https://assets.obuntu.dev/iso/latest/obuntu-26.04.1-arm64.iso")!
+    private let sumsURL = URL(string: "https://assets.obuntu.dev/iso/latest/SHA256SUMS")!
 
     private var window: NSWindow!
     private var vmView: VZVirtualMachineView!
@@ -262,13 +262,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, VZVirtualMachineDelega
         progressBar.startAnimation(nil)
 
         DispatchQueue.global(qos: .userInitiated).async {
-            var mismatch: String? = nil
+            var mismatch: String? = "Could not verify the download (SHA256SUMS unavailable). Try again later."
             if let sums = try? String(contentsOf: self.sumsURL, encoding: .utf8) {
                 let target = iso.lastPathComponent
                 if let line = sums.split(separator: "\n").first(where: { $0.contains(target) }) {
                     let expected = String(line.split(separator: " ").first ?? "").lowercased()
-                    if expected.count == 64, let actual = self.sha256(file: iso), actual != expected {
-                        mismatch = "SHA-256 mismatch! Expected \(expected.prefix(12))…, got \(actual.prefix(12))…"
+                    if expected.count == 64, let actual = self.sha256(file: iso) {
+                        mismatch = actual == expected ? nil : "SHA-256 mismatch! Expected \(expected.prefix(12))…, got \(actual.prefix(12))…"
                     }
                 }
             }

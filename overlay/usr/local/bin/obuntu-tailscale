@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Obuntu Tailscale & Taildrop Integration on Ubuntu 26.04 LTS
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 pick() {
   local prompt="$1"
@@ -16,7 +16,7 @@ pick() {
 
 install_tailscale() {
   echo "=== Installing Official Tailscale Signed APT Repository (Pinned GPG Fingerprint) ==="
-  /usr/local/lib/obuntu/verify-gpg-key.sh \
+  /usr/local/lib/obuntu/sh/verify-gpg-key.sh \
     "https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg" \
     "/usr/share/keyrings/tailscale-archive-keyring.gpg" \
     "2596A99EAAB33821893C0A79458CA832957F5868"
@@ -37,11 +37,20 @@ install_tailscale() {
 cmd="${1:-menu}"
 shift || true
 
+# Launched from the menu (no terminal): show progress in the top-bar panel.
+in_gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" && -z "${OBUNTU_IN_PANEL:-}" ]]; }
+
 case "$cmd" in
   install)
+    in_gui && exec obuntu-task "Installing Tailscale" "obuntu-tailscale install"
     install_tailscale
     ;;
   remove)
+    if in_gui; then
+      rc=0; obuntu-form --confirm "Remove Tailscale?" "This disconnects you from your tailnet and uninstalls Tailscale." "Remove" || rc=$?
+      (( rc == 1 )) && exit 0
+      exec obuntu-task "Removing Tailscale" "obuntu-tailscale remove"
+    fi
     sudo tailscale down 2>/dev/null || true
     sudo apt-get purge -y tailscale
     sudo rm -f /etc/apt/sources.list.d/tailscale.list
@@ -92,6 +101,7 @@ case "$cmd" in
     fi
     ;;
   menu)
+    obuntu_panel tailscale && exit 0
     choice="$(printf '%s\n' \
       "📊  Tailscale Status & Peers" \
       "🔗  Connect / Authenticate (tailscale up)" \
@@ -103,14 +113,14 @@ case "$cmd" in
       "🗑️  Remove Tailscale" \
       | pick "Tailscale")" || exit 0
     case "$choice" in
-      *"Status"*)      obuntu_term_run "Tailscale Status" bash -lc "obuntu-tailscale status; echo; read -rp 'Press Enter...'" ;;
-      *"Connect"*)     obuntu_term_run "Tailscale Connect" bash -lc "obuntu-tailscale up; read -rp 'Press Enter...'" ;;
+      *"Status"*)      obuntu-task --show "Tailscale status" "obuntu-tailscale status" ;;
+      *"Connect"*)     obuntu-task "Connecting to Tailscale" "obuntu-tailscale up" ;;
       *"Disconnect"*)  obuntu-tailscale down ;;
       *"Send"*)        obuntu-tailscale send ;;
-      *"Receive"*)     obuntu_term_run "Taildrop Receive" bash -lc "obuntu-tailscale receive; read -rp 'Press Enter...'" ;;
+      *"Receive"*)     obuntu-task "Receiving Taildrop files" "obuntu-tailscale receive" ;;
       *"Exit Node"*)   obuntu-tailscale exit-node ;;
-      *"Install"*)     obuntu_term_run "Install Tailscale" bash -lc "obuntu-tailscale install; read -rp 'Press Enter...'" ;;
-      *"Remove"*)      obuntu_term_run "Remove Tailscale" bash -lc "obuntu-tailscale remove; read -rp 'Press Enter...'" ;;
+      *"Install"*)     obuntu-tailscale install ;;
+      *"Remove"*)      obuntu-tailscale remove ;;
     esac
     ;;
 esac

@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""obuntu-font: choose the interface font and the terminal / code font.
+
+Backs Appearance > Fonts in the top-bar panel. Your picks are kept in
+~/.config/obuntu/appearance.json and applied to:
+  interface:  GTK apps (gsettings + settings.ini), fuzzel, the Obuntu shell
+  monospace:  foot, Ghostty, GTK's monospace font, the Obuntu shell's mono text
+
+  obuntu-font list [--json]                 installed fonts and what's in use
+  obuntu-font set ui|mono "<Family>" [size] use a font (size in points)
+  obuntu-font size ui|mono <size>           just change the size
+  obuntu-font reset ui|mono                 back to Obuntu's default
+  obuntu-font install <package>             install a font from Ubuntu (password asked)
+  obuntu-font menu                          open the Fonts panel
+"""
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, "/usr/local/lib/obuntu")
+from desktop import appearance as ap  # noqa: E402
+
+# Coding and interface fonts packaged by Ubuntu (Obuntu's defaults are Inter + JetBrains Mono)
+GET = [
+    {"pkg": "fonts-jetbrains-mono", "label": "JetBrains Mono", "kind": "mono"},
+    {"pkg": "fonts-firacode", "label": "Fira Code", "kind": "mono"},
+    {"pkg": "fonts-cascadia-code", "label": "Cascadia Code", "kind": "mono"},
+    {"pkg": "fonts-hack", "label": "Hack", "kind": "mono"},
+    {"pkg": "fonts-ibm-plex", "label": "IBM Plex (Sans + Mono)", "kind": "both"},
+    {"pkg": "fonts-adobe-sourcecodepro", "label": "Source Code Pro", "kind": "mono"},
+    {"pkg": "fonts-noto-mono", "label": "Noto Sans Mono", "kind": "mono"},
+    {"pkg": "fonts-ubuntu", "label": "Ubuntu (Sans + Mono)", "kind": "both"},
+    {"pkg": "fonts-noto-core", "label": "Noto Sans", "kind": "ui"},
+    {"pkg": "fonts-inter", "label": "Inter", "kind": "ui"},
+    {"pkg": "fonts-cantarell", "label": "Cantarell", "kind": "ui"},
+]
+# Symbol/emoji/script-only families make no sense as a UI or terminal font
+SKIP = re.compile(r"emoji|symbol|awesome|nerd font|dingbat|cursor|^\.", re.I)
+NOTO_KEEP = {"Noto Sans", "Noto Serif", "Noto Sans Mono", "Noto Mono", "Noto Sans Display", "Noto Serif Display"}
+SIZES = {"ui": (8, 16), "mono": (8, 24)}
+FOOT = ap.CFG / "foot/foot.ini"
+FUZZEL = ap.CFG / "fuzzel/fuzzel.ini"
+GHOSTTY_FONT = ap.OB_CFG / "ghostty-font.conf"
+
+
+def families() -> dict:
+    try:
+        out = subprocess.run(["fc-list", "--format", "%{family[0]}\t%{spacing}\n"],
+                             capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    mono, ui = set(), set()
+    for ln in out.splitlines():
+        fam, _, spacing = ln.partition("\t")
+        fam = fam.strip()
+        if not fam or SKIP.search(fam) or (fam.startswith("Noto ") and fam not in NOTO_KEEP):
+            continue
+        is_mono = spacing.strip() in ("90", "100", "110") or re.search(r"\bMono\b|\bCode\b", fam)
+        (mono if is_mono else ui).add(fam)
+    ui -= mono
+    key = str.lower
+    return {"ui": sorted(ui, key=key), "mono": sorted(mono, key=key)}
+
+
+def current() -> dict:
+    p = ap.prefs()
+    return {"ui": {"family": p.get("ui_font") or ap.DEFAULT_UI_FONT, "size": int(p.get("ui_size") or ap.DEFAULT_UI_SIZE)},
+            "mono": {"family": p.get("mono_font") or ap.DEFAULT_MONO_FONT, "size": int(p.get("mono_size") or ap.DEFAULT_MONO_SIZE)}}
+
+
+def ini_font(path: pathlib.Path, family: str, size: int):
+    """foot/fuzzel style: [main] font=Family:size=N"""
+    if path.is_file():
+        ap.set_ini(path, "main", "font", f"{family}:size={size}")
+
+
+def apply_ui(family: str, size: int):
+    ap.gsettings("org.gnome.desktop.interface", "font-name", f"{family} {size}")
+    ap.gtk_set("gtk-font-name", f"{family} {size}")
+    ini_font(FUZZEL, family, size + 2)       # the launcher reads a little larger
+    # The Obuntu shell (Theme.qml) watches appearance.json itself
+
+
+def foot_server_idle() -> bool:
+    """True when the shared `foot --server` has no windows open (so it can restart)."""
+    r = subprocess.run(["pgrep", "-x", "-f", "foot --server"], capture_output=True, text=True)
+    pids = set(r.stdout.split())
+    if not pids:
+        return False
+    try:
+        clients = json.loads(subprocess.run(["hyprctl", "-j", "clients"], capture_output=True, text=True).stdout or "[]")
+    except (json.JSONDecodeError, OSError):
+        return False
+    return not any(str(c.get("pid")) in pids for c in clients)
+
+
+def apply_mono(family: str, size: int):
+    ini_font(FOOT, family, size)
+    GHOSTTY_FONT.parent.mkdir(parents=True, exist_ok=True)
+    GHOSTTY_FONT.write_text(f"# Managed by obuntu-font (Appearance > Fonts)\nfont-family = \"{family}\"\nfont-size = {size}\n")
+    gdir = ap.CFG / "ghostty"
+    gcfg = gdir / ("config" if (gdir / "config").exists() and not (gdir / "config.ghostty").exists() else "config.ghostty")
+    try:
+        existing = gcfg.read_text() if gcfg.exists() else ""
+        if "obuntu/ghostty-font.conf" not in existing:
+            gdir.mkdir(parents=True, exist_ok=True)
+            gcfg.write_text(existing + ("" if existing.endswith("\n") or not existing else "\n")
+                            + "# Obuntu font (managed by obuntu-font)\n"
+                            + f"config-file = ?{GHOSTTY_FONT}\n")
+    except OSError:
+        pass
+    ap.gsettings("org.gnome.desktop.interface", "monospace-font-name", f"{family} {size}")
+    ap.quiet("pkill", "-USR2", "-x", "ghostty")          # Ghostty reloads its config
+    # foot --server reads its config once; restart it if no terminal is using it
+    if os.environ.get("WAYLAND_DISPLAY") and foot_server_idle():
+        ap.quiet("pkill", "-x", "-f", "foot --server")
+        ap.quiet("hyprctl", "dispatch", "exec", "foot --server")
+
+
+def set_font(which: str, family: str | None, size: int | None):
+    if which not in ("ui", "mono"):
+        raise SystemExit("ui or mono")
+    cur = current()[which]
+    family = family if family is not None else cur["family"]
+    size = size if size is not None else cur["size"]
+    lo, hi = SIZES[which]
+    if not lo <= size <= hi:
+        raise SystemExit(f"Size must be {lo}-{hi}")
+    fams = families()
+    if family not in fams["ui"] and family not in fams["mono"]:
+        raise SystemExit(f"Font not installed: {family}")
+    default = ap.DEFAULT_UI_FONT if which == "ui" else ap.DEFAULT_MONO_FONT
+    dsize = ap.DEFAULT_UI_SIZE if which == "ui" else ap.DEFAULT_MONO_SIZE
+    ap.save_prefs(**{f"{which}_font": None if family == default else family,
+                     f"{which}_size": None if size == dsize else size})
+    (apply_ui if which == "ui" else apply_mono)(family, size)
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[0] if argv else "menu"
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__.strip())
+    elif cmd == "list":
+        fams = families()
+        cur = current()
+        if "--json" in argv:
+            st = ap.apt_status([g["pkg"] for g in GET])
+            get = [dict(g, status=st.get(g["pkg"], "missing")) for g in GET if st.get(g["pkg"]) != "missing"]
+            print(json.dumps({"current": cur, "fonts": fams, "get": get}))
+        else:
+            for w in ("ui", "mono"):
+                print(f"{w}: {cur[w]['family']} {cur[w]['size']}")
+                for f in fams[w]:
+                    print(("  * " if f == cur[w]["family"] else "    ") + f)
+    elif cmd == "set" and len(argv) in (3, 4):
+        set_font(argv[1], argv[2], int(argv[3]) if len(argv) == 4 else None)
+    elif cmd == "size" and len(argv) == 3:
+        set_font(argv[1], None, int(argv[2]))
+    elif cmd == "reset" and len(argv) == 2 and argv[1] in ("ui", "mono"):
+        set_font(argv[1], ap.DEFAULT_UI_FONT if argv[1] == "ui" else ap.DEFAULT_MONO_FONT,
+                 ap.DEFAULT_UI_SIZE if argv[1] == "ui" else ap.DEFAULT_MONO_SIZE)
+    elif cmd == "apply":
+        cur = current()
+        apply_ui(cur["ui"]["family"], cur["ui"]["size"])
+        apply_mono(cur["mono"]["family"], cur["mono"]["size"])
+    elif cmd == "install" and len(argv) == 2:
+        g = next((g for g in GET if g["pkg"] == argv[1]), None)
+        if not g:
+            raise SystemExit("Not one of the fonts offered here: " + ", ".join(x["pkg"] for x in GET))
+        ap.apt_install(f"Installing {g['label']}", [g["pkg"]], "fc-cache -f >/dev/null")
+    elif cmd == "menu":
+        user = ap.CFG / "quickshell/obuntu/shell.qml"
+        cfg = str(user) if user.is_file() else "/usr/share/obuntu/quickshell/shell.qml"
+        subprocess.run(["qs", "-p", cfg, "ipc", "call", "appearance", "open", "fonts"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

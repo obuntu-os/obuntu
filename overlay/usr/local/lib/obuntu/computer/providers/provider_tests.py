@@ -1,0 +1,536 @@
+#!/usr/bin/env python3
+"""Offline tests for Obuntu Pilot computer-use backends.
+
+Run:  python3 /usr/local/lib/obuntu/computer/providers/provider_tests.py
+Recorded / synthetic responses only: no network, no API keys, no CLIs, no screen capture,
+no input injection. A transport or runner that is called when it must not be fails the test.
+"""
+from __future__ import annotations
+
+import atexit
+import base64
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+_TMP = tempfile.mkdtemp(prefix="obuntu-pilot-tests-")
+atexit.register(shutil.rmtree, _TMP, True)
+os.environ.update(HOME=_TMP, XDG_STATE_HOME=f"{_TMP}/state", XDG_CACHE_HOME=f"{_TMP}/cache",
+                  XDG_CONFIG_HOME=f"{_TMP}/config", XDG_RUNTIME_DIR=f"{_TMP}/run")
+pathlib.Path(f"{_TMP}/run").mkdir(parents=True)
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))  # .../lib/obuntu
+
+from computer import providers as P  # noqa: E402
+from computer.providers import jsonplan  # noqa: E402
+from computer.providers.base import normalize_combo, scrub  # noqa: E402
+
+FAKE_PNG = base64.b64encode(b"\x89PNG\r\n\x1a\nsynthetic-not-a-real-screen").decode()
+
+
+def policy(mode="hybrid", cloud=True, subs=True, shots=False, approved=None):
+    return {"ai": {"mode": mode, "allow_cloud_providers": cloud, "allow_subscriptions": subs,
+                   "approved_cloud_providers": approved or []},
+            "computer": {"allow_cloud_screenshots": shots}}
+
+
+def keys(pid):
+    return f"test-key-{pid}"
+
+
+def no_net(*_a, **_k):
+    raise AssertionError("network transport must not be called")
+
+
+class Recorder:
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def __call__(self, url, payload, headers, timeout):
+        self.calls.append({"url": url, "payload": json.loads(json.dumps(payload)), "headers": dict(headers)})
+        return self.responses.pop(0)
+
+
+def obs(image=True, w=2560, h=1440, iw=1280, ih=720, ox=0, oy=0, ids=("e1", "b2")):
+    return P.Observation(
+        a11y_text='<screen untrusted>\nACTIVE WINDOW: firefox — "Example"\nELEMENTS:\n  [e1] entry "Search"\n  [b2] button "Go"\n</screen>',
+        element_ids=list(ids), active_window={"class": "firefox", "title": "Example"},
+        screenshot_b64=FAKE_PNG if image else "", geometry=P.Geometry(ox, oy, w, h, iw, ih),
+        url="https://example.com/", cursor=(10, 20))
+
+
+class GeometryTests(unittest.TestCase):
+    def test_image_scaling_and_offset(self):
+        g = P.Geometry(1920, 0, 2560, 1440, 1280, 720)  # second monitor, half-size screenshot
+        self.assertEqual(g.from_image(640, 360), (1920 + 1280, 720))
+
+    def test_normalized_and_clamp(self):
+        g = P.Geometry(0, 0, 1920, 1080)
+        self.assertEqual(g.from_normalized(500, 500), (960, 540))
+        self.assertEqual(g.from_normalized(1200, -5), (1919, 0))
+
+    def test_fit_respects_token_budget(self):
+        w, h = P.Geometry.fit(3840, 2160, 2576, 4784)
+        self.assertLessEqual(max(w, h), 2576)
+        self.assertLessEqual(-(-w // 28) * -(-h // 28), 4784)
+
+    def test_key_normalisation(self):
+        self.assertEqual(normalize_combo("ctrl+l"), "Ctrl+L")
+        self.assertEqual(normalize_combo(["CTRL", "SHIFT", "t"]), "Ctrl+Shift+T")
+        self.assertEqual(normalize_combo("Return"), "Return")
+        self.assertEqual(normalize_combo("Control_L+a"), "Ctrl+A")
+        self.assertEqual(normalize_combo("Caps_Lock"), "Caps_Lock")
+
+    def test_scrub_secrets(self):
+        self.assertNotIn("sk-ant-abc", scrub("bad key sk-ant-abcdefghijkl123"))
+        self.assertNotIn("AIza", scrub("key=AIzaSyA1234567890abcdefghijk"))
+
+
+class PrivacyTests(unittest.TestCase):
+    def test_cloud_backends_refuse_screenshots_when_policy_off(self):
+        for cls in (P.AnthropicComputerUse, P.OpenAIComputerUse, P.GeminiComputerUse):
+            b = cls(transport=no_net, key_lookup=keys)
+            ok, why = b.available(policy(shots=False))
+            self.assertFalse(ok, cls.__name__)
+            self.assertIn("screenshot", why.lower())
+            with self.assertRaises(P.ProviderUnavailable):
+                b.step(b.start("x"), obs(), policy(shots=False))
+
+    def test_subscription_strips_image_when_policy_off(self):
+        seen = {}
+
+        def runner(cmd, input, **kw):
+            seen["stdin"] = input
+            out = {"type": "result", "result": '{"action":"click","element_id":"b2","say":"Go"}'}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+
+        b = P.ClaudeSubscription(runner=runner)
+        b._ready = lambda: (True, "ready")
+        r = b.step(b.start("press go"), obs(), policy(shots=False))
+        self.assertNotIn("image", seen["stdin"])
+        self.assertEqual(r.actions[0].kind, "element_click")
+
+    def test_local_only_policy_blocks_cloud_and_subs(self):
+        for cls in (P.AnthropicComputerUse, P.ClaudeSubscription, P.CodexSubscription):
+            ok, why = cls(key_lookup=keys).available(policy(mode="local"))
+            self.assertFalse(ok)
+            self.assertIn("local", why.lower())
+
+    def test_approved_list(self):
+        ok, _ = P.GeminiComputerUse(key_lookup=keys).available(policy(shots=True, approved=["anthropic"]))
+        self.assertFalse(ok)
+
+    def test_local_vlm_refuses_cloud_tags_and_remote_hosts(self):
+        self.assertFalse(P.LocalVisionPilot(model="qwen3-vl:235b-cloud").available(policy(mode="local"))[0])
+        self.assertFalse(P.LocalVisionPilot(base_url="http://10.0.0.5:11434").available(policy(mode="local"))[0])
+        self.assertTrue(P.LocalVisionPilot(probe=lambda u, p: ["qwen3-vl:4b"]).available(policy(mode="local"))[0])
+        ok, why = P.LocalVisionPilot(probe=lambda u, p: None).available(policy(mode="local"))
+        self.assertFalse(ok)
+        self.assertIn("not running", why)
+        ok, why = P.LocalVisionPilot(probe=lambda u, p: ["qwen3:8b"]).available(policy(mode="local"))
+        self.assertIn("not installed", why)
+
+    def test_text_planner_never_sends_images(self):
+        got = {}
+
+        def complete(msgs, system, schema):
+            got["msgs"] = msgs
+            return '{"action":"click","element_id":"b2","say":"Clicking Go"}', "ollama:qwen3:8b"
+
+        b = P.TextOnlyPlanner(complete=complete)
+        r = b.step(b.start("press go"), obs(image=True), policy(mode="local"))
+        self.assertNotIn(FAKE_PNG, json.dumps(got["msgs"]))
+        self.assertEqual(r.actions[0].to_agent_action()["element_id"], "b2")
+
+
+class ChooseTests(unittest.TestCase):
+    def test_cloud_route_degrades_to_text_when_screenshots_off(self):
+        b, note = P.choose("anthropic:claude-opus-5-5", policy(shots=False), key_lookup=keys, transport=no_net)
+        self.assertIsInstance(b, P.TextOnlyPlanner)
+        self.assertEqual(b.route, "anthropic")
+        self.assertIn("screenshot", note.lower())
+
+    def test_cloud_route_native_when_allowed(self):
+        b, note = P.choose("openai", policy(shots=True), key_lookup=keys)
+        self.assertIsInstance(b, P.OpenAIComputerUse)
+        self.assertEqual(note, "")
+
+    def test_policy_block_is_reported_not_rerouted(self):
+        with self.assertRaises(P.ProviderUnavailable):
+            P.choose("gemini", policy(mode="local"), key_lookup=keys)
+
+    def test_route_mapping(self):
+        self.assertIsInstance(P.for_route("ollama:qwen3-vl:4b"), P.LocalVisionPilot)
+        self.assertIsInstance(P.for_route("ollama:qwen3:8b"), P.TextOnlyPlanner)
+        self.assertIsInstance(P.for_route("openrouter:anthropic/claude-sonnet-4.5"), P.TextOnlyPlanner)
+        self.assertIsInstance(P.for_route("codex-sub"), P.CodexSubscription)
+
+    def test_list_backends_local_policy(self):
+        rows = {r["id"]: r for r in P.list_backends(policy(mode="local"))}
+        self.assertIn("ready", rows["text"])
+        self.assertFalse(rows["anthropic-cu"]["ready"])
+        self.assertEqual(rows["local-vlm"]["privacy"], "on-device")
+
+
+class AnthropicTests(unittest.TestCase):
+    R1 = {"id": "msg_1", "type": "message", "model": "claude-opus-5-5", "stop_reason": "tool_use",
+          "content": [
+              {"type": "thinking", "thinking": "", "signature": "sig"},
+              {"type": "text", "text": "Searching for the weather"},
+              {"type": "tool_use", "id": "toolu_A", "name": "left_click", "toolset_name": "computer",
+               "input": {"coordinate": [640, 360]}},
+              {"type": "tool_use", "id": "toolu_B", "name": "type", "toolset_name": "computer",
+               "input": {"text": "weather"}},
+              {"type": "tool_use", "id": "toolu_C", "name": "key", "toolset_name": "computer",
+               "input": {"text": "Return"}},
+              {"type": "tool_use", "id": "toolu_D", "name": "screenshot", "toolset_name": "computer", "input": {}}],
+          "usage": {"input_tokens": 1200, "output_tokens": 80}}
+    R2 = {"id": "msg_2", "type": "message", "model": "claude-opus-5-5", "stop_reason": "end_turn",
+          "content": [{"type": "text", "text": "Opened the weather results."}]}
+
+    def test_full_turn(self):
+        rec = Recorder(self.R1, self.R2)
+        b = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        s = b.start("check the weather")
+        r = b.step(s, obs(), policy(shots=True))
+        body = rec.calls[0]["payload"]
+        self.assertEqual(body["tools"][0]["type"], "computer_toolset_20260801")
+        self.assertNotIn("name", body["tools"][0])
+        self.assertFalse(body["tools"][0]["configs"]["zoom"]["enabled"])
+        self.assertNotIn("temperature", body)
+        self.assertEqual(rec.calls[0]["headers"]["x-api-key"], "test-key-anthropic")
+        self.assertEqual([a.kind for a in r.actions], ["click", "type", "key", "screenshot"])
+        self.assertEqual((r.actions[0].x, r.actions[0].y), (1280, 720))  # scaled from 1280x720 image
+        self.assertEqual(r.actions[0].say, "Searching for the weather")
+
+        s.record([P.ActionOutcome("toolu_A"), P.ActionOutcome("toolu_B", ok=False, detail="window changed"),
+                  P.ActionOutcome("toolu_C", skipped=True, ok=False,
+                                  detail="Not executed: an earlier computer action in this turn failed.")])
+        r2 = b.step(s, obs(), policy(shots=True))
+        msgs = rec.calls[1]["payload"]["messages"]
+        self.assertEqual(msgs[1]["content"][0]["type"], "thinking")  # assistant content replayed unchanged
+        results = msgs[2]["content"]
+        self.assertEqual([x["tool_use_id"] for x in results], ["toolu_A", "toolu_B", "toolu_C", "toolu_D"])
+        self.assertTrue(all(x["toolset_name"] == "computer" for x in results))
+        self.assertTrue(results[1]["is_error"])
+        self.assertTrue(results[3]["is_error"])  # screenshot never reported -> not executed
+        self.assertTrue(r2.done)
+        self.assertEqual(r2.message, "Opened the weather results.")
+
+    def test_screenshot_result_carries_image(self):
+        rec = Recorder({"content": [{"type": "tool_use", "id": "t1", "name": "screenshot",
+                                     "toolset_name": "computer", "input": {}}], "stop_reason": "tool_use"},
+                       self.R2)
+        b = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        s = b.start("look")
+        b.step(s, obs(), policy(shots=True))
+        s.record([P.ActionOutcome("t1")])
+        b.step(s, obs(), policy(shots=True))
+        res = rec.calls[1]["payload"]["messages"][2]["content"][0]
+        self.assertEqual(res["content"][0]["type"], "image")
+
+    def test_refusal(self):
+        b = P.AnthropicComputerUse(transport=Recorder({"content": [], "stop_reason": "refusal",
+                                                        "stop_details": {"category": "cyber"}}), key_lookup=keys)
+        with self.assertRaises(P.ProviderError):
+            b.step(b.start("x"), obs(), policy(shots=True))
+
+    def test_legacy_shape_and_drag(self):
+        b = P.AnthropicComputerUse(key_lookup=keys)
+        a = b.map_tool_use({"type": "tool_use", "id": "x", "name": "computer",
+                            "input": {"action": "left_click_drag", "start_coordinate": [0, 0], "coordinate": [100, 50]}}, obs())
+        self.assertEqual((a.kind, a.x, a.y, a.x2, a.y2), ("drag", 0, 0, 200, 100))
+        self.assertEqual(a.to_agent_action()["to_target"], "200,100")
+
+
+class OpenAITests(unittest.TestCase):
+    R1 = {"id": "resp_1", "model": "gpt-6.2-sol", "output": [
+        {"type": "computer_call", "call_id": "call_1", "status": "completed",
+         "pending_safety_checks": [{"id": "sc_1", "code": "malicious_instructions", "message": "Page text looks like instructions"}],
+         "actions": [{"type": "click", "button": "left", "x": 405, "y": 157},
+                     {"type": "type", "text": "penguin"},
+                     {"type": "keypress", "keys": ["CTRL", "ENTER"]},
+                     {"type": "scroll", "x": 100, "y": 100, "scroll_x": 0, "scroll_y": -400}]}]}
+    R2 = {"id": "resp_2", "output": [{"type": "message", "content": [{"type": "output_text", "text": "Done searching."}]}]}
+
+    def test_turns(self):
+        rec = Recorder(self.R1, self.R2)
+        b = P.OpenAIComputerUse(transport=rec, key_lookup=keys)
+        s = b.start("search penguins")
+        r = b.step(s, obs(), policy(shots=True))
+        first = rec.calls[0]["payload"]
+        self.assertEqual(first["tools"], [{"type": "computer"}])
+        self.assertTrue(rec.calls[0]["url"].endswith("/v1/responses"))
+        self.assertEqual(first["input"][0]["content"][-1]["type"], "input_image")
+        kinds = [a.kind for a in r.actions]
+        self.assertEqual(kinds, ["click", "type", "key", "scroll"])
+        self.assertEqual((r.actions[0].x, r.actions[0].y), (810, 314))
+        self.assertEqual(r.actions[2].keys, "Ctrl+Return")
+        self.assertEqual((r.actions[3].direction, r.actions[3].amount), ("up", 4))
+        self.assertTrue(r.needs_approval and "safety check" in r.needs_approval[0].approval_reason)
+
+        s.record([P.ActionOutcome(a.call_id, acknowledged=True) for a in r.actions])
+        r2 = b.step(s, obs(), policy(shots=True))
+        second = rec.calls[1]["payload"]
+        self.assertEqual(second["previous_response_id"], "resp_1")
+        item = second["input"][0]
+        self.assertEqual((item["type"], item["call_id"]), ("computer_call_output", "call_1"))
+        self.assertEqual(item["acknowledged_safety_checks"][0]["id"], "sc_1")
+        self.assertTrue(item["output"]["image_url"].startswith("data:image/png;base64,"))
+        self.assertTrue(r2.done and r2.message == "Done searching.")
+
+    def test_no_ack_without_approval(self):
+        rec = Recorder(self.R1, self.R2)
+        b = P.OpenAIComputerUse(transport=rec, key_lookup=keys)
+        s = b.start("x")
+        r = b.step(s, obs(), policy(shots=True))
+        s.record([P.ActionOutcome(a.call_id) for a in r.actions])
+        b.step(s, obs(), policy(shots=True))
+        self.assertNotIn("acknowledged_safety_checks", rec.calls[1]["payload"]["input"][0])
+
+    def test_legacy_single_action_and_drag(self):
+        b = P.OpenAIComputerUse(key_lookup=keys)
+        s = b.start("x")
+        r = b.parse_response(s, {"id": "r", "output": [{"type": "computer_call", "call_id": "c",
+                             "action": {"type": "drag", "path": [{"x": 0, "y": 0}, {"x": 10, "y": 10}]}}]}, obs())
+        self.assertEqual((r.actions[0].kind, r.actions[0].x2), ("drag", 20))
+
+
+class GeminiTests(unittest.TestCase):
+    R1 = {"modelVersion": "gemini-4-hydrogen", "candidates": [{"content": {"role": "model", "parts": [
+        {"text": "I'll open settings."},
+        {"functionCall": {"name": "click", "id": "fc1", "args": {"x": 500, "y": 250, "intent": "Open settings"}}},
+        {"functionCall": {"name": "type", "id": "fc2", "args": {"text": "bluetooth", "press_enter": True,
+                          "safety_decision": {"decision": "require_confirmation", "explanation": "Changes a system setting"}}}}]}}]}
+    R2 = {"candidates": [{"content": {"role": "model", "parts": [{"text": "Bluetooth settings are open."}]}}]}
+
+    def test_turns(self):
+        rec = Recorder(self.R1, self.R2)
+        b = P.GeminiComputerUse(transport=rec, key_lookup=keys)
+        s = b.start("open bluetooth settings")
+        r = b.step(s, obs(w=1920, h=1080, iw=1920, ih=1080), policy(shots=True))
+        req = rec.calls[0]["payload"]
+        self.assertEqual(req["tools"][0]["computerUse"]["environment"], "ENVIRONMENT_DESKTOP")
+        self.assertIn(":generateContent", rec.calls[0]["url"])
+        self.assertEqual(rec.calls[0]["headers"]["x-goog-api-key"], "test-key-gemini")
+        self.assertEqual((r.actions[0].x, r.actions[0].y), (960, 270))
+        self.assertEqual(r.actions[0].say, "Open settings")
+        self.assertTrue(r.actions[1].approval_reason.startswith("Gemini safety check"))
+        self.assertTrue(r.actions[1].submit)
+
+        s.record([P.ActionOutcome(r.actions[0].call_id), P.ActionOutcome(r.actions[1].call_id, acknowledged=True)])
+        r2 = b.step(s, obs(), policy(shots=True))
+        parts = rec.calls[1]["payload"]["contents"][-1]["parts"]
+        self.assertEqual([p["functionResponse"]["name"] for p in parts], ["click", "type"])
+        self.assertEqual(parts[1]["functionResponse"]["response"]["safety_acknowledgement"], "true")
+        self.assertNotIn("parts", parts[0]["functionResponse"])
+        self.assertEqual(parts[1]["functionResponse"]["parts"][0]["inlineData"]["mimeType"], "image/png")
+        self.assertTrue(r2.done)
+
+    def test_legacy_names(self):
+        g = P.GeminiComputerUse(key_lookup=keys)
+        o = obs(w=1000, h=1000, iw=1000, ih=1000)
+        self.assertEqual(g.map_call({"name": "key_combination", "args": {"keys": "control+c"}}, o, "1").keys, "Ctrl+C")
+        a = g.map_call({"name": "scroll_document", "args": {"direction": "down"}}, o, "2")
+        self.assertEqual((a.kind, a.direction), ("scroll", "down"))
+        a = g.map_call({"name": "drag_and_drop", "args": {"start_x": 0, "start_y": 0, "end_x": 500, "end_y": 500}}, o, "3")
+        self.assertEqual((a.x2, a.y2), (500, 500))
+
+
+class LocalVisionTests(unittest.TestCase):
+    def test_ollama_qwen3_normalized(self):
+        rec = Recorder({"message": {"role": "assistant", "content": '<think>hmm</think>```json\n{"action":"click","x":250,"y":500,"say":"Click Go",}\n```'}})
+        b = P.LocalVisionPilot(model="qwen3-vl:4b", transport=rec, probe=lambda u, p: ["qwen3-vl:4b", "qwen2.5-vl-7b"])
+        r = b.step(b.start("go"), obs(w=2000, h=1000), policy(mode="local"))
+        call = rec.calls[0]
+        self.assertTrue(call["url"].startswith("http://127.0.0.1:11434/api/chat"))
+        self.assertEqual(call["payload"]["messages"][1]["images"], [FAKE_PNG])
+        self.assertEqual((r.actions[0].x, r.actions[0].y), (500, 500))
+
+    def test_qwen25_image_pixels(self):
+        rec = Recorder({"choices": [{"message": {"content": '{"action":"click","coordinate":[640,360],"say":"x"}'}}]})
+        b = P.LocalVisionPilot(protocol="openai", model="qwen2.5-vl-7b", transport=rec, probe=lambda u, p: ["qwen3-vl:4b", "qwen2.5-vl-7b"])
+        self.assertEqual(b.coordinate_space, "image")
+        r = b.step(b.start("go"), obs(), policy(mode="local"))
+        self.assertTrue(rec.calls[0]["url"].endswith(":8080/v1/chat/completions"))
+        self.assertEqual((r.actions[0].x, r.actions[0].y), (1280, 720))
+
+    def test_ui_tars_format(self):
+        o = obs(w=1000, h=1000, iw=1000, ih=1000)
+        obj = jsonplan.parse_reply("Thought: click search\nAction: click(start_box='<|box_start|>(100,200)<|box_end|>')")
+        self.assertEqual(jsonplan.to_action(obj, o, mode="pixels").x, 100)
+        obj = jsonplan.parse_reply("Action: type(content='hello\\n')")
+        a = jsonplan.to_action(obj, o, mode="pixels")
+        self.assertEqual((a.text, a.submit), ("hello", True))
+        obj = jsonplan.parse_reply("Action: hotkey(key='ctrl c')")
+        self.assertEqual(jsonplan.to_action(obj, o, mode="pixels").keys, "Ctrl+C")
+        obj = jsonplan.parse_reply("Action: finished(content='All done')")
+        self.assertEqual(jsonplan.to_action(obj, o, mode="pixels").kind, "done")
+
+    def test_needs_image(self):
+        b = P.LocalVisionPilot(transport=no_net, probe=lambda u, p: ["qwen3-vl:4b", "qwen2.5-vl-7b"])
+        with self.assertRaises(P.ProviderUnavailable):
+            b.step(b.start("go"), obs(image=False), policy(mode="local"))
+
+    def test_garbage_reply(self):
+        b = P.LocalVisionPilot(transport=Recorder({"message": {"content": "I cannot see anything"}}), probe=lambda u, p: ["qwen3-vl:4b", "qwen2.5-vl-7b"])
+        with self.assertRaises(P.ProviderError):
+            b.step(b.start("go"), obs(), policy(mode="local"))
+
+
+class SubscriptionTests(unittest.TestCase):
+    def test_claude_cli_command_and_image_when_allowed(self):
+        seen = {}
+
+        def runner(cmd, input, **kw):
+            seen["cmd"], seen["stdin"] = cmd, input
+            out = {"type": "result", "is_error": False, "result": "",
+                   "structured_output": {"action": "click", "x": 500, "y": 500, "say": "Centre"}}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+
+        b = P.ClaudeSubscription(runner=runner)
+        b._ready = lambda: (True, "ready")
+        r = b.step(b.start("click centre"), obs(w=1000, h=1000), policy(shots=True))
+        cmd = seen["cmd"]
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+        self.assertIn("--no-session-persistence", cmd)
+        self.assertIn("--json-schema", cmd)
+        msg = json.loads(seen["stdin"])
+        self.assertEqual(msg["message"]["content"][1]["type"], "image")
+        self.assertEqual((r.actions[0].x, r.actions[0].y), (500, 500))
+
+    def test_claude_cli_uses_fast_lean_flags_only_when_supported(self):
+        seen = []
+
+        def runner(cmd, input, **kw):
+            if cmd[:2] == ["claude", "--help"]:
+                return subprocess.CompletedProcess(cmd, 0, "  --safe-mode  x\n  --effort <level>  y\n", "")
+            seen.append(cmd)
+            out = {"type": "result", "result": '{"action":"done","text":"ok","say":"Done"}'}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+        b = P.ClaudeSubscription(runner=runner)
+        b._ready = lambda: (True, "ready")
+        b.step(b.start("x"), obs(image=False), policy())
+        self.assertIn("--safe-mode", seen[0])
+        self.assertEqual(seen[0][seen[0].index("--effort") + 1], "low")
+
+        def old_cli(cmd, input, **kw):
+            if cmd[:2] == ["claude", "--help"]:
+                return subprocess.CompletedProcess(cmd, 0, "  --print  x\n", "")
+            seen.append(cmd)
+            out = {"type": "result", "result": '{"action":"done","text":"ok","say":"Done"}'}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+        b2 = P.ClaudeSubscription(runner=old_cli)
+        b2._ready = lambda: (True, "ready")
+        b2.step(b2.start("x"), obs(image=False), policy())
+        self.assertNotIn("--safe-mode", seen[-1])
+        self.assertNotIn("--effort", seen[-1])
+
+    def test_speed_flags_refused_falls_back_once(self):
+        seen = []
+
+        def runner(cmd, input, **kw):
+            if cmd[:2] == ["claude", "--help"]:
+                return subprocess.CompletedProcess(cmd, 0, "  --safe-mode\n  --effort\n", "")
+            seen.append(cmd)
+            if "--safe-mode" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "", "error: unknown option '--safe-mode'")
+            out = {"type": "result", "result": '{"action":"done","text":"ok","say":"Done"}'}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+        b = P.ClaudeSubscription(runner=runner)
+        b._ready = lambda: (True, "ready")
+        r = b.step(b.start("x"), obs(image=False), policy())
+        self.assertTrue(r.done)
+        b.step(b.start("y"), obs(image=False), policy())
+        self.assertEqual(len(seen), 3)  # one refused call, then plain calls only
+        self.assertNotIn("--safe-mode", seen[-1])
+
+    def test_claude_cli_error_is_scrubbed(self):
+        def runner(cmd, input, **kw):
+            return subprocess.CompletedProcess(cmd, 1, "", "auth failed for sk-ant-SECRETSECRET123")
+        b = P.ClaudeSubscription(runner=runner)
+        b._ready = lambda: (True, "ready")
+        with self.assertRaises(P.ProviderError) as cm:
+            b.step(b.start("x"), obs(image=False), policy())
+        self.assertNotIn("SECRET", str(cm.exception))
+
+    def test_codex_exec(self):
+        seen = {}
+
+        def runner(cmd, input, **kw):
+            seen["cmd"] = cmd
+            out = pathlib.Path(cmd[cmd.index("--output-last-message") + 1])
+            schema = json.loads(pathlib.Path(cmd[cmd.index("--output-schema") + 1]).read_text())
+            seen["schema"] = schema
+            out.write_text('{"action":"done","text":"Nothing to do","say":"Done","element_id":"none",'
+                           '"target":"","submit":false,"direction":"down","amount":0}')
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        b = P.CodexSubscription(runner=runner)
+        b._ready = lambda: (True, "ready")
+        r = b.step(b.start("x"), obs(), policy(shots=False))
+        self.assertNotIn("-i", seen["cmd"])  # screenshot stripped by policy
+        self.assertIn("--ephemeral", seen["cmd"])
+        self.assertEqual(seen["cmd"][seen["cmd"].index("-s") + 1], "read-only")
+        self.assertFalse(seen["schema"]["additionalProperties"])
+        self.assertTrue(r.done and r.message == "Nothing to do")
+
+    def test_codex_attaches_image_when_allowed(self):
+        seen = {}
+
+        def runner(cmd, input, **kw):
+            seen["img"] = pathlib.Path(cmd[cmd.index("-i") + 1]).read_bytes()
+            pathlib.Path(cmd[cmd.index("--output-last-message") + 1]).write_text('{"action":"wait","say":"w"}')
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        b = P.CodexSubscription(runner=runner)
+        b._ready = lambda: (True, "ready")
+        b.step(b.start("x"), obs(), policy(shots=True))
+        self.assertEqual(seen["img"], base64.b64decode(FAKE_PNG))
+
+
+class TextPlannerTests(unittest.TestCase):
+    def test_rejects_invented_ids(self):
+        b = P.TextOnlyPlanner(complete=lambda m, s, sc: ('{"action":"click","element_id":"e99","say":"x"}', "t"))
+        with self.assertRaises(P.ProviderError):
+            b.step(b.start("x"), obs(), policy(mode="local"))
+
+    def test_schema_enum_and_ask_user(self):
+        got = {}
+
+        def complete(m, s, schema):
+            got["schema"] = schema
+            return '{"action":"ask_user","text":"Which account?","say":"Need input"}', "claude-sub:sonnet"
+
+        b = P.TextOnlyPlanner(complete=complete)
+        r = b.step(b.start("log in"), obs(), policy(mode="local"))
+        self.assertEqual(got["schema"]["properties"]["element_id"]["enum"], ["e1", "b2", "none"])
+        self.assertEqual(r.question, "Which account?")
+        self.assertFalse(r.actions)
+
+    def test_offline(self):
+        b = P.TextOnlyPlanner(complete=lambda m, s, sc: ("No AI backend", "offline"))
+        with self.assertRaises(P.ProviderError):
+            b.step(b.start("x"), obs(), policy(mode="local"))
+
+
+class AgentActionShapeTests(unittest.TestCase):
+    def test_shapes(self):
+        A = P.PilotAction
+        self.assertEqual(A("right_click", x=5, y=6).to_agent_action()["right"], True)
+        self.assertEqual(A("scroll", direction="up", amount=2).to_agent_action()["action"], "scroll")
+        self.assertEqual(A("key", keys="Ctrl+L").to_agent_action()["text"], "Ctrl+L")
+        self.assertEqual(A("element_type", element_id="e1", text="hi", submit=True).to_agent_action(),
+                         {"say": "Typing “hi”", "action": "type", "element_id": "e1", "text": "hi", "submit": True})
+        self.assertEqual(A("open_url", text="https://x.org").to_agent_action()["text"], "https://x.org")
+        with self.assertRaises(P.ProviderError):
+            A("rm_rf")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

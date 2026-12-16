@@ -163,8 +163,8 @@ if [ "$DESKTOP" = 1 ]; then
   cp -a /in/overlay/etc/xdg/. $R/etc/xdg/ 2>/dev/null || true
   cp -a /in/overlay/usr/local/bin/. $R/usr/local/bin/
   # Build the default Obuntu open-tip droplet cursor themes (dark + light)
-  if [ -f /in/overlay/usr/local/lib/obuntu/build-obuntu-cursor.py ]; then
-    PYTHONDONTWRITEBYTECODE=1 python3 /in/overlay/usr/local/lib/obuntu/build-obuntu-cursor.py \
+  if [ -f /in/overlay/usr/local/lib/obuntu/desktop/build-obuntu-cursor.py ]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 /in/overlay/usr/local/lib/obuntu/desktop/build-obuntu-cursor.py \
       --out-base $R/usr/share/icons --variant drop
     mkdir -p $R/usr/share/icons/default
     printf "[Icon Theme]\nName=Default\nComment=Obuntu Default Cursor Theme\nInherits=Obuntu-Cursor-Drop\n" > $R/usr/share/icons/default/index.theme
@@ -232,6 +232,7 @@ CONF
   HOME=$R/home/user python3 - "$R" <<PY
 import importlib.machinery, importlib.util, pathlib, sys
 R = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(R / "usr/local/lib/obuntu"))  # obuntu-theme-set imports desktop/appearance.py from here
 loader = importlib.machinery.SourceFileLoader("ots", str(R / "usr/local/bin/obuntu-theme-set"))
 spec = importlib.util.spec_from_loader("ots", loader)
 mod = importlib.util.module_from_spec(spec)

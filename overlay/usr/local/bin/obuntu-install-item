@@ -3,9 +3,78 @@
 # Respects Enterprise CE+ policy while supporting Tailscale, 1Password, VS Code,
 # Chrome, Brave, Ollama, Whisper, Claude Code, Codex CLI, Rust, .NET, Mise, etc.
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 item="${1:?Item required}"
+
+# AI CLIs install per user into ~/.local (no password needed); if we were
+# started as root (pkexec/sudo) they still go to the desktop user.
+desktop_user() {
+  local u="${SUDO_USER:-}"
+  [[ -z "$u" && -n "${PKEXEC_UID:-}" ]] && u="$(id -nu "$PKEXEC_UID")"
+  printf '%s' "$u"
+}
+as_desktop_user() {
+  local u; u="$(desktop_user)"
+  if [[ $EUID -eq 0 && -n "$u" ]]; then runuser -u "$u" -- bash -lc "$1"; else bash -lc "$1"; fi
+}
+ensure_node() {
+  command -v npm >/dev/null 2>&1 && return 0
+  echo "Installing Node.js LTS from NodeSource (current release, kept up to date automatically)..."
+  local SU=""; [[ $EUID -eq 0 ]] || SU="sudo"
+  $SU /usr/local/lib/obuntu/sh/verify-gpg-key.sh https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+    /usr/share/keyrings/nodesource.gpg 6F71F525282841EEDAF851B42F59B5F99B1BE0B4
+  echo "deb [signed-by=/usr/share/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${OBUNTU_NODE_MAJOR:-26}.x nodistro main" \
+    | $SU tee /etc/apt/sources.list.d/nodesource.list >/dev/null
+  printf 'Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n' | $SU tee /etc/apt/preferences.d/nodesource >/dev/null
+  $SU apt-get update -q && $SU apt-get install -y nodejs   # npm is included
+}
+npm_user_install() {
+  ensure_node
+  as_desktop_user "mkdir -p \"\$HOME/.local\" && npm install -g --prefix \"\$HOME/.local\" --no-fund --no-audit $1"
+}
+
+# Language runtimes go in through mise, per desktop user (~/.local/share/mise), no root
+# needed except for build dependencies. Installs mise first if the user hasn't got it,
+# and turns on its shell activation in ~/.bashrc once.
+ensure_mise() {
+  as_desktop_user 'command -v mise >/dev/null 2>&1 || [ -x "$HOME/.local/bin/mise" ] || curl -fsSL https://mise.run | sh'
+  as_desktop_user 'grep -q "mise activate bash" "$HOME/.bashrc" 2>/dev/null || printf "\n# mise (added by Obuntu)\neval \"\$(\$HOME/.local/bin/mise activate bash 2>/dev/null || mise activate bash)\"\n" >> "$HOME/.bashrc"'
+}
+mise_user() {   # mise_user "<tool@version> ..." ["<command to run afterwards inside mise's env>"]
+  ensure_mise
+  as_desktop_user "export PATH=\"\$HOME/.local/bin:\$PATH\"; mise use -g --yes $1"
+  [[ -z "${2:-}" ]] || as_desktop_user "export PATH=\"\$HOME/.local/bin:\$PATH\"; mise exec -- bash -c '$2'"
+}
+apt_root() { if [[ $EUID -eq 0 ]]; then apt-get "$@"; else sudo apt-get "$@"; fi; }
+build_deps() { apt_root update -q && apt_root install -y --no-install-recommends "$@"; }
+
+# Flathub apps (system-wide), for apps without an official signed APT repository
+flatpak_app() {
+  local id="$1"
+  if ! command -v flatpak >/dev/null 2>&1; then
+    apt_root update -q && apt_root install -y flatpak
+  fi
+  if [[ $EUID -eq 0 ]]; then
+    flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+    flatpak install -y --noninteractive flathub "$id"
+  else
+    sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+    sudo flatpak install -y --noninteractive flathub "$id"
+  fi
+  echo "Installed ${id} from Flathub. It appears in the app launcher after the next login (or now, if your launcher reads Flatpak apps)."
+}
+# A website as an app window (obuntu-webapp preset)
+webapp_item() {
+  local slug="$1"
+  as_desktop_user "obuntu-webapp install '$slug'"
+}
+no_gaming_in_enterprise() {
+  if [[ "$(obuntu_profile)" == "enterprise" ]]; then
+    echo "BLOCKED by Enterprise CE+ Policy: Gaming / game-streaming apps are disabled in the Enterprise profile." >&2
+    exit 2
+  fi
+}
 
 install_action() {
   case "$item" in
@@ -31,67 +100,69 @@ install_action() {
       echo "Building profile-tuned RustingStrata GGUF engine via obuntu-llm..."
       obuntu-llm build-engine rustingstrata
       ;;
-    llama-cpp)
-      echo "Building profile-tuned llama.cpp (with RPC & hardware SIMD/GPU flags) via obuntu-llm..."
-      obuntu-llm build-engine llama.cpp
-      ;;
-    xolotl)
-      echo "Building profile-tuned Xolotl/Strata SSD-streaming MoE engine via obuntu-llm..."
-      obuntu-llm build-engine xolotl
-      ;;
-    rustingstrata)
-      echo "Building profile-tuned RustingStrata GGUF engine via obuntu-llm..."
-      obuntu-llm build-engine rustingstrata
-      ;;
     whisper)
       echo "Installing local offline OpenWhisper (faster-whisper) voice dictation (en-GB)..."
       python3 -m venv "${HOME}/.local/share/obuntu/dictate-venv"
       "${HOME}/.local/share/obuntu/dictate-venv/bin/pip" install --upgrade pip faster-whisper
       echo "Local OpenWhisper installed! Press Alt+Space to dictate (switch model: obuntu-dictate model distil-large-v3)."
       ;;
+    openwhispr)
+      echo "Installing OpenWhispr (voice dictation app) from its GitHub release..."
+      if [[ $EUID -eq 0 ]]; then /usr/local/bin/obuntu-gh-deb install openwhispr; else sudo /usr/local/bin/obuntu-gh-deb install openwhispr; fi
+      as_desktop_user 'obuntu-dictate backend openwhispr' || true
+      echo "Done. Alt+Space now starts and stops OpenWhispr dictation."
+      ;;
     claude-code)
       echo "Installing Claude Code CLI (supports Claude Pro/Max subscription, Anthropic API, or local Ollama)..."
-      command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
-      sudo npm install -g @anthropic-ai/claude-code
+      as_desktop_user 'curl -fsSL https://claude.ai/install.sh | bash'
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     codex-cli)
       echo "Installing OpenAI Codex CLI (supports ChatGPT Plus/Pro subscription, OpenAI API, or local Ollama)..."
-      command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
-      sudo npm install -g @openai/codex
+      npm_user_install @openai/codex
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     gemini-cli)
       echo "Installing Google Gemini CLI (supports Google account subscription or Gemini API)..."
-      command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
-      sudo npm install -g @google/gemini-cli
+      npm_user_install @google/gemini-cli
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     opencode)
       echo "Installing OpenCode multi-provider CLI agent..."
-      curl -fsSL https://opencode.ai/install | bash
+      as_desktop_user 'curl -fsSL https://opencode.ai/install | bash'
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     antigravity)
+      # Google's own installer puts agy in ~/.local/bin of the desktop user, so
+      # never run it as root (pkexec/sudo would install it into /root).
       echo "Installing Google Antigravity CLI (agy)..."
-      echo "Download or install from https://antigravity.google/docs/getting-started"
-      xdg-open https://antigravity.google/docs/getting-started 2>/dev/null || true
+      AGY_USER="${SUDO_USER:-}"
+      [[ -z "$AGY_USER" && -n "${PKEXEC_UID:-}" ]] && AGY_USER="$(id -nu "$PKEXEC_UID")"
+      if [[ $EUID -eq 0 && -n "$AGY_USER" ]]; then
+        runuser -u "$AGY_USER" -- bash -lc 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
+      else
+        curl -fsSL https://antigravity.google/cli/install.sh | bash
+      fi
+      if ! { command -v agy || [[ -x "$HOME/.local/bin/agy" ]] || [[ -n "$AGY_USER" && -x "$(getent passwd "$AGY_USER" | cut -d: -f6)/.local/bin/agy" ]]; } >/dev/null 2>&1; then
+        echo "Antigravity's installer finished but agy wasn't found. See https://antigravity.google/docs/getting-started" >&2
+        exit 1
+      fi
+      echo "Installed. Sign in from the AI Hub: Antigravity > Connect."
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     cursor-cli)
       echo "Installing Cursor Agent CLI (cursor-agent)..."
-      curl -fsSL https://cursor.com/install | bash
+      as_desktop_user 'curl -fsSL https://cursor.com/install | bash'
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     kiro-cli)
       echo "Installing AWS Kiro CLI (kiro-cli)..."
-      curl -fsSL https://cli.kiro.dev/install | bash
+      as_desktop_user 'curl -fsSL https://cli.kiro.dev/install | bash'
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
     copilot-cli)
       echo "Installing GitHub Copilot CLI..."
-      command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
-      sudo npm install -g @github/copilot || (command -v gh >/dev/null 2>&1 && gh extension install github/gh-copilot)
+      npm_user_install @github/copilot
       ;;
     aider)
       echo "Installing Aider terminal coding agent (supports all APIs + local Ollama)..."
@@ -102,8 +173,7 @@ install_action() {
       ;;
     pi-agent)
       echo "Installing Pi coding agent..."
-      command -v npm >/dev/null 2>&1 || sudo apt-get install -y nodejs npm
-      sudo npm install -g @mariozechner/pi-coding-agent
+      npm_user_install @mariozechner/pi-coding-agent
       ;;
     t3-code)
       echo "T3 Code Desktop: download signed .deb / AppImage from https://t3.codes"
@@ -111,7 +181,7 @@ install_action() {
       ;;
     1password)
       echo "Adding official 1Password signed APT repository (pinned GPG fingerprint)..."
-      /usr/local/lib/obuntu/verify-gpg-key.sh \
+      /usr/local/lib/obuntu/sh/verify-gpg-key.sh \
         "https://downloads.1password.com/linux/keys/1password.asc" \
         "/usr/share/keyrings/1password-archive-keyring.gpg" \
         "3FEF9748469ADBE15DA7CA80AC2D62742012EA22" --dearmor
@@ -120,7 +190,7 @@ install_action() {
       ;;
     vscode)
       echo "Adding official Microsoft VS Code signed APT repository (pinned GPG fingerprint)..."
-      /usr/local/lib/obuntu/verify-gpg-key.sh \
+      /usr/local/lib/obuntu/sh/verify-gpg-key.sh \
         "https://packages.microsoft.com/keys/microsoft.asc" \
         "/usr/share/keyrings/packages.microsoft.gpg" \
         "BC528686B50D79E339D3721CEB3E94ADBE1229CF" --dearmor
@@ -129,16 +199,19 @@ install_action() {
       ;;
     google-chrome)
       echo "Adding official Google Chrome signed APT repository (pinned GPG fingerprint)..."
-      /usr/local/lib/obuntu/verify-gpg-key.sh \
+      /usr/local/lib/obuntu/sh/verify-gpg-key.sh \
         "https://dl.google.com/linux/linux_signing_key.pub" \
         "/usr/share/keyrings/google-chrome.gpg" \
         "EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796" --dearmor
       echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main' | sudo tee /etc/apt/sources.list.d/google-chrome.list >/dev/null
       sudo apt-get update && sudo apt-get install -y google-chrome-stable
       ;;
+    zen)
+      sudo /usr/local/bin/obuntu-zen install && obuntu-zen set-default
+      ;;
     brave)
       echo "Adding official Brave Browser signed APT repository (pinned GPG fingerprint)..."
-      /usr/local/lib/obuntu/verify-gpg-key.sh \
+      /usr/local/lib/obuntu/sh/verify-gpg-key.sh \
         "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" \
         "/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
         "DBF1A116C220B8C7164F98230686B78420038257"
@@ -161,6 +234,92 @@ install_action() {
     mise)
       curl https://mise.run | sh
       ;;
+    # --- Programming languages (mise, per user) ---
+    ruby|rails)
+      echo "Installing Ruby (and Rails) with mise for your user..."
+      build_deps build-essential libssl-dev libyaml-dev zlib1g-dev libffi-dev libreadline-dev libgmp-dev
+      mise_user "ruby@3" "gem install rails --no-document"
+      echo "Ruby + Rails ready. New project: rails new myapp"
+      ;;
+    node|node-mise)
+      echo "Installing Node.js LTS with mise for your user..."
+      mise_user "node@lts"
+      ;;
+    bun)
+      echo "Installing Bun with mise for your user..."
+      mise_user "bun@latest"
+      ;;
+    deno)
+      echo "Installing Deno with mise for your user..."
+      mise_user "deno@latest"
+      ;;
+    php|laravel)
+      # mise can only build PHP from source (dozens of -dev packages, long compile); Ubuntu's
+      # own PHP is current and patched, so PHP comes from APT and Composer/Laravel go per user.
+      echo "Installing PHP (Ubuntu packages), Composer and the Laravel installer..."
+      build_deps php-cli php-mbstring php-xml php-curl php-zip php-sqlite3 php-intl php-bcmath unzip composer
+      as_desktop_user 'composer global require --no-interaction laravel/installer'
+      as_desktop_user 'grep -q ".config/composer/vendor/bin" "$HOME/.bashrc" 2>/dev/null || printf "\nexport PATH=\"\$HOME/.config/composer/vendor/bin:\$PATH\"\n" >> "$HOME/.bashrc"'
+      echo "PHP + Composer + Laravel ready. New project: laravel new myapp"
+      ;;
+    elixir|phoenix)
+      echo "Installing Erlang + Elixir (and the Phoenix project generator) with mise for your user..."
+      echo "Erlang is compiled on this computer: this takes several minutes."
+      build_deps build-essential autoconf m4 libncurses-dev libssl-dev unzip
+      mise_user "erlang@latest elixir@latest" "mix local.hex --force && mix local.rebar --force && mix archive.install hex phx_new --force"
+      echo "Elixir + Phoenix ready. New project: mix phx.new myapp"
+      ;;
+    zig)
+      echo "Installing Zig with mise for your user..."
+      mise_user "zig@latest"
+      ;;
+    ocaml)
+      echo "Installing OCaml (opam via mise, then the latest compiler) for your user..."
+      build_deps build-essential bubblewrap unzip
+      mise_user "opam@latest" "opam init --yes --auto-setup --shell-setup && opam install --yes dune utop"
+      ;;
+    clojure)
+      echo "Installing Java 21 + Clojure with mise for your user..."
+      mise_user "java@temurin-21 clojure@latest"
+      ;;
+    scala)
+      echo "Installing Java 21 + Scala + sbt with mise for your user..."
+      mise_user "java@temurin-21 scala@latest sbt@latest"
+      ;;
+    kotlin)
+      echo "Installing Java 21 + Kotlin with mise for your user..."
+      mise_user "java@temurin-21 kotlin@latest"
+      ;;
+    hyprscrolling)
+      echo "Installing the scrolling window layout plugin for Hyprland..."
+      apt_root update -q && apt_root install -y hyprland-plugin-hyprscrolling
+      echo "Done. Cycle layouts (Go… → Layout) to reach Scrolling."
+      ;;
+    # --- Apps ---
+    signal)
+      echo "Adding Signal's official signed APT repository (pinned GPG fingerprint)..."
+      /usr/local/lib/obuntu/sh/verify-gpg-key.sh \
+        "https://updates.signal.org/desktop/apt/keys.asc" \
+        "/usr/share/keyrings/signal-desktop-keyring.gpg" \
+        "DBA36B5181D0C816F630E889D980A17457F6FB06" --dearmor
+      echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/signal-desktop-keyring.gpg] https://updates.signal.org/desktop/apt xenial main' | sudo tee /etc/apt/sources.list.d/signal-desktop.list >/dev/null
+      sudo apt-get update && sudo apt-get install -y signal-desktop
+      ;;
+    slack)        flatpak_app com.slack.Slack ;;
+    dropbox)      flatpak_app com.dropbox.Client ;;
+    bitwarden)    flatpak_app com.bitwarden.desktop ;;
+    notion)       webapp_item notion ;;
+    heroic)       no_gaming_in_enterprise; flatpak_app com.heroicgameslauncher.hgl ;;
+    retroarch)    no_gaming_in_enterprise; flatpak_app org.libretro.RetroArch ;;
+    moonlight)    no_gaming_in_enterprise; flatpak_app com.moonlight_stream.Moonlight ;;
+    sunshine)
+      no_gaming_in_enterprise
+      flatpak_app dev.lizardbyte.app.Sunshine
+      echo "Sunshine streams this screen to other devices: set a username/password at https://localhost:47990 before pairing."
+      ;;
+    geforce-now)  no_gaming_in_enterprise; webapp_item geforce-now ;;
+    xbox-cloud)   no_gaming_in_enterprise; webapp_item xbox-cloud ;;
+    minecraft)    no_gaming_in_enterprise; flatpak_app com.mojang.Minecraft ;;
     steam|lutris)
       if [[ "$(obuntu_profile)" == "enterprise" ]]; then
         echo "BLOCKED by Enterprise CE+ Policy: Gaming packages are disabled in Enterprise profile." >&2
@@ -175,7 +334,11 @@ install_action() {
   esac
 }
 
-if [[ -n "${WAYLAND_DISPLAY:-}" ]] && [[ "${2:-}" != "--inline" ]]; then
+if [[ -n "${WAYLAND_DISPLAY:-}" ]] && [[ "${2:-}" != "--inline" ]] && [[ ! -t 0 ]] && [[ -z "${OBUNTU_IN_PANEL:-}" ]] \
+   && obuntu_panel_run "Installing ${item}" "OBUNTU_IN_PANEL=1 obuntu-install-item '${item}' --inline"; then
+  exit 0
+elif [[ -n "${WAYLAND_DISPLAY:-}" ]] && [[ "${2:-}" != "--inline" ]] && [[ ! -t 0 ]] && [[ -z "${OBUNTU_IN_PANEL:-}" ]]; then
+  # Shell not running: fall back to a terminal so the install is still visible
   obuntu_term_run "Install ${item}" bash -lc "obuntu-install-item '${item}' --inline; echo; read -rp 'Press Enter...'"
 else
   install_action

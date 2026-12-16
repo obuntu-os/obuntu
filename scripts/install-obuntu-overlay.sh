@@ -2,21 +2,30 @@
 # Obuntu Unified Provisioner for Official Ubuntu 26.04.1 LTS (Slim Zero-GNOME Workstation)
 # - 100% genuine official Ubuntu 26.04.1 LTS /etc/os-release, Canonical kernel & official Ubuntu APT packages
 #   so Qualys Cloud Agent, VMDR, Nessus, and Cyber Essentials Plus scanners see official Ubuntu.
-# - ZERO GNOME anywhere (purges any GNOME packages & pins them out permanently via APT).
+# - No GNOME session: purges GNOME desktop sessions and pins them out via APT (gnome-keyring stays for secrets).
 # - Installs full Desktop hardware/driver stack (linux-firmware, ubuntu-drivers auto-detect for NVIDIA/AMD/Intel,
 #   Vulkan/VA-API, NetworkManager Wi-Fi/VPN, PipeWire audio, Bluetooth) + Hyprland + Quickshell.
 set -euo pipefail
 
-# Packages the provisioner installs, in two tiers:
-#  - core:   everything needed to boot into a working Obuntu desktop (drivers, network, audio,
-#            Hyprland, greeter, Quickshell, obuntu-*, security baseline).
-#  - extras: big developer/media tools.
-# scripts/build-offline-pool.sh bundles both on the ISO (via --print-packages), so the install
-# works with no internet. Anything that still can't be installed is queued and installed
+# Packages the provisioner installs, in three tiers:
+#  - core:   the "Bare" set: everything needed to boot into a working Obuntu desktop (drivers,
+#            network, audio, Hyprland, greeter, Quickshell, obuntu-*, Thunar, Ghostty, security
+#            baseline) plus what Obuntu's own tools call (tesseract, foot...).
+#            This is all that's installed unless more is chosen.
+#  - extras: NOT installed by default. The "Standard" set and the Developer add-on, bundled on
+#            the ISO so they install offline when chosen. Must equal
+#            "obuntu-apps-setup packages standard dev" (tests/test-installer.sh checks it).
+#  - ondemand: NOT installed by any set. Bundled in the offline pool only, because an Obuntu
+#            tool installs it on first use (wf-recorder: obuntu-capture record*). Keeps the
+#            whole FFmpeg stack out of Bare.
+# What else gets installed (Standard, add-ons, the browser) comes from /etc/obuntu/setup-choices,
+# written by the guided installer, and is installed by obuntu-apps-setup install-system.
+# scripts/build-offline-pool.sh bundles core + extras + ondemand on the ISO (via --print-packages), so the
+# install works with no internet. Anything that still can't be installed is queued and installed
 # automatically on the first boot that has internet; the install itself never halts.
 obuntu_package_list() {
   local arch="${1:-$(dpkg --print-architecture 2>/dev/null || uname -m)}" cpu_vendor="${2:-}" tier="${3:-all}"
-  local -a core=() extras=()
+  local -a core=() extras=() ondemand=(wf-recorder)
   case "${arch}" in
     amd64|x86_64)
       case "${cpu_vendor}" in
@@ -30,17 +39,20 @@ obuntu_package_list() {
   core+=(
     linux-firmware ubuntu-drivers-common mesa-vulkan-drivers libva-drm2 va-driver-all
     bolt tpm2-tools
-    network-manager wpasupplicant pipewire pipewire-pulse wireplumber libspa-0.2-bluetooth bluez
+    network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
     hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
-    greetd tuigreet
+    greetd tuigreet wlsunset hyprland-plugin-hyprbars
     quickshell qt6-wayland waypilot-core obuntu-workstation waybar mako-notifier fuzzel
-    foot
-    bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
-    grim slurp wl-clipboard cliphist wtype wlrctl zbar-tools qrencode
+    # Ghostty is the terminal people use; foot stays as a hidden helper (drop-down terminal,
+    # sign-in windows, obuntu-task fallback). Its menu entries are hidden by
+    # /usr/local/share/applications/foot*.desktop.
+    ghostty foot
+    bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
+    grim slurp wl-clipboard cliphist wtype wlrctl python3-pyzbar qrencode zenity
     at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w
-    thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv librsvg2-bin librsvg2-common
-    fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
+    thunar tumbler gvfs-backends gvfs-fuse sshfs librsvg2-bin librsvg2-common
+    locales fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
     ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality
     btrfs-progs snapper
     unattended-upgrades apt-listchanges update-notifier-common
@@ -50,20 +62,26 @@ obuntu_package_list() {
     gnome-keyring libpam-gnome-keyring bubblewrap libfuse2t64 squashfs-tools
     git python3 python3-yaml python3-venv curl ca-certificates gnupg
     desktop-file-utils plymouth plymouth-theme-spinner
+    # Used by Obuntu's own tools (OCR / AI screen reading) and firmware updates.
+    # wf-recorder (screen recording) is "ondemand": obuntu-capture installs it on first use.
+    tesseract-ocr tesseract-ocr-eng fwupd
   )
   extras+=(
-    ghostty neovim gh build-essential podman podman-compose
-    ffmpeg mpv wf-recorder zathura tesseract-ocr tesseract-ocr-eng fwupd
+    # Standard set
+    mpv imv zathura zathura-pdf-poppler xarchiver thunar-archive-plugin
+    # Developer tools add-on (ffmpeg CLI too; obuntu-transcode / obuntu-gpu install it on first use)
+    neovim gh build-essential podman podman-compose ffmpeg
   )
   case "${tier}" in
     core) printf '%s\n' "${core[@]}" ;;
     extras) printf '%s\n' "${extras[@]}" ;;
-    *) printf '%s\n' "${core[@]}" "${extras[@]}" ;;
+    ondemand) printf '%s\n' "${ondemand[@]}" ;;
+    *) printf '%s\n' "${core[@]}" "${extras[@]}" "${ondemand[@]}" ;;
   esac
 }
 
 if [[ "${1:-}" == "--print-packages" ]]; then
-  # Usage: install-obuntu-overlay.sh --print-packages <arch> [intel|amd|all] [core|extras|all]
+  # Usage: install-obuntu-overlay.sh --print-packages <arch> [intel|amd|all] [core|extras|ondemand|all]
   obuntu_package_list "${2:-}" "${3:-all}" "${4:-all}"
   exit 0
 fi
@@ -103,24 +121,76 @@ ONLINE=1
 if ! obuntu_online; then
   ONLINE=0
   echo "[obuntu] No internet connection detected: installing from the packages bundled on the install media."
-  echo "[obuntu] Anything that needs the internet (Brave, extra GPU drivers) is queued and finishes automatically once you're online."
+  echo "[obuntu] Anything that needs the internet (the browser, extra apps, GPU drivers) is queued and finishes automatically once you're online."
 fi
 
 export DEBIAN_FRONTEND=noninteractive
 
+# Optional steps must not abort the install, but their failures must not vanish
+# either: record "<step>: <exit code>" for obuntu-diag to show after first boot.
+INSTALL_WARNINGS=/var/log/obuntu/install-warnings
+mkdir -p /var/log/obuntu
+rm -f "$INSTALL_WARNINGS"
+try_step() {
+  local name="$1" rc=0
+  shift
+  "$@" || rc=$?
+  if [[ $rc -ne 0 ]]; then
+    echo "${name}: ${rc}" >> "$INSTALL_WARNINGS"
+    echo "  WARNING: ${name} failed (exit ${rc}); see ${INSTALL_WARNINGS}" >&2
+  fi
+  return 0
+}
+
+# One missing unit (thermald only exists on Intel) must not stop the others
+# being enabled, so enable/disable unit by unit and skip units that don't exist.
+unit_exists() {
+  local u="$1"
+  [[ "$u" == *.* ]] || u="${u}.service"
+  [[ -n "$(systemctl list-unit-files --no-legend --no-pager "$u" 2>/dev/null)" ]]
+}
+enable_units() {
+  local u
+  for u in "$@"; do
+    unit_exists "$u" || continue
+    try_step "systemctl enable $u" systemctl enable "$u"
+  done
+}
+disable_units() {
+  local u
+  for u in "$@"; do
+    unit_exists "$u" && { systemctl disable "$u" >/dev/null 2>&1 || true; }
+  done
+  return 0
+}
+
 echo "[obuntu 1/7] Stripping GNOME & XFCE desktop bloat + telemetry (keeping thunar, snapd, CUPS & browsers intact)..."
-apt-get purge -y \
-  'ubuntu-desktop*' ubuntu-session \
-  'gnome-shell*' 'gnome-session*' gdm3 'mutter*' \
-  'gnome-control-center*' 'gnome-settings-daemon*' \
-  'gnome-terminal*' gnome-text-editor 'nautilus*' 'yelp*' \
-  'xubuntu-desktop*' xubuntu-core \
-  xfce4 xfce4-session xfce4-panel xfce4-settings xfce4-terminal \
-  xfce4-appfinder xfce4-power-manager xfce4-screenshooter xfce4-taskmanager \
-  xfce4-notifyd xfce4-screensaver xfce4-whiskermenu-plugin xfce4-pulseaudio-plugin \
-  xfwm4 xfdesktop4 lightdm lightdm-gtk-greeter mousepad parole ristretto \
-  'rhythmbox*' 'libreoffice*' 'thunderbird*' yaru-theme-gnome-shell \
-  apport 'apport-*' whoopsie ubuntu-report popularity-contest kerneloops multipath-tools 2>/dev/null || true
+# apt-get aborts the WHOLE purge if any single name or glob matches nothing
+# (e.g. xubuntu-core on a server-minimal base), and `|| true` hid that, so
+# nothing was removed (apport stayed, privacy check said "ALLOWED"). Resolve the
+# list against what is actually installed first, then purge only those.
+PURGE_PATTERNS=(
+  'ubuntu-desktop*' ubuntu-session
+  'gnome-shell*' 'gnome-session*' gdm3 'mutter*'
+  'gnome-control-center*' 'gnome-settings-daemon*'
+  'gnome-terminal*' gnome-text-editor 'nautilus*' 'yelp*'
+  'xubuntu-desktop*' xubuntu-core
+  xfce4 xfce4-session xfce4-panel xfce4-settings xfce4-terminal
+  xfce4-appfinder xfce4-power-manager xfce4-screenshooter xfce4-taskmanager
+  xfce4-notifyd xfce4-screensaver xfce4-whiskermenu-plugin xfce4-pulseaudio-plugin
+  xfwm4 xfdesktop4 lightdm lightdm-gtk-greeter mousepad parole ristretto
+  'rhythmbox*' 'libreoffice*' 'thunderbird*' yaru-theme-gnome-shell
+  apport 'apport-*' whoopsie ubuntu-report popularity-contest kerneloops multipath-tools
+  # Server-only leftovers from the ubuntu-server-minimal install source
+  cloud-init cloud-init-base lxd-installer
+)
+mapfile -t PURGE_PKGS < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "${PURGE_PATTERNS[@]}" 2>/dev/null | awk '$1 ~ /^[ih]i/ {print $2}' | sort -u)
+if [[ ${#PURGE_PKGS[@]} -gt 0 ]]; then
+  echo "  purging: ${PURGE_PKGS[*]}"
+  apt-get purge -y "${PURGE_PKGS[@]}"
+fi
+# cloud-init must never run again on this machine even if something pulls it back
+mkdir -p /etc/cloud && touch /etc/cloud/cloud-init.disabled
 apt-get autoremove --purge -y 2>/dev/null || true
 
 cat > /etc/apt/preferences.d/99-obuntu-no-gnome <<'EOF'
@@ -191,7 +261,7 @@ if grep -qi GenuineIntel /proc/cpuinfo 2>/dev/null; then
 elif grep -qi AuthenticAMD /proc/cpuinfo 2>/dev/null; then
   CPU_VENDOR=amd
 fi
-mapfile -t PKGS < <(obuntu_package_list "$(dpkg --print-architecture)" "${CPU_VENDOR}")
+mapfile -t PKGS < <(obuntu_package_list "$(dpkg --print-architecture)" "${CPU_VENDOR}" core)
 
 PENDING_FILE=/var/lib/obuntu/pending-packages
 : > "${PENDING_FILE}"
@@ -210,22 +280,41 @@ if ! apt-get install -y --no-install-recommends "${PKGS[@]}"; then
   fi
 fi
 
-# Install Brave Browser (official pinned-GPG signed APT repo — amd64+arm64 .deb, native Wayland + WebApps)
-if [[ "${ONLINE}" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1; then
-  if /usr/local/lib/obuntu/verify-gpg-key.sh \
-       "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" \
-       "/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
-       "DBF1A116C220B8C7164F98230686B78420038257" 2>/dev/null; then
-    echo 'deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main' \
-      > /etc/apt/sources.list.d/brave-browser-release.list
-    apt-get update -qq && apt-get install -y --no-install-recommends brave-browser || true
-  fi
+# The apps chosen in the guided installer (Bare/Standard, add-ons, default browser). Without
+# choices (classic installer, manual installs) it's Bare + Zen, and the first login shows the
+# "Set up your Obuntu" form to pick the rest. Offline, anything it can't fetch is queued for
+# obuntu-finish-install. obuntu-webapp uses a Chromium-based browser when one is installed and
+# otherwise opens web apps in the default browser.
+if [[ ! -f /etc/obuntu/setup-choices ]]; then
+  printf 'SET=bare\nBROWSER=zen\nADDONS=\nASKED=default\n' > /etc/obuntu/setup-choices
+fi
+chmod 0644 /etc/obuntu/setup-choices
+APPS_INCOMPLETE=/var/lib/obuntu/apps-setup-incomplete
+if [[ -x /usr/local/bin/obuntu-apps-setup ]]; then
+  try_step "apps (obuntu-apps-setup)" /usr/local/bin/obuntu-apps-setup install-system
+else
+  # obuntu-core didn't install: keep the old default browser so the desktop is usable
+  [[ "${ONLINE}" -eq 1 ]] && try_step "zen-browser install" /usr/local/bin/obuntu-zen install
+  touch "${APPS_INCOMPLETE}"
+fi
+
+# The server-minimal base ships without the `locales` package, so the
+# installer's locale never gets generated and /etc/default/locale is missing:
+# every session ran with LANG=C (pam_env errors, non-UTF-8 apps). Generate it.
+OBUNTU_LOCALE="${OBUNTU_LOCALE:-}"
+if [[ -z "$OBUNTU_LOCALE" && -f /etc/default/locale ]]; then
+  OBUNTU_LOCALE="$(sed -n 's/^LANG=["]\{0,1\}\([^"]*\)["]\{0,1\}$/\1/p' /etc/default/locale | head -n1)"
+fi
+[[ -z "$OBUNTU_LOCALE" || "$OBUNTU_LOCALE" == C* || "$OBUNTU_LOCALE" == POSIX ]] && OBUNTU_LOCALE="en_GB.UTF-8"
+if command -v locale-gen >/dev/null 2>&1; then
+  try_step "locale-gen $OBUNTU_LOCALE" locale-gen "$OBUNTU_LOCALE"
+  try_step "update-locale $OBUNTU_LOCALE" update-locale LANG="$OBUNTU_LOCALE"
 fi
 
 echo "[obuntu 4/7] Auto-detecting & installing official Ubuntu GPU/hardware drivers (NVIDIA/AMD/Intel)..."
 # Run ubuntu-drivers install on bare metal / VMs (skip inside Docker containers)
 if [[ "${ONLINE}" -eq 1 && ! -f /.dockerenv ]] && ! grep -qa container= /proc/1/environ 2>/dev/null; then
-  ubuntu-drivers install || true
+  try_step "ubuntu-drivers install" ubuntu-drivers install
 fi
 
 # Hand every interface to NetworkManager so Wi-Fi/VPN/Tailscale work out of the box,
@@ -234,7 +323,7 @@ fi
 # boot with networkd disabled and no network at all, and could never fetch its queued packages
 # (obuntu-finish-install does the handover once it has installed NetworkManager).
 if dpkg-query -W -f='${Status}' network-manager 2>/dev/null | grep -q "install ok installed"; then
-  /usr/local/lib/obuntu/network-handover.sh || true
+  try_step "network-handover" /usr/local/lib/obuntu/sh/network-handover.sh
 fi
 
 echo "[obuntu 5/7] Finalising Obuntu package integration & applying adaptive hardware tuning..."
@@ -244,19 +333,19 @@ update-mime-database /usr/share/mime 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
 
 # greetd: graphical Obuntu greeter (tuigreet fallback), logind seat + keyring PAM, tmpfiles
-/usr/local/lib/obuntu/setup-greeter.sh || true
+try_step "setup-greeter" /usr/local/lib/obuntu/sh/setup-greeter.sh
 
 # Obuntu branding: our own boot splash + icon instead of the Ubuntu logo.
 # /etc/os-release, lsb-release and the EFI/GRUB distributor stay genuine Ubuntu (Qualys/CE+ and Secure Boot).
-/usr/local/lib/obuntu/apply-branding.sh || true
+try_step "apply-branding" /usr/local/lib/obuntu/sh/apply-branding.sh
 
-/usr/local/bin/obuntu-hardware-tune apply || true
-/usr/local/bin/obuntu-recovery setup-btrfs || true
-/usr/local/bin/obuntu-privacy harden || true
+try_step "obuntu-hardware-tune apply" /usr/local/bin/obuntu-hardware-tune apply
+try_step "obuntu-recovery setup-btrfs" /usr/local/bin/obuntu-recovery setup-btrfs
+try_step "obuntu-privacy harden" /usr/local/bin/obuntu-privacy harden
 
 
 echo "[obuntu 6/7] Enforcing Cyber Essentials Plus v3.3.1 baseline & instant upstream security updates..."
-echo "ubuntu-ceplus" > /etc/obuntu/profile
+echo "enterprise" > /etc/obuntu/profile
 
 cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
 APT::Periodic::Update-Package-Lists "1";
@@ -269,22 +358,43 @@ rm -f /etc/sudoers.d/90-cloud-init-users /etc/sudoers.d/*nopasswd*
 
 ufw default deny incoming >/dev/null 2>&1 || true
 ufw default allow outgoing >/dev/null 2>&1 || true
-ufw --force enable >/dev/null 2>&1 || true
+try_step "ufw enable" ufw --force enable
 sysctl --system >/dev/null 2>&1 || true
 
 echo "[obuntu 7/7] Enabling workstation, low-memory ZRAM/OOMD & security services..."
-if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-  systemctl daemon-reload 2>/dev/null || true
-  systemctl disable gdm3 gdm lightdm sddm systemd-networkd-wait-online \
-    multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final 2>/dev/null || true
-  systemctl enable NetworkManager greetd ufw apparmor auditd fail2ban systemd-oomd \
+# `systemctl enable` only writes symlinks, so it also works in the installer's
+# chroot (curtin in-target), where systemd isn't running.
+if command -v systemctl >/dev/null 2>&1; then
+  [[ -d /run/systemd/system ]] && { systemctl daemon-reload 2>/dev/null || true; }
+  disable_units gdm3 gdm lightdm sddm systemd-networkd-wait-online \
+    multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final
+  enable_units NetworkManager greetd ufw apparmor auditd fail2ban systemd-oomd \
     thermald bolt fstrim.timer obuntu-hardware-tune.service \
-    obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer 2>/dev/null || true
+    obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer
 fi
 
-# Offline installs: finish the internet-only bits (queued packages, Brave, GPU drivers) on the
+# Never finish an install on stale packages: when online, bring every installed
+# package (Ubuntu, Obuntu and third-party repos) to its latest version now, not
+# at the first update timer. Offline installs do this in obuntu-finish-install.
+mkdir -p /var/lib/obuntu
+if [[ "${ONLINE}" -eq 1 ]]; then
+  echo "[obuntu] Bringing everything up to date (latest versions of all installed packages)..."
+  if apt-get update && apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+       --no-install-recommends full-upgrade; then
+    apt-get -y autoremove --purge || true
+  else
+    echo "full-upgrade: $?" >> "$INSTALL_WARNINGS"
+    echo "  WARNING: full upgrade failed; obuntu-finish-install retries it at first boot." >&2
+    touch /var/lib/obuntu/needs-full-upgrade
+  fi
+  command -v flatpak >/dev/null 2>&1 && { flatpak update -y --noninteractive || true; }
+else
+  touch /var/lib/obuntu/needs-full-upgrade
+fi
+
+# Offline installs: finish the internet-only bits (queued packages, chosen browser/apps, GPU drivers) on the
 # first boot that has a network connection, then switch this off.
-if [[ "${ONLINE}" -eq 0 || -s "${PENDING_FILE}" ]]; then
+if [[ "${ONLINE}" -eq 0 || -s "${PENDING_FILE}" || -f "${APPS_INCOMPLETE}" || -f /var/lib/obuntu/needs-full-upgrade ]]; then
   cat > /usr/local/sbin/obuntu-finish-install <<'EOF'
 #!/usr/bin/env bash
 # Completes an Obuntu install that was done without internet. Retries every boot until it succeeds.
@@ -297,20 +407,27 @@ if [[ -s "${PENDING_FILE}" ]]; then
   mapfile -t pkgs < "${PENDING_FILE}"
   apt-get install -y --no-install-recommends "${pkgs[@]}" && : > "${PENDING_FILE}" || ok=0
 fi
-if ! command -v brave-browser >/dev/null 2>&1 && \
-   /usr/local/lib/obuntu/verify-gpg-key.sh \
-     "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" \
-     "/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
-     "DBF1A116C220B8C7164F98230686B78420038257" 2>/dev/null; then
-  echo 'deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main' \
-    > /etc/apt/sources.list.d/brave-browser-release.list
-  apt-get update -qq && apt-get install -y --no-install-recommends brave-browser || ok=0
+# The chosen browser and add-ons (idempotent: only what's missing is installed)
+if [[ -x /usr/local/bin/obuntu-apps-setup ]]; then
+  /usr/local/bin/obuntu-apps-setup install-system || ok=0
 fi
 command -v ubuntu-drivers >/dev/null 2>&1 && { ubuntu-drivers install || ok=0; }
+# Offline install: everything on the media may be months old, so upgrade it all
+if [[ "${ok}" -eq 1 && -f /var/lib/obuntu/needs-full-upgrade ]]; then
+  if apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+       --no-install-recommends full-upgrade; then
+    rm -f /var/lib/obuntu/needs-full-upgrade
+    command -v flatpak >/dev/null 2>&1 && { flatpak update -y --noninteractive || true; }
+  else
+    ok=0
+  fi
+fi
+# npm CLIs, Claude Code, GitHub-release apps (OpenWhispr), snaps
+systemctl start --no-block obuntu-instant-update.service 2>/dev/null || true
 # NetworkManager may have only just arrived: hand interfaces over (takes effect next boot).
 if [[ ! -f /etc/netplan/01-network-manager-all.yaml ]] && \
    dpkg-query -W -f='${Status}' network-manager 2>/dev/null | grep -q "install ok installed"; then
-  /usr/local/lib/obuntu/network-handover.sh || true
+  /usr/local/lib/obuntu/sh/network-handover.sh || true
 fi
 if [[ "${ok}" -eq 1 ]]; then
   systemctl disable obuntu-finish-install.service 2>/dev/null || true
@@ -321,7 +438,7 @@ EOF
   chmod 0755 /usr/local/sbin/obuntu-finish-install
   cat > /etc/systemd/system/obuntu-finish-install.service <<'EOF'
 [Unit]
-Description=Finish Obuntu install once online (queued packages, Brave, GPU drivers)
+Description=Finish Obuntu install once online (queued packages, chosen browser and apps, GPU drivers)
 Wants=network-online.target
 After=network-online.target
 ConditionPathExists=/usr/local/sbin/obuntu-finish-install

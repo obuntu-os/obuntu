@@ -1,19 +1,29 @@
 #!/usr/bin/env bash
 # Obuntu Instant Upstream Update CLI (Ubuntu APT + Obuntu Signed Repo + Firmware)
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
 
 run_updates() {
   echo "=== Obuntu Instant Upstream Security & Desktop Update ==="
   echo "[1/4] Refreshing official Ubuntu 26.04 LTS & Obuntu signed APT indices..."
   sudo apt-get update
   echo "[2/4] Applying upstream Ubuntu security & Obuntu desktop upgrades..."
-  sudo apt-get upgrade -y
+  # --with-new-pkgs: plain "upgrade" holds back new kernels, so kernel security
+  # fixes were never installed. Non-interactive: no terminal to answer prompts.
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get -y --with-new-pkgs \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade
+  if [[ -x /usr/local/bin/obuntu-zen && -f /opt/zen/.obuntu-version ]]; then
+    echo "      Updating Zen Browser..."
+    sudo /usr/local/bin/obuntu-zen update || echo "      Zen update skipped (offline?)."
+  fi
+  echo "      Updating AI CLIs, Flatpak apps and snaps..."
+  sudo /usr/local/lib/obuntu/sh/update-user-tools.sh || true
   echo "[3/4] Checking firmware updates (fwupd)..."
   fwupdmgr refresh 2>/dev/null || true
   fwupdmgr get-updates 2>/dev/null || echo "Firmware up to date."
   echo "[4/4] Refreshing Cyber Essentials Plus & Qualys diagnostics..."
-  obuntu-diag --json >/dev/null || true
+  sudo obuntu-diag --refresh || true
+  [[ "$(id -u)" -ne 0 ]] && command -v obuntu-migrate >/dev/null 2>&1 && { obuntu-migrate || echo "      A per-user update step failed; see ~/.local/state/obuntu/migrations/migrate.log"; }
   if [[ -f /var/run/reboot-required ]]; then
     echo "NOTICE: System reboot required to activate updated kernel/libraries (CE+ requirement)."
     obuntu_notify "Reboot Required (CE+)" "Security kernel/library updates installed — please reboot." "critical"
@@ -25,10 +35,16 @@ run_updates() {
 
 case "${1:---now}" in
   --now)
+    # From a panel button/menu (no terminal): show progress in the top-bar panel
+    if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" && -z "${OBUNTU_IN_PANEL:-}" ]] \
+       && obuntu_panel_run "Installing updates" "OBUNTU_IN_PANEL=1 obuntu-update --now"; then
+      exit 0
+    fi
     run_updates
     ;;
   --interactive)
-    obuntu_term_run "Obuntu Instant Updates" bash -lc "obuntu-update --now; echo; read -rp 'Press Enter...'"
+    # Progress in the top-bar panel (inline when typed in a terminal)
+    exec obuntu-task "Installing updates" "obuntu-update --now"
     ;;
   --status)
     apt list --upgradable 2>/dev/null || true

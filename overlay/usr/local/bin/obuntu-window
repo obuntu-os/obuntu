@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""obuntu-window: minimise and restore windows (Hyprland has no minimise of its own).
+
+Minimised windows live on the hidden special:minimized workspace.
+  obuntu-window minimise [address]   minimise the active (or given) window
+  obuntu-window restore [address]    bring back the given window, else the last minimised
+  obuntu-window restore-all          bring every minimised window back here
+  obuntu-window desktop              show the desktop: minimise every window on this
+                                     workspace; run again to bring them back
+  obuntu-window list                 minimised windows as JSON
+  obuntu-window float-pin [address]  pop the window out: float it, pin it on every
+                                     workspace and keep it above; run again to put it back
+  obuntu-window close [addr]         title-bar close: quits the app with its last window (Title bars › Close button)
+  obuntu-window close-all            close every window (asks first)
+  obuntu-window aspect [address]     a lone tiled window is centred at a 4:3 width
+                                     instead of full width; run again to undo
+
+The special workspace is never shown as an overlay: if it was left open (which
+made minimise look broken and put new windows inside it), it is closed first.
+"""
+import json
+import os
+import subprocess
+import sys
+
+WS = "special:minimized"
+
+
+def hj(*a):
+    r = subprocess.run(["hyprctl", "-j", *a], capture_output=True, text=True)
+    try:
+        return json.loads(r.stdout or "null")
+    except json.JSONDecodeError:
+        return None
+
+
+def disp(*a):
+    subprocess.run(["hyprctl", "dispatch", *a], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def close_overlay():
+    for m in hj("monitors") or []:
+        if (m.get("specialWorkspace") or {}).get("name") == WS:
+            disp("togglespecialworkspace", "minimized")
+
+
+def current_ws() -> str:
+    m = next((m for m in hj("monitors") or [] if m.get("focused")), None)
+    return str(m["activeWorkspace"]["id"]) if m else "1"
+
+
+def minimised() -> list:
+    cs = [c for c in hj("clients") or [] if c["workspace"]["name"] == WS]
+    # focusHistoryID: lower = used more recently
+    return sorted(cs, key=lambda c: c.get("focusHistoryID", 0))
+
+
+def state_file() -> str:
+    d = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(d, "obuntu-show-desktop.json")
+
+
+def show_desktop() -> int:
+    close_overlay()
+    ws = current_ws()
+    try:
+        with open(state_file()) as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    hidden = {c["address"] for c in minimised()}
+    mine = [x for x in st.get(ws, []) if x in hidden]
+    here = [c for c in hj("clients") or [] if str(c["workspace"]["id"]) == ws and c.get("mapped", True)]
+    if mine and not here:
+        # Second press: bring back exactly what we hid, oldest first so focus ends on the last used.
+        for addr in reversed(mine):
+            disp("movetoworkspacesilent", f"{ws},address:{addr}")
+        disp("focuswindow", f"address:{mine[0]}")
+        st.pop(ws, None)
+    else:
+        order = sorted(here, key=lambda c: c.get("focusHistoryID", 0))
+        for c in order:
+            disp("movetoworkspacesilent", f"{WS},address:{c['address']}")
+        st[ws] = [c["address"] for c in order]
+    with open(state_file(), "w") as f:
+        json.dump(st, f)
+    return 0
+
+
+def runtime_json(name: str) -> tuple[str, dict]:
+    path = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", name)
+    try:
+        with open(path) as f:
+            return path, json.load(f)
+    except (OSError, ValueError):
+        return path, {}
+
+
+def save_json(path: str, data: dict) -> None:
+    with open(path, "w") as f:
+        json.dump(data, f)
+
+
+def notify(title: str, body: str = "") -> None:
+    subprocess.run(["notify-send", "-a", "Obuntu", title, body], stderr=subprocess.DEVNULL)
+
+
+def client(addr: str | None) -> dict | None:
+    if not addr:
+        return hj("activewindow") or None
+    return next((c for c in hj("clients") or [] if c["address"] == addr), None)
+
+
+def monitor_area(c: dict) -> tuple[int, int, int, int]:
+    """Usable area (x, y, w, h, in layout pixels) of the window's monitor."""
+    mons = hj("monitors") or []
+    m = next((m for m in mons if m.get("id") == c.get("monitor")), None) or next((m for m in mons if m.get("focused")), mons[0])
+    sc = m.get("scale") or 1
+    w, h = m["width"] / sc, m["height"] / sc
+    if m.get("transform", 0) % 2:
+        w, h = h, w
+    left, top, right, bottom = (m.get("reserved") or [0, 0, 0, 0])[:4]
+    return int(m["x"] + left), int(m["y"] + top), int(w - left - right), int(h - top - bottom)
+
+
+def place(addr: str, x: int, y: int, w: int, h: int) -> None:
+    disp("resizewindowpixel", f"exact {w} {h},address:{addr}")
+    disp("movewindowpixel", f"exact {x} {y},address:{addr}")
+
+
+def float_pin(addr: str | None) -> int:
+    c = client(addr)
+    if not c or not c.get("address"):
+        return 1
+    a = c["address"]
+    path, st = runtime_json("obuntu-float-pin.json")
+    if c.get("pinned"):
+        # Put it back the way it was
+        disp("pin", f"address:{a}")
+        if not st.pop(a, {}).get("was_floating", False) and c.get("floating"):
+            disp("settiled", f"address:{a}")
+        save_json(path, st)
+        return 0
+    st[a] = {"was_floating": bool(c.get("floating"))}
+    save_json(path, st)
+    if not c.get("floating"):
+        disp("setfloating", f"address:{a}")
+        x, y, w, h = monitor_area(c)
+        pw, ph = max(480, w * 45 // 100), max(320, h * 50 // 100)
+        place(a, x + w - pw - 24, y + h - ph - 24, pw, ph)
+    disp("pin", f"address:{a}")
+    disp("alterzorder", f"top,address:{a}")
+    return 0
+
+
+def close_all() -> int:
+    wins = [c for c in hj("clients") or [] if c.get("mapped", True)]
+    if not wins:
+        notify("No windows open")
+        return 0
+    n = len(wins)
+    r = subprocess.run(["obuntu-form", "--confirm", "Close all windows?",
+                        f"{n} window{'s' if n != 1 else ''} will be closed, on every workspace (minimised ones too). "
+                        "Apps with unsaved work may still ask you to save.", "Close all"])
+    if r.returncode != 0:
+        return 0
+    for c in wins:
+        disp("closewindow", f"address:{c['address']}")
+    return 0
+
+
+def aspect(addr: str | None) -> int:
+    c = client(addr)
+    if not c or not c.get("address"):
+        return 1
+    a = c["address"]
+    path, st = runtime_json("obuntu-aspect.json")
+    if a in st:
+        st.pop(a)
+        save_json(path, st)
+        if c.get("floating"):
+            disp("settiled", f"address:{a}")
+        return 0
+    ws = c["workspace"]["id"]
+    tiled = [x for x in hj("clients") or [] if x["workspace"]["id"] == ws and not x.get("floating") and x.get("mapped", True)]
+    if c.get("floating") or len(tiled) != 1:
+        notify("Centred 4:3 view", "Works on a workspace with one tiled window.")
+        return 1
+    x, y, w, h = monitor_area(c)
+    gap = 10
+    ph = h - 2 * gap
+    pw = min(w - 2 * gap, ph * 4 // 3)
+    if pw >= w - 2 * gap - 40:
+        notify("Centred 4:3 view", "This screen is already close to 4:3.")
+        return 1
+    st[a] = {"ws": ws}
+    save_json(path, st)
+    disp("setfloating", f"address:{a}")
+    place(a, x + (w - pw) // 2, y + gap, pw, ph)
+    return 0
+
+
+def close_setting() -> str:
+    """Title-bar close button: "app" quits the program when its last window
+    closes (no lingering tray/background copies); "window" only closes it."""
+    path = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "obuntu/titlebars.json")
+    try:
+        v = json.load(open(path)).get("close", "app")
+    except Exception:
+        v = "app"
+    return v if v in ("app", "window") else "app"
+
+
+PROTECTED = {"Hyprland", "quickshell", "qs", "obuntu-session", "systemd", "greetd", "Xwayland"}
+
+
+def close_window(addr: str | None) -> int:
+    c = client(addr) if addr else hj("activewindow")
+    if not c or not c.get("address"):
+        return 1
+    addr = c["address"]
+    disp("closewindow", f"address:{addr}")
+    if close_setting() != "app":
+        return 0
+    sys.path.insert(0, "/usr/local/lib/obuntu")
+    try:
+        from system import perf_snapshot as ps
+    except Exception:
+        return 0
+    import signal
+    import time
+    table = ps.proc_table()
+    pid = c.get("pid") or 0
+    if pid not in table:
+        return 0
+    root = ps.app_root(pid, table)
+    r = table.get(root)
+    if not r or r["uid"] != os.getuid() or r["comm"] in PROTECTED:
+        return 0
+    # Other windows of the same app stay open: only quit with the last one
+    for o in hj("clients") or []:
+        if o.get("address") != addr and o.get("pid") in table and ps.app_root(o["pid"], table) == root:
+            return 0
+    # Give the app a moment to exit by itself (saving its session), then ask it to quit
+    for _ in range(20):
+        time.sleep(0.1)
+        if not os.path.exists(f"/proc/{root}"):
+            return 0
+    try:
+        os.kill(root, signal.SIGTERM)
+    except OSError:
+        pass
+    return 0
+
+
+def main(a: list[str]) -> int:
+    cmd = a[0] if a else "minimise"
+    if cmd in ("minimise", "minimize"):
+        close_overlay()
+        addr = a[1] if len(a) > 1 else (hj("activewindow") or {}).get("address")
+        if not addr:
+            return 1
+        disp("movetoworkspacesilent", f"{WS},address:{addr}")
+    elif cmd == "restore":
+        close_overlay()
+        wins = minimised()
+        addr = a[1] if len(a) > 1 else (wins[0]["address"] if wins else "")
+        if not addr:
+            subprocess.run(["notify-send", "-a", "Obuntu", "Nothing minimised"], stderr=subprocess.DEVNULL)
+            return 1
+        disp("movetoworkspace", f"{current_ws()},address:{addr}")
+        disp("focuswindow", f"address:{addr}")
+    elif cmd == "restore-all":
+        close_overlay()
+        ws = current_ws()
+        for c in minimised():
+            disp("movetoworkspacesilent", f"{ws},address:{c['address']}")
+    elif cmd in ("desktop", "show-desktop"):
+        return show_desktop()
+    elif cmd in ("float-pin", "pop", "pop-out"):
+        return float_pin(a[1] if len(a) > 1 else None)
+    elif cmd == "close":
+        return close_window(a[1] if len(a) > 1 else None)
+    elif cmd == "close-all":
+        return close_all()
+    elif cmd == "aspect":
+        return aspect(a[1] if len(a) > 1 else None)
+    elif cmd == "list":
+        print(json.dumps([{"address": c["address"], "class": c["class"], "title": c["title"]} for c in minimised()]))
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

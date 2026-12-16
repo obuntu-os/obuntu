@@ -1,6 +1,6 @@
 # Code Signing Policy
 
-Free code signing for Obuntu Windows binaries is provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+When SignPath signing is enabled for a release, free code signing for Obuntu Windows binaries is provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
 ## Scope
 
@@ -16,13 +16,14 @@ This policy applies to official release artefacts published from the public [obu
 
 ## Build Integrity
 
-- All signed Windows binaries are compiled exclusively on official **GitHub-hosted runners** (`windows-latest`) from the public `master` branch or signed release tags (`v*`) via [`.github/workflows/build-try-apps.yml`](../.github/workflows/build-try-apps.yml).
+- Signing runs only when the SignPath organisation is configured for the build; otherwise the Windows EXE is published unsigned. Check the file's digital signature before running it.
+- All Windows binaries are compiled exclusively on official **GitHub-hosted runners** (`windows-latest`) from the public `master` branch or signed release tags (`v*`) via [`.github/workflows/build-try-apps.yml`](../.github/workflows/build-try-apps.yml).
 - No local developer builds are submitted for signing.
-- Every release publishes verifiable `SHA256SUMS-try-apps` checksums alongside the signed binaries.
+- Every release publishes verifiable `SHA256SUMS-try-apps` checksums alongside the binaries.
 
 ## Privacy Policy
 
 Obuntu and the Try Obuntu launchers collect **zero telemetry, zero analytics, and zero crash reports**.
 
-- The Windows launcher connects only to GitHub Releases (`github.com/obuntu-os/obuntu`) to download the verified Obuntu ISO or overlay, Microsoft's Windows Package Manager (`winget`) if QEMU needs installing, and Canonical's official Ubuntu release mirror (`releases.ubuntu.com`) when setting up Obuntu in WSL2.
+- The Windows launcher connects to GitHub Releases (`github.com/obuntu-os/obuntu`) and `raw.githubusercontent.com` to download the Obuntu ISO, scripts or overlay, `assets.obuntu.dev`, Microsoft's Windows Package Manager (`winget`) if QEMU needs installing, and Canonical's official Ubuntu release mirror (`releases.ubuntu.com`) when setting up Obuntu in WSL2. Inside WSL2, setup also reaches `obuntu.dev` and the Ubuntu package archive.
 - No personal data, device identifiers, or usage metrics are transmitted to Obuntu maintainers or third-party analytics services.

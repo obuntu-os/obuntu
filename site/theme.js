@@ -22,7 +22,7 @@
     b.addEventListener("click", function(){
       var url = (document.querySelector('link[rel="canonical"]') || {}).href || location.href;
       var title = document.title;
-      var desc = (document.querySelector('meta[name="description"]') || {}).content || "Obuntu: Built for you. Approved for work.";
+      var desc = (document.querySelector('meta[name="description"]') || {}).content || "Obuntu: Built for you. Ready for work.";
       if (navigator.share) {
         navigator.share({ title: title, text: desc, url: url }).catch(function(){});
       } else if (navigator.clipboard && navigator.clipboard.writeText) {

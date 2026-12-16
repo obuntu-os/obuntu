@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# obuntu-zen: Obuntu's default browser (Zen, https://zen-browser.app), installed
+# system-wide in /opt/zen from the official GitHub release, checked against the
+# SHA-256 that GitHub publishes for the file. obuntu-update keeps it current
+# (Zen's own updater is switched off because /opt is read-only for users).
+#   obuntu-zen install|update [--file zen.tar.xz --sha256 HEX]   (root)
+#   obuntu-zen policies          (root) rewrite /opt/zen's policies.json (privacy, GPU video);
+#                                also done by every update, and by the package's postinst
+#   obuntu-zen status | version | latest
+#   obuntu-zen set-default       (current user: links, http/https, HTML files)
+set -euo pipefail
+
+PREFIX=/opt/zen
+REPO="zen-browser/desktop"
+API="https://api.github.com/repos/${REPO}/releases/latest"
+
+case "$(uname -m)" in
+  x86_64|amd64) ASSET="zen.linux-x86_64.tar.xz" ;;
+  aarch64|arm64) ASSET="zen.linux-aarch64.tar.xz" ;;
+  *) echo "Zen has no Linux build for $(uname -m)." >&2; exit 1 ;;
+esac
+
+installed_version() { cat "${PREFIX}/.obuntu-version" 2>/dev/null || true; }
+
+latest_json() {   # prints: tag url sha256
+  curl -fsSL --retry 3 --max-time 30 -H "Accept: application/vnd.github+json" "$API" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+for a in d.get("assets", []):
+    if a["name"] == sys.argv[1]:
+        dig = (a.get("digest") or "").removeprefix("sha256:")
+        print(d["tag_name"], a["browser_download_url"], dig)
+        break
+' "$ASSET"
+}
+
+need_root() {
+  if [[ $(id -u) -ne 0 ]]; then
+    if [[ -t 0 ]]; then exec sudo "$0" "$@"; else exec pkexec "$0" "$@"; fi
+  fi
+}
+
+write_policies() {   # Firefox enterprise policies: privacy defaults, no self-update, GPU video
+  # GPU video (VA-API) prefs are "default" status: they apply to existing profiles at the next
+  # Zen start, and anything the user set in about:config still wins.
+  # Written to a temp file and renamed, so Zen never reads a half-written file.
+  mkdir -p "$1/distribution"
+  local out="$1/distribution/policies.json" new="$1/distribution/.policies.json.new"
+  cat > "$new" <<'JSON'
+{
+  "policies": {
+    "DisableAppUpdate": true,
+    "DisableTelemetry": true,
+    "DisableFirefoxStudies": true,
+    "DisableDefaultBrowserAgent": true,
+    "DontCheckDefaultBrowser": true,
+    "EnableTrackingProtection": { "Value": true, "Cryptomining": true, "Fingerprinting": true },
+    "UserMessaging": { "ExtensionRecommendations": false, "FeatureRecommendations": false, "SkipOnboarding": false },
+    "Preferences": {
+      "media.hardware-video-decoding.enabled": { "Value": true, "Status": "default" },
+      "media.ffmpeg.vaapi.enabled": { "Value": true, "Status": "default" },
+      "media.rdd-ffmpeg.enabled": { "Value": true, "Status": "default" }
+    }
+  }
+}
+JSON
+  # NVIDIA-only PCs (no Intel/AMD GPU): nvidia-vaapi-driver also needs DMA-BUF forced on
+  # (session-env.sh sets MOZ_DISABLE_RDD_SANDBOX=1 there for the same driver).
+  local v vendors=""
+  for v in /sys/bus/pci/devices/*; do
+    [[ "$(cat "$v/class" 2>/dev/null)" == 0x03* ]] && vendors+=" $(cat "$v/vendor" 2>/dev/null)"
+  done
+  if [[ "$vendors" == *0x10de* && "$vendors" != *0x8086* && "$vendors" != *0x1002* ]] && command -v python3 >/dev/null; then
+    python3 - "$new" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["policies"]["Preferences"]["widget.dmabuf.force-enabled"] = {"Value": True, "Status": "default"}
+json.dump(d, open(p, "w"), indent=2)
+PY
+  fi
+  chmod 0644 "$new"
+  mv -f "$new" "$out"
+}
+
+do_install() {
+  local file="" sha="" tag="" url=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --file) file="$2"; shift 2 ;;
+      --sha256) sha="$2"; shift 2 ;;
+      --force) FORCE=1; shift ;;
+      *) shift ;;
+    esac
+  done
+  TMPD="$(mktemp -d /var/tmp/obuntu-zen.XXXXXX)"; local tmp="$TMPD"
+  trap 'rm -rf "${TMPD:-}"' EXIT
+  if [[ -z "$file" ]]; then
+    read -r tag url sha < <(latest_json) || { echo "Couldn't reach GitHub to find the latest Zen release." >&2; exit 1; }
+    [[ -n "$url" && -n "$sha" ]] || { echo "The Zen release has no ${ASSET} with a published checksum; not installing." >&2; exit 1; }
+    if [[ "$(installed_version)" == "$tag" && -x "${PREFIX}/zen" && "${FORCE:-0}" != 1 ]]; then
+      # Still refresh the policies, so installs made before a policy was added get it
+      write_policies "$PREFIX"
+      echo "Zen ${tag} is already up to date."; return 0
+    fi
+    echo "Downloading Zen ${tag}..."
+    curl -fL --retry 3 --progress-bar -o "$tmp/zen.tar.xz" "$url"
+    file="$tmp/zen.tar.xz"
+  fi
+  [[ -n "$sha" ]] || { echo "--sha256 is required with --file." >&2; exit 1; }
+  echo "${sha}  ${file}" | sha256sum -c --quiet - || { echo "Checksum mismatch: not installing." >&2; exit 1; }
+  [[ -n "$tag" ]] || tag="$(tar -xJf "$file" zen/application.ini -O 2>/dev/null | sed -n 's/^Version=//p')"
+
+  tar -xJf "$file" -C "$tmp"
+  [[ -x "$tmp/zen/zen" ]] || { echo "Unexpected archive layout." >&2; exit 1; }
+  write_policies "$tmp/zen"
+  echo "$tag" > "$tmp/zen/.obuntu-version"
+  chown -R root:root "$tmp/zen"; chmod -R u=rwX,go=rX "$tmp/zen"
+  # Swap in atomically; a running Zen keeps its files until it restarts
+  rm -rf "${PREFIX}.old"
+  [[ -d "$PREFIX" ]] && mv "$PREFIX" "${PREFIX}.old"
+  mv "$tmp/zen" "$PREFIX"
+  rm -rf "${PREFIX}.old"
+  ln -sf "${PREFIX}/zen" /usr/local/bin/zen
+  command -v update-desktop-database >/dev/null && update-desktop-database -q /usr/share/applications 2>/dev/null || true
+  echo "Zen ${tag} installed."
+}
+
+case "${1:-status}" in
+  install|update) shift; need_root install "$@"; do_install "$@" ;;
+  policies)
+    [[ -x "${PREFIX}/zen" ]] || { echo "Zen is not installed (obuntu-zen install)" >&2; exit 1; }
+    need_root policies; write_policies "$PREFIX"; echo "Zen policies updated (${PREFIX}/distribution/policies.json)." ;;
+  version) installed_version ;;
+  latest) latest_json | cut -d' ' -f1 ;;
+  status)
+    v="$(installed_version)"
+    if [[ -n "$v" ]]; then echo "Zen ${v} installed in ${PREFIX}"; else echo "Zen is not installed (obuntu-zen install)"; fi ;;
+  set-default)
+    for m in x-scheme-handler/http x-scheme-handler/https text/html application/xhtml+xml x-scheme-handler/about x-scheme-handler/unknown; do
+      xdg-mime default zen.desktop "$m" 2>/dev/null || true
+    done
+    xdg-settings set default-web-browser zen.desktop 2>/dev/null || true
+    echo "Zen is now your default browser." ;;
+  *) echo "usage: obuntu-zen {install|update|policies|status|version|latest|set-default}" >&2; exit 2 ;;
+esac

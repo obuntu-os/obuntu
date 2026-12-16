@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Obuntu idle screensaver (a Quickshell layer: Screensaver.qml).
+#   obuntu-screensaver on | off | toggle   allow / stop hypridle starting it when idle
+#   obuntu-screensaver start               start it now (does nothing while turned off)
+#   obuntu-screensaver preview             start it now even when turned off
+#   obuntu-screensaver stop                close it
+#   obuntu-screensaver status              "on" / "off" (+ "running" when visible)
+# hypridle runs `start` a little before the screen lock and `stop` on activity.
+set -euo pipefail
+source /usr/local/lib/obuntu/sh/common.sh
+
+CONF="${OBUNTU_USER_CONFIG}/screensaver.json"
+
+enabled() {
+  # Off unless the user turns it on.
+  [[ -f "$CONF" ]] || return 1
+  python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("enabled", False) else 1)' "$CONF" 2>/dev/null
+}
+
+set_enabled() {
+  mkdir -p "$(dirname "$CONF")"
+  printf '{"enabled": %s}\n' "$1" > "${CONF}.tmp" && mv -f "${CONF}.tmp" "$CONF"
+}
+
+qs_cfg() {
+  local cfg="/usr/share/obuntu/quickshell/shell.qml"
+  local user_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/obuntu/shell.qml"
+  [[ -f "$user_cfg" ]] && cfg="$user_cfg"
+  printf '%s' "$cfg"
+}
+ipc() { command -v qs >/dev/null 2>&1 && qs -p "$(qs_cfg)" ipc call screensaver "$@" 2>/dev/null; }
+
+case "${1:-status}" in
+  on|enable)
+    set_enabled true
+    obuntu_notify "Screensaver" "On: starts after a few idle minutes, before the screen locks." low
+    ;;
+  off|disable)
+    set_enabled false
+    ipc stop >/dev/null || true
+    obuntu_notify "Screensaver" "Off. The screen still locks when idle." low
+    ;;
+  toggle)
+    if enabled; then exec "$0" off; else exec "$0" on; fi
+    ;;
+  start|idle)
+    enabled || exit 0
+    # Not while the screen is locked, or when Keep-Awake says someone is watching
+    pidof hyprlock >/dev/null 2>&1 && exit 0
+    [[ -f /tmp/obuntu-awake.active ]] && exit 0
+    ipc start >/dev/null || exit 1
+    ;;
+  preview)
+    ipc start >/dev/null || { echo "The Obuntu shell is not running." >&2; exit 1; }
+    ;;
+  stop)
+    ipc stop >/dev/null || true
+    ;;
+  status)
+    state=off; enabled && state=on
+    [[ "$(ipc isActive || true)" == "true" ]] && state="$state running"
+    echo "$state"
+    ;;
+  -h|--help|help)
+    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+  *)
+    echo "Usage: obuntu-screensaver on|off|toggle|start|preview|stop|status" >&2
+    exit 2
+    ;;
+esac

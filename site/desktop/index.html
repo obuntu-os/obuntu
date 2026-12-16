@@ -18,7 +18,7 @@
 <meta property="og:locale" content="en_GB">
 <meta property="og:url" content="https://obuntu.dev/desktop/">
 <meta property="og:title" content="The Obuntu Desktop: Hyprland, 25 Live Themes &amp; Local AI">
-<meta property="og:description" content="No GNOME bloat. Hyprland tiling, 36px dock, 25 live themes, Thunar + Tailscale shares, drop-in AppImages, Rust-accelerated Wayland AI control and OpenWhisper voice.">
+<meta property="og:description" content="No GNOME bloat. Hyprland tiling, 36px dock, 25 live themes, Thunar + Tailscale shares, drop-in AppImages, Rust-accelerated Wayland AI control and local Whisper voice.">
 <meta property="og:image" content="https://obuntu.dev/img/og-card.png">
 <meta property="og:image:secure_url" content="https://obuntu.dev/img/og-card.png">
 <meta property="og:image:type" content="image/png">
@@ -30,9 +30,7 @@
 <meta name="twitter:description" content="No GNOME bloat. Hyprland, 36px dock, 25 live themes, drop-in AppImages, built-in dev tools and optional local AI.">
 <meta name="twitter:image" content="https://obuntu.dev/img/og-card.png">
 <meta name="twitter:image:alt" content="Obuntu desktop running Hyprland, Quickshell, bottom dock, Thunar and Foot">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=Martian+Mono:wdth,wght@75..112.5,300..600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../fonts/fonts.css">
 <meta name="color-scheme" content="dark">
 <link rel="stylesheet" href="../style.css">
 <script type="application/ld+json">
@@ -63,8 +61,9 @@
         <ul>
           <li><a href="./" aria-current="page">Desktop</a></li>
           <li><a href="../security/">Security</a></li>
+          <li><a href="../status/">Status</a></li>
           <li><a href="../download/">Download</a></li>
-          <li><a href="../share/">Share</a></li>
+          <li class="opt"><a href="../share/">Share</a></li>
           <li class="opt"><a href="https://github.com/obuntu-os/obuntu">GitHub</a></li>
           <li><a class="nav-cta" href="../try/?boot=1">Try live</a></li>
         </ul>
@@ -87,7 +86,10 @@
   <section class="sec">
     <figure class="showcase">
       <div class="shot-wrap">
-        <img src="../img/obuntu-desktop.png" width="1920" height="1032" alt="Real screenshot of Obuntu desktop showing Quickshell bar, 36px dock, dark Thunar, Foot terminal, open-tip droplet cursor and Mako notification">
+        <picture>
+          <source type="image/webp" srcset="../img/obuntu-desktop.webp">
+          <img src="../img/obuntu-desktop.png" width="1920" height="1080" alt="Obuntu 26.04.1 LTS desktop on Hyprland: Quickshell top bar with Wi-Fi, Tailscale and battery status, the 36px dock, dark Thunar, a Foot terminal in a git project and the open-tip droplet cursor">
+        </picture>
       </div>
       <figcaption class="shot-bar">
         <span><strong>Real capture from Obuntu 26.04.1 LTS.</strong> No mock-ups.</span>
@@ -97,27 +99,70 @@
 
     <div class="bento bento-3" style="margin-top:18px">
       <article class="cell">
-        <span class="cell-k">BAR &amp; DOCK</span>
+        <span class="cell-k">BAR &amp; DOCK <span class="fs-badge fs-tested" data-feature="desktop-shell" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span></span>
         <h3>Quickshell + 36px dock</h3>
-        <p>Workspaces, clock, battery, network, keep-awake and a silent-until-active live AI Pilot badge sit in a 24px top bar. Hover to stop Pilot straight away via <code>waypilot-core</code>, or middle-click <code>✦</code> for Voice Pilot. Toggle the bottom dock anytime with <code>obuntu-toggle dock</code>.</p>
+        <p>A 24px top bar, a dock and a launcher, restarted automatically if the shell crashes.</p>
+        <ul class="specs">
+          <li><strong>Panels <span class="fs-badge fs-tested" data-feature="topbar-panels" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span></strong><span>Sound, Wi-Fi, Bluetooth, battery, performance, security, session, calendar.</span></li>
+          <li><strong>Dock <span class="fs-badge fs-tested" data-feature="dock" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span></strong><span>Pinned and running apps, right-click menu, minimise/restore.</span></li>
+          <li><strong>Launcher <span class="fs-badge fs-tested" data-feature="launcher" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span></strong><span><kbd>Super</kbd> <kbd>Space</kbd>: apps, settings, actions, files, sums.</span></li>
+          <li><strong>Title bars <span class="fs-badge fs-tested" data-feature="window-titlebars" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span></strong><span>Optional, drag to move.</span></li>
+        </ul>
       </article>
       <article class="cell">
-        <span class="cell-k">FILES, APPS &amp; CURSORS</span>
+        <span class="cell-k">FILES, APPS &amp; CURSORS <span class="fs-badge fs-experimental" data-feature="thunar-remote" title="Shipped but not yet tested end to end">Experimental</span></span>
         <h3>Thunar, Tailscale shares &amp; AppImages</h3>
-        <p>Standalone Thunar handles <code>smb://</code>, <code>sftp://</code>, <code>davs://</code>, zip extraction and Tailscale peer browsing via <code>obuntu-connect</code>. Drop any <code>.AppImage</code> into <code>~/Applications</code> and it pulls the real icon and fixes Wayland automatically.</p>
+        <p>Standalone Thunar handles <code>smb://</code>, <code>sftp://</code>, <code>davs://</code>, zip extraction and Tailscale peer browsing via <code>obuntu-connect</code> (after installing Tailscale from the top bar). Drop any <code>.AppImage</code> into <code>~/Applications</code> and it pulls the real icon and adds Wayland hints automatically <span class="fs-badge fs-experimental" data-feature="appimages" title="Shipped but not yet tested end to end">Experimental</span>.</p>
       </article>
       <article class="cell">
-        <span class="cell-k">HARDWARE</span>
+        <span class="cell-k">HARDWARE <span class="fs-badge fs-experimental" data-feature="laptop-hardware" title="Shipped but not yet tested end to end">Experimental</span></span>
         <h3>Laptops, docks &amp; hybrid GPUs</h3>
-        <p>Official Ubuntu drivers handle NVIDIA and Wi-Fi. Hybrid-GPU laptops keep the discrete card asleep until needed, with Thunderbolt docking, lid handling, TPM 2.0 unlock and battery charge caps wired in.</p>
+        <p>Official Ubuntu drivers handle NVIDIA and Wi-Fi. Hybrid-GPU laptops keep the discrete card asleep until needed, with Thunderbolt docking, lid handling, TPM 2.0 unlock and battery charge caps wired in. <code>obuntu-gpu</code> shows whether video, screen recording and AI use the GPU, with one-click driver installs <span class="fs-badge fs-experimental" data-feature="gpu-accel" title="Shipped but not yet tested end to end">Experimental</span>, and WireGuard VPNs connect from the menu without extra apps <span class="fs-badge fs-experimental" data-feature="vpn-wireguard" title="Shipped but not yet tested end to end">Experimental</span>.</p>
       </article>
+    </div>
+
+    <div class="shot-grid wide">
+      <figure class="shot-tile">
+        <img src="../img/obuntu-quick-panels.webp" width="2400" height="788" loading="lazy" decoding="async" alt="Four Quickshell drop-down panels from the top bar: Wi-Fi network list with demo networks, Tailscale devices, calendar, and the Appearance theme picker">
+        <figcaption><strong>Top bar panels.</strong> Wi-Fi, Tailscale, calendar and Appearance drop down from the bar.</figcaption>
+      </figure>
+    </div>
+    <div class="shot-grid">
+      <figure class="shot-tile">
+        <img src="../img/obuntu-launcher.webp" width="1360" height="1000" loading="lazy" decoding="async" alt="Obuntu command menu opened with Super+Space: search box above Apps, Appearance, Trigger, Setup, Install, Remove, Update, Learn and System">
+        <figcaption><strong>Command menu.</strong> <kbd>Super</kbd> <kbd>Space</kbd>.</figcaption>
+      </figure>
+      <figure class="shot-tile">
+        <img src="../img/obuntu-network-settings.webp" width="1160" height="800" loading="lazy" decoding="async" alt="Network Settings form listing Overview, Wi-Fi networks, IP and DNS, Hotspot, Proxy, Airplane mode, VPN, Tailscale, Connect to a computer and Fix my connection">
+        <figcaption><strong>Network Settings.</strong> A native form, no terminal.</figcaption>
+      </figure>
+      <figure class="shot-tile">
+        <img src="../img/obuntu-vpn-wireguard.webp" width="1320" height="1594" loading="lazy" decoding="async" alt="Add a WireGuard VPN form with name, private key, VPN address, DNS, server key, endpoint and allowed IPs fields">
+        <figcaption><strong>WireGuard VPN.</strong> Added from the menu without extra apps.</figcaption>
+      </figure>
+    </div>
+    <div class="shot-grid">
+      <figure class="shot-tile">
+        <img src="../img/obuntu-performance-gpus.webp" width="1480" height="904" loading="lazy" decoding="async" alt="Top bar showing CPU 20% and GPU 65%, with the Performance panel open below: CPU, memory and one tile per GPU (an NVIDIA card and built-in graphics), then the apps using the most">
+        <figcaption><strong>Performance.</strong> CPU and GPU in the bar; one tile per GPU <span class="fs-badge fs-experimental" data-feature="gpu-detect" title="Shipped but not yet tested end to end">Experimental</span></figcaption>
+      </figure>
+      <figure class="shot-tile">
+        <img src="../img/obuntu-remote-desktop.webp" width="1086" height="1366" loading="lazy" decoding="async" alt="Remote desktop form: pick a computer from your tailnet or type an address, optional user name, Private screen switch, and what to install on the other computer">
+        <figcaption><strong>Remote desktop (Gliff).</strong> Another Hyprland PC in a window, over ssh <span class="fs-badge fs-experimental" data-feature="remote-desktop-gliff" title="Shipped but not yet tested end to end">Experimental</span></figcaption>
+      </figure>
+    </div>
+    <div class="shot-grid wide">
+      <figure class="shot-tile">
+        <img src="../img/obuntu-osd.webp" width="1456" height="170" loading="lazy" decoding="async" alt="Volume at 62% and brightness at 80% on-screen bars above the dock">
+        <figcaption><strong>Volume &amp; brightness.</strong> A quiet bar above the dock that never takes focus <span class="fs-badge fs-experimental" data-feature="osd-native" title="Shipped but not yet tested end to end">Experimental</span></figcaption>
+      </figure>
     </div>
   </section>
 
   <section class="sec" id="themes">
     <div class="sec-head">
       <div class="sec-head-copy">
-        <p class="eyebrow">Live Themes &amp; Custom Artwork</p>
+        <p class="eyebrow">Live Themes &amp; Custom Artwork <span class="fs-badge fs-experimental" data-feature="themes" title="Shipped but not yet tested end to end">Experimental</span></p>
         <h2>Twenty-five themes, ten bespoke developer artworks.</h2>
         <p class="intro">Click any signature theme below to preview its real full-resolution wallpaper, animated Hyprland border glow, Quickshell bar, dock, GTK, Foot, Ghostty and Neovim palette switched in one command via <code>obuntu-theme-set</code>.</p>
       </div>
@@ -192,11 +237,11 @@
             <div style="opacity:.65;margin-top:auto">sftp://devbox · Tailscale</div>
           </div>
           <div class="mini-win act">
-            <div class="wt">foot (zsh)</div>
+            <div class="wt">ghostty (bash)</div>
             <div>$ obuntu-theme-set <span id="mini-slug">obuntu-obsidian</span></div>
-            <div class="ok">✓ Hyprland, Quickshell, GTK, Foot, Neovim</div>
+            <div class="ok">✓ Hyprland, Quickshell, GTK, Ghostty, Neovim</div>
             <div>$ obuntu-diag</div>
-            <div class="ok">✓ Ubuntu 26.04.1 LTS · All checks passed</div>
+            <div class="ok">✓ Ubuntu 26.04.1 LTS identity</div>
           </div>
         </div>
         <div class="mini-dock">
@@ -211,31 +256,59 @@
       <div class="sec-head-copy">
         <p class="eyebrow">AI Hub, Computer Control &amp; Voice</p>
         <h2>Optional local AI, wired cleanly into Wayland.</h2>
-        <p class="intro">Everything stays on your machine by default. No background daemons sitting in RAM when idle, and hard human overrides on every action.</p>
+        <p class="intro">Everything stays on your machine by default. Obuntu's AI tools start on demand; what keeps running (Ollama's server, the OpenWhispr app, hands-free "Hey Obuntu" listening) does so only once you install or turn it on. Hard human overrides guard sensitive actions.</p>
       </div>
     </div>
 
     <div class="bento bento-2">
       <article class="cell hi">
-        <span class="cell-k">UNIVERSAL AI HUB &amp; LLM TUNER · SUPER+CTRL+X</span>
+        <span class="cell-k">UNIVERSAL AI HUB &amp; LLM TUNER · SUPER+CTRL+X <span class="fs-badge fs-experimental" data-feature="ai-hub" title="Shipped but not yet tested end to end">Experimental</span></span>
         <h3>23 providers + 4-tier <code>obuntu-llm</code> splitter</h3>
-        <p>Plugs into local engines (Ollama, llama-server, vLLM, LM Studio), keyring-backed APIs (including OpenCode Zen) and subscription CLIs (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kiro, Pi, OpenCode, GitHub Copilot). <code>obuntu-llm</code> profiles your CPU/GPU/NVMe, plans 4-tier VRAM → RAM → NVMe → Tailscale RPC GGUF splits, and builds optimised engines (<code>llama-cpp</code>, <code>xolotl</code>, <code>rustingstrata</code>). Cloud stays off until you run <code>sudo obuntu-ai policy hybrid</code>.</p>
+        <p>Plugs into local engines (Ollama, llama-server, vLLM, LM Studio), keyring-backed APIs (including OpenCode Zen) and subscription CLIs (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kiro, Pi, OpenCode, GitHub Copilot). <code>obuntu-llm</code> profiles your CPU/GPU/NVMe, plans 4-tier VRAM → RAM → NVMe → Tailscale RPC GGUF splits, and builds optimised engines (<code>llama-cpp</code>, <code>xolotl</code>, <code>rustingstrata</code>). Claude Code, Codex, Gemini CLI, Copilot, Cursor, OpenCode, Antigravity and Kiro install and sign in from the AI Hub (sign-in opens a small window and your browser). Cloud stays off until you run <code>sudo obuntu-ai policy hybrid</code>. Claude subscription <span class="fs-badge fs-tested" data-feature="ai-claude" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span> · other agent installs <span class="fs-badge fs-experimental" data-feature="ai-agent-installs" title="Shipped but not yet tested end to end">Experimental</span> · offline local models <span class="fs-badge fs-experimental" data-feature="ai-local-models" title="Shipped but not yet tested end to end">Experimental</span></p>
       </article>
       <article class="cell hi">
-        <span class="cell-k">COMPUTER CONTROL · SUPER+ALT+A</span>
+        <span class="cell-k">COMPUTER CONTROL · SUPER+ALT+A <span class="fs-badge fs-experimental" data-feature="ai-computer-pilot" title="Shipped but not yet tested end to end">Experimental</span></span>
         <h3>Rust-accelerated Wayland control, CDP &amp; Macros</h3>
-        <p>Backed by <code>waypilot-core</code> (zero-<code>unsafe</code> Rust, 0&nbsp;MB idle RAM): pipelined AT-SPI2 actions, pure-Wayland virtual mouse control (glides, hover, drag-and-drop, right/double/triple click and scroll with zero <code>/dev/uinput</code>), loopback Browser CDP on <code>127.0.0.1</code> (Brave, Chromium, Chrome, blocking <code>chrome-extension://</code> vaults), reusable <code>{{param}}</code> macros, a native <code>GUI Models</code> tab in AI Hub for 16 open-source models (1-click Use/Pull/Serve) and a 5-case offline benchmark.</p>
+        <p>Backed by <code>waypilot-core</code> (no <code>unsafe</code> code in its own Rust, 0&nbsp;MB idle RAM): pipelined AT-SPI2 actions, pure-Wayland virtual mouse control (glides, hover, drag-and-drop, right/double/triple click and scroll with zero <code>/dev/uinput</code>), loopback Browser CDP on <code>127.0.0.1</code> for Chromium-based browsers (Brave, Chromium, Chrome; Zen and Firefox aren't supported for page control), blocking <code>chrome-extension://</code> vaults, reusable <code>{{param}}</code> macros, a native <code>GUI Models</code> tab in AI Hub for 16 open-source models (1-click Use/Download/Serve) and a 5-case offline benchmark.</p>
       </article>
       <article class="cell">
-        <span class="cell-k">OPENWHISPER VOICE</span>
-        <h3>Voice Pilot &amp; live dictation</h3>
-        <p><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd> (single turn) or <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd> (continuous) runs desktop tasks or Guide mode by voice and stops when you pause. <kbd>Alt</kbd> <kbd>Space</kbd> streams local OpenWhisper straight into any text field (refuses password boxes) and revises words in place with spoken edits like <em>"scratch that"</em> or <em>"delete last sentence"</em>.</p>
+        <span class="cell-k">LOCAL WHISPER VOICE</span>
+        <h3>Obuntu Voice, hands-free &amp; dictation</h3>
+        <p>Whisper speech-to-text (faster-whisper) runs on your machine, on an NVIDIA GPU when present with CPU fallback <span class="fs-badge fs-tested" data-feature="voice-transcription" title="Tested 2026-12-16 on Dell Precision 7680">Tested</span>. Obuntu Voice <span class="fs-badge fs-experimental" data-feature="obuntu-voice" title="Shipped but not yet tested end to end">Experimental</span>: tap or hold <kbd>Alt</kbd> <kbd>Space</kbd> and speak; words for the focused text box are cleaned up and typed, while requests like <em>"open Firefox"</em> or <em>"what's using my CPU?"</em> are carried out or answered, using local speech models (<kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd> works too). <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd> turns optional hands-free <em>"Hey Obuntu"</em> listening on or off, processed only on this computer <span class="fs-badge fs-experimental" data-feature="voice-hands-free" title="Shipped but not yet tested end to end">Experimental</span>. Optional engines: classic Whisper dictation <span class="fs-badge fs-experimental" data-feature="voice-dictation" title="Shipped but not yet tested end to end">Experimental</span>, which types each phrase when you pause, skips password fields and handles spoken edits like <em>"scratch that"</em> within the current phrase, or the OpenWhispr app <span class="fs-badge fs-experimental" data-feature="openwhispr-dictation" title="Shipped but not yet tested end to end">Experimental</span>.</p>
       </article>
       <article class="cell">
-        <span class="cell-k">HUMAN GATES &amp; MCP</span>
-        <h3>Sub-1 ms kill switch, Guide mode &amp; offline sandbox</h3>
-        <p>Sensitive actions (passwords, delete, send, pay, terminal commands) require a real mouse click to confirm. Move your physical mouse or double-tap <kbd>Esc</kbd> <kbd>Esc</kbd> and <code>waypilot-core</code> stops execution in under 1&nbsp;ms. <code>obuntu-mcp</code> gives agents read-only system and LLM hardware tools (<code>obuntu_llm_probe</code>, <code>obuntu_llm_plan</code>), or 17 gated computer/CDP/macro tools with <code>--computer</code>. Untrusted tools run in <code>obuntu-ai-sandbox --offline</code>.</p>
+        <span class="cell-k">HUMAN GATES &amp; MCP <span class="fs-badge fs-experimental" data-feature="ai-mcp-sandbox" title="Shipped but not yet tested end to end">Experimental</span></span>
+        <h3>Kill switch, Guide mode &amp; offline sandbox</h3>
+        <p>Sensitive actions (passwords, delete, send, pay, terminal commands) require a real mouse click to confirm. Move your physical mouse or double-tap <kbd>Esc</kbd> <kbd>Esc</kbd> and <code>waypilot-core</code> stops execution. <code>obuntu-mcp</code> gives agents read-only system and LLM hardware tools (<code>obuntu_llm_probe</code>, <code>obuntu_llm_plan</code>), or 17 gated computer/CDP/macro tools with <code>--computer</code> (you approve each session and every sensitive action). Untrusted tools run in <code>obuntu-ai-sandbox --offline</code>.</p>
       </article>
+    </div>
+    <div class="shot-grid">
+      <figure class="shot-tile">
+        <img src="../img/obuntu-ai-hub-models.webp" width="1720" height="1280" loading="lazy" decoding="async" alt="AI Hub Models tab: model search with filters and a list of local Ollama models sized for this PC's GPU">
+        <figcaption><strong>AI Hub · Models.</strong> <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>X</kbd>.</figcaption>
+      </figure>
+      <figure class="shot-tile">
+        <img src="../img/obuntu-ai-hub-voice.webp" width="1720" height="1280" loading="lazy" decoding="async" alt="AI Hub Voice tab: speech engine choice, dictation, cleanup and assistant models, shortcut, mode, microphone and language">
+        <figcaption><strong>AI Hub · Voice.</strong> Engine, models and dictation settings.</figcaption>
+      </figure>
+      <figure class="shot-tile">
+        <img src="../img/obuntu-voice-pill.webp" width="1760" height="600" loading="lazy" decoding="async" alt="Obuntu Voice pill above the dock: listening with a live waveform, then answering what is using the CPU">
+        <figcaption><strong>Obuntu Voice.</strong> <kbd>Alt</kbd> <kbd>Space</kbd>: listening, then answering.</figcaption>
+      </figure>
+    </div>
+    <div class="shot-grid">
+      <figure class="shot-tile">
+        <img src="../img/obuntu-ai-hub-threads.webp" width="1720" height="1280" loading="lazy" decoding="async" alt="AI Hub Threads tab: coding threads grouped by project, each with its AI and status (working, waiting, done, needs you), beside the New thread form with sandbox and read-only choices">
+        <figcaption><strong>AI Hub · Threads.</strong> Several coding AIs at once, each in a sandbox <span class="fs-badge fs-experimental" data-feature="ai-hub" title="Shipped but not yet tested end to end">Experimental</span></figcaption>
+      </figure>
+      <figure class="shot-tile">
+        <img src="../img/obuntu-pilot-panel.webp" width="808" height="2124" loading="lazy" decoding="async" alt="Pilot panel: who is in control, Do it / Guide me / In the background, the AI driving the computer, and a five-step plan with two steps done, one running and two waiting">
+        <figcaption><strong>Pilot.</strong> <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>P</kbd>: a plan you can watch, step by step <span class="fs-badge fs-experimental" data-feature="pilot-panel" title="Shipped but not yet tested end to end">Experimental</span></figcaption>
+      </figure>
+      <figure class="shot-tile">
+        <img src="../img/obuntu-voice-profiles.webp" width="1496" height="1336" loading="lazy" decoding="async" alt="Voices panel with three demo people: Alex (owner) and Sam (family) learned from 30 recordings each, and Robin (guest) not learned yet">
+        <figcaption><strong>Voices.</strong> Obuntu knows who is speaking and answers each person their way <span class="fs-badge fs-experimental" data-feature="obuntu-voice-profiles" title="Shipped but not yet tested end to end">Experimental</span></figcaption>
+      </figure>
     </div>
   </section>
 
@@ -248,19 +321,19 @@
     </div>
     <div class="bento bento-3">
       <article class="cell">
-        <span class="cell-k">PROJECTS &amp; TMUX</span>
+        <span class="cell-k">PROJECTS &amp; TMUX <span class="fs-badge fs-experimental" data-feature="dev-tools" title="Shipped but not yet tested end to end">Experimental</span></span>
         <h3><code>obuntu-project</code> &amp; <code>tdl</code></h3>
         <p><kbd>Super</kbd> <kbd>P</kbd> scans your git repos with branch, dirty state and stack, opening a named tmux session. <code>tdl</code> opens a 3-pane editor, AI and shell layout. <code>fip</code> forwards remote ports over SSH.</p>
       </article>
       <article class="cell">
-        <span class="cell-k">REMOTE &amp; SYNC</span>
+        <span class="cell-k">REMOTE &amp; SYNC <span class="fs-badge fs-experimental" data-feature="tailscale-extras" title="Shipped but not yet tested end to end">Experimental</span></span>
         <h3><code>obuntu-remote</code> &amp; <code>obuntu-sync</code></h3>
         <p><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>R</kbd> turns on lid-closed Tailscale dev mode on AC while keeping screen lock active. <code>obuntu-sync</code> backs up and restores your configs with AES-256 encryption. Never touches <code>~/.ssh</code>.</p>
       </article>
       <article class="cell">
-        <span class="cell-k">SCAFFOLDING</span>
+        <span class="cell-k">SCAFFOLDING <span class="fs-badge fs-experimental" data-feature="dev-tools" title="Shipped but not yet tested end to end">Experimental</span></span>
         <h3><code>obuntu-scaffold</code></h3>
-        <p>Generates Qt6/QML, Python, Rust, Go, Node, Laravel, Rails or .NET projects offline with tests, a <code>Makefile</code> and <code>AGENTS.md</code>. Services bind to <code>127.0.0.1</code> with rootless Podman.</p>
+        <p>Generates Qt6/QML, Python, Rust, Go and Node projects offline, and Laravel, Rails or .NET once their toolchains are installed (these may need the internet), with tests, a <code>Makefile</code> and <code>AGENTS.md</code>. Services bind to <code>127.0.0.1</code> with rootless Podman.</p>
       </article>
     </div>
   </section>
@@ -272,6 +345,12 @@
         <h2>Every shortcut, filterable.</h2>
         <p class="intro">Press <kbd>Super</kbd> <kbd>K</kbd> anytime inside Obuntu to read live bindings straight from your config.</p>
       </div>
+    </div>
+    <div class="shot-grid" style="max-width:780px">
+      <figure class="shot-tile">
+        <img src="../img/obuntu-shortcuts.webp" width="1576" height="1336" loading="lazy" decoding="async" alt="Keyboard shortcuts panel: search box, quick actions for Pilot, Ask AI, AI Hub, Voice, AI threads and Screenshot with their keys, then app shortcuts, and buttons to change, turn off or reset a shortcut">
+        <figcaption><strong>Keyboard shortcuts.</strong> <kbd>Super</kbd> <kbd>K</kbd>: search, change or turn off any shortcut <span class="fs-badge fs-experimental" data-feature="shortcuts-editor" title="Shipped but not yet tested end to end">Experimental</span></figcaption>
+      </figure>
     </div>
 
     <div class="tabs" id="key-filters" role="group" aria-label="Filter shortcuts">
@@ -285,21 +364,21 @@
       <table class="cmp" id="key-table">
         <thead><tr><th scope="col">Action</th><th scope="col">Shortcut</th><th scope="col">What it does</th></tr></thead>
         <tbody>
-          <tr data-cat="core"><th scope="row">Command menu</th><td><kbd>Super</kbd> <kbd>Space</kbd></td><td>Apps, themes, Wi-Fi, Tailscale, <code>=calc</code>, <code>/files</code>, <code>?ai</code>, <code>@do</code>, <code>@@guide</code>, <code>!cmd</code></td></tr>
-          <tr data-cat="core"><th scope="row">Terminal</th><td><kbd>Super</kbd> <kbd>Return</kbd></td><td>Instant shared Foot terminal server</td></tr>
+          <tr data-cat="core"><th scope="row">Command menu <span class="fs-badge fs-tested" data-feature="launcher" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span></th><td><kbd>Super</kbd> <kbd>Space</kbd></td><td>Apps, themes, Wi-Fi, Tailscale, <code>=calc</code>, <code>/files</code>, <code>?ai</code>, <code>@do</code>, <code>@@guide</code>, <code>!cmd</code></td></tr>
+          <tr data-cat="core"><th scope="row">Terminal <span class="fs-badge fs-experimental" data-feature="ghostty-default-terminal" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Super</kbd> <kbd>Return</kbd></td><td>Ghostty (change it in Setup › Defaults)</td></tr>
           <tr data-cat="core"><th scope="row">Close window</th><td><kbd>Super</kbd> <kbd>W</kbd></td><td>Closes the active window</td></tr>
-          <tr data-cat="core"><th scope="row">Live cheat sheet</th><td><kbd>Super</kbd> <kbd>K</kbd></td><td>Reads every active shortcut from your Hyprland config</td></tr>
-          <tr data-cat="ai"><th scope="row">Universal AI Hub</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>X</kbd></td><td>23 providers, task routing, MCP/skill sync and local usage stats</td></tr>
-          <tr data-cat="ai"><th scope="row">AI bar / scratchpad</th><td><kbd>Super</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>X</kbd></td><td>Ask AI, run desktop tasks (<code>@</code>), or open the AI scratchpad</td></tr>
-          <tr data-cat="ai"><th scope="row">Computer control / Guide</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Alt</kbd> <kbd>A</kbd></td><td>Wayland automation or Visual Guide mode (highlights without clicking)</td></tr>
-          <tr data-cat="ai"><th scope="row">Voice computer pilot</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd> / <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd></td><td>Local OpenWhisper voice control (single turn or continuous loop)</td></tr>
-          <tr data-cat="ai"><th scope="row">Live streaming dictation</th><td><kbd>Alt</kbd> <kbd>Space</kbd></td><td>Field-aware OpenWhisper with live edits (skips password boxes)</td></tr>
-          <tr data-cat="ai"><th scope="row">Emergency AI stop</th><td><kbd>Esc</kbd> <kbd>Esc</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Esc</kbd></td><td>Sub-1 ms Rust kill switch via <code>waypilot-core</code> (or move your mouse)</td></tr>
-          <tr data-cat="dev"><th scope="row">Project repo switcher</th><td><kbd>Super</kbd> <kbd>P</kbd></td><td>Jump straight into any git repo in a named tmux session</td></tr>
-          <tr data-cat="dev"><th scope="row">Remote phone dev mode</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>R</kbd></td><td>AC lid-closed keep-awake + Tailscale IP while screen lock stays on</td></tr>
-          <tr data-cat="dev"><th scope="row">Redact clipboard PII</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd></td><td>Strips private keys, API tokens, JWTs, UK NI numbers and emails in place</td></tr>
+          <tr data-cat="core"><th scope="row">Live cheat sheet <span class="fs-badge fs-experimental" data-feature="shortcut-sheet" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Super</kbd> <kbd>K</kbd></td><td>Lists Obuntu's shortcuts straight from your Hyprland config</td></tr>
+          <tr data-cat="ai"><th scope="row">Universal AI Hub <span class="fs-badge fs-experimental" data-feature="ai-hub" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>X</kbd></td><td>23 providers, task routing, MCP/skill sync and local usage stats</td></tr>
+          <tr data-cat="ai"><th scope="row">AI bar / scratchpad <span class="fs-badge fs-experimental" data-feature="ai-hub" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Super</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>X</kbd></td><td>Ask AI, run desktop tasks (<code>@</code>), or open the AI scratchpad</td></tr>
+          <tr data-cat="ai"><th scope="row">Computer control / Guide <span class="fs-badge fs-experimental" data-feature="ai-computer-pilot" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Alt</kbd> <kbd>A</kbd></td><td>Wayland automation or Visual Guide mode (highlights without clicking)</td></tr>
+          <tr data-cat="ai"><th scope="row">Hands-free voice <span class="fs-badge fs-experimental" data-feature="voice-hands-free" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd></td><td>Turns local <em>"Hey Obuntu"</em> listening on or off (a red chip in the top bar shows the mic is open)</td></tr>
+          <tr data-cat="ai"><th scope="row">Obuntu Voice <span class="fs-badge fs-experimental" data-feature="obuntu-voice" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Alt</kbd> <kbd>Space</kbd> / <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd></td><td>Speak, then press again (or hold <kbd>Alt</kbd> <kbd>Space</kbd> while talking): types cleaned-up words into the focused box, or does what you ask</td></tr>
+          <tr data-cat="ai"><th scope="row">Emergency AI stop <span class="fs-badge fs-experimental" data-feature="ai-computer-pilot" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Esc</kbd> <kbd>Esc</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Esc</kbd></td><td>Rust kill switch via <code>waypilot-core</code> (or move your mouse)</td></tr>
+          <tr data-cat="dev"><th scope="row">Project repo switcher <span class="fs-badge fs-experimental" data-feature="dev-tools" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Super</kbd> <kbd>P</kbd></td><td>Jump straight into any git repo in a named tmux session</td></tr>
+          <tr data-cat="dev"><th scope="row">Remote phone dev mode <span class="fs-badge fs-experimental" data-feature="tailscale-extras" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>R</kbd></td><td>AC lid-closed keep-awake + Tailscale IP while screen lock stays on</td></tr>
+          <tr data-cat="dev"><th scope="row">Redact clipboard PII <span class="fs-badge fs-experimental" data-feature="clipboard-redaction" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd></td><td>Redacts private keys, API tokens, bearer JWTs, passwords, emails, IP addresses and UK NI numbers in place</td></tr>
           <tr data-cat="dev"><th scope="row">Keep-Awake picker</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>A</kbd></td><td>Prevents sleep on AC for chosen apps while screen lock stays on</td></tr>
-          <tr data-cat="dev"><th scope="row">Scaffold project</th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>N</kbd></td><td>Creates an app, service, Quickshell plugin or theme offline</td></tr>
+          <tr data-cat="dev"><th scope="row">Scaffold project <span class="fs-badge fs-experimental" data-feature="dev-tools" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>N</kbd></td><td>Creates an app, service, Quickshell plugin or theme (most stacks work offline)</td></tr>
         </tbody>
       </table>
     </div>
@@ -309,10 +388,10 @@
     <div class="cta-band">
       <div>
         <h2>Next: see what is locked down underneath.</h2>
-        <p>Check the zero-telemetry baseline, Trivy + live USN/KEV scanning, live browser shell and GRUB rollback simulator.</p>
+        <p>Check the zero-telemetry baseline, Trivy + live USN/KEV scanning and the live browser shell, or see what has been tested on the <a href="../status/">feature status</a> page.</p>
       </div>
       <div class="actions">
-        <a class="btn" href="../security/">Security &amp; Rollback →</a>
+        <a class="btn" href="../security/">Security &amp; Privacy →</a>
         <a class="btn btn-ghost" href="../download/#try-native">Try native app</a>
       </div>
     </div>
@@ -335,6 +414,7 @@
         <a href="../">Home</a>
         <a href="./">Desktop &amp; AI</a>
         <a href="../security/">Security</a>
+        <a href="../status/">Feature status</a>
         <a href="../download/">Download</a>
         <a href="../share/">Share</a>
         <a href="../try/?boot=1">Try live</a>

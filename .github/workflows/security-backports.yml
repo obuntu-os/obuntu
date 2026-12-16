@@ -1,0 +1,155 @@
+name: Security backports (watch, build, publish)
+
+# Daily: find Ubuntu 26.04 security fixes that exist only in Ubuntu Pro for packages an
+# Obuntu install contains, and open ONE issue per notice for a human to decide. Nothing is
+# built or published from the watcher. A backport ships only after a human merges a recipe
+# (scripts/security-backports/recipes/<source>.json, "status": "approved") and approves the
+# protected "security-backports" environment for the publish job.
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'scripts/security-backports/**'
+      - 'overlay/etc/apparmor.d/**'
+      - 'overlay/etc/apt/preferences.d/60-obuntu-security-backports'
+      - '.github/workflows/security-backports.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'scripts/security-backports/recipes/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-backports-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: What a fresh Obuntu install contains (simulated in ubuntu:26.04)
+        run: ./scripts/security-backports/installset.sh all > installset.tsv
+
+      - name: Find Pro-only fixes (Ubuntu OSV data, Debian tracker)
+        run: |
+          python3 -I scripts/security-backports/watch.py --package-list installset.tsv \
+            --json status.json --markdown-dir briefs
+
+      - name: Keep the status index (published on obuntu.dev by the APT pipeline)
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-backports-status
+          path: status.json
+
+      - name: One issue per notice (deduplicated); close the ones that no longer apply
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh label create security-backport --color B60205 \
+            --description "Ubuntu Pro-only fix: Obuntu backport candidate" 2>/dev/null || true
+          shopt -s nullglob
+          gh issue list --label security-backport --state all --limit 1000 --json body \
+            -q '.[].body' | grep -oE 'obuntu-security-backport:[^ ]+ -->' | sed 's/^obuntu-security-backport://; s/ -->$//' \
+            | sort -u > known.txt || true
+          current=""
+          for f in briefs/*.md; do
+            marker="$(head -n1 "$f")"
+            key="${marker#<!-- obuntu-security-backport:}"; key="${key% -->}"
+            current+="${key}"$'\n'
+            if grep -qxF "$key" known.txt; then echo "exists: ${key}"; continue; fi
+            src="${key%%:*}"; usn="${key#*:}"
+            gh issue create --label security-backport \
+              --title "Security backport candidate: ${src} (${usn}, fixed only in Ubuntu Pro)" \
+              --body-file "$f"
+          done
+          # Ubuntu shipped the fix to everyone, or our backport now covers it: close.
+          gh issue list --label security-backport --state open --limit 500 --json number,body \
+            -q '.[] | select(.body | test("obuntu-security-backport:")) | "\(.number)\t\(.body | capture("obuntu-security-backport:(?<k>[^ ]+) -->").k)"' |
+          while IFS=$'\t' read -r num key; do
+            if ! grep -qxF "$key" <<<"$current"; then
+              gh issue close "$num" --comment "No longer applies: Ubuntu's archive or an Obuntu backport now has the fix (watcher run ${GITHUB_RUN_ID})."
+            fi
+          done
+
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Version scheme, pin file, AppArmor profiles parse
+        run: |
+          python3 -I scripts/security-backports/obvers.py selftest
+          python3 -I scripts/security-backports/make-pin.py --check
+          sudo apt-get install -y -qq apparmor >/dev/null
+          for f in overlay/etc/apparmor.d/obuntu.*; do
+            sudo apparmor_parser -Q -K --skip-cache -I overlay/etc/apparmor.d -I /etc/apparmor.d "$f"
+          done
+      - name: Build every recipe this PR changes (amd64)
+        run: |
+          set -euo pipefail
+          base="${{ github.event.pull_request.base.sha }}"
+          for r in $(git diff --name-only "$base" HEAD -- 'scripts/security-backports/recipes/*.json'); do
+            [[ -f "$r" ]] || continue
+            ./scripts/security-backports/build-backport.sh "$r" "build/security-backports/$(basename "$r" .json)"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: security-backports-pr-build
+          path: build/security-backports/
+          if-no-files-found: ignore
+
+  publish:
+    # Runs only on master after a recipe change, and waits for a required reviewer on the
+    # "security-backports" environment (configure it in Settings -> Environments).
+    if: github.event_name == 'push'
+    environment: security-backports
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build approved recipes
+        run: |
+          set -euo pipefail
+          for r in scripts/security-backports/recipes/*.json; do
+            [[ "$(jq -r .status "$r")" == approved ]] || continue
+            ./scripts/security-backports/build-backport.sh "$r" build/security-backports/out
+          done
+      - name: Attach to the security-backports release (build-apt-repo.sh picks them up)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          files=(build/security-backports/out/*.deb)
+          # Source once (amd64); the arm64 build's changelog timestamp differs.
+          if [[ "${{ matrix.arch }}" == amd64 ]]; then
+            files+=(build/security-backports/out/*.dsc build/security-backports/out/*.debian.tar.* \
+                    build/security-backports/out/*.orig.tar.*)
+          fi
+          [[ ${#files[@]} -gt 0 ]] || { echo "No approved recipes."; exit 0; }
+          gh release view security-backports >/dev/null 2>&1 || \
+            gh release create security-backports --title "Obuntu security backports" --prerelease \
+              --notes "Signed into https://obuntu.dev resolute-security-backports by the APT pipeline. Recipes: scripts/security-backports/recipes/."
+          gh release upload security-backports "${files[@]}" --clobber

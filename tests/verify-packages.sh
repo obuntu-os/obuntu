@@ -2,7 +2,7 @@
 # End-to-end verification inside a pristine official ubuntu:26.04 container:
 # Verifies genuine Ubuntu 26.04 LTS base + signed Obuntu APT packages (obuntu-core, obuntu-desktop,
 # obuntu-security, obuntu-ai, obuntu-workstation, quickshell, waypilot-core), zero GNOME/XFCE bloat,
-# untouched /etc/os-release, Quickshell + Hyprland + 16 themes + Obuntu menu + Tailscale + Qualys + CE+ AI diagnostics.
+# untouched /etc/os-release, Quickshell + Hyprland + 25 themes + Obuntu menu + Tailscale + Qualys + CE+ AI diagnostics.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -82,8 +82,8 @@ docker run --rm \
     command -v foot
     command -v ghostty
 
-    echo "[6/10] Verifying Theme Engine (16 themes) & User Init..."
-    /usr/local/lib/obuntu/init-user.sh
+    echo "[6/10] Verifying Theme Engine (25 themes) & User Init..."
+    /usr/local/lib/obuntu/sh/init-user.sh
     test "$(obuntu-theme-set --list | wc -l)" -ge 16
     obuntu-theme-set --no-reload tokyo-night
     obuntu-theme-set --no-reload obuntu-obsidian
@@ -106,8 +106,8 @@ docker run --rm \
     test -x /usr/local/bin/obuntu-sync
     test -x /usr/local/bin/obuntu-project
     test -x /usr/local/bin/obuntu-connect
-    test -x /usr/local/lib/obuntu/verify-gpg-key.sh
-    python3 /usr/local/lib/obuntu/dictate_live.py self-test
+    test -x /usr/local/lib/obuntu/sh/verify-gpg-key.sh
+    python3 /usr/local/lib/obuntu/voice/dictate_live.py self-test
     dpkg-query -W --showformat="\${Status}" gvfs-backends 2>/dev/null | grep -q "install ok installed"
     test -f /usr/share/applications/obuntu-appimage-handler.desktop
     test -f /etc/systemd/user/obuntu-appimage-watch.path
@@ -134,8 +134,8 @@ docker run --rm \
     obuntu-computer self-test
     obuntu-computer doctor --json | jq -e ".checks.waypilot_core_rust == true and .checks.atspi2_bindings == true and .checks.pillow_som == true and .checks.rapidfuzz == true and .checks.wtype == true and .checks.wlrctl == true and .checks.tesseract == true and .checks.secret_tool == true" >/dev/null
     obuntu-computer models --json | jq -e "(.models | length >= 14) and (.models | map(.id) | index(\"qwen3-vl-8b\") != null and index(\"gui-owl-1.5-8b\") != null and index(\"fara-7b\") != null and index(\"ui-tars-1.5-7b\") != null)" >/dev/null
-    test -f /usr/share/obuntu/quickshell/ComputerOverlay.qml
-    test -f /usr/share/obuntu/quickshell/AiHubOverlay.qml
+    test -f /usr/share/obuntu/quickshell/overlays/ComputerOverlay.qml
+    test -f /usr/share/obuntu/quickshell/overlays/AiHubOverlay.qml
     test ! -f /etc/udev/rules.d/61-obuntu-uinput.rules
     test ! -f /etc/environment.d/99-obuntu-computer.conf
     test -L ~/.claude/skills/obuntu-computer-use

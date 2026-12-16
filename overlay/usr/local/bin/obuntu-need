@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# obuntu-need: install a package the first time an Obuntu tool needs it.
+#
+#   obuntu-need <command> <package> "<what needs it>" [--then "<shell command>"]
+#
+# Exit 0: <command> is available (already, or installed just now inside a panel task).
+# Exit 1: the person said no, or the install failed.
+# Exit 3: the install was started in the top-bar panel (GUI, async); the caller should stop.
+#         When it finishes a notification says so, and --then runs (detached) if given.
+#
+# GUI first: a native confirm (obuntu-form) and progress in the top-bar panel (obuntu-task);
+# the password is asked graphically (pkexec). In a terminal it asks there and uses sudo.
+# apt works offline too: the install media's package pool carries these (see "ondemand" in
+# scripts/install-obuntu-overlay.sh).
+set -uo pipefail
+source /usr/local/lib/obuntu/sh/common.sh
+
+cmd="${1:?command}"; pkg="${2:?package}"; why="${3:-An Obuntu tool}"
+then_cmd=""
+[[ "${4:-}" == "--then" ]] && then_cmd="${5:-}"
+
+command -v "$cmd" >/dev/null 2>&1 && exit 0
+
+log() { logger -t obuntu-need -- "$*" 2>/dev/null || true; }
+log "${why} needs ${pkg} (${cmd} not found)"
+
+if [[ -t 0 ]]; then
+  read -rp "${why} needs ${pkg}. Install it now? [Y/n] " a
+  [[ "${a,,}" == n* ]] && exit 1
+  sudo apt-get install -y --no-install-recommends "$pkg" && command -v "$cmd" >/dev/null 2>&1
+  exit $?
+fi
+
+obuntu_confirm "Install ${pkg}?" "${why} needs ${pkg}, which isn't installed yet. It's installed once, from Ubuntu (or from the Obuntu install media when offline)." "Install" || exit 1
+
+inst="pkexec apt-get install -y --no-install-recommends $(printf '%q' "$pkg")"
+if [[ -n "${OBUNTU_IN_PANEL:-}" ]]; then
+  # Already inside a panel task (e.g. obuntu-transcode's progress): install here, carry on.
+  if bash -c "$inst" && command -v "$cmd" >/dev/null 2>&1; then exit 0; fi
+  log "installing ${pkg} failed"; exit 1
+fi
+
+done_msg="$(printf '%q' "${pkg} is installed.")"
+fail_msg="$(printf '%q' "Couldn't install ${pkg}. Check the network (or that the install media is attached) and try again.")"
+next=""
+[[ -n "$then_cmd" ]] && next="; setsid -f bash -c $(printf '%q' "$then_cmd") >/dev/null 2>&1 </dev/null"
+obuntu-task "Installing ${pkg}" "if ${inst}; then notify-send -a Obuntu $(printf '%q' "$why") ${done_msg}${next}; else logger -t obuntu-need $(printf '%q' "installing ${pkg} failed"); notify-send -a Obuntu -u critical $(printf '%q' "$why") ${fail_msg}; exit 1; fi"
+exit 3

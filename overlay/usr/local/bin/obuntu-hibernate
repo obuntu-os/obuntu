@@ -1,0 +1,409 @@
+#!/usr/bin/env bash
+# obuntu-hibernate: set up (or undo) hibernation to the encrypted swap file.
+#
+#   obuntu-hibernate status [--json]  what's in place and what's missing
+#   obuntu-hibernate ready            exit 0 only when hibernation will work (for menus)
+#   obuntu-hibernate setup [--dry-run] [--size GB]
+#                                     grow the swap file to >= RAM, add resume=/resume_offset=
+#                                     to the boot menu and the initramfs (asks first; one password)
+#   obuntu-hibernate remove [--dry-run]
+#                                     undo setup (boot options, initramfs, swap file size)
+#   obuntu-hibernate now              hibernate if ready, otherwise explain / offer setup
+#
+# Obuntu installs on LUKS2 + LVM + ext4, so the swap file lives on the encrypted root:
+# the hibernation image is encrypted at rest and the initramfs unlocks the disk before
+# resuming. Under kernel lockdown (Secure Boot) Linux refuses to hibernate; this tool says
+# so and stops instead of pretending.
+set -euo pipefail
+source /usr/local/lib/obuntu/sh/common.sh
+# swapon, mkswap, filefrag and friends live in /usr/sbin and /sbin, which a user's
+# PATH may not include (status is run as the user, e.g. by the panel)
+PATH="${PATH:-/usr/bin:/bin}:/usr/local/sbin:/usr/sbin:/sbin"
+export PATH
+
+SELF="/usr/local/bin/obuntu-hibernate"
+[[ -x "$SELF" ]] || SELF="$(readlink -f "$0")"
+GRUB_CFG=/etc/default/grub.d/obuntu-hibernate.cfg
+INITRAMFS_CFG=/etc/initramfs-tools/conf.d/resume
+STATE=/var/lib/obuntu/hibernate.env          # size before setup (for remove)
+RESUME_STATE=/var/lib/obuntu/hibernate-resume.env  # file/inode/offset written by setup (world-readable)
+LOG=/var/log/obuntu/hibernate.log
+DEFAULT_SWAPFILE=/swapfile
+MARGIN_GB=2   # keep this much free on / after growing the swap file
+
+gib() { echo $(( ($1 + 1073741823) / 1073741824 )); }
+
+ram_bytes() { awk '/^MemTotal:/{print $2 * 1024}' /proc/meminfo; }
+
+# Lockdown: "[none] integrity confidentiality" -> none. Anything else blocks hibernation.
+lockdown_mode() {
+  local f=/sys/kernel/security/lockdown
+  if [[ -r "$f" ]]; then sed -E 's/.*\[([a-z]+)\].*/\1/' "$f"; else echo none; fi
+}
+
+secure_boot() {
+  if command -v mokutil >/dev/null 2>&1; then
+    case "$(mokutil --sb-state 2>/dev/null)" in
+      *"SecureBoot enabled"*) echo enabled; return ;;
+      *"SecureBoot disabled"*) echo disabled; return ;;
+    esac
+  fi
+  local v
+  v="$(ls /sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null | head -1 || true)"
+  if [[ -n "$v" && -r "$v" ]]; then
+    [[ "$(od -An -tu1 -j4 -N1 "$v" 2>/dev/null | tr -d ' ')" == 1 ]] && echo enabled || echo disabled
+  else
+    echo unknown
+  fi
+}
+
+# Disk-backed swap files on / (zram doesn't count: it lives in RAM).
+root_swapfile() {
+  local f
+  while read -r f _; do
+    [[ "$f" == /dev/* ]] && continue
+    [[ -f "$f" ]] || continue
+    [[ "$(findmnt -no TARGET -T "$f" 2>/dev/null)" == / ]] && { echo "$f"; return; }
+  done < <(swapon --noheadings --raw --show=NAME,TYPE 2>/dev/null | awk '$2=="file"')
+  # Not active but listed in fstab?
+  f="$(awk '$3=="swap" && $1 ~ /^\// && $1 !~ /^\/dev\// {print $1; exit}' /etc/fstab 2>/dev/null || true)"
+  [[ -n "$f" && -f "$f" ]] && { echo "$f"; return; }
+  echo ""
+}
+
+disk_swap_bytes() {
+  swapon --noheadings --bytes --raw --show=NAME,TYPE,SIZE 2>/dev/null \
+    | awk '$1 !~ /zram/ {s += $3} END {print s + 0}'
+}
+
+file_size() { stat -c %s "$1" 2>/dev/null || echo 0; }
+
+# First physical extent of the swap file, in filesystem blocks (= pages on ext4/x86).
+resume_offset_of() {
+  local f="$1" fstype
+  fstype="$(findmnt -no FSTYPE -T "$f")"
+  if [[ "$fstype" == btrfs ]]; then
+    btrfs inspect-internal map-swapfile -r "$f" 2>/dev/null
+    return
+  fi
+  filefrag -v "$f" 2>/dev/null | awk '$1=="0:" {gsub(/\./, "", $4); print $4; exit}'
+}
+
+cmdline_arg() { tr ' ' '\n' < /proc/cmdline | sed -n "s/^$1=//p" | tail -1; }
+
+nvidia_note() {
+  grep -q '^nvidia ' /proc/modules || return 0
+  local preserve svc
+  preserve="$(awk -F': ' '/PreserveVideoMemoryAllocations/{print $2}' /proc/driver/nvidia/params 2>/dev/null || true)"
+  svc="$(systemctl is-enabled nvidia-hibernate.service 2>/dev/null || true)"
+  echo "nvidia_preserve=${preserve:-unknown}"
+  echo "nvidia_hibernate_service=${svc:-missing}"
+}
+
+# Collects every fact into shell variables (also used by setup/remove).
+collect() {
+  RAM=$(ram_bytes)
+  LOCKDOWN=$(lockdown_mode)
+  SB=$(secure_boot)
+  KERNEL_DISK=no; grep -qw disk /sys/power/state 2>/dev/null && KERNEL_DISK=yes
+  SWAPFILE=$(root_swapfile)
+  SWAP_DISK=$(disk_swap_bytes)
+  SWAPFILE_SIZE=0; [[ -n "$SWAPFILE" ]] && SWAPFILE_SIZE=$(file_size "$SWAPFILE")
+  ROOT_FSTYPE=$(findmnt -no FSTYPE /)
+  ROOT_UUID=$(findmnt -no UUID /)
+  ROOT_FREE=$(df -B1 --output=avail / | tail -1 | tr -d ' ')
+  TARGET=$(( $(gib "$RAM") * 1073741824 ))
+  [[ -n "${WANT_GB:-}" ]] && TARGET=$(( WANT_GB * 1073741824 ))
+  (( TARGET < RAM )) && TARGET=$(( $(gib "$RAM") * 1073741824 ))
+  OFFSET=""
+  if [[ -n "$SWAPFILE" ]]; then
+    if [[ -r "$SWAPFILE" ]]; then
+      OFFSET=$(resume_offset_of "$SWAPFILE" || true)
+    elif [[ -r "$RESUME_STATE" ]]; then
+      # Not root: FIEMAP needs to open the file. Trust the offset recorded at setup
+      # while it is still the same file (same inode and size: an active swap file's
+      # blocks can't move).
+      local r_file="" r_inode="" r_size="" r_offset=""
+      # shellcheck disable=SC1090
+      source "$RESUME_STATE"
+      [[ "$r_file" == "$SWAPFILE" && "$r_inode" == "$(stat -c %i "$SWAPFILE")" && "$r_size" == "$SWAPFILE_SIZE" ]] && OFFSET="$r_offset"
+    fi
+  fi
+  CUR_RESUME=$(cmdline_arg resume); CUR_OFFSET=$(cmdline_arg resume_offset)
+  SYS_RESUME=$(cat /sys/power/resume 2>/dev/null || echo 0:0)
+  CONFIGURED=no; [[ -f "$GRUB_CFG" && -f "$INITRAMFS_CFG" ]] && CONFIGURED=yes
+  BLOCKED=""
+  if [[ "$LOCKDOWN" != none ]]; then
+    local why=""; [[ "$SB" == enabled ]] && why=", because Secure Boot is enabled"
+    BLOCKED="Kernel lockdown is on (${LOCKDOWN}${why}). Linux does not allow hibernation while the kernel is locked down, because a hibernation image could be used to change the running kernel. Keep Secure Boot (recommended for Cyber Essentials Plus) and use suspend, or turn Secure Boot off in the firmware settings if you need hibernation."
+  elif [[ "$KERNEL_DISK" != yes ]]; then
+    BLOCKED="This kernel does not offer hibernation (/sys/power/state has no 'disk')."
+  elif [[ "$ROOT_FSTYPE" != ext4 && "$ROOT_FSTYPE" != xfs ]]; then
+    BLOCKED="The system drive uses ${ROOT_FSTYPE}; this helper only sets up swap files on ext4/xfs (the Obuntu default)."
+  fi
+  READY=no
+  if [[ -z "$BLOCKED" && -n "$SWAPFILE" && "$SWAPFILE_SIZE" -ge "$RAM" && -n "$OFFSET" \
+        && "$CUR_RESUME" == "UUID=${ROOT_UUID}" && "$CUR_OFFSET" == "$OFFSET" && "$SYS_RESUME" != "0:0" ]]; then
+    READY=yes
+  fi
+}
+
+print_status() {
+  collect
+  if [[ "${1:-}" == --json ]]; then
+    python3 - "$READY" "$CONFIGURED" "$LOCKDOWN" "$SB" "$SWAPFILE" "$SWAPFILE_SIZE" "$RAM" "$ROOT_FREE" \
+      "$OFFSET" "$CUR_RESUME" "$CUR_OFFSET" "$BLOCKED" <<'PY'
+import json, sys
+k = ["ready", "configured", "lockdown", "secure_boot", "swapfile", "swapfile_bytes", "ram_bytes",
+     "root_free_bytes", "resume_offset", "cmdline_resume", "cmdline_resume_offset", "blocked"]
+v = sys.argv[1:]
+d = dict(zip(k, v))
+d["ready"] = d["ready"] == "yes"
+d["configured"] = d["configured"] == "yes"
+for n in ("swapfile_bytes", "ram_bytes", "root_free_bytes"):
+    d[n] = int(d[n] or 0)
+print(json.dumps(d, indent=1))
+PY
+    return
+  fi
+  echo "=== Hibernation ==="
+  echo "Ready:            ${READY}"
+  echo "Memory (RAM):     $(gib "$RAM") GB"
+  echo "Secure Boot:      ${SB}"
+  echo "Kernel lockdown:  ${LOCKDOWN}"
+  echo "Swap file on /:   ${SWAPFILE:-none} ($(gib "$SWAPFILE_SIZE") GB; needs >= $(gib "$RAM") GB)"
+  echo "Disk swap total:  $(gib "$SWAP_DISK") GB (zram not counted)"
+  echo "Free on /:        $(( ROOT_FREE / 1073741824 )) GB"
+  echo "Root filesystem:  ${ROOT_FSTYPE} UUID=${ROOT_UUID}"
+  echo "resume_offset:    ${OFFSET:-n/a} (boot now uses: resume=${CUR_RESUME:-unset} resume_offset=${CUR_OFFSET:-unset})"
+  echo "Boot/initramfs:   $( [[ "$CONFIGURED" == yes ]] && echo "configured ($GRUB_CFG, $INITRAMFS_CFG)" || echo "not configured")"
+  nvidia_note | sed 's/^/NVIDIA:           /'
+  if [[ -n "$BLOCKED" ]]; then
+    echo; echo "Blocked: $BLOCKED"
+  elif [[ "$READY" != yes ]]; then
+    echo
+    if [[ "$CONFIGURED" == yes ]]; then
+      echo "Configured but not active yet: restart the PC, then hibernate from the System menu."
+      [[ -n "$OFFSET" && -n "$CUR_OFFSET" && "$CUR_OFFSET" != "$OFFSET" ]] && \
+        echo "The swap file moved (offset ${CUR_OFFSET} -> ${OFFSET}): run 'obuntu-hibernate setup' again."
+    else
+      echo "Not set up. Run: obuntu-hibernate setup (or System > Hibernate setup)."
+    fi
+  fi
+}
+
+# Human-readable plan (also the --dry-run output). Returns 1 when setup can't proceed.
+plan_setup() {
+  collect
+  local file="${SWAPFILE:-$DEFAULT_SWAPFILE}" grow=0 need=0
+  (( TARGET > SWAPFILE_SIZE )) && grow=$(( TARGET - SWAPFILE_SIZE ))
+  need=$(( grow + MARGIN_GB * 1073741824 ))
+  PLAN_FILE="$file"; PLAN_GROW=$grow
+  echo "Hibernation setup plan"
+  echo "  RAM: $(gib "$RAM") GB   Secure Boot: ${SB}   lockdown: ${LOCKDOWN}"
+  if [[ -n "$BLOCKED" ]]; then
+    echo "  STOP: $BLOCKED"
+    return 1
+  fi
+  if (( grow > 0 )); then
+    echo "  1. Swap file ${file}: $(gib "$SWAPFILE_SIZE") GB -> $(gib "$TARGET") GB (swapoff, re-create, mkswap, swapon; fstab entry kept)"
+    if (( need > ROOT_FREE )); then
+      echo "  STOP: needs $(gib "$need") GB free on / (incl. ${MARGIN_GB} GB margin); only $(( ROOT_FREE / 1073741824 )) GB free."
+      echo "        Free up space, or use System > Use Whole Disk if part of the disk is unused."
+      return 1
+    fi
+  else
+    echo "  1. Swap file ${file}: already $(gib "$SWAPFILE_SIZE") GB (>= RAM), kept as is"
+  fi
+  echo "  2. resume=UUID=${ROOT_UUID} resume_offset=<first extent of ${file} after step 1$( [[ -n "$OFFSET" && $grow -eq 0 ]] && echo ", now ${OFFSET}")>"
+  echo "     written to ${GRUB_CFG} (appended to GRUB_CMDLINE_LINUX_DEFAULT), then update-grub"
+  echo "  3. RESUME=UUID=${ROOT_UUID} written to ${INITRAMFS_CFG}, then update-initramfs -u -k all"
+  if grep -q '^nvidia ' /proc/modules; then
+    echo "  4. NVIDIA: make sure nvidia-hibernate.service is enabled (saves video memory)"
+  fi
+  echo "  Then: restart, and test with System > Hibernate."
+  return 0
+}
+
+# ---------------------------------------------------------------- root side
+log() { mkdir -p "$(dirname "$LOG")"; echo "$(date -Is) $*" >> "$LOG"; echo "$*"; }
+
+need_root() { [[ "$(id -u)" -eq 0 ]] || { echo "must run as root" >&2; exit 1; }; }
+
+make_swapfile() {
+  local f="$1" size="$2"
+  log "Creating ${f} ($(gib "$size") GB)..."
+  if [[ -e "$f" ]]; then
+    swapoff "$f" 2>/dev/null || { log "Could not turn off ${f} (not enough free RAM to move swapped data back?). Close some apps and try again."; return 1; }
+    rm -f "$f"
+  fi
+  touch "$f"; chmod 600 "$f"
+  if ! fallocate -l "$size" "$f" 2>/dev/null; then
+    dd if=/dev/zero of="$f" bs=1M count=$(( size / 1048576 )) status=none
+  fi
+  chmod 600 "$f"
+  mkswap -q "$f"
+  swapon "$f"
+  if ! awk -v f="$f" '$1==f && $3=="swap"' /etc/fstab | grep -q .; then
+    printf '%s\tnone\tswap\tsw\t0\t0\n' "$f" >> /etc/fstab
+    log "Added ${f} to /etc/fstab."
+  fi
+}
+
+root_setup() {
+  need_root
+  WANT_GB="${1:-}"
+  if ! plan_setup >/dev/null; then plan_setup; exit 1; fi
+  local f="$PLAN_FILE"
+  mkdir -p "$(dirname "$STATE")"
+  if [[ ! -f "$STATE" ]]; then
+    { echo "ORIG_SWAPFILE=$( [[ -n "$SWAPFILE" ]] && printf '%q' "$SWAPFILE" )"
+      echo "ORIG_SIZE=${SWAPFILE_SIZE}"; } > "$STATE"
+  fi
+  if (( PLAN_GROW > 0 )) || [[ -z "$SWAPFILE" ]]; then
+    make_swapfile "$f" "$TARGET"
+  fi
+  local off bs ps
+  off="$(resume_offset_of "$f")"
+  bs="$(stat -fc %S "$f")"; ps="$(getconf PAGESIZE)"
+  [[ -n "$off" ]] || { log "Could not read the swap file's offset (filefrag)."; exit 1; }
+  if [[ "$bs" != "$ps" ]]; then
+    off=$(( off * bs / ps ))
+  fi
+  log "resume=UUID=${ROOT_UUID} resume_offset=${off}"
+  { echo "r_file=$(printf '%q' "$f")"; echo "r_inode=$(stat -c %i "$f")"
+    echo "r_size=$(file_size "$f")"; echo "r_offset=${off}"; } > "$RESUME_STATE"
+  chmod 644 "$RESUME_STATE"
+  mkdir -p "$(dirname "$GRUB_CFG")" "$(dirname "$INITRAMFS_CFG")"
+  cat > "$GRUB_CFG" <<EOF
+# Obuntu: resume from hibernation (swap file ${f} on the encrypted root).
+# Written by obuntu-hibernate setup; remove with: obuntu-hibernate remove
+GRUB_CMDLINE_LINUX_DEFAULT="\${GRUB_CMDLINE_LINUX_DEFAULT} resume=UUID=${ROOT_UUID} resume_offset=${off}"
+EOF
+  cat > "$INITRAMFS_CFG" <<EOF
+# Written by obuntu-hibernate setup (resume_offset comes from the kernel command line)
+RESUME=UUID=${ROOT_UUID}
+EOF
+  log "Updating the boot menu..."
+  update-grub 2>&1 | tail -3
+  log "Updating the initramfs (this takes a minute)..."
+  update-initramfs -u -k all 2>&1 | tail -3
+  # Make the running kernel use it right away too (the reboot test is still needed).
+  echo "$off" > /sys/power/resume_offset 2>/dev/null || true
+  if grep -q '^nvidia ' /proc/modules && systemctl list-unit-files nvidia-hibernate.service >/dev/null 2>&1; then
+    systemctl enable nvidia-hibernate.service nvidia-resume.service >/dev/null 2>&1 && log "nvidia-hibernate/resume services enabled." || true
+  fi
+  log "Done. Restart the PC, then test with System > Hibernate."
+}
+
+root_remove() {
+  need_root
+  local changed=0
+  if [[ -f "$GRUB_CFG" ]]; then rm -f "$GRUB_CFG"; changed=1; log "Removed ${GRUB_CFG}."; fi
+  if [[ -f "$INITRAMFS_CFG" ]]; then rm -f "$INITRAMFS_CFG"; changed=1; log "Removed ${INITRAMFS_CFG}."; fi
+  if (( changed )); then
+    update-grub 2>&1 | tail -3
+    update-initramfs -u -k all 2>&1 | tail -3
+  fi
+  if [[ -f "$STATE" ]]; then
+    # shellcheck disable=SC1090
+    source "$STATE"
+    local cur; cur="$(root_swapfile)"
+    if [[ -n "${ORIG_SWAPFILE:-}" && "$cur" == "$ORIG_SWAPFILE" && "${ORIG_SIZE:-0}" -gt 0 \
+          && "$(file_size "$cur")" -gt "$ORIG_SIZE" ]]; then
+      make_swapfile "$cur" "$ORIG_SIZE" && log "Swap file ${cur} back to $(gib "$ORIG_SIZE") GB."
+    elif [[ -z "${ORIG_SWAPFILE:-}" && "$cur" == "$DEFAULT_SWAPFILE" ]]; then
+      swapoff "$cur" 2>/dev/null && rm -f "$cur" && sed -i "\#^${DEFAULT_SWAPFILE}[[:space:]]#d" /etc/fstab && log "Removed ${cur}."
+    fi
+    rm -f "$STATE"
+  fi
+  rm -f "$RESUME_STATE"
+  log "Hibernation removed. It stays usable until the next restart."
+}
+
+plan_remove() {
+  echo "Hibernation remove plan"
+  [[ -f "$GRUB_CFG" ]] && echo "  - delete ${GRUB_CFG}, update-grub" || echo "  - ${GRUB_CFG}: not present"
+  [[ -f "$INITRAMFS_CFG" ]] && echo "  - delete ${INITRAMFS_CFG}, update-initramfs -u -k all" || echo "  - ${INITRAMFS_CFG}: not present"
+  if [[ -r "$STATE" ]]; then
+    # shellcheck disable=SC1090
+    ( source "$STATE"; echo "  - swap file back to ${ORIG_SWAPFILE:-none (delete ${DEFAULT_SWAPFILE})} $( [[ -n "${ORIG_SWAPFILE:-}" ]] && echo "at $(gib "${ORIG_SIZE:-0}") GB")" )
+  else
+    echo "  - swap file left as is (no record of an earlier size)"
+  fi
+}
+
+# ---------------------------------------------------------------- user side
+gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
+
+say() {  # title text: GUI when there's no terminal, else plain text
+  if gui; then obuntu_info "$1" "$2" || true; else printf '%s\n\n%s\n' "$1" "$2"; fi
+}
+
+cmd_setup() {
+  local dry=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run) dry=1 ;;
+      --size) WANT_GB="$2"; shift ;;
+      *) echo "unknown option $1" >&2; exit 2 ;;
+    esac
+    shift
+  done
+  [[ -z "${WANT_GB:-}" || "${WANT_GB}" =~ ^[0-9]+$ ]] || { echo "--size takes whole GB" >&2; exit 2; }
+  local plan rc=0
+  collect
+  plan="$(plan_setup)" || rc=$?
+  if (( dry )); then printf '%s\n' "$plan"; echo "(dry run: nothing changed)"; return $rc; fi
+  if (( rc != 0 )); then
+    if [[ -n "$BLOCKED" ]]; then say "Hibernation isn't available" "$BLOCKED"
+    else say "Not enough free space" "$(printf '%s\n' "$plan" | sed -n 's/^ *STOP: *//p; s/^ \{8\}//p')"; fi
+    exit 1
+  fi
+  if gui; then
+    obuntu_confirm "Set up hibernation?" "Hibernate saves everything to the encrypted disk and turns the PC off; it resumes after you unlock the disk.
+
+$(printf '%s\n' "$plan" | sed '1d; s/^  //')
+
+You'll be asked for your password once." "Set up" || exit 0
+    exec obuntu-task "Setting up hibernation" "pkexec '$SELF' _root-setup '${WANT_GB:-}' && echo && echo 'Restart the PC, then test with System > Hibernate.' && notify-send -a Obuntu 'Hibernation set up' 'Restart, then test with System > Hibernate.' 2>/dev/null; true"
+  else
+    printf '%s\n\nProceed? [y/N] ' "$plan"; read -r a; [[ "$a" == [yY]* ]] || exit 0
+    sudo "$SELF" _root-setup "${WANT_GB:-}"
+  fi
+}
+
+cmd_remove() {
+  if [[ "${1:-}" == --dry-run ]]; then plan_remove; echo "(dry run: nothing changed)"; return; fi
+  if gui; then
+    obuntu_confirm "Turn off hibernation?" "$(plan_remove | sed '1d; s/^  //')" "Turn off" || exit 0
+    exec obuntu-task "Turning off hibernation" "pkexec '$SELF' _root-remove"
+  else
+    sudo "$SELF" _root-remove
+  fi
+}
+
+cmd_now() {
+  collect
+  if [[ "$READY" == yes ]]; then exec systemctl hibernate; fi
+  if [[ -n "$BLOCKED" ]]; then say "Hibernation isn't available" "$BLOCKED"; exit 1; fi
+  if [[ "$CONFIGURED" == yes ]]; then say "Restart first" "Hibernation is set up but becomes active after a restart."; exit 1; fi
+  if gui; then
+    obuntu_confirm "Hibernation isn't set up" "Set it up now? The swap file needs at least $(gib "$RAM") GB on the system drive." "Set up" && exec "$SELF" setup
+  else
+    echo "Hibernation isn't set up: run obuntu-hibernate setup"
+  fi
+  exit 1
+}
+
+case "${1:-status}" in
+  status)       shift || true; print_status "${1:-}" ;;
+  ready)        collect; [[ "$READY" == yes ]] ;;
+  setup)        shift; cmd_setup "$@" ;;
+  remove)       shift; cmd_remove "$@" ;;
+  now)          cmd_now ;;
+  _root-setup)  root_setup "${2:-}" ;;
+  _root-remove) root_remove ;;
+  -h|--help|help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) echo "Usage: obuntu-hibernate {status [--json]|ready|setup [--dry-run] [--size GB]|remove [--dry-run]|now}" >&2; exit 2 ;;
+esac

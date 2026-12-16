@@ -10,13 +10,17 @@ DEBS_DIR="${ROOT_DIR}/build/debs"
 REPO_DIR="${ROOT_DIR}/build/apt-repo"
 KEY_DIR="${ROOT_DIR}/build/gpg"
 
-mkdir -p "${REPO_DIR}" "${KEY_DIR}" "${DEBS_DIR}"
+mkdir -p "${REPO_DIR}" "${KEY_DIR}" "${DEBS_DIR}" "${ROOT_DIR}/build/security-backports/published"
 
 # Build the 5 signed-ready obuntu-* Debian packages directly from overlay/
 "${ROOT_DIR}/scripts/build-obuntu-debs.sh" "${DEBS_DIR}"
 
 tar -czf "${REPO_DIR}/obuntu-overlay.tar.gz" -C "${ROOT_DIR}" overlay
 
+if [[ -z "${OBUNTU_GPG_PRIVATE_KEY:-}" && "${GITHUB_ACTIONS:-}" == "true" && "${GITHUB_EVENT_NAME:-}" != "pull_request" ]]; then
+  echo "ERROR: OBUNTU_GPG_PRIVATE_KEY is not set; refusing to sign the published repo with a throwaway key." >&2
+  exit 1
+fi
 if [[ -n "${OBUNTU_GPG_PRIVATE_KEY:-}" ]]; then
   printf '%s\n' "${OBUNTU_GPG_PRIVATE_KEY}" > "${KEY_DIR}/ci-signing.key"
   chmod 0600 "${KEY_DIR}/ci-signing.key"
@@ -27,6 +31,8 @@ docker run --rm \
   -v "${REPO_DIR}:/repo" \
   -v "${ROOT_DIR}/site:/site:ro" \
   -v "${KEY_DIR}:/gpg" \
+  -v "${ROOT_DIR}/build/security-backports/published:/secbp:ro" \
+  -v "${ROOT_DIR}/scripts/security-backports:/sb:ro" \
   ubuntu:26.04 bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
@@ -76,6 +82,19 @@ EOF
       echo "ERROR: no waypilot-core_*.deb packages found in /debs" >&2
       exit 1
     fi
+    # obuntu-ai-studio (optional native AI window) is picked up by the obuntu-*.deb glob.
+    as_debs=(/debs/obuntu-ai-studio_*.deb)
+    if [[ ${#as_debs[@]} -eq 0 ]]; then
+      echo "WARNING: no obuntu-ai-studio_*.deb in /debs; the optional Obuntu AI window will not be in this repo" >&2
+    fi
+    gl_debs=(/debs/obuntu-gliff_*.deb)   # optional Gliff remote desktop (amd64 only)
+    if [[ ${#gl_debs[@]} -eq 0 ]]; then
+      echo "WARNING: no obuntu-gliff_*.deb in /debs; the optional Gliff remote desktop will not be in this repo" >&2
+    fi
+    s1_debs=(/debs/obuntu-s1_*.deb)
+    if [[ ${#s1_debs[@]} -eq 0 ]]; then
+      echo "WARNING: no obuntu-s1_*.deb in /debs; the on-device command model runner will not be in this repo" >&2
+    fi
     if [[ ${#ob_debs[@]} -lt 5 ]]; then
       echo "ERROR: expected 5 obuntu-*.deb packages in /debs, found ${#ob_debs[@]}" >&2
       exit 1
@@ -103,6 +122,9 @@ EOF
     apt-ftparchive -c /tmp/aptftp.conf release dists/resolute > dists/resolute/Release
     gpg --batch --yes --default-key "security@obuntu.local" -abs -o dists/resolute/Release.gpg dists/resolute/Release
     gpg --batch --yes --default-key "security@obuntu.local" --clearsign -o dists/resolute/InRelease dists/resolute/Release
+
+    # Optional pinned suite with human-approved security backports (none yet = skipped)
+    bash /sb/assemble-suite.sh /repo /secbp "security@obuntu.local"
 
     # Marketing landing page (site/index.html) doubles as the APT repo front page
     cp /site/index.html /repo/index.html

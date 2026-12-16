@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# obuntu-tui: make a terminal program (btop, lazygit, ncdu...) show up as an app in
+# the launcher, opening in its own terminal window.
+#   obuntu-tui add [name] [command] [icon]   (no arguments: a form)
+#   obuntu-tui remove [name]                  (no name: pick one)
+#   obuntu-tui list
+# Writes ~/.local/share/applications/obuntu-tui-<name>.desktop running
+#   obuntu-launch terminal --class dev.obuntu.tui-<name> ~/.local/share/obuntu/tui/<name>.sh
+# (Obuntu's terminal, Ghostty; the dotted class is what Ghostty needs for the dock to match it)
+set -euo pipefail
+source /usr/local/lib/obuntu/sh/common.sh
+
+APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
+usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; }
+
+slugify() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-*//; s/-*$//'; }
+
+# The command lives in its own small script, so no shell quoting ends up in the Exec line
+CMD_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/obuntu/tui"
+
+refresh() { update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true; }
+
+cmd_add() {
+  local name="${1:-}" command="${2:-}" icon="${3:-}"
+  if [[ -z "$name" || -z "$command" ]]; then
+    gui || { usage >&2; exit 2; }
+    local spec res
+    spec="$(python3 -c 'import json,sys; n,c,i=sys.argv[1:4]; print(json.dumps({"title":"Add a terminal app","icon":"󰆍","ok":"Add",
+      "text":"It appears in the app launcher and opens in its own terminal window.",
+      "fields":[{"id":"name","type":"text","label":"Name","value":n,"placeholder":"Disk usage"},
+                {"id":"command","type":"text","label":"Command","value":c,"placeholder":"ncdu ~"},
+                {"id":"icon","type":"text","label":"Icon (name or file, optional)","value":i,"placeholder":"utilities-terminal"}]}))' "$name" "$command" "$icon")"
+    res="$(obuntu-form "$spec")" || exit 0
+    IFS=$'\x1f' read -r name command icon < <(printf '%s' "$res" | python3 -c 'import json,sys; v=json.load(sys.stdin)["values"]; print(v.get("name","").strip(), v.get("command","").strip(), v.get("icon","").strip(), sep="\x1f")')
+  fi
+  local slug; slug="$(slugify "$name")"
+  if [[ -z "$slug" || -z "$command" ]]; then
+    gui && obuntu_info "Add a terminal app" "A name and a command are both needed." || echo "A name and a command are both needed." >&2
+    exit 1
+  fi
+  local prog="${command%% *}"
+  if ! command -v "$prog" >/dev/null 2>&1; then
+    if gui; then
+      obuntu_confirm "“${prog}” isn't installed" "Add the launcher anyway? It will work once ${prog} is installed." "Add anyway" || exit 0
+    else
+      echo "Note: ${prog} isn't installed yet." >&2
+    fi
+  fi
+  [[ "$name" == *$'\n'* || "$icon" == *$'\n'* ]] && { echo "No line breaks, please" >&2; exit 1; }
+  mkdir -p "$APP_DIR"
+  local f="${APP_DIR}/obuntu-tui-${slug}.desktop" sh="${CMD_DIR}/${slug}.sh"
+  mkdir -p "$CMD_DIR"
+  printf '#!/bin/sh\n# %s (obuntu-tui)\n%s\n' "$name" "$command" > "$sh"
+  chmod 755 "$sh"
+  {
+    echo "[Desktop Entry]"
+    echo "Type=Application"
+    echo "Name=${name}"
+    echo "Comment=Terminal app: ${command//$'\n'/ }"
+    echo "Exec=obuntu-launch terminal --class dev.obuntu.tui-${slug} --title ${slug} ${sh}"
+    echo "Icon=${icon:-utilities-terminal}"
+    echo "Terminal=false"
+    echo "Categories=Utility;"
+    echo "StartupWMClass=dev.obuntu.tui-${slug}"
+    echo "X-Obuntu-TUI=true"
+  } > "$f"
+  refresh
+  obuntu_notify "Terminal app added" "${name} is in the app launcher"
+  gui || echo "Added ${f}"
+}
+
+list_entries() {
+  local f
+  for f in "$APP_DIR"/obuntu-tui-*.desktop; do
+    [[ -f "$f" ]] || continue
+    printf '%s\t%s\t%s\n' "$(basename "$f" .desktop | sed 's/^obuntu-tui-//')" \
+      "$(sed -n 's/^Name=//p' "$f" | head -1)" "$(sed -n 's/^Comment=Terminal app: //p' "$f" | head -1)"
+  done
+}
+
+cmd_remove() {
+  local slug="${1:-}"
+  if [[ -z "$slug" ]]; then
+    gui || { echo "Usage: obuntu-tui remove <name>  (see: obuntu-tui list)" >&2; exit 2; }
+    local entries spec
+    entries="$(list_entries)"
+    [[ -n "$entries" ]] || { obuntu_info "Terminal apps" "You haven't added any terminal apps yet."; exit 0; }
+    spec="$(printf '%s\n' "$entries" | python3 -c '
+import json, sys
+opts = [dict(zip(("value", "label", "hint"), l.rstrip("\n").split("\t"))) for l in sys.stdin if l.strip()]
+print(json.dumps({"title": "Remove a terminal app", "icon": "󰆍", "ok": "Remove", "danger": True,
+                  "fields": [{"id": "v", "type": "choice", "options": opts}]}))')"
+    slug="$(obuntu-form --get v "$spec")" || exit 0
+  fi
+  slug="$(slugify "$slug")"
+  local f="${APP_DIR}/obuntu-tui-${slug}.desktop"
+  [[ -f "$f" ]] || { echo "No terminal app called ${slug}" >&2; exit 1; }
+  rm -f "$f" "${CMD_DIR}/${slug}.sh"
+  refresh
+  obuntu_notify "Terminal app removed" "$slug"
+  gui || echo "Removed ${f}"
+}
+
+case "${1:-menu}" in
+  add)    shift; cmd_add "$@" ;;
+  remove|rm) cmd_remove "${2:-}" ;;
+  list)   list_entries ;;
+  menu)
+    gui || { usage; exit 0; }
+    c="$(obuntu_choose "Terminal apps" "Put a terminal program in the app launcher." "Add a terminal app" "Remove one")" || exit 0
+    case "$c" in Add*) cmd_add ;; Remove*) cmd_remove ;; esac
+    ;;
+  -h|--help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

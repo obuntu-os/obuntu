@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""obuntu-dock: dock size, auto-hide and pinned apps.
+
+  obuntu-dock get                         settings as JSON
+  obuntu-dock set size small|medium|large
+  obuntu-dock set autohide off|on|smart|toggle   smart = hide while windows are open
+  obuntu-dock pin <app.desktop | app id>  add an installed app to the dock
+  obuntu-dock unpin <name | app.desktop>
+  obuntu-dock pinned <app.desktop>        exit 0 if pinned
+  obuntu-dock list                        pinned apps
+
+Pins live in ~/.config/obuntu/dock.json (the dock reloads it live); you can also
+right-click any app in the dock, or an app in Super+Space search, to pin it.
+"""
+import configparser
+import json
+import os
+import pathlib
+import sys
+
+HOME = pathlib.Path.home()
+CFG = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config"))) / "obuntu"
+SETTINGS = CFG / "dock-settings.json"
+PINS = CFG / "dock.json"
+DEFAULTS = {"size": "small", "autohide": "off"}
+ALLOWED = {"size": ("small", "medium", "large"), "autohide": ("off", "on", "smart")}
+
+# Same as Dock.qml's built-in pins (used until the first pin change)
+DEFAULT_PINS = [
+    {"name": "Terminal", "hint": "Super+↵", "glyph": "terminal", "cmd": "obuntu-launch terminal", "appIds": ["com.mitchellh.ghostty", "foot", "footclient", "obuntu-welcome"]},
+    {"name": "Browser", "hint": "Super+Shift+B", "glyph": "browser", "cmd": "obuntu-launch browser", "appIds": ["zen", "brave-browser", "chromium", "org.chromium.Chromium", "google-chrome", "firefox"]},
+    {"name": "Files", "hint": "Super+Shift+F", "glyph": "files", "cmd": "obuntu-launch files", "appIds": ["thunar", "Thunar"]},
+    {"name": "Monitor", "hint": "Super+Shift+T", "glyph": "monitor", "cmd": "obuntu-launch terminal --float btop", "appIds": ["obuntu-float", "dev.obuntu.float"]},
+    {"name": "Ask AI", "hint": "Super+A", "glyph": "ai", "cmd": "obuntu-ai overlay", "appIds": ["obuntu-ai", "dev.obuntu.ai"]},
+    {"name": "Setup", "hint": "Super+Ctrl+Alt+S", "glyph": "settings", "cmd": "obuntu-menu setup", "appIds": []},
+]
+
+
+def write_json(path: pathlib.Path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(path)
+
+
+def settings() -> dict:
+    try:
+        return {**DEFAULTS, **json.loads(SETTINGS.read_text())}
+    except Exception:
+        return dict(DEFAULTS)
+
+
+def pins() -> list:
+    try:
+        p = json.loads(PINS.read_text())
+        if isinstance(p, list) and p:
+            return p
+    except Exception:
+        pass
+    return [dict(x) for x in DEFAULT_PINS]
+
+
+def find_desktop(ref: str) -> tuple[str, pathlib.Path] | None:
+    ref = ref.removesuffix(".desktop")
+    dirs = [pathlib.Path(os.environ.get("XDG_DATA_HOME", str(HOME / ".local/share"))) / "applications"]
+    dirs += [pathlib.Path(d) / "applications" for d in os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")]
+    dirs += [pathlib.Path("/var/lib/flatpak/exports/share/applications"), HOME / ".local/share/flatpak/exports/share/applications"]
+    for d in dirs:
+        f = d / f"{ref}.desktop"
+        if f.is_file():
+            return ref, f
+    # By StartupWMClass / app id
+    for d in dirs:
+        if d.is_dir():
+            for f in d.glob("*.desktop"):
+                e = read_entry(f)
+                if e and ref.lower() in (e.get("startupwmclass", "").lower(), f.stem.lower()):
+                    return f.stem, f
+    return None
+
+
+def read_entry(f: pathlib.Path) -> dict | None:
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
+    cp.optionxform = str.lower
+    try:
+        cp.read(f, encoding="utf-8")
+        return dict(cp["Desktop Entry"])
+    except Exception:
+        return None
+
+
+def cmd_pin(ref: str) -> int:
+    hit = find_desktop(ref)
+    if not hit:
+        print(f"No installed app called {ref}", file=sys.stderr)
+        return 1
+    did, f = hit
+    e = read_entry(f) or {}
+    name = e.get("name", did)
+    ps = pins()
+    if any(p.get("entryId") == did or p.get("name") == name for p in ps):
+        print(f"{name} is already in the dock.")
+        return 0
+    ids = [x for x in {did, did.split(".")[-1], e.get("startupwmclass", "")} if x]
+    ps.append({"name": name, "icon": e.get("icon", ""), "entryId": did, "appIds": ids, "cmd": ""})
+    write_json(PINS, ps)
+    print(f"Pinned {name} to the dock.")
+    return 0
+
+
+def cmd_unpin(ref: str) -> int:
+    key = ref.removesuffix(".desktop")
+    ps = pins()
+    keep = [p for p in ps if p.get("entryId") != key and p.get("name") != ref]
+    if len(keep) == len(ps):
+        print(f"{ref} isn't pinned.", file=sys.stderr)
+        return 1
+    write_json(PINS, keep)
+    print(f"Unpinned {ref}.")
+    return 0
+
+
+def main(a: list[str]) -> int:
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    if a[0] == "get":
+        print(json.dumps(settings()))
+    elif a[0] == "set" and len(a) == 3:
+        k, v = a[1], a[2]
+        if k == "autohide" and v == "toggle":
+            v = "off" if settings().get("autohide", "off") != "off" else "on"
+        if k not in ALLOWED or v not in ALLOWED[k]:
+            print(f"usage: obuntu-dock set size {'|'.join(ALLOWED['size'])} | autohide {'|'.join(ALLOWED['autohide'])}", file=sys.stderr)
+            return 2
+        s = settings()
+        s[k] = v
+        write_json(SETTINGS, s)
+    elif a[0] == "pin" and len(a) == 2:
+        return cmd_pin(a[1])
+    elif a[0] == "unpin" and len(a) == 2:
+        return cmd_unpin(a[1])
+    elif a[0] == "pinned" and len(a) == 2:
+        key = a[1].removesuffix(".desktop")
+        return 0 if any(p.get("entryId") == key or p.get("name") == a[1] for p in pins()) else 1
+    elif a[0] == "list":
+        for p in pins():
+            print(p.get("name", "?"))
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

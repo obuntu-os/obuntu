@@ -17,6 +17,9 @@ export OBUNTU_GUM=none
 export OBUNTU_INSTALLER_LOG="${WORK}/installer.log"
 export OBUNTU_INSTALLER_FAKE_DISKS="/dev/fakedisk0|512 GB  Fake NVMe (nvme)  /dev/fakedisk0  [ext4, vfat]"
 export TERM=dumb
+# Don't let the test machine's own Wi-Fi card / cable change the questions.
+export OBUNTU_INSTALLER_FAKE_WIFI=none
+export OBUNTU_INSTALLER_FAKE_WIRED=1
 
 run_installer() {
   # $1 = answers file
@@ -30,7 +33,7 @@ run_installer() {
 echo "--- Guided install (encrypted, whole disk) ---"
 cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
 # welcome, keyboard (search + pick), time zone (search + pick), name, username,
-# hostname, password x2, disk, encryption, review, ERASE
+# hostname, password x2, disk, encryption, apps (set, browser, add-ons), review, ERASE
 cat >"${WORK}/answers" <<'EOF'
 1
 
@@ -44,11 +47,16 @@ secret123
 secret123
 1
 1
+2
+3
+1,3
 1
 ERASE
 EOF
 run_installer "${WORK}/answers"
 
+grep -q 'Standard, browser: Firefox, add-ons: AI tools, developer tools' "${WORK}/out.txt" \
+  && pass "review shows the app choices" || fail "app choices missing from review"
 grep -q '\[dry-run\] wipefs -af /dev/fakedisk0' "${WORK}/out.txt" \
   && pass "wipes the whole chosen disk" || { cat "${WORK}/out.txt"; fail "no whole-disk wipe"; }
 
@@ -66,15 +74,23 @@ assert ident["realname"] == "Test User", ident
 assert ident["password"].startswith("$6$"), "password not SHA-512 crypt"
 assert "secret123" not in ident["password"]
 lay = cfg["storage"]["layout"]
-assert lay == {"name": "btrfs", "mode": "reformat_disk",
-               "match": {"path": "/dev/fakedisk0"}, "password": "secret123"}, lay
+# subiquity 26.04.1 has no "btrfs" guided layout (it would silently fall back
+# to an unencrypted "direct" install); lvm + password = LVM_LUKS.
+assert lay == {"name": "lvm", "mode": "reformat_disk",
+               "match": {"path": "/dev/fakedisk0"}, "sizing-policy": "all",
+               "password": "secret123"}, lay
 assert cfg["network"]["ethernets"]["wired"]["dhcp4"] is True
 assert "wifis" not in cfg["network"]
 # Everything else (apt fallback, late-commands, early-commands) is kept.
 assert cfg["apt"]["fallback"] == "continue-anyway"
 assert any("install-obuntu-overlay.sh" in c for c in cfg["late-commands"])
+# App choices reach the installed system before the provisioner runs.
+first = cfg["late-commands"][0]
+assert "/target/etc/obuntu/setup-choices" in first, first
+assert "SET=standard" in first and "BROWSER=firefox" in first and "ADDONS=ai,dev" in first, first
+assert sum("setup-choices" in c for c in cfg["late-commands"]) == 1
 assert any("launch.sh" in c for c in cfg["early-commands"])
-print("  [PASS] autoinstall rewritten for an unattended Btrfs + LUKS install")
+print("  [PASS] autoinstall rewritten for an unattended LVM + LUKS install")
 PY
 head -n1 "${WORK}/autoinstall.yaml" | grep -qx '#cloud-config' && pass "keeps #cloud-config header" || fail "lost #cloud-config header"
 [[ "$(stat -c %a "${WORK}/autoinstall.yaml")" == "600" ]] && pass "autoinstall is mode 600" || fail "autoinstall not private"
@@ -98,6 +114,9 @@ password1
 1
 2
 1
+1
+
+1
 ERASE
 EOF
 run_installer "${WORK}/answers"
@@ -109,7 +128,83 @@ assert cfg["timezone"] == "geoip", cfg.get("timezone")
 assert cfg["identity"]["username"] == "sam"
 assert cfg["identity"]["hostname"] == "obuntu"
 assert "password" not in cfg["storage"]["layout"], "unexpected LUKS password"
+assert "SET=bare" in cfg["late-commands"][0] and "BROWSER=zen" in cfg["late-commands"][0], cfg["late-commands"][0]
+assert "ADDONS=\\n" in cfg["late-commands"][0], cfg["late-commands"][0]
 print("  [PASS] unencrypted install, validation re-prompts work")
+PY
+
+echo "--- Wi-Fi card, no cable: joins Wi-Fi ---"
+cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+# welcome, keyboard, time zone, Wi-Fi: connect, SSID, Wi-Fi password, name,
+# username, hostname, password x2, disk, encryption, review, ERASE
+cat >"${WORK}/answers" <<'EOF'
+1
+
+1
+London
+1
+1
+HomeNet
+wifi-pass-1
+Wifi User
+
+
+secret123
+secret123
+1
+2
+1
+2
+
+1
+ERASE
+EOF
+OBUNTU_INSTALLER_FAKE_WIFI=wlan9 OBUNTU_INSTALLER_FAKE_WIRED=0 run_installer "${WORK}/answers"
+grep -q 'Wi-Fi: HomeNet' "${WORK}/out.txt" && pass "review shows the Wi-Fi network" || fail "Wi-Fi not in review"
+grep -q 'Bare, browser: Ladybird, add-ons: none' "${WORK}/out.txt" && pass "Ladybird can be the browser" || fail "Ladybird not offered/shown"
+grep -q 'install offline' "${WORK}/out.txt" && fail "still offers an offline install" || pass "no offline-install promise"
+python3 - "${WORK}/autoinstall.yaml" <<'PY' || fail "Wi-Fi check failed"
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1]))["autoinstall"]
+wifi = cfg["network"]["wifis"]["wlan9"]
+assert wifi["access-points"] == {"HomeNet": {"password": "wifi-pass-1"}}, wifi
+assert wifi["dhcp4"] is True
+assert cfg["identity"]["username"] == "wifi"
+assert "BROWSER=ladybird" in cfg["late-commands"][0], cfg["late-commands"][0]
+print("  [PASS] Wi-Fi network written to the autoinstall")
+PY
+
+echo "--- No network at all: warns, then lets you continue ---"
+cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+# ... time zone, no network: "Continue anyway", name, ...
+cat >"${WORK}/answers" <<'EOF'
+1
+
+1
+
+1
+2
+Net Less
+
+
+secret123
+secret123
+1
+2
+1
+1
+
+1
+ERASE
+EOF
+OBUNTU_INSTALLER_FAKE_WIFI=none OBUNTU_INSTALLER_FAKE_WIRED=0 run_installer "${WORK}/answers"
+grep -q 'needs an internet connection' "${WORK}/out.txt" && pass "says an internet connection is required" || fail "no network warning"
+python3 - "${WORK}/autoinstall.yaml" <<'PY' || fail "no-network flow broken"
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1]))["autoinstall"]
+assert cfg["identity"]["username"] == "net", cfg["identity"]
+assert "wifis" not in cfg["network"]
+print("  [PASS] continues after the warning")
 PY
 
 echo "--- Classic installer leaves the autoinstall untouched ---"
@@ -136,6 +231,9 @@ hunter22
 1
 1
 1
+1
+
+1
 erase
 x
 EOF
@@ -145,5 +243,46 @@ OBUNTU_AUTOINSTALL="${WORK}/autoinstall.yaml" OBUNTU_INSTALLER_INPUT="${WORK}/an
 grep -q 'wipefs' "${WORK}/out.txt" && fail "wiped without ERASE" || pass "no wipe without typing ERASE"
 cmp -s "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml" \
   && pass "autoinstall untouched without ERASE" || fail "autoinstall changed without ERASE"
+
+echo "--- App sets: install lists and obuntu-apps-setup (dry-run) ---"
+APPS="${ROOT_DIR}/overlay/usr/local/bin/obuntu-apps-setup"
+PROV="${ROOT_DIR}/scripts/install-obuntu-overlay.sh"
+diff <(bash "${PROV}" --print-packages amd64 intel extras | sort) <(bash "${APPS}" packages standard dev | sort) >/dev/null \
+  && pass "offline-pool extras == Standard + Developer groups" || fail "install-obuntu-overlay.sh extras out of sync with obuntu-apps-setup"
+core="$(bash "${PROV}" --print-packages amd64 intel core)"
+for p in ghostty foot thunar; do grep -qx "$p" <<<"${core}" || fail "Bare is missing ${p}"; done
+for p in mpv imv zathura xarchiver libreoffice-writer gimp neovim brave-browser; do
+  grep -qx "$p" <<<"${core}" && fail "Bare installs ${p}"
+done
+pass "Bare = desktop + Thunar + Ghostty, no extra apps"
+export OBUNTU_SETUP_CHOICES="${WORK}/setup-choices" OBUNTU_PENDING_FILE="${WORK}/pending" OBUNTU_APPS_INCOMPLETE="${WORK}/incomplete"
+printf 'SET=standard\nBROWSER=firefox\nADDONS=office,bogus,dev\nASKED=installer\nX=$(touch %s/pwned)\n' "${WORK}" > "${OBUNTU_SETUP_CHOICES}"
+out="$(bash "${APPS}" show)"
+grep -qx 'addons=office,dev' <<<"${out}" && grep -qx 'browser=firefox' <<<"${out}" \
+  && pass "choices file parsed, unknown add-ons dropped" || fail "choices parse: ${out}"
+[[ ! -e "${WORK}/pwned" ]] && pass "choices file is never executed" || fail "choices file was executed"
+out="$(bash "${APPS}" install-system --dry-run 2>&1)"
+grep -q 'packages.mozilla.org' <<<"${out}" && pass "Firefox comes from Mozilla's APT repo" || fail "no Mozilla repo: ${out}"
+grep -q 'everyday viewers' <<<"${out}" && grep -q 'add-on: office' <<<"${out}" \
+  && pass "install-system plans Standard + add-ons" || fail "install-system plan: ${out}"
+[[ ! -e "${WORK}/incomplete" ]] && pass "dry-run changes nothing" || fail "dry-run wrote state"
+bash "${APPS}" system --set mega --browser zen --dry-run >/dev/null 2>&1 && fail "accepted an unknown set" || pass "rejects unknown sets"
+bash "${APPS}" system --set bare --browser netscape --dry-run >/dev/null 2>&1 && fail "accepted an unknown browser" || pass "rejects unknown browsers"
+# Ladybird: the Ladybird project's own APT repo with a pinned key, and the chosen browser
+# becomes the system-wide default (each user's default is set at login by user-steps)
+grep -q '4F3D5DFE64EBD9BB35D58FBDCF9EF7324C4B27AE' "${APPS}" && grep -q 'https://apt.ladybird.org/' "${APPS}" \
+  && pass "Ladybird comes from apt.ladybird.org with a pinned key" || fail "no pinned Ladybird repo"
+printf 'SET=bare\nBROWSER=ladybird\nADDONS=\nASKED=installer\n' > "${OBUNTU_SETUP_CHOICES}"
+out="$(OBUNTU_SYS_MIMEAPPS="${WORK}/mimeapps.list" bash "${APPS}" install-system --dry-run 2>&1)"
+grep -q "write ${WORK}/mimeapps.list" <<<"${out}" && grep -q '^x-scheme-handler/https=org.ladybird.Ladybird.desktop$' <<<"${out}" \
+  && grep -q '^text/html=org.ladybird.Ladybird.desktop$' <<<"${out}" \
+  && pass "chosen browser becomes the system default" || fail "system default browser: ${out}"
+[[ ! -e "${WORK}/mimeapps.list" ]] && pass "dry-run leaves mimeapps.list alone" || fail "dry-run wrote mimeapps.list"
+mkdir -p "${WORK}/data/applications" "${WORK}/state" "${WORK}/config"
+printf '[Desktop Entry]\nName=Ladybird\nExec=ladybird %%U\nCategories=Network;WebBrowser;\n' > "${WORK}/data/applications/org.ladybird.Ladybird.desktop"
+out="$(XDG_DATA_HOME="${WORK}/data" XDG_STATE_HOME="${WORK}/state" XDG_CONFIG_HOME="${WORK}/config" \
+  bash "${APPS}" user-steps --dry-run 2>&1 || true)"
+grep -q 'obuntu-default-apps set browser org.ladybird.Ladybird.desktop' <<<"${out}" \
+  && pass "the new user's default browser (xdg-settings, mimeapps, defaults.json) is Ladybird" || fail "user-steps: ${out}"
 
 echo "=== GUIDED INSTALLER TESTS PASSED ==="

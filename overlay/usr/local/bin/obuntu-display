@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""obuntu-display: screens, resolution, refresh rate, scaling, rotation and layout.
+
+Backs the Display panel (top bar / Setup > Displays). Settings are saved per
+screen (by its make/model, so a dock or projector is remembered) in
+~/.config/obuntu/displays.json and written to ~/.config/hypr/monitors.conf,
+which Hyprland loads at login; changes apply live straight away.
+
+  obuntu-display state                     JSON: every screen, its modes and valid scales
+  obuntu-display set <name> [--mode 1920x1200@60] [--scale 1.5] [--rotate 0|90|180|270]
+                            [--pos X,Y] [--on|--off] [--mirror <name>|none] [--vrr on|off]
+  obuntu-display place <name> left|right|above|below <other>
+  obuntu-display revert                    undo the last change (the panel's "Keep?" timer)
+  obuntu-display reset <name>              back to automatic for that screen
+  obuntu-display write                     regenerate monitors.conf (login)
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+HOME = pathlib.Path.home()
+CFG = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config")))
+STORE = CFG / "obuntu/displays.json"
+PREV = CFG / "obuntu/displays.prev.json"
+CONF = CFG / "hypr/monitors.conf"
+ROT = {0: 0, 90: 1, 180: 2, 270: 3}
+
+
+def hypr(*args: str, json_out: bool = False):
+    r = subprocess.run(["hyprctl", *(["-j"] if json_out else []), *args], capture_output=True, text=True)
+    if json_out:
+        try:
+            return json.loads(r.stdout or "null")
+        except json.JSONDecodeError:
+            return None
+    return r.stdout.strip()
+
+
+def load() -> dict:
+    try:
+        return json.loads(STORE.read_text())
+    except Exception:
+        return {}
+
+
+def save(data: dict, backup: bool = True):
+    STORE.parent.mkdir(parents=True, exist_ok=True)
+    if backup:
+        PREV.write_text(json.dumps(load(), indent=1))
+    STORE.write_text(json.dumps(data, indent=1))
+
+
+def key_of(m: dict) -> str:
+    """Stable identity for a screen: make + model + serial (fallback: description)."""
+    parts = [m.get("make") or "", m.get("model") or "", m.get("serial") or ""]
+    k = " ".join(p for p in parts if p).strip()
+    return k or m.get("description") or m["name"]
+
+
+def valid_scales(w: int, h: int) -> list[float]:
+    """Scales Hyprland accepts without adjusting: the logical size must be whole pixels."""
+    out = []
+    for i in range(100, 301, 5):
+        s = i / 100
+        if abs(w / s - round(w / s)) < 0.01 and abs(h / s - round(h / s)) < 0.01:
+            out.append(s)
+    return out
+
+
+def modes_of(m: dict) -> list[dict]:
+    seen, out = set(), []
+    for md in m.get("availableModes") or []:
+        try:
+            res, hz = md.split("@")
+            w, h = (int(x) for x in res.split("x"))
+            hz = float(hz.rstrip("Hz"))
+        except ValueError:
+            continue
+        key = (w, h, round(hz))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"w": w, "h": h, "hz": round(hz, 3), "id": f"{w}x{h}@{hz:.2f}"})
+    out.sort(key=lambda x: (-x["w"] * x["h"], -x["hz"]))
+    return out
+
+
+def monitors() -> list[dict]:
+    return hypr("monitors", "all", json_out=True) or []
+
+
+def state() -> dict:
+    saved = load()
+    out = []
+    for m in monitors():
+        k = key_of(m)
+        modes = modes_of(m)
+        w, h = m["width"], m["height"]
+        cur = {"w": w, "h": h, "hz": round(m.get("refreshRate", 60), 3)}
+        out.append({
+            "name": m["name"], "key": k,
+            "label": " ".join(x for x in (m.get("make"), m.get("model")) if x) or m.get("description") or m["name"],
+            "builtin": m["name"].startswith(("eDP", "LVDS", "DSI")),
+            "enabled": not m.get("disabled", False),
+            "width": w, "height": h, "refresh": cur["hz"],
+            "x": m.get("x", 0), "y": m.get("y", 0),
+            "scale": round(m.get("scale", 1), 3),
+            "rotate": {v: k2 for k2, v in ROT.items()}.get(m.get("transform", 0) % 4, 0),
+            "vrr": bool(m.get("vrr")),
+            "mirror": m.get("mirrorOf") if m.get("mirrorOf") not in (None, "none") else "",
+            "modes": modes,
+            "scales": valid_scales(w, h) or [1.0],
+            "saved": saved.get(k, {}),
+        })
+    out.sort(key=lambda d: (not d["builtin"], d["x"], d["name"]))
+    return {"monitors": out, "can_revert": PREV.is_file()}
+
+
+def rule_for(name: str, s: dict, m: dict | None) -> str:
+    """Hyprland monitor rule from saved settings (unset values stay automatic)."""
+    if s.get("enabled") is False:
+        return f"monitor = {name}, disable"
+    mode = s.get("mode") or "preferred"
+    pos = s.get("pos") or "auto"
+    scale = s.get("scale") or "auto"
+    extra = ""
+    if s.get("rotate"):
+        extra += f", transform, {ROT.get(int(s['rotate']), 0)}"
+    if s.get("mirror"):
+        extra += f", mirror, {s['mirror']}"
+    if "vrr" in s:
+        extra += f", vrr, {1 if s['vrr'] else 0}"
+    return f"monitor = {name}, {mode}, {pos}, {scale}{extra}"
+
+
+def write_conf(apply: bool = False):
+    saved = load()
+    lines = ["# Generated by obuntu-display (Display panel). Edit there, not here.",
+             "# Screens not listed use the automatic default from hyprland.conf."]
+    live = {key_of(m): m for m in monitors()}
+    for k, s in sorted(saved.items()):
+        m = live.get(k)
+        # desc: matches the same screen whichever port it is plugged into
+        target = f"desc:{m['description']}" if m and m.get("description") else (s.get("desc") and f"desc:{s['desc']}")
+        if not target:
+            continue
+        lines.append(rule_for(target, s, m))
+    CONF.parent.mkdir(parents=True, exist_ok=True)
+    CONF.write_text("\n".join(lines) + "\n")
+    if apply:
+        for k, s in saved.items():
+            m = live.get(k)
+            if m:
+                hypr("keyword", "monitor", rule_for(m["name"], s, m).split("=", 1)[1].strip())
+    sync_xwayland_dpi()
+
+
+def sync_xwayland_dpi():
+    """X11 apps (XWayland, e.g. some Electron apps) aren't scaled by Hyprland
+    (force_zero_scaling), so tell them the scale through Xft.dpi like GNOME does."""
+    import shutil
+    if not shutil.which("xrdb") or not os.environ.get("DISPLAY"):
+        return
+    try:
+        scale = max((float(m.get("scale", 1)) for m in monitors()), default=1.0)
+    except Exception:
+        return
+    dpi = round(96 * scale)
+    subprocess.run(["xrdb", "-merge"], input=f"Xft.dpi: {dpi}\n", text=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+def find(name: str) -> dict:
+    for m in monitors():
+        if m["name"] == name or key_of(m) == name:
+            return m
+    raise SystemExit(f"No screen called {name}")
+
+
+def cmd_set(name: str, opts: list[str]):
+    m = find(name)
+    k = key_of(m)
+    data = load()
+    s = dict(data.get(k, {}))
+    s["desc"] = m.get("description", "")
+    it = iter(opts)
+    for o in it:
+        if o == "--mode":
+            s["mode"] = next(it)
+        elif o == "--scale":
+            s["scale"] = float(next(it))
+        elif o == "--rotate":
+            s["rotate"] = int(next(it))
+        elif o == "--pos":
+            s["pos"] = next(it).replace(",", "x")
+        elif o == "--on":
+            s["enabled"] = True
+        elif o == "--off":
+            enabled = [x for x in monitors() if not x.get("disabled")]
+            if len(enabled) <= 1:
+                raise SystemExit("That's the only screen in use, so it can't be turned off.")
+            s["enabled"] = False
+        elif o == "--mirror":
+            v = next(it)
+            if v in ("", "none"):
+                s.pop("mirror", None)
+            else:
+                s["mirror"] = v
+        elif o == "--vrr":
+            s["vrr"] = next(it) in ("on", "1", "true")
+    if s.get("pos") is None:
+        s["pos"] = f"{m['x']}x{m['y']}"
+    data[k] = s
+    save(data)
+    write_conf()
+    hypr("keyword", "monitor", rule_for(m["name"], s, m).split("=", 1)[1].strip())
+    print(json.dumps({"ok": True}))
+
+
+def logical(m: dict) -> tuple[int, int]:
+    w, h = m["width"], m["height"]
+    if m.get("transform", 0) % 2 == 1:
+        w, h = h, w
+    s = m.get("scale", 1) or 1
+    return round(w / s), round(h / s)
+
+
+def cmd_place(name: str, where: str, other: str):
+    a, b = find(name), find(other)
+    aw, ah = logical(a)
+    bw, bh = logical(b)
+    bx, by = b["x"], b["y"]
+    pos = {"left": (bx - aw, by), "right": (bx + bw, by),
+           "above": (bx, by - ah), "below": (bx, by + bh)}[where]
+    cmd_set(name, ["--pos", f"{pos[0]},{pos[1]}", "--mirror", "none"])
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    c = argv[0]
+    if c == "state":
+        print(json.dumps(state()))
+    elif c == "set" and len(argv) >= 2:
+        cmd_set(argv[1], argv[2:])
+    elif c == "place" and len(argv) == 4:
+        cmd_place(argv[1], argv[2], argv[3])
+    elif c == "revert":
+        if not PREV.is_file():
+            raise SystemExit("Nothing to undo.")
+        prev = json.loads(PREV.read_text())
+        cur = load()
+        save(prev, backup=False)
+        PREV.unlink()
+        write_conf()
+        # Screens whose settings were removed go back to automatic
+        live = {key_of(m): m for m in monitors()}
+        for k, m in live.items():
+            s = prev.get(k)
+            if s:
+                hypr("keyword", "monitor", rule_for(m["name"], s, m).split("=", 1)[1].strip())
+            elif k in cur:
+                hypr("keyword", "monitor", f"{m['name']}, preferred, auto, auto")
+        print(json.dumps({"ok": True}))
+    elif c == "reset" and len(argv) == 2:
+        m = find(argv[1])
+        data = load()
+        data.pop(key_of(m), None)
+        save(data)
+        write_conf()
+        hypr("keyword", "monitor", f"{m['name']}, preferred, auto, auto")
+        print(json.dumps({"ok": True}))
+    elif c == "write":
+        write_conf()
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

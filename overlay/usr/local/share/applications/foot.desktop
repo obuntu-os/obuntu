@@ -1,0 +1,14 @@
+[Desktop Entry]
+# Obuntu: Ghostty is the terminal in the app launcher. foot stays installed as a
+# helper (drop-down terminal, sign-in windows, obuntu-task fallback), so its
+# entries are hidden here (/usr/local/share overrides /usr/share).
+Type=Application
+Exec=foot
+Icon=foot
+Terminal=false
+NoDisplay=true
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;command;commandline;
+Name=Foot
+GenericName=Terminal
+Comment=A wayland native terminal emulator

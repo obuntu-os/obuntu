@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# obuntu-zoom: full-screen magnifier (Hyprland cursor zoom; the view follows the pointer).
+#   obuntu-zoom in | out | reset | <factor>     Super+Ctrl+Z / Super+Ctrl+Shift+Z / Super+Ctrl+Alt+Z
+set -uo pipefail
+cur="$(hyprctl getoption cursor:zoom_factor -j 2>/dev/null | jq -r '.float // 1' 2>/dev/null)"
+[[ "$cur" =~ ^[0-9.]+$ ]] || cur=1
+case "${1:-in}" in
+  in)    new="$(awk -v c="$cur" 'BEGIN{n=c*1.25; if(n>8)n=8; printf "%.3f", n}')" ;;
+  out)   new="$(awk -v c="$cur" 'BEGIN{n=c/1.25; if(n<1.05)n=1; printf "%.3f", n}')" ;;
+  reset) new=1 ;;
+  [0-9]*) new="$1" ;;
+  *) sed -n '2,3p' "$0" | sed 's/^# //'; exit 0 ;;
+esac
+hyprctl keyword cursor:zoom_factor "$new" >/dev/null

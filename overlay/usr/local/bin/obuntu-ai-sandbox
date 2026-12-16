@@ -36,6 +36,12 @@ if ! command -v bwrap >/dev/null 2>&1; then
 fi
 
 WORKDIR="$(pwd -P)"
+case "$WORKDIR" in
+  /|"$(readlink -f "$HOME")"|/home|/root|/etc|/usr|/var)
+    echo "obuntu-ai-sandbox: refusing to give the agent write access to $WORKDIR." >&2
+    echo "cd into a project folder first (e.g. ~/Projects/myapp)." >&2
+    exit 2 ;;
+esac
 SANDBOX_HOME="/tmp/obuntu-sandbox-home"
 
 BWRAP_ARGS=(

@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""obuntu-enterprise: join this computer to your organisation (Experimental).
+
+  obuntu-enterprise                     the Organisation card (or the join wizard if not joined)
+  obuntu-enterprise join                the join wizard (native forms)
+  obuntu-enterprise status [--json]     joined to what, policy serial, login-screen PAM, local admins
+  obuntu-enterprise preflight KIND [options] [--json]      read-only checks
+  obuntu-enterprise join KIND [options] [--dry-run]        join from the command line
+        (the password is read from stdin, or asked for when stdin is a terminal)
+  obuntu-enterprise leave [--dry-run]   leave the organisation (local accounts are kept)
+  obuntu-enterprise compliance [--json] local compliance report (obuntu-diag + policy + directory)
+
+KIND is ad | ipa | ldap | policy. Options:
+  ad:     --domain D --admin USER [--ou DN] [--computer-name NAME] [--login-groups G,G]
+          [--admin-groups G,G] [--membership samba|adcli] [--gpo-enforce] [--fq-names] [--gpo-preview]
+  ipa:    --domain D --admin PRINCIPAL [--server S] [--realm R] [--hostname FQDN] [--admin-groups G]
+  ldap:   --uri ldaps://host --base-dn DN --ca-file PEM [--starttls] [--bind-dn DN]
+          [--login-groups G] [--admin-groups G]
+  policy: --org NAME --code RW... [--url https://.../policy.toml] [--host-group G]
+  all:    --org NAME (shown as "Managed by NAME")
+
+Every change is made by /usr/local/lib/obuntu/enterprise/enterprise-apply through pkexec, after a
+backup; if any step fails, the join is undone and the files are restored.
+"""
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import pathlib
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if _lib.is_dir() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+
+from enterprise import join as oe  # noqa: E402
+
+ICON = "󰒃"
+HELPER_CANDIDATES = ("/usr/local/lib/obuntu/enterprise/enterprise-apply",
+                     str(pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu/enterprise/enterprise-apply"))
+
+
+def helper() -> str:
+    return next((h for h in HELPER_CANDIDATES if os.access(h, os.X_OK)), HELPER_CANDIDATES[0])
+
+
+# --------------------------------------------------------------------------- UI helpers (same pattern as obuntu-vpn)
+
+
+class NoShell(Exception):
+    pass
+
+
+def gui() -> bool:
+    return (not sys.stdin.isatty()) and bool(os.environ.get("WAYLAND_DISPLAY")) and bool(shutil.which("obuntu-form"))
+
+
+def form(spec: dict) -> dict | None:
+    spec.setdefault("icon", ICON)
+    r = subprocess.run(["obuntu-form", json.dumps(spec)], capture_output=True, text=True)
+    if r.returncode == 2:
+        raise NoShell()
+    if r.returncode != 0:
+        return None
+    try:
+        return json.loads(r.stdout).get("values", {})
+    except ValueError:
+        return None
+
+
+def info(title: str, text: str, mono: str = ""):
+    fields = [{"id": "o", "type": "info", "mono": True, "value": mono}] if mono else []
+    form({"title": title, "text": text, "ok": "OK", "cancel": "", "fields": fields})
+
+
+def runtime_dir() -> pathlib.Path:
+    d = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / "obuntu"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return d
+
+
+# --------------------------------------------------------------------------- wizard
+
+
+def _t(id_, label, value="", placeholder="", help_=""):
+    return {"id": id_, "type": "text", "label": label, "value": value, "placeholder": placeholder, "help": help_}
+
+
+def _tog(id_, label, value=False, help_=""):
+    return {"id": id_, "type": "toggle", "label": label, "value": value, "help": help_}
+
+
+DETAIL_FORMS = {
+    "ad": ("Join Active Directory", "Your Windows or Samba domain. You will be asked for a domain admin password "
+           "after the checks.", [
+               _t("domain", "Domain", placeholder="corp.example.com"),
+               _t("admin_user", "Domain admin user", "Administrator"),
+               _t("login_groups", "Groups who may sign in (empty = all domain users)", placeholder="Obuntu Users"),
+               _t("admin_groups", "Groups who are administrators here", placeholder="Obuntu Admins"),
+               _t("computer_name", "Computer name (optional, up to 15 characters)"),
+               _t("ou", "Organisational unit (optional)", placeholder="OU=Laptops,DC=corp,DC=example,DC=com"),
+               _t("org", "Organisation name shown in Obuntu (optional)"),
+               _tog("gpo_enforce", "Enforce GPO sign-in rights now", False,
+                    "Off: 'Allow log on locally' is only logged at first. Turn on after a test sign-in."),
+               _tog("fq_names", "Sign in as user@domain", False),
+               {"id": "membership", "type": "choice", "label": "Membership", "value": "samba", "options": [
+                   {"value": "samba", "label": "Samba (recommended)", "hint": "Keeps Group Policy tools usable"},
+                   {"value": "adcli", "label": "adcli", "hint": "Lighter; no Samba machine secret"}]},
+               _tog("gpo_preview", "Show a Group Policy preview after joining (samba-gpupdate --rsop, report only)", False)]),
+    "ipa": ("Join FreeIPA", "Your FreeIPA / IdM domain. Sign-in rules (HBAC), sudo rules and SSH keys come from IPA.", [
+        _t("domain", "IPA domain", placeholder="ipa.example.com"),
+        _t("principal", "Enrolment user", "admin"),
+        _t("server", "IPA server (optional, found through DNS)"),
+        _t("realm", "Kerberos realm (optional)", placeholder="IPA.EXAMPLE.COM"),
+        _t("hostname", "Full computer name (optional)", placeholder="pc1.ipa.example.com"),
+        _t("admin_groups", "Groups who are administrators here (optional; IPA sudo rules also work)"),
+        _t("org", "Organisation name shown in Obuntu (optional)")]),
+    "ldap": ("Join an LDAP directory", "Encrypted only: LDAPS, or LDAP with StartTLS, checked against your CA.", [
+        _t("uri", "Directory address", placeholder="ldaps://ldap.example.com"),
+        _tog("starttls", "Use StartTLS (for ldap:// addresses)", False),
+        _t("base_dn", "Search base", placeholder="dc=example,dc=com"),
+        _t("ca_file", "CA certificate file (PEM)", placeholder="/home/you/Downloads/ca.pem"),
+        _t("bind_dn", "Read-only bind user (optional)", placeholder="uid=reader,ou=services,dc=example,dc=com"),
+        _t("login_groups", "Groups who may sign in (empty = everyone in the directory)"),
+        _t("admin_groups", "Groups who are administrators here"),
+        _t("org", "Organisation name shown in Obuntu (optional)")]),
+    "policy": ("Connect to a policy server", "No directory: your organisation publishes a signed policy file. "
+               "Accounts on this PC stay local.", [
+        _t("org", "Organisation name", placeholder="Example Ltd"),
+        _t("url", "Policy URL (https)", placeholder="https://policy.example.ltd/obuntu/policy.toml",
+           help_="Leave empty to import policy files by hand (USB stick)."),
+        _t("code", "Enrolment code (the organisation's policy key)", placeholder="RWT..."),
+        _t("host_groups", "Host groups (optional)", placeholder="engineering")]),
+}
+
+
+def wizard() -> int:
+    v = form({"title": "Join an organisation", "text": "Connect this computer to your work or school. "
+              "Nothing changes until you review the plan.", "ok": "Next", "fields": [
+                  {"id": "kind", "type": "choice", "label": "Directory", "value": "ad", "options": [
+                      {"value": "ad", "label": "Active Directory / Samba AD", "hint": "Windows domain, or Samba AD DC"},
+                      {"value": "ipa", "label": "FreeIPA / Red Hat IdM", "hint": "Linux-native directory"},
+                      {"value": "ldap", "label": "LDAP", "hint": "OpenLDAP, 389-DS, LLDAP, Kanidm (TLS only)"},
+                      {"value": "policy", "label": "Policy server only", "hint": "No directory; signed policy file"}]},
+                  {"id": "x", "type": "info", "value": "Experimental: test on one PC first. A local administrator "
+                   "is always kept so a directory outage cannot lock you out."}]})
+    if v is None:
+        return 0
+    kind = v.get("kind", "ad")
+    title, text, fields = DETAIL_FORMS[kind]
+    values: dict = {}
+    while True:
+        for f in fields:
+            if f["id"] in values:
+                f["value"] = values[f["id"]]
+        v = form({"title": title, "text": text, "ok": "Check", "fields": fields})
+        if v is None:
+            return 0
+        values = v
+        try:
+            params = oe.validate_params(kind, values)
+        except oe.EnterpriseError as e:
+            info("Please check the form", str(e))
+            continue
+        checks = run_preflight(params)
+        steps = oe.build_steps(params)
+        plan = oe.plan_text(params, checks, steps)
+        if any(c["status"] == "fail" for c in checks):
+            r = form({"title": "Pre-flight found problems", "icon": "󰀦", "ok": "Back", "cancel": "Close",
+                      "text": "Fix the items marked FAIL, then check again.",
+                      "fields": [{"id": "p", "type": "info", "mono": True, "value": plan}]})
+            if r is None:
+                return 0
+            continue
+        pw_fields = []
+        if oe.needs_secret(params):
+            who = params.get("admin_user") or params.get("principal") or params.get("bind_dn")
+            pw_fields = [{"id": "pw", "type": "password", "label": f"Password for {who}",
+                          "help": "Used once for the join, passed on stdin, never stored or logged."}]
+        r = form({"title": "Review the plan", "ok": "Join", "danger": True,
+                  "text": "This is everything that will happen. You'll be asked for this computer's admin password once.",
+                  "fields": [{"id": "p", "type": "info", "mono": True, "value": plan}] + pw_fields})
+        if r is None:
+            return 0
+        if oe.needs_secret(params) and not r.get("pw"):
+            info("Password needed", "Enter the password to join.")
+            continue
+        return launch_join(params, r.get("pw", ""))
+
+
+def run_preflight(params: dict) -> list[dict]:
+    try:
+        return oe.preflight(params)
+    except Exception as e:                       # never leave the user without an answer
+        return [{"id": "error", "label": "Pre-flight", "status": "fail", "detail": str(e)}]
+
+
+def launch_join(params: dict, secret: str) -> int:
+    """Hand the plan + secret to the root helper on stdin, via a 0600 file unlinked before pkexec asks."""
+    fd, path = tempfile.mkstemp(prefix="enterprise-", dir=runtime_dir())
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps({"kind": params["kind"], "params": params}) + "\n" + secret + "\n")
+    q = shlex.quote(path)
+    cmd = f"exec 3<{q}; rm -f {q}; pkexec {shlex.quote(helper())} join <&3"
+    title = f"Joining {params.get('domain') or params.get('org') or 'organisation'}"
+    if gui():
+        os.execvp("obuntu-task", ["obuntu-task", "--show", title, cmd])
+    return subprocess.call(["bash", "-c", cmd])
+
+
+# --------------------------------------------------------------------------- Organisation card
+
+
+def status_lines(s: dict) -> str:
+    rows = [("Organisation", s.get("org") or s.get("policy", {}).get("org") or "-"),
+            ("Directory", f"{s['kind_label']}: {s['domain']}" if s["joined"] else
+             ("none (policy only)" if s["enrolled"] else "none")),
+            ("Joined", s.get("joined_at") or "-")]
+    if s.get("sssd"):
+        rows.append(("SSSD", s["sssd"]))
+    pol = s.get("policy") or {}
+    if pol.get("org"):
+        rows.append(("Policy", f"serial {pol['serial']}, expires {pol['expires']}" + ("  EXPIRED" if pol.get("stale") else "")))
+        rows.append(("Locked", ", ".join(pol.get("locks", [])) or "-"))
+    rows.append(("Login PAM", "ok" if s["greetd_pam"]["ok"] else "missing " + ", ".join(s["greetd_pam"]["missing"])))
+    rows.append(("Local admins", ", ".join(s["local_admins"]) or "NONE"))
+    return "\n".join(f"{k:<13}{v}" for k, v in rows)
+
+
+def card() -> int:
+    s = oe.status(with_trust=True)
+    if not s["enrolled"]:
+        return wizard()
+    me = shutil.which("obuntu-enterprise") or os.path.abspath(__file__)
+    v = form({"title": "Organisation", "text": f"Managed by {s.get('org') or s['domain']}.", "ok": "Go", "cancel": "Close",
+              "fields": [{"id": "s", "type": "info", "mono": True, "value": status_lines(s)},
+                         {"id": "act", "type": "choice", "label": "Action", "value": "refresh", "options": [
+                             {"value": "refresh", "label": "Refresh policy now", "hint": "Download, verify and apply"},
+                             {"value": "report", "label": "Compliance report", "hint": "obuntu-diag + policy + directory"},
+                             {"value": "policy", "label": "Policy details", "hint": "What is managed, and pending changes"},
+                             {"value": "leave", "label": "Leave organisation…", "hint": "Admin only; local accounts stay"}]}]})
+    if v is None:
+        return 0
+    act = v.get("act")
+    if act == "refresh":
+        os.execvp("obuntu-task", ["obuntu-task", "Refreshing organisation policy", "pkexec obuntu-policy sync"])
+    if act == "report":
+        os.execvp("obuntu-task", ["obuntu-task", "--show", "Compliance report", f"{shlex.quote(me)} compliance"])
+    if act == "policy":
+        os.execvp("obuntu-task", ["obuntu-task", "--show", "Organisation policy", "obuntu-policy status; echo; obuntu-policy apply --dry-run"])
+    if act == "leave":
+        r = form({"title": "Leave the organisation?", "danger": True, "ok": "Leave", "icon": "󰀦",
+                  "text": "Directory users will no longer be able to sign in here and the managed policy is removed. "
+                          "Local accounts and files are kept.",
+                  "fields": [{"id": "p", "type": "info", "mono": True,
+                              "value": capture(lambda log: oe.leave(dry_run=True, log=log))}]})
+        if r is not None:
+            os.execvp("obuntu-task", ["obuntu-task", "--show", "Leaving the organisation",
+                                      f"pkexec {shlex.quote(helper())} leave"])
+    return 0
+
+
+def capture(fn) -> str:
+    lines = []
+    fn(lines.append)
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- CLI
+
+
+def compliance_text(rep: dict) -> str:
+    out = [f"Compliance report for {rep['hostname']} ({rep['org'] or 'no organisation'})",
+           f"{rep['passed']}/{rep['total']} checks pass. CE+ status: {rep['ce_status']}", ""]
+    for c in rep["checks"]:
+        out.append(f"[{'PASS' if c['pass'] else 'FAIL'}] {c['id']:<7}{c['name']}" + (f": {c['detail']}" if c["detail"] else ""))
+    if not rep["diag_available"]:
+        out.append("(obuntu-diag data not available: only policy and directory checks are shown)")
+    out += ["", rep["note"]]
+    return "\n".join(out)
+
+
+def params_from_args(a) -> dict:
+    return {k: v for k, v in {
+        "domain": a.domain, "admin_user": a.admin, "principal": a.admin, "ou": a.ou, "computer_name": a.computer_name,
+        "login_groups": a.login_groups, "admin_groups": a.admin_groups, "membership": a.membership,
+        "gpo_enforce": a.gpo_enforce, "fq_names": a.fq_names, "gpo_preview": a.gpo_preview, "server": a.server,
+        "realm": a.realm, "hostname": a.hostname, "uri": a.uri, "base_dn": a.base_dn, "ca_file": a.ca_file,
+        "starttls": a.starttls, "bind_dn": a.bind_dn, "url": a.url, "code": a.code, "org": a.org,
+        "host_groups": ",".join(a.host_group)}.items() if v not in (None, "")}
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        if gui():
+            try:
+                return card()
+            except NoShell:
+                pass
+        argv = ["status"]
+    if argv == ["join"] and gui():
+        try:
+            return wizard()
+        except NoShell:
+            print("The Obuntu shell is not running; use: obuntu-enterprise join KIND --help", file=sys.stderr)
+            return 2
+    ap = argparse.ArgumentParser(prog="obuntu-enterprise", add_help=False)
+    ap.add_argument("cmd")
+    ap.add_argument("kind", nargs="?")
+    for opt in ("domain", "admin", "ou", "computer-name", "login-groups", "admin-groups", "membership", "server",
+                "realm", "hostname", "uri", "base-dn", "ca-file", "bind-dn", "url", "code", "org"):
+        ap.add_argument(f"--{opt}")
+    ap.add_argument("--host-group", action="append", default=[])
+    for flag in ("gpo-enforce", "fq-names", "gpo-preview", "starttls", "json", "dry-run", "yes"):
+        ap.add_argument(f"--{flag}", action="store_true")
+    ap.add_argument("-h", "--help", action="store_true")
+    a = ap.parse_args(argv)
+    if a.help or a.cmd == "help":
+        print(__doc__.strip())
+        return 0
+    try:
+        if a.cmd == "status":
+            s = oe.status(with_trust=not a.json)
+            print(json.dumps(s, indent=2) if a.json else (status_lines(s) if s["enrolled"] else
+                  "Not joined to an organisation.\n" + status_lines(s)))
+            return 0
+        if a.cmd == "compliance":
+            rep = oe.compliance()
+            print(json.dumps(rep, indent=2) if a.json else compliance_text(rep))
+            return 0
+        if a.cmd == "leave":
+            if a.dry_run:
+                oe.leave(dry_run=True)
+                return 0
+            if not a.yes and sys.stdin.isatty() and input("Leave the organisation? [y/N] ").lower() not in ("y", "yes"):
+                return 1
+            return subprocess.call(["pkexec", helper(), "leave"] if os.geteuid() else [helper(), "leave"])
+        if a.cmd in ("preflight", "join", "plan"):
+            if not a.kind:
+                raise oe.EnterpriseError("which kind? ad | ipa | ldap | policy")
+            params = oe.validate_params(a.kind, params_from_args(a))
+            checks = run_preflight(params)
+            if a.cmd == "preflight":
+                if a.json:
+                    print(json.dumps({"params": params, "checks": checks}, indent=2))
+                else:
+                    for c in checks:
+                        print(f"[{c['status'].upper():<4}] {c['label']}" + (f": {c['detail']}" if c["detail"] else ""))
+                return 1 if any(c["status"] == "fail" for c in checks) else 0
+            steps = oe.build_steps(params)
+            print(oe.plan_text(params, checks, steps))
+            if a.cmd == "plan" or a.dry_run:
+                print("\n(dry run: nothing was changed)")
+                return 0
+            if any(c["status"] == "fail" for c in checks):
+                print("\nPre-flight failed; fix the FAIL items first.", file=sys.stderr)
+                return 1
+            secret = ""
+            if oe.needs_secret(params):
+                secret = getpass.getpass("Password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
+            if not a.yes and sys.stdin.isatty() and input("Join now? [y/N] ").lower() not in ("y", "yes"):
+                return 1
+            return launch_join(params, secret)
+        raise oe.EnterpriseError(f"unknown command {a.cmd!r} (see --help)")
+    except oe.EnterpriseError as e:
+        print(f"obuntu-enterprise: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

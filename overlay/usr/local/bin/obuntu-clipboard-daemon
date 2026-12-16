@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
+# Clipboard history (cliphist) for Super+Ctrl+V. History is kept in RAM only
+# ($XDG_RUNTIME_DIR), so nothing you copy is written to disk; see
+# obuntu_cliphist_env in common.sh. Passwords copied from password managers that
+# mark them sensitive are skipped by wl-paste/cliphist.
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
-
-# In Enterprise profile, store clipboard DB in RAM (/run/user/$UID) so nothing persists across reboot
-if [[ "$(obuntu_profile)" == "enterprise" ]] && [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
-  export CLIPHIST_DB_PATH="${XDG_RUNTIME_DIR}/obuntu-cliphist.db"
-fi
+source /usr/local/lib/obuntu/sh/common.sh
+obuntu_cliphist_env
 
 pkill -f "wl-paste.*cliphist" 2>/dev/null || true
-wl-paste --type text --watch cliphist store &
-wl-paste --type image --watch cliphist store &
+wl-paste --type text --watch cliphist -max-items 300 store &
+wl-paste --type image --watch cliphist -max-items 300 store &

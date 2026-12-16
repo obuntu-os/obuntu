@@ -7,12 +7,12 @@
 #   obuntu-sync export [file.obuntu-backup.enc]   Create encrypted backup + SHA-256
 #   obuntu-sync restore <file.obuntu-backup.enc>  Decrypt and restore user state
 #   obuntu-sync inspect <file.obuntu-backup.enc>  List archive contents without extracting
-#   obuntu-sync menu                              Interactive terminal menu
+#   obuntu-sync menu                              Back up / restore window (terminal menu as fallback)
 set -euo pipefail
 
-if [[ -f /usr/local/lib/obuntu/common.sh ]]; then
+if [[ -f /usr/local/lib/obuntu/sh/common.sh ]]; then
   # shellcheck source=/dev/null
-  source /usr/local/lib/obuntu/common.sh
+  source /usr/local/lib/obuntu/sh/common.sh
 fi
 
 PASS_ARGS() {
@@ -155,12 +155,77 @@ cmd_restore() {
   echo "Restore complete."
 }
 
+# ---------- GUI menu (obuntu-form, no terminal) ----------
+# Returns 1 only when no Obuntu shell is running (caller falls back to a terminal).
+gui_show() {  # title, rc, output
+  local spec
+  spec="$(python3 -c 'import json,sys; t,rc,o=sys.argv[1:4]; print(json.dumps({"title":t,"icon":"󰁯" if rc=="0" else "󰀦","ok":"Close","cancel":"","fields":[{"id":"o","type":"info","mono":True,"value":o or "(nothing to show)"}]}))' "$1" "$2" "$3")"
+  obuntu-form "$spec" >/dev/null || true
+}
+
+gui_menu() {
+  local spec res rc action file other pass pass2 out
+  local found=()
+  mapfile -t found < <(find "$HOME" "$HOME/Downloads" "/media/${USER:-$(id -un)}" -maxdepth 3 -name '*.obuntu-backup.enc' -printf '%T@ %p\n' 2>/dev/null | sort -rn | awk '{ $1=""; sub(/^ /,""); print }' | awk '!seen[$0]++' | head -8)
+  spec="$(python3 - "$HOME" "${found[@]}" <<'PY'
+import json, sys, os
+home, files = sys.argv[1], sys.argv[2:]
+opts = [{"value": f, "label": os.path.basename(f), "hint": os.path.dirname(f).replace(home, "~", 1)} for f in files]
+fields = [{"id": "action", "type": "choice", "label": "What would you like to do?", "value": "export",
+           "options": [{"value": "export", "label": "Back up now", "hint": "Encrypted file in your home folder"},
+                       {"value": "restore", "label": "Restore a backup", "hint": "Puts your settings back"},
+                       {"value": "inspect", "label": "Look inside a backup", "hint": "Lists the files, changes nothing"}]}]
+if opts:
+    fields.append({"id": "file", "type": "choice", "label": "Backup file (for restore or look inside)", "value": opts[0]["value"], "options": opts})
+fields.append({"id": "other", "type": "text", "label": "Or another backup file" if opts else "Backup file (for restore or look inside)",
+               "placeholder": "/path/to/file.obuntu-backup.enc"})
+fields.append({"id": "pass", "type": "password", "label": "Passphrase",
+               "help": "Choose one when backing up; you will need it to restore. ~/.ssh and private keys are never included."})
+fields.append({"id": "pass2", "type": "password", "label": "Passphrase again (backing up only)"})
+print(json.dumps({"title": "Back up & restore settings", "icon": "󰁯", "ok": "Continue", "fields": fields}))
+PY
+)"
+  rc=0; res="$(obuntu-form "$spec")" || rc=$?
+  [[ $rc -eq 2 ]] && return 1
+  [[ $rc -eq 0 ]] || return 0
+  IFS=$'\x1f' read -r action file other < <(printf '%s' "$res" | python3 -c 'import json,sys; v=json.load(sys.stdin)["values"]; print("\x1f".join(str(v.get(k,"")).replace("\t"," ") for k in ("action","file","other")))')
+  pass="$(printf '%s' "$res" | python3 -c 'import json,sys; print(json.load(sys.stdin)["values"].get("pass",""))')"
+  pass2="$(printf '%s' "$res" | python3 -c 'import json,sys; print(json.load(sys.stdin)["values"].get("pass2",""))')"
+  [[ -n "$other" ]] && file="${other/#\~/$HOME}"
+  if [[ -z "$pass" ]]; then
+    obuntu-form --info "Passphrase needed" "Enter a passphrase to encrypt or unlock the backup." >/dev/null; return 0
+  fi
+  case "$action" in
+    export)
+      if [[ "$pass" != "$pass2" ]]; then
+        obuntu-form --info "Passphrases don't match" "Type the same passphrase in both boxes and try again." >/dev/null; return 0
+      fi
+      obuntu_notify "Backing up" "Creating your encrypted backup…"
+      rc=0; out="$(OBUNTU_SYNC_PASSPHRASE="$pass" "$0" export 2>&1 </dev/null)" || rc=$?
+      gui_show "$([[ $rc -eq 0 ]] && echo "Backup saved" || echo "Backup failed")" "$rc" "$out" ;;
+    restore|inspect)
+      if [[ -z "$file" || ! -f "$file" ]]; then
+        obuntu-form --info "Backup not found" "Pick a backup file or type its full path." >/dev/null; return 0
+      fi
+      if [[ "$action" == restore ]]; then
+        obuntu-form --confirm "Restore this backup?" "Your current Obuntu settings will be replaced with the ones in $(basename "$file")." "Restore" >/dev/null || return 0
+        obuntu_notify "Restoring" "Putting your settings back…"
+      fi
+      rc=0; out="$(OBUNTU_SYNC_PASSPHRASE="$pass" "$0" "$action" "$file" 2>&1 </dev/null)" || rc=$?
+      if [[ $rc -ne 0 ]] && grep -qi 'bad decrypt' <<<"$out"; then out="Wrong passphrase, or the file is damaged."$'\n\n'"$out"; fi
+      gui_show "$([[ $action == restore ]] && echo "Restore" || echo "Inside the backup")$([[ $rc -eq 0 ]] || echo " failed")" "$rc" "$out" ;;
+  esac
+  return 0
+}
+
 case "${1:-help}" in
   export)  cmd_export "${2:-}" ;;
   restore) cmd_restore "${2:-}" ;;
   inspect) cmd_inspect "${2:-}" ;;
   menu)
-    if command -v obuntu_term_run >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+    if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1 && gui_menu; then
+      :
+    elif [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu_term_run >/dev/null 2>&1; then
       obuntu_term_run "Obuntu State Backup & Restore" bash -lc '
         echo "=== Obuntu Encrypted State Backup & Restore ==="
         echo "  [1] Export encrypted backup now (~/obuntu-backup-*.enc)"

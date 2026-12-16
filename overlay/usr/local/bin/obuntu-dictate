@@ -5,7 +5,56 @@
 # - Automatically uses ~/.local/share/obuntu/dictate-venv, GPU CUDA when available, or CPU int8.
 # - Honors ~/.config/obuntu/dictation-vocab.txt for custom technical terms (Hyprland, Quickshell, etc.)
 set -euo pipefail
-source /usr/local/lib/obuntu/common.sh
+source /usr/local/lib/obuntu/sh/common.sh
+
+# Alt+Space engine (`obuntu-dictate backend`):
+#   voice       Obuntu Voice (obuntu-voice): dictation + cleanup + computer control on one key.
+#               The default once Obuntu Voice's models are set up (obuntu-voice-models).
+#   openwhispr  the OpenWhispr desktop app, when installed
+#   builtin     the classic built-in Whisper: types as you speak, no commands
+OPENWHISPR=/opt/OpenWhispr/open-whispr
+# OpenWhispr keeps its first-run state in Chromium localStorage; until the
+# onboarding is finished it has no model and dictation silently does nothing.
+openwhispr_set_up() {
+  local d="${XDG_CONFIG_HOME:-$HOME/.config}/open-whispr/Local Storage/leveldb"
+  [[ -d "$d" ]] && grep -aqE 'onboardingCompleted.{0,4}true' "$d"/*.log "$d"/*.ldb 2>/dev/null
+}
+# This user's OpenWhispr (its processes start with the launcher path; an unanchored
+# match would also hit any shell or editor that merely mentions the path)
+openwhispr_running() { pgrep -u "$(id -u)" -f "^${OPENWHISPR}( |\$)" >/dev/null; }
+start_openwhispr() {
+  # Hidden in the tray once set up; as a window while setup is unfinished
+  if openwhispr_set_up; then
+    setsid -f "$OPENWHISPR" --hidden >/dev/null 2>&1 < /dev/null
+  else
+    setsid -f "$OPENWHISPR" >/dev/null 2>&1 < /dev/null
+  fi
+}
+
+# voice.json "openwhispr_autostart" (default on): start OpenWhispr at login even
+# when it isn't the Alt+Space engine
+openwhispr_autostart_on() {
+  local f="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/voice.json"
+  [[ -f "$f" ]] || return 0
+  python3 -c 'import json,sys
+try: v = json.load(open(sys.argv[1])).get("openwhispr_autostart", True)
+except Exception: v = True
+sys.exit(0 if v is not False else 1)' "$f"
+}
+voice_models_ready() {
+  command -v obuntu-voice-models >/dev/null 2>&1 && obuntu-voice-models path dictation >/dev/null 2>&1
+}
+dictation_backend() {
+  local bf="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dictation-backend" b=""
+  [[ -f "$bf" ]] && read -r b < "$bf"
+  if [[ "$b" == builtin ]]; then echo builtin
+  elif [[ "$b" == voice ]] && command -v obuntu-voice >/dev/null 2>&1; then echo voice
+  elif [[ "$b" == openwhispr && -x "$OPENWHISPR" ]]; then echo openwhispr
+  elif voice_models_ready && command -v obuntu-voice >/dev/null 2>&1; then echo voice
+  elif [[ -x "$OPENWHISPR" ]]; then echo openwhispr
+  elif command -v obuntu-voice >/dev/null 2>&1; then echo voice
+  else echo builtin; fi
+}
 
 PID_FILE="/tmp/obuntu-dictate.pid"
 LIVE_PID_FILE="${XDG_RUNTIME_DIR:-/tmp}/obuntu/dictate-live.pid"
@@ -61,16 +110,12 @@ transcribe_wav() {
   elif "$py" -c "import faster_whisper" 2>/dev/null; then
     text="$("$py" - "$wav" "$model_name" "$vocab" <<'PY'
 import sys
-from faster_whisper import WhisperModel
+sys.path.insert(0, "/usr/local/lib/obuntu")
+from voice.whisper_io import load_wav, transcribe_with_fallback
 wav, model_name, vocab = sys.argv[1], sys.argv[2], sys.argv[3]
-try:
-    m = WhisperModel(model_name, device="auto", compute_type="auto")
-except Exception:
-    m = WhisperModel("base.en", device="cpu", compute_type="int8")
-segs, _ = m.transcribe(wav, language="en", vad_filter=True, initial_prompt=vocab)
-print(" ".join(s.text.strip() for s in segs))
+print(transcribe_with_fallback(load_wav(wav), model_name, vocab))
 PY
-)"
+)" || true
   elif "$py" -c "import whisper" 2>/dev/null; then
     text="$("$py" - "$wav" "$model_name" "$vocab" <<'PY'
 import sys, whisper
@@ -233,8 +278,11 @@ stop_and_transcribe() {
       wtype -- "$text" 2>/dev/null || true
     fi
     obuntu_notify "AI Dictation" "Transcribed locally (${#text} chars, ${model_name})" "low"
+  elif ! "$(python_bin)" -c "import faster_whisper" 2>/dev/null && ! command -v whisper-cli >/dev/null 2>&1; then
+    obuntu_notify "AI Dictation" "Voice typing isn't installed yet. Open the Voice typing panel to install it." "normal"
+    obuntu_panel voice || true
   else
-    obuntu_notify "AI Dictation" "No local OpenWhisper engine installed yet. Run: obuntu-dictate install" "normal"
+    obuntu_notify "AI Dictation" "Didn't catch any speech. Check the microphone level in the Sound panel." "low"
   fi
 }
 
@@ -245,7 +293,7 @@ start_live_dictation() {
   local py
   py="$(python_bin)"
   mkdir -p "$(dirname "$LIVE_PID_FILE")"
-  nohup "$py" /usr/local/lib/obuntu/dictate_live.py live >/tmp/obuntu-dictate-live.log 2>&1 &
+  nohup "$py" /usr/local/lib/obuntu/voice/dictate_live.py live >/tmp/obuntu-dictate-live.log 2>&1 &
 }
 
 stop_live_dictation() {
@@ -256,15 +304,43 @@ stop_live_dictation() {
   return 1
 }
 
+# ---- dictation service (keeps Whisper loaded; shows the recording pill) ----
+DAEMON_SOCK="${XDG_RUNTIME_DIR:-/tmp}/obuntu/dictate.sock"
+daemon_send() {   # daemon_send <command>; prints the reply, fails if no service
+  python3 - "$DAEMON_SOCK" "$1" <<'PY' 2>/dev/null
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(3)
+s.connect(sys.argv[1])
+s.sendall(sys.argv[2].encode() + b"\n")
+print(s.recv(4096).decode().strip())
+PY
+}
+daemon_up() {
+  daemon_send status >/dev/null && return 0
+  [[ -f /usr/local/lib/obuntu/voice/dictate_daemon.py ]] || return 1
+  mkdir -p "$(dirname "$DAEMON_SOCK")"
+  if systemctl --user cat obuntu-dictate.service >/dev/null 2>&1; then
+    systemctl --user start obuntu-dictate.service 2>/dev/null || true
+  else
+    nohup "$(python_bin)" /usr/local/lib/obuntu/voice/dictate_daemon.py >"${XDG_RUNTIME_DIR:-/tmp}/obuntu/dictate-daemon.log" 2>&1 &
+  fi
+  for _ in $(seq 1 30); do daemon_send status >/dev/null && return 0; sleep 0.1; done
+  return 1
+}
+use_daemon() { [[ -f /usr/local/lib/obuntu/voice/dictate_daemon.py ]] && ! command -v voxtype >/dev/null 2>&1 && [[ "${OBUNTU_DICTATE_LEGACY:-0}" != 1 ]]; }
+
 case "${1:-toggle}" in
   start)
-    if [[ -f /usr/local/lib/obuntu/dictate_live.py ]] && ! command -v voxtype >/dev/null 2>&1; then
+    if use_daemon && daemon_up; then daemon_send start; exit 0; fi
+    if [[ -f /usr/local/lib/obuntu/voice/dictate_live.py ]] && ! command -v voxtype >/dev/null 2>&1; then
       start_live_dictation
     else
       start_dictation
     fi
     ;;
   stop)
+    if use_daemon && daemon_send status >/dev/null; then daemon_send stop; exit 0; fi
     stop_live_dictation || stop_and_transcribe
     ;;
   live)
@@ -275,14 +351,77 @@ case "${1:-toggle}" in
     ;;
   focus-check)
     shift
-    exec "$(python_bin)" /usr/local/lib/obuntu/dictate_live.py focus-check "$@"
+    exec "$(python_bin)" /usr/local/lib/obuntu/voice/dictate_live.py focus-check "$@"
+    ;;
+  cancel)
+    daemon_send cancel || true
+    ;;
+  daemon-status)
+    daemon_send status || echo '{"running": false}'
+    ;;
+  backend)
+    # obuntu-dictate backend [voice|openwhispr|builtin|auto] — which engine Alt+Space uses
+    bf="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dictation-backend"
+    if [[ -n "${2:-}" ]]; then
+      [[ "$2" == voice || "$2" == openwhispr || "$2" == builtin || "$2" == auto ]] || { echo "Use: voice, openwhispr, builtin or auto" >&2; exit 2; }
+      mkdir -p "$(dirname "$bf")"
+      if [[ "$2" == auto ]]; then rm -f "$bf"; else printf '%s\n' "$2" > "$bf"; fi
+      [[ "$(dictation_backend)" == openwhispr ]] && "$0" autostart
+      case "$(dictation_backend)" in
+        voice) label="Obuntu Voice (typing and commands)" ;;
+        openwhispr) label="OpenWhispr" ;;
+        *) label="the built-in Whisper" ;;
+      esac
+      obuntu_notify "Dictation" "Alt+Space now uses ${label}."
+    else
+      dictation_backend
+    fi
+    ;;
+  autostart)
+    # Login: keep OpenWhispr running in the tray when it's the chosen engine, and
+    # also when it's merely installed and set up (its own Ctrl+Super shortcuts in
+    # ~/.config/hypr/openwhispr-binds.conf talk to it over D-Bus and do nothing
+    # otherwise). Turn the second case off with:
+    #   obuntu-voice set openwhispr_autostart off   (voice.json "openwhispr_autostart")
+    [[ -x "$OPENWHISPR" ]] || exit 0
+    openwhispr_running && exit 0
+    if [[ "$(dictation_backend)" == openwhispr ]]; then
+      start_openwhispr
+    elif openwhispr_set_up && openwhispr_autostart_on; then
+      setsid -f "$OPENWHISPR" --hidden >/dev/null 2>&1 < /dev/null
+    fi
+    ;;
+  key-down|key-up)
+    # Alt+Space press / release (bind + bindr). Obuntu Voice: tap = start/stop, hold = push-to-talk.
+    # Other engines: the press toggles, the release does nothing.
+    if [[ "$(dictation_backend)" == voice ]]; then exec obuntu-voice "$1"; fi
+    [[ "$1" == key-down ]] && exec "$0" toggle
+    exit 0
     ;;
   toggle)
+    if [[ "$(dictation_backend)" == voice ]]; then
+      # Obuntu Voice opens the Voice panel by itself when nothing is installed yet
+      exec obuntu-voice toggle
+    fi
+    if [[ "$(dictation_backend)" == openwhispr ]]; then
+      if ! openwhispr_set_up; then
+        # Hidden + not set up = Alt+Space does nothing. Show its setup instead.
+        openwhispr_running && "$OPENWHISPR" >/dev/null 2>&1 < /dev/null &
+        openwhispr_running || start_openwhispr
+        notify-send -a "Dictation" "Finish OpenWhispr setup" "Pick a speech model and allow the microphone in the OpenWhispr window, then press Alt+Space again." 2>/dev/null || true
+        exit 0
+      fi
+      if ! openwhispr_running; then
+        start_openwhispr; sleep 3
+      fi
+      exec "$OPENWHISPR" --toggle-dictation
+    fi
+    if use_daemon && daemon_up; then daemon_send toggle; exit 0; fi
     if stop_live_dictation; then
       exit 0
     elif [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
       stop_and_transcribe
-    elif [[ -f /usr/local/lib/obuntu/dictate_live.py ]] && ! command -v voxtype >/dev/null 2>&1; then
+    elif [[ -f /usr/local/lib/obuntu/voice/dictate_live.py ]] && ! command -v voxtype >/dev/null 2>&1; then
       start_live_dictation
     else
       start_dictation
@@ -325,7 +464,8 @@ case "${1:-toggle}" in
     obuntu-install-item whisper
     ;;
   setup)
-    obuntu_term_run "AI Voice Dictation & Speech (OpenWhisper)" bash -lc '
+    obuntu_panel voice && exit 0
+    obuntu-task --show "Voice dictation" '
       echo "=== Obuntu Local OpenWhisper Speech Engine (en-GB, AltGr-safe) ==="
       echo "Active model: $(obuntu-dictate status)"
       echo "Config: /etc/obuntu/dictation.toml"
@@ -346,7 +486,6 @@ case "${1:-toggle}" in
       echo "Switch models anytime (e.g. fast CPU vs RTX CUDA accuracy):"
       echo "  obuntu-dictate model base.en | small.en | distil-large-v3 | large-v3-turbo"
       echo "Custom vocabulary: ~/.config/obuntu/dictation-vocab.txt"
-      read -rp "Press Enter..."
     '
     ;;
   *)

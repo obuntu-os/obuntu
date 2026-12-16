@@ -8,6 +8,8 @@ set -euo pipefail
 VENDOR="$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null || echo Unknown)"
 MODEL="$(cat /sys/class/dmi/id/product_name 2>/dev/null || echo Unknown)"
 ARCH="$(uname -m)"
+# What apply actually did (reported in the summary line instead of a fixed claim list)
+RESULTS=()
 
 pin_nvme_irqs_to_ecores() {
   # On hybrid Intel CPUs (e.g. Raptor Lake 8P+12E), move NVMe MSI-X interrupts onto E-cores
@@ -26,6 +28,7 @@ pin_nvme_irqs_to_ecores() {
 
   if [[ "$count" -gt 0 ]]; then
     echo "[obuntu-hw] Pinned ${count} NVMe IRQ queues to E-cores (${e_cpus})."
+    RESULTS+=("NVMe IRQs on E-cores: ${count}")
   fi
 }
 
@@ -36,7 +39,7 @@ tune_luks_nvme_workqueues() {
   [[ "$(id -u)" -eq 0 ]] || return 0
   [[ -f /.dockerenv ]] && return 0
 
-  local mapper dev status_out
+  local mapper dev status_out err
   for dev in /dev/mapper/*; do
     [[ -b "$dev" ]] || continue
     mapper="$(basename "$dev")"
@@ -44,10 +47,21 @@ tune_luks_nvme_workqueues() {
     status_out="$(cryptsetup status "$mapper" 2>/dev/null || true)"
     echo "$status_out" | grep -qi "type:[[:space:]]*LUKS2" || continue
     echo "$status_out" | grep -qi "/dev/nvme" || continue
-    if ! echo "$status_out" | grep -q "no_read_workqueue"; then
-      if cryptsetup refresh --perf-no_read_workqueue --perf-no_write_workqueue --persistent "$mapper" 2>/dev/null; then
-        echo "[obuntu-hw] Enabled LUKS2 NVMe bypass workqueues on ${mapper}."
-      fi
+    if echo "$status_out" | grep -q "no_read_workqueue"; then
+      echo "[obuntu-hw] LUKS2 NVMe workqueue bypass already active on ${mapper}."
+      RESULTS+=("LUKS2 fast-path active on ${mapper}")
+      continue
+    fi
+    # `cryptsetup refresh` has to unlock a keyslot, so at boot (no passphrase, stdin
+    # closed) it normally fails. Verify the flags really took effect before claiming it.
+    if err="$(cryptsetup refresh --batch-mode --perf-no_read_workqueue --perf-no_write_workqueue --persistent "$mapper" </dev/null 2>&1)" \
+       && cryptsetup status "$mapper" 2>/dev/null | grep -q "no_read_workqueue"; then
+      echo "[obuntu-hw] Enabled LUKS2 NVMe workqueue bypass on ${mapper}."
+      RESULTS+=("LUKS2 fast-path enabled on ${mapper}")
+    else
+      echo "[obuntu-hw] LUKS2 NVMe workqueue bypass NOT applied on ${mapper}: ${err:-flags not active after refresh}" >&2
+      echo "[obuntu-hw]   To enable: add 'no-read-workqueue,no-write-workqueue' to its options in /etc/crypttab, then 'sudo update-initramfs -u' (next boot)." >&2
+      RESULTS+=("LUKS2 fast-path NOT applied on ${mapper}")
     fi
   done
 }
@@ -58,7 +72,11 @@ enable_nvidia_powerd() {
   [[ -d /run/systemd/system ]] || return 0
   lspci 2>/dev/null | grep -qi "NVIDIA" || return 0
   if systemctl list-unit-files nvidia-powerd.service >/dev/null 2>&1; then
-    systemctl enable --now nvidia-powerd.service >/dev/null 2>&1 || true
+    if systemctl enable --now nvidia-powerd.service >/dev/null 2>&1; then
+      RESULTS+=("nvidia-powerd active")
+    else
+      RESULTS+=("nvidia-powerd failed to start")
+    fi
   fi
 }
 
@@ -94,6 +112,117 @@ set_llm_epp_mode() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# DMI/USB-matched hardware quirks. Only safe modprobe.d options are written;
+# anything bigger (third-party kernels, vendor daemons) is advice only. Every
+# step is idempotent (files rewritten only when their content changes) and
+# logged to /var/log/obuntu/hardware-quirks.log.
+QUIRK_LOG=/var/log/obuntu/hardware-quirks.log
+QUIRK_ADVICE=/etc/obuntu/hardware-advice
+FAMILY="$(cat /sys/class/dmi/id/product_family 2>/dev/null || true)"
+QUIRKS=()
+ADVICE=()
+
+qlog() {
+  echo "[obuntu-hw] $*"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    mkdir -p "$(dirname "$QUIRK_LOG")" && echo "$(date -Is) $*" >> "$QUIRK_LOG"
+  fi
+}
+
+# write_modprobe <file> <content>: only touch it when the content differs. A file an
+# admin made themselves (no "Obuntu" header) is left alone.
+write_modprobe() {
+  local f="$1" body="$2"
+  if [[ -f "$f" ]] && ! grep -q '^# Obuntu' "$f"; then
+    echo "[obuntu-hw] keep ${f} (not written by Obuntu)"; return 1
+  fi
+  if [[ -f "$f" && "$(cat "$f")" == "$body" ]]; then
+    echo "[obuntu-hw] unchanged ${f}"; return 0   # journal only: don't grow the log every boot
+  fi
+  printf '%s\n' "$body" > "$f"
+  qlog "wrote ${f}"
+}
+
+# Any other modprobe.d file already setting this module option wins.
+option_set_elsewhere() {  # module option ourfile
+  grep -lsE "^[[:space:]]*options[[:space:]]+$1[[:space:]].*\\b$2=" /etc/modprobe.d/*.conf 2>/dev/null | grep -vqx "$3"
+}
+
+detect_quirks() {
+  QUIRKS=(); ADVICE=()
+  local v="${VENDOR,,}" m="${MODEL,,}" fam="${FAMILY,,}"
+  # Apple keyboards (Mac hardware, Magic Keyboard, and keyboards in "Mac mode" that use Apple's USB ID)
+  if [[ "$v" == apple* ]] || compgen -G '/sys/bus/hid/devices/*:05AC:*' >/dev/null; then
+    QUIRKS+=(apple-keyboard)
+  fi
+  [[ "$v" == framework* ]] && QUIRKS+=(framework)
+  [[ "$v" == "microsoft corporation" && "$m" == *surface* ]] && QUIRKS+=(surface)
+  [[ "$v" == asustek* || "$v" == asus* ]] && QUIRKS+=(asus)
+  if [[ "$v" == dell* ]]; then
+    case "$m $fam" in
+      *xps*) QUIRKS+=(dell-xps) ;;
+      *precision*) QUIRKS+=(dell-precision) ;;
+    esac
+  fi
+  return 0
+}
+
+apply_quirks() {  # $1 = apply|show
+  local mode="${1:-show}" q f
+  detect_quirks
+  for q in "${QUIRKS[@]}"; do
+    case "$q" in
+      apple-keyboard)
+        # F1-F12 act as function keys; media/brightness need Fn (like most PC keyboards).
+        f=/etc/modprobe.d/99-obuntu-hid-apple.conf
+        if [[ "$mode" == apply ]]; then
+          if option_set_elsewhere hid_apple fnmode "$f"; then
+            qlog "apple-keyboard: hid_apple fnmode already set in another modprobe.d file; leaving it"
+          elif write_modprobe "$f" "# Obuntu: Apple keyboards: F1-F12 first, media keys with Fn (fnmode=2)
+options hid_apple fnmode=2"; then
+            # Takes effect now if the module is loaded; at every boot via modprobe.d
+            [[ -w /sys/module/hid_apple/parameters/fnmode ]] && echo 2 > /sys/module/hid_apple/parameters/fnmode 2>/dev/null || true
+            RESULTS+=("Apple keyboard fnmode=2")
+          fi
+        else
+          echo "apple-keyboard: would set 'options hid_apple fnmode=2' in ${f}"
+        fi
+        ;;
+      framework)
+        ADVICE+=("Framework laptop: install BIOS/EC firmware from Setup > Firmware (LVFS). Battery charge limit is under Power when the kernel exposes it. Framework's Linux guide for your model lists any extra tweaks.")
+        ;;
+      surface)
+        ADVICE+=("Microsoft Surface: touchscreen, pen, cameras and some Wi-Fi need the community linux-surface kernel (github.com/linux-surface/linux-surface). It is not an Ubuntu kernel and isn't signed for Secure Boot by Canonical, so Obuntu doesn't install it automatically.")
+        ;;
+      asus)
+        ADVICE+=("ASUS laptop: fan profiles, keyboard lighting and GPU modes are handled by asusctl / supergfxctl from asus-linux.org (not in the Ubuntu archive). Battery charge limit already works under Power.")
+        ;;
+      dell-xps|dell-precision)
+        ADVICE+=("Dell ${MODEL}: BIOS and dock firmware via Setup > Firmware (fwupd/LVFS); battery charge limit under Power.")
+        ;;
+    esac
+  done
+  if [[ "$mode" == apply ]]; then
+    mkdir -p "$(dirname "$QUIRK_ADVICE")"
+    if (( ${#ADVICE[@]} )); then printf '%s\n' "${ADVICE[@]}" > "${QUIRK_ADVICE}.new"; else : > "${QUIRK_ADVICE}.new"; fi
+    if ! cmp -s "${QUIRK_ADVICE}.new" "$QUIRK_ADVICE" 2>/dev/null; then
+      mv "${QUIRK_ADVICE}.new" "$QUIRK_ADVICE"
+      (( ${#ADVICE[@]} )) && qlog "advice updated: ${ADVICE[*]}"
+    else
+      rm -f "${QUIRK_ADVICE}.new"
+    fi
+    echo "HW_QUIRKS=\"$(IFS=,; echo "${QUIRKS[*]}")\"" >> /etc/obuntu/hardware.env
+    (( ${#QUIRKS[@]} )) && echo "[obuntu-hw] quirks matched for ${VENDOR} ${MODEL}: ${QUIRKS[*]}"
+  else
+    echo "Machine:  ${VENDOR} ${MODEL}${FAMILY:+ (${FAMILY})}"
+    echo "Quirks:   ${QUIRKS[*]:-none}"
+    local a
+    for a in "${ADVICE[@]}"; do echo "Advice:   $a"; done
+  fi
+  return 0
+}
+
 show_profile() {
   echo "=== Obuntu Adaptive Hardware Profile ==="
   echo "Machine:      ${VENDOR} ${MODEL} (${ARCH})"
@@ -115,6 +244,9 @@ show_profile() {
     source /etc/obuntu/hardware.env 2>/dev/null || true
     [[ -n "${HW_PROFILE:-}" ]] && echo "HW Profile:   ${HW_PROFILE}"
     [[ -n "${HW_LLM_PROFILE:-}" ]] && echo "LLM Profile:  ${HW_LLM_PROFILE}"
+  fi
+  if [[ -s /etc/obuntu/hardware-advice ]]; then
+    sed 's/^/Advice:       /' /etc/obuntu/hardware-advice
   fi
   if ls /sys/class/power_supply/BAT*/charge_control_end_threshold >/dev/null 2>&1; then
     echo "Battery Cap:  $(cat /sys/class/power_supply/BAT*/charge_control_end_threshold 2>/dev/null | head -n1)%"
@@ -141,7 +273,9 @@ EOF
   for f in /sys/class/power_supply/BAT*/charge_control_end_threshold; do
     if [[ -w "$f" ]]; then
       cur="$(cat "$f" 2>/dev/null || echo 100)"
-      [[ "$cur" == "100" ]] && echo 90 > "$f" 2>/dev/null || true
+      if [[ "$cur" == "100" ]] && echo 90 > "$f" 2>/dev/null; then
+        RESULTS+=("battery charge cap 90%")
+      fi
     fi
   done
 
@@ -154,17 +288,21 @@ EOF
   if [[ "$MODEL" == *"Precision 7680"* ]]; then
     echo "HW_PROFILE=\"dell-precision-7680\"" >> /etc/obuntu/hardware.env
     echo "HW_LLM_PROFILE=\"/etc/obuntu/llm-profiles/dell-precision-7680.toml\"" >> /etc/obuntu/hardware.env
-    echo "[obuntu-hw] Detected Dell Precision 7680 — enabled Raptor Lake thermald, hybrid Intel+RTX 2000 Ada RTD3 D3cold, Dynamic Boost, NVMe E-core IRQ pinning, LUKS2 NVMe fast-path, Thunderbolt 4 bolt, Intel AX211 stability, 90% battery cap & fine-tuned LLM profile."
+    echo "[obuntu-hw] Profile: dell-precision-7680 (LLM profile dell-precision-7680.toml)."
   else
     echo "HW_PROFILE=\"adaptive-generic\"" >> /etc/obuntu/hardware.env
     echo "HW_LLM_PROFILE=\"/etc/obuntu/llm-profiles/adaptive-generic.toml\"" >> /etc/obuntu/hardware.env
-    echo "[obuntu-hw] Applied adaptive hardware & LLM profile for ${VENDOR} ${MODEL} (${ARCH})."
+    echo "[obuntu-hw] Profile: adaptive-generic for ${VENDOR} ${MODEL} (${ARCH})."
   fi
+  apply_quirks apply
+  local IFS=';'
+  echo "[obuntu-hw] Applied: ${RESULTS[*]:-no changes}"
 }
 
 case "${1:-status}" in
   apply)    apply_tuning ;;
   status)   show_profile ;;
   llm-mode) set_llm_epp_mode "${2:-status}" ;;
-  *)        echo "Usage: obuntu-hardware-tune {status|apply|llm-mode {on|off|status}}" ;;
+  quirks)   apply_quirks show ;;   # read-only: what apply would do on this machine
+  *)        echo "Usage: obuntu-hardware-tune {status|apply|quirks|llm-mode {on|off|status}}" ;;
 esac

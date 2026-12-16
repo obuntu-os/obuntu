@@ -1,40 +1,35 @@
 #!/usr/bin/env bash
-# Dynamically parses /usr/share/obuntu/hypr/bindings.conf + user.conf
-# so Super+K always displays an accurate, searchable shortcut reference.
+# Keyboard shortcuts (Super+K): opens the native Keyboard Shortcuts panel, which lists the
+# LIVE Hyprland binds (hyprctl binds -j) with the "# @desc" words from the config, and lets
+# you search, change, turn off and add shortcuts.
+#   obuntu-hotkeys                 open / close the panel (fuzzel list if the shell is down)
+#   obuntu-hotkeys --plain         print the list as text
+#   obuntu-hotkeys list --json | conflicts | set | disable | reset | add | actions ...
+#                                  backend used by the panel (see desktop/hotkeys.py --help)
 set -euo pipefail
+LIB="${OBUNTU_LIB:-/usr/local/lib/obuntu}/desktop/hotkeys.py"
+SHELL_QML=/usr/share/obuntu/quickshell/shell.qml
 
-format_bindings() {
-  python3 - <<'PY'
-import pathlib, re
-
-files = [
-    pathlib.Path("/usr/share/obuntu/hypr/bindings.conf"),
-    pathlib.Path.home() / ".config/hypr/user.conf",
-]
-rows = []
-pat = re.compile(r"^bind[a-z]*\s*=\s*([^,]+),\s*([^,]+),.*?#\s*@desc:\s*([^|]+)\|\s*(.+)$")
-for f in files:
-    if not f.exists():
-        continue
-    for line in f.read_text(errors="ignore").splitlines():
-        m = pat.match(line.strip())
-        if m:
-            mod = m.group(1).replace("$mod", "Super").strip()
-            key = m.group(2).strip()
-            cat = m.group(3).strip()
-            desc = m.group(4).strip()
-            combo = f"{mod} + {key}" if mod else key
-            rows.append((cat, combo, desc))
-
-for cat, combo, desc in rows:
-    print(f"[{cat:14}] {combo:28}  {desc}")
-PY
-}
-
-if [[ "${1:-}" == "--plain" ]] || [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
-  format_bindings
-elif command -v fuzzel >/dev/null 2>&1; then
-  format_bindings | fuzzel --dmenu --prompt="Hotkeys ❯ " --width=88 --lines=22 >/dev/null || true
-else
-  foot --app-id="obuntu-float" --title="Obuntu Shortcuts (Super+K)" -- bash -lc "obuntu-hotkeys --plain | less -R"
-fi
+case "${1:-}" in
+  ""|open|panel|toggle)
+    if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
+      exec python3 "$LIB" --plain
+    fi
+    verb=toggle; [[ "${1:-}" == open || "${1:-}" == panel ]] && verb=open
+    if command -v qs >/dev/null 2>&1 && timeout 3 qs -p "$SHELL_QML" ipc call shortcuts "$verb" >/dev/null 2>&1; then
+      exit 0
+    fi
+    # Shell not running: a searchable read-only list
+    if command -v fuzzel >/dev/null 2>&1; then
+      python3 "$LIB" --plain | fuzzel --dmenu --prompt="Shortcuts ❯ " --width=88 --lines=22 >/dev/null || true
+    else
+      obuntu-task --show "Keyboard shortcuts" "obuntu-hotkeys --plain"
+    fi
+    ;;
+  -h|--help|help)
+    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+  *)
+    exec python3 "$LIB" "$@"
+    ;;
+esac

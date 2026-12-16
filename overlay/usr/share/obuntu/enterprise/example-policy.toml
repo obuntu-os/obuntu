@@ -1,0 +1,56 @@
+# Example Obuntu organisation policy (schema 1). Experimental.
+#
+# Sign it on an admin machine:   obuntu-policy-sign sign policy.toml --key obuntu-policy.key --bump
+# Publish policy.toml + policy.toml.minisig over HTTPS, or copy both to a USB stick.
+# Clients refuse: a bad signature, an untrusted key, a lower serial than the one applied,
+# the same serial with different content, and expired bundles.
+schema = 1
+org = "Example Ltd"
+serial = 1
+issued = 2026-12-15T10:00:00Z
+expires = 2027-01-15T00:00:00Z
+# Empty = every enrolled PC. "host:<glob>" matches the short hostname; "group:<name>" matches
+# a host group given at enrolment (obuntu-policy configure --host-group engineering).
+targets = []
+
+[lock]
+# Settings the user cannot change in Obuntu panels (they show "Managed by Example Ltd").
+keys = ["screen.*", "usb.*", "ai.*", "voice.*", "firewall.*", "apt.*", "browser.*"]
+
+[screen]
+lock_after_seconds = 300                 # logind IdleAction=lock + a managed hypridle listener
+
+[usb]
+storage = "block"                        # allow | audit | block
+allow = ["1050:*"]                       # YubiKeys stay usable (needs usbguard for per-device rules)
+
+[firewall]
+enabled = true
+default_incoming = "deny"
+allow = [{ port = 22, proto = "tcp", from = "10.0.0.0/8" }]   # ufw rules tagged "obuntu-policy"
+
+[apt]
+# Extra managed source (deb822 file /etc/apt/sources.list.d/obuntu-policy.sources):
+# sources = ["https://mirror.example.ltd/ubuntu resolute main universe"]
+allowed_origins = ["http://archive.ubuntu.com/ubuntu", "http://security.ubuntu.com/ubuntu",
+                   "http://gb.archive.ubuntu.com/ubuntu", "https://obuntu.dev",
+                   "file:/var/lib/obuntu/local-repo"]
+remove_unlisted = false                  # true = disable source files that are entirely off-list
+
+[ai]                                     # written to /etc/obuntu/managed/ai.json
+mode = "local"
+allow_cloud_providers = false
+approved_cloud_providers = []
+allow_subscriptions = false
+computer_control = true
+allow_mcp_control = false
+allow_cloud_screenshots = false
+
+[voice]
+cloud_dictation = false
+
+[browser]
+homepage = "https://intranet.example.ltd"
+block_other_extensions = false
+chromium_extension_allowlist = []
+firefox_extension_allowlist = []

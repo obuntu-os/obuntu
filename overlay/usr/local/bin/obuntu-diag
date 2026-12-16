@@ -4,6 +4,7 @@ Obuntu AI Diagnostics, Cyber Essentials Plus v3.3.1 & Qualys Readiness Auditor
 Supports:
   obuntu-diag                  Human-readable health & CE+ audit report
   obuntu-diag --json           Structured JSON telemetry (also updates /run/obuntu/diagnostics.json)
+  obuntu-diag --refresh        Only update /run/obuntu/diagnostics.json (no output; for systemd units)
   obuntu-diag --bar            Compact status string for top bar
   obuntu-diag --ai             PII-redacted AI root-cause triage & remediation plan
   obuntu-diag --evidence       Export timestamped CE+ assessor audit evidence bundle
@@ -23,6 +24,11 @@ import tomllib
 import urllib.request
 
 RUN_JSON = pathlib.Path("/run/obuntu/diagnostics.json")
+INSTALL_WARNINGS = pathlib.Path("/var/log/obuntu/install-warnings")
+QUALYS_CONF = pathlib.Path("/etc/qualys/cloud-agent/qualys-cloud-agent.conf")
+QUALYS_HOSTID = pathlib.Path("/etc/qualys/hostid")
+# "Inst pkg [old] (new Origin:ver/suite[, Origin:ver/suite...] [arch])"
+APT_INST_RE = re.compile(r"^Inst\s+(\S+)(?:\s+\[[^\]]*\])?\s+\((\S+)\s+([^\[)]*)")
 AI_POLICY = pathlib.Path("/etc/obuntu/ai-policy.toml")
 
 
@@ -45,17 +51,83 @@ def parse_os_release():
     return data
 
 
-def count_pending_security_updates():
-    rc, out, _ = run_cmd(["apt-get", "-s", "upgrade"])
-    sec = 0
+def parse_pending_upgrades(out: str):
+    """Return (total, [security package names]) from `apt-get -s` output.
+
+    Only the candidate's origin/suite list is inspected (e.g. "Ubuntu:26.04/resolute-security"),
+    never the package name: the old substring match counted the `obuntu-security`
+    package itself as a pending security update."""
     total = 0
-    if rc == 0:
-        for line in out.splitlines():
-            if line.startswith("Inst "):
-                total += 1
-                if "-security" in line or "UbuntuESM" in line:
-                    sec += 1
+    sec = []
+    for line in out.splitlines():
+        m = APT_INST_RE.match(line)
+        if not m:
+            continue
+        total += 1
+        origins = [o.strip() for o in m.group(3).split(",")]
+        if any(o.split("/", 1)[-1].endswith("-security") for o in origins if "/" in o):
+            sec.append(m.group(1))
     return total, sec
+
+
+def count_pending_security_updates():
+    # --with-new-pkgs: plain "upgrade" hides kernel security updates that pull in new packages
+    rc, out, _ = run_cmd(["apt-get", "-s", "--with-new-pkgs", "upgrade"], timeout=30)
+    if rc != 0:
+        return 0, []
+    return parse_pending_upgrades(out)
+
+
+def check_qualys():
+    """Installed / service state / activation, as actually observed."""
+    rc, out, _ = run_cmd(["dpkg-query", "-W", "-f=${Status}\t${Version}\n", "qualys-cloud-agent"])
+    installed = rc == 0 and "install ok installed" in out
+    if not installed:
+        return {"installed": False, "service": "n/a", "activation": "n/a", "verdict": "NOT INSTALLED"}
+    _, svc, _ = run_cmd(["systemctl", "is-active", "qualys-cloud-agent"])
+    svc = svc or "unknown"
+    try:
+        conf = QUALYS_CONF.read_text(errors="ignore")
+        vals = dict(ln.split("=", 1) for ln in conf.splitlines() if "=" in ln)
+        if vals.get("ActivationId", "").strip() and vals.get("CustomerId", "").strip():
+            activation = "activated" if QUALYS_HOSTID.is_file() and QUALYS_HOSTID.stat().st_size > 0 else "configured-not-registered"
+        else:
+            activation = "not-activated"
+    except FileNotFoundError:
+        activation = "not-activated"
+    except PermissionError:
+        activation = "unknown"  # /etc/qualys is root-only
+    if activation == "not-activated":
+        verdict = "INSTALLED, NOT ACTIVATED"
+    elif activation == "configured-not-registered":
+        verdict = "INSTALLED, NOT REGISTERED"
+    elif svc != "active":
+        verdict = f"INSTALLED, SERVICE {svc.upper()}"
+    elif activation == "unknown":
+        verdict = "RUNNING, ACTIVATION UNKNOWN (needs root)"
+    else:
+        verdict = "ACTIVE"
+    return {"installed": True, "service": svc, "activation": activation, "verdict": verdict}
+
+
+def check_os_rollback():
+    """Bootable OS rollback needs a Btrfs root with Snapper configured; say so honestly on ext4."""
+    _, fs, _ = run_cmd(["findmnt", "-no", "FSTYPE", "/"])
+    fs = fs or "unknown"
+    if fs != "btrfs":
+        return {"available": False, "root_fs": fs,
+                "detail": f"Unavailable: root filesystem is {fs}, not Btrfs (config snapshots only)"}
+    if not shutil.which("snapper") or not pathlib.Path("/etc/snapper/configs/root").is_file():
+        return {"available": False, "root_fs": fs,
+                "detail": "Unavailable: Btrfs root but Snapper not configured (sudo obuntu-recovery setup-btrfs)"}
+    return {"available": True, "root_fs": fs, "detail": "Btrfs + Snapper + GRUB rollback menu"}
+
+
+def read_install_warnings():
+    try:
+        return [ln.strip() for ln in INSTALL_WARNINGS.read_text(errors="ignore").splitlines() if ln.strip()]
+    except (FileNotFoundError, PermissionError):
+        return []
 
 
 def check_gnome_excluded():
@@ -94,7 +166,8 @@ def collect():
     osr = parse_os_release()
     official_ubuntu = (osr.get("ID") == "ubuntu" and osr.get("VERSION_ID", "").startswith("26.04"))
     gnome_stripped, gnome_detail = check_gnome_excluded()
-    total_upd, sec_upd = count_pending_security_updates()
+    total_upd, sec_pkgs = count_pending_security_updates()
+    sec_upd = len(sec_pkgs)
     reboot_req = pathlib.Path("/var/run/reboot-required").is_file()
 
     # Secure Boot
@@ -116,6 +189,8 @@ def collect():
     # Unattended upgrades
     ua_conf = pathlib.Path("/etc/apt/apt.conf.d/20auto-upgrades")
     ua_enabled = ua_conf.is_file() and 'Unattended-Upgrade "1"' in ua_conf.read_text(errors="ignore")
+    _, iu_timer, _ = run_cmd(["systemctl", "is-enabled", "obuntu-instant-update.timer"])
+    iu_timer_on = iu_timer.strip() == "enabled"
 
     # No delayed mirror (direct Ubuntu official archive/security)
     sources_text = ""
@@ -125,9 +200,12 @@ def collect():
     instant_upstream = ("security.ubuntu.com" in sources_text or "archive.ubuntu.com" in sources_text or "ubuntu.com/ubuntu" in sources_text)
 
     # Qualys Cloud Agent
-    rc_q, out_q, _ = run_cmd(["dpkg-query", "-W", "-f=${Status} ${Version}\n", "qualys-cloud-agent"])
-    qualys_installed = (rc_q == 0 and "install ok installed" in out_q)
+    qualys = check_qualys()
+    qualys_installed = qualys["installed"]
+    # OS-side prerequisites only (genuine Ubuntu identity + dpkg database); not agent state
     qualys_ready = official_ubuntu and pathlib.Path("/etc/os-release").is_file() and pathlib.Path("/var/lib/dpkg/status").is_file()
+    rollback = check_os_rollback()
+    install_warnings = read_install_warnings()
 
     # Sudo check
     no_nopasswd, sudo_detail = check_passwordless_sudo()
@@ -148,7 +226,7 @@ def collect():
     # Desktop & Hardware checks
     hypr_installed = shutil.which("Hyprland") is not None
     qs_installed = shutil.which("quickshell") is not None
-    rc_fail, out_fail, _ = run_cmd(["systemctl", "--failed", "--no-legend", "--no-pager"])
+    rc_fail, out_fail, _ = run_cmd(["systemctl", "--failed", "--no-legend", "--no-pager", "--plain"])
     failed_units = [ln.split()[0] for ln in out_fail.splitlines() if ln.strip()] if rc_fail == 0 else []
 
     rc_gpu, out_gpu, _ = run_cmd(["lspci"])
@@ -158,18 +236,41 @@ def collect():
         {"id": "OS-01", "area": "Qualys/OS", "name": "Genuine Official Ubuntu 26.04 LTS (/etc/os-release)", "pass": official_ubuntu, "detail": osr.get("PRETTY_NAME", "Unknown")},
         {"id": "OS-02", "area": "Minimal",   "name": "GNOME & XFCE Desktops Completely Stripped",        "pass": gnome_stripped,  "detail": gnome_detail},
         {"id": "CE-01", "area": "Updates",   "name": "Direct Upstream Ubuntu Security Repos (No Delay)",   "pass": instant_upstream,"detail": "Direct Ubuntu archive/security configured" if instant_upstream else "Check APT sources"},
-        {"id": "CE-02", "area": "Updates",   "name": "Unattended Security Upgrades Active",                "pass": ua_enabled,      "detail": "Enabled (4h instant sync)" if ua_enabled else "Disabled"},
-        {"id": "CE-03", "area": "Updates",   "name": "Zero Pending Security Patches (14-day CE+ SLA)",     "pass": sec_upd == 0,    "detail": f"{sec_upd} security / {total_upd} total pending; reboot_required={reboot_req}"},
+        {"id": "CE-02", "area": "Updates",   "name": "Unattended Security Upgrades Active",                "pass": ua_enabled,      "detail": ("Enabled (daily)" + ("; 4-hourly obuntu-instant-update.timer enabled" if iu_timer_on else "; obuntu-instant-update.timer not enabled")) if ua_enabled else "Disabled"},
+        {"id": "CE-03", "area": "Updates",   "name": "Zero Pending Security Patches (14-day CE+ SLA)",     "pass": sec_upd == 0,    "detail": f"{sec_upd} security / {total_upd} total pending" + (f" ({', '.join(sec_pkgs[:8])}{' ...' if sec_upd > 8 else ''})" if sec_pkgs else "") + f"; reboot_required={reboot_req}"},
         {"id": "CE-04", "area": "Firewall",  "name": "UFW Host Firewall Enabled (Default Deny Inbound)",   "pass": ufw_enabled,     "detail": "Enabled" if ufw_enabled else "Disabled"},
         {"id": "CE-05", "area": "MAC",       "name": "AppArmor Kernel Mandatory Access Control",           "pass": aa_enabled,      "detail": "Enforcing" if aa_enabled else "Inactive (container/kernel)"},
         {"id": "CE-06", "area": "Boot",      "name": "UEFI Secure Boot Enabled",                           "pass": sb_enabled,      "detail": out_sb or "Non-UEFI / Container"},
         {"id": "CE-07", "area": "Storage",   "name": "LUKS2 Full-Disk Encryption Active",                  "pass": luks_active,     "detail": "LUKS2 active" if luks_active else "Not detected (VM/container/unencrypted)"},
         {"id": "CE-08", "area": "Privilege", "name": "Passwordless Sudo Disabled",                         "pass": no_nopasswd is not False, "detail": sudo_detail},
-        {"id": "QL-01", "area": "Qualys",    "name": "Qualys Cloud Agent OS/DPKG Compatibility",           "pass": qualys_ready,    "detail": f"Agent installed={qualys_installed}; Ubuntu ID intact={official_ubuntu}"},
+        {"id": "QL-01", "area": "Qualys",    "name": "Qualys Cloud Agent Installed, Running & Activated",  "pass": qualys["verdict"] == "ACTIVE", "detail": f"{qualys['verdict']} (service={qualys['service']}, activation={qualys['activation']}); OS prerequisites ok={qualys_ready}"},
         {"id": "PR-01", "area": "Privacy",   "name": "Zero-Telemetry Baseline (Canonical/Browsers/CLI)",   "pass": priv_all_blocked,"detail": priv_detail},
         {"id": "DE-01", "area": "Desktop",   "name": "Obuntu Hyprland + Quickshell Stack Installed",       "pass": hypr_installed and qs_installed, "detail": f"Hyprland={hypr_installed}, Quickshell={qs_installed}"},
         {"id": "SY-01", "area": "Systemd",   "name": "Zero Failed Systemd Services",                       "pass": len(failed_units) == 0, "detail": "0 failed" if not failed_units else ", ".join(failed_units)},
+        {"id": "SY-02", "area": "Install",   "name": "No Failed Optional Install Steps",                   "pass": not install_warnings, "detail": "None recorded" if not install_warnings else f"{len(install_warnings)} step(s) failed during install: " + "; ".join(install_warnings[:5]) + (" ..." if len(install_warnings) > 5 else "") + f" (see {INSTALL_WARNINGS})"},
     ]
+
+    # A failing check is shown under a title that names the problem, not the goal
+    # ("Secure Boot is off", not "UEFI Secure Boot Enabled"): `fail_name`
+    fail_names = {
+        "OS-01": "Not a genuine Ubuntu 26.04 LTS system",
+        "OS-02": "GNOME or XFCE desktop packages are still installed",
+        "CE-01": "Security updates don't come straight from Ubuntu",
+        "CE-02": "Automatic security updates are off",
+        "CE-03": "Security updates are waiting to be installed",
+        "CE-04": "The firewall is off",
+        "CE-05": "AppArmor is not active",
+        "CE-06": "Secure Boot is off",
+        "CE-07": "The disk is not encrypted",
+        "CE-08": "Sudo works without a password",
+        "QL-01": "Qualys Cloud Agent is not active",
+        "PR-01": "Some telemetry is not blocked",
+        "DE-01": "Hyprland or Quickshell is missing",
+        "SY-01": "Some system services have failed",
+        "SY-02": "Some optional install steps failed",
+    }
+    for c in checks:
+        c["fail_name"] = fail_names.get(c["id"], c["name"])
 
     passed = sum(1 for c in checks if c["pass"])
     score = int(round((passed / len(checks)) * 100))
@@ -190,6 +291,10 @@ def collect():
         "reboot_required": reboot_req,
         "qualys_ready": qualys_ready,
         "qualys_installed": qualys_installed,
+        "qualys": qualys,
+        "pending_security_pkgs": sec_pkgs,
+        "os_rollback": rollback,
+        "install_warnings": install_warnings,
         "gpus": gpus,
         "failed_units": failed_units,
         "checks": checks,
@@ -291,13 +396,14 @@ def run_ai_triage(report: dict) -> str:
             "CE-06": "Enable UEFI Secure Boot in system firmware (Ubuntu shim & kernel are Secure Boot signed).",
             "CE-07": "Reinstall using the Obuntu Enterprise ISO profile with LUKS2 Full-Disk Encryption enabled.",
             "CE-08": "Remove NOPASSWD entries from /etc/sudoers and /etc/sudoers.d/.",
-            "QL-01": "Install official Qualys Cloud Agent .deb via obuntu-setup qualys.",
+            "QL-01": "Install and activate the Qualys Cloud Agent: sudo obuntu-qualys-check --setup",
             "PR-01": "Enforce zero-telemetry baseline: sudo obuntu-privacy harden",
             "DE-01": "Reinstall desktop packages: sudo apt install -y hyprland quickshell foot greetd tuigreet",
             "SY-01": "Inspect failed units: systemctl --failed && journalctl -p err -b",
+            "SY-02": f"Review {INSTALL_WARNINGS} and re-run the listed optional steps (e.g. sudo obuntu-repair).",
         }
         for i, c in enumerate(failing, 1):
-            lines.append(f"  {i}. [{c['id']}] {c['name']} ({c['detail']})")
+            lines.append(f"  {i}. [{c['id']}] {c.get('fail_name') or c['name']} ({c['detail']})")
             lines.append(f"     Fix: {fixes.get(c['id'], 'Inspect system logs.')}")
     if report["reboot_required"]:
         lines.append("  ! Reboot pending to activate updated kernel/libraries (required for CE+ patch compliance).")
@@ -340,26 +446,45 @@ def print_human(report: dict):
     print(f"OS:       {report['os_pretty']}  (Kernel {report['kernel']})")
     print(f"Profile:  {report['profile']}  |  CE+ Status: {report['ce_status']}  |  Score: {report['score_pct']}% ({report['passed']}/{report['total']})")
     print(f"Patches:  {report['pending_security']} security pending / {report['pending_total']} total  |  Reboot required: {report['reboot_required']}")
+    rb = report.get("os_rollback") or {}
+    print(f"Rollback: {'available' if rb.get('available') else 'UNAVAILABLE'} — {rb.get('detail', 'unknown')}")
     print("")
     for c in report["checks"]:
-        badge = "PASS" if c["pass"] else "FAIL"
+        badge = "PASS" if c["pass"] else ("WARN" if c["id"] == "SY-02" else "FAIL")
         print(f"  [{badge}] {c['id']} ({c['area']:9}) {c['name']} — {c['detail']}")
+    if report.get("install_warnings"):
+        print("")
+        print(f"Install warnings ({INSTALL_WARNINGS}):")
+        for ln in report["install_warnings"]:
+            print(f"  - {ln}")
 
 
 def main():
     p = argparse.ArgumentParser(description="Obuntu AI & CE+ Diagnostics")
     p.add_argument("--json", action="store_true", help="Output JSON telemetry")
+    p.add_argument("--refresh", action="store_true", help="Only rewrite /run/obuntu/diagnostics.json (no stdout)")
     p.add_argument("--bar", action="store_true", help="Compact status for bar")
     p.add_argument("--ai", action="store_true", help="Run AI root-cause triage & remediation")
     p.add_argument("--evidence", action="store_true", help="Export CE+ assessor evidence bundle")
     p.add_argument("--interactive", action="store_true", help="Open full interactive AI diagnostics view")
     args = p.parse_args()
 
-    if args.interactive and os.environ.get("WAYLAND_DISPLAY") and shutil.which("foot"):
-        os.execvp("foot", ["foot", "--app-id=obuntu-float", "--title=Obuntu AI & CE+ Diagnostics", "--",
-                           "bash", "-lc", "obuntu-diag --ai; echo; read -rp 'Press Enter to close...'"])
+    if args.interactive and os.environ.get("WAYLAND_DISPLAY") and not sys.stdin.isatty():
+        if shutil.which("obuntu-task"):
+            # Run the check, then show the report in a window (no terminal).
+            if shutil.which("notify-send"):
+                subprocess.run(["notify-send", "-a", "Obuntu", "System check-up",
+                                "Checking your system. The report opens when it's ready."], check=False)
+            os.execvp("obuntu-task", ["obuntu-task", "--show", "System check-up", "obuntu-diag --ai"])
+        if shutil.which("obuntu-launch"):
+            os.execvp("obuntu-launch", ["obuntu-launch", "terminal", "--float", "--title", "Obuntu AI & CE+ Diagnostics", "--",
+                                        "bash", "-lc", "obuntu-diag --ai; echo; read -rp 'Press Enter to close...'"])
+    if args.interactive:
+        args.ai = True
 
     report = collect()
+    if args.refresh:
+        return
     if args.json:
         print(json.dumps(report, indent=2))
     elif args.bar:

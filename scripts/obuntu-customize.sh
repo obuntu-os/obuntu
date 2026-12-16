@@ -34,7 +34,7 @@ What it does:
     obuntu-workstation, quickshell, waypilot-core) from https://obuntu.dev for real `apt upgrade` updates
   - Lets you toggle GNOME/XFCE removal, Hyprland + Quickshell desktop (25 themes + 10 bespoke artworks +
     animated Obuntu Plymouth boot splash), zero-telemetry privacy, CE+ hardening, adaptive hardware/NVMe/RTD3
-    tuning, Btrfs+Snapper GRUB rollback, local AI + obuntu-llm + waypilot-core computer control, and optional
+    tuning, Btrfs+Snapper GRUB rollback (only if your root is already Btrfs), local AI + obuntu-llm + waypilot-core computer control, and optional
     extras (Trivy CVE scanner, Tailscale, Ollama, OpenWhisper)
 EOF
       exit 0
@@ -81,7 +81,7 @@ run_selector() {
       "STRIP_TELEMETRY" "Zero-telemetry baseline (purge/pin apport, whoopsie, browser/CLI opt-outs)" ON \
       "CEPLUS"          "Cyber Essentials Plus hardening + 4h instant security updates + obuntu-diag" ON \
       "HARDWARE"        "Adaptive hardware, NVMe IRQ, LUKS2 bypass, RTD3 GPU, ZRAM & OOMD tuning" ON \
-      "ROLLBACK"        "Bootable Btrfs + Snapper + GRUB2 OS rollback (auto on Btrfs root)" ON \
+      "ROLLBACK"        "Bootable Btrfs + Snapper + GRUB2 OS rollback (only works if root is already Btrfs)" ON \
       "AI_TOOLS"        "Local AI Hub (23 providers), obuntu-llm 4-tier splitter, waypilot-core & MCP" ON \
       "TRIVY"           "Optional: Install Trivy + Canonical USN + CISA KEV CVE scanner now" OFF \
       "TAILSCALE"       "Optional: Install Tailscale Mesh VPN now" OFF \
@@ -184,7 +184,14 @@ if [[ "$OPT_STRIP_TELEMETRY" -eq 1 ]]; then
 fi
 if [[ ${#PURGE_PKGS[@]} -gt 0 ]]; then
   echo "[obuntu-customize] Removing unselected bloat packages (keeping snapd, CUPS & browsers)..."
-  apt-get purge -y "${PURGE_PKGS[@]}" 2>/dev/null || true
+  # apt-get aborts the WHOLE purge if any single name or glob matches nothing
+  # installed, so resolve the patterns against what is installed first
+  # (same approach as install-obuntu-overlay.sh).
+  mapfile -t PURGE_INSTALLED < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "${PURGE_PKGS[@]}" 2>/dev/null | awk '$1 ~ /^[ih]i/ {print $2}' | sort -u)
+  if [[ ${#PURGE_INSTALLED[@]} -gt 0 ]]; then
+    echo "  purging: ${PURGE_INSTALLED[*]}"
+    apt-get purge -y "${PURGE_INSTALLED[@]}"
+  fi
   apt-get autoremove --purge -y 2>/dev/null || true
 fi
 
@@ -237,14 +244,14 @@ fi
 if [[ "$OPT_DESKTOP" -eq 1 ]]; then
   PKGS+=(
     obuntu-desktop
-    network-manager wpasupplicant pipewire pipewire-pulse wireplumber libspa-0.2-bluetooth bluez
+    network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
     hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
     quickshell qt6-wayland waybar mako-notifier fuzzel foot ghostty neovim
-    bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv
-    grim slurp wf-recorder wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng zbar-tools qrencode ffmpeg
+    bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv
+    grim slurp wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng python3-pyzbar qrencode
     thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common
-    fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
+    locales wlsunset fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
     power-profiles-daemon brightnessctl playerctl upower pciutils usbutils
     libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin desktop-file-utils
     plymouth plymouth-theme-spinner
@@ -284,7 +291,7 @@ apt-get install -y --no-install-recommends "${PKGS[@]}"
 
 # Ensure at least one native Wayland browser is available if DESKTOP=1 and none installed yet (pinned GPG fingerprint)
 if [[ "$OPT_DESKTOP" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1 && ! command -v firefox >/dev/null 2>&1 && ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
-  if /usr/local/lib/obuntu/verify-gpg-key.sh \
+  if /usr/local/lib/obuntu/sh/verify-gpg-key.sh \
        "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg" \
        "/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
        "DBF1A116C220B8C7164F98230686B78420038257" 2>/dev/null; then
@@ -294,12 +301,17 @@ if [[ "$OPT_DESKTOP" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1 && !
   fi
 fi
 
+# Zen Browser is Obuntu's default browser (official release, checksum-verified)
+if [[ "$OPT_DESKTOP" -eq 1 && ! -f /opt/zen/.obuntu-version && -x /usr/local/bin/obuntu-zen ]]; then
+  /usr/local/bin/obuntu-zen install || echo "[obuntu-customize] Zen install skipped (no internet?); run: obuntu-install-item zen"
+fi
+
 # 4. Finalise selected Obuntu modules (all Obuntu files are managed cleanly via dpkg/APT)
 find /usr/local/bin /usr/local/lib/obuntu -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
 fc-cache -f /usr/local/share/fonts 2>/dev/null || true
 update-mime-database /usr/share/mime 2>/dev/null || true
 update-desktop-database /usr/share/applications 2>/dev/null || true
-[[ "$OPT_DESKTOP" -eq 1 && -x /usr/local/lib/obuntu/apply-branding.sh ]] && /usr/local/lib/obuntu/apply-branding.sh || true
+[[ "$OPT_DESKTOP" -eq 1 && -x /usr/local/lib/obuntu/sh/apply-branding.sh ]] && /usr/local/lib/obuntu/sh/apply-branding.sh || true
 
 # Clean up unselected config hooks if user opted out
 if [[ "$OPT_ROLLBACK" -eq 0 ]]; then
@@ -320,7 +332,7 @@ fi
 
 # Configure greetd only when replacing GDM3 (keeping official GDM3 if user kept GNOME)
 if [[ "$OPT_DESKTOP" -eq 1 && "$OPT_STRIP_GNOME" -eq 1 ]]; then
-  /usr/local/lib/obuntu/setup-greeter.sh || true
+  /usr/local/lib/obuntu/sh/setup-greeter.sh || true
 fi
 
 # Enable selected services
@@ -336,7 +348,7 @@ if [[ "$OPT_ROLLBACK" -eq 1 ]]; then
 fi
 
 if [[ "$OPT_CEPLUS" -eq 1 ]]; then
-  echo "ubuntu-ceplus" > /etc/obuntu/profile
+  echo "enterprise" > /etc/obuntu/profile
   cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Download-Upgradeable-Packages "1";
@@ -349,17 +361,41 @@ EOF
   sysctl --system >/dev/null 2>&1 || true
 fi
 
+# One missing unit (thermald only exists on Intel) must not stop the others,
+# so enable/disable unit by unit and skip units that don't exist.
+unit_exists() {
+  local u="$1"
+  [[ "$u" == *.* ]] || u="${u}.service"
+  [[ -n "$(systemctl list-unit-files --no-legend --no-pager "$u" 2>/dev/null)" ]]
+}
+enable_units() {
+  local u
+  for u in "$@"; do
+    unit_exists "$u" || continue
+    systemctl enable "$u" >/dev/null 2>&1 || echo "  WARNING: could not enable $u" >&2
+  done
+  return 0
+}
+disable_units() {
+  local u
+  for u in "$@"; do
+    unit_exists "$u" && { systemctl disable "$u" >/dev/null 2>&1 || true; }
+  done
+  return 0
+}
+
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   systemctl daemon-reload 2>/dev/null || true
-  [[ "$OPT_STRIP_GNOME" -eq 1 ]] && systemctl disable gdm3 gdm lightdm sddm 2>/dev/null || true
-  [[ "$OPT_STRIP_TELEMETRY" -eq 1 ]] && systemctl disable apport whoopsie motd-news.timer 2>/dev/null || true
-  [[ "$OPT_DESKTOP" -eq 1 && "$OPT_STRIP_GNOME" -eq 1 ]] && systemctl enable greetd 2>/dev/null || true
+  [[ "$OPT_STRIP_GNOME" -eq 1 ]] && disable_units gdm3 gdm lightdm sddm
+  [[ "$OPT_STRIP_TELEMETRY" -eq 1 ]] && disable_units apport whoopsie motd-news.timer
+  [[ "$OPT_DESKTOP" -eq 1 && "$OPT_STRIP_GNOME" -eq 1 ]] && enable_units greetd
   if [[ "$OPT_DESKTOP" -eq 1 ]]; then
-    if [[ -x /usr/local/lib/obuntu/network-handover.sh ]]; then /usr/local/lib/obuntu/network-handover.sh --apply || true
-    else systemctl enable NetworkManager 2>/dev/null || true; fi
+    if [[ -x /usr/local/lib/obuntu/sh/network-handover.sh ]]; then /usr/local/lib/obuntu/sh/network-handover.sh --apply || true
+    else enable_units NetworkManager; fi
   fi
-  [[ "$OPT_CEPLUS" -eq 1 ]] && systemctl enable ufw apparmor auditd fail2ban obuntu-instant-update.timer obuntu-diagnostics.timer 2>/dev/null || true
-  [[ "$OPT_HARDWARE" -eq 1 ]] && systemctl enable systemd-oomd thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-monitor.timer 2>/dev/null || true
+  [[ "$OPT_CEPLUS" -eq 1 ]] && enable_units ufw apparmor auditd fail2ban obuntu-instant-update.timer obuntu-diagnostics.timer
+  [[ "$OPT_HARDWARE" -eq 1 ]] && enable_units systemd-oomd thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-monitor.timer
+  true
 fi
 
 # Optional one-click extras

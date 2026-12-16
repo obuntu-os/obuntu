@@ -90,7 +90,7 @@ def write_agents_md(root: pathlib.Path, title: str, skills: list[str], notes: li
         claude_md.symlink_to("AGENTS.md")
 
 
-def write_desktop_entry(slug: str, title: str, exec_cmd: str, categories: str):
+def write_desktop_entry(slug: str, title: str, exec_cmd: str, categories: str, wm_class: str = ""):
     desk = DATA_DIR / "applications" / f"{slug}.desktop"
     write(desk, (
         "[Desktop Entry]\n"
@@ -99,7 +99,7 @@ def write_desktop_entry(slug: str, title: str, exec_cmd: str, categories: str):
         "Type=Application\n"
         "Terminal=false\n"
         f"Categories={categories}\n"
-        f"StartupWMClass={slug}\n"
+        f"StartupWMClass={wm_class or slug}\n"
     ))
     if shutil.which("desktop-file-validate"):
         subprocess.run(["desktop-file-validate", str(desk)], check=False)
@@ -215,7 +215,7 @@ spec.loader.exec_module(app)
 def test_theme_has_accent():
     assert app.load_theme()["accent"].startswith("#")
 ''')
-        write(bin_path, f"#!/usr/bin/env bash\nexec footclient --app-id={slug} -- python3 {shlex.quote(str(root / (slug.replace('-', '_') + '.py')))} \"$@\"\n", exe=True)
+        write(bin_path, f"#!/usr/bin/env bash\nexec obuntu-launch terminal --class dev.obuntu.app-{slug} -- python3 {shlex.quote(str(root / (slug.replace('-', '_') + '.py')))} \"$@\"\n", exe=True)
         test_cmd = "python3 -m pytest -q"
     elif stack == "rust":
         write(root / "Cargo.toml", f'[package]\nname = "{slug}"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n')
@@ -257,7 +257,9 @@ def test_theme_has_accent():
         f"Launcher: `~/.local/share/applications/{slug}.desktop`; entrypoint: `{bin_path}`.",
         "Keyboard-first: Esc closes, `/` focuses search, j/k or arrows navigate.",
     ])
-    desk = write_desktop_entry(slug, slug, str(bin_path), categories)
+    # Python apps run in Ghostty, whose window class needs a dotted id
+    desk = write_desktop_entry(slug, slug, str(bin_path), categories,
+                               f"dev.obuntu.app-{slug}" if stack == "python" else "")
     git_init(root)
     print(f"Scaffolded {stack} desktop app: {root}")
     print(f"  Launcher:   {desk}")
@@ -686,10 +688,141 @@ exec obuntu-scaffold agent "${sk:-obuntu-make-app}" "$pr\"""",
 }
 
 
+def _form(spec: dict) -> dict | None:
+    """Show an obuntu-form; returns values, {} when cancelled, None when no shell is running."""
+    if not shutil.which("obuntu-form"):
+        return None
+    r = subprocess.run(["obuntu-form", json.dumps(spec)], capture_output=True, text=True)
+    if r.returncode == 2:
+        return None
+    if r.returncode != 0:
+        return {}
+    try:
+        return json.loads(r.stdout).get("values", {}) or {"_ok": True}
+    except ValueError:
+        return {}
+
+
+def _info(title: str, text: str) -> None:
+    subprocess.run(["obuntu-form", "--info", title, text], capture_output=True)
+
+
+def _terminal(title: str, script: str) -> None:
+    """Interactive AI agents are terminal programs: open one for them."""
+    subprocess.Popen(["obuntu-launch", "terminal", "--float", "--title", title, "--", "bash", "-lc", script],
+                     start_new_session=True)
+
+
+def _opts(values, labels=None, hints=None):
+    return [{"value": v, "label": (labels or {}).get(v, v), **({"hint": hints[v]} if hints and v in hints else {})}
+            for v in values]
+
+
+def _skills() -> list[str]:
+    r = subprocess.run(["obuntu-skills", "list"], capture_output=True, text=True) if shutil.which("obuntu-skills") else None
+    names = []
+    for ln in (r.stdout.splitlines() if r else []):
+        m = re.match(r"\s{2}([a-z0-9][a-z0-9-]+)\s{2,}", ln)
+        if m and m.group(1) not in names:
+            names.append(m.group(1))
+    return names or ["obuntu-make-app"]
+
+
+def gui_menu() -> bool:
+    """Native forms (no terminal). Returns False when the Obuntu shell isn't running."""
+    kinds = {
+        "app": ("Desktop app", "Qt/QML, Python, Rust or a web app"),
+        "service": ("Backend service", "API or web service with a container setup"),
+        "plugin": ("Shell plugin", "A widget for the top bar or an overlay"),
+        "theme": ("Theme", "Start from an existing colour scheme"),
+        "agent": ("Ask the AI to build it", "Your default AI agent with an Obuntu skill"),
+        "skills": ("Show AI skills", "Refresh and list the Obuntu agent skills"),
+    }
+    v = _form({"title": "New project", "icon": "󰐕", "ok": "Next", "fields": [
+        {"id": "kind", "type": "choice", "label": "What would you like to make?", "value": "app",
+         "options": [{"value": k, "label": l, "hint": h} for k, (l, h) in kinds.items()]}]})
+    if v is None:
+        return False
+    kind = v.get("kind")
+    if not kind:
+        return True
+    q = shlex.quote
+    ai_help = "Leave blank to just create the files. If you describe it, your AI agent opens to build it."
+    if kind == "skills":
+        subprocess.Popen(["obuntu-task", "--show", "Obuntu AI skills", "obuntu-skills sync --quiet; obuntu-skills list"],
+                         start_new_session=True)
+        return True
+    if kind == "app":
+        v = _form({"title": "New desktop app", "icon": "󰀻", "ok": "Create", "fields": [
+            {"id": "name", "type": "text", "label": "App name", "placeholder": "my-app"},
+            {"id": "stack", "type": "choice", "label": "Built with", "value": "qml", "options": _opts(
+                APP_STACKS, {"qml": "Qt / QML", "python": "Python", "rust": "Rust", "webapp": "Web app"})},
+            {"id": "game", "type": "toggle", "label": "It's a game", "value": False},
+            {"id": "ai", "type": "text", "label": "Describe it for the AI agent (optional)", "help": ai_help}]})
+        if not v or not v.get("name", "").strip():
+            return True
+        cmd = f"obuntu-scaffold app {q(v['name'].strip())} --stack {q(v.get('stack') or 'qml')}" + (" --game" if v.get("game") else "")
+    elif kind == "service":
+        v = _form({"title": "New backend service", "icon": "󰆼", "ok": "Create", "fields": [
+            {"id": "name", "type": "text", "label": "Service name", "placeholder": "my-api"},
+            {"id": "stack", "type": "choice", "label": "Built with", "value": "fastapi", "options": _opts(
+                SERVICE_STACKS, {"fastapi": "FastAPI", "go": "Go", "node": "Node", "rust": "Rust",
+                                 "laravel": "Laravel", "rails": "Rails", "dotnet": ".NET"})},
+            {"id": "db", "type": "choice", "label": "Database", "value": "none", "options": _opts(
+                DBS, {"none": "None", "postgres": "Postgres", "redis": "Redis", "sqlite": "SQLite"})},
+            {"id": "ai", "type": "text", "label": "Describe it for the AI agent (optional)", "help": ai_help}]})
+        if not v or not v.get("name", "").strip():
+            return True
+        cmd = (f"obuntu-scaffold service {q(v['name'].strip())} --stack {q(v.get('stack') or 'fastapi')}"
+               f" --db {q(v.get('db') or 'none')}")
+    elif kind == "plugin":
+        v = _form({"title": "New shell plugin", "icon": "󰐱", "ok": "Create", "fields": [
+            {"id": "name", "type": "text", "label": "Plugin name", "placeholder": "my-widget"},
+            {"id": "ai", "type": "text", "label": "Describe it for the AI agent (optional)", "help": ai_help}]})
+        if not v or not v.get("name", "").strip():
+            return True
+        cmd = f"obuntu-scaffold plugin {q(v['name'].strip())}"
+    elif kind == "theme":
+        r = subprocess.run(["obuntu-theme-set", "--list"], capture_output=True, text=True) if shutil.which("obuntu-theme-set") else None
+        themes = [t.strip() for t in (r.stdout.split() if r and r.returncode == 0 else []) if t.strip()]
+        fields = [{"id": "name", "type": "text", "label": "New theme name", "placeholder": "my-theme"}]
+        if themes:
+            fields.append({"id": "base", "type": "choice", "label": "Start from", "value": "",
+                           "options": [{"value": "", "label": "Default"}] + _opts(themes)})
+        v = _form({"title": "New theme", "icon": "󰏘", "ok": "Create", "fields": fields})
+        if not v or not v.get("name", "").strip():
+            return True
+        cmd = f"obuntu-scaffold theme {q(v['name'].strip())}" + (f" --from {q(v['base'])}" if v.get("base") else "")
+    elif kind == "agent":
+        skills = _skills()
+        v = _form({"title": "Ask the AI to build it", "icon": "✦", "ok": "Start",
+                   "text": "Your default AI agent opens in a terminal window in ~/dev.", "fields": [
+            {"id": "skill", "type": "choice", "label": "Obuntu skill",
+             "value": "obuntu-make-app" if "obuntu-make-app" in skills else skills[0], "options": _opts(skills)},
+            {"id": "prompt", "type": "text", "label": "What should it build?", "placeholder": "A pomodoro timer for the top bar"}]})
+        if not v or not v.get("prompt", "").strip():
+            return True
+        _terminal("Obuntu AI agent", f'cd "$HOME/dev" 2>/dev/null || cd "$HOME"; '
+                                     f"exec obuntu-scaffold agent {q(v.get('skill') or 'obuntu-make-app')} {q(v['prompt'].strip())}")
+        return True
+    else:
+        return True
+    ai = (v.get("ai") or "").strip()
+    if ai:
+        # The AI agent is an interactive terminal program
+        _terminal("Obuntu New Project", f"{cmd} --ai {q(ai)}; echo; read -rp 'Press Enter...'")
+    else:
+        subprocess.Popen(["obuntu-task", f"Creating {v['name'].strip()}", cmd], start_new_session=True)
+    return True
+
+
 def interactive_menu():
     labels = [label for _, label in MENU]
     choice = None
-    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("fuzzel"):
+    gui = os.environ.get("WAYLAND_DISPLAY") and not sys.stdin.isatty()
+    if gui and gui_menu():
+        return
+    if gui and shutil.which("fuzzel"):
         r = subprocess.run(["fuzzel", "--dmenu", "--prompt=New ❯ ", "--width=70", f"--lines={len(MENU)}"],
                            input="\n".join(labels) + "\n", text=True, capture_output=True)
         sel = r.stdout.strip()
@@ -697,8 +830,8 @@ def interactive_menu():
         if not choice:
             return
         script = MENU_CMDS[choice] + "\necho; read -rp 'Press Enter...'"
-        term = ["footclient"] if shutil.which("footclient") else ["foot"]
-        os.execvp(term[0], term + ["--app-id=obuntu-float", "--title=Obuntu New Project", "--", "bash", "-lc", script])
+        os.execvp("obuntu-launch", ["obuntu-launch", "terminal", "--float", "--title", "Obuntu New Project",
+                                    "--", "bash", "-lc", script])
     for i, label in enumerate(labels, 1):
         print(f"  [{i}] {label}")
     ans = input("Choice: ").strip()

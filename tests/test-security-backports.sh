@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Offline checks for the security-backports tooling and the decoder AppArmor profiles.
+# No network, no root, nothing loaded into the kernel (apparmor_parser -Q = parse only).
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SB="$ROOT/scripts/security-backports"
+fail=0
+
+python3 -I "$SB/obvers.py" selftest >/dev/null || { echo "FAIL: version scheme"; fail=1; }
+python3 -I "$SB/make-pin.py" --check || fail=1
+for f in "$SB"/*.sh "$ROOT/overlay/usr/local/bin/obuntu-security"; do bash -n "$f" || { echo "FAIL: syntax $f"; fail=1; }; done
+for f in "$SB"/*.py "$ROOT/overlay/usr/local/lib/obuntu/security/backports.py"; do
+  python3 -I -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$f" || { echo "FAIL: python $f"; fail=1; }
+done
+for r in "$SB"/recipes/*.json; do
+  python3 -I - "$r" <<'PY' || fail=1
+import json, re, sys
+r = json.load(open(sys.argv[1]))
+for k in ("source", "status", "archive_version", "anchor_esm_version", "usns", "cves", "patches", "binaries"):
+    assert k in r, f"{sys.argv[1]}: missing {k}"
+assert r["status"] in ("trial", "approved", "retired"), r["status"]
+assert re.search(r"esm\d+", r["anchor_esm_version"]), "anchor must be the USN's ESM version"
+for p in r["patches"]:
+    assert re.fullmatch(r"[0-9a-f]{64}", p["sha256"]), f"{p['name']}: sha256 must be pinned"
+    assert p["url"].startswith("https://"), p["url"]
+if r["status"] == "approved":
+    assert r.get("approved_by"), "approved recipes name their reviewer"
+PY
+done
+
+# Mode is set by obuntu-confine via force-complain symlinks, never by flags in the shipped
+# conffiles (editing them would make upgrades stop at a conffile prompt).
+for f in "$ROOT"/overlay/etc/apparmor.d/obuntu.*; do
+  if grep -E '^profile ' "$f" | grep -q 'complain'; then echo "FAIL: $f hard-codes complain; obuntu-confine sets the mode"; fail=1; fi
+  n="$(basename "$f")"
+  grep -qw "$n" "$ROOT/overlay/usr/local/lib/obuntu/sh/obuntu-confine" || { echo "FAIL: $n missing from obuntu-confine PROFILES"; fail=1; }
+done
+sh -n "$ROOT/overlay/usr/local/lib/obuntu/sh/obuntu-confine" || { echo "FAIL: obuntu-confine syntax"; fail=1; }
+if command -v apparmor_parser >/dev/null 2>&1; then
+  for f in "$ROOT"/overlay/etc/apparmor.d/obuntu.*; do
+    apparmor_parser -Q -K --skip-cache -I "$ROOT/overlay/etc/apparmor.d" -I /etc/apparmor.d "$f" \
+      || { echo "FAIL: apparmor parse $f"; fail=1; }
+  done
+else
+  echo "skip: apparmor_parser not installed"
+fi
+
+[[ $fail -eq 0 ]] && echo "security-backports: all checks passed"
+exit "$fail"

@@ -3,6 +3,17 @@
 set -euo pipefail
 
 target="${1:-}"
+
+# The app chosen in Default apps (obuntu-default-apps), if any: launch it and exit
+launch_default() {
+  local desk
+  command -v obuntu-default-apps >/dev/null 2>&1 || return 0
+  desk="$(obuntu-default-apps get "$1" 2>/dev/null)" || return 0
+  [[ -n "$desk" ]] || return 0
+  if command -v gtk-launch >/dev/null 2>&1; then exec gtk-launch "$(basename "$desk")"; fi
+  exec gio launch "$desk"
+}
+
 case "$target" in
   browser)
     cdp_on=0
@@ -15,6 +26,9 @@ case "$target" in
         cdp_on=1
       fi
     fi
+    # The user's chosen browser, else Zen; Computer Pilot's browser control (CDP) needs Chromium
+    [[ "$cdp_on" -eq 0 ]] && launch_default browser
+    if [[ "$cdp_on" -eq 0 ]] && command -v zen >/dev/null 2>&1; then exec zen; fi
     for b in brave-browser chromium chromium-browser google-chrome-stable google-chrome firefox; do
       if command -v "$b" >/dev/null 2>&1; then
         if [[ "$b" != "firefox" && "$cdp_on" -eq 1 ]]; then
@@ -34,7 +48,8 @@ case "$target" in
     exec xdg-open https://ubuntu.com
     ;;
   browser-private)
-    if command -v brave-browser >/dev/null 2>&1; then exec brave-browser --incognito
+    if command -v zen >/dev/null 2>&1; then exec zen --private-window
+    elif command -v brave-browser >/dev/null 2>&1; then exec brave-browser --incognito
     elif command -v chromium >/dev/null 2>&1; then exec chromium --incognito
     elif command -v google-chrome >/dev/null 2>&1; then exec google-chrome --incognito
     elif command -v firefox >/dev/null 2>&1; then exec firefox --private-window
@@ -45,14 +60,82 @@ case "$target" in
     else exec obuntu-webapp launch outlook
     fi
     ;;
+  terminal)
+    # obuntu-launch terminal [--float] [--class ID] [--title T] [--cwd DIR] [--wait] [--] [command args...]
+    #   --float: a centred floating window (class dev.obuntu.float / obuntu-float), for TUIs
+    #   --class: window class (a dotted id such as dev.obuntu.ai; Ghostty needs the dot)
+    #   --wait:  stay until the window closes and exit with the command's exit code
+    # Every Obuntu tool opens terminals through here, so they all get Ghostty (Obuntu's
+    # one terminal); foot is only a hidden helper/fallback when Ghostty isn't installed.
+    shift
+    float=0 wait=0 class="" title="" cwd=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --float) float=1; shift ;;
+        --wait) wait=1; shift ;;
+        --class) class="${2:-}"; shift 2 ;;
+        --class=*) class="${1#--class=}"; shift ;;
+        --title) title="${2:-}"; shift 2 ;;
+        --title=*) title="${1#--title=}"; shift ;;
+        --cwd) cwd="${2:-}"; shift 2 ;;
+        --cwd=*) cwd="${1#--cwd=}"; shift ;;
+        --) shift; break ;;
+        *) break ;;
+      esac
+    done
+    (( float )) && [[ -z "$class" ]] && class=dev.obuntu.float
+    # The terminal chosen in Default apps can't be given a command: only a plain window uses it
+    [[ $# -eq 0 && -z "$class$title$cwd" && $wait -eq 0 ]] && launch_default terminal
+    st=""
+    if (( wait )) && [[ $# -gt 0 ]]; then
+      # Terminals don't pass the command's exit code on: the command writes it to a file
+      st="$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/obuntu-term-rc.XXXXXX")"
+      set -- bash -c 'st="$1"; shift; "$@"; echo "$?" > "$st"' _ "$st" "$@"
+    fi
+    finish() {   # finish <terminal exit code>: the command's own exit code when --wait
+      local rc="$1"
+      if [[ -n "$st" ]]; then
+        rc="$(cat "$st" 2>/dev/null)"; rm -f "$st"
+        [[ "$rc" =~ ^[0-9]+$ ]] || rc=1
+      fi
+      exit "$rc"
+    }
+    if command -v ghostty >/dev/null 2>&1; then
+      args=()
+      # Its own process (not a window of an already-running Ghostty), so the class sticks
+      # and --wait really waits for this window
+      [[ -n "$class$title$cwd" || $wait -eq 1 || $# -gt 0 ]] && args+=(--gtk-single-instance=false)
+      [[ -n "$class" ]] && args+=("--class=$class")
+      [[ -n "$title" ]] && args+=("--title=$title")
+      [[ -n "$cwd" ]] && args+=("--working-directory=$cwd")
+      [[ $# -gt 0 ]] && args+=(-e "$@")
+      (( wait )) || exec ghostty "${args[@]}"
+      ghostty "${args[@]}" && rc=0 || rc=$?; finish "$rc"
+    fi
+    fargs=()
+    if [[ -n "$class" ]]; then
+      # foot's app-id for the floating window is the older obuntu-float
+      [[ "$class" == dev.obuntu.float ]] && fargs+=(--app-id=obuntu-float) || fargs+=("--app-id=$class")
+    fi
+    [[ -n "$title" ]] && fargs+=("--title=$title")
+    [[ -n "$cwd" ]] && fargs+=("--working-directory=$cwd")
+    [[ $# -gt 0 ]] && fargs+=(-e "$@")
+    # footclient needs the foot server; otherwise a standalone foot (never both: the
+    # command would run twice when it fails)
+    fterm=foot
+    command -v footclient >/dev/null 2>&1 && pgrep -x foot >/dev/null 2>&1 && fterm=footclient
+    (( wait )) || exec "$fterm" "${fargs[@]}"
+    "$fterm" "${fargs[@]}" && rc=0 || rc=$?; finish "$rc"
+    ;;
   files)
+    launch_default files
     if command -v thunar >/dev/null 2>&1; then exec thunar
-    elif command -v yazi >/dev/null 2>&1; then exec footclient -e yazi || foot -e yazi
-    else exec footclient || foot
+    elif command -v yazi >/dev/null 2>&1; then exec "$0" terminal yazi
+    else exec "$0" terminal
     fi
     ;;
   *)
-    echo "Usage: obuntu-launch {browser|browser-private|email|files}" >&2
+    echo "Usage: obuntu-launch {browser|browser-private|email|files|terminal}" >&2
     exit 1
     ;;
 esac

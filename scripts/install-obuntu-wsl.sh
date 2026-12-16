@@ -76,7 +76,8 @@ else
   [[ -d "${SRC_DIR}/overlay/etc/obuntu/llm-profiles" ]] && cp -a "${SRC_DIR}/overlay/etc/obuntu/llm-profiles/." /etc/obuntu/llm-profiles/
   [[ -f "${SRC_DIR}/overlay/etc/profile.d/99-obuntu-privacy.sh" ]] && cp -a "${SRC_DIR}/overlay/etc/profile.d/99-obuntu-privacy.sh" /etc/profile.d/
   [[ -f "${SRC_DIR}/overlay/etc/xdg/fastfetch/config.jsonc" ]] && cp -a "${SRC_DIR}/overlay/etc/xdg/fastfetch/config.jsonc" /etc/xdg/fastfetch/
-  chmod 0755 /usr/local/bin/obuntu* /usr/local/lib/obuntu/*.sh /usr/local/lib/obuntu/*.py 2>/dev/null || true
+  chmod 0755 /usr/local/bin/obuntu* /usr/local/lib/obuntu/sh/*.sh 2>/dev/null || true
+  find /usr/local/lib/obuntu -name '*.py' ! -path '*/computer/*' ! -name '__init__.py' -exec chmod 0755 {} + 2>/dev/null || true
 fi
 
 cat > /etc/obuntu/release <<'EOF'

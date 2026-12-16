@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# obuntu-gh-deb: install and keep up to date apps that publish .deb files on
+# GitHub Releases (no apt repo of their own). Every download is checked against
+# the SHA-256 digest GitHub records for the release asset.
+#
+#   obuntu-gh-deb install <app>     install the latest release
+#   obuntu-gh-deb update [app]      update one app, or every app installed this way
+#   obuntu-gh-deb status [app]      installed vs latest
+#   obuntu-gh-deb list              apps this knows about
+set -euo pipefail
+
+# app | GitHub repo | asset regex (amd64) | asset regex (arm64) | dpkg package name
+APPS=(
+  "openwhispr|OpenWhispr/openwhispr|linux-amd64\\.deb$|linux-arm64\\.deb$|open-whispr"
+)
+STATE=/var/lib/obuntu/gh-deb
+UA="obuntu-gh-deb"
+
+row() { local a; for a in "${APPS[@]}"; do [[ "${a%%|*}" == "$1" ]] && { printf '%s' "$a"; return 0; }; done; return 1; }
+f() { local IFS='|'; read -r -a x <<<"$1"; printf '%s' "${x[$2]}"; }
+
+latest() {   # prints: tag<TAB>url<TAB>sha256<TAB>name
+  local repo="$1" re="$2"
+  curl -fsSL -H "User-Agent: $UA" "https://api.github.com/repos/$repo/releases/latest" | python3 -c '
+import json, re, sys
+d = json.load(sys.stdin); rx = re.compile(sys.argv[1])
+for a in d.get("assets", []):
+    if rx.search(a["name"]):
+        dig = (a.get("digest") or "")
+        print(d["tag_name"], a["browser_download_url"], dig.split(":", 1)[1] if dig.startswith("sha256:") else "", a["name"], sep="\t")
+        break
+' "$re"
+}
+
+installed_tag() { cat "$STATE/$1.tag" 2>/dev/null || true; }
+
+do_install() {
+  local app="$1" r repo re pkg tag url sha name tmp
+  r="$(row "$app")" || { echo "Unknown app: $app" >&2; exit 2; }
+  repo="$(f "$r" 1)"; pkg="$(f "$r" 4)"
+  case "$(dpkg --print-architecture)" in arm64) re="$(f "$r" 3)" ;; *) re="$(f "$r" 2)" ;; esac
+  IFS=$'\t' read -r tag url sha name < <(latest "$repo" "$re") || true
+  [[ -n "${url:-}" ]] || { echo "Couldn't find a .deb for $app in $repo's latest release." >&2; exit 1; }
+  if [[ "$(installed_tag "$app")" == "$tag" ]] && dpkg -s "$pkg" >/dev/null 2>&1; then
+    echo "$app $tag is already the latest."; return 0
+  fi
+  [[ ${#sha} -eq 64 ]] || { echo "GitHub gave no SHA-256 for $name; refusing to install it unverified." >&2; exit 1; }
+  tmp="$(mktemp -d /var/tmp/obuntu-gh-deb.XXXXXX)"; trap 'rm -rf "$tmp"' RETURN
+  echo "Downloading $name ($tag)..."
+  curl -fL --proto '=https' --tlsv1.2 -H "User-Agent: $UA" -o "$tmp/$name" "$url"
+  echo "$sha  $tmp/$name" | sha256sum -c --quiet - || { echo "Checksum mismatch for $name; not installing." >&2; exit 1; }
+  chmod 644 "$tmp/$name"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y "$tmp/$name"
+  mkdir -p "$STATE"; printf '%s\n' "$tag" > "$STATE/$app.tag"
+  echo "$app $tag installed."
+}
+
+need_root() { [[ $EUID -eq 0 ]] || exec sudo "$0" "$@"; }
+
+case "${1:-list}" in
+  install) need_root "$@"; do_install "${2:?app name}" ;;
+  update)
+    need_root "$@"
+    if [[ -n "${2:-}" ]]; then do_install "$2"
+    else for a in "${APPS[@]}"; do app="${a%%|*}"; [[ -f "$STATE/$app.tag" ]] && { ( do_install "$app" ) || echo "obuntu-gh-deb: $app update failed" >&2; }; done; fi ;;
+  status)
+    for a in "${APPS[@]}"; do app="${a%%|*}"; [[ -n "${2:-}" && "$2" != "$app" ]] && continue
+      r="$a"; IFS=$'\t' read -r tag _ _ _ < <(latest "$(f "$r" 1)" "$(f "$r" 2)") || tag="?"
+      printf '%-12s installed=%-10s latest=%s\n' "$app" "$(installed_tag "$app" | grep . || echo none)" "$tag"; done ;;
+  list) for a in "${APPS[@]}"; do echo "${a%%|*}  ($(f "$a" 1))"; done ;;
+  *) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

@@ -1,0 +1,11 @@
+[Unit]
+Description=Obuntu dictation (keeps the Whisper model loaded while in use)
+PartOf=graphical-session.target
+After=pipewire.service
+
+[Service]
+Type=simple
+# The voice typing venv when installed (faster-whisper), else system python
+ExecStart=/bin/sh -c 'p="$HOME/.local/share/obuntu/dictate-venv/bin/python3"; [ -x "$p" ] || p=python3; exec "$p" /usr/local/lib/obuntu/voice/dictate_daemon.py'
+# Exits by itself after 5 idle minutes; started again on the next Alt+Space
+Restart=no
