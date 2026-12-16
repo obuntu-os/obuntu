@@ -26,7 +26,8 @@ run() {  # name, then the command
   # /run/user/<uid> runtime dir, so no test can reach the live shell (tasks, HUD, cards, Esc flags).
   if out="$(env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
             -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u SWAYSOCK \
-            OBUNTU_TESTING=1 HOME="$h" XDG_RUNTIME_DIR="$r" PYTHONDONTWRITEBYTECODE=1 timeout 900 "$@" 2>&1)"; then
+            OBUNTU_TESTING=1 HOME="$h" XDG_RUNTIME_DIR="$r" PYTHONDONTWRITEBYTECODE=1 PYTHONFAULTHANDLER=1 \
+            timeout -s ABRT -k 10 600 "$@" 2>&1)"; then   # a hung Python suite prints every thread's stack
     printf 'ok   %s\n' "$name"
   else
     printf 'FAIL %s\n' "$name"; printf '%s\n' "$out" | tail -25 | sed 's/^/     /'
@@ -41,7 +42,7 @@ while IFS= read -r f; do
   if [[ "$mod" == "voice.voice_tests" ]]; then
     run "$mod" bash -c "cd '$LIB' && PYTHONPATH=. python3 ../../bin/obuntu-voice self-test"
   else
-    run "$mod" bash -c "cd '$LIB' && python3 -m unittest -q '$mod'"
+    run "$mod" bash -c "cd '$LIB' && exec python3 -m unittest -q '$mod'"
   fi
 done < <(cd "$LIB" && find . -name '*_tests.py' -not -path '*/__pycache__/*' | sort)
 
