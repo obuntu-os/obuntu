@@ -241,7 +241,7 @@ Test machine: Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obunt
 | Security | LUKS2 full-disk encryption | Experimental | Not tested end to end yet. |
 | Security | RAM-only clipboard with redaction | Experimental | Not tested end to end yet. |
 | Security | Btrfs snapshots and rollback (install option) | Tested | 2026-12-16 on Obuntu test VM: Installed encrypted Btrfs in a VM, then: apt snapshots taken, rollback after a restart, booting a snapshot from the boot menu and keeping it all worked; home files untouched. |
-| Security | Camera privacy switch | Tested | 2026-12-16 on Dell Precision 7680: Turning the camera off disconnects the built-in webcam at USB level (no /dev/video devices, no app can open it); turning it on brings it back. No kernel module is touched, so Secure Boot is unaffected. |
+| Security | Camera privacy switch | Tested | 2026-12-16 on Dell Precision 7680: Turning the camera off disconnects the built-in webcam at USB level (no camera devices, no app can open it); turning it on reconnects it. "Keep off after a restart" stayed blocked through a simulated reconnect and came back on cleanly. No kernel module is touched, so Secure Boot is unaffected. |
 | Security | Ubuntu Pro security updates | Experimental | Not tested end to end yet. |
 | Security | Join Active Directory / Samba AD | Experimental | Not tested end to end yet. |
 | Security | Join FreeIPA | Experimental | Not tested end to end yet. |

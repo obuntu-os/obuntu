@@ -635,7 +635,7 @@
       "status": "tested",
       "tested_on": "2026-12-16",
       "hardware": "precision-7680",
-      "verified": "Turning the camera off disconnects the built-in webcam at USB level (no /dev/video devices, no app can open it); turning it on brings it back. No kernel module is touched, so Secure Boot is unaffected."
+      "verified": "Turning the camera off disconnects the built-in webcam at USB level (no camera devices, no app can open it); turning it on reconnects it. \"Keep off after a restart\" stayed blocked through a simulated reconnect and came back on cleanly. No kernel module is touched, so Secure Boot is unaffected."
     },
     {
       "id": "hibernate",
