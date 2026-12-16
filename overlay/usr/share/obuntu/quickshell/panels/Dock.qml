@@ -115,7 +115,12 @@ PanelWindow {
     }
     Timer { id: menuSelTimer; interval: 30; onTriggered: dock.menuSel(0) }
 
-    visible: !hiddenByUser
+    // Not mapped until dock-settings.json has been read (or found missing): mapped
+    // with the defaults first, an auto-hiding dock reserved 54 px that Hyprland kept
+    // after the real setting loaded, so windows stopped short of the bottom and the
+    // hidden dock's trigger strip sat above the screen edge (never revealed).
+    property bool settingsLoaded: false
+    visible: settingsLoaded && !hiddenByUser
     anchors.bottom: true
     margins.bottom: autohide === "off" ? 6 : 0
     exclusiveZone: (visible && autohide === "off") ? (implicitHeight + 6) : 0
@@ -134,7 +139,9 @@ PanelWindow {
                 dock.dsize = j.size || "small";
                 dock.autohide = j.autohide || "off";
             } catch (e) {}
+            dock.settingsLoaded = true;
         }
+        onLoadFailed: dock.settingsLoaded = true
     }
     color: "transparent"
     WlrLayershell.namespace: "obuntu-dock"
