@@ -120,6 +120,22 @@ EXE_RULES = [
     ("ghostty", "Ghostty"), ("quickshell", "Obuntu shell"), ("/qs", "Obuntu shell"),
 ]
 
+# The desktop itself: ending one of these from the panel would end the session
+# (black screen, no bar, no sound or no password prompts), so they get no "End app".
+ESSENTIAL_COMMS = {"Hyprland", "Xwayland", "quickshell", "qs", "systemd", "dbus-daemon", "dbus-broker",
+                   "pipewire", "pipewire-pulse", "wireplumber", "mako", "hyprpolkitagent", "greetd",
+                   "obuntu-session", "uwsm", "gnome-keyring-daemon", "gcr-ssh-agent", "at-spi-bus-launcher",
+                   "at-spi2-registryd", "hypridle", "hyprpaper", "swaybg", "xdg-document-portal",
+                   "xdg-permission-store"}
+ESSENTIAL_NAMES = {"Hyprland", "XWayland", "Obuntu shell", "systemd"}
+
+
+def is_essential(p, name):
+    comm = p["comm"]
+    return (name in ESSENTIAL_NAMES or comm in ESSENTIAL_COMMS or comm.startswith("xdg-desktop-portal")
+            or os.path.basename(p["exe"] or "") in ESSENTIAL_COMMS)
+
+
 _desktop_names = None
 INTERPRETERS = {"python3", "python", "node", "perl", "ruby", "bun", "deno"}
 
@@ -337,8 +353,8 @@ def main():
         g["_kb"] += mem_kb
         g["count"] += 1
         g["procs"].append({"pid": pid, "label": proc_label(p, pid == root), "cpu": pc, "rss_mb": mem_kb // 1024})
-        # Only the user's own processes can be ended from the panel
-        if p["uid"] == me:
+        # Only the user's own processes can be ended from the panel, and never the desktop itself
+        if p["uid"] == me and not is_essential(table.get(root, p), name) and not is_essential(p, name):
             g["pids"].append(pid)
             g["mine"] = True
 
