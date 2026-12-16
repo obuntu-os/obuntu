@@ -184,10 +184,91 @@ class PrivacyTests(unittest.TestCase):
         with mock.patch.object(perception, "_agentd_snapshot", return_value=(ctx, [])), \
                 mock.patch.object(perception, "collect_atspi_elements", return_value=[]), \
                 mock.patch.object(perception, "capture_settled", return_value=("", perception.Rect(0, 0, 1, 1))), \
+                mock.patch.object(perception, "describe_obuntu_ui", return_value=None), \
                 mock.patch.object(perception.subprocess, "run", side_effect=wl):
             st = perception.observe_desktop(tier="atspi")
         self.assertEqual((st.clipboard_info, st.clipboard_preview), ("has text", ""))
-        self.assertTrue(all("--list-types" in c for c in wl.calls))
+        self.assertTrue(all("--list-types" in c for c in wl.calls if c and c[0] == "wl-paste"), wl.calls)
+        self.assertIn(["wl-paste", "--list-types"], wl.calls)
+
+
+UI_DESC = {"version": 1, "windows": [
+    {"ns": "quickshell", "screen": "DP-1", "w": 840, "h": 620, "controls": [
+        {"id": "ai-hub/page-tab/models", "role": "page tab", "name": "Models", "x": 194, "y": 74, "w": 73, "h": 30},
+        {"id": "ai-hub/entry/search", "role": "entry", "name": "Search models", "x": 57, "y": 128, "w": 492, "h": 16,
+         "editable": True, "value": "qwen", "focused": True},
+        {"id": "ai-hub/entry/key", "role": "entry", "name": "API key", "x": 57, "y": 170, "w": 300, "h": 16,
+         "editable": True, "sensitive": True},
+        {"id": "ai-hub/label/x", "role": "label", "name": "write to owner@example.com", "x": 57, "y": 200, "w": 300, "h": 16}]},
+    {"ns": "quickshell", "screen": "DP-1", "w": 1920, "h": 24, "controls": [
+        {"id": "bar/button/clock", "role": "button", "name": "Clock and calendar", "x": 900, "y": 5, "w": 113, "h": 15}]},
+    {"ns": "obuntu-dock", "screen": "DP-1", "w": 275, "h": 36, "controls": [
+        {"id": "dock/button/files", "role": "button", "name": "Files", "x": 125, "y": 3, "w": 34, "h": 30}]},
+    {"ns": "obuntu-gone", "screen": "DP-1", "w": 100, "h": 100, "controls": [
+        {"id": "x", "role": "button", "name": "Nowhere", "x": 1, "y": 1, "w": 10, "h": 10}]},
+]}
+UI_LAYERS = {"DP-1": {"levels": {
+    "2": [{"namespace": "quickshell", "x": 0, "y": 0, "w": 1920, "h": 24},
+          {"namespace": "obuntu-dock", "x": 822, "y": 1040, "w": 275, "h": 36}],
+    "3": [{"namespace": "quickshell", "x": 540, "y": 230, "w": 840, "h": 620}]}}}
+
+
+class ObuntuUiTests(unittest.TestCase):
+    """Agents could not see Obuntu's own panels (layer surfaces give no AT-SPI tree): the shell
+    describes them (UiDescribe.qml) and perception places them with hyprctl layers."""
+
+    def test_placed_with_exact_global_rects(self):
+        panels, chrome = perception.obuntu_ui_elements(UI_DESC, UI_LAYERS)
+        by = {e.name: e for e in panels + chrome}
+        self.assertEqual((by["Models"].rect.x, by["Models"].rect.y), (540 + 194, 230 + 74))
+        self.assertEqual((by["Files"].rect.cx, by["Files"].rect.cy), (822 + 125 + 17, 1040 + 3 + 15))
+        self.assertEqual(by["Clock and calendar"].rect.x, 900)
+        self.assertEqual([e.name for e in chrome], ["Clock and calendar", "Files"])        # bar + dock
+        self.assertNotIn("Nowhere", by)                     # no layer to place it on: never guessed
+        self.assertTrue(all(e.source == "obuntu-ui" and e.id.startswith("u") for e in panels + chrome))
+        self.assertEqual(len({e.id for e in panels + chrome}), len(panels + chrome))
+
+    def test_privacy(self):
+        panels, _ = perception.obuntu_ui_elements(UI_DESC, UI_LAYERS)
+        by = {e.role + e.name[:6]: e for e in panels}
+        key = next(e for e in panels if e.name == "API key")
+        self.assertTrue(key.sensitive)
+        self.assertEqual(key.value, "")
+        self.assertFalse(any("owner@example.com" in e.name for e in panels))
+        self.assertEqual(next(e for e in panels if e.name == "Search models").value, "qwen")
+        self.assertTrue(by)
+
+    def test_observe_lists_panels_first_and_chrome_last(self):
+        from computer import UIElement
+        ctx = ([{"name": "DP-1", "x": 0, "y": 0, "w": 1920, "h": 1080, "focused": True}], [],
+               {"address": "0x1", "class": "org.example.Editor", "x": 0, "y": 30, "w": 1920, "h": 1000}, (0, 0))
+        app = [UIElement(id=f"e{i}", role="push button", name=f"App {i}", rect=perception.Rect(10 * i, 300, 8, 8))
+               for i in range(1, 10)]
+        env = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(perception, "_agentd_snapshot", return_value=(ctx, app)), \
+                mock.patch.object(perception, "describe_obuntu_ui", return_value=UI_DESC), \
+                mock.patch.object(perception, "hypr_request", return_value=UI_LAYERS):
+            st = perception.observe_desktop(tier="atspi")
+        names = [e.name for e in st.elements]
+        self.assertEqual(names[:3], ["Models", "Search models", "API key"])
+        self.assertTrue(names[3].startswith("write to") and "owner@example.com" not in names[3])
+        self.assertEqual(names[-2:], ["Clock and calendar", "Files"])
+        self.assertIn("App 1", names)
+        self.assertIn("obuntu-ui", st.tiers_used)
+        txt = perception.format_for_model(st, elements=st.elements)
+        self.assertIn('[u2] entry "Search models" val="qwen" [focused,editable]', txt)
+
+    def test_describe_needs_a_shell(self):
+        with mock.patch.dict(os.environ, {"WAYLAND_DISPLAY": ""}):
+            self.assertIsNone(perception.describe_obuntu_ui(run=lambda *a, **k: 1 / 0))
+        import subprocess
+        ok = lambda argv, **k: subprocess.CompletedProcess(argv, 0, '{"version":1,"windows":[]}', "")
+        with mock.patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-1"}), \
+                mock.patch.object(perception.shutil, "which", return_value="/usr/bin/qs"):
+            self.assertEqual(perception.describe_obuntu_ui(run=ok)["windows"], [])
+            bad = lambda argv, **k: subprocess.CompletedProcess(argv, 0, "not json", "")
+            self.assertIsNone(perception.describe_obuntu_ui(run=bad))
 
 
 if __name__ == "__main__":

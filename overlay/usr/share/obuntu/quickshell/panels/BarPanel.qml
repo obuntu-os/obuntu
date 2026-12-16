@@ -13,6 +13,7 @@ import qs.theme
 // Settings live in ~/.config/obuntu/bar.json; TopBar.qml reloads them live.
 Scope {
     id: bp
+    readonly property var uiWindow: bpWin   // for UiDescribe (qs ipc call ui describe)
 
     property bool open: false
     property var targetScreen: null

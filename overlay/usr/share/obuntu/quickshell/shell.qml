@@ -233,6 +233,7 @@ ShellRoot {
 
     // Native Obuntu Command Menu overlay (Super+Space; ? / ! hands off to AI)
     MenuOverlay {
+        id: menuOverlay
         theme: root.theme
         onAskAiRequested: query => aiOverlay.openWithQuery(query)
     }
@@ -259,11 +260,11 @@ ShellRoot {
     }
 
     // Native forms for scripts (obuntu-form): replaces terminal prompts
-    FormOverlay {}
+    FormOverlay { id: formOverlay }
 
     // Voice typing pill above the dock (Alt+Space / obuntu-dictate)
-    DictateHud {}
-    Osd {}
+    DictateHud { id: dictateHud }
+    Osd { id: osd }
 
     // Native AI-First Obsidian Ask, Safe Command & Computer Control Overlay (Super+A)
     AiOverlay {
@@ -286,10 +287,17 @@ ShellRoot {
     }
 
     // Keyboard shortcuts: see, search and change them (Super+K / obuntu-hotkeys)
-    ShortcutsPanel {}
+    ShortcutsPanel { id: shortcutsPanel }
 
     // Voices: learn several people's voices, who may do what (AI Hub > Voice > Manage voices)
-    VoiceProfiles {}
+    VoiceProfiles { id: voiceProfiles }
+
+    // Obuntu's own UI described for agents (qs ipc call ui describe; merged by computer/perception.py)
+    UiDescribe {
+        roots: [barPanel, notifyCenter, quickPanel, menuOverlay, formOverlay, dictateHud, osd, aiOverlay,
+                aiHubOverlay, pilotPanel, shortcutsPanel, voiceProfiles]
+        variantRoots: [bars, docks, desks]
+    }
 
     // Transparent Click-Through Computer Control HUD on every monitor (0 CPU when idle)
     Variants {

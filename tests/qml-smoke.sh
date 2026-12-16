@@ -110,6 +110,13 @@ no_kb() { [[ "$(kb)" != *"$1"* ]]; }
 no_rows() { [[ "$(ipc launcher rows)" != *"$1"* ]]; }
 no_vis() { [[ "$(vis)" != *"$1"* ]]; }
 if [[ -z "${custom_steps:-}" ]]; then
+  # Obuntu's own UI described for agents (UiDescribe.qml; merged by computer/perception.py)
+  ipc aihub open search >/dev/null; sleep 0.8
+  uid="$(ipc ui describe)"
+  expect "ui describe lists the AI Hub search box" grep -q '"role":"entry","name":"Search models' <<<"$uid"
+  expect "ui describe lists the dock" grep -q '"ns":"obuntu-dock"' <<<"$uid"
+  expect "ui describe never lists the Pilot HUD / approval card" bash -c '! grep -q "obuntu-computer-hud" <<<"$0"' "$uid"
+  ipc aihub close >/dev/null; sleep 0.3
   ipc panel close >/dev/null; sleep 0.4
   expect "nothing holds the keyboard when every popup is closed" [ -z "$(kb)" ]
   expect "no click catcher left behind" no_vis "obuntu-panel-backdrop"

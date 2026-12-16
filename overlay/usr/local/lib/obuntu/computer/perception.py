@@ -1129,6 +1129,19 @@ def observe_desktop(
                 else:
                     cap_result.append(res)
 
+    # Tier 0: Obuntu's own panels first (exact rects); the bar and dock after the app's elements.
+    ui_panels: list[UIElement] = []
+    ui_chrome: list[UIElement] = []
+    if tier in ("auto", "atspi", "full"):
+        try:
+            ui_panels, ui_chrome = obuntu_ui_elements(describe_obuntu_ui(), hypr_request("layers", as_json=True),
+                                                      redact_pii=redact_pii)
+        except Exception:
+            ui_panels, ui_chrome = [], []
+        if ui_panels or ui_chrome:
+            tiers.append("obuntu-ui")
+        elements.extend(ui_panels)
+
     try:
         if eager_capture:
             if hud is not None:
@@ -1192,7 +1205,8 @@ def observe_desktop(
         if cap_result:
             shot_path, cap_region = cap_result[0]
 
-    need_ocr = tier in ("ocr", "full") or (tier == "auto" and len(elements) < 8)
+    elements.extend(ui_chrome)
+    need_ocr = tier in ("ocr", "full") or (tier == "auto" and len(elements) - len(ui_chrome) < 8)
     if (need_ocr or need_som or need_dhash) and not eager_capture:
         if hud is not None:
             hud.hide_for_capture(True)
@@ -1278,6 +1292,87 @@ def clipboard_state(*, include_text: bool = False, redact_pii: bool = True,
         return "has text", ""
     clipped = raw_c[:120]
     return f"has text, {len(raw_c)} chars", (ap.redact_text(clipped) if redact_pii else clipped)
+
+
+# ---------------------------------------------------------------------------
+# Tier 0: Obuntu's own shell UI (Quickshell layer surfaces give no usable AT-SPI tree)
+# ---------------------------------------------------------------------------
+
+UI_INTERACTIVE = {"button", "check box", "radio button", "entry", "page tab", "menu item", "list item",
+                  "slider", "combo box", "link", "spin button"}
+CHROME_NAMESPACES = {"obuntu-dock"}          # always on screen: listed after the app's own elements
+
+
+def _shell_qml() -> str:
+    user = pathlib.Path.home() / ".config/quickshell/obuntu/shell.qml"
+    return str(user if user.is_file() else pathlib.Path("/usr/share/obuntu/quickshell/shell.qml"))
+
+
+def describe_obuntu_ui(run: Callable[..., Any] | None = None) -> dict[str, Any] | None:
+    """`qs ipc call ui describe` (overlays/UiDescribe.qml): every visible Obuntu shell window and
+    its controls. None when Quickshell isn't reachable."""
+    run = run or subprocess.run
+    if not shutil.which("qs") or not os.environ.get("WAYLAND_DISPLAY"):
+        return None
+    try:
+        r = run(["qs", "-p", _shell_qml(), "ipc", "call", "ui", "describe"], capture_output=True, text=True, timeout=1.5)
+        d = json.loads((r.stdout or "").strip() or "null") if r.returncode == 0 else None
+    except Exception:
+        return None
+    return d if isinstance(d, dict) and isinstance(d.get("windows"), list) else None
+
+
+def _layer_rects(layers: Any) -> list[dict[str, Any]]:
+    out = []
+    for mon_name, mon in (layers or {}).items() if isinstance(layers, dict) else []:
+        for lvl in ((mon or {}).get("levels") or {}).values():
+            for l in lvl or []:
+                if isinstance(l, dict):
+                    out.append({"monitor": mon_name, "ns": str(l.get("namespace", "")), "x": int(l.get("x", 0)),
+                                "y": int(l.get("y", 0)), "w": int(l.get("w", 0)), "h": int(l.get("h", 0))})
+    return out
+
+
+def obuntu_ui_elements(desc: dict[str, Any] | None, layers: Any, *, redact_pii: bool = True,
+                       start: int = 1) -> tuple[list[UIElement], list[UIElement]]:
+    """(panel elements, chrome elements) in global coordinates. Each described window is placed on
+    the Hyprland layer with the same namespace and size (and monitor, when known)."""
+    if not desc:
+        return [], []
+    placed = _layer_rects(layers)
+    panels: list[UIElement] = []
+    chrome: list[UIElement] = []
+    used: set[int] = set()
+    n = start
+    for win in desc.get("windows") or []:
+        ns, ww, wh = str(win.get("ns", "")), int(win.get("w", 0)), int(win.get("h", 0))
+        cands = [i for i, l in enumerate(placed) if i not in used and l["ns"] == ns
+                 and abs(l["w"] - ww) <= 2 and abs(l["h"] - wh) <= 2]
+        cands.sort(key=lambda i: placed[i]["monitor"] != win.get("screen"))
+        if not cands:
+            continue                                     # can't place it: never guess coordinates
+        used.add(cands[0])
+        lay = placed[cands[0]]
+        is_chrome = ns in CHROME_NAMESPACES or (wh <= 48 and ww >= 600)
+        for c in win.get("controls") or []:
+            role = str(c.get("role", ""))
+            name = str(c.get("name", ""))[:80]
+            sens = bool(c.get("sensitive"))
+            val = "" if sens else str(c.get("value", ""))[:60]
+            if redact_pii:
+                name = ap.redact_text(name)[:80]
+                val = ap.redact_text(val)[:60] if val else ""
+            el = UIElement(
+                id=f"u{n}", role=role, name=name,
+                rect=Rect(lay["x"] + int(c.get("x", 0)), lay["y"] + int(c.get("y", 0)),
+                          max(1, int(c.get("w", 1))), max(1, int(c.get("h", 1)))),
+                source="obuntu-ui", value=val, focused=bool(c.get("focused")), checked=c.get("checked"),
+                sensitive=sens, editable=bool(c.get("editable")), clickable=role in UI_INTERACTIVE,
+                score=1.0,
+            )
+            n += 1
+            (chrome if is_chrome else panels).append(el)
+    return panels, chrome
 
 
 # Obuntu's own windows (titles are ours, not the owner's): dev.obuntu.*, obuntu-*, quickshell.
