@@ -1,0 +1,14 @@
+{
+ "act_min_p": 0.7,
+ "act_min_route_p": 0.5,
+ "hint_min_p": 0.15,
+ "_calibrated_on": "s1_dev + real request dev split (no test, no benchmark, training texts removed)",
+ "_targets": {
+  "act_precision_obuntu_dev": 0.97,
+  "false_act_rate_real_dev": 0.01
+ },
+ "_dev_rows": {
+  "obuntu": 928,
+  "real": 2980
+ }
+}

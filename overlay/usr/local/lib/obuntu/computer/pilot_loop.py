@@ -534,7 +534,22 @@ def run_native_task(
         apps_ctx = inventory_text()
     except Exception:
         apps_ctx = ""
-    session = be.start(f"{goal}\n\n{apps_ctx}" if apps_ctx else goal)
+    # Decision-model pre-read (ai/cascade.py): S1's route / perception / top action guesses become one short
+    # line for the LLM, and "text-only look is enough" skips the first screenshot. S1 missing = nothing changes.
+    cascade_hint, text_only_first, verify_cfg = "", False, {"verify": False}
+    try:
+        from ai import cascade as _cascade
+        verify_cfg = _cascade.config()
+        if verify_cfg.get("enabled", True) and not background:
+            _d = _cascade.decide(goal)
+            if _d.mode == "hand_off":
+                cascade_hint, text_only_first = _d.hint, _d.skip_image
+    except Exception:
+        pass
+    _ctx = "\n\n".join(x for x in (cascade_hint, apps_ctx) if x)
+    session = be.start(f"{goal}\n\n{_ctx}" if _ctx else goal)
+    pending_verify: dict[str, Any] | None = None
+    from . import verifier
     try:   # opt-in "Help train Obuntu's model": steps on Obuntu's own UI only (computer/trainrec.py)
         from .trainrec import SessionRecorder
         from .trainrec import titles_of as trainrec_titles
@@ -657,6 +672,23 @@ def run_native_task(
                     cleanup_state_files(state)
                     step -= 1  # handing off is not a step
                     continue
+            if pending_verify is not None:
+                pv, pending_verify = pending_verify, None
+                try:    # cheap "did it work / is something in the way / is the goal done" before asking the LLM
+                    vd = verifier.verdict(pv["before"], verifier.view(state), pv["action"], pv["ok"], goal)
+                    if vd["goal_done"] == "yes" and vd["confidence"] >= 0.9 and verify_cfg.get("verify_finish", True):
+                        final_status, final_summary = "done", f"{pv['caption']}: {vd['why']}."
+                        task.step(f"Checked: {vd['why']}", "verify", ok=True, detail="goal done (no model call needed)")
+                        log_computer_audit("done", {"summary": final_summary, "by": "verifier"}, model="verifier",
+                                           window=state.active_window.get("title", ""))
+                        cleanup_state_files(state)
+                        break
+                    vnote = verifier.note_for(vd, pv["caption"])
+                    if vnote:
+                        session.history.append(vnote)
+                        look_next = True
+                except Exception:
+                    pass
             shot_path = ""
             try:
                 els = select_model_elements(state, compact=True, goal_hint=goal)
@@ -673,6 +705,8 @@ def run_native_task(
                 mon = focused_monitor_rect(state.monitors)
                 obs.geometry = Geometry(mon.x, mon.y, mon.w, mon.h)
                 want_img = not background and _wants_image(be, policy, state, need_look=look_next, sticky=image_mode)
+                if want_img and text_only_first and step <= 1 and not look_next and not be.needs_screenshot and not image_mode:
+                    want_img = False   # S1 is sure the accessibility tree is enough; a failure still brings the picture
                 look_next = False
                 if want_img and observe_override is None:
                     image_mode = image_mode or not be.needs_screenshot
@@ -779,6 +813,12 @@ def run_native_task(
                                      for a in res.actions[i + 1:]]
                         break
                 session.record(outcomes)
+                if verify_cfg.get("verify", True) and not dry_run and not background:
+                    ran = [(a, o) for a, o in zip(res.actions, outcomes) if not o.skipped]
+                    if ran:
+                        la = ran[-1][0]
+                        pending_verify = {"before": verifier.view(state), "ok": all(o.ok for _a, o in ran), "caption": la.caption(),
+                                          "action": {"type": la.kind, "text": la.text, "target": la.target, "keys": la.keys}}
                 aw_key = str((state.active_window or {}).get("address") or (state.active_window or {}).get("title") or "")
                 sig = tuple([aw_key] + [f"{a.kind}|{a.target}|{a.text}|{a.x}|{a.y}" for a in res.actions])
                 repeat_count = repeat_count + 1 if sig == last_sig else 1

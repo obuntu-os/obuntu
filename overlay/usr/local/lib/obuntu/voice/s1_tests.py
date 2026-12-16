@@ -119,12 +119,15 @@ class PilotFastRouteTests(unittest.TestCase):
         from computer import agent
         act = {"type": "quick", "argv": ["obuntu-osd", "brightness", "up"], "say": "Brightness up", "via": "s1",
                "action_id": "os.brightness"}
-        with unittest.mock.patch.object(s1, "suggest", lambda t: act):
+        from ai import cascade
+        dec = lambda t, **k: cascade.Decision(mode="act", quick=act)   # noqa: E731
+        none = lambda t, **k: cascade.Decision()   # noqa: E731
+        with unittest.mock.patch.object(cascade, "decide", dec), unittest.mock.patch.object(cascade, "record", lambda *a, **k: None):
             r = agent.try_deterministic_route("make the screen brighter")
             self.assertEqual(r["kind"], "command")
             self.assertEqual(r["argv"], act["argv"])
             self.assertIsNone(agent.try_deterministic_route("open my mail and then reply to the last message"))
-        with unittest.mock.patch.object(s1, "suggest", lambda t: None):
+        with unittest.mock.patch.object(cascade, "decide", none):
             self.assertIsNone(agent.try_deterministic_route("make the screen brighter"))
 
 

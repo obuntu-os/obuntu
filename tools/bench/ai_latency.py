@@ -77,17 +77,41 @@ def bench_s1(runs: int) -> dict:
     cli = []
     for _ in range(max(3, runs // 4)):
         t0 = time.perf_counter()
-        o = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+        subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env={**os.environ, "OBUNTU_S1_DAEMON": "0"})
         cli.append(ms_since(t0))
-    res["fresh_python_process_import_and_suggest"] = stats(cli)
-    # the optional shared daemon (voice/s1_daemon.py), when present
+    res["fresh_python_process_own_model_no_daemon"] = stats(cli)
+    # the shared per-user daemon (obuntu-s1 daemon): needs a runner that has the `daemon` command
+    tmp = tempfile.mkdtemp(prefix="s1-bench-")
+    denv = {**os.environ, "XDG_RUNTIME_DIR": tmp, "OBUNTU_S1_SOCKET": ""}
+    denv.pop("OBUNTU_S1_SOCKET")
+    old = {k: os.environ.get(k) for k in ("XDG_RUNTIME_DIR", "OBUNTU_S1_SOCKET")}
+    os.environ["XDG_RUNTIME_DIR"] = tmp
+    os.environ.pop("OBUNTU_S1_SOCKET", None)
     try:
-        from voice import s1_client
-        if s1_client.available():
-            res["daemon_predict"] = timed(lambda: s1_client.predict(PHRASES[1]), runs * 3)
-            res["fresh_python_process_via_daemon"] = None
-    except Exception:
-        pass
+        dm = s1.S1(d, binary, daemon=True)
+        t0 = time.perf_counter()
+        ok = dm.predict("hello") is not None and dm._proc is None
+        res["daemon_first_call_incl_start"] = {"ms": round(ms_since(t0), 1), "used_daemon": ok}
+        if ok:
+            res["daemon_suggest_incl_slots"] = timed(lambda: dm.suggest(PHRASES[(i.__setitem__(0, i[0] + 1) or i[0]) % len(PHRASES)]), runs * 3)
+            code2 = code.replace("from voice import s1;", "from voice import s1;s1._shared=s1.S1(s1.find_model(),%r,daemon=True);" % binary).replace("r=s1.suggest", "r=s1._shared.suggest")
+            via = []
+            for _ in range(max(3, runs // 4)):
+                t0 = time.perf_counter()
+                subprocess.run([sys.executable, "-I", "-c", code2], capture_output=True, text=True, env=denv)
+                via.append(ms_since(t0))
+            res["fresh_python_process_via_daemon"] = stats(via)
+        # stop only the daemon we started: its pid answers the ping
+        pong = s1.ask_socket(s1.socket_path(), '{"op":"ping"}')
+        if pong and pong.get("pid"):
+            os.kill(int(pong["pid"]), 15)
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
     return res
 
 

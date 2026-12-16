@@ -299,8 +299,11 @@ def try_deterministic_route(goal: str, active_class: str = "") -> dict[str, Any]
     #    is confident about with every detail understood. Never for anything that sounds multi-step.
     if not MULTISTEP_RE.search(raw) and not re.search(r"\b(?:and|then|after|before|also|afterwards)\b|[,;]", low):
         try:
-            from voice import s1 as _s1  # type: ignore
-            act = _s1.suggest(raw)
+            from ai import cascade as _cascade  # type: ignore
+            _d = _cascade.decide(raw, count=False)       # calibrated threshold (ai/cascade.py); S1 missing -> "none"
+            act = _d.quick if _d.mode == "act" else None
+            if act:
+                _cascade.record("act")                   # answered with no model call
         except Exception:  # noqa: BLE001
             act = None
         if act and act.get("argv"):

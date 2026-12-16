@@ -1445,7 +1445,7 @@
     {
       "id": "obuntu-model-voice-intent",
       "name": "Obuntu voice command model",
-      "description": "Understands spoken commands for Obuntu actions with a 23 MB on-device model (about 2 ms on the CPU, nothing sent anywhere). Obuntu Voice asks it only when its own rules don't know a phrase, and it acts only when it is confident, the action is safe and every detail (like a number) was understood; otherwise the AI handles it as before. Install: sudo apt install obuntu-s1 && obuntu-model-fetch s1. Trained on generated phrases, so everyday wording is still weak.",
+      "description": "Understands spoken commands for Obuntu actions with a 23 MB on-device model (about 5 ms on the CPU, nothing sent anywhere; one copy stays loaded for the voice listener, Pilot and every command). Obuntu Voice asks it only when its own rules don't know a phrase, and it acts only when it is confident, the action is safe and every detail (like a number) was understood; otherwise the AI handles it as before. Version 3 also learned from real public request data, so it knows much better what is not a one-step command. Install: sudo apt install obuntu-s1 && obuntu-model-fetch s1.",
       "area": "Voice",
       "status": "experimental",
       "reason": "Trained on this laptop (see docs/models/obuntu-s1.md) but not wired into Obuntu yet."
@@ -1523,6 +1523,14 @@
       "description": "Everyday commands run on rules or the on-device S1 model with no AI call. Quick jobs on Claude Pro/Max use Haiku; Pilot uses Haiku for routine steps and moves up to Sonnet only after a hard step. Pilot sends the accessibility list instead of screenshots when it is enough, sends an unchanged screen as one line, keeps one CLI session per task so prompt caching works, and records the tokens each task used (counts only): obuntu-ai-usage tasks, and on each Pilot task.",
       "area": "AI",
       "status": "experimental"
+    },
+    {
+      "id": "ai-cascade",
+      "name": "Decision model first, AI second",
+      "description": "The on-device decision model answers every request first. When it is confident and the action is safe it just does it, with no AI call and no tokens. Otherwise the AI gets the request together with the model's reading (what kind of job, whether a screenshot is needed, its top action guesses), so its prompt is shorter and it can skip the first screenshot. After each Pilot step a cheap check (did the screen change, did a dialog or error appear, is an \"open X\" goal done) tells the AI what went wrong, and ends simple open-it goals without another AI call. Thresholds were chosen on held-out data only and can be changed in ~/.config/obuntu/cascade.json.",
+      "area": "AI",
+      "status": "experimental",
+      "reason": "Built and unit-tested; not yet measured over real Pilot use. The learned step checker is not trained yet (only its label format and the cheap rules exist)."
     },
     {
       "id": "ai-help-train",

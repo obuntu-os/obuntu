@@ -169,7 +169,12 @@ class Detector:
     def __init__(self, model: pathlib.Path) -> None:
         import onnxruntime as ort  # type: ignore  # optional dependency
         so = ort.SessionOptions()
-        so.intra_op_num_threads = max(1, min(4, (os.cpu_count() or 2) // 2))
+        # a short burst (~0.1-0.3 s per screen): half the cores up to 8 (4 threads left it 2x slower on a 28-thread CPU)
+        try:
+            threads = int(os.environ.get("OBUNTU_SCREEN_DET_THREADS", "") or 0)
+        except ValueError:
+            threads = 0
+        so.intra_op_num_threads = threads if threads > 0 else max(2, min(8, (os.cpu_count() or 4) // 2))
         # CPU only: the GPU may be busy (or asleep) and the model is small.
         self.session = ort.InferenceSession(str(model), sess_options=so, providers=["CPUExecutionProvider"])
         self.meta = load_meta(model)

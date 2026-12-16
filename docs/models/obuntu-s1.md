@@ -2,6 +2,20 @@
 
 Status: **v1 trained here; v2 and later are shipped and wired into voice, Pilot and the AI router** (feature `obuntu-model-router`, Experimental). The numbers below are for v1; later versions are published as `model-s1-vN` releases. Weights are not in git.
 
+> **v3 (current).** Adds the text of real public request datasets (SLURP, MASSIVE, HWU64, CLINC150, Snips; train/dev splits only) so S1 learns what is *not* a one-step command. Same int8 ONNX format, runner and slot code; install with `obuntu-model-fetch s1` (release `model-s1-v3`). Compared with v2 on identical held-out rows (exact-text overlap with training removed; gate 0.5; `tools/bench/s1_compare.py`):
+>
+> | Set | v2 route acc | v3 route acc | v2 wrong auto-actions | v3 wrong auto-actions |
+> |---|---|---|---|---|
+> | Obuntu held-out (1,019) | 98.5 % | 98.6 % | 1 | 1 |
+> | Everyday phrasing (70, hand-written) | 81.4 % | 74.3 % | 0 | 1 |
+> | SLURP test (2,972, real) | 18.0 % | **90.0 %** | 230 | 19 |
+> | MASSIVE held-out (2,360, real) | 18.2 % | **89.5 %** | 189 | 16 |
+> | HWU64 test (995, real) | 16.7 % | **93.0 %** | 92 | 2 |
+> | CLINC150 test (5,396, real) | 25.3 % | **92.3 %** | 409 | 12 |
+>
+> (Wrong auto-action = a request that is not a one-step command which would still have been run as an action; several of v3's on SLURP are label noise, e.g. "turn off my wifi" is a real action. No confirm-class action is ever auto-run.) Everyday phrasing: v3 answers more of the commands (57% vs 30% of the 40 one-step requests) at the same precision; the route-accuracy dip comes from non-command requests it now hands to Pilot/AI instead of mislabelling. One resident process (`obuntu-s1 daemon`, ~70 MB) serves every caller: a new process asks it in ~1 ms instead of loading the model for ~400 ms. Thresholds: docs/models/cascade.md. The tables below are v1.
+
+
 | | |
 |---|---|
 | What it does | Reads every typed or spoken request first and returns `route` (act / type / answer / describe / ground / pilot / escalate / stop), `perception` (none / atspi / vision; `needs_screen = perception != none`), `job` (for `ai.orchestrator.choose`) and, for `act`, one of 760 Obuntu actions. Slots (workspace number, volume, app, URL, query, theme…) are filled deterministically by `tools/training/s1_slots.py`. |

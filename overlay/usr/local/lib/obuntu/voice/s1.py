@@ -154,6 +154,15 @@ def decide(pred: dict[str, Any], actions: dict[str, dict[str, Any]], text: str,
             "action_id": a["id"], "p": round(float(intent.get("p", 0)), 3)}
 
 
+def calibrated_min_p() -> float:
+    """The act threshold chosen on held-out dev data (ai/cascade.py: packaged value, user override), else MIN_P."""
+    try:
+        from ai import cascade
+        return float(cascade.config()["act_min_p"])
+    except Exception:  # noqa: BLE001
+        return MIN_P
+
+
 # ------------------------------------------------------------------ runtime
 
 DAEMON_IDLE_EXIT_S = 1800     # a daemon started on demand frees its ~100 MB after 30 idle minutes
@@ -289,7 +298,7 @@ class S1:
         return None if "error" in d else d
 
     def suggest(self, text: str) -> dict[str, Any] | None:
-        return decide(self.predict(text) or {}, self.actions, text)
+        return decide(self.predict(text) or {}, self.actions, text, min_p=calibrated_min_p())
 
     def close(self) -> None:
         p, self._proc = self._proc, None

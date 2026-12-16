@@ -116,6 +116,7 @@ def classify(rel: str) -> str | None:
         "usr/local/lib/obuntu/voice/",
         "usr/share/obuntu/llm-native/",
         "usr/share/obuntu/skills/",
+        "usr/share/obuntu/ai/",
     )
     if rel in ai_exact or rel.startswith(ai_prefixes):
         return "obuntu-ai"

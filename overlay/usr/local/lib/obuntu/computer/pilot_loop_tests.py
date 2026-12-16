@@ -397,6 +397,58 @@ class NativeLoopTests(unittest.TestCase):
         self.assertEqual(len(hud.confirms), 1)                  # typing on a sign-in page still asks; the click didn't
 
 
+class VerifierLoopTests(unittest.TestCase):
+    """The cheap verifier (computer.verifier) inside the loop: fewer model calls, notes only when something is wrong."""
+
+    def setUp(self):
+        PAUSE_FLAG_PATH.unlink(missing_ok=True)
+        (PL.RUNTIME_DIR / "abort").unlink(missing_ok=True)
+
+    def _run(self, goal, replies, states, steps=4):
+        seen = []
+        it = iter(replies)
+
+        def complete(m, s, sc):
+            seen.append(m[-1]["content"] if isinstance(m[-1]["content"], str) else str(m[-1]["content"]))
+            return next(it), "ollama:qwen3"
+        seq = list(states)
+
+        def observe(**_k):
+            return seq.pop(0) if len(seq) > 1 else seq[0]
+        hud = FakeHud()
+        res = PL.run_native_task(goal, P.TextOnlyPlanner(complete=complete), "", hud=hud,
+                                 monitor=HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True),
+                                 actuator=FakeActuator(), policy=policy(mode="local", shots=False), steps_limit=steps,
+                                 confirm_enabled=True, observe_override=observe, sleep=lambda s: time.sleep(min(s, 0.01)))
+        return res, seen
+
+    def test_open_only_goal_finishes_without_asking_the_model_again(self):
+        before = state("kitty")
+        after = state("firefox")
+        after.windows = before.windows + after.windows
+        res, seen = self._run("open firefox", ['{"action":"open_app","target":"firefox","say":"Opening Firefox"}'], [before, after])
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual(len(seen), 1)                      # one model call, not two
+        self.assertIn("in front", res["summary"])
+
+    def test_longer_goal_still_asks_the_model_to_confirm(self):
+        before, after = state("kitty"), state("firefox")
+        res, seen = self._run("open firefox and search for cats",
+                              ['{"action":"open_app","target":"firefox","say":"Opening Firefox"}',
+                               '{"action":"done","text":"ok","say":"Done"}'], [before, after])
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual(len(seen), 2)
+
+    def test_an_action_that_changed_nothing_gets_a_note_and_a_look(self):
+        rich = state()
+        rich.elements.append(UIElement(id="e3", role="label", name="Inbox", rect=Rect(100, 300, 80, 20)))
+        res, seen = self._run("send the mail",
+                              ['{"action":"click","element_id":"e1","say":"Click search"}', '{"action":"done","text":"ok","say":"Done"}'],
+                              [rich, rich])
+        self.assertEqual(res["status"], "done", res)
+        self.assertIn("changed nothing", seen[1])
+
+
 class ChangeOfPlanTests(unittest.TestCase):
     """What the person says while Pilot works: steer the task, cancel it, or (inside a plan) hand back."""
 

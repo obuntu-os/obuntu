@@ -8,6 +8,7 @@ fail=0
 
 python3 -I "$SB/obvers.py" selftest >/dev/null || { echo "FAIL: version scheme"; fail=1; }
 python3 -I "$SB/make-pin.py" --check || fail=1
+python3 -I "$SB/tools_tests.py" >/dev/null 2>&1 || { echo "FAIL: difftools / draft-recipe tests"; python3 -I "$SB/tools_tests.py" 2>&1 | tail -15; fail=1; }
 for f in "$SB"/*.sh "$ROOT/overlay/usr/local/bin/obuntu-security"; do bash -n "$f" || { echo "FAIL: syntax $f"; fail=1; }; done
 for f in "$SB"/*.py "$ROOT/overlay/usr/local/lib/obuntu/security/backports.py"; do
   python3 -I -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$f" || { echo "FAIL: python $f"; fail=1; }
@@ -23,6 +24,7 @@ assert re.search(r"esm\d+", r["anchor_esm_version"]), "anchor must be the USN's 
 for p in r["patches"]:
     assert re.fullmatch(r"[0-9a-f]{64}", p["sha256"]), f"{p['name']}: sha256 must be pinned"
     assert p["url"].startswith("https://"), p["url"]
+    assert isinstance(p.get("exclude", []), list), "exclude must be a list of globs"
 if r["status"] == "approved":
     assert r.get("approved_by"), "approved recipes name their reviewer"
 PY

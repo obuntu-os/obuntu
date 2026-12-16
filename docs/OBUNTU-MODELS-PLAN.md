@@ -9,7 +9,7 @@ Weights are never in git. Benchmarks are only ever a rare final check: nothing i
 
 | Model | State |
 |---|---|
-| S1 router + command model | **Shipped, Experimental.** v2 released (`model-s1-v2`). v3, trained on real request datasets (SLURP, MASSIVE, HWU64, CLINC150) mapped to Obuntu actions, is trained but **not yet exported or published**: the pin in `obuntu-model-fetch` stays on v2 until it is |
+| S1 router + command model | **Shipped, Experimental.** v3 released (`model-s1-v3`, pinned in `obuntu-model-fetch`): trained on real request text (SLURP, MASSIVE, HWU64, CLINC150, Snips; train/dev only), route accuracy on real held-out requests 18% -> 90%, unchanged on Obuntu phrases (docs/models/obuntu-s1.md). One resident copy per user (`obuntu-s1 daemon`). |
 | Speaker recognition (voice profiles) | **Shipped, Experimental** (`model-speaker-v1`) |
 | S2 planner (writes step plans) | Round 1 trained (Qwen3.5-2B LoRA); round 2 on real data in progress. Pilot's planner (`computer/planner.py`) uses a cloud or local LLM until S2 is good enough |
 | Screen element finder (own, from scratch) | v1 trained (7 MB, ~0.17 s per screen on 4 CPU threads); an optional Pilot hook exists; not yet compared with the grounder on real tasks |

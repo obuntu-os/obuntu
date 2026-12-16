@@ -31,9 +31,11 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$OUT" "$WORK/patches"
 
 # 1. Fetch + verify patches (on the host: no build tooling involved, only curl/tar/sha256sum).
-python3 -I - "$RECIPE" "$WORK/patches" <<'PY'
+python3 -I - "$RECIPE" "$WORK/patches" "$HERE" <<'PY'
 import hashlib, json, subprocess, sys, tarfile, tempfile, urllib.request, os
 recipe = json.load(open(sys.argv[1])); dest = sys.argv[2]
+sys.path.insert(0, sys.argv[3])
+import difftools
 series = []
 for p in recipe["patches"]:
     req = urllib.request.Request(p["url"], headers={"User-Agent": "obuntu-security-backports"})
@@ -46,6 +48,9 @@ for p in recipe["patches"]:
     got = hashlib.sha256(data).hexdigest()
     if got != p["sha256"]:
         sys.exit(f"sha256 mismatch for {p['name']}: got {got}, recipe pins {p['sha256']}")
+    if p.get("exclude"):   # e.g. test files that differ in the older Ubuntu source
+        data = difftools.filter_diff(data.decode(), p["exclude"]).encode()
+        print(f"[backport] excluded {p['exclude']} from {p['name']}")
     open(os.path.join(dest, p["name"]), "wb").write(data)
     series.append(p["name"])
     print(f"[backport] patch ok: {p['name']} ({got[:12]})")

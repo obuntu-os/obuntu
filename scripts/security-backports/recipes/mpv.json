@@ -1,0 +1,33 @@
+{
+  "source": "mpv",
+  "status": "trial",
+  "approved_by": "",
+  "archive_version": "0.41.0-2ubuntu4",
+  "anchor_esm_version": "0.41.0-2ubuntu4+esm1",
+  "respin": 1,
+  "usns": [
+    "USN-9455-1"
+  ],
+  "cves": {
+    "CVE-2026-123095": "upstream c3096515d"
+  },
+  "patches": [
+    {
+      "name": "obuntu-CVE-2026-123095-c3096515d.patch",
+      "url": "https://github.com/mpv-player/mpv/commit/c3096515dcd26c14004f985538b5aa41db613856.patch",
+      "sha256": "f24263cfe7fbade441eb091471c8da2732386a82b2a67087e1a3e3e89d6a3e73",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    }
+  ],
+  "binaries": [
+    "mpv"
+  ]
+}
