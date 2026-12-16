@@ -181,8 +181,10 @@ class MenuTests(unittest.TestCase):
     def test_secure_boot_is_under_privacy(self):
         self.assertIn("obuntu-secureboot", [it.get("action") for it in self.menus["privacy"]["items"]])
 
-    def test_printscreen_opens_capture(self):
-        self.assertEqual(bindings().get("PrtSc"), "obuntu-menu capture")
+    def test_printscreen_snips_an_area(self):
+        # The owner asked for PrtSc on its own to select an area (snipping tool); the menu is Ctrl+Shift+PrtSc.
+        self.assertEqual(bindings().get("PrtSc"), "obuntu-capture region")
+        self.assertEqual(bindings().get("Ctrl+Shift+PrtSc"), "obuntu-menu capture")
         self.assertIn(self.data["aliases"].get("capture", "capture"), self.menus)
 
 

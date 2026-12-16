@@ -1450,7 +1450,7 @@
           "icon": "󰩭",
           "label": "Screenshot of an area",
           "action": "obuntu-capture region",
-          "hint": "Super+Shift+S"
+          "hint": "PrtSc"
         },
         {
           "id": "shot_mon",
