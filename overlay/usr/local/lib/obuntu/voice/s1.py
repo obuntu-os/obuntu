@@ -246,3 +246,28 @@ def shared() -> S1 | None:
 def suggest(text: str) -> dict[str, Any] | None:
     s = shared()
     return s.suggest(text) if s else None
+
+
+# S1's "job" head -> the AI router's job names (ai/orchestrator.JOBS). "none" = no opinion.
+JOB_MAP = {"fast": "fast", "chat": "chat", "summarize": "summarize", "smart": "smart", "deep": "deep",
+           "coding": "coding"}
+JOB_MIN_P = 0.8
+
+
+def job_from_pred(pred: dict[str, Any] | None, min_p: float = JOB_MIN_P) -> str | None:
+    """Pure: the router job S1 is confident about, or None."""
+    j = (pred or {}).get("job") or {}
+    lab = JOB_MAP.get(str(j.get("label", "")))
+    return lab if lab and float(j.get("p", 0)) >= min_p else None
+
+
+def job(text: str) -> str | None:
+    """Which kind of AI job a request is (fast / summarize / deep / coding...), or None when S1 is
+    off or unsure. Used by the AI router (ai/tasks/route.guess_job) when its own rules have no answer."""
+    s = shared()
+    if not s:
+        return None
+    try:
+        return job_from_pred(s.predict(text))
+    except Exception:  # noqa: BLE001
+        return None

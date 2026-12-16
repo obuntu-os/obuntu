@@ -124,6 +124,30 @@ class PilotFastRouteTests(unittest.TestCase):
             self.assertIsNone(agent.try_deterministic_route("make the screen brighter"))
 
 
+class AiRouterJobTests(unittest.TestCase):
+    """The AI router asks S1's job head only when its own rules have no answer."""
+
+    def test_job_from_pred(self):
+        self.assertEqual(s1.job_from_pred({"job": {"label": "summarize", "p": 0.99}}), "summarize")
+        self.assertIsNone(s1.job_from_pred({"job": {"label": "summarize", "p": 0.5}}))
+        self.assertIsNone(s1.job_from_pred({"job": {"label": "none", "p": 0.99}}))
+        self.assertIsNone(s1.job_from_pred(None))
+
+    def test_guess_job_rules_first_then_s1(self):
+        from ai.tasks import route
+        with unittest.mock.patch.object(s1, "job", lambda t: "deep"):
+            self.assertEqual(route.guess_job("summarise this file"), "fast")       # rule wins
+            self.assertEqual(route.guess_job("fix the failing test"), "coding")    # rule wins
+            self.assertEqual(route.guess_job("what changed in the kernel lately"), "deep")
+        with unittest.mock.patch.object(s1, "job", lambda t: "fast"):
+            self.assertEqual(route.guess_job("what is the capital of france"), "fast")
+        with unittest.mock.patch.object(s1, "job", lambda t: None):
+            self.assertEqual(route.guess_job("what is the capital of france"), "coding")
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_S1_OFF": "1"}), \
+                unittest.mock.patch.object(s1, "job", lambda t: "fast"):
+            self.assertEqual(route.guess_job("what is the capital of france"), "coding")
+
+
 class ProcessTests(unittest.TestCase):
     """The persistent `obuntu-s1 serve` plumbing, with a fake binary."""
 

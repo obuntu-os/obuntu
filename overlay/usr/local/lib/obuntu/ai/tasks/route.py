@@ -102,7 +102,25 @@ def guess_job(prompt: str) -> str:
         return "fast"
     if re.search(r"\b(plan|design|architect\w*|research|analy[sz]e|investigate|review|audit|explain why|root cause)\b", p):
         return "deep"
+    if re.search(r"\b(code|coding|bug|fix|refactor|test|function|class|module|compile|build|commit|repo)\b", p):
+        return "coding"
+    # No rule matched: ask the on-device S1 model (Experimental, ~5 ms; off when not installed).
+    j = s1_job(prompt)
+    if j in ("fast", "summarize", "chat"):
+        return "fast"
+    if j in ("deep", "smart"):
+        return "deep"
     return "coding"
+
+
+def s1_job(prompt: str) -> str | None:
+    if os.environ.get("OBUNTU_S1_OFF"):
+        return None
+    try:
+        from voice import s1 as _s1  # type: ignore
+        return _s1.job(prompt)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 # ---- accounts (ai/accounts.py: several subscriptions per provider) ---------------------
