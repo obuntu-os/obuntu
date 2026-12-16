@@ -1092,6 +1092,9 @@ def main() -> int:
     sub.add_parser("stop", help="Immediately abort any active computer-control session & clear HUD")
     sub.add_parser("_esc", help=argparse.SUPPRESS)
     sub.add_parser("clear-stale-card", help="Remove an approval card whose requester has gone or whose time ran out")
+    p_tr = sub.add_parser("training", help="Help train Obuntu's model (opt-in, off by default): status | on | off | show | delete")
+    p_tr.add_argument("tr_cmd", nargs="?", default="status", choices=["status", "on", "off", "show", "delete"])
+    p_tr.add_argument("--json", action="store_true")
 
     p_doc = sub.add_parser("doctor", help="Check Wayland/Hyprland/AT-SPI2/wlrctl/OCR/AI readiness")
     p_doc.add_argument("--json", action="store_true")
@@ -1106,6 +1109,31 @@ def main() -> int:
         clear_stale_hud()       # an "in control" pill whose owner is gone goes idle
     except Exception:
         stale_removed = False
+    if cmd == "training":
+        from computer import trainrec
+        if args.tr_cmd == "on":
+            trainrec.set_enabled(True)
+            print("On: Pilot and AI-agent actions on Obuntu's own panels, bar and dock are kept on this computer "
+                  f"({trainrec.data_dir()}). No screenshots, other apps, window titles or clipboard. Never uploaded.")
+            return 0
+        if args.tr_cmd == "off":
+            trainrec.set_enabled(False)
+            print("Off: nothing new is recorded. Existing recordings stay until you delete them.")
+            return 0
+        if args.tr_cmd == "delete":
+            print(f"Deleted {trainrec.delete_all()} recorded sessions.")
+            return 0
+        st = trainrec.status()
+        if args.tr_cmd == "show" and not args.json:
+            for r in trainrec.episodes(limit=20)[::-1]:
+                print(json.dumps(r, ensure_ascii=False, indent=1))
+            return 0
+        if args.json:
+            print(json.dumps(st))
+        else:
+            print(f"Help train Obuntu's model: {'on' if st['enabled'] else 'off'}. {st['episodes']} sessions, "
+                  f"{st['steps']} steps kept in {st['folder']} (never uploaded).")
+        return 0
     if cmd == "clear-stale-card":
         print("Removed a stale approval card." if stale_removed else "No stale approval card.")
         return 0

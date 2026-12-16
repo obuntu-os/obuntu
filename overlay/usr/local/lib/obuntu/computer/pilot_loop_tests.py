@@ -737,6 +737,27 @@ class TokenSavingTests(unittest.TestCase):
         steps = (PL.TASKS_DIR / res["task_id"] / "steps.jsonl").read_text()
         self.assertIn("stronger model", steps)
 
+    def test_opt_in_training_keeps_only_obuntu_ui_steps(self):
+        from computer import trainrec
+        trainrec.delete_all()
+        trainrec.set_enabled(True)
+        try:
+            st = state()
+            st.elements.append(UIElement(id="u1", role="page tab", name="Usage & tools", rect=Rect(800, 160, 110, 30),
+                                         source="obuntu-ui"))
+            replies = iter(['{"action":"click","element_id":"u1","say":"Open usage"}',
+                            '{"action":"click","element_id":"b2","say":"Send"}',
+                            '{"action":"done","text":"ok","say":"Done"}'])
+            be = P.TextOnlyPlanner(complete=lambda m, s_, sc: (next(replies), "ollama:qwen3"))
+            res, _h, _a = run(be, st=st)
+            rows = trainrec.episodes()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual([x["action"]["target"]["name"] for x in rows[0]["steps"]], ["Usage & tools"])
+            self.assertNotIn("Mail", json.dumps(rows[0]))          # the app's window title never kept
+        finally:
+            trainrec.set_enabled(False)
+            trainrec.delete_all()
+
     def test_text_planner_usage_is_not_logged_twice(self):
         replies = iter(['{"action":"done","text":"ok","say":"Done"}'])
         be = P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3"))

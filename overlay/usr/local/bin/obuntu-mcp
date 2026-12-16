@@ -410,6 +410,8 @@ class ComputerSession:
             self._hud = HudController(model_label="mcp-agent", owner="mcp", owner_label="An AI agent",
                                       idle_after_s=25.0, on_idle=self._release_control)
             self._hud.extra["control"] = "mcp"
+            from computer.trainrec import SessionRecorder
+            self._trec = SessionRecorder("mcp")   # opt-in, Obuntu's own UI only (computer/trainrec.py)
             self._monitor = HumanOverrideMonitor(enable_mouse_takeover=mouse_takeover)
             self._monitor.start()
             self._act = WaylandActuator(monitor=self._monitor)
@@ -427,7 +429,20 @@ class ComputerSession:
         except Exception:
             pass
 
+    def _train(self, st, action: dict, el, ok: bool, msg: str) -> None:
+        try:
+            if getattr(self, "_trec", None) is not None and st is not None:
+                self._trec.step(st.elements, action, el, ok, msg)
+        except Exception:
+            pass
+
     def close(self):
+        try:
+            if getattr(self, "_trec", None) is not None:
+                self._trec.finish()
+        except Exception:
+            pass
+        self._trec = None
         self._release_control()
         self._clear_last_state()
         if self._monitor is not None:
@@ -631,6 +646,7 @@ class ComputerSession:
                 expected_window_addr=str(st.active_window.get("address", "")),
             )
             log_computer_audit("click", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
+            self._train(st, {"type": "click"}, el, ok, msg)
             self._clear_last_state()
             return msg
 
@@ -721,6 +737,7 @@ class ComputerSession:
                 submit=bool(args.get("submit")),
             )
             log_computer_audit("type", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
+            self._train(st, {"type": "type", "text": str(args.get("text", ""))}, el, ok, msg)
             self._clear_last_state()
             return msg
 

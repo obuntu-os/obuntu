@@ -535,6 +535,11 @@ def run_native_task(
     except Exception:
         apps_ctx = ""
     session = be.start(f"{goal}\n\n{apps_ctx}" if apps_ctx else goal)
+    try:   # opt-in "Help train Obuntu's model": steps on Obuntu's own UI only (computer/trainrec.py)
+        from .trainrec import SessionRecorder
+        trec: Any = SessionRecorder("pilot")
+    except Exception:
+        trec = None
     try:
         actuator.task_goal = goal  # open_url: a site the person named stays a website
     except Exception:
@@ -756,6 +761,13 @@ def run_native_task(
                         outcomes += [ActionOutcome(a.call_id, ok=False, skipped=True,
                                                    detail="Not executed: waiting for the foreground.") for a in res.actions[i + 1:]]
                         break
+                    if trec is not None:
+                        try:
+                            tgt = _find_el(state, act.element_id) if act.element_id else element_at(state, act.x, act.y)
+                            trec.step(state.elements, {"type": act.kind, "text": act.text, "keys": act.keys},
+                                      tgt, outcome.ok, outcome.detail)
+                        except Exception:
+                            pass
                     if act.kind in ("open_app", "focus_window") and background and outcome.ok:
                         bg_window = _adopt_background_window(act.target, bg_window)
                     outcomes.append(outcome)
@@ -820,6 +832,11 @@ def run_native_task(
         except Exception:
             pass
         task.finish(final_status, final_summary)
+        if trec is not None:
+            try:
+                trec.finish()
+            except Exception:
+                pass
         control.release(control.PILOT)
         hud.extra = {}
         if final_status == "done":

@@ -268,6 +268,26 @@ PanelWindow {
             onStreamFinished: { try { const d = JSON.parse(this.text.trim()); if (d) { hub.limits = d; hub.usageAt = Date.now(); } } catch (e) {} }
         }
     }
+    // Privacy: opt-in "Help train Obuntu's model" (computer/trainrec.py; obuntu-computer training)
+    property var trainStatus: ({ enabled: false, episodes: 0, steps: 0, recent: [] })
+    property bool trainDeleteArmed: false
+    Process {
+        id: trainStatusProc
+        command: ["obuntu-computer", "training", "status", "--json"]
+        running: hub.visible && hub.activeTab === "usage"
+        stdout: StdioCollector { onStreamFinished: { try { const d = JSON.parse(this.text.trim()); if (d) hub.trainStatus = d; } catch (e) {} } }
+    }
+    Process {
+        id: trainActProc
+        onExited: (code, status) => { trainStatusProc.running = false; trainStatusProc.running = true; }
+    }
+    function trainCmd(argv) {
+        if (trainActProc.running) return;
+        trainActProc.command = ["obuntu-computer", "training"].concat(argv);
+        trainActProc.running = true;
+    }
+    Timer { id: trainDeleteReset; interval: 5000; onTriggered: hub.trainDeleteArmed = false }
+
     // Usage tab actions: sign in (panel, no terminal), add / rename / remove accounts.
     // The sign-in shows in the top-bar panel, so the Hub steps aside and comes back on
     // the Usage tab with fresh figures as soon as the sign-in finishes.
@@ -2894,6 +2914,56 @@ PanelWindow {
                                 Text { text: modelData.sub; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs }
                             }
                         }
+                    }
+                }
+
+                SectionTitle { title: "Privacy"; note: "Stays on this computer, never uploaded" }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    ObToggle {
+                        Accessible.name: "Help train Obuntu's model"
+                        checked: !!hub.trainStatus.enabled
+                        onToggled: hub.trainCmd([checked ? "off" : "on"])
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+                        Text { text: "Help train Obuntu's model"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
+                        Text {
+                            Layout.fillWidth: true; wrapMode: Text.Wrap
+                            text: "Keeps what Pilot and AI agents do on Obuntu's own panels, bar and dock: which control, and whether it worked. No screenshots, other apps, window titles or clipboard."
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                        }
+                        Text {
+                            text: (hub.trainStatus.episodes || 0) + " sessions · " + (hub.trainStatus.steps || 0) + " steps kept"
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
+                        }
+                    }
+                    ObButton {
+                        visible: (hub.trainStatus.episodes || 0) > 0
+                        kind: hub.trainDeleteArmed ? "danger" : "secondary"
+                        implicitHeight: 28
+                        text: hub.trainDeleteArmed ? "Delete all?" : "Delete all"
+                        onClicked: {
+                            if (!hub.trainDeleteArmed) { hub.trainDeleteArmed = true; trainDeleteReset.restart(); return; }
+                            hub.trainDeleteArmed = false;
+                            hub.trainCmd(["delete"]);
+                        }
+                    }
+                }
+                Repeater {
+                    model: (hub.trainStatus.recent || []).slice(0, 4)
+                    delegate: Text {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 46
+                        elide: Text.ElideRight
+                        text: String(modelData.recorded || "").replace("T", " ") + "  ·  " + (modelData.source === "real-mcp" ? "AI agent" : "Pilot")
+                              + "  ·  " + modelData.steps + " steps: " + (modelData.actions || []).join(", ")
+                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
                     }
                 }
 
