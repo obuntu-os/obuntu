@@ -85,18 +85,20 @@ def main(argv=None) -> int:
     ap.add_argument("--head_mult", type=float, default=5.0)
     ap.add_argument("--non_act_weight", type=int, default=6)
     ap.add_argument("--device", default="cuda")
-    ap.add_argument("--heldout", type=pathlib.Path, default=pathlib.Path("/root/obuntu-models/s1-heldout"),
-                    help="EVAL_ONLY folder (decontam_sets.py): training rows whose text appears there are dropped")
+    ap.add_argument("--heldout", type=pathlib.Path, action="append", default=None,
+                    help="EVAL_ONLY folder (decontam_sets.py; repeatable): training rows whose text appears there are dropped")
     ap.add_argument("--seed", type=int, default=7)
     a = ap.parse_args(argv)
     torch.manual_seed(a.seed)
     rng = random.Random(a.seed)
     device = T.pick_device(a.device)
     decontam.guard_paths([a.data])
-    if not (a.heldout / decontam.MARKER).exists():
-        raise SystemExit(f"{a.heldout} is not an EVAL_ONLY folder: run decontam_sets.py first")
+    a.heldout = a.heldout or [pathlib.Path("/root/obuntu-models/s1-heldout")]
+    for h in a.heldout:
+        if not (h / decontam.MARKER).exists():
+            raise SystemExit(f"{h} is not an EVAL_ONLY folder: run decontam_sets.py first")
     ex, intents, acts = T.load_examples(a.data)
-    dc = decontam.Decontaminator([a.heldout])
+    dc = decontam.Decontaminator(a.heldout)
     n_before = len(ex["train"])
     ex["train"] = [r for r in ex["train"] if dc.keep({"text": r["text"]})]
     dropped = n_before - len(ex["train"])
@@ -145,7 +147,7 @@ def main(argv=None) -> int:
     metrics = {"device": torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu", "encoder": a.enc,
                "train_rows": len(train), "train_dropped_eval_overlap": dropped, "dev_rows": len(ex["dev"]), "test_rows": len(ex["test"]),
                "train_seconds": round(time.time() - t0, 1), "epochs": log, "test": test,
-               "hparams": {k: v for k, v in vars(a).items() if k in ("epochs", "bs", "lr", "head_mult", "non_act_weight", "seed")}}
+               "hparams": {k: v for k, v in vars(a).items() if k in ("epochs", "bs", "lr", "head_mult", "non_act_weight", "seed")}, "heldout": [str(h) for h in a.heldout]}
     (a.out / "metrics.json").write_text(json.dumps(metrics, indent=1))
     print(json.dumps({"test": test, "train_seconds": metrics["train_seconds"]}, indent=1))
     return 0
