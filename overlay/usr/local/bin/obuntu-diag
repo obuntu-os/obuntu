@@ -262,6 +262,20 @@ def collect():
         {"id": "SY-01", "area": "Systemd",   "name": "Zero Failed Systemd Services",                       "pass": len(failed_units) == 0, "detail": "0 failed" if not failed_units else ", ".join(failed_units)},
         {"id": "SY-02", "area": "Install",   "name": "No Failed Optional Install Steps",                   "pass": not install_warnings, "detail": "None recorded" if not install_warnings else f"{len(install_warnings)} step(s) failed during install: " + "; ".join(install_warnings[:5]) + (" ..." if len(install_warnings) > 5 else "") + f" (see {INSTALL_WARNINGS})"},
     ]
+    # Optional anti-malware (obuntu-malware): a check only when it is switched on; off is a note, not a failure
+    notes = []
+    av = None
+    rc_av, out_av, _ = run_cmd(["obuntu-malware", "diag"]) if shutil.which("obuntu-malware") else (1, "", "")
+    if rc_av == 0 and out_av.strip():
+        try:
+            av = json.loads(out_av)
+        except ValueError:
+            av = None
+    if av:
+        checks.append({"id": "AV-01", "area": "Malware", "name": "Anti-Malware Active, Signatures Under 2 Days Old", "pass": bool(av["pass"]), "detail": av["detail"]})
+    else:
+        notes.append({"id": "AV-01", "area": "Malware", "name": "Anti-malware (optional)",
+                      "detail": "Off. Optional: turn on Light or Full in Security > Malware protection. Cyber Essentials requires malware protection by one of: anti-malware, application allow-listing or sandboxing; Obuntu's AppArmor and Bubblewrap sandboxing covers apps it confines, and Full adds on-access scanning."})
     for fid, ok, name, problem, detail in vs_findings:
         # ok is None when the data was not there (no cached index yet): not counted as a pass or a fail
         checks.append({"id": fid, "area": "Vulnerabilities", "name": name, "pass": ok is not False, "detail": detail, "fail_name": problem})
@@ -284,6 +298,7 @@ def collect():
         "DE-01": "Hyprland or Quickshell is missing",
         "SY-01": "Some system services have failed",
         "SY-02": "Some optional install steps failed",
+        "AV-01": "Malware protection is on but not working",
     }
     for c in checks:
         c["fail_name"] = fail_names.get(c["id"], c.get("fail_name") or c["name"])
@@ -315,6 +330,7 @@ def collect():
         "failed_units": failed_units,
         "vulnscan": vs_res,
         "checks": checks,
+        "notes": notes,
     }
 
     # Update live Quickshell feed if writable
@@ -418,6 +434,7 @@ def run_ai_triage(report: dict) -> str:
             "DE-01": "Reinstall desktop packages: sudo apt install -y hyprland quickshell foot greetd tuigreet",
             "SY-01": "Inspect failed units: systemctl --failed && journalctl -p err -b",
             "SY-02": f"Review {INSTALL_WARNINGS} and re-run the listed optional steps (e.g. sudo obuntu-repair).",
+            "AV-01": "Open Security > Malware protection (or: obuntu-malware update; obuntu-malware mode light).",
         }
         for i, c in enumerate(failing, 1):
             lines.append(f"  {i}. [{c['id']}] {c.get('fail_name') or c['name']} ({c['detail']})")
@@ -446,6 +463,8 @@ def export_evidence(report: dict):
     ]
     for c in report["checks"]:
         md.append(f"| {c['id']} | {c['area']} | {c['name']} | {'PASS' if c['pass'] else 'FAIL'} | {c['detail']} |")
+    for n in report.get("notes") or []:
+        md.append(f"| {n['id']} | {n['area']} | {n['name']} | NOTE | {n['detail']} |")
     (out_dir / "CE-PLUS-REPORT.md").write_text("\n".join(md) + "\n")
 
     rc, pkgs, _ = run_cmd(["dpkg-query", "-W", "-f=${Package}\t${Version}\t${Architecture}\n"])
@@ -469,6 +488,8 @@ def print_human(report: dict):
     for c in report["checks"]:
         badge = "PASS" if c["pass"] else ("WARN" if c["id"] == "SY-02" else "FAIL")
         print(f"  [{badge}] {c['id']} ({c['area']:9}) {c['name']} — {c['detail']}")
+    for n in report.get("notes") or []:
+        print(f"  [NOTE] {n['id']} ({n['area']:9}) {n['name']} — {n['detail']}")
     if report.get("install_warnings"):
         print("")
         print(f"Install warnings ({INSTALL_WARNINGS}):")

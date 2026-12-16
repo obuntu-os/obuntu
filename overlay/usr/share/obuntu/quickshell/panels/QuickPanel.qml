@@ -14,7 +14,7 @@ import qs.theme
 // Battery & power, System, Tailscale, Share (Taildrop), Voice typing, plus a
 // task runner that shows live progress for installs and sign-ins. Native Pipewire / BlueZ / UPower bindings and nmcli,
 // so nothing opens a terminal. Click outside or press Esc to close.
-//   qs -p /usr/share/obuntu/quickshell/shell.qml ipc call panel open audio|network|bluetooth|power|perf|security|secureboot|session|calendar|titlebars|tailscale|share|voice
+//   qs -p /usr/share/obuntu/quickshell/shell.qml ipc call panel open audio|network|bluetooth|power|perf|security|secureboot|malware|session|calendar|titlebars|tailscale|share|voice
 Scope {
     id: qp
     readonly property var uiWindow: win   // for UiDescribe (qs -p shell.qml ipc call ui describe)
@@ -27,7 +27,7 @@ Scope {
     property real anchorX: -1          // screen x of the bar icon that opened us; -1 = right edge
 
     // Old names still work: "system" is now Security, "mem"/"cpu" are Performance
-    function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : (n === "secure-boot" || n === "sb") ? "secureboot" : n; }
+    function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : (n === "secure-boot" || n === "sb") ? "secureboot" : (n === "antivirus" || n === "av") ? "malware" : n; }
     function toggle(name, scr, x) {
         name = norm(name);
         if (dismiss.justClosed(scr) && dismiss.lastSection === name) return;   // that click already closed it
@@ -1342,7 +1342,7 @@ Scope {
                 : Math.max(8, Math.min(win.sw - win.implicitWidth - 8, Math.round(qp.anchorX - win.implicitWidth / 2)))
         }
         implicitWidth: qp.section === "calendar" ? Theme.panelNarrow
-            : (qp.section === "session" || qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice" || qp.section === "network" || qp.section === "tailscale" || qp.section === "secureboot") ? Theme.panelWide : Theme.panelW
+            : (qp.section === "session" || qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice" || qp.section === "network" || qp.section === "tailscale" || qp.section === "secureboot" || qp.section === "malware") ? Theme.panelWide : Theme.panelW
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
@@ -2251,6 +2251,11 @@ Scope {
                     spacing: 6
                     readonly property var failing: (qp.diagState && qp.diagState.checks) ? qp.diagState.checks.filter(c => !c.pass) : []
                     readonly property int score: (qp.diagState && qp.diagState.score_pct !== undefined) ? qp.diagState.score_pct : -1
+                    // Optional antivirus: its CE+ check when on, otherwise the "optional, off" note
+                    readonly property string avText: {
+                        const c = (qp.diagState && qp.diagState.checks) ? qp.diagState.checks.find(x => x.id === "AV-01") : null;
+                        return c ? c.detail : "Optional antivirus: off";
+                    }
                     Title { text: "Security" }
                     RowLayout {
                         Layout.fillWidth: true
@@ -2286,6 +2291,13 @@ Scope {
                         chevron: true
                         onClicked: qp.section = "secureboot"
                     }
+                    ObRow {
+                        icon: "󰯙"
+                        label: "Malware protection"
+                        sublabel: parent.avText
+                        chevron: true
+                        onClicked: qp.section = "malware"
+                    }
                     Label { visible: parent.failing.length > 0; text: "Needs attention" }
                     Repeater {
                         model: parent.failing
@@ -2299,6 +2311,7 @@ Scope {
                             onClicked: {
                                 const id = modelData.id || "";
                                 if (id === "CE-06") { sbSection.autoStart = true; qp.section = "secureboot"; }
+                                else if (id === "AV-01") qp.section = "malware";
                                 else if (id === "CE-03") qp.runTask("Installing updates", ["bash", "-lc", "OBUNTU_IN_PANEL=1 obuntu-update --now"], { doneHint: "Updates installed." });
                                 else if (id === "SY-01") qp.runTask("Fixing failed services", ["obuntu-restart", "failed"], { doneHint: "Failed services restarted." });
                                 else { qp.close(); qp.run("obuntu-security"); }
@@ -2329,6 +2342,12 @@ Scope {
                     id: sbSection
                     qp: qp
                     visible: qp.section === "secureboot"
+                }
+
+                // ===== Security > Malware protection (MalwareSection.qml) =====
+                MalwareSection {
+                    qp: qp
+                    visible: qp.section === "malware"
                 }
 
                 // ===== Session (lock / suspend / log out / restart / shut down) =====

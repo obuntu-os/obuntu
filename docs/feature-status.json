@@ -377,6 +377,13 @@
       "status": "experimental"
     },
     {
+      "id": "malware-protection",
+      "name": "Optional antivirus & malware protection (ClamAV + rkhunter)",
+      "description": "Off by default; Light (low-priority scheduled scans on mains power when idle, no daemon) or Full (adds clamd and on-access scanning of Downloads and USB drives), weekly rootkit check, root-owned quarantine with Restore/Delete, CE+ check AV-01. Chosen in the guided installer or in Security > Malware protection. Light and Full were installed, caught and quarantined the EICAR test file, restored it and switched off again in a practice VM; the ISO installer path, the password-free polkit scan and real hardware (battery gating) have not been tested.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
       "id": "compliance-checks",
       "name": "Cyber Essentials Plus and Qualys checks",
       "description": "obuntu-diag, CE+ audit, evidence export and obuntu-qualys-check report what they find; they do not certify compliance.",

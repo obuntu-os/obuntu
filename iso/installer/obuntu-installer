@@ -179,7 +179,7 @@ if app_set:
     if browser not in ("zen", "ladybird", "firefox", "chromium", "brave", "chrome", "none"):
         sys.exit("obuntu-installer: bad browser " + browser)
     addons = [a for a in env("OBI_ADDONS", "").replace(" ", "").split(",") if a]
-    bad = [a for a in addons if a not in ("ai", "ai-app", "office", "dev", "media", "gaming")]
+    bad = [a for a in addons if a not in ("ai", "ai-app", "office", "dev", "media", "gaming", "malware-light", "malware-full")]
     if bad:
         sys.exit("obuntu-installer: bad add-on " + ",".join(bad))
     body = "SET=%s\\nBROWSER=%s\\nADDONS=%s\\nASKED=installer\\n" % (app_set, browser, ",".join(addons))
@@ -814,6 +814,15 @@ step_apps() {
       Media*) addons+="${addons:+,}media" ;;
     esac
   done <<<"${picked}"
+  # Optional antivirus: its own question, because it is a choice of three (off by default)
+  c="$(choose "Antivirus & malware protection (optional)" \
+    "Off: nothing installed (default)" \
+    "Light: scheduled low-priority scans on mains power when idle, no background program" \
+    "Full: Light + on-access scanning of Downloads and USB drives (about 1 GB of memory all the time)")" || return 1
+  case "${c}" in
+    Light*) addons+="${addons:+,}malware-light" ;;
+    Full*) addons+="${addons:+,}malware-full" ;;
+  esac
   OBI_ADDONS="${addons}"
 }
 
@@ -823,6 +832,7 @@ apps_summary() {
   case "${b}" in zen) b="Zen" ;; ladybird) b="Ladybird" ;; firefox) b="Firefox" ;; chromium) b="Chromium" ;; brave) b="Brave" ;; chrome) b="Google Chrome" ;; none) b="None" ;; esac
   # ai-app before ai, and ai only as a whole item, so "ai-app" isn't mangled.
   a=",${a//ai-app/Obuntu AI window},"; a="${a//dev/developer tools}"; a="${a//,ai,/,AI tools,}"
+  a="${a//malware-light/antivirus (Light)}"; a="${a//malware-full/antivirus (Full)}"
   a="${a#,}"; a="${a%,}"; a="${a//,/, }"
   printf '%s, browser: %s, add-ons: %s' "${set}" "${b}" "${a}"
 }

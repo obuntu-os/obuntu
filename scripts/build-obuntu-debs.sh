@@ -165,6 +165,17 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-clipboard",
         "usr/local/bin/obuntu-clipboard-daemon",
         "usr/local/bin/obuntu-diag",
+        # Optional antivirus (Off by default; nothing here is enabled until a mode is chosen)
+        "usr/local/bin/obuntu-malware",
+        "usr/local/bin/obuntu-malware-scan",
+        "usr/share/polkit-1/actions/org.obuntu.malware.policy",
+        "etc/systemd/system/obuntu-malware-onaccess.service",
+        "etc/systemd/system/obuntu-malware-rootkit.service",
+        "etc/systemd/system/obuntu-malware-rootkit.timer",
+        "etc/systemd/system/obuntu-malware-scan.service",
+        "etc/systemd/system/obuntu-malware-scan.timer",
+        "etc/systemd/system/obuntu-malware-update.service",
+        "etc/systemd/system/obuntu-malware-update.timer",
         "usr/local/bin/obuntu-privacy",
         "usr/local/bin/obuntu-qualys-check",
         "usr/local/bin/obuntu-security",
@@ -359,7 +370,9 @@ exit 0
         "recommends": "python3-cryptography, mokutil, openssl",
         # Installed on demand by obuntu-enterprise, so Bare installs stay lean
         "suggests": "realmd, sssd, sssd-ad, sssd-ipa, sssd-ldap, sssd-tools, libnss-sss, libpam-sss, adcli, "
-                    "samba-common-bin, krb5-user, freeipa-client, usbguard, minisign",
+                    "samba-common-bin, krb5-user, freeipa-client, usbguard, minisign, "
+                    # optional antivirus (obuntu-malware installs them only when Light/Full is chosen)
+                    "clamav, clamav-freshclam, clamav-daemon, rkhunter",
         "description": "Obuntu zero-telemetry privacy controls, Trivy/USN/KEV scanner & CE+ diagnostics\n"
                        " Turns off known Canonical, browser and CLI telemetry and Cyber Essentials Plus checks.",
         "postinst": """#!/bin/sh

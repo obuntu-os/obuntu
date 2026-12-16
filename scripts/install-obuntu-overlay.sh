@@ -12,9 +12,9 @@ set -euo pipefail
 #            network, audio, Hyprland, greeter, Quickshell, obuntu-*, Thunar, Ghostty, security
 #            baseline) plus what Obuntu's own tools call (tesseract, foot...).
 #            This is all that's installed unless more is chosen.
-#  - extras: NOT installed by default. The "Standard" set and the Developer add-on, bundled on
-#            the ISO so they install offline when chosen. Must equal
-#            "obuntu-apps-setup packages standard dev" (tests/test-installer.sh checks it).
+#  - extras: NOT installed by default. The "Standard" set, the Developer add-on and the optional
+#            antivirus add-on, bundled on the ISO so they install offline when chosen. Must equal
+#            "obuntu-apps-setup packages standard dev malware-full" (tests/test-installer.sh checks it).
 #  - ondemand: NOT installed by any set. Bundled in the offline pool only, because an Obuntu
 #            tool installs it on first use (wf-recorder: obuntu-capture record*). Keeps the
 #            whole FFmpeg stack out of Bare.
@@ -71,6 +71,9 @@ obuntu_package_list() {
     mpv imv zathura zathura-pdf-poppler xarchiver thunar-archive-plugin
     # Developer tools add-on (ffmpeg CLI too; obuntu-transcode / obuntu-gpu install it on first use)
     neovim gh build-essential podman podman-compose ffmpeg
+    # Optional antivirus add-on (Light / Full): ClamAV + rkhunter from Ubuntu. The signatures
+    # (~300 MB) are not bundled: freshclam fetches them when there is internet.
+    clamav clamav-freshclam clamav-daemon rkhunter
   )
   case "${tier}" in
     core) printf '%s\n' "${core[@]}" ;;

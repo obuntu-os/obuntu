@@ -295,6 +295,14 @@ install_action() {
       echo "Installing Java 21 + Kotlin with mise for your user..."
       mise_user "java@temurin-21 kotlin@latest"
       ;;
+    malware|malware-light)
+      echo "Turning on malware protection (Light): ClamAV + rkhunter from Ubuntu, scheduled scans..."
+      obuntu-malware mode light
+      ;;
+    malware-full)
+      echo "Turning on malware protection (Full): ClamAV daemon + on-access scanning of Downloads and USB drives..."
+      obuntu-malware mode full
+      ;;
     hyprscrolling)
       echo "Installing the scrolling window layout plugin for Hyprland..."
       apt_root update -q && apt_root install -y hyprland-plugin-hyprscrolling

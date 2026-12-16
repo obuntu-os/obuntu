@@ -23,6 +23,7 @@
 #           standard (bare + mpv, imv, Zathura, archive manager)
 # Browser:  zen ladybird firefox chromium brave chrome none
 # Add-ons:  ai ai-app office dev media gaming (gaming is blocked by the Enterprise profile)
+#           malware-light | malware-full = optional antivirus (ClamAV + rkhunter, obuntu-malware); off unless chosen
 #           ai-app = the optional native Obuntu AI window (obuntu-ai-studio, Rust + GPUI)
 #
 # --dry-run (or OBUNTU_APPS_DRY_RUN=1) prints what would run instead of running it.
@@ -37,7 +38,7 @@ SELF="/usr/local/bin/obuntu-apps-setup"
 
 SETS="bare standard"
 BROWSERS="zen ladybird firefox chromium brave chrome none"
-ADDONS_ALL="ai ai-app office dev media gaming"
+ADDONS_ALL="ai ai-app office dev media gaming malware-light malware-full"
 
 # apt groups. install-obuntu-overlay.sh's "extras" (bundled in the ISO's offline pool) must
 # list standard + dev; tests/test-installer.sh checks they stay in sync.
@@ -48,6 +49,8 @@ group_packages() {
     office)   echo "libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3" ;;
     media)    echo "gimp inkscape audacity obs-studio" ;;
     ai-app)   echo "obuntu-ai-studio" ;;
+    malware-light) echo "clamav clamav-freshclam rkhunter" ;;
+    malware-full)  echo "clamav clamav-freshclam clamav-daemon rkhunter" ;;
     *)        return 1 ;;
   esac
 }
@@ -97,6 +100,8 @@ clean_addons() {   # "a, b,bogus" -> "a,b" (known add-ons only, no duplicates)
     [[ ",$out," == *",$a,"* ]] && continue
     out="${out:+$out,}$a"
   done
+  # Light and Full are alternatives: Full wins
+  if [[ ",$out," == *",malware-full,"* ]]; then out="${out//malware-light,/}"; out="${out//,malware-light/}"; [[ "$out" == malware-light ]] && out=""; fi
   printf '%s' "$out"
 }
 has_addon() { [[ ",$C_ADDONS," == *",$1,"* ]]; }
@@ -257,6 +262,18 @@ install_system() {
     # shellcheck disable=SC2046
     apt_install $(group_packages "$g") || ok=1
   done
+  # Optional antivirus (off unless chosen): packages, then the mode (units are enabled, signatures
+  # are fetched when there is internet). Full wins if both are somehow set.
+  local m
+  for m in full light; do
+    has_addon "malware-${m}" || continue
+    [[ "$(cat "${OBUNTU_MALWARE_MODE_FILE:-/etc/obuntu/malware-mode}" 2>/dev/null)" == "$m" ]] && break
+    say "Installing add-on: antivirus & malware protection (${m})..."
+    # shellcheck disable=SC2046
+    apt_install $(group_packages "malware-${m}") || ok=1
+    run obuntu-malware root-mode "$m" || ok=1
+    break
+  done
   if has_addon gaming; then
     if [[ "$(profile)" == enterprise ]]; then
       say "Gaming skipped: the Enterprise profile blocks games (change it in Setup > Defaults > Profile)."
@@ -342,6 +359,13 @@ form_spec() {   # the "Set up your Obuntu" form, pre-filled with the saved choic
 import json, sys
 cur_set, cur_browser, addons, profile, first = sys.argv[1:6]
 addons = set(filter(None, addons.split(",")))
+cur_malware = "full" if "malware-full" in addons else "light" if "malware-light" in addons else "off"
+try:
+    m = open("/etc/obuntu/malware-mode").read().strip()
+    if m in ("light", "full"):
+        cur_malware = m
+except OSError:
+    pass
 fields = [
     {"id": "set", "type": "choice", "label": "Start with", "value": cur_set, "options": [
         {"value": "bare", "label": "Bare", "hint": "Desktop, Files, Ghostty, settings"},
@@ -368,6 +392,10 @@ fields = [
      "help": "Neovim, GitHub CLI, C/C++ compilers, Podman containers, FFmpeg"},
     {"id": "media", "type": "toggle", "label": "Media & creative", "value": "media" in addons,
      "help": "GIMP, Inkscape, Audacity, OBS Studio"},
+    {"id": "malware", "type": "choice", "label": "Antivirus & malware protection (optional)", "value": cur_malware, "options": [
+        {"value": "off", "label": "Off", "hint": "Nothing installed or running (the default)"},
+        {"value": "light", "label": "Light", "hint": "Scheduled low-priority scans on mains power when idle; no background program"},
+        {"value": "full", "label": "Full", "hint": "Adds on-access scanning of Downloads and USB drives; uses about 1 GB of memory all the time"}]},
 ]
 if profile == "enterprise":
     fields.append({"id": "gaming_info", "type": "info", "label": "Gaming",
@@ -401,6 +429,8 @@ gui_apply() {
 import json, sys
 v = json.loads(sys.argv[1]).get("values", {})
 add = ",".join(a for a in ("ai", "ai-app", "office", "dev", "media", "gaming") if v.get(a) is True)
+if v.get("malware") in ("light", "full"):
+    add = ",".join(filter(None, [add, "malware-" + v["malware"]]))
 print(v.get("set") or "bare", v.get("browser") or "zen", add or "-")' "$out")
   [[ "$addons" == "-" ]] && addons=""
   in_list "$set" "$SETS" && in_list "$browser" "$BROWSERS" || return 1

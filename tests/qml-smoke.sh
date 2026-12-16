@@ -77,7 +77,7 @@ custom_steps="$steps"
 if [[ -z "$steps" ]]; then
   steps="$T/steps.txt"
   {
-    for s in audio network bluetooth power perf security secureboot session calendar titlebars display appearance tailscale share voice; do
+    for s in audio network bluetooth power perf security secureboot malware session calendar titlebars display appearance tailscale share voice; do
       echo "# panel-$s"; echo "panel open $s"
     done
     for t in vpn wired; do echo "# network-$t"; echo "panel network $t"; done

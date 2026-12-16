@@ -2024,6 +2024,12 @@
           "action": "obuntu-task 'Installing Trivy' 'obuntu-trivy install'"
         },
         {
+          "id": "svc_malware",
+          "icon": "󰯙",
+          "label": "Antivirus & malware protection (optional)",
+          "action": "obuntu-malware"
+        },
+        {
           "id": "svc_usb",
           "icon": "󱊟",
           "label": "USBGuard (allow-list USB devices)",
