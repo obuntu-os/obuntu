@@ -232,6 +232,10 @@ EOF
   edit-hypr)
     obuntu_term_run "Edit Hyprland Config" bash -lc "${EDITOR:-nvim} ~/.config/hypr/user.conf && hyprctl reload || true"
     ;;
+  edit-terminal|edit-ghostty)
+    # Ghostty is Obuntu's terminal; it reloads its config itself (Ctrl+Shift+, too)
+    obuntu_term_run "Edit Terminal Config" bash -lc "mkdir -p ~/.config/ghostty && touch ~/.config/ghostty/config && ${EDITOR:-nvim} ~/.config/ghostty/config"
+    ;;
   edit-foot)
     obuntu_term_run "Edit Foot Config" bash -lc "${EDITOR:-nvim} ~/.config/foot/foot.ini"
     ;;

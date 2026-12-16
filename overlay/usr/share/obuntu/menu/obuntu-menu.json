@@ -2368,10 +2368,10 @@
           "action": "obuntu-setup edit-hypr"
         },
         {
-          "id": "cfg_foot",
+          "id": "cfg_terminal",
           "icon": "󰆍",
-          "label": "Edit the Foot terminal settings",
-          "action": "obuntu-setup edit-foot"
+          "label": "Edit the terminal settings (Ghostty)",
+          "action": "obuntu-setup edit-terminal"
         },
         {
           "id": "plugins",

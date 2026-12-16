@@ -147,7 +147,10 @@ class MenuTests(unittest.TestCase):
     def test_every_old_action_is_still_reachable(self):
         acts = {it.get("action", "") for _, it in items(self.data)}
         joined = "\n".join(acts)
+        # Deliberate replacements (the old action still works from the command line)
+        replaced = {"obuntu-setup edit-foot": "obuntu-setup edit-terminal"}   # Ghostty is the terminal
         for a in [x for line in BEFORE.strip().splitlines() for x in line.split("|")]:
+            a = replaced.get(a, a)
             self.assertIn(a, acts | ({a} if a in joined else set()), a)
 
     def test_old_menu_ids_still_open_something(self):
