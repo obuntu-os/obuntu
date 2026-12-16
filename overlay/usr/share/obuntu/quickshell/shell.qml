@@ -235,12 +235,18 @@ ShellRoot {
     }
 
     // Native Obuntu Command Menu overlay (Super+Space; ? / ! hands off to AI)
+    // What the options menu of Super+Space and the All apps screen can do (favourites, pins, copy, shortcuts, uninstall)
+    LauncherActions { id: launcherActions; panel: quickPanel; shortcuts: shortcutsPanel }
+
     MenuOverlay {
         id: menuOverlay
         theme: root.theme
-        panel: quickPanel
+        actions: launcherActions
         onAskAiRequested: query => aiOverlay.openWithQuery(query)
     }
+
+    // All apps: icon grid with search and categories (Super+Space > Apps > All apps, `obuntu-menu grid`)
+    AppGrid { id: appGrid; theme: root.theme; actions: launcherActions }
 
     // User plugins: ~/.config/quickshell/obuntu/plugins/<name>/shell.qml (from `obuntu-scaffold plugin`).
     // Scanned once per shell start (obuntu-shell-launcher reloads); `touch <plugin>/disabled` skips one.
@@ -301,7 +307,7 @@ ShellRoot {
 
     // Obuntu's own UI described for agents (qs -p shell.qml ipc call ui describe; merged by computer/perception.py)
     UiDescribe {
-        roots: [barPanel, notifyCenter, quickPanel, menuOverlay, formOverlay, sharePicker, dictateHud, osd, aiOverlay,
+        roots: [barPanel, notifyCenter, quickPanel, menuOverlay, appGrid, formOverlay, sharePicker, dictateHud, osd, aiOverlay,
                 aiHubOverlay, pilotPanel, shortcutsPanel, voiceProfiles]
         variantRoots: [bars, docks, desks]
     }

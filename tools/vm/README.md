@@ -93,6 +93,16 @@ the guest's own screen. Clone, boot, `sync_overlay`, push `guest/dock_previews_e
 `tools/datasets/gen_ui_grounding.py` to `datagen/`, run it, `pull` its `--out` directory, `destroy`. Do not restart the
 shell by hand in the clone (the release's launcher puts its own files back); `sync_overlay` already restarts it.
 
+## Right-click options and All apps (`guest/launcher_menu_e2e.py`)
+
+Proves the options menu on every kind of row of Super+Space (a Recent apps row, a menu group, a setting, a file result)
+and on the All apps grid, with the real pointer (`hyprctl dispatch movecursor`, `wlrctl pointer click`) and real keys:
+a right-click opens the menu at the pointer, hovering while it is open does not move the selection, a click on its padding
+stays on it, a left-click elsewhere only dismisses it (nothing launches), Assign keyboard shortcut… opens Super+K asking for
+keys, and Uninstall… on a grid tile goes only as far as the confirm, then Cancel (nothing is removed). Clone, boot,
+`sync_overlay`, push `guest/launcher_menu_e2e.py` and `guest/obuntu_capture.py` to `datagen/`, run it with `--out shots`,
+`pull` the directory, `destroy`.
+
 ## Phone companion (`guest/phone_e2e.py`)
 
 Proves the optional phone companion with the real per-user service, the real cards and a stand-in phone in a **second

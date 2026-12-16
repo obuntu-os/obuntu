@@ -78,6 +78,14 @@ PanelWindow {
         sp.open = false;
     }
     function toggle() { if (sp.open) sp.hide(); else sp.show(); }
+    // "Assign keyboard shortcut…" in the launcher's options menu: the panel opens already asking for the
+    // new keys for that action (command runs as an exec bind), same as Add a shortcut > pick an action.
+    function assign(label, command) {
+        if (!command) return;
+        sp.show();
+        sp.target = { add: true, action: { label: label || command, dispatcher: "exec", arg: command, category: "Your shortcuts" } };
+        sp.startCapture();
+    }
 
     IpcHandler {
         target: "shortcuts"
@@ -85,6 +93,10 @@ PanelWindow {
         function open(): void { sp.show(); }
         function close(): void { sp.hide(); }
         function search(text: string): void { sp.show(); sp.query = text; searchField.text = text; }
+        // Pre-filled "add a shortcut" for one launcher action: opens on the key-recording step
+        function assign(label: string, command: string): void { sp.assign(label, command); }
+        // For tests: "<open>|<mode>|<label>|<command>" of the shortcut being added
+        function state(): string { return sp.open + "|" + sp.mode + "|" + (sp.target && sp.target.action ? sp.target.action.label + "|" + sp.target.action.arg : "|"); }
         // For tests: visible rows as "kind|label|combo"
         function rows(): string { return sp.results.map(r => r.kind + "|" + (r.label || "") + "|" + (r.combo || "")).join("\n"); }
     }

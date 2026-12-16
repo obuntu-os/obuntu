@@ -33,6 +33,8 @@ mkdir -p "$T/home/.local/share/applications" "$T/home/.local/state/obuntu"
 printf '[Desktop Entry]\nType=Application\nName=Zyxqa Recent App\nExec=true\n' > "$T/home/.local/share/applications/zyxqa-recent.desktop"
 printf '[Desktop Entry]\nType=Application\nName=Zyxqb Win App\nExec=true\nActions=new-window;\n[Desktop Action new-window]\nName=New Window\nExec=true\n' > "$T/home/.local/share/applications/zyxqb-win.desktop"
 printf '[Desktop Entry]\nType=Application\nName=Zyxqc Core App\nExec=true\n' > "$T/home/.local/share/applications/zyxqc-core.desktop"
+printf '[Desktop Entry]\nType=Application\nName=Zyxqd Web App\nExec=true\n' > "$T/home/.local/share/applications/obuntu-webapp-zyxqd.desktop"
+printf 'notes' > "$T/home/zyxq-notes.txt"
 printf '{"zyxqa-recent":{"n":9,"t":%s000}}' "$(date +%s)" > "$T/home/.local/state/obuntu/launcher-recent.json"
 # QML_SMOKE_THEME=<file>: a shell.json ({"colors":{...},"appearance":"light"}) in place before the shell starts
 if [[ -n "${QML_SMOKE_THEME:-}" ]]; then
@@ -197,12 +199,18 @@ if [[ -z "${custom_steps:-}" ]]; then
   # App options menu (right-click / Menu key / Shift+F10 on an app in Super+Space), stub apps and a stub obuntu-app
   ctx() { ipc launcher ctx | tr -d '"'; }
   ck() { ipc launcher ctxkey "$1" >/dev/null; sleep 0.3; }
+  # Options on a "Recent apps" row of the top level (the owner's report: nothing happened there)
+  ipc launcher open root >/dev/null; sleep 0.6
+  expect "recent apps: the top level lists them" grep -q 'header|Recent apps' <<<"$(ipc launcher rows)"
+  ipc launcher contextrow root "" app Zyxqa >/dev/null; sleep 0.9
+  expect "recent apps: a row there has the app options" [ "$(ctx)" = "menu|0|Open;Add to favourites;Pin to dock;App info;Uninstall…" ]
+  ck esc
   ipc launcher context zyxqa >/dev/null; sleep 0.9
-  expect "app options: Open, Pin to dock, App info, Uninstall… (no new window for an app without one)" [ "$(ctx)" = "menu|0|Open;Pin to dock;App info;Uninstall…" ]
-  ck down; ck down; ck enter; sleep 0.8
+  expect "app options: Open, Add to favourites, Pin to dock, App info, Uninstall… (no new window for an app without one)" [ "$(ctx)" = "menu|0|Open;Add to favourites;Pin to dock;App info;Uninstall…" ]
+  ck down; ck down; ck down; ck enter; sleep 0.8
   expect "app options: App info names the source, package, version and size" bash -c '[[ "$0" == info\|*"Source: apt package"*"Package: zyxqa-pkg"*"Version: 1.2.3"*"Size: 2.0 MB"* ]]' "$(ctx)"
   ck esc
-  expect "app options: Esc in App info goes back to the menu" [ "$(ctx)" = "menu|2|Open;Pin to dock;App info;Uninstall…" ]
+  expect "app options: Esc in App info goes back to the menu" [ "$(ctx)" = "menu|3|Open;Add to favourites;Pin to dock;App info;Uninstall…" ]
   ck down; ck enter; sleep 1
   expect "app options: Uninstall asks first and says what is removed (package, extras, password)" bash -c '[[ "$0" == confirm\|0\|*"zyxqa-pkg"*"zyxqa-data"*password* ]]' "$(ctx)"
   ck enter
@@ -218,7 +226,7 @@ if [[ -z "${custom_steps:-}" ]]; then
   ipc launcher search zyxqa >/dev/null; sleep 0.6
   expect "app options: the app is gone from the list afterwards" no_rows "Zyxqa"
   ipc launcher search zyxqb >/dev/null; sleep 0.6; ck menu
-  expect "app options: the Menu key opens it, with Open in new window for an app that has one" [ "$(ctx)" = "menu|0|Open;Open in new window;Pin to dock;App info;Uninstall…" ]
+  expect "app options: the Menu key opens it, with Open in new window for an app that has one" [ "$(ctx)" = "menu|0|Open;Open in new window;Add to favourites;Pin to dock;App info;Uninstall…" ]
   ck esc
   expect "app options: Esc closes only the menu" [ "$(ctx)" = "closed" ]
   expect "app options: the launcher is still open after that Esc" grep -q 'app|Zyxqb Win App' <<<"$(ipc launcher rows)"
@@ -229,6 +237,101 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "app options: Back from the refusal returns to the menu" [ "$(ctx | cut -c1-5)" = "menu|" ]
   ipc launcher close >/dev/null; sleep 0.3
   expect "app options: closing the launcher closes the menu" [ "$(ctx)" = "closed" ]
+
+  # ----- an options menu on every kind of row -----
+  fav() { ipc launcher favs | tr -d '"'; }
+  no_uninstalled() { ! grep -q "$1" "$T/home/uninstall.log" 2>/dev/null; }
+  calls() { cat "$T/home/calls-$1.log" 2>/dev/null; }
+  ipc launcher contextrow root "" action Connect >/dev/null; sleep 0.9
+  expect "menu group: Open, Pin to favourites, Assign keyboard shortcut…, Copy command" [ "$(ctx)" = "menu|0|Open;Pin to favourites;Assign keyboard shortcut…;Copy command" ]
+  ck down; ck down; ck down; ck enter
+  expect "menu group: Copy command copies the command that opens it" grep -q 'obuntu-menu setup.network' <<<"$(calls wl-copy)"
+  expect "menu group: the menu closed after the choice" [ "$(ctx)" = "closed" ]
+  ipc launcher contextnow action Connect >/dev/null; sleep 0.5; ck down; ck down; ck enter; sleep 0.8
+  expect "menu group: Assign keyboard shortcut… opens Super+K asking for keys for that action" [ "$(ipc shortcuts state | tr -d '"')" = "true|capture|Connect|obuntu-menu setup.network" ]
+  ipc shortcuts close >/dev/null; sleep 0.3
+  ipc launcher open root >/dev/null; sleep 0.6
+  ipc launcher contextnow action Connect >/dev/null; sleep 0.5; ck down; ck enter
+  expect "menu group: Pin to favourites stores it" [ "$(fav)" = "action:connect" ]
+  expect "menu group: a Favourites section tops the menu" bash -c '[[ "$0" == header\|Favourites\|*action\|Connect\|*header\|Menu* ]]' "$(ipc launcher rows | head -3 | tr "\n" "*")"
+  ipc launcher contextrow root "" action Connect >/dev/null; sleep 0.9
+  expect "menu group: a favourite offers Unpin from favourites" [ "$(ctx)" = "menu|0|Open;Unpin from favourites;Assign keyboard shortcut…;Copy command" ]
+  ck down; ck enter
+  expect "menu group: Unpin from favourites removes it" [ -z "$(fav)" ]
+  ipc launcher search "camera" >/dev/null; sleep 1.2
+  ipc launcher contextnow action Camera >/dev/null; sleep 0.5
+  expect "setting / toggle: the same options as a menu group" [ "$(ctx)" = "menu|0|Open;Pin to favourites;Assign keyboard shortcut…;Copy command" ]
+  ck esc
+  ipc launcher search "zyxq-notes" >/dev/null; ipc launcher search "/ zyxq-notes" >/dev/null; sleep 1.5
+  expect "file result: found by the file search" grep -q 'file|zyxq-notes.txt' <<<"$(ipc launcher rows)"
+  ipc launcher contextnow file zyxq >/dev/null; sleep 0.5
+  expect "file result: Open, Open containing folder, Copy path" [ "$(ctx)" = "menu|0|Open;Open containing folder;Copy path" ]
+  ck down; ck down; ck enter
+  expect "file result: Copy path copies the full path" grep -q "$T/home/zyxq-notes.txt" <<<"$(calls wl-copy)"
+  ipc launcher contextnow file zyxq >/dev/null; sleep 0.5; ck down; ck enter; sleep 0.3
+  expect "file result: Open containing folder opens the folder" grep -qx "$T/home" <<<"$(calls xdg-open)"
+  ipc launcher contextrow root "zyxqd" app Zyxqd >/dev/null; sleep 0.9
+  expect "web app: Open, Add to favourites, Pin to dock, Remove web app…" [ "$(ctx)" = "menu|0|Open;Add to favourites;Pin to dock;Remove web app…" ]
+  ck end; ck enter; sleep 1
+  expect "web app: Remove asks first and says what goes" bash -c '[[ "$0" == confirm\|0\|*"web app"* ]]' "$(ctx)"
+  ck enter
+  expect "web app: Cancel backs out" [ "$(ctx | cut -c1-5)" = "menu|" ]
+  expect "web app: nothing was removed" no_uninstalled zyxqd
+  ck esc
+  ipc launcher search "2+2" >/dev/null; sleep 0.6; ipc launcher contextnow calc "" >/dev/null; sleep 0.4
+  expect "calculator row: Copy result" [ "$(ctx)" = "menu|0|Copy result" ]
+  ck enter
+  expect "calculator row: Copy result copies the value" grep -qx 4 <<<"$(calls wl-copy)"
+  ipc launcher search "zyxqe thing" >/dev/null; sleep 0.6; ipc launcher contextnow ai "" >/dev/null; sleep 0.4
+  expect "Ask AI row: Ask AI, Copy text" [ "$(ctx)" = "menu|0|Ask AI;Copy text" ]
+  ck esc
+  ipc launcher contextnow files "" >/dev/null; sleep 0.4
+  expect "file-search row: Search files, Copy text" [ "$(ctx)" = "menu|0|Search files;Copy text" ]
+  ck esc
+
+  # ----- pointer rules (the same handler the real mouse calls) -----
+  ipc launcher open root >/dev/null; sleep 0.6
+  ipc launcher clickrow right Connect >/dev/null; sleep 0.4
+  expect "pointer: right-click opens the options menu on that row" [ "$(ctx | cut -c1-5)" = "menu|" ]
+  ipc launcher clickrow left Look >/dev/null; sleep 0.4
+  expect "pointer: a left-click elsewhere only dismisses the menu" [ "$(ctx)" = "closed" ]
+  expect "pointer: and opened nothing (still on the top level)" [ "$(ipc launcher state | tr -d '"')" = "true|root|" ]
+  ipc launcher clickelsewhere left >/dev/null; sleep 0.3
+  expect "pointer: a click on the card with no menu open does nothing" [ "$(ipc launcher state | tr -d '"')" = "true|root|" ]
+  ipc launcher clickrow right Connect >/dev/null; sleep 0.4
+  ipc launcher clickrow right Devices >/dev/null; sleep 0.4
+  expect "pointer: right-click on another row moves the menu there" [ "$(ctx | cut -c1-5)" = "menu|" ]
+  ipc launcher clickelsewhere left >/dev/null; sleep 0.3
+  expect "pointer: a click on empty card space dismisses it" [ "$(ctx)" = "closed" ]
+  ipc launcher clickrow left Connect >/dev/null; sleep 0.4
+  expect "pointer: a plain left-click still opens the group" [ "$(ipc launcher state | tr -d '"')" = "true|setup.network|" ]
+  ipc launcher close >/dev/null; sleep 0.3
+
+  # ----- All apps (icon grid) -----
+  ipc appgrid open >/dev/null; sleep 0.8
+  expect "all apps: the grid lists the installed apps" grep -q 'app|Zyxqb Win App' <<<"$(ipc appgrid rows)"
+  chips="$(ipc appgrid chips | tr -d '"')"
+  expect "all apps: category chips (All first)" [ "${chips%%;*}" = All ]
+  ipc appgrid search zyxqb >/dev/null; sleep 0.5
+  expect "all apps: search narrows the grid" [ "$(ipc appgrid rows | wc -l)" = "1" ]
+  ipc appgrid context zyxqb >/dev/null; sleep 0.9
+  expect "all apps: the same options on a tile (new window for an app that has one)" [ "$(ipc appgrid ctx | tr -d '"')" = "menu|0|Open;Open in new window;Add to favourites;Pin to dock;App info;Uninstall…" ]
+  ipc appgrid ctxkey down >/dev/null; ipc appgrid ctxkey down >/dev/null; ipc appgrid ctxkey enter >/dev/null; sleep 0.4
+  expect "all apps: Add to favourites from a tile" [ "$(fav)" = "app:zyxqb-win" ]
+  ipc appgrid category Favourites >/dev/null; sleep 0.4
+  expect "all apps: the Favourites chip lists it" [ "$(ipc appgrid rows | tr -d '"')" = "app|Zyxqb Win App|Utilities" ]
+  ipc appgrid search "" >/dev/null; sleep 0.4
+  ipc appgrid clicktile right Zyxqc >/dev/null; sleep 0.4
+  expect "all apps: right-click on a tile opens its options" [ "$(ipc appgrid ctx | tr -d '"' | cut -c1-5)" = "menu|" ]
+  ipc appgrid clicktile left Zyxqb >/dev/null; sleep 0.4
+  expect "all apps: a left-click elsewhere only dismisses (nothing launched, grid still open)" [ "$(ipc appgrid ctx | tr -d '"')" = "closed" ] && [ "$(ipc appgrid state | tr -d '"' | cut -c1-4)" = "true" ]
+  ipc appgrid close >/dev/null; sleep 0.3
+  ipc appgrid open >/dev/null; sleep 0.6
+  ipc appgrid ctxkey down >/dev/null; ipc appgrid ctxkey menu >/dev/null; sleep 0.4
+  expect "all apps: the Menu key opens options for the picked tile" [ "$(ipc appgrid ctx | tr -d '"' | cut -c1-5)" = "menu|" ]
+  ipc appgrid ctxkey esc >/dev/null; sleep 0.3
+  expect "all apps: Esc closes the options only" [ "$(ipc appgrid state | tr -d '"' | cut -c1-4)" = "true" ]
+  ipc appgrid close >/dev/null; sleep 0.3
 fi
 
 # A suite's own extra checks (e.g. tests/qml-smoke-access.sh): sourced with ipc/expect/kb/vis available

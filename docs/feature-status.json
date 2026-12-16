@@ -121,8 +121,15 @@
     },
     {
       "id": "app-context-menu",
-      "name": "App options menu (right-click) with Uninstall",
-      "description": "Right-click an app in Super+Space (or press the Menu key / Shift+F10 on it): Open, Open in new window, Pin to dock, App info (source, version, size) and Uninstall…, which names what will be removed, asks first, runs as a task with the progress chip in the bar, and refuses the file manager, terminal, settings and Obuntu's own apps. Works for apt, Snap, Flatpak, AppImage and web apps (obuntu-app).",
+      "name": "Options menu (right-click) on every row",
+      "description": "Right-click any row in Super+Space (or press the Menu key / Shift+F10): apps get Open, Open in new window, Add to favourites, Pin to dock, App info and Uninstall… (asks first, names what goes, refuses the file manager, terminal, settings and Obuntu's own apps; apt, Snap, Flatpak, AppImage); web apps get Remove web app…; menu groups, settings and toggles get Open, Pin to favourites, Assign keyboard shortcut… (opens Super+K already asking for keys for it) and Copy command; files get Open, Open containing folder and Copy path. A click elsewhere only closes the menu. Favourites show at the top of the menu.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "app-grid",
+      "name": "All apps (icon grid)",
+      "description": "Super+Space, Apps, All apps (or obuntu-menu grid): every installed app as an icon grid with search, category chips and keyboard navigation, with the same right-click options menu as Super+Space on each tile.",
       "area": "Desktop",
       "status": "experimental"
     },

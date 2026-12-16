@@ -5,16 +5,24 @@ import QtQuick.Layouts
 import qs.controls
 import qs.theme
 
-// Options for one app in Super+Space: right-click it, or press the Menu key / Shift+F10
-// on the picked row. Open, Open in new window (when the app has one), Pin to dock / Unpin,
-// App info (source, version, size) and Uninstall…, which asks here first, names what will
-// be removed and refuses core apps with a plain reason. The overlay owns the search box,
-// so keys reach this through handleKey(); the actions go out as signals.
+// Options for any row in Super+Space and the All apps screen: right-click it, or press the Menu
+// key / Shift+F10 on the picked row. What it offers depends on the kind of row:
+//   app      Open, Open in new window (if it has one), Add to favourites, Pin to dock, App info, Uninstall…
+//   webapp   Open, Add to favourites, Pin to dock, Remove web app…
+//   action   (menu groups, settings, toggles) Open, Pin to favourites, Assign keyboard shortcut…, Copy command
+//   file     Open, Open containing folder, Copy path
+//   calc / ai / files   Copy result, Ask AI / Search files, Copy text
+// Uninstall asks here first, names what will be removed and refuses core apps with a plain reason.
+// The window owns the search box, so keys reach this through handleKey(); everything except
+// App info and Uninstall goes out as the chosen(id, row) signal.
 Rectangle {
     id: cm
 
-    property var app: null              // the DesktopEntry
+    property var row: null              // the result row the menu is for
+    readonly property var app: cm.row && cm.row.kind === "app" ? cm.row.app : null     // its DesktopEntry
+    readonly property string kind: !cm.row ? "" : (cm.row.kind === "app" && String(cm.row.app && cm.row.app.id).indexOf("obuntu-webapp-") === 0) ? "webapp" : cm.row.kind
     property bool pinned: false
+    property bool fav: false            // already a favourite
     property string mode: "menu"        // menu | info | confirm
     property int sel: 0                 // picked menu item
     property int btnSel: 0              // confirm: 0 Cancel, 1 Uninstall
@@ -22,13 +30,12 @@ Rectangle {
     property var info: null             // obuntu-app info, null while it is read
     property bool planned: false        // info includes what else apt would remove
 
-    signal openApp(var app)
-    signal newWindow(var action)
-    signal togglePin(var app)
+    signal chosen(string id, var row)   // open, new, fav, pin, shortcut, copy, folder, ask, search
     signal uninstall(var app, var info)
     signal closed()
 
-    readonly property string appName: app ? app.name : ""
+    readonly property string appName: app ? app.name : (cm.row ? (cm.row.label || "") : "")
+    readonly property bool isApp: cm.kind === "app" || cm.kind === "webapp"
     readonly property var newWindowAction: {
         const acts = cm.app && cm.app.actions ? cm.app.actions : [];
         for (let i = 0; i < acts.length; i++)
@@ -36,14 +43,43 @@ Rectangle {
         return null;
     }
     readonly property var shown: {
-        const out = [{ id: "open", label: "Open", glyph: "󰐊" }];
-        if (cm.newWindowAction) out.push({ id: "new", label: "Open in new window", glyph: "󰖲" });
-        out.push({ id: "pin", label: cm.pinned ? "Unpin from dock" : "Pin to dock", glyph: "󰐃" });
-        out.push({ id: "info", label: "App info", glyph: "󰋼" });
-        out.push({ id: "uninstall", label: "Uninstall…", glyph: "󰆴", danger: true });
+        const k = cm.kind;
+        const favItem = (k === "app" || k === "webapp")
+            ? { id: "fav", label: cm.fav ? "Remove from favourites" : "Add to favourites", glyph: "󰓎" }
+            : { id: "fav", label: cm.fav ? "Unpin from favourites" : "Pin to favourites", glyph: "󰓎" };
+        const out = [];
+        if (k === "app" || k === "webapp") {
+            out.push({ id: "open", label: "Open", glyph: "󰐊" });
+            if (cm.newWindowAction) out.push({ id: "new", label: "Open in new window", glyph: "󰖲" });
+            out.push(favItem);
+            out.push({ id: "pin", label: cm.pinned ? "Unpin from dock" : "Pin to dock", glyph: "󰐃" });
+            if (k === "app") {
+                out.push({ id: "info", label: "App info", glyph: "󰋼" });
+                out.push({ id: "uninstall", label: "Uninstall…", glyph: "󰆴", danger: true });
+            } else out.push({ id: "uninstall", label: "Remove web app…", glyph: "󰆴", danger: true });
+        } else if (k === "action") {
+            out.push({ id: "open", label: "Open", glyph: "󰐊" });
+            out.push(favItem);
+            if (cm.canShortcut) out.push({ id: "shortcut", label: "Assign keyboard shortcut…", glyph: "󰌌" });
+            if (cm.canShortcut) out.push({ id: "copy", label: "Copy command", glyph: "󰆏" });
+        } else if (k === "file") {
+            out.push({ id: "open", label: "Open", glyph: "󰐊" });
+            out.push({ id: "folder", label: "Open containing folder", glyph: "󰉋" });
+            out.push({ id: "copy", label: "Copy path", glyph: "󰆏" });
+        } else if (k === "calc") {
+            out.push({ id: "copy", label: "Copy result", glyph: "󰆏" });
+        } else if (k === "ai") {
+            out.push({ id: "open", label: "Ask AI", glyph: "✦" });
+            out.push({ id: "copy", label: "Copy text", glyph: "󰆏" });
+        } else if (k === "files") {
+            out.push({ id: "open", label: "Search files", glyph: "󰈞" });
+            out.push({ id: "copy", label: "Copy text", glyph: "󰆏" });
+        }
         return out;
     }
+    property bool canShortcut: true     // an action with a command behind it
     // What the confirm step shows: why not, or what goes
+    readonly property string removeVerb: cm.kind === "webapp" ? "Remove" : "Uninstall"
     readonly property string confirmText: {
         if (!cm.info) return "Checking " + cm.appName + "…";
         if (!cm.info.removable) return cm.info.reason || (cm.appName + " can't be removed.");
@@ -64,24 +100,31 @@ Rectangle {
     z: 20
     Accessible.role: Accessible.PopupMenu
     Accessible.name: "Options for " + cm.appName
-    MouseArea { anchors.fill: parent }          // clicks inside never reach the list underneath
+    // Every click, press and wheel turn on the menu's padding stays here: none reaches the list underneath
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.AllButtons
+        onPressed: m => m.accepted = true
+        onWheel: w => w.accepted = true
+    }
 
     // ---------- open / close ----------
-    function openFor(app, pinned, keyboard) {
-        cm.app = app;
+    function openFor(row, pinned, fav, keyboard) {
+        cm.row = row;
         cm.pinned = pinned;
+        cm.fav = fav;
         cm.mode = "menu";
         cm.sel = 0;
         cm.kb = !!keyboard;
         cm.info = null;
         cm.planned = false;
         cm.visible = true;
-        cm.fetch(false);
+        if (cm.kind === "app") cm.fetch(false);
     }
     function close() {
         if (!cm.visible) return;
         cm.visible = false;
-        cm.app = null;
+        cm.row = null;
         cm.info = null;
         cm.closed();
     }
@@ -91,7 +134,7 @@ Rectangle {
     property bool reqPlan: false
     property bool wantPlan: false
     function fetch(plan) {
-        if (!cm.app) return;
+        if (!cm.app || !cm.isApp) return;
         if (infoProc.running) { cm.wantPlan = cm.wantPlan || plan; return; }
         cm.reqApp = cm.app;
         cm.reqPlan = plan;
@@ -115,13 +158,11 @@ Rectangle {
 
     // ---------- actions ----------
     function pick(id) {
-        const a = cm.app;
-        if (!a) return;
-        if (id === "open") { cm.openApp(a); cm.close(); }
-        else if (id === "new") { cm.newWindow(cm.newWindowAction); cm.close(); }
-        else if (id === "pin") { cm.togglePin(a); cm.close(); }
-        else if (id === "info") { cm.mode = "info"; }
+        const r = cm.row;
+        if (!r) return;
+        if (id === "info") cm.mode = "info";
         else if (id === "uninstall") { cm.mode = "confirm"; cm.btnSel = 0; cm.planned = false; cm.fetch(true); }
+        else { cm.chosen(id, r); cm.close(); }
     }
     function confirmPick(i) {
         if (i === 1 && cm.canConfirm) { const a = cm.app, inf = cm.info; cm.close(); cm.uninstall(a, inf); }
@@ -247,7 +288,7 @@ Rectangle {
             spacing: Theme.space2
             Text {
                 Layout.fillWidth: true
-                text: cm.info && !cm.info.removable ? "Can't uninstall " + cm.appName : "Uninstall " + cm.appName + "?"
+                text: cm.info && !cm.info.removable ? "Can't " + cm.removeVerb.toLowerCase() + " " + cm.appName : cm.removeVerb + " " + cm.appName + "?"
                 color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textLg; font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
             }
@@ -270,7 +311,7 @@ Rectangle {
                 Item {
                     visible: !cm.info || cm.info.removable
                     implicitWidth: goBtn.implicitWidth; implicitHeight: goBtn.implicitHeight
-                    ObButton { id: goBtn; text: "Uninstall"; kind: "danger"; enabled_: cm.canConfirm; onClicked: cm.confirmPick(1) }
+                    ObButton { id: goBtn; text: cm.removeVerb; kind: "danger"; enabled_: cm.canConfirm; onClicked: cm.confirmPick(1) }
                     Rectangle { anchors.fill: parent; anchors.margins: -2; radius: height / 2; color: "transparent"; border.width: Theme.focusWidth; border.color: Theme.focusRing; visible: cm.kb && cm.btnSel === 1 }
                 }
             }
