@@ -45,4 +45,20 @@ assert "bar.json" in items["bar_autohide"]["state"]
 for k in ("touchpad", "touchscreen"):
     assert items[k]["when"] == f"obuntu-input {k} present", items[k]
 PY
+# Mako configs copied before Do not disturb existed get its mode (and the history size)
+mig="$ROOT/overlay/usr/share/obuntu/migrations/20261216120000-mako-dnd-history.sh"
+mkdir -p "$T/xdg/mako"
+printf 'include=~/.config/obuntu/current/mako-colors\nfont=Inter 11\n\n[urgency=high]\nborder-color=#ff0000\n' > "$T/xdg/mako/config"
+env PATH="/usr/bin:/bin" XDG_CONFIG_HOME="$T/xdg" bash "$mig" && \
+python3 - "$T/xdg/mako/config" <<'PY' && ok "mako migration adds DND mode and history before any section" || bad "mako migration: $(cat "$T/xdg/mako/config")"
+import sys
+t = open(sys.argv[1]).read()
+assert "[mode=do-not-disturb]\ninvisible=1" in t and "[app-name=obuntu-osd]" in t
+assert t.index("max-history=50") < t.index("[urgency=high]"), t
+assert "border-color=#ff0000" in t and "font=Inter 11" in t
+PY
+n1="$(ls "$T/xdg/mako" | grep -c bak-)"
+env PATH="/usr/bin:/bin" XDG_CONFIG_HOME="$T/xdg" bash "$mig"
+[[ "$(ls "$T/xdg/mako" | grep -c bak-)" == "$n1" && "$(grep -c 'mode=do-not-disturb' "$T/xdg/mako/config")" == 1 ]] \
+  && ok "mako migration is a no-op the second time" || bad "mako migration ran twice"
 exit $fail
