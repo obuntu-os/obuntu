@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Screen-sharing picker that remembers approvals per app.
+
+xdg-desktop-portal-hyprland runs this instead of hyprland-share-picker
+(screencopy:custom_picker_binary in ~/.config/hypr/xdph.conf). When an app asks to
+share the screen:
+  * an app you approved before (you ticked "Allow a restore token") gets the same screen
+    again without asking, even after either side restarts;
+  * anything else shows the normal picker; ticking "Allow a restore token" there means
+    "remember this app".
+Only whole-screen choices are remembered (window and region choices change every time).
+
+  obuntu-share-picker list              apps that may share without asking
+  obuntu-share-picker forget APP_ID     ask that app again next time
+  obuntu-share-picker forget-all
+"""
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+
+STORE = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or pathlib.Path.home() / ".config") / "obuntu" / "screen-share.json"
+STOCK = "/usr/bin/hyprland-share-picker"
+
+
+def load() -> dict:
+    try:
+        d = json.loads(STORE.read_text())
+        return d if isinstance(d.get("apps"), dict) else {"apps": {}}
+    except (OSError, ValueError):
+        return {"apps": {}}
+
+
+def save(d: dict):
+    STORE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STORE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, indent=2) + "\n")
+    os.chmod(tmp, 0o600)
+    tmp.replace(STORE)
+
+
+def requesting_app() -> str:
+    """The portal logs the asking app's id just before it starts the picker."""
+    try:
+        out = subprocess.run(["journalctl", "--user", "-u", "xdg-desktop-portal-hyprland.service",
+                              "--since", "-10s", "-o", "cat", "--no-pager"],
+                             capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    ids = re.findall(r"\|\s*appid:\s*(\S*)", out)
+    return ids[-1] if ids else ""
+
+
+def monitors() -> set:
+    try:
+        out = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True, timeout=3).stdout
+        return {m.get("name", "") for m in json.loads(out)}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return set()
+
+
+def remembered(app: str) -> str:
+    """The saved selection (e.g. 'r/screen:eDP-1') if that screen still exists."""
+    if not app:
+        return ""
+    sel = load()["apps"].get(app, {}).get("selection", "")
+    m = re.fullmatch(r"r?/screen:(.+)", sel)
+    return sel if m and m.group(1) in monitors() else ""
+
+
+def pick() -> int:
+    app = requesting_app()
+    sel = remembered(app)
+    if sel:
+        print("[SELECTION]" + sel, flush=True)
+        return 0
+    r = subprocess.run([STOCK] + sys.argv[1:], stdout=subprocess.PIPE, text=True)
+    out = r.stdout or ""
+    sys.stdout.write(out)
+    sys.stdout.flush()
+    m = re.search(r"\[SELECTION\](\S+)", out)
+    # "Allow a restore token" ticked + a whole screen chosen = remember this app
+    if app and m and re.fullmatch(r"r/screen:.+", m.group(1)):
+        d = load()
+        d["apps"][app] = {"selection": m.group(1), "since": time.strftime("%Y-%m-%d %H:%M")}
+        save(d)
+    return r.returncode
+
+
+def main() -> int:
+    a = sys.argv[1:]
+    if a[:1] == ["list"]:
+        apps = load()["apps"]
+        if not apps:
+            print("No app may share the screen without asking.")
+        for k, v in sorted(apps.items()):
+            print(f"{k}  {v.get('selection', '').split(':', 1)[-1]}  (since {v.get('since', '?')})")
+        return 0
+    if a[:1] == ["forget"] and len(a) == 2:
+        d = load()
+        d["apps"].pop(a[1], None)
+        save(d)
+        return 0
+    if a[:1] == ["forget-all"]:
+        save({"apps": {}})
+        return 0
+    if a[:1] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    return pick()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
