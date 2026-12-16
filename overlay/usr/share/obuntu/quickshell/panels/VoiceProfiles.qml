@@ -252,6 +252,7 @@ PanelWindow {
     }
     FileView {
         path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/obuntu/voice-enrol.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: vpp.recording
         onFileChanged: reload()
         onLoaded: { try { vpp.level = JSON.parse(text()); } catch (e) {} }

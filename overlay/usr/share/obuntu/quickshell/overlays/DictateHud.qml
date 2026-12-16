@@ -56,6 +56,7 @@ PanelWindow {
 
     FileView {
         path: pill.hudPath
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -272,6 +273,7 @@ PanelWindow {
                 kind: "ghost"
                 icon: "󰅖"
                 text: ""
+                accessibleName: "Dismiss answer"
                 onClicked: pill.dismissed = true
             }
         }

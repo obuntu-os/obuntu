@@ -228,6 +228,7 @@ PanelWindow {
     FileView {
         id: aiTrigger
         path: "/tmp/obuntu-qs-ai.trigger"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {

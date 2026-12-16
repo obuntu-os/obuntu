@@ -162,6 +162,7 @@ PanelWindow {
     // obuntu-menu writes {"menu": "<id>"} here to open/toggle us
     FileView {
         path: "/tmp/obuntu-qs-menu.trigger"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoadFailed: overlay.triggerPrimed = true
@@ -186,6 +187,7 @@ PanelWindow {
     FileView {
         id: recentFile
         path: overlay.recentPath
+        printErrors: false   // optional file: a missing one is normal, not log spam
         onLoaded: { try { overlay.recent = JSON.parse(text()) || {}; } catch (e) {} }
     }
     Process { id: recentWriter }
@@ -382,6 +384,7 @@ PanelWindow {
     property var pinnedIds: []
     FileView {
         path: Quickshell.env("HOME") + "/.config/obuntu/dock.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: { try { const p = JSON.parse(text()); overlay.pinnedIds = Array.isArray(p) ? p.map(x => x.entryId || "").filter(x => x) : []; } catch (e) {} }

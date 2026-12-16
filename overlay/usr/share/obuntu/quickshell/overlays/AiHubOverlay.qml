@@ -211,6 +211,7 @@ PanelWindow {
     FileView {
         id: hubTrigger
         path: "/tmp/obuntu-qs-ai-hub.trigger"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {

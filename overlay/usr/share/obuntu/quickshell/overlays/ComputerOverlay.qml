@@ -136,6 +136,7 @@ PanelWindow {
     FileView {
         id: hudFile
         path: hud.runtimeDir + "/hud.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {

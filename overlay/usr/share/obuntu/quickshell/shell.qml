@@ -36,6 +36,7 @@ ShellRoot {
     FileView {
         id: themeFile
         path: Quickshell.env("HOME") + "/.config/obuntu/current/shell.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -49,6 +50,7 @@ ShellRoot {
     FileView {
         id: diagFile
         path: "/run/obuntu/diagnostics.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -70,6 +72,7 @@ ShellRoot {
     FileView {
         id: monFile
         path: "/run/obuntu/monitor.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -93,6 +96,7 @@ ShellRoot {
     FileView {
         id: trivyFile
         path: "/run/obuntu/trivy.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -114,6 +118,7 @@ ShellRoot {
     FileView {
         id: pilotHudFile
         path: root.pilotRuntimeDir + "/hud.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {

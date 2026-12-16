@@ -38,6 +38,7 @@ Scope {
 
     FileView {
         path: Quickshell.env("HOME") + "/.config/obuntu/bar.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: { try { bp.cfg = JSON.parse(text()) || {}; } catch (e) {} }
@@ -117,7 +118,7 @@ Scope {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 0
-            Text { Layout.fillWidth: true; text: sr.text; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: 12 }
+            Text { Layout.fillWidth: true; text: sr.text; wrapMode: Text.WordWrap; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: 12 }
             Text { visible: sr.sub !== ""; Layout.fillWidth: true; text: sr.sub; wrapMode: Text.WordWrap; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: 10 }
         }
         ObToggle { checked: sr.checked; label: sr.text; description: sr.sub; onToggled: sr.toggled() }
@@ -199,12 +200,15 @@ Scope {
                 Label { text: "Date" }
                 Choice {
                     label: "Date"
-                    options: [{ value: "long", label: "Mon 15 Dec" }, { value: "short", label: "Mon 15" }, { value: "off", label: "Hidden" }]
+                    // Examples are today's date, as the bar will show it
+                    readonly property var today: new Date()
+                    options: [{ value: "long", label: Qt.formatDate(today, "ddd dd MMM") }, { value: "short", label: Qt.formatDate(today, "ddd d") }, { value: "off", label: "Hidden" }]
                     value: bp.cfg.date || "long"
                     onPicked: v => bp.setKey("date", v)
                 }
                 SwitchRow {
-                    text: "Auto-hide the bar (shows when you touch the top edge)"
+                    text: "Auto-hide the bar"
+                    sub: "It comes back when you touch the top edge"
                     checked: bp.cfg.autohide === true
                     onToggled: bp.setKey("autohide", !(bp.cfg.autohide === true))
                 }

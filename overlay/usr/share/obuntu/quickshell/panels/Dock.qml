@@ -125,6 +125,7 @@ PanelWindow {
 
     FileView {
         path: Quickshell.env("HOME") + "/.config/obuntu/dock-settings.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -140,6 +141,7 @@ PanelWindow {
 
     FileView {
         path: Quickshell.env("HOME") + "/.config/obuntu/dock-hidden"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: dock.hiddenByUser = (text().trim() === "1")
@@ -167,6 +169,7 @@ PanelWindow {
 
     FileView {
         path: Quickshell.env("HOME") + "/.config/obuntu/dock.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -184,6 +187,7 @@ PanelWindow {
     property var defaults: ({})
     FileView {
         path: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/obuntu/defaults.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: { try { const j = JSON.parse(text()); dock.defaults = (j && typeof j === "object") ? j : {}; } catch (e) { dock.defaults = {}; } }
@@ -202,6 +206,7 @@ PanelWindow {
     Component.onCompleted: refreshSysBrowser()
     FileView {     // xdg-settings / xdg-mime write the default here
         path: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/mimeapps.list"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: { reload(); dock.refreshSysBrowser(); }
     }

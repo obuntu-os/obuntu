@@ -176,6 +176,7 @@ PanelWindow {
     // `obuntu-computer pilot panel` writes this file (no IPC path needed from scripts/bindings)
     FileView {
         path: pp.runtimeDir + "/panel.trigger"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -190,6 +191,7 @@ PanelWindow {
     FileView {
         id: tasksFile
         path: pp.runtimeDir + "/tasks/index.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -208,6 +210,7 @@ PanelWindow {
     FileView {
         id: stepsFile
         path: pp.shownTask ? (pp.runtimeDir + "/tasks/" + pp.shownTask.id + "/steps.jsonl") : ""
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -224,6 +227,7 @@ PanelWindow {
 
     FileView {
         path: pp.runtimeDir + "/plan.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: { try { pp.plan = JSON.parse(text()); } catch (e) {} }
@@ -248,6 +252,7 @@ PanelWindow {
 
     FileView {
         path: pp.runtimeDir + "/hud.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: { try { pp.hudState = JSON.parse(text()) || {}; } catch (e) {} }
@@ -255,6 +260,7 @@ PanelWindow {
 
     FileView {
         path: pp.runtimeDir + "/control.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: { try { pp.control = JSON.parse(text()); } catch (e) { pp.control = null; } }
