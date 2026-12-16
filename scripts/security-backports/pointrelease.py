@@ -182,6 +182,10 @@ def abi_check(old, new, allow=(), public_text=None):
     (policy: a recipe with any accepted removal never approves itself)."""
     allowed = {(a["library"], a["symbol"]) for a in allow if a.get("library") and a.get("symbol") and a.get("reason")}
     problems, accepted = [], []
+    for pkg, libs in sorted(new.items()):
+        if libs and pkg not in old:
+            # a library package we build with nothing of Ubuntu's to compare it with: nothing is proven
+            problems.append(f"{pkg}: no Ubuntu binary to compare with (not downloaded, or a library package Ubuntu does not ship)")
     for pkg, libs in sorted(old.items()):
         if pkg not in new:
             problems.append(f"{pkg}: package no longer built")

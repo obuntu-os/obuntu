@@ -87,7 +87,8 @@ done < /patches/series
 chown -R builder: .
 
 # Apply everything now so a patch that doesn't fit fails loudly before the long build.
-su builder -c 'QUILT_PATCHES=debian/patches quilt push -a --fuzz=0' || { gate patches fail "an Ubuntu or recipe patch does not apply"; exit 1; }
+# (status 2 = every patch is already applied, which is what dpkg-source -x leaves for a source package whose patches we do not add to)
+su builder -c 'QUILT_PATCHES=debian/patches quilt push -a --fuzz=0' || [[ $? -eq 2 ]] || { gate patches fail "an Ubuntu or recipe patch does not apply"; exit 1; }
 gate patches pass "every patch applies with fuzz 0"
 su builder -c 'QUILT_PATCHES=debian/patches quilt pop -a' >/dev/null
 
@@ -138,22 +139,22 @@ if [[ "$KIND" == point-release ]]; then
 fi
 # ABI: shared libraries keep their SONAME and lose no exported symbol compared with Ubuntu's binaries.
 # Refuses a point release; recorded (and blocks auto-approval) for a patch.
-mkdir -p /abi/old /abi/new
+mkdir -p /abi/old /abi/new /abi/headers
+chown -R builder: /abi          # apt-get download runs as the unprivileged builder
 cd /abi/old
 for deb in /build/*_"${NEW_V#*:}"_*.deb; do
   name="$(dpkg-deb -f "$deb" Package)"
   case "$name" in *-dev|*-doc|*-dbgsym) continue ;; esac
   cp "$deb" /abi/new/
-  su builder -c "cd /abi/old && apt-get download -qq '$name'" 2>/dev/null || echo "[abi] $name is not in the Ubuntu archive (new package)"
+  su builder -c "cd /abi/old && apt-get download -qq '$name'" || echo "[abi] could not download Ubuntu's $name"
 done
 chmod -R a+rX /abi
 if python3 /pointrelease.py closure /abi/new "${BINARIES:?}"; then gate closure pass "allow-list covers exact-version siblings"
 else gate closure fail "allow-list incomplete"; [[ "$KIND" == point-release ]] && { echo "REFUSED: allow-list incomplete" >&2; exit 1; }; fi
 # public headers of Ubuntu's own -dev packages: a removed symbol is only ever "internal" if none of them names it
-mkdir -p /abi/headers
 for deb in /build/*_"${NEW_V#*:}"_*.deb; do
   name="$(dpkg-deb -f "$deb" Package)"
-  case "$name" in *-dev) su builder -c "cd /abi/headers && apt-get download -qq '$name'" 2>/dev/null && dpkg-deb -x /abi/headers/"$name"_*.deb /abi/headers/x || true ;; esac
+  case "$name" in *-dev) su builder -c "cd /abi/headers && apt-get download -qq '$name'" 2>/dev/null && dpkg-deb -x /abi/headers/"$name"_*.deb /abi/headers/x || echo "[abi] no public headers for $name" ;; esac
 done
 if abi_out="$(ABI_ALLOW="${ABI_ALLOW:-[]}" python3 /pointrelease.py abi /abi/old /abi/new /abi/headers/x)"; then
   gate abi pass "${abi_out##*$'\n'}"
