@@ -94,7 +94,7 @@ def render_md(data, full):
         f"Obuntu {data['release']}, status as of {data['updated']}: **{c['tested']} tested**, "
         f"**{c['experimental']} experimental**, **{c['not-available']} not available yet**.",
         "",
-        "- **Tested**: checked end to end on real hardware (date and machine below).",
+        "- **Tested**: checked end to end on real hardware or in the Obuntu test VM (date and machine below).",
         "- **Experimental**: shipped, but not yet tested end to end. Expect rough edges and please report problems.",
         "- **Not available yet**: described in earlier docs but not delivered in this release.",
         "",

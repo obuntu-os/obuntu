@@ -1,9 +1,10 @@
 {
   "_comment": "Single source of truth for Obuntu feature status. Edit this file, then run `make feature-status` (or `python3 scripts/gen-feature-status.py`) to refresh README.md, docs/ARCHITECTURE-AND-FEATURES.md, site/status/index.html and every status badge on the site. Status values: tested (verified end to end on real hardware: needs tested_on, hardware and verified), experimental (shipped but not yet tested end to end; the default), not-available (advertised before but not in this release: needs reason).",
   "release": "26.04.1",
-  "updated": "2026-12-15",
+  "updated": "2026-12-16",
   "hardware": {
-    "precision-7680": "Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realtek ALC289 audio, LUKS2 + LVM + ext4)"
+    "precision-7680": "Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realtek ALC289 audio, LUKS2 + LVM + ext4)",
+    "obuntu-vm": "Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obuntu installed from the release ISO, demo data only; tools/vm)"
   },
   "areas": [
     "Desktop",
@@ -1376,6 +1377,43 @@
       "id": "agent-layer",
       "name": "Agent layer (optional, off by default)",
       "description": "obuntu-agent-layer on starts obuntu-agentd, a live desktop model that stitches Hyprland events and AT-SPI accessibility events into global coordinates, so Pilot and other agents read the screen from a cache, act on widgets directly and wait for events instead of polling; it also turns on GTK, Qt and Chromium accessibility. Off puts everything back.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "computer-obuntu-ui",
+      "name": "Agents can see Obuntu's own panels",
+      "description": "Obuntu's top bar, dock, AI Hub, Pilot panel and quick panels describe their controls to computer-use agents (qs ipc call ui describe): role, name, exact position and state. Pilot and MCP agents can find and use the AI Hub search box, tabs, job pickers, dock icons and bar items like any app button. The approval card and script forms are never offered to an AI; password and key fields never show their text.",
+      "area": "AI",
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM an agent found the AI Hub model search box among 65 Obuntu controls, clicked it at the reported position, typed a query and read it back; the approval card was never listed."
+    },
+    {
+      "id": "computer-privacy",
+      "name": "Computer use keeps your clipboard and other windows private",
+      "description": "What computer-use agents see is PII-redacted: never the clipboard's contents (only \"has text\"; reading it needs a per-call request and the owner's opt-in, allow_clipboard_read in ai-policy.toml), only the app name of other windows (the window being worked on keeps a redacted title), and redacted browser tab titles.",
+      "area": "AI",
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, with text on the clipboard and two windows open, the agent's view showed \"clipboard: has text (contents not shared)\", only the app name of the other window and the email in the focused window's title redacted."
+    },
+    {
+      "id": "computer-hud-safety",
+      "name": "Approval cards and the control pill stay truthful",
+      "description": "One approval card at a time across Pilot and outside AI agents, each answered with its own code; a card whose requester has gone or whose time ran out disappears. The \"in control\" pill goes idle when its owner exits or an outside agent has been quiet for a while, says \"An AI agent is using the computer\" for MCP agents, and always matches obuntu-computer control. Keys an agent sends (even Escape) never trigger the Esc Esc emergency stop; yours still do.",
+      "area": "AI",
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM: two sessions asking at once got one card each in turn with the right answers; killing a requester removed its card; an agent's pill went idle 6 s after its last action and right after its process was killed; three agent Escape presses did not stop the session while a real Esc Esc did."
+    },
+    {
+      "id": "ai-token-saving",
+      "name": "Frugal AI token use",
+      "description": "Everyday commands run on rules or the on-device S1 model with no AI call. Quick jobs on Claude Pro/Max use Haiku; Pilot uses Haiku for routine steps and moves up to Sonnet only after a hard step. Pilot sends the accessibility list instead of screenshots when it is enough, sends an unchanged screen as one line, keeps one CLI session per task so prompt caching works, and records the tokens each task used (counts only): obuntu-ai-usage tasks, and on each Pilot task.",
       "area": "AI",
       "status": "experimental"
     }
