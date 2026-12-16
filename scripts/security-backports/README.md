@@ -28,8 +28,9 @@ point-release route in `upstreams.json` (branch regex = the only versions Obuntu
 4. **ABI**: for every shared library Ubuntu ships, the SONAME is unchanged and no exported symbol
    is missing compared with Ubuntu's own binary (`pointrelease.py abi`). The one exception is an
    explicit, reviewed `abi_allow_removed` entry in the recipe (`library`, `symbol`, `reason`) for a
-   symbol that was never public API: it is accepted only if no header of Ubuntu's `-dev` package
-   names the symbol, it is listed in the report and the pull request, and a recipe with such an
+   symbol that was never public API (or `symbol_regex` + `namespace` for a C++ library: each match is checked after
+   demangling, by the class it belongs to): it is accepted only if no header of Ubuntu's `-dev` package
+   names the symbol or class, it is listed in the report and the pull request, and a recipe with such an
    entry never approves itself, whatever the policy says. Any other removed symbol still refuses
    the build;
 5. the allow-list covers every sibling that needs ours at an exact version (`pointrelease.py closure`);
