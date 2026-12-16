@@ -1160,6 +1160,13 @@
       "status": "experimental"
     },
     {
+      "id": "secure-boot-setup",
+      "name": "One-click Secure Boot",
+      "description": "Privacy & security > Secure Boot checks the firmware, the machine key, the NVIDIA driver and other DKMS drivers, then 'Set up Secure Boot' makes or reuses the machine key, has DKMS sign drivers, signs them and queues the key, asking for your password once. The restart step shows the one-time code in big digits and what to press; it never restarts by itself. 'Remove key' undoes it. Tested only in dry-run mode and with fakes.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
       "id": "pilot-control-owner",
       "name": "One owner at a time for computer control",
       "description": "Only one of you, Pilot or another tool controls the computer at a time. When you take over (a deliberate move or the Take over button), Pilot stays paused until you hand back; nothing resumes or stops on a timer. Pilot hands control to you itself for password prompts, captchas, sign-in pages or when it gets stuck (\"Something needs you\"), never types passwords, and resumes instantly with its plan when you hand back. Its own clicks and touchpad jitter no longer count as you taking over.",

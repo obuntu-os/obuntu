@@ -6,7 +6,8 @@
 #   tests/qml-smoke.sh                     load the shell, open every panel by IPC, fail on QML errors
 #   tests/qml-smoke.sh --shots DIR         also save a PNG of every visible window per step
 #   tests/qml-smoke.sh --steps FILE        IPC steps to run instead of the default list
-#                                          (one "target function args..." per line; "# name" = shot label)
+#                                          (one "target function args..." per line; "# name" = shot label;
+#                                          "! command" runs a shell command with the harness HOME/PATH)
 # Exit 0 = no QML errors. Needs qs (Quickshell) on PATH; skips (exit 0) without it.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -61,9 +62,12 @@ custom_steps="$steps"
 if [[ -z "$steps" ]]; then
   steps="$T/steps.txt"
   {
-    for s in audio network bluetooth power perf security session calendar titlebars display appearance tailscale share voice; do
+    for s in audio network bluetooth power perf security secureboot session calendar titlebars display appearance tailscale share voice; do
       echo "# panel-$s"; echo "panel open $s"
     done
+    for t in vpn wired; do echo "# network-$t"; echo "panel network $t"; done
+    echo "# vpn-add"; echo "panel vpn add"
+    echo "# vpn-import"; echo "panel vpn import"
     echo "panel close"
     echo "# barsettings"; echo "barsettings open"; echo "barsettings close"
     echo "# task"; echo "panel run Smoke\\ test echo\\ 42%"
@@ -74,6 +78,7 @@ label="start"
 while IFS= read -r line; do
   [[ -z "$line" ]] && continue
   if [[ "$line" == "# "* ]]; then label="${line#\# }"; continue; fi
+  if [[ "$line" == "! "* ]]; then "${ENV[@]}" bash -c "${line#! }"; continue; fi   # shell command in the harness env
   eval "args=($line)"
   ipc "${args[@]}" >/dev/null
   sleep 0.6

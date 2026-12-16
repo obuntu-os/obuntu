@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""obuntu-secureboot: one-click Secure Boot (Privacy & security > Secure Boot).
+
+  obuntu-secureboot                 open the Secure Boot panel (no terminal)
+  obuntu-secureboot status [--json] where things stand: Off / Restart needed / On, the
+                                    checklist (firmware, machine key, NVIDIA, other DKMS
+                                    drivers) and, while a restart is needed, the one-time code
+  obuntu-secureboot setup [--dry-run]
+                                    make or reuse the machine key, have DKMS sign with it,
+                                    sign every DKMS driver, queue the key with a one-time code.
+                                    One password prompt (pkexec). Never restarts by itself.
+  obuntu-secureboot remove [--dry-run]   undo: queue the machine key for removal
+  obuntu-secureboot cancel          cancel a waiting enrolment or removal
+  obuntu-secureboot restart         restart now (only when you ask)
+  obuntu-secureboot firmware        restart into the firmware settings (to turn Secure Boot on)
+
+--dry-run prints the plan as JSON and changes nothing: no key, no signing, no MOK or
+EFI variable, no pkexec. root-setup / root-remove / root-cancel are the root halves
+that pkexec runs; they refuse to run as a normal user unless --dry-run.
+"""
+import argparse
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if (_lib / "security/secureboot.py").is_file() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+        break
+
+from security import secureboot as sb  # noqa: E402
+
+SELF = "/usr/local/bin/obuntu-secureboot"
+ENV = sb.Env()
+
+
+def gui() -> bool:
+    return (not sys.stdin.isatty()) and bool(os.environ.get("WAYLAND_DISPLAY"))
+
+
+def open_panel() -> bool:
+    if not shutil.which("qs"):
+        return False
+    cfg = "/usr/share/obuntu/quickshell/shell.qml"
+    user_cfg = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(pathlib.Path.home() / ".config"))) / "quickshell/obuntu/shell.qml"
+    if user_cfg.is_file():
+        cfg = str(user_cfg)
+    try:
+        return subprocess.run(["qs", "-p", cfg, "ipc", "call", "panel", "open", "secureboot"],
+                              capture_output=True, timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def current() -> dict:
+    facts = sb.gather(ENV)
+    mine = sb.mine_load()
+    st = sb.status(facts, mine)
+    if st["state"] != "restart" and mine.get("code"):
+        mine.pop("code", None)                 # enrolled (or cancelled): the code is spent
+        try:
+            sb.mine_save(mine)
+        except OSError:
+            pass
+    return st
+
+
+def hash_file(code: str) -> str:
+    d = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / "obuntu"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, p = tempfile.mkstemp(prefix="sb-", dir=d)          # 0600, deleted right after
+    with os.fdopen(fd, "w") as f:
+        f.write(sb.hash_code(ENV, code) + "\n")
+    return p
+
+
+def user_action(kind: str, dry: bool) -> int:
+    """setup / remove: the user half. Makes the one-time code, then one pkexec call."""
+    facts = sb.gather(ENV)
+    if not facts["uefi"]:
+        print("This PC started in legacy BIOS mode: Secure Boot needs UEFI.", file=sys.stderr)
+        return 1
+    if kind == "remove" and facts["key"] != "enrolled":
+        print("There's no enrolled Obuntu machine key to remove.", file=sys.stderr)
+        return 1
+    needs_code = kind == "remove" or facts["key"] in ("missing", "new")
+    if dry:
+        steps = sb.plan_setup(facts, "<one-time code hash file>") if kind == "setup" else sb.plan_remove("<one-time code hash file>")
+        print(json.dumps({"dry_run": True, "action": kind, "facts": facts, "one_time_code": needs_code,
+                          "password_prompts": 1, "restarts": False, "steps": sb.explain_plan(steps)}, indent=2))
+        return 0
+    code = sb.new_code() if needs_code else ""
+    hf = hash_file(code) if needs_code else ""
+    try:
+        argv = ["pkexec", SELF, "root-" + kind] + (["--hash-file", hf] if hf else [])
+        rc = subprocess.call(argv)
+    finally:
+        if hf:
+            try:
+                os.unlink(hf)
+            except OSError:
+                pass
+    if rc == 0 and needs_code:
+        sb.remember_code(code, "enroll" if kind == "setup" else "remove")
+        print("Restart needed: at the blue screen choose "
+              + ("Enroll MOK" if kind == "setup" else "Delete MOK") + " › Continue › Yes › type the code › Reboot.")
+    elif rc == 0:
+        print("Drivers signed. Nothing to enrol: the machine key is already in place.")
+    elif rc in (126, 127):
+        print("Cancelled: the password wasn't given.", file=sys.stderr)
+    return rc
+
+
+def root_action(kind: str, hf: str, dry: bool) -> int:
+    if os.geteuid() != 0 and not dry:
+        print("root-* steps run through pkexec (use: obuntu-secureboot setup).", file=sys.stderr)
+        return 2
+    facts = sb.gather(ENV)
+    if kind == "setup":
+        if facts["key"] in ("missing", "new") and not (hf and os.path.isfile(hf)) and not dry:
+            print("Missing the one-time code.", file=sys.stderr)
+            return 2
+        steps = sb.plan_setup(facts, hf)
+    elif kind == "remove":
+        steps = sb.plan_remove(hf)
+    else:
+        steps = sb.plan_cancel(facts)
+    if dry:
+        print(json.dumps({"dry_run": True, "steps": sb.explain_plan(steps)}, indent=2))
+        return 0
+    ok, why = sb.apply(ENV, steps, out=lambda s: print(s, flush=True))
+    if not ok:
+        print(why, file=sys.stderr)
+        return 1
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="obuntu-secureboot", description="One-click Secure Boot.")
+    sub = ap.add_subparsers(dest="cmd")
+    p = sub.add_parser("status"); p.add_argument("--json", action="store_true")
+    for c in ("setup", "remove"):
+        sub.add_parser(c).add_argument("--dry-run", action="store_true")
+    sub.add_parser("cancel")
+    sub.add_parser("restart")
+    sub.add_parser("firmware")
+    sub.add_parser("open")
+    for c in ("root-setup", "root-remove", "root-cancel"):
+        p = sub.add_parser(c); p.add_argument("--hash-file", default=""); p.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    c = a.cmd or "open"
+    if c == "open":
+        if open_panel():
+            return 0
+        c = "status"
+        a.json = False
+    if c == "status":
+        st = current()
+        if a.json:
+            print(json.dumps(st))
+        else:
+            badge = {"off": "Off", "restart": "Restart needed", "on": "On"}[st["state"]]
+            print(f"Secure Boot: {badge}")
+            for it in st["checks"]:
+                print(f"  [{it['status']:>7}] {it['label']}: {it['text']}")
+            if st["code"]:
+                print(f"\nOne-time code: {st['code']}\nAt the blue screen: Enroll MOK › Continue › Yes › type the code › Reboot")
+        return 0
+    if c in ("setup", "remove"):
+        return user_action(c, a.dry_run)
+    if c == "cancel":
+        return subprocess.call(["pkexec", SELF, "root-cancel"])
+    if c == "restart":
+        return subprocess.call(["systemctl", "reboot"])
+    if c == "firmware":
+        return subprocess.call(["systemctl", "reboot", "--firmware-setup"])
+    if c.startswith("root-"):
+        return root_action(c[5:], a.hash_file, a.dry_run)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

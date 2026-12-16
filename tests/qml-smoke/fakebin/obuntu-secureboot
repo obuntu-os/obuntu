@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""Offscreen harness stand-in for obuntu-secureboot: example states, changes nothing.
+The state comes from $HOME/.fake-sb (off | restart | on | firmware); default off."""
+import json, os, pathlib, sys
+scene = (pathlib.Path(os.environ.get("HOME", "/nonexistent")) / ".fake-sb")
+scene = scene.read_text().strip() if scene.exists() else "off"
+c = lambda i, l, s, t: {"id": i, "label": l, "status": s, "text": t}
+checks = {
+    "off": [c("firmware", "Firmware (UEFI)", "todo", "UEFI. Secure Boot is off in the firmware: turn it on there after the key is enrolled."),
+            c("mok", "Machine key", "todo", "Not made yet: Set up makes one for this computer."),
+            c("nvidia", "NVIDIA driver", "todo", "Built here; Set up signs it with your machine key."),
+            c("dkms", "Other DKMS drivers", "todo", "Set up signs: v4l2loopback.")],
+    "restart": [c("firmware", "Firmware (UEFI)", "todo", "UEFI. Secure Boot is off in the firmware."),
+                c("mok", "Machine key", "restart", "Waiting for a restart to be enrolled."),
+                c("nvidia", "NVIDIA driver", "ok", "Built here and signed with your machine key."),
+                c("dkms", "Other DKMS drivers", "ok", "All signed: v4l2loopback.")],
+    "on": [c("firmware", "Firmware (UEFI)", "ok", "UEFI, Secure Boot is on."),
+           c("mok", "Machine key", "ok", "Enrolled: drivers signed with it are trusted."),
+           c("nvidia", "NVIDIA driver", "ok", "Built here and signed with your machine key."),
+           c("dkms", "Other DKMS drivers", "ok", "All signed: v4l2loopback.")],
+}
+checks["firmware"] = checks["on"][:1] and [c("firmware", "Firmware (UEFI)", "todo", "UEFI. Secure Boot is off in the firmware.")] + checks["on"][1:]
+st = {"off": ("off", "check", "setup"), "restart": ("restart", "restart", "restart"), "on": ("on", "done", "remove"),
+      "firmware": ("off", "restart", "firmware")}[scene]
+if sys.argv[1:2] == ["status"]:
+    print(json.dumps({"state": st[0], "step": st[1], "action": st[2], "checks": checks[scene],
+                      "code": "48213907" if scene == "restart" else "", "removing": False, "key": "enrolled" if scene == "on" else "new"}))
+else:
+    print("Harness: nothing is changed.")

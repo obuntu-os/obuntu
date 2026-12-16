@@ -14,7 +14,7 @@ import qs.theme
 // Battery & power, System, Tailscale, Share (Taildrop), Voice typing, plus a
 // task runner that shows live progress for installs and sign-ins. Native Pipewire / BlueZ / UPower bindings and nmcli,
 // so nothing opens a terminal. Click outside or press Esc to close.
-//   qs ipc call panel open audio|network|bluetooth|power|perf|security|session|calendar|titlebars|tailscale|share|voice
+//   qs ipc call panel open audio|network|bluetooth|power|perf|security|secureboot|session|calendar|titlebars|tailscale|share|voice
 Scope {
     id: qp
     required property var theme
@@ -26,7 +26,7 @@ Scope {
     property real anchorX: -1          // screen x of the bar icon that opened us; -1 = right edge
 
     // Old names still work: "system" is now Security, "mem"/"cpu" are Performance
-    function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : n; }
+    function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : (n === "secure-boot" || n === "sb") ? "secureboot" : n; }
     function toggle(name, scr, x) {
         name = norm(name);
         if (dismiss.justClosed(scr) && dismiss.lastSection === name) return;   // that click already closed it
@@ -1347,7 +1347,7 @@ Scope {
                 : Math.max(8, Math.min(win.sw - win.implicitWidth - 8, Math.round(qp.anchorX - win.implicitWidth / 2)))
         }
         implicitWidth: qp.section === "session" ? 440 : qp.section === "calendar" ? 300 : (qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice") ? 380
-            : (qp.section === "network" || qp.section === "tailscale") ? 400 : 340
+            : (qp.section === "network" || qp.section === "tailscale" || qp.section === "secureboot") ? 400 : 340
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
@@ -2269,6 +2269,13 @@ Scope {
                             }
                         }
                     }
+                    ObRow {
+                        icon: "󰒃"
+                        label: "Secure Boot"
+                        sublabel: "Check it and set it up in one click"
+                        chevron: true
+                        onClicked: qp.section = "secureboot"
+                    }
                     Label { visible: parent.failing.length > 0; text: "Needs attention" }
                     Repeater {
                         model: parent.failing
@@ -2298,6 +2305,12 @@ Scope {
                             onClicked: { qp.close(); qp.run("obuntu-security"); }
                         }
                     }
+                }
+
+                // ===== Privacy & security > Secure Boot (SecureBootSection.qml) =====
+                SecureBootSection {
+                    qp: qp
+                    visible: qp.section === "secureboot"
                 }
 
                 // ===== Session (lock / suspend / log out / restart / shut down) =====
