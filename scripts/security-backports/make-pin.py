@@ -8,11 +8,13 @@ at priority 1 (never installed). Run after approving a recipe; CI checks it is u
 import glob, json, os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PIN = os.path.join(HERE, "..", "..", "overlay", "etc", "apt", "preferences.d", "60-obuntu-security-backports")
+# --root DIR: another checkout (the owner-approval workflow runs the default branch's script on a pull request's files)
+ROOT = sys.argv[sys.argv.index("--root") + 1] if "--root" in sys.argv else os.path.join(HERE, "..", "..")
+PIN = os.path.join(ROOT, "overlay", "etc", "apt", "preferences.d", "60-obuntu-security-backports")
 REL = "release o=Obuntu,n=resolute-security-backports"
 
 approved = []
-for fn in sorted(glob.glob(os.path.join(HERE, "recipes", "*.json"))):
+for fn in sorted(glob.glob(os.path.join(ROOT, "scripts", "security-backports", "recipes", "*.json"))):
     r = json.load(open(fn))
     if r.get("status") == "approved":
         approved += r["binaries"]

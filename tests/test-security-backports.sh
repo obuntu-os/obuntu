@@ -8,6 +8,15 @@ fail=0
 
 python3 -I "$SB/obvers.py" selftest >/dev/null || { echo "FAIL: version scheme"; fail=1; }
 python3 -I "$SB/make-pin.py" --check || fail=1
+python3 -I "$SB/pipeline_tests.py" >/dev/null 2>&1 || { echo "FAIL: pipeline policy tests"; python3 -I "$SB/pipeline_tests.py" 2>&1 | tail -15; fail=1; }
+python3 -I - "$SB/policy.json" <<'PY' || fail=1
+import json, sys
+p = json.load(open(sys.argv[1]))
+known = {"debian-rebuild", "debian-patch", "upstream-point-release", "upstream-patch", "hand-patch"}
+assert set(p["auto_approve_routes"]) <= known, "unknown route in policy.json"
+assert set(p["require_gates"]) >= {"patches", "build", "tests", "closure", "abi", "smoke"}, "policy must require every gate"
+assert isinstance(p["enabled"], bool) and isinstance(p["max_new_per_run"], int)
+PY
 python3 -I "$SB/tools_tests.py" >/dev/null 2>&1 || { echo "FAIL: difftools / draft-recipe tests"; python3 -I "$SB/tools_tests.py" 2>&1 | tail -15; fail=1; }
 for f in "$SB"/*.sh "$ROOT/overlay/usr/local/bin/obuntu-security"; do bash -n "$f" || { echo "FAIL: syntax $f"; fail=1; }; done
 for f in "$SB"/*.py "$ROOT/overlay/usr/local/lib/obuntu/security/backports.py"; do
@@ -25,6 +34,8 @@ for p in r["patches"]:
     assert re.fullmatch(r"[0-9a-f]{64}", p["sha256"]), f"{p['name']}: sha256 must be pinned"
     assert p["url"].startswith("https://"), p["url"]
     assert isinstance(p.get("exclude", []), list), "exclude must be a list of globs"
+if r["status"] == "retired":
+    assert r.get("retired_on") and r.get("retired_reason"), "retired recipes keep the date and the reason"
 kind = r.get("kind", "patch")
 assert kind in ("patch", "point-release"), kind
 if kind == "point-release":

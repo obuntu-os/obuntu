@@ -4,6 +4,12 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 : "${SRC:?}" "${ARCHIVE_V:?}" "${NEW_V:?}" "${CVES:?}" "${USNS:?}"
 KIND="${KIND:-patch}"; TESTS_MODE="${TESTS_MODE:-run}"
+# One line per automatic gate: gate<TAB>name<TAB>pass|fail|none<TAB>detail. The release pipeline
+# (pipeline.py evaluate) reads this to decide what may be approved without a person.
+mkdir -p /out
+: > /out/gates.tsv
+gate() { printf 'gate\t%s\t%s\t%s\n' "$1" "$2" "$3" >> /out/gates.tsv; }
+trap 'rc=$?; [[ $rc -ne 0 ]] && gate failed "fail" "script exited with status $rc"; true' EXIT
 
 # Official archive only, with deb-src for the exact Ubuntu source.
 sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
@@ -72,7 +78,8 @@ done < /patches/series
 chown -R builder: .
 
 # Apply everything now so a patch that doesn't fit fails loudly before the long build.
-su builder -c 'QUILT_PATCHES=debian/patches quilt push -a --fuzz=0'
+su builder -c 'QUILT_PATCHES=debian/patches quilt push -a --fuzz=0' || { gate patches fail "an Ubuntu or recipe patch does not apply"; exit 1; }
+gate patches pass "every patch applies with fuzz 0"
 su builder -c 'QUILT_PATCHES=debian/patches quilt pop -a' >/dev/null
 
 {
@@ -101,7 +108,8 @@ chown builder: debian/changelog
 
 # Source + binaries; -sa keeps the orig tarball in the upload so the suite can serve deb-src.
 su builder -c "DEB_BUILD_OPTIONS='${DEB_BUILD_OPTIONS:-}' dpkg-buildpackage -uc -us -sa" > /out/build.log 2>&1 || {
-  tail -n 80 /out/build.log; exit 1; }
+  gate build fail "dpkg-buildpackage failed (see build.log)"; tail -n 80 /out/build.log; exit 1; }
+gate build pass "dpkg-buildpackage succeeded"
 tail -n 5 /out/build.log
 
 # Point-release gates: the package's own tests ran and passed, and Ubuntu's binaries lose no
@@ -112,24 +120,34 @@ tail -n 5 /out/build.log
 } > /out/BACKPORT-REPORT.txt
 tests_line="$(python3 /pointrelease.py tests /out/build.log || true)"
 echo "tests: ${tests_line}" | tee -a /out/BACKPORT-REPORT.txt
+tstat="${tests_line%%$'\t'*}"; tdetail="${tests_line#*$'\t'}"
+case "$tstat" in passed) gate tests pass "$tdetail" ;; failed) gate tests fail "$tdetail" ;; *) gate tests none "$tdetail" ;; esac
 if [[ "$KIND" == point-release ]]; then
-  tstat="${tests_line%%$'\t'*}"
   if [[ "$TESTS_MODE" == run && "$tstat" != passed ]]; then
     echo "REFUSED: the recipe requires the package's own tests to pass (${tests_line})" >&2; exit 1; fi
   [[ "$tstat" == failed ]] && { echo "REFUSED: the package's tests failed" >&2; exit 1; }
-  mkdir -p /abi/old /abi/new
-  cd /abi/old
-  for deb in /build/*_"${NV_FOR_ABI:-${NEW_V#*:}}"_*.deb; do
-    name="$(dpkg-deb -f "$deb" Package)"
-    case "$name" in *-dev|*-doc|*-dbgsym) continue ;; esac
-    cp "$deb" /abi/new/
-    su builder -c "cd /abi/old && apt-get download -qq '$name'" 2>/dev/null || echo "[abi] $name is not in the Ubuntu archive (new package)"
-  done
-  chmod -R a+rX /abi
-  python3 /pointrelease.py closure /abi/new "${BINARIES:?}" || { echo "REFUSED: allow-list incomplete" >&2; exit 1; }
-  abi_out="$(python3 /pointrelease.py abi /abi/old /abi/new)" || { echo "$abi_out" >&2; echo "REFUSED: ABI check failed" >&2; exit 1; }
-  echo "abi: ${abi_out}" | tee -a /out/BACKPORT-REPORT.txt
 fi
+# ABI: shared libraries keep their SONAME and lose no exported symbol compared with Ubuntu's binaries.
+# Refuses a point release; recorded (and blocks auto-approval) for a patch.
+mkdir -p /abi/old /abi/new
+cd /abi/old
+for deb in /build/*_"${NEW_V#*:}"_*.deb; do
+  name="$(dpkg-deb -f "$deb" Package)"
+  case "$name" in *-dev|*-doc|*-dbgsym) continue ;; esac
+  cp "$deb" /abi/new/
+  su builder -c "cd /abi/old && apt-get download -qq '$name'" 2>/dev/null || echo "[abi] $name is not in the Ubuntu archive (new package)"
+done
+chmod -R a+rX /abi
+if python3 /pointrelease.py closure /abi/new "${BINARIES:?}"; then gate closure pass "allow-list covers exact-version siblings"
+else gate closure fail "allow-list incomplete"; [[ "$KIND" == point-release ]] && { echo "REFUSED: allow-list incomplete" >&2; exit 1; }; fi
+if abi_out="$(python3 /pointrelease.py abi /abi/old /abi/new)"; then
+  gate abi pass "${abi_out##*$'\n'}"
+else
+  echo "$abi_out" >&2
+  gate abi fail "$(printf '%s' "$abi_out" | head -n 3 | tr '\n' ' ')"
+  [[ "$KIND" == point-release ]] && { echo "REFUSED: ABI check failed" >&2; exit 1; }
+fi
+echo "abi: ${abi_out}" | tee -a /out/BACKPORT-REPORT.txt
 
 cd /build
 nv="${NEW_V#*:}"   # file names carry no epoch
@@ -153,5 +171,6 @@ for deb in /out/*.deb; do
   echo "[smoke] $pkg $v ok"
 done
 dpkg --compare-versions "$NEW_V" gt "$ARCHIVE_V" || { echo "FAIL: version order"; fail=1; }
+if [[ $fail -eq 0 ]]; then gate smoke pass "installs over Ubuntu's, versions right, every .so resolves"; else gate smoke fail "see the log"; fi
 chmod -R a+rX /out
 exit "$fail"
