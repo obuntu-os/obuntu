@@ -33,6 +33,9 @@ PanelWindow {
     property string targetLabel: ""
     property var ripplePos: null
     property var confirmObj: null
+    // The card is not "focus moved elsewhere": open Obuntu panels stay open (FocusGuard.cardWindows)
+    onConfirmObjChanged: { if (hud.confirmObj && hud.isPrimary) FocusGuard.cardShown(hud); else FocusGuard.cardHidden(hud); }
+    Component.onDestruction: FocusGuard.cardHidden(hud)
     property string pausedReason: ""   // takeover | user | needs_foreground | question | handoff
     property var handoff: null         // {kind, reason, accepted}: something only the person can do
     property string controlOwner: ""   // pilot | user | <tool>: who is in control right now

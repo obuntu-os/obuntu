@@ -44,6 +44,17 @@ Singleton {
     // dock, or on an empty part of a bar, still closes the open popup
     // (barPressed(window); popups that own that window ignore it).
     property var passWindows: []
+    // Approval cards (Pilot / AI-agent consent and step cards, ComputerOverlay): while one is up
+    // its window is part of every popup's focus grab, so taking the keyboard to answer it never
+    // closes the panel that was open. cardClosed(): popups ask for the keyboard back.
+    property var cardWindows: []
+    signal cardClosed()
+    function cardShown(w) { if (g.cardWindows.indexOf(w) < 0) g.cardWindows = g.cardWindows.concat([w]); }
+    function cardHidden(w) {
+        if (g.cardWindows.indexOf(w) < 0) return;
+        g.cardWindows = g.cardWindows.filter(x => x !== w);
+        if (!g.cardWindows.length) g.cardClosed();
+    }
     signal barPressed(var win)
     function addPassWindow(w) { if (g.passWindows.indexOf(w) < 0) g.passWindows = g.passWindows.concat([w]); }
     function removePassWindow(w) { g.passWindows = g.passWindows.filter(x => x !== w); }

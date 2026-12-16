@@ -23,6 +23,7 @@ import QtQuick
 //     in one click; an empty part of a bar closes the popup (FocusGuard.barPressed);
 //   - another app window takes focus or the workspace changes (FocusGuard.focusEpoch);
 //   - a password prompt opens (FocusGuard.authOpen), so the prompt gets the keyboard;
+//     (an approval card is NOT a focus change: the popup stays and gets the keyboard back);
 //   - another panel opens (exclusive: true; only one panel at a time);
 //   - dismiss() is called (Escape handlers call it, or set open = false directly).
 // The catcher and the grab exist only while active, so a closed popup never leaves
@@ -48,7 +49,13 @@ Scope {
     property string name: ""
     signal dismissed(string why)
 
-    readonly property bool held: d.active && !FocusGuard.authOpen
+    // up: the catcher and focus grab exist. held: the popup asks for the keyboard (bind
+    // keyboardFocus to it); it drops for a moment after an approval card closes so the
+    // layer shell hands the keyboard back to this popup.
+    readonly property bool up: d.active && !FocusGuard.authOpen
+    property bool regrab: false
+    readonly property bool held: d.up && !d.regrab
+    Timer { id: regrabTimer; interval: 60; onTriggered: d.regrab = false }
 
     function dismiss(why) {
         if (!d.active) return;
@@ -76,12 +83,13 @@ Scope {
         function onPopupOpened(who) { if (who !== d && d.active && d.exclusive && who.exclusive) d.dismiss("other"); }
         function onFocusEpochChanged() { if (d.active && d.closeOnFocusChange) d.dismiss("focus"); }
         function onAuthOpenChanged() { if (FocusGuard.authOpen && d.active && d.closeOnAuth) d.dismiss("auth"); }
+        function onCardClosed() { if (d.up) { d.regrab = true; regrabTimer.restart(); } }
         function onBarPressed(win) { if (d.active && d.grab && (d.windows || []).indexOf(win) < 0) d.dismiss("outside"); }
     }
 
     PanelWindow {
         id: catcher
-        visible: d.held && d.backdrop
+        visible: d.up && d.backdrop
         screen: d.screen
         color: "transparent"
         anchors { top: true; bottom: true; left: true; right: true }
@@ -103,7 +111,8 @@ Scope {
 
     HyprlandFocusGrab {
         windows: (d.backdrop ? [catcher] : []).concat(d.windows || []).concat(FocusGuard.passWindows)
-        active: d.held && d.grab
+                 .concat(FocusGuard.cardWindows)
+        active: d.up && d.grab
         onCleared: d.dismiss("outside")
     }
 }
