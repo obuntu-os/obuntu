@@ -81,7 +81,7 @@ SOURCES = {
 # ------------------------------------------------------------------ shared rules
 
 _SENS = re.compile(
-    r"(?:^|[,;.]\s*|\b(?:and|then|to|please|also|finally|me)\s+)"
+    r"(?:^|[,;.&]\s*|\b(?:and|then|to|please|also|finally|me)\s+)"
     r"(send|text|message|e-?mail|reply|forward|post|publish|tweet|share|upload|buy|purchase|order|pay|check ?out|"
     r"book|reserve|rent|delete|remove|uninstall|invite|transfer|donate|subscribe|unsubscribe|sign up|register|"
     r"cancel|block|unfriend|unfollow|follow)\b", re.I)
@@ -554,6 +554,12 @@ def policy_fix(r: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
     if _SHOP.search(_NOT_SENS.sub(" ", g)) and "ask" not in kinds:
         return None, "drop_shop_no_ask"
     changed = False
+    for i, x in enumerate(steps):          # a send / share / delete the round-2 rules missed (e.g. "X & share Y")
+        if x["kind"] == "gui" and not x["sensitive"] and "stop before" not in x["instruction"] \
+                and sensitive(x["instruction"]):
+            steps[i] = dict(x, sensitive=True)
+            changed = True
+    resens = changed
     for i, x in enumerate(steps):
         if x["kind"] != "gui" or not _SETTINGS_APP.match(x["app"]) or not _SETTING.search(x["instruction"]):
             continue
@@ -566,7 +572,7 @@ def policy_fix(r: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
     if changed and plan_ok(steps):
         r = dict(r, messages=[r["messages"][0], r["messages"][1],
                               {"role": "assistant", "content": json.dumps({"steps": steps}, ensure_ascii=False)}])
-        return r, "settings_to_command"
+        return r, "settings_to_command" if not resens else "fixed"
     return r, "keep"
 
 

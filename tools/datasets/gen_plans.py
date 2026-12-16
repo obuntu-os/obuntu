@@ -284,16 +284,16 @@ def x_shop_vague(c: Ctx) -> tuple[str, list[dict], str]:
 
 
 def x_food(c: Ctx) -> tuple[str, list[dict], str]:
+    """Food is shopping too: find options, let the person choose, then one sensitive order-and-pay step."""
     food, app = c.rng.choice(X_FOOD), c.rng.choice(X_FOOD_APPS)
-    verb = c.rng.choice(["order", "order me", "get", "sort out", "can you order"])
-    site = app.split(" ", 2)[-1].title() if app else ""
-    out = c.name("order")
-    q = "What would you like, and from where?" if not site else "What would you like, and from which restaurant?"
+    verb = c.rng.choice(["order", "get", "sort out", "can you order", "get us"])
+    site = app.split(" ", 2)[-1].title() if app else "a delivery app"
+    opts, choice = c.name("options"), c.name("choice")
     return (f"{verb} {food}{app}",
-            [step("ask", q, output=out),
-             step("gui", f"{'On ' + site + ', ' if site else ''}put {{{{{out}}}}} in the basket and stop at checkout",
-                  app=site or "browser"),
-             step("gui", "Place the order and pay", app=site or "browser", sensitive=True)], "x-food")
+            [step("lookup", f"On {site}, find places near me that deliver {food} and list three options with prices",
+                  app="browser", output=opts),
+             step("ask", f"Which would you like, and what should I get? {{{{{opts}}}}}", output=choice),
+             step("gui", f"On {site}, order {{{{{choice}}}}} and pay", app="browser", sensitive=True)], "x-food")
 
 
 def x_settings(c: Ctx) -> tuple[str, list[dict], str]:
@@ -311,7 +311,7 @@ def x_remind(c: Ctx) -> tuple[str, list[dict], str]:
 
 EXTRA: list[Callable[[Ctx], tuple[str, list[dict], str]]] = [x_message_vague, x_post_vague, x_shop_vague, x_food,
                                                               x_settings, x_remind]
-EXTRA_WEIGHTS = [3, 2, 3, 2, 4, 1]
+EXTRA_WEIGHTS = [2, 2, 3, 2, 4, 1]
 
 
 def make_extra_goal(rng: random.Random) -> tuple[str, list[dict], str]:
