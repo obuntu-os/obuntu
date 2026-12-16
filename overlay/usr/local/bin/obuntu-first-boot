@@ -123,10 +123,10 @@ obuntu_term_run "Welcome to Obuntu 26.04 LTS" bash -lc '
   echo
   echo "--- Core Keybindings (Super+K for full list) ---"
   echo "  Super + Space        Go... Command Menu  (?=AI  !cmd  =calc  /files)"
-  echo "  Super + A            Instant Local AI Bar (PII-redacted)"
-  echo "  Super + X            AI Agent Scratchpad Workspace"
-  echo "  Super + Return       Foot Terminal (shared server, ~3 MB RAM)"
-  echo "  Alt   + Space        OpenWhisper Local Voice Dictation (en-GB)"
+  echo "  Super + A            Local AI bar (personal details redacted)"
+  echo "  Super + X            AI scratchpad workspace"
+  echo "  Super + Return       Terminal (Ghostty)"
+  echo "  Alt   + Space        Voice dictation (en-GB)"
   echo "  Super + Ctrl + S     Security, Qualys & Cyber Essentials Plus Hub"
   echo
   echo "--- Optional 1-Click Setup (skip anytime) ---"
