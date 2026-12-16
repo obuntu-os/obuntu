@@ -1,0 +1,50 @@
+{
+  "source": "srt",
+  "status": "approved",
+  "approved_by": "repository owner, 2026-12-16",
+  "archive_version": "1.5.4-3",
+  "anchor_esm_version": "1.5.4-3ubuntu0.1~esm1",
+  "respin": 1,
+  "usns": [
+    "USN-8764-1"
+  ],
+  "cves": {
+    "CVE-2026-55868": "see Debian patch",
+    "CVE-2026-55869": "see Debian patch"
+  },
+  "patches": [
+    {
+      "name": "obuntu-CVE-2026-55868.patch",
+      "url": "https://deb.debian.org/debian/pool/main/s/srt/srt_1.5.4-1+deb13u1.debian.tar.xz",
+      "member": "debian/patches/CVE-2026-55868.patch",
+      "sha256": "28fab960a977371d31d64ca1a2fab8158fd8276d73b4806ae16ecf9b0a47495a",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    },
+    {
+      "name": "obuntu-CVE-2026-55869.patch",
+      "url": "https://deb.debian.org/debian/pool/main/s/srt/srt_1.5.4-1+deb13u1.debian.tar.xz",
+      "member": "debian/patches/CVE-2026-55869.patch",
+      "sha256": "f8d00673fbd2eacbb18dcce0ed8989d4da821e70998c07b2e79d7f9eab5bf199",
+      "exclude": [
+        "test/*",
+        "tests/*",
+        "*/test/*",
+        "*/tests/*",
+        "testing/*",
+        "unittests/*",
+        "*/unittests/*"
+      ]
+    }
+  ],
+  "binaries": [
+    "libsrt1.5-gnutls"
+  ]
+}
