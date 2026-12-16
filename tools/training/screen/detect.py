@@ -268,7 +268,7 @@ def iou(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
 
 
 @torch.no_grad()
-def evaluate(model, rows, size, device, limit: int = 400):
+def evaluate(model, rows, size, device, limit: int = 400, thresh: float = 0.25):
     """Element recall/precision at IoU 0.5 (class-agnostic) + class accuracy on matched boxes."""
     model.eval()
     ds = ScreenData(rows[:limit], size=size, train=False)
@@ -278,7 +278,7 @@ def evaluate(model, rows, size, device, limit: int = 400):
         x, hm, ind, wh, off, mask = ds[i]
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
             out = model(x.unsqueeze(0).to(device))
-        boxes, cls, _ = decode([o.float() for o in out])[0]
+        boxes, cls, _ = decode([o.float() for o in out], thresh=thresh)[0]
         r = ds.rows[i]
         sc = size / max(r["width"], r["height"])
         gt = torch.tensor([[b[0] * sc, b[1] * sc, b[2] * sc, b[3] * sc] for b in r["boxes"]], device=device)
@@ -364,7 +364,7 @@ def cmd_eval(a):
     model.load_state_dict(ck["model"])
     model.to(device)
     rows = [json.loads(l) for p in a.data for l in open(p)]
-    print(json.dumps(evaluate(model, rows, ck["size"], device, limit=a.limit)))
+    print(json.dumps({"thresh": a.thresh, **evaluate(model, rows, ck["size"], device, limit=a.limit, thresh=a.thresh)}))
 
 
 def export(a):
@@ -399,6 +399,7 @@ def main(argv=None):
     e.add_argument("--data", action="append", required=True)
     e.add_argument("--limit", type=int, default=400)
     e.add_argument("--cpu", action="store_true")
+    e.add_argument("--thresh", type=float, default=0.25)
     x = sub.add_parser("export")
     x.add_argument("--ckpt", required=True)
     x.add_argument("--out", required=True)
