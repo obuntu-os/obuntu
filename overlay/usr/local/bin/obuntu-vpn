@@ -1043,7 +1043,7 @@ PSK_HINT = (" The VPN server didn't accept the pre-shared key (shared secret) â€
 def ipsec_log(since: int) -> str:
     """strongSwan / xl2tpd log lines since SINCE (needs journal access; "" otherwise)."""
     r = run(["journalctl", "--since", f"@{since}", "--no-pager", "-o", "cat",
-             "-t", "charon", "-t", "charon-systemd", "-t", "xl2tpd", "-t", "nm-l2tp-service"])
+             "-t", "charon", "-t", "charon-systemd", "-t", "charon-nm", "-t", "xl2tpd", "-t", "nm-l2tp-service"])
     return r.stdout if r.returncode == 0 else ""
 
 
@@ -1055,6 +1055,10 @@ def ipsec_hint(since: int, log: str | None = None) -> str:
     log = ipsec_log(since) if log is None else log
     if not log.strip():
         return ""
+    # IKEv2 (charon-nm): the server's certificate was fine but the user name or password wasn't
+    if re.search(r"EAP-MS-CHAPv2 failed|EAP_\w+ method failed|received EAP_FAILURE|EAP method \w+ failed", log):
+        return (" The VPN server didn't accept your user name or password. Check them (they are often"
+                " your work account's), then try again.")
     if re.search(r"no proposal chosen|NO_PROPOSAL_CHOSEN", log):
         return (" The VPN server and this PC couldn't agree on encryption settings. Ask whoever runs the VPN"
                 " which IKE/ESP algorithms it uses, or try the other VPN type (IKEv2 vs L2TP).")
@@ -1404,6 +1408,9 @@ REASONS = [
      "(some public and work Wi-Fi block them)."),
 ]
 IPSEC_REASONS = [
+    # IKEv2 (charon-nm): the server's certificate was accepted, the user name or password wasn't
+    ("auth", ["password"], r"EAP-MS-CHAPv2 failed|EAP_\w+ method failed|received EAP_FAILURE|EAP method \w+ failed",
+     "The VPN server didn't accept your user name or password. Check them (often your work account's) and try again."),
     ("proposal", [], r"no proposal chosen|NO_PROPOSAL_CHOSEN",
      "This computer and the VPN server couldn't agree on encryption settings. Ask whoever runs the VPN "
      "which IKE/ESP algorithms it uses, or try the other type (IKEv2 or L2TP)."),

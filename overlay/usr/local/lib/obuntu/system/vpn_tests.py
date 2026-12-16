@@ -133,6 +133,24 @@ class VpnPanelTests(unittest.TestCase):
             self.assertNotIn("nmcli", r["text"])         # words, not tool output
 
     # ---------------------------------------------------------------- status
+    def test_ikev2_wrong_password_is_a_password_question(self):
+        # charon-nm's own lines (journal tag charon-nm) for an EAP-MSCHAPv2 rejection
+        log = ("parsed IKE_AUTH response 1 [ IDr CERT AUTH EAP/REQ/ID ]\n"
+               "authentication of '10.99.0.2' with ECDSA_WITH_SHA256_DER successful\n"
+               "EAP-MS-CHAPv2 failed with error ERROR_AUTHENTICATION_FAILURE: '(null)'\n"
+               "EAP_MSCHAPV2 method failed\ngenerating INFORMATIONAL request 4 [ N(AUTH_FAILED) ]\n"
+               "sending packet: from 10.99.0.1[4500] to 10.99.0.2[4500]\n")
+        r = self.m.explain("Connection activation failed", "ikev2", log)
+        self.assertEqual((r["code"], r["needs"]), ("auth", ["password"]))
+        self.assertIn("user name or password", r["text"])
+        self.assertIn("user name or password", self.m.ipsec_hint(0, log))
+
+    def test_ipsec_log_reads_networkmanagers_ikev2_daemon(self):
+        calls = []
+        self.m.run = lambda cmd, **kw: calls.append(cmd) or type("R", (), {"returncode": 0, "stdout": ""})()
+        self.m.ipsec_log(0)
+        self.assertIn("charon-nm", calls[0])
+
     def test_panel_status_counts_and_since(self):
         self.l2tp()
         self.settings["u-wg"] = {}
