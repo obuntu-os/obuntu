@@ -162,7 +162,7 @@ def decide(recipe, gates, policy):
         reasons.append("a person must check: " + "; ".join(ev["review"]))
     if recipe.get("abi_allow_removed"):
         reasons.append("the recipe allows removal of internal symbols (reviewed by a person, never automatic): "
-                       + ", ".join(a["symbol"] for a in recipe["abi_allow_removed"]))
+                       + ", ".join(a.get("symbol") or a.get("symbol_regex") for a in recipe["abi_allow_removed"]))
     if ev.get("feature_release"):
         reasons.append("feature release, not a point release: " + ev["feature_release"])
     if recipe.get("tests") == "none":
@@ -221,7 +221,7 @@ def body(recipe, gates, decision, reasons):
             lines.append(f"* **New upstream release:** `{up['version']}` ({up['origin']}), sha256 `{up['tarball']['sha256']}`")
             lines.append(f"* **Ubuntu patches dropped (already in the release):** {', '.join(recipe.get('drop_patches') or []) or 'none'}")
         for a in recipe.get("abi_allow_removed", []):
-            lines.append(f"* **Internal symbol removed (reviewed in the recipe):** `{a['library']}` `{a['symbol']}`: {a['reason']}")
+            lines.append(f"* **Internal symbol removed (reviewed in the recipe):** `{a['library']}` `{a.get('symbol') or a.get('symbol_regex')}`: {a['reason']}")
     else:
         lines.append("* **Patches:** " + ", ".join(f"`{p['name']}`" for p in recipe.get("patches", [])))
     lines += ["", "### Decision", ""]

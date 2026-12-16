@@ -47,7 +47,7 @@ if kind == "point-release":
         assert re.fullmatch(r"[0-9a-f]{64}", up["tarball"]["sha256"]), "upstream tarball must be pinned by sha256"
         assert up["tarball"]["url"].startswith("https://") and re.search(r"\.tar\.(gz|bz2|xz)$", up["tarball"]["url"]), up["tarball"]["url"]
     for a in r.get("abi_allow_removed", []):
-        assert a.get("library") and a.get("symbol") and len(a.get("reason", "")) > 20, "abi_allow_removed entries need library, symbol and a real reason"
+        assert a.get("library") and (a.get("symbol") or a.get("symbol_regex")) and len(a.get("reason", "")) > 20, "abi_allow_removed entries need library, symbol (or symbol_regex) and a real reason"
     assert up["origin"] in ("debian", "upstream"), up["origin"]
     assert r.get("tests") in ("run", "none"), "tests must be run or none"
     assert isinstance(r.get("drop_patches", []), list)
