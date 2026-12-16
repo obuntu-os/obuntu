@@ -46,15 +46,10 @@ while IFS= read -r f; do
   fi
 done < <(cd "$LIB" && find . -name '*_tests.py' -not -path '*/__pycache__/*' | sort)
 
-# Tool tests (datasets, Gym, VM)
+# Tool tests (practice VM)
 while IFS= read -r f; do
   run "${f#"$ROOT"/}" python3 "$f"
 done < <(find "$ROOT/tools" -path '*/tests/test_*.py' | sort)
-
-# Obuntu Cloud service (Cloudflare Worker code against an in-memory D1 stand-in; needs Node 22+)
-if command -v node >/dev/null 2>&1; then
-  run "cloud service (node)" bash -c "cd '$ROOT/cloud' && exec node --test --experimental-sqlite test/*.test.ts"
-fi
 
 # MCP server self-test (no AI calls)
 run "obuntu-mcp self-test" bash -c "cd '$LIB' && python3 ../../bin/obuntu-mcp --self-test"

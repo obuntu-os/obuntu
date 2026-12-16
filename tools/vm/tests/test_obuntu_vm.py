@@ -25,9 +25,8 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "guest"))
-sys.path.insert(0, str(REPO / "tools/datasets"))
 
-import gen_ui_grounding as G  # noqa: E402
+import vm_guard as G  # noqa: E402
 import obuntu_capture as C  # noqa: E402
 import obuntu_vm as V  # noqa: E402
 
@@ -390,34 +389,10 @@ class TestGuestGeometry(unittest.TestCase):
         self.assertEqual([e["occluded"] for e in els], [False, True, False, True])
         self.assertEqual([e["showing"] for e in els], [True, False, True, False])
 
-    def test_capture_dir_builds_records(self) -> None:
-        """A guest capture dir (screen-coordinate elements) goes through gen_ui_grounding --build as-is."""
-        d = pathlib.Path(_TMP) / "cap"
-        (d / "images").mkdir(parents=True)
-        (d / "a11y").mkdir()
-        from PIL import Image
-        Image.new("RGB", (G.W, G.H), (20, 20, 30)).save(d / "images/0000-x-panel.png")
-        els = []
-        for i, (role, name) in enumerate((("push button", "Open"), ("label", "Documents"), ("check box", "Wi-Fi"))):
-            ext = [300 + 120 * i, 400, 100, 30]
-            els.append({"role": role, "name": name, "states": ["enabled", "showing", "visible"], "ext": ext,
-                        "bbox": [ext[0], ext[1], ext[0] + 100, ext[1] + 30], "showing": True, "frame": [0, 0, G.W, G.H],
-                        "clip": None, "depth": 3, "app": "quickshell", "surface": "layer:panel", "z": 11.0,
-                        "coords": "screen", "origin": "hyprctl-surface", "occluded": False})
-        els.append(dict(els[0], name="Hidden", showing=False, occluded=True))
-        (d / "a11y/0000-x-panel.json").write_text(json.dumps(els))
-        (d / "captures.json").write_text(json.dumps({
-            "captures": [{"scene": "0000-x-panel", "theme": "x", "image": "images/0000-x-panel.png",
-                          "a11y": "a11y/0000-x-panel.json", "baseline": ""}],
-            "source": "obuntu-vm", "renderer_tag": "hyprland-vm-virtio-gpu-llvmpipe"}))
-        stats = G.build_records(d, limit=50, per_scene=8)
-        self.assertEqual(stats["records"], 3)
-        recs = [json.loads(x) for x in (d / "records.jsonl").read_text().splitlines()]
-        self.assertTrue(all(r["origin"] == "hyprctl-surface" for r in recs))
-        self.assertTrue(all(r["source"] == "obuntu-vm" for r in recs))
-        self.assertNotIn("Hidden", {r["target"]["name"] for r in recs})
-        r = next(r for r in recs if r["target"]["name"] == "Open")
-        self.assertEqual(r["target"]["bbox"], [300, 400, 400, 430])
+    def test_capture_dir_shape(self) -> None:
+        """Guard + geometry helpers work standalone without the obuntu-ai dataset repo."""
+        self.assertEqual(G.union([[10, 20, 30, 40], [25, 10, 50, 20]]), [10, 10, 65, 50])
+        self.assertEqual(G.intersect([10, 10, 100, 100], [50, 50, 100, 100]), [50, 50, 60, 60])
 
     def test_scenes_and_browser_argv(self) -> None:
         argv = C.browser_argv("brave-browser", pathlib.Path("/home/demo"), "http://127.0.0.1:8765/form.html")

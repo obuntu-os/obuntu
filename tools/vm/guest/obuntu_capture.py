@@ -36,7 +36,7 @@ from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import gen_ui_grounding as G  # noqa: E402  (copied next to this file)
+import vm_guard as G  # noqa: E402  (copied next to this file)
 
 W, H = G.W, G.H
 QS_SYSTEM = "/usr/share/obuntu/quickshell/shell.qml"

@@ -679,7 +679,7 @@ def capture(vm_dir: pathlib.Path, data_dir: pathlib.Path, *, cpus: int, mem_mb: 
                 report["overlay"] = "release as installed"
             ssh(vm_dir, name, ["mkdir", "-p", "datagen"])
             push(vm_dir, name, [str(HERE / "guest" / "obuntu_capture.py"),
-                                str(REPO / "tools/datasets/gen_ui_grounding.py")], "datagen/")
+                                str(HERE / "guest" / "vm_guard.py")], "datagen/")
             cmd = ["env", "OBUNTU_DATAGEN_DISPOSABLE=1", "python3", "datagen/obuntu_capture.py", "--disposable-vm",
                    "--out", "capture", "--target", str(target), "--themes", str(themes), *extra]
             t1 = time.time()
@@ -697,9 +697,10 @@ def capture(vm_dir: pathlib.Path, data_dir: pathlib.Path, *, cpus: int, mem_mb: 
     finally:
         if not keep and run_dir(vm_dir, name).exists():
             destroy(vm_dir, name)
-    sys.path.insert(0, str(REPO / "tools/datasets"))
-    import gen_ui_grounding as G  # noqa: E402
-    if (out / "captures.json").is_file():
+    ai_datasets = pathlib.Path(os.environ.get("OBUNTU_AI_DIR") or (REPO.parent / "obuntu-ai")) / "tools/datasets"
+    if (out / "captures.json").is_file() and (ai_datasets / "gen_ui_grounding.py").is_file():
+        sys.path.insert(0, str(ai_datasets))
+        import gen_ui_grounding as G  # noqa: E402
         report["records"] = G.build_records(out, limit=100000, seed=7, per_scene=per_scene)
         n = len(json.loads((out / "captures.json").read_text()).get("captures", []))
         report["screenshots"] = n
