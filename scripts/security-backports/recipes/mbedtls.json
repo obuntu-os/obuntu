@@ -247,5 +247,12 @@
     "review": [
       "668.patch: only part of it is in the release; drop_patches assumes the rest is test-only"
     ]
-  }
+  },
+  "abi_allow_removed": [
+    {
+      "library": "libmbedtls.so.21",
+      "symbol": "mbedtls_ssl_tls13_key_schedule_stage_early",
+      "reason": "Internal TLS 1.3 helper: declared only in library/ssl_tls13_keys.h (a private header that is not installed) in 3.6.5; upstream removed it in 3.6.7/3.6.8"
+    }
+  ]
 }

@@ -414,7 +414,7 @@ jobs:
           # Source once (amd64); the arm64 build's changelog timestamp differs.
           if [[ "$ARCH" == amd64 ]]; then
             files+=(build/security-backports/out/*.dsc build/security-backports/out/*.debian.tar.* \
-                    build/security-backports/out/*.orig.tar.*)
+                    build/security-backports/out/*.orig.tar.* build/security-backports/out/*.orig-*.tar.*)
           fi
           [[ ${#files[@]} -gt 0 ]] || { echo "No approved recipes."; exit 0; }
           gh release view security-backports >/dev/null 2>&1 || \
@@ -459,7 +459,7 @@ jobs:
           files=(build/security-backports/out/*.deb)
           if [[ "$ARCH" == amd64 ]]; then
             files+=(build/security-backports/out/*.dsc build/security-backports/out/*.debian.tar.* \
-                    build/security-backports/out/*.orig.tar.*)
+                    build/security-backports/out/*.orig.tar.* build/security-backports/out/*.orig-*.tar.*)
           fi
           [[ ${#files[@]} -gt 0 ]] || { echo "No approved recipes."; exit 0; }
           gh release view security-backports >/dev/null 2>&1 || \

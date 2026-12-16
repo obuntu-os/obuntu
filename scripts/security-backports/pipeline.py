@@ -160,6 +160,9 @@ def decide(recipe, gates, policy):
         reasons.append("Ubuntu patches conflict with the new release: " + ", ".join(ev["blocking"]))
     if ev.get("review"):
         reasons.append("a person must check: " + "; ".join(ev["review"]))
+    if recipe.get("abi_allow_removed"):
+        reasons.append("the recipe allows removal of internal symbols (reviewed by a person, never automatic): "
+                       + ", ".join(a["symbol"] for a in recipe["abi_allow_removed"]))
     if ev.get("feature_release"):
         reasons.append("feature release, not a point release: " + ev["feature_release"])
     if recipe.get("tests") == "none":
@@ -211,8 +214,14 @@ def body(recipe, gates, decision, reasons):
              f"* **Ubuntu archive version:** `{recipe['archive_version']}`; Ubuntu Pro fixed version: `{recipe['anchor_esm_version']}`"]
     if recipe.get("kind") == "point-release":
         up = recipe["upstream"]
-        lines.append(f"* **New upstream release:** `{up['version']}` ({up['origin']}), sha256 `{up['tarball']['sha256']}`")
-        lines.append(f"* **Ubuntu patches dropped (already in the release):** {', '.join(recipe.get('drop_patches') or []) or 'none'}")
+        if up.get("dsc"):
+            lines.append(f"* **Packaging:** Debian's own source package `{up.get('debian_version', up['version'])}` rebuilt as it is "
+                         f"(its `debian/` and test data); `.dsc` sha256 `{up['dsc']['sha256']}`")
+        else:
+            lines.append(f"* **New upstream release:** `{up['version']}` ({up['origin']}), sha256 `{up['tarball']['sha256']}`")
+            lines.append(f"* **Ubuntu patches dropped (already in the release):** {', '.join(recipe.get('drop_patches') or []) or 'none'}")
+        for a in recipe.get("abi_allow_removed", []):
+            lines.append(f"* **Internal symbol removed (reviewed in the recipe):** `{a['library']}` `{a['symbol']}`: {a['reason']}")
     else:
         lines.append("* **Patches:** " + ", ".join(f"`{p['name']}`" for p in recipe.get("patches", [])))
     lines += ["", "### Decision", ""]

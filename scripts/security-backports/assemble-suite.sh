@@ -30,7 +30,7 @@ mkdir -p "$REPO/pool/security-backports" \
   "$REPO/dists/$SUITE/main/binary-amd64" "$REPO/dists/$SUITE/main/binary-arm64" \
   "$REPO/dists/$SUITE/main/source"
 # Binaries plus full source (the libraries are (L)GPL: source must be offered alongside).
-cp -a "$BP"/*.deb "$BP"/*.dsc "$BP"/*.debian.tar.* "$BP"/*.orig.tar.* "$REPO/pool/security-backports/" 2>/dev/null || true
+cp -a "$BP"/*.deb "$BP"/*.dsc "$BP"/*.debian.tar.* "$BP"/*.orig.tar.* "$BP"/*.orig-*.tar.* "$REPO/pool/security-backports/" 2>/dev/null || true
 
 cd "$REPO"
 for arch in amd64 arm64; do

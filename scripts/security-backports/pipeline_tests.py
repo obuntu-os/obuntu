@@ -73,6 +73,12 @@ class Decide(unittest.TestCase):
             self.assertEqual(d, "needs-owner", ev)
             self.assertTrue(any(word in w for w in why), why)
 
+    def test_internal_symbol_allowance_never_auto_approves(self):
+        r = point("debian", abi_allow_removed=[{"library": "libfoo.so.1", "symbol": "foo_internal", "reason": "private"}])
+        d, why = pl.decide(r, gates(), AUTO)
+        self.assertEqual(d, "needs-owner")
+        self.assertTrue(any("foo_internal" in w for w in why))
+
     def test_policy_switches(self):
         self.assertEqual(pl.decide(point(), gates(), dict(AUTO, enabled=False))[0], "needs-owner")
         self.assertEqual(pl.decide(point(), gates(), dict(AUTO, auto_approve_routes=[]))[0], "needs-owner")

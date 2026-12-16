@@ -167,17 +167,20 @@ def plan_route(source, cves, ubuntu_up, fetch_fn=fetch, tags_fn=git_tags, cfgs=N
     # the covering release, or the next one that has a tarball (Debian packaged only some releases)
     covering_target = target
     origin, url = "upstream", None
+    deb = None
     for cand in [v for v in versions if vkey(v) >= vkey(covering_target)]:
-        for kind, tmpl in (("debian", debian_orig), ("upstream", cfg["tarball"])):
-            if not tmpl:
-                continue
+        # Debian's own full source package for this release (its debian/ and its test data) is the best route
+        if debian_orig:
+            deb = debian_dsc(cfg.get("debian_source", source), cand, fetch_fn)
+            if deb:
+                origin, url, target = "debian", deb[1], cand
+                break
+        if cfg.get("tarball"):
             try:
-                fetch_fn(tmpl.format(v=cand))
+                fetch_fn(cfg["tarball"].format(v=cand))
             except Exception:
                 continue
-            origin, url, target = kind, tmpl.format(v=cand), cand
-            break
-        if url:
+            origin, url, target = "upstream", cfg["tarball"].format(v=cand), cand
             break
     if not url:
         return {"route": "manual", "why": f"no downloadable tarball for {covering_target} or a later release in the branch"}
@@ -185,9 +188,33 @@ def plan_route(source, cves, ubuntu_up, fetch_fn=fetch, tags_fn=git_tags, cfgs=N
         return {"route": "manual", "why": f"neither Debian, the release notes, the CVE text nor the commits show any of the {len(cves)} CVEs fixed in "
                 f"{', '.join(versions)} (newest same-branch release {latest}); the fixes are not in a release of this branch yet",
                 "latest_release": latest}
-    return {"route": "point-release", "origin": origin, "target": target, "tarball_url": url,
+    return {"route": "point-release", "origin": origin, "target": target, "tarball_url": None if origin == "debian" else url, "dsc_url": url if origin == "debian" else None,
+            "debian_version": deb[0] if deb else None,
             "versions_between": versions, "cves": ev, "uncovered_cves": sorted(uncovered), "tests": cfg.get("tests", "run"),
             "feature_release": cfg.get("why_feature")}
+
+
+def debian_dsc(source, upstream, fetch_fn=fetch):
+    """(debian version, .dsc URL) of Debian's own source package for exactly this upstream release, or None."""
+    try:
+        text = fetch_fn(f"https://api.ftp-master.debian.org/madison?package={source}&text=on&s=unstable,testing,stable").decode()
+    except Exception:
+        return None
+    best = None
+    for line in text.splitlines():
+        f = [c.strip() for c in line.split("|")]
+        if len(f) >= 4 and f[0] == source and "source" in f[3] and norm_upstream(f[1]) == upstream:
+            if best is None or ("~deb" not in f[1] and "~deb" in best):
+                best = f[1]
+    if not best:
+        return None
+    prefix = source[:4] if source.startswith("lib") else source[0]
+    url = f"https://deb.debian.org/debian/pool/main/{prefix}/{source}/{source}_{best.split(':', 1)[-1]}.dsc"
+    try:
+        fetch_fn(url)
+    except Exception:
+        return None
+    return best, url
 
 
 def runtime_binaries(dsc_text):
