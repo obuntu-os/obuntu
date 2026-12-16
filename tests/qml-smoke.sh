@@ -131,6 +131,14 @@ if [[ -z "${custom_steps:-}" ]]; then
   ipc panel run "Installing Test" "echo 10%; sleep 2; echo 60%; sleep 2" >/dev/null; sleep 0.6
   expect "a background task does not open a window" no_vis "obuntu-panel"
   expect "a background task never takes the keyboard" [ -z "$(kb)" ]
+  chip() { ipc panel chip; }
+  expect "the bar chip shows the running task" grep -q '"state":"running".*"title":"Installing Test"' <<<"$(chip)"
+  ipc panel run "Second task" "true" >/dev/null; sleep 0.3
+  expect "a task started meanwhile waits its turn" grep -q '"queue":1' <<<"$(chip)"
+  sleep 4.5
+  expect "the queued task runs after the first and ends as done" grep -q '"state":"done".*"title":"Second task' <<<"$(chip)"
+  ipc panel run "Broken task" "echo see https://example.org/mirror/notes; exit 3" >/dev/null; sleep 1
+  expect "a failed task stays red in the bar" grep -q '"state":"failed"' <<<"$(chip)"
 fi
 
 log="$(sed 's/\x1b\[[0-9;]*m//g' "$T/log.txt" | grep -v 'pipewire\|qs.theme not installed\|locale\|Saving logs\|Launching config\|Shell ID\|Failed to start IPC\|HyprlandFocusGrab\|Hyprland IPC\|HYPRLAND_INSTANCE\|hyprland')"
@@ -138,6 +146,10 @@ bad="$(printf '%s\n' "$log" | grep -E 'ERROR|WARN.*(TypeError|ReferenceError|Can
 if [[ -n "$bad" ]]; then
   echo "QML problems:"; printf '%s\n' "$bad" | head -40; exit 1
 fi
+# Optional runtime files (dictate-hud.json, voice-listen.json, ...) are missing in the
+# harness, as on a fresh login: they must not flood the log (one line per retry)
+spam="$(grep -c 'File does not exist' "$T/log.txt")"
+(( spam == 0 )) || fails+=("missing optional files are logged ($spam lines): set printErrors: false")
 if (( ${#fails[@]} )); then
   echo "Behaviour checks failed:"; printf '  - %s\n' "${fails[@]}"; exit 1
 fi

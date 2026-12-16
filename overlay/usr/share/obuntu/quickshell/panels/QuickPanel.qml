@@ -59,6 +59,8 @@ Scope {
         function run(title: string, command: string): void { qp.runTask(title, ["bash", "-c", command]); }
         // A sign-in (obuntu-ai-signin): status, link and device code as buttons, answers via stdin
         function signin(title: string, command: string): void { qp.runTask(title, ["bash", "-c", command], { interactive: true }); }
+        // What the top-bar progress chip shows now (JSON: show, kind, state, title, pct, queue)
+        function chip(): string { return JSON.stringify(qp.chip); }
     }
 
     onSectionChanged: {
@@ -642,6 +644,14 @@ Scope {
     function showTask(scr, x) {
         taskSeen = true;
         toggle("task", scr, x);
+    }
+    // A task still waiting for its secret was turned down: it never started, so it
+    // must not hold the chip ("needs your answer") or the queue behind it
+    function cancelTaskInput() {
+        if (taskState !== "input") return;
+        taskState = "";
+        taskSecretLabel = "";
+        nextTaskTimer.restart();
     }
     function nextTask() {
         if (!taskQueue.length || taskProc.running) return;
@@ -1807,9 +1817,12 @@ Scope {
                     }
                     Btn {
                         icon: qp.taskState === "running" ? "󰘕" : "󰅖"
-                        label: qp.taskState === "running" ? "Hide (keeps running, you'll get a notification)" : "Close"
+                        // Success shows briefly in the top bar; a failure stays red there
+                        // (and sends one notification), so "Hide" promises only that
+                        label: qp.taskState === "running" ? "Hide (keeps running in the top bar)"
+                             : qp.taskState === "input" ? "Cancel" : "Close"
                         tint: qp.theme.muted
-                        onClicked: qp.close()
+                        onClicked: { if (qp.taskState === "input") qp.cancelTaskInput(); qp.close(); }
                     }
                 }
 
