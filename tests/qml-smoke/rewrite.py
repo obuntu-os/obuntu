@@ -21,7 +21,7 @@ def rewrite(text):
         ln = lines[i]
         m = re.match(r"^(\s*)WlrLayershell\.(\w+)\s*:(.*)$", ln)
         if not m:
-            out.append(re.sub(r"\bPanelWindow\b", "PanelWindowStub", ln))
+            out.append(re.sub(r"\b(PanelWindow|FloatingWindow)\b", "PanelWindowStub", ln))
             i += 1
             continue
         stmt = [ln]

@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Stand-in for `obuntu-ai threads ...` in the offscreen QML smoke test: made-up threads only,
+nothing real is read or run. Every other obuntu-ai command just fails quietly (as when the tool is absent)."""
+import json
+import sys
+
+a = sys.argv[1:]
+if a[:1] != ["threads"]:
+    sys.exit(1)
+T = lambda i, title, state, status, **k: {
+    "id": i, "title": title, "project": "/home/demo/app", "provider": "claude-sub", "provider_label": "Claude Code",
+    "account": None, "model": "sonnet", "status": status, "state": state, "updated_at": "2026-12-15T10:00:00Z",
+    "sandbox": True, "needs_user": None, "children": [], "parent": None, "group": None, "archived": False,
+    "tier": "off", "tokens": {"in": 1200, "out": 300, "estimated": False},
+    "tokens_total": {"in": 1200, "out": 300, "estimated": False}, "queued": 0, "running": state == "running",
+    "events": [], "tail": [], **k}
+THREADS = [
+    T("rel", "Prepare the 2.1 release", "waiting", "waiting", group="Release 2.1", children=["notes", "tests"],
+      tokens_total={"in": 9000, "out": 2500, "estimated": False}, reason="waiting for 1 sub-thread"),
+    T("notes", "Write the changelog", "running", "running", parent="rel", group="Release 2.1", model="haiku", running=True),
+    T("tests", "Fix the flaky test", "done", "done", parent="rel", group="Release 2.1", model="haiku", provider="grok-sub", provider_label="Grok"),
+    T("bug", "Login crashes on empty password", "failed", "failed", needs_user="Claude Code: usage limit"),
+    T("old", "Add dark mode", "done", "done", provider="codex-sub", provider_label="OpenAI Codex", model="gpt-x",
+      imported={"from": "codex", "label": "OpenAI Codex", "messages": 12, "redacted": 1}, group="Imported"),
+]
+cmd = a[1] if len(a) > 1 else ""
+if cmd == "list":
+    print(json.dumps(THREADS))
+elif cmd == "show":
+    t = next((x for x in THREADS if x["id"] == a[2]), None)
+    if not t:
+        print(json.dumps({"error": "no such thread"})); sys.exit(1)
+    ev = [{"seq": 1, "ts": "2026-12-15T10:00:00Z", "kind": "user", "text": t["title"], "data": {}},
+          {"seq": 2, "ts": "2026-12-15T10:01:00Z", "kind": "assistant", "text": "Done. Two files changed.", "data": {"key": "claude-sub"}}]
+    if t["id"] == "rel":
+        ev.append({"seq": 3, "ts": "2026-12-15T10:02:00Z", "kind": "child", "text": "Sub-thread “Fix the flaky test” finished:\nFixed.", "data": {"child": "tests"}})
+    print(json.dumps({**t, "events": ev, "last_seq": len(ev)}))
+elif cmd == "providers":
+    print(json.dumps([{"id": "claude-sub", "provider": "claude-sub", "account": None, "label": "Claude Code", "ready": True,
+                       "remaining_pct": 80, "limited": False},
+                      {"id": "grok-sub", "provider": "grok-sub", "account": None, "label": "Grok", "ready": True,
+                       "remaining_pct": None, "limited": False}]))
+elif cmd == "import" and "--list" in a:
+    print(json.dumps({"source": a[a.index("--from") + 1], "label": "Claude Code", "found": True, "sessions": [
+        {"id": "s1", "title": "Fix the login bug", "project": "/home/demo/app", "updated": "2026-12-14T09:00:00Z",
+         "messages": 14, "model": "sonnet", "imported": False},
+        {"id": "s2", "title": "Explain the build", "project": "/home/demo/other", "updated": "2026-12-10T09:00:00Z",
+         "messages": 4, "model": "sonnet", "imported": True}]}))
+elif cmd in ("diff",):
+    print(json.dumps({"sandbox": False, "files": []}))
+else:
+    print(json.dumps({"ok": True}))

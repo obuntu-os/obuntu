@@ -61,6 +61,7 @@ done
 # Offscreen QML smoke + popup behaviour checks (software rendering, no compositor;
 # skips itself when Quickshell isn't installed)
 run "qml-smoke" bash "$ROOT/tests/qml-smoke.sh"
+run "qml-smoke-aihub" bash "$ROOT/tests/qml-smoke-aihub.sh"
 
 run "feature-status --check" python3 "$ROOT/scripts/gen-feature-status.py" --check
 

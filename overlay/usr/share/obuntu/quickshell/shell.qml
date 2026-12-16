@@ -1,3 +1,4 @@
+//@ pragma AppId dev.obuntu.ai
 import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland

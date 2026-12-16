@@ -237,6 +237,7 @@ def classify(rel: str) -> str | None:
         "usr/local/lib/obuntu/sh/network-handover.sh",
         "usr/share/applications/obuntu-appimage-handler.desktop",
         "usr/share/applications/obuntu-deb-install.desktop",
+        "usr/share/applications/dev.obuntu.ai.desktop",
         "usr/share/applications/zen.desktop",
         "usr/local/bin/obuntu-zen",
         "usr/local/bin/obuntu-display",

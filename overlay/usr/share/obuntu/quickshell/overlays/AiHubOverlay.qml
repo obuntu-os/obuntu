@@ -7,12 +7,15 @@ import QtQuick.Layouts
 import qs.controls
 import qs.theme
 
-// Native Obuntu AI Hub Dashboard (Super+Ctrl+X / `obuntu-ai panel`)
+// Native Obuntu AI Hub Dashboard (Super+Ctrl+X / `obuntu-ai panel`) -- a normal window (xdg toplevel, app id
+// dev.obuntu.ai, set by the AppId pragma in shell.qml): it shows in the dock with a running dot, can be
+// minimised, maximised, moved, tiled and closed like any app. Closing it stops no thread (they run in their
+// own helper processes). It remembers its size and last tab.
 // Displays Local Engines, Subscriptions (Antigravity/Claude/ChatGPT/Gemini/OpenCode/Cursor/Kiro/Pi/Copilot),
 // a search over every known model (local library, CLIs, API keys, voice), Voice (OpenWhispr + obuntu-voice-models),
 // Direct APIs (keyring-backed), Open-Source GUI Models (Ollama + HuggingFace GGUF), Task Routing & Usage.
 // 0 MB extra daemon RAM; fetches state only when opened.
-PanelWindow {
+FloatingWindow {
     id: hub
     required property var theme
 
@@ -47,16 +50,52 @@ PanelWindow {
         return list;
     }
 
+    // ---- window: one instance, closable and minimisable, remembers its size and tab ----
+    readonly property bool windowed: true       // false = old behaviour: panels close the Hub while they run
+    title: "Obuntu AI"
     visible: open
-    anchors {
-        top: true
-        bottom: true
-        left: true
-        right: true
+    color: Theme.c.bg
+    implicitWidth: hub.savedW
+    implicitHeight: hub.savedH
+    minimumSize: Qt.size(560, 420)
+    property int savedW: 980
+    property int savedH: 700
+    // the window's close button (or Super+W) hides it: keep `open` in step
+    onVisibleChanged: if (!visible && open) open = false
+    function stepAside() { if (!hub.windowed) hub.open = false; }
+    // Open, or bring the existing window to the front (restoring it when it was minimised)
+    function focusWindow() {
+        const ts = Hyprland.toplevels.values || [];
+        for (let i = 0; i < ts.length; i++) {
+            const li = ts[i].lastIpcObject || {};
+            if (li.class !== "dev.obuntu.ai") continue;
+            const addr = "0x" + String(ts[i].address).replace(/^0x/, "");
+            if (li.workspace && li.workspace.name === "special:minimized") Quickshell.execDetached(["obuntu-window", "restore", addr]);
+            Hyprland.dispatch("focuswindow address:" + addr);
+            return;
+        }
     }
-    color: "transparent"
-    WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+    FileView {
+        id: winState
+        path: Quickshell.env("HOME") + "/.local/state/obuntu/ai-hub-window.json"
+        printErrors: false
+        onLoaded: {
+            try {
+                const d = JSON.parse(text());
+                if (d.w >= 560 && d.w <= 4000) hub.savedW = d.w;
+                if (d.h >= 420 && d.h <= 3000) hub.savedH = d.h;
+                if (d.tab && hub.validTab(d.tab) && !hub.open) hub.activeTab = d.tab;
+            } catch (e) {}
+        }
+    }
+    Timer {
+        id: winSave
+        interval: 800
+        onTriggered: if (hub.visible && hub.width > 0) winState.setText(JSON.stringify({ w: Math.round(hub.width), h: Math.round(hub.height), tab: hub.activeTab }) + "\n")
+    }
+    onWidthChanged: winSave.restart()
+    onHeightChanged: winSave.restart()
+    Connections { target: hub; function onActiveTabChanged() { winSave.restart(); } }
 
     function restartProc(proc) {
         proc.running = false;
@@ -75,6 +114,7 @@ PanelWindow {
     }
 
     // Keyboard: on open, focus the current tab so Tab / arrows work at once
+    Timer { id: focusLater; interval: 400; onTriggered: hub.focusWindow() }
     Timer {
         id: hubFocus
         interval: 50
@@ -120,6 +160,7 @@ PanelWindow {
         hub.refresh();
         keyCatcher.forceActiveFocus();
         hubFocus.restart();
+        focusLater.restart();        // already open: bring the window to the front
     }
 
     // Drop-down panel (QuickPanel) used to run actions with live progress
@@ -150,7 +191,7 @@ PanelWindow {
             const p = (hub.providers || []).find(x => x.id === a2) || {};
             // Subscription CLIs: one click installs, opens the browser to sign in and connects
             const tool = a2.replace(/-sub$/, "");
-            if (p.kind === "subscription" && ["claude", "codex", "gemini", "copilot", "cursor", "opencode", "antigravity", "kiro"].indexOf(tool) >= 0) {
+            if (p.kind === "subscription" && ["claude", "codex", "gemini", "grok", "copilot", "cursor", "opencode", "antigravity", "kiro"].indexOf(tool) >= 0) {
                 Quickshell.execDetached(["/usr/local/bin/obuntu-ai-setup", tool]);
                 return { direct: true, skip: true };
             }
@@ -174,13 +215,13 @@ PanelWindow {
     function runArgvInTerm(title, argv) {
         const plan = hub.panel ? hub.panelPlan(argv) : null;
         if (plan) {
-            hub.open = false;
+            hub.stepAside();
             if (plan.skip) return;
             if (plan.direct) Quickshell.execDetached(argv);
             else hub.panel.runTask(title, plan.argv, plan.opts || {});
             return;
         }
-        hub.open = false;
+        hub.stepAside();
         // Obuntu's terminal (Ghostty, via obuntu-launch), floating and centred
         const full = [
             "obuntu-launch", "terminal", "--float", "--title", title,
@@ -199,7 +240,7 @@ PanelWindow {
 
 
     // Scriptable for agents and voice: qs -p /usr/share/obuntu/quickshell/shell.qml ipc call aihub open usage | toggle threads | close | tab | thread ID | selected
-    // (tabs: providers threads search models routes voice usage)
+    // (tabs: providers threads search models routes voice usage) · aihub importFrom claude|codex|gemini|grok|opencode
     IpcHandler {
         target: "aihub"
         function open(tab: string): void { if (hub.validTab(tab)) hub.activeTab = tab; hub.openHub(); }
@@ -213,6 +254,8 @@ PanelWindow {
         // Threads: open one by id ("" = the New thread form); which one is open now.
         function thread(id: string): void { hub.activeTab = "threads"; hub.selectThread(id || ""); hub.openHub(); }
         function selected(): string { return hub.threadSel; }
+        // Import from another AI tool: "claude" | "codex" | "gemini" | "grok" | "opencode" (preview list first)
+        function importFrom(src: string): void { hub.activeTab = "threads"; hub.openHub(); threadsView.openImport(); threadsView.pickSource(src || "claude"); }
     }
     function validTab(t) { return ["providers", "threads", "search", "models", "routes", "voice", "usage"].indexOf(t) >= 0; }
 
@@ -228,7 +271,7 @@ PanelWindow {
                 if (msg && msg.ts && Math.abs((Date.now() / 1000) - msg.ts) > 5) return;
                 if (msg && msg.tab) hub.activeTab = msg.tab;
                 if (msg && msg.toggle && hub.open) {
-                    hub.open = false;
+                    hub.focusWindow();           // single instance: bring it to the front
                 } else {
                     hub.openHub();
                 }
@@ -336,7 +379,7 @@ PanelWindow {
         else if (p.signin_tool) argv = ["/usr/local/bin/obuntu-ai-setup", p.signin_tool];
         if (!argv || usageSigninProc.running) return;
         hub.usageSigninPid = p.id;
-        hub.open = false;
+        hub.stepAside();
         usageSigninProc.command = argv;
         usageSigninProc.running = true;
     }
@@ -372,6 +415,7 @@ PanelWindow {
     property bool newThreadReadOnly: false
     property bool newThreadPin: false
     property bool studioInstalled: false
+    property bool threadsShowArchived: false
     property int threadTick: 0
     readonly property var threadGroups: {
         const groups = [], at = {};
@@ -385,8 +429,8 @@ PanelWindow {
     readonly property int threadsNeedingYou: (hub.threads || []).filter(t => !!t.needs_user).length
     function threadStatusText(t) {
         const s = t.status || "";
-        return ({ queued: "Waiting", preparing: "Making sandbox", starting: "Starting", running: "Working",
-                  handing_off: "Switching AI", done: "Done", failed: "Failed", stopped: "Stopped",
+        return ({ queued: "Waiting", waiting: "Waiting for sub-threads", preparing: "Making sandbox", starting: "Starting",
+                  running: "Working", handing_off: "Switching AI", done: "Done", failed: "Failed", stopped: "Stopped",
                   limited: "Out of quota" })[s] || s;
     }
     function threadTone(t) {
@@ -405,8 +449,9 @@ PanelWindow {
         const p = (hub.threadProviders || []).find(x => x.id === key);
         return p ? p.label : String(key || "").replace(/-sub(@|$)/, "$1");
     }
-    function threadAct(args, note) {
+    function threadAct(args, note, selectNew) {
         threadActProc.note = note || "";
+        threadActProc.selectNew = !!selectNew;
         threadActProc.running = false;
         threadActProc.command = ["obuntu-ai", "threads"].concat(args);
         threadActProc.running = true;
@@ -427,22 +472,6 @@ PanelWindow {
         if (hub.threadTick % 8 === 0 && !threadProvProc.running) threadProvProc.running = true;
         hub.threadTick++;
     }
-    function startThread(prompt, project) {
-        const p = String(prompt || "").trim();
-        if (!p) { hub.statusKind = "error"; hub.statusToast = "Describe what the AI should do first."; return; }
-        let args = ["new", "--prompt", p, "--json", newThreadSandbox ? "--sandbox" : "--direct",
-                    "--mode", newThreadReadOnly ? "plan" : "edit"];
-        const proj = String(project || "").trim();
-        if (proj) args = args.concat(["--project", proj]);
-        if (hub.newThreadProvider !== "auto") {
-            const pv = (hub.threadProviders || []).find(x => x.id === hub.newThreadProvider);
-            args = args.concat(["--provider", pv ? pv.provider : hub.newThreadProvider]);
-            if (pv && pv.account) args = args.concat(["--account", pv.account]);
-            if (hub.newThreadPin) args.push("--pin");
-        }
-        threadActProc.selectNew = true;
-        hub.threadAct(args, "Thread started");
-    }
     Timer {
         interval: 2000; repeat: true; triggeredOnStart: true
         running: hub.visible && hub.activeTab === "threads"
@@ -450,7 +479,7 @@ PanelWindow {
     }
     Process {
         id: threadsProc
-        command: ["obuntu-ai", "threads", "list", "--json"]
+        command: ["obuntu-ai", "threads", "list", "--json"].concat(hub.threadsShowArchived ? ["--all"] : [])
         stdout: StdioCollector { onStreamFinished: { const d = hub.parseJson(this.text); if (Array.isArray(d)) { hub.threads = d; hub.dropGoneThread(d); } } }
     }
     // The open thread was deleted, cleaned up or belongs to an old session: never keep showing a
@@ -502,7 +531,7 @@ PanelWindow {
             if (code === 0 && !d.error) {
                 hub.statusKind = "ok";
                 hub.statusToast = d.applied ? ("Applied " + d.applied + " file" + (d.applied === 1 ? "" : "s") + " to your folder") : threadActProc.note;
-                if (threadActProc.selectNew && d.id) { hub.threadSel = d.id; hub.threadDetail = null; newPrompt.text = ""; }
+                if (threadActProc.selectNew && d.id) { hub.threadSel = d.id; hub.threadDetail = null; threadsView.clearNew(); }
             } else {
                 hub.statusKind = "error";
                 hub.statusToast = d.error || String(threadActErr.text || "").trim().split("\n").pop() || "That didn't work.";
@@ -1152,38 +1181,12 @@ PanelWindow {
     Item {
         id: keyCatcher
         focus: hub.open
-        Keys.onEscapePressed: hub.open = false
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        color: Theme.scrim
-        MouseArea { anchors.fill: parent; onClicked: hub.open = false }
-    }
-    // A click on another app or monitor closes it too (Hyprland focus grab)
-    // Closes on Esc, a click on another monitor or app, another panel opening,
-    // focus / workspace changes and password prompts (PopupDismiss).
-    PopupDismiss {
-        id: dismiss
-        name: "AiHubOverlay"
-        active: hub.open
-        screen: hub.screen
-        backdrop: false            // full-screen: its own scrim takes outside clicks
-        windows: [hub]
-        onDismissed: hub.open = false
     }
 
     Rectangle {
         id: card
-        width: Math.min(840, Math.max(520, parent.width - 40))
-        height: Math.min(620, Math.max(400, parent.height - 60))
-        anchors.centerIn: parent
-        radius: Theme.radiusLg
+        anchors.fill: parent
         color: Theme.c.bg
-        border.color: Theme.c.border
-        border.width: 1
-        // Escape closes the Hub from any control (fields don't consume it)
-        Keys.onEscapePressed: hub.open = false
         // Any key shows the focus ring (it stays hidden after a mouse open)
         Keys.onPressed: ev => { Theme.ringHidden = false; ev.accepted = false; }
 
@@ -1407,7 +1410,7 @@ PanelWindow {
                                             implicitHeight: 28
                                             kind: "ghost"
                                             text: "Open app"
-                                            onClicked: { hub.open = false; Quickshell.execDetached([prow.modelData.app]); }
+                                            onClicked: { hub.stepAside(); Quickshell.execDetached([prow.modelData.app]); }
                                         }
                                         ObButton {
                                             Layout.alignment: Qt.AlignVCenter
@@ -2166,7 +2169,7 @@ PanelWindow {
                             kind: "secondary"; icon: "󰀄"; text: "Manage voices"
                             description: "Add a voice, record it, and choose what each person may do"
                             onClicked: {
-                                hub.open = false;
+                                hub.stepAside();
                                 Quickshell.execDetached(["qs", "-p", "/usr/share/obuntu/quickshell/shell.qml", "ipc", "call", "voiceprofiles", "open"]);
                             }
                         }
@@ -2374,385 +2377,12 @@ PanelWindow {
             }
 
             // ---------- Threads ----------
-            RowLayout {
+            AiThreads {
+                id: threadsView
+                hub: hub
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: hub.activeTab === "threads"
-                spacing: 14
-
-                // Thread list, grouped by project folder
-                ColumnLayout {
-                    Layout.preferredWidth: 250
-                    Layout.maximumWidth: 250
-                    Layout.minimumWidth: 220
-                    Layout.fillWidth: false
-                    Layout.fillHeight: true
-                    spacing: 6
-                    ObButton {
-                        Layout.fillWidth: true
-                        kind: hub.threadSel === "" ? "primary" : "secondary"
-                        icon: "󰐕"; text: "New thread"
-                        onClicked: { hub.threadSel = ""; hub.threadDetail = null; newPrompt.input.forceActiveFocus(Qt.TabFocusReason); }
-                    }
-                    ObButton {
-                        Layout.fillWidth: true
-                        visible: hub.studioInstalled
-                        kind: "ghost"; icon: "󰏌"; text: "Open in Obuntu AI app"
-                        onClicked: { hub.open = false; Quickshell.execDetached(hub.threadSel ? ["obuntu-ai-studio", "--thread", hub.threadSel] : ["obuntu-ai-studio"]); }
-                    }
-                    Flickable {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        clip: true
-                        contentHeight: tList.implicitHeight
-                        boundsBehavior: Flickable.StopAtBounds
-                        ColumnLayout {
-                            id: tList
-                            width: parent.width
-                            spacing: 2
-                            Text {
-                                visible: (hub.threads || []).length === 0
-                                Layout.fillWidth: true; wrapMode: Text.Wrap
-                                text: "No threads yet. Each thread is one job for an AI in one project folder; several can run at once."
-                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
-                            }
-                            Repeater {
-                                model: hub.threadGroups
-                                delegate: ColumnLayout {
-                                    id: tg
-                                    required property var modelData
-                                    Layout.fillWidth: true
-                                    spacing: 1
-                                    Text {
-                                        Layout.topMargin: 6
-                                        text: "󰉋  " + tg.modelData.name
-                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; font.weight: Font.DemiBold
-                                        elide: Text.ElideMiddle; Layout.fillWidth: true
-                                    }
-                                    Repeater {
-                                        model: tg.modelData.items
-                                        delegate: Rectangle {
-                                            id: trow
-                                            required property var modelData
-                                            readonly property bool _hubRow: true
-                                            readonly property bool sel: hub.threadSel === modelData.id
-                                            Layout.fillWidth: true
-                                            implicitHeight: 44
-                                            radius: Theme.radius - 2
-                                            color: sel ? Theme.c.surface : (trMa.containsMouse ? Theme.alpha(Theme.c.surface, 0.5) : "transparent")
-                                            border.width: sel ? 1 : 0
-                                            border.color: Theme.c.border
-                                            activeFocusOnTab: true
-                                            Keys.onPressed: ev => hub.rowKeys(trow, ev, () => hub.selectThread(trow.modelData.id))
-                                            Accessible.role: Accessible.ListItem
-                                            Accessible.name: (trow.modelData.title || "") + ", " + hub.threadStatusText(trow.modelData)
-                                                             + (trow.modelData.needs_user ? ", needs you" : "")
-                                            Accessible.description: trow.modelData.provider_label || ""
-                                            Accessible.focusable: true
-                                            Accessible.selected: trow.sel
-                                            Accessible.onPressAction: hub.selectThread(trow.modelData.id)
-                                            FocusRing { gap: -Theme.focusWidth }
-                                            MouseArea { id: trMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.selectThread(trow.modelData.id) }
-                                            RowLayout {
-                                                anchors.fill: parent
-                                                anchors.leftMargin: 8; anchors.rightMargin: 8
-                                                spacing: 8
-                                                ProvBadge { pid: trow.modelData.provider || ""; Layout.alignment: Qt.AlignVCenter }
-                                                ColumnLayout {
-                                                    Layout.fillWidth: true
-                                                    Layout.minimumWidth: 0
-                                                    spacing: 1
-                                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: trow.modelData.title || ""; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.Medium }
-                                                    Text {
-                                                        Layout.fillWidth: true; elide: Text.ElideRight
-                                                        text: (trow.modelData.needs_user ? "Needs you · " : "") + hub.threadStatusText(trow.modelData) + "  ·  " + hub.fmtAgo(trow.modelData.updated_at)
-                                                        color: hub.threadTone(trow.modelData); font.family: Theme.font; font.pixelSize: Theme.textXs + 1
-                                                    }
-                                                }
-                                                Rectangle {
-                                                    width: 6; height: 6; radius: 3; Layout.alignment: Qt.AlignVCenter
-                                                    visible: trow.modelData.running || !!trow.modelData.needs_user
-                                                    color: trow.modelData.needs_user ? Theme.c.yellow : Theme.c.fg
-                                                    SequentialAnimation on opacity {
-                                                        running: trow.modelData.running && hub.visible; loops: Animation.Infinite
-                                                        NumberAnimation { to: 0.25; duration: 700 } NumberAnimation { to: 1; duration: 700 }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Rectangle { Layout.fillHeight: true; implicitWidth: 1; color: Theme.c.border }
-
-                // New thread form
-                Flickable {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    visible: hub.threadSel === ""
-                    clip: true
-                    contentHeight: newCol.implicitHeight + 8
-                    boundsBehavior: Flickable.StopAtBounds
-                    ColumnLayout {
-                        id: newCol
-                        width: parent.width - 4
-                        x: 2
-                        spacing: 10
-                        SectionTitle {
-                            Layout.topMargin: 0
-                            title: "New thread"
-                            note: "Obuntu picks the AI with room for the job and moves on when one runs low."
-                        }
-                        ObField {
-                            id: newPrompt
-                            icon: "󰚩"
-                            placeholder: "What should the AI do? e.g. fix the failing test"
-                            accessibleName: "Task for the AI"
-                            input.onAccepted: hub.startThread(newPrompt.text, newProject.text)
-                        }
-                        ObField {
-                            id: newProject
-                            icon: "󰉋"
-                            placeholder: "Project folder, e.g. ~/code/app (empty: a new folder)"
-                            accessibleName: "Project folder"
-                            input.onAccepted: hub.startThread(newPrompt.text, newProject.text)
-                        }
-                        Text { text: "Where it works"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Chip { text: "Sandbox (recommended)"; on: hub.newThreadSandbox; onClicked: hub.newThreadSandbox = true }
-                            Chip { text: "Work directly in folder"; on: !hub.newThreadSandbox; onClicked: hub.newThreadSandbox = false }
-                        }
-                        Text {
-                            Layout.fillWidth: true; wrapMode: Text.Wrap
-                            text: hub.newThreadSandbox ? "Works on a copy (a git worktree for git projects). Your folder changes only when you press Apply."
-                                                       : "Changes land in your folder as the AI works."
-                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
-                        }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Chip { text: "Can change files"; on: !hub.newThreadReadOnly; onClicked: hub.newThreadReadOnly = false }
-                            Chip { text: "Read-only (plan, review)"; on: hub.newThreadReadOnly; onClicked: hub.newThreadReadOnly = true }
-                        }
-                        Text { text: "Which AI"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Chip { text: "Auto (recommended)"; on: hub.newThreadProvider === "auto"; onClicked: hub.newThreadProvider = "auto" }
-                            Repeater {
-                                model: (hub.threadProviders || []).filter(p => p.ready)
-                                delegate: Chip {
-                                    required property var modelData
-                                    text: modelData.label + (modelData.limited ? " · limited" : (modelData.remaining_pct != null ? " · " + Math.round(modelData.remaining_pct) + "%" : ""))
-                                    on: hub.newThreadProvider === modelData.id
-                                    onClicked: hub.newThreadProvider = modelData.id
-                                }
-                            }
-                        }
-                        Chip {
-                            visible: hub.newThreadProvider !== "auto"
-                            radio: false
-                            text: (hub.newThreadPin ? "󰐃 " : "") + "Keep it on this AI (no automatic switching)"
-                            on: hub.newThreadPin
-                            onClicked: hub.newThreadPin = !hub.newThreadPin
-                        }
-                        Text {
-                            visible: (hub.threadProviders || []).length > 0 && (hub.threadProviders || []).filter(p => p.ready).length === 0
-                            Layout.fillWidth: true; wrapMode: Text.Wrap
-                            text: "No AI coding tool is ready yet. Sign in to one on the Providers tab."
-                            color: Theme.c.yellow; font.family: Theme.font; font.pixelSize: Theme.textSm
-                        }
-                        RowLayout {
-                            ObButton { kind: "primary"; icon: "󰐊"; text: "Start"; onClicked: hub.startThread(newPrompt.text, newProject.text) }
-                            Item { Layout.fillWidth: true }
-                        }
-                    }
-                }
-
-                // One thread: conversation, changes, actions, reply
-                Flickable {
-                    id: tFlick
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    visible: hub.threadSel !== ""
-                    clip: true
-                    contentHeight: tCol.implicitHeight + 8
-                    boundsBehavior: Flickable.StopAtBounds
-                    readonly property var t: (hub.threadDetail && hub.threadDetail.id === hub.threadSel ? hub.threadDetail : null)
-                                             || (hub.threads || []).find(x => x.id === hub.threadSel) || ({})
-                    ColumnLayout {
-                        id: tCol
-                        width: parent.width - 4
-                        x: 2
-                        spacing: 8
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            ProvBadge { pid: tFlick.t.provider || "" }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                spacing: 1
-                                Text { Layout.fillWidth: true; elide: Text.ElideRight; text: tFlick.t.title || ""; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text + 1; font.weight: Font.DemiBold }
-                                Text {
-                                    Layout.fillWidth: true; elide: Text.ElideRight
-                                    text: [tFlick.t.provider_label, tFlick.t.model, tFlick.t.sandbox ? "sandbox" : "in folder",
-                                           tFlick.t.mode === "plan" ? "read-only" : "", tFlick.t.pinned ? "pinned" : ""].filter(x => x).join("  ·  ")
-                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
-                                }
-                            }
-                            Tag { text: hub.threadStatusText(tFlick.t); tone: hub.threadTone(tFlick.t) }
-                        }
-                        Text {
-                            Layout.fillWidth: true; wrapMode: Text.Wrap
-                            visible: !!tFlick.t.reason && !tFlick.t.needs_user
-                            text: tFlick.t.reason || ""
-                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
-                        }
-                        Rectangle {   // "Something needs you" banner
-                            Layout.fillWidth: true
-                            visible: !!tFlick.t.needs_user
-                            implicitHeight: nyTxt.implicitHeight + 14
-                            radius: Theme.radius - 2
-                            color: Theme.alpha(Theme.c.yellow, 0.10)
-                            border.width: 1; border.color: Theme.alpha(Theme.c.yellow, 0.5)
-                            Accessible.role: Accessible.AlertMessage
-                            Accessible.name: "Needs you: " + (tFlick.t.needs_user || "")
-                            Text { id: nyTxt; anchors.fill: parent; anchors.margins: 7; wrapMode: Text.Wrap; text: "Needs you: " + (tFlick.t.needs_user || ""); color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm }
-                        }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            ObButton { visible: !!tFlick.t.running; kind: "danger"; icon: "󰓛"; text: "Stop"; implicitHeight: 28; onClicked: hub.threadAct(["stop", hub.threadSel, "--json"], "Stopped") }
-                            ObButton { implicitHeight: 28; icon: "󰑓"; text: "Switch AI"; description: "Move this thread to the next best AI, keeping its context"
-                                       onClicked: hub.threadAct(["switch", hub.threadSel, "--json"], "Switching to the next best AI") }
-                            ObButton { implicitHeight: 28; icon: "󰐃"; text: tFlick.t.pinned ? "Unpin" : "Pin"
-                                       description: tFlick.t.pinned ? "Let Obuntu move it when quota runs low" : "Keep it on the current AI and account"
-                                       enabled_: !!tFlick.t.pinned || !!tFlick.t.provider
-                                       onClicked: hub.threadAct(tFlick.t.pinned ? ["pin", hub.threadSel, "--unpin"] : ["pin", hub.threadSel, "--json"], tFlick.t.pinned ? "Unpinned" : "Pinned") }
-                            ObButton { implicitHeight: 28; icon: "󰉋"; text: "Open folder"
-                                       onClicked: Quickshell.execDetached(["xdg-open", tFlick.t.sandbox_path || tFlick.t.project || ""]) }
-                            ObButton { visible: !tFlick.t.running; kind: "ghost"; implicitHeight: 28; icon: "󰆴"; text: "Delete"
-                                       description: "Delete the thread and its sandbox (your folder is not touched)"
-                                       onClicked: { hub.threadAct(["delete", hub.threadSel, "--json"], "Thread deleted"); hub.threadSel = ""; } }
-                        }
-                        Flow {   // move to a specific AI / account
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Text { text: "Move to:"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; height: 26; verticalAlignment: Text.AlignVCenter }
-                            Repeater {
-                                model: (hub.threadProviders || []).filter(p => p.ready && p.id !== tFlick.t.key)
-                                delegate: Chip {
-                                    required property var modelData
-                                    radio: false
-                                    text: modelData.label
-                                    onClicked: {
-                                        const a = ["switch", hub.threadSel, "--provider", modelData.provider, "--json"];
-                                        hub.threadAct(modelData.account ? a.concat(["--account", modelData.account]) : a, "Moving to " + modelData.label);
-                                    }
-                                }
-                            }
-                        }
-
-                        // Changes in the sandbox
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            visible: !!hub.threadDiff && (hub.threadDiff.files || []).length > 0 && !tFlick.t.running
-                            spacing: 4
-                            SectionTitle { title: "Changes"; note: "In the sandbox. Your folder is untouched until you press Apply." }
-                            Repeater {
-                                model: hub.threadDiff ? (hub.threadDiff.files || []).slice(0, 30) : []
-                                delegate: Text {
-                                    required property var modelData
-                                    Layout.fillWidth: true; elide: Text.ElideMiddle
-                                    text: modelData.status.charAt(0).toUpperCase() + "  " + modelData.path
-                                          + (modelData.add != null ? "   +" + modelData.add + " −" + modelData.del : "")
-                                    color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: Theme.textXs + 1
-                                }
-                            }
-                            Rectangle {
-                                Layout.fillWidth: true
-                                implicitHeight: Math.min(220, patchTxt.implicitHeight + 12)
-                                radius: Theme.radius - 2
-                                color: Theme.c.surface
-                                clip: true
-                                Text {
-                                    id: patchTxt
-                                    x: 6; y: 6; width: parent.width - 12
-                                    text: hub.threadDiff ? (hub.threadDiff.files || []).map(f => f.patch).join("").split("\n").slice(0, 60).join("\n") : ""
-                                    color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: Theme.textXs
-                                    wrapMode: Text.NoWrap; elide: Text.ElideRight; textFormat: Text.PlainText
-                                    Accessible.ignored: true
-                                }
-                            }
-                            RowLayout {
-                                spacing: 6
-                                ObButton { kind: "primary"; icon: "󰄬"; text: "Apply to my folder"; implicitHeight: 28; onClicked: hub.threadAct(["apply", hub.threadSel, "--json"], "Applied") }
-                                ObButton { icon: "󰜺"; text: "Discard"; implicitHeight: 28; onClicked: hub.threadAct(["discard", hub.threadSel, "--json"], "Changes discarded") }
-                                ObButton { kind: "ghost"; icon: "󰉋"; text: "Open sandbox"; implicitHeight: 28; onClicked: Quickshell.execDetached(["xdg-open", (hub.threadDiff && hub.threadDiff.path) || tFlick.t.sandbox_path || ""]) }
-                            }
-                        }
-
-                        // Conversation (tool lines are shown as live activity below)
-                        Repeater {
-                            model: (tFlick.t.events || []).filter(e => e.kind !== "tool" && !(e.kind === "status" && !/^(Working in a sandbox|pinned|unpinned)/.test(e.text))).slice(-40)
-                            delegate: ColumnLayout {
-                                id: ev
-                                required property var modelData
-                                readonly property bool turn: modelData.kind === "user" || modelData.kind === "assistant"
-                                Layout.fillWidth: true
-                                spacing: 1
-                                Text {
-                                    visible: ev.turn
-                                    text: ev.modelData.kind === "user" ? "You" : ((ev.modelData.data && ev.modelData.data.key) ? hub.providerLabelFor(ev.modelData.data.key) : "AI")
-                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; font.weight: Font.DemiBold
-                                }
-                                Text {
-                                    Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                                    text: ev.turn ? ev.modelData.text : ("— " + ev.modelData.text)
-                                    color: ev.turn ? Theme.c.fg : (ev.modelData.kind === "error" ? Theme.c.red : (ev.modelData.kind === "needs_user" ? Theme.c.yellow : Theme.c.muted))
-                                    font.family: Theme.font; font.pixelSize: ev.turn ? Theme.textSm + 1 : Theme.textXs + 1
-                                    font.italic: !ev.turn
-                                }
-                            }
-                        }
-                        Rectangle {   // live activity
-                            Layout.fillWidth: true
-                            visible: !!tFlick.t.running && (tFlick.t.tail || []).length > 0
-                            implicitHeight: actTxt.implicitHeight + 12
-                            radius: Theme.radius - 2
-                            color: Theme.c.surface
-                            Text {
-                                id: actTxt
-                                x: 6; y: 6; width: parent.width - 12
-                                text: (tFlick.t.tail || []).slice(-8).join("\n")
-                                color: Theme.c.muted; font.family: Theme.mono; font.pixelSize: Theme.textXs
-                                wrapMode: Text.NoWrap; elide: Text.ElideRight; textFormat: Text.PlainText
-                            }
-                        }
-                        RowLayout {   // reply
-                            Layout.fillWidth: true
-                            spacing: 6
-                            ObField {
-                                id: replyField
-                                icon: "󰍩"
-                                placeholder: tFlick.t.running ? "Working… you can reply when it's done" : "Reply to continue this thread"
-                                accessibleName: "Reply"
-                                input.onAccepted: if (!tFlick.t.running && replyField.text.trim()) { hub.threadAct(["send", hub.threadSel, "--prompt", replyField.text, "--json"], "Sent"); replyField.text = ""; }
-                            }
-                            ObButton {
-                                kind: "primary"; icon: "󰒊"; text: "Send"; enabled_: !tFlick.t.running
-                                onClicked: if (replyField.text.trim()) { hub.threadAct(["send", hub.threadSel, "--prompt", replyField.text, "--json"], "Sent"); replyField.text = ""; }
-                            }
-                        }
-                    }
-                }
             }
 
             // ---------- Usage & tools ----------
@@ -3057,15 +2687,15 @@ PanelWindow {
                 spacing: 8
                 ObButton {
                     kind: "secondary"; icon: "󰍹"; text: "Computer Pilot"
-                    onClicked: { hub.open = false; Quickshell.execDetached(["obuntu-ai", "overlay", "@ "]); }
+                    onClicked: { hub.stepAside(); Quickshell.execDetached(["obuntu-ai", "overlay", "@ "]); }
                 }
                 ObButton {
                     kind: "secondary"; icon: "󰍬"; text: "Voice Pilot"
-                    onClicked: { hub.open = false; Quickshell.execDetached(["obuntu-computer", "voice"]); }
+                    onClicked: { hub.stepAside(); Quickshell.execDetached(["obuntu-computer", "voice"]); }
                 }
                 Item { Layout.fillWidth: true }
                 Text {
-                    text: "Super+Ctrl+X  ·  Esc to close"
+                    text: "Super+Ctrl+X  ·  Super+W to close"
                     color: Theme.c.muted
                     font.family: Theme.font
                     font.pixelSize: Theme.textXs

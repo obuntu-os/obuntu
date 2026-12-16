@@ -1,0 +1,13 @@
+# threads-list
+aihub open threads
+# threads-detail (a parent that waits for its sub-threads)
+aihub thread rel
+# threads-sub-thread
+aihub thread notes
+# threads-import
+aihub importFrom claude
+aihub importFrom grok
+# window-close
+aihub close
+aihub toggle threads
+aihub close
