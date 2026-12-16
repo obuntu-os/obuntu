@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# obuntu-input: turn the touchpad or touchscreen on and off.
+# obuntu-input: turn the touchpad or touchscreen on and off, and choose how windows get focus.
 #   obuntu-input touchpad    [on|off|toggle|status]   (default: toggle)
 #   obuntu-input touchscreen [on|off|toggle|status|present]
+#   obuntu-input focus       [click|mouse|toggle|status]  click a window to type in it (default),
+#                            or the keyboard follows the mouse pointer
 # status and present are silent (the menu asks them each time it opens): present exits
 # 0 when the device exists, status prints on/off (or "none", exit 1, when it doesn't).
 # Devices are found with `hyprctl devices -j`; the change lasts until the next
@@ -14,7 +16,7 @@ action="${2:-toggle}"
 STATE="${XDG_RUNTIME_DIR:-/tmp}/obuntu-input"
 mkdir -p "$STATE"
 
-usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
 
 devices() {
   local j; j="$(hyprctl devices -j 2>/dev/null)" || return 0
@@ -23,6 +25,48 @@ devices() {
     touchscreen) jq -r '(.touch[]?.name), (.tablets[]? | select((.name // "") | test("touch|finger|elan|wacom.*finger"; "i")) | .name)' <<<"$j" | sort -u ;;
   esac
 }
+
+# ---- Window focus: click to focus (follow_mouse 2) or follow the mouse (1) ----
+# The choice is kept in ~/.config/obuntu/input.json and in a managed block at the end
+# of ~/.config/hypr/user.conf (read last, so it survives config reloads); it applies at
+# once with hyprctl keyword.
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
+focus_live() {
+  hyprctl getoption input:follow_mouse -j 2>/dev/null | jq -r '.int // empty' 2>/dev/null || true
+}
+focus_status() {
+  local v; v="$(focus_live)"
+  if [[ -z "$v" ]]; then
+    v="$(jq -r '.focus // empty' "${CFG}/obuntu/input.json" 2>/dev/null || true)"
+    [[ "$v" == mouse ]] && v=1 || v=2
+  fi
+  [[ "$v" == 1 ]] && echo mouse || echo click
+}
+focus_set() {   # click|mouse
+  local want="$1" n=2 f="${CFG}/obuntu/input.json" uc="${CFG}/hypr/user.conf" tmp
+  [[ "$want" == mouse ]] && n=1
+  mkdir -p "${CFG}/obuntu" "${CFG}/hypr"
+  tmp="$(mktemp "${f}.XXXXXX")"
+  { jq --arg v "$want" '.focus = $v' "$f" 2>/dev/null || jq -n --arg v "$want" '{focus: $v}'; } > "$tmp"
+  mv -f "$tmp" "$f"
+  touch "$uc"
+  tmp="$(mktemp "${uc}.XXXXXX")"
+  awk '/^# >>> obuntu window focus >>>/{skip=1} !skip{print} /^# <<< obuntu window focus <<</{skip=0}' "$uc" > "$tmp"
+  printf '%s\n' "# >>> obuntu window focus >>> (Mouse & touchpad settings; obuntu-input focus)" \
+    "input {" "    follow_mouse = ${n}" "}" "# <<< obuntu window focus <<<" >> "$tmp"
+  cat "$tmp" > "$uc"; rm -f "$tmp"
+  hyprctl keyword input:follow_mouse "$n" >/dev/null 2>&1 || true
+}
+if [[ "$kind" == focus ]]; then
+  case "${2:-status}" in
+    status) focus_status ;;
+    click|mouse) focus_set "$2"; echo "Window focus: $2" ;;
+    toggle) if [[ "$(focus_status)" == click ]]; then focus_set mouse; echo "Window focus: mouse"
+            else focus_set click; echo "Window focus: click"; fi ;;
+    *) usage >&2; exit 2 ;;
+  esac
+  exit 0
+fi
 
 case "$kind" in
   touchpad)    label="Touchpad" ;;

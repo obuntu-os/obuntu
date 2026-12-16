@@ -1633,6 +1633,13 @@
           "action": "obuntu-setup input"
         },
         {
+          "id": "window_focus",
+          "icon": "󰆿",
+          "label": "Window focus: click to focus / follow the mouse",
+          "action": "obuntu-input focus toggle",
+          "state": "obuntu-input focus status"
+        },
+        {
           "id": "touchpad",
           "icon": "󰟸",
           "label": "Touchpad",

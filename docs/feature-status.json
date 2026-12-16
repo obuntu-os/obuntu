@@ -520,6 +520,16 @@
       "status": "experimental"
     },
     {
+      "id": "window-focus",
+      "name": "Click to focus or focus follows mouse",
+      "description": "Choose how windows get the keyboard in Mouse & touchpad settings or Super+Space (its state shown): click a window to type in it (default, so a brushed touchpad never moves your typing) or let the keyboard follow the mouse. Applies at once and survives reloads; obuntu-input focus click|mouse.",
+      "area": "Desktop",
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, moving the pointer over another window left the keyboard where it was until a click; Follow the mouse moved it with the pointer; the choice applied from the settings form and the menu, survived a config reload, and an existing install's old default moved to click to focus."
+    },
+    {
       "id": "default-apps",
       "name": "Default apps",
       "description": "Choose the browser, terminal, file manager, text editor, image viewer and video player in one form; Obuntu's launch keys follow it. Browsers that aren't installed yet (Zen, Ladybird, Firefox, Chromium, Brave, Chrome) are listed too: picking one installs it from its official source with progress in the top bar, then makes it the default.",

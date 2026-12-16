@@ -61,4 +61,49 @@ n1="$(ls "$T/xdg/mako" | grep -c bak-)"
 env PATH="/usr/bin:/bin" XDG_CONFIG_HOME="$T/xdg" bash "$mig"
 [[ "$(ls "$T/xdg/mako" | grep -c bak-)" == "$n1" && "$(grep -c 'mode=do-not-disturb' "$T/xdg/mako/config")" == 1 ]] \
   && ok "mako migration is a no-op the second time" || bad "mako migration ran twice"
+# Window focus: click to focus / follow the mouse (obuntu-input focus + migration)
+F="$T/focus"; mkdir -p "$F/bin" "$F/cfg/hypr"
+cat > "$F/bin/hyprctl" <<SH
+#!/bin/sh
+if [ "\$1" = getoption ]; then v=\$(cat "$F/live" 2>/dev/null); [ -n "\$v" ] && echo "{\"int\": \$v}"; exit 0; fi
+[ "\$1" = keyword ] && echo "\$3" > "$F/live"
+exit 0
+SH
+chmod +x "$F/bin/hyprctl"
+sed "s|/usr/local/lib/obuntu/sh/common.sh|$ROOT/overlay/usr/local/lib/obuntu/sh/common.sh|" "$B/obuntu-input" > "$F/bin/obuntu-input"; chmod +x "$F/bin/obuntu-input"
+fenv() { env PATH="$F/bin:/usr/bin:/bin" XDG_RUNTIME_DIR="$T/run" XDG_CONFIG_HOME="$F/cfg" HOME="$F" "$@"; }
+echo 1 > "$F/live"
+[[ "$(fenv obuntu-input focus status)" == mouse ]] && ok "focus status reads Hyprland (1 = follow the mouse)" || bad "focus status"
+fenv obuntu-input focus toggle >/dev/null; fenv obuntu-input focus click >/dev/null
+[[ "$(cat "$F/live")" == 2 && "$(fenv obuntu-input focus status)" == click ]] && ok "click to focus applies live (follow_mouse 2)" || bad "focus click live=$(cat "$F/live")"
+[[ "$(grep -c '>>> obuntu window focus' "$F/cfg/hypr/user.conf")" == 1 && "$(grep -c 'follow_mouse = 2' "$F/cfg/hypr/user.conf")" == 1 ]] \
+  && ok "kept in one managed user.conf block (survives reloads)" || bad "user.conf: $(cat "$F/cfg/hypr/user.conf")"
+[[ "$(jq -r .focus "$F/cfg/obuntu/input.json")" == click ]] && ok "choice stored in ~/.config/obuntu/input.json" || bad "input.json"
+fenv obuntu-input focus mouse >/dev/null
+[[ "$(cat "$F/live")" == 1 && "$(grep -c 'follow_mouse = 1' "$F/cfg/hypr/user.conf")" == 1 && "$(grep -c '>>> obuntu window focus' "$F/cfg/hypr/user.conf")" == 1 ]] \
+  && ok "follow the mouse replaces the block" || bad "focus mouse"
+
+fmig="$ROOT/overlay/usr/share/obuntu/migrations/20261216130000-window-focus-click.sh"
+case_mig() {   # <hyprland.conf follow_mouse> <user.conf line or ""> -> prints "<input.json focus> <managed blocks> <live>"
+  rm -rf "$F/cfg" "$F/live"; mkdir -p "$F/cfg/hypr"
+  printf 'input {\n    follow_mouse = %s\n}\n' "$1" > "$F/cfg/hypr/hyprland.conf"
+  printf '%s\n' "$2" > "$F/cfg/hypr/user.conf"
+  fenv bash "$fmig"
+  echo "$(jq -r .focus "$F/cfg/obuntu/input.json" 2>/dev/null) $(grep -c '>>> obuntu window focus' "$F/cfg/hypr/user.conf") $(cat "$F/live" 2>/dev/null || echo -)"
+}
+[[ "$(case_mig 1 "")" == "click 1 2" ]] && ok "migration: old packaged default moves to click to focus" || bad "migration default: $(case_mig 1 "")"
+[[ "$(case_mig 2 "")" == "click 0 -" ]] && ok "migration: click already set in hyprland.conf is kept" || bad "migration hc=2: $(case_mig 2 "")"
+[[ "$(case_mig 1 "input:follow_mouse = 1")" == "mouse 0 -" && "$(case_mig 1 "    follow_mouse = 1")" == "mouse 0 -" ]] \
+  && ok "migration: follow the mouse chosen in user.conf is kept" || bad "migration uc=1: $(case_mig 1 "    follow_mouse = 1")"
+out="$(case_mig 1 "")"; fenv bash "$fmig"
+[[ "$(grep -c '>>> obuntu window focus' "$F/cfg/hypr/user.conf")" == 1 ]] && ok "migration is a no-op the second time" || bad "migration twice"
+# "Started from the desktop" detection: forms, not terminals. Hyprland's own stdin is the
+# login VT (/dev/ttyN), so key bindings inherit it; only a pty means a terminal window.
+gfn="$(grep -m1 '^gui()' "$B/obuntu-setup")"
+[[ "$(WAYLAND_DISPLAY=w bash -c "$gfn; gui && echo gui" </dev/null)" == gui ]] && ok "menu launch (no stdin) counts as desktop" || bad "gui() with /dev/null"
+if command -v script >/dev/null; then
+  r="$(WAYLAND_DISPLAY=w script -qc "bash -c '$gfn; gui && echo gui || echo term'" /dev/null | tr -d '\r')"
+  [[ "$r" == term ]] && ok "a terminal window (pty) still gets the terminal flow" || bad "gui() in a pty: $r"
+fi
+[[ "$gfn" == *'/dev/tty[0-9]*'* ]] && ok "a key binding (stdin = login VT) counts as desktop" || bad "gui() ignores the VT case"
 exit $fail
