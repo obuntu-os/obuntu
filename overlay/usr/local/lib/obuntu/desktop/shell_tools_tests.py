@@ -191,6 +191,22 @@ class PopupRules(unittest.TestCase):
                if "PopupDismiss" in f.read_text() and "dismiss.held ? WlrKeyboardFocus.Exclusive" in f.read_text()]
         self.assertEqual(bad, [])
 
+    def test_popup_menus_use_their_own_grab(self):
+        # A Hyprland focus grab keeps the pointer out of xdg popups (PopupWindow), so
+        # the dock's right-click menu items could not be clicked: menus in popups hold
+        # the popup grab (grabFocus) and their PopupDismiss sets grab: false
+        import re
+        bad = []
+        for f in self.qml_files():
+            t = f.read_text()
+            popups = set(re.findall(r"PopupWindow \{\s*id: (\w+)", t))
+            for block in re.findall(r"PopupDismiss \{(.*?)\n    \}", t, re.S):
+                m = re.search(r"windows: \[([^\]]*)\]", block)
+                ids = {x.strip() for x in m.group(1).split(",")} if m else set()
+                if ids & popups and "grab: false" not in block:
+                    bad.append(f.name)
+        self.assertEqual(bad, [])
+
 
 if __name__ == "__main__":
     unittest.main()
