@@ -549,6 +549,7 @@ def main(argv: list[str] | None = None) -> int:
     nw.add_argument("--pin", action="store_true")
     nw.add_argument("--title")
     nw.add_argument("--group")
+    nw.add_argument("--orchestrate", action="store_true", help="the AI may hand sub-tasks to helper threads")
     nw.add_argument("--tier", choices=("off", "auto") + rt.TIERS_ORDER, help="model size: cheapest capable first")
     nw.add_argument("--json", action="store_true")
     nw.add_argument("--wait", action="store_true", help="run in the foreground until it ends")
@@ -643,7 +644,8 @@ def main(argv: list[str] | None = None) -> int:
         elif cmd in ("new", "start"):
             prompt = _prompt_arg(a.prompt) or " ".join(a.words) or ("" if sys.stdin.isatty() else sys.stdin.read())
             t = new(prompt, a.project, a.provider, a.account, a.model, a.workspace, a.mode, a.pin, a.job, a.title,
-                    spawn=not a.wait, group=a.group, tier=a.tier)
+                    spawn=not a.wait, group=a.group, tier=a.tier,
+                    extra={"orchestrate": True} if a.orchestrate else None)
             if a.open:
                 open_hub()
             if a.wait:

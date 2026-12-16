@@ -836,6 +836,8 @@ def _sub_auth_detected(meta: dict[str, Any]) -> tuple[bool, bool]:
         return True, True
     if cli == "gemini" and (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
         return True, True
+    if cli == "grok" and os.environ.get("XAI_API_KEY"):
+        return True, True
     if cli == "cursor-agent" and os.environ.get("CURSOR_API_KEY"):
         return True, True
     if cli == "pi" and any(os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY")):
@@ -890,8 +892,6 @@ def inspect_all_providers(cfg: dict[str, Any] | None = None, *, local_only: bool
     ]
     local_oai_cfg_url = (ucfg.get("providers", {}).get("local-openai", {}).get("base_url") or
                          (cfg.get("openai_compat_url", "") if is_local_url(cfg.get("openai_compat_url", "")) else ""))
-    if cli == "grok" and os.environ.get("XAI_API_KEY"):
-        return True, True
     local_oai_url, local_oai_models = probe_local_openai(local_oai_cfg_url)
 
     out = []
@@ -1544,6 +1544,17 @@ def _call_subscription_cli(
             text = raw
         return text, f"gemini-sub:{model or 'default'}"
 
+    if provider_id == "grok-sub":
+        # Grok Build headless: -p reads the prompt from stdin; plan mode = read-only, no edits
+        cmd = ["grok", "-p", "--permission-mode", "plan"]
+        if model and model != "auto":
+            cmd.extend(["-m", model])
+        with tempfile.TemporaryDirectory(prefix="obuntu-grok-") as wd:
+            r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout, cwd=wd)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "grok CLI failed").strip()[:300])
+        return r.stdout.strip(), f"grok-sub:{model or 'default'}"
+
     if provider_id == "antigravity-sub":
         # Antigravity CLI headless mode (antigravity.google/docs/cli/reference): `-p` runs one
         # prompt and prints the answer. --mode plan + --disable-slash-commands keep untrusted
@@ -1598,17 +1609,6 @@ def _call_subscription_cli(
         except Exception:
             text = raw
         return text, f"cursor-sub:{model or 'default'}"
-    if provider_id == "grok-sub":
-        # Grok Build headless: -p reads the prompt from stdin; plan mode = read-only, no edits
-        cmd = ["grok", "-p", "--permission-mode", "plan"]
-        if model and model != "auto":
-            cmd.extend(["-m", model])
-        with tempfile.TemporaryDirectory(prefix="obuntu-grok-") as wd:
-            r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout, cwd=wd)
-        if r.returncode != 0:
-            raise RuntimeError((r.stderr or r.stdout or "grok CLI failed").strip()[:300])
-        return r.stdout.strip(), f"grok-sub:{model or 'default'}"
-
 
     if provider_id == "kiro-sub":
         # Never pass --trust-all-tools when completing untrusted prompts
