@@ -91,6 +91,25 @@ class EscTests(unittest.TestCase):
         self.assertFalse(safety.handle_escape_press())   # the person's own Esc Esc still works
         self.assertTrue(safety.handle_escape_press())
 
+    def test_keys_go_to_the_panel_that_holds_the_keyboard(self):
+        """Live bug: with the AI Hub focused, sendshortcut sent Ctrl+A to the app window underneath."""
+        from unittest import mock
+        sent = []
+        act = actuator.WaylandActuator()
+        run = lambda cmd, **k: (sent.append(cmd), subprocess.CompletedProcess(cmd, 0, "", ""))[1]
+        with mock.patch.object(actuator, "hypr_request", return_value={"address": "0xt3"}), \
+                mock.patch.object(actuator, "hypr_dispatch", side_effect=lambda c: (sent.append(c), (True, "ok"))[1]), \
+                mock.patch.object(actuator.shutil, "which", return_value="/usr/bin/wtype"), \
+                mock.patch.object(actuator.subprocess, "run", side_effect=run):
+            with mock.patch.object(act, "_layer_has_keyboard", return_value=True):
+                self.assertTrue(act.press_key("ctrl+a")[0])
+            self.assertFalse(any("sendshortcut" in str(c) for c in sent))      # never to the window
+            self.assertEqual(sent[-1][0], "wtype")
+            sent.clear()
+            with mock.patch.object(act, "_layer_has_keyboard", return_value=False):
+                act.press_key("ctrl+a")
+            self.assertIn("address:0xt3", str(sent[0]))                       # app focused: as before
+
     @unittest.skipUnless(ESC_SH.is_file(), "obuntu-computer-esc not found")
     def test_shell_handler_ignores_escape_while_pilot_types(self):
         env = dict(os.environ, XDG_RUNTIME_DIR=_TMP)

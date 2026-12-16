@@ -396,6 +396,7 @@ class ComputerSession:
         self._monitor = None
         self._last_state = None
         self._session_consented = False
+        self._kb_target = None   # what the last click/type aimed at (keyboard_focus() terms)
 
     def _init(self, mouse_takeover: bool = True):
         if self._hud is None:
@@ -518,6 +519,9 @@ class ComputerSession:
             get_hyprland_context,
             observe_desktop,
             resolve_target,
+            focus_target_of,
+            keyboard_focus,
+            keyboard_refusal,
         )
         from computer.recipes import run_recipe
         from computer.safety import classify_action_safety, is_sensitive_window, log_computer_audit
@@ -648,6 +652,8 @@ class ComputerSession:
             )
             log_computer_audit("click", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
             self._train(st, {"type": "click"}, el, ok, msg)
+            if ok:
+                self._kb_target = focus_target_of(el, live_active_window())
             self._clear_last_state()
             return msg
 
@@ -721,6 +727,10 @@ class ComputerSession:
             blocked = check_safety("type", args, target_el=el, active_win=live_win)
             if blocked:
                 return blocked
+            if not tgt:   # typing "into the focused field": only where the agent last aimed
+                refusal = keyboard_refusal(self._kb_target, keyboard_focus(active=live_win))
+                if refusal:
+                    return refusal
             cap = str(args.get("caption") or f"Typing into {tgt or 'focused field'}")
             target_pos = None
             if res:
@@ -739,6 +749,8 @@ class ComputerSession:
             )
             log_computer_audit("type", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
             self._train(st, {"type": "type", "text": str(args.get("text", ""))}, el, ok, msg)
+            if ok and tgt:
+                self._kb_target = focus_target_of(el, live_win)
             self._clear_last_state()
             return msg
 
@@ -768,6 +780,10 @@ class ComputerSession:
             if blocked:
                 return blocked
             self._hud.update(status="active", caption=str(args.get("caption") or f"Pressing {args.get('combo')}"))
+            refusal = keyboard_refusal(self._kb_target, keyboard_focus(active=live_win), str(args.get("combo", "")))
+            if refusal:
+                log_computer_audit("key", args, source="obuntu-mcp", status="refused-focus", window=live_win.get("title", ""))
+                return refusal
             ok, msg = self._act.press_key(str(args.get("combo", "")))
             log_computer_audit("key", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
             self._clear_last_state()
@@ -789,6 +805,9 @@ class ComputerSession:
             self._hud.update(status="active", caption=f"Opening {args.get('name')}")
             ok, msg = self._act.open_app(str(args.get("name", "")), wins_live)
             log_computer_audit("open_app", args, source="obuntu-mcp", status="ok" if ok else "err")
+            if ok:
+                time.sleep(0.3)
+                self._kb_target = focus_target_of(None, live_active_window())
             self._clear_last_state()
             return msg
 
@@ -806,6 +825,9 @@ class ComputerSession:
             _, wins_live, _, _ = get_hyprland_context()
             ok, msg = self._act.focus_window(str(args.get("query", "")), wins_live)
             log_computer_audit("focus_window", args, source="obuntu-mcp", status="ok" if ok else "err")
+            if ok:
+                time.sleep(0.3)
+                self._kb_target = focus_target_of(None, live_active_window())
             self._clear_last_state()
             return msg
 

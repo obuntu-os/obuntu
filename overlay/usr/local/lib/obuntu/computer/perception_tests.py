@@ -271,5 +271,56 @@ class ObuntuUiTests(unittest.TestCase):
             self.assertIsNone(perception.describe_obuntu_ui(run=bad))
 
 
+HUB_FOCUSED = {"version": 1, "windows": [
+    {"ns": "quickshell", "w": 840, "h": 620, "keyboard": True, "controls": [
+        {"id": "hub/entry/search", "role": "entry", "name": "Search models", "x": 1, "y": 1, "w": 10, "h": 10,
+         "editable": True, "focused": True}]}]}
+T3 = {"address": "0xt3", "class": "com.t3tools.T3Code"}
+
+
+class KeyboardFocusTests(unittest.TestCase):
+    """Live bug: an agent clicked the AI Hub search box, typed (fine), then sent Ctrl+A and
+    Backspace, which went to the owner's focused app window underneath the Hub."""
+
+    def test_panel_with_the_keyboard_wins_over_the_active_window(self):
+        f = perception.keyboard_focus(HUB_FOCUSED, T3)
+        self.assertEqual((f["kind"], f["name"]), ("obuntu-ui", "Search models"))
+        nofield = {"windows": [{"ns": "obuntu-panel", "keyboard": True, "controls": []}]}
+        self.assertEqual(perception.keyboard_focus(nofield, T3)["kind"], "obuntu-layer")
+        idle = {"windows": [{"ns": "quickshell", "keyboard": False, "controls": [{"name": "x", "focused": False}]}]}
+        self.assertEqual(perception.keyboard_focus(idle, T3), {"kind": "window", "address": "0xt3",
+                                                               "class": "com.t3tools.T3Code"})
+
+    def test_keys_only_go_where_the_agent_aimed(self):
+        hub_target = {"kind": "obuntu-ui", "name": "Search models", "role": "entry"}
+        on_app = perception.keyboard_focus({"windows": []}, T3)
+        on_hub = perception.keyboard_focus(HUB_FOCUSED, T3)
+        r = perception.keyboard_refusal(hub_target, on_app, "ctrl+a")
+        self.assertIn("com.t3tools.T3Code", r)
+        self.assertIn("Search models", r)
+        self.assertEqual(perception.keyboard_refusal(hub_target, on_hub, "ctrl+a"), "")
+        self.assertEqual(perception.keyboard_refusal(hub_target, on_hub, "BackSpace"), "")
+        win_target = {"kind": "window", "address": "0xt3", "class": "com.t3tools.T3Code"}
+        self.assertEqual(perception.keyboard_refusal(win_target, on_app, "ctrl+a"), "")
+        self.assertIn("Refused", perception.keyboard_refusal(win_target, on_hub, "Return"))
+        other = {"kind": "window", "address": "0xother", "class": "firefox"}
+        self.assertIn("Refused", perception.keyboard_refusal(win_target, perception.keyboard_focus({"windows": []}, other)))
+
+    def test_destructive_combos_need_a_target(self):
+        on_app = perception.keyboard_focus({"windows": []}, T3)
+        for combo in ("Ctrl+A", "control+a", "Delete", "BackSpace", "ctrl+w", "Ctrl+Q", "alt+F4"):
+            self.assertIn("Refused", perception.keyboard_refusal(None, on_app, combo), combo)
+        self.assertEqual(perception.keyboard_refusal(None, on_app, "Tab"), "")
+        self.assertEqual(perception.keyboard_refusal(None, on_app), "")      # plain text, nothing aimed yet
+
+    def test_target_from_click(self):
+        from computer import UIElement
+        el = UIElement(id="u3", role="entry", name="Search models", rect=perception.Rect(0, 0, 1, 1), source="obuntu-ui")
+        self.assertEqual(perception.focus_target_of(el, T3)["kind"], "obuntu-ui")
+        app_el = UIElement(id="e1", role="entry", name="Message", rect=perception.Rect(0, 0, 1, 1))
+        self.assertEqual(perception.focus_target_of(app_el, T3), {"kind": "window", "address": "0xt3",
+                                                                   "class": "com.t3tools.T3Code"})
+
+
 if __name__ == "__main__":
     unittest.main()

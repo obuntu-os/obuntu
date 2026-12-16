@@ -1322,6 +1322,87 @@ def describe_obuntu_ui(run: Callable[..., Any] | None = None) -> dict[str, Any] 
     return d if isinstance(d, dict) and isinstance(d.get("windows"), list) else None
 
 
+def keyboard_focus(desc: dict[str, Any] | None = None, active: dict[str, Any] | None = None,
+                   *, describe: Callable[[], dict[str, Any] | None] | None = None) -> dict[str, Any]:
+    """Where the NEXT key press goes. An Obuntu panel (layer surface) that holds the keyboard wins
+    over Hyprland's active window, which stays the app underneath while a panel is focused:
+      {"kind": "obuntu-ui", "ns", "name", "role"}   a control in an Obuntu panel
+      {"kind": "obuntu-layer", "ns"}                 an Obuntu panel, no control focused
+      {"kind": "window", "address", "class"}          an app window
+      {"kind": "none"}"""
+    if desc is None:
+        desc = (describe or describe_obuntu_ui)()
+    for w in (desc or {}).get("windows") or []:
+        for c in w.get("controls") or []:
+            if c.get("focused"):
+                return {"kind": "obuntu-ui", "ns": w.get("ns", ""), "name": str(c.get("name", ""))[:80],
+                        "role": c.get("role", "")}
+    for w in (desc or {}).get("windows") or []:
+        if w.get("keyboard"):
+            return {"kind": "obuntu-layer", "ns": w.get("ns", "")}
+    if active is None:
+        a = hypr_request("activewindow", as_json=True)
+        active = a if isinstance(a, dict) else {}
+    if active.get("address"):
+        return {"kind": "window", "address": active.get("address", ""), "class": active.get("class", "")}
+    return {"kind": "none"}
+
+
+def focus_label(f: dict[str, Any]) -> str:
+    k = f.get("kind")
+    if k == "obuntu-ui":
+        return f"the Obuntu control \"{f.get('name') or f.get('role')}\""
+    if k == "obuntu-layer":
+        return "an Obuntu panel"
+    if k == "window":
+        return f"the {f.get('class') or 'app'} window"
+    return "nothing"
+
+
+DESTRUCTIVE_KEYS = {"ctrl+a", "ctrl+x", "ctrl+w", "ctrl+q", "ctrl+shift+w", "ctrl+shift+q", "alt+f4", "delete",
+                    "backspace", "ctrl+backspace", "ctrl+delete", "shift+delete", "ctrl+shift+delete", "ctrl+d",
+                    "ctrl+k", "ctrl+u"}
+
+
+def _norm_combo(keys: str) -> str:
+    parts = [p.strip().lower() for p in re.split(r"[+\s]+", keys or "") if p.strip()]
+    alias = {"control": "ctrl", "del": "delete", "bksp": "backspace", "back_space": "backspace", "return": "enter"}
+    parts = [alias.get(p, p) for p in parts]
+    mods = sorted(p for p in parts if p in ("ctrl", "alt", "shift", "super"))
+    rest = [p for p in parts if p not in ("ctrl", "alt", "shift", "super")]
+    return "+".join(mods + rest)
+
+
+def focus_target_of(el: UIElement | None, active: dict[str, Any] | None) -> dict[str, Any] | None:
+    """What an agent aimed its last click/type at, in keyboard_focus() terms."""
+    if el is not None and el.source == "obuntu-ui":
+        return {"kind": "obuntu-ui", "name": el.name, "role": el.role}
+    if active and active.get("address"):
+        return {"kind": "window", "address": active.get("address", ""), "class": active.get("class", "")}
+    return None
+
+
+def keyboard_refusal(target: dict[str, Any] | None, focus: dict[str, Any], keys: str = "") -> str:
+    """'' when keys/text may go ahead, else a plain refusal. Keys go only where the agent aimed:
+    the Obuntu control it clicked (focus still in an Obuntu panel) or the app window it worked in.
+    Destructive combos (select-all, delete, close...) need such a target, never a guess."""
+    destructive = bool(keys) and _norm_combo(keys) in DESTRUCTIVE_KEYS
+    if target is None:
+        if destructive:
+            return (f"Refused: '{keys}' could delete or close something and nothing was clicked or named first. "
+                    f"Keyboard focus is on {focus_label(focus)}. Click the field first.")
+        return ""
+    fk = focus.get("kind")
+    if target.get("kind") == "obuntu-ui":
+        if fk in ("obuntu-ui", "obuntu-layer"):
+            return ""
+    elif target.get("kind") == "window":
+        if fk == "window" and focus.get("address") == target.get("address"):
+            return ""
+    return (f"Refused: keyboard focus is on {focus_label(focus)}, not {focus_label(target)}. "
+            "Nothing was typed. Click the target again first.")
+
+
 def _layer_rects(layers: Any) -> list[dict[str, Any]]:
     out = []
     for mon_name, mon in (layers or {}).items() if isinstance(layers, dict) else []:

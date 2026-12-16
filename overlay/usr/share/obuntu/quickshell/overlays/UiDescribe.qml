@@ -66,6 +66,9 @@ Scope {
     }
     // icon-font glyphs (Nerd Font private-use code points) mean nothing to a model
     function clean(s) { return String(s || "").replace(/[\uE000-\uF8FF]|[\uDB80-\uDBFF][\uDC00-\uDFFF]/g, "").replace(/\s+/g, " ").replace(/[ ,]+$/, "").trim(); }
+    function hasKeyboard(it) {
+        try { return !!it.Window.active; } catch (e) { return false; }
+    }
     function slug(s) { return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40); }
     function secretish(name) { return /pass(word|phrase)|token|secret|api.?key|pre-?shared|\bpin\b|\bkey\b/i.test(name || ""); }
 
@@ -96,7 +99,8 @@ Scope {
             let took = false;
             const extra = {};
             if (it.checked !== undefined && typeof it.checked === "boolean") extra.checked = it.checked;
-            if (it.activeFocus) extra.focused = true;
+            // focused = this control gets the next key press: it has focus AND its layer holds the keyboard
+            if (it.activeFocus && ui.hasKeyboard(it)) extra.focused = true;
             if (role && (ui.interactive.indexOf(role) >= 0 || (name && role !== "group" && role !== "window" && role !== "dialog" && role !== "list"))) {
                 if (role === "entry") {
                     extra.editable = true;
@@ -140,7 +144,9 @@ Scope {
             try { screen = w.screen ? w.screen.name : ""; } catch (e) {}
             const controls = ui.controlsOf(w, ns);
             if (!controls.length) continue;
-            wins.push({ ns: ns, screen: screen, w: Math.round(w.width), h: Math.round(w.height), controls: controls });
+            let kb = false;
+            try { kb = !!w.contentItem.Window.active; } catch (e) {}
+            wins.push({ ns: ns, screen: screen, w: Math.round(w.width), h: Math.round(w.height), keyboard: kb, controls: controls });
         }
         return { version: 1, ts: Date.now() / 1000, windows: wins };
     }

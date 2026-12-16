@@ -1442,12 +1442,12 @@
     {
       "id": "computer-obuntu-ui",
       "name": "Agents can see Obuntu's own panels",
-      "description": "Obuntu's top bar, dock, AI Hub, Pilot panel and quick panels describe their controls to computer-use agents (qs ipc call ui describe): role, name, exact position and state. Pilot and MCP agents can find and use the AI Hub search box, tabs, job pickers, dock icons and bar items like any app button. The approval card and script forms are never offered to an AI; password and key fields never show their text.",
+      "description": "Obuntu's top bar, dock, AI Hub, Pilot panel and quick panels describe their controls to computer-use agents (qs ipc call ui describe): role, name, exact position and state. Pilot and MCP agents can find and use the AI Hub search box, tabs, job pickers, dock icons and bar items like any app button. The approval card and script forms are never offered to an AI; password and key fields never show their text. Keys and typing go to the panel that holds the keyboard, never to the app underneath, and an agent's keys are refused when keyboard focus is not on what it last clicked or named (select-all, delete and close shortcuts always need such a target).",
       "area": "AI",
       "status": "tested",
       "tested_on": "2026-12-16",
       "hardware": "obuntu-vm",
-      "verified": "In the test VM an agent found the AI Hub model search box among 65 Obuntu controls, clicked it at the reported position, typed a query and read it back; the approval card was never listed."
+      "verified": "In the test VM an agent found the AI Hub model search box among 65 Obuntu controls, clicked it at the reported position, typed a query and read it back; the approval card was never listed. With an app window active under the AI Hub, the agent's Ctrl+A and Backspace cleared the Hub search box and no key reached the app; after the Hub closed, its keys were refused."
     },
     {
       "id": "computer-privacy",

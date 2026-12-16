@@ -622,6 +622,13 @@ class WaylandActuator:
             self.press_key("Return")
         return True, f"typed {len(clean)} chars" + (" + Return" if submit else "")
 
+    def _layer_has_keyboard(self) -> bool:
+        try:
+            from .perception import keyboard_focus
+            return keyboard_focus(active={}).get("kind") in ("obuntu-ui", "obuntu-layer")
+        except Exception:
+            return False
+
     def press_key(self, combo: str) -> tuple[bool, str]:
         if self.dry_run:
             return True, f"[dry-run] press_key({combo})"
@@ -658,6 +665,12 @@ class WaylandActuator:
         aw = hypr_request("activewindow", as_json=True) or {}
         addr = aw.get("address", "") if isinstance(aw, dict) else ""
         hmods = " ".join(sorted(norm_mods))
+        # Hyprland's sendshortcut goes to a WINDOW (the active one), but while an Obuntu panel holds
+        # the keyboard the active window is the app underneath: Ctrl+A / Backspace meant for the AI
+        # Hub search box went to that app. Keys then go through wtype, which types into whatever
+        # surface really has the keyboard.
+        if addr and self._layer_has_keyboard():
+            addr = ""
         if addr:
             # Every key the agent sends (Pilot, or an MCP client closing a popup with Escape) is
             # marked: Hyprland's non-consuming Escape bind sees synthetic keys too, and they must
