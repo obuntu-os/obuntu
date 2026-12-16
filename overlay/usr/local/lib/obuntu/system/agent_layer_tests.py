@@ -4,6 +4,10 @@ A fake runner stands in for systemctl/gsettings/udevadm; HOME is a temp dir. Not
     cd overlay/usr/local/lib/obuntu && python3 -m unittest -q system.agent_layer_tests
 """
 from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 
 import configparser
 import os

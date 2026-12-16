@@ -5,6 +5,10 @@ Never touches NetworkManager: a fake `nmcli` on PATH answers from a scenario fil
 logs what it was asked, and the D-Bus helpers are replaced with in-memory fakes.
 Run: cd overlay/usr/local/lib/obuntu && python3 -m unittest system.vpn_tests
 """
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 import importlib.machinery
 import importlib.util
 import io

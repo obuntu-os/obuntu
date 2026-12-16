@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run every Obuntu unit-test suite, each in its own Python process with a throwaway
-# HOME and XDG_RUNTIME_DIR (several suites point HOME/XDG_* at temp dirs when they are
+# HOME and XDG_RUNTIME_DIR (and OBUNTU_TESTING=1; see overlay/usr/local/lib/obuntu/obuntu_testenv.py) (several suites point HOME/XDG_* at temp dirs when they are
 # imported, so sharing one process lets one suite's settings leak into the next).
 # Also runs the dataset/Gym/VM tool tests, the stand-in shell tests and the
 # feature-status consistency check. Nothing here touches a display, a microphone or the network.
@@ -22,9 +22,11 @@ run() {  # name, then the command
   local h r out
   h="$(scratch)"; r="$(scratch)"
   ran=$((ran + 1))
+  # OBUNTU_TESTING=1: obuntu_testenv accepts this sandbox, and computer/ refuses a real
+  # /run/user/<uid> runtime dir, so no test can reach the live shell (tasks, HUD, cards, Esc flags).
   if out="$(env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
-            -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY -u DISPLAY \
-            HOME="$h" XDG_RUNTIME_DIR="$r" PYTHONDONTWRITEBYTECODE=1 timeout 900 "$@" 2>&1)"; then
+            -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u SWAYSOCK \
+            OBUNTU_TESTING=1 HOME="$h" XDG_RUNTIME_DIR="$r" PYTHONDONTWRITEBYTECODE=1 timeout 900 "$@" 2>&1)"; then
     printf 'ok   %s\n' "$name"
   else
     printf 'FAIL %s\n' "$name"; printf '%s\n' "$out" | tail -25 | sed 's/^/     /'

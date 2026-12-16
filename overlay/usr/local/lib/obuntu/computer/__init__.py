@@ -33,6 +33,10 @@ def get_runtime_dir() -> pathlib.Path:
     else:
         state_home = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state"))
         base = state_home / "obuntu" / "computer-run"
+    if os.environ.get("OBUNTU_TESTING") == "1" and str(base.resolve()).startswith("/run/user/"):
+        # A test must never write Pilot tasks, HUD state, approval cards or Esc Esc flags where
+        # the live shell reads them (see obuntu_testenv.py).
+        raise RuntimeError("OBUNTU_TESTING=1 but XDG_RUNTIME_DIR is the real session's: refusing")
     try:
         base.mkdir(parents=True, exist_ok=True)
         os.chmod(base, 0o700)
