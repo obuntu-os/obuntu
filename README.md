@@ -335,8 +335,8 @@ No internet at all? Copy this repository to a USB stick and run `sudo bash scrip
 | `iso/` | Autoinstall and GRUB setup for the bootable images |
 | `scripts/` | Build scripts for Quickshell `.deb`, signed APT repo, ISOs, native Try runners, site and overlay |
 | `site/` | Project website, share card maker (`site/share/`) and in-browser desktop (`site/try/`) powered by [unkernel](https://github.com/pithings/unkernel) |
-| `tests/` | Package, scaffold and ISO verification |
-| `docs/` | Architecture and feature reference |
+| `tests/` | `tests/run-unit-tests.sh` runs every unit suite, the stand-in shell tests and the feature-status check; package, scaffold and ISO verification |
+| `docs/` | Architecture and feature reference ([features](docs/ARCHITECTURE-AND-FEATURES.md), [Omarchy comparison](docs/OMARCHY-PARITY.md), [organisation join and policy](docs/ENTERPRISE.md), [agent layer](docs/agent-layer.md), [AI threads API](docs/AI-THREADS-API.md), [models plan](docs/OBUNTU-MODELS-PLAN.md)) |
 
 ---
 

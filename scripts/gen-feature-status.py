@@ -9,6 +9,7 @@ Writes:
   docs/ARCHITECTURE-AND-FEATURES.md  between <!-- feature-status:start/end -->
   site/status/index.html             between <!-- feature-status:start/end -->
   site/**/*.html                     every <span class="fs-badge ..." data-feature="ID">..</span>
+  docs/OMARCHY-PARITY.md             every <!--fs:ID-->Label in the Status column
   site/download/index.html           between <!-- tested-summary:start/end --> (the "What has actually been tested?" answer)
 
 Status values: tested | experimental | not-available.
@@ -24,6 +25,7 @@ SRC = ROOT / "docs" / "feature-status.json"
 START, END = "<!-- feature-status:start -->", "<!-- feature-status:end -->"
 TESTED_START, TESTED_END = "<!-- tested-summary:start -->", "<!-- tested-summary:end -->"
 LABEL = {"tested": "Tested", "experimental": "Experimental", "not-available": "Not available yet"}
+FS_COMMENT_RE = re.compile(r"<!--fs:([a-z0-9-]+)-->[^|]*")
 BADGE_RE = re.compile(r'<span class="fs-badge[^"]*" data-feature="([a-z0-9-]+)"[^>]*>[^<]*</span>')
 
 
@@ -216,8 +218,9 @@ def main():
         ROOT / "site" / "status" / "index.html": render_site_block(data),
     }
     stale = []
+    parity = ROOT / "docs" / "OMARCHY-PARITY.md"
     pages = sorted((ROOT / "site").rglob("*.html"))
-    for path in sorted(set(targets) | set(pages)):
+    for path in sorted(set(targets) | set(pages) | {parity}):
         if not path.exists():
             continue
         old = path.read_text(encoding="utf-8")
@@ -234,6 +237,12 @@ def main():
             return badge(data, by_id[fid])
 
         new = BADGE_RE.sub(sub, new)
+        if path == parity:
+            def fsub(m):
+                if m.group(1) not in by_id:
+                    sys.exit(f"feature-status: {path.relative_to(ROOT)} names unknown feature {m.group(1)!r}")
+                return f"<!--fs:{m.group(1)}-->{LABEL[by_id[m.group(1)]['status']]} "
+            new = FS_COMMENT_RE.sub(fsub, new)
         if new != old:
             stale.append(path.relative_to(ROOT))
             if not check:
