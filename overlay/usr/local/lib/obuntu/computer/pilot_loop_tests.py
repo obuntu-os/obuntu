@@ -818,6 +818,7 @@ class TokenSavingTests(unittest.TestCase):
         before = len(au.read_log())
         res, _h, _a = run(be)
         row = next(t for t in PL.load_tasks(reap=False) if t["id"] == res["task_id"])
+        self.assertIn("tokens", row, {"result": res, "row": row})   # shows why if a step never reached the model
         self.assertTrue(row["tokens"]["estimated"])
         self.assertGreater(row["tokens"]["in"], 0)
         self.assertEqual(len(au.read_log()), before)
