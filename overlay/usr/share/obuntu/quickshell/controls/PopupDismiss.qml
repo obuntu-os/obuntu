@@ -25,6 +25,13 @@ import QtQuick
 //   - dismiss() is called (Escape handlers call it, or set open = false directly).
 // The catcher and the grab exist only while active, so a closed popup never leaves
 // an invisible layer behind that eats clicks or keys.
+//
+// The popup's own layer must ask for the keyboard with
+//   WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+// never Exclusive: while an Exclusive layer is mapped Hyprland sends the pointer
+// only to that layer, so the catcher, the bar and app windows never see the
+// outside click and the popup can't be clicked away. OnDemand still gets the
+// keyboard as soon as the popup opens.
 Scope {
     id: d
 

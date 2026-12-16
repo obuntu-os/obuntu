@@ -85,7 +85,7 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
         // Keyboard while open (outside clicks close it); starts on the first control
-        WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         onVisibleChanged: if (visible) ncFocus.restart()
         Timer { id: ncFocus; interval: 50; onTriggered: { const f = Theme.firstFocusable(ncCard); if (f) f.forceActiveFocus(); else ncCard.forceActiveFocus(); } }
 
