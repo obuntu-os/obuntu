@@ -271,8 +271,29 @@ def auto():
         return 1
     if pro_esm_apps() or os.path.exists(USER_OFF) or deb822_enabled(SOURCES) is not False:
         return 0
+    # Only once the suite is really published and signed: switching on a missing suite makes
+    # "apt-get update" fail, and with it every automatic update on the machine.
+    if not suite_published():
+        return 0
     set_enabled(True, user=False, quiet=True)
     return 0
+
+
+def suite_published(sources=None):
+    """True when the suite's InRelease exists and is a signed (clearsigned) file."""
+    try:
+        text = open(sources or SOURCES).read()
+    except OSError:
+        return False
+    uri = re.search(r"^URIs:\s*(\S+)", text, re.M)
+    suite = re.search(r"^Suites:\s*(\S+)", text, re.M)
+    if not uri or not suite:
+        return False
+    try:
+        body = fetch(f"{uri.group(1).rstrip('/')}/dists/{suite.group(1)}/InRelease")
+    except Exception:
+        return False
+    return body.lstrip().startswith(b"-----BEGIN PGP SIGNED MESSAGE-----")
 
 
 def refresh():

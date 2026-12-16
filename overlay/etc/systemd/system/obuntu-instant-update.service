@@ -8,7 +8,8 @@ Type=oneshot
 # Obuntu's signed security backports (fixes Ubuntu ships only in Ubuntu Pro) are on unless Ubuntu Pro
 # is attached or you turned them off; then the public index is cached for obuntu-diag.
 ExecStartPre=-/usr/local/bin/obuntu-security backports auto
-ExecStart=/usr/bin/apt-get -q update
+# "-": one unreachable or broken repository must not stop the security updates from the rest
+ExecStart=-/usr/bin/apt-get -q update
 ExecStartPost=-/usr/local/bin/obuntu-security backports refresh
 ExecStart=/usr/bin/unattended-upgrade
 # Zen Browser lives outside apt (/opt/zen); keep it patched too

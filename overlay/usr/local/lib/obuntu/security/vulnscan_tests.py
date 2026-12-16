@@ -157,6 +157,9 @@ class Findings(unittest.TestCase):
         self.assertIsNone(ok)
 
 
+bp_suite_published = bp.suite_published      # the real one, before the tests mock it
+
+
 class BackportsAuto(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -165,6 +168,7 @@ class BackportsAuto(unittest.TestCase):
         open(self.src, "w").write("Enabled: no\nTypes: deb\n")
         self.p = [mock.patch.object(bp, "SOURCES", self.src), mock.patch.object(bp, "USER_OFF", self.off),
                   mock.patch.object(bp, "pro_esm_apps", return_value=False),
+                  mock.patch.object(bp, "suite_published", return_value=True),
                   mock.patch("os.geteuid", return_value=0)]
         for p in self.p:
             p.start()
@@ -201,6 +205,19 @@ class BackportsAuto(unittest.TestCase):
         with mock.patch.object(bp, "pro_esm_apps", return_value=True):
             bp.auto()
         self.assertFalse(self.enabled())
+
+    def test_auto_waits_until_the_suite_is_published(self):
+        # A missing suite would make apt-get update (and every automatic update) fail
+        with mock.patch.object(bp, "suite_published", return_value=False):
+            self.assertEqual(bp.auto(), 0)
+        self.assertFalse(self.enabled())
+
+    def test_published_means_a_clearsigned_inrelease(self):
+        open(self.src, "w").write("Enabled: no\nURIs: https://example.invalid\nSuites: s\n")
+        with mock.patch.object(bp, "fetch", return_value=b"<html>404</html>"):
+            self.assertFalse(bp_suite_published(self.src))
+        with mock.patch.object(bp, "fetch", return_value=b"-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n"):
+            self.assertTrue(bp_suite_published(self.src))
 
     def test_auto_needs_root(self):
         with mock.patch("os.geteuid", return_value=1000):
