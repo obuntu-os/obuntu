@@ -21,7 +21,7 @@ docker run --rm \
   -v "${ROOT_DIR}/build/apt-repo:/obuntu-repo:ro" \
   -v "${ROOT_DIR}/overlay:/obuntu-overlay:ro" \
   -v "${ROOT_DIR}/scripts/install-obuntu-overlay.sh:/install-obuntu-overlay.sh:ro" \
-  ubuntu:26.04 bash -lc '
+  ${OBUNTU_BASE_IMAGE:-public.ecr.aws/docker/library/ubuntu:26.04} bash -lc '
     set -Eeuo pipefail
     trap "echo \"verify-packages: FAILED at: \$BASH_COMMAND\" >&2" ERR   # name the exact check that failed
     export DEBIAN_FRONTEND=noninteractive

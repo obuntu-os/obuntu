@@ -76,7 +76,7 @@ jobs:
   unit-tests:
     # Every Obuntu unit-test suite, each in its own process, on the Ubuntu release we ship
     runs-on: ubuntu-latest
-    container: ubuntu:26.04
+    container: public.ecr.aws/docker/library/ubuntu:26.04   # official image via AWS's public mirror (Docker Hub rate-limits GitHub runners)
     steps:
       - name: Install test dependencies
         run: |

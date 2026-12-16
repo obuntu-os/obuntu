@@ -33,7 +33,7 @@ docker run --rm \
   -v "${KEY_DIR}:/gpg" \
   -v "${ROOT_DIR}/build/security-backports/published:/secbp:ro" \
   -v "${ROOT_DIR}/scripts/security-backports:/sb:ro" \
-  ubuntu:26.04 bash -lc '
+  ${OBUNTU_BASE_IMAGE:-public.ecr.aws/docker/library/ubuntu:26.04} bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq

@@ -91,7 +91,7 @@ docker run --rm \
   -v "${INSTALLER_STAGE}:/obuntu-installer:ro" \
   -v "${ROOT_DIR}/scripts/install-obuntu-overlay.sh:/install-obuntu-overlay.sh:ro" \
   -v "${DIST_DIR}:/dist" \
-  ubuntu:26.04 bash -lc '
+  ${OBUNTU_BASE_IMAGE:-public.ecr.aws/docker/library/ubuntu:26.04} bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq

@@ -40,7 +40,7 @@ docker run --rm \
   -v "${REPO_DIR}:/obuntu-repo:ro" \
   -v "${KEY_DIR}:/gpg" \
   -v "${OUT_DIR}:/out" \
-  ubuntu:26.04 bash -lc '
+  ${OBUNTU_BASE_IMAGE:-public.ecr.aws/docker/library/ubuntu:26.04} bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
