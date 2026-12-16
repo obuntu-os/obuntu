@@ -244,7 +244,7 @@ fi
 if [[ "$OPT_DESKTOP" -eq 1 ]]; then
   PKGS+=(
     obuntu-desktop
-    network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
+    network-manager wpasupplicant iputils-ping pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
     hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent pkexec
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
     quickshell qt6-wayland waybar mako-notifier fuzzel foot ghostty neovim

@@ -39,7 +39,7 @@ obuntu_package_list() {
   core+=(
     linux-firmware ubuntu-drivers-common mesa-vulkan-drivers libva-drm2 va-driver-all
     bolt tpm2-tools
-    network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
+    network-manager wpasupplicant iputils-ping pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
     hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent pkexec
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
     greetd tuigreet wlsunset hyprland-plugin-hyprbars
