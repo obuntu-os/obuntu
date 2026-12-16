@@ -15,6 +15,10 @@ cat >"$T/bin/obuntu-ai" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$HOME/ai.log"
 EOF
+cat >"$T/bin/obuntu-doctor" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$HOME/doctor.log"
+EOF
 chmod +x "$T/bin/"*
 fail=0
 ok() { if "$@"; then :; else echo "FAIL: $*"; fail=1; fi; }
@@ -28,6 +32,9 @@ run "Capture failed" critical obuntu-capture
 ok grep -q -- "-A default=Ask AI" "$T/home/notify.log"
 ok grep -q "Click to ask AI" "$T/home/notify.log"
 ok grep -q -- "explain --from notification --title Capture failed --body Some body --component obuntu-capture" "$T/home/ai.log"
+sleep 0.5
+ok grep -q -- "record --source notification --title Capture failed --body Some body --component obuntu-capture" "$T/home/doctor.log"
+: >"$T/home/doctor.log"
 run "Reboot Required" critical
 ok grep -q "Reboot Required" "$T/home/notify.log"
 ok test ! -s "$T/home/ai.log"
@@ -35,6 +42,8 @@ ok bash -c '! grep -q -- "-A" "$1"' _ "$T/home/notify.log"
 run "Saved" normal
 ok bash -c '! grep -q -- "-A" "$1"' _ "$T/home/notify.log"
 ok test ! -s "$T/home/ai.log"
+sleep 0.5
+ok test ! -s "$T/home/doctor.log"      # reboot notices and ordinary ones are not problems
 OBUNTU_NO_ASK_AI=1 run "Capture failed" critical
 ok test ! -s "$T/home/ai.log"
 (( fail )) && exit 1

@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""obuntu-doctor: Obuntu notices what goes wrong (a crash, a failed service, an error, a failed task), explains it
+with known fixes first and a local AI second, and drafts a bug report for you to approve. Nothing is changed or
+sent without your OK. See docs/OBUNTU-DOCTOR.md.  Run `obuntu-doctor --help`."""
+import os
+import pathlib
+import sys
+
+_lib = pathlib.Path(os.environ.get("OBUNTU_LIB", "/usr/local/lib/obuntu"))
+if not _lib.is_dir():
+    _lib = pathlib.Path(__file__).resolve().parents[1] / "lib" / "obuntu"
+sys.path.insert(0, str(_lib))
+
+from doctor.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

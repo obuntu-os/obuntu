@@ -108,6 +108,10 @@ obuntu_notify() {
   local body="${2:-}"
   local urgency="${3:-normal}"
   local component="${4:-${0##*/}}"
+  # Obuntu Doctor keeps a quiet record of errors (this notification is already the one pop-up for it)
+  if [[ "$urgency" == critical && -z "${OBUNTU_NO_ASK_AI:-}" && ! "$title" =~ [Rr]eboot|[Rr]estart ]] && command -v obuntu-doctor >/dev/null 2>&1; then
+    ( obuntu-doctor record --source notification --title "$title" --body "$body" --component "$component" >/dev/null 2>&1 & )
+  fi
   if command -v notify-send >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]; then
     # An error (critical, not a "restart needed" notice) can be put to the AI: clicking it (the
     # "default" action) or "Ask AI" in the notification list runs `obuntu-ai explain`, which

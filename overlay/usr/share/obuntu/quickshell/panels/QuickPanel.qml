@@ -27,7 +27,7 @@ Scope {
     property real anchorX: -1          // screen x of the bar icon that opened us; -1 = right edge
 
     // Old names still work: "system" is now Security, "mem"/"cpu" are Performance
-    function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : (n === "secure-boot" || n === "sb") ? "secureboot" : (n === "antivirus" || n === "av") ? "malware" : (n === "screen-share" || n === "sharing") ? "screenshare" : (n === "phone-companion" || n === "phones") ? "phone" : n; }
+    function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : (n === "secure-boot" || n === "sb") ? "secureboot" : (n === "antivirus" || n === "av") ? "malware" : (n === "screen-share" || n === "sharing") ? "screenshare" : (n === "phone-companion" || n === "phones") ? "phone" : n === "doctor" ? "problems" : n; }
     function toggle(name, scr, x) {
         name = norm(name);
         if (dismiss.justClosed(scr) && dismiss.lastSection === name) return;   // that click already closed it
@@ -762,6 +762,10 @@ Scope {
             // says so once in a notification, for a hidden bar)
             if (code !== 0 && qp.section !== "task")
                 Quickshell.execDetached(["notify-send", "-a", "Obuntu", qp.taskTitle, "Didn't finish: click the red item in the top bar for details"]);
+            // Obuntu Doctor keeps a record of failed tasks (its own fixes excluded) so Problems can offer help
+            if (code !== 0 && !/^Doctor:/.test(qp.taskTitle))
+                Quickshell.execDetached(["obuntu-doctor", "record", "--source", "task", "--title", qp.taskTitle,
+                                         "--log", qp.taskLines.slice(-60).join("\n"), "--code", String(code)]);
             nextTaskTimer.restart();
             const after = qp.taskAfter;
             qp.taskAfter = null;
@@ -1413,7 +1417,7 @@ Scope {
                 : Math.max(8, Math.min(win.sw - win.implicitWidth - 8, Math.round(qp.anchorX - win.implicitWidth / 2)))
         }
         implicitWidth: qp.section === "calendar" ? Theme.panelNarrow
-            : (qp.section === "session" || qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice" || qp.section === "network" || qp.section === "tailscale" || qp.section === "secureboot" || qp.section === "malware" || qp.section === "screenshare" || qp.section === "phone") ? Theme.panelWide : Theme.panelW
+            : (qp.section === "session" || qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice" || qp.section === "network" || qp.section === "tailscale" || qp.section === "secureboot" || qp.section === "malware" || qp.section === "screenshare" || qp.section === "phone" || qp.section === "problems") ? Theme.panelWide : Theme.panelW
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
@@ -2457,6 +2461,13 @@ Scope {
                         onClicked: qp.section = "screenshare"
                     }
                     ObRow {
+                        icon: "󰀦"
+                        label: "Problems"
+                        sublabel: "Crashes and failed services, with safe fixes"
+                        chevron: true
+                        onClicked: qp.section = "problems"
+                    }
+                    ObRow {
                         icon: "󰯙"
                         label: "Malware protection"
                         sublabel: parent.avText
@@ -2530,6 +2541,12 @@ Scope {
                 PhoneSection {
                     qp: qp
                     visible: qp.section === "phone"
+                }
+
+                // ===== Security > Problems (ProblemsSection.qml: Obuntu Doctor) =====
+                ProblemsSection {
+                    qp: qp
+                    visible: qp.section === "problems"
                 }
 
                 // ===== Security > Malware protection (MalwareSection.qml) =====
