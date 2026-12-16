@@ -195,7 +195,10 @@ class ProcessTests(unittest.TestCase):
             fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
             m = s1.S1(d, str(fake))
             try:
-                with unittest.mock.patch.object(s1.shutil, "which", which_all):
+                # A loaded CI box can take more than the 2 s answer budget just to start the
+                # fake (a fresh Python); give the plumbing test room, the budget isn't under test.
+                with unittest.mock.patch.object(s1.shutil, "which", which_all), \
+                        unittest.mock.patch.object(s1, "TIMEOUT_S", 15.0):
                     self.assertEqual(m.suggest("volume down")["argv"][-1], "10%-")
                     self.assertIsNone(m.predict("boom"))            # child died: no answer, no crash
                     self.assertEqual(m.suggest("volume up")["argv"][-1], "10%+")  # restarted
