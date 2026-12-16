@@ -479,5 +479,20 @@ class TestRunner(unittest.TestCase):
         self.assertFalse((GYM / "out").exists())
 
 
+
+class ModelTunnelTests(unittest.TestCase):
+    def test_reverse_tunnel_stays_on_loopback(self):
+        b = gym.VmBackend.__new__(gym.VmBackend)
+
+        class V:
+            @staticmethod
+            def ssh_base_argv(d, n):
+                return ["ssh", "-p", "2222"], "obuntu@127.0.0.1"
+        b.V, b.vm_dir, b.clone, b.host_model_port, b.guest_model_port = V, pathlib.Path("/x"), "c", 8091, 8080
+        argv = b.tunnel_argv()
+        self.assertIn("127.0.0.1:8080:127.0.0.1:8091", argv)
+        self.assertIn("ExitOnForwardFailure=yes", argv)
+        self.assertNotIn("-L", argv)
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

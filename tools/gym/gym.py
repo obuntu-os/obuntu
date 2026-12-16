@@ -30,6 +30,7 @@ import os
 import pathlib
 import re
 import shlex
+import subprocess
 import sys
 import time
 from collections import defaultdict
@@ -168,7 +169,7 @@ class VmBackend:
     name = "vm"
 
     def __init__(self, vm_dir: pathlib.Path, *, cpus: int = 4, mem_mb: int = 8192, sync: bool = True,
-                 keep: bool = False) -> None:
+                 keep: bool = False, host_model_port: int = 0, guest_model_port: int = 8080) -> None:
         sys.path.insert(0, str(REPO / "tools" / "vm"))
         import obuntu_vm  # noqa: E402
         self.V = obuntu_vm
@@ -176,6 +177,11 @@ class VmBackend:
         self.cpus, self.mem_mb, self.sync, self.keep = cpus, mem_mb, sync, keep
         self.clone = "gym-" + time.strftime("%Y%m%d-%H%M%S")
         self._lock: contextlib.ExitStack | None = None
+        # A model server on the host (bound to the host's 127.0.0.1 only) shown to the guest as its own
+        # 127.0.0.1:<guest_model_port> through an ssh reverse tunnel: Pilot's loopback-only rule holds
+        # in the guest and nothing is opened on the network.
+        self.host_model_port, self.guest_model_port = int(host_model_port or 0), int(guest_model_port)
+        self._tunnel: subprocess.Popen | None = None
 
     def start(self) -> None:
         V = self.V
@@ -194,9 +200,31 @@ class VmBackend:
                                            "mockweb-start"], check=False, timeout=60)
         if r.returncode != 0:
             raise RuntimeError(f"mock web suite did not start in the guest: {r.stderr[-300:]}")
+        if self.host_model_port:
+            self._tunnel = self.open_model_tunnel()
+
+    def tunnel_argv(self) -> list[str]:
+        argv, dest = self.V.ssh_base_argv(self.vm_dir, self.clone)
+        return [*argv, "-N", "-o", "ExitOnForwardFailure=yes",
+                "-R", f"127.0.0.1:{self.guest_model_port}:127.0.0.1:{self.host_model_port}", dest]
+
+    def open_model_tunnel(self) -> subprocess.Popen:
+        env = {k: v for k, v in os.environ.items() if k != "SSH_AUTH_SOCK"}
+        t = subprocess.Popen(self.tunnel_argv(), env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        time.sleep(2)
+        if t.poll() is not None:
+            raise RuntimeError(f"model tunnel failed: {(t.stderr.read() or b'').decode()[-300:]}")
+        return t
 
     def stop(self) -> None:
         try:
+            if self._tunnel and self._tunnel.poll() is None:
+                self._tunnel.terminate()
+                try:
+                    self._tunnel.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self._tunnel.kill()
             if not self.keep:
                 self.V.destroy(self.vm_dir, self.clone)
         finally:
@@ -509,6 +537,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--mem", type=int, default=8192)
     p.add_argument("--no-sync", action="store_true", help="test the release as installed, not this checkout")
     p.add_argument("--keep-vm", action="store_true")
+    p.add_argument("--host-model-port", type=int, default=0,
+                   help="a model server on the host's 127.0.0.1:PORT, shown to the guest as 127.0.0.1:8080 "
+                        "(ssh reverse tunnel), e.g. for --agent '... --provider local-openai --model M ...'")
     p.add_argument("--dry-run", action="store_true", help="execute nothing: check task schema and the run flow")
     p = sub.add_parser("report")
     p.add_argument("dir", type=pathlib.Path)
@@ -554,7 +585,8 @@ def main(argv: list[str] | None = None) -> int:
             print("refusing to write run output inside the repository", file=sys.stderr)
             return 1
         backend = DryRunBackend() if a.dry_run else VmBackend(a.vm_dir.expanduser(), cpus=a.cpus, mem_mb=a.mem,
-                                                              sync=not a.no_sync, keep=a.keep_vm)
+                                                              sync=not a.no_sync, keep=a.keep_vm,
+                                                              host_model_port=a.host_model_port)
         res = run_suite(ts, backend, agent=a.agent, attempts=max(1, a.attempts), out_dir=out, phrasing=a.phrasing)
         print(format_report(summarize(load_results(res))))
         print(f"results: {res}")
