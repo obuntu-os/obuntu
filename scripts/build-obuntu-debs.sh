@@ -318,7 +318,7 @@ exit 0
         "depends": (
             f"obuntu-core (= {version}), quickshell, qt6-wayland, mako-notifier, zenity, qrencode, wl-clipboard, brightnessctl, libnotify-bin, "
             # Runtime tools the shell/scripts call; listed here so `apt upgrade` machines get them too.
-            "alsa-utils, alsa-ucm-conf, locales, less, rfkill, wlsunset, xdg-desktop-portal-hyprland, hyprpolkitagent, "
+            "alsa-utils, alsa-ucm-conf, locales, less, rfkill, wlsunset, xdg-desktop-portal-hyprland, hyprpolkitagent, pkexec, "
             "wtype, grim, slurp, jq, python3-dbus"
         ),
         # Window title bars (obuntu-titlebars); optional, the desktop works without it
