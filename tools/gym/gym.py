@@ -169,7 +169,8 @@ class VmBackend:
     name = "vm"
 
     def __init__(self, vm_dir: pathlib.Path, *, cpus: int = 4, mem_mb: int = 8192, sync: bool = True,
-                 keep: bool = False, host_model_port: int = 0, guest_model_port: int = 8080) -> None:
+                 keep: bool = False, host_model_port: int = 0, guest_model_port: int = 8080,
+                 vsock: bool = False, vsock_port: int = 0) -> None:
         sys.path.insert(0, str(REPO / "tools" / "vm"))
         import obuntu_vm  # noqa: E402
         self.V = obuntu_vm
@@ -182,16 +183,21 @@ class VmBackend:
         # in the guest and nothing is opened on the network.
         self.host_model_port, self.guest_model_port = int(host_model_port or 0), int(guest_model_port)
         self._tunnel: subprocess.Popen | None = None
+        # --vsock (UNTESTED on a real VM): reach the guest's obuntu-agentd over virtio-vsock, ssh as fallback
+        self.vsock, self.vsock_port, self.vsock_cid = vsock, int(vsock_port or 0), 0
+        self.agent: Any = None
 
     def start(self) -> None:
         V = self.V
         V.clone(self.vm_dir, self.clone)
         self._lock = contextlib.ExitStack()
         self._lock.enter_context(V.vm_lock(self.vm_dir))
-        V.boot(self.vm_dir, self.clone, cpus=self.cpus, mem_mb=self.mem_mb)
+        V.boot(self.vm_dir, self.clone, cpus=self.cpus, mem_mb=self.mem_mb, **self.vsock_boot_kwargs())
         V.wait_for_session(self.vm_dir, self.clone)
         if self.sync:
             V.sync_overlay(self.vm_dir, self.clone)
+        if self.vsock:
+            self.agent = self.start_agent_link()
         V.ssh(self.vm_dir, self.clone, ["rm", "-rf", "gym"])
         V.push(self.vm_dir, self.clone, [str(HERE)], "gym")
         V.push(self.vm_dir, self.clone, [str(REPO / "tools/vm/guest/obuntu_capture.py"),
@@ -202,6 +208,30 @@ class VmBackend:
             raise RuntimeError(f"mock web suite did not start in the guest: {r.stderr[-300:]}")
         if self.host_model_port:
             self._tunnel = self.open_model_tunnel()
+
+    def vsock_boot_kwargs(self) -> dict[str, Any]:
+        if not self.vsock:
+            return {}
+        import vsock_link  # noqa: E402
+        ok, why = vsock_link.host_supports_vsock()
+        if not ok:
+            print(f"gym: --vsock: {why}; using ssh for the agent link", file=sys.stderr)
+            return {}
+        self.vsock_cid = vsock_link.pick_cid()
+        return {"vsock_cid": self.vsock_cid}
+
+    def start_agent_link(self) -> Any:
+        import vsock_link  # noqa: E402
+        port = self.vsock_port or vsock_link.DEFAULT_PORT
+        self.V.ssh(self.vm_dir, self.clone, vsock_link.guest_start_argv(port), check=False, timeout=60)
+
+        def ssh_fn(cmd: list[str], timeout: float) -> tuple[int, str]:
+            r = self.V.ssh(self.vm_dir, self.clone, cmd, check=False, timeout=timeout)
+            return r.returncode, r.stdout or ""
+        link = vsock_link.AgentLink(self.vsock_cid, port, ssh_fn, use_vsock=bool(self.vsock_cid))
+        ready = link.wait_ready(30)
+        print(f"gym: agent link {'ready over ' + link.transport if ready else 'not ready'}", file=sys.stderr)
+        return link
 
     def tunnel_argv(self) -> list[str]:
         argv, dest = self.V.ssh_base_argv(self.vm_dir, self.clone)
@@ -537,6 +567,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--mem", type=int, default=8192)
     p.add_argument("--no-sync", action="store_true", help="test the release as installed, not this checkout")
     p.add_argument("--keep-vm", action="store_true")
+    p.add_argument("--vsock", action="store_true",
+                   help="agent layer link: vhost-vsock-pci device + guest obuntu-agentd on vsock, ssh fallback (untested)")
+    p.add_argument("--vsock-port", type=int, default=0, help="guest vsock port for obuntu-agentd (default 7351)")
     p.add_argument("--host-model-port", type=int, default=0,
                    help="a model server on the host's 127.0.0.1:PORT, shown to the guest as 127.0.0.1:8080 "
                         "(ssh reverse tunnel), e.g. for --agent '... --provider local-openai --model M ...'")
@@ -586,7 +619,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         backend = DryRunBackend() if a.dry_run else VmBackend(a.vm_dir.expanduser(), cpus=a.cpus, mem_mb=a.mem,
                                                               sync=not a.no_sync, keep=a.keep_vm,
-                                                              host_model_port=a.host_model_port)
+                                                              host_model_port=a.host_model_port,
+                                                              vsock=a.vsock, vsock_port=a.vsock_port)
         res = run_suite(ts, backend, agent=a.agent, attempts=max(1, a.attempts), out_dir=out, phrasing=a.phrasing)
         print(format_report(summarize(load_results(res))))
         print(f"results: {res}")

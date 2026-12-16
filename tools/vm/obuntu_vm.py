@@ -258,7 +258,8 @@ def first_existing(paths: tuple[str, ...]) -> str:
 def qemu_argv(*, disk: pathlib.Path, vars_fd: pathlib.Path, ssh_port: int, serial_log: pathlib.Path,
               cpus: int = MAX_CPUS, mem_mb: int = MAX_MEM_MB, cdroms: tuple[pathlib.Path, ...] = (),
               kernel: pathlib.Path | None = None, initrd: pathlib.Path | None = None, append: str = "",
-              ovmf_code: str | None = None, no_reboot: bool = False, run_id: str = "") -> list[str]:
+              ovmf_code: str | None = None, no_reboot: bool = False, run_id: str = "",
+              vsock_cid: int = 0) -> list[str]:
     """The full QEMU command line. Pure; check_isolation() and the unit tests hold it to the rules."""
     code = ovmf_code or first_existing(OVMF_CODE)
     argv = [
@@ -281,6 +282,11 @@ def qemu_argv(*, disk: pathlib.Path, vars_fd: pathlib.Path, ssh_port: int, seria
         argv += ["-kernel", str(kernel), "-initrd", str(initrd), "-append", append]
     if no_reboot:
         argv.append("-no-reboot")
+    if vsock_cid:
+        # optional host<->guest channel for the agent layer (obuntu-agentd --vsock-port); not a network
+        if not 3 <= int(vsock_cid) <= 0xFFFFFFFE:
+            raise VmError(f"bad vsock guest CID {vsock_cid}")
+        argv += ["-device", f"vhost-vsock-pci,guest-cid={int(vsock_cid)}"]
     check_isolation(argv)
     return argv
 
@@ -322,6 +328,11 @@ def check_isolation(argv: list[str]) -> None:
             if not fwd.startswith("tcp:127.0.0.1:"):
                 raise VmError(f"refusing host forward {fwd!r}: must be bound to 127.0.0.1")
     for dev in val("-device"):
+        if dev.startswith("vhost-vsock-pci"):
+            # the agent-layer host<->guest channel: exactly one guest CID, nothing else (no chardev, no fds)
+            if not re.fullmatch(r"vhost-vsock-pci,guest-cid=\d+", dev):
+                raise VmError(f"refusing device {dev!r}")
+            continue
         if dev.split(",")[0] not in ("virtio-gpu-pci", "virtio-net-pci", "virtio-rng-pci"):
             raise VmError(f"refusing device {dev!r}")
         if dev.startswith("virtio-gpu") and ("gl" in dev.split(",")[1:] or "blob=" in dev):
@@ -502,7 +513,8 @@ def clone(vm_dir: pathlib.Path, name: str) -> pathlib.Path:
     return rd
 
 
-def boot(vm_dir: pathlib.Path, name: str, *, cpus: int, mem_mb: int, wait: int = 600) -> dict[str, Any]:
+def boot(vm_dir: pathlib.Path, name: str, *, cpus: int, mem_mb: int, wait: int = 600,
+         vsock_cid: int = 0) -> dict[str, Any]:
     rd = run_dir(vm_dir, name)
     if not (rd / "disk.qcow2").is_file():
         raise VmError(f"no clone {name} (run `clone {name}` first)")
@@ -510,10 +522,10 @@ def boot(vm_dir: pathlib.Path, name: str, *, cpus: int, mem_mb: int, wait: int =
         raise VmError(f"a VM is already running: {running_runs(vm_dir)} (one VM at a time)")
     port = free_port()
     argv = qemu_argv(disk=rd / "disk.qcow2", vars_fd=rd / "vars.fd", ssh_port=port,
-                     serial_log=rd / "serial.log", cpus=cpus, mem_mb=mem_mb, run_id=name)
+                     serial_log=rd / "serial.log", cpus=cpus, mem_mb=mem_mb, run_id=name, vsock_cid=vsock_cid)
     proc = launch(argv, rd / "qemu.log")
     info = {"name": name, "pid": proc.pid, "ssh_port": port, "disk": str(rd / "disk.qcow2"), "cpus": cpus,
-            "mem_mb": mem_mb, "started": time.time()}
+            "mem_mb": mem_mb, "started": time.time(), "vsock_cid": vsock_cid or None}
     (rd / "run.json").write_text(json.dumps(info, indent=1))
     t0 = time.time()
     while time.time() - t0 < wait:
