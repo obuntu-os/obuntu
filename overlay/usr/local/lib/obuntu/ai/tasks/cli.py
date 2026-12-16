@@ -19,6 +19,12 @@ and exit 0; errors exit 1 with {"error": "..."}.
   obuntu-ai threads switch ID [--provider P] [--account A] [--model M] --json
   obuntu-ai threads pin ID [--provider P] [--account A] [--model M] | --unpin
   obuntu-ai threads stop|apply|discard|delete ID
+  obuntu-ai threads delegate ID --prompt TEXT|- [--provider P] [--model M] [--tier auto|local|small|medium|large]
+  obuntu-ai threads queue|steer ID --prompt TEXT|-     (queue: after this run; steer: interrupt and continue)
+  obuntu-ai threads cancel ID [--no-children]   obuntu-ai threads retry ID   (one model size up)
+  obuntu-ai threads group ID [NAME]   obuntu-ai threads groups --json
+  obuntu-ai threads archive|unarchive|settle ID [--force]
+  obuntu-ai threads import --from claude|codex|gemini|grok|opencode [--list] [--id ID …] [--project DIR]
   obuntu-ai threads diff ID --json
   obuntu-ai threads watch --jsonl
   obuntu-ai threads providers --json      (provider x account readiness, for pickers)
@@ -27,6 +33,8 @@ and exit 0; errors exit 1 with {"error": "..."}.
 (`obuntu-ai tasks ...` is the same command.)
 
 Modules: ai.tasks.store (state + events), ai.tasks.route (pure routing decisions),
+ai.tasks.orchestra (sub-threads, groups, queue/steer/cancel, settle), ai.tasks.importers (read-only
+import of Claude Code / Codex / Gemini / Grok / OpenCode sessions),
 ai.tasks.sandbox (worktree / copy, diff, apply), ai.tasks.runner (the helper that runs
 a CLI). Pure stdlib + git. Files: ~/.local/state/obuntu/ai-tasks/<id>/ (0700/0600).
 """
@@ -52,6 +60,7 @@ from ai.tasks import route as rt  # noqa: E402
 from ai.tasks import runner  # noqa: E402
 from ai.tasks import sandbox as sbx  # noqa: E402
 from ai.tasks import store  # noqa: E402
+from ai.tasks import orchestra  # noqa: E402
 
 HUB_TRIGGER = pathlib.Path("/tmp/obuntu-qs-ai-hub.trigger")
 MAX_KEEP = 100
@@ -111,8 +120,10 @@ def _account_ref(pid: str | None, acct: str | None) -> str | None:
 # Thread objects for front ends
 # ---------------------------------------------------------------------------
 
-def public(t: dict[str, Any], full: bool = False, tail: int = 6) -> dict[str, Any]:
+def public(t: dict[str, Any], full: bool = False, tail: int = 6,
+           idx: dict[str, list[dict[str, Any]]] | None = None) -> dict[str, Any]:
     t = store.reap(t)
+    idx = idx if idx is not None else orchestra.child_index()
     ws = t.get("workspace") or {}
     kind = ws.get("kind") or ("direct" if t.get("workspace_mode") == "direct" else "sandbox")
     pk = t.get("pinned")
@@ -133,6 +144,13 @@ def public(t: dict[str, Any], full: bool = False, tail: int = 6) -> dict[str, An
                     "model": (t.get("model_pref") or {}).get("model")} if pk else None),
         "last_text": (last or {}).get("text", "")[:200], "last_seq": t.get("seq", 0),
         "tail": store.tail_lines(t["id"], tail),
+        # orchestration
+        "state": store.state_of(t), "parent": t.get("parent"), "children": [c["id"] for c in idx.get(t["id"], [])],
+        "group": t.get("group"), "archived": bool(t.get("archived")), "tier": t.get("tier") or "off",
+        "tokens": t.get("tokens") or {"in": 0, "out": 0, "estimated": False},
+        "tokens_total": orchestra.tokens_total(t, idx),
+        "queued": sum(1 for e in evs if e["kind"] in ("user", "child") and e["data"].get("pending")),
+        "imported": t.get("imported"), "cancelled": bool(t.get("cancelled")),
     }
     if full:
         out["prompt"] = t.get("prompt")
@@ -143,8 +161,10 @@ def public(t: dict[str, Any], full: bool = False, tail: int = 6) -> dict[str, An
     return out
 
 
-def list_threads() -> list[dict[str, Any]]:
-    return [public(t) for t in store.all_tasks()]
+def list_threads(include_archived: bool = False) -> list[dict[str, Any]]:
+    tasks = store.all_tasks()
+    idx = orchestra.child_index(tasks)
+    return [public(t, idx=idx) for t in tasks if include_archived or not t.get("archived")]
 
 
 def providers() -> list[dict[str, Any]]:
@@ -216,7 +236,8 @@ def _new_id(prompt: str) -> str:
 
 def new(prompt: str, project: str | None = None, provider: str | None = None, account: str | None = None,
         model: str | None = None, workspace: str | None = None, mode: str | None = None, pin: bool = False,
-        job: str | None = None, title: str | None = None, spawn: bool = True) -> dict[str, Any]:
+        job: str | None = None, title: str | None = None, spawn: bool = True,
+        extra: dict[str, Any] | None = None, group: str | None = None, tier: str | None = None) -> dict[str, Any]:
     prompt = (prompt or "").strip()
     if not prompt:
         raise Error("describe the task first")
@@ -247,6 +268,10 @@ def new(prompt: str, project: str | None = None, provider: str | None = None, ac
          "status": "queued", "reason": "starting", "key": None, "provider": None, "account": None, "model": None,
          "created": au.iso(time.time()), "attempts": [], "handoffs": 0, "sessions": {}, "needs_user": None,
          "seq": 0, "events": []}
+    t["tier"] = tier or c["default_tier"]
+    if group:
+        t["group"] = group[:60]
+    t.update(extra or {})
     store.add_event(t, "user", prompt, pending=True)
     store.add_event(t, "status", "queued", status="queued", job=t["job"], mode=mode, workspace=ws_mode,
                     target=target, pinned=bool(pin and target))
@@ -266,7 +291,7 @@ def send(tid: str, text: str, spawn: bool = True) -> dict[str, Any]:
     if not text:
         raise Error("write a message first")
     if t.get("status") in store.ACTIVE and store.supervisor_alive(t):
-        raise Error("the thread is still working: wait for it or stop it first")
+        raise Error("the thread is still working: wait for it, stop it, or queue the message (threads queue)")
     store.add_event(t, "user", text, pending=True)
     t["needs_user"] = None
     store.set_status(t, "queued", "new message")
@@ -280,11 +305,11 @@ def _send_control(t: dict[str, Any], ctl: dict[str, Any]) -> None:
     store.write_private(store.task_dir(t["id"]) / "control.json", json.dumps(ctl))
 
 
-def stop(tid: str) -> dict[str, Any]:
+def stop(tid: str, cancel: bool = False) -> dict[str, Any]:
     t = _get(tid)
     if t.get("status") not in store.ACTIVE:
         return t
-    _send_control(t, {"action": "stop"})
+    _send_control(t, {"action": "stop", "cancel": cancel})
     spid = t.get("supervisor_pid")
     if spid == os.getpid() and t.get("_in_process"):
         return t                            # in-process helper (tests, --wait) reads the control file
@@ -406,17 +431,24 @@ def discard(tid: str) -> dict[str, Any]:
 
 def delete(tid: str) -> None:
     t = _get(tid)
-    if t.get("status") in store.ACTIVE and store.supervisor_alive(t):
-        raise Error("stop the thread first")
+    kids = orchestra.descendants(t["id"])
+    for x in [t] + kids:
+        if x.get("status") in store.ACTIVE and store.supervisor_alive(x):
+            raise Error("stop the thread first" if x is t else "stop its sub-threads first")
+    import shutil
+    for x in reversed(kids) if kids else []:
+        with contextlib.suppress(Exception):
+            sbx.drop(x.get("workspace") or {})
+        shutil.rmtree(store.task_dir(x["id"]), ignore_errors=True)
     with contextlib.suppress(Exception):
         sbx.drop(t.get("workspace") or {})
-    import shutil
     shutil.rmtree(store.task_dir(t["id"]), ignore_errors=True)
 
 
 def prune(keep: int = MAX_KEEP) -> None:
+    idx = orchestra.child_index()
     for t in store.all_tasks()[keep:]:
-        if t.get("status") in store.ACTIVE:
+        if t.get("status") in store.ACTIVE or any(orchestra.is_active(k) for k in idx.get(t["id"], [])):
             continue
         with contextlib.suppress(Exception):
             if sbx.diff(t.get("workspace") or {}, max_patch=0).get("files"):
@@ -498,6 +530,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap_.add_subparsers(dest="cmd")
     ls = sub.add_parser("list", help="All threads")
     ls.add_argument("--json", action="store_true")
+    ls.add_argument("--all", action="store_true", help="include archived threads")
     sh = sub.add_parser("show", help="One thread with its events")
     sh.add_argument("id")
     sh.add_argument("--json", action="store_true")
@@ -515,6 +548,8 @@ def main(argv: list[str] | None = None) -> int:
     nw.add_argument("--job")
     nw.add_argument("--pin", action="store_true")
     nw.add_argument("--title")
+    nw.add_argument("--group")
+    nw.add_argument("--tier", choices=("off", "auto") + rt.TIERS_ORDER, help="model size: cheapest capable first")
     nw.add_argument("--json", action="store_true")
     nw.add_argument("--wait", action="store_true", help="run in the foreground until it ends")
     nw.add_argument("--open", action="store_true", help="also open the Threads tab")
@@ -537,6 +572,51 @@ def main(argv: list[str] | None = None) -> int:
         x = sub.add_parser(name, aliases=["remove"] if name == "delete" else [])
         x.add_argument("id")
         x.add_argument("--json", action="store_true")
+    dg = sub.add_parser("delegate", aliases=["spawn-child"], help="Start a sub-thread of a thread")
+    dg.add_argument("id")
+    dg.add_argument("words", nargs="*", help=argparse.SUPPRESS)
+    dg.add_argument("--prompt")
+    dg.add_argument("--provider", "-p", default="auto")
+    dg.add_argument("--account", "-a")
+    dg.add_argument("--model", "-m")
+    dg.add_argument("--tier", choices=("auto", "off") + rt.TIERS_ORDER)
+    dg.add_argument("--mode", choices=("edit", "plan"))
+    dg.add_argument("--title")
+    dg.add_argument("--group")
+    dg.add_argument("--json", action="store_true")
+    for name in ("queue", "steer"):
+        x = sub.add_parser(name, help="Send after this run ends" if name == "queue" else "Interrupt and continue")
+        x.add_argument("id")
+        x.add_argument("words", nargs="*", help=argparse.SUPPRESS)
+        x.add_argument("--prompt")
+        x.add_argument("--json", action="store_true")
+    cn = sub.add_parser("cancel", help="Stop a thread and its sub-threads")
+    cn.add_argument("id")
+    cn.add_argument("--no-children", action="store_true")
+    cn.add_argument("--json", action="store_true")
+    for name in ("retry", "archive", "unarchive"):
+        x = sub.add_parser(name, aliases=["escalate"] if name == "retry" else [])
+        x.add_argument("id")
+        x.add_argument("--json", action="store_true")
+    st = sub.add_parser("settle", help="Archive a finished thread and free its sandbox")
+    st.add_argument("id")
+    st.add_argument("--force", action="store_true")
+    st.add_argument("--json", action="store_true")
+    gr = sub.add_parser("group", help="Put a thread (and its sub-threads) in a group; no name removes it")
+    gr.add_argument("id")
+    gr.add_argument("name", nargs="?", default="")
+    gr.add_argument("--json", action="store_true")
+    gs = sub.add_parser("groups", help="Thread groups")
+    gs.add_argument("--json", action="store_true")
+    im = sub.add_parser("import", help="Import sessions from another AI CLI (read-only, you choose)")
+    im.add_argument("--from", dest="src", required=True, choices=("claude", "codex", "gemini", "grok", "opencode"))
+    im.add_argument("--list", action="store_true", help="only list what can be imported")
+    im.add_argument("--id", action="append", dest="ids", help="session id to import (repeatable); none = all listed")
+    im.add_argument("--all", action="store_true", help="import every listed session")
+    im.add_argument("--project", help="only sessions from this folder")
+    im.add_argument("--limit", type=int, default=200)
+    im.add_argument("--root", help="the CLI's own folder (default: its usual place in your home)")
+    im.add_argument("--json", action="store_true")
     df = sub.add_parser("diff", help="Changes in a thread's sandbox")
     df.add_argument("id")
     df.add_argument("--json", action="store_true")
@@ -556,14 +636,14 @@ def main(argv: list[str] | None = None) -> int:
         if cmd == "_supervise":
             return Supervisor(a.id).run()
         if cmd in (None, "list"):
-            ts = list_threads()
+            ts = list_threads(include_archived=getattr(a, "all", False))
             emit(ts) if getattr(a, "json", False) else _human_list(ts)
         elif cmd == "show":
             emit(public(_get(a.id), full=True, tail=20))
         elif cmd in ("new", "start"):
             prompt = _prompt_arg(a.prompt) or " ".join(a.words) or ("" if sys.stdin.isatty() else sys.stdin.read())
             t = new(prompt, a.project, a.provider, a.account, a.model, a.workspace, a.mode, a.pin, a.job, a.title,
-                    spawn=not a.wait)
+                    spawn=not a.wait, group=a.group, tier=a.tier)
             if a.open:
                 open_hub()
             if a.wait:
@@ -572,6 +652,31 @@ def main(argv: list[str] | None = None) -> int:
                 emit({"id": t["id"], "status": t["status"]})
                 return 0 if t["status"] == "done" else 1
             emit({"id": t["id"]})
+        elif cmd in ("delegate", "spawn-child"):
+            t = orchestra.delegate(a.id, _prompt_arg(a.prompt) or " ".join(a.words), a.provider, a.account, a.model,
+                                   a.tier, a.title, a.mode, a.group)
+            emit({"id": t["id"], "parent": a.id, "tier": t.get("tier")})
+        elif cmd == "queue":
+            emit({"ok": True, **orchestra.queue(a.id, _prompt_arg(a.prompt) or " ".join(a.words))})
+        elif cmd == "steer":
+            emit({"ok": True, **orchestra.steer(a.id, _prompt_arg(a.prompt) or " ".join(a.words))})
+        elif cmd == "cancel":
+            emit({"ok": True, **orchestra.cancel(_get(a.id)["id"], cascade=not a.no_children)})
+        elif cmd in ("retry", "escalate"):
+            t = orchestra.escalate(a.id)
+            emit({"ok": True, "tier": t.get("tier")})
+        elif cmd in ("archive", "unarchive"):
+            emit({"ok": True, **orchestra.archive(a.id, on=cmd == "archive")})
+        elif cmd == "settle":
+            emit({"ok": True, **orchestra.settle(a.id, force=a.force)})
+        elif cmd == "group":
+            emit({"ok": True, **orchestra.set_group(a.id, a.name)})
+        elif cmd == "groups":
+            emit(orchestra.groups())
+        elif cmd == "import":
+            from ai.tasks import importers
+            emit(importers.run_cli(a.src, list_only=a.list, ids=a.ids, import_all=a.all, project=a.project,
+                                   limit=a.limit, root=a.root))
         elif cmd in ("send", "reply"):
             send(a.id, _prompt_arg(a.prompt) or " ".join(a.words))
             emit({"ok": True})
@@ -602,7 +707,7 @@ def main(argv: list[str] | None = None) -> int:
             open_hub()
             emit({"ok": True})
         return 0
-    except (Error, ValueError, RuntimeError) as e:
+    except (Error, orchestra.Error, ValueError, RuntimeError) as e:
         emit({"error": str(e)})
         return 1
     except KeyboardInterrupt:

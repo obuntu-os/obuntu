@@ -127,6 +127,11 @@ install_action() {
       npm_user_install @google/gemini-cli
       obuntu-ai agents sync-mcp 2>/dev/null || true
       ;;
+    grok-cli)
+      echo "Installing xAI Grok Build CLI (sign in with your Grok account in the browser, or use an xAI API key)..."
+      as_desktop_user 'curl -fsSL https://x.ai/cli/install.sh | bash'
+      obuntu-ai agents sync-mcp 2>/dev/null || true
+      ;;
     opencode)
       echo "Installing OpenCode multi-provider CLI agent..."
       as_desktop_user 'curl -fsSL https://opencode.ai/install | bash'

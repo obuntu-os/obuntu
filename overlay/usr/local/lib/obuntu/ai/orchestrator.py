@@ -51,6 +51,7 @@ QUALITY: dict[str, dict[str, float]] = {
     "codex-sub":       {"*": 9.0, "coding": 10, "deep": 9.5, "fast": 6.5},
     "gemini-sub":      {"*": 8.5, "coding": 8.5, "deep": 9, "fast": 7.5},
     "antigravity-sub": {"*": 8.5, "coding": 9},
+    "grok-sub":        {"*": 8.5, "coding": 9, "deep": 9},
     "opencode-sub":    {"*": 7.5, "coding": 8},
     "cursor-sub":      {"*": 7.5, "coding": 8.5},
     "kiro-sub":        {"*": 7.5, "coding": 8},

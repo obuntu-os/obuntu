@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import pathlib
 import queue
 import re
 import shutil
@@ -27,6 +28,7 @@ import uuid
 from typing import Any
 
 from ai import usage as au
+from ai.tasks import orchestra
 from ai.tasks import route as rt
 from ai.tasks import sandbox as sbx
 from ai.tasks import store
@@ -74,7 +76,12 @@ def build_cmd(pid: str, model: str | None, mode: str, prompt: str, cwd: str,
             env = {"ANTHROPIC_BASE_URL": _ollama_url(), "ANTHROPIC_AUTH_TOKEN": "ollama", "ANTHROPIC_API_KEY": "ollama"}
     elif pid == "ollama":
         argv, stdin = ["ollama", "run", model or "llama3.2"], prompt
-    elif pid == "codex-sub":
+    elif pid == "grok-sub":     # Grok Build: -p reads the prompt from stdin; --cwd is its working folder
+        argv = ["grok", "--cwd", cwd, "-p", "--permission-mode", "plan" if plan else "acceptEdits"]
+        if model:
+            argv += ["-m", model]
+        stdin = prompt
+    elif pid in ("codex-sub", "openai"):     # openai = the same CLI, signed in with an API key
         argv = ["codex", "exec", "--skip-git-repo-check", "--color", "never",
                 "--sandbox", "read-only" if plan else "workspace-write", "-C", cwd]
         if model:
@@ -96,6 +103,23 @@ def build_cmd(pid: str, model: str | None, mode: str, prompt: str, cwd: str,
     else:
         raise ValueError(f"{pid} can't run threads")
     return {"argv": argv, "stdin": stdin, "env": env, "fmt": fmt}
+
+
+def provider_env(pid: str) -> dict[str, str]:
+    """Secrets a CLI needs that live in the keyring, not in its own sign-in. Never logged or stored."""
+    try:
+        from ai import providers as ap  # type: ignore
+        if pid == "openai":
+            k = ap.get_api_key("openai")
+            return {"CODEX_API_KEY": k, "OPENAI_API_KEY": k} if k else {}
+        if pid == "grok-sub" and not os.environ.get("XAI_API_KEY"):
+            home = pathlib.Path(os.environ.get("GROK_HOME") or pathlib.Path.home() / ".grok")
+            if not (home / "auth.json").is_file():          # not signed in: use a saved xAI key instead
+                k = ap.get_api_key("xai")
+                return {"XAI_API_KEY": k} if k else {}
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
 
 
 def _short_input(inp: Any) -> str:
@@ -158,7 +182,13 @@ def build_prompt(t: dict[str, Any], why: str = "", native: bool = False) -> str:
     pending = store.pending_user(t)
     ran = any(e["kind"] == "assistant" for e in evs) or any(a.get("kind") for a in t.get("attempts", []))
     if not ran:
-        return "\n\n".join(pending) if pending else t["prompt"]
+        first = "\n\n".join(pending) if pending else t["prompt"]
+        if t.get("orchestrate"):
+            first += ("\n\nYou may hand a self-contained sub-task to a cheaper helper thread by running: "
+                      "obuntu-ai threads delegate \"$OBUNTU_THREAD_ID\" --prompt \"<the sub-task>\" --json . "
+                      "Its report comes back to you as a message when it finishes; don't wait for it, "
+                      "finish your own part and end your turn.")
+        return first
     if native:
         if pending:
             return "\n\n".join(pending)
@@ -209,6 +239,7 @@ class Supervisor:
         self.tid = tid
         self.in_process = in_process
         self.stop_flag = False
+        self.cancel = False
         self.child: subprocess.Popen | None = None
 
     def control(self) -> dict[str, Any] | None:
@@ -216,12 +247,29 @@ class Supervisor:
         try:
             d = json.loads(p.read_text())
             p.unlink()
+            if isinstance(d, dict) and d.get("action") == "stop" and d.get("cancel"):
+                self.cancel = True
             return d if isinstance(d, dict) else None
         except (OSError, ValueError):
             return None
 
     def log(self, text: str) -> None:
         store.append_private(store.task_dir(self.tid) / "output.log", store.redact(text))
+
+    def drain_inbox(self, t: dict[str, Any]) -> list[dict[str, Any]]:
+        """Messages that arrived while this helper runs (queue, steer, sub-thread results, group)."""
+        got = store.inbox_pop(self.tid)
+        for it in got:
+            kind, text = it.get("kind"), str(it.get("text") or "")
+            if kind in ("queue", "steer") and text.strip():
+                store.add_event(t, "user", text, pending=True, queued=kind == "queue", steered=kind == "steer")
+            elif kind == "child":
+                store.add_event(t, "child", text, **(it.get("data") if isinstance(it.get("data"), dict) else {}))
+            elif kind == "group":
+                t["group"] = text or None
+        if got:
+            store.save(t)
+        return got
 
     def _kill_child(self) -> None:
         ch = self.child
@@ -290,7 +338,8 @@ class Supervisor:
                     t = store.load(self.tid) or t
                     r = rt.decide(t.get("job") or "coding", au.estimate_tokens(t.get("prompt", "")),
                                   rt.gather(exclude=self.tid), avoid=avoid, force=force, prefer=prefer,
-                                  pinned=t.get("pinned"), model_pref=t.get("model_pref"))
+                                  pinned=t.get("pinned"), model_pref=t.get("model_pref"),
+                                  tier=rt.resolve_tier(t))
                     if r["pick"]:
                         t.update(key=r["pick"], provider=r["provider"], account=r["account"], model=r["model"])
                         store.set_status(t, "starting", r["why"], key=r["pick"], model=r["model"])
@@ -327,7 +376,18 @@ class Supervisor:
             t = store.load(self.tid) or t
             kind, detail = out["kind"], out["detail"]
             if kind == "ok":
+                self.drain_inbox(t)
+                if store.pending_user(t):                 # queued messages / sub-thread results: carry on
+                    prefer, why_switch = key, ""
+                    store.set_status(t, "starting", "continuing with a queued message")
+                    store.save(t)
+                    continue
                 return self.finish("done", out.get("summary") or "finished")
+            if kind == "steer":
+                prefer, why_switch = key, ""
+                store.set_status(t, "starting", "continuing with your message")
+                store.save(t)
+                continue
             if kind == "stop":
                 return self.finish("stopped", "stopped by you")
             if kind == "timeout":
@@ -377,6 +437,11 @@ class Supervisor:
         t["ended"] = au.iso(time.time())
         t["_in_process"] = False             # this helper is done: the thread is idle
         t["child_pid"] = None
+        with contextlib.suppress(OSError, ValueError):       # SIGTERM can arrive before the control file is read
+            if json.loads((store.task_dir(self.tid) / "control.json").read_text()).get("cancel"):
+                self.cancel = True
+        if self.cancel and status == "stopped":
+            t["cancelled"], t["needs_user"] = True, None
         store.set_status(t, status, reason)
         title = t.get("title", "AI thread")
         if status == "done":
@@ -396,6 +461,17 @@ class Supervisor:
             store.add_event(t, "needs_user", f"Something needs you: {reason}")
             notify(t, f"Something needs you: {title}", reason)
         store.save(t)
+        for it in store.inbox_pop(self.tid):      # a message that arrived as the run ended: start again
+            if str(it.get("kind")) in ("queue", "steer") and str(it.get("text") or "").strip() and status != "stopped":
+                t = store.load(self.tid) or t
+                store.add_event(t, "user", str(it["text"]), pending=True, queued=True)
+                t["needs_user"] = None
+                store.set_status(t, "queued", "new message")
+                store.save(t)
+                if not self.in_process:
+                    spawn(self.tid)
+        with contextlib.suppress(Exception):
+            orchestra.on_finish(self.tid)
         return 0 if status == "done" else 1
 
     def attempt(self, t: dict[str, Any], key: str, pid: str, acct: str | None, model: str | None, prompt: str,
@@ -406,6 +482,8 @@ class Supervisor:
         except Exception as e:  # noqa: BLE001
             return {"kind": "auth", "detail": f"account {acct} isn't set up ({e})"}
         env.update(spec["env"])
+        env.update(provider_env(pid))
+        env["OBUNTU_THREAD_ID"] = self.tid
         self.log(f"\n── {rt.provider_label(key)}{(' · ' + model) if model else ''} · {time.strftime('%H:%M:%S')} ──\n")
         started = time.time()
         rec = {"key": key, "provider": pid, "account": acct, "model": model, "started": au.iso(started),
@@ -484,10 +562,13 @@ class Supervisor:
                     dirty = False
             if user is None:
                 ctl = self.control()
+                got = self.drain_inbox(t)
                 if self.stop_flag or (ctl or {}).get("action") == "stop":
                     user = {"kind": "stop", "detail": "stopped"}
                 elif ctl and ctl.get("action") == "switch":
                     user = {"kind": "switch", "detail": "switched", "to": ctl.get("key")}
+                elif any(g.get("kind") == "steer" for g in got):
+                    user = {"kind": "steer", "detail": "steered"}
                 if user:
                     self._kill_child()
                     continue
@@ -516,7 +597,8 @@ class Supervisor:
         if not exact:
             tin, tout = au.estimate_tokens(prompt), au.estimate_tokens(reply)
         # usage is recorded per account ("claude-sub@work"); a rate_limit/quota error marks it limited
-        if user and user["kind"] in ("stop", "switch", "timeout"):
+        orchestra.add_tokens(t, tin, tout, exact)
+        if user and user["kind"] in ("stop", "switch", "timeout", "steer"):
             rec["kind"] = user["kind"]
             if reply:
                 store.add_event(t, "assistant", reply + "\n\n(interrupted)", key=key, model=model, partial=True)

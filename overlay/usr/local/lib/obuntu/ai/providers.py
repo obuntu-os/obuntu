@@ -145,6 +145,18 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "login_cmd": ["opencode", "auth", "login"],
         "auth_files": ["~/.local/share/opencode/auth.json"],
     },
+    "grok-sub": {
+        "kind": "subscription",
+        "protocol": "cli",
+        "cli": "grok",
+        "install_item": "grok-cli",
+        "label": "xAI Grok (via Grok Build CLI sign-in)",
+        "default_model": "auto",
+        "supports_vision": False,
+        "supports_json_schema": False,
+        "login_cmd": ["grok", "login"],
+        "auth_files": ["~/.grok/auth.json"],
+    },
     "antigravity-sub": {
         "kind": "subscription",
         "protocol": "cli",
@@ -704,7 +716,7 @@ def probe_local_openai(user_url: str = "") -> tuple[str, list[str]]:
 
 
 _CLI_AUTH_CACHE: dict[str, tuple[float, bool]] = {}
-STRICT_AUTH_CLIS = ("claude", "codex", "gemini", "agy")
+STRICT_AUTH_CLIS = ("claude", "codex", "gemini", "agy", "grok")
 
 
 def _gemini_account_active() -> bool:
@@ -824,6 +836,8 @@ def inspect_all_providers(cfg: dict[str, Any] | None = None, *, local_only: bool
     ]
     local_oai_cfg_url = (ucfg.get("providers", {}).get("local-openai", {}).get("base_url") or
                          (cfg.get("openai_compat_url", "") if is_local_url(cfg.get("openai_compat_url", "")) else ""))
+    if cli == "grok" and os.environ.get("XAI_API_KEY"):
+        return True, True
     local_oai_url, local_oai_models = probe_local_openai(local_oai_cfg_url)
 
     out = []
@@ -1530,6 +1544,17 @@ def _call_subscription_cli(
         except Exception:
             text = raw
         return text, f"cursor-sub:{model or 'default'}"
+    if provider_id == "grok-sub":
+        # Grok Build headless: -p reads the prompt from stdin; plan mode = read-only, no edits
+        cmd = ["grok", "-p", "--permission-mode", "plan"]
+        if model and model != "auto":
+            cmd.extend(["-m", model])
+        with tempfile.TemporaryDirectory(prefix="obuntu-grok-") as wd:
+            r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout, cwd=wd)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "grok CLI failed").strip()[:300])
+        return r.stdout.strip(), f"grok-sub:{model or 'default'}"
+
 
     if provider_id == "kiro-sub":
         # Never pass --trust-all-tools when completing untrusted prompts

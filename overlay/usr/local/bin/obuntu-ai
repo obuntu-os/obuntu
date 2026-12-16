@@ -33,7 +33,7 @@ Subcommands:
   obuntu-ai set-model <model>
   obuntu-ai status [--json]
   obuntu-ai panel
-  obuntu-ai threads [list|show|new|send|switch|pin|stop|apply|discard|delete|diff|watch|providers|open]
+  obuntu-ai threads [list|show|new|send|switch|pin|stop|apply|discard|delete|diff|watch|providers|open|delegate|queue|steer|cancel|retry|group|groups|archive|settle|import]
   obuntu-ai accounts [--json]
 """
 import argparse
@@ -346,7 +346,7 @@ def cmd_providers(cfg: dict, as_json: bool = False):
 
 
 # Subscription CLIs whose sign-in obuntu-ai-setup / obuntu-ai-signin run without a terminal
-_SIGNIN_TOOLS = ("claude", "codex", "gemini", "copilot", "cursor", "opencode", "antigravity", "kiro")
+_SIGNIN_TOOLS = ("claude", "codex", "gemini", "grok", "copilot", "cursor", "opencode", "antigravity", "kiro")
 
 
 def _connect_gui(args, cfg: dict) -> bool:
@@ -828,6 +828,7 @@ def cmd_agents(args):
         ("copilot", "copilot-cli", "GitHub Copilot CLI"),
         ("aider", "aider", "Aider (Git-native terminal coding agent)"),
         ("pi", "pi-agent", "Pi Coding Agent"),
+        ("grok", "grok-cli", "xAI Grok Build CLI (Grok account sign-in or xAI API key)"),
         ("t3-code", "t3-code", "T3 Code Desktop Orchestrator"),
         ("ollama", "ollama", "Ollama Local LLM Engine"),
     ]
