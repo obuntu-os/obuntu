@@ -158,7 +158,14 @@ class HFPlanner:
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
         self.torch = torch
-        self.tok = AutoTokenizer.from_pretrained(adapter or base)
+        if adapter:
+            ad = pathlib.Path(adapter).expanduser().resolve()
+            if not (ad / "adapter_config.json").is_file():
+                # a missing local dir would otherwise be sent to the Hub as a repo id
+                raise SystemExit(f"adapter not found: {ad} (no adapter_config.json)")
+            adapter = str(ad)
+        tok_src = adapter if adapter and (pathlib.Path(adapter) / "tokenizer_config.json").is_file() else base
+        self.tok = AutoTokenizer.from_pretrained(tok_src)
         self.tok.padding_side = "left"
         model = AutoModelForCausalLM.from_pretrained(base, dtype=torch.bfloat16)
         if adapter:

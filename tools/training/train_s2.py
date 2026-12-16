@@ -124,15 +124,33 @@ def gpu_util() -> int | None:
         return None
 
 
-def lm_loss(causal_lm, x, y, att):
-    """Next-token CE on assistant positions only; lm_head runs only where the loss is taken."""
+def _ce_chunk(head, hs, tgt):
     import torch.nn.functional as F
+    return F.cross_entropy(head(hs).float(), tgt, reduction="sum")
+
+
+def lm_loss(causal_lm, x, y, att, chunk: int = 0):
+    """Next-token CE on assistant positions only; lm_head runs only where the loss is taken.
+
+    chunk > 0: lm_head + CE run over `chunk` positions at a time under activation checkpointing, so the
+    fp32 logits (248k vocabulary: ~1 GB per 1k positions) never exist for the whole micro-batch at once.
+    """
+    import torch
     h = causal_lm.model(input_ids=x, attention_mask=att).last_hidden_state
     tgt = y[:, 1:]
     mask = tgt != -100
     hs = h[:, :-1][mask]
-    logits = causal_lm.lm_head(hs).float()
-    return F.cross_entropy(logits, tgt[mask]), int(mask.sum())
+    t = tgt[mask]
+    n = int(mask.sum())
+    if chunk <= 0 or n <= chunk or not torch.is_grad_enabled():
+        if chunk > 0 and n > chunk:          # no_grad (dev loss): chunk without checkpointing
+            tot = sum(_ce_chunk(causal_lm.lm_head, hs[i:i + chunk], t[i:i + chunk]) for i in range(0, n, chunk))
+            return tot / max(1, n), n
+        return _ce_chunk(causal_lm.lm_head, hs, t) / max(1, n), n
+    from torch.utils.checkpoint import checkpoint
+    tot = sum(checkpoint(_ce_chunk, causal_lm.lm_head, hs[i:i + chunk], t[i:i + chunk], use_reentrant=False)
+              for i in range(0, n, chunk))
+    return tot / n, n
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -158,6 +176,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="dir holding pythonX.Y/Python.h for Triton (empty = system headers)")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--loss-chunk", type=int, default=256,
+                    help="positions per lm_head/CE chunk (checkpointed; 0 = whole micro-batch at once)")
+    ap.add_argument("--optim", choices=("adamw", "paged_adamw8bit"), default="adamw",
+                    help="paged_adamw8bit: bitsandbytes 8-bit paged AdamW (less GPU memory)")
+    ap.add_argument("--final", choices=("last", "best-dev"), default="last",
+                    help="best-dev: adapter/ = the checkpoint with the lowest dev loss (dev split only)")
     a = ap.parse_args(argv)
     set_py_include(a.py_include)
 
@@ -198,7 +222,11 @@ def main(argv: list[str] | None = None) -> int:
     causal = model.base_model.model
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     params = [p for p in model.parameters() if p.requires_grad]
-    opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.0, betas=(0.9, 0.99))
+    if a.optim == "paged_adamw8bit":
+        import bitsandbytes as bnb
+        opt = bnb.optim.PagedAdamW8bit(params, lr=a.lr, weight_decay=0.0, betas=(0.9, 0.99))
+    else:
+        opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.0, betas=(0.9, 0.99))
 
     epochs_int = max(1, math.ceil(a.epochs))
     plan = []
@@ -218,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
         with torch.no_grad():
             for ids in make_batches(dev, a.max_tokens, a.max_bs, None):
                 x, y, att = collate(dev, ids, pad_id, device)
-                loss, n = lm_loss(causal, x, y, att)
+                loss, n = lm_loss(causal, x, y, att, a.loss_chunk)
                 tot += float(loss) * n
                 cnt += n
         model.train()
@@ -237,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
     best = (d0, 0)
     for ids in plan:
         x, y, att = collate(train, ids, pad_id, device)
-        loss, n = lm_loss(causal, x, y, att)
+        loss, n = lm_loss(causal, x, y, att, a.loss_chunk)
         run_tok += int(att.sum())
         (loss / a.accum).backward()
         run_loss += float(loss.detach()) * n
@@ -273,6 +301,14 @@ def main(argv: list[str] | None = None) -> int:
             stopped = "time budget"
             break
     final_dev = dev_loss()
+    if final_dev < best[0]:
+        best = (final_dev, step)
+    chosen = "last"
+    if a.final == "best-dev" and best[1] != step and best[1] > 0:
+        from peft import set_peft_model_state_dict
+        from safetensors.torch import load_file
+        set_peft_model_state_dict(model, load_file(str(a.out / f"checkpoint-{best[1]}" / "adapter_model.safetensors")))
+        chosen = f"checkpoint-{best[1]} (lowest dev loss)"
     model.save_pretrained(a.out / "adapter")
     tok.save_pretrained(a.out / "adapter")
     secs = time.time() - t0
@@ -282,6 +318,8 @@ def main(argv: list[str] | None = None) -> int:
                "lora": {"r": a.rank, "alpha": 2 * a.rank, "dropout": 0.05, "target": "all-linear", "trainable": trainable},
                "lr": a.lr, "accum": a.accum, "max_tokens": a.max_tokens, "epochs": a.epochs,
                "dev_loss_start": round(d0, 4), "dev_loss_final": round(final_dev, 4), "best_ckpt": best,
+               "adapter_from": chosen, "optim": a.optim, "max_len": a.max_len, "max_bs": a.max_bs,
+               "loss_chunk": a.loss_chunk,
                "train_seconds": round(secs, 1), "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2)
                if device.type == "cuda" else None}
     (a.out / "metrics.json").write_text(json.dumps(metrics, indent=1))
