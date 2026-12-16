@@ -63,6 +63,30 @@ class EscTests(unittest.TestCase):
         self.assertFalse(safety.handle_escape_press())
         self.assertTrue(safety.handle_escape_press())
 
+    def test_agent_escape_key_never_counts(self):
+        """Live-check bug: an MCP agent closing popups with computer_key Escape (Hyprland
+        sendshortcut, which the non-consuming Escape bind also sees) tripped Esc Esc."""
+        from unittest import mock
+        fired = []
+
+        def fake_dispatch(cmd):
+            # what Hyprland's `bindn = , Escape` does while the synthetic key goes through
+            fired.append(safety.handle_escape_press())
+            return True, "ok"
+        act = actuator.WaylandActuator()
+        act._last_escape_sent = -10.0
+        with mock.patch.object(actuator, "hypr_request", return_value={"address": "0xabc"}), \
+                mock.patch.object(actuator, "hypr_dispatch", side_effect=fake_dispatch), \
+                mock.patch.object(actuator.time, "sleep"):
+            for _ in range(3):                       # two MCP sessions pressing Escape back to back
+                act._last_escape_sent = -10.0
+                self.assertTrue(act.press_key("Escape")[0])
+        self.assertEqual(fired, [False, False, False])
+        self.assertFalse(ABORT_FLAG_PATH.exists())
+        AGENT_TYPING_PATH.unlink()
+        self.assertFalse(safety.handle_escape_press())   # the person's own Esc Esc still works
+        self.assertTrue(safety.handle_escape_press())
+
     @unittest.skipUnless(ESC_SH.is_file(), "obuntu-computer-esc not found")
     def test_shell_handler_ignores_escape_while_pilot_types(self):
         env = dict(os.environ, XDG_RUNTIME_DIR=_TMP)

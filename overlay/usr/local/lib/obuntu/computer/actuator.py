@@ -659,7 +659,11 @@ class WaylandActuator:
         addr = aw.get("address", "") if isinstance(aw, dict) else ""
         hmods = " ".join(sorted(norm_mods))
         if addr:
-            ok, _ = hypr_dispatch(f"sendshortcut {hmods}, {key_norm}, address:{addr}")
+            # Every key the agent sends (Pilot, or an MCP client closing a popup with Escape) is
+            # marked: Hyprland's non-consuming Escape bind sees synthetic keys too, and they must
+            # never count toward the person's Esc Esc emergency stop.
+            with agent_typing():
+                ok, _ = hypr_dispatch(f"sendshortcut {hmods}, {key_norm}, address:{addr}")
             if ok:
                 return True, f"sent shortcut {combo}"
 
