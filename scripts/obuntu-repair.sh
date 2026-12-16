@@ -133,7 +133,7 @@ step 4 "Desktop packages"
 UBUNTU_PKGS=(
   linux-firmware ubuntu-drivers-common mesa-vulkan-drivers libva-drm2 va-driver-all bolt tpm2-tools
   network-manager wpasupplicant pipewire pipewire-pulse wireplumber libspa-0.2-bluetooth bluez
-  hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent
+  hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent wlsunset
   xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
   greetd tuigreet qt6-wayland waybar mako-notifier fuzzel foot ghostty neovim
   bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq

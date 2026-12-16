@@ -56,6 +56,9 @@ run "obuntu-mcp self-test" bash -c "cd '$LIB' && python3 ../../bin/obuntu-mcp --
 # Design-token lint for the shell QML (hard-coded colours/sizes where a token exists; theme contrast)
 run "test-qml-design-tokens.py" python3 "$ROOT/tests/test-qml-design-tokens.py"
 
+# Package lists that install the desktop name every runtime tool (night light needs wlsunset)
+run "test-package-lists.py" python3 "$ROOT/tests/test-package-lists.py"
+
 # Shell tests that use stand-in programs only
 for t in test-launch-terminal.sh test-connect-remote.sh test-scaffold.sh test-shell-cli.sh test-greeter-directory-user.sh test-model-fetch-turn.sh; do
   [[ -f "$ROOT/tests/$t" ]] && run "$t" bash "$ROOT/tests/$t"
