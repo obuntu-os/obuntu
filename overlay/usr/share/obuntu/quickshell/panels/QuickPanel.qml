@@ -712,11 +712,13 @@ Scope {
                     else if (cm[1] === "ask") qp.taskAsk = cm[2] || "Answer";   // the chip asks for it
                     return;
                 }
+                // Only a sign-in link (tailscale up, CLI logins print one and wait) offers
+                // "Open sign-in page"; ordinary links in update/install logs (mirrors,
+                // release notes, npm funding) are just log text.
                 const m = qp.taskInteractive ? null : l.match(/https:\/\/[^\s"'<>]+/);
-                if (m && qp.taskUrl === "") {
+                if (m && qp.taskUrl === "" && /login|auth|device|verify|activate|signin|sign-in/i.test(m[0])) {
                     qp.taskUrl = m[0];
-                    // Sign-in flows (tailscale up, CLI logins) print a URL and wait
-                    if (/login|auth|device|verify/i.test(m[0]) && !qp.taskUrlOpened) {
+                    if (!qp.taskUrlOpened) {
                         qp.taskUrlOpened = true;
                         Quickshell.execDetached(["xdg-open", m[0]]);
                     }
