@@ -22,6 +22,10 @@ HYPRLAND_INSTANCE_SIGNATURE, the session D-Bus, accessibility on).
   gym_guest.py type TEXT                 type TEXT into the focused window (wtype; oracle solutions)
   gym_guest.py clients                   window addresses as JSON (before a task)
   gym_guest.py close-new ADDR,ADDR,...   close every window NOT in that list (after a task)
+  gym_guest.py observe [--shot PATH]     a compact observation for the trajectory recorder: the active window,
+                                         open windows and an element list (AT-SPI + Obuntu's own UI description,
+                                         PII-redacted, as computer/perception.py builds it); --shot also saves a
+                                         screenshot of THIS VM's display to PATH (grim)
 
 Task setup/teardown commands can call this as "$GYMCTL <subcommand>".
 Refuses to run anywhere but an obuntu_vm datagen VM (same guard as obuntu_capture.py), because task
@@ -111,6 +115,53 @@ def mock_up() -> bool:
         return True
     except Exception:
         return False
+
+
+OBS_MAX_ELEMENTS = 80
+OBS_KEYS = ("id", "role", "name", "value", "source", "focused", "checked", "editable")
+
+
+def compact_element(e: dict) -> dict:
+    """UIElement.to_dict() -> the recorder's compact form: no empty or false fields, rect as [x, y, w, h]."""
+    out = {k: e[k] for k in OBS_KEYS if k in e and e[k] not in ("", None, False)}
+    r = e.get("rect") or {}
+    out["rect"] = [int(r.get("x", 0)), int(r.get("y", 0)), int(r.get("w", 0)), int(r.get("h", 0))]
+    return out
+
+
+def observe(s, shot: str = "") -> dict:
+    """What an actor would see right now, from perception.observe_desktop (tier atspi: the accessibility
+    tree plus `qs ipc call ui describe` for Obuntu's own panels, bar and dock). Never raises: a failed
+    observation is recorded as {"error": ...} so a trajectory still has its actions."""
+    os.environ.update(s.env)
+    sys.path.insert(0, "/usr/local/lib/obuntu")
+    obs: dict = {}
+    try:
+        from computer import perception as P  # noqa: E402
+        st = P.observe_desktop(tier="atspi", redact_pii=True, max_elements=OBS_MAX_ELEMENTS)
+        obs = {"active": {k: st.active_window.get(k) for k in ("class", "title", "x", "y", "w", "h")
+                          if k in st.active_window},
+               "windows": [{"class": w.get("class", ""), "title": str(w.get("title", ""))[:80]}
+                           for w in st.windows][:20],
+               "elements": [compact_element(e.to_dict()) for e in st.elements][:OBS_MAX_ELEMENTS],
+               "tiers": list(st.tiers_used)}
+        try:
+            P.cleanup_state_files(st)
+        except Exception:
+            pass
+    except Exception as e:  # perception unavailable (older image): windows from Hyprland only
+        obs = {"error": f"{type(e).__name__}: {e}"[:200],
+               "windows": [{"class": c.get("class", ""), "title": str(c.get("title", ""))[:80]}
+                           for c in s.hypr("clients") or []][:20]}
+    if shot:
+        try:
+            pathlib.Path(shot).parent.mkdir(parents=True, exist_ok=True)
+            r = subprocess.run(["grim", "-l", "1", shot], env=s.env, capture_output=True, timeout=20)
+            if r.returncode == 0:
+                obs["screenshot"] = pathlib.Path(shot).name
+        except Exception:
+            pass
+    return obs
 
 
 def main(argv: list[str]) -> int:
@@ -218,6 +269,10 @@ def main(argv: list[str]) -> int:
         for c in s.hypr("clients") or []:  # anything that ignored the polite close (only windows the task opened)
             if c.get("address") not in keep and c.get("pid", 0) > 1:
                 s.run("kill", str(c["pid"]))
+        return 0
+    if cmd == "observe":
+        shot = args[args.index("--shot") + 1] if "--shot" in args else ""
+        print(json.dumps(observe(s, shot), separators=(",", ":")))
         return 0
     print(f"unknown command {cmd!r}\n{__doc__}", file=sys.stderr)
     return 2

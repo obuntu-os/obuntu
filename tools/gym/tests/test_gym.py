@@ -692,5 +692,184 @@ class ModelTunnelTests(unittest.TestCase):
         self.assertIn("ExitOnForwardFailure=yes", argv)
         self.assertNotIn("-L", argv)
 
+
+import recorder as REC  # noqa: E402
+
+OBS = {"active": {"class": "thunar", "title": "Desktop"}, "windows": [{"class": "thunar", "title": "Desktop"}],
+       "elements": [{"id": "a1", "role": "button", "name": "New Folder", "rect": [1, 2, 3, 4]}], "tiers": ["atspi"]}
+
+
+class FileWorld(gym.DryRunBackend):
+    """A fake guest with a set of files: `touch X` (the oracle) makes X exist, `test -e X` checks it,
+    `$GYMCTL observe` answers OBS. `fail_touch` makes the oracle do nothing (a checker failure)."""
+
+    def __init__(self, fail_touch: bool = False) -> None:
+        super().__init__()
+        self.files: set[str] = set()
+        self.fail_touch = fail_touch
+
+    def run(self, cmd: str, timeout: float = 120) -> tuple[int, str]:
+        self.log.append(cmd)
+        if cmd.startswith("$GYMCTL observe"):
+            return 0, json.dumps(OBS) + "\n"
+        m = re.match(r"touch (\S+)$", cmd)
+        if m:
+            if not self.fail_touch:
+                self.files.add(m.group(1))
+            return 0, "made it /home/someone-real/x"
+        m = re.match(r"test -[edf] (\S+)", cmd)
+        if m:
+            return (0 if m.group(1).strip("'") in self.files else 1), ""
+        return 0, ""
+
+
+def ftask(tid: str, family: str, split: str) -> dict:
+    return {"id": tid, "family": family, "split": split, "tags": ["files"], "difficulty": 1, "goal": [f"Make {tid}"],
+            "setup": [], "check": {"type": "file_exists", "path": f"/tmp/{tid}"}, "teardown": [], "max_steps": 5,
+            "oracle": [f"touch /tmp/{tid}"]}
+
+
+class TestRecorder(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name) / "traj"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def run_oracle(self, tasks: list[dict], backend, name: str = "run1", shots: bool = False) -> list[dict]:
+        out = pathlib.Path(self.tmp.name) / name
+        res = gym.run_suite(tasks, backend, agent=gym.ORACLE, out_dir=out, log=lambda s: None,
+                            record=self.root, shots=shots)
+        return gym.load_results(res)
+
+    def test_split_rules(self) -> None:
+        self.assertEqual(REC.dataset_split("train", "success"), "train")
+        self.assertEqual(REC.dataset_split("train", "fail"), "failures")
+        self.assertEqual(REC.dataset_split("heldout", "success"), "eval")
+        self.assertEqual(REC.dataset_split("heldout", "fail"), "eval")
+        for st in ("discarded_precheck", "setup_failed", "skipped_requires", "skipped_no_oracle"):
+            self.assertIsNone(REC.dataset_split("train", st))
+            self.assertIsNone(REC.dataset_split("heldout", st))
+
+    def test_oracle_run_is_recorded_by_split(self) -> None:
+        tasks = [ftask("t-ok", "fam-a", "train"), ftask("h-ok", "fam-h", "heldout")]
+        rows = self.run_oracle(tasks, FileWorld())
+        self.assertEqual([r["recorded"] for r in rows], ["train", "eval"])
+        self.run_oracle([ftask("t-bad", "fam-b", "train"), ftask("h-bad", "fam-h", "heldout")],
+                        FileWorld(fail_touch=True), "run2")
+        train, fails, ev = (REC.read_split(self.root, s) for s in REC.SPLITS)
+        self.assertEqual([r["task"] for r in train], ["t-ok"])
+        self.assertEqual([r["task"] for r in fails], ["t-bad"])
+        self.assertEqual(sorted(r["task"] for r in ev), ["h-bad", "h-ok"])
+        self.assertTrue(all(r["EVAL_ONLY"] for r in ev))
+        self.assertFalse(any("EVAL_ONLY" in r for r in train + fails))
+        ep = train[0]
+        self.assertEqual((ep["schema"], ep["source"], ep["family"], ep["goal"]), (REC.SCHEMA, "oracle", "fam-a", "Make t-ok"))
+        self.assertTrue(ep["verdict"]["passed"])
+        self.assertEqual(ep["steps"][0]["obs"], OBS)
+        self.assertEqual(ep["steps"][0]["action"], {"type": "shell", "cmd": "touch /tmp/t-ok"})
+        self.assertTrue(ep["steps"][0]["result"]["ok"])
+        self.assertNotIn("someone-real", json.dumps(ep))  # host home paths scrubbed
+        self.assertEqual(ep["final_obs"], OBS)
+        self.assertEqual(REC.verify(self.root), [])
+        card = (self.root / "README.md").read_text()
+        self.assertIn("EVAL_ONLY", card)
+        self.assertIn("| `train` | 1 |", card)
+        # the same run recorded again adds nothing
+        self.run_oracle(tasks, FileWorld())
+        self.assertEqual(len(REC.read_split(self.root, "train")), 1)
+
+    def test_recorder_refuses_mixing(self) -> None:
+        rec = REC.Recorder(self.root)
+        ok = {"passed": True, "score": 1.0}
+
+        def row(status: str) -> dict:
+            return {"status": status, "attempt": 0, "goal": "g", "check": ok if status == "success" else {"passed": False}}
+        e = REC.episode(row("success"), ftask("h1", "fam-h", "heldout"), run_id="r", source="agent", steps=[], final_obs=None)
+        self.assertEqual(rec.write(e), "eval")
+        bad = dict(e, id="r/h1/9", dataset_split="train")
+        bad.pop("EVAL_ONLY")
+        with self.assertRaises(ValueError):
+            rec.write(bad)  # a held-out task into train
+        unverified = REC.episode(row("success"), ftask("t1", "fam-t", "train"), run_id="r", source="agent",
+                                 steps=[], final_obs=None)
+        unverified["verdict"]["passed"] = False
+        with self.assertRaises(ValueError):
+            rec.write(unverified)  # train needs the checker's pass
+        leak = REC.episode(row("fail"), dict(ftask("x1", "fam-h", "train")), run_id="r", source="agent",
+                           steps=[], final_obs=None)
+        with self.assertRaises(ValueError):
+            rec.write(leak)  # a family already in eval can't land in failures/train
+        self.assertIsNone(rec.write(REC.episode(row("discarded_precheck"), ftask("t2", "fam-t", "train"),
+                                                run_id="r", source="agent", steps=[], final_obs=None)))
+        unmarked = dict(e, id="r/h1/8")
+        unmarked.pop("EVAL_ONLY")
+        with self.assertRaises(ValueError):
+            rec.write(unmarked)
+
+    def test_verify_catches_a_tampered_directory(self) -> None:
+        self.run_oracle([ftask("t-ok", "fam-a", "train"), ftask("h-ok", "fam-h", "heldout")], FileWorld())
+        ev = REC.read_split(self.root, "eval")[0]
+        with (self.root / "train.jsonl").open("a") as f:
+            f.write(json.dumps(dict(ev, dataset_split="train")) + "\n")
+            f.write(json.dumps(dict(REC.read_split(self.root, "train")[0], id="x", verdict={"passed": False},
+                                    goal="/home/realperson/secret")) + "\n")
+        probs = "\n".join(REC.verify(self.root))
+        for want in ("held-out family fam-h outside eval", "the checker did not pass", "host home path",
+                     "family fam-h is in eval and in train"):
+            self.assertIn(want, probs)
+
+    def test_agent_run_records_pilot_steps(self) -> None:
+        class Agent(FileWorld):
+            def run(self, cmd: str, timeout: float = 120) -> tuple[int, str]:
+                if "obuntu-computer run" in cmd:
+                    self.files.add("/tmp/t-ag")
+                    self.log.append(cmd)
+                    return 0, '{"ok": true, "status": "done"}'
+                if "XDG_RUNTIME_DIR" in cmd:
+                    return 0, "/run/user/1000"
+                return super().run(cmd, timeout)
+
+            def pull(self, guest_dir: str, dest: pathlib.Path) -> bool:
+                dest.mkdir(parents=True, exist_ok=True)
+                (dest / "steps.jsonl").write_text(
+                    json.dumps({"n": 1, "caption": "Open Files", "kind": "open_app", "ok": True}) + "\n" +
+                    json.dumps({"n": 2, "caption": "Click New Folder", "kind": "click", "target": "a1", "ok": True,
+                                "obs": {"elements": []}}) + "\n")
+                return True
+        out = pathlib.Path(self.tmp.name) / "agentrun"
+        b = Agent()
+        gym.run_suite([ftask("t-ag", "fam-a", "train")], b, agent="obuntu-computer run -- {goal}", out_dir=out,
+                      log=lambda s: None, record=self.root)
+        ep = REC.read_split(self.root, "train")[0]
+        self.assertEqual(ep["source"], "agent")
+        self.assertEqual([s["action"]["type"] for s in ep["steps"]], ["open_app", "click"])
+        self.assertEqual(ep["steps"][0]["obs"], OBS)          # observed before the agent started
+        self.assertEqual(ep["steps"][1]["obs"], {"elements": []})  # the agent's own per-step observation
+        self.assertEqual(ep["steps"][1]["action"]["target"], "a1")
+
+    def test_no_record_and_shots(self) -> None:
+        out = pathlib.Path(self.tmp.name) / "plain"
+        b = FileWorld()
+        gym.run_suite([ftask("t-ok", "fam-a", "train")], b, agent=gym.ORACLE, out_dir=out, log=lambda s: None)
+        self.assertFalse(self.root.exists())
+        self.assertFalse(any(c.startswith("$GYMCTL observe") for c in b.log))
+        b = FileWorld()
+        self.run_oracle([ftask("t-ok", "fam-a", "train")], b, shots=True)
+        self.assertTrue(any(c.startswith("$GYMCTL observe --shot /tmp/obuntu-gym-shots/t-ok-0/s01.png") for c in b.log))
+        self.assertIn("<pull /tmp/obuntu-gym-shots/t-ok-0>", b.log)
+        self.assertTrue(any(c.startswith("rm -rf /tmp/obuntu-gym-shots/t-ok-0") for c in b.log))
+
+    def test_guest_compact_element(self) -> None:
+        sys.path.insert(0, str(GYM / "guest"))
+        import gym_guest  # noqa: E402
+        e = gym_guest.compact_element({"id": "u1", "role": "button", "name": "Wi-Fi", "value": "", "focused": False,
+                                       "checked": True, "rect": {"x": 1, "y": 2, "w": 30, "h": 40, "cx": 16, "cy": 22},
+                                       "source": "obuntu-ui"})
+        self.assertEqual(e, {"id": "u1", "role": "button", "name": "Wi-Fi", "source": "obuntu-ui", "checked": True,
+                             "rect": [1, 2, 30, 40]})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

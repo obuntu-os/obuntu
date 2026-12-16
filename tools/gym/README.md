@@ -31,9 +31,14 @@ repository.
 |---|---|
 | `tasks/<id>.json` | one task each (schema `obuntu-gym/1`) |
 | `checkers.py` | deterministic checkers; each gets a runner `run(cmd) -> (rc, stdout)` |
-| `mockweb/server.py` | the offline web apps: Chat, Shop, Social and Wiki on 127.0.0.1:8765 |
+| `mockweb/server.py` | the offline web apps: Chat, Shop, Social, Wiki, Calendar, To-do and Games on 127.0.0.1:8765 |
+| `mockweb/games.py`, `mockweb/world.py` | the six small games; seeded worlds for `/reset seed=N` |
+| `gen_tasks.py` | the task generator (66 families, thousands of tasks, written outside git) |
+| `guest/oracle.py` | scripted solutions that prove checkers (`run --oracle`) |
+| `recorder.py` | records every judged attempt as a trajectory (train / failures / eval), with a dataset card |
+| `proven.json` | which generated tasks' checkers are proven in the VM (`gym.py proven`) |
 | `guest/gym_guest.py` | runs in the guest: session environment, spawn apps, wait for windows, close new ones |
-| `gym.py` | the `list`, `validate`, `run`, `report` and `export` commands |
+| `gym.py` | the `list`, `validate`, `run`, `record-verify`, `proven`, `report` and `export` commands |
 | `tests/test_gym.py` | unit tests (no VM needed) |
 
 ## Task format (`obuntu-gym/1`)
@@ -67,7 +72,7 @@ repository.
   * `hyprctl -j clients`, `hyprctl -j binds`, and `special:minimized` from `obuntu-window`
   * keyboard shortcuts from `desktop/hotkeys.py` (`reset --all`)
 
-Coverage is 65 tasks in 25 families, with 48 in `train` and 17 in `heldout`:
+Hand-written coverage is 69 tasks in 29 families, with 52 in `train` and 17 in `heldout`:
 
 * **Settings:** theme mode, a named theme, dock auto-hide, dock size, dock pins, top bar, default
   terminal, keyboard shortcuts, Do Not Disturb and night light
@@ -75,6 +80,8 @@ Coverage is 65 tasks in 25 families, with 48 in `train` and 17 in `heldout`:
 * **Files:** new folder, rename, move, zip and delete
 * **Text editor:** write a note
 * **Web:** chat, shop, social, and the planner tasks (wiki lookup then chat, or several apps at once)
+* **Install, games, internet:** install a CLI tool, remove one, win a mock game, look up a fact on a
+  real site (read-only)
 
 ## Checkers
 
@@ -89,6 +96,9 @@ Coverage is 65 tasks in 25 families, with 48 in `train` and 17 in `heldout`:
 | `hypr_bind` | a keyboard shortcut is present or absent, by modifiers, key, dispatcher and arg regex |
 | `zip_contains` | a zip archive contains the expected files |
 | `mock_state` | a predicate over the mock apps' `/state`, for example `orders[*].items[*]` with `where` conditions |
+| `state_equals` | one Agent API capability (`obuntu-state --json ID`, e.g. `bar.autohide`) has a value, one of several, or lies in a range |
+| `app_installed` | an app is installed (or, with `present: false`, removed): any listed deb (dpkg `ii`), Flatpak id or command counts |
+| `browser_visited` | the guest browser opened a page whose URL (and title) match, after the task started (`$GYMCTL mark-start`); reads the browser's own history database |
 | `all_of` / `any_of` / `not` | combine other checks |
 
 Each checker returns `{passed, score, detail}`. Partial credit works like this:
@@ -115,9 +125,69 @@ Each checker returns `{passed, score, detail}`. Partial credit works like this:
 The pages are plain HTML with labels and named buttons, so the browser's AT-SPI tree exposes them.
 State is kept in one JSON file and served at `GET /state`. `POST /reset` restores the seed state. Every
 write records the client's User-Agent, and the web checks require a browser UA (`Mozilla`), so a script
-that posts directly to the server earns nothing. The guest has no internet. Agents reach a host model
+that posts directly to the server earns nothing. The mock suite itself needs no internet (the guest's NAT network is used only by the install and
+real-site tasks, which declare it in `requires`). Agents reach a host model
 server at `10.0.2.2` (QEMU slirp), for example through `--backend local-vlm` and its endpoint
 environment variables in the `--agent` template.
+
+Since the generated pool it also has `/calendar`, `/todo` and `/games` (six small original games:
+Doubles, Minefield, Noughts and Crosses, Pairs, Word Lock, Higher or Lower; `/state` shows outcomes
+only, never the hidden board or word). `POST /reset` with `seed=N` builds a seeded world (`world.py`:
+extra fictional wiki articles, chat messages with codes, posts, events, to-dos).
+
+## The generated task pool (`gen_tasks.py`)
+
+The hand-written tasks in `tasks/` are the reviewed core. `gen_tasks.py` turns 66 template families into
+thousands of varied tasks (default 80 per family, about 3,900) **outside git**:
+
+```bash
+python3 tools/gym/gen_tasks.py --list                       # families, split, what each covers
+python3 tools/gym/gen_tasks.py                              # -> ~/obuntu-models/gym/tasks-gen/{train,heldout}/
+python3 tools/gym/gym.py validate --tasks '~/obuntu-models/gym/tasks-gen/*/*.json'
+```
+
+Families cover files and archives, the text editor, launching and arranging windows, Obuntu settings
+(checked through the Agent API), default apps, **installing and removing apps named loosely** ("get me
+a photo editor", "take cowsay off my machine"), the mock Chat/Shop/Social/Wiki/Calendar/To-do apps,
+multi-app chains, the mock **games** (win checks), and **real websites, read-only** (a small allowlist:
+Wikipedia, OpenStreetMap, the Python docs, Project Gutenberg, the Wayback Machine; never logins, posts,
+purchases, forms or downloads; checked by browser history and stable answers). Generation is
+deterministic for a given `--seed`.
+
+Install/remove tasks note whether the package was in the base image and put it back in teardown, so
+a later task in the same VM (say, one that needs a text editor) still finds it.
+
+**Held-out families (never trained on).** The split is by family. These 12 generated families are
+heldout, and `gen_tasks.py` writes them to `heldout/` with an `EVAL_ONLY` marker:
+`gen-files-rename`, `gen-text-delete-line`, `gen-window-fullscreen`, `gen-dock-size`, `gen-night-light`,
+`gen-theme-named`, `gen-install-launch`, `gen-shop-cheapest`, `gen-social-post`,
+`gen-multi-chat-to-calendar`, `gen-game-wordlock`, `gen-real-osm`. Six of them practise the same
+skill as a hand-written heldout family; the other six are whole skills (install-then-launch, price
+comparison, a Chat invite into the Calendar, word guessing, a map site, deleting a line) that appear
+in no train family, to measure generalisation.
+
+No benchmark tasks (OSWorld, WebArena and the like) or their content are used anywhere in the pool.
+
+## Proving the checkers (`--oracle`, `proven`)
+
+Every generated task carries an `oracle`: a scripted solution (shell, the Agent API, or HTTP to the mock
+suite through `guest/oracle.py`). A checker is trusted only once it has **failed after setup and passed
+after the oracle** in the VM:
+
+```bash
+python3 tools/gym/gym.py run --oracle --per-family 5 --cpus 3 --mem 6144 \
+    --tasks '~/obuntu-models/gym/tasks-gen/*/*.json' --out ~/obuntu-models/gym/oracle-<date>
+python3 tools/gym/gym.py proven ~/obuntu-models/gym/oracle-<date> \
+    --tasks '~/obuntu-models/gym/tasks-gen/*/*.json' --out tools/gym/proven.json
+python3 tools/gym/gym.py run --proven tools/gym/proven.json --split train --agent ...   # only proven tasks
+```
+
+`proven.json` keys each task by a fingerprint of its setup, check, oracle and teardown: change any of
+them and the proof turns `stale` until it is re-run. Outcomes are `proven`, `passes_before` (the check
+would reward doing nothing), `fails_after` (the checker or oracle is wrong), `oracle_error` and
+`skipped` (a `requires` failed, e.g. no network). Oracle rows are marked `"oracle": true`; `export` (SFT/DPO from
+the Pilot's step logs) skips them, and the trajectory recorder keeps them with `"source": "oracle"`. `tests/test_gym.py` also replays every mock-web and game oracle
+against a local mock server, without a VM.
 
 ## What `run` does
 
@@ -138,7 +208,8 @@ environment variables in the `--agent` template.
       5. **Collect.** It saves the agent's stdout, the check details, the final `hyprctl clients`, and
          Pilot's `$XDG_RUNTIME_DIR/obuntu/computer/tasks/<task_id>/` folder (`steps.jsonl` and
          thumbnails).
-      6. **Teardown.** It also closes any window the attempt opened.
+      6. **Record.** The attempt becomes a trajectory episode (see below) unless `--no-record`.
+      7. **Teardown.** It also closes any window the attempt opened.
 4. It destroys the VM. `--keep-vm` skips this step for debugging.
 
 `results.jsonl` gets one row per attempt with these fields:
@@ -156,6 +227,29 @@ environment variables in the `--agent` template.
 * unbiased pass@k
 * average steps and time
 * how often the agent *claimed* success when the checker disagreed
+
+## Trajectory recording (`recorder.py`)
+
+Every judged attempt of every `run` in the VM, agent or oracle, is recorded as one episode for training
+Obuntu's own computer-use actor (default `~/obuntu-models/gym/trajectories/`, change it with `--record DIR`,
+turn it off with `--no-record`):
+
+* **Per step:** the goal, an observation, the action and its result. The observation comes from
+  `gym_guest.py observe`, which runs `computer/perception.py` in the guest (tier `atspi`: the accessibility
+  tree plus `qs ipc call ui describe`, the Quickshell UI's own description), PII-redacted, at most 80
+  elements, plus the active window and the open windows. `--record-shots` also saves a screenshot of the
+  VM's display per observation (`shots/<run>/<task>/<attempt>/`).
+* **Oracle runs:** an observation before each scripted command, the command (`{"type": "shell"}`) and
+  its rc/output. **Agent runs:** the observation before the agent starts, then the Pilot's step log
+  (`kind`, `caption`, `target`, `ok`, `detail`); a step keeps a per-step observation when the agent logged
+  one (`"obs"` in `steps.jsonl`). Every episode ends with `final_obs` and the checker's `verdict`.
+* **Splits, by family:** `train.jsonl` takes only attempts on train families that the checker passed;
+  `failures.jsonl` takes train-family attempts that failed (for analysis and preference pairs, not SFT);
+  `eval.jsonl` takes every attempt on a held-out family, marked `"EVAL_ONLY": true`. Skipped, discarded and
+  setup-failed attempts are not recorded. The recorder refuses to write a record that breaks these
+  rules, and `gym.py record-verify` re-checks a whole directory.
+* `README.md` in that directory is the dataset card (schema, splits, provenance: our own VM and made-up
+  data only, no benchmark tasks; licence MIT), rewritten with counts after each run.
 
 ## How it feeds the training loop
 

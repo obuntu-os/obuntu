@@ -50,6 +50,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import checkers as K  # noqa: E402
+import recorder as REC  # noqa: E402
 
 SCHEMA_ID = "obuntu-gym/1"
 TAGS = ("settings", "files", "apps", "web", "multi-app", "planner", "install", "games", "internet")
@@ -390,9 +391,49 @@ def proven_ids(manifest: dict[str, Any], tasks: list[dict[str, Any]]) -> set[str
             and m[t["id"]].get("sha") == task_sha(t)}
 
 
+class EpisodeLog:
+    """Collects one attempt's steps for the trajectory recorder (recorder.py): an observation before each
+    oracle command (or before the agent starts), the action, its result, and the end state."""
+
+    def __init__(self, rec: "REC.Recorder | None", backend: Any, run_id: str, shots: bool) -> None:
+        self.rec, self.backend, self.run_id, self.shots = rec, backend, run_id, shots
+        self.guest_dir = ""
+
+    def begin(self, task: dict[str, Any], attempt: int) -> None:
+        self.guest_dir = f"/tmp/obuntu-gym-shots/{task['id']}-{attempt}" if self.rec and self.shots else ""
+        self.n = 0
+
+    def observe(self) -> dict[str, Any] | None:
+        if not self.rec:
+            return None
+        self.n += 1
+        shot = f" --shot {shlex.quote(self.guest_dir + f'/s{self.n:02d}.png')}" if self.guest_dir else ""
+        rc, out = self.backend.run(gymctl("observe" + shot), timeout=60)
+        try:
+            return json.loads(out.strip().splitlines()[-1]) if rc == 0 and out.strip() else None
+        except (json.JSONDecodeError, IndexError):
+            return None
+
+    def record(self, row: dict[str, Any], task: dict[str, Any], *, source: str, steps: list[dict[str, Any]],
+               final_obs: dict[str, Any] | None) -> str | None:
+        if not self.rec:
+            return None
+        rec = REC.episode(row, task, run_id=self.run_id, source=source, steps=steps, final_obs=final_obs)
+        split = self.rec.write(rec)
+        if split and self.guest_dir:
+            dest = self.rec.root / "shots" / self.run_id / task["id"] / str(row.get("attempt", 0))
+            self.backend.pull(self.guest_dir, dest)
+        if self.guest_dir:
+            self.backend.run(f"rm -rf {shlex.quote(self.guest_dir)}", timeout=30)
+        return split
+
+
 def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, out_dir: pathlib.Path,
-             phrasing: str = "rotate", log: Callable[[str], None] = lambda s: None) -> list[dict[str, Any]]:
-    """agent == ORACLE runs the task's own scripted solution instead (a checker test, never training data)."""
+             phrasing: str = "rotate", log: Callable[[str], None] = lambda s: None,
+             ep: EpisodeLog | None = None) -> list[dict[str, Any]]:
+    """agent == ORACLE runs the task's own scripted solution instead (a checker test). With an EpisodeLog every
+    judged attempt is also recorded as a trajectory (recorder.py decides its split)."""
+    ep = ep or EpisodeLog(None, backend, "", False)
     rows: list[dict[str, Any]] = []
     base = {"task": task["id"], "family": task["family"], "split": task["split"], "tags": task["tags"],
             "difficulty": task["difficulty"], "task_sha": task_sha(task)}
@@ -433,17 +474,26 @@ def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, o
                     log(f"  {task['id']}: DISCARDED (pre-check passed)")
                     break
                 tid = f"gym-{task['id']}-{attempt}-{int(t0)}"[:60]
+                ep.begin(task, attempt)
+                ocmds: list[str] = []
+                ores: list[tuple[int, str]] = []
+                oobs: list[dict[str, Any] | None] = []
                 ta = time.time()
                 if agent == ORACLE:
                     arc, aout = 0, ""
                     for ocmd in task["oracle"]:
+                        oobs.append(ep.observe())
                         orc, oout = backend.run(ocmd, timeout=timeout)
+                        ocmds.append(ocmd)
+                        ores.append((orc, oout))
                         aout += f"$ {ocmd}\n{oout}"
                         if orc != 0:
                             arc = orc
                             aout += f"(rc={orc})\n"
                             break
                 else:
+                    oobs.append(ep.observe())
+                    ta = time.time()
                     cmd = agent_command(agent, goal=goal, task_id=tid, max_steps=task["max_steps"], timeout=timeout)
                     arc, aout = backend.run(cmd, timeout=timeout)
                 agent_s = time.time() - ta
@@ -471,6 +521,15 @@ def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, o
                            "seconds": round(agent_s, 1), "timed_out": arc == 124},
                     steps=n_steps, agent_task_id=tid, trajectory=str(traj), pilot_log=pulled,
                 )
+                final_obs = ep.observe()
+                if agent == ORACLE:
+                    rsteps = REC.oracle_steps(ocmds, ores, oobs)
+                else:
+                    lines = [json.loads(x) for x in steps_file.read_text().splitlines() if x.strip()] \
+                        if steps_file.is_file() else []
+                    rsteps = REC.pilot_steps(lines, oobs[0] if oobs else None)
+                row["recorded"] = ep.record(row, task, source="oracle" if agent == ORACLE else "agent",
+                                            steps=rsteps, final_obs=final_obs)
         finally:
             for cmd in task["teardown"]:
                 backend.run(cmd, timeout=120)
@@ -484,24 +543,31 @@ def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, o
 
 
 def run_suite(tasks: list[dict[str, Any]], backend: Any, *, agent: str = DEFAULT_AGENT, attempts: int = 1,
-              out_dir: pathlib.Path, phrasing: str = "rotate", log: Callable[[str], None] = print) -> pathlib.Path:
+              out_dir: pathlib.Path, phrasing: str = "rotate", log: Callable[[str], None] = print,
+              record: pathlib.Path | None = None, shots: bool = False) -> pathlib.Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     res_path = out_dir / "results.jsonl"
     meta = {"started": time.time(), "backend": backend.name, "agent": agent, "attempts": attempts,
             "phrasing": phrasing, "tasks": [t["id"] for t in tasks]}
     (out_dir / "run.json").write_text(json.dumps(meta, indent=1))
+    rec = REC.Recorder(record) if record else None
+    ep = EpisodeLog(rec, backend, out_dir.name, shots)
     try:
         backend.start()
         with res_path.open("a") as f:
             for t in tasks:
                 log(f"{t['id']} ({t['split']}, d{t['difficulty']})")
                 for row in run_task(t, backend, agent=agent, attempts=attempts, out_dir=out_dir,
-                                    phrasing=phrasing, log=log):
+                                    phrasing=phrasing, log=log, ep=ep):
                     row["backend"] = backend.name
                     f.write(json.dumps(row) + "\n")
                     f.flush()
     finally:
         backend.stop()
+        if rec:
+            meta["recorded"] = dict(rec.counts)
+            st = rec.finish()
+            log(f"trajectories: {rec.root} " + ", ".join(f"{k} {v['episodes']}" for k, v in st["splits"].items()))
         meta["finished"] = time.time()
         (out_dir / "run.json").write_text(json.dumps(meta, indent=1))
     return res_path
@@ -686,6 +752,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--per-family", type=int, default=0, help="at most N tasks per family (a quick sample)")
     p.add_argument("--proven", type=pathlib.Path,
                    help="a proof manifest (gym.py proven): run only tasks whose checker it proves")
+    p.add_argument("--record", type=pathlib.Path, default=REC.DEFAULT_ROOT,
+                   help="trajectory dataset directory (train/failures/eval .jsonl; default %(default)s)")
+    p.add_argument("--no-record", action="store_true", help="do not record trajectories")
+    p.add_argument("--record-shots", action="store_true", help="also save a screenshot of the VM per observation")
+    p = sub.add_parser("record-verify", help="check a trajectory directory's split rules and print its counts")
+    p.add_argument("dir", type=pathlib.Path, nargs="?", default=REC.DEFAULT_ROOT)
     p = sub.add_parser("proven", help="merge oracle runs into a checker-proof manifest")
     p.add_argument("dirs", type=pathlib.Path, nargs="+")
     p.add_argument("--tasks", default=DEFAULT_TASKS, help="current task files (fingerprints; stale proofs)")
@@ -741,8 +813,12 @@ def main(argv: list[str] | None = None) -> int:
                                                               sync=not a.no_sync, keep=a.keep_vm,
                                                               host_model_port=a.host_model_port,
                                                               vsock=a.vsock, vsock_port=a.vsock_port)
+        record = None if (a.no_record or a.dry_run) else a.record.expanduser().resolve()
+        if record and (record == REPO or REPO in record.parents):
+            print("refusing to record trajectories inside the repository", file=sys.stderr)
+            return 1
         res = run_suite(ts, backend, agent=ORACLE if a.oracle else a.agent, attempts=max(1, a.attempts), out_dir=out,
-                        phrasing=a.phrasing)
+                        phrasing=a.phrasing, record=record, shots=a.record_shots)
         print(format_report(summarize(load_results(res))))
         print(f"results: {res}")
         return 0
@@ -754,6 +830,12 @@ def main(argv: list[str] | None = None) -> int:
         out.write_text(json.dumps(m, indent=1) + "\n")
         print(format_proven(m))
         return 0
+    if a.cmd == "record-verify":
+        d = a.dir.expanduser()
+        probs = REC.verify(d)
+        print("\n".join(probs) or "split rules hold")
+        print(json.dumps(REC.summarize(d)["splits"], indent=1))
+        return 1 if probs else 0
     if a.cmd == "report":
         rep = summarize(load_results(a.dir))
         print(json.dumps(rep, indent=1) if a.json else format_report(rep))
