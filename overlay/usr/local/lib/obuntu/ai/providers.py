@@ -375,6 +375,7 @@ _MANAGED_MAP = {
     "allow_mcp_control": ("computer", "allow_mcp_control"),
     "allow_remembered_grants": ("computer", "allow_remembered_grants"),
     "allow_secret_requests": ("computer", "allow_secret_requests"),
+    "allow_phone_companion": ("computer", "allow_phone_companion"),
 }
 
 
@@ -442,6 +443,7 @@ def load_full_policy() -> dict[str, Any]:
         "remember_grants": True,
         "allow_remembered_grants": True,
         "allow_secret_requests": True,
+        "allow_phone_companion": True,
         "browser_cdp": "auto",
     }
     if POLICY_PATH.is_file():

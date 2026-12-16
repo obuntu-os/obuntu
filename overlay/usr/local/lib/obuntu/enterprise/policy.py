@@ -226,7 +226,7 @@ SCHEMA_KEYS: dict[str, dict[str, str]] = {
     "firewall": {"enabled": "bool", "default_incoming": "enum", "allow": "rules"},
     "apt": {"sources": "sources", "allowed_origins": "list[str]", "remove_unlisted": "bool"},
     "ai": {"mode": "enum", "allow_cloud_providers": "bool", "approved_cloud_providers": "list[str]",
-           "allow_subscriptions": "bool", "computer_control": "bool", "allow_mcp_control": "bool", "allow_remembered_grants": "bool", "allow_secret_requests": "bool",
+           "allow_subscriptions": "bool", "computer_control": "bool", "allow_mcp_control": "bool", "allow_remembered_grants": "bool", "allow_secret_requests": "bool", "allow_phone_companion": "bool",
            "allow_cloud_screenshots": "bool"},
     "voice": {"cloud_dictation": "bool"},
     "browser": {"homepage": "url", "chromium_extension_allowlist": "list[str]",

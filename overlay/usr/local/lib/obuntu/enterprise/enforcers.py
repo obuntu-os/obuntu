@@ -264,6 +264,7 @@ def plan_ai(settings: dict, ctx: Context):
         "mcp_control_allowed": ai.get("allow_mcp_control"),
         "remembered_grants_allowed": ai.get("allow_remembered_grants"),
         "secret_requests_allowed": ai.get("allow_secret_requests"),
+        "phone_companion_allowed": ai.get("allow_phone_companion"),
         "cloud_screenshots_allowed": ai.get("allow_cloud_screenshots"),
         "cloud_voice_allowed": voice.get("cloud_dictation"),
     }

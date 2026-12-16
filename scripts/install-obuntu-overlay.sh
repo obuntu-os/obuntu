@@ -50,7 +50,7 @@ obuntu_package_list() {
     ghostty foot
     bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
     grim slurp wl-clipboard cliphist wtype wlrctl python3-pyzbar qrencode zenity
-    at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w
+    at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w python3-cryptography
     thunar tumbler gvfs-backends gvfs-fuse sshfs librsvg2-bin librsvg2-common
     locales fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
     ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality

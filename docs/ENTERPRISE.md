@@ -160,6 +160,9 @@ sign in) always ask, whatever the policy says.
 `allow_secret_requests = false` stops agents asking the person for a password privately (`computer_request_secret`,
 `computer_type_secret`, `computer_run_with_secret`, `obuntu-secret run`); by default each request shows a private card and
 nothing is ever remembered.
+`allow_phone_companion = false` turns the optional phone companion off (`obuntu-phone`: pairing a phone to see
+notifications and answer approval and password cards): the service stops, `obuntu-phone on` refuses, and the AI Hub
+switch is greyed out. Paired phones are kept but cannot connect while the policy is in force. See PHONE-COMPANION.md.
 
 ### What a client refuses
 

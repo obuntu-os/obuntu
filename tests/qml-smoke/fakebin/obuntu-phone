@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Stand-in for `obuntu-phone` in the offscreen QML smoke test: made-up state in $HOME/phone-state.json, every call logged
+to $HOME/phone-calls.log. Nothing is paired, listened on or sent."""
+import json
+import os
+import pathlib
+import sys
+
+H = pathlib.Path(os.environ["HOME"])
+ST = H / "phone-state.json"
+S = json.loads(ST.read_text()) if ST.exists() else {"enabled": False, "devices": []}
+a = sys.argv[1:]
+with (H / "phone-calls.log").open("a") as f:
+    f.write(json.dumps(a) + "\n")
+
+
+def save():
+    ST.write_text(json.dumps(S))
+
+
+if a[:1] == ["status"]:
+    off = (H / "phone-policy-off").exists()
+    print(json.dumps({"enabled": S["enabled"] and not off, "allowed": not off,
+                      "why_not": "The phone companion is turned off by your organisation." if off else "",
+                      "running": S["enabled"], "port": 47800,
+                      "urls": [{"iface": "tailscale0", "url": "https://100.64.0.5:47800", "trusted": "pinned"}] if S["enabled"] else [],
+                      "interfaces": [{"name": "tailscale0", "kind": "tailscale", "addrs": ["100.64.0.5"], "chosen": False, "usable": True},
+                                     {"name": "wlp9s0", "kind": "lan", "addrs": ["192.168.1.5"], "chosen": False, "usable": True}],
+                      "default_interface": "tailscale0", "devices": S["devices"], "pairing_seconds": 0}))
+elif a[:1] in (["on"], ["off"]):
+    S["enabled"] = a[0] == "on"
+    save()
+elif a[:2] == ["pair", "--json"]:
+    n = 29
+    print(json.dumps({"url": "https://100.64.0.5:47800/pair#t=SMOKETOKEN&k=FP", "expires_in": 120,
+                      "qr": [[1 if (x * y + x + y) % 3 == 0 or x in (0, n - 1) or y in (0, n - 1) else 0 for x in range(n)] for y in range(n)],
+                      "urls": ["https://100.64.0.5:47800"], "trusted": "pinned"}))
+elif a[:1] == ["remove"] and len(a) == 2:
+    S["devices"] = [d for d in S["devices"] if d["id"] != a[1]]
+    save()

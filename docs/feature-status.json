@@ -1211,6 +1211,13 @@
       "status": "experimental"
     },
     {
+      "id": "phone-companion",
+      "name": "Phone companion",
+      "description": "Optional, off by default (AI Hub, Privacy, Phone companion): see Obuntu's notifications and answer its approval cards and password cards from your phone over Tailscale or a private network you choose. Pair once by scanning a QR code (works once, for 2 minutes); the phone web app (no app store, can be added to the home screen) gets its own non-extractable key and signs every request; this computer's identity is pinned at pairing and signs every answer. The server listens only on the private addresses of the interfaces you pick (never 0.0.0.0), shows notifications after the same redaction as Ask AI, and a password sent from the phone is encrypted in the phone's browser for this computer and goes straight into the private password broker (never stored, never logged). Answering is never stronger than at the desk: only the live card, one answer, first answer wins, risky cards need their own tap, the desk shows \"Answered from <phone>\". Remove a phone to stop it at once; organisation policy allow_phone_companion = false turns it off. obuntu-phone. Tested with a stand-in phone (Python, and the web app's own crypto and protocol code under Node) against a real TLS server, and in the practice VM with the phone in a second network namespace (pair, approve, access scopes, desk-answers-first, password into the broker and in no file, log or process argument, Remove, off); no real phone has been used yet. On a local network (not Tailscale) the firewall needs one \"Allow in firewall\" step. System password (polkit) prompts on the phone are a plan only.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
       "id": "ai-grok-openai-threads",
       "name": "Grok and OpenAI in AI threads",
       "description": "Grok (xAI's Grok Build CLI, signed in with your browser, or an xAI API key) and OpenAI with an API key (through the Codex CLI; ChatGPT Plus/Pro stays as the Codex provider) are Threads providers next to Claude, Codex, Gemini, Antigravity and OpenCode: one-click install and sign-in from the AI Hub, routing by job and quota, and a Grok row in AI Usage with the plan figure from `grok usage` when it reports one. Not tried with a real Grok or OpenAI account yet.",

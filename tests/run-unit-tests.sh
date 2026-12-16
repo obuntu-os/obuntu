@@ -73,6 +73,7 @@ run "qml-smoke-aihub" bash "$ROOT/tests/qml-smoke-aihub.sh"
 run "qml-smoke-access" bash "$ROOT/tests/qml-smoke-access.sh"
 run "qml-smoke-cooling" bash "$ROOT/tests/qml-smoke-cooling.sh"
 run "qml-smoke-ask-ai" bash "$ROOT/tests/qml-smoke-ask-ai.sh"
+run "qml-smoke-phone" bash "$ROOT/tests/qml-smoke-phone.sh"
 run "qml-smoke-dock-previews" bash "$ROOT/tests/qml-smoke-dock-previews.sh"
 run "qml-smoke-share-picker" bash "$ROOT/tests/qml-smoke-share-picker.sh"
 

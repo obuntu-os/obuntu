@@ -108,11 +108,15 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-voice",
         "etc/systemd/user/obuntu-voice-listen.service",
         "etc/systemd/user/obuntu-dictate.service",
+        "usr/local/bin/obuntu-phone",
+        "etc/systemd/user/obuntu-phone.service",
     }
     ai_prefixes = (
         "etc/obuntu/llm-profiles/",
         "usr/local/lib/obuntu/ai/",
         "usr/local/lib/obuntu/computer/",
+        "usr/local/lib/obuntu/companion/",
+        "usr/share/obuntu/phone/",
         "usr/local/lib/obuntu/voice/",
         "usr/share/obuntu/llm-native/",
         "usr/share/obuntu/skills/",
@@ -397,7 +401,7 @@ exit 0
 """,
     },
     "obuntu-ai": {
-        "depends": f"obuntu-core (= {version}), waypilot-core, python3",
+        "depends": f"obuntu-core (= {version}), waypilot-core, python3, python3-cryptography",
         # agentd's event loop (GLib), the accessibility reader (AT-SPI) and the optional
         # agent input device rule (setfacl) — the agent layer itself stays off by default;
         # python3-onnxruntime (+ numpy) runs the on-device screen element detector (without it that

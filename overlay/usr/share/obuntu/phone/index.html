@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0c">
+<title>Obuntu</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header><span class="logo">Obuntu</span><span id="conn" class="conn" role="status">connecting</span></header>
+<main>
+  <section id="pair" hidden>
+    <h1>Pair this phone</h1>
+    <p id="pairInfo">This links this phone to your Obuntu computer. Only you, from this phone, will be able to see its notifications and answer its cards.</p>
+    <label for="devName">Name for this phone</label>
+    <input id="devName" maxlength="32" value="Phone" autocomplete="off">
+    <button id="pairBtn" class="primary">Pair</button>
+    <p id="pairErr" class="err" role="alert"></p>
+  </section>
+  <section id="home" hidden>
+    <div id="cardBox" aria-live="polite"></div>
+    <h2>Notifications</h2>
+    <ul id="notes"></ul>
+    <p id="noNotes" class="muted">Nothing new.</p>
+    <details><summary>This phone</summary>
+      <p class="muted" id="whoami"></p>
+      <button id="unpairBtn" class="danger">Unpair this phone</button>
+    </details>
+  </section>
+  <section id="lost" hidden>
+    <h1>Not paired</h1>
+    <p>On your Obuntu computer open AI Hub, Privacy, Phone companion, press Pair a phone and scan the code with this phone's camera.</p>
+  </section>
+</main>
+<script src="/crypto.js"></script>
+<script src="/client.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -46,6 +46,7 @@ computer_control = true
 allow_mcp_control = false
 allow_remembered_grants = false          # agents ask on every new session (no "Always allow")
 allow_secret_requests = false            # AI agents cannot ask you for a password privately
+allow_phone_companion = false            # no pairing a phone to see notifications or answer approval cards
 allow_cloud_screenshots = false
 
 [voice]

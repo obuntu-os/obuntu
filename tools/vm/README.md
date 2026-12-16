@@ -93,6 +93,16 @@ the guest's own screen. Clone, boot, `sync_overlay`, push `guest/dock_previews_e
 `tools/datasets/gen_ui_grounding.py` to `datagen/`, run it, `pull` its `--out` directory, `destroy`. Do not restart the
 shell by hand in the clone (the release's launcher puts its own files back); `sync_overlay` already restarts it.
 
+## Phone companion (`guest/phone_e2e.py`)
+
+Proves the optional phone companion with the real per-user service, the real cards and a stand-in phone in a **second
+network namespace** joined to the guest by a veth pair (the phone's traffic really crosses an interface): listens only on
+the chosen interface, pair from the QR, see and approve a card, "desk answered first", an access card's scopes, redacted
+notifications, a password card whose value reaches the broker (openssl really encrypts with it) and is in no file, journal or
+process argument/environment, Remove, `off`. Clone, boot, `sync_overlay` (restarts the shell), push `guest/phone_e2e.py`, `guest/obuntu_capture.py`, `tools/datasets/gen_ui_grounding.py` and
+`overlay/etc/systemd/user/obuntu-phone.service` (the sync copies `overlay/usr` only) to `datagen/`, run `python3 datagen/phone_e2e.py --out shots`, `pull` the `--out` directory,
+`destroy`. The passwordless sudo of the throwaway demo user creates and removes the namespace.
+
 ## Screen-share picker (`guest/share_picker_e2e.py`)
 
 Proves Obuntu's own screen-share picker through the real ScreenCast portal inside a clone. A stand-in app
