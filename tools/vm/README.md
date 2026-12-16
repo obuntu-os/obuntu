@@ -93,6 +93,21 @@ the guest's own screen. Clone, boot, `sync_overlay`, push `guest/dock_previews_e
 `tools/datasets/gen_ui_grounding.py` to `datagen/`, run it, `pull` its `--out` directory, `destroy`. Do not restart the
 shell by hand in the clone (the release's launcher puts its own files back); `sync_overlay` already restarts it.
 
+## Screen-share picker (`guest/share_picker_e2e.py`)
+
+Proves Obuntu's own screen-share picker through the real ScreenCast portal inside a clone. A stand-in app
+(`guest/share_client.py`, run as the program `sharetest`) asks to share; xdg-desktop-portal-hyprland runs
+`obuntu-share-picker`, which shows the picker in the shell. The test answers with real keys (wtype) and a real
+mouse drag (`guest/uinput_drag.py`, a uinput pointer, root in the clone only): screen + Remember (keyboard only),
+the same app asking again (no picker), Forget, a window (first and second), a region by arrows and by drag, Esc,
+and the plain-menu fallback when no shell answers. `/usr/bin/hyprland-share-picker` (the Qt picker) is made unrunnable
+for the whole run, so any use of it fails. Setup: clone, boot, `sync_overlay`, run
+`/usr/share/obuntu/migrations/20261216150000-share-picker-remember.sh` (writes `~/.config/hypr/xdph.conf`), push the
+three guest scripts plus `obuntu_capture.py` to `datagen/`, run, `pull` its `--out`, `destroy`. The portal's own journal
+output is buffered, so the test reads what the picker handed over from `$XDG_RUNTIME_DIR/obuntu/share-picker.log` and
+what the portal made of it from the app's `SelectSources` / `Start` answers. (Window and region `Start` do not finish
+under the VM's software renderer, so those cases stop at the portal accepting the choice.)
+
 ## Release shell vs. this checkout
 
 The v1.3.0 release's Quickshell config has no IPC handlers (`qs ipc show` lists nothing), so its panels

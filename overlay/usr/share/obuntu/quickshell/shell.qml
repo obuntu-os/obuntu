@@ -266,6 +266,9 @@ ShellRoot {
     // Native forms for scripts (obuntu-form): replaces terminal prompts
     FormOverlay { id: formOverlay }
 
+    // Screen-share picker (obuntu-share-picker asks for it when an app wants to share): screens, windows, region
+    SharePicker { id: sharePicker }
+
     // Voice typing pill above the dock (Alt+Space / obuntu-dictate)
     DictateHud { id: dictateHud }
     Osd { id: osd }
@@ -298,7 +301,7 @@ ShellRoot {
 
     // Obuntu's own UI described for agents (qs -p shell.qml ipc call ui describe; merged by computer/perception.py)
     UiDescribe {
-        roots: [barPanel, notifyCenter, quickPanel, menuOverlay, formOverlay, dictateHud, osd, aiOverlay,
+        roots: [barPanel, notifyCenter, quickPanel, menuOverlay, formOverlay, sharePicker, dictateHud, osd, aiOverlay,
                 aiHubOverlay, pilotPanel, shortcutsPanel, voiceProfiles]
         variantRoots: [bars, docks, desks]
     }

@@ -16,8 +16,41 @@ Scope {
         for (let i = 0; i < ks.length; i++) { const r = h.find(ks[i], pred); if (r) return r; }
         return null;
     }
+    function picker() { return HarnessReg.wins.find(w => w && w.stubName === "obuntu-share-picker") || null; }
     IpcHandler {
         target: "harness"
+        // Screen-share picker (overlays/SharePicker.qml): its state, keys and clicks
+        // open|tab|selection|remember|who|ready ; the request itself comes through the real `sharepicker ask` IPC
+        function sharestate(): string { const p = h.picker(); return p ? p.stateText() : "none"; }
+        function sharekey(name: string): bool {
+            const p = h.picker(); if (!p) return false;
+            const k = { Left: Qt.Key_Left, Right: Qt.Key_Right, Up: Qt.Key_Up, Down: Qt.Key_Down, Enter: Qt.Key_Return, Esc: Qt.Key_Escape, Home: Qt.Key_Home, End: Qt.Key_End,
+                        PageDown: Qt.Key_PageDown, PageUp: Qt.Key_PageUp, "1": Qt.Key_1, "2": Qt.Key_2, "3": Qt.Key_3 };
+            const shift = name.startsWith("Shift+");
+            return p.handleKey(k[shift ? name.slice(6) : name], shift);
+        }
+        function shareclick(what: string, arg: string): bool {
+            const p = h.picker(); if (!p) return false;
+            if (what === "tab") { p.setTab(arg); return true; }
+            if (what === "remember") { p.remember = !p.remember; return true; }
+            if (what === "share") { p.finish(true); return true; }
+            if (what === "cancel") { p.finish(false); return true; }
+            if (what === "screen") { p.regionScreen(arg); return true; }
+            if (what === "cell") { const c = h.find(p.contentItem, it => it.isScreen !== undefined && it.name === arg); if (c) c.choose(); return !!c; }
+            if (what === "drag") {   // "x0,y0,x1,y1" as fractions of the region frame: a real mouse drag on the frame
+                const f = h.find(p.contentItem, it => it.objectName === "regionDrag"), v = arg.split(",").map(Number);
+                if (!f) return false;
+                const W = f.width, H = f.height;
+                f.simulate(v[0] * W, v[1] * H, v[2] * W, v[3] * H);
+                return true;
+            }
+            return false;
+        }
+        function sharecells(): string {
+            const p = h.picker(); const out = [];
+            if (p) h.find(p.contentItem, it => { if (it.isScreen !== undefined && it.name !== undefined && it.visible) out.push((it.on ? "*" : "") + it.name); return false; });
+            return out.join(";");
+        }
         function count(): int { return HarnessReg.visibleCount(); }
         function describe(): string { return HarnessReg.describe(); }
         function grab(prefix: string): int { return HarnessReg.grab(prefix); }

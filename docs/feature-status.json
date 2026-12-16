@@ -157,6 +157,13 @@
       "verified": "Whole-screen sharing works from the browser via the Hyprland portal."
     },
     {
+      "id": "screen-share-picker",
+      "name": "Screen-share picker",
+      "description": "Obuntu's own picker for every screen-sharing request (browser calls, recorders, remote help): Screens with a live thumbnail of each monitor, Windows with app icon, title and live thumbnail, and Region (drag a rectangle on a monitor's preview, or move and resize it with the arrow keys). It names the app that is asking, has a \"Remember for <app>\" box (whole screens only; remembered apps skip the picker and are listed with Forget buttons in Privacy & security, Screen sharing) and Share / Cancel; fully keyboard-driven (arrows, 1 2 3, Enter, Esc). Thumbnails are captured only while it is open and never saved. With no Obuntu shell running a plain menu lists the screens and windows instead; the Qt picker that ships inside the portal package is never used. obuntu-share-picker. Tested with stand-in windows offscreen and with a stand-in app calling the real ScreenCast portal in the practice VM (screen, window and region choices, a remembered app skipping the picker, Esc, the plain-menu fallback); not yet on real hardware, with several monitors or with a browser.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
       "id": "themes",
       "name": "25 themes + 10 wallpapers",
       "description": "obuntu-theme-set switches Hyprland borders, Quickshell, dock, GTK, Foot, Ghostty, Neovim, tmux, Mako and wallpaper together.",
