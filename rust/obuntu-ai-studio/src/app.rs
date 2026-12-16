@@ -2044,7 +2044,12 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
 
-    fn mock_backend(tag: &str) -> Option<Backend> {
+    /// The mock backend's state dir comes from the process environment, which parallel tests would
+    /// overwrite under each other: a test that uses it holds this lock until it ends.
+    static MOCK_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn mock_backend(tag: &str) -> Option<(Backend, std::sync::MutexGuard<'static, ()>)> {
+        let guard = MOCK_ENV.lock().unwrap_or_else(|e| e.into_inner());
         if std::process::Command::new("python3").arg("-c").arg("pass").status().map(|s| !s.success()).unwrap_or(true) {
             return None;
         }
@@ -2052,11 +2057,14 @@ mod tests {
         let state = std::env::temp_dir().join(format!("obuntu-ai-studio-ui-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&state);
         std::env::set_var("OBUNTU_AI_MOCK_DIR", &state);
-        Some(Backend {
-            ai_bin: dev.join("obuntu-ai").display().to_string(),
-            usage_bin: dev.join("obuntu-ai-usage").display().to_string(),
-            accounts_bin: dev.join("obuntu-ai-accounts").display().to_string(),
-        })
+        Some((
+            Backend {
+                ai_bin: dev.join("obuntu-ai").display().to_string(),
+                usage_bin: dev.join("obuntu-ai-usage").display().to_string(),
+                accounts_bin: dev.join("obuntu-ai-accounts").display().to_string(),
+            },
+            guard,
+        ))
     }
 
     fn bind(cx: &mut TestAppContext) {
@@ -2074,7 +2082,7 @@ mod tests {
     /// Builds and renders the whole window against the mock backend, headless.
     #[gpui::test]
     fn renders_mock_threads_and_keyboard_flow(cx: &mut TestAppContext) {
-        let Some(backend) = mock_backend("render") else { return };
+        let Some((backend, _env)) = mock_backend("render") else { return };
         bind(cx);
         let theme = Theme::from_palette(&Palette::default(), |_| true);
         let (view, cx) = cx.add_window_view(|w, cx| Studio::new(backend, theme, w, cx));
@@ -2113,7 +2121,7 @@ mod tests {
     /// Sub-threads nest under their parent, the Import panel opens and picks, all headless.
     #[gpui::test]
     fn sub_threads_nest_and_import_panel_works(cx: &mut TestAppContext) {
-        let Some(backend) = mock_backend("subs") else { return };
+        let Some((backend, _env)) = mock_backend("subs") else { return };
         bind(cx);
         let theme = Theme::from_palette(&Palette::default(), |_| true);
         let (view, cx) = cx.add_window_view(|w, cx| Studio::new(backend, theme, w, cx));
