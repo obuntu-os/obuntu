@@ -143,6 +143,12 @@ def delegate(parent_id: str, prompt: str, provider: str | None = None, account: 
                 title=title or prompt.splitlines()[0].strip()[:80], spawn=False,
                 extra={"parent": parent["id"], "group": group or parent.get("group"),
                        "tier": tier or ("off" if named else "auto")})
+    if parent.get("status") == "done" and not store.supervisor_alive(parent):
+        with store.lock():                       # an idle parent waits for the report, then continues by itself
+            cur = store.load(parent["id"]) or parent
+            if cur.get("status") == "done":
+                store.set_status(cur, "waiting", "waiting for 1 sub-thread")
+                store.save(cur)
     if spawn:
         _spawn(t["id"])
     return t

@@ -462,7 +462,11 @@ class Supervisor:
             notify(t, f"Something needs you: {title}", reason)
         store.save(t)
         for it in store.inbox_pop(self.tid):      # a message that arrived as the run ended: start again
-            if str(it.get("kind")) in ("queue", "steer") and str(it.get("text") or "").strip() and status != "stopped":
+            if str(it.get("kind")) == "child":    # a sub-thread's report: kept; the parent continues if it can
+                t = store.load(self.tid) or t
+                store.add_event(t, "child", str(it.get("text") or ""), **(it.get("data") if isinstance(it.get("data"), dict) else {}))
+                store.save(t)
+            elif str(it.get("kind")) in ("queue", "steer") and str(it.get("text") or "").strip() and status != "stopped":
                 t = store.load(self.tid) or t
                 store.add_event(t, "user", str(it["text"]), pending=True, queued=True)
                 t["needs_user"] = None

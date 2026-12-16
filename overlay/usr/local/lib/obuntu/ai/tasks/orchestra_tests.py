@@ -175,6 +175,20 @@ class SubThreads(Base):
         self.assertIn("Fixed app.py", prompt)
         self.assertFalse(any(e["data"].get("pending") for e in p["events"]))
 
+    def test_delegating_from_an_idle_parent_makes_it_wait(self):
+        p = self.run_fg(self.parent())
+        self.assertEqual(p["status"], "done")
+        orchestra.delegate(p["id"], "side job", spawn=False)
+        p = store.load(p["id"])
+        self.assertEqual((p["status"], at.public(p)["state"]), ("waiting", "waiting"))
+        self.assertIn("sub-thread", p["reason"])
+
+    def test_a_report_that_arrives_as_the_parent_ends_is_kept(self):
+        t = self.new("job", provider="grok-sub")
+        store.inbox_push(t["id"], {"kind": "child", "text": "late report", "data": {"child": "c9", "pending": True}})
+        t = self.run_fg(t)                        # the inbox is read when the run ends
+        self.assertEqual(len([e for e in store.load(t["id"])["events"] if e["kind"] == "child"]), 1)
+
     def test_parent_resumes_only_after_the_last_child(self):
         p = self.run_fg(self.parent())
         a = orchestra.delegate(p["id"], "first", spawn=False)
