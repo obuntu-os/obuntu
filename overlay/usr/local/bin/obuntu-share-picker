@@ -43,15 +43,30 @@ def save(d: dict):
 
 
 def requesting_app() -> str:
-    """The portal logs the asking app's id just before it starts the picker."""
+    """Who is asking: the app id the portal logs, else the program behind the request's
+    D-Bus connection (some requests arrive with a blank app id)."""
     try:
         out = subprocess.run(["journalctl", "--user", "-u", "xdg-desktop-portal-hyprland.service",
                               "--since", "-10s", "-o", "cat", "--no-pager"],
                              capture_output=True, text=True, timeout=3).stdout
     except (OSError, subprocess.TimeoutExpired):
         return ""
-    ids = re.findall(r"\|\s*appid:\s*(\S*)", out)
-    return ids[-1] if ids else ""
+    ids = [i for i in re.findall(r"\|\s*appid:\s*(\S*)", out) if i]
+    if ids:
+        return ids[-1]
+    senders = re.findall(r"/portal/desktop/request/(\d+)_(\d+)/", out)
+    if not senders:
+        return ""
+    bus = ":%s.%s" % senders[-1]
+    try:
+        r = subprocess.run(["busctl", "--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                            "org.freedesktop.DBus", "GetConnectionUnixProcessID", "s", bus],
+                           capture_output=True, text=True, timeout=3).stdout.split()
+        pid = int(r[1])
+        name = pathlib.Path(f"/proc/{pid}/comm").read_text().strip()
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return ""
+    return "exe:" + name if name else ""
 
 
 def monitors() -> set:
