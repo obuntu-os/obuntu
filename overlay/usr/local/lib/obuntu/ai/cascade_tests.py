@@ -157,7 +157,7 @@ class LiveTests(unittest.TestCase):
             def predict(self, _t):
                 return self.p
         with unittest.mock.patch.object(s1.shutil, "which", which_all):
-            with unittest.mock.patch.object(s1, "shared", lambda: M(pred())):
+            with unittest.mock.patch.object(s1, "shared", lambda: M(pred(ip=0.97))):
                 self.assertEqual(C.hint_for("turn the volume up"), "")           # handled alone: no LLM, no hint
             with unittest.mock.patch.object(s1, "shared", lambda: M(pred(route="pilot", rp=0.9, intent="none", ip=0.5))):
                 self.assertIn("several steps", C.hint_for("do a thing on screen"))
@@ -169,6 +169,74 @@ class LiveTests(unittest.TestCase):
         st = C.stats()
         self.assertEqual((st["act"], st["hand_off"], st["screenshots_skippable"]), (2, 1, 1))
         self.assertEqual(st["llm_prompt_tokens_saved"], 2 * C.LLM_PROMPT_TOKENS)
+
+
+CLOSE = {"id": "os.close_app", "source": "pilot", "label": "Close an app", "safety": "safe",
+         "argv": ["hyprctl", "dispatch", "closewindow", "class:(?i){app}"], "slots": {"app": {"type": "string", "examples": ["firefox"]}}}
+SHOT = {"id": "cli.obuntu-capture.region", "source": "cli", "label": "Screenshot a region", "safety": "safe",
+        "argv": ["obuntu-capture", "region"], "slots": {}}
+
+
+class RiskTierTests(unittest.TestCase):
+    def test_tier_of_actions(self):
+        self.assertEqual(C.risk_tier(VOL), "reversible")
+        self.assertEqual(C.risk_tier(CLOSE), "destructive")
+        self.assertEqual(C.risk_tier({"id": "cli.obuntu-recovery.os-rollback", "argv": ["obuntu-recovery", "rollback"]}), "destructive")
+        self.assertEqual(C.risk_tier({"id": "menu.system.sys_lock", "argv": ["loginctl", "lock-session"]}), "destructive")
+        self.assertEqual(C.risk_tier({"id": "x.y", "argv": ["hyprctl", "dispatch", "killactive"]}), "destructive")
+        self.assertEqual(C.risk_tier(SHOT), "screen")
+        self.assertEqual(C.risk_tier({"id": "menu.trigger.clipboard", "argv": ["x"]}), "screen")
+        self.assertEqual(C.risk_tier({"id": "cli.obuntu-skills.show", "argv": ["obuntu-skills", "show"]}), "reversible")  # "skills" is not "kill"
+        self.assertEqual(C.risk_tier({"id": "os.open_app", "argv": ["obuntu-computer", "open-app", "x"]}), "reversible")
+        self.assertEqual(C.risk_tier(None), "reversible")
+
+    def test_thresholds_never_looser_than_reversible(self):
+        t = C.tier_thresholds({**C.DEFAULTS, "act_min_p": 0.95, "act_min_p_destructive": 0.6, "act_min_p_screen": 0.6})
+        self.assertEqual(t, {"reversible": 0.95, "destructive": 0.95, "screen": 0.95})
+        t = C.tier_thresholds({**C.DEFAULTS, "act_min_p": 0.7})
+        self.assertGreater(t["destructive"], t["screen"] - 1e-9)
+        self.assertGreater(t["screen"], t["reversible"])
+
+    def test_stricter_tier_needs_surer_model(self):
+        cfg = {**C.DEFAULTS, "act_min_p": 0.7, "act_min_p_destructive": 0.95, "act_min_p_screen": 0.85}
+        acts = {**ACTIONS, "os.close_app": CLOSE, "cli.obuntu-capture.region": SHOT}
+        with unittest.mock.patch.object(s1.shutil, "which", which_all):
+            # reversible at 0.8: acts; close at 0.8: does not; close at 0.97: acts; screenshot at 0.8: no, at 0.9: yes
+            self.assertEqual(C.from_prediction(pred(ip=0.8), "turn the volume up", acts, cfg).mode, "act")
+            self.assertEqual(C.from_prediction(pred(intent="os.close_app", ip=0.8), "close firefox", acts, cfg).mode, "hand_off")
+            d = C.from_prediction(pred(intent="os.close_app", ip=0.97), "close firefox", acts, cfg)
+            self.assertEqual((d.mode, d.quick["tier"]), ("act", "destructive"))
+            self.assertEqual(C.from_prediction(pred(intent="cli.obuntu-capture.region", ip=0.8), "take a screenshot", acts, cfg).mode, "hand_off")
+            self.assertEqual(C.from_prediction(pred(intent="cli.obuntu-capture.region", ip=0.9), "take a screenshot", acts, cfg).mode, "act")
+
+    def test_packaged_calibration_is_tiered_and_ordered(self):
+        raw = json.loads((pathlib.Path(C.__file__).resolve().parents[4] / "share/obuntu/ai/cascade.json").read_text())
+        self.assertLessEqual(raw["act_min_p"], raw["act_min_p_screen"])
+        self.assertLessEqual(raw["act_min_p_screen"], raw["act_min_p_destructive"])
+
+
+class LexicalTrapTests(unittest.TestCase):
+    TRAPS = ["don't turn the volume up", "do not close firefox", "never lock the screen", "how do I turn the volume up",
+             "what does close firefox do", "he told me to mute the sound", "yesterday I had to turn the brightness down",
+             "if I turn the volume up will it break", "what if you closed everything", "i read an article about how to turn on bluetooth"]
+    COMMANDS = ["turn the volume up", "close firefox", "could you make it a bit brighter", "please lock the screen", "open the documentation",
+                "switch to dark mode", "i want to turn the volume up", "can you turn bluetooth on", "show me the apps", "would you mute the sound"]
+
+    def test_traps_are_caught(self):
+        for t in self.TRAPS:
+            self.assertTrue(C.trap_reason(t), t)
+
+    def test_real_commands_pass(self):
+        for t in self.COMMANDS:
+            self.assertEqual(C.trap_reason(t), "", t)
+
+    def test_trap_never_acts_and_tells_the_llm(self):
+        with unittest.mock.patch.object(s1.shutil, "which", which_all):
+            d = C.from_prediction(pred(ip=0.99), "don't turn the volume up", ACTIONS, dict(C.DEFAULTS))
+            self.assertEqual(d.mode, "hand_off")
+            self.assertIn("negation", d.hint)
+            self.assertIsNone(s1.decide(pred(ip=0.99), ACTIONS, "how do i turn the volume up"))
+            self.assertIsNotNone(s1.decide(pred(ip=0.99), ACTIONS, "turn the volume up"))
 
 
 if __name__ == "__main__":

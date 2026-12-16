@@ -131,14 +131,34 @@ def resolve_argv(a: dict[str, Any], slots: dict[str, Any]) -> list[str]:
 INSTALL_WORDS_RE = re.compile(r"\b(?:install|download|get me|set up|setup|add)\b", re.I)
 
 
+def _tier(a: dict[str, Any]) -> str:
+    try:
+        from ai import cascade
+        return cascade.risk_tier(a)
+    except Exception:  # noqa: BLE001
+        return "reversible"
+
+
 def decide(pred: dict[str, Any], actions: dict[str, dict[str, Any]], text: str,
-           min_p: float = MIN_P) -> dict[str, Any] | None:
-    """Turn a model prediction into a voice-router quick action, or None (= let the rules / AI decide)."""
+           min_p: float = MIN_P, tier_p: dict[str, float] | None = None) -> dict[str, Any] | None:
+    """Turn a model prediction into a voice-router quick action, or None (= let the rules / AI decide).
+    tier_p = optional per-risk-tier thresholds (ai/cascade.py: reversible / destructive / screen); a stricter
+    tier needs a surer model before the action runs without asking."""
     if not pred or pred.get("route", {}).get("label") != "act":
         return None
+    try:
+        from ai import cascade
+        if cascade.trap_reason(text):
+            return None                  # "don't turn the volume up" / "how do I close firefox": not a command to run
+    except Exception:  # noqa: BLE001
+        pass
     intent = pred.get("intent") or {}
     a = actions.get(str(intent.get("label", "")))
-    if not a or float(intent.get("p", 0)) < min_p or a.get("safety") != "safe":
+    if not a or a.get("safety") != "safe":
+        return None
+    tier = _tier(a)
+    need = max(min_p, float((tier_p or {}).get(tier, min_p)))
+    if float(intent.get("p", 0)) < need:
         return None
     if ".install." in a["id"] and not INSTALL_WORDS_RE.search(text or ""):
         return None                      # "open firefox" must never install anything
@@ -151,7 +171,7 @@ def decide(pred: dict[str, Any], actions: dict[str, dict[str, Any]], text: str,
     if a.get("source") == "bind" or not shutil.which(argv[0]):
         return None                      # key-binding actions need the compositor path; unknown tools never run
     return {"type": "quick", "argv": argv, "say": str(a.get("label") or "Done")[:80], "via": "s1",
-            "action_id": a["id"], "p": round(float(intent.get("p", 0)), 3)}
+            "action_id": a["id"], "p": round(float(intent.get("p", 0)), 3), "tier": tier, "slots": slots}
 
 
 def calibrated_min_p() -> float:
@@ -161,6 +181,14 @@ def calibrated_min_p() -> float:
         return float(cascade.config()["act_min_p"])
     except Exception:  # noqa: BLE001
         return MIN_P
+
+
+def calibrated_tier_p() -> dict[str, float] | None:
+    try:
+        from ai import cascade
+        return cascade.tier_thresholds()
+    except Exception:  # noqa: BLE001
+        return None
 
 
 # ------------------------------------------------------------------ runtime
@@ -298,7 +326,13 @@ class S1:
         return None if "error" in d else d
 
     def suggest(self, text: str) -> dict[str, Any] | None:
-        return decide(self.predict(text) or {}, self.actions, text, min_p=calibrated_min_p())
+        """The fast-path action for one sentence: a follow-up of the last action ("a bit more", "undo that") or the model's."""
+        from voice import followup
+        q = followup.resolve(getattr(self, "_last", None), text, self.actions)
+        if q is None:
+            q = decide(self.predict(text) or {}, self.actions, text, min_p=calibrated_min_p(), tier_p=calibrated_tier_p())
+        self._last = ({"action_id": q["action_id"], "slots": q.get("slots") or {}, "t": time.monotonic()} if q else None)
+        return q
 
     def close(self) -> None:
         p, self._proc = self._proc, None

@@ -31,7 +31,7 @@ BIND = {"id": "bind.x", "source": "bind", "label": "Zoom", "safety": "safe", "ar
 ACTIONS = {a["id"]: a for a in (VOL, MUTE, FF, BIND)}
 
 
-def pred(route="act", intent="os.volume_step", p=0.9):
+def pred(route="act", intent="os.volume_step", p=0.97):
     return {"route": {"label": route, "p": 0.99}, "intent": {"label": intent, "p": p}}
 
 
@@ -191,7 +191,7 @@ class ProcessTests(unittest.TestCase):
                             "    t = line.strip()\n"
                             "    if t == 'boom': sys.exit(1)\n"
                             "    print(json.dumps({'route': {'label': 'act', 'p': 1.0},"
-                            " 'intent': {'label': 'os.volume_step', 'p': 0.9}, 'text': t}), flush=True)\n")
+                            " 'intent': {'label': 'os.volume_step', 'p': 0.97}, 'text': t}), flush=True)\n")
             fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
             m = s1.S1(d, str(fake))
             try:
@@ -239,7 +239,7 @@ class DaemonClientTests(unittest.TestCase):
                         c.sendall(b'{"ok": true}\n')
                     else:
                         c.sendall(json.dumps({"route": {"label": "act", "p": 1.0}, "text": line,
-                                              "intent": {"label": "os.volume_step", "p": 0.9}}).encode() + b"\n")
+                                              "intent": {"label": "os.volume_step", "p": 0.97}}).encode() + b"\n")
         self.t = threading.Thread(target=serve, daemon=True)
         self.t.start()
         self.env = unittest.mock.patch.dict(os.environ, {"OBUNTU_S1_SOCKET": str(self.sock)})
