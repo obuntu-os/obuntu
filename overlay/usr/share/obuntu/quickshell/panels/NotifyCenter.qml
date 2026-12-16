@@ -81,7 +81,7 @@ Scope {
             left: nc.anchorX < 0 ? win.sw - win.implicitWidth - 8
                 : Math.max(8, Math.min(win.sw - win.implicitWidth - 8, Math.round(nc.anchorX - win.implicitWidth / 2)))
         }
-        implicitWidth: 360
+        implicitWidth: Theme.panelW
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"

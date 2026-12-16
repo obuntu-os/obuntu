@@ -148,42 +148,19 @@ Scope {
         Repeater {
             id: chRep
             model: ch.options
-            delegate: Rectangle {
+            delegate: ObChip {
                 required property var modelData
                 required property int index
-                readonly property bool on: ch.value === modelData.value
-                activeFocusOnTab: on || activeFocus || (index === 0 && !ch.options.some(o => o.value === ch.value))
-                Keys.onPressed: ev => {
-                    const k = ev.key;
-                    if (Theme.isActivate(ev)) ch.picked(modelData.value);
-                    else if (k === Qt.Key_Right || k === Qt.Key_Down) ch.pickAt(index + 1);
-                    else if (k === Qt.Key_Left || k === Qt.Key_Up) ch.pickAt(index - 1);
-                    else if (k === Qt.Key_Home) ch.pickAt(0);
-                    else if (k === Qt.Key_End) ch.pickAt(chRep.count - 1);
-                    else return;
-                    ev.accepted = true;
-                }
-                Accessible.role: Accessible.RadioButton
-                Accessible.name: modelData.label
-                Accessible.checkable: true
-                Accessible.checked: on
-                Accessible.focusable: true
-                Accessible.onPressAction: ch.picked(modelData.value)
-                FocusRing {}
                 Layout.fillWidth: true
-                implicitHeight: 28
-                radius: Theme.radiusMd
-                color: on ? Qt.rgba(Qt.color(qp.theme.accent).r, Qt.color(qp.theme.accent).g, Qt.color(qp.theme.accent).b, 0.18)
-                     : (chMa.containsMouse ? qp.theme.surface : "transparent")
-                border.width: 1
-                border.color: on ? qp.theme.accent : qp.theme.border
-                Text {
-                    anchors.centerIn: parent
-                    text: modelData.label
-                    color: on ? qp.theme.fg : qp.theme.muted
-                    font.family: Theme.font; font.pixelSize: Theme.textSm; font.bold: on
-                }
-                MouseArea { id: chMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ch.picked(modelData.value) }
+                text: modelData.label
+                clickable: true
+                grouped: true
+                tone: "accent"
+                selected: ch.value === modelData.value
+                tabStop: selected || activeFocus || (index === 0 && !ch.options.some(o => o.value === ch.value))
+                onClicked: ch.picked(modelData.value)
+                onStep: d => ch.pickAt(index + d)
+                onJump: last => ch.pickAt(last ? chRep.count - 1 : 0)
             }
         }
     }
@@ -1364,8 +1341,8 @@ Scope {
             left: qp.anchorX < 0 ? win.sw - win.implicitWidth - 8
                 : Math.max(8, Math.min(win.sw - win.implicitWidth - 8, Math.round(qp.anchorX - win.implicitWidth / 2)))
         }
-        implicitWidth: qp.section === "session" ? 440 : qp.section === "calendar" ? 300 : (qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice") ? 380
-            : (qp.section === "network" || qp.section === "tailscale" || qp.section === "secureboot") ? 400 : 340
+        implicitWidth: qp.section === "calendar" ? Theme.panelNarrow
+            : (qp.section === "session" || qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice" || qp.section === "network" || qp.section === "tailscale" || qp.section === "secureboot") ? Theme.panelWide : Theme.panelW
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"

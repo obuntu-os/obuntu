@@ -453,36 +453,23 @@ ColumnLayout {
         Repeater {
             id: chRep
             model: chs.options
-            delegate: Rectangle {
+            delegate: ObChip {
                 id: cb
                 required property var modelData
                 required property int index
-                readonly property bool on: chs.value === modelData.id
-                implicitWidth: cbT.implicitWidth + 18
-                implicitHeight: 24
-                radius: 12
-                color: on ? Theme.alpha(Theme.c.accent, 0.2) : (cbMa.containsMouse ? Theme.c.surface : "transparent")
-                border.width: 1
-                border.color: on ? Theme.c.accent : Theme.c.border
-                activeFocusOnTab: on || (index === 0 && !chs.options.some(o => o.id === chs.value))
-                Accessible.role: Accessible.RadioButton
-                Accessible.name: modelData.label
-                Accessible.checkable: true
-                Accessible.checked: on
-                Accessible.onPressAction: chs.picked(modelData.id)
-                FocusRing {}
-                function go(d) {
-                    const n = chs.options.length, j = (index + d + n) % n;
+                text: modelData.label
+                clickable: true
+                grouped: true
+                tone: "accent"
+                selected: chs.value === modelData.id
+                tabStop: selected || (index === 0 && !chs.options.some(o => o.id === chs.value))
+                function goTo(j) {
                     chs.picked(chs.options[j].id);
                     Qt.callLater(() => { const it = chRep.itemAt(j); if (it) it.forceActiveFocus(Qt.TabFocusReason); });
                 }
-                Keys.onPressed: ev => {
-                    if (Theme.isActivate(ev)) { chs.picked(modelData.id); ev.accepted = true; }
-                    else if (ev.key === Qt.Key_Right || ev.key === Qt.Key_Down) { go(1); ev.accepted = true; }
-                    else if (ev.key === Qt.Key_Left || ev.key === Qt.Key_Up) { go(-1); ev.accepted = true; }
-                }
-                Text { id: cbT; anchors.centerIn: parent; text: cb.modelData.label; color: cb.on ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
-                MouseArea { id: cbMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: chs.picked(cb.modelData.id) }
+                onClicked: chs.picked(modelData.id)
+                onStep: d => goTo((index + d + chs.options.length) % chs.options.length)
+                onJump: last => goTo(last ? chs.options.length - 1 : 0)
             }
         }
     }
@@ -683,7 +670,7 @@ ColumnLayout {
                             Layout.fillWidth: true
                             text: vr.q ? vr.q.text : ""
                             color: Theme.c.fg
-                            font.family: Theme.font; font.pixelSize: Theme.textSm + 1
+                            font.family: Theme.font; font.pixelSize: Theme.textMd
                             wrapMode: Text.WordWrap
                             Accessible.role: vr.failed ? Accessible.AlertMessage : Accessible.StaticText
                             Accessible.name: text

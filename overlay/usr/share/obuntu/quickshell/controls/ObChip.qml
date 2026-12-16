@@ -11,8 +11,12 @@ Rectangle {
     property string tone: "neutral"
     property bool selected: false
     property bool clickable: false
+    property bool grouped: false           // one of a radio row: arrows and Home/End move between chips
+    property bool tabStop: clickable       // a radio row sets this on the chosen chip only (roving Tab stop)
     property string accessibleName: ""
     signal clicked()
+    signal step(int dir)                   // grouped: Right/Down = 1, Left/Up = -1
+    signal jump(bool last)                 // grouped: Home = false, End = true
 
     readonly property color toneColor: tone === "accent" ? Theme.c.accent
         : tone === "ok" ? Theme.c.green : tone === "warn" ? Theme.c.yellow
@@ -27,8 +31,18 @@ Rectangle {
     border.color: selected ? toneColor : Theme.c.border
     Behavior on color { ColorAnimation { duration: Theme.fast } }
 
-    activeFocusOnTab: clickable
-    Keys.onPressed: ev => { if (c.clickable && Theme.isActivate(ev)) { c.clicked(); ev.accepted = true; } }
+    activeFocusOnTab: tabStop
+    Keys.onPressed: ev => {
+        const act = Theme.isActivate(ev);
+        if (!c.clickable) return;
+        if (act) c.clicked();
+        else if (c.grouped && (ev.key === Qt.Key_Right || ev.key === Qt.Key_Down)) c.step(1);
+        else if (c.grouped && (ev.key === Qt.Key_Left || ev.key === Qt.Key_Up)) c.step(-1);
+        else if (c.grouped && ev.key === Qt.Key_Home) c.jump(false);
+        else if (c.grouped && ev.key === Qt.Key_End) c.jump(true);
+        else return;
+        ev.accepted = true;
+    }
     Accessible.role: clickable ? Accessible.RadioButton : Accessible.StaticText
     Accessible.name: accessibleName !== "" ? accessibleName : text
     Accessible.checkable: clickable

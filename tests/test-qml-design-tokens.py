@@ -21,6 +21,8 @@ RULES = [
     (re.compile(r'"#[0-9a-fA-F]{3,8}"'), "hard-coded colour: use Theme.c.* / Theme.onAccent / Theme.onRed", False),
     (re.compile(r'font\.family:\s*"(?:Inter|JetBrains Mono)"'), "hard-coded font: use Theme.font / Theme.mono (they follow the user's pick)", False),
     (re.compile(r'easing\.type:\s*Easing\.OutCubic'), "use easing.type: Theme.easing", False),
+    (re.compile(r'Theme\.text(?:Xs|Sm)\s*\+\s*\d'), "off-scale text size: use the next token (textSm / textMd / text)", False),
+    (re.compile(r'implicitWidth:\s*(?:300|340|360|380|400|440)\s*(?=[;}\n]|$)'), "panel width: use Theme.panelNarrow / panelW / panelWide", False),
     (re.compile(r'(?<![.\w])radius:\s*(\d+)\s*(?=[;}\n]|$)'), "radius", True),
     (re.compile(r'pixelSize:\s*(\d+)\s*(?=[;}\n]|$)'), "pixelSize", True),
     (re.compile(r'duration:\s*(\d+)\s*(?=[;}\n]|$)'), "duration", False),
@@ -77,7 +79,7 @@ def themes():
 def tokens_present():
     t = (QS / "theme/Theme.qml").read_text()
     need = ["space1", "space2", "space3", "space4", "space5", "radiusXs", "radiusMd", "textMd", "textDisplay",
-            "controlH", "chipH", "reduceMotion", "slow", "pulse", "easing", "hoverAlpha", "pressAlpha",
+            "controlH", "chipH", "panelNarrow", "panelW", "panelWide", "reduceMotion", "slow", "pulse", "easing", "hoverAlpha", "pressAlpha",
             "function onColor", "onAccent", "reduce_motion"]
     return [f"Theme.qml is missing `{n}`" for n in need if n not in t]
 

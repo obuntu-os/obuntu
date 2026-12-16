@@ -77,13 +77,16 @@ PanelWindow {
     visible: open
     anchors {
         top: true
-        bottom: true
         right: true
     }
     margins.top: 30
     margins.bottom: 8
     margins.right: 8
-    implicitWidth: 384
+    implicitWidth: Theme.panelWide
+    // Sized to its content (no empty slab under a short panel); scrolls only when the
+    // screen is shorter than the content
+    implicitHeight: Math.min(col.implicitHeight + 2 * Theme.pad + 2,
+                             (pp.screen ? pp.screen.height : 1080) - margins.top - margins.bottom)
     exclusionMode: ExclusionMode.Ignore
     color: "transparent"
     WlrLayershell.layer: WlrLayer.Top
@@ -332,7 +335,7 @@ PanelWindow {
                         text: "Experimental"
                         color: Theme.c.muted
                         font.family: Theme.font
-                        font.pixelSize: Theme.textXs + 1
+                        font.pixelSize: Theme.textSm
                         Layout.alignment: Qt.AlignBottom
                         Layout.bottomMargin: 3
                     }
@@ -355,7 +358,7 @@ PanelWindow {
                         text: pp.controlLine
                         color: Theme.c.fg
                         font.family: Theme.font
-                        font.pixelSize: Theme.textSm + 1
+                        font.pixelSize: Theme.textMd
                         wrapMode: Text.Wrap
                     }
                     ObButton {
@@ -395,7 +398,7 @@ PanelWindow {
                             text: pp.readiness.detail
                             color: Theme.c.muted
                             font.family: Theme.font
-                            font.pixelSize: Theme.textSm + 1
+                            font.pixelSize: Theme.textMd
                             wrapMode: Text.Wrap
                         }
                         Flow {
@@ -544,7 +547,7 @@ PanelWindow {
                                 text: "Plan long tasks into steps"
                                 color: Theme.c.fg
                                 font.family: Theme.font
-                                font.pixelSize: Theme.textSm + 1
+                                font.pixelSize: Theme.textMd
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -585,7 +588,7 @@ PanelWindow {
                             text: "Plan"
                             color: Theme.c.fg
                             font.family: Theme.font
-                            font.pixelSize: Theme.textSm + 1
+                            font.pixelSize: Theme.textMd
                             font.weight: Font.DemiBold
                         }
                         Text {
@@ -627,7 +630,7 @@ PanelWindow {
                                       + (modelData.state === "cancelled" ? "  · cancelled" : "")
                                 color: modelData.state === "waiting" ? Theme.c.muted : Theme.c.fg
                                 font.family: Theme.font
-                                font.pixelSize: Theme.textSm + 1
+                                font.pixelSize: Theme.textMd
                                 wrapMode: Text.Wrap
                                 Accessible.name: "Step " + (index + 1) + ", " + modelData.state + ": " + modelData.text
                             }
@@ -663,7 +666,7 @@ PanelWindow {
                             text: pp.shownTask ? pp.statusWord(pp.shownTask.status) : ""
                             color: Theme.c.fg
                             font.family: Theme.font
-                            font.pixelSize: Theme.textSm + 1
+                            font.pixelSize: Theme.textMd
                             font.weight: Font.DemiBold
                         }
                         Text {
@@ -697,7 +700,7 @@ PanelWindow {
                               : (pp.shownTask.summary || ""))
                         color: Theme.c.muted
                         font.family: Theme.font
-                        font.pixelSize: Theme.textSm + 1
+                        font.pixelSize: Theme.textMd
                         wrapMode: Text.Wrap
                     }
                     Text {
@@ -884,7 +887,7 @@ PanelWindow {
                     text: "Esc closes · Alt+P take over / hand back · Alt+S stop · Esc Esc stops Pilot anywhere"
                     color: Theme.c.muted
                     font.family: Theme.font
-                    font.pixelSize: Theme.textXs + 1
+                    font.pixelSize: Theme.textSm
                     wrapMode: Text.Wrap
                 }
             }

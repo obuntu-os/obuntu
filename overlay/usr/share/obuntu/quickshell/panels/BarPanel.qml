@@ -151,7 +151,7 @@ Scope {
         color: "transparent"
         anchors { top: true; right: true }
         margins { top: 6; right: 8 }
-        implicitWidth: 340
+        implicitWidth: Theme.panelW
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"

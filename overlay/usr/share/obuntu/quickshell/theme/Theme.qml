@@ -58,6 +58,10 @@ Singleton {
     readonly property int rowH: 36
     readonly property int controlH: 32     // buttons, inputs
     readonly property int chipH: 24        // pills and tags
+    // Panel widths: three only. Narrow = a calendar-sized popup, default = most panels, wide = lists with two columns or long rows.
+    readonly property int panelNarrow: 300
+    readonly property int panelW: 340
+    readonly property int panelWide: 400
 
     // Motion. Reduced motion (appearance.json "reduce_motion": true, set by
     // `obuntu-toggle animations` or OBUNTU_REDUCE_MOTION=1) makes every duration 0,
