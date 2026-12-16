@@ -8,6 +8,8 @@ response and is the TLS certificate's key), ECDH P-256 + HKDF + AES-GCM for a pa
 from __future__ import annotations
 
 import base64
+import ctypes
+import ctypes.util
 import datetime
 import fcntl
 import hashlib
@@ -17,10 +19,13 @@ import json
 import os
 import pathlib
 import re
+import plistlib
+import pwd
 import secrets
 import subprocess
 import threading
 import time
+import uuid
 from typing import Any, Callable
 
 from cryptography import x509
@@ -122,6 +127,90 @@ def save_config(cfg: dict[str, Any], path: pathlib.Path | None = None) -> None:
         write_private(p, json.dumps({k: cfg[k] for k in ("enabled", "interfaces", "port")}, indent=1).encode())
 
 
+def load_prefs(path: pathlib.Path | None = None) -> dict[str, Any]:
+    """Small switches kept apart from phone.json: allow_while_locked (default ON: prompts still reach a paired phone while
+    this computer's screen is locked; the screen itself stays locked)."""
+    prefs = {"allow_while_locked": True}
+    try:
+        raw = json.loads((path or config_dir() / "prefs.json").read_text())
+        if isinstance(raw, dict) and isinstance(raw.get("allow_while_locked"), bool):
+            prefs["allow_while_locked"] = raw["allow_while_locked"]
+    except (OSError, ValueError):
+        pass
+    return prefs
+
+
+def save_prefs(prefs: dict[str, Any], path: pathlib.Path | None = None) -> None:
+    p = path or config_dir() / "prefs.json"
+    with _Lock(p):
+        write_private(p, json.dumps({"allow_while_locked": bool(prefs.get("allow_while_locked", True))}, indent=1).encode())
+
+
+def policy_allows_while_locked(c: dict[str, Any] | None = None) -> tuple[bool, str]:
+    """Organisation policy [computer] allow_phone_while_locked = false stops phone prompts while the screen is locked
+    (unset: allowed, behind the person's own switch). Fails closed when the policy cannot be read."""
+    if c is None:
+        try:
+            from ai import providers as ap
+            c = ap.load_full_policy()["computer"]
+        except Exception:
+            return False, "Obuntu could not read the policy."
+    if c.get("allow_phone_while_locked", True) is False:
+        return False, "Phone prompts while the screen is locked are turned off by your organisation."
+    return True, ""
+
+
+def locked_prompts_allowed(prefs: dict[str, Any] | None = None, policy: Callable[[], tuple[bool, str]] | None = None) -> tuple[bool, str]:
+    """May a phone be asked while the screen is locked? (the person's switch AND organisation policy)"""
+    if not (prefs if prefs is not None else load_prefs()).get("allow_while_locked", True):
+        return False, "Phone prompts while the screen is locked are off (obuntu-phone locked on)."
+    return (policy or policy_allows_while_locked)()
+
+
+def screen_locked() -> bool:
+    """Is this computer's screen locked? (lockstate.py; assumed unlocked when it cannot be told)"""
+    try:
+        import lockstate
+        return bool(lockstate.is_locked())
+    except Exception:
+        return False
+
+
+def phone_prompts_gate(devices: list[dict[str, Any]], enabled: bool, *, policy: Callable[[], tuple[bool, str]] | None = None,
+                       polkit_policy: Callable[[], tuple[bool, str]] | None = None, locked: Callable[[], bool] | None = None,
+                       prefs: dict[str, Any] | None = None, locked_policy: Callable[[], tuple[bool, str]] | None = None) -> tuple[bool, str]:
+    """May a root / permission prompt (polkit, sudo, USB, Obuntu approvals) be offered to a phone right now?
+    companion on + organisation allows it + allow_phone_polkit + at least one phone switched on, and while the screen
+    is locked also allow_while_locked (default on) + organisation allow_phone_while_locked. The lock screen itself is never touched."""
+    ok, why = (policy or policy_allows)()
+    if ok and not enabled:
+        ok, why = False, "The phone companion is off."
+    if not ok:
+        return False, why
+    ok, why = (polkit_policy or policy_allows_polkit)()
+    if not ok:
+        return False, why
+    if not any(d.get("allow_polkit") for d in devices):
+        return False, "No paired phone has \"Root & permission prompts on phone\" switched on."
+    if (locked or screen_locked)():
+        return locked_prompts_allowed(prefs, locked_policy)
+    return True, ""
+
+
+def policy_allows_polkit(c: dict[str, Any] | None = None) -> tuple[bool, str]:
+    """Organisation policy [computer] allow_phone_polkit = false forbids root / permission prompts on phones (when it
+    is not set at all they are allowed, still behind the per-phone switch). Fails closed when unreadable."""
+    if c is None:
+        try:
+            from ai import providers as ap
+            c = ap.load_full_policy()["computer"]
+        except Exception:
+            return False, "Obuntu could not read the policy."
+    if c.get("allow_phone_polkit", True) is False:
+        return False, "Password and permission prompts on phones are turned off by your organisation."
+    return True, ""
+
+
 def policy_allows() -> tuple[bool, str]:
     """(allowed, why not). Organisation policy [ai] allow_phone_companion = false wins over everything.
     Fails closed when the policy cannot be read at all."""
@@ -206,6 +295,20 @@ def enc_message(enc_pub: bytes) -> bytes:
 
 
 # password end to end: the phone sends eph_pub(65) || iv(12) || AES-GCM(ciphertext+tag), bound to the card nonce
+def pair_bind(token: str, nonce: str) -> str:
+    """What the pairing password is bound to (HKDF info and AES-GCM AAD): this pairing token and this request's nonce."""
+    return f"pair|{token}|{nonce}"
+
+
+def bind_id(*parts: str) -> str:
+    """One id from several secrets that both sides know (card nonce, action id, polkit cookie): the phone only ever sees
+    this hash, but a ciphertext made for any other combination does not open (it is the AAD)."""
+    h = hashlib.sha256()
+    for p in parts:
+        h.update(len(p.encode()).to_bytes(4, "big") + p.encode())
+    return b64u(h.digest()[:18])
+
+
 def password_key(shared: bytes, nonce: str) -> bytes:
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=PW_INFO + nonce.encode()).derive(shared)
 
@@ -229,33 +332,207 @@ def encrypt_password(enc_pub: bytes, value: bytes, nonce: str) -> bytes:
     return pub_raw(eph) + iv + AESGCM(password_key(shared, nonce)).encrypt(iv, value, nonce.encode())
 
 
-# --------------------------------------------------------------------------- the TLS certificate (key = identity key)
+# --------------------------------------------------------------------------- the TLS certificate: a two-tier, per-machine PKI
+#
+#   Obuntu Phone CA (10 years, path length 0, name-constrained to private addresses and *.ts.net)
+#     └── server certificate (365 days, serverAuth, SANs = every address it listens on + the tailnet name)
+#
+# The phone installs the CA once (a one-tap profile on iPhone, a certificate file on Android, served by the
+# plain-HTTP setup page, see server.py), after which this computer's HTTPS has no warning. The leaf keeps the identity
+# key as its key, so the pin the phone made at pairing (and the app-level signatures) never change.
 
-def ensure_cert(identity: ec.EllipticCurvePrivateKey, addrs: list[str], path: pathlib.Path, names: list[str] | None = None) -> pathlib.Path:
-    """A self-signed certificate for the addresses this server listens on. Its key is the identity key, so the
-    phone's pin (the fingerprint in the QR) keeps working when the certificate is renewed or the address changes."""
-    want = set(addrs)
+CA_NAME = "Obuntu Phone CA"
+CA_DAYS = 3650
+LEAF_DAYS = 365          # iOS and Android reject server certificates valid for more than 398 days
+LEAF_MAX_DAYS = 397
+RENEW_DAYS = 30
+CA_CERT, CA_KEY = "ca.pem", "ca-key.pem"
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _ca_constraints() -> x509.NameConstraints:
+    """The CA may only vouch for private-network addresses and tailnet names, so installing it on a phone never lets a
+    stolen CA key impersonate a public website."""
+    permitted: list[x509.GeneralName] = [x509.IPAddress(n) for n in PRIVATE_NETS]
+    permitted.append(x509.DNSName("ts.net"))                  # ts.net and every name under it (RFC 5280: no leading dot)
+    return x509.NameConstraints(permitted_subtrees=permitted, excluded_subtrees=None)
+
+
+def ensure_ca(directory: pathlib.Path) -> tuple[x509.Certificate, ec.EllipticCurvePrivateKey]:
+    """The local root CA in `directory` (ca.pem + ca-key.pem, both 0600), made on first use and again when it has under
+    a month left (phones then need the new one)."""
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    cert_p, key_p = directory / CA_CERT, directory / CA_KEY
+    with _Lock(cert_p):
+        try:
+            cert = x509.load_pem_x509_certificate(cert_p.read_bytes())
+            key = serialization.load_pem_private_key(key_p.read_bytes(), None)
+            if (isinstance(key, ec.EllipticCurvePrivateKey) and pub_raw(cert.public_key()) == pub_raw(key)
+                    and cert.not_valid_after_utc - _now() > datetime.timedelta(days=RENEW_DAYS)):
+                os.chmod(cert_p, 0o600)
+                os.chmod(key_p, 0o600)
+                return cert, key
+        except Exception:
+            pass
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, CA_NAME)])
+        now = _now()
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+                .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(minutes=5))
+                .not_valid_after(now + datetime.timedelta(days=CA_DAYS))
+                .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+                .add_extension(x509.KeyUsage(digital_signature=False, content_commitment=False, key_encipherment=False, data_encipherment=False,
+                                             key_agreement=False, key_cert_sign=True, crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
+                .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+                .add_extension(_ca_constraints(), critical=True)
+                .sign(key, hashes.SHA256()))
+        _save_key(key_p, key)
+        write_private(cert_p, cert.public_bytes(serialization.Encoding.PEM))
+        return cert, key
+
+
+def ca_der(directory: pathlib.Path) -> bytes | None:
+    try:
+        return x509.load_pem_x509_certificate((directory / CA_CERT).read_bytes()).public_bytes(serialization.Encoding.DER)
+    except Exception:
+        return None
+
+
+def ensure_cert(identity: ec.EllipticCurvePrivateKey, addrs: list[str], path: pathlib.Path, names: list[str] | None = None,
+                ca_dir: pathlib.Path | None = None) -> pathlib.Path:
+    """The server certificate for the addresses (and names) this server listens on, signed by the local CA (made next
+    to it, or in `ca_dir`). Its key is the identity key, so the phone's pin keeps working when the certificate is renewed
+    or an address changes. Kept while it is signed by the current CA, covers every address and has 30+ days left."""
+    ca_cert, ca_key = ensure_ca(ca_dir or path.parent)
+    want_ip, want_dns = set(addrs), {n for n in (names or []) if n}
     try:
         cert = x509.load_pem_x509_certificate(path.read_bytes())
         san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-        have = {str(i) for i in san.get_values_for_type(x509.IPAddress)}
-        left = cert.not_valid_after_utc - datetime.datetime.now(datetime.timezone.utc)
-        if want <= have and left > datetime.timedelta(days=30):
+        have_ip = {str(i) for i in san.get_values_for_type(x509.IPAddress)}
+        have_dns = set(san.get_values_for_type(x509.DNSName))
+        left = cert.not_valid_after_utc - _now()
+        if (want_ip <= have_ip and want_dns <= have_dns and left > datetime.timedelta(days=RENEW_DAYS)
+                and cert.issuer == ca_cert.subject and pub_raw(cert.public_key()) == pub_raw(identity)):
+            cert.verify_directly_issued_by(ca_cert)
             return path
     except Exception:
         pass
-    now = datetime.datetime.now(datetime.timezone.utc)
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Obuntu phone companion")])
-    sans: list[x509.GeneralName] = [x509.IPAddress(ipaddress.ip_address(a)) for a in sorted(want)]
-    sans += [x509.DNSName(n) for n in (names or [])]
-    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(identity.public_key())
+    now = _now()
+    sans: list[x509.GeneralName] = [x509.IPAddress(ipaddress.ip_address(a)) for a in sorted(want_ip)]
+    sans += [x509.DNSName(n) for n in sorted(want_dns)]
+    cert = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Obuntu phone companion")]))
+            .issuer_name(ca_cert.subject).public_key(identity.public_key())
             .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(minutes=5))
-            .not_valid_after(now + datetime.timedelta(days=365))
+            .not_valid_after(now + datetime.timedelta(days=LEAF_DAYS))
             .add_extension(x509.SubjectAlternativeName(sans), critical=False)
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-            .sign(identity, hashes.SHA256()))
+            .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False, data_encipherment=False,
+                                         key_agreement=False, key_cert_sign=False, crl_sign=False, encipher_only=False, decipher_only=False), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(identity.public_key()), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_cert.public_key()), critical=False)
+            .sign(ca_key, hashes.SHA256()))
     write_private(path, cert.public_bytes(serialization.Encoding.PEM))
     return path
+
+
+def mobileconfig(ca_der_bytes: bytes) -> bytes:
+    """An unsigned Apple Configuration Profile (XML plist) that installs the root CA. iOS then asks the person to
+    install it (Settings > Profile Downloaded) and to turn on full trust (Settings > General > About > Certificate Trust Settings)."""
+    fp = hashlib.sha256(ca_der_bytes).hexdigest()
+    ns = uuid.UUID("6f1e0c1a-5b0e-4c55-9a43-0b5a2f6f1d10")
+    payload = {
+        "PayloadType": "com.apple.security.root", "PayloadVersion": 1, "PayloadContent": ca_der_bytes,
+        "PayloadIdentifier": "org.obuntu.phone.ca.root", "PayloadUUID": str(uuid.uuid5(ns, "root|" + fp)).upper(),
+        "PayloadDisplayName": CA_NAME, "PayloadDescription": "Lets this phone trust your Obuntu computer's phone companion without a certificate warning.",
+    }
+    top = {
+        "PayloadType": "Configuration", "PayloadVersion": 1, "PayloadContent": [payload],
+        "PayloadIdentifier": "org.obuntu.phone.ca", "PayloadUUID": str(uuid.uuid5(ns, "profile|" + fp)).upper(),
+        "PayloadDisplayName": CA_NAME, "PayloadOrganization": "Obuntu", "PayloadRemovalDisallowed": False,
+        "PayloadDescription": "Trusts this computer's own certificate authority for private-network addresses only.",
+    }
+    return plistlib.dumps(top, fmt=plistlib.FMT_XML)
+
+
+# --------------------------------------------------------------------------- the laptop user's login password (2nd pairing factor)
+
+def login_user() -> str:
+    """The Linux account this service runs as (the logged-in person)."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return os.environ.get("USER", "")
+
+
+def _pam_service() -> str:
+    for svc in ("polkit-1", "sudo", "su", "login"):
+        if any((pathlib.Path(d) / svc).is_file() for d in ("/etc/pam.d", "/usr/lib/pam.d")):
+            return svc
+    return "other"
+
+
+def pam_verify(user: str, password: bytearray) -> bool:
+    """True when `password` is `user`'s login password, checked by PAM (libpam via ctypes). On Linux pam_unix verifies
+    the calling user's OWN password through unix_chkpwd without needing root. The caller zeroes `password`; the only other
+    copy is the C string PAM is handed, which libpam overwrites and frees. Fails closed (False) on any error."""
+    if not user or not password or len(password) > 1024 or b"\0" in password or user != login_user():
+        return False
+    try:
+        pam = ctypes.CDLL(ctypes.util.find_library("pam") or "libpam.so.0")
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6")
+    except OSError:
+        return False
+
+    class Msg(ctypes.Structure):
+        _fields_ = [("msg_style", ctypes.c_int), ("msg", ctypes.c_char_p)]
+
+    class Resp(ctypes.Structure):
+        _fields_ = [("resp", ctypes.c_void_p), ("resp_retcode", ctypes.c_int)]
+
+    class Conv(ctypes.Structure):
+        pass
+
+    CONV = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.POINTER(Msg)), ctypes.POINTER(ctypes.POINTER(Resp)), ctypes.c_void_p)
+    Conv._fields_ = [("conv", CONV), ("appdata", ctypes.c_void_p)]
+    libc.calloc.restype, libc.calloc.argtypes = ctypes.c_void_p, [ctypes.c_size_t, ctypes.c_size_t]
+    libc.strdup.restype, libc.strdup.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+    pam.pam_start.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(Conv), ctypes.POINTER(ctypes.c_void_p)]
+    pam.pam_authenticate.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    pam.pam_end.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    password.append(0)                                   # a C string for the length of this call only
+    try:
+        addr = ctypes.addressof((ctypes.c_char * len(password)).from_buffer(password))
+
+        def conv(n, msgs, resp, _data):
+            arr = libc.calloc(n, ctypes.sizeof(Resp))
+            if not arr:
+                return 5                                  # PAM_BUF_ERR
+            rows = ctypes.cast(arr, ctypes.POINTER(Resp))
+            for i in range(n):
+                if msgs[i].contents.msg_style == 1:       # PAM_PROMPT_ECHO_OFF
+                    rows[i].resp = libc.strdup(addr)
+            resp[0] = rows
+            return 0
+
+        cb = CONV(conv)
+        cv = Conv(cb, None)
+        handle = ctypes.c_void_p()
+        if pam.pam_start(_pam_service().encode(), user.encode(), ctypes.byref(cv), ctypes.byref(handle)) != 0:
+            return False
+        try:
+            return pam.pam_authenticate(handle, 1) == 0   # PAM_DISALLOW_NULL_AUTHTOK
+        finally:
+            pam.pam_end(handle, 0)
+    except Exception:
+        return False
+    finally:
+        for i in range(len(password)):
+            password[i] = 0
+        del password[-1]
 
 
 # --------------------------------------------------------------------------- paired devices
@@ -291,7 +568,7 @@ class Devices:
                 return None
             d = {"id": secrets.token_hex(8), "name": clean_name(name), "pub": b64u(pub),
                  "added": datetime.datetime.fromtimestamp(now or time.time(), datetime.timezone.utc).isoformat(timespec="seconds"),
-                 "last_seen": ""}
+                 "last_seen": "", "allow_polkit": False}
             self._save(devs + [d])
             return d
 
@@ -303,6 +580,19 @@ class Devices:
             if len(keep) != len(devs):
                 self._save(keep)
             return len(devs) - len(keep)
+
+    def set_polkit(self, value: bool, key: str | None = None) -> int:
+        """Allow (or stop) root / permission prompts on one phone (id or name) or on every phone; returns how many."""
+        with _Lock(self.path):
+            devs = self.list()
+            n = 0
+            for d in devs:
+                if key is None or d["id"] == key or d["name"] == key:
+                    d["allow_polkit"] = bool(value)
+                    n += 1
+            if n:
+                self._save(devs)
+            return n
 
     def touch(self, did: str, now: float) -> None:
         with _Lock(self.path):
@@ -341,6 +631,19 @@ def consume_pairing(token: str, directory: pathlib.Path | None = None, now: floa
         if ok:
             p.unlink(missing_ok=True)
         return ok
+
+
+def check_pairing(token: str, directory: pathlib.Path | None = None, now: float | None = None) -> bool:
+    """Is this the live pairing token? (Does not use it up: the laptop password is checked before it is spent.)"""
+    p = (directory or run_dir()) / "pairing.json"
+    t = time.time() if now is None else now
+    with _Lock(p):
+        try:
+            raw = json.loads(p.read_text())
+            return (isinstance(raw, dict) and float(raw.get("expires", 0)) >= t
+                    and hmac.compare_digest(str(raw.get("hash", "")), hashlib.sha256(str(token).encode()).hexdigest()))
+        except (OSError, ValueError, TypeError):
+            return False
 
 
 def cancel_pairing(directory: pathlib.Path | None = None) -> None:

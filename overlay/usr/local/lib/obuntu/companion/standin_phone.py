@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import ssl
 import time
 import urllib.parse
@@ -67,15 +68,27 @@ class Phone:
         return self._send(method, path, headers or {}, body)
 
     # ---- pairing
-    def pair(self, qr_url: str, name: str = "Phone") -> dict[str, Any]:
+    def pair(self, qr_url: str, name: str = "Phone", password: str | None = None) -> dict[str, Any]:
+        """Pairing needs the QR's token AND the computer user's login password (second factor), encrypted for the computer's
+        encryption key, which is fetched from /api/pairkey and checked against the QR's fingerprint first."""
         u = urllib.parse.urlparse(qr_url)
         frag = dict(urllib.parse.parse_qsl(u.fragment))
         self.base = f"{u.scheme}://{u.netloc}"
         self.name = name
-        nonce = core.b64u(__import__("os").urandom(16))
+        pw = os.environ.get("OBUNTU_STANDIN_LOGIN_PASSWORD", "stand-in-login-password") if password is None else password
+        st, _, out = self._send("GET", "/api/pairkey", {}, b"")
+        if st != 200:
+            raise PhoneError(f"no pairing key ({st})")
+        pk = json.loads(out)
+        srv_pub, enc_pub = core.unb64u(pk["srv_pub"]), core.unb64u(pk["enc_pub"])
+        if core.fingerprint(srv_pub) != frag["k"] or not core.verify_sig(srv_pub, core.enc_message(enc_pub), core.unb64u(pk["enc_sig"])):
+            raise PhoneError("not the computer in the QR code")
+        self.login_user = pk.get("user", "")
+        nonce = core.b64u(os.urandom(16))
         sig = core.sign(self.key, core.pair_message(frag["t"], name, nonce))
+        ct = core.encrypt_password(enc_pub, pw.encode(), core.pair_bind(frag["t"], nonce))
         body = json.dumps({"token": frag["t"], "name": name, "pub": core.b64u(core.pub_raw(self.key)), "nonce": nonce,
-                           "sig": core.b64u(sig)}).encode()
+                           "sig": core.b64u(sig), "pw": core.b64u(ct)}).encode()
         status, hdrs, out = self._send("POST", "/api/pair", {"Content-Type": "application/json"}, body)
         self.last_status = status
         if status != 200:

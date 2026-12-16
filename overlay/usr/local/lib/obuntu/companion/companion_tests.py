@@ -34,6 +34,8 @@ LIB = pathlib.Path(__file__).resolve().parents[1]
 WEB = LIB.parents[2] / "share" / "obuntu" / "phone"
 BIN = LIB.parents[1] / "bin" / "obuntu-phone"
 SECRET = "Zq9!correct-horse-" + os.urandom(6).hex()
+LOGIN_PW = "stand-in-login-password"          # what the stand-in phone types as the laptop user's password; the fake PAM accepts it
+os.environ.setdefault("OBUNTU_STANDIN_LOGIN_PASSWORD", LOGIN_PW)
 
 
 def on_cfg() -> dict:
@@ -54,7 +56,9 @@ class Env:
         self.announced: list[tuple[str, str]] = []
         self.audit: list[dict] = []
         self.rows = [{"id": 3, "app": "Mail", "summary": "Mail from bob@example.com", "body": "Your code is token=abc123def456ghi from 10.1.2.3", "urgency": 1, "on_screen": True}]
-        self.state = {"enabled": enabled, "policy": policy}
+        self.state = {"enabled": enabled, "policy": policy, "polkit_policy": (True, ""), "locked": False, "prefs": {"allow_while_locked": True},
+                      "locked_policy": (True, "")}
+        self.pam_calls: list[tuple[str, bytearray]] = []
         self.desk = cards.Desk(req_path=self.req, resp_path=self.resp, broker_submit=self._submit,
                                notifier=lambda t, b: self.announced.append((t, b)), audit=self.audit.append,
                                notify_rows=lambda: self.rows)
@@ -63,7 +67,18 @@ class Env:
         self.app = server.App(devices=self.devices, identity=core.load_or_create_key(self.cfg / "identity.pem"),
                               enc_key=core.load_or_create_key(self.cfg / "enc.pem"), desk=self.desk,
                               config=lambda: {"enabled": self.state["enabled"], "interfaces": [], "port": 1},
-                              policy=lambda: self.state["policy"], allow_loopback=True, run=self.run, web=WEB, **kw)
+                              policy=lambda: self.state["policy"], allow_loopback=True, run=self.run, web=WEB,
+                              pam=self._pam, login="tester", ca_dir=self.cfg, bus_gate=self.bus_gate, **kw)
+
+    def _pam(self, user: str, pw: bytearray) -> bool:
+        """A fake PAM: the laptop user 'tester' has the password LOGIN_PW. Keeps the very buffer it was given to show it is zeroed."""
+        self.pam_calls.append((user, pw))
+        return user == "tester" and bytes(pw) == LOGIN_PW.encode()
+
+    def bus_gate(self) -> tuple[bool, str]:
+        s = self.state
+        return core.phone_prompts_gate(self.devices.list(), s["enabled"], policy=lambda: s["policy"], polkit_policy=lambda: s["polkit_policy"],
+                                       locked=lambda: s["locked"], prefs=s["prefs"], locked_policy=lambda: s["locked_policy"])
 
     def _submit(self, nonce: str, value: str) -> bool:
         if self.broker_ok:
@@ -356,7 +371,7 @@ class AppRules(unittest.TestCase):
         bad = Direct(env)
         with self.assertRaises(standin_phone.PhoneError):
             bad.pair(env.qr().replace("k=", "k=A"), "x")      # a QR whose key fingerprint is not this computer's
-        self.assertEqual(len(env.devices.list()), 2, "that token was valid, so the device exists, but the phone refused the computer and stored nothing")
+        self.assertEqual(len(env.devices.list()), 1, "the phone checked the computer's fingerprint BEFORE sending anything: no password, no token spent")
 
     def test_expired_token_and_lockout(self):
         t = [5000.0]
@@ -369,7 +384,7 @@ class AppRules(unittest.TestCase):
         # five bad attempts from one address: that address is held, even with a good token
         for _ in range(5):
             with self.assertRaises(standin_phone.PhoneError):
-                Direct(env, ip="192.168.1.50").pair(f"https://x:1/pair#t=bad{_}&k=zz", "x")
+                Direct(env, ip="192.168.1.50").pair(f"https://x:1/pair#t=bad{_}&k={core.fingerprint(env.app.id_pub)}", "x")
         good = env.qr()
         with self.assertRaises(standin_phone.PhoneError):
             Direct(env, ip="192.168.1.50").pair(good, "x")
@@ -794,6 +809,507 @@ class Command(unittest.TestCase):
         for need in ("NoNewPrivileges=yes", "ProtectSystem=strict", "UMask=0077", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK"):
             self.assertIn(need, unit)
         self.assertNotIn("0.0.0.0", unit)
+
+
+# =========================================================================== SSL: the local CA, the setup page, Tailscale's certificate
+
+def make_pki(test: unittest.TestCase, addrs=("192.168.1.2", "100.64.0.5"), names=("laptop.tail1234.ts.net",)):
+    d = pathlib.Path(tempfile.mkdtemp(prefix="pki-")); test.addCleanup(shutil.rmtree, d, True)
+    ident = core.load_or_create_key(d / "identity.pem")
+    leaf = core.ensure_cert(ident, list(addrs), d / "server-cert.pem", names=list(names))
+    return d, ident, core.x509.load_pem_x509_certificate(leaf.read_bytes()), core.x509.load_pem_x509_certificate((d / "ca.pem").read_bytes())
+
+
+class LocalCA(unittest.TestCase):
+    def test_root_ca_is_a_real_constrained_ca(self):
+        d, ident, leaf, ca = make_pki(self)
+        x = core.x509
+        self.assertEqual(ca.subject.rfc4514_string(), "CN=Obuntu Phone CA")
+        bc = ca.extensions.get_extension_for_class(x.BasicConstraints)
+        self.assertTrue(bc.critical and bc.value.ca and bc.value.path_length == 0)
+        ku = ca.extensions.get_extension_for_class(x.KeyUsage).value
+        self.assertTrue(ku.key_cert_sign and ku.crl_sign and not ku.digital_signature)
+        self.assertTrue(ca.extensions.get_extension_for_class(x.SubjectKeyIdentifier))
+        self.assertAlmostEqual((ca.not_valid_after_utc - ca.not_valid_before_utc).days, 3650, delta=1)
+        nc = ca.extensions.get_extension_for_class(x.NameConstraints)
+        self.assertTrue(nc.critical, "the CA may only vouch for private addresses and tailnet names")
+        for f in ("ca.pem", "ca-key.pem", "identity.pem", "server-cert.pem"):
+            self.assertEqual(oct((d / f).stat().st_mode & 0o777), oct(0o600), f)
+        again = core.ensure_cert(ident, ["192.168.1.2", "100.64.0.5"], d / "server-cert.pem", names=["laptop.tail1234.ts.net"])
+        self.assertEqual(core.x509.load_pem_x509_certificate((d / "ca.pem").read_bytes()).fingerprint(core.hashes.SHA256()), ca.fingerprint(core.hashes.SHA256()),
+                         "the CA is made once and kept (phones install it once)")
+        self.assertEqual(again.read_bytes(), (d / "server-cert.pem").read_bytes())
+
+    def test_leaf_is_signed_by_the_ca_and_phone_compliant(self):
+        d, ident, leaf, ca = make_pki(self)
+        x = core.x509
+        self.assertEqual(leaf.issuer, ca.subject)
+        leaf.verify_directly_issued_by(ca)
+        bc = leaf.extensions.get_extension_for_class(x.BasicConstraints).value
+        self.assertFalse(bc.ca)
+        self.assertEqual(list(leaf.extensions.get_extension_for_class(x.ExtendedKeyUsage).value), [x.oid.ExtendedKeyUsageOID.SERVER_AUTH])
+        ku = leaf.extensions.get_extension_for_class(x.KeyUsage).value
+        self.assertTrue(ku.digital_signature and not ku.key_cert_sign)
+        self.assertEqual(leaf.extensions.get_extension_for_class(x.AuthorityKeyIdentifier).value.key_identifier,
+                         ca.extensions.get_extension_for_class(x.SubjectKeyIdentifier).value.digest)
+        days = (leaf.not_valid_after_utc - leaf.not_valid_before_utc).days
+        self.assertLessEqual(days, 397, "iOS and Android refuse longer-lived server certificates")
+        self.assertAlmostEqual(days, 365, delta=1)
+        san = leaf.extensions.get_extension_for_class(x.SubjectAlternativeName).value
+        self.assertEqual({str(i) for i in san.get_values_for_type(x.IPAddress)}, {"192.168.1.2", "100.64.0.5"})
+        self.assertEqual(san.get_values_for_type(x.DNSName), ["laptop.tail1234.ts.net"])
+        self.assertEqual(core.pub_raw(leaf.public_key()), core.pub_raw(ident), "the identity key stays the key: the QR fingerprint and signatures are unchanged")
+
+    def test_a_phone_that_trusts_the_ca_accepts_the_leaf_for_its_names_only(self):
+        d, ident, leaf, ca = make_pki(self)
+        from cryptography.x509 import verification as v
+        store = v.Store([ca])
+        for subject in (x509_ip("192.168.1.2"), x509_ip("100.64.0.5"), core.x509.DNSName("laptop.tail1234.ts.net")):
+            v.PolicyBuilder().store(store).build_server_verifier(subject).verify(leaf, [])
+        for bad in (core.x509.DNSName("evil.example.com"), x509_ip("8.8.8.8")):
+            with self.assertRaises(v.VerificationError):
+                v.PolicyBuilder().store(store).build_server_verifier(bad).verify(leaf, [])
+        # a certificate the CA was never asked about, for a public name, is refused whoever signed it (name constraints)
+        ca2, ckey = core.ensure_ca(d)
+        now = core._now()
+        evil = (core.x509.CertificateBuilder().subject_name(core.x509.Name([])).issuer_name(ca2.subject).public_key(ident.public_key())
+                .serial_number(core.x509.random_serial_number()).not_valid_before(now).not_valid_after(now + core.datetime.timedelta(days=30))
+                .add_extension(core.x509.SubjectAlternativeName([core.x509.DNSName("bank.example.com")]), critical=True)
+                .add_extension(core.x509.ExtendedKeyUsage([core.x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+                .sign(ckey, core.hashes.SHA256()))
+        with self.assertRaises(v.VerificationError):
+            v.PolicyBuilder().store(store).build_server_verifier(core.x509.DNSName("bank.example.com")).verify(evil, [])
+
+    @unittest.skipUnless(shutil.which("openssl"), "openssl not installed")
+    def test_openssl_verifies_the_chain_like_a_phone_would(self):
+        d, ident, leaf, ca = make_pki(self)
+        r = subprocess.run(["openssl", "verify", "-CAfile", str(d / "ca.pem"), "-purpose", "sslserver", "-verify_ip", "192.168.1.2", str(d / "server-cert.pem")],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = subprocess.run(["openssl", "verify", "-CAfile", str(d / "ca.pem"), "-purpose", "sslserver", "-verify_hostname", "bank.example.com", str(d / "server-cert.pem")],
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_old_self_signed_certificate_is_replaced_and_leaf_is_renewed(self):
+        d = pathlib.Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, d, True)
+        ident = core.load_or_create_key(d / "identity.pem")
+        name = core.x509.Name([core.x509.NameAttribute(core.NameOID.COMMON_NAME, "Obuntu phone companion")])
+        now = core._now()
+        old = (core.x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(ident.public_key()).serial_number(1)
+               .not_valid_before(now).not_valid_after(now + core.datetime.timedelta(days=365)).sign(ident, core.hashes.SHA256()))
+        (d / "c.pem").write_bytes(old.public_bytes(core.serialization.Encoding.PEM))
+        core.ensure_cert(ident, ["192.168.1.2"], d / "c.pem")
+        new = core.x509.load_pem_x509_certificate((d / "c.pem").read_bytes())
+        self.assertNotEqual(new.issuer, new.subject, "the old non-CA self-signed certificate is gone")
+        first = new.fingerprint(core.hashes.SHA256())
+        with mock.patch.object(core, "_now", lambda: now + core.datetime.timedelta(days=340)):       # under 30 days left
+            core.ensure_cert(ident, ["192.168.1.2"], d / "c.pem")
+        self.assertNotEqual(core.x509.load_pem_x509_certificate((d / "c.pem").read_bytes()).fingerprint(core.hashes.SHA256()), first, "renewed")
+
+    def test_mobileconfig_is_a_valid_apple_profile_with_the_root(self):
+        d, ident, leaf, ca = make_pki(self)
+        der = core.ca_der(d)
+        prof = __import__("plistlib").loads(core.mobileconfig(der))
+        self.assertEqual(prof["PayloadType"], "Configuration")
+        root = prof["PayloadContent"][0]
+        self.assertEqual((root["PayloadType"], root["PayloadContent"]), ("com.apple.security.root", der))
+        self.assertTrue(prof["PayloadUUID"] and root["PayloadUUID"] and prof["PayloadUUID"] != root["PayloadUUID"])
+        self.assertTrue(core.mobileconfig(der).startswith(b"<?xml"))
+
+
+def x509_ip(a: str):
+    return core.x509.IPAddress(__import__("ipaddress").ip_address(a))
+
+
+class SetupPage(unittest.TestCase):
+    """The plain-HTTP certificate setup port: read-only, public certificate only, nothing else."""
+
+    def start(self, **state):
+        env = Env(self)
+        core.ensure_cert(env.app.identity, ["127.0.0.1"], env.cfg / "server-cert.pem")
+        lis = server.Listener("127.0.0.1", 0, server.SetupApp(env.app, 47800), None)
+        th = threading.Thread(target=lis.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True); th.start()
+        self.addCleanup(lambda: (lis.shutdown(), lis.server_close()))
+        return env, lis.server_address[1]
+
+    def get(self, port, path, method="GET", body=None):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c.request(method, path, body=body, headers={"Host": f"192.168.1.9:{port}"})
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, {k.lower(): v for k, v in r.getheaders()}, data
+
+    def test_setup_page_has_one_tap_buttons_and_the_steps(self):
+        env, port = self.start()
+        for path in ("/", "/setup"):
+            st, h, body = self.get(port, path)
+            self.assertEqual(st, 200)
+            page = body.decode()
+            self.assertIn('href="/ca.mobileconfig"', page)
+            self.assertIn('href="/ca.crt"', page)
+            for need in ("iPhone", "Android", "Certificate Trust Settings", "full trust", "Encryption &amp; credentials", "Install a certificate", "CA certificate",
+                         "General", "About"):
+                self.assertIn(need, page)
+            self.assertIn('href="https://192.168.1.9:47800/"', page, "a link straight to the app on the HTTPS port, on the host the phone used")
+            self.assertNotRegex(page, r"<script|onclick=|<form|<input", "nothing to run, nothing to type")
+            self.assertIn("default-src 'none'", h["content-security-policy"])
+            self.assertNotIn("script-src", h["content-security-policy"])
+
+    def test_ca_files_are_the_public_certificate(self):
+        env, port = self.start()
+        d = env.cfg
+        core.ensure_ca(d)
+        st, h, body = self.get(port, "/ca.crt")
+        self.assertEqual((st, h["content-type"]), (200, "application/x-x509-ca-cert"))
+        self.assertEqual(body, core.ca_der(d))
+        st, h, body = self.get(port, "/ca.mobileconfig")
+        self.assertEqual((st, h["content-type"]), (200, "application/x-apple-aspen-config"))
+        prof = __import__("plistlib").loads(body)
+        self.assertEqual(prof["PayloadContent"][0]["PayloadContent"], core.ca_der(d))
+        for _, _, b in (self.get(port, "/ca.crt"), self.get(port, "/ca.mobileconfig")):
+            self.assertNotIn(b"PRIVATE KEY", b)
+        # the same two files on the HTTPS app too
+        self.assertEqual(env.app.handle("GET", "/ca.crt", {}, b"", "127.0.0.1")[2], core.ca_der(d))
+        self.assertEqual(env.app.handle("GET", "/ca.mobileconfig", {}, b"", "127.0.0.1")[1]["Content-Type"], "application/x-apple-aspen-config")
+
+    def test_no_api_no_secret_no_token_on_the_http_port(self):
+        env, port = self.start()
+        token, _ = core.new_pairing(env.run)
+        everything = b""
+        for path in ("/api/cards", "/api/pair", "/api/pairkey", "/api/session", "/api/answer", "/api/password", "/api/notifications", "/pair", "/app.js",
+                     "/client.js", "/identity.pem", "/enc.pem", "/ca-key.pem", "/server-cert.pem", "/devices.json", "/pairing.json", "/status.json",
+                     "/../etc/passwd", "/%2e%2e/etc/passwd", "/ca.crt/../ca-key.pem", "/index.html"):
+            st, _, body = self.get(port, path)
+            self.assertEqual(st, 404, path)
+            everything += body
+        for method in ("POST", "PUT", "DELETE"):
+            st, _, body = self.get(port, "/api/pair", method=method, body=b"{}" if method != "DELETE" else None)
+            self.assertIn(st, (405, 501), method)
+        st, _, page = self.get(port, "/setup")
+        everything += page
+        self.assertNotIn(token.encode(), everything)
+        self.assertNotIn(b"PRIVATE KEY", everything)
+        self.assertEqual(sorted(p for p in ("/", "/setup", "/ca.crt", "/ca.mobileconfig") if self.get(port, p)[0] == 200), ["/", "/ca.crt", "/ca.mobileconfig", "/setup"])
+
+    def test_private_clients_only_and_only_while_the_companion_is_on(self):
+        env, port = self.start()
+        app = server.SetupApp(env.app, 47800)
+        self.assertEqual(app.handle("GET", "/setup", {"host": "x:1"}, b"", "8.8.8.8")[0], 403)
+        env.state["enabled"] = False
+        env.app._gate = (0.0, False, "")
+        self.assertEqual(self.get(port, "/setup")[0], 403)
+
+    def test_host_header_cannot_inject_into_the_page(self):
+        env, port = self.start()
+        app = server.SetupApp(env.app, 47800)
+        for host in ('"><script>alert(1)</script>', "a b", "x/../y", "h:1;rm"):
+            self.assertEqual(app.handle("GET", "/setup", {"host": host}, b"", "127.0.0.1")[0], 400, host)
+        st, _, body = app.handle("GET", "/setup", {"host": "[fd00::5]:47801"}, b"", "127.0.0.1")
+        self.assertIn(b'href="https://[fd00::5]:47800/"', body)
+
+
+def free_pair_of_ports() -> int:
+    import socket
+    for _ in range(50):
+        p = socket_free_port()
+        s = socket.socket()
+        try:
+            s.bind(("127.0.0.1", p + 1))
+            s.close()
+            return p
+        except OSError:
+            s.close()
+    raise RuntimeError("no free port pair")
+
+
+class TlsTiers(unittest.TestCase):
+    STATUS = {"Self": {"DNSName": "laptop.tail1234.ts.net."}, "CertDomains": ["laptop.tail1234.ts.net"]}
+
+    def test_tailscale_cert_needs_cert_domains_and_is_kept_private_and_renewed(self):
+        d = pathlib.Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, d, True)
+        calls = []
+
+        def runner(argv):
+            calls.append(argv[:2])
+            if argv[:3] == ["tailscale", "status", "--json"]:
+                return 0, json.dumps(self.STATUS)
+            ident = core.load_or_create_key(d / "ident.pem")
+            ca_dir = d / "tscert"; ca_dir.mkdir(exist_ok=True)
+            core.ensure_cert(ident, [], pathlib.Path(argv[argv.index("--cert-file") + 1]), names=["laptop.tail1234.ts.net"], ca_dir=ca_dir)
+            pathlib.Path(argv[argv.index("--key-file") + 1]).write_text("key")
+            os.chmod(argv[argv.index("--key-file") + 1], 0o644)
+            os.chmod(argv[argv.index("--cert-file") + 1], 0o644)
+            return 0, ""
+        got = server.tailscale_https(d, runner)
+        self.assertEqual(got[0], "laptop.tail1234.ts.net")
+        for f in (got[1], got[2]):
+            self.assertEqual(oct(f.stat().st_mode & 0o777), oct(0o600))
+        self.assertEqual([c for c in calls if c[1] == "cert"], [["tailscale", "cert"]])
+        calls.clear()
+        self.assertIsNotNone(server.tailscale_https(d, runner))
+        self.assertEqual([c for c in calls if c[1] == "cert"], [], "a certificate with 30+ days left is not fetched again")
+        with mock.patch.object(core, "_now", lambda: core._now.__wrapped__() if False else __import__("datetime").datetime.now(__import__("datetime").timezone.utc) + __import__("datetime").timedelta(days=350)):
+            server.tailscale_https(d, runner)
+        self.assertEqual([c for c in calls if c[1] == "cert"], [["tailscale", "cert"]], "renewed when under 30 days are left")
+
+    def test_tailscale_https_is_off_when_the_tailnet_has_no_cert_domain(self):
+        d = pathlib.Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, d, True)
+        called = []
+
+        def runner(argv):
+            called.append(argv)
+            return 0, json.dumps({"Self": {"DNSName": "laptop.tail1234.ts.net."}, "CertDomains": []})
+        self.assertIsNone(server.tailscale_https(d, runner))
+        self.assertEqual([a for a in called if a[1] == "cert"], [], "never asks Tailscale for a certificate it would refuse")
+        self.assertIsNone(server.tailscale_https(d, lambda a: (0, json.dumps({"Self": {"DNSName": "laptop.tail1234.ts.net."}, "CertDomains": ["other.ts.net"]}))))
+        self.assertIsNone(server.tailscale_https(d, lambda a: (127, "")))
+
+    def serve_with(self, ts, iface_name, trusted_expected):
+        env = Env(self)
+        port = free_pair_of_ports()
+        cfgs = {"enabled": True, "interfaces": [iface_name], "port": port}
+        ifs = [{"name": iface_name, "kind": "tailscale" if iface_name.startswith("tailscale") else "lan", "addrs": ["127.0.0.1"]}]
+        stop = threading.Event()
+        err = io.StringIO()
+        res: list[int] = []
+        with mock.patch.object(core, "load_config", lambda p=None: dict(cfgs)), mock.patch.object(core, "policy_allows", lambda: (True, "")), \
+             mock.patch.object(core, "list_interfaces", lambda runner=None: ifs), mock.patch.object(core, "config_dir", lambda: env.cfg), \
+             mock.patch.object(core, "run_dir", lambda: env.run), mock.patch.object(server, "tailscale_https", lambda d, runner=None: ts(env)), redirect_stderr(err):
+            th = threading.Thread(target=lambda: res.append(server.serve(allow_loopback=True, interval=0.2, stop=stop)))
+            th.start()
+            for _ in range(60):
+                if (env.run / "status.json").is_file():
+                    break
+                time.sleep(0.1)
+            st = json.loads((env.run / "status.json").read_text())
+            self.assertTrue((env.run / "perm.sock").exists(), "the permission bus socket")
+            self.assertEqual(oct((env.run / "perm.sock").stat().st_mode & 0o777), oct(0o600))
+            import socket as so
+            with so.create_connection(("127.0.0.1", port + 1), timeout=3):
+                pass                                                                  # the setup page port is up on the same address
+            with self.assertRaises(OSError):
+                so.create_connection(("127.0.0.2", port + 1), timeout=1)               # ... and only on it, never on every address
+            import http.client
+            c = http.client.HTTPConnection("127.0.0.1", port + 1, timeout=5)
+            c.request("GET", "/ca.crt"); r = c.getresponse(); body = r.read(); c.close()
+            self.assertEqual((r.status, body), (200, core.ca_der(env.cfg)))
+            cfgs["enabled"] = False
+            th.join(timeout=10)
+            self.assertFalse(th.is_alive())
+        self.assertNotIn("0.0.0.0", err.getvalue())
+        self.assertEqual(st["urls"][0]["trusted"], trusted_expected, st)
+        return env, st, port
+
+    def test_without_tailscale_https_it_is_the_local_ca_and_the_setup_url_is_published(self):
+        env, st, port = self.serve_with(lambda e: None, "lan9", "local-ca")
+        self.assertEqual(st["urls"][0]["url"], f"https://127.0.0.1:{port}")
+        self.assertEqual(st["setup"][0]["url"], f"http://127.0.0.1:{port + 1}/setup")
+        leaf = core.x509.load_pem_x509_certificate((env.cfg / "server-cert.pem").read_bytes())
+        self.assertEqual(leaf.issuer.rfc4514_string(), "CN=Obuntu Phone CA")
+
+    def test_with_tailscale_https_the_ts_net_url_is_primary_and_trusted(self):
+        def ts(env):
+            ident = core.load_or_create_key(env.cfg / "identity.pem")
+            cert = core.ensure_cert(ident, ["127.0.0.1"], env.cfg / "ts-cert.pem", names=["laptop.tail1234.ts.net"], ca_dir=env.tmp / "other-ca")
+            return "laptop.tail1234.ts.net", cert, env.cfg / "identity.pem"
+        env, st, port = self.serve_with(ts, "tailscale0", "tailscale")
+        self.assertEqual(st["urls"][0], {"iface": "tailscale0", "url": f"https://laptop.tail1234.ts.net:{port}", "trusted": "tailscale"})
+        leaf = core.x509.load_pem_x509_certificate((env.cfg / "server-cert.pem").read_bytes())
+        self.assertIn("laptop.tail1234.ts.net", leaf.extensions.get_extension_for_class(core.x509.SubjectAlternativeName).value.get_values_for_type(core.x509.DNSName),
+                      "the local-CA certificate also names the tailnet name (for a phone on Wi-Fi)")
+
+
+# =========================================================================== pairing: the QR AND the laptop user's password
+
+class SecondFactor(unittest.TestCase):
+    def raw_pair(self, env, token, nonce, name, key, ct, ip="127.0.0.1"):
+        body = json.dumps({"token": token, "name": name, "pub": core.b64u(core.pub_raw(key)), "nonce": nonce,
+                           "sig": core.b64u(core.sign(key, core.pair_message(token, name, nonce))), "pw": core.b64u(ct)}).encode()
+        return env.app.handle("POST", "/api/pair", {}, body, ip)
+
+    def test_valid_qr_and_valid_password_pair(self):
+        env = Env(self)
+        ph = Direct(env)
+        r = ph.pair(env.qr(), "Alice", LOGIN_PW)
+        self.assertEqual(ph.login_user, "tester", "the phone is shown which account it is typing the password for")
+        self.assertEqual(len(env.devices.list()), 1)
+        self.assertEqual(env.pam_calls[0][0], "tester")
+
+    def test_wrong_password_is_refused_and_the_qr_survives_for_a_retry(self):
+        env = Env(self)
+        qr = env.qr()
+        with self.assertRaises(standin_phone.PhoneError):
+            Direct(env).pair(qr, "Mallory", "not-the-password")
+        self.assertEqual(env.devices.list(), [], "a scanned QR alone pairs nothing")
+        self.assertGreater(core.pairing_active(env.run), 100, "the token is not spent by a wrong password")
+        Direct(env).pair(qr, "Alice", LOGIN_PW)                    # the owner types it right
+        self.assertEqual([d["name"] for d in env.devices.list()], ["Alice"])
+        with self.assertRaises(standin_phone.PhoneError):
+            Direct(env).pair(qr, "Again", LOGIN_PW)                # and the token is now spent
+
+    def test_the_password_alone_is_not_enough_either(self):
+        env = Env(self)
+        with self.assertRaises(standin_phone.PhoneError):
+            Direct(env).pair(f"https://x:1/pair#t={'A' * 20}&k={core.fingerprint(env.app.id_pub)}", "x", LOGIN_PW)       # no live QR token
+        self.assertEqual(env.pam_calls, [], "the password is not even checked without the QR's token")
+        self.assertEqual(env.devices.list(), [])
+
+    def test_a_request_without_a_password_is_refused(self):
+        env = Env(self)
+        tok, _ = core.new_pairing(env.run)
+        key = core.ec.generate_private_key(core.ec.SECP256R1())
+        nonce = core.b64u(os.urandom(16))
+        body = json.dumps({"token": tok, "name": "x", "pub": core.b64u(core.pub_raw(key)), "nonce": nonce,
+                           "sig": core.b64u(core.sign(key, core.pair_message(tok, "x", nonce)))}).encode()
+        self.assertEqual(env.app.handle("POST", "/api/pair", {}, body, "127.0.0.1")[0], 401)
+        self.assertEqual((env.devices.list(), env.pam_calls), ([], []))
+
+    def test_the_password_is_bound_to_this_token_and_nonce(self):
+        env = Env(self)
+        tok, _ = core.new_pairing(env.run)
+        key = core.ec.generate_private_key(core.ec.SECP256R1())
+        nonce = core.b64u(os.urandom(16))
+        for bind in (core.pair_bind("another-token", nonce), core.pair_bind(tok, "other" * 5), "pair", tok):
+            ct = core.encrypt_password(env.app.enc_pub, LOGIN_PW.encode(), bind)
+            st, _, _ = self.raw_pair(env, tok, nonce, "x", key, ct)
+            self.assertEqual(st, 401, bind)
+        self.assertEqual(env.pam_calls, [], "a replayed or re-bound ciphertext never reaches PAM")
+        ct = core.encrypt_password(env.app.enc_pub, LOGIN_PW.encode(), core.pair_bind(tok, nonce))
+        self.assertEqual(self.raw_pair(env, tok, nonce, "x", key, ct)[0], 200)
+
+    def test_five_wrong_passwords_in_five_minutes_lock_pairing_and_burn_the_qr(self):
+        env = Env(self)
+        qr = env.qr()
+        for i in range(5):
+            env.app.pair_global.state.clear(); env.app.lockout.fails.clear(); env.app.lockout.until.clear()
+            with self.assertRaises(standin_phone.PhoneError):
+                Direct(env, ip=f"192.168.1.{10 + i}").pair(qr, "x", f"guess{i}")
+        self.assertEqual(core.pairing_active(env.run), 0, "the QR is burnt when guessing starts to look like an attack")
+        qr2 = env.qr()
+        calls = len(env.pam_calls)
+        env.app.pair_global.state.clear()
+        ph = Direct(env, ip="192.168.1.99")
+        with self.assertRaises(standin_phone.PhoneError):
+            ph.pair(qr2, "Alice", LOGIN_PW)                          # even the right password: held for five minutes
+        self.assertEqual(ph.last_status, 429)
+        self.assertEqual(len(env.pam_calls), calls)
+        env.app.pw_lockout.until.clear()                              # the five minutes pass
+        env.app.pair_global.state.clear()
+        Direct(env, ip="192.168.1.99").pair(env.qr(), "Alice", LOGIN_PW)
+
+    def test_the_password_buffer_is_zeroed_and_never_logged_or_stored(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            env = Env(self)
+            Direct(env).pair(env.qr(), "Alice", LOGIN_PW)
+            with self.assertRaises(standin_phone.PhoneError):
+                Direct(env, ip="192.168.1.7").pair(env.qr(), "Bob", "wrong-" + LOGIN_PW)
+        for _, buf in env.pam_calls:
+            self.assertEqual(set(buf), {0}, "zeroed as soon as PAM had it")
+        self.assertNotIn(LOGIN_PW, out.getvalue() + err.getvalue())
+        for root in (env.tmp, pathlib.Path(os.environ["HOME"]), pathlib.Path(os.environ["XDG_RUNTIME_DIR"])):
+            for p in root.rglob("*"):
+                if p.is_file():
+                    self.assertNotIn(LOGIN_PW.encode(), p.read_bytes(), str(p))
+
+    def test_pair_key_is_public_signed_and_names_the_account(self):
+        env = Env(self)
+        st, _, body = env.app.handle("GET", "/api/pairkey", {}, b"", "127.0.0.1")
+        j = json.loads(body)
+        self.assertEqual((st, j["user"]), (200, "tester"))
+        srv = core.unb64u(j["srv_pub"])
+        self.assertTrue(core.verify_sig(srv, core.enc_message(core.unb64u(j["enc_pub"])), core.unb64u(j["enc_sig"])))
+        self.assertEqual(set(j), {"srv_pub", "enc_pub", "enc_sig", "user"})
+
+    def test_pam_conversation_hands_over_the_password_and_zeroes_it(self):
+        """core.pam_verify against a stand-in libpam: the conversation answers a hidden prompt with the password, and the
+        caller's buffer is back to its length and all zeros afterwards."""
+        import ctypes
+        seen: list[bytes] = []
+        libc = ctypes.CDLL(None)
+
+        class FakePam:
+            def __init__(self, ok: bytes):
+                self.ok, self.cv = ok, None
+                self.pam_start = self._f(self._start)
+                self.pam_authenticate = self._f(self._auth)
+                self.pam_end = self._f(lambda h, rc: 0)
+
+            @staticmethod
+            def _f(fn):
+                def w(*a):
+                    return fn(*a)
+                return w
+
+            def _start(self, svc, user, conv, handle):
+                self.cv = conv._obj
+                return 0
+
+            def _auth(self, handle, flags):
+                conv = self.cv.conv
+                Msg = conv.argtypes[1]._type_._type_
+                msg = Msg(1, b"Password: ")
+                arr = (ctypes.POINTER(Msg) * 1)(ctypes.pointer(msg))
+                resp = ctypes.POINTER(conv.argtypes[2]._type_._type_)()
+                rc = conv(1, arr, ctypes.byref(resp), None)
+                got = ctypes.string_at(resp[0].resp) if resp and resp[0].resp else b""
+                seen.append(got)
+                libc.free.argtypes = [ctypes.c_void_p]
+                libc.free(resp[0].resp); libc.free(ctypes.cast(resp, ctypes.c_void_p))
+                return 0 if rc == 0 and got == self.ok else 7
+
+        fake = FakePam(b"s3cret-pw")
+        real_cdll = ctypes.CDLL
+        with mock.patch.object(core, "login_user", lambda: "tester"), \
+             mock.patch.object(core.ctypes, "CDLL", lambda name, *a, **k: fake if "pam" in str(name) else real_cdll(name, *a, **k)):
+            good = bytearray(b"s3cret-pw")
+            self.assertTrue(core.pam_verify("tester", good))
+            self.assertEqual((len(good), set(good)), (9, {0}))
+            bad = bytearray(b"nope")
+            self.assertFalse(core.pam_verify("tester", bad))
+            self.assertEqual(set(bad), {0})
+            for refused in (bytearray(), bytearray(b"a\0b"), bytearray(b"x" * 2000)):
+                self.assertFalse(core.pam_verify("tester", refused))
+            self.assertFalse(core.pam_verify("someone-else", bytearray(b"s3cret-pw")), "only the logged-in user's own password counts")
+        self.assertEqual(seen, [b"s3cret-pw", b"nope"])
+
+    def test_pam_fails_closed_without_libpam(self):
+        with mock.patch.object(core, "login_user", lambda: "tester"), mock.patch.object(core.ctypes, "CDLL", side_effect=OSError):
+            self.assertFalse(core.pam_verify("tester", bytearray(b"x")))
+        env = Env(self)
+        env.app.pam = lambda u, p: (_ for _ in ()).throw(RuntimeError("pam exploded"))
+        with self.assertRaises(standin_phone.PhoneError):
+            Direct(env).pair(env.qr(), "x", LOGIN_PW)
+        self.assertEqual(env.devices.list(), [])
+
+
+class Installable(unittest.TestCase):
+    def test_manifest_and_icons_make_a_standalone_home_screen_app(self):
+        m = json.loads((WEB / "manifest.webmanifest").read_text())
+        self.assertEqual((m["display"], m["start_url"], m["scope"]), ("standalone", "/", "/"))
+        self.assertTrue(m["theme_color"] and m["background_color"] and m["name"] and m["short_name"])
+        kinds = {(i["type"], i["sizes"]) for i in m["icons"]}
+        self.assertIn(("image/svg+xml", "any"), kinds)
+        self.assertIn(("image/png", "192x192"), kinds)
+        self.assertIn(("image/png", "512x512"), kinds)
+        for i in m["icons"]:
+            self.assertTrue((WEB / i["src"].lstrip("/")).is_file(), i["src"])
+        for f in ("icon-180.png", "icon-192.png", "icon-512.png"):
+            self.assertEqual((WEB / f).read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+        html = (WEB / "index.html").read_text()
+        for need in ('rel="manifest" href="/manifest.webmanifest"', 'name="apple-mobile-web-app-capable" content="yes"', 'rel="apple-touch-icon" href="/icon-180.png"',
+                     'name="mobile-web-app-capable"', 'name="theme-color"', 'id="loginPw"', 'type="password"'):
+            self.assertIn(need, html)
+
+    def test_the_server_serves_them(self):
+        env = Env(self)
+        for path, ctype in (("/manifest.webmanifest", "application/manifest+json"), ("/icon.svg", "image/svg+xml"), ("/icon-180.png", "image/png"),
+                            ("/icon-192.png", "image/png"), ("/icon-512.png", "image/png")):
+            st, h, body = env.app.handle("GET", path, {}, b"", "127.0.0.1")
+            self.assertEqual((st, h["Content-Type"]), (200, ctype), path)
+            self.assertTrue(body)
 
 
 if __name__ == "__main__":
