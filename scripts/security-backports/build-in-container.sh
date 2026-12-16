@@ -3,6 +3,7 @@
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 : "${SRC:?}" "${ARCHIVE_V:?}" "${NEW_V:?}" "${CVES:?}" "${USNS:?}"
+KIND="${KIND:-patch}"; TESTS_MODE="${TESTS_MODE:-run}"
 
 # Official archive only, with deb-src for the exact Ubuntu source.
 sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
@@ -19,7 +20,7 @@ apt_retry() {   # apt_retry <apt-get args...>
   done
   return 1
 }
-apt_retry install -y -qq --no-install-recommends dpkg-dev fakeroot quilt ca-certificates >/dev/null
+apt_retry install -y -qq --no-install-recommends dpkg-dev fakeroot quilt ca-certificates python3-minimal binutils patch >/dev/null
 
 useradd -m builder
 mkdir -p /build && chown builder: /build
@@ -28,6 +29,35 @@ su builder -c "apt-get source -qq --only-source '${SRC}=${ARCHIVE_V}'"
 dir="$(find . -maxdepth 1 -mindepth 1 -type d | head -n1)"
 [[ -n "$dir" ]] || { echo "apt-get source produced no tree" >&2; exit 1; }
 apt_retry build-dep -y -qq "$dir" >/dev/null
+
+if [[ "$KIND" == point-release ]]; then
+  # Ubuntu's packaging (debian/) around the fixed upstream release. The new tarball becomes the
+  # orig tarball; Ubuntu patches the release already contains are dropped, the rest must apply.
+  tarball="$(ls /upstream/*.tar.* | head -n1)"
+  ext="${tarball##*.}"
+  newdir="/build/${SRC}-${NEW_UP}"
+  if [[ "${ORIGIN:-upstream}" != debian ]] && grep -q '^Files-Excluded' "$dir/debian/copyright" 2>/dev/null; then
+    apt_retry install -y -qq --no-install-recommends devscripts >/dev/null
+    base="${NEW_UP%+dfsg}"; suffix=""; [[ "$NEW_UP" == *+dfsg ]] && suffix="+dfsg"
+    (cd "$dir" && mk-origtargz --package "$SRC" --version "$base" ${suffix:+--repack-suffix "$suffix"} --repack \
+        --compression xz --directory /build "$tarball" >/dev/null)
+    orig="$(ls /build/${SRC}_${NEW_UP}.orig.tar.* | head -n1)"
+  else
+    orig="/build/${SRC}_${NEW_UP}.orig.tar.${ext}"
+    cp "$tarball" "$orig"
+  fi
+  mkdir "$newdir" && tar -xf "$orig" -C "$newdir" --strip-components=1
+  cp -a "$dir/debian" "$newdir/debian"
+  while read -r p; do
+    [[ -n "$p" ]] || continue
+    grep -qxF "$p" "$newdir/debian/patches/series" || { echo "drop_patches names $p, which is not in Ubuntu's series" >&2; exit 1; }
+    sed -i "\#^${p}\([[:space:]]\|\$\)#d" "$newdir/debian/patches/series"
+    rm -f "$newdir/debian/patches/$p"
+    echo "[backport] dropped Ubuntu patch $p (already in ${NEW_UP})"
+  done < /patches/drop
+  dir="$newdir"
+  chown -R builder: /build
+fi
 
 cd "$dir"
 fmt="$(cat debian/source/format 2>/dev/null || echo '1.0')"
@@ -52,7 +82,13 @@ su builder -c 'QUILT_PATCHES=debian/patches quilt pop -a' >/dev/null
   echo "    Fixes the issues Ubuntu fixed only in Ubuntu Pro (${USNS}):"
   echo "    ${CVES}"
   while read -r p; do [[ -n "$p" ]] && echo "    - debian/patches/${p}"; done < /patches/series
-  echo "  * Built from the Ubuntu archive source ${ARCHIVE_V} plus the patches above."
+  if [[ "$KIND" == point-release ]]; then
+    echo "  * New upstream release ${NEW_UP} (point release of the same branch, same SONAMEs; checked against"
+    echo "    Ubuntu's binaries for removed symbols, package test suite run). Ubuntu patches already in it dropped."
+    echo "  * Built from Ubuntu ${ARCHIVE_V} packaging and the upstream ${NEW_UP} release."
+  else
+    echo "  * Built from the Ubuntu archive source ${ARCHIVE_V} plus the patches above."
+  fi
   echo "    Ubuntu's own archive update, when published, has a higher version and"
   echo "    replaces this one automatically."
   echo
@@ -67,6 +103,33 @@ chown builder: debian/changelog
 su builder -c "DEB_BUILD_OPTIONS='${DEB_BUILD_OPTIONS:-}' dpkg-buildpackage -uc -us -sa" > /out/build.log 2>&1 || {
   tail -n 80 /out/build.log; exit 1; }
 tail -n 5 /out/build.log
+
+# Point-release gates: the package's own tests ran and passed, and Ubuntu's binaries lose no
+# exported symbol (same SONAMEs). Written to BACKPORT-REPORT.txt next to the packages.
+{
+  echo "Obuntu security backport report: ${SRC} ${NEW_V} (${KIND})"
+  echo "Built from Ubuntu ${ARCHIVE_V} packaging; fixes ${USNS}: ${CVES}"
+} > /out/BACKPORT-REPORT.txt
+tests_line="$(python3 /pointrelease.py tests /out/build.log || true)"
+echo "tests: ${tests_line}" | tee -a /out/BACKPORT-REPORT.txt
+if [[ "$KIND" == point-release ]]; then
+  tstat="${tests_line%%$'\t'*}"
+  if [[ "$TESTS_MODE" == run && "$tstat" != passed ]]; then
+    echo "REFUSED: the recipe requires the package's own tests to pass (${tests_line})" >&2; exit 1; fi
+  [[ "$tstat" == failed ]] && { echo "REFUSED: the package's tests failed" >&2; exit 1; }
+  mkdir -p /abi/old /abi/new
+  cd /abi/old
+  for deb in /build/*_"${NV_FOR_ABI:-${NEW_V#*:}}"_*.deb; do
+    name="$(dpkg-deb -f "$deb" Package)"
+    case "$name" in *-dev|*-doc|*-dbgsym) continue ;; esac
+    cp "$deb" /abi/new/
+    su builder -c "cd /abi/old && apt-get download -qq '$name'" 2>/dev/null || echo "[abi] $name is not in the Ubuntu archive (new package)"
+  done
+  chmod -R a+rX /abi
+  python3 /pointrelease.py closure /abi/new "${BINARIES:?}" || { echo "REFUSED: allow-list incomplete" >&2; exit 1; }
+  abi_out="$(python3 /pointrelease.py abi /abi/old /abi/new)" || { echo "$abi_out" >&2; echo "REFUSED: ABI check failed" >&2; exit 1; }
+  echo "abi: ${abi_out}" | tee -a /out/BACKPORT-REPORT.txt
+fi
 
 cd /build
 nv="${NEW_V#*:}"   # file names carry no epoch

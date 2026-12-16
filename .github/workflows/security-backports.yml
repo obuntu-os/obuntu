@@ -46,6 +46,22 @@ jobs:
           python3 -I scripts/security-backports/watch.py --package-list installset.tsv \
             --json status.json --markdown-dir briefs
 
+      - name: Draft a recipe per package (route + evidence); nothing is approved or published
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p drafts
+          for s in $(python3 -I -c 'import json; print("\n".join(sorted({c["source"] for c in json.load(open("status.json"))["candidates"]})))'); do
+            python3 -I scripts/security-backports/draft-recipe.py "$s" --kind auto --status status.json --out "drafts/$s.json" || true
+          done
+
+      - name: Keep the drafts (point release or patches, with CVE evidence)
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-backports-drafts
+          path: drafts/
+          if-no-files-found: ignore
+
       - name: Keep the status index (published on obuntu.dev by the APT pipeline)
         uses: actions/upload-artifact@v4
         with:
@@ -93,6 +109,7 @@ jobs:
       - name: Version scheme, pin file, AppArmor profiles parse
         run: |
           python3 -I scripts/security-backports/obvers.py selftest
+          python3 -I scripts/security-backports/tools_tests.py
           python3 -I scripts/security-backports/make-pin.py --check
           sudo apt-get install -y -qq apparmor >/dev/null
           for f in overlay/etc/apparmor.d/obuntu.*; do

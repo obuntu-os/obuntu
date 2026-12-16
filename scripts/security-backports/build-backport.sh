@@ -28,16 +28,16 @@ CONTAINER="${CONTAINER:-$(command -v docker >/dev/null 2>&1 && echo docker || ec
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/obuntu-backport-${SRC}.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
-mkdir -p "$OUT" "$WORK/patches"
+mkdir -p "$OUT" "$WORK/patches" "$WORK/upstream"
 
 # 1. Fetch + verify patches (on the host: no build tooling involved, only curl/tar/sha256sum).
 python3 -I - "$RECIPE" "$WORK/patches" "$HERE" <<'PY'
-import hashlib, json, subprocess, sys, tarfile, tempfile, urllib.request, os
+import hashlib, json, re, subprocess, sys, tarfile, tempfile, urllib.request, os
 recipe = json.load(open(sys.argv[1])); dest = sys.argv[2]
 sys.path.insert(0, sys.argv[3])
 import difftools
 series = []
-for p in recipe["patches"]:
+for p in recipe.get("patches", []):
     req = urllib.request.Request(p["url"], headers={"User-Agent": "obuntu-security-backports"})
     data = urllib.request.urlopen(req, timeout=120).read()
     if p.get("member"):
@@ -54,13 +54,41 @@ for p in recipe["patches"]:
     open(os.path.join(dest, p["name"]), "wb").write(data)
     series.append(p["name"])
     print(f"[backport] patch ok: {p['name']} ({got[:12]})")
-open(os.path.join(dest, "series"), "w").write("\n".join(series) + "\n")
+open(os.path.join(dest, "series"), "w").write("\n".join(series) + "\n" if series else "")
+# "point-release" recipes: the fixed upstream release, pinned by sha256, becomes the new orig tarball.
+if recipe.get("kind") == "point-release":
+    up = recipe["upstream"]["tarball"]
+    req = urllib.request.Request(up["url"], headers={"User-Agent": "obuntu-security-backports"})
+    data = urllib.request.urlopen(req, timeout=900).read()
+    got = hashlib.sha256(data).hexdigest()
+    if got != up["sha256"]:
+        sys.exit(f"sha256 mismatch for the upstream tarball: got {got}, recipe pins {up['sha256']}")
+    name = os.path.basename(up["url"].split("?")[0])
+    if not re.search(r"\.tar\.(gz|bz2|xz)$", name):
+        sys.exit(f"upstream tarball must be .tar.gz/.bz2/.xz, got {name}")
+    open(os.path.join(dest, "..", "upstream", name), "wb").write(data)
+    open(os.path.join(dest, "drop"), "w").write("\n".join(recipe.get("drop_patches", [])) + "\n")
+    print(f"[backport] upstream release ok: {name} ({got[:12]})")
+    if recipe["status"] == "approved" and recipe.get("evidence", {}).get("uncovered_cves"):
+        sys.exit("approved point-release recipe still has CVEs the release is not shown to fix: "
+                 + ", ".join(recipe["evidence"]["uncovered_cves"]))
 PY
 
 read -r ARCHIVE_V ESM_V RESPIN < <(python3 -I -c '
 import json,sys; r=json.load(open(sys.argv[1])); print(r["archive_version"], r["anchor_esm_version"], r.get("respin",1))' "$RECIPE")
-NEW_V="$(python3 -I "${HERE}/obvers.py" make "$ESM_V" "$RESPIN")"
-python3 -I "${HERE}/obvers.py" check "$ARCHIVE_V" "$ESM_V" "$NEW_V"
+KIND="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("kind","patch"))' "$RECIPE")"
+BINARIES="$(python3 -I -c 'import json,sys; print(",".join(json.load(open(sys.argv[1]))["binaries"]))' "$RECIPE")"
+NEW_UP=""; TESTS_MODE=run; ORIGIN=upstream
+if [[ "$KIND" == point-release ]]; then
+  NEW_UP="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["upstream"]["version"])' "$RECIPE")"
+  ORIGIN="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["upstream"].get("origin","upstream"))' "$RECIPE")"
+  TESTS_MODE="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("tests","run"))' "$RECIPE")"
+  NEW_V="$(python3 -I "${HERE}/pointrelease.py" version "$ARCHIVE_V" "$NEW_UP" "$RESPIN")"
+  python3 -I "${HERE}/pointrelease.py" check "$ARCHIVE_V" "$ESM_V" "$NEW_UP" "$RESPIN"
+else
+  NEW_V="$(python3 -I "${HERE}/obvers.py" make "$ESM_V" "$RESPIN")"
+  python3 -I "${HERE}/obvers.py" check "$ARCHIVE_V" "$ESM_V" "$NEW_V"
+fi
 CVES="$(python3 -I -c 'import json,sys; print(", ".join(json.load(open(sys.argv[1]))["cves"]))' "$RECIPE")"
 USNS="$(python3 -I -c 'import json,sys; print(", ".join(json.load(open(sys.argv[1]))["usns"]))' "$RECIPE")"
 echo "[backport] ${SRC} ${ARCHIVE_V} -> ${NEW_V} (${USNS}: ${CVES})"
@@ -69,9 +97,11 @@ echo "[backport] ${SRC} ${ARCHIVE_V} -> ${NEW_V} (${USNS}: ${CVES})"
 net=()
 [[ "$CONTAINER" == podman ]] && net=(--network=host)
 "$CONTAINER" run --rm "${net[@]}" \
+  -e BINARIES="$BINARIES" -e KIND="$KIND" -e ORIGIN="$ORIGIN" -e NEW_UP="$NEW_UP" -e TESTS_MODE="$TESTS_MODE" \
   -e SRC="$SRC" -e ARCHIVE_V="$ARCHIVE_V" -e NEW_V="$NEW_V" -e CVES="$CVES" -e USNS="$USNS" \
   -e DEB_BUILD_OPTIONS="${DEB_BUILD_OPTIONS:-parallel=$(nproc)}" \
-  -v "$WORK/patches:/patches:ro" \
+  -v "$WORK/patches:/patches:ro" -v "$WORK/upstream:/upstream:ro" \
+  -v "${HERE}/pointrelease.py:/pointrelease.py:ro" \
   -v "${HERE}/build-in-container.sh:/build-in-container.sh:ro" \
   -v "$OUT:/out" \
   "$IMAGE" bash /build-in-container.sh
