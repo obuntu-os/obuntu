@@ -140,6 +140,22 @@ RowLayout {
         }
     }
 
+    // ------------------------------------------------------------------ install a missing AI tool
+    readonly property var missingTools: {
+        const seen = {}, out = [];
+        for (const p of hub.threadProviders || []) {
+            if (p.ready || !/not installed/.test(p.why || "") || seen[p.provider]) continue;
+            seen[p.provider] = true;
+            out.push(p);
+        }
+        return out;
+    }
+    function installTool(p) {
+        // OpenAI (API key) only needs the Codex CLI; the others install and sign in through obuntu-ai-setup
+        const argv = p.provider === "openai" ? ["/usr/local/bin/obuntu-install-item", "codex-cli"] : ["obuntu-ai", "connect", p.provider];
+        hub.runArgvInTerm("Set up " + p.label, argv);
+    }
+
     // ------------------------------------------------------------------ new thread / sub-thread
     property string newTier: "off"            // off = best available | auto = cheapest capable | small | large
     property bool newOrchestrate: false
@@ -616,6 +632,24 @@ RowLayout {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 text: "No AI coding tool is ready yet. Sign in to one on the Providers tab."
                 color: Theme.c.yellow; font.family: Theme.font; font.pixelSize: Theme.textSm
+            }
+            // AI tools that aren't installed here: one click installs and signs in (in the top-bar panel, no terminal)
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+                visible: tab.missingTools.length > 0
+                Text { text: "Not installed:"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; height: 28; verticalAlignment: Text.AlignVCenter }
+                Repeater {
+                    model: tab.missingTools
+                    delegate: ObButton {
+                        required property var modelData
+                        kind: "ghost"; icon: "󰇚"; implicitHeight: 28
+                        text: "Install " + modelData.label
+                        description: modelData.provider === "openai" ? "Installs the Codex CLI that runs OpenAI with your API key"
+                                                                      : "Installs it, then signs in with your browser"
+                        onClicked: tab.installTool(modelData)
+                    }
+                }
             }
             RowLayout {
                 ObButton { kind: "primary"; icon: "󰐊"; text: "Start"; onClicked: tab.startNew() }

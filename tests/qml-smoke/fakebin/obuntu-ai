@@ -39,7 +39,9 @@ elif cmd == "providers":
     print(json.dumps([{"id": "claude-sub", "provider": "claude-sub", "account": None, "label": "Claude Code", "ready": True,
                        "remaining_pct": 80, "limited": False},
                       {"id": "grok-sub", "provider": "grok-sub", "account": None, "label": "Grok", "ready": True,
-                       "remaining_pct": None, "limited": False}]))
+                       "remaining_pct": None, "limited": False},
+                      {"id": "openai", "provider": "openai", "account": None, "label": "OpenAI (API key)", "ready": False,
+                       "why": "codex not installed", "remaining_pct": None, "limited": False}]))
 elif cmd == "import" and "--list" in a:
     print(json.dumps({"source": a[a.index("--from") + 1], "label": "Claude Code", "found": True, "sessions": [
         {"id": "s1", "title": "Fix the login bug", "project": "/home/demo/app", "updated": "2026-12-14T09:00:00Z",
