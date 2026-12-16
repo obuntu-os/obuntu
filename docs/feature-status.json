@@ -1247,7 +1247,7 @@
     {
       "id": "security-backports",
       "name": "Obuntu security backports (no Ubuntu Pro needed)",
-      "description": "For the few universe packages in an Obuntu install whose Ubuntu fixes ship only in Ubuntu Pro, Obuntu rebuilds Ubuntu's package with Debian's or upstream's fix, signs it and serves it from a separate, pinned APT suite (resolute-security-backports). Only allow-listed packages come from it, and any Ubuntu update replaces them. A daily watcher opens one review issue per notice; a person approves each backport. Off by default: sudo obuntu-security backports enable. Not used when Ubuntu Pro is on.",
+      "description": "For the few universe packages in an Obuntu install whose Ubuntu fixes ship only in Ubuntu Pro, Obuntu rebuilds Ubuntu's package with Debian's or upstream's fix, signs it and serves it from a separate, pinned APT suite (resolute-security-backports). Only allow-listed packages come from it, and any Ubuntu update replaces them. A daily watcher opens one review issue per notice; a person approves each backport. The updater turns the suite on by itself (sudo obuntu-security backports disable keeps it off); nothing is installed from it until a person has approved a recipe. Not used when Ubuntu Pro is on.",
       "area": "Security",
       "status": "experimental"
     },
@@ -1255,6 +1255,13 @@
       "id": "backports-status",
       "name": "Pro-only fixes report",
       "description": "obuntu-security backports status lists installed packages whose security fixes Ubuntu ships only in Ubuntu Pro, and whether an Obuntu backport exists. It downloads one public index from obuntu.dev and compares locally (your package list is not sent); --osv asks api.osv.dev directly and says so.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "vulnerability-self-check",
+      "name": "Built-in vulnerability self-check",
+      "description": "Obuntu reports, before an outside scanner does, the kinds of findings a Qualys-style scan raises: fixes available only in Ubuntu Pro, app repositories the updater never updates, held-back or kept-back packages, old kernels left installed and hand-installed .deb packages nothing updates. They appear as VS-01 to VS-05 in the Security checks (obuntu-diag) and with obuntu-security vulns. Obuntu's Trivy report no longer counts a Pro-only fix as a patch it can apply.",
       "area": "Security",
       "status": "experimental"
     },
