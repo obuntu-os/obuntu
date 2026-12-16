@@ -16,12 +16,20 @@ non-zero and print `{"error": "plain-English message"}`.
 | `obuntu-ai threads pin <id> [--provider P] [--account A] [--model M] \| --unpin` | `{ok}` |
 | `obuntu-ai threads stop <id>` / `apply <id>` / `discard <id>` / `delete <id>` | `{ok}` |
 | `obuntu-ai threads diff <id> --json` | `{files: [{path, status, patch}]}` |
+| `obuntu-ai threads delegate <id> --prompt TEXT [--provider P] [--model M] [--tier auto\|local\|small\|medium\|large] [--group G] --json` | `{id, parent, tier}`: a sub-thread of `<id>` |
+| `obuntu-ai threads queue <id> --prompt TEXT` / `steer <id> --prompt TEXT` | `{ok, queued\|steered}`: sent after the current run / interrupt now and continue |
+| `obuntu-ai threads cancel <id> [--no-children]` / `retry <id>` / `archive <id>` / `unarchive <id>` / `settle <id> [--force]` | `{ok, …}` (retry = one model size up; settle = archive + free the sandbox, refuses unapplied changes) |
+| `obuntu-ai threads group <id> [NAME]` / `groups --json` | `{ok, group, threads}` / `[{name, threads, running, waiting, failed, done}]` |
+| `obuntu-ai threads import --from claude\|codex\|gemini\|grok\|opencode --list [--project DIR] [--limit N]` | `{source, label, found, sessions: [{id, title, project, started, updated, messages, model, provider, imported}]}` (read-only preview) |
+| `obuntu-ai threads import --from SRC --id ID … \| --all` | `{source, imported: [{id, title, messages, redacted}], failed: [{id, error}]}` |
 | `obuntu-ai threads watch --jsonl` | one line per change: `{thread_id, event}` (keeps running) |
 | `obuntu-ai accounts --json` | `[{id, provider, label, signed_in}]` |
 | `obuntu-ai-usage --json --paid` | usage snapshot, paid/cloud providers only, one row per account |
 
 Event: `{seq, ts, kind, text, data}`.
-`kind` is one of: `user`, `assistant`, `tool`, `diff`, `swap`, `needs_user`, `status`, `error`.
+`kind` is one of: `user`, `assistant`, `tool`, `diff`, `swap`, `needs_user`, `status`, `error`, `child`
+(a sub-thread's report handed back to its parent; data `{child, child_status, provider, model, tokens, pending}`).
+Unknown kinds must be ignored by front ends.
 
 Prompt text may also be passed on stdin with `--prompt -`, which avoids long argv.
 Thread ids are opaque strings. Front ends never read the state files directly.
@@ -58,3 +66,26 @@ Status: Experimental. If the backend deviates from this, this file is updated in
 - `watch --jsonl` polls every 0.3 s (`--interval`); it emits only events newer than when it
   started, and `{kind: "status", text: "deleted"}` when a thread is deleted.
 - Errors exit 1 with `{"error": …}` on stdout. `obuntu-ai tasks …` is an alias of `threads`.
+
+
+## Orchestration (sub-threads, groups, states, tokens)
+
+`list` / `show` rows also carry (all optional for older front ends):
+`state` (`running` | `waiting` | `done` | `failed`), `parent` (thread id or null), `children` (ids),
+`group` (name or null), `archived`, `tier` (`off` | `auto` | `local` | `small` | `medium` | `large`; the model
+size, cheapest capable first), `tokens` and `tokens_total` (`{in, out, estimated}`; counts only; the total
+includes sub-threads), `queued` (messages waiting for the current run to end), `imported`
+(`{from, id, label, at, messages, redacted}` or null) and `cancelled`.
+
+- `status` may also be `waiting`: the thread finished its own turn while sub-threads still work; it continues by
+  itself once the last one has reported (at most 3 automatic continuations). `limited`, `stopped` and `queued` count
+  as the `waiting` state; `preparing`, `starting`, `running`, `handing_off` as `running`.
+- `list` hides archived threads; `list --all` includes them.
+- `new` also takes `--group`, `--tier` and `--orchestrate` (the AI may run `obuntu-ai threads delegate
+  "$OBUNTU_THREAD_ID" …` itself).
+- Limits (ai-usage.toml `[tasks]`): `max_children` (8 per thread), `max_depth` (3), model per size
+  `[tasks.tiers.<provider>] small = "…" large = "…"`.
+- Providers: `grok-sub` (Grok Build CLI) and `openai` (OpenAI API key through the Codex CLI) join the routing
+  providers; `threads providers --json` lists them like the others.
+- Importers never modify the other tools' files and run only when asked; text is redacted for API keys, tokens,
+  passwords and private keys; tool calls and tool output are not imported.
