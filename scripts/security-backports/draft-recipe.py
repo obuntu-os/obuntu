@@ -37,7 +37,10 @@ UA = "obuntu-security-backports"
 def get(url):
     for attempt in range(5):
         try:
-            return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=120).read()
+            headers = {"User-Agent": UA}
+            if url.startswith("https://api.github.com/") and os.environ.get("GITHUB_TOKEN"):
+                headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
+            return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120).read()
         except urllib.error.HTTPError as e:
             if e.code not in (429, 500, 502, 503, 504) or attempt == 4:
                 raise
@@ -101,6 +104,75 @@ def draft(source, status, debian=(), exclude=TEST_GLOBS, fetch=get, usns=()):
     return recipe, missing
 
 
+def draft_point(source, status, usns=(), verify=True, fetch=get):
+    """A "point-release" recipe: the fixed release of the same branch, with its evidence."""
+    import shutil
+    import subprocess
+    sys.path.insert(0, HERE)
+    import pointrelease
+    import routes
+    notices = [c for c in status["candidates"] if c["source"] == source and (not usns or c["usn"] in usns)]
+    if not notices:
+        raise SystemExit(f"{source}: no Pro-only notice in the status index")
+    top = max(notices, key=lambda c: esm_n(c["pro_fixed_version"]))
+    cves = {}
+    for c in notices:
+        for cve, info in c.get("cves", {}).items():
+            cves.setdefault(cve, []).extend(info.get("fix_commits") or [])
+    ubuntu_up = pointrelease.split_version(top["archive_version"])[1]
+    ubuntu_up = re.sub(r"[+~](dfsg|ds)\d*$", "", ubuntu_up)
+    plan = routes.plan_route(source, cves, ubuntu_up, fetch_fn=fetch)
+    if plan["route"] != "point-release":
+        return None, plan
+    suffix = re.search(r"[+~](dfsg|ds)\d*$", pointrelease.split_version(top["archive_version"])[1])
+    new_up = plan["target"] + (suffix.group(0) if suffix else "")
+    data = fetch(plan["tarball_url"])
+    sha = hashlib.sha256(data).hexdigest()
+    evidence = {"route": f"point-release ({plan['origin']})", "release": plan["target"],
+                "releases_between": plan["versions_between"], "cves": plan["cves"],
+                "uncovered_cves": plan["uncovered_cves"],
+                **({"feature_release": plan["feature_release"]} if plan.get("feature_release") else {}),
+                "abi": "checked by the build: SONAMEs unchanged and no exported symbol removed versus Ubuntu's binaries",
+                "tests": "the package's own test suite must run and pass in the build (recipe tests=run)"}
+    drop, all_runtime = [], []
+    if verify:
+        tmp = tempfile.mkdtemp(prefix="obuntu-draft-")
+        try:
+            tree = routes.ubuntu_source(source, top["archive_version"], os.path.join(tmp, "ubuntu"), fetch)
+            newtree = os.path.join(tmp, "new")
+            os.makedirs(newtree)
+            with tempfile.NamedTemporaryFile(suffix=os.path.basename(plan["tarball_url"])) as t:
+                t.write(data); t.flush()
+                subprocess.run(["tar", "-xf", t.name, "-C", newtree, "--strip-components=1"], check=True)
+            shutil.copytree(os.path.join(tree, "debian"), os.path.join(newtree, "debian"))
+            sp = os.path.join(newtree, "debian", "patches", "series")
+            dsc = next(f for f in os.listdir(os.path.dirname(tree)) if f.endswith(".dsc"))
+            all_runtime = routes.runtime_binaries(open(os.path.join(os.path.dirname(tree), dsc)).read())
+            series = [l.split("#")[0].split()[0] for l in open(sp) if l.split("#")[0].strip()] if os.path.exists(sp) else []
+            result = pointrelease.plan_patches(newtree, os.path.join(newtree, "debian", "patches"), series)
+            evidence["ubuntu_patches"] = result
+            drop = sorted(k for k, v in result.items() if v in ("drop", "partial"))
+            if any(v == "conflict" for v in result.values()):
+                evidence["blocking"] = [k for k, v in result.items() if v == "conflict"]
+            if any(v == "partial" for v in result.values()):
+                evidence["review"] = [f"{k}: only part of it is in the release; drop_patches assumes the rest is test-only"
+                                      for k, v in result.items() if v == "partial"]
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    # Every runtime package of the source: a sibling left on Ubuntu's version while one is upgraded would
+    # break strict "= version" dependencies; apt only ever upgrades the ones that are installed.
+    binaries = sorted({b for c in notices for b in c.get("installed_binaries", [])} | set(all_runtime))
+    recipe = {"source": source, "kind": "point-release", "status": "trial", "approved_by": "",
+              "archive_version": top["archive_version"], "anchor_esm_version": top["pro_fixed_version"], "respin": 1,
+              "usns": sorted(c["usn"] for c in notices),
+              "cves": {k: (f"fixed in {v['fixed_in']} ({v['by']})" if k in plan["cves"] and v.get("same_branch", True)
+                           else "NOT shown to be fixed by this release") for k, v in
+                       {c: plan["cves"].get(c, {}) for c in sorted(cves)}.items()},
+              "upstream": {"version": new_up, "origin": plan["origin"], "tarball": {"url": plan["tarball_url"], "sha256": sha}},
+              "drop_patches": drop, "tests": plan["tests"], "patches": [], "binaries": binaries, "evidence": evidence}
+    return recipe, plan
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("source")
@@ -110,14 +182,37 @@ def main():
     ap.add_argument("--exclude", action="append")
     ap.add_argument("--usn", action="append", default=[],
                     help="only these notices (a partial backport stays below the later notices' fixed version, so the scanner still flags them)")
+    ap.add_argument("--kind", choices=("auto", "patch", "point-release"), default="auto",
+                    help="auto: fix patches when they all exist and apply to Ubuntu's source, else the fixed point release")
+    ap.add_argument("--no-verify", action="store_true", help="do not download Ubuntu's source to test the patches")
     ap.add_argument("--out")
     a = ap.parse_args()
     if len(a.debian_tar) != len(a.debian_member):
         ap.error("--debian-tar and --debian-member come in pairs")
     status = json.loads(open(a.status).read() if os.path.exists(a.status) else get(a.status))
+    if a.kind in ("auto", "point-release") and not a.debian_tar:
+        recipe, plan = draft_point(a.source, status, a.usn, verify=not a.no_verify)
+        if recipe is None:
+            print(f"{a.source}: no point-release route: {plan['why']}", file=sys.stderr)
+            if a.kind == "point-release":
+                sys.exit(1)
+        else:
+            text = json.dumps(recipe, indent=2) + "\n"
+            if a.out:
+                open(a.out, "w").write(text)
+                u = recipe["evidence"]["uncovered_cves"]
+                print(f"wrote {a.out}: point release {recipe['upstream']['version']} ({recipe['upstream']['origin']}), "
+                      f"{len(recipe['cves']) - len(u)}/{len(recipe['cves'])} CVEs shown fixed"
+                      + (f"; NOT shown: {', '.join(u)}" if u else "") + f"; drop {recipe['drop_patches']}")
+            else:
+                sys.stdout.write(text)
+            return
     recipe, missing = draft(a.source, status, list(zip(a.debian_tar, a.debian_member)), a.exclude or TEST_GLOBS, usns=a.usn)
     if missing:
         print(f"WARNING: no fix commit known for {', '.join(missing)}: a partial backport must not claim the USN", file=sys.stderr)
+    if not recipe["patches"]:
+        print(f"{a.source}: no route: no point release proves the fixes and no fix commits are known; needs a hand-ported patch", file=sys.stderr)
+        sys.exit(0 if a.kind == "auto" else 1)
     text = json.dumps(recipe, indent=2) + "\n"
     if a.out:
         open(a.out, "w").write(text)

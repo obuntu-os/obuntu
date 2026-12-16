@@ -25,8 +25,25 @@ for p in r["patches"]:
     assert re.fullmatch(r"[0-9a-f]{64}", p["sha256"]), f"{p['name']}: sha256 must be pinned"
     assert p["url"].startswith("https://"), p["url"]
     assert isinstance(p.get("exclude", []), list), "exclude must be a list of globs"
+kind = r.get("kind", "patch")
+assert kind in ("patch", "point-release"), kind
+if kind == "point-release":
+    up = r["upstream"]
+    assert re.fullmatch(r"[0-9a-f]{64}", up["tarball"]["sha256"]), "upstream tarball must be pinned by sha256"
+    assert up["tarball"]["url"].startswith("https://") and re.search(r"\.tar\.(gz|bz2|xz)$", up["tarball"]["url"]), up["tarball"]["url"]
+    assert up["origin"] in ("debian", "upstream"), up["origin"]
+    assert r.get("tests") in ("run", "none"), "tests must be run or none"
+    assert isinstance(r.get("drop_patches", []), list)
+    ev = r["evidence"]
+    for k in ("route", "cves", "uncovered_cves", "abi"):
+        assert k in ev, f"{sys.argv[1]}: evidence missing {k}"
+    assert sorted(r["cves"]) == sorted(set(ev["cves"]) | set(ev["uncovered_cves"])) or r["status"] != "approved", "evidence must account for every CVE"
 if r["status"] == "approved":
     assert r.get("approved_by"), "approved recipes name their reviewer"
+    if kind == "point-release":
+        assert not r["evidence"]["uncovered_cves"], "approved: every CVE must be shown fixed by the release"
+        assert not r["evidence"].get("blocking"), "approved: no Ubuntu patch may conflict with the new release"
+        assert r["tests"] == "run" or r.get("tests_reason"), "approved with tests=none needs tests_reason"
 PY
 done
 

@@ -9,6 +9,10 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import difftools  # noqa: E402
+import pointrelease as pr  # noqa: E402
+import routes  # noqa: E402
+import json  # noqa: E402
+import tempfile  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("draft_recipe", os.path.join(HERE, "draft-recipe.py"))
 dr = importlib.util.module_from_spec(spec)
@@ -56,10 +60,10 @@ class Diff(unittest.TestCase):
 
 STATUS = {"candidates": [
     {"source": "foo", "usn": "USN-1-1", "archive_version": "1.0-1", "pro_fixed_version": "1.0-1ubuntu0.1~esm1",
-     "installed_binaries": ["libfoo1"], "cves": {"CVE-1": {"fix_commits": ["https://github.com/o/r/commit/aaaa1111"]}}},
+     "installed_binaries": ["libfoo1"], "cves": {"CVE-2026-1": {"fix_commits": ["https://github.com/o/r/commit/aaaa1111"]}}},
     {"source": "foo", "usn": "USN-1-2", "archive_version": "1.0-1", "pro_fixed_version": "1.0-1ubuntu0.1~esm2",
-     "installed_binaries": ["libfoo1"], "cves": {"CVE-2": {"fix_commits": ["https://github.com/o/r/commit/bbbb2222"]},
-                                                  "CVE-3": {"fix_commits": []}}}]}
+     "installed_binaries": ["libfoo1"], "cves": {"CVE-2026-2": {"fix_commits": ["https://github.com/o/r/commit/bbbb2222"]},
+                                                  "CVE-2026-3": {"fix_commits": []}}}]}
 BODIES = {"https://github.com/o/r/commit/aaaa1111.patch": b"Date: Mon, 2 Jun 2026 10:00:00 +0000\n\n" + GIT.encode(),
           "https://github.com/o/r/commit/bbbb2222.patch": b"Date: Mon, 1 Jun 2026 10:00:00 +0000\n\n" + GIT.encode()}
 
@@ -71,7 +75,7 @@ class Draft(unittest.TestCase):
         self.assertEqual(r["approved_by"], "")
         self.assertEqual(r["anchor_esm_version"], "1.0-1ubuntu0.1~esm2")     # highest notice
         self.assertEqual(r["usns"], ["USN-1-1", "USN-1-2"])
-        self.assertEqual(missing, ["CVE-3"])                                    # no fix commit: caller is warned
+        self.assertEqual(missing, ["CVE-2026-3"])                                    # no fix commit: caller is warned
         self.assertEqual([p["url"][-14:] for p in r["patches"]], ["bbbb2222.patch", "aaaa1111.patch"])  # oldest first
         self.assertEqual(r["patches"][0]["sha256"], hashlib.sha256(BODIES[r["patches"][0]["url"]]).hexdigest())
         self.assertEqual(r["binaries"], ["libfoo1"])
@@ -80,6 +84,137 @@ class Draft(unittest.TestCase):
         r, missing = dr.draft("foo", STATUS, fetch=BODIES.__getitem__, usns=["USN-1-1"])
         self.assertEqual(r["anchor_esm_version"], "1.0-1ubuntu0.1~esm1")      # stays below the later notice's fix
         self.assertEqual(missing, [])
+
+
+class PointRelease(unittest.TestCase):
+    def test_version_scheme(self):
+        self.assertEqual(pr.point_version("3.6.5-0.1ubuntu2", "3.6.8"), "3.6.8-0~obuntu1")
+        self.assertEqual(pr.point_version("7:8.0.1-3ubuntu2", "8.0.4", 2), "7:8.0.4-0~obuntu2")
+        self.assertEqual(pr.point_version("6.10.2+dfsg-7", "6.10.3+dfsg"), "6.10.3+dfsg-0~obuntu1")
+
+    def test_version_properties(self):
+        for arch, esm, up in (("3.6.5-0.1ubuntu2", "3.6.5-0.1ubuntu2+esm3", "3.6.8"),
+                              ("7:8.0.1-3ubuntu2", "7:8.0.1-3ubuntu2+esm5", "8.0.4"),
+                              ("6.10.2+dfsg-7", "6.10.2+dfsg-7ubuntu0.1~esm2", "6.10.3+dfsg")):
+            ours = pr.point_version(arch, up)
+            self.assertEqual(pr.check_point_version(arch, esm, up, ours), [], ours)
+        # not newer upstream, or an ESM-high anchor ours does not reach
+        self.assertTrue(pr.check_point_version("3.6.5-0.1ubuntu2", "3.6.5-0.1ubuntu2+esm3", "3.6.5", "3.6.5-0~obuntu1"))
+        self.assertTrue(pr.check_point_version("3.6.5-0.1ubuntu2", "3.6.9-1", "3.6.8", "3.6.8-0~obuntu1"))
+
+    def test_abi(self):
+        old = {"libx1": {"libx.so.1": {"a", "b", "c@V1"}}}
+        self.assertEqual(pr.abi_problems(old, {"libx1": {"libx.so.1": {"a", "b", "c@V1", "d"}}}), [])  # additions are fine
+        self.assertIn("lost 1 exported symbol", pr.abi_problems(old, {"libx1": {"libx.so.1": {"a", "c@V1"}}})[0])
+        self.assertIn("SONAME libx.so.1 is gone", pr.abi_problems(old, {"libx1": {"libx.so.2": {"a", "b", "c@V1"}}})[0])
+        self.assertIn("no longer built", pr.abi_problems(old, {})[0])
+
+    def test_closure(self):
+        built = {"libx1": "libc6 (>= 2.30), libxcore1 (= 1.2-3~obuntu1)", "libxcore1": "libc6", "libxextra1": "libxcore1 (= 1.2-3~obuntu1)"}
+        self.assertEqual(pr.closure_problems(built, {"libx1", "libxcore1", "libxextra1"}), [])
+        self.assertIn("libx1 needs libxcore1 (= 1.2-3~obuntu1)", pr.closure_problems(built, {"libx1"})[0])
+        self.assertEqual(pr.closure_problems(built, {"libxcore1"}), [])      # not needed by it; others simply stay on Ubuntu's
+        self.assertIn("not built by this source", pr.closure_problems(built, {"libxcore1", "ghost"})[0])
+
+    def test_tests_evidence(self):
+        self.assertEqual(pr.tests_evidence("100% tests passed, 0 tests failed out of 40")[0], "passed")
+        self.assertEqual(pr.tests_evidence("90% tests passed, 10 tests failed out of 100")[0], "failed")
+        self.assertEqual(pr.tests_evidence("# TOTAL: 5\n# PASS:  5\n# FAIL:  0\n")[0], "passed")
+        self.assertEqual(pr.tests_evidence("# PASS:  4\n# FAIL:  1\n")[0], "failed")
+        self.assertEqual(pr.tests_evidence("Ran 12 tests in 0.5s\n\nOK\n")[0], "passed")
+        self.assertEqual(pr.tests_evidence("dh_auto_build\n")[0], "none")
+
+    def test_evidence_helpers(self):
+        notes = {"v2": "fixes CVE-2026-1 and CVE-2026-9", "v1": "fixes CVE-2026-2"}
+        self.assertEqual(pr.cves_in_notes(notes, {"CVE-2026-1", "CVE-2026-2", "CVE-2026-3"}), {"CVE-2026-1": "v2", "CVE-2026-2": "v1"})
+        msgs = [("sha1", "fix\n\n(cherry picked from commit aaaa)"), ("bbbb", "plain")]
+        self.assertEqual(pr.commits_in_range(msgs, ["aaaa", "bbbb", "cccc"]), {"aaaa": True, "bbbb": True})
+
+    def test_plan_patches(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = os.path.join(d, "t"); pd = os.path.join(d, "p")
+            os.makedirs(tree); os.makedirs(pd)
+            open(os.path.join(tree, "a.c"), "w").write("new\nline2\n")      # already has the "fix"
+            open(os.path.join(tree, "b.c"), "w").write("old\n")
+            open(os.path.join(tree, "c.c"), "w").write("other\n")
+            def mk(name, f, a, b):
+                open(os.path.join(pd, name), "w").write(f"--- a/{f}\n+++ b/{f}\n@@ -1 +1 @@\n-{a}\n+{b}\n")
+            mk("already.patch", "a.c", "old", "new")      # reverse applies: in the release already
+            mk("fits.patch", "b.c", "old", "newer")        # applies
+            mk("clash.patch", "c.c", "zzz", "yyy")         # neither
+            plan = pr.plan_patches(tree, pd, ["already.patch", "fits.patch", "clash.patch"])
+        self.assertEqual(plan, {"already.patch": "drop", "fits.patch": "keep", "clash.patch": "conflict"})
+
+
+TRACKER = ('<table><tr><th>Package</th></tr><tr><td><a href="/tracker/source-package/p">p</a></td><td>source</td>'
+           '<td>(unstable)</td><td>{v}</td><td></td></tr></table>')
+CFG = {"p": {"repo": "o/p", "tag": "p-{v}", "branch": r"^1\.2\.\d+$", "tarball": "https://x/p-{v}.tar.gz",
+             "debian_orig": "https://d/p_{v}.orig.tar.gz", "notes": True, "tests": "run"}}
+
+
+def fake_fetch(pages, notes, tarballs):
+    def f(url):
+        if url.startswith("https://security-tracker.debian.org/tracker/"):
+            return pages.get(url.rsplit("/", 1)[1], "<html></html>").encode()
+        if "/releases/tags/" in url:
+            tag = url.rsplit("/", 1)[1]
+            if tag in notes:
+                return json.dumps({"body": notes[tag]}).encode()
+            raise OSError("404")
+        if url in tarballs:
+            return b"tar"
+        raise OSError("404 " + url)
+    return f
+
+
+class Routes(unittest.TestCase):
+    tags = ["p-1.2.0", "p-1.2.1", "p-1.2.2", "p-1.2.3", "p-1.2.4", "p-1.3.0", "junk"]
+
+    def run_plan(self, cves, pages, notes, tarballs):
+        return routes.plan_route("p", cves, "1.2.1", fetch_fn=fake_fetch(pages, notes, tarballs), tags_fn=lambda r: self.tags, cfgs=CFG)
+
+    def test_debian_notes_and_uncovered(self):
+        pages = {"CVE-2026-1": TRACKER.format(v="1.2.3-1")}
+        notes = {"p-1.2.4": "Security: CVE-2026-2 fixed"}
+        r = self.run_plan({"CVE-2026-1": [], "CVE-2026-2": [], "CVE-2026-3": []}, pages, notes,
+                          {"https://x/p-1.2.4.tar.gz", "https://d/p_1.2.3.orig.tar.gz"})
+        self.assertEqual(r["route"], "point-release")
+        self.assertEqual(r["target"], "1.2.4")                          # the highest covering release, same branch only
+        self.assertEqual(r["uncovered_cves"], ["CVE-2026-3"])
+        self.assertEqual(r["cves"]["CVE-2026-1"]["by"], "Debian 1.2.3-1")
+        self.assertEqual(r["origin"], "upstream")                        # Debian has no 1.2.4 orig
+        self.assertEqual(r["versions_between"], ["1.2.2", "1.2.3", "1.2.4"])    # 1.3.0 is another branch
+
+    def test_prefers_debian_orig_when_it_exists(self):
+        pages = {"CVE-2026-1": TRACKER.format(v="1.2.3-1")}
+        r = self.run_plan({"CVE-2026-1": []}, pages, {}, {"https://x/p-1.2.3.tar.gz", "https://d/p_1.2.3.orig.tar.gz"})
+        self.assertEqual((r["origin"], r["target"], r["tarball_url"]), ("debian", "1.2.3", "https://d/p_1.2.3.orig.tar.gz"))
+
+    def test_other_branch_fix_is_not_a_route(self):
+        pages = {"CVE-2026-1": TRACKER.format(v="9.1-3")}
+        r = self.run_plan({"CVE-2026-1": []}, pages, {}, {"https://x/p-1.2.4.tar.gz"})
+        self.assertEqual(r["route"], "manual")
+        self.assertIn("not in a release of this branch", r["why"])
+
+    def test_unconfigured_and_no_newer(self):
+        self.assertEqual(routes.plan_route("zzz", {}, "1", cfgs=CFG)["route"], "manual")
+        r = routes.plan_route("p", {"CVE-2026-1": []}, "1.2.4", fetch_fn=fake_fetch({}, {}, set()), tags_fn=lambda x: self.tags, cfgs=CFG)
+        self.assertEqual(r["route"], "manual")
+
+    def test_parsers(self):
+        self.assertEqual(routes.debian_fixed(TRACKER.format(v="3.6.7-3"), "p"), "3.6.7-3")
+        self.assertIsNone(routes.debian_fixed(TRACKER.format(v="(unfixed)"), "p"))
+        self.assertIsNone(routes.debian_fixed(TRACKER.format(v="1-1"), "other"))
+        self.assertEqual(routes.norm_upstream("1:6.10.3+dfsg-2"), "6.10.3")
+        self.assertEqual(routes.runtime_binaries("Package-List:\n libx1 deb libs optional arch=any\n libx-dev deb libdevel optional arch=any\n"
+                                                 " x-doc deb doc optional arch=all\n x deb utils optional arch=any\nFiles:\n"), ["libx1", "x"])
+
+    def test_shipped_upstreams_are_sane(self):
+        for src, cfg in routes.load_upstreams().items():
+            if src.startswith("_"):
+                continue
+            self.assertTrue(cfg.get("why_not") or cfg.get("tarball"), src)
+            self.assertIn("{v}", cfg["tag"], src)
 
 
 if __name__ == "__main__":

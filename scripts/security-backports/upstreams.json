@@ -1,0 +1,60 @@
+{
+  "_comment": "Where a package's fixed releases come from, for draft-recipe.py's point-release route. branch = the only versions Obuntu may move to (same SONAMEs / ABI line as Ubuntu's); repo = GitHub project whose tags, release notes and commits are the evidence; tarball = upstream release tarball ({v} = version); debian_orig = Debian's orig tarball (preferred when Debian packaged that release); notes = release notes name CVEs.",
+  "mbedtls": {
+    "repo": "Mbed-TLS/mbedtls",
+    "tag": "mbedtls-{v}",
+    "branch": "^3\\.6\\.\\d+$",
+    "tarball": "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-{v}/mbedtls-{v}.tar.bz2",
+    "debian_orig": "https://deb.debian.org/debian/pool/main/m/mbedtls/mbedtls_{v}.orig.tar.bz2",
+    "notes": true,
+    "tests": "run"
+  },
+  "tesseract": {
+    "repo": "tesseract-ocr/tesseract",
+    "tag": "{v}",
+    "branch": "^5\\.5\\.\\d+$",
+    "tarball": "https://github.com/tesseract-ocr/tesseract/archive/refs/tags/{v}.tar.gz",
+    "debian_orig": "https://deb.debian.org/debian/pool/main/t/tesseract/tesseract_{v}.orig.tar.gz",
+    "notes": false,
+    "tests": "run"
+  },
+  "ffmpeg": {
+    "repo": "FFmpeg/FFmpeg",
+    "tag": "n{v}",
+    "branch": "^8\\.0\\.\\d+$",
+    "tarball": "https://ffmpeg.org/releases/ffmpeg-{v}.tar.xz",
+    "debian_orig": null,
+    "notes": false,
+    "tests": "run"
+  },
+  "qt6-base": {
+    "repo": "qt/qtbase",
+    "tag": "v{v}",
+    "branch": "^6\\.10\\.\\d+$",
+    "tarball": "https://download.qt.io/official_releases/qt/6.10/{v}/submodules/qtbase-everywhere-src-{v}.tar.xz",
+    "debian_orig": null,
+    "notes": false,
+    "tests": "run"
+  },
+  "python-pip": {
+    "repo": "pypa/pip",
+    "tag": "{v}",
+    "branch": "^(25\\.\\d+(\\.\\d+)?|26\\.\\d+(\\.\\d+)?)$",
+    "tarball": "https://deb.debian.org/debian/pool/main/p/python-pip/python-pip_{v}+dfsg.orig.tar.xz",
+    "debian_orig": "https://deb.debian.org/debian/pool/main/p/python-pip/python-pip_{v}+dfsg.orig.tar.xz",
+    "notes": false,
+    "tests": "none",
+    "feature_release": true,
+    "why_feature": "pip has no point releases: the fixes are in 25.3 and 26.x. python3-pip-whl has no shared libraries (nothing to break the ABI of); it only bootstraps venv/ensurepip."
+  },
+  "leptonlib": {
+    "repo": "DanBloomberg/leptonica",
+    "tag": "{v}",
+    "branch": "^1\\.86\\.\\d+$",
+    "tarball": null,
+    "debian_orig": null,
+    "notes": false,
+    "tests": "run",
+    "why_not": "no fixed release or fix commit is known for the one open CVE"
+  }
+}
