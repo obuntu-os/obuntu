@@ -851,15 +851,16 @@ def theme_for_mode(mode: str) -> str:
     cur = CUR_FILE.read_text().strip() if CUR_FILE.is_file() else ""
     if cur in themes and theme_info(cur)["appearance"] == mode:
         return cur
-    # Same family first (Catppuccin <-> Latte), then your last pick of that kind
+    # Your last theme of that kind first (dark -> light -> dark lands back on your
+    # dark theme), then the same family (Catppuccin <-> Latte), then the default
+    last = STATE_DIR / f"theme-{mode}"
+    if last.is_file() and last.read_text().strip() in themes:
+        return last.read_text().strip()
     for d, l in PAIRS.items():
         if mode == "light" and cur == d and l in themes:
             return l
         if mode == "dark" and cur == l and d in themes:
             return d
-    last = STATE_DIR / f"theme-{mode}"
-    if last.is_file() and last.read_text().strip() in themes:
-        return last.read_text().strip()
     if DEFAULT_FOR[mode] in themes:
         return DEFAULT_FOR[mode]
     return next(t for t in themes if theme_info(t)["appearance"] == mode)
@@ -933,6 +934,10 @@ def main():
         if mode == "toggle":
             cur = CUR_FILE.read_text().strip() if CUR_FILE.is_file() else ""
             mode = "dark" if cur in list_themes() and theme_info(cur)["appearance"] == "light" else "light"
+        # The theme being left is the one to come back to (it may predate this memory)
+        cur = CUR_FILE.read_text().strip() if CUR_FILE.is_file() else ""
+        if cur in list_themes():
+            remember_mode_choice(cur)
         name = theme_for_mode(mode)
         apply_theme(name, reload_apps=not args.no_reload)
         remember_mode_choice(name)

@@ -75,6 +75,56 @@ class PerfEndApp(unittest.TestCase):
             self.assertFalse(ps.is_essential(proc(comm), name), comm)
 
 
+class ThemeModeSwitch(unittest.TestCase):
+    """Dark -> light -> dark must come back to your dark theme, not the light
+    theme's family partner (hackerman -> latte -> catppuccin, seen on a real PC)."""
+
+    def setUp(self):
+        import sys
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ts = load("obuntu-theme-set")
+        self.ts.THEMES_DIR = BIN.parents[1] / "share/obuntu/themes"
+        self.ts.USER_THEMES_DIR = Path(self.tmp.name) / "user-themes"
+        self.ts.STATE_DIR = Path(self.tmp.name) / "state"
+        self.ts.CUR_FILE = self.ts.STATE_DIR / "current-theme"
+        self.applied = []
+
+        def apply(name, reload_apps=True):
+            self.applied.append(name)
+            self.ts.STATE_DIR.mkdir(parents=True, exist_ok=True)
+            self.ts.CUR_FILE.write_text(name + "\n")
+        self.ts.apply_theme = apply
+        self.argv = sys.argv
+
+    def tearDown(self):
+        import sys
+        sys.argv = self.argv
+        self.tmp.cleanup()
+
+    def mode(self, m):
+        import sys
+        sys.argv = ["obuntu-theme-set", "--mode", m]
+        self.ts.main()
+        return self.applied[-1]
+
+    def test_round_trip_keeps_your_dark_theme(self):
+        self.ts.STATE_DIR.mkdir(parents=True)
+        self.ts.CUR_FILE.write_text("hackerman\n")       # chosen before mode memory existed
+        self.assertEqual(self.ts.theme_info(self.mode("light"))["appearance"], "light")
+        self.assertEqual(self.mode("dark"), "hackerman")
+
+    def test_round_trip_from_latte_keeps_your_light_theme(self):
+        self.ts.STATE_DIR.mkdir(parents=True)
+        self.ts.CUR_FILE.write_text("catppuccin-latte\n")
+        self.mode("dark")
+        self.assertEqual(self.mode("light"), "catppuccin-latte")
+
+    def test_family_partner_when_nothing_remembered(self):
+        self.ts.STATE_DIR.mkdir(parents=True)
+        self.ts.CUR_FILE.write_text("catppuccin\n")
+        self.assertEqual(self.mode("light"), "catppuccin-latte")
+
+
 class PopupRules(unittest.TestCase):
     """Static checks on the Quickshell panels (found by clicking around in the test VM)."""
 
