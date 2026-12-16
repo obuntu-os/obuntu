@@ -104,6 +104,20 @@ def draft(source, status, debian=(), exclude=TEST_GLOBS, fetch=get, usns=()):
     return recipe, missing
 
 
+def parse_abi_allow(text):
+    """LIB=SYMBOL=REASON, or LIB=re:REGEX[@NAMESPACE]=REASON for a C++ library whose new release hides its internals."""
+    lib, sym, reason = text.split("=", 2)
+    if sym.startswith("re:"):
+        rx, _, ns = sym[3:].partition("@")
+        entry = {"library": lib, "symbol_regex": rx}
+        if ns:
+            entry["namespace"] = ns
+    else:
+        entry = {"library": lib, "symbol": sym}
+    entry["reason"] = reason
+    return entry
+
+
 def draft_point(source, status, usns=(), verify=True, fetch=get):
     """A "point-release" recipe: the fixed release of the same branch, with its evidence."""
     import shutil
@@ -210,7 +224,7 @@ def main():
     if a.kind in ("auto", "point-release") and not a.debian_tar:
         recipe, plan = draft_point(a.source, status, a.usn, verify=not a.no_verify)
         if recipe is not None and a.abi_allow:
-            recipe["abi_allow_removed"] = [dict(zip(("library", "symbol", "reason"), x.split("=", 2))) for x in a.abi_allow]
+            recipe["abi_allow_removed"] = [parse_abi_allow(x) for x in a.abi_allow]
         if recipe is None:
             print(f"{a.source}: no point-release route: {plan['why']}", file=sys.stderr)
             if a.kind == "point-release":

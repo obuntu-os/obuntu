@@ -115,7 +115,8 @@ class PointRelease(unittest.TestCase):
         allow = [{"library": "libssl.so.21", "symbol": "internal_helper", "reason": "declared in library/x.h only, removed upstream"}]
         headers = "int pub_api(void);  /* the installed header */"
         probs, ok = pr.abi_check(old, new, allow, headers)
-        self.assertEqual(ok, ["libssl.so.21: internal_helper (internal, reviewed in the recipe)"])
+        self.assertEqual(len(ok), 1)
+        self.assertIn("1 internal symbol(s), none in a public header", ok[0])
         self.assertIn("lost 1 exported symbol(s): other_gone", probs[0])             # unlisted removals still refuse
         # listed, but the installed public header names it: it IS API, refuse
         probs, ok = pr.abi_check(old, new, allow, headers + " int internal_helper(void);")
@@ -130,8 +131,36 @@ class PointRelease(unittest.TestCase):
             self.assertEqual(pr.abi_check(old, new, bad, headers)[1], [])
         # versioned symbols match by name
         old2 = {"p": {"l.so.1": {"foo@V1"}}}
-        self.assertEqual(pr.abi_check(old2, {"p": {"l.so.1": set()}}, [{"library": "l.so.1", "symbol": "foo", "reason": "r"}], "x")[1],
-                         ["l.so.1: foo (internal, reviewed in the recipe)"])
+        self.assertEqual(len(pr.abi_check(old2, {"p": {"l.so.1": set()}}, [{"library": "l.so.1", "symbol": "foo", "reason": "r"}], "x")[1]), 1)
+
+    def test_cplusplus_pattern_allowance(self):
+        old = {"libtess5": {"libtesseract.so.5": {
+            "_ZN9tesseract10SIMDDetect8detectorE", "_ZTVN9tesseract10SIMDDetectE", "_ZN9tesseract10make_wordsEi",
+            "_ZN9tesseract11TessBaseAPI4InitEPKcS2_", "_Z10c_functionv"}}}
+        new = {"libtess5": {"libtesseract.so.5": set()}}
+        allow = [{"library": "libtesseract.so.5", "symbol_regex": "^_Z.*tesseract", "namespace": "tesseract",
+                  "reason": "the new release exports only the public API (visibility hidden)"}]
+        headers = "namespace tesseract { class TessBaseAPI { int Init(const char*, const char*); }; }"
+        probs, ok = pr.abi_check(old, new, allow, headers)
+        self.assertEqual(len(ok), 1)
+        self.assertIn("3 internal symbol(s)", ok[0])                       # detector, its vtable, make_words
+        self.assertIn("lost 2 exported symbol(s)", probs[0])               # TessBaseAPI::Init is API; c_function not in the pattern
+        self.assertIn("_ZN9tesseract11TessBaseAPI4InitEPKcS2_", probs[0])
+        self.assertIn("_Z10c_functionv", probs[0])
+        self.assertEqual(pr.abi_check(old, new, allow, None)[1], [])       # no headers, no proof, nothing accepted
+
+    def test_abi_allow_option_syntax(self):
+        self.assertEqual(dr.parse_abi_allow("libx.so.1=foo=because"), {"library": "libx.so.1", "symbol": "foo", "reason": "because"})
+        self.assertEqual(dr.parse_abi_allow("libt.so.5=re:^_ZN9tesseract@tesseract=hidden by default"),
+                         {"library": "libt.so.5", "symbol_regex": "^_ZN9tesseract", "namespace": "tesseract", "reason": "hidden by default"})
+
+    def test_public_name_to_check(self):
+        f = pr.public_name_to_check
+        self.assertEqual(f("tesseract::SIMDDetect::detector", "tesseract"), "SIMDDetect")
+        self.assertEqual(f("vtable for tesseract::SIMDDetect", "tesseract"), "SIMDDetect")
+        self.assertEqual(f("tesseract::make_words(int, float)", "tesseract"), "make_words")
+        self.assertEqual(f("tesseract::Foo<int>::bar(int)", "tesseract"), "Foo")
+        self.assertEqual(f("plain_c", ""), "plain_c")
 
     def test_nothing_compared_is_not_a_pass(self):
         new = {"libx1": {"libx.so.1": {"a"}}}

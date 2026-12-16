@@ -170,17 +170,61 @@ def _symbol_name(sym):
     return sym.split("@", 1)[0]
 
 
+_DEMANGLE_PREFIX = re.compile(r"^(?:vtable for|VTT for|typeinfo for|typeinfo name for|guard variable for|non-virtual thunk to|virtual thunk to|construction vtable for \S+ in) ")
+
+
+def demangle(symbols):
+    """{mangled: demangled} through c++filt (identity for C symbols or when c++filt is missing)."""
+    names = sorted(symbols)
+    try:
+        out = subprocess.run(["c++filt"], input="\n".join(names), capture_output=True, text=True).stdout.splitlines()
+    except OSError:
+        out = []
+    return dict(zip(names, out)) if len(out) == len(names) else {n: n for n in names}
+
+
+def _strip_templates(text):
+    depth, out = 0, []
+    for ch in text:
+        if ch == "<":
+            depth += 1
+        elif ch == ">" and depth:
+            depth -= 1
+        elif not depth:
+            out.append(ch)
+    return "".join(out)
+
+
+def public_name_to_check(demangled, namespace=""):
+    """The one identifier whose presence in a public header decides whether a removed symbol is API:
+    the class for a member (or its vtable/typeinfo), the function or variable itself for a free symbol."""
+    d = _DEMANGLE_PREFIX.sub("", demangled)
+    d = _strip_templates(d.split("(")[0] if "(" in d and not d.startswith("operator") else d)
+    parts = [p.strip() for p in d.split("::") if p.strip()]
+    if parts and namespace and parts[0] == namespace:
+        parts = parts[1:]
+    if not parts:
+        return ""
+    owner = parts[:-1]
+    ident = owner[-1] if owner else parts[-1]
+    m = re.search(r"[A-Za-z_][A-Za-z0-9_]*$", ident.split()[-1] if ident.split() else ident)
+    return m.group(0) if m else ""
+
+
 def abi_check(old, new, allow=(), public_text=None):
     """(problems, accepted) comparing Ubuntu's binary with ours.
 
-    allow: the recipe's reviewed "abi_allow_removed" entries [{"library", "symbol", "reason"}].
+    allow: the recipe's reviewed "abi_allow_removed" entries
+      {"library", "symbol" | "symbol_regex" [, "namespace"], "reason"}.
     A removed symbol is accepted only if ALL of these hold, otherwise it stays a problem:
-      * the recipe names that library and symbol and gives a reason (never inferred);
-      * the symbol does not appear in any public header of Ubuntu's -dev package
-        (public_text is those headers' text): it was never part of the API anyone may use.
+      * the recipe names that library and the symbol (or a pattern that matches it) and gives a
+        reason (never inferred);
+      * it is not API: the symbol (for C++, the class it belongs to) is not named in any public
+        header of Ubuntu's -dev package. public_text is those headers' text; None or empty means
+        the headers are not available, so nothing can be proven and nothing is accepted.
     Accepted removals are returned so the report, the pull request and the policy see them
     (policy: a recipe with any accepted removal never approves itself)."""
-    allowed = {(a["library"], a["symbol"]) for a in allow if a.get("library") and a.get("symbol") and a.get("reason")}
+    entries = [a for a in allow if a.get("library") and a.get("reason") and (a.get("symbol") or a.get("symbol_regex"))]
     problems, accepted = [], []
     for pkg, libs in sorted(new.items()):
         if libs and pkg not in old:
@@ -194,20 +238,29 @@ def abi_check(old, new, allow=(), public_text=None):
             if soname not in new[pkg]:
                 problems.append(f"{pkg}: SONAME {soname} is gone (new: {', '.join(sorted(new[pkg])) or 'none'})")
                 continue
-            bad = []
-            for sym in sorted(syms - new[pkg][soname]):
+            gone = sorted(syms - new[pkg][soname])
+            cands = [e for e in entries if e["library"] == soname]
+            dem = demangle([_symbol_name(g) for g in gone]) if gone and cands and public_text else {}
+            bad, ok_names = [], []
+            for sym in gone:
                 name = _symbol_name(sym)
-                if public_text and (soname, name) in allowed and not re.search(r"\b" + re.escape(name) + r"\b", public_text):
-                    accepted.append(f"{soname}: {name} (internal, reviewed in the recipe)")
-                else:
-                    bad.append(sym)
+                hit = next((e for e in cands if e.get("symbol") == name or (e.get("symbol_regex") and re.search(e["symbol_regex"], name))), None)
+                if hit and public_text:
+                    check = public_name_to_check(dem.get(name, name), hit.get("namespace", ""))
+                    if check and not re.search(r"\b" + re.escape(check) + r"\b", public_text):
+                        ok_names.append(name)
+                        continue
+                bad.append(sym)
+            if ok_names:
+                shown = ", ".join(dem.get(n, n)[:70] for n in ok_names[:3])
+                accepted.append(f"{soname}: {len(ok_names)} internal symbol(s), none in a public header, reviewed in the recipe (e.g. {shown})")
             if bad:
                 problems.append(f"{pkg}: {soname} lost {len(bad)} exported symbol(s): {', '.join(bad[:6])}"
                                 + (" ..." if len(bad) > 6 else ""))
     return problems, accepted
 
 
-def drop_symbols(text, names):
+def drop_symbols(text, names, regexes=()):
     """symbols-file text without the lines of the given symbols; (new text, dropped names).
 
     The packaging's own dpkg-gensymbols check refuses a build that loses a listed symbol, before
@@ -216,7 +269,7 @@ def drop_symbols(text, names):
     out, dropped = [], []
     for line in text.splitlines(keepends=True):
         m = re.match(r"^\s+(?:\([^)]*\))?([A-Za-z0-9_.@]+?)@\S+\s", line)
-        if m and m.group(1) in names:
+        if m and (m.group(1) in names or any(re.search(r, m.group(1)) for r in regexes)):
             dropped.append(m.group(1))
             continue
         out.append(line)
@@ -365,10 +418,12 @@ def main(argv):
         return 1 if probs else 0
     if cmd == "drop-symbols":
         import json
-        names = {a["symbol"] for a in json.loads(os.environ.get("ABI_ALLOW") or "[]") if a.get("reason")}
+        allow = [a for a in json.loads(os.environ.get("ABI_ALLOW") or "[]") if a.get("reason")]
+        names = {a["symbol"] for a in allow if a.get("symbol")}
+        regexes = [a["symbol_regex"] for a in allow if a.get("symbol_regex")]
         for path in glob.glob(os.path.join(argv[1], "*.symbols")):
             text = open(path).read()
-            new, dropped = drop_symbols(text, names)
+            new, dropped = drop_symbols(text, names, regexes)
             if dropped:
                 open(path, "w").write(new)
                 print(f"[abi] {os.path.basename(path)}: dropped the allowed internal symbol(s) {', '.join(sorted(set(dropped)))}")
