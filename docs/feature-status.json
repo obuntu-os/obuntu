@@ -1340,7 +1340,10 @@
       "name": "Brightness on panels that ignore the default signal",
       "description": "At install Obuntu checks the built-in screen; panels that only take brightness over the eDP AUX channel get i915.enable_dpcd_backlight=1 (after a restart).",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "precision-7680",
+      "verified": "On the Dell Precision 7680 (OLED/DPCD panel) the brightness keys change the screen in 5% steps, set through logind so no extra group is needed; owner confirmed."
     },
     {
       "id": "close-on-outside-click",
