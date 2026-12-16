@@ -47,6 +47,12 @@ class AppsFirst(unittest.TestCase):
         self.assertEqual((ch.kind, ch.argv), ("app", ["gtk-launch", "thunderbird"]))
         self.assertEqual(A.resolve("check my mail", self.apps()).label, "Thunderbird")
 
+    def test_ghostty_is_started_directly_not_through_its_desktop_entry(self):
+        # Ghostty 1.3's desktop entry is DBusActivatable: gtk-launch never opens a window
+        desk(SYS, "com.mitchellh.ghostty.desktop", "Ghostty", "System;TerminalEmulator;")
+        app = next(a for a in self.apps() if a.id == "com.mitchellh.ghostty.desktop")
+        self.assertEqual(A._launch(app), ["obuntu-launch", "terminal"])
+
     def test_web_app_when_no_native_app(self):
         webapp("outlook", "Outlook", "https://outlook.office.com")
         webapp("spotify", "Spotify", "https://open.spotify.com")

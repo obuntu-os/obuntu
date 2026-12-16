@@ -1068,7 +1068,9 @@ def actions() -> list[dict]:
             except OSError:
                 continue
             if name and not nodisp:
-                apps.append({"label": f"Open {name}", "dispatcher": "exec", "arg": f"gtk-launch {f.stem}",
+                # Ghostty via its (DBusActivatable) desktop entry never opens a window
+                arg = "obuntu-launch terminal" if "ghostty" in f.stem.lower() else f"gtk-launch {f.stem}"
+                apps.append({"label": f"Open {name}", "dispatcher": "exec", "arg": arg,
                              "category": "Apps", "group": "Apps"})
     apps.sort(key=lambda a: a["label"].lower())
     return out + apps
