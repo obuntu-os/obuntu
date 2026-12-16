@@ -22,6 +22,10 @@ Recipe (docs/models/obuntu-s2.md):
   Dev loss always uses gen_plans dev families (never trained on).
 - Device: the NVIDIA card only (CUDA_VISIBLE_DEVICES=0, name checked); never the Intel iGPU.
 
+Resume: --resume OUT/checkpoint-N continues a stopped run with the same arguments (same seed -> same
+batch order): loads the LoRA weights, skips the first N optimizer steps' batches, fast-forwards the LR
+schedule, and restores optimizer.pt when the checkpoint has one (older checkpoints: fresh moments).
+
 Outputs (--out): adapter/ (PEFT LoRA, the shipped training artefact), checkpoint-*/ (periodic),
 train_log.jsonl, metrics.json. Then eval_s2.py (quality vs base) and export_s2.py (merge + GGUF).
 
@@ -182,6 +186,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="paged_adamw8bit: bitsandbytes 8-bit paged AdamW (less GPU memory)")
     ap.add_argument("--final", choices=("last", "best-dev"), default="last",
                     help="best-dev: adapter/ = the checkpoint with the lowest dev loss (dev split only)")
+    ap.add_argument("--resume", type=pathlib.Path, default=None,
+                    help="checkpoint-N dir of a stopped run (same arguments) to continue from")
     a = ap.parse_args(argv)
     set_py_include(a.py_include)
 
@@ -218,6 +224,14 @@ def main(argv: list[str] | None = None) -> int:
     lcfg = LoraConfig(r=a.rank, lora_alpha=2 * a.rank, lora_dropout=0.05, bias="none", task_type="CAUSAL_LM",
                       target_modules="all-linear")
     model = get_peft_model(model, lcfg)
+    resume_step = 0
+    if a.resume:
+        from peft import set_peft_model_state_dict
+        from safetensors.torch import load_file
+        resume_step = int(a.resume.name.rsplit("-", 1)[1])
+        res = set_peft_model_state_dict(model, load_file(str(a.resume / "adapter_model.safetensors"), device=str(device)))
+        if getattr(res, "unexpected_keys", None):
+            raise SystemExit(f"resume: unexpected adapter keys {res.unexpected_keys[:3]}")
     model.train()                      # checkpointing is only active in train mode
     causal = model.base_model.model
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -239,6 +253,17 @@ def main(argv: list[str] | None = None) -> int:
     warm = max(1, int(0.05 * total_opt))
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: min(1.0, (s + 1) / warm) * max(0.05, 0.5 * (1 + math.cos(math.pi * min(1.0, s / total_opt)))))
+    opt_restored = False
+    if resume_step:
+        if (a.resume / "optimizer.pt").exists():
+            st = torch.load(a.resume / "optimizer.pt", map_location=device, weights_only=False)
+            opt.load_state_dict(st["opt"])
+            opt_restored = True
+        for _ in range(resume_step):           # fast-forward the LR schedule without stepping the optimizer
+            sched.last_epoch += 1
+        for g, lr in zip(opt.param_groups, sched.get_lr()):
+            g["lr"] = lr
+        sched._last_lr = [g["lr"] for g in opt.param_groups]
 
     def dev_loss() -> float:
         model.eval()
@@ -255,15 +280,24 @@ def main(argv: list[str] | None = None) -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     log_f = (a.out / "train_log.jsonl").open("a")
     t0 = time.time()
-    d0 = dev_loss()
-    print(json.dumps({"step": 0, "dev_loss": round(d0, 4)}), flush=True)
-    log_f.write(json.dumps({"step": 0, "dev_loss": d0}) + "\n")
-    step = micro = 0
+    if resume_step:
+        prior = [r for r in read_jsonl(a.out / "train_log.jsonl") if "dev_loss" in r and r["step"] <= resume_step]
+        d0 = next((r["dev_loss"] for r in prior if r["step"] == 0), float("nan"))
+        best = min(((r["dev_loss"], r["step"]) for r in prior if r["step"] > 0), default=(float("inf"), 0))
+        rec = {"resume_from": resume_step, "optimizer_restored": opt_restored, "best_so_far": best}
+        print(json.dumps(rec), flush=True)
+        log_f.write(json.dumps(rec) + "\n")
+    else:
+        d0 = dev_loss()
+        print(json.dumps({"step": 0, "dev_loss": round(d0, 4)}), flush=True)
+        log_f.write(json.dumps({"step": 0, "dev_loss": d0}) + "\n")
+        best = (d0, 0)
+    step = resume_step
+    micro = resume_step * a.accum
     run_loss = run_n = 0.0
     run_tok, run_t = 0, time.time()
     stopped = "done"
-    best = (d0, 0)
-    for ids in plan:
+    for ids in plan[resume_step * a.accum:]:
         x, y, att = collate(train, ids, pad_id, device)
         loss, n = lm_loss(causal, x, y, att, a.loss_chunk)
         run_tok += int(att.sum())
@@ -295,6 +329,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(rec), flush=True)
             log_f.write(json.dumps(rec) + "\n")
             model.save_pretrained(a.out / f"checkpoint-{step}")
+            torch.save({"opt": opt.state_dict(), "step": step}, a.out / f"checkpoint-{step}" / "optimizer.pt")
             if d < best[0]:
                 best = (d, step)
         if over:
@@ -319,7 +354,8 @@ def main(argv: list[str] | None = None) -> int:
                "lr": a.lr, "accum": a.accum, "max_tokens": a.max_tokens, "epochs": a.epochs,
                "dev_loss_start": round(d0, 4), "dev_loss_final": round(final_dev, 4), "best_ckpt": best,
                "adapter_from": chosen, "optim": a.optim, "max_len": a.max_len, "max_bs": a.max_bs,
-               "loss_chunk": a.loss_chunk,
+               "loss_chunk": a.loss_chunk, "resumed_from": resume_step or None,
+               "resume_optimizer_restored": opt_restored if resume_step else None,
                "train_seconds": round(secs, 1), "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2)
                if device.type == "cuda" else None}
     (a.out / "metrics.json").write_text(json.dumps(metrics, indent=1))
