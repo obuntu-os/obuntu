@@ -18,7 +18,7 @@ PanelWindow {
     id: sp
 
     property bool open: false
-    property var data: ({ rows: [], conflicts: [], categories: [], live: true, keys_conf_sourced: true })
+    property var hk: ({ rows: [], conflicts: [], categories: [], live: true, keys_conf_sourced: true })
     property var offList: []
     property string query: ""
     property int sel: 0
@@ -103,7 +103,7 @@ PanelWindow {
         stdout: StdioCollector {
             onStreamFinished: {
                 sp.loading = false;
-                try { const d = JSON.parse(this.text); if (d && d.rows) sp.data = d; } catch (e) {}
+                try { const d = JSON.parse(this.text); if (d && d.rows) sp.hk = d; } catch (e) {}
             }
         }
     }
@@ -181,7 +181,7 @@ PanelWindow {
         return [r.desc, r.combo, (r.keys || []).join(" "), r.key, r.category, r.what, r.source, sp.tagsFor(r)].join(" ");
     }
     function findQuick(arg) {
-        const rows = sp.data.rows || [];
+        const rows = sp.hk.rows || [];
         for (let i = 0; i < rows.length; i++)
             if (!rows[i].release && rows[i].dispatcher === "exec" && rows[i].arg === arg) return rows[i];
         return null;
@@ -198,7 +198,7 @@ PanelWindow {
         }
         if (quick.length) { out.push({ kind: "header", label: "Quick actions" }); for (const x of quick) out.push(x); }
         let cat = "";
-        for (const r of (sp.data.rows || [])) {
+        for (const r of (sp.hk.rows || [])) {
             if (r.release) continue;
             if (!sp.matches(sp.rowText(r), q)) continue;
             if (r.category !== cat) { cat = r.category; out.push({ kind: "header", label: cat }); }
@@ -227,7 +227,7 @@ PanelWindow {
         list.positionViewAtIndex(sp.sel, ListView.Contain);
     }
     onQueryChanged: sel = firstSelectable()
-    onDataChanged: if (sel >= results.length || !selectable(sel)) sel = firstSelectable()
+    onHkChanged: if (sel >= results.length || !selectable(sel)) sel = firstSelectable()
 
     // ---------- actions ----------
     function activate(it) {
@@ -415,9 +415,9 @@ PanelWindow {
                 spacing: Theme.gap
                 Text { text: "Keyboard shortcuts"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textLg; font.weight: Font.DemiBold }
                 Text {
-                    text: (sp.data.rows || []).filter(r => !r.release).length + " shortcuts"
-                        + ((sp.data.conflicts || []).length ? " · " + sp.data.conflicts.length + " clash" + (sp.data.conflicts.length > 1 ? "es" : "") : "")
-                        + (sp.data.live === false ? " · from the config (Hyprland not reachable)" : "")
+                    text: (sp.hk.rows || []).filter(r => !r.release).length + " shortcuts"
+                        + ((sp.hk.conflicts || []).length ? " · " + sp.hk.conflicts.length + " clash" + (sp.hk.conflicts.length > 1 ? "es" : "") : "")
+                        + (sp.hk.live === false ? " · from the config (Hyprland not reachable)" : "")
                     color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                 }
                 Item { Layout.fillWidth: true }
@@ -444,7 +444,7 @@ PanelWindow {
                 }
             }
             Text {
-                visible: sp.data.keys_conf_sourced === false && (sp.data.rows || []).length > 0
+                visible: sp.hk.keys_conf_sourced === false && (sp.hk.rows || []).length > 0
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: "Your first change also adds obuntu-keys.conf to hyprland.conf, so changes stick."

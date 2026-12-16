@@ -20,10 +20,10 @@ PanelWindow {
 
     property bool open: false
     property string view: "list"          // list | add | enrol | edit
-    property var data: ({ profiles: [], backend: ({ available: false, reason: "" }), owner: "", speaker: null, active: false })
+    property var vd: ({ profiles: [], backend: ({ available: false, reason: "" }), owner: "", speaker: null, active: false })
     property bool loaded: false
     property string selId: ""
-    readonly property var sel: (vpp.data.profiles || []).find(p => p.id === vpp.selId) || null
+    readonly property var sel: (vpp.vd.profiles || []).find(p => p.id === vpp.selId) || null
     property var prog: ({ total: 0, done: 0, good: 0, next: null, last_problem: [] })
     property var lastTake: null             // result of the latest recording
     property bool recording: false
@@ -113,7 +113,7 @@ PanelWindow {
                 const d = vpp.parse(this.text);
                 vpp.loaded = true;
                 if (d && d.profiles) {
-                    vpp.data = d;
+                    vpp.vd = d;
                     if (vpp.sel && vpp.view === "enrol") vpp.prog = vpp.sel.progress || vpp.prog;
                 }
             }
@@ -156,7 +156,7 @@ PanelWindow {
     // ---------- adding & learning a voice ----------
     function startAdd() {
         vpp.view = "add";
-        vpp.addRole = (vpp.data.profiles || []).length ? "member" : "owner";
+        vpp.addRole = (vpp.vd.profiles || []).length ? "member" : "owner";
         nameField.text = "";
         focusLater.restart();
     }
@@ -164,7 +164,7 @@ PanelWindow {
         const name = nameField.text.trim();
         if (!name) { vpp.say("Type the person's name first.", true); return; }
         const args = ["add"].concat(name.split(/\s+/));
-        if ((vpp.data.profiles || []).length) args.push("--role", vpp.addRole);
+        if ((vpp.vd.profiles || []).length) args.push("--role", vpp.addRole);
         vpp.cli(args, (rc, res) => {
             if (rc !== 0 || !res.profile) { vpp.say(res.error || "Couldn't add that voice.", true); return; }
             vpp.selId = res.profile.id;
@@ -390,7 +390,7 @@ PanelWindow {
                     }
                     // Speaker recognition model
                     RowLayout {
-                        visible: vpp.loaded && !vpp.data.backend.available
+                        visible: vpp.loaded && !vpp.vd.backend.available
                         Layout.fillWidth: true
                         spacing: 8
                         Rectangle { width: 7; height: 7; radius: 4; color: Theme.c.yellow }
@@ -405,12 +405,12 @@ PanelWindow {
                         }
                     }
                     Text {
-                        visible: vpp.loaded && !!vpp.data.speaker && !!vpp.data.speaker.display_name
-                        text: "Last heard: " + ((vpp.data.speaker || {}).display_name || "")
+                        visible: vpp.loaded && !!vpp.vd.speaker && !!vpp.vd.speaker.display_name
+                        text: "Last heard: " + ((vpp.vd.speaker || {}).display_name || "")
                         color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
                     }
                     Repeater {
-                        model: vpp.data.profiles || []
+                        model: vpp.vd.profiles || []
                         delegate: Rectangle {
                             id: prow
                             required property var modelData
@@ -457,7 +457,7 @@ PanelWindow {
                         }
                     }
                     Text {
-                        visible: vpp.loaded && !(vpp.data.profiles || []).length
+                        visible: vpp.loaded && !(vpp.vd.profiles || []).length
                         text: "No voices yet. Add yours first: the first voice is the owner."
                         color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                     }
@@ -488,7 +488,7 @@ PanelWindow {
                 }
                 RowLayout {
                     Layout.fillWidth: true
-                    visible: (vpp.data.profiles || []).length > 0
+                    visible: (vpp.vd.profiles || []).length > 0
                     Label { text: "Who they are" }
                     Repeater {
                         model: ["member", "guest", "owner"]
@@ -502,9 +502,9 @@ PanelWindow {
                     Item { Layout.fillWidth: true }
                 }
                 Note {
-                    text: (vpp.data.profiles || []).length ? vpp.roleHint[vpp.addRole]
+                    text: (vpp.vd.profiles || []).length ? vpp.roleHint[vpp.addRole]
                         : "This first voice is the owner: they can do everything and approve what others ask for."
-                    Layout.leftMargin: (vpp.data.profiles || []).length ? 138 : 0
+                    Layout.leftMargin: (vpp.vd.profiles || []).length ? 138 : 0
                 }
                 Note {
                     text: "Next you'll read about 30 short sentences aloud (about two minutes). You can stop and continue later."
