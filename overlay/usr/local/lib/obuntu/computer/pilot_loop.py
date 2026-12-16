@@ -537,6 +537,7 @@ def run_native_task(
     session = be.start(f"{goal}\n\n{apps_ctx}" if apps_ctx else goal)
     try:   # opt-in "Help train Obuntu's model": steps on Obuntu's own UI only (computer/trainrec.py)
         from .trainrec import SessionRecorder
+        from .trainrec import titles_of as trainrec_titles
         trec: Any = SessionRecorder("pilot")
     except Exception:
         trec = None
@@ -765,7 +766,7 @@ def run_native_task(
                         try:
                             tgt = _find_el(state, act.element_id) if act.element_id else element_at(state, act.x, act.y)
                             trec.step(state.elements, {"type": act.kind, "text": act.text, "keys": act.keys},
-                                      tgt, outcome.ok, outcome.detail)
+                                      tgt, outcome.ok, outcome.detail, titles=trainrec_titles(state))
                         except Exception:
                             pass
                     if act.kind in ("open_app", "focus_window") and background and outcome.ok:

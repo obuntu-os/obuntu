@@ -94,10 +94,31 @@ def compact(e: Any) -> dict[str, Any]:
     return out
 
 
-def obuntu_obs(elements: list[Any]) -> dict[str, Any]:
+def _mirrors_title(name: str, titles: list[str]) -> bool:
+    """The top bar shows the focused window's title, task bars and menus list app names: an
+    Obuntu control whose text carries a window title is the other app's text, not ours."""
+    n = (name or "").strip().lower()
+    if not n:
+        return False
+    for t in titles:
+        t = (t or "").strip().lower()
+        if len(t) >= 4 and (t in n or (len(n) >= 6 and n in t)):
+            return True
+    return False
+
+
+def titles_of(state: Any) -> list[str]:
+    """Every window title on screen (to keep them OUT of recordings)."""
+    out = [str((getattr(state, "active_window", None) or {}).get("title", ""))]
+    out += [str(w.get("title", "")) for w in (getattr(state, "windows", None) or [])]
+    return [t for t in out if t]
+
+
+def obuntu_obs(elements: list[Any], titles: list[str] | None = None) -> dict[str, Any]:
     """Only Obuntu's own controls: no app elements, no window titles, no OCR, no clipboard."""
-    els = [compact(e) for e in elements if is_obuntu(e)][:MAX_ELEMENTS]
-    return {"elements": els, "tiers": ["obuntu-ui"]}
+    titles = titles or []
+    els = [compact(e) for e in elements if is_obuntu(e) and not _mirrors_title(_el_dict(e).get("name", ""), titles)]
+    return {"elements": els[:MAX_ELEMENTS], "tiers": ["obuntu-ui"]}
 
 
 class SessionRecorder:
@@ -111,11 +132,15 @@ class SessionRecorder:
         self.steps: list[dict[str, Any]] = []
         self.dropped = 0
 
-    def step(self, elements: list[Any], action: dict[str, Any], target: Any, ok: bool, detail: str = "") -> bool:
-        """True when the step was kept (setting on and the target is an Obuntu control)."""
+    def step(self, elements: list[Any], action: dict[str, Any], target: Any, ok: bool, detail: str = "",
+             titles: list[str] | None = None) -> bool:
+        """True when the step was kept (setting on and the target is an Obuntu control).
+        titles: the window titles on screen; controls that show one are left out."""
         if not self.on:
             return False
-        if not is_obuntu(target) or len(self.steps) >= MAX_STEPS:
+        titles = titles or []
+        if not is_obuntu(target) or len(self.steps) >= MAX_STEPS \
+                or _mirrors_title(_el_dict(target).get("name", ""), titles):
             self.dropped += 1
             return False
         t = compact(target)
@@ -125,7 +150,9 @@ class SessionRecorder:
             act["text"] = _redact(action["text"], 120)
         if action.get("keys"):
             act["keys"] = str(action["keys"])[:40]
-        self.steps.append({"n": len(self.steps) + 1, "obs": obuntu_obs(elements), "action": act,
+        if _mirrors_title(str(act.get("text", "")), titles):
+            act.pop("text", None)
+        self.steps.append({"n": len(self.steps) + 1, "obs": obuntu_obs(elements, titles), "action": act,
                            "result": {"ok": bool(ok), "detail": _redact(detail, 240)}})
         return True
 

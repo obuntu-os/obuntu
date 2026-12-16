@@ -432,7 +432,8 @@ class ComputerSession:
     def _train(self, st, action: dict, el, ok: bool, msg: str) -> None:
         try:
             if getattr(self, "_trec", None) is not None and st is not None:
-                self._trec.step(st.elements, action, el, ok, msg)
+                from computer.trainrec import titles_of
+                self._trec.step(st.elements, action, el, ok, msg, titles=titles_of(st))
         except Exception:
             pass
 

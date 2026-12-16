@@ -71,6 +71,17 @@ class TrainRecTests(unittest.TestCase):
         self.assertEqual((st["episodes"], st["steps"], st["uploaded"]), (1, 2, False))
         self.assertEqual(trainrec.episodes_path().stat().st_mode & 0o777, 0o600)
 
+    def test_controls_showing_a_window_title_are_left_out(self):
+        # Found in the test VM: the top bar shows the focused window's title.
+        trainrec.set_enabled(True)
+        e = els() + [UIElement(id="u9", role="label", name="Bank statement for demo account",
+                               rect=Rect(150, 0, 300, 24), source="obuntu-ui")]
+        titles = ["Bank statement for demo account"]
+        r = trainrec.SessionRecorder("mcp")
+        self.assertFalse(r.step(e, {"type": "click"}, e[-1], True, "", titles=titles))
+        self.assertTrue(r.step(e, {"type": "click"}, e[0], True, "", titles=titles))
+        self.assertNotIn("Bank statement", json.dumps(r.finish()))
+
     def test_text_typed_into_a_secret_field_is_never_kept(self):
         trainrec.set_enabled(True)
         e = els()
