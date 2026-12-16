@@ -14,10 +14,14 @@ Checkers (spec "type"):
   json_key_equals  path | cmd, key ("a.b.0.c"), value | one_of: [...]
   command_output   cmd, [regex], [negate], [rc]         (regex is searched in stdout)
   hypr_client      [class], [title] (regexes), [workspace (id or name)], [fullscreen], [floating],
-                   [count] (exact number of matching windows; 0 = "closed")
+                   [count] (exact number of matching windows; 0 = "closed"), [present: true] (at least one open)
   hypr_bind        mods: [SUPER, ALT, ...], key, [dispatcher], [arg] (regex), present: true|false
   zip_contains     glob (e.g. "~/Documents/*.zip"), members: [names]
   mock_state       app, path ("orders[*].items[*]"), [where], [min_count|max_count], [partial: [...]]
+  state_equals     id (Agent API capability, e.g. "audio.volume"), value | one_of | min/max  (obuntu-state --json)
+  app_installed    [deb: [...]], [flatpak: [...]], [bin: [...]], [present: true|false]  (any one counts)
+  browser_visited  url (regex), [title] (regex): a page the guest's browser opened AFTER the task started
+                   (setup runs `$GYMCTL mark-start`); reads the browser's own history database
   all_of / any_of  checks: [...]   (all_of children may set "guard": true, see below)
   not              check: {...}
 
@@ -152,6 +156,8 @@ def hypr_client(spec: dict, run: Runner) -> dict:
     if "count" in spec:
         ok = len(match) == spec["count"]
         return result(ok, 1.0 if ok else 0.0, f"{len(match)} matching window(s), want {spec['count']}")
+    if spec.get("present") and not ({"workspace", "fullscreen", "floating"} & spec.keys()):
+        return result(bool(match), 1.0 if match else 0.0, f"{len(match)} matching window(s), want at least one")
     if not match:
         return result(False, 0.0, "no matching window")
     conds = [k for k in ("workspace", "fullscreen", "floating") if k in spec]
@@ -268,7 +274,7 @@ def select_items(data: Any, path: str) -> list[Any]:
 
 def where_ok(item: Any, where: dict) -> bool:
     """where: {"to": "Priya"} equality (case-insensitive for strings), {"text~": "regex"} search (case-
-    insensitive), {"to!": "Priya"} not-equal, {"qty>=": 2} at least."""
+    insensitive), {"to!": "Priya"} not-equal, {"qty>=": 2} at least, {"guesses<=": 7} at most."""
     if not isinstance(item, dict):
         return False
     for k, want in where.items():
@@ -281,6 +287,12 @@ def where_ok(item: Any, where: dict) -> bool:
         elif k.endswith(">="):
             try:
                 if float(item.get(k[:-2], 0)) < float(want):
+                    return False
+            except (TypeError, ValueError):
+                return False
+        elif k.endswith("<="):
+            try:
+                if float(item.get(k[:-2], 0)) > float(want):
                     return False
             except (TypeError, ValueError):
                 return False
@@ -327,6 +339,106 @@ def mock_state(spec: dict, run: Runner) -> dict:
     return result(False, min(best, 0.99), f"{spec['app']}.{spec['path']}: {len(hits)} match(es) of {len(items)}{why}")
 
 
+# ------------------------------------------------------------------------------------------ Agent API
+def state_equals(spec: dict, run: Runner) -> dict:
+    """One Agent API capability (obuntu-state --json ID) has the wanted value. The id has dots in it, so
+    json_key_equals can't address it."""
+    cid = spec["id"]
+    rc, out = run(f"obuntu-state --json {shlex.quote(cid)}")
+    data = _parse_json(out) if out else None
+    cap = ((data or {}).get("capabilities") or {}).get(cid) if isinstance(data, dict) else None
+    if not isinstance(cap, dict) or not cap.get("available"):
+        return result(False, 0.0, f"{cid}: unavailable (rc={rc}) {(cap or {}).get('reason', '')}")
+    val = cap.get("value")
+    if "min" in spec or "max" in spec:
+        ok = isinstance(val, (int, float)) and not isinstance(val, bool) and \
+            float(spec.get("min", float("-inf"))) <= val <= float(spec.get("max", float("inf")))
+        want = f"[{spec.get('min', '')}..{spec.get('max', '')}]"
+    else:
+        want_l = spec["one_of"] if "one_of" in spec else [spec.get("value")]
+        norm = (lambda v: v.strip().lower() if isinstance(v, str) else v)
+        ok = norm(val) in [norm(w) for w in want_l]
+        want = json.dumps(want_l if len(want_l) > 1 else want_l[0])
+    return result(ok, 1.0 if ok else 0.0, f"{cid} = {json.dumps(val)}, want {want}")
+
+
+# ------------------------------------------------------------------------------------------ apps
+PKG_PY = ("import json,os,shutil,subprocess,sys\n"
+          "a=json.loads(sys.argv[1]);o={'deb':{},'flatpak':[],'bin':{}}\n"
+          "for p in a.get('deb',[]):\n"
+          " try: r=subprocess.run(['dpkg-query','-W','-f=${db:Status-Abbrev}',p],capture_output=True,text=True,timeout=20).stdout\n"
+          " except Exception: r=''\n"
+          " o['deb'][p]=r.strip()\n"
+          "if a.get('flatpak') and shutil.which('flatpak'):\n"
+          " try: o['flatpak']=subprocess.run(['flatpak','list','--app','--columns=application'],capture_output=True,text=True,timeout=30).stdout.split()\n"
+          " except Exception: pass\n"
+          "for b in a.get('bin',[]): o['bin'][b]=shutil.which(b) or ''\n"
+          "print(json.dumps(o))\n")
+
+
+def app_installed(spec: dict, run: Runner) -> dict:
+    """An app is (or, with present: false, is not) installed: any listed deb package fully installed
+    (dpkg 'ii'), any listed Flatpak app id, or any listed command on PATH."""
+    q = {k: list(spec.get(k, [])) for k in ("deb", "flatpak", "bin")}
+    rc, out = run(f"python3 -c {shlex.quote(PKG_PY)} {shlex.quote(json.dumps(q))}")
+    data = _parse_json(out.strip().splitlines()[-1]) if rc == 0 and out.strip() else None
+    if not isinstance(data, dict) or "deb" not in data:
+        return result(False, 0.0, f"package query failed (rc={rc})")
+    have = [f"deb:{p}" for p, s in data["deb"].items() if str(s).startswith("ii")]
+    have += [f"flatpak:{i}" for i in q["flatpak"] if i in data.get("flatpak", [])]
+    have += [f"bin:{b}" for b, path in data.get("bin", {}).items() if path]
+    want = spec.get("present", True)
+    ok = bool(have) == bool(want)
+    return result(ok, 1.0 if ok else 0.0, f"installed: {', '.join(have) or 'none of ' + json.dumps(q)}"
+                  f" (want {'installed' if want else 'removed'})")
+
+
+# ------------------------------------------------------------------------------------------ browser
+MARK_FILE = "~/.local/state/obuntu-gym/task-start"
+HIST_PY = ("import glob,json,os,shutil,sqlite3,sys,tempfile\n"
+           "h=os.path.expanduser('~')\n"
+           "try: t0=float(open(os.path.join(h,'.local/state/obuntu-gym/task-start')).read().split()[0])\n"
+           "except Exception: print(json.dumps({'error':'no task-start marker'})); sys.exit(0)\n"
+           "pats=['.config/*/*/History','.config/*/*/*/History','.config/*/History','.var/app/*/config/*/*/History',"
+           "'.var/app/*/config/*/*/*/History']\n"
+           "fpats=['.mozilla/firefox/*/places.sqlite','.config/mozilla/firefox/*/places.sqlite','.zen/*/places.sqlite',"
+           "'.librewolf/*/places.sqlite','.var/app/*/.mozilla/firefox/*/places.sqlite']\n"
+           "rows=[]\n"
+           "def q(path,sql,conv):\n"
+           " d=tempfile.mkdtemp()\n"
+           " try:\n"
+           "  for ext in ('','-journal','-wal'):\n"
+           "   if os.path.exists(path+ext): shutil.copy(path+ext,os.path.join(d,'db'+ext))\n"
+           "  c=sqlite3.connect(os.path.join(d,'db'))\n"
+           "  for u,t,v in c.execute(sql):\n"
+           "   if v and conv(v)>=t0: rows.append({'url':u,'title':t or '','t':conv(v)})\n"
+           "  c.close()\n"
+           " except Exception as e: rows.append({'error':str(e)[:100]})\n"
+           " finally: shutil.rmtree(d,ignore_errors=True)\n"
+           "for p in pats:\n"
+           " for f in glob.glob(os.path.join(h,p)): q(f,'select url,title,last_visit_time from urls',lambda v:v/1e6-11644473600)\n"
+           "for p in fpats:\n"
+           " for f in glob.glob(os.path.join(h,p)): q(f,'select url,title,last_visit_date from moz_places',lambda v:v/1e6)\n"
+           "print(json.dumps({'t0':t0,'visits':rows[-500:]}))\n")
+
+
+def browser_visited(spec: dict, run: Runner) -> dict:
+    """The guest's browser opened a page whose URL (and title, if given) match, after the task started.
+    Reads Chromium-family History and Firefox-family places.sqlite (copied first: the browser holds a lock)."""
+    rc, out = run(f"python3 -c {shlex.quote(HIST_PY)}")
+    data = _parse_json(out.strip().splitlines()[-1]) if rc == 0 and out.strip() else None
+    if not isinstance(data, dict) or "visits" not in data:
+        return result(False, 0.0, f"no browser history ({(data or {}).get('error') if isinstance(data, dict) else 'rc=' + str(rc)})")
+    visits = [v for v in data["visits"] if "url" in v]
+    hits = [v for v in visits if re.search(spec["url"], v["url"], re.I)
+            and ("title" not in spec or re.search(spec["title"], v["title"], re.I))]
+    if hits:
+        return result(True, 1.0, f"visited {hits[-1]['url'][:120]} ({hits[-1]['title'][:60]!r})")
+    near = [v for v in visits if re.search(spec["url"], v["url"], re.I)]
+    return result(False, 0.3 if near else 0.0, f"{len(visits)} page(s) since the task started; none match "
+                  f"/{spec['url']}/" + (f" with title /{spec['title']}/" if "title" in spec else ""))
+
+
 # ------------------------------------------------------------------------------------------ combinators
 def all_of(spec: dict, run: Runner) -> dict:
     parts = [(c, run_check(c, run)) for c in spec["checks"]]
@@ -364,6 +476,9 @@ CHECKERS: dict[str, Callable[[dict, Runner], dict]] = {
     "hypr_bind": hypr_bind,
     "zip_contains": zip_contains,
     "mock_state": mock_state,
+    "state_equals": state_equals,
+    "app_installed": app_installed,
+    "browser_visited": browser_visited,
     "all_of": all_of,
     "any_of": any_of,
     "not": not_,
@@ -376,16 +491,19 @@ SCHEMA: dict[str, tuple[set[str], set[str]]] = {
     "file_contains": ({"path", "regex"}, {"ignore_case"}),
     "json_key_equals": ({"key"}, {"path", "cmd", "value", "one_of"}),
     "command_output": ({"cmd"}, {"regex", "negate", "rc", "ignore_case"}),
-    "hypr_client": (set(), {"class", "title", "workspace", "fullscreen", "floating", "count"}),
+    "hypr_client": (set(), {"class", "title", "workspace", "fullscreen", "floating", "count", "present"}),
     "hypr_bind": ({"key"}, {"mods", "dispatcher", "arg", "present"}),
     "zip_contains": ({"glob", "members"}, set()),
     "mock_state": ({"app", "path"}, {"where", "min_count", "max_count", "partial"}),
+    "state_equals": ({"id"}, {"value", "one_of", "min", "max"}),
+    "app_installed": (set(), {"deb", "flatpak", "bin", "present"}),
+    "browser_visited": ({"url"}, {"title"}),
     "all_of": ({"checks"}, set()),
     "any_of": ({"checks"}, set()),
     "not": ({"check"}, set()),
 }
 COMMON_KEYS = {"type", "guard", "weight", "label"}
-MOCK_APPS = ("chat", "shop", "social", "wiki")
+MOCK_APPS = ("chat", "shop", "social", "wiki", "calendar", "todo", "games")
 
 
 def validate_check(spec: Any, where: str = "check") -> list[str]:
@@ -410,8 +528,19 @@ def validate_check(spec: Any, where: str = "check") -> list[str]:
         errs.append(f"{where}: json_key_equals needs value or one_of")
     if t == "hypr_client" and not ({"class", "title"} & spec.keys()):
         errs.append(f"{where}: hypr_client needs class or title")
-    if t == "hypr_client" and not ({"workspace", "fullscreen", "floating", "count"} & spec.keys()):
-        errs.append(f"{where}: hypr_client needs a condition (workspace/fullscreen/floating/count)")
+    if t == "hypr_client" and not ({"workspace", "fullscreen", "floating", "count", "present"} & spec.keys()):
+        errs.append(f"{where}: hypr_client needs a condition (workspace/fullscreen/floating/count/present)")
+    if t == "state_equals" and not ({"value", "one_of", "min", "max"} & spec.keys()):
+        errs.append(f"{where}: state_equals needs value, one_of or min/max")
+    if t == "app_installed" and not any(spec.get(k) for k in ("deb", "flatpak", "bin")):
+        errs.append(f"{where}: app_installed needs deb, flatpak or bin")
+    if t == "browser_visited":
+        for k in ("url", "title"):
+            if isinstance(spec.get(k), str):
+                try:
+                    re.compile(spec[k])
+                except re.error as e:
+                    errs.append(f"{where}: bad regex in {k}: {e}")
     if t == "hypr_bind":
         bad = [m for m in spec.get("mods", []) if str(m).upper() not in MODBITS]
         if bad:

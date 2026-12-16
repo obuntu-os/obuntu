@@ -6,6 +6,15 @@
   gym.py run [--tasks GLOB] [--agent CMD] [--vm-dir DIR] [--attempts K] [--out DIR] [--dry-run] ...
   gym.py report DIR [--json]              success rate overall / per tag / difficulty / split, pass@k, steps
   gym.py export DIR --out DIR             TRAIN split only: sft.jsonl (successes) + pairs.jsonl (success vs fail)
+  gym.py proven RUN_DIR... --out FILE     merge oracle runs into a checker-proof manifest (per family:
+                                          proven / passes before / fails after); `run --proven FILE` then
+                                          runs only tasks whose checker is proven
+  gym.py run --oracle ...                 run each task's scripted "oracle" solution instead of an agent: proves
+                                          the checker fails before and passes after (rows are never exported)
+
+Generated task pools (tools/gym/gen_tasks.py) live outside git, e.g.
+  gym.py validate --tasks '~/obuntu-models/gym/tasks-gen/*/*.json'
+  gym.py run --oracle --per-family 2 --tasks '~/obuntu-models/gym/tasks-gen/train/*.json'
 
 `run` clones a throwaway VM (tools/vm/obuntu_vm.py), boots it, syncs this checkout's overlay, copies the
 gym into the guest, starts the mock web suite, then per task and attempt:
@@ -24,6 +33,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import glob as globmod
+import hashlib
 import json
 import math
 import os
@@ -42,7 +52,7 @@ sys.path.insert(0, str(HERE))
 import checkers as K  # noqa: E402
 
 SCHEMA_ID = "obuntu-gym/1"
-TAGS = ("settings", "files", "apps", "web", "multi-app", "planner")
+TAGS = ("settings", "files", "apps", "web", "multi-app", "planner", "install", "games", "internet")
 SPLITS = ("train", "heldout")
 DEFAULT_TASKS = str(HERE / "tasks" / "*.json")
 DEFAULT_AGENT = "obuntu-computer run --json --no-confirm --task-id {task_id} --max-steps {max_steps} -- {goal}"
@@ -50,7 +60,7 @@ DEFAULT_VM_DIR = pathlib.Path(os.environ.get("OBUNTU_VM_DIR") or (pathlib.Path.h
 DEFAULT_OUT_ROOT = pathlib.Path.home() / "obuntu-models" / "gym"
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,60}$")
 REQUIRED = {"schema", "id", "family", "goal", "setup", "check", "teardown", "tags", "difficulty", "split", "max_steps"}
-OPTIONAL = {"requires", "timeout_s", "notes"}
+OPTIONAL = {"requires", "timeout_s", "notes", "oracle", "meta"}
 VALID_STATUSES = ("success", "fail")
 
 
@@ -89,7 +99,7 @@ def validate_task(t: dict[str, Any]) -> list[str]:
         e.append(f"{name}: goal needs 3+ phrasings")
     elif len(set(g.lower() for g in t["goal"])) != len(t["goal"]):
         e.append(f"{name}: duplicate goal phrasings")
-    for k in ("setup", "teardown", "requires"):
+    for k in ("setup", "teardown", "requires", "oracle"):
         if k in t and (not isinstance(t[k], list) or not all(isinstance(c, str) and c.strip() for c in t[k])):
             e.append(f"{name}: {k} must be a list of shell commands")
     if not t["setup"]:
@@ -100,8 +110,10 @@ def validate_task(t: dict[str, Any]) -> list[str]:
         e.append(f"{name}: difficulty must be 1, 2 or 3")
     if t["split"] not in SPLITS:
         e.append(f"{name}: split must be one of {SPLITS}")
-    if not isinstance(t["max_steps"], int) or not 1 <= t["max_steps"] <= 100:
-        e.append(f"{name}: max_steps must be 1..100")
+    if not isinstance(t["max_steps"], int) or not 1 <= t["max_steps"] <= 150:
+        e.append(f"{name}: max_steps must be 1..150")
+    if "meta" in t and not isinstance(t["meta"], dict):
+        e.append(f"{name}: meta must be an object")
     if "timeout_s" in t and (not isinstance(t["timeout_s"], int) or t["timeout_s"] < 30):
         e.append(f"{name}: timeout_s must be an int >= 30")
     ce = K.validate_check(t["check"])
@@ -206,6 +218,9 @@ class VmBackend:
                                            "mockweb-start"], check=False, timeout=60)
         if r.returncode != 0:
             raise RuntimeError(f"mock web suite did not start in the guest: {r.stderr[-300:]}")
+        # no "choose a password for the new keyring" prompt in front of the browser (best effort)
+        V.ssh(self.vm_dir, self.clone, ["env", "OBUNTU_DATAGEN_DISPOSABLE=1", "python3", "gym/guest/gym_guest.py",
+                                        "browser-prep"], check=False, timeout=60)
         if self.host_model_port:
             self._tunnel = self.open_model_tunnel()
 
@@ -314,11 +329,77 @@ def gymctl(sub: str) -> str:
     return f'$GYMCTL {sub}'
 
 
+ORACLE = "<oracle>"
+
+
+def task_sha(task: dict[str, Any]) -> str:
+    """Fingerprint of what a checker proof depends on: change the setup, check, oracle or teardown and an
+    earlier proof no longer counts."""
+    core = {k: task.get(k) for k in ("setup", "check", "oracle", "teardown", "requires")}
+    return hashlib.sha256(json.dumps(core, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def proof_outcome(r: dict[str, Any]) -> str:
+    """One oracle row -> proven | passes_before | fails_after | oracle_error | skipped."""
+    st = r.get("status")
+    if st == "discarded_precheck":
+        return "passes_before"
+    if st in ("skipped_requires", "skipped_no_oracle", "setup_failed") or st not in VALID_STATUSES:
+        return "skipped"
+    if (r.get("precheck") or {}).get("passed"):
+        return "passes_before"
+    if st == "success":
+        return "proven"
+    return "oracle_error" if (r.get("agent") or {}).get("rc") not in (0, None) else "fails_after"
+
+
+def build_proven(run_dirs: list[pathlib.Path], tasks: list[dict[str, Any]] | None = None,
+                 old: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Merge oracle runs into a proof manifest: per task, the latest outcome for its CURRENT fingerprint.
+    A checker counts as proven only after it failed before and passed after the scripted solution."""
+    cur = {t["id"]: t for t in tasks or []}
+    entries: dict[str, dict[str, Any]] = dict((old or {}).get("tasks", {}))
+    for d in run_dirs:
+        for r in load_results(d):
+            if not r.get("oracle"):
+                continue
+            sha = r.get("task_sha") or (task_sha(cur[r["task"]]) if r["task"] in cur else "")
+            out = proof_outcome(r)
+            prev = entries.get(r["task"])
+            if out == "skipped" and prev and prev.get("sha") == sha:
+                continue  # a skip (no network...) doesn't undo an earlier proof of the same checker
+            entries[r["task"]] = {"sha": sha, "family": r["family"], "split": r["split"], "outcome": out,
+                                  "run": d.name, **({"detail": str((r.get("check") or {}).get("detail") or
+                                                                   r.get("detail", ""))[:200]} if out != "proven" else {})}
+    if cur:  # drop proofs of tasks that changed since
+        for tid, e in list(entries.items()):
+            if tid in cur and e.get("sha") != task_sha(cur[tid]):
+                entries[tid] = dict(e, outcome="stale")
+    fam: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for e in entries.values():
+        fam[e["family"]][e["outcome"]] += 1
+        fam[e["family"]]["tested"] += 1
+    return {"schema": "obuntu-gym-proven/1", "updated": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "proven": sum(1 for e in entries.values() if e["outcome"] == "proven"), "tested": len(entries),
+            "families": {k: dict(v) for k, v in sorted(fam.items())}, "tasks": dict(sorted(entries.items()))}
+
+
+def proven_ids(manifest: dict[str, Any], tasks: list[dict[str, Any]]) -> set[str]:
+    m = manifest.get("tasks", {})
+    return {t["id"] for t in tasks if m.get(t["id"], {}).get("outcome") == "proven"
+            and m[t["id"]].get("sha") == task_sha(t)}
+
+
 def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, out_dir: pathlib.Path,
              phrasing: str = "rotate", log: Callable[[str], None] = lambda s: None) -> list[dict[str, Any]]:
+    """agent == ORACLE runs the task's own scripted solution instead (a checker test, never training data)."""
     rows: list[dict[str, Any]] = []
     base = {"task": task["id"], "family": task["family"], "split": task["split"], "tags": task["tags"],
-            "difficulty": task["difficulty"]}
+            "difficulty": task["difficulty"], "task_sha": task_sha(task)}
+    if agent == ORACLE:
+        base["oracle"] = True
+        if not task.get("oracle"):
+            return [{**base, "attempt": 0, "status": "skipped_no_oracle", "success": False, "reward": 0.0}]
     for req in task.get("requires", []):
         rc, _ = backend.run(req, timeout=30)
         if rc != 0:
@@ -352,9 +433,19 @@ def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, o
                     log(f"  {task['id']}: DISCARDED (pre-check passed)")
                     break
                 tid = f"gym-{task['id']}-{attempt}-{int(t0)}"[:60]
-                cmd = agent_command(agent, goal=goal, task_id=tid, max_steps=task["max_steps"], timeout=timeout)
                 ta = time.time()
-                arc, aout = backend.run(cmd, timeout=timeout)
+                if agent == ORACLE:
+                    arc, aout = 0, ""
+                    for ocmd in task["oracle"]:
+                        orc, oout = backend.run(ocmd, timeout=timeout)
+                        aout += f"$ {ocmd}\n{oout}"
+                        if orc != 0:
+                            arc = orc
+                            aout += f"(rc={orc})\n"
+                            break
+                else:
+                    cmd = agent_command(agent, goal=goal, task_id=tid, max_steps=task["max_steps"], timeout=timeout)
+                    arc, aout = backend.run(cmd, timeout=timeout)
                 agent_s = time.time() - ta
                 res = parse_agent_json(aout)
                 chk = K.run_check(task["check"], backend.run)
@@ -365,7 +456,7 @@ def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, o
                 _, clients = backend.run("hyprctl -j clients", timeout=30)
                 (traj / "final_clients.json").write_text(clients or "")
                 _, rt = backend.run('printf %s "$XDG_RUNTIME_DIR"', timeout=30)
-                pulled = bool(rt.strip()) and backend.pull(f"{rt.strip()}/obuntu/computer/tasks/{tid}", traj / "pilot")
+                pulled = agent != ORACLE and bool(rt.strip()) and backend.pull(f"{rt.strip()}/obuntu/computer/tasks/{tid}", traj / "pilot")
                 steps_file = traj / "pilot" / "steps.jsonl"
                 n_steps = res.get("steps")
                 if not isinstance(n_steps, int):
@@ -501,7 +592,8 @@ def export(run_dir: pathlib.Path, dest: pathlib.Path) -> dict[str, int]:
     """Training data from a run, TRAIN split only (heldout rows are never exported):
     sft.jsonl   one row per successful attempt (goal + the Pilot's step log)
     pairs.jsonl chosen = a successful attempt, rejected = a failed one, same task (for DPO)."""
-    rows = [r for r in load_results(run_dir) if r.get("status") in VALID_STATUSES and r.get("split") == "train"]
+    rows = [r for r in load_results(run_dir) if r.get("status") in VALID_STATUSES and r.get("split") == "train"
+            and not r.get("oracle")]  # oracle runs test the checkers; they are not the agent's trajectories
     dest.mkdir(parents=True, exist_ok=True)
 
     def traj(r: dict) -> list[dict]:
@@ -528,9 +620,20 @@ def export(run_dir: pathlib.Path, dest: pathlib.Path) -> dict[str, int]:
         1 for r in load_results(run_dir) if r.get("split") == "heldout")}
 
 
+def format_proven(m: dict[str, Any]) -> str:
+    keys = ("proven", "passes_before", "fails_after", "oracle_error", "skipped", "stale")
+    lines = [f"{'family':<30} {'tested':>6} " + " ".join(f"{k:>13}" for k in keys)]
+    for f, c in m["families"].items():
+        lines.append(f"{f:<30} {c.get('tested', 0):>6} " + " ".join(f"{c.get(k, 0):>13}" for k in keys))
+    lines.append(f"{m['proven']} of {m['tested']} tested checker(s) proven (fail before, pass after the oracle)")
+    return "\n".join(lines)
+
+
 # ------------------------------------------------------------------------------------------ cli
-def select_tasks(tasks: Iterable[dict], split: str | None, tag: str | None, ids: str | None = None) -> list[dict]:
+def select_tasks(tasks: Iterable[dict], split: str | None, tag: str | None, ids: str | None = None,
+                 per_family: int = 0) -> list[dict]:
     out = []
+    fam_n: dict[str, int] = defaultdict(int)
     for t in tasks:
         if split and t.get("split") != split:
             continue
@@ -538,6 +641,10 @@ def select_tasks(tasks: Iterable[dict], split: str | None, tag: str | None, ids:
             continue
         if ids and not re.search(ids, t.get("id", "")):
             continue
+        if per_family:
+            fam_n[t.get("family", "")] += 1
+            if fam_n[t.get("family", "")] > per_family:
+                continue
         out.append(t)
     return out
 
@@ -574,6 +681,15 @@ def main(argv: list[str] | None = None) -> int:
                    help="a model server on the host's 127.0.0.1:PORT, shown to the guest as 127.0.0.1:8080 "
                         "(ssh reverse tunnel), e.g. for --agent '... --provider local-openai --model M ...'")
     p.add_argument("--dry-run", action="store_true", help="execute nothing: check task schema and the run flow")
+    p.add_argument("--oracle", action="store_true",
+                   help="run each task's scripted oracle solution instead of an agent (checker test)")
+    p.add_argument("--per-family", type=int, default=0, help="at most N tasks per family (a quick sample)")
+    p.add_argument("--proven", type=pathlib.Path,
+                   help="a proof manifest (gym.py proven): run only tasks whose checker it proves")
+    p = sub.add_parser("proven", help="merge oracle runs into a checker-proof manifest")
+    p.add_argument("dirs", type=pathlib.Path, nargs="+")
+    p.add_argument("--tasks", default=DEFAULT_TASKS, help="current task files (fingerprints; stale proofs)")
+    p.add_argument("--out", type=pathlib.Path, required=True, help="manifest JSON (merged into if it exists)")
     p = sub.add_parser("report")
     p.add_argument("dir", type=pathlib.Path)
     p.add_argument("--json", action="store_true")
@@ -605,6 +721,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if errs else 0
     if a.cmd == "run":
         ts = select_tasks(load_tasks(a.tasks), a.split, a.tag, a.only)
+        if a.proven:
+            ok = proven_ids(json.loads(a.proven.expanduser().read_text()), ts)
+            ts = [t for t in ts if t["id"] in ok]
+        ts = select_tasks(ts, None, None, None, a.per_family)
         errs = validate_all(ts)
         if errs:
             print("\n".join(errs), file=sys.stderr)
@@ -621,9 +741,18 @@ def main(argv: list[str] | None = None) -> int:
                                                               sync=not a.no_sync, keep=a.keep_vm,
                                                               host_model_port=a.host_model_port,
                                                               vsock=a.vsock, vsock_port=a.vsock_port)
-        res = run_suite(ts, backend, agent=a.agent, attempts=max(1, a.attempts), out_dir=out, phrasing=a.phrasing)
+        res = run_suite(ts, backend, agent=ORACLE if a.oracle else a.agent, attempts=max(1, a.attempts), out_dir=out,
+                        phrasing=a.phrasing)
         print(format_report(summarize(load_results(res))))
         print(f"results: {res}")
+        return 0
+    if a.cmd == "proven":
+        out = a.out.expanduser()
+        old_m = json.loads(out.read_text()) if out.is_file() else None
+        m = build_proven([d.expanduser() for d in a.dirs], load_tasks(a.tasks), old_m)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(m, indent=1) + "\n")
+        print(format_proven(m))
         return 0
     if a.cmd == "report":
         rep = summarize(load_results(a.dir))
