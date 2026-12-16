@@ -759,6 +759,11 @@ def validate_resources(a: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
+    if argv is None and a.cmd in ("build-base", "boot", "capture"):
+        # heavy: run in obuntu-heavy.slice (CPU cap from "Background AI work", low priority, paused when hot)
+        sys.path.append(str(pathlib.Path(__file__).resolve().parents[1]))
+        import heavy_guard
+        heavy_guard.reexec()
     validate_resources(a)
     d: pathlib.Path = a.vm_dir.resolve()
     if a.cmd == "fetch":

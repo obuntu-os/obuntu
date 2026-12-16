@@ -323,7 +323,7 @@ PACKAGES = {
         "postinst": """#!/bin/sh
 set -e
 if [ "$1" = "configure" ]; then
-""" + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer") + """fi
+""" + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer", "obuntu-cooling.service") + """fi
 exit 0
 """,
     },

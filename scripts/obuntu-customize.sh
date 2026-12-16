@@ -394,7 +394,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     else enable_units NetworkManager; fi
   fi
   [[ "$OPT_CEPLUS" -eq 1 ]] && enable_units ufw apparmor auditd fail2ban obuntu-instant-update.timer obuntu-diagnostics.timer
-  [[ "$OPT_HARDWARE" -eq 1 ]] && enable_units systemd-oomd thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-monitor.timer
+  [[ "$OPT_HARDWARE" -eq 1 ]] && enable_units systemd-oomd thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-monitor.timer obuntu-cooling.service
   true
 fi
 

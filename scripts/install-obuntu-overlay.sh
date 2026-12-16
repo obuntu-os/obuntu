@@ -372,7 +372,7 @@ if command -v systemctl >/dev/null 2>&1; then
   disable_units gdm3 gdm lightdm sddm systemd-networkd-wait-online \
     multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final
   enable_units NetworkManager greetd ufw apparmor auditd fail2ban systemd-oomd \
-    thermald bolt fstrim.timer obuntu-hardware-tune.service \
+    thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-cooling.service \
     obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer
 fi
 

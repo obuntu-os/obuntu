@@ -69,7 +69,7 @@ Scope {
         wifiPassFor = "";
         netStatus = "";
         if (section === "network") { radioProc.running = true; savedProc.running = true; wifiProc.running = true; }
-        if (section === "power") { brightProc.running = true; kbdProc.running = true; }
+        if (section === "power") { brightProc.running = true; kbdProc.running = true; qp.coolError = ""; qp.coolRefresh(); }
         if (section === "perf") { perfConfirm = ""; perfProc.running = true; }
         if (section === "calendar") calOffset = 0;
         if (section === "titlebars") tbProc.running = true;
@@ -1122,6 +1122,45 @@ Scope {
         onTriggered: if (!perfProc.running) perfProc.running = true
     }
 
+    // ---------- Cooling + Background AI work (Power panel; obuntu-cooling, obuntu-heavy) ----------
+    property var cool: null           // obuntu-cooling status --json
+    property bool coolBusy: false
+    property string coolError: ""
+    function coolRefresh() { if (!coolProc.running && !qp.coolBusy) coolProc.running = true; }
+    function coolSet(mode) {
+        if (qp.coolBusy) return;
+        qp.coolBusy = true; qp.coolError = "";
+        coolSetProc.command = ["obuntu-cooling", "set", mode, "--json"];
+        coolSetProc.running = true;
+    }
+    function bgSet(level) {
+        bgProc.command = ["obuntu-heavy", "level", level];
+        bgProc.running = true;
+        if (qp.cool) qp.cool = Object.assign({}, qp.cool, { background: Object.assign({}, qp.cool.background, { level: level }) });
+    }
+    function tempText(v) { return v === null || v === undefined ? "–" : Math.round(v) + " °C"; }
+    Process {
+        id: coolProc
+        command: ["obuntu-cooling", "status", "--json"]
+        stdout: StdioCollector { onStreamFinished: { try { qp.cool = JSON.parse(this.text); } catch (e) {} } }
+    }
+    Process {
+        id: coolSetProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try { const r = JSON.parse(this.text.trim().split("\n").pop()); qp.coolError = r.ok ? "" : (r.error || "Could not change the cooling mode."); }
+                catch (e) { qp.coolError = "Could not change the cooling mode."; }
+            }
+        }
+        onExited: { qp.coolBusy = false; coolProc.running = true; }
+    }
+    Process { id: bgProc; onExited: coolProc.running = true }
+    Timer {
+        interval: 3000; repeat: true
+        running: qp.section === "power"          // readings refresh only while the Power panel is open
+        onTriggered: qp.coolRefresh()
+    }
+
     // ---------- Window title bars (obuntu-titlebars) ----------
     property var tb: ({})
     Process {
@@ -1575,6 +1614,88 @@ Scope {
                         icon: "󰓅"; label: "Performance"
                         active: PowerProfiles.profile === PowerProfile.Performance
                         onClicked: PowerProfiles.profile = PowerProfile.Performance
+                    }
+
+                    // ----- Cooling: how hard the fans work (obuntu-cooling) -----
+                    ColumnLayout {
+                        id: coolCol
+                        visible: !!qp.cool && qp.cool.supported
+                        Layout.fillWidth: true
+                        spacing: 4
+                        readonly property var cur: qp.cool ? qp.cool.mode : ""
+                        Label { text: "Cooling" }
+                        Repeater {
+                            model: qp.cool ? qp.cool.options : []
+                            delegate: Btn {
+                                required property var modelData
+                                visible: modelData.available
+                                label: modelData.label
+                                icon: ({ cool: "󰔄", balanced: "󰾅", quiet: "󰌪", performance: "󰓅" })[modelData.id]
+                                active: coolCol.cur === modelData.id
+                                enabled: !qp.coolBusy
+                                onClicked: qp.coolSet(modelData.id)
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            readonly property var o: qp.cool ? qp.cool.options.find(x => x.id === coolCol.cur) : null
+                            text: qp.coolBusy ? "Changing the cooling mode…" : (o ? o.text : "")
+                            wrapMode: Text.WordWrap
+                            color: qp.theme.muted
+                            font.family: Theme.font; font.pixelSize: Theme.textSm
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: "Cooling: " + (o ? o.label + ". " + o.text : "")
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            readonly property var f: qp.cool ? qp.cool.fans : []
+                            text: "CPU " + qp.tempText(qp.cool ? qp.cool.temps.cpu : null) + "  ·  Skin " + qp.tempText(qp.cool ? qp.cool.temps.skin : null)
+                                  + (f.length ? "  ·  " + f.map(x => x.label + " " + x.rpm + " rpm").join("  ·  ") : "")
+                            wrapMode: Text.WordWrap
+                            color: qp.theme.fg
+                            font.family: Theme.mono; font.pixelSize: Theme.textXs
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: "Temperatures and fan speeds: " + text
+                        }
+                        Text {
+                            visible: !!qp.cool && qp.cool.restart
+                            Layout.fillWidth: true
+                            text: "Restart to fully apply: the BIOS cooling mode changes at the next start."
+                            wrapMode: Text.WordWrap
+                            color: Theme.yellowText
+                            font.family: Theme.font; font.pixelSize: Theme.textSm
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: text
+                        }
+                        Text {
+                            visible: qp.coolError !== ""
+                            Layout.fillWidth: true
+                            text: qp.coolError
+                            wrapMode: Text.WordWrap
+                            color: Theme.redText
+                            font.family: Theme.font; font.pixelSize: Theme.textSm
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: text
+                        }
+
+                        Label { text: "Background AI work" }
+                        Repeater {
+                            model: [{ id: "light", label: "Light", detail: "25% of the CPU" }, { id: "normal", label: "Normal", detail: "50%" }, { id: "full", label: "Full", detail: "no limit" }]
+                            delegate: Btn {
+                                required property var modelData
+                                label: modelData.label
+                                detail: modelData.detail
+                                active: !!qp.cool && !!qp.cool.background && qp.cool.background.level === modelData.id
+                                onClicked: qp.bgSet(modelData.id)
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Practice VMs, model training and local models run at low priority within this limit, and pause by themselves when the CPU stays above 90 °C."
+                            wrapMode: Text.WordWrap
+                            color: qp.theme.muted
+                            font.family: Theme.font; font.pixelSize: Theme.textSm
+                        }
                     }
 
                     Label { visible: qp.brightness >= 0; text: "Screen brightness" }

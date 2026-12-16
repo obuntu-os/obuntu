@@ -1646,6 +1646,20 @@
       "description": "Off by default. When you turn it on (AI Hub > Usage & tools > Privacy, or obuntu-computer training on), what Pilot and AI agents do on Obuntu's own panels, bar and dock is kept on this computer: which control and whether it worked. No screenshots, other apps, window titles, clipboard or the words of your request; names go through the PII redactor. Stored in ~/.local/share/obuntu/training, never uploaded, with a list of recent sessions and Delete all.",
       "area": "AI",
       "status": "experimental"
+    },
+    {
+      "id": "cooling-control",
+      "name": "Cooling control (fans and thermal mode)",
+      "description": "Power panel > Cooling: Cool, Balanced, Quiet or Performance, each with a one-line explanation, the live CPU and skin temperature and fan speeds (read only while the panel is open). Sets the ACPI platform profile and power-profiles-daemon together so they never fight, and where the firmware allows it (Dell, and Lenovo/HP when they expose a matching setting) the BIOS thermal mode too, with a 'restart to fully apply' note. One password prompt, only when something needs it; skipped when a BIOS password guards the setting. A small service keeps your choice after restarts and follows a power-profile change you make. obuntu-power cooling status|set. Tested only with fake hardware files and offscreen; Lenovo/HP untested.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
+      "id": "background-work-limits",
+      "name": "Cool background AI work (Light / Normal / Full)",
+      "description": "Obuntu's heavy background work (practice VMs, model training, local model servers) runs in its own slice at low priority with a CPU cap of 25% (Light), 50% (Normal, default) or no cap (Full) of all cores, set under Power > Background AI work (obuntu-power ai-work). If the CPU package stays above 90 °C for 30 s the work is paused and you are told; it resumes below 80 °C. Tested with fake temperatures and unit tests only.",
+      "area": "System",
+      "status": "experimental"
     }
   ]
 }

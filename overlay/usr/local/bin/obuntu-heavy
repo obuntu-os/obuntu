@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""obuntu-heavy: keep Obuntu's heavy background work (practice VMs, model training, local models) cool.
+
+  obuntu-heavy run -- COMMAND...   run COMMAND in obuntu-heavy.slice: low CPU/IO weight, a CPU cap,
+                                   nice 19, idle I/O; paused automatically when the CPU is too hot
+  obuntu-heavy level [light|normal|full]
+                                   "Background AI work": Light 25%, Normal 50% (default), Full no cap
+                                   of all CPU cores; no argument prints the current one
+  obuntu-heavy status [--json]     level, cap
+  obuntu-heavy guard               (obuntu-heavy-guard.service) pause the slice above 90 °C for 30 s,
+                                   resume below 80 °C, with a notification each time
+
+OBUNTU_HEAVY=off runs the next command at full speed outside the slice.
+"""
+import json
+import os
+import pathlib
+import signal
+import sys
+
+for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if (_lib / "power/heavy.py").is_file() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+        break
+
+from power import heavy  # noqa: E402
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[0] if argv else "status"
+    rest = argv[1:]
+    if cmd == "run":
+        rest = rest[1:] if rest[:1] == ["--"] else rest
+        if not rest:
+            print("obuntu-heavy run -- COMMAND...", file=sys.stderr)
+            return 2
+        heavy.reexec(rest)                      # only returns when it must run as it is
+        os.execvp(rest[0], rest)
+    if cmd == "level":
+        if rest:
+            try:
+                heavy.set_level(rest[0])
+            except ValueError as e:
+                print(e, file=sys.stderr)
+                return 2
+            heavy.prepare(rest[0])
+        print(heavy.get_level())
+        return 0
+    if cmd == "status":
+        st = heavy.status()
+        print(json.dumps(st) if "--json" in rest else "Background AI work: %s (CPU cap %s)" % (st["label"], st["quota"]))
+        return 0
+    if cmd == "guard":
+        done = []
+        for s in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(s, lambda *_: done.append(1))
+        heavy.guard(stop=lambda: bool(done))
+        return 0
+    print(__doc__)
+    return 0 if cmd in ("-h", "--help", "help") else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
