@@ -61,7 +61,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             color: b.ink
             font.family: Theme.font
-            font.pixelSize: Theme.textSm + 1
+            font.pixelSize: Theme.textMd
             font.weight: Font.DemiBold
         }
     }

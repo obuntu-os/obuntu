@@ -370,7 +370,7 @@ PanelWindow {
                     text: hud.statusWord
                     color: Theme.c.fg
                     font.family: Theme.font
-                    font.pixelSize: Theme.textSm + 1
+                    font.pixelSize: Theme.textMd
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -384,7 +384,7 @@ PanelWindow {
                     text: hud.caption || "Working"
                     color: Theme.c.fg
                     font.family: Theme.font
-                    font.pixelSize: Theme.textSm + 1
+                    font.pixelSize: Theme.textMd
                     elide: Text.ElideRight
                     Layout.maximumWidth: 380
                 }
@@ -467,7 +467,7 @@ PanelWindow {
                     text: hud.confirmObj ? ("Why Pilot is asking: " + (hud.confirmObj.reason || "")) : ""
                     color: Theme.c.muted
                     font.family: Theme.font
-                    font.pixelSize: Theme.textSm + 1
+                    font.pixelSize: Theme.textMd
                     wrapMode: Text.Wrap
                 }
 
@@ -491,7 +491,7 @@ PanelWindow {
                             text: "Approve"
                             color: Theme.onAccent
                             font.family: Theme.font
-                            font.pixelSize: Theme.textSm + 1
+                            font.pixelSize: Theme.textMd
                             font.weight: Font.DemiBold
                         }
                         MouseArea {
@@ -521,7 +521,7 @@ PanelWindow {
                     text: "Approve with the mouse. Tab reaches Skip and Stop; Esc stops."
                     color: Theme.c.muted
                     font.family: Theme.font
-                    font.pixelSize: Theme.textXs + 1
+                    font.pixelSize: Theme.textSm
                 }
             }
         }
@@ -594,7 +594,7 @@ PanelWindow {
                     text: "Pilot is paused and keeps its plan. Nothing resumes on its own: hand back when you're done (Enter or Super+Alt+Enter)."
                     color: Theme.c.muted
                     font.family: Theme.font
-                    font.pixelSize: Theme.textXs + 1
+                    font.pixelSize: Theme.textSm
                     wrapMode: Text.Wrap
                 }
             }

@@ -229,7 +229,7 @@ ColumnLayout {
         Text {
             Layout.fillWidth: true
             text: (sbs.st && sbs.st.removing ? "Delete MOK" : "Enroll MOK") + " › Continue › Yes › type the code › Reboot"
-            color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: Theme.textSm + 1
+            color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: Theme.textMd
             wrapMode: Text.WordWrap
         }
         Text {

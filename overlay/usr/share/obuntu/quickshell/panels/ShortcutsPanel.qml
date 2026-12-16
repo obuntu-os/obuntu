@@ -432,7 +432,7 @@ PanelWindow {
                     text: (sp.hk.rows || []).filter(r => !r.release).length + " shortcuts"
                         + ((sp.hk.conflicts || []).length ? " · " + sp.hk.conflicts.length + " clash" + (sp.hk.conflicts.length > 1 ? "es" : "") : "")
                         + (sp.hk.live === false ? " · from the config (Hyprland not reachable)" : "")
-                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd
                 }
                 Item { Layout.fillWidth: true }
                 ObButton { text: "Add shortcut…"; icon: "+"; kind: "ghost"; onClicked: sp.startAdd(); description: "Ctrl+N" }
@@ -462,7 +462,7 @@ PanelWindow {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: "Your first change also adds obuntu-keys.conf to hyprland.conf, so changes stick."
-                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.text
             }
 
             ListView {
@@ -494,7 +494,7 @@ PanelWindow {
                         anchors.bottom: parent.bottom; anchors.bottomMargin: 6
                         text: modelData.label
                         color: Theme.c.muted
-                        font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold
+                        font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.DemiBold
                     }
                     Rectangle {
                         visible: !rowItem.isHeader
@@ -527,14 +527,14 @@ PanelWindow {
                                 visible: !!modelData.sub
                                 text: modelData.sub || ""
                                 color: rowItem.r && rowItem.r.conflict ? Theme.yellowText : Theme.c.muted
-                                font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                font.family: Theme.font; font.pixelSize: Theme.textMd
                                 elide: Text.ElideRight
                             }
                         }
                         Text {
                             visible: modelData.kind === "quick" && !rowItem.r
                             text: "No shortcut yet: Enter to add one"
-                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd
                         }
                         Row {
                             spacing: 4
@@ -553,7 +553,7 @@ PanelWindow {
                                         anchors.centerIn: parent
                                         text: parent.modelData
                                         color: Theme.c.fg
-                                        font.family: Theme.font; font.pixelSize: Theme.textSm
+                                        font.family: Theme.font; font.pixelSize: Theme.textMd
                                     }
                                 }
                             }
@@ -580,7 +580,7 @@ PanelWindow {
                     Layout.fillWidth: true
                     elide: Text.ElideRight
                     color: sp.toast ? (sp.toastBad ? Theme.redText : Theme.c.fg) : Theme.c.muted
-                    font.family: Theme.font; font.pixelSize: Theme.textSm
+                    font.family: Theme.font; font.pixelSize: Theme.textMd
                     text: sp.toast !== "" ? sp.toast
                         : sp.loading ? "Reading your shortcuts…"
                         : sp.currentRow && !sp.currentRow.editable ? sp.currentRow.why_not
@@ -634,7 +634,7 @@ PanelWindow {
                 Text {
                     Layout.alignment: Qt.AlignHCenter
                     text: sp.target ? (sp.target.add ? sp.target.action.label : sp.target.desc) : ""
-                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.text
                 }
                 Text {
                     Layout.alignment: Qt.AlignHCenter
@@ -644,7 +644,7 @@ PanelWindow {
                 Text {
                     Layout.alignment: Qt.AlignHCenter
                     text: "Esc to cancel · " + sp.countdown + " s" + (sp.guarded ? "" : " · other shortcuts may still run")
-                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd
                 }
             }
         }
@@ -672,7 +672,7 @@ PanelWindow {
                     wrapMode: Text.WordWrap
                     text: sp.clashLocked ? "That one is set in a file read after your changes, so pick other keys."
                         : (sp.target && sp.target.add ? "Replace turns the other one off." : "Swap gives it your old keys. Replace turns it off.")
-                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.text
                 }
                 RowLayout {
                     spacing: Theme.gap
@@ -723,7 +723,7 @@ PanelWindow {
                         anchors.leftMargin: 10
                         spacing: 0
                         Text { text: modelData.label; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text; elide: Text.ElideRight; Layout.fillWidth: true }
-                        Text { text: modelData.group; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
+                        Text { text: modelData.group; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd }
                     }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: sp.pick(modelData) }
                 }

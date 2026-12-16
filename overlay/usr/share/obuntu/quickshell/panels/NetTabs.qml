@@ -97,7 +97,7 @@ ColumnLayout {
                         anchors.centerIn: parent
                         text: tb.modelData.label
                         color: tb.on ? Theme.c.fg : Theme.c.muted
-                        font.family: Theme.font; font.pixelSize: Theme.textSm + 1
+                        font.family: Theme.font; font.pixelSize: Theme.textMd
                         font.weight: tb.on ? Font.DemiBold : Font.Normal
                     }
                     MouseArea {

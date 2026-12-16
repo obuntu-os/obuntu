@@ -238,7 +238,7 @@ PanelWindow {
                     anchors.centerIn: parent
                     spacing: 7
                     Text { text: "󰄬"; color: Theme.onAccent; font.family: Theme.mono; font.pixelSize: Theme.text; anchors.verticalCenter: parent.verticalCenter }
-                    Text { text: "Approve"; color: Theme.onAccent; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                    Text { text: "Approve"; color: Theme.onAccent; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
                 }
                 MouseArea {
                     id: approveMa

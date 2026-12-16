@@ -365,7 +365,7 @@ RowLayout {
                             visible: row.isGroup
                             anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.bottomMargin: 2
                             text: modelData.icon + "  " + modelData.name + (modelData.running ? "   " + modelData.running + " running" : "")
-                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; font.weight: Font.DemiBold
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold
                             elide: Text.ElideMiddle
                         }
                         Rectangle {
@@ -392,12 +392,12 @@ RowLayout {
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
                                     spacing: 1
-                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: row.t.title || ""; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.Medium }
+                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: row.t.title || ""; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.Medium }
                                     Text {
                                         Layout.fillWidth: true; elide: Text.ElideRight
                                         text: (row.t.needs_user ? "Needs you  ·  " : "") + tab.infoLine(row.t)
                                         color: row.t.needs_user ? Theme.yellowText : Theme.c.muted
-                                        font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                        font.family: Theme.font; font.pixelSize: Theme.textSm
                                     }
                                 }
                                 Text { text: hub.fmtAgo(row.t.updated_at); color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; Accessible.ignored: true }
@@ -498,12 +498,12 @@ RowLayout {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 spacing: 1
-                                Text { Layout.fillWidth: true; elide: Text.ElideRight; text: modelData.title || ""; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.Medium }
+                                Text { Layout.fillWidth: true; elide: Text.ElideRight; text: modelData.title || ""; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.Medium }
                                 Text {
                                     Layout.fillWidth: true; elide: Text.ElideMiddle
                                     text: [tab.projectName(modelData.project), hub.fmtAgo(modelData.updated) ? hub.fmtAgo(modelData.updated) + " ago" : "",
                                            (modelData.messages | 0) + " messages", modelData.model || ""].filter(x => x).join("  ·  ")
-                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                                 }
                             }
                             TTag { visible: modelData.imported; text: "Already imported"; tone: Theme.c.green }
@@ -575,7 +575,7 @@ RowLayout {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 text: hub.newThreadSandbox ? "Works on a copy (a git worktree for git projects). Your folder changes only when you press Apply."
                                            : "Changes land in your folder as the AI works."
-                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
             }
             Flow {
                 Layout.fillWidth: true
@@ -625,7 +625,7 @@ RowLayout {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 text: tab.newOrchestrate ? "The AI may hand a self-contained sub-task to a cheaper helper thread; its report comes back to this thread."
                                          : "You can always start a sub-thread yourself from the thread's page."
-                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
             }
             Text {
                 visible: (hub.threadProviders || []).length > 0 && (hub.threadProviders || []).filter(p => p.ready).length === 0
@@ -700,7 +700,7 @@ RowLayout {
                                tFlick.t.mode === "plan" ? "read-only" : "", tFlick.t.pinned ? "pinned" : "",
                                tFlick.t.tier && tFlick.t.tier !== "off" ? "size: " + tab.sizeLabel(tFlick.t.tier) : "",
                                tab.tokText(tFlick.t, false), (tFlick.t.children || []).length ? "with sub-threads " + tab.tokText(tFlick.t, true) : ""].filter(x => x).join("  ·  ")
-                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                     }
                 }
                 StateDot { t: tFlick.t; Layout.alignment: Qt.AlignVCenter }
@@ -710,14 +710,14 @@ RowLayout {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 visible: !!tFlick.t.reason && !tFlick.t.needs_user
                 text: tFlick.t.reason || ""
-                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
             }
             Text {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 visible: !!tFlick.t.imported
                 text: "Imported from " + ((tFlick.t.imported || {}).label || "another AI tool") + " (" + ((tFlick.t.imported || {}).messages | 0) + " messages"
                       + (((tFlick.t.imported || {}).redacted | 0) ? ", " + (tFlick.t.imported || {}).redacted + " secrets removed" : "") + "). Reply to continue it on any AI."
-                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
             }
             Rectangle {   // "Something needs you" banner
                 Layout.fillWidth: true
@@ -837,8 +837,8 @@ RowLayout {
                             anchors.leftMargin: 10; anchors.rightMargin: 10
                             spacing: 8
                             StateDot { t: krow.modelData; Layout.alignment: Qt.AlignVCenter }
-                            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: krow.modelData.title || ""; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
-                            Text { text: tab.infoLine(krow.modelData); color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; elide: Text.ElideRight; Layout.maximumWidth: 260 }
+                            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: krow.modelData.title || ""; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text { text: tab.infoLine(krow.modelData); color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; elide: Text.ElideRight; Layout.maximumWidth: 260 }
                         }
                     }
                 }
@@ -882,7 +882,7 @@ RowLayout {
                         Layout.fillWidth: true; elide: Text.ElideMiddle
                         text: modelData.status.charAt(0).toUpperCase() + "  " + modelData.path
                               + (modelData.add != null ? "   +" + modelData.add + " −" + modelData.del : "")
-                        color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: Theme.textXs + 1
+                        color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: Theme.textSm
                     }
                 }
                 Rectangle {
@@ -922,7 +922,7 @@ RowLayout {
                         visible: ev.turn || ev.child
                         text: ev.child ? "Sub-thread report" : (ev.modelData.kind === "user" ? (ev.modelData.data && ev.modelData.data.queued ? "You (queued)" : "You")
                               : ((ev.modelData.data && ev.modelData.data.key) ? hub.providerLabelFor(ev.modelData.data.key) : "AI"))
-                        color: ev.child ? Theme.c.accent : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; font.weight: Font.DemiBold
+                        color: ev.child ? Theme.c.accent : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold
                     }
                     Rectangle {
                         Layout.fillWidth: true
@@ -937,7 +937,7 @@ RowLayout {
                             wrapMode: Text.Wrap; textFormat: Text.PlainText
                             text: (ev.turn || ev.child) ? ev.modelData.text : ("— " + ev.modelData.text)
                             color: (ev.turn || ev.child) ? Theme.c.fg : (ev.modelData.kind === "error" ? Theme.redText : (ev.modelData.kind === "needs_user" ? Theme.yellowText : Theme.c.muted))
-                            font.family: Theme.font; font.pixelSize: (ev.turn || ev.child) ? Theme.textSm + 1 : Theme.textXs + 1
+                            font.family: Theme.font; font.pixelSize: (ev.turn || ev.child) ? Theme.textMd : Theme.textSm
                             font.italic: !(ev.turn || ev.child)
                         }
                     }

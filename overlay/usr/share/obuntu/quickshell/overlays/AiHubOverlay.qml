@@ -1079,10 +1079,10 @@ FloatingWindow {
             anchors.rightMargin: 6
             spacing: 8
             Rectangle { width: 6; height: 6; radius: 3; color: orow.opt.ok ? Theme.c.green : Theme.c.border; Layout.alignment: Qt.AlignVCenter }
-            Text { text: orow.opt.label || ""; color: orow.opt.ok ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.Medium; Layout.maximumWidth: 220; elide: Text.ElideRight }
+            Text { text: orow.opt.label || ""; color: orow.opt.ok ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.Medium; Layout.maximumWidth: 220; elide: Text.ElideRight }
             Tag { visible: orow.isRec; text: "Recommended"; tone: Theme.c.green }
             Tag { visible: !!orow.opt.vision && orow.role !== "vision" && orow.role !== "grounder"; text: "Vision"; tone: Theme.c.cyan }
-            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: orow.opt.ok ? (orow.opt.note || "") : (orow.opt.status_text + (orow.opt.note ? " · " + orow.opt.note : "")); color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
+            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: orow.opt.ok ? (orow.opt.note || "") : (orow.opt.status_text + (orow.opt.note ? " · " + orow.opt.note : "")); color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
             ObButton {
                 id: oBtn
                 Layout.alignment: Qt.AlignVCenter
@@ -1140,7 +1140,7 @@ FloatingWindow {
                 RowLayout {
                     spacing: 6
                     Layout.fillWidth: true
-                    Text { Layout.maximumWidth: 280; elide: Text.ElideRight; text: crow.e.label || ""; color: crow.e.ok ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.Medium }
+                    Text { Layout.maximumWidth: 280; elide: Text.ElideRight; text: crow.e.label || ""; color: crow.e.ok ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.Medium }
                     Tag { visible: !!crow.e.size_gb; text: (crow.e.size_gb || 0) + " GB"; tone: Theme.c.muted }
                     Tag { visible: (crow.e.tags || []).indexOf("vision") >= 0; text: "Vision"; tone: Theme.c.cyan }
                     Tag { visible: crow.e.kind === "voice"; text: hub.jobShort[(crow.e.roles || [])[0]] || "Voice"; tone: Theme.c.accent }
@@ -1151,7 +1151,7 @@ FloatingWindow {
                     Layout.fillWidth: true; elide: Text.ElideRight
                     text: [crow.e.provider_name, crow.e.status_text, crow.e.note].filter(x => x).join(" · ")
                     color: crow.e.status === "too_big" ? Theme.yellowText : Theme.c.muted
-                    font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                    font.family: Theme.font; font.pixelSize: Theme.textSm
                 }
             }
             Rectangle { width: 6; height: 6; radius: 3; Layout.alignment: Qt.AlignVCenter
@@ -1483,7 +1483,7 @@ FloatingWindow {
                     text: (hub.catalog.models || []).length === 0 ? "Looking for models…"
                         : searchView.results.length + " of " + (hub.catalog.models || []).length + " models"
                           + (hub.catalog.hardware && hub.catalog.hardware.ram_gb ? " · this PC: " + (hub.catalog.hardware.vram_gb || 0) + " GB GPU, " + hub.catalog.hardware.ram_gb + " GB memory" : "")
-                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                 }
                 ListView {
                     Layout.fillWidth: true
@@ -1798,7 +1798,7 @@ FloatingWindow {
                                         visible: rrow.needs.length > 0
                                         Layout.topMargin: 6
                                         text: rrow.ready.length > 0 ? "More options (one click to set up)" : "Nothing can do this job yet. Set one of these up:"
-                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; font.weight: Font.DemiBold
+                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold
                                     }
                                     Repeater {
                                         model: rrow.needs
@@ -1846,8 +1846,8 @@ FloatingWindow {
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 0
-                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: srow.modelData.title; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.Medium }
-                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: srow.modelData.note; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
+                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: srow.modelData.title; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.Medium }
+                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: srow.modelData.note; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                                 }
                                 ObButton {
                                     visible: !!srow.modelData.fix
@@ -1920,13 +1920,13 @@ FloatingWindow {
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 0
-                                    Text { text: hub.jobShort[vrow.modelData] + (vrow.modelData === "dictation" ? " model" : " model (optional)"); color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.Medium }
+                                    Text { text: hub.jobShort[vrow.modelData] + (vrow.modelData === "dictation" ? " model" : " model (optional)"); color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.Medium }
                                     Text {
                                         Layout.fillWidth: true; elide: Text.ElideRight
                                         text: (vrow.r.id ? (vrow.r.name || vrow.r.id) + (vrow.r.accel ? " · runs on " + vrow.r.accel : "") : "None chosen")
                                               + (vrow.r.recommended && vrow.r.recommended !== vrow.r.id ? " · recommended: " + vrow.r.recommended : "")
                                               + (vrow.dl !== undefined ? " · downloading " + vrow.dl + "%" : "")
-                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                                     }
                                 }
                                 ObButton {
@@ -2023,7 +2023,7 @@ FloatingWindow {
                             Text {
                                 visible: !hub.vAvail.mics
                                 text: "Microphone list isn't available yet."
-                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                                 height: 26; verticalAlignment: Text.AlignVCenter
                             }
                         }
@@ -2048,7 +2048,7 @@ FloatingWindow {
                                 Behavior on width { NumberAnimation { duration: Theme.fast } }
                             }
                         }
-                        Text { Layout.fillWidth: true; elide: Text.ElideRight; text: hub.vMicMsg; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
+                        Text { Layout.fillWidth: true; elide: Text.ElideRight; text: hub.vMicMsg; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                     }
                     RowLayout {
                         visible: voiceView.sOk
@@ -2082,8 +2082,8 @@ FloatingWindow {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 0
-                            Text { text: "Clean up dictation"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
-                            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "Removes ums and false starts, fixes punctuation. Your words, not new ones."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
+                            Text { text: "Clean up dictation"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "Removes ums and false starts, fixes punctuation. Your words, not new ones."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                         }
                     }
                     RowLayout {
@@ -2115,8 +2115,8 @@ FloatingWindow {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 0
-                            Text { text: "Command mode"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
-                            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "“Open Firefox”, “turn on dark mode”: requests are done instead of typed. Say “type …” to force typing."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
+                            Text { text: "Command mode"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "“Open Firefox”, “turn on dark mode”: requests are done instead of typed. Say “type …” to force typing."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                         }
                     }
                     RowLayout {
@@ -2131,11 +2131,11 @@ FloatingWindow {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 0
-                            Text { text: "Hands-free (wake word)"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
+                            Text { text: "Hands-free (wake word)"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
                             Text {
                                 Layout.fillWidth: true; elide: Text.ElideRight
                                 text: "Say “Hey " + [].concat(hub.vs(["wake_words", "wake_word"], ["Obuntu"]))[0] + "” and your request. Listens on this computer only."
-                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                             }
                         }
                     }
@@ -2154,11 +2154,11 @@ FloatingWindow {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 0
-                            Text { text: "Recognise who is speaking"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
+                            Text { text: "Recognise who is speaking"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
                             Text {
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                                 text: "Uses the voices you add below. People it doesn't know are treated as guests: sending, buying, posting, deleting and Pilot tasks need the owner's OK."
-                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                             }
                         }
                     }
@@ -2221,7 +2221,7 @@ FloatingWindow {
                         Text {
                             visible: hub.vDict.length === 0
                             text: "No words yet."
-                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                         }
                     }
 
@@ -2369,7 +2369,7 @@ FloatingWindow {
                             Text {
                                 Layout.fillWidth: true; elide: Text.ElideRight
                                 text: [modelData.runtime, modelData.in_use.length ? "in use" : (modelData.downloaded ? "downloaded" : "not downloaded")].join(" · ")
-                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                             }
                         }
                     }
@@ -2500,7 +2500,7 @@ FloatingWindow {
                         Text {
                             visible: lim.signedOut
                             text: "Not signed in" + (lim.canSignIn ? ": sign in to see its limits" : "")
-                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                         }
                         Repeater {
                             model: lim.modelData.windows || []
@@ -2514,7 +2514,7 @@ FloatingWindow {
                                 Accessible.role: Accessible.ProgressBar
                                 Accessible.name: lim.modelData.short + " " + modelData.label + ": " + Math.round(leftPct) + "% left"
                                                  + (modelData.resets_in != null ? ", resets in " + hub.fmtDur(modelData.resets_in) : "")
-                                Text { text: win.modelData.label; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; Layout.preferredWidth: 130; elide: Text.ElideRight }
+                                Text { text: win.modelData.label; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; Layout.preferredWidth: 130; elide: Text.ElideRight }
                                 Rectangle {
                                     Layout.fillWidth: true; implicitHeight: 4; radius: 2; color: Theme.c.border
                                     Rectangle {
@@ -2524,11 +2524,11 @@ FloatingWindow {
                                 }
                                 Text {
                                     text: Math.round(win.leftPct) + "% left" + (win.est ? " est." : "")
-                                    color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; Layout.preferredWidth: 80
+                                    color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm; Layout.preferredWidth: 80
                                 }
                                 Text {
                                     text: win.modelData.resets_in != null ? "resets " + hub.fmtDur(win.modelData.resets_in) : ""
-                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; Layout.preferredWidth: 90
+                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; Layout.preferredWidth: 90
                                 }
                             }
                         }
@@ -2590,11 +2590,11 @@ FloatingWindow {
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 0
-                        Text { text: "Help train Obuntu's model"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
+                        Text { text: "Help train Obuntu's model"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
                         Text {
                             Layout.fillWidth: true; wrapMode: Text.Wrap
                             text: "Keeps what Pilot and AI agents do on Obuntu's own panels, bar and dock: which control, and whether it worked. No screenshots, other apps, window titles or clipboard."
-                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                         }
                         Text {
                             text: (hub.trainStatus.episodes || 0) + " sessions · " + (hub.trainStatus.steps || 0) + " steps kept"
@@ -2625,12 +2625,12 @@ FloatingWindow {
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 0
-                        Text { text: "Agent layer" + (hub.agentLayer.on ? " · on" : " · off"); color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
+                        Text { text: "Agent layer" + (hub.agentLayer.on ? " · on" : " · off"); color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
                         Text {
                             Layout.fillWidth: true; wrapMode: Text.Wrap
                             text: hub.agentLayer.blocked_by_policy ? String(hub.agentLayer.blocked_by_policy)
                                   : "Keeps a live, private map of your windows and their buttons so Pilot and AI agents read the screen faster and more reliably. Turns on app accessibility. Off by default."
-                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                         }
                     }
                 }
