@@ -16,6 +16,7 @@ import qs.theme
 PanelWindow {
     id: overlay
     required property var theme
+    property var panel: null            // the quick panel: Uninstall runs as its task (progress chip in the bar)
     signal askAiRequested(string query)
 
     property bool open: false
@@ -128,6 +129,11 @@ PanelWindow {
         function open(menu: string): void { overlay.show(menu || "root"); }
         function search(text: string): void { overlay.show("root"); overlay.query = text; }
         function close(): void { overlay.open = false; }
+        // For tests and scripts: the app options menu (right-click / Menu key / Shift+F10) on the
+        // first app row of a search; what it shows; and a key sent to it as to the search box
+        function context(text: string): void { overlay.show("root"); overlay.query = text; ctxTimer.restart(); }
+        function ctx(): string { return appMenu.describe(); }
+        function ctxkey(name: string): void { overlay.fakeKey(name); }
         // For tests and scripts: the visible rows as "kind|label|sub" lines
         function rows(): string { return overlay.results.map(r => r.kind + "|" + (r.label || "") + "|" + (r.sub || "")).join("\n"); }
     }
@@ -200,8 +206,17 @@ PanelWindow {
         recentWriter.running = true;
     }
 
+    // Apps just uninstalled disappear at once (the desktop entries catch up a moment later)
+    property var removedIds: []
+    Connections {
+        target: DesktopEntries.applications
+        function onValuesChanged() {
+            const ids = DesktopEntries.applications.values.map(a => a.id);
+            overlay.removedIds = overlay.removedIds.filter(id => ids.indexOf(id) >= 0);
+        }
+    }
     readonly property var apps: {
-        const list = DesktopEntries.applications.values.filter(a => !a.noDisplay);
+        const list = DesktopEntries.applications.values.filter(a => !a.noDisplay && overlay.removedIds.indexOf(a.id) < 0);
         list.sort((a, b) => a.name.localeCompare(b.name));
         return list;
     }
@@ -405,6 +420,51 @@ PanelWindow {
         pinProc.running = true;
     }
 
+    // ---------- app options menu (right-click, Menu key, Shift+F10) ----------
+    function openContext(r, pt, keyboard) {
+        if (!r || r.kind !== "app" || !r.app) return;
+        const i = overlay.results.indexOf(r);
+        if (i >= 0) overlay.selectedIndex = i;
+        appMenu.openFor(r.app, overlay.isPinned(r), !!keyboard);
+        appMenu.x = Math.max(8, Math.min(pt.x, card.width - appMenu.width - 8));
+        appMenu.y = Math.max(8, Math.min(pt.y, card.height - appMenu.height - 8));
+    }
+    function openContextForSelected() {
+        const r = overlay.results[overlay.selectedIndex];
+        if (!r || r.kind !== "app") return false;
+        const item = list.itemAtIndex(overlay.selectedIndex);
+        const p = item ? item.mapToItem(card, item.width - 80, item.height / 2) : Qt.point(card.width / 2, 120);
+        overlay.openContext(r, p, true);
+        return true;
+    }
+    Timer { id: ctxTimer; interval: 150; onTriggered: { if (!overlay.openContextForSelected()) overlay.openContext(overlay.results.find(r => r.kind === "app"), Qt.point(card.width / 2, 120), true); } }
+    // Keys in the search box. The menu is modal while it is up; Menu / Shift+F10 open it for the picked app.
+    function searchKey(ev) {
+        if (appMenu.handleKey(ev)) { ev.accepted = true; return true; }
+        if (Theme.isMenuKey(ev)) { ev.accepted = true; overlay.openContextForSelected(); return true; }
+        return false;
+    }
+    function fakeKey(name) {
+        const keys = { down: Qt.Key_Down, up: Qt.Key_Up, left: Qt.Key_Left, right: Qt.Key_Right, enter: Qt.Key_Return, esc: Qt.Key_Escape, menu: Qt.Key_Menu, home: Qt.Key_Home, end: Qt.Key_End };
+        searchKey({ key: keys[name] || 0, modifiers: 0, isAutoRepeat: false, accepted: false });
+    }
+    function uninstallApp(app) {
+        if (!overlay.panel) return;
+        const id = app.id;
+        overlay.open = false;
+        overlay.panel.runTask("Uninstalling " + app.name, ["obuntu-app", "uninstall", id], {
+            after: code => {
+                if (code !== 0) return;
+                overlay.removedIds = overlay.removedIds.concat([id]);
+                overlay.pinnedIds = overlay.pinnedIds.filter(x => x !== id);
+                const r = Object.assign({}, overlay.recent);
+                delete r[id];
+                overlay.recent = r;
+            }
+        });
+    }
+    onOpenChanged: if (!open) appMenu.close()
+
     function activate(r) {
         if (!r) return;
         switch (r.kind) {
@@ -561,6 +621,7 @@ PanelWindow {
                         Keys.onReturnPressed: overlay.activate(overlay.results[overlay.selectedIndex])
                         Keys.onEnterPressed: overlay.activate(overlay.results[overlay.selectedIndex])
                         Keys.onPressed: event => {
+                            if (overlay.searchKey(event)) return;
                             if (event.key === Qt.Key_Backspace && overlay.query.length === 0) { overlay.goBack(); event.accepted = true; }
                             else if (event.key === Qt.Key_PageDown) { overlay.move(8); event.accepted = true; }
                             else if (event.key === Qt.Key_P && (event.modifiers & Qt.ControlModifier)) { overlay.togglePin(overlay.results[overlay.selectedIndex]); event.accepted = true; }
@@ -705,11 +766,15 @@ PanelWindow {
                         anchors.fill: parent
                         enabled: !parent.isHeader
                         hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
                         cursorShape: Qt.PointingHandCursor
                         // Only a real mouse move picks the row: rows scrolling under a resting
                         // pointer must not steal the keyboard selection
                         onPositionChanged: m => overlay.hoverPick(rowMa, m, index)
-                        onClicked: overlay.activate(modelData)
+                        onClicked: m => {
+                            if (m.button === Qt.RightButton) { overlay.selectedIndex = index; overlay.openContext(modelData, rowMa.mapToItem(card, m.x, m.y), false); }
+                            else overlay.activate(modelData);
+                        }
                     }
                     // Pin / unpin this app in the dock
                     Rectangle {
@@ -746,7 +811,7 @@ PanelWindow {
                 Layout.rightMargin: 16
                 spacing: 16
                 Repeater {
-                    model: [["↑↓", "move"], ["↵", "open"], ["Ctrl+P", "pin"], ["⌫", "back"], ["?", "ask AI"], ["=", "calculate"], ["/", "files"]]
+                    model: [["↑↓", "move"], ["↵", "open"], ["Ctrl+P", "pin"], ["Menu", "options"], ["⌫", "back"], ["?", "ask AI"], ["=", "calculate"], ["/", "files"]]
                     delegate: Row {
                         required property var modelData
                         spacing: 5
@@ -760,6 +825,16 @@ PanelWindow {
                 }
                 Item { Layout.fillWidth: true }
             }
+        }
+
+        // Click anywhere else on the card closes the options menu (outside the card the overlay closes)
+        MouseArea { anchors.fill: parent; z: 19; enabled: appMenu.visible; onClicked: appMenu.close() }
+        AppContextMenu {
+            id: appMenu
+            onOpenApp: app => { overlay.remember(app.id); overlay.open = false; app.execute(); }
+            onNewWindow: action => { overlay.open = false; action.execute(); }
+            onTogglePin: app => overlay.togglePin({ kind: "app", app: app })
+            onUninstall: (app, inf) => overlay.uninstallApp(app)
         }
     }
 }

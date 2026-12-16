@@ -236,6 +236,7 @@ ShellRoot {
     MenuOverlay {
         id: menuOverlay
         theme: root.theme
+        panel: quickPanel
         onAskAiRequested: query => aiOverlay.openWithQuery(query)
     }
 

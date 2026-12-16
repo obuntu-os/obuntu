@@ -295,6 +295,129 @@ class PopupRules(unittest.TestCase):
                     bad.append(f.name)
         self.assertEqual(bad, [])
 
+class AppSourceAndUninstall(unittest.TestCase):
+    """obuntu-app: which installer an app came from, and what may be removed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.app = load("obuntu-app")
+        self.app.HOME = self.home
+        self.app.DATA_HOME = self.home / ".local/share"
+        (self.app.DATA_HOME / "applications").mkdir(parents=True)
+        os.environ["XDG_DATA_DIRS"] = str(self.root / "share")
+        self.sysapps = self.root / "share/applications"
+        self.sysapps.mkdir(parents=True)
+        self.calls = []
+        self.pkgs = {}      # file -> package for dpkg -S
+        self.app.run = self.fake_run
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fake_run(self, argv, timeout=8):
+        self.calls.append(argv)
+        if argv[0] == "dpkg":
+            pkg = self.pkgs.get(argv[2])
+            return (0, f"{pkg}: {argv[2]}\n") if pkg else (1, "")
+        if argv[0] == "dpkg-query":
+            return 0, "1.2.3\t2048"
+        if argv[:3] == ["env", "LC_ALL=C", "apt-get"]:
+            return 0, "".join(f"Purg {p} [1]\n" for p in self.plan.get(argv[-1], [argv[-1]]))
+        return 0, ""
+
+    plan = {}
+
+    def desktop(self, name, body="", where=None):
+        d = where or self.sysapps
+        f = d / f"{name}.desktop"
+        f.write_text(f"[Desktop Entry]\nType=Application\nName={name.title()}\nExec=true\n{body}")
+        self.pkgs[str(f)] = name
+        return f
+
+    def test_apt_app_maps_to_its_package_with_version_and_size(self):
+        self.desktop("zathura")
+        i = self.app.info("zathura")
+        self.assertEqual((i["source"], i["package"], i["version"], i["size"]), ("apt", "zathura", "1.2.3", 2048 * 1024))
+        self.assertTrue(i["removable"])
+        self.assertTrue(i["needs_root"])
+        self.assertIn("apt package zathura", i["what"])
+
+    def test_other_sources_map_to_their_installer(self):
+        snaps = self.root / "snapd"
+        snaps.mkdir()
+        self.app.SNAP_DIR = snaps
+        self.desktop("firefox_firefox", "X-SnapInstanceName=firefox\n", snaps)
+        self.assertEqual(self.app.info("firefox_firefox")["source"], "snap")
+        self.assertEqual(self.app.info("firefox_firefox")["package"], "firefox")
+        fp = self.home / ".local/share/flatpak/exports/share/applications"
+        fp.mkdir(parents=True)
+        self.desktop("org.gimp.GIMP", "X-Flatpak=org.gimp.GIMP\n", fp)
+        i = self.app.info(str(fp / "org.gimp.GIMP.desktop"))
+        self.assertEqual((i["source"], i["package"], i["scope"]), ("flatpak", "org.gimp.GIMP", "user"))
+        self.desktop("obuntu-appimage-foo", "X-Obuntu-AppImage=/nonexistent\n", self.app.DATA_HOME / "applications")
+        self.assertEqual(self.app.info("obuntu-appimage-foo")["source"], "appimage")
+        self.assertFalse(self.app.info("obuntu-appimage-foo")["needs_root"])
+        self.desktop("obuntu-webapp-bar", where=self.app.DATA_HOME / "applications")
+        self.assertEqual(self.app.info("obuntu-webapp-bar")["source"], "webapp")
+        self.desktop("mytool", where=self.app.DATA_HOME / "applications")
+        self.assertEqual(self.app.info("mytool")["source"], "user")
+
+    def test_core_apps_are_refused_with_a_plain_reason(self):
+        for ident, word in (("thunar", "file manager"), ("foot", "terminal"), ("obuntu-welcome", "part of Obuntu"),
+                            ("dev.obuntu.ai", "part of Obuntu")):
+            self.desktop(ident)
+            i = self.app.info(ident)
+            self.assertFalse(i["removable"], ident)
+            self.assertIn(word, i["reason"], ident)
+        # a core package behind an ordinary desktop id, and a system settings app
+        f = self.desktop("somefm")
+        self.pkgs[str(f)] = "thunar"
+        self.assertIn("core package", self.app.info("somefm")["reason"])
+        self.desktop("settingsy", "Categories=Settings;System;\n")
+        self.assertIn("settings", self.app.info("settingsy")["reason"])
+
+    def test_refused_app_is_never_uninstalled(self):
+        self.desktop("thunar")
+        self.assertEqual(self.app.uninstall("thunar"), 1)
+        self.assertFalse([c for c in self.calls if c[0] == "pkexec"])
+
+    def test_plan_blocks_a_removal_that_would_take_a_core_package(self):
+        self.desktop("someplugin")
+        self.plan = {"someplugin": ["someplugin", "obuntu-core"]}
+        i = self.app.info("someplugin", plan=True)
+        self.assertFalse(i["removable"])
+        self.assertIn("obuntu-core", i["reason"])
+        self.plan = {"someplugin": ["someplugin", "libfoo"]}
+        i = self.app.info("someplugin", plan=True)
+        self.assertTrue(i["removable"])
+        self.assertEqual(i["also"], ["libfoo"])
+
+    def test_uninstall_runs_pkexec_only_for_root_sources_and_unpins(self):
+        self.desktop("zathura")
+        called = []
+        self.app.subprocess = type("S", (), {"call": staticmethod(lambda argv: called.append(argv) or 0)})
+        self.assertEqual(self.app.uninstall("zathura"), 0)
+        self.assertEqual(called[0][:2], ["pkexec", "env"])
+        self.assertEqual(called[0][-3:], ["purge", "-y", "zathura"])
+        self.assertIn(["obuntu-dock", "unpin", "zathura.desktop"], self.calls)
+        called.clear()
+        f = self.desktop("mytool", where=self.app.DATA_HOME / "applications")
+        self.assertEqual(self.app.uninstall("mytool"), 0)
+        self.assertFalse(called)           # a plain launcher entry needs no root and no command
+        self.assertFalse(f.exists())
+
+    def test_dry_run_changes_nothing(self):
+        f = self.desktop("mytool", where=self.app.DATA_HOME / "applications")
+        self.assertEqual(self.app.uninstall("mytool", dry=True), 0)
+        self.assertTrue(f.exists())
+
+    def test_unknown_app(self):
+        self.assertFalse(self.app.info("nope")["found"])
+        self.assertEqual(self.app.uninstall("nope"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

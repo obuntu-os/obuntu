@@ -113,6 +113,13 @@
       "verified": "App, settings and action search, calculator and file search all return results and launch."
     },
     {
+      "id": "app-context-menu",
+      "name": "App options menu (right-click) with Uninstall",
+      "description": "Right-click an app in Super+Space (or press the Menu key / Shift+F10 on it): Open, Open in new window, Pin to dock, App info (source, version, size) and Uninstall…, which names what will be removed, asks first, runs as a task with the progress chip in the bar, and refuses the file manager, terminal, settings and Obuntu's own apps. Works for apt, Snap, Flatpak, AppImage and web apps (obuntu-app).",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
       "id": "dock",
       "name": "Dock",
       "description": "Pinned apps, running apps with their icons, right-click menu, minimise and restore.",

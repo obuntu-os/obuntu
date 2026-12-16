@@ -31,6 +31,8 @@ mkdir -p "$T/home" "$T/rt/obuntu/computer"; chmod 700 "$T/rt" "$T/rt/obuntu" "$T
 # One app the user has launched before (launcher search must still filter it)
 mkdir -p "$T/home/.local/share/applications" "$T/home/.local/state/obuntu"
 printf '[Desktop Entry]\nType=Application\nName=Zyxqa Recent App\nExec=true\n' > "$T/home/.local/share/applications/zyxqa-recent.desktop"
+printf '[Desktop Entry]\nType=Application\nName=Zyxqb Win App\nExec=true\nActions=new-window;\n[Desktop Action new-window]\nName=New Window\nExec=true\n' > "$T/home/.local/share/applications/zyxqb-win.desktop"
+printf '[Desktop Entry]\nType=Application\nName=Zyxqc Core App\nExec=true\n' > "$T/home/.local/share/applications/zyxqc-core.desktop"
 printf '{"zyxqa-recent":{"n":9,"t":%s000}}' "$(date +%s)" > "$T/home/.local/state/obuntu/launcher-recent.json"
 # QML_SMOKE_THEME=<file>: a shell.json ({"colors":{...},"appearance":"light"}) in place before the shell starts
 if [[ -n "${QML_SMOKE_THEME:-}" ]]; then
@@ -179,6 +181,42 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "the queued task runs after the first and ends as done" grep -q '"state":"done".*"title":"Second task' <<<"$(chip)"
   ipc panel run "Broken task" "echo see https://example.org/mirror/notes; exit 3" >/dev/null; sleep 1
   expect "a failed task stays red in the bar" grep -q '"state":"failed"' <<<"$(chip)"
+
+  # App options menu (right-click / Menu key / Shift+F10 on an app in Super+Space), stub apps and a stub obuntu-app
+  ctx() { ipc launcher ctx | tr -d '"'; }
+  ck() { ipc launcher ctxkey "$1" >/dev/null; sleep 0.3; }
+  ipc launcher context zyxqa >/dev/null; sleep 0.9
+  expect "app options: Open, Pin to dock, App info, Uninstall… (no new window for an app without one)" [ "$(ctx)" = "menu|0|Open;Pin to dock;App info;Uninstall…" ]
+  ck down; ck down; ck enter; sleep 0.8
+  expect "app options: App info names the source, package, version and size" bash -c '[[ "$0" == info\|*"Source: apt package"*"Package: zyxqa-pkg"*"Version: 1.2.3"*"Size: 2.0 MB"* ]]' "$(ctx)"
+  ck esc
+  expect "app options: Esc in App info goes back to the menu" [ "$(ctx)" = "menu|2|Open;Pin to dock;App info;Uninstall…" ]
+  ck down; ck enter; sleep 1
+  expect "app options: Uninstall asks first and says what is removed (package, extras, password)" bash -c '[[ "$0" == confirm\|0\|*"zyxqa-pkg"*"zyxqa-data"*password* ]]' "$(ctx)"
+  ck enter
+  expect "app options: Cancel (the default) backs out" [ "$(ctx | cut -c1-5)" = "menu|" ]
+  expect "app options: nothing was removed yet" [ ! -e "$T/home/uninstall.log" ]
+  ck enter; sleep 1; ck right
+  expect "app options: Right moves to the Uninstall button" [ "$(ctx | cut -c1-10)" = "confirm|1|" ]
+  ck enter; sleep 0.5
+  expect "app options: Uninstall runs as a panel task with a progress chip" grep -q '"title":"Uninstalling Zyxqa Recent App"' <<<"$(chip)"
+  expect "app options: the uninstall command got the app" grep -q zyxqa-recent "$T/home/uninstall.log"
+  expect "app options: the menu and launcher closed" [ "$(ctx)" = "closed" ]
+  sleep 2.5
+  ipc launcher search zyxqa >/dev/null; sleep 0.6
+  expect "app options: the app is gone from the list afterwards" no_rows "Zyxqa"
+  ipc launcher search zyxqb >/dev/null; sleep 0.6; ck menu
+  expect "app options: the Menu key opens it, with Open in new window for an app that has one" [ "$(ctx)" = "menu|0|Open;Open in new window;Pin to dock;App info;Uninstall…" ]
+  ck esc
+  expect "app options: Esc closes only the menu" [ "$(ctx)" = "closed" ]
+  expect "app options: the launcher is still open after that Esc" grep -q 'app|Zyxqb Win App' <<<"$(ipc launcher rows)"
+  ipc launcher context zyxqc >/dev/null; sleep 0.9
+  ck end; ck enter; sleep 1
+  expect "app options: a core app is refused with a plain reason" bash -c '[[ "$0" == confirm\|0\|*"file manager"*"can'"'"'t be removed"* ]]' "$(ctx)"
+  ck enter
+  expect "app options: Back from the refusal returns to the menu" [ "$(ctx | cut -c1-5)" = "menu|" ]
+  ipc launcher close >/dev/null; sleep 0.3
+  expect "app options: closing the launcher closes the menu" [ "$(ctx)" = "closed" ]
 fi
 
 # A suite's own extra checks (e.g. tests/qml-smoke-access.sh): sourced with ipc/expect/kb/vis available
