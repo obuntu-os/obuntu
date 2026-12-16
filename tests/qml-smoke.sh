@@ -27,7 +27,7 @@ T="$(mktemp -d /tmp/qsh.XXXXXX)"      # short: the IPC socket path must fit
 pid=""
 cleanup() { [[ -n "${QML_SMOKE_LOG:-}" ]] && cp "$T/log.txt" "$QML_SMOKE_LOG"; [[ -n "$pid" ]] && kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
-mkdir -p "$T/home" "$T/rt"; chmod 700 "$T/rt"
+mkdir -p "$T/home" "$T/rt/obuntu/computer"; chmod 700 "$T/rt" "$T/rt/obuntu" "$T/rt/obuntu/computer"   # the HUD watches hud.json there
 # One app the user has launched before (launcher search must still filter it)
 mkdir -p "$T/home/.local/share/applications" "$T/home/.local/state/obuntu"
 printf '[Desktop Entry]\nType=Application\nName=Zyxqa Recent App\nExec=true\n' > "$T/home/.local/share/applications/zyxqa-recent.desktop"
@@ -180,6 +180,9 @@ if [[ -z "${custom_steps:-}" ]]; then
   ipc panel run "Broken task" "echo see https://example.org/mirror/notes; exit 3" >/dev/null; sleep 1
   expect "a failed task stays red in the bar" grep -q '"state":"failed"' <<<"$(chip)"
 fi
+
+# A suite's own extra checks (e.g. tests/qml-smoke-access.sh): sourced with ipc/expect/kb/vis available
+[[ -n "${QML_SMOKE_EXTRA:-}" ]] && source "$QML_SMOKE_EXTRA"
 
 log="$(sed 's/\x1b\[[0-9;]*m//g' "$T/log.txt" | grep -v 'pipewire\|qs.theme not installed\|locale\|Saving logs\|Launching config\|Shell ID\|Failed to start IPC\|HyprlandFocusGrab\|Hyprland IPC\|HYPRLAND_INSTANCE\|hyprland')"
 bad="$(printf '%s\n' "$log" | grep -E 'ERROR|WARN.*(TypeError|ReferenceError|Cannot assign|non-existent|is not a function|Unable to assign|undefined)|qml:.*(Error|error)' )"

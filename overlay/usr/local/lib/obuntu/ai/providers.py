@@ -373,6 +373,7 @@ _MANAGED_MAP = {
     "allow_cloud_screenshots": ("computer", "allow_cloud_screenshots"),
     "computer_control": ("computer", "enabled"),
     "allow_mcp_control": ("computer", "allow_mcp_control"),
+    "allow_remembered_grants": ("computer", "allow_remembered_grants"),
 }
 
 
@@ -437,6 +438,8 @@ def load_full_policy() -> dict[str, Any]:
         "allow_clipboard_read": False,
         "max_steps": 20,
         "allow_mcp_control": True,
+        "remember_grants": True,
+        "allow_remembered_grants": True,
         "browser_cdp": "auto",
     }
     if POLICY_PATH.is_file():

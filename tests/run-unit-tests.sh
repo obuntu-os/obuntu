@@ -65,6 +65,7 @@ done
 # skips itself when Quickshell isn't installed)
 run "qml-smoke" bash "$ROOT/tests/qml-smoke.sh"
 run "qml-smoke-aihub" bash "$ROOT/tests/qml-smoke-aihub.sh"
+run "qml-smoke-access" bash "$ROOT/tests/qml-smoke-access.sh"
 
 run "feature-status --check" python3 "$ROOT/scripts/gen-feature-status.py" --check
 

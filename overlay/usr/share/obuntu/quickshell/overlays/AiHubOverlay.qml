@@ -336,6 +336,28 @@ FloatingWindow {
     }
     Timer { id: trainDeleteReset; interval: 5000; onTriggered: hub.trainDeleteArmed = false }
 
+    // Apps allowed to control the computer (obuntu-computer grants; computer/grants.py)
+    property var grantsInfo: ({ always_ask: false, remembering: true, why_not: "", grants: [] })
+    Process {
+        id: grantsProc
+        command: ["obuntu-computer", "grants", "list", "--json"]
+        running: hub.visible && hub.activeTab === "usage"
+        stdout: StdioCollector { onStreamFinished: { try { const d = JSON.parse(this.text.trim()); if (d) hub.grantsInfo = d; } catch (e) {} } }
+    }
+    Process {
+        id: grantsActProc
+        onExited: (code, status) => { grantsProc.running = false; grantsProc.running = true; }
+    }
+    function grantsCmd(argv) {
+        if (grantsActProc.running) return;
+        grantsActProc.command = ["obuntu-computer", "grants"].concat(argv);
+        grantsActProc.running = true;
+    }
+    function scopeWords(ids) {
+        const m = hub.grantsInfo.scopes || {};
+        return (ids || []).map(i => m[i] || i).join(", ");
+    }
+
     // Agent layer (obuntu-agent-layer on|off; off by default)
     property var agentLayer: ({ on: false, blocked_by_policy: null })
     Process {
@@ -2715,6 +2737,66 @@ FloatingWindow {
                             text: hub.agentLayer.blocked_by_policy ? String(hub.agentLayer.blocked_by_policy)
                                   : "Keeps a live, private map of your windows and their buttons so Pilot and AI agents read the screen faster and more reliably. Turns on app accessibility. Off by default."
                             color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                        }
+                    }
+                }
+                // Apps allowed to control the computer (asked once, remembered per app; risky steps still ask)
+                ColumnLayout {
+                    id: grantsBox
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Text { text: "Apps allowed to control the computer"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.DemiBold; Layout.topMargin: 6 }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        ObToggle {
+                            label: "Always ask"
+                            enabled: hub.grantsInfo.remembering || hub.grantsInfo.always_ask
+                            checked: !!hub.grantsInfo.always_ask || !hub.grantsInfo.remembering
+                            onToggled: hub.grantsCmd(["always-ask", checked ? "off" : "on"])
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text { text: "Always ask"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text {
+                                Layout.fillWidth: true; wrapMode: Text.Wrap
+                                text: hub.grantsInfo.why_not && !hub.grantsInfo.always_ask ? String(hub.grantsInfo.why_not)
+                                      : "Ask every time an AI agent starts, and never remember a choice. Risky steps (send, buy, post, delete, sign in) always ask either way."
+                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                            }
+                        }
+                    }
+                    Text {
+                        visible: (hub.grantsInfo.grants || []).length === 0
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: "No app is allowed to control the computer without asking."
+                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                    }
+                    Repeater {
+                        model: hub.grantsInfo.grants || []
+                        delegate: RowLayout {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 10
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 0
+                                Text { text: modelData.name; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; elide: Text.ElideRight; Layout.fillWidth: true }
+                                Text {
+                                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                                    text: hub.scopeWords(modelData.scopes) + " · since " + String(modelData.granted || "").slice(0, 10)
+                                          + (modelData.expires ? " · until " + String(modelData.expires).slice(0, 10) : "")
+                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                                }
+                            }
+                            ObButton {
+                                kind: "secondary"
+                                implicitHeight: 28
+                                text: "Remove"
+                                description: "This app asks again next time"
+                                onClicked: hub.grantsCmd(["revoke", modelData.key])
+                            }
                         }
                     }
                 }

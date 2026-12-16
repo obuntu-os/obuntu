@@ -153,6 +153,11 @@ keys = ["screen.*", "usb.*", "ai.*"]   # panels show these as "Managed by Exampl
 
 (The real file uses one key per line; see the example.)
 
+AI agent access (`[ai]`): `computer_control = false` or `allow_mcp_control = false` blocks outside AI agents from the
+desktop altogether. `allow_remembered_grants = false` keeps them but removes "Always allow": every new agent session
+asks again and nothing is stored in `~/.config/obuntu/computer-grants.json`. Risky single steps (send, buy, post, delete,
+sign in) always ask, whatever the policy says.
+
 ### What a client refuses
 
 A client refuses a policy when:

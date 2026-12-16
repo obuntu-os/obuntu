@@ -352,6 +352,26 @@ COMPUTER_TOOLS = [
         },
     },
     {
+        "name": "computer_request_access",
+        "description": "Ask the person ONCE, up front, for everything you will need to do on this computer, instead of "
+                       "being stopped at each new kind of action. They see your name and a plain-words list with a tick "
+                       "box per scope, and choose Allow once / Always allow / Deny. Scopes: read_screen (look at windows, "
+                       "read text), control_input (click, type, keys, scroll, drag, focus a window), open_apps_urls "
+                       "(open apps and links), browser (browser tabs/pages), change_settings (obuntu_set), macros. "
+                       "Returns which scopes were allowed. Risky single actions (send, buy, post, delete, sign in) "
+                       "still ask every time, whatever was allowed here.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scopes": {"type": "array", "items": {"type": "string", "enum": ["read_screen", "control_input", "open_apps_urls", "browser", "change_settings", "macros"]},
+                           "description": "Only what you really need."},
+                "reason": {"type": "string", "description": "One short sentence for the person: what you are going to do."},
+            },
+            "required": ["scopes"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "computer_stop",
         "description": "Clear the live HUD overlay and cleanly end the computer-control session.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -395,7 +415,9 @@ class ComputerSession:
         self._a11y = None
         self._monitor = None
         self._last_state = None
-        self._session_consented = False
+        self._session_scopes: set[str] = set()   # scopes the person allowed for this session (grants.py)
+        self._client_info: dict = {}              # MCP clientInfo from `initialize`
+        self._client_cache: dict | None = None
         self._kb_target = None   # what the last click/type aimed at (keyboard_focus() terms)
 
     def _init(self, mouse_takeover: bool = True):
@@ -408,7 +430,7 @@ class ComputerSession:
             self._a11y.__enter__()
             # An outside agent, not Obuntu's Pilot: its own pill label, and the pill goes idle 25 s
             # after its last action (or when this process exits) instead of staying "in control".
-            self._hud = HudController(model_label="mcp-agent", owner="mcp", owner_label="An AI agent",
+            self._hud = HudController(model_label="mcp-agent", owner="mcp", owner_label=self.client()["name"],
                                       idle_after_s=25.0, on_idle=self._release_control)
             self._hud.extra["control"] = "mcp"
             from computer.trainrec import SessionRecorder
@@ -459,17 +481,56 @@ class ComputerSession:
         if self._a11y is not None:
             self._a11y.__exit__(None, None, None)
             self._a11y = None
-        self._session_consented = False
+        self._session_scopes = set()
 
-    def _confirm(self, summary: str, reason: str, target_rect=None) -> str:
+    def _confirm(self, summary: str, reason: str, target_rect=None, **kw) -> str:
         assert self._hud is not None
         if self._monitor is not None:
             self._monitor.suspend_mouse_takeover(True)
         try:
-            return self._hud.request_confirmation(summary, reason, target_rect=target_rect)
+            return self._hud.request_confirmation(summary, reason, target_rect=target_rect, **kw)
         finally:
             if self._monitor is not None:
                 self._monitor.suspend_mouse_takeover(False)
+
+    def client(self) -> dict:
+        """Who is asking: the MCP clientInfo name + the program that started us (computer/grants.py)."""
+        if self._client_cache is None:
+            from computer import grants
+            self._client_cache = grants.identify_client(self._client_info)
+        return self._client_cache
+
+    def _ensure_scopes(self, needed: list[str], reason: str, cpol: dict) -> tuple[list[str], str]:
+        """OAuth-style consent. Returns (scopes now allowed among `needed`, "" or why not).
+        Remembered grants only ever cover these scopes. The per-action safety cards (send, buy,
+        delete, sign in, risky settings) are separate and are never skipped by a grant."""
+        from computer import grants
+        from computer.safety import log_computer_audit
+        client = self.client()
+        store = grants.load()
+        can_rem, why = grants.remembering_allowed(cpol, store)
+        have = set(self._session_scopes)
+        if can_rem:
+            have |= grants.granted_scopes(client["key"], store=store)
+        missing = [s for s in needed if s not in have]
+        if not missing:
+            return list(needed), ""
+        detail: dict = {}
+        dec = self._confirm(f"{client['name']} wants to use your computer",
+                            reason or "An outside AI agent is asking for access",
+                            extra=grants.access_card(client, missing, reason, can_rem, why), detail_out=detail)
+        detail["decision"] = dec
+        detail.setdefault("scopes", missing)
+        choice = grants.read_decision(detail, missing, can_rem)
+        log_computer_audit("mcp_consent", {"client": client["name"], "scopes": ",".join(missing)}, source="obuntu-mcp",
+                           status=f"user-{choice['decision']}" + (f"-{choice['remember']}" if choice["decision"] == "approve" else ""))
+        if choice["decision"] != "approve":
+            self.close()
+            return [], f"MCP computer-control session {'ABORTED' if choice['decision'] == 'abort' else 'DENIED'} by user."
+        self._session_scopes |= set(choice["scopes"])
+        if choice["remember"] in ("always", "30d") and can_rem:
+            grants.remember(client, choice["scopes"], days=30 if choice["remember"] == "30d" else None)
+        return [s for s in needed if s in have or s in choice["scopes"]], ""
 
     def _set(self, args: dict, cpol: dict) -> str:
         """obuntu_set: Agent API change, confirm-class settings behind the HUD approval card."""
@@ -549,22 +610,35 @@ class ComputerSession:
         assert self._hud is not None and self._act is not None
         redact_pii = bool(ai_cfg.get("redact_pii", True))
 
-        # Per-session explicit human consent gate on the first mutating MCP desktop action!
         is_mutating = (
             name in {"computer_click", "computer_hover", "computer_drag", "computer_type", "computer_key", "computer_scroll", "computer_open_app", "computer_open_url", "computer_focus_window", "computer_recipe", "obuntu_set"}
             or (name == "computer_browser" and str(args.get("action", "")) not in ("status", "tabs"))
             or (name == "computer_macro" and str(args.get("action", "")) in ("play", "save_last"))
         )
-        if is_mutating and not self._session_consented and cpol.get("require_confirmation", True):
-            dec = self._confirm(
-                f"Allow MCP agent to control your desktop (first action: {name})",
-                "New external MCP computer-control session consent",
-            )
-            if dec != "approve":
-                log_computer_audit("mcp_consent", {"first_tool": name}, source="obuntu-mcp", status=f"user-{dec}")
-                self.close()
-                return f"MCP computer-control session {dec.upper()} by user."
-            self._session_consented = True
+
+        # Consent is per scope (computer/grants.py): asked once up front, remembered only if the person says so.
+        from computer import grants as _grants
+        if name == "computer_request_access":
+            want = _grants.clean_scopes(args.get("scopes"))
+            if not want:
+                return json.dumps({"error": "scopes must list at least one of: " + ", ".join(_grants.SCOPE_ORDER),
+                                   "scopes": {k: v["label"] for k, v in _grants.SCOPES.items()}})
+            if not cpol.get("require_confirmation", True):
+                self._session_scopes |= set(want)
+                return json.dumps({"granted": want, "denied": [], "remembered": False})
+            ok, msg = self._ensure_scopes(want, str(args.get("reason", ""))[:200], cpol)
+            if msg:
+                return msg
+            return json.dumps({"granted": ok, "denied": [s for s in want if s not in ok],
+                               "remembered": bool(_grants.granted_scopes(self.client()["key"]) >= set(ok)) and bool(ok)})
+        need = _grants.scope_for(name, args)
+        if need and cpol.get("require_confirmation", True):
+            ok, msg = self._ensure_scopes([need], f"First action: {name}", cpol)
+            if msg:
+                return msg
+            if need not in ok:
+                return (f"Not allowed: you did not allow '{_grants.SCOPES[need]['label']}'. "
+                        "Call computer_request_access if it is really needed.")
 
         if is_mutating:
             # One owner of the computer at a time, and the HUD says the same as `obuntu-computer control`.
@@ -1045,6 +1119,8 @@ def handle_message(msg: dict, computer_enabled: bool = False) -> dict | None:
     tools = READONLY_TOOLS + COMPUTER_TOOLS if computer_enabled else READONLY_TOOLS
 
     if method == "initialize":
+        _SESSION._client_info = params.get("clientInfo") if isinstance(params.get("clientInfo"), dict) else {}
+        _SESSION._client_cache = None
         info = dict(SERVER_INFO)
         if computer_enabled:
             info["name"] = "obuntu-computer"

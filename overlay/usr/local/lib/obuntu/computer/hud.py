@@ -372,8 +372,11 @@ class HudController:
             CONFIRM_REQ_PATH.unlink(missing_ok=True)
             CONFIRM_RESP_PATH.unlink(missing_ok=True)
 
-    def request_confirmation(self, summary: str, reason: str, target_rect: Rect | None = None, timeout_s: float = 40.0) -> str:
+    def request_confirmation(self, summary: str, reason: str, target_rect: Rect | None = None, timeout_s: float = 40.0,
+                             extra: dict | None = None, detail_out: dict | None = None) -> str:
         """
+        extra: more card fields (an access card: kind/client/scopes, see computer/grants.py).
+        detail_out: filled with the person's whole answer (scopes ticked, remember choice).
         Fail-closed human confirmation gate using a 128-bit cryptographic nonce:
           1. Native Quickshell ComputerOverlay card (pointer-only Approve, Esc=Abort)
           2. Fuzzel dmenu fallback with 'Deny Action' as FIRST/default item (never Approve first!)
@@ -397,6 +400,7 @@ class HudController:
                 "reason": reason[:160],
                 "pid": os.getpid(),                       # the overlay hides the card if this dies
                 "deadline": round(time.time() + timeout_s, 3),
+                **(extra or {}),
             }
             try:
                 _atomic_write(CONFIRM_REQ_PATH, confirm_obj)
@@ -418,6 +422,8 @@ class HudController:
                         try:
                             resp = json.loads(CONFIRM_RESP_PATH.read_text())
                             if resp.get("nonce") == nonce:
+                                if detail_out is not None:
+                                    detail_out.update(resp)
                                 dec = str(resp.get("decision", "deny")).lower()
                                 return dec if dec in ("approve", "deny", "abort") else "deny"
                         except Exception:
@@ -429,6 +435,18 @@ class HudController:
                 CONFIRM_REQ_PATH.unlink(missing_ok=True)
                 self._my_nonce = ""
                 turn.release()
+
+        access = (extra or {}).get("kind") == "access"
+        offered = [x["id"] for x in (extra or {}).get("scopes", [])]
+        if access and os.environ.get("WAYLAND_DISPLAY") and shutil.which("fuzzel"):
+            who = (extra or {}).get("client", "this app")
+            opts = ["Deny", "Allow once (this session)"] + ([f"Always allow {who}"] if extra.get("can_remember") else [])
+            r = subprocess.run(["fuzzel", "--dmenu", f"--prompt={who}: {', '.join(offered)}"[:90], "--width=60", "--lines=3"],
+                               input="\n".join(opts) + "\n", text=True, capture_output=True)
+            ch = r.stdout.strip().lower()
+            if detail_out is not None:
+                detail_out.update({"scopes": offered, "remember": "always" if ch.startswith("always") else "once"})
+            return "approve" if ch.startswith(("allow", "always")) else "deny"
 
         if os.environ.get("WAYLAND_DISPLAY") and shutil.which("fuzzel"):
             # Fail-closed: Deny is FIRST so a stray/injected Return never approves!
@@ -443,6 +461,16 @@ class HudController:
             if "abort" in ch or "take over" in ch:
                 return "abort"
             return "deny"
+
+        if access and os.isatty(0):
+            print(f"\n[ACCESS] {(extra or {}).get('client', 'An app')} asks to: {', '.join(offered)}")
+            try:
+                ans = input("  [o]nce this session / [a]lways / [d]eny? [d]: ").strip().lower()
+            except EOFError:
+                return "deny"
+            if detail_out is not None:
+                detail_out.update({"scopes": offered, "remember": "always" if ans.startswith("a") else "once"})
+            return "approve" if ans[:1] in ("o", "a", "y") else "deny"
 
         if os.isatty(0):
             print(f"\n[SAFETY GATE] {reason}")

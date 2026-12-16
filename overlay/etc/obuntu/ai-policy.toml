@@ -41,5 +41,9 @@ allow_clipboard_read = false
 max_steps = 20
 # Allow external MCP clients (Claude Code, Codex, OpenCode, Gemini CLI, etc.) to invoke computer tools
 allow_mcp_control = true
+# Let a person tick "Always allow" for an outside AI agent (what it may do is stored per person in
+# ~/.config/obuntu/computer-grants.json). false = every new session of every agent asks again.
+# Risky single actions (send, buy, post, delete, sign in) always ask, whatever is remembered.
+remember_grants = true
 # Local loopback Chrome DevTools Protocol bridge for Chromium/Brave/Chrome DOM + tabs ("auto" | "off")
 browser_cdp = "auto"

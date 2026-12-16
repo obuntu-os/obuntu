@@ -1,0 +1,19 @@
+# hub-privacy
+aihub open usage
+# hud-idle
+! mkdir -p "$XDG_RUNTIME_DIR/obuntu/computer" && chmod 700 "$XDG_RUNTIME_DIR/obuntu/computer" && printf '{"active":true,"status":"active","owner":"mcp","owner_label":"Zyxqa Agent","pid":1,"ts":%s,"step":0,"max_steps":0}' "$(date +%s)" > "$XDG_RUNTIME_DIR/obuntu/computer/hud.json"
+harness count
+harness count
+panel close
+# access-card
+! printf '{"active":true,"status":"confirm","owner":"mcp","owner_label":"Zyxqa Agent","pid":1,"ts":%s,"confirm":{"nonce":"abc","summary":"x","reason":"y","pid":1,"deadline":%s,"kind":"access","client":"Zyxqa Agent","agent_reason":"Book a table","can_remember":true,"scopes":[{"id":"read_screen","label":"See your screen","detail":"Look at open windows and read text on screen.","checked":true},{"id":"control_input","label":"Click, type and press keys","detail":"Move the pointer, click, drag, scroll and type.","checked":true},{"id":"browser","label":"Control your web browser","detail":"Open, switch and close tabs.","checked":true}]}}' "$(date +%s)" "$(( $(date +%s) + 600 ))" > "$XDG_RUNTIME_DIR/obuntu/computer/hud.json"
+harness count
+harness count
+# access-card-no-remember
+! printf '{"active":true,"status":"confirm","owner":"mcp","owner_label":"Zyxqa Agent","pid":1,"ts":%s,"confirm":{"nonce":"abd","summary":"x","reason":"y","pid":1,"deadline":%s,"kind":"access","client":"Zyxqa Agent","can_remember":false,"remember_note":"Your organisation does not allow remembered permissions.","scopes":[{"id":"read_screen","label":"See your screen","detail":"Look at open windows.","checked":true}]}}' "$(date +%s)" "$(( $(date +%s) + 600 ))" > "$XDG_RUNTIME_DIR/obuntu/computer/hud.json"
+harness count
+harness count
+# risky-card-unchanged
+! printf '{"active":true,"status":"confirm","owner":"mcp","owner_label":"Zyxqa Agent","pid":1,"ts":%s,"confirm":{"nonce":"abe","summary":"MCP click: Send","reason":"Irreversible or sensitive button","pid":1,"deadline":%s}}' "$(date +%s)" "$(( $(date +%s) + 600 ))" > "$XDG_RUNTIME_DIR/obuntu/computer/hud.json"
+harness count
+harness count

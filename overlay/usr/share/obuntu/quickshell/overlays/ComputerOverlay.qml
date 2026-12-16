@@ -34,7 +34,23 @@ PanelWindow {
     property var ripplePos: null
     property var confirmObj: null
     // The card is not "focus moved elsewhere": open Obuntu panels stay open (FocusGuard.cardWindows)
-    onConfirmObjChanged: { if (hud.confirmObj && hud.isPrimary) FocusGuard.cardShown(hud); else FocusGuard.cardHidden(hud); }
+    // An access card (an outside AI agent asking for scopes, like an OAuth consent): the person ticks
+    // what to allow and chooses once / always. Only the pointer can allow (same rule as Approve).
+    readonly property bool isAccess: !!confirmObj && confirmObj.kind === "access"
+    property var accessTicked: ({})
+    property bool accessMonth: false
+    function resetAccess() {
+        const t = {};
+        if (hud.confirmObj && hud.confirmObj.scopes) for (const s of hud.confirmObj.scopes) t[s.id] = !!s.checked;
+        hud.accessTicked = t;
+        hud.accessMonth = false;
+    }
+    readonly property int accessCount: Object.keys(hud.accessTicked).filter(k => hud.accessTicked[k]).length
+    function sendAccess(remember) {
+        const ids = Object.keys(hud.accessTicked).filter(k => hud.accessTicked[k]);
+        hud.sendDecision("approve", { scopes: ids, remember: remember === "always" && hud.accessMonth ? "30d" : remember });
+    }
+    onConfirmObjChanged: { hud.resetAccess(); if (hud.confirmObj && hud.isPrimary) FocusGuard.cardShown(hud); else FocusGuard.cardHidden(hud); }
     Component.onDestruction: FocusGuard.cardHidden(hud)
     property string pausedReason: ""   // takeover | user | needs_foreground | question | handoff
     property var handoff: null         // {kind, reason, accepted}: something only the person can do
@@ -115,9 +131,9 @@ PanelWindow {
         Region { item: hud.showHandoff ? handoffCard : null }
     }
 
-    function sendDecision(dec) {
+    function sendDecision(dec, extra) {
         if (!hud.confirmObj) return;
-        const payload = JSON.stringify({ nonce: hud.confirmObj.nonce, decision: dec, ts: Date.now() / 1000 });
+        const payload = JSON.stringify(Object.assign({ nonce: hud.confirmObj.nonce, decision: dec, ts: Date.now() / 1000 }, extra || {}));
         const dst = hud.runtimeDir + "/confirm.resp.json";
         const tmp = dst + ".tmp";
         Quickshell.execDetached([
@@ -222,6 +238,35 @@ PanelWindow {
     Process {
         id: ownerPidCheck
         onExited: (code, status) => { if (code !== 0 && hud.active) hud.goIdle(); }
+    }
+
+    // A pointer-only allow button (armed 600 ms after the card appears; never keyboard or accessibility)
+    component AllowButton: Rectangle {
+        id: ab
+        property string label: ""
+        signal activated()
+        implicitHeight: 32
+        implicitWidth: abTxt.implicitWidth + 28
+        radius: height / 2
+        opacity: (hud.approveArmed && ab.enabled) ? 1 : 0.45
+        color: abMa.containsMouse && hud.approveArmed && ab.enabled ? Qt.lighter(Theme.c.accent, 1.12) : Theme.c.accent
+        Accessible.ignored: true
+        Text {
+            id: abTxt
+            anchors.centerIn: parent
+            text: ab.label
+            color: Theme.onAccent
+            font.family: Theme.font
+            font.pixelSize: Theme.textMd
+            font.weight: Font.DemiBold
+        }
+        MouseArea {
+            id: abMa
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: (hud.approveArmed && ab.enabled) ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: if (hud.approveArmed && ab.enabled) ab.activated()
+        }
     }
 
     // Approve only becomes clickable 600 ms after the card appears (no reflex approvals)
@@ -447,7 +492,7 @@ PanelWindow {
                     spacing: 8
                     Rectangle { width: 7; height: 7; radius: 3.5; color: Theme.c.yellow; Layout.alignment: Qt.AlignVCenter }
                     Text {
-                        text: "Approve this step?"
+                        text: hud.isAccess ? ((hud.confirmObj.client || "An AI agent") + " wants to use your computer") : "Approve this step?"
                         color: Theme.c.fg
                         font.family: Theme.font
                         font.pixelSize: Theme.textLg
@@ -456,6 +501,7 @@ PanelWindow {
                 }
                 Text {
                     Layout.fillWidth: true
+                    visible: !hud.isAccess
                     text: hud.confirmObj ? (hud.confirmObj.summary || "") : ""
                     color: Theme.c.fg
                     font.family: Theme.font
@@ -464,6 +510,7 @@ PanelWindow {
                 }
                 Text {
                     Layout.fillWidth: true
+                    visible: !hud.isAccess
                     text: hud.confirmObj ? ("Why Pilot is asking: " + (hud.confirmObj.reason || "")) : ""
                     color: Theme.c.muted
                     font.family: Theme.font
@@ -471,9 +518,71 @@ PanelWindow {
                     wrapMode: Text.Wrap
                 }
 
+                // ---- access card: what it asks for, one tick box per scope ----
+                Text {
+                    Layout.fillWidth: true
+                    visible: hud.isAccess
+                    text: (hud.confirmObj && hud.confirmObj.agent_reason) ? hud.confirmObj.agent_reason : "It asks to be allowed to:"
+                    color: Theme.c.fg
+                    font.family: Theme.font
+                    font.pixelSize: Theme.text
+                    wrapMode: Text.Wrap
+                }
+                Repeater {
+                    model: hud.isAccess ? (hud.confirmObj.scopes || []) : []
+                    delegate: RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 10
+                        ObToggle {
+                            label: modelData.label
+                            checked: !!hud.accessTicked[modelData.id]
+                            onToggled: { const t = Object.assign({}, hud.accessTicked); t[modelData.id] = !t[modelData.id]; hud.accessTicked = t; }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text { text: modelData.label; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text { Layout.fillWidth: true; text: modelData.detail; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; wrapMode: Text.Wrap }
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: hud.isAccess && !!hud.confirmObj.can_remember
+                    spacing: 10
+                    ObToggle { label: "Only for 30 days"; checked: hud.accessMonth; onToggled: hud.accessMonth = !hud.accessMonth }
+                    Text { text: "If you choose Always allow, only for 30 days"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: hud.isAccess && !hud.confirmObj.can_remember && !!hud.confirmObj.remember_note
+                    text: hud.isAccess ? (hud.confirmObj.remember_note || "") : ""
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    id: accessButtons
+                    Layout.fillWidth: true
+                    visible: hud.isAccess
+                    spacing: 8
+                    // Pointer-only like Approve: not focusable, no key handler, no accessible action.
+                    AllowButton { id: allowOnce; label: "Allow this session"; enabled: hud.accessCount > 0; onActivated: hud.sendAccess("once") }
+                    AllowButton { id: allowAlways; visible: !!hud.confirmObj && !!hud.confirmObj.can_remember; label: "Always allow"; enabled: hud.accessCount > 0; onActivated: hud.sendAccess("always") }
+                    ObButton { kind: "secondary"; text: "Deny"; description: "The agent is told you said no"; onClicked: hud.sendDecision("deny") }
+                    Item { Layout.fillWidth: true }
+                    ObButton { kind: "ghost"; text: "Stop"; description: "Esc also stops"; onClicked: hud.sendDecision("abort") }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: hud.isAccess
+                    text: "Risky steps (send, buy, post, delete, sign in) still ask every time. You can remove an app later in AI Hub, Usage & tools, Privacy."
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; wrapMode: Text.Wrap
+                }
+
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.topMargin: 4
+                    visible: !hud.isAccess
                     spacing: 8
 
                     // Pointer-only on purpose: not focusable, no key handler, no accessible action.
@@ -518,6 +627,7 @@ PanelWindow {
                 }
                 Text {
                     Layout.fillWidth: true
+                    visible: !hud.isAccess
                     text: "Approve with the mouse. Tab reaches Skip and Stop; Esc stops."
                     color: Theme.c.muted
                     font.family: Theme.font

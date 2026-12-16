@@ -1583,12 +1583,19 @@
     {
       "id": "computer-hud-safety",
       "name": "Approval cards and the control pill stay truthful",
-      "description": "One approval card at a time across Pilot and outside AI agents, each answered with its own code; a card whose requester has gone or whose time ran out disappears. The \"in control\" pill goes idle when its owner exits or an outside agent has been quiet for a while, says \"An AI agent is using the computer\" for MCP agents, and always matches obuntu-computer control. Keys an agent sends (even Escape) never trigger the Esc Esc emergency stop; yours still do.",
+      "description": "One approval card at a time across Pilot and outside AI agents, each answered with its own code; a card whose requester has gone or whose time ran out disappears. The \"in control\" pill goes idle when its owner exits or an outside agent has been quiet for a while, names the app (\"Claude Code is using the computer\") for MCP agents, and always matches obuntu-computer control. Keys an agent sends (even Escape) never trigger the Esc Esc emergency stop; yours still do.",
       "area": "AI",
       "status": "tested",
       "tested_on": "2026-12-16",
       "hardware": "obuntu-vm",
       "verified": "In the test VM: two sessions asking at once got one card each in turn with the right answers; killing a requester removed its card; an agent's pill went idle 6 s after its last action and right after its process was killed; three agent Escape presses did not stop the session while a real Esc Esc did."
+    },
+    {
+      "id": "computer-access-grants",
+      "name": "AI agent access: ask once, remember or always ask",
+      "description": "An outside AI agent (Claude Code, Codex, Gemini CLI...) asks for everything it needs in one go, like an OAuth sign-in: one card names the app and lists the access in plain words (see your screen; click, type and press keys; open apps and links; control the browser; change settings; macros) with a tick box for each. Choose Allow this session, Always allow (optionally for 30 days) or Deny. \"Always\" is remembered for that exact app only (its name and the program that started it), so another program cannot reuse it. Risky single steps (send, buy, post, delete, sign in, risky settings) still ask every time. Remove an app in AI Hub, Usage & tools, Privacy, or with obuntu-computer grants list | revoke APP | revoke-all. \"Always ask\" turns remembering off; an organisation can turn it off for everyone.",
+      "area": "AI",
+      "status": "experimental"
     },
     {
       "id": "ai-token-saving",

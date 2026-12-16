@@ -1098,6 +1098,12 @@ def main() -> int:
     p_tr.add_argument("tr_cmd", nargs="?", default="status", choices=["status", "on", "off", "show", "delete"])
     p_tr.add_argument("--json", action="store_true")
 
+    p_gr = sub.add_parser("grants", help="Apps allowed to control the computer: list | revoke APP [--scope S] | revoke-all | always-ask on|off")
+    p_gr.add_argument("gr_cmd", nargs="?", default="list", choices=["list", "revoke", "revoke-all", "always-ask"])
+    p_gr.add_argument("gr_arg", nargs="?", default="")
+    p_gr.add_argument("--scope", default="")
+    p_gr.add_argument("--json", action="store_true")
+
     p_doc = sub.add_parser("doctor", help="Check Wayland/Hyprland/AT-SPI2/wlrctl/OCR/AI readiness")
     p_doc.add_argument("--json", action="store_true")
 
@@ -1111,6 +1117,41 @@ def main() -> int:
         clear_stale_hud()       # an "in control" pill whose owner is gone goes idle
     except Exception:
         stale_removed = False
+    if cmd == "grants":
+        from computer import grants
+        from ai import providers as _ap
+        if args.gr_cmd == "revoke-all":
+            print(f"Removed {grants.revoke_all()} app(s). They will ask again.")
+            return 0
+        if args.gr_cmd == "revoke":
+            if not args.gr_arg:
+                print("Name the app (see: obuntu-computer grants list).", file=sys.stderr)
+                return 2
+            n = grants.revoke(args.gr_arg, args.scope)
+            print(f"Removed {args.gr_arg}. It will ask again." if n else f"No allowed app called '{args.gr_arg}'.")
+            return 0 if n else 1
+        if args.gr_cmd == "always-ask":
+            if args.gr_arg not in ("on", "off"):
+                print("Use: obuntu-computer grants always-ask on|off", file=sys.stderr)
+                return 2
+            grants.set_always_ask(args.gr_arg == "on")
+            print("Always ask is on: every new AI agent session asks, nothing is remembered." if args.gr_arg == "on"
+                  else "Always ask is off: you can tick 'Always allow' on the approval card.")
+            return 0
+        full = _ap.load_full_policy()
+        ok, why = grants.remembering_allowed(full["computer"])
+        rows = grants.list_grants()
+        if args.json:
+            print(json.dumps({"always_ask": grants.load()["always_ask"], "remembering": ok, "why_not": why,
+                              "managed": bool(full.get("managed")) and not full["computer"].get("allow_remembered_grants", True),
+                              "scopes": {k: v["label"] for k, v in grants.SCOPES.items()}, "grants": rows}))
+            return 0
+        if not rows:
+            print("No app is allowed to control this computer without asking." + (f" ({why})" if why else ""))
+        for g in rows:
+            exp = f", until {g['expires'][:10]}" if g["expires"] else ""
+            print(f"{g['name']}: {', '.join(grants.SCOPES[s]['label'] for s in g['scopes'])} (since {g['granted'][:10]}{exp})")
+        return 0
     if cmd == "training":
         from computer import trainrec
         if args.tr_cmd == "on":
