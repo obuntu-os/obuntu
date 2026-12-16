@@ -1,0 +1,36 @@
+[Unit]
+Description=Obuntu Enterprise Center (self-hosted web console)
+Documentation=file:///usr/share/doc/obuntu/OBUNTU-CLOUD.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=obuntu-console
+Group=obuntu-console
+EnvironmentFile=/etc/obuntu-console/console.env
+ExecStart=/usr/bin/node /opt/obuntu-console/selfhost/server.ts
+Restart=on-failure
+RestartSec=5
+StateDirectory=obuntu-console
+StateDirectoryMode=0700
+# Loopback by default: put HTTPS (a reverse proxy, a tunnel or TLS_CERT/TLS_KEY) in front.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,11 +1,18 @@
 # Obuntu Cloud: Cloudflare Workers + D1. PLACEHOLDERS ONLY: nothing here is a real account,
 # database, domain or secret, and nothing is deployed. See docs/OBUNTU-CLOUD.md ("Deploying").
 name = "obuntu-cloud"
-main = "src/index.ts"
+main = "src/worker.ts"          # API + web console (src/web.ts wraps src/index.ts)
 compatibility_date = "2025-06-01"
 workers_dev = false                       # no *.workers.dev URL; use your own route below
 
 # routes = [{ pattern = "cloud.example.com", custom_domain = true }]
+
+# The browser console: static files are served by Workers Static Assets. API, sign-in and health
+# routes always run the Worker first, so every response gets the same security headers.
+[assets]
+directory = "console/public"
+binding = "ASSETS"
+run_worker_first = ["/v1/*", "/console/*", "/healthz"]
 
 [[d1_databases]]
 binding = "DB"
@@ -19,8 +26,10 @@ migrations_dir = "migrations"
 OIDC_ISSUERS = '[{"issuer":"https://example.cloudflareaccess.com","audience":"00000000placeholder","jwks_uri":"https://example.cloudflareaccess.com/cdn-cgi/access/certs","name":"Cloudflare Access"}]'
 ALLOW_SIGNUP = "0"                        # "1" lets any signed-in admin create a tenant (SaaS mode)
 PUBLIC_URL = "https://cloud.example.com"
+CONSOLE_ISSUER = "https://example.cloudflareaccess.com"   # which OIDC_ISSUERS entry the browser sign-in uses (optional with Access)
 
 # Secrets (never in this file):  wrangler secret put MASTER_KEY
+#   OIDC_CLIENT_SECRET only if your identity provider needs one for the console sign-in.
 #   MASTER_KEY = 32 random bytes, base64. Wraps each tenant's policy-signing key at rest.
 
 [triggers]

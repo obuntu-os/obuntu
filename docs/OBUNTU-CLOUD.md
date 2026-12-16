@@ -212,6 +212,42 @@ npx wrangler deploy
 (`wrangler d1 export`) and keep `MASTER_KEY` somewhere safe: without it service-signed tenant keys cannot be unwrapped.
 Local testing needs no account: `cd cloud && npm test` (Node 22+), or `npm run dev` after `npm install`.
 
+## Web console (Experimental)
+
+The **Enterprise Center** is also a web page, so an administrator can manage the fleet from any browser. It has the same
+eleven sections as the desktop app (Overview, Devices & inventory, Users & groups, Join / Leave, Policy & permissions,
+Network & access, Apps, Updates, Diagnostics, Compliance, Remote support), in Obuntu's look, light or dark, and works on a
+phone. It is plain HTML, CSS and JavaScript served by the service itself: no framework, and no request to any other site
+(fonts and icons included).
+
+- **Sign-in:** OIDC (authorization code with PKCE) or, behind Cloudflare Access, its assertion; on a self-hosted server also
+  a directory (Samba AD) user name and password. The browser only ever holds a random session cookie (`HttpOnly`,
+  `SameSite=Strict`, `Secure` and `__Host-` on HTTPS); the server stores a hash of it. Sessions end after 12 hours, or 2 hours idle.
+- **Roles:** every route checks the administrator's role on the server from the one table in `cloud/src/roles.ts`
+  (owner, admin, helpdesk, auditor). The page hides what a role cannot do, but hiding is only a courtesy. Policy &
+  permissions has a form for the `[permissions]` section (who is Administrator, Helpdesk or User, by domain group or named user,
+  what each role may do) next to a **plan** step that validates, diffs against the current policy and shows which rings get it when.
+- **Safety:** CSRF token plus same-origin checks on every change, strict CSP (`script-src 'self'; style-src 'self'`), no inline
+  script or style, per-address and per-session rate limits, an audit entry for every sign-in and change, remote lock and wipe
+  request only after typing the computer's name, nothing sensitive in `localStorage`.
+
+**Cloudflare:** `wrangler.toml` serves `cloud/console/public` as Workers Static Assets next to the API (`main = "src/worker.ts"`).
+Apply migration `0003_console.sql` with the others. Nothing is deployed from this repository.
+
+**Self-hosted** (SQLite, no Cloudflare): the same code runs under Node 22.18+.
+
+```
+sudo cloud/selfhost/obuntu-console-setup --org "Example Ltd" --public-url https://console.example.com \
+     --directory-realm CORP.EXAMPLE        # or: --oidc-issuer URL --oidc-client-id ID --owner-email you@example.com
+```
+
+It installs to `/opt/obuntu-console`, writes `/etc/obuntu-console/console.env`, creates the organisation and a private
+master key, and enables `obuntu-console.service` (hardened, listens on 127.0.0.1:8787). Put HTTPS in front (a reverse proxy,
+`TLS_CERT`/`TLS_KEY`, or a Cloudflare Tunnel). With a directory, groups decide the role: `Domain Admins` is owner,
+`Obuntu Console Admins` admin, `Obuntu Console Helpdesk` helpdesk, `Obuntu Console Auditors` auditor (override with
+`DIRECTORY_ROLES`); the role is refreshed at each sign-in. Tests: `cd cloud && npm test` covers roles, CSRF, tenant isolation,
+the console's rendering with fixture data, and a loopback smoke test of the self-hosted server.
+
 ## Reaching a self-hosted directory from anywhere
 
 A directory server should not open LDAP/Kerberos/SMB to the internet. Two ways to reach it from outside the office

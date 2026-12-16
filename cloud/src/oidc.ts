@@ -78,6 +78,8 @@ export function bearer(req: Request): string | null {
 
 /** Resolve an OIDC token to a verified identity (no tenant yet). */
 export async function actorFromRequest(req: Request, ctx: Ctx): Promise<Actor> {
+  const pre = (ctx as Ctx & { actor?: Actor }).actor;          // a browser session already verified by src/web.ts
+  if (pre) return pre;
   const t = bearer(req);
   if (!t) throw new HttpError(401, "unauthenticated", "sign in with your organisation's identity provider");
   return verifyToken(t, ctx);
