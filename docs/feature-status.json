@@ -43,28 +43,40 @@
       "name": "Popups that close properly and never block a password prompt",
       "description": "Every panel, menu and overlay closes on a click outside, Esc, another panel opening (one at a time), or an app or workspace change, and lets go of the keyboard at once. While a password prompt (polkit, keyring, pinentry) is open, the shell steps aside so the prompt is always on top and focused.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, open panels closed on an outside click, Esc, another bar icon (one click switches), a workspace change and a newly opened app window; a password prompt opened over a panel and over a running install came up on top with the keyboard."
     },
     {
       "id": "progress-chip",
       "name": "Top-bar progress chip",
       "description": "Installs, downloads and VPN connects show as a small top-bar item ('Installing Brave · 62%' with a mini bar) instead of a window. It never takes the keyboard; click it for details. Success shows for 4 seconds, a failure stays red until you look.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, a running task showed in the top bar with its percentage, never took the keyboard, let a password prompt come first, opened its details on a click and kept running when hidden; queued and failed tasks are checked by the shell tests."
     },
     {
       "id": "dock-options",
       "name": "Dock size, auto-hide and pinning",
       "description": "Small/Medium/Large dock, hide it always or only while windows are open (bottom edge brings it back), and pin apps from the dock's right-click menu or with Pin to dock in Super+Space search.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Small/Medium/Large resized the dock, auto-hide hid it and the bottom edge brought it back (also after shell restarts), and apps were unpinned from the dock's right-click menu and pinned with Ctrl+P in search."
     },
     {
       "id": "desktop-menu",
       "name": "Right-click desktop menu",
       "description": "Right-click the empty desktop to change theme, switch dark/light, open Display, Dock and title-bar settings, or open search, terminal, files and screenshots.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, right-clicking the desktop opened the menu; its items worked by mouse and by arrow keys + Enter, and it closed on Esc or a click elsewhere."
     },
     {
       "id": "display-settings",
@@ -78,7 +90,10 @@
       "name": "Dark / light mode and theme picker",
       "description": "Appearance panel with a Dark/Light switch (brings back your last theme of that kind) and a visual grid of the 25 themes.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Dark to Light to Dark came back to the same dark theme (and Light to Dark to Light to the same light one), from the panel, desktop menu and command line."
     },
     {
       "id": "native-forms",
@@ -132,7 +147,10 @@
       "name": "25 themes + 10 wallpapers",
       "description": "obuntu-theme-set switches Hyprland borders, Quickshell, dock, GTK, Foot, Ghostty, Neovim, tmux, Mako and wallpaper together.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, picking a theme card recoloured the shell, window borders and wallpaper and rewrote the GTK, Foot, Ghostty, Mako, tmux, btop and lock-screen colours."
     },
     {
       "id": "greeter",
@@ -153,7 +171,10 @@
       "name": "Live shortcut cheat sheet (Super+K)",
       "description": "Lists every active shortcut, read from your Hyprland config.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Super+K opened the searchable shortcut list read from the live Hyprland config, and Esc closed it."
     },
     {
       "id": "capture",
@@ -462,14 +483,20 @@
       "name": "Pop-out, centred 4:3 and close-all windows",
       "description": "Pop a window out (floating, pinned on every workspace, on top) and back; centre a lone tiled window at a 4:3 width and back; close every window after a confirmation.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Super+Shift+O floated and pinned a window on every workspace and back, Super+Alt+Backspace centred a lone window at 4:3 and back, and Close all asked first."
     },
     {
       "id": "layout-cycle",
       "name": "Layout cycle and floating workspaces",
       "description": "Cycle Dwindle → Master → Scrolling (when the hyprscrolling plugin is installed); make one workspace all-floating, including windows opened there later, and back.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Super+L switched Dwindle and Master; Super+Shift+Space floated every window in place (new ones too) and tiled them again."
     },
     {
       "id": "record-mic-webcam",
@@ -532,7 +559,10 @@
       "name": "Top bar settings",
       "description": "Show/hide the top bar (obuntu-bar toggle), 24h/12h clock, seconds, date style, battery percentage, optional world clock and notification bell. Right-click the bar or run obuntu-bar settings. Stored in ~/.config/obuntu/bar.json and applied live.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, right-clicking the bar opened its settings; 12-hour clock, seconds, short date and auto-hide applied live and were saved."
     },
     {
       "id": "notification-history",
@@ -637,7 +667,10 @@
       "name": "Wallpaper picker",
       "description": "Appearance > Wallpaper: thumbnails of the theme's background, every theme's artwork and your own images (~/Pictures/Wallpapers). Add image… opens a file picker. Your pick is kept when you change theme until you choose Theme's again. obuntu-wallpaper next for a hotkey.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, clicking a thumbnail changed the background and Theme's put the theme's own back."
     },
     {
       "id": "font-picker",
@@ -721,7 +754,10 @@
       "name": "Show desktop",
       "description": "Super+D shows an empty desktop; press again and your windows come back exactly as they were laid out.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Super+D showed an empty desktop and pressing it again brought every window back in exactly the same layout."
     },
     {
       "id": "use-whole-disk",
@@ -735,21 +771,30 @@
       "name": "Dock shows every open window",
       "description": "Each running app gets one dot per window in the dock (up to three); the focused window is highlighted and minimised ones are hollow.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, three terminal windows showed as three dots under the terminal icon."
     },
     {
       "id": "menu-conditions",
       "name": "Menu items that appear when ready",
       "description": "Menu entries such as Hibernate show only when they will work.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Hibernate and the touchpad/touchscreen rows stayed hidden where they can't work, and opening the menu sent no notifications."
     },
     {
       "id": "menu-job-groups",
       "name": "Menu grouped by job",
       "description": "The Super+Space menu is nine job groups: Apps, Connect, Look & feel, AI & voice, Capture (Ctrl+Shift+PrtSc opens it; PrtSc alone snips an area), Devices, Privacy & security, System and Help (rare tools under Help > Advanced). Labels say what happens, shortcuts show on the right, toggles show whether they are on, and duplicates were merged without removing anything.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Super+Space showed the nine groups, toggles showed their real state, and search found actions and apps (also by plural words)."
     },
     {
       "id": "ai-model-picker",
@@ -882,7 +927,10 @@
       "name": "Auto-hide top bar",
       "description": "Top Bar settings › Auto-hide: the bar slides away and comes back when you touch the top edge or open one of its panels.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, auto-hide shrank the bar to a 2 px strip with no reserved space, and touching the top edge brought it back."
     },
     {
       "id": "perf-app-groups",
@@ -1036,7 +1084,10 @@
       "name": "Auto-hide dock and top bar",
       "description": "Both hide until the mouse touches their screen edge. Turn on from the desktop right-click menu, Super+Space → Toggle, the Appearance / Top bar panels, or obuntu-dock set autohide toggle / obuntu-bar set autohide toggle.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, the dock and top bar auto-hide switches worked from the menu, the bar settings and the command line, and each edge brought its bar back."
     },
     {
       "id": "ai-local-agent-form",
@@ -1193,7 +1244,10 @@
       "name": "Frozen, smart screenshot selection",
       "description": "The screen freezes while you pick; a click takes the window under the pointer; cancel and failure are reported; the notification opens, edits or shows the file. Dell screenshot keys and Ctrl/Super+Shift+Print variants are bound.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, PrtSc froze the screen; dragging saved that area, a single click saved the window under the pointer, Esc cancelled with a notice, and Ctrl+Shift+PrtSc opened the Capture menu."
     },
     {
       "id": "install-on-first-use",
@@ -1291,7 +1345,10 @@
       "name": "Pop-ups close when you click away",
       "description": "Panels, menus, the AI Hub and forms close on a click anywhere else, including app windows; forms with unsaved changes stay open; the computer-use panel only hides.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, bar panels, the dock and desktop menus, the AI Hub and an empty form closed on a click elsewhere; a form with typed text stayed open; the Pilot panel only hid."
     },
     {
       "id": "shortcuts-editor",
