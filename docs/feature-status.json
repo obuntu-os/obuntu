@@ -569,7 +569,10 @@
       "name": "Notification history & controls",
       "description": "Bell in the top bar opens recent notifications (mako history); close newest / close all / bring back last / clear; Do not disturb now really hides pop-ups. obuntu-notify-ctl.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, the bell listed recent notifications; close newest, close all, bring back last and Clear worked, and Do not disturb kept new pop-ups off screen while still listing them."
     },
     {
       "id": "screensaver",
