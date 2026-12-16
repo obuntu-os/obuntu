@@ -531,7 +531,9 @@ class ComputerSession:
         cpol = full["computer"]
 
         if not cpol.get("enabled", True) or not cpol.get("allow_mcp_control", True):
-            return "BLOCKED by /etc/obuntu/ai-policy.toml ([computer].enabled / allow_mcp_control is false)."
+            who = ap.managed_label("ai.allow_mcp_control", full) or ap.managed_label("ai.computer_control", full)
+            return ("BLOCKED: computer control for AI agents is off" + (f" (s{who[1:]})." if who else
+                    " in /etc/obuntu/ai-policy.toml ([computer].enabled / allow_mcp_control is false)."))
 
         if name == "computer_stop":
             self.close()

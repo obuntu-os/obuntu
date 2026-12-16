@@ -243,6 +243,9 @@ class LLM:
             return text
         if spec.startswith(("http://", "https://")):
             base, _, model = spec.partition("#")
+            from ai import providers as ap
+            if not ap.is_local_url(base) and not ap.voice_cloud_allowed():
+                raise RuntimeError("voice may not use a cloud AI server (set by your organisation)")
             return _openai_chat(base.rstrip("/"), model or "local", system, user, timeout, max_tokens)
         if spec.endswith(".gguf"):
             base = self._gguf_server(timeout)

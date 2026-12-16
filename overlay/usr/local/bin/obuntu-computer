@@ -158,9 +158,11 @@ def pilot_readiness(pol: dict | None = None, chain: list | None = None) -> dict:
     hub = {"label": "Open AI Hub", "argv": ["obuntu-ai", "panel"]}
     local = {"label": "Install a local model", "argv": ["obuntu-computer", "models", "--pick"]}
     if not comp.get("enabled", True):
+        who = ap.managed_label("ai.computer_control", pol)
         out.update(headline="Pilot is turned off.",
-                   detail="Computer control is disabled in the AI policy. Turn it back on in AI Hub.",
-                   actions=[hub])
+                   detail=(f"Computer control is off: s{who[1:]}." if who else
+                           "Computer control is disabled in the AI policy. Turn it back on in AI Hub."),
+                   actions=[] if who else [hub])
     elif chain:
         out.update(headline=f"Ready. Pilot plans with {out['planner']}.", detail=out["privacy"])
     elif out["mode"] == "local":

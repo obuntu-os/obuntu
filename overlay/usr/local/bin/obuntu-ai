@@ -297,6 +297,8 @@ def cmd_providers(cfg: dict, as_json: bool = False):
             "allow_cloud_providers": bool(cfg.get("allow_cloud_providers", False)),
             "allow_subscriptions": bool(cfg.get("allow_subscriptions", False)),
             "redact_pii": bool(cfg.get("redact_pii", True)),
+            # Organisation-managed settings (/etc/obuntu/managed/ai.json): {"org", "keys"} or null
+            "managed": ap.load_full_policy().get("managed"),
         },
         "routes": routes,
         "providers": items,
@@ -782,6 +784,10 @@ def cmd_policy(mode: str | None):
     if mode not in ("local", "hybrid", "cloud"):
         print("Usage: obuntu-ai policy [status|local|hybrid|cloud]", file=sys.stderr)
         sys.exit(1)
+    lock = ap.managed_label("ai.mode", full)
+    if lock:
+        print(f"Not changed: the AI mode is s{lock[1:]} ({full['ai'].get('mode')}).", file=sys.stderr)
+        sys.exit(3)
 
     text = POLICY_PATH.read_text() if POLICY_PATH.is_file() else ""
     allow_cloud = "true" if mode in ("hybrid", "cloud") else "false"

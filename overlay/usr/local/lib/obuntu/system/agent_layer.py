@@ -92,6 +92,13 @@ class Layer:
     def blocked(self) -> str:
         p = self.policy()
         if p.get("enabled") is False:
+            try:
+                from ai import providers as ap  # type: ignore
+                who = ap.managed_label("ai.computer_control")
+            except Exception:
+                who = ""
+            if who:
+                return f"computer control for AI is off: s{who[1:]}"
             return "computer control is disabled in /etc/obuntu/ai-policy.toml ([computer].enabled = false)"
         if p.get("agent_layer") is False:
             return "the agent layer is disabled in /etc/obuntu/ai-policy.toml ([computer].agent_layer = false)"

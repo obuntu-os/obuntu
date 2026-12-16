@@ -23,6 +23,11 @@ PanelWindow {
     property string statusToast: ""
     property string statusKind: "info"     // info | ok | error
     property var policy: ({ mode: "local", allow_cloud_providers: false, allow_subscriptions: false, redact_pii: true })
+    // Organisation-managed AI settings (/etc/obuntu/managed/ai.json via obuntu-ai providers --json)
+    function managedBy(key) {
+        const m = hub.policy ? hub.policy.managed : null;
+        return m && (m.keys || []).indexOf(key) >= 0 ? ("Set by " + (m.org || "your organisation")) : "";
+    }
     property var providers: []
     property var routes: ({})
     property var usage: ({ requests_24h: 0, requests_7d: 0, est_tokens_24h: 0, est_tokens_7d: 0, computer_actions_24h: 0, by_provider: ({}) })
@@ -287,6 +292,22 @@ PanelWindow {
         trainActProc.running = true;
     }
     Timer { id: trainDeleteReset; interval: 5000; onTriggered: hub.trainDeleteArmed = false }
+
+    // Agent layer (obuntu-agent-layer on|off; off by default)
+    property var agentLayer: ({ on: false, blocked_by_policy: null })
+    Process {
+        id: layerStatusProc
+        command: ["obuntu-agent-layer", "status", "--json"]
+        running: hub.visible && hub.activeTab === "usage"
+        stdout: StdioCollector { onStreamFinished: { try { const d = JSON.parse(this.text.trim()); if (d) hub.agentLayer = d; } catch (e) {} } }
+    }
+    Process {
+        id: layerActProc
+        onExited: (code, status) => {
+            if (code !== 0) { hub.statusKind = "error"; hub.statusToast = "The agent layer didn't switch. Check obuntu-agent-layer status."; }
+            layerStatusProc.running = false; layerStatusProc.running = true;
+        }
+    }
 
     // Usage tab actions: sign in (panel, no terminal), add / rename / remove accounts.
     // The sign-in shows in the top-bar panel, so the Hub steps aside and comes back on
@@ -1197,8 +1218,16 @@ PanelWindow {
                 }
                 Item { Layout.fillWidth: true }
 
-                // Privacy policy switch: Local only <-> Hybrid
+                Text {
+                    visible: hub.managedBy("ai.mode") !== ""
+                    text: "󰒃  " + hub.managedBy("ai.mode")
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: hub.managedBy("ai.mode")
+                }
+                // Privacy policy switch: Local only <-> Hybrid (greyed out, never hidden, when managed)
                 Rectangle {
+                    opacity: hub.managedBy("ai.mode") !== "" ? 0.55 : 1
                     implicitWidth: polRow.implicitWidth + 4
                     implicitHeight: 30
                     radius: 15
@@ -1217,18 +1246,20 @@ PanelWindow {
                                 readonly property bool on: (hub.policy.mode || "local") === modelData.id
                                 width: pTxt.implicitWidth + 20; height: 26; radius: 13
                                 activeFocusOnTab: true
-                                Keys.onPressed: ev => { if (Theme.isActivate(ev)) { if (!polBtn.on) hub.runArgvInTerm("Switch AI policy", ["obuntu-ai", "policy", polBtn.modelData.id]); ev.accepted = true; } }
+                                Keys.onPressed: ev => { if (Theme.isActivate(ev)) { if (!polBtn.on && hub.managedBy("ai.mode") === "") hub.runArgvInTerm("Switch AI policy", ["obuntu-ai", "policy", polBtn.modelData.id]); ev.accepted = true; } }
                                 Accessible.role: Accessible.RadioButton
                                 Accessible.name: polBtn.modelData.id === "local" ? "Local only" : "Cloud allowed"
                                 Accessible.checkable: true
                                 Accessible.checked: polBtn.on
                                 Accessible.focusable: true
+                                Accessible.description: hub.managedBy("ai.mode")
                                 FocusRing {}
                                 color: on ? (modelData.id === "local" ? Theme.alpha(Theme.c.green, 0.2) : Theme.alpha(Theme.c.yellow, 0.2)) : "transparent"
                                 Text { id: pTxt; anchors.centerIn: parent; text: modelData.label; color: parent.on ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                                 MouseArea {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
+                                    enabled: hub.managedBy("ai.mode") === ""
                                     onClicked: if (!parent.on) hub.runArgvInTerm("Switch AI policy", ["obuntu-ai", "policy", modelData.id])
                                 }
                             }
@@ -2949,6 +2980,27 @@ PanelWindow {
                             if (!hub.trainDeleteArmed) { hub.trainDeleteArmed = true; trainDeleteReset.restart(); return; }
                             hub.trainDeleteArmed = false;
                             hub.trainCmd(["delete"]);
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    ObToggle {
+                        Accessible.name: "Agent layer"
+                        enabled: !hub.agentLayer.blocked_by_policy && !layerActProc.running
+                        checked: !!hub.agentLayer.on
+                        onToggled: { layerActProc.command = ["obuntu-agent-layer", checked ? "off" : "on"]; layerActProc.running = true; }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+                        Text { text: "Agent layer" + (hub.agentLayer.on ? " · on" : " · off"); color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
+                        Text {
+                            Layout.fillWidth: true; wrapMode: Text.Wrap
+                            text: hub.agentLayer.blocked_by_policy ? String(hub.agentLayer.blocked_by_policy)
+                                  : "Keeps a live, private map of your windows and their buttons so Pilot and AI agents read the screen faster and more reliably. Turns on app accessibility. Off by default."
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
                         }
                     }
                 }

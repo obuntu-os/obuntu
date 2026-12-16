@@ -362,6 +362,56 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
 # Policy, Redaction & Audit Helpers
 # ---------------------------------------------------------------------------
 
+MANAGED_AI_PATH = pathlib.Path("/etc/obuntu/managed/ai.json")   # written by obuntu-policy (enterprise/enforcers.py)
+
+# managed key -> (section, key) in the effective policy
+_MANAGED_MAP = {
+    "mode": ("ai", "mode"),
+    "allow_cloud_providers": ("ai", "allow_cloud_providers"),
+    "allow_subscriptions": ("ai", "allow_subscriptions"),
+    "approved_cloud_providers": ("ai", "approved_cloud_providers"),
+    "allow_cloud_screenshots": ("computer", "allow_cloud_screenshots"),
+    "computer_control": ("computer", "enabled"),
+    "allow_mcp_control": ("computer", "allow_mcp_control"),
+}
+
+
+def load_managed() -> dict[str, Any] | None:
+    """The organisation's AI / voice settings (None when the machine isn't managed)."""
+    try:
+        d = json.loads(MANAGED_AI_PATH.read_text())
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) and d.get("managed") else None
+
+
+def apply_managed(pol: dict[str, Any], managed: dict[str, Any] | None) -> dict[str, Any]:
+    """Organisation settings win over /etc/obuntu/ai-policy.toml and anything the user picked.
+    pol["managed"] = {"org": ..., "keys": ["ai.mode", ...]} so panels can say who set what."""
+    pol.setdefault("voice", {"cloud_allowed": True})
+    if not managed:
+        pol["managed"] = None
+        return pol
+    keys: list[str] = []
+    for k, v in (managed.get("ai") or {}).items():
+        if k in _MANAGED_MAP and v is not None:
+            sec, key = _MANAGED_MAP[k]
+            pol[sec][key] = v
+            keys.append(f"ai.{k}")
+    vc = (managed.get("voice") or {}).get("cloud_dictation")
+    if vc is not None:
+        pol["voice"]["cloud_allowed"] = bool(vc)
+        keys.append("voice.cloud_dictation")
+    pol["managed"] = {"org": str(managed.get("org") or "your organisation"), "keys": sorted(keys)}
+    return pol
+
+
+def managed_label(key: str, pol: dict[str, Any] | None = None) -> str:
+    """'Set by Example Ltd' when the organisation sets `key` (e.g. 'ai.mode'), else ''."""
+    m = (pol or load_full_policy()).get("managed")
+    return f"Set by {m['org']}" if m and key in m.get("keys", []) else ""
+
+
 def load_full_policy() -> dict[str, Any]:
     ai = {
         "mode": "local",
@@ -396,7 +446,11 @@ def load_full_policy() -> dict[str, Any]:
             computer.update(raw.get("computer", {}))
         except Exception:
             pass
-    return {"ai": ai, "computer": computer}
+    return apply_managed({"ai": ai, "computer": computer, "voice": {"cloud_allowed": True}}, load_managed())
+
+
+def voice_cloud_allowed() -> bool:
+    return bool(load_full_policy().get("voice", {}).get("cloud_allowed", True))
 
 
 def load_policy() -> dict[str, Any]:
@@ -1672,6 +1726,12 @@ def chat_complete(
         allowed, reason = policy_allows(pid, cfg, custom_url=base_url)
         if not allowed:
             errors.append(f"{pid}: {reason}")
+            continue
+
+        # Organisation: voice text may not go to cloud AI (managed voice.cloud_dictation = false)
+        if task.startswith("voice") and meta.get("kind") != "local" and not (pid == "custom" and is_local_url(base_url)) \
+                and not voice_cloud_allowed():
+            errors.append(f"{pid}: voice may not use cloud AI (set by your organisation)")
             continue
 
         # Privacy gate: never send desktop screenshots to cloud unless explicitly allowed
