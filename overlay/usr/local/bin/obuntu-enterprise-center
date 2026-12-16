@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""obuntu-enterprise center: the Enterprise Center app (Experimental). `obuntu-enterprise center ...` runs this.
+
+  obuntu-enterprise center [SECTION]          open the window (or bring it up) on a section
+  obuntu-enterprise center data SECTION [--admin] [--json]   one section's data (what the window draws)
+  obuntu-enterprise center sections [--json]  the section list
+  obuntu-enterprise center evidence           export the compliance evidence (CE+ report, themes, policy) to a new folder
+  obuntu-enterprise center bundle             export a redacted support bundle (.tar.gz) to your home folder
+  obuntu-enterprise center lookup NAME        look a person or group up (directory users included)
+
+SECTION is overview | join | policy | compliance | devices | users | updates | network | remote | apps | diagnostics.
+The window has a standard view and an Admin view; changes need approval (pkexec through the Obuntu approval card).
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if _lib.is_dir() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+
+from enterprise import center  # noqa: E402
+
+_INSTALLED_QML = pathlib.Path("/usr/share/obuntu/quickshell/center.qml")
+_REPO_QML = pathlib.Path(__file__).resolve().parents[2] / "share/obuntu/quickshell/center.qml"
+QML = os.environ.get("OBUNTU_CENTER_QML") or (
+    str(_INSTALLED_QML) if _INSTALLED_QML.is_file() or not _REPO_QML.is_file() else str(_REPO_QML)
+)
+
+
+def open_window(section: str) -> int:
+    ids = [i for i, _ in center.SECTIONS]
+    if section and section not in ids:
+        print(f"obuntu-enterprise center: unknown section {section!r} (one of: {', '.join(ids)})", file=sys.stderr)
+        return 2
+    r = subprocess.run(["qs", "-p", QML, "ipc", "call", "center", "open", section or "overview"],
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        return 0                                   # already running: it came to the front
+    env = dict(os.environ, OBUNTU_CENTER_SECTION=section or "overview", OBUNTU_CENTER_QUIT_ON_CLOSE="1")
+    try:
+        subprocess.Popen(["qs", "-p", QML], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        print(f"obuntu-enterprise center: cannot start Quickshell: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def lookup(term: str) -> int:
+    ctx = center.Ctx()
+    found = False
+    for db in ("passwd", "group"):
+        rc, out = ctx.run(["getent", db, term], 8)
+        if rc == 0 and out.strip():
+            f = out.strip().split(":")
+            found = True
+            if db == "passwd":
+                print(f"Person: {f[0]}  ({f[4].split(',')[0] or 'no display name'})")
+                print("Groups: " + (ctx.run(["id", "-nG", f[0]], 8)[1].strip() or "unknown").replace(" ", ", "))
+            else:
+                print(f"Group: {f[0]}  members: {f[3] or 'none listed'}")
+    if not found:
+        print(f"Nobody or no group called {term!r} on this computer.")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    args = [a for a in argv if a not in ("--json", "--admin")]
+    js, admin = "--json" in argv, "--admin" in argv
+    cmd = args[0] if args else ""
+    try:
+        if cmd in ("data", "sections"):
+            ctx = center.Ctx(admin=admin)
+            d = center.index(ctx) if cmd == "sections" else center.build(args[1] if len(args) > 1 else "overview", ctx)
+            print(json.dumps(d, indent=None if js else 2))
+            return 0
+        if cmd == "evidence":
+            print(f"Evidence exported to: {center.export_evidence(center.Ctx())}")
+            return 0
+        if cmd == "bundle":
+            print(f"Support bundle exported to: {center.export_bundle(center.Ctx())}")
+            return 0
+        if cmd == "lookup" and len(args) > 1:
+            return lookup(args[1])
+        if cmd in ("-h", "--help", "help"):
+            print(__doc__.strip())
+            return 0
+        return open_window(cmd)
+    except KeyError as e:
+        print(f"obuntu-enterprise center: unknown section {e}", file=sys.stderr)
+        return 2
+    except (RuntimeError, OSError) as e:
+        print(f"obuntu-enterprise center: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

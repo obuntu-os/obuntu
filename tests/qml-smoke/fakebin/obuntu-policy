@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+echo "obuntu-policy $*" >> "$HOME/policy.log"
+case "$1" in
+  apply) echo "Dry run, nothing changed for Example Ltd"; echo "[screen]"; echo "  logind IdleAction=lock after 300 s" ;;
+  verify) echo "Drift or pending changes:"; echo "[usb]"; echo "  block usb-storage" ;;
+  *) echo "obuntu-policy (fake) $*" ;;
+esac

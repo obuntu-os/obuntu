@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+echo "obuntu-diag $*" >> "$HOME/diag.log"; echo "checks refreshed (fake)"
