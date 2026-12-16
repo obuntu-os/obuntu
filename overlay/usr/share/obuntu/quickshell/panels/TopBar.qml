@@ -64,6 +64,7 @@ PanelWindow {
     property var cfg: bar.cfgDefaults
     FileView {
         path: Quickshell.env("HOME") + "/.config/obuntu/bar.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -136,6 +137,7 @@ PanelWindow {
     FileView {
         id: voiceListenFile
         path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/obuntu/voice-listen.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: { try { const j = JSON.parse(text()); if (j) bar.voiceListen = j; } catch (e) {} }
@@ -288,15 +290,21 @@ PanelWindow {
         color: bar.theme.border
     }
 
-    // Right-click any empty part of the bar: Top bar settings
+    // Right-click any empty part of the bar: Top bar settings. A left click on an
+    // empty part closes whatever popup is open (the bar is let through popups'
+    // focus grabs so its icons switch panels in one click; see FocusGuard).
     MouseArea {
         anchors.fill: parent
-        acceptedButtons: Qt.RightButton
-        onClicked: {
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onPressed: mouse => { if (mouse.button === Qt.LeftButton) FocusGuard.barPressed(); }
+        onClicked: mouse => {
+            if (mouse.button !== Qt.RightButton) return;
             if (bar.barPanel) bar.barPanel.toggle(bar.screen);
             else bar.runCmd("obuntu-bar settings");
         }
     }
+    Component.onCompleted: FocusGuard.addPassWindow(bar)
+    Component.onDestruction: FocusGuard.removePassWindow(bar)
 
     RowLayout {
         id: barRow

@@ -16,9 +16,11 @@ import QtQuick
 //   function toggle(scr) { if (dismiss.justClosed(scr)) return; ... }
 //
 // It closes the popup when:
-//   - the user clicks anywhere else: a transparent full-screen catcher on the popup's
-//     monitor (backdrop: true), plus a Hyprland focus grab for other apps, the dock,
-//     the bar and other monitors;
+//   - the user clicks anywhere else: a transparent catcher on the popup's monitor
+//     (backdrop: true; it leaves the bar's and dock's strips free), plus a Hyprland
+//     focus grab for other apps, the dock and other monitors. The top bars are let
+//     through the grab (FocusGuard.passWindows) so another bar icon opens its panel
+//     in one click; an empty part of a bar closes the popup (FocusGuard.barPressed);
 //   - another app window takes focus or the workspace changes (FocusGuard.focusEpoch);
 //   - a password prompt opens (FocusGuard.authOpen), so the prompt gets the keyboard;
 //   - another panel opens (exclusive: true; only one panel at a time);
@@ -66,6 +68,7 @@ Scope {
         function onPopupOpened(who) { if (who !== d && d.active && d.exclusive && who.exclusive) d.dismiss("other"); }
         function onFocusEpochChanged() { if (d.active && d.closeOnFocusChange) d.dismiss("focus"); }
         function onAuthOpenChanged() { if (FocusGuard.authOpen && d.active && d.closeOnAuth) d.dismiss("auth"); }
+        function onBarPressed() { if (d.active && d.grab) d.dismiss("outside"); }
     }
 
     PanelWindow {
@@ -75,7 +78,12 @@ Scope {
         color: "transparent"
         anchors { top: true; bottom: true; left: true; right: true }
         WlrLayershell.layer: WlrLayer.Top
-        WlrLayershell.exclusionMode: ExclusionMode.Ignore
+        // Normal (not Ignore): stay out of the bar's and dock's reserved strips, so a
+        // click on another bar icon reaches the bar and switches panels in one click
+        // (the focus grab still closes this popup); with nothing reserved (auto-hide)
+        // it covers the whole screen.
+        WlrLayershell.exclusionMode: ExclusionMode.Normal
+        exclusiveZone: 0
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         WlrLayershell.namespace: "obuntu-panel-backdrop"
         MouseArea {
@@ -86,7 +94,7 @@ Scope {
     }
 
     HyprlandFocusGrab {
-        windows: (d.backdrop ? [catcher] : []).concat(d.windows || [])
+        windows: (d.backdrop ? [catcher] : []).concat(d.windows || []).concat(FocusGuard.passWindows)
         active: d.held && d.grab
         onCleared: d.dismiss("outside")
     }
