@@ -188,6 +188,11 @@ class TestCheckers(unittest.TestCase):
         r = K.run_check({"type": "hypr_client", "class": "thunar", "workspace": 3, "fullscreen": True}, run)
         self.assertEqual((r["passed"], r["score"]), (False, 0.25))
         self.assertFalse(K.run_check({"type": "hypr_client", "class": "thunar", "count": 0}, fake({}))["passed"])
+        # real hyprctl rows carry initialClass too: an anchored class regex must still match
+        both = fake({r"hyprctl -j clients": (0, json.dumps([{"class": "thunar", "initialClass": "thunar",
+                                                              "workspace": {"id": 1, "name": "1"}}]))})
+        self.assertTrue(K.run_check({"type": "hypr_client", "class": "(?i)^thunar$", "present": True}, both)["passed"])
+        self.assertTrue(K.run_check({"type": "hypr_client", "class": "(?i)^thunar$", "count": 1}, both)["passed"])
 
     def test_hypr_bind(self) -> None:
         run = fake({r"hyprctl -j binds": (0, json.dumps(BINDS))})

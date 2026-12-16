@@ -219,6 +219,14 @@ class VmBackend:
                                            "mockweb-start"], check=False, timeout=60)
         if r.returncode != 0:
             raise RuntimeError(f"mock web suite did not start in the guest: {r.stderr[-300:]}")
+        # A fresh clone starts the daily apt jobs, whose unattended-upgrade holds the dpkg lock for minutes:
+        # install tasks would fail at random. This VM is thrown away, so stop them (they stop between packages).
+        self.run("sudo -n systemctl stop apt-daily.timer apt-daily-upgrade.timer apt-daily.service "
+                 "apt-daily-upgrade.service unattended-upgrades.service >/dev/null 2>&1; true", timeout=300)
+        # The base image boots into its first-run welcome terminal, which keeps focus (a fullscreen or
+        # float dispatch lands on it). Mark first boot done and close it, so every task starts on a plain desktop.
+        self.run('d="${XDG_STATE_HOME:-$HOME/.local/state}/obuntu"; mkdir -p "$d" && touch "$d/first-boot-done"; '
+                 "hyprctl dispatch closewindow 'title:^(Welcome to Obuntu.*)$' >/dev/null; sleep 1; true", timeout=60)
         # no "choose a password for the new keyring" prompt in front of the browser (best effort)
         V.ssh(self.vm_dir, self.clone, ["env", "OBUNTU_DATAGEN_DISPOSABLE=1", "python3", "gym/guest/gym_guest.py",
                                         "browser-prep"], check=False, timeout=60)

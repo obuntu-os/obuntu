@@ -19,6 +19,8 @@ HYPRLAND_INSTANCE_SIGNATURE, the session D-Bus, accessibility on).
   gym_guest.py mark-start                note "the task starts now" (browser_visited only counts later visits)
   gym_guest.py browser-prep              create an empty default login keyring if there is none, so a
                                          Chromium-family browser doesn't stop at a "choose a keyring password" prompt
+  gym_guest.py wait-visited REGEX [-t S] wait until the browser's history has a page whose URL matches REGEX
+                                         (oracle solutions of real-site tasks: pages load at the internet's pace)
   gym_guest.py type TEXT                 type TEXT into the focused window (wtype; oracle solutions)
   gym_guest.py clients                   window addresses as JSON (before a task)
   gym_guest.py close-new ADDR,ADDR,...   close every window NOT in that list (after a task)
@@ -254,6 +256,23 @@ def main(argv: list[str]) -> int:
         r = subprocess.run([sys.executable, "-c", KEYRING_PY], env=s.env, capture_output=True, text=True, timeout=30)
         print((r.stdout + r.stderr).strip()[-300:])
         return 0  # best effort: a guest without gnome-keyring simply has no prompt to avoid
+    if cmd == "wait-visited":
+        timeout = float(args[args.index("-t") + 1]) if "-t" in args else 60.0
+        sys.path.insert(0, str(GYM_HOME))
+        import checkers as K  # noqa: E402
+        end = time.time() + timeout
+        while time.time() < end:
+            r = subprocess.run([sys.executable, "-c", K.HIST_PY], env=s.env, capture_output=True, text=True,
+                               errors="replace", timeout=30)
+            try:
+                visits = json.loads(r.stdout.strip().splitlines()[-1]).get("visits", [])
+            except (ValueError, IndexError, AttributeError):
+                visits = []
+            if any(re.search(args[0], str(v.get("url", "")), re.I) for v in visits):
+                return 0
+            time.sleep(2)
+        print(f"no visited page matching {args[0]!r} after {timeout:.0f}s", file=sys.stderr)
+        return 1
     if cmd == "type":
         r = subprocess.run(["wtype", "--", " ".join(args)], env=s.env, timeout=120)
         return r.returncode

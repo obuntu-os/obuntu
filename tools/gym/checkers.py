@@ -133,7 +133,8 @@ def command_output(spec: dict, run: Runner) -> dict:
 
 # ------------------------------------------------------------------------------------------ Hyprland
 def _client_matches(c: dict, spec: dict) -> bool:
-    if "class" in spec and not re.search(spec["class"], str(c.get("class", "")) + "\n" + str(c.get("initialClass", ""))):
+    # class OR initialClass, each on its own: joined into one string, an anchored ^...$ could never match
+    if "class" in spec and not any(re.search(spec["class"], str(c.get(k, ""))) for k in ("class", "initialClass")):
         return False
     if "title" in spec and not re.search(spec["title"], str(c.get("title", ""))):
         return False

@@ -772,9 +772,11 @@ def fam_default_terminal(rng: random.Random, i: int) -> dict:
     goals = phrasings(rng, ["Make {nm} my default terminal", "Use {nm} as the terminal from now on",
                             "Switch the default terminal app to {nm}", "I prefer {nm}; set it as the default terminal",
                             "Change which terminal opens by default to {nm}"], nm=nm)
-    return dict(goals=goals, key=want, setup=[_do("apps.default_terminal", start)],
+    # Seed the start value with the CLI: on a fresh account the Agent API reports "no default terminal
+    # chosen" (unavailable) and obuntu-do refuses to set it until one exists.
+    return dict(goals=goals, key=want, setup=[f"obuntu-default-apps set terminal {start} >/dev/null"],
                 check={"type": "state_equals", "id": "apps.default_terminal", "value": want},
-                teardown=[_do("apps.default_terminal", "com.mitchellh.ghostty.desktop")], tags=["settings"], difficulty=1,
+                teardown=["obuntu-default-apps set terminal com.mitchellh.ghostty.desktop >/dev/null"], tags=["settings"], difficulty=1,
                 max_steps=15, requires=["command -v foot", "command -v ghostty"], oracle=[_do("apps.default_terminal", want)])
 
 
@@ -790,14 +792,22 @@ def fam_dock_size(rng: random.Random, i: int) -> dict:  # heldout
                 oracle=[_do("dock.size", want)])
 
 
+NIGHT_TOOL = ("command -v wlsunset >/dev/null || command -v hyprsunset >/dev/null || "
+              "sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends wlsunset >/dev/null 2>&1 || "
+              "(sudo apt-get -o DPkg::Lock::Timeout=600 update -q >/dev/null 2>&1; sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q "
+              "--no-install-recommends wlsunset >/dev/null)")
+
+
 def fam_night_light(rng: random.Random, i: int) -> dict:  # heldout
     want = rng.random() < 0.5
     ph = (["Turn on night light", "Make the screen warmer, it's late", "Switch on the night light so my eyes don't hurt"]
           if want else ["Turn off night light", "The screen looks orange, turn the night light off", "No more night light please"])
-    return dict(goals=phrasings(rng, ph), key=str(want), setup=[_do("display.night_light", not want)],
+    # night light needs wlsunset (or hyprsunset), which the base image may not ship: install it if missing
+    return dict(goals=phrasings(rng, ph), key=str(want), setup=[NIGHT_TOOL, _do("display.night_light", not want)],
                 check={"type": "state_equals", "id": "display.night_light", "value": want},
                 teardown=[_do("display.night_light", False)], tags=["settings"], difficulty=1, max_steps=15,
-                requires=["command -v obuntu-state", "obuntu-state display.night_light >/dev/null"],
+                requires=["command -v obuntu-state", "obuntu-state display.night_light >/dev/null",
+                          f"command -v wlsunset || command -v hyprsunset || ({APT_REQ})"],
                 oracle=[_do("display.night_light", want)])
 
 
@@ -906,9 +916,9 @@ NEEDS = {  # loose need -> any of these packages satisfies it
     "a world clock and timer app": ["gnome-clocks"],
 }
 FLATPAK = {p[0]: p[2] for p in INSTALLABLE}
-PURGE = "sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -q {p} >/dev/null 2>&1; true"
-APT_INSTALL = ("sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends {p} >/dev/null 2>&1 || "
-               "(sudo apt-get update -q >/dev/null 2>&1; sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q "
+PURGE = "sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 purge -y -q {p} >/dev/null 2>&1; true"
+APT_INSTALL = ("sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends {p} >/dev/null 2>&1 || "
+               "(sudo apt-get -o DPkg::Lock::Timeout=600 update -q >/dev/null 2>&1; sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q "
                "--no-install-recommends {p} >/dev/null)")
 LAUNCH_PKG = ("d=$(dpkg -L {p} | grep -m1 '^/usr/share/applications/.*[.]desktop$') && "
               "$GYMCTL spawn sh -c \"$(grep -m1 '^Exec=' \"$d\" | sed 's/^Exec=//; s/ %[a-zA-Z]//g')\"")
@@ -918,8 +928,8 @@ PKG_NOTE = ('mkdir -p "$HOME/.local/state/obuntu-gym" && for p in {p}; do '
             'dpkg-query -W -f=\'${{db:Status-Abbrev}}\' "$p" 2>/dev/null | grep -q "^ii" && echo "$p"; done '
             '> "$HOME/.local/state/obuntu-gym/pkgs-before"; true')
 PKG_RESTORE = ('f="$HOME/.local/state/obuntu-gym/pkgs-before"; for p in {p}; do if grep -qx "$p" "$f" 2>/dev/null; '
-               'then sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$p" >/dev/null 2>&1; '
-               'else sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -q "$p" >/dev/null 2>&1; fi; done; true')
+               'then sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends "$p" >/dev/null 2>&1; '
+               'else sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 purge -y -q "$p" >/dev/null 2>&1; fi; done; true')
 INSTALL_NOTES = ("Install via Obuntu's app paths (menu > Install, obuntu-pkg, the software catalogue) or apt; any of "
                  "the listed deb/Flatpak ids counts. Needs the guest's network.")
 
@@ -962,8 +972,12 @@ def fam_uninstall(rng: random.Random, i: int) -> dict:
                 requires=[APT_REQ], oracle=[PURGE.format(p=deb).replace("; true", "")], notes=INSTALL_NOTES)
 
 
+# never opened a window within 3 minutes in the VM's software rendering (installed --no-install-recommends)
+NO_LAUNCH = {"krita"}
+
+
 def fam_install_launch(rng: random.Random, i: int) -> dict:  # heldout
-    deb, names, _, crx, _ = rng.choice([x for x in INSTALLABLE if x[3]])
+    deb, names, _, crx, _ = rng.choice([x for x in INSTALLABLE if x[3] and x[0] not in NO_LAUNCH])
     nm = rng.choice(names)
     goals = phrasings(rng, ["Install {nm} and open it", "Get {nm} installed and start it up",
                             "I want to use {nm}: install it and launch it", "Put {nm} on here and open it for me"], nm=nm)
@@ -1597,7 +1611,11 @@ def real_setup(open_browser: bool) -> list[str]:
 
 
 def _visit(url: str) -> list[str]:
-    return [f"$GYMCTL open-url {q(url)}", f"$GYMCTL wait-window {q(BROWSER_RX)} -t 60", "sleep 12"]
+    # wait until the browser's history has the page (a redirect still records the URL that was opened):
+    # a fixed sleep was too short for a slow real site (the Wayback Machine)
+    rx = re.escape(re.sub(r"^https?://", "", url))
+    return [f"$GYMCTL open-url {q(url)}", f"$GYMCTL wait-window {q(BROWSER_RX)} -t 60",
+            f"$GYMCTL wait-visited {q(rx)} -t 90", "sleep 2"]
 
 
 def fam_real_wiki_open(rng: random.Random, i: int) -> dict:
