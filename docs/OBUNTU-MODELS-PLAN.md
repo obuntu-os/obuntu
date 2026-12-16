@@ -13,6 +13,7 @@ Weights are never in git. Benchmarks are only ever a rare final check: nothing i
 | Speaker recognition (voice profiles) | **Shipped, Experimental** (`model-speaker-v1`) |
 | S2 planner (writes step plans) | Round 1 trained (Qwen3.5-2B LoRA); round 2 on real data in progress. Pilot's planner (`computer/planner.py`) uses a cloud or local LLM until S2 is good enough |
 | Screen element finder (own, from scratch) | v1 trained (7 MB, ~0.17 s per screen on 4 CPU threads); an optional Pilot hook exists; not yet compared with the grounder on real tasks |
+| Text reader for screen boxes (own CRNN, 1.4 M params, 5.8 MB) | v1 trained: CER 0.022 vs PP-OCRv5 mobile 0.130 on label-checked held-out crops, 4 ms vs 20-30 ms per crop; wired into the finder as an optional name source; see `docs/models/obuntu-ocr.md` |
 | Screen grounder/actor | GUI-Owl 1.5 2B chosen as the base; to be trained on **verified** Gym successes from the practice VM, not on benchmarks |
 | From-scratch base encoder (`obuntu-enc`) | Pretraining in progress on openly licensed text (FineWeb-Edu, GOV.UK, Hansard) plus Obuntu text |
 | Practice room | Done: `tools/vm` (isolated headless VM) and `tools/gym` (thousands of auto-checked tasks, trajectory recorder, held-out families kept for evaluation) |

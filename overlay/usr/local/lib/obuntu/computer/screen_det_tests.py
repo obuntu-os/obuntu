@@ -66,6 +66,37 @@ class PureTests(unittest.TestCase):
         self.assertTrue(els[0].editable)
         self.assertEqual(els[0].role, "entry")
 
+    def test_reader_names_unnamed_boxes(self):
+        origin = Rect(0, 0, 1000, 600)
+        seen = []
+
+        def reader(x1, y1, x2, y2):
+            seen.append((x1, y1, x2, y2))
+            return "Cancel"
+        dets = [
+            (10, 10, 110, 40, CLASSES.index("button"), 0.9),     # unnamed button: read
+            (200, 10, 232, 42, CLASSES.index("icon"), 0.9),      # icon: never read
+            (300, 10, 380, 40, CLASSES.index("text"), 0.8),      # unnamed text: now kept, named by the reader
+            (500, 10, 520, 90, CLASSES.index("button"), 0.8),    # tall sliver: not a text line, not read
+        ]
+        els = sd.to_elements(dets, scale=1.0, origin=origin, classes=CLASSES, reader=reader)
+        self.assertEqual(seen, [(10, 10, 110, 40), (300, 10, 380, 40)])
+        self.assertEqual([(e.role, e.name) for e in els],
+                         [("push button", "Cancel"), ("icon", "(icon)"), ("label", "Cancel"), ("push button", "(button)")])
+
+    def test_ocr_words_win_over_the_reader(self):
+        save = ocr("Save", 20, 15)
+        els = sd.to_elements([(10, 10, 110, 40, 0, 0.9)], scale=1.0, origin=Rect(0, 0, 1000, 600), classes=CLASSES,
+                             text_els=[save], reader=lambda *a: self.fail("reader must not run when OCR already named it"))
+        self.assertEqual(els[0].name, "Save")
+
+    def test_reader_budget(self):
+        calls = []
+        dets = [(10, 10 + 40 * i, 110, 40 + 40 * i, 0, 0.9) for i in range(sd.MAX_DETECTIONS)]
+        sd.to_elements(dets, scale=1.0, origin=Rect(0, 0, 4000, 4000), classes=CLASSES,
+                       reader=lambda *a: calls.append(a) or "x")
+        self.assertLessEqual(len(calls), sd.MAX_READS)
+
     def test_merge_drops_ocr_words_taken_by_a_detection(self):
         save = ocr("Save", 120, 105)
         other = ocr("Untitled document", 400, 300, 120)

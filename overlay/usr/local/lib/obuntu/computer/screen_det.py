@@ -18,9 +18,9 @@ import json
 import os
 import pathlib
 import threading
-from typing import Any
+from typing import Any, Callable
 
-from . import Rect, UIElement
+from . import Rect, UIElement, screen_ocr
 
 MODEL_NAME = "obuntu-screen-det-v1.onnx"
 DEFAULT_META: dict[str, Any] = {
@@ -32,6 +32,8 @@ ROLE = {"button": "push button", "text_field": "entry", "toggle": "check box", "
         "tab": "page tab", "link": "link", "icon": "icon", "text": "label", "image": "image", "other": "panel"}
 CLICKABLE = {"button", "text_field", "toggle", "list_item", "tab", "link", "icon"}
 MAX_DETECTIONS = 40
+MAX_READS = 40            # text-reader calls per screen (each ~ms on CPU)
+MIN_READ_CONF = 0.5       # below this mean character confidence a reading is dropped
 
 
 def disabled() -> bool:
@@ -118,13 +120,16 @@ def _iou(a: tuple, b: tuple) -> float:
 
 def to_elements(dets: list[tuple[float, float, float, float, int, float]], *, scale: float, origin: Rect,
                 classes: list[str], text_els: list[UIElement] | None = None,
-                existing: list[UIElement] | None = None, limit: int = MAX_DETECTIONS) -> list[UIElement]:
+                existing: list[UIElement] | None = None, limit: int = MAX_DETECTIONS,
+                reader: Callable[[float, float, float, float], str] | None = None) -> list[UIElement]:
     """Detections (model pixels) -> UIElements in desktop coordinates. A detection that contains an
     OCR phrase takes its words as the name; boxes already covered by an accessibility/OCR element of
-    the same place are skipped."""
+    the same place are skipped. A box with no OCR words is handed to `reader` (model-pixel box -> text,
+    Obuntu's own text reader) when given, at most MAX_READS per screen."""
     out: list[UIElement] = []
     text_els = text_els or []
     existing = existing or []
+    reads = 0
     for x1, y1, x2, y2, c, s in dets:
         r = Rect(int(origin.x + x1 / scale), int(origin.y + y1 / scale),
                  max(1, int((x2 - x1) / scale)), max(1, int((y2 - y1) / scale)))
@@ -135,6 +140,9 @@ def to_elements(dets: list[tuple[float, float, float, float, int, float]], *, sc
             continue
         words = [t.name for t in text_els if _inside(t.rect, r)]
         name = " ".join(words)[:80]
+        if not name and reader is not None and cls != "icon" and reads < MAX_READS and screen_ocr.one_line(x2 - x1, y2 - y1):
+            reads += 1
+            name = reader(x1, y1, x2, y2)[:80]
         if cls in ("text", "other", "image") and not name:
             continue                     # unnamed non-controls only add noise for the planner
         out.append(UIElement(id=f"d{len(out) + 1}", role=ROLE.get(cls, "panel"), name=name or f"({cls})",
@@ -271,4 +279,26 @@ def detect_elements(image_path: str, origin: Rect, *, existing: list[UIElement] 
     # model px -> image px (scale) -> desktop px (image may be HiDPI: iw physical vs origin.w logical)
     phys = iw / max(1, origin.w)
     return to_elements(dets, scale=scale * phys, origin=origin, classes=list(det.meta["classes"]),
-                       text_els=text_els, existing=existing)
+                       text_els=text_els, existing=existing, reader=_box_reader(image_path, scale))
+
+
+def _box_reader(image_path: str, scale: float) -> Callable[[float, float, float, float], str] | None:
+    """Reads text inside a detection (model pixels) with Obuntu's own text reader (screen_ocr.py), or None when
+    that model/runtime is missing. Never raises: a failed reading is just no name."""
+    rd = screen_ocr.shared()
+    if rd is None:
+        return None
+    try:
+        from PIL import Image  # type: ignore
+        img = Image.open(image_path)
+        img.load()
+    except Exception:  # noqa: BLE001
+        return None
+
+    def read(x1: float, y1: float, x2: float, y2: float) -> str:
+        try:
+            text, conf = rd.read_box(img, (x1 / scale, y1 / scale, x2 / scale, y2 / scale))
+        except Exception:  # noqa: BLE001
+            return ""
+        return text if conf >= MIN_READ_CONF else ""
+    return read
