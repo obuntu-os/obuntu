@@ -256,7 +256,12 @@ class Usage(unittest.TestCase):
                                               "resets_at": int(NOW + 86400)}}}},
         ]
         (d / "rollout-test.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n")
-        p = au.collect_codex({}, au._Index(), [])
+        real_which = au._which
+        au._which = lambda name: None          # same result whether or not this PC has codex installed
+        try:
+            p = au.collect_codex({}, au._Index(), [])
+        finally:
+            au._which = real_which
         self.assertTrue(p["exact"])
         self.assertAlmostEqual(p["remaining_pct"], 8.5)
         self.assertEqual(p["level"], "crit")
