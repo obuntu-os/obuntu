@@ -11,8 +11,15 @@ HYPRLAND_INSTANCE_SIGNATURE, the session D-Bus, accessibility on).
   gym_guest.py wait-window REGEX [-t S]  wait until a window whose class or title matches REGEX exists
   gym_guest.py open-url URL              open URL in the default browser (detached)
   gym_guest.py make-png PATH [W H]       write a small solid-colour PNG (stdlib only)
+  gym_guest.py make-pdf PATH TEXT        write a one-page PDF showing TEXT (stdlib only)
   gym_guest.py mockweb-start             start the mock web suite on 127.0.0.1:8765 (detached), wait for it
-  gym_guest.py mock-reset                put the mock web suite back to its seed state
+  gym_guest.py mock-reset [SEED]         put the mock web suite back to its seed state (SEED: a seeded world)
+  gym_guest.py mock-say CONTACT TEXT     an incoming chat message from CONTACT (id) in the mock Chat app
+  gym_guest.py close-class REGEX         politely close every window whose class matches REGEX
+  gym_guest.py mark-start                note "the task starts now" (browser_visited only counts later visits)
+  gym_guest.py browser-prep              create an empty default login keyring if there is none, so a
+                                         Chromium-family browser doesn't stop at a "choose a keyring password" prompt
+  gym_guest.py type TEXT                 type TEXT into the focused window (wtype; oracle solutions)
   gym_guest.py clients                   window addresses as JSON (before a task)
   gym_guest.py close-new ADDR,ADDR,...   close every window NOT in that list (after a task)
 
@@ -30,6 +37,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 import zlib
 
@@ -60,6 +68,43 @@ def png_bytes(w: int, h: int, rgb: tuple[int, int, int] = (70, 130, 180)) -> byt
             + chunk(b"IDAT", raw) + chunk(b"IEND", b""))
 
 
+# The Secret Service's "create a collection without a prompt" call (gnome-keyring's internal interface),
+# over one D-Bus connection: an empty-password "login" keyring set as the default.
+KEYRING_PY = """
+import dbus
+bus = dbus.SessionBus()
+svc = bus.get_object("org.freedesktop.secrets", "/org/freedesktop/secrets")
+S = dbus.Interface(svc, "org.freedesktop.Secret.Service")
+if S.ReadAlias("default") != "/":
+    print("default keyring exists")
+else:
+    _, sess = S.OpenSession("plain", dbus.String("", variant_level=1))
+    I = dbus.Interface(svc, "org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface")
+    col = I.CreateWithMasterPassword({"org.freedesktop.Secret.Collection.Label": dbus.String("login", variant_level=1)},
+                                     (sess, dbus.ByteArray(b""), dbus.ByteArray(b""), "text/plain"))
+    S.SetAlias("default", col)
+    print("created an empty default keyring")
+"""
+
+
+def pdf_bytes(text: str) -> bytes:
+    t = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    content = f"BT /F1 16 Tf 24 100 Td ({t}) Tj ET".encode("latin-1", "replace")
+    objs = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 420 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+            b"<</Length %d>>stream\n" % len(content) + content + b"\nendstream",
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    out, offs = bytearray(b"%PDF-1.4\n"), []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offs)
+    out += b"trailer<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    return bytes(out)
+
+
 def mock_up() -> bool:
     try:
         urllib.request.urlopen(f"http://127.0.0.1:{MOCK_PORT}/state?app=wiki", timeout=2).read()
@@ -78,6 +123,11 @@ def main(argv: list[str]) -> int:
         p = pathlib.Path(os.path.expanduser(args[0]))
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(png_bytes(w, h))
+        return 0
+    if cmd == "make-pdf":
+        p = pathlib.Path(os.path.expanduser(args[0]))
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(pdf_bytes(" ".join(args[1:]) or "Obuntu Gym"))
         return 0
     s = session()
     if cmd == "exec":
@@ -123,9 +173,37 @@ def main(argv: list[str]) -> int:
             time.sleep(0.25)
         return 1
     if cmd == "mock-reset":
-        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{MOCK_PORT}/reset", data=b"",
+        seed = int(args[0]) if args else 0
+        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{MOCK_PORT}/reset",
+                                                      data=f"seed={seed}".encode(), method="POST"), timeout=5).read()
+        return 0
+    if cmd == "mock-say":
+        data = urllib.parse.urlencode({"contact": args[0], "text": " ".join(args[1:])}).encode()
+        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{MOCK_PORT}/inject", data=data,
                                                       method="POST"), timeout=5).read()
         return 0
+    if cmd == "close-class":
+        rx = re.compile(args[0])
+        for c in s.hypr("clients") or []:
+            if rx.search(str(c.get("class", ""))) or rx.search(str(c.get("initialClass", ""))):
+                s.dispatch("closewindow", f"address:{c['address']}")
+        for _ in range(20):
+            if not any(rx.search(str(c.get("class", ""))) for c in s.hypr("clients") or []):
+                return 0
+            time.sleep(0.25)
+        return 0
+    if cmd == "mark-start":
+        p = pathlib.Path.home() / ".local/state/obuntu-gym/task-start"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"{time.time():.3f}\n")
+        return 0
+    if cmd == "browser-prep":
+        r = subprocess.run([sys.executable, "-c", KEYRING_PY], env=s.env, capture_output=True, text=True, timeout=30)
+        print((r.stdout + r.stderr).strip()[-300:])
+        return 0  # best effort: a guest without gnome-keyring simply has no prompt to avoid
+    if cmd == "type":
+        r = subprocess.run(["wtype", "--", " ".join(args)], env=s.env, timeout=120)
+        return r.returncode
     if cmd == "clients":
         print(json.dumps(sorted(c.get("address", "") for c in s.hypr("clients") or [])))
         return 0
