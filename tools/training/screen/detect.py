@@ -219,7 +219,7 @@ def focal(pred_logits, gt):
 
 def gather(feat, ind):
     B, C, H, W = feat.shape
-    f = feat.view(B, C, H * W).permute(0, 2, 1)
+    f = feat.reshape(B, C, H * W).permute(0, 2, 1)
     return f.gather(1, ind.unsqueeze(-1).expand(-1, -1, C))
 
 
@@ -240,7 +240,7 @@ def decode(out, k: int = 300, thresh: float = 0.25):
     keep = (F.max_pool2d(heat, 3, stride=1, padding=1) == heat).float()
     heat = heat * keep
     B, C, H, W = heat.shape
-    scores, idx = heat.view(B, -1).topk(k)
+    scores, idx = heat.reshape(B, -1).topk(k)
     cls = idx // (H * W)
     pix = idx % (H * W)
     ys, xs = (pix // W).float(), (pix % W).float()
@@ -249,8 +249,8 @@ def decode(out, k: int = 300, thresh: float = 0.25):
         s = scores[b]
         sel = s > thresh
         p = pix[b][sel]
-        whb = pwh[b].view(2, -1)[:, p].exp() * STRIDE
-        ofb = poff[b].view(2, -1)[:, p]
+        whb = pwh[b].reshape(2, -1)[:, p].exp() * STRIDE
+        ofb = poff[b].reshape(2, -1)[:, p]
         cx = (xs[b][sel] + ofb[0]) * STRIDE
         cy = (ys[b][sel] + ofb[1]) * STRIDE
         boxes = torch.stack([cx - whb[0] / 2, cy - whb[1] / 2, cx + whb[0] / 2, cy + whb[1] / 2], -1)
