@@ -39,7 +39,7 @@ PanelWindow {
         Hyprland.toplevels.values.length;
         return Hyprland.toplevels.values.some(t => t.workspace && t.workspace.id === ws.id);
     }
-    readonly property bool shown: autohide === "off" || hovering || menu.visible || kbActive
+    readonly property bool shown: autohide === "off" || hovering || menu.visible || pvOpen || pvPop.over || kbActive
                                   || (autohide === "smart" && !busyDesk)
 
     // ---- Keyboard access ----------------------------------------------
@@ -410,11 +410,13 @@ PanelWindow {
         pvHoverTimer.stop(); pvGrace.stop(); pvReopen.stop();
         dock.pvPending = null; dock.pvLast = null;
         dock.pvOpen = false; dock.pvPicker = false;
+        if (dock.hovering && !edge.containsMouse && !dockHover.hovered && !pvPop.over) hideDelay.restart();
     }
     function pvGone() {           // the popup went away (or the compositor closed it)
         if (!dock.pvOpen) return;
         dock.pvLast = { name: dock.pvApp ? dock.pvApp.name : "", picker: dock.pvPicker, t: Date.now() };
         dock.pvOpen = false; dock.pvPicker = false;
+        if (dock.hovering && !edge.containsMouse && !dockHover.hovered && !pvPop.over) hideDelay.restart();
     }
     function pvPicked() { dock.pvClose(); if (dock.kbActive) dock.kbRelease(); }
     function pvHover(app, item) {                 // the pointer is on an app's tile
@@ -898,12 +900,19 @@ PanelWindow {
     Timer {
         id: hideDelay
         interval: 1000
-        onTriggered: dock.hovering = edge.containsMouse || dockHover.hovered
+        onTriggered: dock.hovering = edge.containsMouse || dockHover.hovered || pvPop.over
     }
     Connections {
         target: edge
         function onContainsMouseChanged() {
             if (edge.containsMouse) { hideDelay.stop(); dock.hovering = true; }
+            else hideDelay.restart();
+        }
+    }
+    Connections {
+        target: pvPop
+        function onOverChanged() {
+            if (pvPop.over) { hideDelay.stop(); dock.hovering = true; }
             else hideDelay.restart();
         }
     }
