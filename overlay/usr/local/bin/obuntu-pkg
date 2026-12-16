@@ -43,7 +43,7 @@ case "$cmd" in
   interactive-remove)
     sel="$(dpkg-query -W -f='${Package}\n' | ( [[ -n "${WAYLAND_DISPLAY:-}" ]] && fuzzel --dmenu --prompt="Remove Package ❯ " --width=60 --lines=16 || fzf ))" || exit 0
     [[ -n "$sel" ]] || exit 0
-    if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; then
+    if [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]]; then
       rc=0; obuntu_confirm "Remove ${sel}?" "This uninstalls the ${sel} package. You can reinstall it later." "Remove" || rc=$?
       [[ $rc -eq 0 || $rc -eq 2 ]] || exit 0
     fi

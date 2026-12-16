@@ -22,7 +22,7 @@ OBUNTU_USER_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/obuntu"
 # Without a terminal (panel buttons, menus) plain sudo can't ask for the
 # password and fails. Ask graphically instead; sudo's per-session timestamp
 # means one prompt covers every sudo call in the same run.
-if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" && -x /usr/local/lib/obuntu/sh/askpass ]] && command -v zenity >/dev/null 2>&1; then
+if [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) && -x /usr/local/lib/obuntu/sh/askpass ]] && command -v zenity >/dev/null 2>&1; then
   export SUDO_ASKPASS=/usr/local/lib/obuntu/sh/askpass
   sudo() { command sudo -A "$@"; }
 fi

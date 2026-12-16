@@ -27,7 +27,7 @@ fastfetch|fastfetch|Fastfetch system info|"
 # Never removed, whatever apt would like to take along.
 PROTECT_RE='^(obuntu-.*|quickshell|waypilot-core|hyprland|hyprlock|hypridle|hyprpaper|greetd|tuigreet|foot|thunar|network-manager|pipewire|wireplumber|bluez|ufw|apparmor|auditd|fail2ban|polkitd|linux-.*|systemd.*|sudo|apt|dpkg|libc6|python3|bash|grub.*|cryptsetup.*|lvm2|nvidia-.*|ubuntu-minimal|ubuntu-standard|mako-notifier|fuzzel|xdg-desktop-portal.*)$'
 
-gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
+gui() { [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]]; }
 field() { awk -F'|' -v i="$1" -v n="$2" '$1==i {print $n}' <<<"$APPS"; }
 installed() { [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null)" == ii* ]]; }
 app_installed() { local p; for p in $(field "$1" 2); do installed "$p" && return 0; done; return 1; }

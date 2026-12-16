@@ -175,7 +175,7 @@ show_menu() {
   local m z
   m="$(current_mode)"
   z="$(current_zram)"
-  if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
+  if [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]] && command -v obuntu-form >/dev/null 2>&1; then
     show_form && return 0
   fi
   local items=(

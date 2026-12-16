@@ -15,7 +15,7 @@ set -euo pipefail
 source /usr/local/lib/obuntu/sh/common.sh
 
 PENDING="${OBUNTU_USER_STATE}/gpu-mode-pending"
-gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
+gui() { [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]]; }
 say() { if gui; then obuntu_info "$1" "$2" || true; else printf '%s\n\n%s\n' "$1" "$2"; fi; }
 
 have_prime() { command -v prime-select >/dev/null 2>&1; }
