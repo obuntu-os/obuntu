@@ -42,7 +42,11 @@ PanelWindow {
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
+    // Old menu ids (key bindings, scripts) open the group that took their place
+    property var menuAliases: ({})
+    function resolve(id) { return (id && !overlay.menuData[id] && overlay.menuAliases[id]) ? overlay.menuAliases[id] : id; }
     function show(menuId) {
+        menuId = overlay.resolve(menuId);
         // Re-read the menu every time it opens: the file watch can be lost when a
         // reinstall replaces the file (inotify "Permission denied"), and then new
         // items would never show up. A menu id the old data lacks opens once loaded.
@@ -57,6 +61,40 @@ PanelWindow {
         open = true;
         searchInput.forceActiveFocus();
         checkConditions();
+        checkStates();
+    }
+
+    // Toggles carry "state": "<command printing on/off>": shown on the right of the row
+    // ("On" / "Off" / "Dark"...), read each time the menu opens.
+    property var states: ({})
+    function stateText(raw) {
+        const v = String(raw || "").trim().toLowerCase();
+        if (!v) return "";
+        if (["on", "true", "yes", "enabled", "1"].indexOf(v) >= 0) return "On";
+        if (["off", "false", "no", "disabled", "0"].indexOf(v) >= 0) return "Off";
+        return v.charAt(0).toUpperCase() + v.slice(1);
+    }
+    function checkStates() {
+        const cmds = [];
+        for (const id in overlay.menuData)
+            for (const it of (overlay.menuData[id].items || []))
+                if (it.state && cmds.indexOf(it.state) < 0) cmds.push(it.state);
+        if (!cmds.length || stateCheck.running) return;
+        // one line per command: its first word, or "?" when it fails
+        stateCheck.command = ["sh", "-c", 'for c; do v=$(timeout 2 sh -c "$c" 2>/dev/null | head -n1 | cut -d" " -f1); printf "%s\\n" "${v:-?}"; done', "_"].concat(cmds);
+        stateCheck.cmds = cmds;
+        stateCheck.running = true;
+    }
+    Process {
+        id: stateCheck
+        property var cmds: []
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const out = {}, lines = this.text.split("\n");
+                stateCheck.cmds.forEach((c, i) => { const v = lines[i] || "?"; if (v !== "?") out[c] = overlay.stateText(v); });
+                overlay.states = out;
+            }
+        }
     }
 
     // Items with "when": "<command>" show only while that command succeeds
@@ -109,9 +147,11 @@ PanelWindow {
                 if (parsed && parsed.menus) {
                     overlay.menuRaw = raw;
                     overlay.menuData = parsed.menus;
-                    if (overlay.open && overlay.pendingMenuId && parsed.menus[overlay.pendingMenuId])
-                        overlay.currentMenuId = overlay.pendingMenuId;
-                    if (overlay.open) overlay.checkConditions();
+                    overlay.menuAliases = parsed.aliases || {};
+                    const want = overlay.resolve(overlay.pendingMenuId);
+                    if (overlay.open && want && parsed.menus[want])
+                        overlay.currentMenuId = want;
+                    if (overlay.open) { overlay.checkConditions(); overlay.checkStates(); }
                 }
             } catch (e) {}
             overlay.pendingMenuId = "";
@@ -136,7 +176,7 @@ PanelWindow {
                 overlay.lastTriggerTs = msg.ts;
                 // The file outlives a shell restart: an old request must not pop the menu open
                 if (first) return;
-                if (overlay.open && overlay.currentMenuId === msg.menu) overlay.open = false;
+                if (overlay.open && overlay.currentMenuId === overlay.resolve(msg.menu)) overlay.open = false;
                 else overlay.show(msg.menu);
             } catch (e) {}
         }
@@ -231,7 +271,8 @@ PanelWindow {
         return { kind: "app", app: a, label: a.name, sub: a.genericName || a.comment || "", image: iconFor(a.icon), icon: "󰣆" };
     }
     function actionRow(it) {
-        return { kind: "action", item: it, label: it.label, sub: it.path || "", icon: it.icon || "•", chevron: !!it.submenu };
+        return { kind: "action", item: it, label: it.label, sub: it.path || "", icon: it.icon || "•", chevron: !!it.submenu,
+                 hint: it.hint || "", state: it.state ? (overlay.states[it.state] || "") : "" };
     }
 
     function buildResults() {
@@ -558,7 +599,7 @@ PanelWindow {
                     height: isHeader ? 28 : (modelData.sub ? 46 : 38)
                     Accessible.role: isHeader ? Accessible.Heading : Accessible.ListItem
                     Accessible.name: modelData.label || ""
-                    Accessible.description: modelData.sub || ""
+                    Accessible.description: [modelData.state ? "currently " + modelData.state : "", modelData.hint ? "shortcut " + modelData.hint : "", modelData.sub || ""].filter(x => x).join(", ")
                     Accessible.selected: sel
                     Accessible.onPressAction: if (!isHeader) overlay.activate(modelData)
 
@@ -626,6 +667,22 @@ PanelWindow {
                                 font.family: "Inter"; font.pixelSize: 11
                                 elide: Text.ElideRight
                             }
+                        }
+                        // A toggle's current state, then the keyboard shortcut, right-aligned
+                        Rectangle {
+                            visible: !!modelData.state
+                            implicitWidth: stT.implicitWidth + 14; implicitHeight: 18; radius: 9
+                            readonly property bool on: modelData.state === "On"
+                            color: on ? Qt.rgba(Qt.color(overlay.theme.accent).r, Qt.color(overlay.theme.accent).g, Qt.color(overlay.theme.accent).b, 0.2) : "transparent"
+                            border.width: 1
+                            border.color: on ? overlay.theme.accent : overlay.theme.border
+                            Text { id: stT; anchors.centerIn: parent; text: modelData.state || ""; color: parent.on ? overlay.theme.fg : overlay.theme.muted; font.family: "Inter"; font.pixelSize: 10; font.weight: Font.DemiBold }
+                        }
+                        Text {
+                            visible: !!modelData.hint
+                            text: modelData.hint || ""
+                            color: overlay.theme.muted
+                            font.family: "JetBrains Mono"; font.pixelSize: 11
                         }
                         Text {
                             visible: !!modelData.chevron || modelData.kind === "app" && parent.parent.sel

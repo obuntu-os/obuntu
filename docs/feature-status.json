@@ -744,6 +744,13 @@
       "status": "experimental"
     },
     {
+      "id": "menu-job-groups",
+      "name": "Menu grouped by job",
+      "description": "The Super+Space menu is nine job groups: Apps, Connect, Look & feel, AI & voice, Capture (PrtSc opens it), Devices, Privacy & security, System and Help (rare tools under Help > Advanced). Labels say what happens, shortcuts show on the right, toggles show whether they are on, and duplicates were merged without removing anything.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
       "id": "ai-model-picker",
       "name": "AI Hub model picker",
       "description": "Who does what: each job lists only models that will actually work, with a Recommended pick, a Test button, and plain-language errors with a one-click fix (sign in, allow cloud, download, install).",

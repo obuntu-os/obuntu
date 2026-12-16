@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
 Obuntu Unified Command Menu (Super + Space)
-Renders the Obuntu Go... command hierarchy (Apps, Appearance,
-Trigger, Setup, Install, Remove, Update, Learn, System) with breadcrumb
-navigation (<- Back) via Fuzzel / FZF or native Quickshell IPC.
+Renders the Obuntu menu: nine job groups (Apps, Connect, Look & feel, AI & voice,
+Capture, Devices, Privacy & security, System, Help) with breadcrumb navigation
+(<- Back) via Fuzzel / FZF or the native Quickshell launcher. Old menu ids
+(setup, trigger.capture, setup.security...) still work through "aliases".
 """
 import json
 import os
@@ -18,6 +19,14 @@ QS_TRIGGER = pathlib.Path("/tmp/obuntu-qs-menu.trigger")
 
 def load_menus():
     return json.loads(MENU_FILE.read_text())["menus"]
+
+
+def resolve(menu_id: str) -> str:
+    """Old menu ids (key bindings, scripts) open the group that took their place."""
+    data = json.loads(MENU_FILE.read_text())
+    if menu_id in data["menus"]:
+        return menu_id
+    return data.get("aliases", {}).get(menu_id, menu_id)
 
 
 def pick_line(prompt: str, lines: list[str]) -> str | None:
@@ -58,7 +67,7 @@ def navigate(start_id: str = "root"):
             row_map[back_lbl] = {"submenu": parent}
 
         for it in items:
-            suffix = "  ›" if "submenu" in it else ""
+            suffix = "  ›" if "submenu" in it else (f"  ({it['hint']})" if it.get("hint") else "")
             lbl = f"{it.get('icon', '•')}  {it['label']}{suffix}"
             display_rows.append(lbl)
             row_map[lbl] = it
@@ -93,6 +102,7 @@ def main():
 
     # Keybinding names that aren't menu ids (Super+Ctrl+C/H/O were silently broken)
     arg = {"capture": "trigger.capture", "hardware": "trigger.hardware", "toggles": "trigger.toggle"}.get(arg, arg)
+    arg = resolve(arg)
 
     # Native launcher: apps and every menu id open in the Quickshell overlay
     if (arg == "apps" or arg in load_menus()) \

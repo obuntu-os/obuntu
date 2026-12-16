@@ -29,6 +29,9 @@ cleanup() { [[ -n "${QML_SMOKE_LOG:-}" ]] && cp "$T/log.txt" "$QML_SMOKE_LOG"; [
 trap cleanup EXIT
 mkdir -p "$T/home" "$T/rt"; chmod 700 "$T/rt"
 cp -r "$SRC" "$T/cfg"
+# the launcher reads the menu from the repo, not the installed copy
+mkdir -p "$T/share/menu" && cp "$ROOT/overlay/usr/share/obuntu/menu/obuntu-menu.json" "$T/share/menu/"
+grep -rl "/usr/share/obuntu/menu/obuntu-menu.json" "$T/cfg" | xargs -r sed -i "s|/usr/share/obuntu/menu/obuntu-menu.json|$T/share/menu/obuntu-menu.json|g"
 for d in "$T/cfg" "$T/cfg/controls" "$T/cfg/panels" "$T/cfg/overlays"; do
   cp "$H/StubEdges.qml" "$H/StubMargins.qml" "$H/PanelWindowStub.qml" "$d/"
 done

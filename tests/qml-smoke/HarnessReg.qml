@@ -14,21 +14,25 @@ Singleton {
     function keyboard() {
         return r.wins.filter(w => w && w.visible && w.stubKeyboard).map(w => w.stubName || "win").join("; ");
     }
-    // The window's own content item has no QML engine to grab with, so grab its
-    // largest child (panels draw everything inside one root item)
+    // The window's own content item has no QML engine to grab with: move its children
+    // into a plain Item for the grab (same size, same order), then put them back.
     function grab(prefix) {
         let i = 0;
         r.wins.forEach(w => {
             if (!w || !w.visible || !w.contentItem) return;
-            let best = null;
-            const kids = w.contentItem.children;
-            // (an empty full-size MouseArea loses to the item that holds the content)
-            const score = it => it.width * it.height * (it.children.length > 0 ? 2 : 1);
-            for (let k = 0; k < kids.length; k++)
-                if (kids[k].visible && (!best || score(kids[k]) > score(best))) best = kids[k];
-            if (!best || best.width < 1 || best.height < 1) return;
+            const ci = w.contentItem;
+            const kids = [];
+            for (let k = 0; k < ci.children.length; k++) kids.push(ci.children[k]);
+            if (!kids.length) return;
+            const box = Qt.createQmlObject("import QtQuick; Item {}", ci);
+            box.width = w.width; box.height = w.height;
+            kids.forEach(k => k.parent = box);
             const n = prefix + "-" + (i++) + "-" + (w.stubName || "win") + ".png";
-            best.grabToImage(res => res.saveToFile(n));
+            box.grabToImage(res => {
+                res.saveToFile(n);
+                kids.forEach(k => k.parent = ci);
+                box.destroy();
+            });
         });
         return i;
     }
