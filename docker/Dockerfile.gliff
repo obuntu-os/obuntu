@@ -16,7 +16,7 @@ ARG GLIFF_COMMIT=fc8cb3bf7e940ac8820ca16efb3735c150283061
 ARG CARGO_BUILD_JOBS=4
 
 # Ubuntu 26.04's own Rust (1.93 at the time of writing) is newer than Gliff's minimum (1.87).
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN (for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update && break; sleep 30; done) && apt-get install -y --no-install-recommends \
     ca-certificates git cargo rustc pkg-config nasm g++ make dpkg-dev \
     libgtk-4-dev libadwaita-1-dev libva-dev libdrm-dev libxkbcommon-dev \
     libwayland-dev libvulkan-dev libdbus-1-dev libgbm-dev \
