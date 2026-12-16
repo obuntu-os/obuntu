@@ -2,7 +2,7 @@
 
 Off by default. When the person turns it on (AI Hub > Usage & tools > Privacy, or
 `obuntu-computer training on`), each Pilot or MCP action whose target is an Obuntu shell control
-(top bar, dock, panels, menus: elements from `qs ipc call ui describe`, source "obuntu-ui") is
+(top bar, dock, panels, menus: elements from `qs -p shell.qml ipc call ui describe`, source "obuntu-ui") is
 kept with the Obuntu controls on screen at that moment and whether it worked.
 
 Never kept: screenshots, anything from other apps (their elements, text, window titles), the
