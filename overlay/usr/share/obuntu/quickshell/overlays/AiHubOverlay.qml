@@ -407,7 +407,19 @@ PanelWindow {
     Process {
         id: threadsProc
         command: ["obuntu-ai", "threads", "list", "--json"]
-        stdout: StdioCollector { onStreamFinished: { const d = hub.parseJson(this.text); if (Array.isArray(d)) hub.threads = d; } }
+        stdout: StdioCollector { onStreamFinished: { const d = hub.parseJson(this.text); if (Array.isArray(d)) { hub.threads = d; hub.dropGoneThread(d); } } }
+    }
+    // The open thread was deleted, cleaned up or belongs to an old session: never keep showing a
+    // remembered copy (with Stop) that `obuntu-ai threads list` no longer has. Two misses in a row,
+    // so a list read just before a new thread was saved doesn't close it.
+    property int threadMisses: 0
+    function dropGoneThread(list) {
+        if (hub.threadSel === "" || (list || []).some(x => x.id === hub.threadSel)) { hub.threadMisses = 0; return; }
+        if (threadActProc.running || ++hub.threadMisses < 2) return;
+        hub.threadMisses = 0;
+        hub.threadSel = "";
+        hub.threadDetail = null;
+        hub.threadDiff = null;
     }
     Process {
         id: threadProvProc
@@ -419,6 +431,7 @@ PanelWindow {
         stdout: StdioCollector {
             onStreamFinished: {
                 const d = hub.parseJson(this.text);
+                if (d && d.error && hub.threadSel !== "") { hub.dropGoneThread(hub.threads); return; }
                 if (!d || d.error || d.id !== hub.threadSel) return;
                 const fresh = !hub.threadDetail || hub.threadDetail.last_seq !== d.last_seq;
                 hub.threadDetail = d;
@@ -2517,7 +2530,8 @@ PanelWindow {
                     clip: true
                     contentHeight: tCol.implicitHeight + 8
                     boundsBehavior: Flickable.StopAtBounds
-                    readonly property var t: hub.threadDetail || (hub.threads || []).find(x => x.id === hub.threadSel) || ({})
+                    readonly property var t: (hub.threadDetail && hub.threadDetail.id === hub.threadSel ? hub.threadDetail : null)
+                                             || (hub.threads || []).find(x => x.id === hub.threadSel) || ({})
                     ColumnLayout {
                         id: tCol
                         width: parent.width - 4
