@@ -22,7 +22,8 @@ docker run --rm \
   -v "${ROOT_DIR}/overlay:/obuntu-overlay:ro" \
   -v "${ROOT_DIR}/scripts/install-obuntu-overlay.sh:/install-obuntu-overlay.sh:ro" \
   ubuntu:26.04 bash -lc '
-    set -euo pipefail
+    set -Eeuo pipefail
+    trap "echo \"verify-packages: FAILED at: \$BASH_COMMAND\" >&2" ERR   # name the exact check that failed
     export DEBIAN_FRONTEND=noninteractive
 
     echo "[1/10] Running unified Obuntu provisioner on pristine official ubuntu:26.04..."
@@ -93,8 +94,8 @@ docker run --rm \
     test -f ~/.config/obuntu/current/foot-colors.ini
 
     echo "[7/10] Verifying Obuntu Menu Tree, Tailscale, Hotkeys & Approved APT Catalogue..."
-    obuntu-menu --dump | grep -q "\[setup.security\]"
-    obuntu-menu --dump | grep -q "\[install.service\]"
+    obuntu-menu --dump | grep -q "\[privacy\]"            # Privacy & security (was setup.security)
+    obuntu-menu --dump | grep -q "\[apps.get\]"           # Apps › Get apps (was install.service)
     obuntu-menu --dump | grep -q "\[trigger.capture\]"
     command -v obuntu-tailscale
     test "$(obuntu-hotkeys --plain | wc -l)" -ge 50
