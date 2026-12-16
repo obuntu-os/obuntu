@@ -1,11 +1,13 @@
 {
   "source": "libass",
-  "status": "trial",
-  "approved_by": "",
+  "status": "approved",
+  "approved_by": "repository owner, 2026-12-16",
   "archive_version": "1:0.17.4-2",
   "anchor_esm_version": "1:0.17.4-2ubuntu0.1~esm1",
   "respin": 1,
-  "usns": ["USN-8815-1"],
+  "usns": [
+    "USN-8815-1"
+  ],
   "cves": {
     "CVE-2026-61627": "Debian trixie security patch (1:0.17.3-1+deb13u1), = upstream f2ef597",
     "CVE-2026-61626": "upstream libass commit 23da65a (in 0.17.5)"
@@ -23,5 +25,7 @@
       "sha256": "841edd9470418031498e2b73b3ef496082f3108f7a7397397509bc42d26fe785"
     }
   ],
-  "binaries": ["libass9"]
+  "binaries": [
+    "libass9"
+  ]
 }
