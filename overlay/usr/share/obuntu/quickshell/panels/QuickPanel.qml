@@ -1319,7 +1319,10 @@ Scope {
     // ---------- Calendar ----------
     property int calOffset: 0
     property date calNow: new Date()
-    Timer { interval: 30000; repeat: true; running: qp.section === "calendar"; onTriggered: qp.calNow = new Date() }
+    // Fresh the moment the panel opens (triggeredOnStart), then every second while it is
+    // open: with a 30 s tick it showed the time it was last closed, and around
+    // midnight yesterday's date
+    Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: qp.section === "calendar"; onTriggered: qp.calNow = new Date() }
     onCalOffsetChanged: calNow = new Date()
     function isoWeek(d) {
         const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
