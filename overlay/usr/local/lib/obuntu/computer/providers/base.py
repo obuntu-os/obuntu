@@ -452,6 +452,9 @@ class PilotProvider:
     def start(self, goal: str) -> Session:
         return Session(goal=goal, provider_id=self.id, model=self.model)
 
+    def close(self, session: Session) -> None:
+        """End of task: release anything kept for the session (e.g. a persistent CLI). Idempotent."""
+
     def step(self, session: Session, obs: Observation, policy: dict[str, Any] | None = None) -> StepResult:
         policy = policy or default_policy()
         ok, why = self.available(policy)

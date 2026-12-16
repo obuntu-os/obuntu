@@ -743,6 +743,10 @@ def run_native_task(
     finally:
         if hold is not None:
             hold.__exit__(None, None, None)
+        try:
+            be.close(session)
+        except Exception:
+            pass
         task.finish(final_status, final_summary)
         control.release(control.PILOT)
         hud.extra = {}

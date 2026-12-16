@@ -459,6 +459,108 @@ class SubscriptionTests(unittest.TestCase):
             b.step(b.start("x"), obs(image=False), policy())
         self.assertNotIn("SECRET", str(cm.exception))
 
+    # --- one persistent claude process per task ---------------------------------
+    FAKE_STREAM_CLI = r"""
+import json, sys, os
+log = open(os.environ["FAKE_LOG"], "a")
+log.write("START " + json.dumps(sys.argv[1:]) + "\n"); log.flush()
+n = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    n += 1
+    text = msg["message"]["content"][0]["text"]
+    log.write(f"TURN {n} {len(text)} {'GOAL:' in text}\n"); log.flush()
+    print(json.dumps({"type": "system", "subtype": "init"}), flush=True)
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "thinking"}]}}), flush=True)
+    if os.environ.get("FAKE_MODE") == "die" and n == 2:
+        sys.exit(3)
+    if os.environ.get("FAKE_MODE") == "junk":
+        reply = "no json here"
+    elif n < 3:
+        reply = json.dumps({"action": "key", "text": "Ctrl+L", "say": f"step {n}"})
+    else:
+        reply = json.dumps({"action": "done", "text": "All done", "say": "Done"})
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply}), flush=True)
+log.write("EXIT\n")
+"""
+
+    def _stream_provider(self, mode="ok", oneshot=None):
+        d = pathlib.Path(tempfile.mkdtemp(dir=_TMP))
+        script = d / "fake_claude.py"
+        script.write_text(self.FAKE_STREAM_CLI)
+        log = d / "log"
+        env = dict(os.environ, FAKE_LOG=str(log), FAKE_MODE=mode)
+
+        def spawner(cmd, **kw):
+            self.assertEqual(cmd[0], "claude")
+            return subprocess.Popen([sys.executable, str(script), *cmd[1:]], env=env, **kw)
+
+        def runner(cmd, input, **kw):
+            if cmd[:2] == ["claude", "--help"]:
+                return subprocess.CompletedProcess(cmd, 0, "  --safe-mode\n  --effort\n  --verbose\n", "")
+            if oneshot is None:
+                raise AssertionError("one-shot CLI must not be used")
+            oneshot.append(cmd)
+            out = {"type": "result", "result": '{"action":"done","text":"fallback","say":"Done"}'}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+        b = P.ClaudeSubscription(runner=runner, spawner=spawner, timeout=20)
+        b._ready = lambda: (True, "ready")
+        return b, log
+
+    def test_one_claude_process_per_task(self):
+        b, log = self._stream_provider()
+        s = b.start("open the address bar")
+        r1 = b.step(s, obs(image=False), policy())
+        self.assertEqual(r1.actions[0].kind, "key")
+        s.record([P.ActionOutcome(r1.actions[0].call_id, ok=True)])
+        r2 = b.step(s, obs(image=False), policy())
+        s.record([P.ActionOutcome(r2.actions[0].call_id, ok=True)])
+        r3 = b.step(s, obs(image=False), policy())
+        self.assertTrue(r3.done)
+        self.assertEqual(r3.message, "All done")
+        b.close(s)
+        b.close(s)  # idempotent
+        lines = log.read_text().splitlines()
+        self.assertEqual(sum(1 for l in lines if l.startswith("START")), 1)
+        argv = json.loads(lines[0][6:])
+        self.assertEqual(argv[argv.index("--output-format") + 1], "stream-json")
+        self.assertIn("--verbose", argv)
+        self.assertIn("--no-session-persistence", argv)
+        self.assertNotIn("--json-schema", argv)
+        self.assertEqual(argv[argv.index("--tools") + 1], "")
+        turns = [l for l in lines if l.startswith("TURN")]
+        self.assertEqual(len(turns), 3)
+        self.assertTrue(turns[0].endswith("True"))   # first turn has the full goal prompt
+        self.assertTrue(turns[1].endswith("False"))  # later turns only send what changed
+        self.assertEqual(lines[-1], "EXIT")          # closed cleanly by end of input
+
+    def test_dead_session_falls_back_to_one_shot(self):
+        calls = []
+        b, log = self._stream_provider(mode="die", oneshot=calls)
+        s = b.start("x")
+        r1 = b.step(s, obs(image=False), policy())
+        self.assertEqual(r1.actions[0].kind, "key")
+        r2 = b.step(s, obs(image=False), policy())
+        self.assertTrue(r2.done)
+        self.assertEqual(r2.message, "fallback")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("stream_failed", s.state)
+        b.close(s)
+
+    def test_unparseable_stream_reply_falls_back(self):
+        calls = []
+        b, _log = self._stream_provider(mode="junk", oneshot=calls)
+        s = b.start("x")
+        self.assertTrue(b.step(s, obs(image=False), policy()).done)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("stream", s.state)
+
+    def test_persistent_can_be_turned_off(self):
+        b = P.ClaudeSubscription(persistent=False)
+        self.assertFalse(b.persistent)
+        self.assertTrue(P.ClaudeSubscription().persistent)
+        self.assertFalse(P.ClaudeSubscription(runner=lambda *a, **k: None).persistent)
+
     def test_codex_exec(self):
         seen = {}
 
