@@ -717,7 +717,7 @@ register(Capability(
     {"type": "boolean"}, _get_dnd,
     _cli(lambda v: ["obuntu-notify-ctl", "dnd", "on" if v else "off"], 6)))
 
-DOCK_DEFAULTS = {"size": "small", "autohide": "off"}   # obuntu-dock DEFAULTS
+DOCK_DEFAULTS = {"size": "small", "autohide": "off", "previews": "on"}   # obuntu-dock DEFAULTS
 
 
 def _dock(ctx: Ctx) -> dict[str, Any]:
@@ -734,6 +734,11 @@ register(Capability(
     {"type": "string", "enum": ["off", "on", "smart"], "x-toggle": ["off", "on"],
      "x-aliases": {"true": "on", "false": "off", "yes": "on", "no": "off"}},
     lambda ctx: _dock(ctx)["autohide"], _cli(lambda v: ["obuntu-dock", "set", "autohide", v])))
+register(Capability(
+    "dock.previews", "Dock window previews: hover a running app for live thumbnails of its windows (off = titles only).",
+    {"type": "string", "enum": ["on", "off"], "x-toggle": ["off", "on"],
+     "x-aliases": {"true": "on", "false": "off", "yes": "on", "no": "off"}},
+    lambda ctx: _dock(ctx)["previews"], _cli(lambda v: ["obuntu-dock", "set", "previews", v])))
 
 
 def _dock_visible(ctx: Ctx) -> bool:

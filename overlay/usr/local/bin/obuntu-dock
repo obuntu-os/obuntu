@@ -4,6 +4,7 @@
   obuntu-dock get                         settings as JSON
   obuntu-dock set size small|medium|large
   obuntu-dock set autohide off|on|smart|toggle   smart = hide while windows are open
+  obuntu-dock set previews on|off|toggle  hover a running app for live window previews (off = titles only)
   obuntu-dock pin <app.desktop | app id>  add an installed app to the dock
   obuntu-dock unpin <name | app.desktop>
   obuntu-dock pinned <app.desktop>        exit 0 if pinned
@@ -22,8 +23,8 @@ HOME = pathlib.Path.home()
 CFG = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config"))) / "obuntu"
 SETTINGS = CFG / "dock-settings.json"
 PINS = CFG / "dock.json"
-DEFAULTS = {"size": "small", "autohide": "off"}
-ALLOWED = {"size": ("small", "medium", "large"), "autohide": ("off", "on", "smart")}
+DEFAULTS = {"size": "small", "autohide": "off", "previews": "on"}
+ALLOWED = {"size": ("small", "medium", "large"), "autohide": ("off", "on", "smart"), "previews": ("on", "off")}
 
 # Same as Dock.qml's built-in pins (used until the first pin change)
 DEFAULT_PINS = [
@@ -130,8 +131,10 @@ def main(a: list[str]) -> int:
         k, v = a[1], a[2]
         if k == "autohide" and v == "toggle":
             v = "off" if settings().get("autohide", "off") != "off" else "on"
+        if k == "previews" and v == "toggle":
+            v = "off" if settings().get("previews", "on") != "off" else "on"
         if k not in ALLOWED or v not in ALLOWED[k]:
-            print(f"usage: obuntu-dock set size {'|'.join(ALLOWED['size'])} | autohide {'|'.join(ALLOWED['autohide'])}", file=sys.stderr)
+            print(f"usage: obuntu-dock set size {'|'.join(ALLOWED['size'])} | autohide {'|'.join(ALLOWED['autohide'])} | previews {'|'.join(ALLOWED['previews'])}", file=sys.stderr)
             return 2
         s = settings()
         s[k] = v

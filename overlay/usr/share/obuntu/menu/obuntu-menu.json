@@ -1058,6 +1058,13 @@
           "state": "jq -r '.autohide // \"off\"' \"${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock-settings.json\" 2>/dev/null || echo off"
         },
         {
+          "id": "dock_previews",
+          "icon": "󰍹",
+          "label": "Window previews on the dock (hover a running app)",
+          "action": "obuntu-dock set previews toggle",
+          "state": "jq -r '.previews // \"on\"' \"${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock-settings.json\" 2>/dev/null || echo on"
+        },
+        {
           "id": "bar_autohide",
           "icon": "󰘖",
           "label": "Auto-hide the top bar",

@@ -69,6 +69,13 @@
       "verified": "In the test VM, Small/Medium/Large resized the dock, auto-hide hid it and the bottom edge brought it back (also after shell restarts), and apps were unpinned from the dock's right-click menu and pinned with Ctrl+P in search."
     },
     {
+      "id": "dock-window-previews",
+      "name": "Dock window previews and window picker",
+      "description": "Hover a running app in the dock for a small popover with a live thumbnail and title of each of its windows (minimised ones dimmed), each with its own close ×. With several windows the first click opens the same popover as a picker (arrows, Enter, Delete, Esc), a second click or Super+Alt+number cycles the windows, middle-click opens a new window. Thumbnails are captured only while the popover is open (about twice a second), never saved, and windows of password managers or password prompts are blurred. Without screen capture, or with Window previews set to Off in the dock options, it shows icons and titles only.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
       "id": "desktop-menu",
       "name": "Right-click desktop menu",
       "description": "Right-click the empty desktop to change theme, switch dark/light, open Display, Dock and title-bar settings, or open search, terminal, files and screenshots.",

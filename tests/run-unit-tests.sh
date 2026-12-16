@@ -72,6 +72,7 @@ run "qml-smoke-aihub" bash "$ROOT/tests/qml-smoke-aihub.sh"
 run "qml-smoke-access" bash "$ROOT/tests/qml-smoke-access.sh"
 run "qml-smoke-cooling" bash "$ROOT/tests/qml-smoke-cooling.sh"
 run "qml-smoke-ask-ai" bash "$ROOT/tests/qml-smoke-ask-ai.sh"
+run "qml-smoke-dock-previews" bash "$ROOT/tests/qml-smoke-dock-previews.sh"
 
 run "feature-status --check" python3 "$ROOT/scripts/gen-feature-status.py" --check
 

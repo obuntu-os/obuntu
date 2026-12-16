@@ -56,7 +56,7 @@ grep -rl '"bash", "-lc"' "$T/cfg" | xargs -r sed -i 's/"bash", "-lc"/"bash", "-c
 python3 - "$T/cfg/shell.qml" <<'EOF'
 import sys
 p = sys.argv[1]; s = open(p).read(); i = s.rstrip().rfind("}")
-open(p, "w").write(s[:i] + "    Harness {}\n}\n")
+open(p, "w").write(s[:i] + "    Harness { docks: docks }\n}\n")
 EOF
 
 # fakebin first and no /usr/local/bin: the harness never runs the real obuntu-* tools

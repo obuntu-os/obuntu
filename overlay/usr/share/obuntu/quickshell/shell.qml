@@ -164,6 +164,8 @@ ShellRoot {
         target: "shell"
         function bar(): void { const b = root.onFocusedScreen(bars); if (b) b.kbFocus(); }
         function dock(): void { const d = root.onFocusedScreen(docks); if (d) d.kbFocus(); }
+        // Super+Alt+1..9: the nth dock app (again for its next window)
+        function dockSlot(n: int): void { const d = root.onFocusedScreen(docks); if (d) d.slot(n); }
         function desktopMenu(): void { const d = root.onFocusedScreen(desks); if (d) d.openFromKeyboard(); }
         // One key for both: bar first, pressed again moves to the dock, then lets go
         function cycle(): void {

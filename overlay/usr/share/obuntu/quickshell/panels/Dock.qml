@@ -18,6 +18,10 @@ import qs.theme
 //   right-click: that app's windows, New window, Minimise/Restore, Pin/Unpin, Close
 // Minimised windows (Super+M or the title bar's yellow dot) live on the hidden
 // special:minimized workspace; clicking the app brings them back here.
+// Window previews (DockPreview.qml): hover a running app for ~0.4 s for a live thumbnail
+// per window; with several windows the first click opens the same popover as a picker
+// (arrows / Enter / Delete / Esc), a second click on the icon cycles. "Window previews:
+// Off" in the dock options shows titles only.
 PanelWindow {
     id: dock
     required property var theme
@@ -27,6 +31,7 @@ PanelWindow {
     property string dsize: "small"            // small | medium | large
     property string autohide: "off"           // off | on | smart (hide when windows are open)
     property bool hovering: false
+    property string previews: "on"            // on | off (off = titles only in the popover)
     readonly property real k: dsize === "large" ? 1.55 : dsize === "medium" ? 1.25 : 1.0
     readonly property bool busyDesk: {
         const ws = Hyprland.focusedWorkspace;
@@ -82,6 +87,7 @@ PanelWindow {
     function tileKey(ev, tile, app, activate) {
         kbIdle.restart();
         const k = ev.key;
+        if (dock.pvOpen && dock.pvPicker && pvPop.key(ev)) { ev.accepted = true; return; }
         if (menu.visible) {
             const items = dock.menuItems();
             if (k === Qt.Key_Down || k === Qt.Key_Tab) dock.menuSel((menu.kbIndex + 1) % Math.max(1, items.length));
@@ -94,11 +100,12 @@ PanelWindow {
             ev.accepted = true;
             return;
         }
-        if (Theme.isActivate(ev)) { activate(); dock.kbRelease(); }
+        if (Theme.isActivate(ev)) { activate(); if (!dock.pvOpen) dock.kbRelease(); }
         else if (k === Qt.Key_Right) dock.moveTile(tile, 1);
         else if (k === Qt.Key_Left) dock.moveTile(tile, -1);
         else if (k === Qt.Key_Home) dock.moveTile(tile, "first");
         else if (k === Qt.Key_End) dock.moveTile(tile, "last");
+        else if (k === Qt.Key_Escape && dock.pvOpen) dock.pvClose();
         else if (app && (Theme.isMenuKey(ev) || k === Qt.Key_Up)) { dock.openMenu(app, tile.tileRect); menu.kbIndex = -1; menuSelTimer.restart(); }
         else if (k === Qt.Key_Escape) dock.kbRelease();
         else return;
@@ -142,6 +149,7 @@ PanelWindow {
                 const j = JSON.parse(text());
                 dock.dsize = j.size || "small";
                 dock.autohide = j.autohide || "off";
+                dock.previews = j.previews === "off" ? "off" : "on";
             } catch (e) {}
             dock.settingsLoaded = true;
         }
@@ -264,14 +272,36 @@ PanelWindow {
         return dock.pins.map(p => dock.resolvePin(p));
     }
 
+    // The windows the dock shows. Tests (tests/qml-smoke/dock-previews.*) put stand-in
+    // windows here through Harness.qml; on a real desktop it is always the toplevel list.
+    property var stubWins: []
+    property var stubLog: []
+    function allWindows() { return dock.stubWins.length ? dock.stubWins : ToplevelManager.toplevels.values; }
+    function stubSet(specs) {
+        dock.stubLog = [];
+        dock.stubWins = JSON.parse(specs).w.map(s => ({
+            stub: true, appId: s.appId, title: s.title || "", activated: !!s.focused, minimised: !!s.min, sensitive: !!s.sensitive,
+            activate: function() { dock.stubDo("activate", this); },
+            close: function() { dock.stubDo("close", this); }
+        }));
+    }
+    function stubDo(what, w) {
+        dock.stubLog = dock.stubLog.concat([what + " " + w.title]);
+        if (what === "close") dock.stubWins = dock.stubWins.filter(x => x !== w);
+        if (what === "activate" || what === "restore") {
+            dock.stubWins.forEach(x => { x.activated = (x === w); });
+            w.minimised = false;
+            dock.stubWins = dock.stubWins.slice();
+        }
+    }
     function openWindow(appIds) {
-        const all = ToplevelManager.toplevels.values;
+        const all = dock.allWindows();
         for (let i = 0; i < all.length; i++)
             if (appIds.indexOf(all[i].appId) >= 0) return all[i];
         return null;
     }
     function windowsOf(appIds) {
-        return ToplevelManager.toplevels.values.filter(w => (appIds || []).indexOf(w.appId) >= 0);
+        return dock.allWindows().filter(w => (appIds || []).indexOf(w.appId) >= 0);
     }
 
     // Window app id -> desktop entry: id, then StartupWMClass, then Quickshell's heuristic
@@ -293,7 +323,7 @@ PanelWindow {
 
     // Running apps not covered by a pin, one entry per app
     readonly property var others: {
-        const wins = ToplevelManager.toplevels.values;
+        const wins = dock.allWindows();
         const pinned = [].concat(...dock.shownPins.map(p => p.appIds || []));
         const byKey = {}, out = [];
         for (const w of wins) {
@@ -316,11 +346,13 @@ PanelWindow {
     }
     // Minimise support: Hyprland side of a Wayland window
     function hyprOf(w) {
+        if (w.stub) return null;
         const hs = Hyprland.toplevels.values;
         for (let i = 0; i < hs.length; i++) if (hs[i].wayland === w) return hs[i];
         return null;
     }
     function isMinimised(w) {
+        if (w.stub) return !!w.minimised;
         const h = hyprOf(w);
         return !!(h && h.workspace && h.workspace.name === "special:minimized");
     }
@@ -328,11 +360,13 @@ PanelWindow {
     // Via obuntu-window: it never restores into (or leaves open) the hidden
     // minimised workspace, which made minimise look broken.
     function restore(w) {
+        if (w.stub) { dock.stubDo("restore", w); return; }
         const h = hyprOf(w);
         if (h) Quickshell.execDetached(["obuntu-window", "restore", "0x" + String(h.address).replace(/^0x/, "")]);
         else w.activate();
     }
     function minimise(w) {
+        if (w.stub) { w.minimised = true; dock.stubWins = dock.stubWins.slice(); return; }
         const h = hyprOf(w);
         if (h) Quickshell.execDetached(["obuntu-window", "minimise", "0x" + String(h.address).replace(/^0x/, "")]);
     }
@@ -348,6 +382,84 @@ PanelWindow {
         const i = visible.findIndex(w => w.activated);
         visible[i < 0 ? 0 : (i + 1) % visible.length].activate();
     }
+
+    // ---- Window previews -------------------------------------------------
+    // Hover popover (no keyboard, never takes focus) -> picker on a click when the app has
+    // several windows (holds the keyboard). pvOver = tile under the pointer.
+    property var pvApp: null
+    property Item pvAnchor: null
+    property bool pvOpen: false
+    property bool pvPicker: false
+    property string pvOver: ""
+    property var pvPending: null
+    property Item pvPendingItem: null
+    property var pvLast: null                 // picker the compositor just closed (outside click)
+    readonly property var previewPopup: pvPop
+    Timer { id: pvHoverTimer; interval: 400; onTriggered: if (dock.pvPending) dock.pvShow(dock.pvPending, dock.pvPendingItem, false) }
+    Timer { id: pvGrace; interval: 350; onTriggered: if (dock.pvOver === "" && !pvPop.over) dock.pvClose() }
+    Timer { id: pvReopen; interval: 40; onTriggered: dock.pvOpen = true }   // a grab can only change while hidden
+    function pvShow(app, item, picker) {
+        pvHoverTimer.stop(); pvGrace.stop(); pvReopen.stop();
+        if (menu.visible) menu.visible = false;
+        const was = dock.pvOpen, mode = dock.pvPicker;
+        dock.pvApp = app; dock.pvAnchor = item; dock.pvLast = null;
+        if (was && mode !== picker) { dock.pvOpen = false; dock.pvPicker = picker; pvReopen.restart(); }
+        else { dock.pvPicker = picker; dock.pvOpen = true; }
+    }
+    function pvClose() {
+        pvHoverTimer.stop(); pvGrace.stop(); pvReopen.stop();
+        dock.pvPending = null; dock.pvLast = null;
+        dock.pvOpen = false; dock.pvPicker = false;
+    }
+    function pvGone() {           // the popup went away (or the compositor closed it)
+        if (!dock.pvOpen) return;
+        dock.pvLast = { name: dock.pvApp ? dock.pvApp.name : "", picker: dock.pvPicker, t: Date.now() };
+        dock.pvOpen = false; dock.pvPicker = false;
+    }
+    function pvPicked() { dock.pvClose(); if (dock.kbActive) dock.kbRelease(); }
+    function pvHover(app, item) {                 // the pointer is on an app's tile
+        pvGrace.stop();
+        if (dock.kbActive || menu.visible || !dock.windowsOf(app.appIds).length) return;
+        if (dock.pvOpen) {
+            if (!(dock.pvPicker && dock.pvApp && dock.pvApp.name === app.name)) dock.pvShow(app, item, false);
+            return;
+        }
+        dock.pvPending = app; dock.pvPendingItem = item; pvHoverTimer.restart();
+    }
+    function pvLeave(app) {                       // off a tile or off the popover
+        if (app && dock.pvPending && dock.pvPending.name === app.name) pvHoverTimer.stop();
+        if (dock.pvOpen && !dock.kbActive) pvGrace.restart();
+    }
+    // Click or Enter on an app: one window focuses it; several open the picker, and a
+    // second click (picker open, or just closed by this very click) cycles the windows
+    function tileClick(app, item) {
+        const n = dock.windowsOf(app.appIds).length;
+        const l = dock.pvLast;
+        const again = (dock.pvOpen && dock.pvPicker && dock.pvApp && dock.pvApp.name === app.name)
+                      || (l && l.picker && l.name === app.name && Date.now() - l.t < 600);
+        if (n < 2) { dock.pvClose(); dock.focusOrLaunch(app); return; }
+        if (again) { dock.pvClose(); dock.focusOrLaunch(app); return; }
+        dock.pvShow(app, item, true);
+    }
+    // Middle click: a new window (the app's own "New window" action, else just run it)
+    function newWindow(app) {
+        dock.pvClose();
+        const e = app.entry || (app.entryId ? DesktopEntries.byId(app.entryId) : null) || dock.entryFor((app.appIds || [])[0]);
+        const acts = e && e.actions ? e.actions : [];
+        for (let i = 0; i < acts.length; i++)
+            if (/new[-_ ]?window/i.test(acts[i].id + " " + acts[i].name) && !/private|incognito/i.test(acts[i].id + " " + acts[i].name)) { acts[i].execute(); return; }
+        dock.launch(app);
+    }
+    // Windows that must not show on screen as a picture (password managers, keyrings, prompts)
+    function isSensitive(w) {
+        if (w.stub && w.sensitive) return true;
+        return /keepass|bitwarden|1password|proton.?pass|enpass|lastpass|dashlane|seahorse|keyring|pinentry|password|obuntu-secure/i.test(w.appId || "")
+            || /password|passphrase|keepass|bitwarden|1password|keyring|vault/i.test(w.title || "");
+    }
+    function appTiles() { return dock.tiles().filter(t => t.modelData); }
+    function tileNamed(name) { return dock.appTiles().find(t => t.modelData.name === name) || null; }
+    // Super+Alt+number: focus the nth app in the dock, again for its next window
+    function slot(n) { const t = dock.appTiles()[n - 1]; if (t) { dock.pvClose(); dock.focusOrLaunch(t.modelData); } }
 
     Process { id: pinWriter }
     function savePins(list) {
@@ -366,6 +478,7 @@ PanelWindow {
     property var menuApp: null
     property Item menuAnchor: null
     function openMenu(app, item) {
+        dock.pvClose();
         if (menu.visible && dock.menuApp && dock.menuApp.name === app.name) { menu.visible = false; return; }
         dock.menuApp = app;
         dock.menuAnchor = item;
@@ -523,11 +636,11 @@ PanelWindow {
                     readonly property Item tileRect: tile
                     readonly property real radius: 4
                     activeFocusOnTab: dock.kbActive
-                    Keys.onPressed: ev => dock.tileKey(ev, slot, slot.modelData, () => dock.focusOrLaunch(slot.modelData))
+                    Keys.onPressed: ev => dock.tileKey(ev, slot, slot.modelData, () => dock.tileClick(slot.modelData, tile))
                     Accessible.role: Accessible.Button
                     Accessible.name: slot.modelData.name + (slot.isOpen ? ", running" : "")
                     Accessible.description: slot.modelData.hint || ""
-                    Accessible.onPressAction: dock.focusOrLaunch(slot.modelData)
+                    Accessible.onPressAction: dock.tileClick(slot.modelData, tile)
                     FocusRing { gap: 0 }
 
                     Rectangle {
@@ -602,8 +715,12 @@ PanelWindow {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: m => {
                             if (m.button === Qt.RightButton) dock.openMenu(slot.modelData, tile);
-                            else if (m.button === Qt.MiddleButton) dock.launch(slot.modelData);
-                            else dock.focusOrLaunch(slot.modelData);
+                            else if (m.button === Qt.MiddleButton) dock.newWindow(slot.modelData);
+                            else dock.tileClick(slot.modelData, tile);
+                        }
+                        onContainsMouseChanged: {
+                            if (containsMouse) { dock.pvOver = slot.modelData.name; dock.pvHover(slot.modelData, tile); }
+                            else { if (dock.pvOver === slot.modelData.name) dock.pvOver = ""; dock.pvLeave(slot.modelData); }
                         }
                     }
 
@@ -614,6 +731,7 @@ PanelWindow {
                         implicitWidth: label.implicitWidth + 14
                         implicitHeight: label.implicitHeight + 8
                         visible: (mouse.containsMouse || (slot.activeFocus && dock.kbActive)) && !menu.visible
+                                 && !(dock.pvOpen && dock.pvApp && dock.pvApp.name === slot.modelData.name)
                         color: "transparent"
                         Rectangle {
                             anchors.fill: parent
@@ -659,10 +777,10 @@ PanelWindow {
                     readonly property Item tileRect: runTile
                     readonly property real radius: 4
                     activeFocusOnTab: dock.kbActive
-                    Keys.onPressed: ev => dock.tileKey(ev, run, run.modelData, () => dock.focusOrLaunch(run.modelData))
+                    Keys.onPressed: ev => dock.tileKey(ev, run, run.modelData, () => dock.tileClick(run.modelData, runTile))
                     Accessible.role: Accessible.Button
                     Accessible.name: run.modelData.name + ", " + run.wins.length + (run.wins.length === 1 ? " window" : " windows")
-                    Accessible.onPressAction: dock.focusOrLaunch(run.modelData)
+                    Accessible.onPressAction: dock.tileClick(run.modelData, runTile)
                     FocusRing { gap: 0 }
 
                     Rectangle {
@@ -729,8 +847,12 @@ PanelWindow {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: m => {
                             if (m.button === Qt.RightButton) dock.openMenu(run.modelData, runTile);
-                            else if (m.button === Qt.MiddleButton) dock.launch(run.modelData);
-                            else dock.focusOrLaunch(run.modelData);
+                            else if (m.button === Qt.MiddleButton) dock.newWindow(run.modelData);
+                            else dock.tileClick(run.modelData, runTile);
+                        }
+                        onContainsMouseChanged: {
+                            if (containsMouse) { dock.pvOver = run.modelData.name; dock.pvHover(run.modelData, runTile); }
+                            else { if (dock.pvOver === run.modelData.name) dock.pvOver = ""; dock.pvLeave(run.modelData); }
                         }
                     }
 
@@ -741,6 +863,7 @@ PanelWindow {
                         implicitWidth: runLabel.implicitWidth + 14
                         implicitHeight: runLabel.implicitHeight + 8
                         visible: (runMouse.containsMouse || (run.activeFocus && dock.kbActive)) && !menu.visible
+                                 && !(dock.pvOpen && dock.pvApp && dock.pvApp.name === run.modelData.name)
                         color: "transparent"
                         Rectangle {
                             anchors.fill: parent
@@ -801,6 +924,52 @@ PanelWindow {
         grab: false
         windows: [menu, dock]
         onDismissed: menu.visible = false
+    }
+    // Window previews: a hover popover holds nothing; the picker (opened by a click) holds
+    // the keyboard, so it closes like the menu does: outside click, Esc, another panel
+    DockPreview { id: pvPop; dock: dock }
+    // The picker's keys (arrows / Enter / Delete / Esc): a 1 px transparent layer that exists only while the
+    // picker is open and asks for the keyboard like any panel (OnDemand: Hyprland hands it over as it maps,
+    // and the app gets it back when it goes). Never Exclusive: that would stop the pointer reaching the apps.
+    Scope {
+        PanelWindow {
+            id: pvKeyWin
+            screen: dock.screen
+            visible: dock.pvOpen && dock.pvPicker && !dock.kbActive
+            color: "transparent"
+            anchors.bottom: true
+            anchors.left: true
+            implicitWidth: 1
+            implicitHeight: 1
+            exclusiveZone: 0
+            WlrLayershell.layer: WlrLayer.Top
+            WlrLayershell.exclusionMode: ExclusionMode.Ignore
+            WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
+            WlrLayershell.namespace: "obuntu-dock-keys"
+            Item {
+                focus: true
+                Keys.onPressed: ev => { if (pvPop.key(ev)) ev.accepted = true; }
+            }
+        }
+    }
+    PopupDismiss {
+        id: pvDismiss
+        name: "dock-previews"
+        active: dock.pvOpen && dock.pvPicker
+        screen: dock.screen
+        backdrop: false
+        grab: !dock.kbActive          // Hyprland focus grab: an outside click closes it, the dock and popover stay usable
+        closeOnFocusChange: false     // the dock asking for the keyboard is itself a focus change
+        windows: [pvPop, dock, pvKeyWin]
+        onDismissed: dock.pvClose()
+    }
+    Connections {
+        target: pvPop
+        function onOverChanged() { if (pvPop.over) pvGrace.stop(); else dock.pvLeave(null); }
+    }
+    Connections {
+        target: FocusGuard
+        function onFocusEpochChanged() { if (dock.pvOpen && !dock.pvPicker) dock.pvClose(); }
     }
     // Keyboard mode lets go when a password prompt opens or focus moves to an app
     Connections {

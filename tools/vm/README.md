@@ -85,6 +85,14 @@ to run unless all of these hold:
 `gen_ui_grounding`'s "a Wayland/X11 session socket is visible" refusal still applies everywhere except
 that VM. Inside it, the throwaway Hyprland session is exactly what gets captured.
 
+## Dock window previews (`guest/dock_previews_e2e.py`)
+
+Proves the dock's hover popover and window picker with the real pointer and keys inside a clone (hover delay, leave,
+picker with Down+Enter / Esc, close ×, minimised window, second click cycling, previews Off) and saves screenshots of
+the guest's own screen. Clone, boot, `sync_overlay`, push `guest/dock_previews_e2e.py`, `guest/obuntu_capture.py` and
+`tools/datasets/gen_ui_grounding.py` to `datagen/`, run it, `pull` its `--out` directory, `destroy`. Do not restart the
+shell by hand in the clone (the release's launcher puts its own files back); `sync_overlay` already restarts it.
+
 ## Release shell vs. this checkout
 
 The v1.3.0 release's Quickshell config has no IPC handlers (`qs ipc show` lists nothing), so its panels
