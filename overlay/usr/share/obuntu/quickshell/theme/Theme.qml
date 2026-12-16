@@ -126,17 +126,19 @@ Singleton {
         return copy;
     }
     // A status colour (red / yellow / green) as TEXT: bright yellow or green that works on a
-    // dark card is unreadable on a light one. Moves the colour toward the text colour until
-    // it reaches 4.5:1 on both bg and surface; colours that already pass stay exactly as themed.
+    // dark card is unreadable on a light one. Shades the colour until
+    // it reaches 4.5:1 on both bg and surface (shaded, so green stays green); colours that already pass stay as themed.
     // Use these for words and glyphs; keep Theme.c.* for dots, bars and fills.
     function textTone(col) {
         const bg = c.bg, sf = c.surface || c.bg;
         const worst = x => Math.min(contrast(x, bg), contrast(x, sf));
-        const m = Qt.color(String(col)), f = Qt.color(String(c.fg));
+        const m = Qt.color(String(col));
         if (worst(m) >= 4.5) return m;
+        // shade toward black on a light theme, white on a dark one: the hue stays recognisable
+        const e = luminance(bg) > 0.4 ? 0 : 1;
         let out = m;
-        for (let k = 0.05; k <= 1.0001; k += 0.05) {
-            out = Qt.rgba(m.r + (f.r - m.r) * k, m.g + (f.g - m.g) * k, m.b + (f.b - m.b) * k, 1);
+        for (let k = 0.04; k <= 1.0001; k += 0.04) {
+            out = Qt.rgba(m.r + (e - m.r) * k, m.g + (e - m.g) * k, m.b + (e - m.b) * k, 1);
             if (worst(out) >= 4.5) break;
         }
         return out;
