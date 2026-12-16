@@ -221,8 +221,19 @@ out_cfg.write_text("\n".join(lines) + "\n")
 PY
 }
 
+# snapper's own apt hook (Debian/Ubuntu package, /etc/apt/apt.conf.d/80snapper) already takes
+# a pre/post pair around every apt run: then Obuntu's hook only keeps the boot menu current.
+snapper_apt_hook() {
+  [[ -f /etc/apt/apt.conf.d/80snapper ]] || return 1
+  local DISABLE_APT_SNAPSHOT=""
+  # shellcheck disable=SC1091
+  [[ -r /etc/default/snapper ]] && . /etc/default/snapper
+  [[ "${DISABLE_APT_SNAPSHOT:-}" != yes ]]
+}
+
 apt_pre() {
   is_btrfs_root && has_snapper_root || return 0
+  snapper_apt_hook && return 0
   mkdir -p /run/obuntu
   local id
   id="$(snapper --no-dbus -c root create --type pre --cleanup-algorithm number --print-number --description "apt-upgrade" 2>/dev/null || true)"
@@ -231,6 +242,7 @@ apt_pre() {
 
 apt_post() {
   is_btrfs_root && has_snapper_root || return 0
+  if snapper_apt_hook; then refresh_grub || true; return 0; fi
   if [[ -f "$APT_PRE_ID_FILE" ]]; then
     local pre_id
     pre_id="$(cat "$APT_PRE_ID_FILE")"
