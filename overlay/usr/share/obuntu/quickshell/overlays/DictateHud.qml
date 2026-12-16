@@ -98,7 +98,9 @@ PanelWindow {
         border.width: 1
         border.color: Theme.alpha(pill.tone, 0.55)
         opacity: pill.shown ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: Theme.normal } }
+        scale: pill.shown ? 1 : 0.96      // settles in as it fades (no scale change with reduced motion)
+        Behavior on opacity { NumberAnimation { duration: Theme.normal; easing.type: Theme.easing } }
+        Behavior on scale { NumberAnimation { duration: Theme.normal; easing.type: Theme.easing } }
 
         RowLayout {
             id: row
@@ -109,14 +111,17 @@ PanelWindow {
 
             // Recording dot (pulses while listening, spinner-like while loading/finishing)
             Rectangle {
+                id: recDot
                 Layout.alignment: Qt.AlignVCenter
-                width: 10; height: 10; radius: 5
+                width: 10; height: 10; radius: width / 2
                 color: pill.tone
+                // Breathes while listening / working; steady (full opacity) with reduced motion
                 SequentialAnimation on opacity {
-                    running: pill.s.state === "listening" || pill.s.state === "loading" || pill.s.state === "finishing" || pill.busy
+                    running: !Theme.reduceMotion && (pill.s.state === "listening" || pill.s.state === "loading" || pill.s.state === "finishing" || pill.busy)
                     loops: Animation.Infinite
-                    NumberAnimation { to: 0.3; duration: 600 }
-                    NumberAnimation { to: 1.0; duration: 600 }
+                    onStopped: recDot.opacity = 1
+                    NumberAnimation { to: 0.3; duration: Theme.pulse / 2; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 1.0; duration: Theme.pulse / 2; easing.type: Easing.InOutSine }
                 }
             }
 
@@ -136,7 +141,7 @@ PanelWindow {
                         radius: 1.5
                         anchors.verticalCenter: parent.verticalCenter
                         color: Theme.alpha(Theme.c.fg, 0.35 + Math.min(1, v) * 0.6)
-                        Behavior on height { NumberAnimation { duration: 90 } }
+                        Behavior on height { NumberAnimation { duration: Theme.fast } }
                     }
                 }
             }
@@ -219,7 +224,7 @@ PanelWindow {
                 id: approveBtn
                 visible: pill.asking
                 Layout.alignment: Qt.AlignVCenter
-                implicitHeight: 32
+                implicitHeight: Theme.controlH
                 implicitWidth: approveRow.implicitWidth + 28
                 radius: height / 2
                 opacity: pill.approveArmed ? 1 : 0.45
@@ -230,8 +235,8 @@ PanelWindow {
                     id: approveRow
                     anchors.centerIn: parent
                     spacing: 7
-                    Text { text: "󰄬"; color: "#ffffff"; font.family: Theme.mono; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
-                    Text { text: "Approve"; color: "#ffffff"; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                    Text { text: "󰄬"; color: Theme.onAccent; font.family: Theme.mono; font.pixelSize: Theme.text; anchors.verticalCenter: parent.verticalCenter }
+                    Text { text: "Approve"; color: Theme.onAccent; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
                 }
                 MouseArea {
                     id: approveMa
