@@ -116,9 +116,14 @@ PY
         obuntu_notify "Night-Light" "Not available: wlsunset is not installed (sudo apt install wlsunset)"
         exit 1
       fi
-      sleep 0.5
-      if ! pgrep -x "$tool" >/dev/null 2>&1; then
-        obuntu_notify "Night-Light" "Could not start ${tool}"
+      # A slow first start can take a second or more: poll for up to 3 s before giving up
+      up=0
+      for _ in $(seq 1 30); do
+        if pgrep -u "$(id -u)" -x "$tool" >/dev/null 2>&1; then up=1; break; fi
+        sleep 0.1
+      done
+      if (( ! up )); then
+        obuntu_notify "Night-Light" "Could not start ${tool}: it was not running after 3 s"
         exit 1
       fi
       touch "${STATE_DIR}/nightlight"

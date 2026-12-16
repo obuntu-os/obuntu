@@ -66,6 +66,7 @@ done
 
 # Offscreen QML smoke + popup behaviour checks (software rendering, no compositor;
 # skips itself when Quickshell isn't installed)
+run "test-nightlight-start.sh" bash "$ROOT/tests/test-nightlight-start.sh"
 run "qml-smoke" bash "$ROOT/tests/qml-smoke.sh"
 run "qml-smoke-aihub" bash "$ROOT/tests/qml-smoke-aihub.sh"
 run "qml-smoke-access" bash "$ROOT/tests/qml-smoke-access.sh"
