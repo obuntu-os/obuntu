@@ -724,7 +724,7 @@ def setting_spec(rng: random.Random, exclude: set[str]) -> tuple[str, Any, Any, 
 
 def _do(cid: str, v: Any) -> str:
     val = _onoff(v) if isinstance(v, bool) else (q(str(v)) if v != "" else "''")
-    return f"obuntu-do {cid} {val} >/dev/null 2>&1 || obuntu-do {cid} {val}"
+    return f"obuntu-do {cid} {val} >/dev/null 2>&1 || {{ sleep 2; obuntu-do {cid} {val}; }}"
 
 
 def _state_check(cid: str, want: Any) -> dict:
