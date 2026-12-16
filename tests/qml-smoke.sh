@@ -28,6 +28,10 @@ pid=""
 cleanup() { [[ -n "${QML_SMOKE_LOG:-}" ]] && cp "$T/log.txt" "$QML_SMOKE_LOG"; [[ -n "$pid" ]] && kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 mkdir -p "$T/home" "$T/rt"; chmod 700 "$T/rt"
+# One app the user has launched before (launcher search must still filter it)
+mkdir -p "$T/home/.local/share/applications" "$T/home/.local/state/obuntu"
+printf '[Desktop Entry]\nType=Application\nName=Zyxqa Recent App\nExec=true\n' > "$T/home/.local/share/applications/zyxqa-recent.desktop"
+printf '{"zyxqa-recent":{"n":9,"t":%s000}}' "$(date +%s)" > "$T/home/.local/state/obuntu/launcher-recent.json"
 cp -r "$SRC" "$T/cfg"
 # the launcher reads the menu from the repo, not the installed copy
 mkdir -p "$T/share/menu" && cp "$ROOT/overlay/usr/share/obuntu/menu/obuntu-menu.json" "$T/share/menu/"
@@ -103,6 +107,7 @@ kb() { ipc harness keyboard | tr -d '"'; }
 vis() { ipc harness describe | tr -d '"'; }
 has_kb() { [[ "$(kb)" == *"$1"* ]]; }
 no_kb() { [[ "$(kb)" != *"$1"* ]]; }
+no_rows() { [[ "$(ipc launcher rows)" != *"$1"* ]]; }
 no_vis() { [[ "$(vis)" != *"$1"* ]]; }
 if [[ -z "${custom_steps:-}" ]]; then
   ipc panel close >/dev/null; sleep 0.4
@@ -134,6 +139,12 @@ if [[ -z "${custom_steps:-}" ]]; then
   ipc harness event workspacev2 "2,2" >/dev/null; sleep 0.5
   expect "workspace change closes the panel" no_vis "obuntu-panel"
   expect "and lets go of the keyboard" [ -z "$(kb)" ]
+  ipc launcher search "night" >/dev/null; sleep 0.5
+  expect "launcher search finds the matching action" grep -qi 'night light' <<<"$(ipc launcher rows)"
+  expect "launcher search leaves out apps that don't match (even recent ones)" no_rows "Zyxqa"
+  ipc launcher search "zyxqa" >/dev/null; sleep 0.5
+  expect "launcher search finds the app by name" grep -q 'app|Zyxqa Recent App' <<<"$(ipc launcher rows)"
+  ipc launcher close >/dev/null; sleep 0.3
   ipc panel run "Installing Test" "echo 10%; sleep 2; echo 60%; sleep 2" >/dev/null; sleep 0.6
   expect "a background task does not open a window" no_vis "obuntu-panel"
   expect "a background task never takes the keyboard" [ -z "$(kb)" ]

@@ -328,8 +328,11 @@ PanelWindow {
         const calc = safeCalc(q);
         if (calc) rows.push({ kind: "calc", icon: "󰃬", value: calc, label: calc, sub: q + "  ·  Enter copies" });
 
-        const appHits = overlay.apps.map(a => ({ a, s: matchApp(a, ql) + Math.min(10, appScore(a) * 2) }))
-            .filter(x => x.s > 0).sort((x, y) => y.s - x.s).map(x => x.a);
+        // Only apps that match; how often you use one only breaks ties (adding it before
+        // the filter let every recently used app match every query)
+        const appHits = overlay.apps.map(a => ({ a, m: matchApp(a, ql) }))
+            .filter(x => x.m > 0).map(x => ({ a: x.a, s: x.m + Math.min(10, appScore(x.a) * 2) }))
+            .sort((x, y) => y.s - x.s).map(x => x.a);
         const actHits = overlay.allActions.map(it => ({ it, s: Math.max(score(it.label, ql, true), score(it.path, ql) * 0.4) }))
             .filter(x => x.s > 0).sort((x, y) => y.s - x.s).map(x => x.it);
 
