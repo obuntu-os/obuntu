@@ -1,6 +1,6 @@
 # Model card: Obuntu S1 (System-1 router + voice intent)
 
-Status: **trained, not wired into Obuntu yet** (feature status: not available). Weights are not in git.
+Status: **v1 trained here; v2 and later are shipped and wired into voice, Pilot and the AI router** (feature `obuntu-model-router`, Experimental). The numbers below are for v1; later versions are published as `model-s1-vN` releases. Weights are not in git.
 
 | | |
 |---|---|
