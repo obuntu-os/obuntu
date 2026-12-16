@@ -5,6 +5,10 @@ to mako or Hyprland, so nothing here needs a session.
     python3 -m unittest desktop.shell_tools_tests     (from /usr/local/lib/obuntu)
 """
 from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 
 import importlib.machinery
 import importlib.util
@@ -123,6 +127,53 @@ class ThemeModeSwitch(unittest.TestCase):
         self.ts.STATE_DIR.mkdir(parents=True)
         self.ts.CUR_FILE.write_text("catppuccin\n")
         self.assertEqual(self.mode("light"), "catppuccin-latte")
+
+
+class ShowDesktop(unittest.TestCase):
+    """Super+D switches to an empty workspace and back: the windows never move, so
+    the tiling can't change (moving them out and back re-tiled them side by side)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["XDG_RUNTIME_DIR"] = self.tmp.name
+        self.w = load("obuntu-window")
+        self.ws = {"id": 1, "name": "1"}
+        self.clients = [{"address": "0xa", "workspace": {"id": 1, "name": "1"}, "mapped": True},
+                        {"address": "0xb", "workspace": {"id": 1, "name": "1"}, "mapped": True}]
+        self.calls = []
+
+        def hj(what):
+            if what == "monitors":
+                return [{"name": "eDP-1", "focused": True, "activeWorkspace": self.ws, "specialWorkspace": {}}]
+            return self.clients if what == "clients" else None
+
+        def disp(*a):
+            self.calls.append(a)
+            if a[0] == "workspace":
+                self.ws = {"id": -1337, "name": a[1][5:]} if a[1].startswith("name:") else {"id": int(a[1]), "name": a[1]}
+        self.w.hj, self.w.disp = hj, disp
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_round_trip_moves_no_window(self):
+        self.w.show_desktop()
+        self.assertEqual(self.ws["name"], "obuntu-desktop-eDP-1")
+        self.w.show_desktop()
+        self.assertEqual(self.ws["id"], 1)
+        self.assertFalse([c for c in self.calls if c[0] == "movetoworkspacesilent"])
+
+    def test_window_opened_on_the_desktop_comes_back_too(self):
+        self.w.show_desktop()
+        self.clients.append({"address": "0xc", "workspace": {"id": -1337, "name": "obuntu-desktop-eDP-1"}, "mapped": True})
+        self.w.show_desktop()
+        self.assertIn(("movetoworkspacesilent", "1,address:0xc"), self.calls)
+        self.assertEqual(self.ws["id"], 1)
+
+    def test_empty_workspace_stays(self):
+        self.clients = []
+        self.w.show_desktop()
+        self.assertEqual(self.ws["id"], 1)
 
 
 class PopupRules(unittest.TestCase):

@@ -1139,7 +1139,7 @@
         {
           "id": "win_desktop",
           "icon": "󰍹",
-          "label": "Show the desktop (minimise all)",
+          "label": "Show the desktop (again: windows back)",
           "action": "obuntu-window desktop"
         },
         {

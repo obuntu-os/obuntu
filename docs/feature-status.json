@@ -718,7 +718,7 @@
     {
       "id": "show-desktop",
       "name": "Show desktop",
-      "description": "Super+D minimises every window; press again to bring them back.",
+      "description": "Super+D shows an empty desktop; press again and your windows come back exactly as they were laid out.",
       "area": "Desktop",
       "status": "experimental"
     },
