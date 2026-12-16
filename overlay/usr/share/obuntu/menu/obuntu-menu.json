@@ -1844,6 +1844,13 @@
           "state": "obuntu-privacy camera status | cut -d' ' -f1"
         },
         {
+          "id": "camera_keep",
+          "icon": "󰗟",
+          "label": "Keep the camera off after a restart",
+          "action": "obuntu-privacy camera keep-toggle",
+          "state": "obuntu-privacy camera status --json | grep -q '\"kept_off\":true' && echo On || echo Off"
+        },
+        {
           "id": "clip_wipe",
           "icon": "󰅌",
           "label": "Wipe the clipboard now",

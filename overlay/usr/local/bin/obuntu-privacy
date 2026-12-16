@@ -630,6 +630,10 @@ cmd_camera() {
     toggle)
       if cam_on; then cmd_camera off "${2:-}"; else cmd_camera on; fi
       ;;
+    keep-toggle)
+      # Menu switch "Keep the camera off after a restart": on = off now and after every restart
+      if [[ -e "$CAM_KEEP" ]]; then cmd_camera on; else cmd_camera off --keep; fi
+      ;;
     bios|firmware)
       # Permanent: the firmware hides the camera from every operating system (takes effect after a restart)
       cam_fw || { cam_say "This computer's firmware has no camera switch Obuntu can change." critical; return 1; }
