@@ -354,7 +354,7 @@ exit 0
     },
     "obuntu-security": {
         "depends": f"obuntu-core (= {version}), python3, jq",
-        "recommends": "python3-cryptography",
+        "recommends": "python3-cryptography, mokutil, openssl",
         # Installed on demand by obuntu-enterprise, so Bare installs stay lean
         "suggests": "realmd, sssd, sssd-ad, sssd-ipa, sssd-ldap, sssd-tools, libnss-sss, libpam-sss, adcli, "
                     "samba-common-bin, krb5-user, freeipa-client, usbguard, minisign",
@@ -383,6 +383,9 @@ exit 0
     },
     "obuntu-ai": {
         "depends": f"obuntu-core (= {version}), waypilot-core, python3",
+        # agentd's event loop (GLib), the accessibility reader (AT-SPI) and the optional
+        # agent input device rule (setfacl) — the agent layer itself stays off by default
+        "recommends": "python3-gi, gir1.2-atspi-2.0, acl",
         "description": "Obuntu local AI hub, obuntu-llm 4-tier GGUF splitter, MCP server & Wayland computer control\n"
                        " Includes hardware-tuned LLM profiles, native C/C++ microbench, OpenWhisper & skills.",
         "postinst": """#!/bin/sh
