@@ -375,6 +375,8 @@ def group_by_cve(vulns: list[dict]) -> list[dict]:
             g["fixed"] = g["fixed"] or v["fixed"]
             if v.get("pkg") and v["pkg"] not in g["fixed_pkgs"]:
                 g["fixed_pkgs"].append(v["pkg"])
+        if v.get("pro_fix"):
+            g["pro_fix"] = g.get("pro_fix") or v["pro_fix"]
         g["kev"] = g["kev"] or bool(v.get("kev"))
         if SEV_RANK.get(v.get("severity"), 9) < SEV_RANK.get(g["severity"], 9):
             g["severity"] = v["severity"]
@@ -415,6 +417,18 @@ def track_fix_first_seen(cve_ids: set[str], now: datetime.datetime) -> dict[str,
     return seen
 
 
+def mark_pro_only(vulns: list[dict]) -> int:
+    """Fixes that exist only as Ubuntu Pro (ESM) versions are not 'fixable' here: autopatch can
+    never install them and the CE+ patch clock must not wait on them (security/vulnscan.py)."""
+    try:
+        sys.path.insert(0, "/usr/local/lib/obuntu/security")
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu/security"))  # repo checkout
+        import vulnscan
+        return vulnscan.mark_pro_only(vulns)
+    except Exception:
+        return 0
+
+
 def build_summary(vulns: list[dict], kev_set: set[str], sources: list[str]) -> tuple[dict, list[dict]]:
     # Deduplicate on (cve_id, pkg), preferring Trivy entry but upgrading kev/fixed from USN live
     merged: dict[tuple[str, str], dict] = {}
@@ -437,6 +451,7 @@ def build_summary(vulns: list[dict], kev_set: set[str], sources: list[str]) -> t
                 ex["severity"] = v["severity"]
 
     final_vulns = list(merged.values())
+    pro_only_n = mark_pro_only(final_vulns)
     final_vulns.sort(key=lambda x: (0 if x["kev"] else 1, SEV_RANK.get(x["severity"], 9), 0 if x["fixed"] else 1, x["pkg"]))
 
     # Per-package lists drive autopatch (apt needs package names)
@@ -506,6 +521,8 @@ def build_summary(vulns: list[dict], kev_set: set[str], sources: list[str]) -> t
         "total": len(cves),
         "fixable_total": sum(fixable.values()),
         "unfixable": unfixable,
+        # package findings whose only fix is Ubuntu Pro (counted in "unfixable"; see obuntu-security backports)
+        "pro_only_findings": pro_only_n,
         "unfixable_critical_high": unfixable_ch,
         "package_findings": len(final_vulns),
         "kev": kev_fixable,
@@ -577,7 +594,7 @@ def render_dashboard_html(summary: dict, vulns: list[dict]) -> str:
             if v["url"] else html.escape(v["id"])
         )
         pkg_str = ", ".join(v["pkgs"][:6]) + (f" (+{len(v['pkgs']) - 6} more)" if len(v["pkgs"]) > 6 else "")
-        fix_str = html.escape(v["fixed"]) if v["fixed"] else '<span class="muted">upstream pending</span>'
+        fix_str = html.escape(v["fixed"]) if v["fixed"] else '<span class="muted">' + ("Ubuntu Pro only" if v.get("pro_fix") else "upstream pending") + '</span>'
         rows_html.append(
             f'<tr data-sev="{sev}" data-fix="{"1" if v["fixed"] else "0"}" data-kev="{"1" if v.get("kev") else "0"}">'
             f'<td><span class="badge {badge_cls}">{sev}</span>{extra_badges}</td>'

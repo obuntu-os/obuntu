@@ -4,6 +4,8 @@ ships only in Ubuntu Pro, and whether Obuntu has a signed backport for them.
 
   obuntu-security backports status [--json] [--offline] [--osv]
   sudo obuntu-security backports enable | disable
+  sudo obuntu-security backports auto      (updater: turn the suite on unless you turned it off)
+  obuntu-security backports refresh        (download the index into the cache, for obuntu-diag)
 
 status is read-only and needs no root. By default it downloads ONE public file,
 https://obuntu.dev/security-backports/status.json (built daily by Obuntu's CI from Ubuntu's
@@ -21,7 +23,12 @@ import time
 import urllib.request
 
 INDEX_URL = os.environ.get("OBUNTU_BACKPORTS_STATUS", "https://obuntu.dev/security-backports/status.json")
-CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "obuntu", "security-backports.json")
+CACHE_USER = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "obuntu", "security-backports.json")
+CACHE_SYSTEM = os.environ.get("OBUNTU_BACKPORTS_SYSCACHE", "/var/cache/obuntu/security-backports.json")
+# root (the updater) writes the system cache so obuntu-diag and every user read the same data
+CACHE = CACHE_SYSTEM if os.geteuid() == 0 else CACHE_USER
+# `disable` leaves this so the updater's `auto` never turns the suite back on against your choice
+USER_OFF = os.environ.get("OBUNTU_BACKPORTS_USER_OFF", "/var/lib/obuntu/backports-user-off")
 SOURCES = "/etc/apt/sources.list.d/obuntu-security-backports.sources"
 PIN = "/etc/apt/preferences.d/60-obuntu-security-backports"
 PRO = "Ubuntu:Pro:26.04:LTS"
@@ -113,16 +120,26 @@ def load_index(offline):
                 raise RuntimeError("index not published yet")
             os.makedirs(os.path.dirname(CACHE), exist_ok=True)
             open(CACHE, "wb").write(body)
+            os.chmod(CACHE, 0o644)
             return d, "live"
         except Exception as e:  # unreachable, not published yet, bad JSON
             err = str(e)
     else:
         err = "offline"
-    try:
-        d = json.load(open(CACHE))
-        return d, f"cached {time.strftime('%Y-%m-%d', time.localtime(os.path.getmtime(CACHE)))} ({err})"
-    except Exception:
-        return None, err
+    best = None
+    for path in (CACHE_SYSTEM, CACHE_USER):
+        try:
+            if os.path.getmtime(path) > (best[0] if best else 0):
+                best = (os.path.getmtime(path), path)
+        except OSError:
+            pass
+    if best:
+        try:
+            d = json.load(open(best[1]))
+            return d, f"cached {time.strftime('%Y-%m-%d', time.localtime(best[0]))} ({err})"
+        except Exception:
+            pass
+    return None, err
 
 
 def osv_candidates(pkgs):
@@ -150,8 +167,8 @@ def osv_candidates(pkgs):
     return out
 
 
-def status(args):
-    js = "--json" in args
+def collect(args):
+    """Rows for every Pro-only notice that touches an installed package (no printing)."""
     pkgs = installed()
     pro = pro_esm_apps()
     suite = deb822_enabled(SOURCES)
@@ -159,8 +176,7 @@ def status(args):
     index, src_note = load_index("--offline" in args)
     cands = list((index or {}).get("candidates", []))
     if "--osv" in args:
-        if not js:
-            print("Asking api.osv.dev about your installed packages (names + versions are sent)...", file=sys.stderr)
+        print("Asking api.osv.dev about your installed packages (names + versions are sent)...", file=sys.stderr)
         seen = {(c["source"], c["usn"]) for c in cands}
         cands += [c for c in osv_candidates(pkgs) if (c["source"], c["usn"]) not in seen]
 
@@ -186,6 +202,19 @@ def status(args):
 
     summary = {"ubuntu_pro_esm_apps": pro, "backports_suite_enabled": bool(suite),
                "index": src_note, "notices": rows}
+    return summary, index, pro, suite
+
+
+def open_notices(summary):
+    """Notices that still apply: no fix installed (Ubuntu Pro-only, Obuntu backport missing or not installed yet)."""
+    return [r for r in summary["notices"] if r["state"] in ("no-backport-yet", "backport-available")]
+
+
+def status(args):
+    js = "--json" in args
+    summary, index, pro, suite = collect(args)
+    rows = summary["notices"]
+    src_note = summary["index"]
     if js:
         print(json.dumps(summary, indent=2))
         return 0
@@ -220,7 +249,43 @@ def status(args):
     return 0
 
 
-def set_enabled(on):
+def set_user_off(off):
+    """Remember that the person turned the suite off, so `auto` leaves it off."""
+    try:
+        if off:
+            os.makedirs(os.path.dirname(USER_OFF), exist_ok=True)
+            open(USER_OFF, "w").write("disabled by the user\n")
+        elif os.path.exists(USER_OFF):
+            os.remove(USER_OFF)
+    except OSError:
+        pass
+
+
+def auto():
+    """Updater step (root): the suite is on unless Ubuntu Pro provides these fixes or you turned it off.
+
+    Nothing from it is installed except the packages an approved recipe allow-lists (the APT
+    pin), and only while their version beats Ubuntu's, so enabling it is safe by itself."""
+    if os.geteuid() != 0:
+        print("Run as root.", file=sys.stderr)
+        return 1
+    if pro_esm_apps() or os.path.exists(USER_OFF) or deb822_enabled(SOURCES) is not False:
+        return 0
+    set_enabled(True, user=False, quiet=True)
+    return 0
+
+
+def refresh():
+    """Download the public index into the cache (obuntu-diag reads it offline)."""
+    d, note = load_index(False)
+    if d is None:
+        print(f"No index: {note}", file=sys.stderr)
+        return 1
+    print(f"index: {note}")
+    return 0
+
+
+def set_enabled(on, user=True, quiet=False):
     if os.geteuid() != 0:
         print("Run as root: sudo obuntu-security backports " + ("enable" if on else "disable"), file=sys.stderr)
         return 1
@@ -238,6 +303,10 @@ def set_enabled(on):
     open(tmp, "w").write(new)
     os.chmod(tmp, 0o644)
     os.replace(tmp, SOURCES)
+    if user:
+        set_user_off(not on)
+    if quiet:
+        return 0
     print(f"Obuntu security backports {'enabled' if on else 'disabled'}.")
     if on:
         subprocess.run(["apt-get", "update", "-qq"])
@@ -251,6 +320,10 @@ def main(argv):
     cmd = argv[0] if argv else "status"
     if cmd == "status":
         return status(argv[1:])
+    if cmd == "auto":
+        return auto()
+    if cmd == "refresh":
+        return refresh()
     if cmd in ("enable", "disable"):
         return set_enabled(cmd == "enable")
     print(__doc__.strip().split("\n\n")[1])

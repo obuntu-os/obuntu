@@ -43,6 +43,10 @@ crypttab_add_tpm() {
 # whether Obuntu has a signed backport (status is read-only; enable/disable need root).
 [[ "$act" == "backports" ]] && { shift; exec python3 /usr/local/lib/obuntu/security/backports.py "${@:-status}"; }
 
+# Obuntu's own vulnerability self-check: the classes an external scanner reports (Pro-only fixes,
+# repositories the updater skips, held packages, old kernels, hand-installed debs). Read-only.
+[[ "$act" == "vulns" ]] && { shift; exec python3 /usr/local/lib/obuntu/security/vulnscan.py "$@"; }
+
 # AppArmor confinement of untrusted-file decoders (mpv, ffmpeg, tesseract, tumblerd, imv).
 # Installed in complain mode (logs; the explicit deny rules for keys/browser profiles still
 # apply); "enforce" confines them fully, "complain" goes back to logging.

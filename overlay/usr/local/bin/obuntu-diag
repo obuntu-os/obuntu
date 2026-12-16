@@ -78,6 +78,18 @@ def count_pending_security_updates():
     return parse_pending_upgrades(out)
 
 
+def vulnscan_checks():
+    """Pro-only fixes, uncovered repos, held packages, old kernels, hand-installed debs (security/vulnscan.py)."""
+    try:
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu/security"))  # repo checkout
+        sys.path.insert(0, "/usr/local/lib/obuntu/security")
+        import vulnscan
+        res = vulnscan.scan(offline=True)
+        return res, vulnscan.findings(res)
+    except Exception as e:  # a broken helper must never stop the audit
+        return {}, [("VS-00", None, "Vulnerability self-check ran", "Vulnerability self-check failed", str(e)[:120])]
+
+
 def check_qualys():
     """Installed / service state / activation, as actually observed."""
     rc, out, _ = run_cmd(["dpkg-query", "-W", "-f=${Status}\t${Version}\n", "qualys-cloud-agent"])
@@ -232,6 +244,7 @@ def collect():
     rc_gpu, out_gpu, _ = run_cmd(["lspci"])
     gpus = [ln.split(": ", 1)[-1] for ln in out_gpu.splitlines() if re.search(r"VGA|3D|Display", ln)] if rc_gpu == 0 else []
 
+    vs_res, vs_findings = vulnscan_checks()
     checks = [
         {"id": "OS-01", "area": "Qualys/OS", "name": "Genuine Official Ubuntu 26.04 LTS (/etc/os-release)", "pass": official_ubuntu, "detail": osr.get("PRETTY_NAME", "Unknown")},
         {"id": "OS-02", "area": "Minimal",   "name": "GNOME & XFCE Desktops Completely Stripped",        "pass": gnome_stripped,  "detail": gnome_detail},
@@ -249,6 +262,9 @@ def collect():
         {"id": "SY-01", "area": "Systemd",   "name": "Zero Failed Systemd Services",                       "pass": len(failed_units) == 0, "detail": "0 failed" if not failed_units else ", ".join(failed_units)},
         {"id": "SY-02", "area": "Install",   "name": "No Failed Optional Install Steps",                   "pass": not install_warnings, "detail": "None recorded" if not install_warnings else f"{len(install_warnings)} step(s) failed during install: " + "; ".join(install_warnings[:5]) + (" ..." if len(install_warnings) > 5 else "") + f" (see {INSTALL_WARNINGS})"},
     ]
+    for fid, ok, name, problem, detail in vs_findings:
+        # ok is None when the data was not there (no cached index yet): not counted as a pass or a fail
+        checks.append({"id": fid, "area": "Vulnerabilities", "name": name, "pass": ok is not False, "detail": detail, "fail_name": problem})
 
     # A failing check is shown under a title that names the problem, not the goal
     # ("Secure Boot is off", not "UEFI Secure Boot Enabled"): `fail_name`
@@ -270,7 +286,7 @@ def collect():
         "SY-02": "Some optional install steps failed",
     }
     for c in checks:
-        c["fail_name"] = fail_names.get(c["id"], c["name"])
+        c["fail_name"] = fail_names.get(c["id"], c.get("fail_name") or c["name"])
 
     passed = sum(1 for c in checks if c["pass"])
     score = int(round((passed / len(checks)) * 100))
@@ -297,6 +313,7 @@ def collect():
         "install_warnings": install_warnings,
         "gpus": gpus,
         "failed_units": failed_units,
+        "vulnscan": vs_res,
         "checks": checks,
     }
 
