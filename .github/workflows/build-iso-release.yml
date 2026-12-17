@@ -148,6 +148,17 @@ jobs:
             echo "No obuntu-os/obuntu-ai release yet; continuing with base OS packages."
           fi
 
+      - name: Fetch optional Obuntu Enterprise Center .deb from obuntu-os/obuntu-cloud
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/debs
+          if gh release view --repo obuntu-os/obuntu-cloud >/dev/null 2>&1; then
+            gh release download --repo obuntu-os/obuntu-cloud --pattern 'obuntu-*.deb' --dir build/debs --clobber || true
+          else
+            echo "No obuntu-os/obuntu-cloud release yet; continuing with base OS packages."
+          fi
+
       - name: Generate multi-arch (amd64 + arm64) GPG-signed APT repository
         env:
           OBUNTU_GPG_PRIVATE_KEY: ${{ secrets.OBUNTU_GPG_PRIVATE_KEY }}

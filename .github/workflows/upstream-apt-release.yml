@@ -107,6 +107,28 @@ jobs:
           path: build/debs
           merge-multiple: true
 
+      - name: Fetch optional Obuntu AI model .debs from obuntu-os/obuntu-ai
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/debs
+          if gh release view --repo obuntu-os/obuntu-ai >/dev/null 2>&1; then
+            gh release download --repo obuntu-os/obuntu-ai --pattern 'obuntu-*.deb' --dir build/debs --clobber || true
+          else
+            echo "No obuntu-os/obuntu-ai release yet; continuing with base OS packages."
+          fi
+
+      - name: Fetch optional Obuntu Enterprise Center .deb from obuntu-os/obuntu-cloud
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/debs
+          if gh release view --repo obuntu-os/obuntu-cloud >/dev/null 2>&1; then
+            gh release download --repo obuntu-os/obuntu-cloud --pattern 'obuntu-*.deb' --dir build/debs --clobber || true
+          else
+            echo "No obuntu-os/obuntu-cloud release yet; continuing with base OS packages."
+          fi
+
       - name: Fetch approved security backports
         env:
           GH_TOKEN: ${{ github.token }}
