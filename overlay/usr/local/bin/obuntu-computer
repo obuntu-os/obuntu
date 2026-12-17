@@ -149,7 +149,8 @@ def pilot_readiness(pol: dict | None = None, chain: list | None = None) -> dict:
         "route": route,
         "mode": str(ai.get("mode", "local")),
         "cloud_screenshots": shots,
-        "privacy": ("Screenshots may be sent to the cloud AI you picked." if shots else
+        "privacy": ("Screenshots may be sent to the cloud AI you picked, except when Microsoft Teams, chat, mail or "
+                     "password-manager apps are on screen: those are always excluded." if shots else
                     "Screenshots stay on this computer. Cloud AI only gets the window structure as text."),
         "headline": "",
         "detail": "",

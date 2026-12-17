@@ -26,6 +26,7 @@ import shutil
 import time
 from typing import Any, Callable
 
+from . import cloud_guard
 from . import PAUSE_FLAG_PATH, RUNTIME_DIR, Rect, ScreenState, UIElement, control, get_runtime_dir
 from .browser_cdp import activate_tab
 from .hypr_ipc import HoldFocus, hypr_dispatch, hypr_request
@@ -303,6 +304,13 @@ def resolve_backend(backend: str | None, provider: str | None, model: str | None
     return be, ""
 
 
+def _cloud_bound(be: PilotProvider) -> bool:
+    """True when what this backend is shown (picture or text) leaves the computer."""
+    if isinstance(be, TextOnlyPlanner):
+        return be.route not in (None, "", "ollama", "local-openai")
+    return be.sends_screenshots_off_device()
+
+
 def privacy_label(be: PilotProvider, policy: dict[str, Any] | None = None) -> str:
     """Plain words for the panel: who sees what."""
     if isinstance(be, TextOnlyPlanner):
@@ -526,6 +534,7 @@ def run_native_task(
     task_id: str | None = None,
     sleep: Callable[[float], None] = time.sleep,
     system_state: Callable[[ScreenState], str] | None = None,
+    capture: Callable[[Any], tuple[str, Any]] | None = None,
 ) -> dict[str, Any]:
     ai_cfg = policy.get("ai", {})
     if system_state is None:
@@ -630,6 +639,7 @@ def run_native_task(
     stuck_turns = 0
     last_sig: tuple[str, ...] | None = None
     prev_screen = ""
+    guard_noted: list[str] = []   # blocked apps already announced on the HUD / task log
     image_mode = False      # once a task sends pictures it keeps doing so (one provider session per mode)
     look_next = False       # the last step failed or repeated: show the model the picture
     repeat_count = 0
@@ -751,28 +761,51 @@ def run_native_task(
                     pass
             shot_path = ""
             try:
-                els = select_model_elements(state, compact=True, goal_hint=goal)
+                # Privacy guard: a confidential app (Teams, chat, mail, password manager...) on the
+                # captured workspace means no picture and no text from it reaches a cloud model.
+                guard_apps = cloud_guard.blocked_in_state(state, policy) if _cloud_bound(be) else []
+                view = cloud_guard.redact_state(state, policy) if guard_apps else state
+                if guard_apps:
+                    note_txt = cloud_guard.status_note(guard_apps)
+                    if guard_apps != guard_noted:
+                        guard_noted = list(guard_apps)
+                        task.step(note_txt, "privacy", ok=True,
+                                  detail="blocked sensitive app visible: " + ", ".join(guard_apps))
+                        emit({"step": step, "privacy": note_txt})
+                    hud.update(status="active", caption=note_txt, step=step, max_steps=steps_limit, model_label=be.tag)
+                    if be.needs_screenshot and be.sends_screenshots_off_device():
+                        final_status = "needs_user"
+                        final_summary = (f"{note_txt}. This model needs screenshots, so it cannot continue: "
+                                         "move or close the app, or choose Text only.")
+                        cleanup_state_files(state)
+                        break
+                els = select_model_elements(view, compact=True, goal_hint=goal)
                 try:
                     sys_line = system_state(state)
                 except Exception:
                     sys_line = ""
+                a11y = format_for_model(view, compact=True, goal_hint=goal, elements=els, redact=redact,
+                                        system_state=sys_line)
+                if guard_apps:
+                    a11y = a11y.replace("<screen untrusted>", "<screen untrusted>\n" + cloud_guard.model_note(guard_apps), 1)
                 obs = Observation(
-                    a11y_text=format_for_model(state, compact=True, goal_hint=goal, elements=els, redact=redact,
-                                               system_state=sys_line),
-                    element_ids=[e.id for e in els], active_window=state.active_window,
-                    url=str(state.active_window.get("url", "")), cursor=state.cursor,
+                    a11y_text=a11y,
+                    element_ids=[e.id for e in els], active_window=view.active_window,
+                    url=str(view.active_window.get("url", "")), cursor=state.cursor, blocked_apps=list(guard_apps),
                 )
                 mon = focused_monitor_rect(state.monitors)
                 obs.geometry = Geometry(mon.x, mon.y, mon.w, mon.h)
                 want_img = not background and _wants_image(be, policy, state, need_look=look_next, sticky=image_mode)
+                if guard_apps and be.sends_screenshots_off_device():
+                    want_img = False   # hard block: never captured, never encoded, never sent
                 if want_img and text_only_first and step <= 1 and not look_next and not be.needs_screenshot and not image_mode:
                     want_img = False   # S1 is sure the accessibility tree is enough; a failure still brings the picture
                 look_next = False
-                if want_img and observe_override is None:
+                if want_img and (observe_override is None or capture is not None):
                     image_mode = image_mode or not be.needs_screenshot
                     hud.hide_for_capture(True)
                     try:
-                        shot_path, region = capture_settled(mon)
+                        shot_path, region = (capture or capture_settled)(mon)
                     finally:
                         hud.hide_for_capture(False)
                     if shot_path:

@@ -107,6 +107,7 @@ def compact_monitors(monitors: Any) -> list[dict[str, Any]]:
             "h": int(round(raw_h / scale)),
             "scale": scale,
             "focused": bool(m.get("focused", False)),
+            "workspace": str((m.get("activeWorkspace") or {}).get("name", "")),   # what is on this monitor now
         })
     return compact_mons
 

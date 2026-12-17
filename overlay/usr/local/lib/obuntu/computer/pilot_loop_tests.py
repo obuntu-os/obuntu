@@ -955,5 +955,205 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(PL.privacy_label(P.GeminiComputerUse()), "screenshots to cloud")
 
 
+class CloudScreenshotGuardTests(unittest.TestCase):
+    """Teams, chat, mail and password managers on the captured workspace: no picture and no text
+    from them ever reaches a cloud backend, even with allow_cloud_screenshots = true."""
+
+    PNG = None
+
+    class Cloud(P.PilotProvider):
+        id = "fake-sub"
+        kind = "subscription"
+        route_provider = "fake-sub"
+        needs_screenshot = False
+        coordinate_space = "elements"
+
+        def __init__(self):
+            super().__init__(model="small")
+            self.images, self.texts, self.blocked = [], [], []
+
+        def _step(self, session, obs):
+            self.images.append(obs.screenshot_b64)
+            self.texts.append(obs.a11y_text)
+            self.blocked.append(list(obs.blocked_apps))
+            return P.StepResult(actions=[], label="fake", done=True, message="ok")
+
+    class Local(Cloud):
+        id = "fake-local"
+        kind = "local"
+        route_provider = ""
+
+    @classmethod
+    def setUpClass(cls):
+        from PIL import Image
+        cls.PNG = str(pathlib.Path(_TMP) / "shot.png")
+        Image.new("RGB", (64, 64), (200, 30, 30)).save(cls.PNG)
+
+    def setUp(self):
+        PAUSE_FLAG_PATH.unlink(missing_ok=True)
+        (PL.RUNTIME_DIR / "abort").unlink(missing_ok=True)
+        self.captures = 0
+        # the learned "text-only first" shortcut must not decide whether a screenshot is attempted here
+        pat = unittest.mock.patch("ai.cascade.config", return_value={"enabled": False, "verify": False})
+        pat.start()
+        self.addCleanup(pat.stop)
+        # sign-in / password-manager windows also trigger the separate hand-off pause; this class tests the guard
+        pat2 = unittest.mock.patch.object(PL, "detect_handoff", return_value=None)
+        pat2.start()
+        self.addCleanup(pat2.stop)
+
+    def capture(self, _mon):
+        self.captures += 1
+        fresh = str(pathlib.Path(_TMP) / f"cap{self.captures}-{time.monotonic_ns()}.png")   # the loop deletes what it captured
+        shutil.copy(self.PNG, fresh)
+        return fresh, Rect(0, 0, 64, 64)
+
+    @staticmethod
+    def win(addr, cls, title, ws="1", focused=False):
+        return {"address": addr, "class": cls, "title": title, "pid": 1, "workspace": ws,
+                "x": 0, "y": 0, "w": 900, "h": 900, "focused": focused}
+
+    def scene(self, active, *others):
+        st = state()
+        st.windows = [dict(active, focused=True)] + [dict(o) for o in others]
+        st.active_window = dict(active)
+        st.monitors[0]["workspace"] = "1"
+        return st
+
+    def go(self, be, st, pol=None):
+        # a real Pilot capture path is exercised (capture=...), so a leak would put bytes on obs
+        return run(be, st=st, pol=pol or policy(), capture=self.capture)
+
+    def assertNoTeams(self, text):
+        for needle in ("Teams", "teams", "Microsoft", "Chat |"):
+            self.assertNotIn(needle, text)
+
+    def test_teams_webapp_focused_blocks_image_and_text(self):
+        be = self.Cloud()
+        st = self.scene(self.win("0x1", "chrome-teams.microsoft.com__-Default", "Chat | Microsoft Teams"))
+        res, hud, _ = self.go(be, st)
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual(be.images, [""])
+        self.assertEqual(self.captures, 0)
+        self.assertNoTeams(be.texts[0].replace("blocked sensitive app visible: Microsoft Teams", ""))
+        self.assertIn("blocked sensitive app visible: Microsoft Teams", be.texts[0])
+        self.assertNotIn("Search", be.texts[0])          # the Teams window's elements are withheld
+        self.assertTrue(any("Cloud screenshot blocked (Microsoft Teams visible) — using text only"
+                            in str(u.get("caption", "")) for u in hud.updates), hud.updates)
+
+    def test_teams_for_linux_and_title_only_are_blocked(self):
+        for cls, title in (("teams-for-linux", "Calendar"), ("firefox", "Chat | Microsoft Teams"),
+                           ("Microsoft Teams - Preview", ""), ("ms-teams", "x")):
+            with self.subTest(cls=cls, title=title):
+                be = self.Cloud()
+                res, _h, _a = self.go(be, self.scene(self.win("0x1", cls, title)))
+                self.assertEqual(res["status"], "done", res)
+                self.assertEqual((be.images, self.captures), ([""], 0))
+                self.assertEqual(be.blocked, [["Microsoft Teams"]])
+                self.assertNotIn("Chat |", be.texts[0])
+                self.assertNotIn("teams-for-linux", be.texts[0])
+
+    def test_teams_visible_in_another_tiled_window_blocks_the_picture(self):
+        be = self.Cloud()
+        st = self.scene(self.win("0x1", "foot", "terminal"),
+                        self.win("0x2", "chrome-teams.microsoft.com__-Default", "Chat | Microsoft Teams"))
+        res, _h, _a = self.go(be, st)
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual((be.images, self.captures), ([""], 0))
+        self.assertEqual(be.blocked, [["Microsoft Teams"]])
+        self.assertNoTeams(be.texts[0].replace("blocked sensitive app visible: Microsoft Teams", ""))
+        self.assertIn("foot", be.texts[0])                 # the safe window is still described
+        self.assertIn("Search", be.texts[0])               # and its elements are kept: the task continues
+
+    def test_teams_on_another_workspace_does_not_block(self):
+        be = self.Cloud()
+        st = self.scene(self.win("0x1", "foot", "terminal"),
+                        self.win("0x2", "teams-for-linux", "Chat | Microsoft Teams", ws="2"))
+        res, _h, _a = self.go(be, st)
+        self.assertEqual(res["status"], "done", res)
+        self.assertTrue(be.images[0])                      # a normal screenshot goes out
+        self.assertEqual((self.captures, be.blocked), (1, [[]]))
+
+    def test_other_workspace_normal_apps_still_get_screenshots(self):
+        for cls in ("foot", "code", "firefox"):
+            with self.subTest(cls=cls):
+                be = self.Cloud()
+                self.captures = 0
+                res, _h, _a = self.go(be, self.scene(self.win("0x1", cls, "work")))
+                self.assertTrue(be.images[0], cls)
+                self.assertEqual(self.captures, 1)
+
+    def test_local_backend_still_sees_everything(self):
+        be = self.Local()
+        st = self.scene(self.win("0x1", "foot", "terminal"),
+                        self.win("0x2", "teams-for-linux", "Chat | Microsoft Teams"))
+        res, _h, _a = self.go(be, st)
+        self.assertEqual(res["status"], "done", res)
+        self.assertTrue(be.images[0])
+        self.assertEqual(be.blocked, [[]])
+        self.assertIn("teams-for-linux", be.texts[0])
+
+    def test_password_chat_and_mail_apps_are_blocked_too(self):
+        cases = {"org.keepassxc.KeePassXC": "KeePassXC", "Bitwarden": "Bitwarden", "1password": "1Password",
+                 "proton-pass": "Proton Pass", "Slack": "Slack", "discord": "Discord", "whatsapp-for-linux": "WhatsApp",
+                 "org.signal.Signal": "Signal", "org.telegram.desktop": "Telegram", "thunderbird": "Thunderbird",
+                 "evolution": "Evolution", "chrome-outlook.office.com__-Default": "Mail",
+                 "chrome-mail.google.com__-Default": "Mail", "pinentry-gtk-2": "Authentication prompt",
+                 "hyprpolkitagent": "Authentication prompt", "hyprlock": "Lock screen"}
+        for cls, label in cases.items():
+            with self.subTest(cls=cls):
+                be = self.Cloud()
+                self.captures = 0
+                res, _h, _a = self.go(be, self.scene(self.win("0x1", "foot", "t"), self.win("0x2", cls, "secret inbox")))
+                self.assertEqual((be.images, self.captures), ([""], 0), cls)
+                self.assertEqual(be.blocked, [[label]])
+                body = "\n".join(l for l in be.texts[0].splitlines() if not l.startswith("PRIVACY:"))
+                self.assertNotIn("secret inbox", body)
+                self.assertNotIn(cls, body)
+
+    def test_extra_apps_from_org_policy_and_user_prefs(self):
+        be = self.Cloud()
+        pol = policy()
+        pol["computer"]["cloud_screenshot_block_apps"] = ["acme-vault"]
+        res, _h, _a = self.go(be, self.scene(self.win("0x1", "foot", "t"), self.win("0x2", "acme-vault", "Keys")), pol)
+        self.assertEqual((be.images, self.captures), ([""], 0))
+        from computer import cloud_guard
+        be2 = self.Cloud()
+        with unittest.mock.patch.object(cloud_guard, "load_prefs", return_value={"cloud_screenshot_block_apps": ["Internal Wiki"]}):
+            self.go(be2, self.scene(self.win("0x1", "foot", "t"), self.win("0x2", "firefox", "Internal Wiki - home")))
+        self.assertEqual(be2.images, [""])
+
+    def test_native_cloud_backend_never_gets_a_request_with_teams_visible(self):
+        def no_net(*_a, **_k):
+            raise AssertionError("a request must not be sent while Teams is visible")
+        be = P.AnthropicComputerUse(transport=no_net, key_lookup=keys)
+        st = self.scene(self.win("0x1", "foot", "t"), self.win("0x2", "teams-for-linux", "Chat | Microsoft Teams"))
+        res, _h, act = self.go(be, st)
+        self.assertEqual(res["status"], "needs_user", res)
+        self.assertIn("Cloud screenshot blocked (Microsoft Teams visible)", res["summary"])
+        self.assertEqual((act.calls, self.captures), ([], 0))
+
+    def test_cloud_text_planner_gets_redacted_text(self):
+        seen = []
+
+        def complete(messages, system, schema):
+            seen.append(messages[0]["content"])
+            return json.dumps({"action": "done", "message": "ok", "element_id": "none"}), "fake"
+        be = P.TextOnlyPlanner(route_provider="anthropic", complete=complete)
+        st = self.scene(self.win("0x1", "chrome-teams.microsoft.com__-Default", "Chat | Microsoft Teams"))
+        res, _h, _a = self.go(be, st)
+        self.assertTrue(seen, res)
+        self.assertNotIn("Chat |", seen[0])
+        self.assertNotIn("chrome-teams", seen[0])
+        self.assertIn("blocked sensitive app visible: Microsoft Teams", seen[0])
+
+    def test_provider_layer_strips_image_even_if_loop_sent_one(self):
+        be = self.Cloud()
+        obs = P.Observation(a11y_text="x", screenshot_b64="AAAA",
+                            active_window={"class": "teams-for-linux", "title": "t"})
+        out = be.guard_observation(obs, policy())
+        self.assertEqual(out.screenshot_b64, "")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

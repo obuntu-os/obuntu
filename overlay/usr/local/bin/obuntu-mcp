@@ -730,6 +730,7 @@ class ComputerSession:
             keyboard_refusal,
         )
         from computer.recipes import run_recipe
+        from computer import cloud_guard
         from computer.safety import classify_action_safety, is_sensitive_window, log_computer_audit
 
         full = ap.load_full_policy()
@@ -840,7 +841,20 @@ class ComputerSession:
             st = observe_desktop(tier=tier, need_som=inc_som, redact_pii=redact_pii, hud=self._hud,
                                  include_clipboard=clip_ok)
             self._last_state = st
-            txt = format_for_model(st, compact=False, goal_hint=str(args.get("goal_hint", "")), redact=redact_pii)
+            # Privacy guard: an outside AI agent is treated as cloud. With Teams, chat, mail or a password
+            # manager on the captured workspace, no picture path and no text from those windows is returned.
+            hits = cloud_guard.blocked_in_state(st, full)
+            view = st
+            if hits:
+                for pth in (st.som_image_path, st.screenshot_path):
+                    if pth:
+                        pathlib.Path(pth).unlink(missing_ok=True)
+                st.som_image_path = st.screenshot_path = ""
+                view = cloud_guard.redact_state(st, full)
+            txt = format_for_model(view, compact=False, goal_hint=str(args.get("goal_hint", "")), redact=redact_pii)
+            if hits:
+                txt = txt.replace("<screen untrusted>", "<screen untrusted>\n" + cloud_guard.model_note(hits), 1)
+                txt += "\nSCREENSHOT REFUSED: " + cloud_guard.status_note(hits)
             if want_clip and not clip_ok:
                 txt += ("\nCLIPBOARD TEXT REFUSED: the owner has not allowed AI to read the clipboard "
                         "(ai-policy.toml [computer] allow_clipboard_read = false).")
@@ -1106,6 +1120,12 @@ class ComputerSession:
 
         if name == "computer_extract_text":
             live_win = live_active_window()
+            from computer.perception import get_hyprland_context
+            _mons, _wins, _act, _cur = get_hyprland_context()
+            hits = cloud_guard.blocked_apps(_wins, _act, monitors=_mons, policy=full)
+            if hits:
+                return ("REFUSED: " + cloud_guard.status_note(hits)
+                        + ". Screen text is not read while a confidential app is visible.")
             blocked = check_safety("extract_text", {}, active_win=live_win)
             if blocked:
                 return blocked
@@ -1217,6 +1237,9 @@ class ComputerSession:
             self._clear_last_state()
             st_full = observe_desktop(tier="full", need_som=False, redact_pii=redact_pii, hud=self._hud)
             self._last_state = st_full
+            hits = cloud_guard.blocked_in_state(st_full, full)
+            if hits:
+                return "REFUSED: " + cloud_guard.status_note(hits) + ". Visual grounding is skipped."
             tgt_id, backend = locate_visual_with_grounder(desc, st_full, ai_cfg)
             if tgt_id:
                 return f"Visual grounder ({backend}) located '{desc}' at target '{tgt_id}'. You can now call computer_click(target='{tgt_id}')."
