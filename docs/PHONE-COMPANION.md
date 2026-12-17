@@ -1,7 +1,7 @@
 # Phone companion (optional, off by default)
 
 See Obuntu's notifications and answer its approval cards and password cards from your phone, over **Tailscale** or a
-private network you choose. Phase 1. Status: **Experimental** (tested with a stand-in phone, not yet with a real
+private network you choose. Phase 1. Status: **Tested** in the Obuntu test VM (`phone_e2e` 44/44 with a stand-in phone, not yet with a real
 phone). Phase 2 (root and permission prompts on the phone: polkit, `sudo`, USB devices) is built, behind its own switch:
 [PHONE-COMPANION-PHASE2.md](PHONE-COMPANION-PHASE2.md).
 

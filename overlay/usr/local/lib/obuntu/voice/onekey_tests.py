@@ -361,5 +361,26 @@ class FocusedCandidateTests(unittest.TestCase):
         self.assertIs(self.dl._find_focused_atspi(app, 0, False), field)
 
 
+class SocketOwnership(unittest.TestCase):
+    """A daemon that is replaced must not delete the newcomer's socket on its way out (the e2e harness then lost its
+    own daemon to the service's restart, so the stand-in tools were never reached and the action log stayed empty)."""
+
+    def test_only_the_binder_removes_its_socket(self):
+        import os, socket, tempfile
+        from voice import dictate_daemon as dd
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.sock")
+            old = socket.socket(socket.AF_UNIX); old.bind(path); old_ino = os.stat(path).st_ino
+            os.unlink(path)                                   # the newcomer replaces it
+            new = socket.socket(socket.AF_UNIX); new.bind(path); new_ino = os.stat(path).st_ino
+            self.assertNotEqual(old_ino, new_ino)
+            self.assertFalse(dd.unlink_socket_if_ours(path, old_ino))
+            self.assertTrue(os.path.exists(path))
+            self.assertTrue(dd.unlink_socket_if_ours(path, new_ino))
+            self.assertFalse(os.path.exists(path))
+            self.assertFalse(dd.unlink_socket_if_ours(path, new_ino))   # already gone: no error
+            old.close(); new.close()
+
+
 if __name__ == "__main__":
     unittest.main()

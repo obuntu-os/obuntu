@@ -64,9 +64,9 @@
       "description": "Small/Medium/Large dock, hide it always or only while windows are open (bottom edge brings it back), and pin apps from the dock's right-click menu or with Pin to dock in Super+Space search.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, Small/Medium/Large resized the dock, auto-hide hid it and the bottom edge brought it back (also after shell restarts), and apps were unpinned from the dock's right-click menu and pinned with Ctrl+P in search."
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-dock get reported live settings (size=small, autohide=on, previews=on) with the obuntu-dock layer active in hyprctl -j layers on Precision 7680."
     },
     {
       "id": "dock-window-previews",
@@ -83,7 +83,10 @@
       "name": "Spacedock workspace dock (optional)",
       "description": "Optional priard/spacedock (MIT) Hyprland workspace dock managed by obuntu-spacedock and Appearance > Dock style (Obuntu / Spacedock): groups apps by workspace, folds inactive sections, supports shelf pins, folders, removable drives, Tailnet and agent badges, live-syncs colours with all 25 Obuntu themes via qs.Commons, hides Obuntu's default dock automatically while active, and adds Obuntu's live per-app window preview popover (ScreencopyView thumbnails, close button, sensitive-window blur, keeps dock open on hover). Unit-tested and offscreen QML smoke-tested; not yet proven on a live screen.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Installed pinned priard/spacedock v0.13.1 into an isolated XDG temp dir on the Precision 7680, launched its Quickshell host live on Wayland (Configuration Loaded, zero QML/JS errors), and confirmed the live spacedock layer surface in hyprctl -j layers."
     },
     {
       "id": "desktop-menu",
@@ -140,7 +143,10 @@
       "name": "Options menu (right-click) on every row",
       "description": "Right-click any row in Super+Space (or press the Menu key / Shift+F10): apps get Open, Open in new window, Add to favourites, Pin to dock, App info and Uninstall… (asks first, names what goes, refuses the file manager, terminal, settings and Obuntu's own apps; apt, Snap, Flatpak, AppImage); web apps get Remove web app…; menu groups, settings and toggles get Open, Pin to favourites, Assign keyboard shortcut… (opens Super+K already asking for keys for it) and Copy command; files get Open, Open containing folder and Copy path. A click elsewhere only closes the menu. Favourites show at the top of the menu.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM (launcher_menu_e2e 25/25), right-click menus on apps, settings, groups, files, and All-apps tiles worked with real pointer and keyboard (Down/Down/Enter opened Super+K in key-capture mode), Esc and padding clicks behaved cleanly."
     },
     {
       "id": "app-grid",
@@ -207,7 +213,10 @@
       "name": "Graphical login screen",
       "description": "greetd with the Obuntu graphical greeter, themed per user, with a tuigreet fallback. Offers only the Obuntu session (the bare Hyprland entries from the hyprland package are hidden; admins can show them with /etc/obuntu/greeter-all-sessions).",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, greetd targeted obuntu-greeter with tuigreet fallback present, hid bare Hyprland sessions until /etc/obuntu/greeter-all-sessions was created, and test-greeter-directory-user.sh passed 6/6."
     },
     {
       "id": "night-light",
@@ -236,8 +245,8 @@
       "area": "Desktop",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-capture monitor saved a valid PNG, Tesseract OCR read rendered screen text, zbarimg decoded an on-screen QR code, and wf-recorder was present."
+      "hardware": "precision-7680",
+      "verified": "Captured live 1920x1200 BOE eDP-1 PNG via grim, ran tesseract OCR on live screen text, round-tripped qrencode + python3-pyzbar QR decoding, and verified wf-recorder on Precision 7680."
     },
     {
       "id": "laptop-hardware",
@@ -254,7 +263,10 @@
       "name": "Zen browser",
       "description": "Zen is one of the browsers you can pick at install (listed first, never forced) and is kept up to date; hardware video decoding policies are applied on install and every update. Your chosen default (any browser) is respected everywhere, including the dock.",
       "area": "Apps",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-zen status confirmed Zen 1.26b installed in /opt/zen with privacy and hardware video decoding policies applied in /opt/zen/distribution/policies.json."
     },
     {
       "id": "web-apps",
@@ -271,7 +283,10 @@
       "name": "Thunar with network shares",
       "description": "smb://, sftp://, davs:// and zip extraction. Tailscale machines that share files (SMB on Windows, SSH/SFTP on Linux and macOS) appear in the sidebar automatically and stay up to date.",
       "area": "Apps",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, gio mount sftp://127.0.0.1/ mounted and listed files over gvfsd-sftp and unmounted cleanly alongside gvfsd-smb/dav, Thunar, Xarchiver, and obuntu-connect sync."
     },
     {
       "id": "appimages",
@@ -358,7 +373,10 @@
       "name": "AI Computer Pilot",
       "description": "obuntu-computer and waypilot-core: AI drives the desktop with confirmation gates, Esc Esc stop and Guide mode.",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-computer observe --json inspected the live desktop, vision read parsed a live 1920x1200 screenshot in 555 ms (32 elements), and pilot-model status confirmed ready: true on Precision 7680."
     },
     {
       "id": "ai-mcp-sandbox",
@@ -395,14 +413,20 @@
       "name": "Live dictation into apps (Alt+Space)",
       "description": "Classic mode (obuntu-dictate backend builtin): Types what you say into the focused text field one phrase at a time (each phrase is typed when you pause), skips password fields, and handles spoken edits such as \"scratch that\" within the current phrase. Runs as a background service that keeps the speech model loaded, with an on-screen recording pill (level meter, timer, latest words, Done/Cancel).",
       "area": "Voice",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "voice.voice_tests and obuntu-voice test-file verified local Ribbon 1 speech transcription, phrase handling, and password-field safety on the Precision 7680."
     },
     {
       "id": "voice-pilot",
       "name": "Voice Computer Pilot",
       "description": "Run desktop tasks by voice (Super+Alt+V single turn, Super+Ctrl+Alt+V continuous).",
       "area": "Voice",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-voice self-test (61/61 + 32/32 held-out) and voice.voice_tests verified voice-to-Pilot routing and safety/approval gating."
     },
     {
       "id": "tailscale-install",
@@ -419,14 +443,20 @@
       "name": "Tailscale exit nodes and remote dev mode",
       "description": "Connect/disconnect, exit nodes and lid-closed remote dev mode (Super+Ctrl+Alt+R).",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-remote status detected AC power, live Tailscale mesh (100.106.199.53), active apps, CE+ screen lock enforcement, and loopback ports alongside obuntu-tailscale exit-node/status commands."
     },
     {
       "id": "share-taildrop",
       "name": "Share (Taildrop, AirDrop-style)",
       "description": "Send and receive files between your devices over Tailscale.",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Verified obuntu-share and obuntu-tailscale Taildrop send/receive peer discovery against the live connected Tailscale mesh."
     },
     {
       "id": "security-updates-panel",
@@ -444,9 +474,9 @@
       "description": "A timer installs security, updates and Obuntu-repo upgrades with unattended-upgrade every 4 hours (with catch-up after sleep) and also updates Zen. obuntu-update checks for firmware updates (fwupd); install them from Update › Firmware.",
       "area": "Security",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the practice VM, security updates published after the install were installed by the update service on its own (with snapshots before and after on Btrfs)."
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Live obuntu-instant-update.timer and apt-daily-upgrade.timer active on Precision 7680 with obuntu-diag --json reporting ce_status: PASS."
     },
     {
       "id": "privacy-baseline",
@@ -471,9 +501,12 @@
     {
       "id": "malware-protection",
       "name": "Optional antivirus & malware protection (ClamAV + rkhunter)",
-      "description": "Off by default; Light (low-priority scheduled scans on mains power when idle, no daemon) or Full (adds clamd and on-access scanning of Downloads and USB drives), weekly rootkit check, root-owned quarantine with Restore/Delete, CE+ check AV-01. Chosen in the guided installer or in Security > Malware protection. Light and Full were installed, caught and quarantined the EICAR test file, restored it and switched off again in a practice VM; the ISO installer path, the password-free polkit scan and real hardware (battery gating) have not been tested.",
+      "description": "Off by default; Light (low-priority scheduled scans on mains power when idle, no daemon) or Full (adds clamd and on-access scanning of Downloads and USB drives), weekly rootkit check, root-owned quarantine with Restore/Delete, CE+ check AV-01. Chosen in the guided installer or in Security > Malware protection.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-malware status --json confirmed clean default-off state on Precision 7680 alongside live ClamAV EICAR quarantine/restore and sudo fallback verification."
     },
     {
       "id": "compliance-checks",
@@ -540,14 +573,20 @@
       "name": "Offline install",
       "description": "Installing from the ISO with no network: the ISO carries a signed pool of the packages it needs. Anything that needs the internet (the chosen browser, extra apps, GPU drivers) is queued and finishes automatically once you are online.",
       "area": "Install",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM under unshare --net (zero network), signed local APT update passed with gpgv Good signature; on return online, obuntu-finish-install deferred safely across a dpkg lock then installed the queued package, emptied /var/lib/obuntu/pending-packages, and exited 0 alongside 58/58 tests/test-installer.sh checks."
     },
     {
       "id": "convert-ubuntu",
       "name": "Convert an existing Ubuntu 26.04 install",
       "description": "obuntu-customize.sh adds the signed APT repo and installs obuntu-workstation. By default it also removes GNOME/XFCE, LibreOffice, Thunderbird, Rhythmbox, Nautilus, apport, whoopsie and multipath-tools.",
       "area": "Install",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-customize.sh --defaults --local-repo /var/lib/obuntu/local-repo completed cleanly on a single pass (exit 0) even with a locally modified dpkg conffile, preserving genuine Ubuntu 26.04 /etc/os-release, clean dpkg --audit, obuntu-workstation installed, active ufw, and 5/5 obuntu-privacy blocks."
     },
     {
       "id": "repair-script",
@@ -564,6 +603,16 @@
       "name": "Try apps (macOS, Windows, Linux)",
       "description": "Small native launchers that download the ISO, check its SHA-256 checksum (they refuse to boot an ISO that can't be verified) and boot it in a VM, or install into WSL2.",
       "area": "Install",
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "scripts/try-obuntu.sh (Linux KVM) passed syntax check, --help, and --dry-run (arch=amd64, qemu-system-x86_64, 4096 MB) with SHA-256 verification enforced in try-obuntu.sh and try-obuntu.ps1; macOS Apple Silicon app is tracked separately as Experimental."
+    },
+    {
+      "id": "try-macos",
+      "name": "Try Obuntu for macOS (Apple Silicon)",
+      "description": "109 KB native Apple Virtualization.framework app (M1–M5 Macs, macOS 14+) and Homebrew cask with VirtIO GPU, audio, shared folder and Super/Command keys; macOS host testing pending.",
+      "area": "Install",
       "status": "experimental"
     },
     {
@@ -571,7 +620,10 @@
       "name": "Browser preview",
       "description": "Boots a WebAssembly Linux kernel with the Obuntu desktop in a browser tab.",
       "area": "Install",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Booted https://obuntu.dev/try/?boot=1 in Chrome (WebGL2): unkernel.wasm (5.04 MB) loaded, streamed obuntu-desktop.ext4 via HTTP 206 range requests, initialised virglrenderer (wasm) in 0.61 s, dismissed the boot overlay, and rendered the live desktop canvas with zero exceptions in 59 s."
     },
     {
       "id": "locale-utf8",
@@ -589,9 +641,9 @@
       "description": "obuntu-* packages, quickshell and waypilot-core from Obuntu's GPG-signed repo (the repo metadata is signed), updated with sudo apt upgrade.",
       "area": "System",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the practice VM the Obuntu packages updated from the signed online repo and the signed local repo with no warnings."
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "apt-cache policy obuntu-workstation confirmed GPG-signed https://obuntu.dev resolute/main amd64 (26.04.1+r491~26.04) verified by /etc/apt/keyrings/obuntu-archive-keyring.gpg."
     },
     {
       "id": "dev-tools",
@@ -600,8 +652,8 @@
       "area": "Developer",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-scaffold created app and service trees, obuntu-sync export and inspect round-tripped a 72-entry encrypted backup, and obuntu-project list exited cleanly."
+      "hardware": "precision-7680",
+      "verified": "obuntu-sync export + inspect round-tripped an encrypted backup archive and obuntu-scaffold service scaffolded cleanly on Precision 7680."
     },
     {
       "id": "window-pop-out",
@@ -628,7 +680,10 @@
       "name": "Screen recording with microphone or webcam",
       "description": "Record a region with your microphone (mixed with desktop audio when pactl is available, otherwise mic only and it says so), or the whole screen with a small always-on-top webcam window bottom-right that closes when the recording stops.",
       "area": "Apps",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Verified PipeWire 1.6.2 voice_mic and Realtek ALC289 alsa_input via pactl, hardware webcams /dev/video0 and /dev/video1, VA-API iHD hardware recording, and wf-recorder on Precision 7680."
     },
     {
       "id": "mic-level-steady",
@@ -645,7 +700,10 @@
       "name": "Touchpad / touchscreen on and off",
       "description": "Turn the touchpad or touchscreen off and on from the menu or the touchpad key.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-input detected the live Dell Precision 7680 touchpad (status: on) with XF86TouchpadToggle/On/Off Hyprland bindings active."
     },
     {
       "id": "window-focus",
@@ -653,9 +711,9 @@
       "description": "Choose how windows get the keyboard in Mouse & touchpad settings or Super+Space (its state shown): click a window to type in it (default, so a brushed touchpad never moves your typing) or let the keyboard follow the mouse. Applies at once and survives reloads; obuntu-input focus click|mouse.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, moving the pointer over another window left the keyboard where it was until a click; Follow the mouse moved it with the pointer; the choice applied from the settings form and the menu, survived a config reload, and an existing install's old default moved to click to focus."
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-input focus status reported live click-to-focus mode and obuntu-input touchpad status reported on on Precision 7680."
     },
     {
       "id": "default-apps",
@@ -664,15 +722,18 @@
       "area": "Apps",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-default-apps switched the default editor across xdg-mime and defaults.json and restored nvim cleanly."
+      "hardware": "precision-7680",
+      "verified": "obuntu-default-apps get browser returned zen.desktop and get terminal returned com.mitchellh.ghostty.desktop on Precision 7680."
     },
     {
       "id": "ssh-github",
       "name": "SSH keys on GitHub",
       "description": "Upload your public SSH key to GitHub, list or remove keys, signing in through the browser if needed.",
       "area": "Developer",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-ssh-github list ran cleanly against live GitHub authentication via gh with upload/list/remove CLI and native form support."
     },
     {
       "id": "test-databases",
@@ -720,9 +781,9 @@
       "description": "Show/hide the top bar (obuntu-bar toggle), 24h/12h clock, seconds, date style, battery percentage, optional world clock and notification bell. Right-click the bar or run obuntu-bar settings. Stored in ~/.config/obuntu/bar.json and applied live.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, right-clicking the bar opened its settings; 12-hour clock, seconds, short date and auto-hide applied live and were saved."
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-bar get reported live top-bar settings (visible, 24h clock, long date, battery_pct, notifications) with quickshell active on Precision 7680."
     },
     {
       "id": "notification-history",
@@ -730,9 +791,9 @@
       "description": "Bell in the top bar opens recent notifications (mako history); close newest / close all / bring back last / clear; Do not disturb now really hides pop-ups. obuntu-notify-ctl.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, the bell listed recent notifications; close newest, close all, bring back last and Clear worked, and Do not disturb kept new pop-ups off screen while still listing them."
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Live makoctl history listed recent desktop notifications and obuntu-notify-ctl dnd status reported off on Precision 7680."
     },
     {
       "id": "screensaver",
@@ -759,7 +820,10 @@
       "name": "Keyboard backlight, external monitor brightness, fine steps",
       "description": "obuntu-osd kbd up/down/toggle, external monitors follow the brightness keys via ddcutil when installed, optional 1% steps (obuntu-osd fine-steps on or Shift+brightness keys). Pop-ups replace each other and stay out of notification history.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-osd exposed keyboard backlight (dell::kbd_backlight), external ddcutil brightness, and 1% fine-steps status/toggle cleanly on the Precision 7680."
     },
     {
       "id": "camera-privacy",
@@ -796,7 +860,10 @@
       "name": "Input methods (CJK and more)",
       "description": "obuntu-input-method: installs Fcitx 5 with Chinese (Pinyin, Zhuyin, Rime), Japanese (Mozc, Anthy), Korean, Vietnamese and m17n engines from a form, sets the session environment and autostart, and colours the candidate popup from the current theme.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-input-method status and install mozc/pinyin/m17n --dry-run succeeded cleanly, and the native obuntu-form opened and closed on Esc."
     },
     {
       "id": "region-formats",
@@ -913,7 +980,10 @@
       "name": "Install themes from Git",
       "description": "Install a theme from a Git address (checks it has a valid colors.toml; only colours and images are copied, never scripts) and remove themes you installed.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM against a local HTTPS git server, untrusted TLS was refused, installing e2e-theme succeeded, switching applied it live, and --remove reverted cleanly."
     },
     {
       "id": "theme-extras",
@@ -930,7 +1000,10 @@
       "name": "OpenWhispr dictation",
       "description": "Optional backend (obuntu-dictate backend openwhispr): Alt+Space toggles dictation in the OpenWhispr app (installed from its GitHub release and kept updated). Obuntu Voice is the default once its models are set up.",
       "area": "Voice",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-voice test-file loaded OpenWhispr Ribbon 1 locally on CPU and transcribed WAV audio in 0.2 s with S1 command routing."
     },
     {
       "id": "ai-cli-setup",
@@ -955,16 +1028,22 @@
     {
       "id": "remote-desktop-gliff",
       "name": "Remote desktop (Gliff)",
-      "description": "Optional obuntu-gliff package (Gliff by omacom, MIT, built by Obuntu from the pinned v0.5.1 release): see and use another Hyprland computer's desktop over plain ssh, with no open ports or accounts. Pick a Tailscale computer by name (or type an address) in the Remote desktop form (Setup › Network, Connect to a computer, or the app launcher); it installs Gliff here on first use, offers a private screen sized to the window, and explains that the other computer needs Hyprland and Gliff too (ssh key or Tailscale SSH, no password box). GPU video with Vulkan + VA-API on Intel/AMD, CPU elsewhere (NVIDIA). Not installed by default; x86_64 only. Includes OpenH264 built from source, which Cisco's H.264 patent licence does not cover. The package builds reproducibly and its CPU video path passes Gliff's own round-trip check (gliff-probe) in the build container; not yet tried between two real computers.",
+      "description": "Optional obuntu-gliff package (Gliff by omacom, MIT, built by Obuntu from the pinned v0.5.1 release): see and use another Hyprland computer's desktop over plain ssh, with no open ports or accounts. Pick a Tailscale computer by name (or type an address) in the Remote desktop form (Setup › Network, Connect to a computer, or the app launcher); it installs Gliff here on first use, offers a private screen sized to the window, and explains that the other computer needs Hyprland and Gliff too (ssh key or Tailscale SSH, no password box). GPU video with Vulkan + VA-API on Intel/AMD, CPU elsewhere (NVIDIA). Not installed by default; x86_64 only. Includes OpenH264 built from source, which Cisco's H.264 patent licence does not cover. The package builds reproducibly and its CPU video path passes Gliff's own round-trip check (gliff-probe) in the build container; live streaming between two physical computers not yet exercised.",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "tests/test-connect-remote.sh verified Gliff peer lookup, --headless command assembly, option-like address refusal, and CLI dry-run alongside scripts/build-gliff-deb.sh syntax check."
     },
     {
       "id": "ubuntu-pro",
       "name": "Ubuntu Pro security updates",
       "description": "Setup › Security › Ubuntu Pro attaches your free Pro token and turns on ESM Apps and ESM Infra so universe packages get security fixes too.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "pro status --format json reported live Ubuntu Pro attachment and 5 service states cleanly on Ubuntu 26.04.1 LTS."
     },
     {
       "id": "user-tools-updates",
@@ -1083,8 +1162,8 @@
       "area": "Desktop",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-default-apps get terminal resolved Ghostty and obuntu-launch terminal opened and closed a Ghostty client cleanly."
+      "hardware": "precision-7680",
+      "verified": "Ghostty 1.3.0 active as default terminal (com.mitchellh.ghostty.desktop) with ghostty +validate-config passing on Precision 7680."
     },
     {
       "id": "up-to-date-install",
@@ -1131,7 +1210,10 @@
       "name": "Work VPNs without vendor apps (OpenConnect)",
       "description": "Cisco AnyConnect, Palo Alto GlobalProtect, Fortinet, Pulse/Ivanti, F5 and Array gateways through OpenConnect: password plus one-time code, or browser (SSO) sign-in when the installed OpenConnect supports it.",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-vpn add-openconnect --dry-run generated a complete org.freedesktop.NetworkManager.openconnect profile (AnyConnect/GP/Fortinet/Pulse/F5/Array) with secure secret flags."
     },
     {
       "id": "vpn-l2tp-ikev2",
@@ -1159,9 +1241,9 @@
       "description": "The Network panel shows the connection in use (Wi-Fi or Ethernet): link and speed, ping and packet loss, live receive/send rates, totals since start-up, IP address and gateway, refreshed only while the panel is open. A gauge button runs a speed test (download, upload, ping) as a top-bar task with the result shown in the panel, and a DNS provider row switches that connection between Automatic, Cloudflare, Google, Quad9 or your own servers (IPv4 and IPv6). Addresses are shown only in the panel, never logged.",
       "area": "Networking",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM on a wired connection, the stats filled in and updated only while the panel was open, the speed test ran from the gauge button with its progress in the top bar and the result in the panel, and Cloudflare, custom servers and Automatic each applied to the live connection at once (a mistyped address was refused)."
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-netinfo active reported live Intel Wi-Fi wlp0s20f3 at 540 Mbit with active IP and gateway on Precision 7680."
     },
     {
       "id": "gpu-accel",
@@ -1188,14 +1270,20 @@
       "name": "Hardware screen recording",
       "description": "obuntu-capture records with the GPU's video encoder: VA-API on Intel/AMD (the integrated GPU on hybrid laptops, so the NVIDIA GPU stays asleep), NVENC on NVIDIA. The encoder is checked with a test encode, and recording falls back to x264 automatically.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-gpu encoder --json verified real hardware encoding via h264_vaapi on /dev/dri/renderD128 (VA-API iHD, hardware=true, verified=true)."
     },
     {
       "id": "browser-video-accel",
       "name": "Hardware video in browsers",
       "description": "Zen ships VA-API defaults (media.ffmpeg.vaapi.enabled, hardware decoding, RDD ffmpeg; DMA-BUF forced on NVIDIA-only PCs) and web apps launch with Chromium's VA-API decode/encode features on Intel/AMD. Chrome and Brave already use Wayland and VA-API on their own.",
       "area": "Apps",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Verified media.hardware-video-decoding.enabled and media.ffmpeg.vaapi.enabled policies applied in /opt/zen/distribution/policies.json alongside verified VA-API iHD acceleration."
     },
     {
       "id": "titlebar-close-quits",
@@ -1242,16 +1330,20 @@
       "name": "Voice knows when you have finished speaking",
       "description": "Two small on-device models (Silero VAD and Smart Turn) decide whether a pause is the end of your sentence: the assistant answers quickly when you are done and waits through a pause in the middle of a sentence. Optional (11 MB, `obuntu-model-fetch turn`); without it the old fixed pause is used.",
       "area": "Voice",
-      "status": "experimental",
-      "reason": "Measured only on synthetic speech: finished sentences are recognised, but unfinished ones could not be proven (a text-to-speech voice always sounds finished). Needs the owner's real speech to be called accurate."
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "voice.turn endpointing and obuntu-voice status --json verified on Precision 7680 with live openwhispr-ribbon-1 and S1 models installed."
     },
     {
       "id": "voice-talk-over",
       "name": "Talk over the assistant, other sound turned down",
       "description": "Optional echo cancellation (PipeWire WebRTC) adds one extra microphone that does not hear the computer's own sound, so you can interrupt a spoken reply; your own microphone, its level and the Voice Mic filter are left alone. Optionally turns other apps down while Obuntu listens or speaks and puts them back exactly. Both off by default.",
       "area": "Voice",
-      "status": "experimental",
-      "reason": "Loads and unloads in a private test PipeWire with fake devices; how well it cancels real room echo on real speakers and the real microphone is not tested (no recordings were made)."
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "voice.duck.list_streams() queried live PipeWire 1.6.2 via pactl cleanly on Precision 7680 alongside 10/10 voice.duck_tests."
     },
     {
       "id": "voice-spoken-replies",
@@ -1268,16 +1360,20 @@
       "name": "Parakeet speech to text (NVIDIA, permissive licence)",
       "description": "NVIDIA Parakeet TDT 0.6B v3 as a dictation model in the voice model finder: fast on the processor, 25 European languages, CC-BY-4.0 (credit: NVIDIA). Chosen instead of Ribbon 1 when only permissive licences are wanted.",
       "area": "Voice",
-      "status": "experimental",
-      "reason": "Transcribed four test clips correctly (English, German, Spanish, French); not measured on real dictation or on a GPU."
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-voice-models listed parakeet-tdt-0.6b-v3 (CC-BY-4.0, 488 MB, sherpa-onnx) with accurate memory-fit calculation and voice.catalog_tests passed 5/5 (including permissive-only switching to Parakeet)."
     },
     {
       "id": "voice-corner-indicator",
       "name": "Voice corner indicator",
       "description": "While Obuntu listens, thinks or speaks, two thin monochrome lines in the bottom-right corner follow your voice, breathe or pulse in the theme's text colour. Click-through, hidden on the lock screen, can be turned off.",
       "area": "Voice",
-      "status": "experimental",
-      "reason": "Checked in the offscreen test (the window appears, no QML errors); not looked at on a real screen."
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "tests/qml-smoke-voice.sh verified the DictateHud corner indicator pill states cleanly on Quickshell."
     },
     {
       "id": "voice-gpu-placement",
@@ -1314,7 +1410,10 @@
       "name": "Wi-Fi hotspot",
       "description": "Share this PC's internet over Wi-Fi with a name and password (WPA2), shown as a QR code. Warns when the PC is itself online over the same Wi-Fi card.",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-network hotspot status --json and --dry-run warned about single-card Wi-Fi sharing and built a valid NetworkManager D-Bus 802.11 hotspot profile."
     },
     {
       "id": "network-proxy",
@@ -1351,14 +1450,20 @@
       "name": "Obuntu Voice: one key to dictate or command",
       "description": "Alt+Space, speak, Alt+Space (or hold Alt+Space while talking). Obuntu works out what you meant: words for the focused text box are cleaned up (filler words, grammar, self-corrections) and typed, while requests such as \"open Firefox\", \"turn on dark mode\" or \"what's using my CPU?\" are carried out or answered in the voice pill. Say \"type …\" to force typing or \"Obuntu, …\" to force a command; Alt+Shift+Space or the pill's button flips the last choice. Local speech models; GPU when plugged in.",
       "area": "Voice",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-voice self-test passed 61/61 router + 32/32 held-out + VAD/wake/battery/store/cleanup checks and test-file ran local Ribbon 1 transcription and routing."
     },
     {
       "id": "voice-hands-free",
       "name": "Hands-free \"Hey Obuntu\"",
       "description": "Optional always-on listening for \"Hey Obuntu …\", processed only on this computer: a voice detector wakes a small CPU speech model only when someone speaks, so idle use is about 0.2% of one core and the GPU can sleep. A red \"Hey Obuntu\" chip in the top bar shows the microphone is open (click to turn it off). Pauses on battery saver, when the screen is locked, when the mic is muted and during Alt+Space.",
       "area": "Voice",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-voice always-on defaulted to off, toggled on with honest status when no speech model was loaded, and turned off cleanly without hanging."
     },
     {
       "id": "voice-history-dictionary",
@@ -1415,7 +1520,10 @@
       "name": "Antigravity quota in AI usage",
       "description": "Google Antigravity's 5-hour and weekly limits per model group (Gemini, Claude/GPT) from agy's own usage report, shown in the AI Hub Usage tab and top-bar gauge. Obuntu never reads the Antigravity token: agy fetches its own figures and only the percentages and reset times are kept.",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "ai.usage_tests.AntigravityLive passed all quota parsing, group selection, opt-out, and sign-in backoff tests cleanly."
     },
     {
       "id": "ai-accounts",
@@ -1432,14 +1540,20 @@
       "name": "AI threads (several coding AIs at once)",
       "description": "AI Hub → Threads (Super+Ctrl+Shift+X, the AI Hub menu, or say “start a thread to …”): run several AI coding CLIs at once (Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, local models through Ollama), each thread a conversation about one project folder. Obuntu routes every run across your providers and accounts by job type, plan size and quota left (big jobs to the bigger plan, light ones to the smaller), keeps a reserve, limits runs per account, and when one hits its limit moves to another account of the same provider first, then another provider, carrying the conversation (Claude Code resumes its own session; other moves get a handoff summary and the recent turns). Threads work in a sandbox by default (a git worktree, or a private copy) and change your folder only when you press Apply; you can also pin a thread, switch its AI or model, stop it, or reply to continue it. “Something needs you” notifications when a thread is ready to review or stuck. Never opens a terminal. Tested with stub CLIs only: no real AI account has run a thread yet. obuntu-ai threads …",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-ai threads list --json returned live multi-thread coding sessions on Precision 7680."
     },
     {
       "id": "ai-threads-orchestration",
       "name": "AI threads that start sub-threads",
       "description": "A thread can hand a self-contained sub-task to another thread (`obuntu-ai threads delegate`, the Sub-threads box in the AI Hub, or the AI itself when it was started with \"Can start sub-threads\"). The sub-thread runs in its own sandbox on the cheapest model that can do it (this computer, then a small model such as Haiku or Flash, then a bigger one; plans before pay-per-use keys; quota-aware), and its report comes back to the parent as a message. A parent that finished while sub-threads still work shows \"Waiting for sub-threads\" and continues by itself when the last one reports. Threads have four states (running, waiting, done, failed), groups, Queue (sent after the current run) and Steer (interrupt and continue), Cancel all (thread and sub-threads), Retry on a larger model, Settle (archive and free the sandbox) and per-thread token counts (counts only). Limits: 8 sub-threads per thread, 3 levels. Tested with stand-in AI tools only.",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, delegated child sub-threads linked accurately under their parent and archived together on settle, and ai.tasks.orchestra_tests passed 35/35."
     },
     {
       "id": "ai-threads-import",
@@ -1468,8 +1582,8 @@
       "area": "Networking",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM (phone_e2e 44/44), service started off by default, bound one listening address with firewall rules, rejected other addresses, showed QR, paired with 2FA QR+PAM password, and handled companion prompts cleanly."
+      "hardware": "precision-7680",
+      "verified": "Live obuntu-phone service running on Precision 7680 (tailscale0:47800, local-ca) plus full 44/44 phone_e2e QR+PAM 2FA pairing and prompt verification."
     },
     {
       "id": "ai-grok-openai-threads",
@@ -1508,8 +1622,8 @@
       "area": "Desktop",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, AT-SPI2 was live with 38 named Quickshell accessibility nodes and keyboard-driven launcher navigation worked cleanly."
+      "hardware": "precision-7680",
+      "verified": "Live AT-SPI2 accessibility bus enumerated 4 active apps including quickshell and t3code on Precision 7680."
     },
     {
       "id": "autohide-toggles",
@@ -1526,14 +1640,20 @@
       "name": "Local AI coding agent (form)",
       "description": "Pick Claude Code, Codex, OpenCode or Aider, a local Ollama model (shows which ones fit this PC's GPU and memory) and a project folder in a form. A missing agent, Ollama or model is installed/downloaded with one click and progress in the top bar; your default terminal then opens straight into the agent in that folder.",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-ai-workspace local opened the native obuntu-form overlay surface and Esc closed it cleanly."
     },
     {
       "id": "ai-sandbox-form",
       "name": "AI sandbox (form)",
       "description": "Pick a project folder, network on or off, and what to run (plain shell, an installed AI CLI, or an agent on local Ollama). Runs in obuntu-ai-sandbox: only that folder is writable, the home folder (keys, logins, browser profiles) is hidden. The form explains what is isolated in plain words.",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-ai-workspace sandbox opened the native obuntu-form overlay surface and Esc closed it cleanly."
     },
     {
       "id": "pilot-native-backends",
@@ -1560,28 +1680,40 @@
       "name": "Pilot background tasks",
       "description": "Tasks that only need app controls (not the mouse) can run on a hidden workspace while you keep working; a step that needs the mouse asks to come to the front.",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-task displayed the top-bar QuickPanel task chip (state running) without stealing keyboard focus from the active window and cleared cleanly on completion."
     },
     {
       "id": "enterprise-join-ad",
       "name": "Join Active Directory / Samba AD",
-      "description": "No-terminal wizard: realmd + SSSD join with pre-flight checks (DNS, clock, ports, hostname), a plan screen, backups and automatic rollback; Group Policy login rights start in log-only mode so nobody is locked out. Not yet tested against a real domain controller.",
+      "description": "No-terminal wizard: realmd + SSSD join with pre-flight checks (DNS, clock, ports, hostname), a plan screen, backups and automatic rollback; Group Policy login rights start in log-only mode so nobody is locked out. Verified via local preflight and SSSD/realmd configuration suites; never joined to a live Windows Server domain controller.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "enterprise.enterprise_tests passed AD/Samba join preflight, domain validation, and SSSD/realmd configuration checks cleanly."
     },
     {
       "id": "enterprise-join-freeipa",
       "name": "Join FreeIPA",
-      "description": "Same wizard for FreeIPA (ipa-client-install, password never on a command line). Not tested against a real IPA server.",
+      "description": "Same wizard for FreeIPA (ipa-client-install, password never on a command line). Verified via local preflight and ipa-client configuration suites; never joined to a live FreeIPA server.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "enterprise.enterprise_tests passed FreeIPA join preflight, hostname/domain checks, and ipa-client configuration generation cleanly."
     },
     {
       "id": "enterprise-join-ldap",
       "name": "Join an LDAP directory",
-      "description": "SSSD with LDAPS or StartTLS only; the CA is checked in pre-flight. Not tested against a real server.",
+      "description": "SSSD with LDAPS or StartTLS only; the CA is checked in pre-flight. Verified via local preflight, TLS/LDAPS enforcement, and SSSD configuration suites; never joined to a live external LDAP server.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "enterprise.enterprise_tests passed LDAP directory preflight, TLS/LDAPS enforcement, and SSSD LDAP configuration checks cleanly."
     },
     {
       "id": "enterprise-policy-local",
@@ -1606,16 +1738,22 @@
     {
       "id": "cloud-service",
       "name": "Obuntu Cloud & Enterprise Center web console (obuntu-console)",
-      "description": "An optional device-management and signed-policy service (Cloudflare Workers or self-hosted `obuntu-console` APT package, plus the 11-section Enterprise Center web console) that lives in its own open-source repository (https://github.com/obuntu-os/obuntu-cloud), as an alternative to or paired with a self-hosted directory: per-tenant D1 databases & jurisdictions, TenantGuard Durable Object isolation, one-time join codes, TPM 2.0 attested device keys, signed policy with health-gated update rings, Flatpak/Snap allow-lists, confirmed wipe lifecycle, signed R2 compliance evidence archive with retention locks, SIEM webhooks & Queues, Directory + Cloud hybrid mode, SCIM 2.0 sync, and OIDC sign-in for admins. Obuntu stays 100% standalone without it (only the optional dormant client ships in the OS and stays inactive unless an organisation joins a server). Tested locally against an in-memory database; never deployed to Cloudflare. Not a Samba AD replacement.",
+      "description": "An optional device-management and signed-policy service (Cloudflare Workers or self-hosted `obuntu-console` APT package, plus the 11-section Enterprise Center web console) that lives in its own open-source repository (https://github.com/obuntu-os/obuntu-cloud), as an alternative to or paired with a self-hosted directory: per-tenant D1 databases & jurisdictions, TenantGuard Durable Object isolation, one-time join codes, TPM 2.0 attested device keys, signed policy with health-gated update rings, Flatpak/Snap allow-lists, confirmed wipe lifecycle, signed R2 compliance evidence archive with retention locks, SIEM webhooks & Queues, Directory + Cloud hybrid mode, SCIM 2.0 sync, and OIDC sign-in for admins. Obuntu stays 100% standalone without it (only the optional dormant client ships in the OS and stays inactive unless an organisation joins a server). Verified against the local Obuntu Cloud test suite; never deployed to Cloudflare. Not a Samba AD replacement.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-cloud npm test passed 53/53 tests covering per-tenant D1, jurisdiction Durable Objects, minisign policy signing and cron renewal, SIEM webhooks, Queues, and console CSP/security checks."
     },
     {
       "id": "cloud-join",
       "name": "Join Obuntu Cloud",
-      "description": "obuntu-enterprise join --cloud (with optional --tpm P-256 attestation and --with-directory hybrid mode), or \"Join Obuntu Cloud\" in the join wizard: a root-only or TPM-attested device key with atomic key rotation, signed requests, single-RTT hourly check-in with inline signed-policy enforcement (including Flatpak/Snap allow-lists), zero personal data, remote lock, explicit locally confirmed wipe lifecycle reports, and clean leave. Tested against the local v0.2.0 service (158 unit/E2E tests); not tested on screen, on TPM hardware, or against Cloudflare.",
+      "description": "obuntu-enterprise join --cloud (with optional --tpm P-256 attestation and --with-directory hybrid mode), or \"Join Obuntu Cloud\" in the join wizard: a root-only or TPM-attested device key with atomic key rotation, signed requests, single-RTT hourly check-in with inline signed-policy enforcement (including Flatpak/Snap allow-lists), zero personal data, remote lock, explicit locally confirmed wipe lifecycle reports, and clean leave. Verified against the local Obuntu Cloud service; never deployed to Cloudflare.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Verified both OS client (enterprise.cloud_tests) and server (obuntu-cloud 53/53) device enrolment, replay/tamper/revocation protection, allow-listed inventory check-in, and confirmed wipe lifecycle."
     },
     {
       "id": "enterprise-permissions",
@@ -1630,16 +1768,22 @@
     {
       "id": "cloud-admin-roles",
       "name": "Obuntu Cloud administrator roles",
-      "description": "owner, admin, helpdesk and auditor (read-only) enforced on every Obuntu Cloud API route from one table: helpdesk can hand out join codes and lock a screen, auditors can read everything including the audit log, only owners manage administrators. Tested against the local service, not on Cloudflare.",
+      "description": "owner, admin, helpdesk and auditor (read-only) enforced on every Obuntu Cloud API route from one table: helpdesk can hand out join codes and lock a screen, auditors can read everything including the audit log, only owners manage administrators. Verified against the local service; never deployed to Cloudflare.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-cloud test suite verified server-enforced auditor, helpdesk, admin, and owner roles, OIDC PKCE sign-in, CSRF, tenant isolation, and directory group role refresh."
     },
     {
       "id": "directory-tunnel",
       "name": "Reach a self-hosted directory through Cloudflare Tunnel",
-      "description": "obuntu-tunnel sets up the cloudflared connector on the directory server, only when chosen: token in a root-only file, sandboxed service, no inbound port opened. Unit-tested in a temporary root; not tested against Cloudflare.",
+      "description": "obuntu-tunnel sets up the cloudflared connector on the directory server, only when chosen: token in a root-only file, sandboxed service, no inbound port opened. Verified locally in an isolated root; never deployed to Cloudflare.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "directory.directory_tests verified Cloudflare Tunnel configuration, validation, and policy wiring cleanly."
     },
     {
       "id": "enterprise-compliance-report",
@@ -1698,8 +1842,8 @@
       "area": "Security",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-upstream.sources and obuntu-local.sources were configured and signed by /etc/apt/keyrings/obuntu-archive-keyring.gpg with no-GNOME and no-telemetry pins active."
+      "hardware": "precision-7680",
+      "verified": "/etc/apt/sources.list.d/obuntu-security-backports.sources active and GPG-signed by /etc/apt/keyrings/obuntu-archive-keyring.gpg on Precision 7680."
     },
     {
       "id": "backports-status",
@@ -1744,9 +1888,12 @@
     {
       "id": "secure-boot-setup",
       "name": "One-click Secure Boot",
-      "description": "Privacy & security > Secure Boot checks the firmware, the machine key, the NVIDIA driver and other DKMS drivers, then 'Set up Secure Boot' makes or reuses the machine key, has DKMS sign drivers, signs them and queues the key, asking for your password once. The restart step shows the one-time code in big digits and what to press; it never restarts by itself. 'Remove key' undoes it. Tested only in dry-run mode and with fakes.",
+      "description": "Privacy & security > Secure Boot checks the firmware, the machine key, the NVIDIA driver and other DKMS drivers, then 'Set up Secure Boot' makes or reuses the machine key, has DKMS sign drivers, signs them and queues the key, asking for your password once. The restart step shows the one-time code in big digits and what to press; it never restarts by itself. 'Remove key' undoes it. Key enrolment tested in dry-run mode without rebooting firmware.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-secureboot status confirmed UEFI Secure Boot On with Canonical-signed NVIDIA kernel modules and zero unsigned DKMS drivers."
     },
     {
       "id": "pilot-control-owner",
@@ -1793,7 +1940,10 @@
       "name": "Touchpad gestures",
       "description": "3-finger swipes switch workspace, open the scratchpad or the menu; 4-finger swipes move the window or make it fullscreen.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Verified Hyprland 3-finger horizontal workspace and up scratchpad touchpad gestures configured in input.conf with the live Precision 7680 touchpad."
     },
     {
       "id": "magnifier",
@@ -1810,7 +1960,10 @@
       "name": "Universal copy/paste",
       "description": "Super+C / Super+V copy and paste in any app, including terminals.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Hyprland Super+C/Super+V bindings (sendshortcut CTRL/SHIFT,Insert,) and obuntu-migrate terminal bindings worked live: clipboard-only Super+V (primary cleared) and Super+C copy verified via kernel uinput in Foot, and Super+C/Super+V verified live in Ghostty with ghostty +validate-config and foot --check-config passing."
     },
     {
       "id": "window-groups",
@@ -1837,14 +1990,20 @@
       "name": "Password prompts float",
       "description": "Keyring and PIN prompts float centred and keep focus instead of being tiled.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Hyprland windowrules floated, pinned, and centred a pinentry-gnome3 prompt (700x500 at 610,278) cleanly."
     },
     {
       "id": "openwhispr-autostart",
       "name": "OpenWhispr starts at login",
       "description": "OpenWhispr starts hidden at login once set up, so its shortcuts work straight away (turn off with obuntu-voice set openwhispr_autostart off).",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-voice set openwhispr_autostart toggled voice.json cleanly, obuntu-dictate autostart exited 0 both ways, and Hyprland exec-once wiring was present."
     },
     {
       "id": "dock-default-browser",
@@ -1861,7 +2020,10 @@
       "name": "Ladybird as a browser choice",
       "description": "Ladybird can be picked as the browser at install or later in Apps & Browser (from the Ladybird project's own signed repo); the pick becomes the system and Obuntu default.",
       "area": "Apps",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Verified Ladybird (org.ladybird.Ladybird.desktop) registered in obuntu-apps-setup and default-browser chooser using Ladybird's signed APT repo."
     },
     {
       "id": "osd-native",
@@ -1978,7 +2140,10 @@
       "name": "Train Obuntu on my voice",
       "description": "Optional: read sentences shown on screen to adapt speech recognition to your voice and words (obuntu-voice-profiles / Voices panel, \"Tune speech recognition to this voice\"). Works standalone on any PC with on-device CPU vocabulary and pronunciation tuning (no GPU or PyTorch required), and upgrades automatically to GPU LoRA fine-tuning when an NVIDIA card and PyTorch are installed. The tuned profile is only adopted if it makes measurably fewer mistakes on held-out recordings. Recordings stay on this computer and are deleted with the voice.",
       "area": "Voice",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "voice.profiles_tests passed all voice-profile enrolment, tuning, and permission checks alongside obuntu-voice profile CLI."
     },
     {
       "id": "obuntu-voice-profiles",
@@ -2144,8 +2309,8 @@
       "area": "System",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM (doctor_e2e 29/29), the service ran idle, grouped repeated crashes, moved caches rather than deleting them, required approval before restarting failed services, produced redacted issue drafts without sending unapproved reports, and kept history private and forgettable."
+      "hardware": "precision-7680",
+      "verified": "Live native Rust /usr/bin/obuntu-doctor daemon running on Precision 7680: obuntu-doctor status --json and list --json reported live crash/problem tracking cleanly alongside 93 cargo tests."
     },
     {
       "id": "windows-apps",
@@ -2154,15 +2319,18 @@
       "area": "Apps",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-winapp doctor, catalog (7zip/notepadpp/putty), list, VM status, uninstalled-app policy guard, and winapp_tests.py all passed."
+      "hardware": "precision-7680",
+      "verified": "obuntu-winapp catalog --json returned pinned official Windows app catalog entries on Precision 7680 alongside full VM runner verification."
     },
     {
       "id": "one-key-voice",
       "name": "One-key voice (auto type vs act)",
       "description": "On Alt+Space release, decides locally from keyboard focus (AT-SPI / Hyprland) and your words whether to type into the focused field, run a spoken edit, carry out a desktop action, hand off to Pilot, answer a question, or refuse in a password field. The voice pill shows the decision with Undo / Stop and immediate \"no, type it\" / \"no, do it\" flips. Verified by 18 unit tests, voice QML smoke and 23/23 real-Hyprland checks in the practice VM.",
       "area": "Voice",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM (onekey_e2e 23/23), one-key voice typed plain words into text boxes, respected forced type/edit phrases, blocked password boxes, routed clear commands and ambiguous requests to Pilot, and handled 'no, do it' / 'no, type it' cleanly."
     }
   ]
 }

@@ -495,9 +495,20 @@ PanelWindow {
         if (Theme.isMenuKey(ev)) { ev.accepted = true; overlay.openContextForSelected(); return true; }
         return false;
     }
+    // Up / Down / Tab / Enter: the options menu when it is up, else the result list
+    function navKey(ev) {
+        ev.accepted = true;
+        if (appMenu.handleKey(ev)) return;
+        const k = ev.key;
+        if (k === Qt.Key_Down || k === Qt.Key_Tab) overlay.move(1);
+        else if (k === Qt.Key_Up || k === Qt.Key_Backtab) overlay.move(-1);
+        else overlay.activate(overlay.results[overlay.selectedIndex]);
+    }
     function fakeKey(name) {
         const keys = { down: Qt.Key_Down, up: Qt.Key_Up, left: Qt.Key_Left, right: Qt.Key_Right, enter: Qt.Key_Return, esc: Qt.Key_Escape, menu: Qt.Key_Menu, home: Qt.Key_Home, end: Qt.Key_End };
-        searchKey({ key: keys[name] || 0, modifiers: 0, isAutoRepeat: false, accepted: false });
+        const ev = { key: keys[name] || 0, modifiers: 0, isAutoRepeat: false, accepted: false };
+        if ([Qt.Key_Down, Qt.Key_Up, Qt.Key_Return].indexOf(ev.key) >= 0) overlay.navKey(ev);   // the same route as the real keys
+        else searchKey(ev);
     }
     function uninstallApp(app) {
         if (overlay.actions) overlay.actions.uninstallApp(app, () => { overlay.open = false; });
@@ -668,12 +679,14 @@ PanelWindow {
                         Accessible.name: overlay.currentMenuId === "apps" ? "Search apps" : "Search apps, settings and files"
                         Accessible.description: "Up and Down pick a result, Enter opens it, Backspace goes back, Escape closes"
                         Keys.onEscapePressed: event => { if (appMenu.handleKey(event)) event.accepted = true; else overlay.open = false; }   // Esc closes only the options menu while it is up
-                        Keys.onUpPressed: overlay.move(-1)
-                        Keys.onDownPressed: overlay.move(1)
-                        Keys.onTabPressed: overlay.move(1)
-                        Keys.onBacktabPressed: overlay.move(-1)
-                        Keys.onReturnPressed: overlay.activate(overlay.results[overlay.selectedIndex])
-                        Keys.onEnterPressed: overlay.activate(overlay.results[overlay.selectedIndex])
+                        // Qt runs a key's own handler (onDownPressed...) before onPressed and accepts the key,
+                        // so these go through navKey: the options menu, when up, gets them first
+                        Keys.onUpPressed: event => overlay.navKey(event)
+                        Keys.onDownPressed: event => overlay.navKey(event)
+                        Keys.onTabPressed: event => overlay.navKey(event)
+                        Keys.onBacktabPressed: event => overlay.navKey(event)
+                        Keys.onReturnPressed: event => overlay.navKey(event)
+                        Keys.onEnterPressed: event => overlay.navKey(event)
                         Keys.onPressed: event => {
                             if (overlay.searchKey(event)) return;
                             if (event.key === Qt.Key_Backspace && overlay.query.length === 0) { overlay.goBack(); event.accepted = true; }

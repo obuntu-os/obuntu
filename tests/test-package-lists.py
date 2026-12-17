@@ -33,6 +33,19 @@ class WlsunsetInPackageLists(unittest.TestCase):
                 text = (ROOT / rel).read_text()
                 self.assertRegex(text, r"(?<![\w-])x11-xserver-utils(?![\w-])", f"{rel} does not list x11-xserver-utils")
 
+    def test_each_list_names_pactl_package(self):
+        # voice ducking and record-mic desktop mixing call pactl (pulseaudio-utils)
+        for rel in LISTS:
+            with self.subTest(file=rel):
+                text = (ROOT / rel).read_text()
+                self.assertRegex(text, r"(?<![\w-])pulseaudio-utils(?![\w-])", f"{rel} does not list pulseaudio-utils")
+
+    def test_obuntu_desktop_depends_on_pactl_package(self):
+        text = (ROOT / "scripts/build-obuntu-debs.sh").read_text()
+        m = re.search(r'"obuntu-desktop": \{\s*"depends": \((.*?)\),\s*#', text, re.S)
+        self.assertIsNotNone(m)
+        self.assertIn("pulseaudio-utils", m.group(1))
+
     def test_obuntu_desktop_depends_on_xrdb_package(self):
         text = (ROOT / "scripts/build-obuntu-debs.sh").read_text()
         m = re.search(r'"obuntu-desktop": \{\s*"depends": \((.*?)\),\s*#', text, re.S)

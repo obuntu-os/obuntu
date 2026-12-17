@@ -116,14 +116,22 @@ class Rig:
         subprocess.run(["wl-copy"], input=self.clip, text=True, env=self.env)
 
     def start_daemon(self) -> None:
+        # The packaged service would be restarted on the next `obuntu-voice route` with the real PATH (no stand-in):
+        # stop it, and wait until every old daemon has really exited (it takes up to 5 s to notice SIGTERM).
+        subprocess.run(["systemctl", "--user", "stop", "obuntu-dictate.service"], env=self.env, capture_output=True, timeout=30)
+        old = []
         for pid in [n for n in os.listdir("/proc") if n.isdigit() and int(n) != os.getpid()]:    # no stale voice daemon of ours
             try:
                 cmd = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
                 if any(a.endswith(b"dictate_daemon.py") for a in cmd) and os.stat(f"/proc/{pid}").st_uid == os.getuid():
                     os.kill(int(pid), 15)
+                    old.append(pid)
             except OSError:
                 pass
-        time.sleep(1)
+        for _ in range(40):
+            if not any(os.path.exists(f"/proc/{p}") for p in old):
+                break
+            time.sleep(0.25)
         (pathlib.Path(self.env["XDG_RUNTIME_DIR"]) / "obuntu" / "dictate.sock").unlink(missing_ok=True)
         self.daemon = subprocess.Popen([sys.executable, "/usr/local/lib/obuntu/voice/dictate_daemon.py"], env=self.env,
                                        stdout=subprocess.DEVNULL, stderr=open(self.work / "daemon.log", "w"), start_new_session=True)
@@ -321,10 +329,24 @@ def run(R: Rig) -> None:
           "renew the car insurance" not in R.typed().lower() and "run renew the car insurance" in R.calls().lower(), (R.typed(), R.calls()))
 
 
+def ensure_gtk4() -> bool:
+    """The stand-in window needs GTK 4 introspection (gir1.2-gtk-4.0), which the Obuntu image does not carry (nothing
+    in the product uses it): install it into this throwaway guest when missing."""
+    probe = [sys.executable, "-c", "import gi; gi.require_version('Gtk', '4.0')"]
+    if subprocess.run(probe, capture_output=True).returncode == 0:
+        return True
+    for cmd in (["apt-get", "install", "-y", "--no-install-recommends", "gir1.2-gtk-4.0"],):
+        subprocess.run(["sudo", "-n", *cmd], capture_output=True, timeout=600)
+    return subprocess.run(probe, capture_output=True).returncode == 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="/tmp/onekey-shots")
     a = ap.parse_args()
+    if not ensure_gtk4():
+        print("FAIL the GTK 4 stand-in window needs gir1.2-gtk-4.0 in the guest (sudo apt-get install gir1.2-gtk-4.0)")
+        return 1
     R = Rig(pathlib.Path(a.out))
     try:
         run(R)

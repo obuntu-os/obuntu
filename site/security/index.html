@@ -95,7 +95,7 @@
     </div>
     <div class="sheet" id="sheet">
       <div class="row">
-        <h3>Genuine Ubuntu base <span class="fs-badge fs-tested" data-feature="signed-apt-packages" title="Tested 2026-12-16 on Obuntu test VM">Tested</span></h3>
+        <h3>Genuine Ubuntu base <span class="fs-badge fs-tested" data-feature="signed-apt-packages" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></h3>
         <p>Official Ubuntu 26.04 LTS packages supported to 2031. We never edit <code>/etc/os-release</code> or replace Ubuntu's kernel or base packages, so scanners match straight to Canonical Security Notices. Obuntu adds its own 7 GPG-signed APT packages (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>obuntu-workstation</code>, <code>quickshell</code> and <code>waypilot-core</code>), updated via standard <code>sudo apt upgrade</code>, plus APT pins that keep telemetry and GNOME out.</p>
         <div class="check"><code>grep ^ID= /etc/os-release</code><span class="btns"><button class="run" type="button" data-run="grep -E '^(ID|VERSION)=' /etc/os-release">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
@@ -105,7 +105,7 @@
         <div class="check"><code>obuntu-update</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>4-hour automatic updates <span class="fs-badge fs-tested" data-feature="auto-security-updates" title="Tested 2026-12-16 on Obuntu test VM">Tested</span></h3>
+        <h3>4-hour automatic updates <span class="fs-badge fs-tested" data-feature="auto-security-updates" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></h3>
         <p>Every 4 hours a timer installs Ubuntu security and regular updates, Obuntu updates, updates from third-party repos you've added, and Zen, AI CLI, Flatpak and snap updates, catching up after sleep. <code>obuntu-update</code> also checks for firmware updates (<code>fwupd</code>).</p>
         <div class="check"><code>systemctl status obuntu-instant-update.timer</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
@@ -120,7 +120,7 @@
         <div class="check"><code>obuntu-pkg list</code><span class="btns"><button class="run" type="button" data-run="obuntu-pkg list">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Local AI policy &amp; hard safety gates <span class="fs-badge fs-experimental" data-feature="ai-computer-pilot" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <h3>Local AI policy &amp; hard safety gates <span class="fs-badge fs-tested" data-feature="ai-computer-pilot" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></h3>
         <p>Local models and local Whisper stay on your machine with cloud off and secret and contact-detail redaction on until an admin runs <code>sudo obuntu-ai policy hybrid</code>. Computer control uses the <code>waypilot-core</code> Rust helper (no <code>unsafe</code> code in its own Rust) with pointer-only confirmation on sensitive actions, loopback-only Browser CDP for Chromium-based browsers, blocking <code>chrome-extension://</code> vaults, mid-action mouse takeover, and an <kbd>Esc</kbd> <kbd>Esc</kbd> kill switch.</p>
         <div class="check"><code>cat /etc/obuntu/ai-policy.toml</code><span class="btns"><button class="run" type="button" data-run="cat /etc/obuntu/ai-policy.toml">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
@@ -217,7 +217,7 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
             <p>No autologin, no passwordless sudo, <code>libpam-pwquality</code>, 5-minute Hyprlock screen lock, RAM-only clipboard, and <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd> to locally redact private keys, tokens, bearer JWTs, passwords, emails, IP addresses and UK NI numbers in place.</p>
           </article>
           <article class="cell">
-            <span class="cell-k">ENCRYPTED SYNC <span class="fs-badge fs-tested" data-feature="dev-tools" title="Tested 2026-12-17 on Obuntu test VM">Tested</span></span>
+            <span class="cell-k">ENCRYPTED SYNC <span class="fs-badge fs-tested" data-feature="dev-tools" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3><code>obuntu-sync</code></h3>
             <p>Exports and restores your configs, themes and manifests encrypted with AES-256-CBC + PBKDF2 600k iterations + SHA-256 checksum. Never touches <code>~/.ssh</code>.</p>
           </article>

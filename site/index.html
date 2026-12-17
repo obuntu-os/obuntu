@@ -167,7 +167,7 @@
             <ul class="specs">
               <li><strong>Top bar panels <span class="fs-badge fs-tested" data-feature="topbar-panels" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span></strong><span>Sound, Wi-Fi, Bluetooth, battery, performance, security, session and calendar drop-downs, plus a dock with running apps.</span></li>
               <li><strong>25 live themes <span class="fs-badge fs-tested" data-feature="themes" title="Tested 2026-12-16 on Obuntu test VM">Tested</span></strong><span>Borders, bar, dock, GTK, Foot, Ghostty, Neovim and 10 custom wallpapers switch in one go.</span></li>
-              <li><strong>Thunar + Tailscale <span class="fs-badge fs-experimental" data-feature="thunar-remote" title="Shipped but not yet tested end to end">Experimental</span></strong><span>Built-in <code>smb://</code>, <code>sftp://</code>, <code>davs://</code> and Tailscale peer browsing via <code>obuntu-connect</code> (after installing Tailscale from the top bar).</span></li>
+              <li><strong>Thunar + Tailscale <span class="fs-badge fs-tested" data-feature="thunar-remote" title="Tested 2026-12-17 on Obuntu test VM">Tested</span></strong><span>Built-in <code>smb://</code>, <code>sftp://</code>, <code>davs://</code> and Tailscale peer browsing via <code>obuntu-connect</code> (after installing Tailscale from the top bar).</span></li>
               <li><strong>Drop-in AppImages <span class="fs-badge fs-tested" data-feature="appimages" title="Tested 2026-12-17 on Obuntu test VM">Tested</span></strong><span>Drop a file into <code>~/Applications</code> and it pulls the real icon, adds Wayland hints and puts it in your launcher.</span></li>
             </ul>
             <div class="cell-foot">
@@ -224,7 +224,7 @@
       <div class="panel" role="tabpanel" data-panel="dev" hidden>
         <div class="bento bento-asym">
           <article class="cell hi">
-            <span class="cell-k">DAILY DEV TOOLS <span class="fs-badge fs-tested" data-feature="dev-tools" title="Tested 2026-12-17 on Obuntu test VM">Tested</span></span>
+            <span class="cell-k">DAILY DEV TOOLS <span class="fs-badge fs-tested" data-feature="dev-tools" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>Git projects, remote dev and encrypted sync.</h3>
             <p>Small, plain-text tools for the jobs you do every day: jump into a repo, work from your phone over Tailscale, and back up your configs without touching your keys.</p>
             <ul class="specs">
@@ -238,12 +238,12 @@
           </article>
           <div class="bento" style="border:0;border-radius:0">
             <article class="cell">
-              <span class="cell-k">PROJECT SCAFFOLDING <span class="fs-badge fs-tested" data-feature="dev-tools" title="Tested 2026-12-17 on Obuntu test VM">Tested</span></span>
+              <span class="cell-k">PROJECT SCAFFOLDING <span class="fs-badge fs-tested" data-feature="dev-tools" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
               <h3><code>obuntu-scaffold</code></h3>
               <p>Spins up Qt6/QML, Python, Rust, Go and Node projects offline, and Laravel, Rails or .NET once their toolchains are installed (these may need the internet), with tests, a <code>Makefile</code> and <code>AGENTS.md</code>. Local services bind to <code>127.0.0.1</code> with rootless Podman databases.</p>
             </article>
             <article class="cell">
-              <span class="cell-k">TERMINAL WORKFLOW <span class="fs-badge fs-tested" data-feature="dev-tools" title="Tested 2026-12-17 on Obuntu test VM">Tested</span></span>
+              <span class="cell-k">TERMINAL WORKFLOW <span class="fs-badge fs-tested" data-feature="dev-tools" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
               <h3><code>tdl</code> &amp; <code>fip</code></h3>
               <p><code>tdl</code> opens a 3-pane tmux setup (editor, AI agent, shell). <code>fip</code> forwards remote ports straight to <code>127.0.0.1</code> over SSH without remembering flags.</p>
             </article>
@@ -255,7 +255,7 @@
       <div class="panel" role="tabpanel" data-panel="ai" hidden>
         <div class="bento bento-asym">
           <article class="cell hi">
-            <span class="cell-k">MODEL-AGNOSTIC COMPUTER CONTROL <span class="fs-badge fs-experimental" data-feature="ai-computer-pilot" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">MODEL-AGNOSTIC COMPUTER CONTROL <span class="fs-badge fs-tested" data-feature="ai-computer-pilot" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>AI that can use your desktop, with hard human brakes.</h3>
             <p><code>obuntu-computer</code> combines direct AT-SPI2 actions, pure-Wayland virtual mouse control (glides, hover, drag-and-drop and scroll with zero <code>/dev/uinput</code>), loopback Browser CDP on <code>127.0.0.1</code> for Chromium-based browsers, local OCR and reusable macros so even small local models get real work done.</p>
             <ul class="specs">
@@ -276,7 +276,7 @@
             <article class="cell">
               <span class="cell-k">LOCAL VOICE</span>
               <h3>Obuntu Voice &amp; dictation</h3>
-              <p><kbd>Alt</kbd> <kbd>Space</kbd>, speak, <kbd>Alt</kbd> <kbd>Space</kbd>: Obuntu Voice types cleaned-up words into the focused text box, or carries out requests like <em>"turn on dark mode"</em>, with speech models on your own machine <span class="fs-badge fs-experimental" data-feature="obuntu-voice" title="Shipped but not yet tested end to end">Experimental</span>. <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd> turns optional hands-free <em>"Hey Obuntu"</em> listening on or off <span class="fs-badge fs-experimental" data-feature="voice-hands-free" title="Shipped but not yet tested end to end">Experimental</span>. Classic Whisper dictation types each phrase when you pause (never into password fields) with spoken edits like <em>"scratch that"</em>. Whisper transcription <span class="fs-badge fs-tested" data-feature="voice-transcription" title="Tested 2026-12-16 on Dell Precision 7680">Tested</span> · classic dictation <span class="fs-badge fs-experimental" data-feature="voice-dictation" title="Shipped but not yet tested end to end">Experimental</span></p>
+              <p><kbd>Alt</kbd> <kbd>Space</kbd>, speak, <kbd>Alt</kbd> <kbd>Space</kbd>: Obuntu Voice types cleaned-up words into the focused text box, or carries out requests like <em>"turn on dark mode"</em>, with speech models on your own machine <span class="fs-badge fs-tested" data-feature="obuntu-voice" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span>. <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd> turns optional hands-free <em>"Hey Obuntu"</em> listening on or off <span class="fs-badge fs-tested" data-feature="voice-hands-free" title="Tested 2026-12-17 on Obuntu test VM">Tested</span>. Classic Whisper dictation types each phrase when you pause (never into password fields) with spoken edits like <em>"scratch that"</em>. Whisper transcription <span class="fs-badge fs-tested" data-feature="voice-transcription" title="Tested 2026-12-16 on Dell Precision 7680">Tested</span> · classic dictation <span class="fs-badge fs-tested" data-feature="voice-dictation" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></p>
             </article>
           </div>
         </div>
@@ -296,7 +296,7 @@
 
     <div class="try-split">
       <div class="runner-box" data-tabs="os-runner">
-        <span class="card-k">RECOMMENDED · NATIVE SPEED <span class="fs-badge fs-experimental" data-feature="try-native" title="Shipped but not yet tested end to end">Experimental</span></span>
+        <span class="card-k">RECOMMENDED · NATIVE SPEED <span class="fs-badge fs-tested" data-feature="try-native" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
         <h3>Full-speed native Try app</h3>
         <p>Downloads and SHA-256 checks the official Obuntu ISO onto a thin 32&nbsp;GB sparse disk for you. Delete one folder when you're done.</p>
 
@@ -346,7 +346,7 @@
         <div class="desk-stage" id="desk-stage">
           <div class="desk-cover" id="desk-cover">
             <div class="desk-cover-in">
-              <span class="card-k">NO INSTALL · BROWSER PREVIEW <span class="fs-badge fs-experimental" data-feature="try-browser" title="Shipped but not yet tested end to end">Experimental</span></span>
+              <span class="card-k">NO INSTALL · BROWSER PREVIEW <span class="fs-badge fs-tested" data-feature="try-browser" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
               <h3>Boot Obuntu live in this tab</h3>
               <p>A real Linux kernel compiled to WebAssembly boots a cut-down arm64 build of the desktop (Ubuntu 26.04.1 with Hyprland, the dock, Thunar and Foot) locally over WebGL. Close the tab and it wipes itself.</p>
               <div class="desk-cover-btns">
@@ -372,13 +372,13 @@
       <table class="cmp">
         <thead><tr><th scope="col"><span class="vh">Feature</span></th><th scope="col" class="us">Obuntu</th><th scope="col">Stock Ubuntu 26.04</th><th scope="col">DIY Arch + Hyprland</th></tr></thead>
         <tbody>
-          <tr><th scope="row">OS base &amp; packages</th><td class="us">Genuine Ubuntu 26.04 LTS + 7 signed <code>obuntu-*</code> APT packages <span class="fs-badge fs-tested" data-feature="signed-apt-packages" title="Tested 2026-12-16 on Obuntu test VM">Tested</span></td><td>Ubuntu 26.04 LTS</td><td>Rolling, manual exceptions</td></tr>
+          <tr><th scope="row">OS base &amp; packages</th><td class="us">Genuine Ubuntu 26.04 LTS + 7 signed <code>obuntu-*</code> APT packages <span class="fs-badge fs-tested" data-feature="signed-apt-packages" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></td><td>Ubuntu 26.04 LTS</td><td>Rolling, manual exceptions</td></tr>
           <tr><th scope="row">Desktop</th><td class="us">Hyprland + 36px dock + 25 live themes</td><td>Stock GNOME</td><td>Build &amp; maintain yourself</td></tr>
           <tr><th scope="row">OS rollback</th><td class="us">Bootable Btrfs + Snapper snapshots (install option; ext4 default)</td><td>Not set up</td><td>Hand-rolled</td></tr>
           <tr><th scope="row">AI Hub &amp; computer control</th><td class="us">23 providers, Wayland control, CDP, macros &amp; voice (started on demand)</td><td>Not included</td><td>DIY setup</td></tr>
           <tr><th scope="row">Privacy &amp; CVE scanning</th><td class="us">Zero telemetry + Trivy/USN/KEV + autopatch</td><td>Crash reporting and phone-home checks on by default</td><td>Manual per tool</td></tr>
-          <tr><th scope="row">Enterprise &amp; fleet</th><td class="us"><a href="enterprise/">AD / Samba AD / FreeIPA join</a>, signed policy &amp; optional open-source Enterprise Center <span class="fs-badge fs-experimental" data-feature="cloud-service" title="Shipped but not yet tested end to end">Experimental</span></td><td>Ubuntu Pro / Landscape / ADSys subscription</td><td>Roll your own Ansible</td></tr>
-          <tr><th scope="row">Try before installing</th><td class="us">109 KB Mac / 30 KB Win / KVM apps + browser tab <span class="fs-badge fs-experimental" data-feature="try-native" title="Shipped but not yet tested end to end">Experimental</span></td><td>Manual VM + ISO setup</td><td>Manual ISO + install</td></tr>
+          <tr><th scope="row">Enterprise &amp; fleet</th><td class="us"><a href="enterprise/">AD / Samba AD / FreeIPA join</a>, signed policy &amp; optional open-source Enterprise Center <span class="fs-badge fs-tested" data-feature="cloud-service" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></td><td>Ubuntu Pro / Landscape / ADSys subscription</td><td>Roll your own Ansible</td></tr>
+          <tr><th scope="row">Try before installing</th><td class="us">109 KB Mac / 30 KB Win / KVM apps + browser tab <span class="fs-badge fs-tested" data-feature="try-native" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></td><td>Manual VM + ISO setup</td><td>Manual ISO + install</td></tr>
         </tbody>
       </table>
     </div>

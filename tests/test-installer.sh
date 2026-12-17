@@ -361,4 +361,85 @@ printf 'SET=bare\nBROWSER=none\nADDONS=malware-light\nASKED=installer\n' > "${OB
 out="$(OBUNTU_MALWARE_MODE_FILE="${WORK}/mode-now" bash "${APPS}" install-system --dry-run 2>&1)"
 grep -q 'root-mode' <<<"${out}" && fail "re-ran the mode switch although Light is already on" || pass "already-on antivirus is not reinstalled"
 
+echo "--- Offline finish-install queue & customizer self-copy guard ---"
+FINISH_SCRIPT="${WORK}/obuntu-finish-install"
+awk '/^  cat > \/usr\/local\/sbin\/obuntu-finish-install <<'\''EOF'\''$/{flag=1; next} flag && /^EOF$/{exit} flag{print}' "${PROV}" > "${FINISH_SCRIPT}"
+[[ -s "${FINISH_SCRIPT}" ]] && pass "extracted obuntu-finish-install from install-obuntu-overlay.sh" || fail "could not extract obuntu-finish-install"
+bash -n "${FINISH_SCRIPT}" && pass "obuntu-finish-install syntax valid" || fail "obuntu-finish-install syntax error"
+grep -q '^apt_update()' "${FINISH_SCRIPT}" && pass "obuntu-finish-install defines its own apt_update()" || fail "obuntu-finish-install calls undefined apt_update"
+
+MOCKBIN="${WORK}/mockbin"
+mkdir -p "${MOCKBIN}"
+MOCKLOG="${WORK}/finish.log"
+: > "${MOCKLOG}"
+cat > "${MOCKBIN}/apt-get" <<EOF
+#!/usr/bin/env bash
+echo "apt-get \$*" >> "${MOCKLOG}"
+exit 0
+EOF
+cat > "${MOCKBIN}/systemctl" <<EOF
+#!/usr/bin/env bash
+echo "systemctl \$*" >> "${MOCKLOG}"
+exit 0
+EOF
+cat > "${MOCKBIN}/ubuntu-drivers" <<EOF
+#!/usr/bin/env bash
+echo "ubuntu-drivers \$*" >> "${MOCKLOG}"
+exit 0
+EOF
+cat > "${MOCKBIN}/obuntu-apps-setup" <<EOF
+#!/usr/bin/env bash
+echo "obuntu-apps-setup \$*" >> "${MOCKLOG}"
+exit 0
+EOF
+chmod +x "${MOCKBIN}/apt-get" "${MOCKBIN}/systemctl" "${MOCKBIN}/ubuntu-drivers" "${MOCKBIN}/obuntu-apps-setup"
+printf 'pkg-alpha\n\npkg-beta\npkg-alpha\n' > "${WORK}/pending-finish"
+touch "${WORK}/needs-full-upgrade"
+PATH="${MOCKBIN}:/usr/bin:/bin" \
+  OBUNTU_PENDING_FILE="${WORK}/pending-finish" \
+  OBUNTU_NEEDS_FULL_UPGRADE="${WORK}/needs-full-upgrade" \
+  OBUNTU_APPS_SETUP="${MOCKBIN}/obuntu-apps-setup" \
+  bash "${FINISH_SCRIPT}"
+grep -q 'apt-get -o Acquire::Retries=3 update' "${MOCKLOG}" && pass "obuntu-finish-install runs apt-get update" || fail "no apt-get update: $(cat "${MOCKLOG}")"
+grep -q 'apt-get install -y --no-install-recommends pkg-alpha pkg-beta' "${MOCKLOG}" && pass "obuntu-finish-install deduplicates and installs queued packages" || fail "bad queued install: $(cat "${MOCKLOG}")"
+[[ ! -s "${WORK}/pending-finish" ]] && pass "obuntu-finish-install clears pending-packages queue" || fail "pending queue not cleared"
+[[ ! -e "${WORK}/needs-full-upgrade" ]] && pass "obuntu-finish-install clears needs-full-upgrade marker after full-upgrade" || fail "needs-full-upgrade still present"
+grep -q 'systemctl disable obuntu-finish-install.service' "${MOCKLOG}" && pass "obuntu-finish-install disables itself once complete" || fail "did not disable service: $(cat "${MOCKLOG}")"
+
+bash -n "${ROOT_DIR}/scripts/obuntu-customize.sh" && pass "obuntu-customize.sh syntax valid" || fail "obuntu-customize.sh syntax error"
+grep -q 'readlink -f "${LOCAL_REPO}"' "${ROOT_DIR}/scripts/obuntu-customize.sh" \
+  && pass "obuntu-customize.sh guards against copying --local-repo onto itself" || fail "missing same-dir local-repo guard"
+grep -q -- '--force-confold' "${ROOT_DIR}/scripts/obuntu-customize.sh" \
+  && pass "obuntu-customize.sh sets noninteractive dpkg conffile policy (--force-confold)" || fail "missing --force-confold in obuntu-customize.sh"
+
+FOOT_MIG="${ROOT_DIR}/overlay/usr/share/obuntu/migrations/20261217140000-foot-clipboard-keys.sh"
+bash -n "${FOOT_MIG}" && pass "foot clipboard migration syntax valid" || fail "foot clipboard migration syntax error"
+mkdir -p "${WORK}/footcfg/foot" "${WORK}/footcfg/obuntu/current"
+: > "${WORK}/footcfg/obuntu/current/foot-colors.ini"
+printf 'background = #111111\n' > "${WORK}/footcfg/obuntu/current/ghostty.conf"
+printf 'include=%s/footcfg/obuntu/current/foot-colors.ini\n\n[main]\nfont=JetBrains Mono:size=11\n' "${WORK}" > "${WORK}/footcfg/foot/foot.ini"
+XDG_CONFIG_HOME="${WORK}/footcfg" bash "${FOOT_MIG}"
+grep -q '^clipboard-copy=Control+Shift+c XF86Copy Control+Insert$' "${WORK}/footcfg/foot/foot.ini" \
+  && grep -q '^clipboard-paste=Control+Shift+v XF86Paste Shift+Insert$' "${WORK}/footcfg/foot/foot.ini" \
+  && grep -q '^primary-paste=none$' "${WORK}/footcfg/foot/foot.ini" \
+  && pass "foot migration adds Super+C/Super+V clipboard bindings to existing foot.ini" || fail "foot migration did not append bindings"
+grep -q '^keybind = shift+insert=paste_from_clipboard$' "${WORK}/footcfg/obuntu/current/ghostty.conf" \
+  && grep -q '^keybind = ctrl+insert=copy_to_clipboard$' "${WORK}/footcfg/obuntu/current/ghostty.conf" \
+  && grep -q 'obuntu/current/ghostty.conf' "${WORK}/footcfg/ghostty/config" \
+  && pass "terminal migration adds Super+C/Super+V clipboard bindings to Ghostty config" || fail "ghostty migration did not update config"
+before_lines="$(wc -l < "${WORK}/footcfg/foot/foot.ini")"
+before_glines="$(wc -l < "${WORK}/footcfg/obuntu/current/ghostty.conf")"
+XDG_CONFIG_HOME="${WORK}/footcfg" bash "${FOOT_MIG}"
+after_lines="$(wc -l < "${WORK}/footcfg/foot/foot.ini")"
+after_glines="$(wc -l < "${WORK}/footcfg/obuntu/current/ghostty.conf")"
+[[ "${before_lines}" == "${after_lines}" && "${before_glines}" == "${after_glines}" ]] \
+  && pass "terminal clipboard migration is idempotent" || fail "terminal migration duplicated lines"
+if command -v foot >/dev/null 2>&1; then
+  foot --check-config -c "${WORK}/footcfg/foot/foot.ini" && pass "migrated foot.ini passes foot --check-config" || fail "migrated foot.ini rejected by foot"
+fi
+if command -v ghostty >/dev/null 2>&1; then
+  ghostty +validate-config --config-file="${WORK}/footcfg/obuntu/current/ghostty.conf" \
+    && pass "migrated ghostty.conf passes ghostty +validate-config" || fail "migrated ghostty.conf rejected by ghostty"
+fi
+
 echo "=== GUIDED INSTALLER TESTS PASSED ==="

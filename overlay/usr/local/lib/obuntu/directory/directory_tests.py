@@ -26,6 +26,10 @@ STRONG = "correct-horse-battery-9"
 
 
 class Setup(unittest.TestCase):
+    def test_server_packages_include_tdb_tools(self):
+        # samba-tool domain backup shells out to tdbbackup; packages install with --no-install-recommends
+        self.assertIn("tdb-tools", core.SERVER_PACKAGES)
+
     def test_validation(self):
         p = core.validate_setup(SETUP)
         self.assertEqual((p["realm"], p["netbios"], p["fqdn"], p["base_dn"]),

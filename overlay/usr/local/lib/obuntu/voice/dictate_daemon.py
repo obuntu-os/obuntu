@@ -913,6 +913,18 @@ class Session:
         threading.Timer(2.2, lambda: (not (self.d.session and self.d.session.alive())) and self.hud.set(force=True, state="idle")).start()
 
 
+def unlink_socket_if_ours(path, ino: int) -> bool:
+    """Remove the socket file only if it is still the one this daemon bound. A daemon that is replaced
+    (another one bound the same path) must not delete the newcomer's socket on its way out."""
+    try:
+        if os.stat(path).st_ino != ino:
+            return False
+        os.unlink(path)
+        return True
+    except OSError:
+        return False
+
+
 def serve():
     RUNTIME.mkdir(parents=True, exist_ok=True)
     try:
@@ -922,6 +934,7 @@ def serve():
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(str(SOCK))
     os.chmod(SOCK, 0o600)
+    my_ino = os.stat(SOCK).st_ino
     srv.listen(4)
     srv.settimeout(5)
     d = Dictation()
@@ -991,10 +1004,7 @@ def serve():
     if d.session and d.session.alive():
         d.session.finish()
         d.session.done.wait(10)
-    try:
-        SOCK.unlink()
-    except FileNotFoundError:
-        pass
+    unlink_socket_if_ours(SOCK, my_ino)
     for llm in (d.cleaner.llm if d.cleaner else None, d.assistant):
         if llm:
             llm.close()           # stop a llama-server we started (frees GPU memory)

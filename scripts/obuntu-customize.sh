@@ -209,7 +209,9 @@ apt-get install -y --no-install-recommends curl ca-certificates gnupg
 
 if [[ -n "${LOCAL_REPO}" && -d "${LOCAL_REPO}" ]]; then
   mkdir -p /var/lib/obuntu/local-repo
-  cp -a "${LOCAL_REPO}/." /var/lib/obuntu/local-repo/
+  if [[ "$(readlink -f "${LOCAL_REPO}")" != "$(readlink -f /var/lib/obuntu/local-repo)" ]]; then
+    cp -a "${LOCAL_REPO}/." /var/lib/obuntu/local-repo/
+  fi
   cp /var/lib/obuntu/local-repo/obuntu-archive-keyring.gpg /etc/apt/keyrings/obuntu-archive-keyring.gpg
   cat > /etc/apt/sources.list.d/obuntu-local.sources <<'EOF'
 Types: deb
@@ -251,7 +253,7 @@ if [[ "$OPT_DESKTOP" -eq 1 ]]; then
     bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv
     grim slurp wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng python3-pyzbar qrencode
     thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common
-    locales wlsunset x11-xserver-utils fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
+    locales wlsunset pulseaudio-utils x11-xserver-utils fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
     power-profiles-daemon brightnessctl playerctl upower pciutils usbutils
     libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin desktop-file-utils
     plymouth plymouth-theme-spinner
@@ -287,7 +289,7 @@ if [[ "$OPT_AI_TOOLS" -eq 1 ]]; then
 fi
 
 echo "[obuntu-customize] Installing selected official Ubuntu & GPG-signed Obuntu APT packages..."
-apt-get install -y --no-install-recommends "${PKGS[@]}"
+apt-get install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --no-install-recommends "${PKGS[@]}"
 
 # Ensure at least one native Wayland browser is available if DESKTOP=1 and none installed yet (pinned GPG fingerprint)
 if [[ "$OPT_DESKTOP" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1 && ! command -v firefox >/dev/null 2>&1 && ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
@@ -297,7 +299,7 @@ if [[ "$OPT_DESKTOP" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1 && !
        "DBF1A116C220B8C7164F98230686B78420038257" 2>/dev/null; then
     echo 'deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main' \
       > /etc/apt/sources.list.d/brave-browser-release.list
-    apt-get update -qq && apt-get install -y --no-install-recommends brave-browser || true
+    apt-get update -qq && apt-get install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --no-install-recommends brave-browser || true
   fi
 fi
 
