@@ -416,18 +416,30 @@ FOOT_MIG="${ROOT_DIR}/overlay/usr/share/obuntu/migrations/20261217140000-foot-cl
 bash -n "${FOOT_MIG}" && pass "foot clipboard migration syntax valid" || fail "foot clipboard migration syntax error"
 mkdir -p "${WORK}/footcfg/foot" "${WORK}/footcfg/obuntu/current"
 : > "${WORK}/footcfg/obuntu/current/foot-colors.ini"
+printf 'background = #111111\n' > "${WORK}/footcfg/obuntu/current/ghostty.conf"
 printf 'include=%s/footcfg/obuntu/current/foot-colors.ini\n\n[main]\nfont=JetBrains Mono:size=11\n' "${WORK}" > "${WORK}/footcfg/foot/foot.ini"
 XDG_CONFIG_HOME="${WORK}/footcfg" bash "${FOOT_MIG}"
 grep -q '^clipboard-copy=Control+Shift+c XF86Copy Control+Insert$' "${WORK}/footcfg/foot/foot.ini" \
   && grep -q '^clipboard-paste=Control+Shift+v XF86Paste Shift+Insert$' "${WORK}/footcfg/foot/foot.ini" \
   && grep -q '^primary-paste=none$' "${WORK}/footcfg/foot/foot.ini" \
   && pass "foot migration adds Super+C/Super+V clipboard bindings to existing foot.ini" || fail "foot migration did not append bindings"
+grep -q '^keybind = shift+insert=paste_from_clipboard$' "${WORK}/footcfg/obuntu/current/ghostty.conf" \
+  && grep -q '^keybind = ctrl+insert=copy_to_clipboard$' "${WORK}/footcfg/obuntu/current/ghostty.conf" \
+  && grep -q 'obuntu/current/ghostty.conf' "${WORK}/footcfg/ghostty/config" \
+  && pass "terminal migration adds Super+C/Super+V clipboard bindings to Ghostty config" || fail "ghostty migration did not update config"
 before_lines="$(wc -l < "${WORK}/footcfg/foot/foot.ini")"
+before_glines="$(wc -l < "${WORK}/footcfg/obuntu/current/ghostty.conf")"
 XDG_CONFIG_HOME="${WORK}/footcfg" bash "${FOOT_MIG}"
 after_lines="$(wc -l < "${WORK}/footcfg/foot/foot.ini")"
-[[ "${before_lines}" == "${after_lines}" ]] && pass "foot migration is idempotent" || fail "foot migration duplicated lines"
+after_glines="$(wc -l < "${WORK}/footcfg/obuntu/current/ghostty.conf")"
+[[ "${before_lines}" == "${after_lines}" && "${before_glines}" == "${after_glines}" ]] \
+  && pass "terminal clipboard migration is idempotent" || fail "terminal migration duplicated lines"
 if command -v foot >/dev/null 2>&1; then
   foot --check-config -c "${WORK}/footcfg/foot/foot.ini" && pass "migrated foot.ini passes foot --check-config" || fail "migrated foot.ini rejected by foot"
+fi
+if command -v ghostty >/dev/null 2>&1; then
+  ghostty +validate-config --config-file="${WORK}/footcfg/obuntu/current/ghostty.conf" \
+    && pass "migrated ghostty.conf passes ghostty +validate-config" || fail "migrated ghostty.conf rejected by ghostty"
 fi
 
 echo "=== GUIDED INSTALLER TESTS PASSED ==="
