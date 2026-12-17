@@ -114,6 +114,14 @@ def bindings() -> dict:
 
 
 class MenuTests(unittest.TestCase):
+    def test_universal_copy_paste_targets_active_window(self):
+        # Hyprland's sendshortcut window arg is a regex; the literal 'activewindow' matches nothing,
+        # so the keystroke was dropped. An empty window argument means the focused window.
+        txt = BINDINGS.read_text()
+        for key, sc in (("C", "CTRL, Insert"), ("V", "SHIFT, Insert")):
+            self.assertRegex(txt, rf"(?m)^bind = \$mod, {key}, sendshortcut, {sc}, +# @desc")
+        self.assertNotIn("sendshortcut, CTRL, Insert, activewindow", txt)
+
     def setUp(self):
         self.data = load()
         self.menus = self.data["menus"]

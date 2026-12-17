@@ -35,7 +35,7 @@ CLIENT_DIR = "/etc/obuntu/directory"
 PUBLIC_JSON = CLIENT_DIR + "/server.json"      # world-readable: lets the UI know this PC is a directory server
 
 SERVER_PACKAGES = ["samba", "samba-ad-dc", "samba-ad-provision", "samba-dsdb-modules", "smbclient", "krb5-user",
-                   "krb5-config", "chrony", "ldb-tools", "openssl", "python3-cryptography", "ufw", "dnsutils"]
+                   "krb5-config", "chrony", "ldb-tools", "tdb-tools", "openssl", "python3-cryptography", "ufw", "dnsutils"]
 OPTIONAL_PACKAGES = ["qrencode"]        # QR codes for join codes; a failed install only costs the QR picture
 DEFAULT_GROUPS = ("Obuntu Users", "Obuntu Admins")
 JOIN_PREFIX = "join-"
