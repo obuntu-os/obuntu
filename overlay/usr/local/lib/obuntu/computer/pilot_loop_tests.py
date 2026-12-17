@@ -285,7 +285,7 @@ class NativeLoopTests(unittest.TestCase):
 
 
     # ---- hand-offs: "Something needs you" -------------------------------------------------
-    def _auto_continue(self, accept=True, delay=0.05):
+    def _auto_continue(self, accept=True, delay=0.05, hud=None):
         """Plays the person: waits for a hand-off, presses "I'll handle it", then Continue."""
         seen = {}
 
@@ -301,7 +301,14 @@ class NativeLoopTests(unittest.TestCase):
                     seen.setdefault("reasons", []).append(d.get("detail", ""))
                     if accept:
                         self.assertTrue(PL.accept_handoff())
-                        time.sleep(delay)
+                        if hud is not None:
+                            wait_end = time.time() + 1.5
+                            while time.time() < wait_end and not any(
+                                str(u.get("caption", "")).startswith("Your turn") for u in list(hud.updates)
+                            ):
+                                time.sleep(0.01)
+                        else:
+                            time.sleep(delay)
                         seen["accepted"] = json.loads(PAUSE_FLAG_PATH.read_text()).get("accepted")
                     PL.handback()
                     return
@@ -325,7 +332,8 @@ class NativeLoopTests(unittest.TestCase):
         def complete(m, s, sc):
             seen_msgs.append(m[0]["content"])
             return next(replies), "ollama:qwen3"
-        seen, th = self._auto_continue()
+        hud = FakeHud()
+        seen, th = self._auto_continue(hud=hud)
         orig_handback = PL.handback
 
         def handback_and_sign_in():
@@ -333,7 +341,6 @@ class NativeLoopTests(unittest.TestCase):
             return orig_handback()
         PL.handback = handback_and_sign_in
         try:
-            hud = FakeHud()
             res = PL.run_native_task("send the mail", P.TextOnlyPlanner(complete=complete), "", hud=hud,
                                      monitor=HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True),
                                      actuator=FakeActuator(), policy=policy(mode="local", shots=False), steps_limit=1,
