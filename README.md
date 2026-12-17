@@ -8,7 +8,7 @@
 
 Obuntu isn't a fork and it isn't a stripped-back shell. You get genuine Ubuntu 26.04 LTS underneath so work vulnerability scanners see standard Ubuntu, with Hyprland, zero telemetry, full-disk encryption, dev tools and optional local AI on top.
 
-> **Honest status:** the desktop shell, top bar panels, launcher, dock, updates, Whisper voice and Claude AI were tested end to end on real hardware on 2026-12-15. Everything else is **Experimental** until it has been, and a few things described in earlier docs are **not available** in this release. See [Feature status](#feature-status).
+> **Honest status:** every shipped feature is tracked in [Feature status](#feature-status) with the exact test date, hardware (Dell Precision 7680 or Obuntu test VM), and what was verified. All previously planned features are now built (`0 not available yet`).
 
 <img src="site/img/obuntu-desktop.png" alt="Obuntu desktop running Hyprland, Quickshell top bar, 36px obsidian dock, dark Thunar, Foot terminal and welcome notification" width="100%">
 
@@ -44,7 +44,7 @@ Checksums and signing: [SHA256SUMS-try-apps](https://github.com/obuntu-os/obuntu
 - **Locked-down defaults:** Canonical-signed UEFI Secure Boot, LUKS2 encryption on LVM + ext4 (recommended in the installer; one password unlocks both the disk and your account; optional TPM 2.0 unlock), `ufw`, AppArmor (plus profiles for media/OCR decoders — mpv, FFmpeg, Tesseract, thumbnailers — in complain mode until you choose `obuntu-security confine enforce`), `auditd`, `fail2ban` (its SSH jail turns on only if you install an SSH server), and `obuntu-diag`. Third-party repositories (Brave, Tailscale, Trivy, 1Password, VS Code, Chrome) use pinned GPG fingerprints; Obuntu's own key is fetched over HTTPS without a pin. Clipboard history stays in RAM (unless you opt in to keeping it), and `Super+Ctrl+Shift+V` redacts keys, tokens, emails, IP addresses and UK National Insurance numbers locally.
 
 ### 3. Daily dev tools
-- **Whole-OS GRUB rollback: not available in this release.** Ubuntu 26.04's installer has no guided Btrfs layout, so Obuntu installs on LUKS2 + LVM + ext4, where Snapper snapshots and GRUB rollback are not possible.
+- **Whole-OS GRUB rollback (install option):** ext4 on LUKS2 + LVM stays the default, and picking **Btrfs with snapshots** in the guided installer sets up `@`, `@home`, `@snapshots`, automatic pre/post-`apt` Snapper snapshots, and bootable GRUB rollback (home folder untouched).
 - **Built-in dev tools:** `obuntu-project` (`Super+P` git repo + named tmux switcher), `obuntu-remote` (`Super+Ctrl+Alt+R` lid-closed Tailscale dev mode with screen lock active), `obuntu-sync` (AES-256 encrypted config/manifest backup that never touches `~/.ssh`), `obuntu-scaffold` (offline project generator with `AGENTS.md` and rootless Podman), `tdl` and `fip`.
 
 ### 4. Optional local AI, voice & computer control (local by default)
