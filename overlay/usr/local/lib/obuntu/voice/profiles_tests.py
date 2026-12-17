@@ -744,11 +744,15 @@ class TuneLightTests(Base):
         self.assertEqual(en.progress(pid)["done"], 0)
 
     def test_launcher_and_menu_entry_are_shipped(self):
-        root = next(p for p in pathlib.Path(__file__).resolve().parents if (p / "scripts/build-obuntu-debs.sh").is_file())
-        script = root / "overlay/usr/local/bin/obuntu-voice-profiles"
-        self.assertTrue(os.access(script, os.X_OK))
-        self.assertIn('"usr/local/bin/obuntu-voice-profiles"', (root / "scripts/build-obuntu-debs.sh").read_text())
-        menu = (root / "overlay/usr/share/obuntu/menu/obuntu-menu.json").read_text()
+        root = next((p for p in pathlib.Path(__file__).resolve().parents if (p / "scripts/build-obuntu-debs.sh").is_file()), None)
+        if root is not None:
+            script = root / "overlay/usr/local/bin/obuntu-voice-profiles"
+            self.assertIn('"usr/local/bin/obuntu-voice-profiles"', (root / "scripts/build-obuntu-debs.sh").read_text())
+            menu = (root / "overlay/usr/share/obuntu/menu/obuntu-menu.json").read_text()
+        else:
+            script = pathlib.Path("/usr/local/bin/obuntu-voice-profiles")
+            menu = pathlib.Path("/usr/share/obuntu/menu/obuntu-menu.json").read_text()
+        self.assertTrue(os.access(script, os.X_OK), f"missing executable {script}")
         self.assertIn("Train Obuntu on my voice", menu)
 
     def test_tune_asr_no_longer_points_at_missing_training_tools(self):
