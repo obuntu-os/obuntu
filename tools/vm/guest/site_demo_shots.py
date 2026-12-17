@@ -16,6 +16,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -50,6 +51,7 @@ SHOT_SPECS: dict[str, dict[str, Any]] = {
         "filename": "obuntu-enterprise-center.webp",
         "kind": "window",
         "open": ["obuntu-enterprise-center"],
+        "close": ["pkill", "-f", "quickshell/center.qml"],
         "wait": 2.2,
     },
     "all-apps": {
@@ -158,9 +160,17 @@ def capture_shot(name: str, out_dir: pathlib.Path, env: dict[str, str]) -> dict[
     spec = SHOT_SPECS[name]
     out_png = out_dir / f"{name}.png"
     proc = None
+    if shutil.which("makoctl"):
+        _run(["makoctl", "dismiss", "-a"], env)
     try:
         if spec["kind"] == "window":
-            proc = subprocess.Popen(spec["open"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            proc = subprocess.Popen(
+                spec["open"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
         else:
             _run(spec["open"], env)
         time.sleep(float(spec.get("wait", 1.2)))
@@ -172,12 +182,18 @@ def capture_shot(name: str, out_dir: pathlib.Path, env: dict[str, str]) -> dict[
         if spec.get("close"):
             _run(spec["close"], env)
         if proc is not None:
-            proc.terminate()
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
             try:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                proc.kill()
-        time.sleep(0.3)
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        time.sleep(0.4)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -204,6 +220,9 @@ def main(argv: list[str] | None = None) -> int:
     if shutil.which("obuntu-theme-set"):
         _run(["obuntu-theme-set", "obuntu-obsidian"], env)
         time.sleep(0.5)
+        if shutil.which("makoctl"):
+            _run(["makoctl", "dismiss", "-a"], env)
+            time.sleep(0.2)
 
     requested = [s.strip() for s in args.shots.split(",") if s.strip()]
     unknown = [s for s in requested if s not in SHOT_SPECS]
