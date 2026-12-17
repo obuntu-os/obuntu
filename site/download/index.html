@@ -116,7 +116,7 @@
   <section class="sec" id="try-native">
     <div class="sec-head">
       <div class="sec-head-copy">
-        <p class="eyebrow">01 · Try Before Installing <span class="fs-badge fs-tested" data-feature="try-native" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></p>
+        <p class="eyebrow">01 · Try Before Installing <span class="fs-badge fs-tested fs-hidden" data-feature="try-native" hidden></span></p>
         <h2>Full-speed native Try Obuntu apps.</h2>
         <p class="intro">Much faster than the <a href="../try/?boot=1">browser preview</a>, with real <kbd>Super</kbd> keys, audio and shared folders. Each runner downloads and SHA-256 verifies the official Obuntu ISO onto a thin 32&nbsp;GB sparse disk automatically.</p>
       </div>
@@ -157,9 +157,9 @@
   <section class="sec" id="install">
     <div class="sec-head">
       <div class="sec-head-copy">
-        <p class="eyebrow">02 · Install on Real Hardware <span class="fs-badge fs-tested" data-feature="guided-install" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></p>
+        <p class="eyebrow">02 · Install on Real Hardware <span class="fs-badge fs-tested fs-hidden" data-feature="guided-install" hidden></span></p>
         <h2>Direct ISOs &amp; Ubuntu 26.04 converter.</h2>
-        <p class="intro">Flash to USB, drop onto Ventoy, or convert an existing Ubuntu 26.04 machine in place without losing your files. It installs without an internet connection too (offline install <span class="fs-badge fs-tested" data-feature="offline-install" title="Tested 2026-12-17 on Obuntu test VM">Tested</span>). See <a href="../status/">feature status</a> for full test coverage.</p>
+        <p class="intro">Flash to USB, drop onto Ventoy, or convert an existing Ubuntu 26.04 machine in place without losing your files. It installs without an internet connection too (offline install <span class="fs-badge fs-vm" data-feature="offline-install" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span>). See <a href="../status/">feature status</a> for full test coverage.</p>
       </div>
     </div>
 
@@ -186,7 +186,7 @@
       </li>
       <li id="convert-row">
         <div>
-          <h3>Convert an existing Ubuntu 26.04 install <span class="fs-badge fs-tested" data-feature="convert-ubuntu" title="Tested 2026-12-17 on Obuntu test VM">Tested</span></h3>
+          <h3>Convert an existing Ubuntu 26.04 install <span class="fs-badge fs-vm" data-feature="convert-ubuntu" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span></h3>
           <p>Adds Obuntu's GPG-signed APT repo and installs <code>obuntu-workstation</code> (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>quickshell</code> and <code>waypilot-core</code>) so <code>sudo apt upgrade</code> keeps everything current. It keeps your files, browsers, snaps and Ubuntu identity. By default it also removes GNOME and its bundled apps (including LibreOffice and Thunderbird), switches the login screen to greetd and turns on the <code>ufw</code> firewall; untick STRIP_GNOME to keep GNOME. Pick each part interactively, or run it unattended with <code>| sudo bash -s -- --defaults</code>.</p>
           <div class="term"><pre id="convert">curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/obuntu-customize.sh | sudo bash</pre><button class="copy" type="button" data-copy="convert">Copy</button></div>
         </div>

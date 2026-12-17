@@ -91,6 +91,7 @@ run "qml-smoke-share-picker" bash "$ROOT/tests/qml-smoke-share-picker.sh"
 run "qml-smoke-lock" bash "$ROOT/tests/qml-smoke-lock.sh"
 
 run "feature-status --check" python3 "$ROOT/scripts/gen-feature-status.py" --check
+run "test-site-badges.py" python3 "$ROOT/tests/test-site-badges.py"
 
 echo
 if (( fail )); then
