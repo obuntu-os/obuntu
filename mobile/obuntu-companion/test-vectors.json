@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "description": "Deterministic cryptographic and wire-protocol test vectors for Obuntu Companion native apps (Android Kotlin + iOS Swift) matching companion/core.py and phone/crypto.js.",
+  "constants": {
+    "pw_hkdf_info_prefix": "obuntu-phone/pw/v1|",
+    "default_port": 47800,
+    "pair_ttl_seconds": 120,
+    "session_ttl_seconds": 900,
+    "timestamp_skew_seconds": 60,
+    "supported_card_kinds": [
+      "approval",
+      "access",
+      "password",
+      "system-auth",
+      "usb-auth",
+      "os-permission"
+    ]
+  },
+  "keys": {
+    "identity": {
+      "private_scalar_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "public_raw_b64u": "BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q",
+      "public_raw_hex": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+      "fingerprint": "K60P1hDZnq5EPpMqJhQryg",
+      "spki_der_hex": "3059301306072a8648ce3d020106082a8648ce3d030107034200040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+      "tls_spki_sha256_hex": "76805a63a6980c18075424a13f32772d02d7c71b4965754c1ce84f5841220327",
+      "tls_spki_pin": "sha256/doBaY6aYDBgHVCShPzJ3LQLXxxtJZXVMHOhPWEEiAyc="
+    },
+    "enc": {
+      "private_scalar_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+      "public_raw_b64u": "BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU",
+      "public_raw_hex": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+      "enc_message_hex": "656e630a04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+      "enc_sig_b64u": "9JmtR1a6k_DXJ4sfv4nCIzTRJNynthI1VYz5W9R2Wd-YquR_hyB8_89_sSzU-PsBVuqv0ys18r-itIGmFKiciw"
+    },
+    "device": {
+      "device_id": "0123456789abcdef",
+      "private_scalar_hex": "3333333333333333333333333333333333333333333333333333333333333333",
+      "public_raw_b64u": "BFGnWAgziY6hsYPL1zUKQJkHjG7xweGOlwzXaDA18l59ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE",
+      "public_raw_hex": "0451a7580833898ea1b183cbd7350a4099078c6ef1c1e18e970cd7683035f25e7d0110522712b0b5a7cff081685486984a94e6831edac46e7360fa9d834a7a81a1"
+    }
+  },
+  "qr_uris": {
+    "https_pwa": "https://100.64.0.10:47800/pair#t=pairTok_0123456789abcd&k=K60P1hDZnq5EPpMqJhQryg",
+    "obp1_native": "obp1://pair?u=https%3A%2F%2F100.64.0.10%3A47800&t=pairTok_0123456789abcd&k=K60P1hDZnq5EPpMqJhQryg&pin=doBaY6aYDBgHVCShPzJ3LQLXxxtJZXVMHOhPWEEiAyc",
+    "expected": {
+      "base_url": "https://100.64.0.10:47800",
+      "token": "pairTok_0123456789abcd",
+      "k": "K60P1hDZnq5EPpMqJhQryg",
+      "pin_b64u": "doBaY6aYDBgHVCShPzJ3LQLXxxtJZXVMHOhPWEEiAyc"
+    }
+  },
+  "pairing": {
+    "token": "pairTok_0123456789abcd",
+    "name": "Work Phone",
+    "nonce": "pairNonce_0123456789ab",
+    "pair_message_utf8": "pair\npairTok_0123456789abcd\nWork Phone\npairNonce_0123456789ab",
+    "pair_sig_b64u": "yaue7USD4r7tQsYhgJLj49uv0Cyh8o_c5USncKp4B6rgZZ6w8kBywleoHSGh6N_qxB1ta7vrWbRNhNO5YS1MpA",
+    "pair_bind": "pair|pairTok_0123456789abcd|pairNonce_0123456789ab",
+    "password_utf8": "correct-horse-battery-42!",
+    "ephemeral_private_scalar_hex": "4444444444444444444444444444444444444444444444444444444444444444",
+    "ephemeral_public_raw_b64u": "BFs2iQ2svXyalrt0oe4os9LXW3LgmiDvJc-Ob9ip8DUNDhS-2NRoKjTYNTi9_1uW6JpmZuwNtXRdAvoSEAct91o",
+    "shared_secret_hex": "b019f997f1acd2a2e19a75c38f0f658a935b22db5960a5394216b466775c83ba",
+    "hkdf_key_hex": "8cc3a47b51f92c3a03275737a2ed8d60e29897a22a27a2ab0c581f0ce390e723",
+    "iv_hex": "000102030405060708090a0b",
+    "pw_blob_b64u": "BFs2iQ2svXyalrt0oe4os9LXW3LgmiDvJc-Ob9ip8DUNDhS-2NRoKjTYNTi9_1uW6JpmZuwNtXRdAvoSEAct91oAAQIDBAUGBwgJCgsCE_Q7LWlF2v1578IZtTFY0vvinqQnEzmP42G6FBUM2eXjWynW7hhJEA"
+  },
+  "signed_request_response": {
+    "device_id": "0123456789abcdef",
+    "session": "sessTok_0123456789abcdefghijklmnopqrstuvwxyz",
+    "method": "POST",
+    "path": "/api/answer",
+    "ts": "1735689600",
+    "nonce": "reqNonce_0123456789abc",
+    "body_utf8": "{\"id\":\"card_0123456789ab\",\"seen\":\"0123456789abcdef\",\"decision\":\"approve\"}",
+    "body_sha256_hex": "285953f97214226db4d29ee96cca81711fd78589dc5ad6ebdc059110fd1a23b7",
+    "request_message_utf8": "req\nPOST\n/api/answer\n1735689600\nreqNonce_0123456789abc\n285953f97214226db4d29ee96cca81711fd78589dc5ad6ebdc059110fd1a23b7\nsessTok_0123456789abcdefghijklmnopqrstuvwxyz",
+    "request_sig_b64u": "w4t14hsUC6FTsi-odx1O5VriJYE6jiU-AlqNKY8aNnj-K9IhLvTLqR5ZKpM9GtPQHnrFGWWY__8ieBRYQkunhQ",
+    "response_status": 200,
+    "response_body_utf8": "{\"ok\":true,\"decision\":\"approve\"}",
+    "response_message_utf8": "resp\nreqNonce_0123456789abc\n200\n76ee4e18e25f1b771a0c56bc6f6ed5f2ddefffd30ed12e3b6d169d0eb224fbdb",
+    "response_sig_b64u": "cI0rv7LULV_WOYIpM4ERzvpBvWCooCh2cSPqm4wdhtiXTmUODWMBqwO_THAdtHXqwepLBtWGL4UJZs6RsBPGTQ"
+  },
+  "system_auth_password": {
+    "card_nonce": "polkitNonce_0123456789",
+    "action_id": "org.freedesktop.packagekit.package-install",
+    "polkit_cookie": "cookie-3-9f8e7d6c5b4a",
+    "bind_id": "NQCrWMR-UGTy0dGQE-C4dYXW",
+    "password_utf8": "sudo-auth-secret-99!",
+    "ephemeral_private_scalar_hex": "5555555555555555555555555555555555555555555555555555555555555555",
+    "ephemeral_public_raw_b64u": "BFfpd_bbfjPD_nrPKELtmHAJyvVtRYaC_KRHt9PXYqs0xas3cLpXO9_1QUBlZA_7WzRt-oTexNtNaOX1nMRxwuw",
+    "shared_secret_hex": "45296c123195c41e24e386f883527d97d22b35b2576aea589fe4b7bde078287b",
+    "hkdf_key_hex": "c3aa229d90fc93a2208eab8f600c7d74619717bf9866cd89893010f5b2bbc7da",
+    "iv_hex": "a0a1a2a3a4a5a6a7a8a9aaab",
+    "ct_b64u": "BFfpd_bbfjPD_nrPKELtmHAJyvVtRYaC_KRHt9PXYqs0xas3cLpXO9_1QUBlZA_7WzRt-oTexNtNaOX1nMRxwuygoaKjpKWmp6ipqquzwSSLgSGHrWtgJG0SijYEv-1GthJ__V3MfFY2yPfJVkHlj6I"
+  },
+  "sse": {
+    "path": "/api/events",
+    "handshake_nonce": "sseNonce_0123456789abc",
+    "handshake_message_utf8": "resp\nsseNonce_0123456789abc\n200\n09222aae76e2df5ea422c02315134663eff3252e551091d3293f69f9b6130928",
+    "handshake_sig_b64u": "43QEHBh1KM9i3cQ-ZpLNc7VOd7VN1mMsH61j7Zvc0RDGZDvS1BjrHAB9JcVfp64S7QXXwZFRM4S5yI7ZQg9SeA",
+    "frames": {
+      "hello": "id: 1\nevent: hello\ndata: {\"protocol_version\":1,\"device\":\"0123456789abcdef\",\"name\":\"Work Phone\",\"polkit\":true,\"locked\":false,\"ts\":1735689600.0}\n\n",
+      "card": "id: 2\nevent: card\ndata: {\"card\":{\"id\":\"NQCrWMR-UGTy0dGQE-C4dYXW\",\"kind\":\"system-auth\",\"seen\":\"abcdef0123456789\",\"summary\":\"Install system package updates\",\"action_id\":\"org.freedesktop.packagekit.package-install\",\"program\":\"pkexec\",\"account\":\"operator\",\"notice\":\"\",\"warn\":\"\",\"deadline\":1735689660.0,\"allow_label\":\"Authenticate\",\"deny_label\":\"Cancel\",\"details\":[{\"label\":\"Action\",\"value\":\"org.freedesktop.packagekit.package-install\"}]}}\n\n",
+      "cleared": "id: 3\nevent: cleared\ndata: {\"id\":\"NQCrWMR-UGTy0dGQE-C4dYXW\",\"reason\":\"cleared\"}\n\n",
+      "notification": "id: 4\nevent: notification\ndata: {\"items\":[{\"id\":7,\"app\":\"Updates\",\"title\":\"Security update ready\",\"body\":\"2 packages ready\",\"urgency\":1,\"on_screen\":true}]}\n\n",
+      "ping": "id: 5\nevent: ping\ndata: {\"ts\":1735689625.0}\n\n"
+    }
+  }
+}

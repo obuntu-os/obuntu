@@ -1,0 +1,3 @@
+-keep class dev.obuntu.companion.model.** { *; }
+-keep class dev.obuntu.companion.crypto.** { *; }
+-dontwarn okio.**

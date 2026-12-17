@@ -37,14 +37,21 @@ run() {  # name, then the command
 }
 
 # Python suites under overlay/usr/local/lib/obuntu (run as modules from there)
+declare -A SEEN_PY_MODS=()
 while IFS= read -r f; do
   mod="${f#./}"; mod="${mod%.py}"; mod="${mod//\//.}"
+  SEEN_PY_MODS["$mod"]=1
   if [[ "$mod" == "voice.voice_tests" ]]; then
     run "$mod" bash -c "cd '$LIB' && PYTHONPATH=. python3 ../../bin/obuntu-voice self-test"
   else
     run "$mod" bash -c "cd '$LIB' && exec python3 -m unittest -q '$mod'"
   fi
 done < <(cd "$LIB" && find . -name '*_tests.py' -not -path '*/__pycache__/*' | sort)
+for req_mod in companion.native_app_tests; do
+  if [[ -z "${SEEN_PY_MODS[$req_mod]:-}" ]]; then
+    run "$req_mod" bash -c "cd '$LIB' && exec python3 -m unittest -q '$req_mod'"
+  fi
+done
 
 # Tool tests (practice VM)
 while IFS= read -r f; do

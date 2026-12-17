@@ -18,12 +18,15 @@ between the requesters and the paired phones.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import html
 import http.server
 import json
 import os
 import pathlib
 import re
+import select
 import socket
 import socketserver
 import ssl
@@ -31,7 +34,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from . import cards, core
 
@@ -55,6 +58,96 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' 
 BASE_HEADERS = {"Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
                 "Cross-Origin-Resource-Policy": "same-origin", "X-Frame-Options": "DENY", "Cache-Control": "no-store"}
 MAX_CONNECTIONS = 16
+NATIVE_CARD_KINDS = ("approval", "access", "password", "system-auth", "usb-auth", "os-permission")
+SSE_MAX_TOTAL = 8
+SSE_MAX_PER_DEVICE = 2
+SSE_PING_INTERVAL = 25.0
+SSE_POLL_INTERVAL = 0.05
+SSE_NOTIFY_INTERVAL = 2.0
+
+
+def format_sse(event: str, data: dict[str, Any], event_id: int | None = None) -> bytes:
+    """Encode a single Server-Sent Events frame."""
+    payload = json.dumps(data, separators=(",", ":"))
+    lines = [f"id: {event_id}"] if event_id is not None else []
+    lines.append(f"event: {event}")
+    lines.append(f"data: {payload}")
+    return ("\n".join(lines) + "\n\n").encode("utf-8")
+
+
+class _SSESubscriber:
+    def __init__(self, device_id: str) -> None:
+        self.device_id = device_id
+        self.closed = threading.Event()
+
+    def close(self) -> None:
+        self.closed.set()
+
+
+class EventHub:
+    """In-process wakeup hub for authenticated GET /api/events SSE streams."""
+
+    def __init__(self, max_total: int = SSE_MAX_TOTAL, max_per_device: int = SSE_MAX_PER_DEVICE) -> None:
+        self._cond = threading.Condition()
+        self._seq = 0
+        self._subs: list[_SSESubscriber] = []
+        self.max_total = max_total
+        self.max_per_device = max_per_device
+
+    @property
+    def seq(self) -> int:
+        with self._cond:
+            return self._seq
+
+    def active_count(self) -> int:
+        with self._cond:
+            return len(self._subs)
+
+    def subscribe(self, device_id: str) -> _SSESubscriber | None:
+        with self._cond:
+            same = [s for s in self._subs if s.device_id == device_id]
+            while len(same) >= self.max_per_device:
+                oldest = same.pop(0)
+                oldest.close()
+                if oldest in self._subs:
+                    self._subs.remove(oldest)
+            if len(self._subs) >= self.max_total:
+                return None
+            sub = _SSESubscriber(device_id)
+            self._subs.append(sub)
+            self._cond.notify_all()
+            return sub
+
+    def unsubscribe(self, sub: _SSESubscriber) -> None:
+        with self._cond:
+            sub.close()
+            if sub in self._subs:
+                self._subs.remove(sub)
+            self._cond.notify_all()
+
+    def wake(self) -> None:
+        with self._cond:
+            self._seq += 1
+            self._cond.notify_all()
+
+    def wait(self, sub: _SSESubscriber, seen_seq: int, timeout: float) -> int:
+        with self._cond:
+            if not sub.closed.is_set() and self._seq == seen_seq:
+                self._cond.wait(timeout=max(0.0, timeout))
+            return self._seq
+
+    def close_device(self, device_id: str) -> None:
+        with self._cond:
+            for s in list(self._subs):
+                if s.device_id == device_id:
+                    s.close()
+            self._cond.notify_all()
+
+    def close_all(self) -> None:
+        with self._cond:
+            for s in list(self._subs):
+                s.close()
+            self._cond.notify_all()
 
 
 def web_root() -> pathlib.Path:
@@ -80,7 +173,14 @@ class App:
                  allow_loopback: bool = False, run: pathlib.Path | None = None, web: pathlib.Path | None = None,
                  bus: cards.PermissionBus | None = None, pam: Callable[[str, bytearray], bool] | None = None,
                  ca_dir: pathlib.Path | None = None, login: str | None = None,
-                 bus_gate: Callable[[], tuple[bool, str]] | None = None) -> None:
+                 bus_gate: Callable[[], tuple[bool, str]] | None = None,
+                 cert_path: pathlib.Path | None = None,
+                 locked: Callable[[], bool] | None = None,
+                 prefs: Callable[[], dict[str, Any]] | None = None,
+                 polkit_policy: Callable[[], tuple[bool, str]] | None = None,
+                 sse_ping_interval: float = SSE_PING_INTERVAL,
+                 sse_poll_interval: float = SSE_POLL_INTERVAL,
+                 sse_notify_interval: float = SSE_NOTIFY_INTERVAL) -> None:
         cd = core.config_dir()
         self.devices = devices or core.Devices()
         self.identity = identity or core.load_or_create_key(cd / "identity.pem")
@@ -89,6 +189,7 @@ class App:
         self.config = config or (lambda: core.load_config())
         self.policy_fn = policy or (lambda: core.policy_allows())
         self.now = clock
+        self._mono = mono
         self.allow_loopback = allow_loopback
         self.run_dir = run or core.run_dir()
         self.web = web or web_root()
@@ -102,12 +203,99 @@ class App:
         self.pam = pam or core.pam_verify
         self.login = login or core.login_user()
         self.ca_dir = ca_dir or cd
+        self.cert_path = cert_path
+        self.locked_fn = locked or core.screen_locked
+        self.prefs_fn = prefs or core.load_prefs
+        self.polkit_policy_fn = polkit_policy or core.policy_allows_polkit
+        self.sse_ping_interval = sse_ping_interval
+        self.sse_poll_interval = sse_poll_interval
+        self.sse_notify_interval = sse_notify_interval
+        self.events = EventHub()
         self.bus = bus or cards.PermissionBus(gate=bus_gate or self._bus_gate, clock=clock, mono=mono, notifier=getattr(self.desk, "_notify", None),
                                               audit=getattr(self.desk, "_audit", None))
+        self._wrap_bus_events(self.bus)
         self._gate: tuple[float, bool, str] = (0.0, False, "")
         self.id_pub = core.pub_raw(self.identity)
         self.enc_pub = core.pub_raw(self.enc_key)
         self.enc_sig = core.sign(self.identity, core.enc_message(self.enc_pub))
+
+    def _wrap_bus_events(self, bus: cards.PermissionBus) -> None:
+        for meth_name in ("post", "withdraw", "verdict", "answer", "password"):
+            orig = getattr(bus, meth_name, None)
+            if orig is None or getattr(orig, "_obuntu_sse_wrapped", False):
+                continue
+
+            def _make(fn):
+                def _wrapped(*args, **kwargs):
+                    try:
+                        return fn(*args, **kwargs)
+                    finally:
+                        self.events.wake()
+                _wrapped._obuntu_sse_wrapped = True  # type: ignore[attr-defined]
+                return _wrapped
+
+            setattr(bus, meth_name, _make(orig))
+
+    def close_streams(self) -> None:
+        self.events.close_all()
+
+    def _tls_fingerprints(self) -> tuple[str, str, str]:
+        """Return (cert_sha256_hex, spki_sha256_hex, spki_sha256_pin) for the active TLS leaf cert or identity key."""
+        cert_sha256 = ""
+        spki_der = b""
+        candidates = [self.cert_path] if self.cert_path else [self.ca_dir / "ts-cert.pem", self.ca_dir / "server-cert.pem"]
+        for p in candidates:
+            if p and p.is_file():
+                try:
+                    cert = core.x509.load_pem_x509_certificate(p.read_bytes())
+                    der = cert.public_bytes(core.serialization.Encoding.DER)
+                    cert_sha256 = hashlib.sha256(der).hexdigest()
+                    spki_der = cert.public_key().public_bytes(
+                        core.serialization.Encoding.DER,
+                        core.serialization.PublicFormat.SubjectPublicKeyInfo,
+                    )
+                    break
+                except Exception:
+                    continue
+        if not spki_der:
+            spki_der = self.identity.public_key().public_bytes(
+                core.serialization.Encoding.DER,
+                core.serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+        spki_digest = hashlib.sha256(spki_der).digest()
+        return cert_sha256, spki_digest.hex(), "sha256/" + base64.b64encode(spki_digest).decode()
+
+    def _native_info(self, dev: dict[str, Any]) -> dict[str, Any]:
+        cert_sha256, spki_sha256, spki_pin = self._tls_fingerprints()
+        prompts_ok, prompts_why = self.bus.gate()
+        pol_ok, _ = self.polkit_policy_fn()
+        locked = bool(self.locked_fn())
+        allow_locked = bool(self.prefs_fn().get("allow_while_locked", True))
+        dev_polkit = bool(dev.get("allow_polkit"))
+        return {
+            "protocol_version": 1,
+            "device_id": dev["id"],
+            "device_name": dev["name"],
+            "identity_fingerprint": core.fingerprint(self.id_pub),
+            "identity_pub": core.b64u(self.id_pub),
+            "enc_pub": core.b64u(self.enc_pub),
+            "tls_cert_sha256": cert_sha256,
+            "tls_spki_sha256": spki_sha256,
+            "tls_spki_pin": spki_pin,
+            "supported_card_kinds": list(NATIVE_CARD_KINDS),
+            "sse_path": "/api/events",
+            "cards_path": "/api/cards",
+            "notifications_path": "/api/notifications",
+            "answer_path": "/api/answer",
+            "password_path": "/api/password",
+            "polkit_device_enabled": dev_polkit,
+            "polkit_enabled": bool(dev_polkit and prompts_ok),
+            "polkit_allowed": bool(pol_ok),
+            "screen_locked": locked,
+            "allow_while_locked": allow_locked,
+            "prompts_active": bool(dev_polkit and prompts_ok),
+            "prompts_reason": "" if (dev_polkit and prompts_ok) else (prompts_why if not prompts_ok else "Root & permission prompts are off for this phone."),
+        }
 
     # ---- gates
     def gate(self) -> tuple[bool, str]:
@@ -270,11 +458,33 @@ class App:
             return S(400, {"error": "bad request"})
         if method == "GET" and path == "/api/cards":
             return S(200, {"card": self.bus.public(dev) or self.desk.public(self.desk.pending())})
+        if method == "GET" and path == "/api/native-info":
+            return S(200, self._native_info(dev))
+        if method == "GET" and path == "/api/events":
+            # Non-streaming fallback for direct App.handle() callers: return initial snapshot frame(s).
+            sig = core.b64u(core.sign(self.identity, core.response_message(nonce, 200, b"text/event-stream")))
+            hdrs = {
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-store, no-cache",
+                "Connection": "close",
+                "X-Accel-Buffering": "no",
+                "X-Srv-Sig": sig,
+            }
+            chunks = [format_sse("hello", {
+                "protocol_version": 1, "device": dev["id"], "name": dev["name"],
+                "polkit": bool(dev.get("allow_polkit")), "locked": bool(self.locked_fn()),
+                "ts": round(self.now(), 3),
+            }, 1)]
+            card = self.bus.public(dev) or self.desk.public(self.desk.pending())
+            if card is not None:
+                chunks.append(format_sse("card", {"card": card}, 2))
+            return 200, hdrs, b"".join(chunks)
         if method == "GET" and path == "/api/notifications":
             return S(200, {"items": self.desk.notifications()})
         if method == "POST" and path == "/api/unpair":
             self.devices.remove(dev["id"])
             self.sessions.drop_device(dev["id"])
+            self.events.close_device(dev["id"])
             return S(200, {"ok": True})
         if method == "POST" and path in ("/api/answer", "/api/password"):
             if not self.answers.allow(dev["id"]):
@@ -283,6 +493,8 @@ class App:
             on_bus = self.bus.owns(cid)
             if path == "/api/answer":
                 st, out = self.bus.answer(cid, req, dev) if on_bus else self.desk.answer(cid, req, dev)
+                if not on_bus:
+                    self.events.wake()
                 return S(st, out)
             if on_bus:       # the phone's ciphertext goes to the requester that holds the key; this server never opens it
                 return S(*self.bus.password(cid, str(req.get("seen", "")), str(req.get("ct", "")), dev))
@@ -294,8 +506,110 @@ class App:
             if value is None:
                 return S(400, {"error": "That could not be read. Try again."})
             st, out = self.desk.password(cid, str(req.get("seen", "")), value, dev)
+            self.events.wake()
             return S(st, out)
         return S(404, {"error": "not found"})
+
+    # ---- real-time SSE stream (GET /api/events)
+    def open_events(self, headers: dict[str, str], ip: str) -> tuple[int, dict[str, str], bytes, tuple[str, str, _SSESubscriber] | None]:
+        """Authenticate and open a live SSE stream using the same P-256 signed auth, rate limits and policy checks as /api/cards."""
+        if not core.client_allowed(ip, self.allow_loopback):
+            return (*_json(403, {"error": "not allowed"}), None)
+        if self.lockout.blocked(ip) or not self.per_ip.allow(ip):
+            return (*_json(429, {"error": "slow down"}), None)
+        ok, _ = self.gate()
+        if not ok:
+            return (*_json(403, {"error": "off"}), None)
+        auth = headers.get("authorization", "")
+        tok = auth[7:] if auth.startswith("Bearer ") else ""
+        did = self.sessions.device(tok) if tok else None
+        if not did:
+            return (*_json(401, {"error": "session"}), None)
+        dev, nonce = self._verify(ip, "GET", "/api/events", headers, b"", tok)
+        if not dev or dev["id"] != did:
+            if not dev:
+                self.sessions.drop_device(did)
+            return (*_json(401, {"error": "not allowed"}), None)
+        sub = self.events.subscribe(did)
+        if sub is None:
+            return (*self._signed(429, {"error": "too many streams"}, nonce), None)
+        sig = core.b64u(core.sign(self.identity, core.response_message(nonce, 200, b"text/event-stream")))
+        hdrs = {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-store, no-cache",
+            "Connection": "close",
+            "X-Accel-Buffering": "no",
+            "X-Srv-Sig": sig,
+        }
+        return 200, hdrs, b"", (did, tok, sub)
+
+    def iter_events(self, device_id: str, session_token: str, sub: _SSESubscriber,
+                    peer_closed: Callable[[], bool] | None = None) -> Iterator[bytes]:
+        """Yield SSE frames (hello, card, cleared, notification, ping) until closed, revoked, or policy turns off."""
+        frame_id = 0
+        last_card_key: tuple[str, str] | None = None
+        last_notes_sig: str | None = None
+        last_notify_check = 0.0
+        last_ping = self._mono()
+        seq_changed = True
+        try:
+            dev = self.devices.get(device_id)
+            if not dev or self.sessions.device(session_token) != device_id:
+                return
+            frame_id += 1
+            yield format_sse("hello", {
+                "protocol_version": 1,
+                "device": dev["id"],
+                "name": dev["name"],
+                "polkit": bool(dev.get("allow_polkit")),
+                "locked": bool(self.locked_fn()),
+                "ts": round(self.now(), 3),
+            }, frame_id)
+            while not sub.closed.is_set():
+                if peer_closed and peer_closed():
+                    break
+                ok, _ = self.gate()
+                dev = self.devices.get(device_id)
+                if not ok or not dev or self.sessions.device(session_token) != device_id:
+                    if last_card_key is not None:
+                        frame_id += 1
+                        yield format_sse("cleared", {"id": last_card_key[0], "reason": "off" if not ok else "revoked"}, frame_id)
+                    break
+                seq = self.events.seq
+                card = self.bus.public(dev) or self.desk.public(self.desk.pending())
+                if card is not None:
+                    key = (str(card.get("id", "")), str(card.get("seen", "")))
+                    if key != last_card_key:
+                        last_card_key = key
+                        frame_id += 1
+                        yield format_sse("card", {"card": card}, frame_id)
+                elif last_card_key is not None:
+                    prev_id = last_card_key[0]
+                    last_card_key = None
+                    frame_id += 1
+                    yield format_sse("cleared", {"id": prev_id, "reason": "cleared"}, frame_id)
+                now_m = self._mono()
+                if last_notes_sig is None or seq_changed or (now_m - last_notify_check >= self.sse_notify_interval):
+                    last_notify_check = now_m
+                    items = self.desk.notifications()
+                    notes_sig = json.dumps(items, separators=(",", ":"), sort_keys=True)
+                    if notes_sig != last_notes_sig:
+                        first = last_notes_sig is None
+                        last_notes_sig = notes_sig
+                        if (not first) or items:
+                            frame_id += 1
+                            yield format_sse("notification", {"items": items}, frame_id)
+                now_m = self._mono()
+                if now_m - last_ping >= self.sse_ping_interval:
+                    last_ping = now_m
+                    frame_id += 1
+                    yield format_sse("ping", {"ts": round(self.now(), 3)}, frame_id)
+                remaining_ping = max(0.01, self.sse_ping_interval - (self._mono() - last_ping))
+                wait_s = min(self.sse_poll_interval, remaining_ping)
+                new_seq = self.events.wait(sub, seq, wait_s)
+                seq_changed = new_seq != seq
+        finally:
+            self.events.unsubscribe(sub)
 
 
 def ca_response(ca_dir: pathlib.Path, path: str) -> tuple[int, dict[str, str], bytes]:
@@ -455,7 +769,50 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             except OSError:
                 pass
 
+    def _handle_sse(self) -> None:
+        hdrs = {k.lower(): v for k, v in self.headers.items()}
+        st, h, out, stream_ctx = self.server.app.open_events(hdrs, self.client_address[0])  # type: ignore[attr-defined]
+        if stream_ctx is None:
+            self.send_response(st)
+            for k, v in {**BASE_HEADERS, **h}.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
+        self.send_response(200)
+        for k, v in {**BASE_HEADERS, **h}.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.flush()
+        dev_id, tok, sub = stream_ctx
+
+        def _peer_closed() -> bool:
+            try:
+                if not select.select([self.request], [], [], 0)[0]:
+                    return False
+                prev = self.request.gettimeout()
+                self.request.settimeout(0.01)
+                try:
+                    return self.request.recv(1) == b""
+                except (socket.timeout, ssl.SSLWantReadError):
+                    return False
+                finally:
+                    self.request.settimeout(prev)
+            except OSError:
+                return True
+
+        try:
+            for chunk in self.server.app.iter_events(dev_id, tok, sub, peer_closed=_peer_closed):  # type: ignore[attr-defined]
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except (OSError, BrokenPipeError, ConnectionResetError):
+            pass
+
     def _go(self, method: str) -> None:
+        if method == "GET" and self.path.split("?", 1)[0] == "/api/events" and hasattr(self.server.app, "open_events"):
+            self._handle_sse()
+            return
         n = 0
         if method == "POST":
             try:
@@ -515,6 +872,11 @@ class Listener(socketserver.ThreadingMixIn, http.server.HTTPServer):
             super().process_request_thread(request, client_address)
         finally:
             self._slots.release()
+
+    def shutdown(self) -> None:
+        if hasattr(self.app, "close_streams"):
+            self.app.close_streams()
+        super().shutdown()
 
     def handle_error(self, request, client_address) -> None:
         pass            # a failed handshake or a dropped phone is not news
@@ -634,6 +996,7 @@ def serve(allow_loopback: bool = False, interval: float = 15.0, stop: threading.
                 failed = False
                 if binds:
                     cert = core.ensure_cert(app.identity, [a for _, a in binds], cd / "server-cert.pem", names=[ts[0]] if ts else None)
+                    app.cert_path = ts[1] if ts else cert
                     ctx_self = tls_context(cert, cd / "identity.pem")
                     ctx_ts = tls_context(ts[1], ts[2]) if ts else None
                     setup_app = SetupApp(app, cfg["port"])
