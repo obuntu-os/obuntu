@@ -292,6 +292,7 @@ def classify(rel: str) -> str | None:
         "etc/systemd/user/obuntu-tailscale-places.service",
         "etc/systemd/user/obuntu-tailscale-places.timer",
         "usr/local/bin/obuntu-deb-install",
+        "usr/local/bin/xdg-terminal-exec",
         "usr/share/mime/packages/obuntu-appimage.xml",
         "usr/share/wayland-sessions/obuntu.desktop",
     }

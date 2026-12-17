@@ -102,6 +102,10 @@ EOF
       echo "ERROR: no obuntu-doctor_*.deb in /debs (obuntu-core depends on it; build it with scripts/build-ai-studio-deb.sh)" >&2
       exit 1
     fi
+    flea_debs=(/debs/obuntu-flea_*.deb)
+    if [[ ${#flea_debs[@]} -eq 0 ]]; then
+      echo "WARNING: no obuntu-flea_*.deb in /debs; Flea file manager will not be in this repo (build it with scripts/build-flea-deb.sh)" >&2
+    fi
     if [[ ${#ob_debs[@]} -lt 5 ]]; then
       echo "ERROR: expected 5 obuntu-*.deb packages in /debs, found ${#ob_debs[@]}" >&2
       exit 1
