@@ -203,6 +203,17 @@ class PlanTests(Root):
         self.assertLess(ids.index("join"), ids.index("pam"))
         self.assertEqual(ids[-1], "state")
 
+    def test_pam_krb5_is_taken_out_so_sssd_sees_the_password_and_can_cache_it(self):
+        """With pam_krb5 ahead of pam_sss, a successful Kerberos login skips SSSD: nothing is cached, no offline sign-in."""
+        for kind, extra in (("ad", {"domain": "corp.example", "admin_user": "Administrator"}),
+                            ("ipa", {"domain": "ipa.example.com", "principal": "admin"})):
+            steps = oe.build_steps(oe.validate_params(kind, extra), self.r)
+            ids = [s.id for s in steps]
+            pam = next(s for s in steps if s.id == "pam")
+            self.assertEqual(pam.argv, ["pam-auth-update", "--disable", "krb5", "--enable", "sss", "mkhomedir"])
+            self.assertNotIn("--remove", pam.argv, "--remove only filters one run and the profile comes back")
+            self.assertLess(ids.index("join"), ids.index("pam"))
+
     def test_ipa_password_never_in_argv(self):
         steps = oe.build_steps(oe.validate_params("ipa", {"domain": "ipa.example.com", "principal": "admin"}), self.r)
         join = next(s for s in steps if s.id == "join")

@@ -190,9 +190,16 @@ the server verifies the signature before publishing. **Back the key up**: withou
 **Passwords** are never put in an argument list, a log or a file: the admin password goes on stdin; new user and reset passwords
 go on stdin; the join code's password exists only inside the code (and the account it opens, for a few minutes).
 
-**What the join code can do** if someone steals it before it is used: join one more PC (or a rogue Linux box) as an ordinary
-domain user would. It cannot read the directory beyond ordinary users' rights, change anything, or be used after the join or
-expiry. Keep codes short-lived and revoke unused ones.
+**What the join code can do** if someone steals it before it is used: add computers to the domain, which is all the account is
+for. Samba does not let an ordinary user create computer accounts, so setup makes the group `Obuntu Joiners` and gives it exactly
+two things: "Create child objects" on the `Computers` container and the "Add workstations to domain" right. Every join account is
+put in that group and in nothing else (not Account Operators, not Domain Admins). It cannot read more of the directory than any
+user can, change users or groups, or be used after the join, after it expires (5 minutes to 24 hours) or once revoked. Keep codes
+short-lived and revoke unused ones. A directory set up before this change does not have the group yet and `join-code` will refuse
+to make codes; on that server, as root, run `samba-tool group add 'Obuntu Joiners'`, read its SID with
+`samba-tool group show 'Obuntu Joiners' --attributes=objectSid`, then
+`samba-tool dsacl set --objectdn=CN=Computers,DC=<your>,DC=<domain> --sddl='(A;CI;CC;;;<that SID>)'` and
+`net rpc rights grant '<NETBIOS>\Obuntu Joiners' SeMachineAccountPrivilege -S 127.0.0.1 -U Administrator`.
 
 **Joined PCs** trust the directory's CA only for the directory (`/etc/obuntu/directory/ca.pem`); it is **not** added to the
 system trust store.

@@ -38,6 +38,11 @@ SERVER_PACKAGES = ["samba", "samba-ad-dc", "samba-ad-provision", "samba-dsdb-mod
                    "krb5-config", "chrony", "ldb-tools", "tdb-tools", "openssl", "python3-cryptography", "ufw", "dnsutils"]
 OPTIONAL_PACKAGES = ["qrencode"]        # QR codes for join codes; a failed install only costs the QR picture
 DEFAULT_GROUPS = ("Obuntu Users", "Obuntu Admins")
+# Members (only ever the one-time join accounts) may add computers to the domain and nothing else: Samba refuses an
+# ordinary user "Create computer objects" on CN=Computers (acl: unable to get access), so the group is delegated that
+# one right on that one container, plus the "Add workstations to domain" privilege (SeMachineAccountPrivilege).
+JOINERS_GROUP = "Obuntu Joiners"
+SID_RE = re.compile(r"^S-1-5-21-\d+-\d+-\d+-\d+$")
 JOIN_PREFIX = "join-"
 TOKEN_MAX_MINUTES = 24 * 60
 # Ports a Samba AD DC needs; nothing else is opened. (proto, port or range, why)
@@ -97,6 +102,16 @@ def netbios_of(domain: str) -> str:
 
 def base_dn(domain: str) -> str:
     return ",".join("DC=" + p for p in domain.split("."))
+
+
+def joiners_commands(p: dict, sid: str) -> list[Cmd]:
+    """The two commands that let the join group add computers (and nothing else): an ACE on CN=Computers, then the
+    'Add workstations to domain' privilege. The Administrator password goes on stdin of the second one."""
+    if not SID_RE.match(sid or ""):
+        raise DirectoryError("the join group's SID could not be read")
+    return [Cmd([SAMBA_TOOL, "dsacl", "set", f"--objectdn=CN=Computers,{base_dn(p['domain'])}", f"--sddl=(A;CI;CC;;;{sid})"]),
+            Cmd(["net", "rpc", "rights", "grant", f"{p['netbios']}\\{JOINERS_GROUP}", "SeMachineAccountPrivilege",
+                 "-S", "127.0.0.1", "-U", "Administrator"])]
 
 
 def validate_setup(p: dict) -> dict:
@@ -372,6 +387,8 @@ def build_command(opname: str, args: dict) -> Cmd:
         u = need(a.get("user"), JOINUSER_RE, "The join account")
         pw = check_password(a.get("password"), "join password")
         return Cmd([SAMBA_TOOL, "user", "create", u, "--description=Obuntu one-time join account"], f"{pw}\n{pw}\n")
+    if opname == "token_user_group":
+        return Cmd([SAMBA_TOOL, "group", "addmembers", JOINERS_GROUP, need(a.get("user"), JOINUSER_RE, "The join account")])
     if opname == "token_user_expiry":
         return Cmd([SAMBA_TOOL, "user", "setexpiry", need(a.get("user"), JOINUSER_RE, "The join account"), "--days=1"])
     if opname == "token_user_delete":
@@ -403,7 +420,7 @@ def build_command(opname: str, args: dict) -> Cmd:
     if opname == "group_delete":
         g = group()
         if g in ("Domain Admins", "Domain Users", "Domain Computers", "Domain Controllers", "Enterprise Admins",
-                 "Schema Admins", "Administrators", "Obuntu Users", "Obuntu Admins"):
+                 "Schema Admins", "Administrators", "Obuntu Users", "Obuntu Admins", JOINERS_GROUP):
             raise DirectoryError(f"'{g}' is a built-in group and cannot be deleted here")
         return Cmd([SAMBA_TOOL, "group", "delete", g])
     if opname == "group_members":

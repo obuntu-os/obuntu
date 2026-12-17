@@ -62,6 +62,41 @@ class Setup(unittest.TestCase):
         self.assertNotIn("restrict anonymous = 0", conf)
         self.assertNotIn("guest ok = yes", conf)
 
+    def test_package_installs_wait_for_a_busy_package_manager(self):
+        """A freshly booted machine is often running unattended-upgrades, which holds the dpkg lock for minutes."""
+        steps = server.setup_steps(core.validate_setup(SETUP), oe.Root(tempfile.mkdtemp()), lambda *a, **k: (1, ""))
+        installs = [st for st in steps if st.argv and st.argv[0] == "apt-get"]
+        self.assertTrue(installs)
+        for st in installs:
+            self.assertIn("DPkg::Lock::Timeout=300", st.argv)
+
+    def test_setup_waits_until_the_directory_can_sign_people_in(self):
+        """Right after Samba starts every SMB session fails with INVALID_SID; a join in that window fails. Setup waits."""
+        calls = []
+
+        def runner(argv, stdin=None, **kw):
+            calls.append((list(argv), stdin))
+            return (1, "session setup failed: NT_STATUS_INVALID_SID") if len(calls) < 4 else (0, "")
+        srv = server.Server(oe.Root(tempfile.mkdtemp()), runner=runner, log=lambda m: None)
+        srv.admin_pw = "Admin-pass-for-the-test-1"
+        naps = []
+        srv.wait_signins(tries=10, pause=2, sleep=naps.append)
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(naps, [2, 2, 2])
+        argv, stdin = calls[0]
+        self.assertEqual(argv[:2], ["smbclient", "//127.0.0.1/IPC$"])
+        self.assertFalse([a for a in argv if "Admin-pass" in a], "the password must never be an argument")
+        self.assertEqual(stdin, "Admin-pass-for-the-test-1\n")
+
+    def test_setup_fails_clearly_if_the_directory_never_signs_anyone_in(self):
+        srv = server.Server(oe.Root(tempfile.mkdtemp()), runner=lambda *a, **k: (1, "x\nsession setup failed: NT_STATUS_INVALID_SID"),
+                            log=lambda m: None)
+        srv.admin_pw = "Admin-pass-for-the-test-1"
+        with self.assertRaises(core.DirectoryError) as cm:
+            srv.wait_signins(tries=3, pause=0, sleep=lambda s: None)
+        self.assertIn("refuses sign-ins", str(cm.exception))
+        self.assertIn("INVALID_SID", str(cm.exception))
+
     def test_firewall_opens_only_the_dc_ports_for_the_lan(self):
         cmds = core.ufw_commands(core.validate_setup(SETUP))
         ports = {(c[c.index("proto") + 1], c[c.index("port") + 1]) for c in cmds if "SSH" not in c[-1]}
@@ -458,6 +493,41 @@ class ServerOps(unittest.TestCase):
             self.srv.token_create(30)
         with self.assertRaises(DirectoryError):
             self.srv.token_revoke("zzzz")
+
+    def test_join_accounts_may_add_computers_and_nothing_else(self):
+        self.srv.admin_pw = "Admin-pass-for-the-test-1"
+        self.script["group show"] = "dn: CN=Obuntu Joiners,CN=Users,DC=corp,DC=example\nobjectSid: S-1-5-21-111-222-333-1109\n"
+        self.srv.f_joiners()
+        argvs = [c[0] for c in self.calls]
+        self.assertIn(["samba-tool", "group", "add", "Obuntu Joiners", "--description=One-time join accounts that may add computers"], argvs)
+        self.assertIn(["samba-tool", "dsacl", "set", "--objectdn=CN=Computers,DC=corp,DC=example",
+                       "--sddl=(A;CI;CC;;;S-1-5-21-111-222-333-1109)"], argvs)
+        grant = [c for c in self.calls if c[0][:3] == ["net", "rpc", "rights"]]
+        self.assertEqual(len(grant), 1)
+        self.assertEqual(grant[0][0][3:6], ["grant", "CORP\\Obuntu Joiners", "SeMachineAccountPrivilege"])
+        self.assertEqual(grant[0][1], "Admin-pass-for-the-test-1\n")
+        self.assertFalse([a for c in self.calls for a in c[0] if "Admin-pass" in a], "the password must never be an argument")
+        self.assertFalse([c for c in argvs if "Domain Admins" in c or "Account Operators" in " ".join(c)],
+                         "no admin or operator group may be handed to the join accounts")
+        for bad in ("", "S-1-5-21-1-2-3", "S-1-5-21-1-2-3-4)(A;;GA;;;WD", "x"):
+            with self.assertRaises(DirectoryError):
+                core.joiners_commands(core.validate_setup(SETUP), bad)
+
+    def test_a_join_code_account_is_put_in_the_joiners_group(self):
+        self.srv.token_create(30)
+        adds = [c[0] for c in self.calls if c[0][:4] == ["samba-tool", "group", "addmembers", "Obuntu Joiners"]]
+        self.assertEqual(len(adds), 1)
+        self.assertRegex(adds[0][4], r"^join-[a-z2-9]{4}$")
+
+    def test_a_join_account_that_cannot_join_is_not_left_behind(self):
+        def runner(argv, stdin=None, **kw):
+            self.calls.append((list(argv), stdin))
+            return (1, "no such group") if argv[:4] == ["samba-tool", "group", "addmembers", "Obuntu Joiners"] else (0, "")
+        self.srv.runner = runner
+        with self.assertRaises(DirectoryError):
+            self.srv.token_create(30)
+        self.assertTrue([c for c in self.calls if c[0][:3] == ["samba-tool", "user", "delete"]])
+        self.assertEqual(self.srv.tokens(), {})
 
     def test_backup_writes_state_with_keys_and_prunes(self):
         for i in range(12):

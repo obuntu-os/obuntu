@@ -62,10 +62,10 @@ def setup_steps(p: dict, root: Root, runner=run) -> list[Step]:
     miss = missing_packages(root, core.SERVER_PACKAGES, runner)
     if miss:
         s.append(Step("packages", "Install the directory server packages",
-                      ["apt-get", "install", "-y", "--no-install-recommends", *miss]))
+                      ["apt-get", "-o", "DPkg::Lock::Timeout=300", "install", "-y", "--no-install-recommends", *miss]))
     opt = missing_packages(root, core.OPTIONAL_PACKAGES, runner)
     if opt:
-        s.append(Step("qr", "Install the QR code maker (optional)", ["apt-get", "install", "-y", "--no-install-recommends", *opt],
+        s.append(Step("qr", "Install the QR code maker (optional)", ["apt-get", "-o", "DPkg::Lock::Timeout=300", "install", "-y", "--no-install-recommends", *opt],
                       optional=True))
     s.append(Step("services", "Turn off the file-server daemons (a domain controller runs only samba-ad-dc)",
                   ["systemctl", "mask", "--now", "smbd", "nmbd", "winbind"], optional=True))
@@ -82,6 +82,7 @@ def setup_steps(p: dict, root: Root, runner=run) -> list[Step]:
     s.append(Step("ready", "Wait until the directory answers", func="ready"))
     s.append(Step("passwords", "Set the password rules", func="passwords"))
     s.append(Step("groups", "Create the groups 'Obuntu Users' and 'Obuntu Admins'", func="groups"))
+    s.append(Step("joiners", "Let the one-time join accounts add computers to the domain, and nothing else", func="joiners"))
     s.append(Step("keys", "Make the organisation's policy signing key and publish the first policy", func="keys"))
     s.append(Step("timers", "Switch on the nightly backup, policy renewal and join-code clean-up", func="timers"))
     s.append(Step("state", "Record the setup", func="state"))
@@ -286,9 +287,26 @@ class Server:
         for _ in range(40):
             rc, _ = run(["samba-tool", "domain", "level", "show"], timeout=30)
             if rc == 0 and self.srv_ok(self.p_["domain"], "127.0.0.1"):
-                return
+                break
             time.sleep(3)
-        raise DirectoryError("the directory did not start answering in two minutes (see journalctl -u samba-ad-dc)")
+        else:
+            raise DirectoryError("the directory did not start answering in two minutes (see journalctl -u samba-ad-dc)")
+        self.wait_signins()
+
+    def wait_signins(self, tries: int = 60, pause: float = 4, sleep=time.sleep) -> None:
+        """DNS and LDAP answer well before Samba can sign anyone in: for the first half minute or so after it starts,
+        every SMB/RPC session (even Administrator's) is refused with NT_STATUS_INVALID_SID, and a PC that joins in that
+        window fails with "failed to lookup DC info ... SID structure is not valid". So setup is not finished until a
+        real, signed, authenticated SMB session works (the password goes on stdin, never in an argument)."""
+        last = ""
+        for _ in range(tries):
+            rc, last = self.sh(["smbclient", "//127.0.0.1/IPC$", "-U", "Administrator", "-c", "quit"],
+                               stdin=self.admin_pw + "\n", timeout=60)
+            if rc == 0:
+                return
+            sleep(pause)
+        raise DirectoryError("the directory answers but refuses sign-ins (" + self._scrub(last.strip().splitlines()[-1][:160]
+                                                                               if last.strip() else "no output") + ")")
 
     @staticmethod
     def srv_ok(domain: str, server: str) -> bool:
@@ -305,6 +323,21 @@ class Server:
             rc, out = self.sh(core.build_command("group_create", {"group": g}).argv)
             if rc and "already exists" not in out:
                 raise DirectoryError(f"could not create group {g}: {out[-200:]}")
+
+    def f_joiners(self):
+        """The group the one-time join accounts belong to, with the right to add computers (see core.JOINERS_GROUP)."""
+        g = core.JOINERS_GROUP
+        rc, out = self.sh(core.build_command("group_create", {"group": g, "description": "One-time join accounts that may add computers"}).argv)
+        if rc and "already exists" not in out:
+            raise DirectoryError(f"could not create group {g}: {out[-200:]}")
+        rc, out = self.sh([core.SAMBA_TOOL, "group", "show", g, "--attributes=objectSid"])
+        m = re.search(r"objectSid:\s*(S-1-5-21-[\d-]+)", out)
+        sid = m.group(1) if m else ("S-1-5-21-1-2-3-1100" if not self.root.is_real else "")
+        acl, grant = core.joiners_commands(self.p_, sid)
+        for cmd, label in ((acl, "the right to create computers"), (grant, "the 'add workstations' privilege")):
+            rc, out = self.sh(cmd.argv, stdin=(self.admin_pw + "\n") if cmd is grant else None)
+            if rc:
+                raise DirectoryError(f"could not give the join group {label}: {self._scrub(out.strip()[-200:])}")
 
     def f_keys(self):
         p = self.p_
@@ -409,6 +442,10 @@ class Server:
         if rc:
             raise DirectoryError("could not create the join account: " + self._friendly(self._scrub_pw(out, sec)))
         self.sh(core.build_command("token_user_expiry", {"user": sec["user"]}).argv)
+        rc, out = self.sh(core.build_command("token_user_group", {"user": sec["user"]}).argv)
+        if rc:
+            self.sh(core.build_command("token_user_delete", {"user": sec["user"]}).argv)
+            raise DirectoryError(f"the join account cannot be allowed to add computers (is the 'Obuntu Joiners' group missing? see docs/OBUNTU-DIRECTORY.md): {out.strip()[-160:]}")
         now = int(self.now())
         base = []
         try:

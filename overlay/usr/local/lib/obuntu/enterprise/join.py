@@ -618,7 +618,7 @@ def build_steps(params: dict, root: Root | None = None) -> list[Step]:
     miss = missing_packages(pkgs, root)
     if miss:
         steps.append(Step("packages", "Install directory packages",
-                          ["apt-get", "install", "-y", "--no-install-recommends", *miss]))
+                          ["apt-get", "-o", "DPkg::Lock::Timeout=300", "install", "-y", "--no-install-recommends", *miss]))
     if k == "obuntu":
         steps.append(Step("dns", "Use the directory's DNS for the domain only", func="dir_dns"))
         steps.append(Step("dns-restart", "Reload DNS settings", ["systemctl", "restart", "systemd-resolved"], optional=True))
@@ -675,8 +675,15 @@ def build_steps(params: dict, root: Root | None = None) -> list[Step]:
     if k in ("ad", "ipa", "ldap", "obuntu"):
         if params.get("admin_groups"):
             steps.append(Step("admins", "Make directory admin groups local administrators", func="admins"))
-        steps.append(Step("pam", "Turn on directory sign-in and home folders",
-                          ["pam-auth-update", "--enable", "sss", "mkhomedir"]))
+        pam = ["pam-auth-update", "--enable", "sss", "mkhomedir"]
+        if k in ("ad", "obuntu", "ipa"):
+            # libpam-krb5's profile puts pam_krb5 ahead of pam_sss, and a success there skips SSSD completely: SSSD then
+            # never sees the password, never caches it, and a PC that is off the network cannot sign anyone in.
+            # `--disable` (not `--remove`, which only filters one run) keeps it out for good; SSSD does the Kerberos.
+            pam = ["pam-auth-update", "--disable", "krb5", "--enable", "sss", "mkhomedir"]
+        steps.append(Step("pam", "Turn on directory sign-in and home folders" +
+                          (" (SSSD handles Kerberos, so it can cache passwords for offline sign-in)" if "--disable" in pam else ""),
+                          pam))
         steps.append(Step("greetd", "Let the login screen sign in directory users", func="greetd_pam"))
         steps.append(Step("restart", "Restart SSSD", ["systemctl", "restart", "sssd"]))
         steps.append(Step("verify", "Check the directory answers", func="verify"))
