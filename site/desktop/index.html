@@ -61,7 +61,8 @@
         <ul>
           <li><a href="./" aria-current="page">Desktop</a></li>
           <li><a href="../security/">Security</a></li>
-          <li><a href="../status/">Status</a></li>
+          <li><a href="../enterprise/">Enterprise</a></li>
+          <li class="opt-sm"><a href="../status/">Status</a></li>
           <li><a href="../download/">Download</a></li>
           <li class="opt"><a href="../share/">Share</a></li>
           <li class="opt"><a href="https://github.com/obuntu-os/obuntu">GitHub</a></li>
@@ -424,6 +425,7 @@
         <a href="../">Home</a>
         <a href="./">Desktop &amp; AI</a>
         <a href="../security/">Security</a>
+        <a href="../enterprise/">Enterprise</a>
         <a href="../status/">Feature status</a>
         <a href="../download/">Download</a>
         <a href="../share/">Share</a>
@@ -461,6 +463,7 @@
   /* Shortcut filter pills */
   var fbtns = document.querySelectorAll("#key-filters [data-filter]");
   var rows = document.querySelectorAll("#key-table tbody tr");
+  var fbtns = document.querySelectorAll("#key-filters [data-filter]");
   fbtns.forEach(function(b){
     b.addEventListener("click", function(){
       var cat = b.dataset.filter;

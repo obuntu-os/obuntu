@@ -95,10 +95,15 @@
     });
   });
 
-  /* Generic accessible tab groups */
+  /* Generic accessible tab groups. Groups may nest: each tab and panel belongs to its nearest [data-tabs]. */
   document.querySelectorAll("[data-tabs]").forEach(function(group){
-    var tabs = group.querySelectorAll('[role="tab"]');
-    var panels = group.querySelectorAll('[role="tabpanel"]');
+    var own = function(sel){
+      return Array.prototype.filter.call(group.querySelectorAll(sel), function(el){
+        return el.parentNode.closest("[data-tabs]") === group;
+      });
+    };
+    var tabs = own('[role="tab"]');
+    var panels = own('[role="tabpanel"]');
     function activate(id){
       tabs.forEach(function(t){
         var on = t.dataset.tab === id;
@@ -109,9 +114,22 @@
         p.hidden = p.dataset.panel !== id;
       });
     }
-    tabs.forEach(function(t){
+    tabs.forEach(function(t, i){
       t.addEventListener("click", function(){ activate(t.dataset.tab); });
+      t.addEventListener("keydown", function(e){
+        var n = tabs.length, j = -1;
+        if (e.key === "ArrowRight" || e.key === "ArrowDown") j = (i + 1) % n;
+        else if (e.key === "ArrowLeft" || e.key === "ArrowUp") j = (i - 1 + n) % n;
+        else if (e.key === "Home") j = 0;
+        else if (e.key === "End") j = n - 1;
+        if (j < 0) return;
+        e.preventDefault();
+        activate(tabs[j].dataset.tab);
+        tabs[j].focus();
+      });
     });
+    var current = tabs.filter(function(t){ return t.getAttribute("aria-selected") === "true"; })[0] || tabs[0];
+    if (current) activate(current.dataset.tab);
   });
 
   /* OS + architecture detection for ISO buttons and native Try runner tabs */

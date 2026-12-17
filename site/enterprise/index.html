@@ -1,0 +1,1029 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Enterprise &amp; Fleet Management | Obuntu</title>
+<meta name="description" content="Optional, 100% open-source organisation management for Obuntu: Active Directory, Samba AD and FreeIPA sign-in, minisign-signed policy, self-hosted Enterprise Center and Cloudflare-native Obuntu Cloud with zero employee surveillance and no Ubuntu Pro lock-in.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+<meta name="theme-color" content="#07090d">
+<meta name="author" content="Obuntu Contributors">
+<meta name="application-name" content="Obuntu">
+<link rel="canonical" href="https://obuntu.dev/enterprise/">
+<link rel="manifest" href="../site.webmanifest">
+<link rel="icon" type="image/svg+xml" href="../obuntu-logo.svg">
+<link rel="apple-touch-icon" href="../obuntu-logo-512.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Obuntu">
+<meta property="og:locale" content="en_GB">
+<meta property="og:url" content="https://obuntu.dev/enterprise/">
+<meta property="og:title" content="Obuntu Enterprise &amp; Fleet Management">
+<meta property="og:description" content="Standalone by default, enterprise-ready when you opt in: AD / Samba AD / FreeIPA join, signed TOML policy, self-hosted Enterprise Center and open-source Obuntu Cloud with zero PII telemetry.">
+<meta property="og:image" content="https://obuntu.dev/img/og-card.png">
+<meta property="og:image:secure_url" content="https://obuntu.dev/img/og-card.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Obuntu: Built for you. Ready for work.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Obuntu Enterprise &amp; Fleet Management">
+<meta name="twitter:description" content="Optional open-source directory join, minisign-signed policy, self-hosted Enterprise Center and Obuntu Cloud on genuine Ubuntu 26.04 LTS.">
+<meta name="twitter:image" content="https://obuntu.dev/img/og-card.png">
+<meta name="twitter:image:alt" content="Obuntu: Built for you. Ready for work.">
+<link rel="stylesheet" href="../fonts/fonts.css">
+<meta name="color-scheme" content="dark">
+<script src="../coi-serviceworker.js"></script>
+<link rel="stylesheet" href="../style.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebPage",
+  "name": "Enterprise & Fleet Management | Obuntu",
+  "url": "https://obuntu.dev/enterprise/",
+  "description": "Optional open-source directory sign-in, minisign-signed TOML policy, self-hosted Enterprise Center and Obuntu Cloud for Ubuntu 26.04 LTS fleets.",
+  "isPartOf": { "@type": "WebSite", "name": "Obuntu", "url": "https://obuntu.dev/" },
+  "breadcrumb": {
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      { "@type": "ListItem", "position": 1, "name": "Home", "item": "https://obuntu.dev/" },
+      { "@type": "ListItem", "position": 2, "name": "Enterprise", "item": "https://obuntu.dev/enterprise/" }
+    ]
+  }
+}
+</script>
+</head>
+<body>
+
+<div class="nav-wrap">
+  <div class="wrap">
+    <nav class="nav" aria-label="Main">
+      <a class="word" href="../"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></a>
+      <div class="nav-right">
+        <ul>
+          <li><a href="../desktop/">Desktop</a></li>
+          <li><a href="../security/">Security</a></li>
+          <li><a href="./" aria-current="page">Enterprise</a></li>
+          <li class="opt-sm"><a href="../status/">Status</a></li>
+          <li><a href="../download/">Download</a></li>
+          <li class="opt"><a href="../share/">Share</a></li>
+          <li class="opt"><a href="https://github.com/obuntu-os/obuntu">GitHub</a></li>
+          <li><a class="nav-cta" href="../try/?boot=1">Try live</a></li>
+        </ul>
+      </div>
+    </nav>
+  </div>
+</div>
+
+<div class="wrap">
+  <header class="ent-hero">
+    <div class="ent-hero-copy">
+      <p class="eyebrow">Obuntu Enterprise &amp; Fleet Management</p>
+      <h1>Standalone by default. Managed when you opt in.</h1>
+      <p class="lede">Obuntu never phones home and never needs an account, Ubuntu Pro, ADSys or Landscape. When a team wants central sign-in, cryptographically signed policy, audit evidence or remote screen lock, everything is open source and runs on your own infrastructure or your own Cloudflare account.</p>
+      <div class="page-actions">
+        <a class="btn" href="#console-preview">Explore the console</a>
+        <a class="btn btn-ghost" href="#modes">Choose how to run it</a>
+        <a class="btn btn-ghost" href="https://github.com/obuntu-os/obuntu-cloud">obuntu-cloud on GitHub</a>
+      </div>
+    </div>
+    <div class="ent-spec">
+      <p class="ent-spec-h"><span>Specification</span><b>obuntu-cloud v0.2.0</b></p>
+      <dl aria-label="Enterprise specification">
+      <div><dt>Control plane</dt><dd><code>obuntu-console</code> on your server <span>or</span> Workers + D1 in your own Cloudflare account</dd></div>
+      <div><dt>Identity</dt><dd>Active Directory · Samba AD · FreeIPA · LDAPS <span>· OIDC · SCIM 2.0</span></dd></div>
+      <div><dt>Policy</dt><dd>12 TOML sections <span>· minisign Ed25519 · serial, expiry and rollback guard</span></dd></div>
+      <div><dt>Device trust</dt><dd>Ed25519 device key <span>· optional TPM 2.0 attestation</span></dd></div>
+      <div><dt>Rollout</dt><dd><code>canary</code> → <code>pilot</code> → <code>standard</code> <span>· custom rings · health-gated</span></dd></div>
+      <div><dt>Evidence</dt><dd>Cyber Essentials Plus archives <span>for your assessor · signed · retention-locked</span></dd></div>
+      <div><dt>Status</dt><dd><span class="fs-badge fs-experimental" data-feature="enterprise-center" title="Shipped but not yet tested end to end">Experimental</span> <a href="../status/">Feature status</a></dd></div>
+      </dl>
+    </div>
+  </header>
+
+  <div class="proof-strip" aria-label="Enterprise guarantees">
+    <div class="proof-item">
+      <span class="proof-val">100% <em>Optional</em></span>
+      <span class="proof-lbl">Unenrolled PCs stay standalone with zero background cloud traffic.</span>
+    </div>
+    <div class="proof-item">
+      <span class="proof-val">Zero <em>PII</em></span>
+      <span class="proof-lbl">Check-ins send hardening booleans and versions only — never files, URLs or prompts.</span>
+    </div>
+    <div class="proof-item">
+      <span class="proof-val">3 <em>Modes</em></span>
+      <span class="proof-lbl">Static signed TOML, self-hosted Node + SQLite + Directory, or Cloudflare Workers.</span>
+    </div>
+    <div class="proof-item">
+      <span class="proof-val">Ubuntu <em>26.04</em></span>
+      <span class="proof-lbl">Untouched <code>/etc/os-release</code> so Qualys, Defender and USN scanners match cleanly.</span>
+    </div>
+  </div>
+</div>
+
+<section class="sec ec-sec" id="console-preview" aria-labelledby="console-preview-h">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Enterprise Center · Interactive preview</p>
+        <h2 id="console-preview-h">Walk the console before you install it.</h2>
+        <p class="intro">A faithful, working model of the <code>obuntu-console</code> web console. Click through the fleet inventory, the twelve-section Policy Studio and the directory, roles and evidence view. Every host name, realm and number here is demo data.</p>
+      </div>
+      <p class="ec-aside small"><span class="fs-badge fs-experimental" data-feature="enterprise-center" title="Shipped but not yet tested end to end">Experimental</span> Same views on your own server or your own Cloudflare account.</p>
+    </div>
+  </div>
+  <div class="wrap wrap-wide">
+  <div class="ec" data-tabs="console-preview">
+    <div class="ec-chrome">
+      <span class="ec-url"><svg class="ec-lock" viewBox="0 0 10 12" aria-hidden="true"><rect x="1" y="5" width="8" height="6.5" rx="1.2"/><path d="M3 5V3.5a2 2 0 0 1 4 0V5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg><b>console.corp.example</b><span>/console/#/</span></span>
+      <span class="ec-chip">obuntu-console · v0.2.0</span>
+      <span class="ec-chip ec-demo">Demo data</span>
+    </div>
+    <div class="ec-body">
+      <div class="ec-rail">
+        <div class="ec-brand"><svg class="ec-mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg><span><b>Obuntu</b><small>Enterprise Center</small></span></div>
+        <p class="ec-org"><span>Example Ltd</span><em>owner</em></p>
+        <div class="ec-railnav" role="tablist" aria-label="Enterprise Center views" aria-orientation="vertical">
+          <p class="ec-cat" aria-hidden="true">Overview</p>
+          <span class="ec-nav" aria-hidden="true"><i>01</i>Overview</span>
+          <p class="ec-cat" aria-hidden="true">Directory &amp; endpoints</p>
+          <button class="ec-nav" type="button" role="tab" id="ec-tab-fleet" data-tab="fleet" aria-selected="true" aria-controls="ec-view-fleet"><i>02</i>Devices &amp; inventory</button>
+          <button class="ec-nav" type="button" role="tab" id="ec-tab-directory" data-tab="directory" aria-selected="false" aria-controls="ec-view-directory"><i>03</i>Users &amp; groups</button>
+          <span class="ec-nav" aria-hidden="true"><i>04</i>Join / Leave</span>
+          <p class="ec-cat" aria-hidden="true">Policy &amp; governance</p>
+          <button class="ec-nav" type="button" role="tab" id="ec-tab-policy" data-tab="policy" aria-selected="false" aria-controls="ec-view-policy"><i>05</i>Policy &amp; permissions</button>
+          <span class="ec-nav" aria-hidden="true"><i>06</i>Network &amp; access</span>
+          <span class="ec-nav" aria-hidden="true"><i>07</i>Apps</span>
+          <p class="ec-cat" aria-hidden="true">Security &amp; operations</p>
+          <span class="ec-nav" aria-hidden="true"><i>08</i>Updates</span>
+          <span class="ec-nav" aria-hidden="true"><i>09</i>Compliance</span>
+          <span class="ec-nav" aria-hidden="true"><i>10</i>Diagnostics</span>
+          <span class="ec-nav" aria-hidden="true"><i>11</i>Remote support</span>
+        </div>
+        <p class="ec-rail-foot">3 of 11 views live · demo data</p>
+      </div>
+      <div class="ec-work">
+      <div class="ec-view" role="tabpanel" id="ec-view-fleet" data-panel="fleet" aria-labelledby="ec-tab-fleet">
+        <div class="ec-top">
+          <p class="ec-crumbs"><span>Directory &amp; endpoints</span><i>/</i><b>Devices &amp; inventory</b></p>
+          <span class="ec-jump" aria-hidden="true">Jump to… <kbd>Ctrl K</kbd></span>
+          <span class="ec-who" aria-hidden="true"><span class="ec-av">EX</span><span class="ec-role">owner</span></span>
+        </div>
+        <div class="ec-ph">
+          <div><h3>Devices &amp; inventory</h3><p>Every enrolled computer, its hardware trust, identity and security posture.</p></div>
+          <div class="ec-acts" aria-hidden="true"><span class="ec-b">Export CSV</span><span class="ec-b pri">New join code</span></div>
+        </div>
+        <div class="ec-page">
+          <div class="ec-metrics">
+            <div class="ec-metric"><span>Computers</span><b>248<small>enrolled</small></b><em>246 joined · 2 removed</em></div>
+            <div class="ec-metric"><span>Cyber Essentials posture</span><b>231<small>/ 246</small></b><div class="ec-bar" style="--v:94"><i></i></div></div>
+            <div class="ec-metric"><span>Security updates</span><b class="warn">12</b><em>pending on 4 computers</em></div>
+            <div class="ec-metric"><span>Hardware-bound keys</span><b>214<small>TPM 2.0</small></b><div class="ec-bar" style="--v:87"><i></i></div></div>
+          </div>
+          <div class="ec-fleet" data-tabs="ec-devices">
+           <div class="ec-col">
+            <div class="ec-card">
+              <div class="ec-card-h">
+                <h4>Computers</h4><span class="ec-count">6 of 248</span>
+                <span class="ec-search" aria-hidden="true">Search hostname, OS, group…</span>
+                <span class="ec-sel" aria-hidden="true">All rings</span><span class="ec-sel" aria-hidden="true">Any posture</span>
+              </div>
+              <div class="ec-tw">
+                <div class="ec-grid">
+                  <div class="ec-tr ec-thead" aria-hidden="true"><span>Computer</span><span>Ring</span><span>Hardware</span><span>Identity</span><span>C1–C5</span><span class="ec-num">Upd.</span></div>
+                  <div role="tablist" aria-label="Computers (select one to inspect)" aria-orientation="vertical">
+          <button class="ec-tr" type="button" role="tab" id="ec-dev-ws-eng-014" data-tab="ws-eng-014" aria-selected="true" aria-controls="ec-insp-ws-eng-014">
+            <span class="ec-host"><span class="ec-sdot ok" aria-hidden="true"></span><span><b>ws-eng-014</b><small>26.04.1 LTS · serial 43</small></span></span>
+            <span><span class="ec-ring r-canary">canary</span></span>
+            <span><span class="ec-badge tpm">TPM 2.0</span></span>
+            <span><span class="ec-badge dir">Directory · CORP.EXAMPLE</span></span>
+            <span class="ec-c5" title="C1 pass, C2 pass, C3 pass, C4 pass, C5 pass"><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="ok"></i><span class="vh">Posture Passing: C1 pass, C2 pass, C3 pass, C4 pass, C5 pass</span></span>
+            <span class="ec-num">0</span>
+          </button>
+          <button class="ec-tr" type="button" role="tab" id="ec-dev-ws-sec-002" data-tab="ws-sec-002" aria-selected="false" aria-controls="ec-insp-ws-sec-002">
+            <span class="ec-host"><span class="ec-sdot ok" aria-hidden="true"></span><span><b>ws-sec-002</b><small>26.04.1 LTS · serial 42</small></span></span>
+            <span><span class="ec-ring r-pilot">pilot</span></span>
+            <span><span class="ec-badge tpm">TPM 2.0</span></span>
+            <span><span class="ec-badge dir">Directory · CORP.EXAMPLE</span></span>
+            <span class="ec-c5" title="C1 pass, C2 pass, C3 pass, C4 pass, C5 pass"><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="ok"></i><span class="vh">Posture Passing: C1 pass, C2 pass, C3 pass, C4 pass, C5 pass</span></span>
+            <span class="ec-num">0</span>
+          </button>
+          <button class="ec-tr" type="button" role="tab" id="ec-dev-ws-fin-009" data-tab="ws-fin-009" aria-selected="false" aria-controls="ec-insp-ws-fin-009">
+            <span class="ec-host"><span class="ec-sdot bad" aria-hidden="true"></span><span><b>ws-fin-009</b><small>26.04.1 LTS · serial 42</small></span></span>
+            <span><span class="ec-ring r-standard">standard</span></span>
+            <span><span class="ec-badge tpm">TPM 2.0</span></span>
+            <span><span class="ec-badge dir">Directory · CORP.EXAMPLE</span></span>
+            <span class="ec-c5" title="C1 pass, C2 pass, C3 pass, C4 pass, C5 fail"><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="bad"></i><span class="vh">Posture Failing: C1 pass, C2 pass, C3 pass, C4 pass, C5 fail</span></span>
+            <span class="ec-num">7<span class="ec-secu">2 sec</span></span>
+          </button>
+          <button class="ec-tr" type="button" role="tab" id="ec-dev-ws-ops-021" data-tab="ws-ops-021" aria-selected="false" aria-controls="ec-insp-ws-ops-021">
+            <span class="ec-host"><span class="ec-sdot bad" aria-hidden="true"></span><span><b>ws-ops-021</b><small>26.04.1 LTS · serial 42</small></span></span>
+            <span><span class="ec-ring r-standard">standard</span></span>
+            <span><span class="ec-badge">Software key</span></span>
+            <span><span class="ec-badge">Local</span></span>
+            <span class="ec-c5" title="C1 pass, C2 fail, C3 pass, C4 pass, C5 pass"><i class="ok"></i><i class="bad"></i><i class="ok"></i><i class="ok"></i><i class="ok"></i><span class="vh">Posture Failing: C1 pass, C2 fail, C3 pass, C4 pass, C5 pass</span></span>
+            <span class="ec-num">1</span>
+          </button>
+          <button class="ec-tr" type="button" role="tab" id="ec-dev-ws-des-005" data-tab="ws-des-005" aria-selected="false" aria-controls="ec-insp-ws-des-005">
+            <span class="ec-host"><span class="ec-sdot warn" aria-hidden="true"></span><span><b>ws-des-005</b><small>26.04.1 LTS · serial 42</small></span></span>
+            <span><span class="ec-ring r-pilot">pilot</span></span>
+            <span><span class="ec-badge tpm">TPM 2.0</span></span>
+            <span><span class="ec-badge dir">Directory · CORP.EXAMPLE</span></span>
+            <span class="ec-c5" title="C1 pass, C2 pass, C3 pass, C4 no report, C5 pass"><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="unk"></i><i class="ok"></i><span class="vh">Posture Warnings: C1 pass, C2 pass, C3 pass, C4 no report, C5 pass</span></span>
+            <span class="ec-num">0</span>
+          </button>
+          <button class="ec-tr" type="button" role="tab" id="ec-dev-ws-hr-003" data-tab="ws-hr-003" aria-selected="false" aria-controls="ec-insp-ws-hr-003">
+            <span class="ec-host"><span class="ec-sdot ok" aria-hidden="true"></span><span><b>ws-hr-003</b><small>26.04.1 LTS · serial 42</small></span></span>
+            <span><span class="ec-ring r-standard">standard</span></span>
+            <span><span class="ec-badge tpm">TPM 2.0</span></span>
+            <span><span class="ec-badge dir">Directory · CORP.EXAMPLE</span></span>
+            <span class="ec-c5" title="C1 pass, C2 pass, C3 pass, C4 pass, C5 pass"><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="ok"></i><span class="vh">Posture Passing: C1 pass, C2 pass, C3 pass, C4 pass, C5 pass</span></span>
+            <span class="ec-num">0</span>
+          </button>
+                  </div>
+                </div>
+              </div>
+              <p class="ec-legend"><span><b>C1</b> Firewalls</span><span><b>C2</b> Secure configuration</span><span><b>C3</b> User access control</span><span><b>C4</b> Malware protection</span><span><b>C5</b> Security update management</span></p>
+            </div>
+            <div class="ec-card">
+              <div class="ec-card-h"><h4>Update rings</h4><span class="ec-count">policy serial 43</span><span class="ec-gate">gate: ≥ 90% passing · 1 soaked · ≤ 48 h stale</span></div>
+              <ol class="ec-pipe">
+                <li class="ok"><p><span class="ec-ring r-canary">canary</span><span class="ec-pill ok">Active</span></p><b>12<small>/ 12 on serial 43</small></b><div class="ec-bar" style="--v:100"><i></i></div><small>100% passing · soaked 26 h</small></li>
+                <li class="info"><p><span class="ec-ring r-pilot">pilot</span><span class="ec-pill ok">Active</span></p><b>4<small>/ 31 on serial 43</small></b><div class="ec-bar" style="--v:13"><i></i></div><small>unlocked 2 h ago · devices fetch hourly</small></li>
+                <li><p><span class="ec-ring r-standard">standard</span><span class="ec-pill ">Waiting delay</span></p><b>0<small>/ 203 on serial 43</small></b><div class="ec-bar" style="--v:0"><i></i></div><small>unlocks in 70 h · pause or promote_now</small></li>
+              </ol>
+            </div>
+           </div>
+        <section class="ec-card ec-insp" role="tabpanel" id="ec-insp-ws-eng-014" data-panel="ws-eng-014" aria-labelledby="ec-dev-ws-eng-014">
+          <header class="ec-insp-h">
+            <span class="ec-sdot ok" aria-hidden="true"></span>
+            <div><h4>ws-eng-014</h4><small>d_7f3a9c21e0b4 · Engineering</small></div>
+            <span class="ec-pill ok">Passing</span>
+          </header>
+          <div class="ec-sum">
+            <div><span>Ring</span><b><span class="ec-ring r-canary">canary</span></b></div>
+            <div><span>Policy</span><b>serial 43</b></div>
+            <div><span>Hardware</span><b>TPM 2.0</b></div>
+            <div><span>Updates</span><b>0 pending</b></div>
+          </div>
+          <dl class="ec-kv">
+            <dt>Device key</dt><dd>Ed25519 · root-only key file</dd>
+            <dt>Attestation</dt><dd>TPM 2.0 · NIST P-256 attestation key vouches for the device key</dd>
+            <dt>Policy</dt><dd>minisign Ed25519 signature verified on device</dd>
+            <dt>Identity</dt><dd>Directory · CORP.EXAMPLE (SSSD)</dd>
+            <dt>Last seen</dt><dd>2 min ago · posture booleans only</dd>
+          </dl>
+          <div class="ec-sub">Update ring</div>
+          <div class="ec-pad"><span class="ec-segs" aria-hidden="true"><span class="on">canary</span><span class="">pilot</span><span class="">standard</span></span><span class="vh">Ring: canary</span></div>
+          <div class="ec-sub">Checks · obuntu-diag</div>
+          <ul class="ec-checks">
+              <li><code>CE-01</code><span>Ubuntu security updates come straight from Ubuntu</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-02</code><span>Automatic security updates active</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-03</code><span>Zero pending security patches</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-04</code><span>UFW host firewall, default deny inbound</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-05</code><span>AppArmor mandatory access control</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-06</code><span>UEFI Secure Boot enabled</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-07</code><span>LUKS2 full-disk encryption</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-08</code><span>Passwordless sudo disabled</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>OS-01</code><span>Genuine Ubuntu 26.04 LTS os-release</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>SY-01</code><span>Zero failed systemd services</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>AV-01</code><span>Anti-malware active, signatures fresh</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>QL-01</code><span>Qualys Cloud Agent active</span><span class="ec-pill ok">Pass</span></li>
+          </ul>
+          <div class="ec-insp-a" aria-hidden="true"><span class="ec-b">Lock screen</span><span class="ec-b">Rotate key</span><span class="ec-b dgr">Request wipe…</span></div>
+        </section>
+        <section class="ec-card ec-insp" role="tabpanel" id="ec-insp-ws-sec-002" data-panel="ws-sec-002" aria-labelledby="ec-dev-ws-sec-002" hidden>
+          <header class="ec-insp-h">
+            <span class="ec-sdot ok" aria-hidden="true"></span>
+            <div><h4>ws-sec-002</h4><small>d_19be44f0a7c3 · Security</small></div>
+            <span class="ec-pill ok">Passing</span>
+          </header>
+          <div class="ec-sum">
+            <div><span>Ring</span><b><span class="ec-ring r-pilot">pilot</span></b></div>
+            <div><span>Policy</span><b>serial 42</b></div>
+            <div><span>Hardware</span><b>TPM 2.0</b></div>
+            <div><span>Updates</span><b>0 pending</b></div>
+          </div>
+          <dl class="ec-kv">
+            <dt>Device key</dt><dd>Ed25519 · root-only key file</dd>
+            <dt>Attestation</dt><dd>TPM 2.0 · NIST P-256 attestation key vouches for the device key</dd>
+            <dt>Policy</dt><dd>minisign Ed25519 signature verified on device</dd>
+            <dt>Identity</dt><dd>Directory · CORP.EXAMPLE (SSSD)</dd>
+            <dt>Last seen</dt><dd>6 min ago · posture booleans only</dd>
+          </dl>
+          <div class="ec-sub">Update ring</div>
+          <div class="ec-pad"><span class="ec-segs" aria-hidden="true"><span class="">canary</span><span class="on">pilot</span><span class="">standard</span></span><span class="vh">Ring: pilot</span></div>
+          <div class="ec-sub">Checks · obuntu-diag</div>
+          <ul class="ec-checks">
+              <li><code>CE-01</code><span>Ubuntu security updates come straight from Ubuntu</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-02</code><span>Automatic security updates active</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-03</code><span>Zero pending security patches</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-04</code><span>UFW host firewall, default deny inbound</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-05</code><span>AppArmor mandatory access control</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-06</code><span>UEFI Secure Boot enabled</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-07</code><span>LUKS2 full-disk encryption</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-08</code><span>Passwordless sudo disabled</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>OS-01</code><span>Genuine Ubuntu 26.04 LTS os-release</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>SY-01</code><span>Zero failed systemd services</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>AV-01</code><span>Anti-malware active, signatures fresh</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>QL-01</code><span>Qualys Cloud Agent active</span><span class="ec-pill ok">Pass</span></li>
+          </ul>
+          <div class="ec-insp-a" aria-hidden="true"><span class="ec-b">Lock screen</span><span class="ec-b">Rotate key</span><span class="ec-b dgr">Request wipe…</span></div>
+        </section>
+        <section class="ec-card ec-insp" role="tabpanel" id="ec-insp-ws-fin-009" data-panel="ws-fin-009" aria-labelledby="ec-dev-ws-fin-009" hidden>
+          <header class="ec-insp-h">
+            <span class="ec-sdot bad" aria-hidden="true"></span>
+            <div><h4>ws-fin-009</h4><small>d_c40d82b9e615 · Finance</small></div>
+            <span class="ec-pill bad">Failing</span>
+          </header>
+          <div class="ec-sum">
+            <div><span>Ring</span><b><span class="ec-ring r-standard">standard</span></b></div>
+            <div><span>Policy</span><b>serial 42</b></div>
+            <div><span>Hardware</span><b>TPM 2.0</b></div>
+            <div><span>Updates</span><b>7 pending · 2 sec</b></div>
+          </div>
+          <dl class="ec-kv">
+            <dt>Device key</dt><dd>Ed25519 · root-only key file</dd>
+            <dt>Attestation</dt><dd>TPM 2.0 · NIST P-256 attestation key vouches for the device key</dd>
+            <dt>Policy</dt><dd>minisign Ed25519 signature verified on device</dd>
+            <dt>Identity</dt><dd>Directory · CORP.EXAMPLE (SSSD)</dd>
+            <dt>Last seen</dt><dd>14 min ago · posture booleans only</dd>
+          </dl>
+          <div class="ec-sub">Update ring</div>
+          <div class="ec-pad"><span class="ec-segs" aria-hidden="true"><span class="">canary</span><span class="">pilot</span><span class="on">standard</span></span><span class="vh">Ring: standard</span></div>
+          <div class="ec-sub">Checks · obuntu-diag</div>
+          <ul class="ec-checks">
+              <li><code>CE-01</code><span>Ubuntu security updates come straight from Ubuntu</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-02</code><span>Automatic security updates active</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-03</code><span>Zero pending security patches</span><span class="ec-pill bad">Fail</span></li>
+              <li><code>CE-04</code><span>UFW host firewall, default deny inbound</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-05</code><span>AppArmor mandatory access control</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-06</code><span>UEFI Secure Boot enabled</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-07</code><span>LUKS2 full-disk encryption</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-08</code><span>Passwordless sudo disabled</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>OS-01</code><span>Genuine Ubuntu 26.04 LTS os-release</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>SY-01</code><span>Zero failed systemd services</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>AV-01</code><span>Anti-malware active, signatures fresh</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>QL-01</code><span>Qualys Cloud Agent active</span><span class="ec-pill ok">Pass</span></li>
+          </ul>
+            <p class="ec-insp-note">CE-03: 2 security / 7 total pending</p>
+          <div class="ec-insp-a" aria-hidden="true"><span class="ec-b">Lock screen</span><span class="ec-b">Rotate key</span><span class="ec-b dgr">Request wipe…</span></div>
+        </section>
+        <section class="ec-card ec-insp" role="tabpanel" id="ec-insp-ws-ops-021" data-panel="ws-ops-021" aria-labelledby="ec-dev-ws-ops-021" hidden>
+          <header class="ec-insp-h">
+            <span class="ec-sdot bad" aria-hidden="true"></span>
+            <div><h4>ws-ops-021</h4><small>d_5a6e0f13c8d2 · Operations</small></div>
+            <span class="ec-pill bad">Failing</span>
+          </header>
+          <div class="ec-sum">
+            <div><span>Ring</span><b><span class="ec-ring r-standard">standard</span></b></div>
+            <div><span>Policy</span><b>serial 42</b></div>
+            <div><span>Hardware</span><b>Software</b></div>
+            <div><span>Updates</span><b>1 pending</b></div>
+          </div>
+          <dl class="ec-kv">
+            <dt>Device key</dt><dd>Ed25519 · root-only key file</dd>
+            <dt>Attestation</dt><dd>None · rotate with <code>--tpm</code> to bind hardware</dd>
+            <dt>Policy</dt><dd>minisign Ed25519 signature verified on device</dd>
+            <dt>Identity</dt><dd>Local accounts</dd>
+            <dt>Last seen</dt><dd>1 h ago · posture booleans only</dd>
+          </dl>
+          <div class="ec-sub">Update ring</div>
+          <div class="ec-pad"><span class="ec-segs" aria-hidden="true"><span class="">canary</span><span class="">pilot</span><span class="on">standard</span></span><span class="vh">Ring: standard</span></div>
+          <div class="ec-sub">Checks · obuntu-diag</div>
+          <ul class="ec-checks">
+              <li><code>CE-01</code><span>Ubuntu security updates come straight from Ubuntu</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-02</code><span>Automatic security updates active</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-03</code><span>Zero pending security patches</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-04</code><span>UFW host firewall, default deny inbound</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-05</code><span>AppArmor mandatory access control</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-06</code><span>UEFI Secure Boot enabled</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-07</code><span>LUKS2 full-disk encryption</span><span class="ec-pill bad">Fail</span></li>
+              <li><code>CE-08</code><span>Passwordless sudo disabled</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>OS-01</code><span>Genuine Ubuntu 26.04 LTS os-release</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>SY-01</code><span>Zero failed systemd services</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>AV-01</code><span>Anti-malware active, signatures fresh</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>QL-01</code><span>Qualys Cloud Agent active</span><span class="ec-pill ok">Pass</span></li>
+          </ul>
+            <p class="ec-insp-note">CE-07: Not detected</p>
+          <div class="ec-insp-a" aria-hidden="true"><span class="ec-b">Lock screen</span><span class="ec-b">Rotate key</span><span class="ec-b dgr">Request wipe…</span></div>
+        </section>
+        <section class="ec-card ec-insp" role="tabpanel" id="ec-insp-ws-des-005" data-panel="ws-des-005" aria-labelledby="ec-dev-ws-des-005" hidden>
+          <header class="ec-insp-h">
+            <span class="ec-sdot warn" aria-hidden="true"></span>
+            <div><h4>ws-des-005</h4><small>d_e28b71c49f06 · Design</small></div>
+            <span class="ec-pill warn">Warnings</span>
+          </header>
+          <div class="ec-sum">
+            <div><span>Ring</span><b><span class="ec-ring r-pilot">pilot</span></b></div>
+            <div><span>Policy</span><b>serial 42</b></div>
+            <div><span>Hardware</span><b>TPM 2.0</b></div>
+            <div><span>Updates</span><b>0 pending</b></div>
+          </div>
+          <dl class="ec-kv">
+            <dt>Device key</dt><dd>Ed25519 · root-only key file</dd>
+            <dt>Attestation</dt><dd>TPM 2.0 · NIST P-256 attestation key vouches for the device key</dd>
+            <dt>Policy</dt><dd>minisign Ed25519 signature verified on device</dd>
+            <dt>Identity</dt><dd>Directory · CORP.EXAMPLE (SSSD)</dd>
+            <dt>Last seen</dt><dd>9 min ago · posture booleans only</dd>
+          </dl>
+          <div class="ec-sub">Update ring</div>
+          <div class="ec-pad"><span class="ec-segs" aria-hidden="true"><span class="">canary</span><span class="on">pilot</span><span class="">standard</span></span><span class="vh">Ring: pilot</span></div>
+          <div class="ec-sub">Checks · obuntu-diag</div>
+          <ul class="ec-checks">
+              <li><code>CE-01</code><span>Ubuntu security updates come straight from Ubuntu</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-02</code><span>Automatic security updates active</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-03</code><span>Zero pending security patches</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-04</code><span>UFW host firewall, default deny inbound</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-05</code><span>AppArmor mandatory access control</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-06</code><span>UEFI Secure Boot enabled</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-07</code><span>LUKS2 full-disk encryption</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-08</code><span>Passwordless sudo disabled</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>OS-01</code><span>Genuine Ubuntu 26.04 LTS os-release</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>SY-01</code><span>Zero failed systemd services</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>AV-01</code><span>Anti-malware active, signatures fresh</span><span class="ec-pill ">Not installed</span></li>
+              <li><code>QL-01</code><span>Qualys Cloud Agent active</span><span class="ec-pill ok">Pass</span></li>
+          </ul>
+            <p class="ec-insp-note">AV-01: optional, no anti-malware reported</p>
+          <div class="ec-insp-a" aria-hidden="true"><span class="ec-b">Lock screen</span><span class="ec-b">Rotate key</span><span class="ec-b dgr">Request wipe…</span></div>
+        </section>
+        <section class="ec-card ec-insp" role="tabpanel" id="ec-insp-ws-hr-003" data-panel="ws-hr-003" aria-labelledby="ec-dev-ws-hr-003" hidden>
+          <header class="ec-insp-h">
+            <span class="ec-sdot ok" aria-hidden="true"></span>
+            <div><h4>ws-hr-003</h4><small>d_0b93d5e7a1f8 · People</small></div>
+            <span class="ec-pill ok">Passing</span>
+          </header>
+          <div class="ec-sum">
+            <div><span>Ring</span><b><span class="ec-ring r-standard">standard</span></b></div>
+            <div><span>Policy</span><b>serial 42</b></div>
+            <div><span>Hardware</span><b>TPM 2.0</b></div>
+            <div><span>Updates</span><b>0 pending</b></div>
+          </div>
+          <dl class="ec-kv">
+            <dt>Device key</dt><dd>Ed25519 · root-only key file</dd>
+            <dt>Attestation</dt><dd>TPM 2.0 · NIST P-256 attestation key vouches for the device key</dd>
+            <dt>Policy</dt><dd>minisign Ed25519 signature verified on device</dd>
+            <dt>Identity</dt><dd>Directory · CORP.EXAMPLE (SSSD)</dd>
+            <dt>Last seen</dt><dd>22 min ago · posture booleans only</dd>
+          </dl>
+          <div class="ec-sub">Update ring</div>
+          <div class="ec-pad"><span class="ec-segs" aria-hidden="true"><span class="">canary</span><span class="">pilot</span><span class="on">standard</span></span><span class="vh">Ring: standard</span></div>
+          <div class="ec-sub">Checks · obuntu-diag</div>
+          <ul class="ec-checks">
+              <li><code>CE-01</code><span>Ubuntu security updates come straight from Ubuntu</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-02</code><span>Automatic security updates active</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-03</code><span>Zero pending security patches</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-04</code><span>UFW host firewall, default deny inbound</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-05</code><span>AppArmor mandatory access control</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-06</code><span>UEFI Secure Boot enabled</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-07</code><span>LUKS2 full-disk encryption</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>CE-08</code><span>Passwordless sudo disabled</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>OS-01</code><span>Genuine Ubuntu 26.04 LTS os-release</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>SY-01</code><span>Zero failed systemd services</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>AV-01</code><span>Anti-malware active, signatures fresh</span><span class="ec-pill ok">Pass</span></li>
+              <li><code>QL-01</code><span>Qualys Cloud Agent active</span><span class="ec-pill ok">Pass</span></li>
+          </ul>
+          <div class="ec-insp-a" aria-hidden="true"><span class="ec-b">Lock screen</span><span class="ec-b">Rotate key</span><span class="ec-b dgr">Request wipe…</span></div>
+        </section>
+          </div>
+        </div>
+      </div>
+      <div class="ec-view" role="tabpanel" id="ec-view-policy" data-panel="policy" aria-labelledby="ec-tab-policy" hidden>
+        <div class="ec-top">
+          <p class="ec-crumbs"><span>Policy &amp; governance</span><i>/</i><b>Policy &amp; permissions</b></p>
+          <span class="ec-jump" aria-hidden="true">Jump to… <kbd>Ctrl K</kbd></span>
+          <span class="ec-who" aria-hidden="true"><span class="ec-av">EX</span><span class="ec-role">owner</span></span>
+        </div>
+        <div class="ec-ph">
+          <div><h3>Policy Studio</h3><p>One signed policy for every computer: twelve sections, the same schema the device engine accepts.</p></div>
+          <div class="ec-acts" aria-hidden="true"><span class="ec-b">Plan</span><span class="ec-b pri">Sign &amp; publish serial 43</span></div>
+        </div>
+        <div class="ec-page">
+          <p class="ec-target"><span>Target <b>group: Engineering</b></span><span>Rollout <b><span class="ec-ring r-canary">canary</span> → <span class="ec-ring r-pilot">pilot</span> → <span class="ec-ring r-standard">standard</span></b></span><span>Serial <b class="mono">42 → 43</b></span><span>Expires <b class="mono">2027-03-31</b></span></p>
+          <div class="ec-studio" data-tabs="ec-policy-sections">
+              <div class="ec-studio-side" role="tablist" aria-label="Policy sections" aria-orientation="vertical">
+                <p class="ec-cat ec-cat-n" aria-hidden="true">12 sections · 9 set</p>
+                <p class="ec-cat" aria-hidden="true">Device</p>
+                <button class="ec-sn" type="button" role="tab" id="ec-sn-lock" data-tab="lock" aria-selected="false" aria-controls="ec-pane-lock"><span class="ec-sdot on" aria-hidden="true"></span><span class="ec-sn-l">Locked settings</span><code>[lock]</code><span class="vh"> (included)</span></button>
+                <button class="ec-sn" type="button" role="tab" id="ec-sn-screen" data-tab="screen" aria-selected="true" aria-controls="ec-pane-screen"><span class="ec-sdot on" aria-hidden="true"></span><span class="ec-sn-l">Screen lock</span><code>[screen]</code><span class="vh"> (included)</span></button>
+                <button class="ec-sn" type="button" role="tab" id="ec-sn-usb" data-tab="usb" aria-selected="false" aria-controls="ec-pane-usb"><span class="ec-sdot on" aria-hidden="true"></span><span class="ec-sn-l">USB storage</span><code>[usb]</code><span class="vh"> (included)</span></button>
+                <button class="ec-sn" type="button" role="tab" id="ec-sn-firewall" data-tab="firewall" aria-selected="false" aria-controls="ec-pane-firewall"><span class="ec-sdot on" aria-hidden="true"></span><span class="ec-sn-l">Firewall</span><code>[firewall]</code><span class="vh"> (included)</span></button>
+                <p class="ec-cat" aria-hidden="true">Software</p>
+                <button class="ec-sn" type="button" role="tab" id="ec-sn-apt" data-tab="apt" aria-selected="false" aria-controls="ec-pane-apt"><span class="ec-sdot" aria-hidden="true"></span><span class="ec-sn-l">Software sources</span><code>[apt]</code><span class="vh"> (not included)</span></button>
+                <button class="ec-sn" type="button" role="tab" id="ec-sn-flatpak" data-tab="flatpak" aria-selected="false" aria-controls="ec-pane-flatpak"><span class="ec-sdot on" aria-hidden="true"></span><span class="ec-sn-l">Flatpak apps</span><code>[flatpak]</code><span class="vh"> (included)</span></button>
+                <button class="ec-sn" type="button" role="tab" id="ec-sn-snap" data-tab="snap" aria-selected="false" aria-controls="ec-pane-snap"><span class="ec-sdot" aria-hidden="true"></span><span class="ec-sn-l">Snap packages</span><code>[snap]</code><span class="vh"> (not included)</span></button>
+                <p class="ec-cat" aria-hidden="true">AI &amp; voice</p>
+                <button class="ec-sn" type="button" role="tab" id="ec-sn-ai" data-tab="ai" aria-selected="false" aria-controls="ec-pane-ai"><span class="ec-sdot on" aria-hidden="true"></span><span class="ec-sn-l">Obuntu AI</span><code>[ai]</code><span class="vh"> (included)</span></button>
+                <button class="ec-sn" type="button" role="tab" id="ec-sn-voice" data-tab="voice" aria-selected="false" aria-controls="ec-pane-voice"><span class="ec-sdot on" aria-hidden="true"></span><span class="ec-sn-l">Voice</span><code>[voice]</code><span class="vh"> (included)</span></button>
+                <p class="ec-cat" aria-hidden="true">Browser &amp; network</p>
+                <button class="ec-sn" type="button" role="tab" id="ec-sn-browser" data-tab="browser" aria-selected="false" aria-controls="ec-pane-browser"><span class="ec-sdot" aria-hidden="true"></span><span class="ec-sn-l">Browser</span><code>[browser]</code><span class="vh"> (not included)</span></button>
+                <button class="ec-sn" type="button" role="tab" id="ec-sn-wifi_8021x" data-tab="wifi_8021x" aria-selected="false" aria-controls="ec-pane-wifi_8021x"><span class="ec-sdot on" aria-hidden="true"></span><span class="ec-sn-l">Work Wi-Fi (802.1X)</span><code>[wifi_8021x]</code><span class="vh"> (included)</span></button>
+                <p class="ec-cat" aria-hidden="true">Access</p>
+                <button class="ec-sn" type="button" role="tab" id="ec-sn-permissions" data-tab="permissions" aria-selected="false" aria-controls="ec-pane-permissions"><span class="ec-sdot on" aria-hidden="true"></span><span class="ec-sn-l">Permissions</span><code>[permissions]</code><span class="vh"> (included)</span></button>
+              </div>
+              <div class="ec-studio-main">
+              <div class="ec-panes">
+              <section class="ec-pane" role="tabpanel" id="ec-pane-lock" data-panel="lock" aria-labelledby="ec-sn-lock" hidden>
+                <header class="ec-pane-h"><div><h4>Locked settings <code>[lock]</code></h4><p>Obuntu settings people on these computers cannot change.</p></div><span class="ec-incl"><span class="ec-sw on" aria-hidden="true"></span>Included</span></header>
+                <div class="ec-pane-b">
+                  <div class="ec-set"><div class="ec-set-l"><b>Locked setting names</b><code>keys</code></div><div class="ec-set-c"><span class="ec-tags"><span class="ec-tag">screen.*</span><span class="ec-tag">usb.storage</span><span class="ec-tag">ai.mode</span></span></div></div>
+                </div>
+              </section>
+              <section class="ec-pane" role="tabpanel" id="ec-pane-screen" data-panel="screen" aria-labelledby="ec-sn-screen">
+                <header class="ec-pane-h"><div><h4>Screen lock <code>[screen]</code></h4><p>Lock the screen when idle.</p></div><span class="ec-incl"><span class="ec-sw on" aria-hidden="true"></span>Included</span></header>
+                <div class="ec-pane-b">
+                  <div class="ec-set"><div class="ec-set-l"><b>Lock after (seconds)</b><code>lock_after_seconds</code></div><div class="ec-set-c"><span class="ec-in mono ec-int">300</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Ask for the password when waking</b><code>require_password_on_resume</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="">Not set</span><span class="on">On</span><span class="">Off</span></span><span class="vh">On</span></div></div>
+                </div>
+              </section>
+              <section class="ec-pane" role="tabpanel" id="ec-pane-usb" data-panel="usb" aria-labelledby="ec-sn-usb" hidden>
+                <header class="ec-pane-h"><div><h4>USB storage <code>[usb]</code></h4><p>Control USB drives.</p></div><span class="ec-incl"><span class="ec-sw on" aria-hidden="true"></span>Included</span></header>
+                <div class="ec-pane-b">
+                  <div class="ec-set"><div class="ec-set-l"><b>USB storage</b><code>storage</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="">Not set</span><span class="">allow</span><span class="">audit</span><span class="on">block</span></span><span class="vh">block</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Allowed devices (vendor:product)</b><code>allow</code></div><div class="ec-set-c"><span class="ec-tags"><span class="ec-tag">0951:1666</span></span></div></div>
+                </div>
+              </section>
+              <section class="ec-pane" role="tabpanel" id="ec-pane-firewall" data-panel="firewall" aria-labelledby="ec-sn-firewall" hidden>
+                <header class="ec-pane-h"><div><h4>Firewall <code>[firewall]</code></h4><p>Network firewall on every computer.</p></div><span class="ec-incl"><span class="ec-sw on" aria-hidden="true"></span>Included</span></header>
+                <div class="ec-pane-b">
+                  <div class="ec-set"><div class="ec-set-l"><b>Firewall on</b><code>enabled</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="">Not set</span><span class="on">On</span><span class="">Off</span></span><span class="vh">On</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Incoming traffic</b><code>default_incoming</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="">Not set</span><span class="on">deny</span><span class="">reject</span><span class="">allow</span></span><span class="vh">deny</span></div></div>
+                  <div class="ec-set wide"><div class="ec-set-l"><b>Allowed services (rules)</b><code>allow</code></div><div class="ec-set-c"><pre class="ec-json">[{ port = 22, proto = &quot;tcp&quot;, from = &quot;10.20.0.0/16&quot; }]</pre></div></div>
+                </div>
+              </section>
+              <section class="ec-pane" role="tabpanel" id="ec-pane-apt" data-panel="apt" aria-labelledby="ec-sn-apt" hidden>
+                <header class="ec-pane-h"><div><h4>Software sources <code>[apt]</code></h4><p>Where software may come from.</p></div><span class="ec-incl"><span class="ec-sw" aria-hidden="true"></span>Not included</span></header>
+                <div class="ec-pane-b">
+                  <div class="ec-set wide"><div class="ec-set-l"><b>Extra sources</b><code>sources</code></div><div class="ec-set-c"><pre class="ec-json">[]</pre></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Allowed origins</b><code>allowed_origins</code></div><div class="ec-set-c"><span class="ec-in ec-ph-txt">Not set</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Remove sources that are not listed</b><code>remove_unlisted</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="on">Not set</span><span class="">On</span><span class="">Off</span></span><span class="vh">Not set</span></div></div>
+                </div>
+              </section>
+              <section class="ec-pane" role="tabpanel" id="ec-pane-flatpak" data-panel="flatpak" aria-labelledby="ec-sn-flatpak" hidden>
+                <header class="ec-pane-h"><div><h4>Flatpak apps <code>[flatpak]</code></h4><p>Control Flatpak remotes and application allow-lists.</p></div><span class="ec-incl"><span class="ec-sw on" aria-hidden="true"></span>Included</span></header>
+                <div class="ec-pane-b">
+                  <div class="ec-set"><div class="ec-set-l"><b>Allow Flatpak</b><code>enabled</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="">Not set</span><span class="on">On</span><span class="">Off</span></span><span class="vh">On</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Allowed Flatpak remotes</b><code>allowed_remotes</code></div><div class="ec-set-c"><span class="ec-tags"><span class="ec-tag">flathub</span></span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Allowed Flatpak app IDs</b><code>allowed_apps</code></div><div class="ec-set-c"><span class="ec-tags"><span class="ec-tag">org.mozilla.firefox</span><span class="ec-tag">org.libreoffice.LibreOffice</span></span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Remove Flatpaks that are not listed</b><code>remove_unlisted</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="">Not set</span><span class="">On</span><span class="on">Off</span></span><span class="vh">Off</span></div></div>
+                </div>
+              </section>
+              <section class="ec-pane" role="tabpanel" id="ec-pane-snap" data-panel="snap" aria-labelledby="ec-sn-snap" hidden>
+                <header class="ec-pane-h"><div><h4>Snap packages <code>[snap]</code></h4><p>Control Snap package installation and allow-lists.</p></div><span class="ec-incl"><span class="ec-sw" aria-hidden="true"></span>Not included</span></header>
+                <div class="ec-pane-b">
+                  <div class="ec-set"><div class="ec-set-l"><b>Allow Snap packages</b><code>enabled</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="on">Not set</span><span class="">On</span><span class="">Off</span></span><span class="vh">Not set</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Allowed Snap package names</b><code>allowed_snaps</code></div><div class="ec-set-c"><span class="ec-in ec-ph-txt">Not set</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Block unlisted Snaps</b><code>block_unlisted</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="on">Not set</span><span class="">On</span><span class="">Off</span></span><span class="vh">Not set</span></div></div>
+                </div>
+              </section>
+              <section class="ec-pane" role="tabpanel" id="ec-pane-ai" data-panel="ai" aria-labelledby="ec-sn-ai" hidden>
+                <header class="ec-pane-h"><div><h4>Obuntu AI <code>[ai]</code></h4><p>What Obuntu AI may do.</p></div><span class="ec-incl"><span class="ec-sw on" aria-hidden="true"></span>Included</span></header>
+                <div class="ec-pane-b">
+                  <div class="ec-set"><div class="ec-set-l"><b>AI mode</b><code>mode</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="">Not set</span><span class="on">local</span><span class="">hybrid</span><span class="">cloud</span></span><span class="vh">local</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Allow cloud AI</b><code>allow_cloud_providers</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="">Not set</span><span class="">On</span><span class="on">Off</span></span><span class="vh">Off</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Allow computer control</b><code>computer_control</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="">Not set</span><span class="">On</span><span class="on">Off</span></span><span class="vh">Off</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Allow control through MCP</b><code>allow_mcp_control</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="">Not set</span><span class="">On</span><span class="on">Off</span></span><span class="vh">Off</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Allow screenshots to cloud AI</b><code>allow_cloud_screenshots</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="">Not set</span><span class="">On</span><span class="on">Off</span></span><span class="vh">Off</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Allow AI to ask for secrets</b><code>allow_secret_requests</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="on">Not set</span><span class="">On</span><span class="">Off</span></span><span class="vh">Not set</span></div></div>
+                </div>
+              </section>
+              <section class="ec-pane" role="tabpanel" id="ec-pane-voice" data-panel="voice" aria-labelledby="ec-sn-voice" hidden>
+                <header class="ec-pane-h"><div><h4>Voice <code>[voice]</code></h4><p>Dictation.</p></div><span class="ec-incl"><span class="ec-sw on" aria-hidden="true"></span>Included</span></header>
+                <div class="ec-pane-b">
+                  <div class="ec-set"><div class="ec-set-l"><b>Allow cloud dictation</b><code>cloud_dictation</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="">Not set</span><span class="">On</span><span class="on">Off</span></span><span class="vh">Off</span></div></div>
+                </div>
+              </section>
+              <section class="ec-pane" role="tabpanel" id="ec-pane-browser" data-panel="browser" aria-labelledby="ec-sn-browser" hidden>
+                <header class="ec-pane-h"><div><h4>Browser <code>[browser]</code></h4><p>Home page and extensions.</p></div><span class="ec-incl"><span class="ec-sw" aria-hidden="true"></span>Not included</span></header>
+                <div class="ec-pane-b">
+                  <div class="ec-set"><div class="ec-set-l"><b>Home page</b><code>homepage</code></div><div class="ec-set-c"><span class="ec-in">https://intranet.corp.example/</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Allowed Firefox extensions</b><code>firefox_extension_allowlist</code></div><div class="ec-set-c"><span class="ec-in ec-ph-txt">Not set</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Block all other extensions</b><code>block_other_extensions</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="on">Not set</span><span class="">On</span><span class="">Off</span></span><span class="vh">Not set</span></div></div>
+                </div>
+              </section>
+              <section class="ec-pane" role="tabpanel" id="ec-pane-wifi_8021x" data-panel="wifi_8021x" aria-labelledby="ec-sn-wifi_8021x" hidden>
+                <header class="ec-pane-h"><div><h4>Work Wi-Fi (802.1X) <code>[wifi_8021x]</code></h4><p>WPA2/WPA3-Enterprise. Passwords are never in a policy.</p></div><span class="ec-incl"><span class="ec-sw on" aria-hidden="true"></span>Included</span></header>
+                <div class="ec-pane-b">
+                  <div class="ec-set"><div class="ec-set-l"><b>Network name (SSID)</b><code>ssid</code></div><div class="ec-set-c"><span class="ec-in">CORP-SECURE</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>EAP method</b><code>eap</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="">Not set</span><span class="on">peap</span><span class="">ttls</span></span><span class="vh">peap</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Inner method</b><code>phase2</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="">Not set</span><span class="on">mschapv2</span><span class="">pap</span></span><span class="vh">mschapv2</span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Server name</b><code>server_name</code></div><div class="ec-set-c"><span class="ec-in">radius.corp.example</span></div></div>
+                  <div class="ec-set wide"><div class="ec-set-l"><b>Server certificate (PEM)</b><code>ca_cert_pem</code></div><div class="ec-set-c"><pre class="ec-json">-----BEGIN CERTIFICATE-----
+MIIBszCCAVmgAwIBAgIU…
+-----END CERTIFICATE-----</pre></div></div>
+                </div>
+              </section>
+              <section class="ec-pane" role="tabpanel" id="ec-pane-permissions" data-panel="permissions" aria-labelledby="ec-sn-permissions" hidden>
+                <header class="ec-pane-h"><div><h4>Permissions <code>[permissions]</code></h4><p>Who may do what on a computer, by role: Administrator, Helpdesk, User.</p></div><span class="ec-incl"><span class="ec-sw on" aria-hidden="true"></span>Included</span></header>
+                <div class="ec-pane-b">
+                  <div class="ec-set wide"><div class="ec-set-l"><b>Group names per role</b><code>groups</code></div><div class="ec-set-c"><pre class="ec-json">{ admin = &quot;Obuntu Admins&quot;, helpdesk = &quot;Obuntu Helpdesk&quot;, user = &quot;Users&quot; }</pre></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Approved help-desk actions</b><code>helpdesk_actions</code></div><div class="ec-set-c"><span class="ec-tags"><span class="ec-tag">diagnostics</span><span class="ec-tag">updates</span><span class="ec-tag">network</span><span class="ec-tag">printers</span><span class="ec-tag">directory</span><span class="ec-tag">policy</span></span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Groups that may sign in over SSH</b><code>ssh_login_groups</code></div><div class="ec-set-c"><span class="ec-tags"><span class="ec-tag">Obuntu Admins</span></span></div></div>
+                  <div class="ec-set"><div class="ec-set-l"><b>Keep local administrators able to sign in over SSH</b><code>ssh_keep_local_admins</code></div><div class="ec-set-c"><span class="ec-segs" aria-hidden="true"><span class="">Not set</span><span class="on">On</span><span class="">Off</span></span><span class="vh">On</span></div></div>
+                </div>
+              </section>
+              </div>
+            <div class="ec-diff" aria-label="Plan: signed policy diff, serial 42 to 43">
+              <div class="ec-diff-h"><b>Plan</b><span class="mono">policy.toml · serial 42 → 43</span><span class="ec-pill ok">4 sections changed</span></div>
+              <div class="ec-diff-b">
+                <span class="ec-dl hd"><span class="m"> </span>[screen]</span>
+                <span class="ec-dl del"><span class="m">-</span>lock_after_seconds = 600</span>
+                <span class="ec-dl add"><span class="m">+</span>lock_after_seconds = 300</span>
+                <span class="ec-dl "><span class="m"> </span>require_password_on_resume = true</span>
+                <span class="ec-dl hd"><span class="m"> </span>[usb]</span>
+                <span class="ec-dl del"><span class="m">-</span>storage = &quot;audit&quot;</span>
+                <span class="ec-dl add"><span class="m">+</span>storage = &quot;block&quot;</span>
+                <span class="ec-dl add"><span class="m">+</span>allow = [&quot;0951:1666&quot;]</span>
+                <span class="ec-dl hd"><span class="m"> </span>[ai]</span>
+                <span class="ec-dl "><span class="m"> </span>mode = &quot;local&quot;</span>
+                <span class="ec-dl add"><span class="m">+</span>allow_cloud_screenshots = false</span>
+                <span class="ec-dl hd"><span class="m"> </span>[wifi_8021x]</span>
+                <span class="ec-dl add"><span class="m">+</span>ssid = &quot;CORP-SECURE&quot;</span>
+                <span class="ec-dl add"><span class="m">+</span>eap = &quot;peap&quot;</span>
+                <span class="ec-dl add"><span class="m">+</span>phase2 = &quot;mschapv2&quot;</span>
+                <span class="ec-dl add"><span class="m">+</span>server_name = &quot;radius.corp.example&quot;</span>
+              </div>
+              <div class="ec-verify">
+                <span><b class="ok">✓</b> minisign Ed25519 signature verified</span>
+                <span>trusted comment: org="Example Ltd" serial=43</span>
+                <span>rollback guard: serial ≤ 42 refused</span>
+                <span>devices check the signature before touching a file</span>
+              </div>
+            </div>
+              </div>
+          </div>
+        </div>
+      </div>
+      <div class="ec-view" role="tabpanel" id="ec-view-directory" data-panel="directory" aria-labelledby="ec-tab-directory" hidden>
+        <div class="ec-top">
+          <p class="ec-crumbs"><span>Directory &amp; endpoints</span><i>/</i><b>Users &amp; groups</b></p>
+          <span class="ec-jump" aria-hidden="true">Jump to… <kbd>Ctrl K</kbd></span>
+          <span class="ec-who" aria-hidden="true"><span class="ec-av">EX</span><span class="ec-role">owner</span></span>
+        </div>
+        <div class="ec-ph">
+          <div><h3>Directory, roles &amp; evidence</h3><p>Who may sign in, who may administer, and the signed record you hand to an assessor.</p></div>
+          <div class="ec-acts" aria-hidden="true"><span class="ec-b">Audit log</span><span class="ec-b pri">Invite administrator</span></div>
+        </div>
+        <div class="ec-page">
+          <div class="ec-dir">
+           <div class="ec-col">
+            <div class="ec-card">
+              <div class="ec-card-h"><h4>Directory pre-flight</h4><span class="ec-count">read-only</span></div>
+              <div class="ec-pf-wrap" data-tabs="ec-preflight">
+                <div class="ec-segtabs" role="tablist" aria-label="Directory type"><button type="button" role="tab" id="ec-pf-ad" data-tab="ad" aria-selected="true" aria-controls="ec-pfp-ad">Active Directory</button><button type="button" role="tab" id="ec-pf-samba" data-tab="samba" aria-selected="false" aria-controls="ec-pfp-samba">Samba AD</button><button type="button" role="tab" id="ec-pf-ipa" data-tab="ipa" aria-selected="false" aria-controls="ec-pfp-ipa">FreeIPA</button><button type="button" role="tab" id="ec-pf-ldaps" data-tab="ldaps" aria-selected="false" aria-controls="ec-pfp-ldaps">LDAPS</button></div>
+                <div role="tabpanel" id="ec-pfp-ad" data-panel="ad" aria-labelledby="ec-pf-ad">
+                  <p class="ec-pf-t"><span class="mono">obuntu-enterprise preflight · corp.example</span><span class="ec-pill ok">Ready to join</span></p>
+                  <ul class="ec-pf">
+                    <li><code>local-admin</code><span><b>A local administrator stays available</b><small>1 local administrator kept</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>not-joined</code><span><b>Not already joined</b><small>no realm configured</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>hostname</code><span><b>Computer name</b><small>ws-eng-014 (15 characters or fewer)</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>dns-srv</code><span><b>DNS finds the domain controllers</b><small>_ldap._tcp.dc._msdcs.corp.example → dc01, dc02</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>ports</code><span><b>Ports open on dc01.corp.example</b><small>88 389 445 464 · all reachable</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>clock</code><span><b>Clock matches the directory (Kerberos allows 5 minutes)</b><small>offset +0.4s</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>discover</code><span><b>realm discover</b><small>corp.example · active-directory</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>pam-greetd</code><span><b>Login screen can authenticate directory users</b><small>greetd PAM stack ready</small></span><span class="ec-pill ok">Pass</span></li>
+                  </ul>
+                </div>
+                <div role="tabpanel" id="ec-pfp-samba" data-panel="samba" aria-labelledby="ec-pf-samba" hidden>
+                  <p class="ec-pf-t"><span class="mono">obuntu-enterprise preflight · corp.example</span><span class="ec-pill warn">1 warning</span></p>
+                  <ul class="ec-pf">
+                    <li><code>local-admin</code><span><b>A local administrator stays available</b><small>1 local administrator kept</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>hostname</code><span><b>Computer name</b><small>ws-sec-002</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>dns-srv</code><span><b>DNS finds the domain controllers</b><small>_ldap._tcp.dc._msdcs.corp.example → dir01</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>ports</code><span><b>Ports open on dir01.corp.example</b><small>closed: 445 (adcli membership needs 88 389 464)</small></span><span class="ec-pill warn">Warn</span></li>
+                    <li><code>clock</code><span><b>Clock matches the directory (Kerberos allows 5 minutes)</b><small>offset −1.2s</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>discover</code><span><b>realm discover</b><small>corp.example · active-directory (Samba)</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>pam-greetd</code><span><b>Login screen can authenticate directory users</b><small>greetd PAM stack ready</small></span><span class="ec-pill ok">Pass</span></li>
+                  </ul>
+                </div>
+                <div role="tabpanel" id="ec-pfp-ipa" data-panel="ipa" aria-labelledby="ec-pf-ipa" hidden>
+                  <p class="ec-pf-t"><span class="mono">obuntu-enterprise preflight · ipa.corp.example</span><span class="ec-pill warn">1 warning</span></p>
+                  <ul class="ec-pf">
+                    <li><code>local-admin</code><span><b>A local administrator stays available</b><small>1 local administrator kept</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>hostname</code><span><b>Computer name</b><small>ws-fin-009</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>dns-srv</code><span><b>DNS finds the IPA servers</b><small>_ldap._tcp.ipa.corp.example → ipa1</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>ports</code><span><b>Ports open on ipa1.ipa.corp.example</b><small>88 389 443 464 · all reachable</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>clock</code><span><b>Clock matches the directory (Kerberos allows 5 minutes)</b><small>offset +142.0s</small></span><span class="ec-pill warn">Warn</span></li>
+                    <li><code>pam-greetd</code><span><b>Login screen can authenticate directory users</b><small>greetd PAM stack ready</small></span><span class="ec-pill ok">Pass</span></li>
+                  </ul>
+                </div>
+                <div role="tabpanel" id="ec-pfp-ldaps" data-panel="ldaps" aria-labelledby="ec-pf-ldaps" hidden>
+                  <p class="ec-pf-t"><span class="mono">obuntu-enterprise preflight · ldaps://ldap.corp.example</span><span class="ec-pill ok">Ready to join</span></p>
+                  <ul class="ec-pf">
+                    <li><code>local-admin</code><span><b>A local administrator stays available</b><small>1 local administrator kept</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>hostname</code><span><b>Computer name</b><small>ws-hr-003</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>ca</code><span><b>CA certificate</b><small>/usr/local/share/ca-certificates/corp-root.crt</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>tls</code><span><b>Encrypted connection to the directory</b><small>TLS verified against the pinned CA · cleartext LDAP refused</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>sssd</code><span><b>SSSD not already configured</b><small>no existing /etc/sssd/sssd.conf</small></span><span class="ec-pill ok">Pass</span></li>
+                    <li><code>pam-greetd</code><span><b>Login screen can authenticate directory users</b><small>greetd PAM stack ready</small></span><span class="ec-pill ok">Pass</span></li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+            <div class="ec-card">
+              <div class="ec-card-h"><h4>SCIM 2.0 provisioning</h4><span class="ec-count">owner only</span></div>
+              <div class="ec-card-b">
+                <p class="ec-endpoint"><span class="ec-lbl">Endpoint</span><code>https://console.corp.example/scim/v2</code></p>
+                <p class="ec-res"><code>/Users</code><code>/Groups</code><code>/ServiceProviderConfig</code><code>/ResourceTypes</code></p>
+                <ul class="ec-list">
+                  <li><span><b>Identity provider · production</b><small>bearer token · created 2026-11-02</small></span><span class="ec-ts">used 4 min ago</span><span class="ec-pill ok">Active</span></li>
+                  <li><span><b>Identity provider · staging</b><small>bearer token · created 2026-08-19</small></span><span class="ec-ts">—</span><span class="ec-pill ">Revoked</span></li>
+                </ul>
+                <p class="ec-note">Deprovision a person in your identity provider and their console sessions end at once. Groups sync into policy targets.</p>
+              </div>
+            </div>
+           </div>
+           <div class="ec-col">
+            <div class="ec-card">
+              <div class="ec-card-h"><h4>Administrator roles</h4><span class="ec-count">server-enforced on every route</span></div>
+              <div class="ec-tw">
+                <table class="ec-tbl">
+                  <caption class="vh">Administrator role capability matrix</caption>
+                  <thead><tr><th scope="col">Capability</th><th scope="col"><span class="ec-role-h r-owner">owner</span></th><th scope="col"><span class="ec-role-h r-admin">admin</span></th><th scope="col"><span class="ec-role-h r-helpdesk">helpdesk</span></th><th scope="col"><span class="ec-role-h r-auditor">auditor</span></th></tr></thead>
+                  <tbody>
+                    <tr><th scope="row">View computers &amp; posture<code>devices.read</code></th><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td></tr>
+                    <tr><th scope="row">Issue join codes<code>joincode.create</code></th><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td></tr>
+                    <tr><th scope="row">Remote screen lock<code>device.lock</code></th><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td></tr>
+                    <tr><th scope="row">Change ring &amp; groups<code>device.update</code></th><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td></tr>
+                    <tr><th scope="row">Remove a computer<code>device.revoke</code></th><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td></tr>
+                    <tr><th scope="row">Request remote wipe<code>device.wipe_request</code></th><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td></tr>
+                    <tr><th scope="row">Sign &amp; publish policy<code>policy.publish</code></th><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td></tr>
+                    <tr><th scope="row">Configure update rings<code>rings.set</code></th><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td></tr>
+                    <tr><th scope="row">Create evidence archives<code>compliance.archive</code></th><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td></tr>
+                    <tr><th scope="row">Read the audit log<code>audit.read</code></th><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td></tr>
+                    <tr><th scope="row">Manage SIEM webhooks<code>webhooks.manage</code></th><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td></tr>
+                    <tr><th scope="row">Administrators &amp; SCIM tokens<code>admins.manage</code></th><td><span class="ec-y" aria-hidden="true"></span><span class="vh">Allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td><td><span class="ec-n" aria-hidden="true">–</span><span class="vh">Not allowed</span></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="ec-card">
+              <div class="ec-card-h"><h4>Evidence archive</h4><span class="ec-count">Compliance · WORM</span></div>
+              <div class="ec-card-b">
+                <ul class="ec-list ec-vault">
+                  <li><span><b>ce-plus-2026-q4</b><small class="mono">sha256 9f2c41d7…e8a41e · R2 · locked to 2027-12-01</small></span><span class="ec-pill ok">Verified</span></li>
+                  <li><span><b>ce-plus-2026-q3</b><small class="mono">sha256 03be7a95…5c10d2 · R2 · locked to 2027-09-01</small></span><span class="ec-pill ok">Verified</span></li>
+                  <li><span><b>pre-audit-2026-06</b><small class="mono">sha256 b6d04e18…77f3a9 · R2 · locked to 2027-06-01</small></span><span class="ec-pill ok">Verified</span></li>
+                </ul>
+                <p class="ec-note">Point-in-time posture grouped by the five Cyber Essentials control themes, signed with your organisation's minisign key and stored in R2 or on your own disk with a retention lock. <strong>Evidence for your assessor, not a certification.</strong></p>
+              </div>
+            </div>
+           </div>
+          </div>
+        </div>
+      </div>
+      </div>
+    </div>
+  </div>
+  </div>
+</section>
+
+<div class="wrap">
+  <section class="sec" id="modes">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Three Ways To Deploy</p>
+        <h2>Same signed policy. Your choice of control plane.</h2>
+        <p class="intro">Every Obuntu workstation verifies the same minisign-signed TOML policy locally before touching a single system file. Pick the simplest deployment that fits your team.</p>
+      </div>
+    </div>
+
+    <div data-tabs="enterprise-modes">
+      <div class="tabs" role="tablist" aria-label="Enterprise deployment modes">
+        <button class="tab" type="button" role="tab" data-tab="gitops" aria-selected="true"><span class="n">01</span> Signed Policy Only (GitOps)</button>
+        <button class="tab" type="button" role="tab" data-tab="selfhost" aria-selected="false"><span class="n">02</span> Self-Hosted Directory &amp; Console</button>
+        <button class="tab" type="button" role="tab" data-tab="cloud" aria-selected="false"><span class="n">03</span> Obuntu Cloud (Workers + D1)</button>
+      </div>
+
+      <div class="panel" role="tabpanel" data-panel="gitops">
+        <div class="bento bento-3">
+          <article class="cell">
+            <span class="cell-k">NO SERVER NEEDED <span class="fs-badge fs-experimental" data-feature="enterprise-policy-local" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <h3>Minisign-signed TOML</h3>
+            <p>Sign a plain <code>policy.toml</code> offline with <code>obuntu-policy-sign</code>. Workstations pin your public key in root-owned storage, reject rollbacks via monotonic serial numbers, and enforce expiry dates.</p>
+          </article>
+          <article class="cell">
+            <span class="cell-k">STATIC HTTPS FETCH <span class="fs-badge fs-experimental" data-feature="enterprise-policy-server" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <h3>Host anywhere over TLS</h3>
+            <p>Serve <code>policy.toml</code> and <code>policy.toml.minisig</code> from an internal web server, S3/R2 bucket or Git release. Enrolled machines poll hourly and keep enforcing the last verified policy offline.</p>
+          </article>
+          <article class="cell hi">
+            <span class="cell-k">RECEIPTS &amp; ROLLBACK <span class="fs-badge fs-experimental" data-feature="enterprise-policy-local" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <h3>Dry-run diff before apply</h3>
+            <p><code>obuntu-policy plan</code> shows every file and rule that will change. Locked desktop controls display <em>"Managed by &lt;Organisation&gt;"</em> in the UI, and leaving restores pre-policy receipts cleanly.</p>
+          </article>
+        </div>
+        <div class="term" style="margin-top:14px"><pre id="mode-gitops-cmds">obuntu-policy-sign keygen --out org-policy.key          # generate offline minisign signing keypair
+obuntu-policy-sign sign policy.toml --key org-policy.key # sign serial-checked policy.toml
+sudo obuntu-policy trust --pubkey RWQ...                 # pin your organisation public key on workstations
+sudo obuntu-policy apply --url https://policy.example.com/policy.toml --dry-run</pre><button class="copy" type="button" data-copy="mode-gitops-cmds">Copy</button></div>
+      </div>
+
+      <div class="panel" role="tabpanel" data-panel="selfhost" hidden>
+        <div class="bento bento-3">
+          <article class="cell">
+            <span class="cell-k">DIRECTORY SIGN-IN <span class="fs-badge fs-experimental" data-feature="enterprise-join-ad" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <h3>AD, Samba AD, FreeIPA &amp; LDAPS</h3>
+            <p>Graphical 4-step wizard (<code>obuntu-enterprise</code>) with read-only DNS SRV, port, NTP clock-skew and TLS CA pre-flight checks, atomic backups, and automatic rollback if any join step fails. Cleartext LDAP is refused.</p>
+          </article>
+          <article class="cell">
+            <span class="cell-k">SELF-HOSTED CONSOLE <span class="fs-badge fs-experimental" data-feature="cloud-service" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <h3><code>obuntu-console</code> on Node + SQLite</h3>
+            <p>Runs the exact same Enterprise Center web console and API on your own Ubuntu server using built-in Node 22.18+ SQLite WAL, hardened systemd sandboxing, loopback binding, and directory-group or OIDC login.</p>
+          </article>
+          <article class="cell hi">
+            <span class="cell-k">HYBRID &amp; TUNNEL <span class="fs-badge fs-experimental" data-feature="directory-tunnel" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <h3>Office LAN or remote laptops</h3>
+            <p>Pair with <strong>Obuntu Directory</strong> (guided Samba AD DC on a spare machine) and optionally expose enrolment over Tailscale or a sandboxed Cloudflare Tunnel (<code>obuntu-tunnel</code>) with zero open inbound firewall ports.</p>
+          </article>
+        </div>
+        <div class="term" style="margin-top:14px"><pre id="mode-selfhost-cmds">sudo apt install obuntu-console                          # optional self-hosted Enterprise Center package
+sudo obuntu-console-setup --org "Example Ltd" \
+  --public-url https://console.example.com \
+  --directory-realm CORP.EXAMPLE.COM                     # sets up SQLite WAL, master key &amp; obuntu-console.service
+obuntu-enterprise preflight ad --domain corp.example.com --admin Administrator</pre><button class="copy" type="button" data-copy="mode-selfhost-cmds">Copy</button></div>
+      </div>
+
+      <div class="panel" role="tabpanel" data-panel="cloud" hidden>
+        <div class="bento bento-3">
+          <article class="cell">
+            <span class="cell-k">YOUR OWN CLOUDFLARE <span class="fs-badge fs-experimental" data-feature="cloud-service" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <h3>Open-source Workers + isolated D1</h3>
+            <p><a href="https://github.com/obuntu-os/obuntu-cloud"><code>obuntu-os/obuntu-cloud</code></a> runs in your own Cloudflare account — there is no vendor-hosted SaaS middleman. Supports per-tenant isolated D1 databases and <code>global</code>, <code>eu</code>, <code>uk</code>, <code>us</code> and <code>fedramp</code> jurisdiction tags.</p>
+          </article>
+          <article class="cell">
+            <span class="cell-k">REPLAY &amp; RATE GUARD <span class="fs-badge fs-experimental" data-feature="cloud-join" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <h3>Durable Object + single-RTT check-in</h3>
+            <p><code>TenantGuard</code> Durable Objects enforce device-signature nonce replay protection and rate limits at the edge. Workstations check in and fetch ETag-cached signed policy in a single round trip.</p>
+          </article>
+          <article class="cell hi">
+            <span class="cell-k">WORM ARCHIVES &amp; SIEM <span class="fs-badge fs-experimental" data-feature="cloud-admin-roles" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <h3>R2 evidence &amp; signed webhooks</h3>
+            <p>Stores minisign-signed + SHA-256 Cyber Essentials Plus posture snapshots in R2 (or local disk) with WORM retention locks, and streams audit events via Cloudflare Queues and HMAC-SHA256 SIEM webhooks.</p>
+          </article>
+        </div>
+        <div class="term" style="margin-top:14px"><pre id="mode-cloud-cmds">git clone https://github.com/obuntu-os/obuntu-cloud.git
+cd obuntu-cloud &amp;&amp; npm ci &amp;&amp; npm test                    # offline typecheck + Node/SQLite test suite
+obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY</pre><button class="copy" type="button" data-copy="mode-cloud-cmds">Copy</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec" id="console">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Enterprise Center · v0.2.0</p>
+        <h2>Eleven sections. Desktop and web parity.</h2>
+        <p class="intro">The web console in <code>obuntu-cloud</code> / <code>obuntu-console</code> mirrors Obuntu's desktop Enterprise Center with plain HTML/CSS/JS, a strict <code>default-src 'none'</code> CSP, zero external CDNs, and server-enforced roles on every route.</p>
+      </div>
+    </div>
+
+    <div class="bento bento-3">
+      <article class="cell hi">
+        <span class="cell-k">ENROLMENT · TPM 2.0 · SCIM 2.0 <span class="fs-badge fs-experimental" data-feature="cloud-join" title="Shipped but not yet tested end to end">Experimental</span></span>
+        <h3>Hardware-attested join &amp; identity sync</h3>
+        <p>Issue expiring single- or multi-use join codes (with optional <code>require_tpm</code> NIST P-256 / Ed25519 TPM 2.0 attestation) and downgrade-safe device key rotation. Provision admins and policy groups from Okta, Entra ID, Keycloak or Google Workspace over <strong>SCIM 2.0</strong> with instant session revocation when a user is deprovisioned.</p>
+      </article>
+
+      <article class="cell">
+        <span class="cell-k">SIGNED POLICY &amp; PERMISSIONS <span class="fs-badge fs-experimental" data-feature="enterprise-permissions" title="Shipped but not yet tested end to end">Experimental</span></span>
+        <h3>One policy schema, dry-run diffs</h3>
+        <p>Twelve sections, the same schema the device engine accepts: <code>[lock]</code>, <code>[screen]</code>, <code>[usb]</code> (<span class="fs-badge fs-experimental" data-feature="enterprise-usbguard" title="Shipped but not yet tested end to end">Experimental</span> USBGuard), <code>[firewall]</code>, <code>[apt]</code>, <code>[flatpak]</code>, <code>[snap]</code>, <code>[ai]</code> (keep AI strictly local or allow named providers), <code>[voice]</code>, <code>[browser]</code>, <code>[wifi_8021x]</code> (<span class="fs-badge fs-experimental" data-feature="enterprise-8021x" title="Shipped but not yet tested end to end">Experimental</span> PEAP/TTLS) and per-group <code>[permissions]</code> (<code>Administrator</code>, <code>Helpdesk</code>, <code>User</code> enforced via <code>visudo</code>-checked sudoers and polkit).</p>
+      </article>
+
+      <article class="cell">
+        <span class="cell-k">UPDATE RINGS <span class="fs-badge fs-experimental" data-feature="cloud-service" title="Shipped but not yet tested end to end">Experimental</span></span>
+        <h3>Health-gated staged rollouts</h3>
+        <p>Assign devices to <code>canary</code>, <code>pilot</code> and the required <code>standard</code> ring, plus custom rings of your own. Automatic promotion checks fleet check-in health thresholds before advancing a release, holds automatically on regressions, and gives operators one-click <code>pause</code>, <code>resume</code> and <code>promote_now</code> overrides.</p>
+      </article>
+
+      <article class="cell">
+        <span class="cell-k">AUDIT EVIDENCE &amp; SCANNERS <span class="fs-badge fs-experimental" data-feature="compliance-checks" title="Shipped but not yet tested end to end">Experimental</span></span>
+        <h3>Cyber Essentials Plus &amp; Qualys ready</h3>
+        <p>Exports minisign-signed + SHA-256 posture archives with WORM retention locks, plus device CSV inventory and <span class="fs-badge fs-experimental" data-feature="enterprise-compliance-report" title="Shipped but not yet tested end to end">Experimental</span> local compliance reports. Because Obuntu leaves Canonical's Ubuntu 26.04 packages and <code>/etc/os-release</code> untouched <span class="fs-badge fs-tested" data-feature="signed-apt-packages" title="Tested 2026-12-16 on Obuntu test VM">Tested</span>, Qualys Cloud Agent and USN scanners recognise it out of the box. <em>Reports evidence; does not certify compliance.</em></p>
+      </article>
+
+      <article class="cell">
+        <span class="cell-k">RBAC &amp; REMOTE ACTIONS <span class="fs-badge fs-experimental" data-feature="cloud-admin-roles" title="Shipped but not yet tested end to end">Experimental</span></span>
+        <h3><code>owner</code> · <code>admin</code> · <code>helpdesk</code> · <code>auditor</code></h3>
+        <p>Helpdesk can issue join codes and send a remote screen lock; auditors get read-only access to posture, archives and the audit log; owners manage administrators and SCIM tokens. Remote wipe requires typed confirmation, records a full lifecycle, can be cancelled before execution, and honours local confirmation rules.</p>
+      </article>
+
+      <article class="cell">
+        <span class="cell-k">SIEM &amp; ZERO EXTERNAL CDNS <span class="fs-badge fs-experimental" data-feature="cloud-service" title="Shipped but not yet tested end to end">Experimental</span></span>
+        <h3>Signed webhooks &amp; strict security</h3>
+        <p>Webhook secrets are wrapped with AES-GCM at rest, outbound deliveries are signed with <code>X-Obuntu-Signature-256</code> and block SSRF targets, browser sessions hash cookie IDs with SHA-256 + CSRF tokens, and every static font and script is served locally with Brotli/ETag caching.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="sec" id="privacy-boundary">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Privacy Boundary</p>
+        <h2>Fleet management without employee spyware.</h2>
+        <p class="intro">People do their best work on a machine they trust. Even when enrolled in an organisation, Obuntu enforces a hard line between security posture and personal activity.</p>
+      </div>
+    </div>
+
+    <div class="bento bento-2">
+      <article class="cell">
+        <span class="cell-k">WHAT CHECK-INS REPORT</span>
+        <h3>Posture booleans &amp; release versions</h3>
+        <ul class="specs">
+          <li><strong>OS &amp; ring</strong><span>Ubuntu 26.04 / Obuntu package version, architecture, assigned update ring and active policy serial.</span></li>
+          <li><strong>Hardening flags</strong><span>Boolean pass/fail for LUKS2 disk encryption, Secure Boot, UFW firewall, AppArmor, automatic updates and idle screen lock.</span></li>
+          <li><strong>Vulnerability counts</strong><span>Aggregate fixable CVE counts and pending remote action receipts (lock / wipe status).</span></li>
+        </ul>
+      </article>
+
+      <article class="cell hi">
+        <span class="cell-k">NEVER COLLECTED OR TRANSMITTED</span>
+        <h3>Zero personal or workspace surveillance</h3>
+        <ul class="specs">
+          <li><strong>No user content</strong><span>Never reads or uploads home-folder files, documents, source code, clipboard history or screenshots.</span></li>
+          <li><strong>No activity tracking</strong><span>Never logs visited URLs, running window titles, keystrokes, webcam/mic state or Wi-Fi location history.</span></li>
+          <li><strong>No AI prompt harvesting</strong><span>Local models and Whisper stay on-device; policy can disable cloud AI completely without inspecting prompts.</span></li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <section class="sec" id="commands">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Inspect &amp; Verify</p>
+        <h2>Plain commands and open repositories.</h2>
+        <p class="intro">Every client enforcer on the workstation and every route on the server is open-source code you can read, self-test offline and audit before rolling out.</p>
+      </div>
+    </div>
+
+    <div class="sheet">
+      <div class="row">
+        <h3>Directory pre-flight &amp; join <span class="fs-badge fs-experimental" data-feature="enterprise-join-ad" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <p>Checks DNS SRV records, DC ports, NTP clock offset, hostname length, TLS CA certificates (for <span class="fs-badge fs-experimental" data-feature="enterprise-join-ldap" title="Shipped but not yet tested end to end">Experimental</span> LDAPS) or <span class="fs-badge fs-experimental" data-feature="enterprise-join-freeipa" title="Shipped but not yet tested end to end">Experimental</span> FreeIPA enrolment before printing the exact plan.</p>
+        <div class="check"><code>obuntu-enterprise preflight ad --domain corp.example.com --admin Administrator</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
+      </div>
+      <div class="row">
+        <h3>Offline policy &amp; permissions self-test <span class="fs-badge fs-experimental" data-feature="enterprise-policy-local" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <p>Verifies minisign signatures, serial and expiry checks, dry-run diffs, and <code>visudo</code>/polkit group permission generation locally without touching live system files.</p>
+        <div class="check"><code>obuntu-policy self-test &amp;&amp; obuntu-enterprise permissions show</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
+      </div>
+      <div class="row">
+        <h3>Install self-hosted Enterprise Center <span class="fs-badge fs-experimental" data-feature="cloud-service" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <p>Optional signed package in the Obuntu APT repository (and published on <a href="https://github.com/obuntu-os/obuntu-cloud/releases"><code>obuntu-os/obuntu-cloud</code> releases</a>). Never pre-installed on desktop ISOs.</p>
+        <div class="check"><code>sudo apt install obuntu-console &amp;&amp; obuntu-console-setup --help</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
+      </div>
+      <div class="row">
+        <h3>Local compliance &amp; scanner readiness check <span class="fs-badge fs-experimental" data-feature="enterprise-compliance-report" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <p>Outputs machine-readable JSON combining OS hardening checks, active policy state and directory status for internal audits.</p>
+        <div class="check"><code>obuntu-enterprise compliance --json</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec" id="honest-limits">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Current Scope &amp; Roadmap</p>
+        <h2>What is experimental and what is not built yet.</h2>
+      </div>
+    </div>
+    <div class="fs-callout">
+      <h3>Honest status before you roll out to a fleet</h3>
+      <p>The client tools (<code>obuntu-enterprise</code>, <code>obuntu-policy</code>, <code>obuntu-directory</code>) and <a href="https://github.com/obuntu-os/obuntu-cloud"><code>obuntu-os/obuntu-cloud</code></a> v0.2.0 pass offline unit, crypto, RBAC, SCIM and loopback Node/SQLite integration suites, and are labelled <strong>Experimental</strong> until full end-to-end trials against live Windows Server AD, FreeIPA and production Cloudflare deployments are recorded on the <a href="../status/">feature status page</a>. Test on one spare machine before rolling out widely.</p>
+      <p>Two Windows-centric items are explicitly <strong>not built yet</strong>: managing Obuntu from the Windows Group Policy MMC console via ADMX templates <span class="fs-badge fs-not-available" data-feature="enterprise-gpo-admx" title="Not built yet.">Not available yet</span> (use signed <code>policy.toml</code> or Enterprise Center instead) and directory-backed local admin password rotation (LAPS) <span class="fs-badge fs-not-available" data-feature="enterprise-laps" title="Not built yet.">Not available yet</span>. Deep-dive manuals live in <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/ENTERPRISE.md"><code>docs/ENTERPRISE.md</code></a>, <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/OBUNTU-DIRECTORY.md"><code>docs/OBUNTU-DIRECTORY.md</code></a> and <a href="https://github.com/obuntu-os/obuntu-cloud/blob/master/docs/OBUNTU-CLOUD.md"><code>docs/OBUNTU-CLOUD.md</code></a>.</p>
+    </div>
+  </section>
+</div>
+
+<footer>
+  <div class="wrap">
+    <div class="share-strip">
+      <div class="share-strip-copy"><strong>Evaluating Obuntu for your engineering or security team?</strong> Share or copy the direct link to this page.</div>
+      <div class="share-btns">
+        <a class="sbtn hi" href="../share/">Make your card</a>
+        <button class="sbtn" type="button" data-share-page>Share</button>
+        <button class="sbtn" type="button" data-copy-page>Copy link</button>
+      </div>
+    </div>
+    <p class="big"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></p>
+    <div class="cols">
+      <div class="links">
+        <a href="../">Home</a>
+        <a href="../desktop/">Desktop &amp; AI</a>
+        <a href="../security/">Security</a>
+        <a href="./">Enterprise</a>
+        <a href="../status/">Feature status</a>
+        <a href="../download/">Download</a>
+        <a href="../share/">Share</a>
+        <a href="../try/?boot=1">Try live</a>
+        <a href="https://github.com/obuntu-os/obuntu">GitHub</a>
+      </div>
+      <div>Obuntu is an independent, unofficial project. It is not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Hyprland, Cloudflare, Microsoft, Aqua Security (Trivy), or any other company or project mentioned on this site. All trademarks belong to their respective owners.</div>
+    </div>
+  </div>
+</footer>
+
+<script src="../theme.js"></script>
+</body>
+</html>
