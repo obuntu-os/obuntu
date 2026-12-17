@@ -1,0 +1,33 @@
+[Unit]
+Description=Obuntu LAPS: rotate the local admin password and escrow it (Experimental)
+Documentation=file:///usr/share/doc/obuntu/ENTERPRISE.md
+ConditionPathExists=/etc/obuntu/enterprise/laps.json
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/obuntu-laps rotate --quiet
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=5min
+# It must be able to change /etc/shadow (chpasswd) and /var/lib/obuntu/laps, nothing else.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc /var/lib/obuntu
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native

@@ -217,6 +217,7 @@ ENUMS = {
     ("ai", "mode"): ("local", "hybrid", "cloud"),
     ("wifi_8021x", "eap"): ("peap", "ttls"),
     ("wifi_8021x", "phase2"): ("mschapv2", "pap"),
+    ("laps", "backend"): ("ldap", "directory", "vault"),
 }
 # section -> key -> type ("bool", "int", "str", "list[str]", "enum", "table", "rules", "sources", "url")
 SCHEMA_KEYS: dict[str, dict[str, str]] = {
@@ -240,6 +241,9 @@ SCHEMA_KEYS: dict[str, dict[str, str]] = {
     # Roles from domain groups (Directory) or Cloud assignment; deep checks in permissions.validate.
     "permissions": {"groups": "table", "members": "table", "roles": "table", "helpdesk_actions": "list[str]",
                     "ssh_login_groups": "list[str]", "rdp_login_groups": "list[str]", "ssh_keep_local_admins": "bool"},
+    # Local Admin Password Rotation (obuntu-laps). allow_root and the token path are local-only, never policy.
+    "laps": {"enabled": "bool", "account": "str", "rotate_days": "int", "password_length": "int",
+             "backend": "enum", "ldap_uri": "str", "computer_dn": "str", "directory_url": "url"},
     "wifi_8021x": {"ssid": "ssid", "eap": "enum", "phase2": "enum", "ca_cert_pem": "pem",
                    "server_name": "hostname", "anonymous_identity": "identity"},
 }
@@ -293,6 +297,8 @@ def _check_value(sec: str, key: str, kind: str, v, errors: list[str]):
         errors.append(f"{where} must be true or false")
     elif kind == "int" and (not isinstance(v, int) or isinstance(v, bool)):
         errors.append(f"{where} must be a whole number")
+    elif kind == "str" and not isinstance(v, str):
+        errors.append(f"{where} must be text")
     elif kind == "list[str]" and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
         errors.append(f"{where} must be a list of strings")
     elif kind == "enum" and v not in ENUMS[(sec, key)]:
@@ -434,6 +440,9 @@ def validate(policy: dict, now: dt.datetime | None = None) -> tuple[dict, list[s
     if "permissions" in out:
         from enterprise import permissions as _perm
         errors += _perm.validate(out["permissions"])
+    if "laps" in out:
+        from enterprise import laps as _laps
+        errors += _laps.validate_config({**out["laps"], "allow_root": False})
     w = out.get("wifi_8021x")
     if w is not None:
         for need in ("ssid", "ca_cert_pem", "server_name"):

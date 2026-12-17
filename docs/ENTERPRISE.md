@@ -367,8 +367,36 @@ Not done yet: per-user camera/microphone at the kernel, Samba GPO rights for rol
 and docs were read, no code was copied): sign-in to SSH and remote desktop limited to chosen directory groups; privileged
 actions limited to a named list instead of blanket root, with short-lived approvals (here: exact sudo commands that ask for
 the password again after 5 minutes); a polkit rule for virtual-machine control; policy validate / plan / apply as separate steps;
-drift detection against what was generated. Considered and *not* adopted here: LAPS-style rotated admin password (listed as not
-available above), restoring `nsswitch.conf` after updates (not needed so far: nothing in Obuntu's update path rewrites it), profile export from a reference PC (a signed policy is the profile).
+drift detection against what was generated. Considered and *not* adopted here: restoring `nsswitch.conf` after updates (not needed so far: nothing in Obuntu's update path rewrites it), profile export from a reference PC (a signed policy is the profile).
+
+## 2c. Local admin password rotation (`obuntu-laps`, Experimental)
+
+LAPS: a random password for one local admin account, rotated on a schedule and escrowed where only admins can read it.
+
+```
+sudo obuntu-laps configure --account obuadmin --backend ldap --ldap-uri ldaps://dc1.example.com \
+     --computer-dn "CN=PC1,OU=Workstations,DC=example,DC=com" --rotate-days 30 --enable
+obuntu-laps status [--json]             rotate [--force] [--dry-run] [--json]
+sudo obuntu-laps read [--host H] [--json]            self-test
+```
+
+- **Backends.** `ldap`: writes Windows LAPS (`msLAPS-Password` JSON, expiry as FILETIME) and optionally the legacy
+  `ms-Mcs-AdmPwd` attributes with `ldapmodify` over GSSAPI (needs the PC's Kerberos ticket). The LDIF goes in on stdin only;
+  cleartext `ldap://` is refused unless `--starttls`. `directory`: Obuntu Directory / Cloud over HTTPS with a bearer token in
+  the root-only `/etc/obuntu/enterprise/laps.token`. `vault`: a root-only `/var/lib/obuntu/laps/vault.json` for standalone or
+  air-gapped PCs (the password then lives on the same PC: not real escrow).
+- **Order.** New password, then **escrow first**; if that fails the account is not touched. Then `chpasswd` (stdin only),
+  then metadata in `/var/lib/obuntu/laps/state.json`. The state file never holds a password. If `chpasswd` fails, the
+  previous escrow is put back.
+- **Safety.** `root` is refused unless `allow_root` is set locally (never by policy). Account names must be `[a-z_][a-z0-9_-]{0,31}`.
+  Passwords are 16-64 characters with upper, lower, digit and symbol.
+- **Schedule.** `obuntu-laps.timer` (daily, up to 1 h jitter) runs `rotate`, which only acts when the password is due.
+- **Policy.** A `[laps]` table (`enabled`, `account`, `rotate_days`, `password_length`, `backend`, `ldap_uri`, `computer_dn`,
+  `directory_url`) writes a managed `/etc/obuntu/enterprise/laps.json` (0600) and enables or disables the timer; local
+  `configure` then refuses to change it.
+- **Tested:** offline unit tests with fake backends and a fake `chpasswd`. **Not tested:** a real Active Directory / Samba
+  schema with the LAPS attributes, the Directory/Cloud endpoint (`/api/v1/laps/<host>` is the client's assumption), and a real
+  password change on a live PC.
 
 ## 3. Packages and support
 

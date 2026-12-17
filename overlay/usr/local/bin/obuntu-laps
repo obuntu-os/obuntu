@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""obuntu-laps: rotate a local admin password and escrow it (LAPS, Experimental).
+
+  obuntu-laps status [--json]         enabled?, account, backend, last/next rotation (never the password)
+  obuntu-laps configure --account USER --backend ldap|directory|vault [--rotate-days 30] [--length 20]
+                        [--ldap-uri URI --computer-dn DN [--starttls]] [--directory-url HTTPS-URL]
+                        [--vault-path FILE] [--enable|--disable]
+  obuntu-laps rotate [--force] [--dry-run] [--json] [--quiet]
+                                      new random password: escrow first, then set it on the account
+  obuntu-laps read [--host HOST] [--json]
+                                      show the escrowed password (root only)
+  obuntu-laps self-test               run the offline tests
+
+Changing anything needs root. The password is never written to the state file, argv or the journal.
+Set OBUNTU_LAPS_ROOT to work on a copy.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import sys
+
+for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if _lib.is_dir() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+
+from enterprise import laps                     # noqa: E402
+
+
+def need_root(dry_run: bool = False):
+    if dry_run or os.geteuid() == 0 or os.environ.get("OBUNTU_LAPS_ROOT"):
+        return
+    sys.exit("obuntu-laps: this needs root (use pkexec or sudo)")
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="obuntu-laps", description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("status"); s.add_argument("--json", action="store_true")
+    c = sub.add_parser("configure")
+    c.add_argument("--account", required=True)
+    c.add_argument("--backend", required=True, choices=laps.BACKENDS)
+    c.add_argument("--rotate-days", type=int)
+    c.add_argument("--length", type=int)
+    c.add_argument("--ldap-uri"); c.add_argument("--computer-dn"); c.add_argument("--directory-url")
+    c.add_argument("--vault-path"); c.add_argument("--starttls", action="store_true")
+    c.add_argument("--allow-root", action="store_true", help="allow rotating root (not recommended)")
+    g = c.add_mutually_exclusive_group()
+    g.add_argument("--enable", action="store_true"); g.add_argument("--disable", action="store_true")
+    r = sub.add_parser("rotate")
+    r.add_argument("--force", action="store_true"); r.add_argument("--dry-run", action="store_true")
+    r.add_argument("--json", action="store_true"); r.add_argument("--quiet", action="store_true")
+    d = sub.add_parser("read"); d.add_argument("--host"); d.add_argument("--json", action="store_true")
+    sub.add_parser("self-test")
+    return ap
+
+
+def main(argv: list[str]) -> int:
+    a = parser().parse_args(argv)
+    paths = laps.Paths()
+    try:
+        return run(a, paths)
+    except laps.LapsError as e:
+        print(f"obuntu-laps: {e}", file=sys.stderr)
+        return 1
+
+
+def run(a, paths: laps.Paths) -> int:
+    if a.cmd == "status":
+        st = laps.status(paths)
+        if a.json:
+            print(json.dumps(st, indent=2, sort_keys=True))
+        else:
+            print(f"LAPS: {'enabled' if st['enabled'] else 'disabled'}" + ("  (managed by your organisation)" if st["managed"] else ""))
+            print(f"  account   {st['account'] or '-'}    backend {st['backend']}    every {st['rotate_days']} days")
+            print(f"  rotated   {st['rotated_at'] or 'never'}    expires {st['expires_at'] or '-'}    due: {'yes' if st['due'] else 'no'}")
+            print(f"  last run  {st['last_status']}")
+        return 0
+    if a.cmd == "configure":
+        need_root()
+        cfg = laps.load_config(paths)
+        if cfg.get("managed"):
+            raise laps.LapsError("LAPS is managed by your organisation's policy: change it there")
+        cfg.update(account=a.account, backend=a.backend)
+        for key, val in (("rotate_days", a.rotate_days), ("password_length", a.length), ("ldap_uri", a.ldap_uri),
+                         ("computer_dn", a.computer_dn), ("directory_url", a.directory_url), ("vault_path", a.vault_path)):
+            if val is not None:
+                cfg[key] = val
+        if a.starttls:
+            cfg["use_starttls"] = True
+        if a.allow_root:
+            cfg["allow_root"] = True
+        if a.enable or a.disable:
+            cfg["enabled"] = a.enable
+        laps.save_config(paths, cfg)
+        print(f"obuntu-laps: saved {paths.config}" + ("" if cfg["enabled"] else " (not enabled yet: add --enable)"))
+        return 0
+    if a.cmd == "rotate":
+        need_root(a.dry_run)
+        res = laps.rotate(paths, force=a.force, dry_run=a.dry_run)
+        if a.json:
+            print(json.dumps(res, indent=2, sort_keys=True))
+        elif not a.quiet or res.get("rotated"):
+            if res["rotated"]:
+                print(("would rotate" if a.dry_run else "rotated") + f" {res['account']} ({res['backend']}); next due {res['expires_at']}")
+            else:
+                print(f"not rotated: {res['reason']}")
+        return 0
+    if a.cmd == "read":
+        need_root()
+        rec = laps.read_password(paths, a.host)
+        if a.json:
+            print(json.dumps(rec, indent=2, sort_keys=True))
+        else:
+            print(f"{rec['host']}  account {rec['account'] or '-'}  expires {rec['expires_at'] or '-'}")
+            print(rec["password"])
+        return 0
+    if a.cmd == "self-test":
+        import unittest
+        from enterprise import laps_tests
+        r = unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.loadTestsFromModule(laps_tests))
+        return 0 if r.wasSuccessful() else 1
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
