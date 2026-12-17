@@ -71,7 +71,14 @@ HYPR_REFRESH_EVENTS = frozenset({
 VISUAL_EVENTS = HYPR_REFRESH_EVENTS | frozenset({
     "openlayer", "closelayer", "activewindow", "activewindowv2", "changefloatingmode", "fullscreen",
 })
-ATSPI_EVENTS = ("object:children-changed", "object:state-changed", "focus:", "object:text-changed")
+ATSPI_EVENTS = (
+    "object:children-changed",
+    "object:state-changed",
+    "focus:",
+    "object:text-changed",
+    "object:property-change:accessible-name",
+    "object:bounds-changed",
+)
 
 
 def log(msg: str) -> None:
@@ -658,6 +665,7 @@ class Agentd:
         self.hypr_buf = b""
         self._refresh_t: dict[str, Any] | None = None
         self._walk_t: dict[str, Any] | None = None
+        self._walk_due = 0.0
         self._reconnect_t: dict[str, Any] | None = None
         self._psi_t: dict[str, Any] | None = None
         self._last_walk = -1e9
@@ -1085,23 +1093,28 @@ class Agentd:
         return self.atspi_on
 
     def _event_pid(self, ev: Any) -> int:
-        app = getattr(ev, "sender", None)
-        key = ""
-        try:
-            key = str(app.app.bus_name) if app is not None and app.app is not None else ""
-        except Exception:
+        for attr in ("sender", "source"):
+            obj = getattr(ev, attr, None)
+            if obj is None:
+                continue
             key = ""
-        if key and key in self._pid_by_app:
-            return self._pid_by_app[key]
-        try:
-            pid = int(app.get_process_id()) if app is not None else 0
-        except Exception:
-            pid = 0
-        if key:
-            if len(self._pid_by_app) > 512:
-                self._pid_by_app.clear()
-            self._pid_by_app[key] = pid
-        return pid
+            try:
+                key = str(obj.app.bus_name) if obj.app is not None else ""
+            except Exception:
+                key = ""
+            if key and key in self._pid_by_app:
+                return self._pid_by_app[key]
+            try:
+                pid = int(obj.get_process_id())
+            except Exception:
+                pid = 0
+            if pid > 0:
+                if key:
+                    if len(self._pid_by_app) > 512:
+                        self._pid_by_app.clear()
+                    self._pid_by_app[key] = pid
+                return pid
+        return 0
 
     def _on_atspi_event(self, ev: Any) -> None:
         self.events["atspi"] += 1
@@ -1120,18 +1133,24 @@ class Agentd:
         wanted = any(w.kind == "element" for w in self.waiters)
         if not wanted and not (self.warm and self.level == 0):
             return
-        if self._walk_t is not None and self._walk_t.get("id") is not None:
-            return
         if delay is None:
             delay = self.WAITER_DELAY if wanted else self.WARM_DELAY
             if wanted and self.level >= 1:
                 delay = 0.3
-        since = time.monotonic() - self._last_walk
+        now = time.monotonic()
+        since = now - self._last_walk
         min_iv = self.WAITER_DELAY * 2 if wanted else self.WARM_MIN_INTERVAL
-        delay = max(delay, min_iv - since)
-        self._walk_t = self.loop.call_later(max(0.0, delay), self._do_walk)
+        delay = max(0.0, delay, min_iv - since)
+        due = now + delay
+        if self._walk_t is not None and self._walk_t.get("id") is not None:
+            if due >= self._walk_due - 0.01:
+                return
+            self.loop.cancel(self._walk_t)
+        self._walk_due = due
+        self._walk_t = self.loop.call_later(delay, self._do_walk)
 
     def _do_walk(self) -> None:
+        self._walk_due = 0.0
         addr = self.model.active.get("address", "")
         if not addr:
             return

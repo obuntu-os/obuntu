@@ -485,6 +485,54 @@ class DaemonTests(unittest.TestCase):
         self.assertNotIn("someone@example.com", blob)
         self.assertNotIn("Save", blob)
 
+    def test_atspi_event_pid_does_not_poison_cache_and_falls_back_to_source(self):
+        class _App:
+            def __init__(self, bus):
+                self.bus_name = bus
+
+        class _Obj:
+            def __init__(self, bus, pid):
+                self.app = _App(bus)
+                self._pid = pid
+
+            def get_process_id(self):
+                return self._pid
+
+        class _Ev:
+            def __init__(self, sender, source=None):
+                self.sender = sender
+                self.source = source
+
+        # A transient 0-PID event must never poison _pid_by_app for that bus name.
+        self.assertEqual(self.d._event_pid(_Ev(_Obj(":1.9", 0))), 0)
+        self.assertNotIn(":1.9", self.d._pid_by_app)
+        # Falls back to ev.source when ev.sender has pid 0.
+        self.assertEqual(self.d._event_pid(_Ev(_Obj(":1.9", 0), _Obj(":1.9", 4321))), 4321)
+        self.assertEqual(self.d._pid_by_app[":1.9"], 4321)
+        # Subscribes to GTK3/Qt dynamic widget and label-change events.
+        self.assertIn("object:bounds-changed", agentd.ATSPI_EVENTS)
+        self.assertIn("object:property-change:accessible-name", agentd.ATSPI_EVENTS)
+
+    def test_element_waiter_accelerates_pending_warm_walk(self):
+        self.call("snapshot")
+        # Trigger a background warm walk (400 ms min interval) while no waiter exists,
+        # then immediately start wait_for(element) and fire another event; it should
+        # preempt the slower warm timer instead of waiting the full 400 ms.
+        self.on_loop(lambda: self.d.on_app_changed(101))
+        time.sleep(0.05)
+        self.w.extra[101] = [("label", "Fast")]
+        out = {}
+        t0 = time.monotonic()
+        t = threading.Thread(target=lambda: out.setdefault("r", agentd_client.call(
+            "wait_for", path=self.sock, timeout=5, condition={"element": {"name": "Fast", "role": "label"}}, within=4)))
+        t.start()
+        time.sleep(0.03)
+        self.on_loop(lambda: self.d.on_app_changed(101))
+        t.join(5)
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        self.assertTrue(out["r"]["ok"], out)
+        self.assertLess(elapsed_ms, 280.0)
+
 
 # ---------------------------------------------------------------------------
 # Client + perception/actuator integration (daemon faked at the client boundary)
