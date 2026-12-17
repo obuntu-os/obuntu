@@ -254,8 +254,20 @@ class NativeLoopTests(unittest.TestCase):
         replies = iter(['{"action":"key","text":"Ctrl+S","say":"Saving"}'])
         be = P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3"))
         monitor = HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True)
-        threading.Timer(0.2, lambda: monitor.trigger_abort("test stop")).start()
-        res, hud, act = run(be, monitor=monitor, pol=policy(mode="local", shots=False), background=True)
+        hud = FakeHud()
+
+        def abort_once_paused():
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if any("foreground" in str(u.get("caption", "")).lower() for u in hud.updates):
+                    break
+                time.sleep(0.02)
+            monitor.trigger_abort("test stop")
+
+        t = threading.Thread(target=abort_once_paused, daemon=True)
+        t.start()
+        res, hud, act = run(be, hud=hud, monitor=monitor, pol=policy(mode="local", shots=False), background=True)
+        t.join(timeout=2.0)
         self.assertEqual(act.calls, [])
         self.assertTrue(any("foreground" in str(u.get("caption", "")).lower() for u in hud.updates))
         self.assertEqual(res["status"], "aborted")
