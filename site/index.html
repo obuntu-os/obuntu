@@ -161,14 +161,14 @@
       <div class="panel" role="tabpanel" data-panel="desktop">
         <div class="bento bento-asym">
           <article class="cell hi">
-            <span class="cell-k">WAYLAND WORKSTATION <span class="fs-badge fs-tested" data-feature="desktop-shell" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span></span>
+            <span class="cell-k">WAYLAND WORKSTATION <span class="fs-badge fs-tested fs-hidden" data-feature="desktop-shell" hidden></span></span>
             <h3>Fast GUI desktop. Zero GNOME or XFCE bloat.</h3>
             <p>We strip GNOME and XFCE desktop sessions and APT-pin them out so they never creep back in. You get Hyprland tiling and floating windows, a 24px Quickshell top bar, a 36px dock, and one command menu (<kbd>Super</kbd> <kbd>Space</kbd>) for apps, files, Wi-Fi, themes and AI.</p>
             <ul class="specs">
-              <li><strong>Top bar panels <span class="fs-badge fs-tested" data-feature="topbar-panels" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span></strong><span>Sound, Wi-Fi, Bluetooth, battery, performance, security, session and calendar drop-downs, plus a dock with running apps.</span></li>
-              <li><strong>25 live themes <span class="fs-badge fs-tested" data-feature="themes" title="Tested 2026-12-16 on Obuntu test VM">Tested</span></strong><span>Borders, bar, dock, GTK, Foot, Ghostty, Neovim and 10 custom wallpapers switch in one go.</span></li>
-              <li><strong>Flea + Tailscale <span class="fs-badge fs-tested" data-feature="thunar-remote" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></strong><span>Native Rust/GPUI file manager (with Thunar optional) with built-in <code>smb://</code>, <code>sftp://</code>, <code>davs://</code>, Taildrop and live Tailscale peer browsing via <code>obuntu-connect</code>.</span></li>
-              <li><strong>Drop-in AppImages <span class="fs-badge fs-tested" data-feature="appimages" title="Tested 2026-12-17 on Obuntu test VM">Tested</span></strong><span>Drop a file into <code>~/Applications</code> and it pulls the real icon, adds Wayland hints and puts it in your launcher.</span></li>
+              <li><strong>Top bar panels <span class="fs-badge fs-tested fs-hidden" data-feature="topbar-panels" hidden></span></strong><span>Sound, Wi-Fi, Bluetooth, battery, performance, security, session and calendar drop-downs, plus a dock with running apps.</span></li>
+              <li><strong>25 live themes <span class="fs-badge fs-vm" data-feature="themes" title="Tested 2026-12-16 in Obuntu test VM (real hardware test pending)">VM tested</span></strong><span>Borders, bar, dock, GTK, Foot, Ghostty, Neovim and 10 custom wallpapers switch in one go.</span></li>
+              <li><strong>Flea + Tailscale <span class="fs-badge fs-tested fs-hidden" data-feature="thunar-remote" hidden></span></strong><span>Native Rust/GPUI file manager (with Thunar optional) with built-in <code>smb://</code>, <code>sftp://</code>, <code>davs://</code>, Taildrop and live Tailscale peer browsing via <code>obuntu-connect</code>.</span></li>
+              <li><strong>Drop-in AppImages <span class="fs-badge fs-vm" data-feature="appimages" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span></strong><span>Drop a file into <code>~/Applications</code> and it pulls the real icon, adds Wayland hints and puts it in your launcher.</span></li>
             </ul>
             <div class="cell-foot">
               <a class="cell-link" href="desktop/">See desktop &amp; live theme switcher →</a>
@@ -176,12 +176,12 @@
           </article>
           <div class="bento" style="border:0;border-radius:0">
             <article class="cell">
-              <span class="cell-k">CURSORS &amp; HARDWARE <span class="fs-badge fs-tested" data-feature="laptop-hardware" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
+              <span class="cell-k">CURSORS &amp; HARDWARE <span class="fs-badge fs-tested fs-hidden" data-feature="laptop-hardware" hidden></span></span>
               <h3>Lean cursors and real laptop support</h3>
               <p>Ships with our dark and light open-tip Droplet cursor and swaps styles on demand. Hybrid-GPU laptops keep the discrete NVIDIA card asleep until needed. Thunderbolt docks, lid handling, TPM 2.0 unlock and battery charge caps are wired in.</p>
             </article>
             <article class="cell">
-              <span class="cell-k">NORMAL APPS KEPT <span class="fs-badge fs-tested" data-feature="everyday-apps" title="Tested 2026-12-17 on Obuntu test VM">Tested</span></span>
+              <span class="cell-k">NORMAL APPS KEPT <span class="fs-badge fs-vm" data-feature="everyday-apps" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span></span>
               <h3>Snaps, your browser and daily apps work</h3>
               <p><code>snapd</code> and the Ghostty terminal come installed, and you pick your browser while installing (Zen, Ladybird, Firefox, Chromium, Brave, Chrome or none; the choice is yours). Flatpak, CUPS printing and ModemManager aren't preinstalled but install normally with apt; we don't block them. We only cut the heavy desktop bloat, not the tools people need for work.</p>
             </article>
@@ -193,13 +193,13 @@
       <div class="panel" role="tabpanel" data-panel="security" hidden>
         <div class="bento bento-asym">
           <article class="cell hi">
-            <span class="cell-k">ZERO TELEMETRY &amp; LIVE CVE CHECKS <span class="fs-badge fs-tested" data-feature="privacy-baseline" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
+            <span class="cell-k">ZERO TELEMETRY &amp; LIVE CVE CHECKS <span class="fs-badge fs-tested fs-hidden" data-feature="privacy-baseline" hidden></span></span>
             <h3>Locked down on boot one. Check everything yourself.</h3>
             <p>We never edit <code>/etc/os-release</code> or replace Ubuntu's kernel or base packages, so security scanners match straight to Ubuntu Security Notices. Obuntu adds its own 7 GPG-signed APT packages (<code>obuntu-workstation</code>, <code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>quickshell</code> and <code>waypilot-core</code>) plus APT pins that keep telemetry and GNOME out. Standard <code>sudo apt upgrade</code> updates both Ubuntu and Obuntu cleanly.</p>
             <ul class="specs">
-              <li><strong><code>obuntu-privacy</code> <span class="fs-badge fs-tested" data-feature="privacy-baseline" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></strong><span>Strips and APT-pins OS telemetry, locks down 7 browsers (including Zen) and sets 17 CLI opt-outs.</span></li>
-              <li><strong><code>obuntu-trivy</code> <span class="fs-badge fs-tested" data-feature="trivy" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></strong><span>Trivy plus live Canonical USN and CISA KEV feeds, a local HTML dashboard, and autopatch for fixable Critical/High CVEs.</span></li>
-              <li><strong>Pinned GPG &amp; clipboard <span class="fs-badge fs-tested" data-feature="clipboard-redaction" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></strong><span>Third-party APT keys (Brave, Tailscale, Trivy and more) checked against pinned 40-character fingerprints over TLS 1.2+, plus <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd> to strip secrets and PII from your clipboard.</span></li>
+              <li><strong><code>obuntu-privacy</code> <span class="fs-badge fs-tested fs-hidden" data-feature="privacy-baseline" hidden></span></strong><span>Strips and APT-pins OS telemetry, locks down 7 browsers (including Zen) and sets 17 CLI opt-outs.</span></li>
+              <li><strong><code>obuntu-trivy</code> <span class="fs-badge fs-tested fs-hidden" data-feature="trivy" hidden></span></strong><span>Trivy plus live Canonical USN and CISA KEV feeds, a local HTML dashboard, and autopatch for fixable Critical/High CVEs.</span></li>
+              <li><strong>Pinned GPG &amp; clipboard <span class="fs-badge fs-tested fs-hidden" data-feature="clipboard-redaction" hidden></span></strong><span>Third-party APT keys (Brave, Tailscale, Trivy and more) checked against pinned 40-character fingerprints over TLS 1.2+, plus <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd> to strip secrets and PII from your clipboard.</span></li>
             </ul>
             <div class="cell-foot">
               <a class="cell-link" href="security/">Run live security checks in your browser →</a>
@@ -207,12 +207,12 @@
           </article>
           <div class="bento" style="border:0;border-radius:0">
             <article class="cell">
-              <span class="cell-k">AGENT ISOLATION <span class="fs-badge fs-tested" data-feature="ai-mcp-sandbox" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
+              <span class="cell-k">AGENT ISOLATION <span class="fs-badge fs-tested fs-hidden" data-feature="ai-mcp-sandbox" hidden></span></span>
               <h3>Offline sandbox and gated MCP</h3>
               <p><code>obuntu-mcp</code> gives coding agents read-only system and LLM tools, or 17 gated desktop/CDP/macro tools with <code>--computer</code> (you approve each session and every sensitive action). Untrusted tools go in <code>obuntu-ai-sandbox --offline</code> with no network and no <code>~/.ssh</code> access.</p>
             </article>
             <article class="cell">
-              <span class="cell-k">SELF-CHECK <span class="fs-badge fs-tested" data-feature="compliance-checks" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
+              <span class="cell-k">SELF-CHECK <span class="fs-badge fs-tested fs-hidden" data-feature="compliance-checks" hidden></span></span>
               <h3><code>obuntu-diag</code></h3>
               <p>Reports pass/fail across OS identity, patches, privacy, firewall, AppArmor, Secure Boot and disk encryption so you can spot drift. It reports what it finds; it does not certify compliance.</p>
             </article>
@@ -224,7 +224,7 @@
       <div class="panel" role="tabpanel" data-panel="dev" hidden>
         <div class="bento bento-asym">
           <article class="cell hi">
-            <span class="cell-k">DAILY DEV TOOLS <span class="fs-badge fs-tested" data-feature="dev-tools" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
+            <span class="cell-k">DAILY DEV TOOLS <span class="fs-badge fs-tested fs-hidden" data-feature="dev-tools" hidden></span></span>
             <h3>Git projects, remote dev and encrypted sync.</h3>
             <p>Small, plain-text tools for the jobs you do every day: jump into a repo, work from your phone over Tailscale, and back up your configs without touching your keys.</p>
             <ul class="specs">
@@ -233,17 +233,17 @@
               <li><strong><code>obuntu-sync</code></strong><span>AES-256 encrypted backup and restore of configs and manifests. Never touches <code>~/.ssh</code>.</span></li>
             </ul>
             <div class="cell-foot">
-              <span class="small">Bootable GRUB rollback <span class="fs-badge fs-tested" data-feature="rollback" title="Tested 2026-12-16 on Obuntu test VM">Tested</span> Pick &ldquo;Btrfs with snapshots&rdquo; in the installer: snapshots before every update, bootable from the boot menu. <a href="status/#rollback">Details</a></span>
+              <span class="small">Bootable GRUB rollback <span class="fs-badge fs-vm" data-feature="rollback" title="Tested 2026-12-16 in Obuntu test VM (real hardware test pending)">VM tested</span> Pick &ldquo;Btrfs with snapshots&rdquo; in the installer: snapshots before every update, bootable from the boot menu. <a href="status/#rollback">Details</a></span>
             </div>
           </article>
           <div class="bento" style="border:0;border-radius:0">
             <article class="cell">
-              <span class="cell-k">PROJECT SCAFFOLDING <span class="fs-badge fs-tested" data-feature="dev-tools" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
+              <span class="cell-k">PROJECT SCAFFOLDING <span class="fs-badge fs-tested fs-hidden" data-feature="dev-tools" hidden></span></span>
               <h3><code>obuntu-scaffold</code></h3>
               <p>Spins up Qt6/QML, Python, Rust, Go and Node projects offline, and Laravel, Rails or .NET once their toolchains are installed (these may need the internet), with tests, a <code>Makefile</code> and <code>AGENTS.md</code>. Local services bind to <code>127.0.0.1</code> with rootless Podman databases.</p>
             </article>
             <article class="cell">
-              <span class="cell-k">TERMINAL WORKFLOW <span class="fs-badge fs-tested" data-feature="dev-tools" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
+              <span class="cell-k">TERMINAL WORKFLOW <span class="fs-badge fs-tested fs-hidden" data-feature="dev-tools" hidden></span></span>
               <h3><code>tdl</code> &amp; <code>fip</code></h3>
               <p><code>tdl</code> opens a 3-pane tmux setup (editor, AI agent, shell). <code>fip</code> forwards remote ports straight to <code>127.0.0.1</code> over SSH without remembering flags.</p>
             </article>
@@ -255,7 +255,7 @@
       <div class="panel" role="tabpanel" data-panel="ai" hidden>
         <div class="bento bento-asym">
           <article class="cell hi">
-            <span class="cell-k">MODEL-AGNOSTIC COMPUTER CONTROL <span class="fs-badge fs-tested" data-feature="ai-computer-pilot" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
+            <span class="cell-k">MODEL-AGNOSTIC COMPUTER CONTROL <span class="fs-badge fs-tested fs-hidden" data-feature="ai-computer-pilot" hidden></span></span>
             <h3>AI that can use your desktop, with hard human brakes.</h3>
             <p><code>obuntu-computer</code> combines direct AT-SPI2 actions, pure-Wayland virtual mouse control (glides, hover, drag-and-drop and scroll with zero <code>/dev/uinput</code>), loopback Browser CDP on <code>127.0.0.1</code> for Chromium-based browsers, local OCR and reusable macros so even small local models get real work done.</p>
             <ul class="specs">
@@ -269,14 +269,14 @@
           </article>
           <div class="bento" style="border:0;border-radius:0">
             <article class="cell">
-              <span class="cell-k">UNIVERSAL AI HUB · SUPER+CTRL+X <span class="fs-badge fs-tested" data-feature="ai-hub" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
+              <span class="cell-k">UNIVERSAL AI HUB · SUPER+CTRL+X <span class="fs-badge fs-tested fs-hidden" data-feature="ai-hub" hidden></span></span>
               <h3>23 providers + <code>obuntu-llm</code> hardware tuner.</h3>
-              <p>Runs Ollama, llama-server, vLLM and LM Studio offline with secret and contact-detail redaction on. <code>obuntu-llm</code> plans 4-tier VRAM → RAM → NVMe → Tailscale RPC GGUF splits for your exact hardware. Cloud APIs and subscription CLIs stay off until you opt in. Claude subscription sign-in <span class="fs-badge fs-tested" data-feature="ai-claude" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span> · offline local models <span class="fs-badge fs-tested" data-feature="ai-local-models" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></p>
+              <p>Runs Ollama, llama-server, vLLM and LM Studio offline with secret and contact-detail redaction on. <code>obuntu-llm</code> plans 4-tier VRAM → RAM → NVMe → Tailscale RPC GGUF splits for your exact hardware. Cloud APIs and subscription CLIs stay off until you opt in. Claude subscription sign-in <span class="fs-badge fs-tested fs-hidden" data-feature="ai-claude" hidden></span> · offline local models <span class="fs-badge fs-tested fs-hidden" data-feature="ai-local-models" hidden></span></p>
             </article>
             <article class="cell">
               <span class="cell-k">LOCAL VOICE</span>
               <h3>Obuntu Voice &amp; dictation</h3>
-              <p><kbd>Alt</kbd> <kbd>Space</kbd>, speak, <kbd>Alt</kbd> <kbd>Space</kbd>: Obuntu Voice types cleaned-up words into the focused text box, or carries out requests like <em>"turn on dark mode"</em>, with speech models on your own machine <span class="fs-badge fs-tested" data-feature="obuntu-voice" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span>. <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd> turns optional hands-free <em>"Hey Obuntu"</em> listening on or off <span class="fs-badge fs-tested" data-feature="voice-hands-free" title="Tested 2026-12-17 on Obuntu test VM">Tested</span>. Classic Whisper dictation types each phrase when you pause (never into password fields) with spoken edits like <em>"scratch that"</em>. Whisper transcription <span class="fs-badge fs-tested" data-feature="voice-transcription" title="Tested 2026-12-16 on Dell Precision 7680">Tested</span> · classic dictation <span class="fs-badge fs-tested" data-feature="voice-dictation" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></p>
+              <p><kbd>Alt</kbd> <kbd>Space</kbd>, speak, <kbd>Alt</kbd> <kbd>Space</kbd>: Obuntu Voice types cleaned-up words into the focused text box, or carries out requests like <em>"turn on dark mode"</em>, with speech models on your own machine <span class="fs-badge fs-tested fs-hidden" data-feature="obuntu-voice" hidden></span>. <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd> turns optional hands-free <em>"Hey Obuntu"</em> listening on or off <span class="fs-badge fs-vm" data-feature="voice-hands-free" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span>. Classic Whisper dictation types each phrase when you pause (never into password fields) with spoken edits like <em>"scratch that"</em>. Whisper transcription <span class="fs-badge fs-tested fs-hidden" data-feature="voice-transcription" hidden></span> · classic dictation <span class="fs-badge fs-tested fs-hidden" data-feature="voice-dictation" hidden></span></p>
             </article>
           </div>
         </div>
@@ -296,7 +296,7 @@
 
     <div class="try-split">
       <div class="runner-box" data-tabs="os-runner">
-        <span class="card-k">RECOMMENDED · NATIVE SPEED <span class="fs-badge fs-tested" data-feature="try-native" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
+        <span class="card-k">RECOMMENDED · NATIVE SPEED <span class="fs-badge fs-tested fs-hidden" data-feature="try-native" hidden></span></span>
         <h3>Full-speed native Try app</h3>
         <p>Downloads and SHA-256 checks the official Obuntu ISO onto a thin 32&nbsp;GB sparse disk for you. Delete one folder when you're done.</p>
 
@@ -346,7 +346,7 @@
         <div class="desk-stage" id="desk-stage">
           <div class="desk-cover" id="desk-cover">
             <div class="desk-cover-in">
-              <span class="card-k">NO INSTALL · BROWSER PREVIEW <span class="fs-badge fs-tested" data-feature="try-browser" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
+              <span class="card-k">NO INSTALL · BROWSER PREVIEW <span class="fs-badge fs-tested fs-hidden" data-feature="try-browser" hidden></span></span>
               <h3>Boot Obuntu live in this tab</h3>
               <p>A real Linux kernel compiled to WebAssembly boots a cut-down arm64 build of the desktop (Ubuntu 26.04.1 with Hyprland, the dock, Thunar and Foot) locally over WebGL. Close the tab and it wipes itself.</p>
               <div class="desk-cover-btns">
@@ -372,13 +372,13 @@
       <table class="cmp">
         <thead><tr><th scope="col"><span class="vh">Feature</span></th><th scope="col" class="us">Obuntu</th><th scope="col">Stock Ubuntu 26.04</th><th scope="col">DIY Arch + Hyprland</th></tr></thead>
         <tbody>
-          <tr><th scope="row">OS base &amp; packages</th><td class="us">Genuine Ubuntu 26.04 LTS + 7 signed <code>obuntu-*</code> APT packages <span class="fs-badge fs-tested" data-feature="signed-apt-packages" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></td><td>Ubuntu 26.04 LTS</td><td>Rolling, manual exceptions</td></tr>
+          <tr><th scope="row">OS base &amp; packages</th><td class="us">Genuine Ubuntu 26.04 LTS + 7 signed <code>obuntu-*</code> APT packages <span class="fs-badge fs-tested fs-hidden" data-feature="signed-apt-packages" hidden></span></td><td>Ubuntu 26.04 LTS</td><td>Rolling, manual exceptions</td></tr>
           <tr><th scope="row">Desktop</th><td class="us">Hyprland + 36px dock + 25 live themes</td><td>Stock GNOME</td><td>Build &amp; maintain yourself</td></tr>
           <tr><th scope="row">OS rollback</th><td class="us">Bootable Btrfs + Snapper snapshots (install option; ext4 default)</td><td>Not set up</td><td>Hand-rolled</td></tr>
           <tr><th scope="row">AI Hub &amp; computer control</th><td class="us">23 providers, Wayland control, CDP, macros &amp; voice (started on demand)</td><td>Not included</td><td>DIY setup</td></tr>
           <tr><th scope="row">Privacy &amp; CVE scanning</th><td class="us">Zero telemetry + Trivy/USN/KEV + autopatch</td><td>Crash reporting and phone-home checks on by default</td><td>Manual per tool</td></tr>
-          <tr><th scope="row">Enterprise &amp; fleet</th><td class="us"><a href="enterprise/">AD / Samba AD / FreeIPA join</a>, signed policy &amp; optional open-source Enterprise Center <span class="fs-badge fs-tested" data-feature="cloud-service" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></td><td>Ubuntu Pro / Landscape / ADSys subscription</td><td>Roll your own Ansible</td></tr>
-          <tr><th scope="row">Try before installing</th><td class="us">109 KB Mac / 30 KB Win / KVM apps + browser tab <span class="fs-badge fs-tested" data-feature="try-native" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></td><td>Manual VM + ISO setup</td><td>Manual ISO + install</td></tr>
+          <tr><th scope="row">Enterprise &amp; fleet</th><td class="us"><a href="enterprise/">AD / Samba AD / FreeIPA join</a>, signed policy &amp; optional open-source Enterprise Center <span class="fs-badge fs-tested fs-hidden" data-feature="cloud-service" hidden></span></td><td>Ubuntu Pro / Landscape / ADSys subscription</td><td>Roll your own Ansible</td></tr>
+          <tr><th scope="row">Try before installing</th><td class="us">109 KB Mac / 30 KB Win / KVM apps + browser tab <span class="fs-badge fs-tested fs-hidden" data-feature="try-native" hidden></span></td><td>Manual VM + ISO setup</td><td>Manual ISO + install</td></tr>
         </tbody>
       </table>
     </div>
