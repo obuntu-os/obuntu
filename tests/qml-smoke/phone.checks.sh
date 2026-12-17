@@ -64,6 +64,49 @@ ipc phone act cancel x >/dev/null; sleep 0.6
 expect "Cancel drops the pairing code" grep -q '\["pair-cancel"\]' "$CALLS"
 expect "and the QR is gone" grep -q '"pairing":false' <<<"$(pstate)"
 
+# 5b. Secure connection: the CA setup QR (local CA) or the trusted-by-Tailscale line; pairing says a password is needed too
+d="$(ipc ui describe)"
+expect "local CA: Fix SSL on phone is offered" grep -q '"name":"Fix SSL on phone (Install CA)"' <<<"$d"
+expect "the QML names the Tailscale HTTPS line" grep -q 'Trusted HTTPS certificate (Tailscale)' "$ROOT/overlay/usr/share/obuntu/quickshell/panels/PhoneSection.qml"
+expect "the pairing text asks for the laptop user's password too" grep -q 'login password of' "$ROOT/overlay/usr/share/obuntu/quickshell/panels/PhoneSection.qml"
+: > "$CALLS"
+ipc phone act ca x >/dev/null; sleep 1.5
+expect "the setup QR is showing (25 modules wide)" grep -q '"ca":true,"caqr":25' <<<"$(pstate)"
+expect "the setup QR is a named graphic for screen readers" grep -q 'Accessible.name: "Certificate setup QR code"' "$ROOT/overlay/usr/share/obuntu/quickshell/panels/PhoneSection.qml"
+expect "it asked obuntu-phone ca-qr --json" grep -q '\["ca-qr", "--json"\]' "$CALLS"
+expect "it carries no pairing code" bash -c '! grep -q SMOKETOKEN "$0"' <(printf %s "$(pstate)")
+ipc phone act closeca x >/dev/null; sleep 0.5
+expect "Done closes the setup QR" grep -q '"ca":false' <<<"$(pstate)"
+python3 - "$T/home/phone-state.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+s = json.load(open(p))
+s["tls"] = "tailscale"
+s["devices"] = [{"id": "0123456789abcdef", "name": "Zyxqa phone", "added": "2026-12-16T10:00:00+00:00", "last_seen": "", "allow_polkit": False}]
+json.dump(s, open(p, "w"))
+PY
+ipc phone act refresh x >/dev/null; sleep 1.8
+expect "Tailscale HTTPS: reported as such" grep -q '"tls":"tailscale"' <<<"$(pstate)"
+expect "Tailscale HTTPS: no Fix SSL button" bash -c '! grep -q "Fix SSL on phone" <<<"$0"' "$(ipc ui describe)"
+
+# 5c. Root & permission prompts on the phone, and while the screen is locked (on by default, switchable)
+d="$(ipc ui describe)"
+expect "the Root & permission prompts toggle is there" grep -q 'permission prompts on phone' <<<"$d"
+expect "off until the person turns it on" grep -q '"polkit":false' <<<"$(pstate)"
+expect "its locked-screen switch is hidden while it is off" bash -c '! grep -q "Also while the screen is locked" <<<"$0"' "$d"
+: > "$CALLS"
+ipc phone act polkit x >/dev/null; sleep 1.8
+expect "the toggle runs obuntu-phone polkit on" grep -q '\["polkit", "on"\]' "$CALLS"
+expect "now on" grep -q '"polkit":true' <<<"$(pstate)"
+d="$(ipc ui describe)"
+expect "the locked-screen switch appears, on by default" bash -c 'grep -q "Also while the screen is locked" <<<"$0" && grep -q "\"whileLocked\":true" <<<"$1"' "$d" "$(pstate)"
+ipc phone act locked x >/dev/null; sleep 1.8
+expect "turning it off runs obuntu-phone locked off" grep -q '\["locked", "off"\]' "$CALLS"
+expect "and the state follows" grep -q '"whileLocked":false' <<<"$(pstate)"
+touch "$T/home/phone-polkit-off"; ipc phone act refresh x >/dev/null; sleep 1.8
+expect "organisation policy greys it out with the reason" bash -c 'grep -q "\"polkitAllowed\":false" <<<"$0" && grep -q "polkitWhy\":\"Password and permission prompts on phones are turned off by your organisation" <<<"$0"' "$(pstate)"
+rm -f "$T/home/phone-polkit-off"
+
 # 6. Organisation policy: greyed out, with the reason, and nothing to pair
 ipc phone act toggle x >/dev/null; sleep 1.2
 touch "$T/home/phone-policy-off"

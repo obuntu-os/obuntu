@@ -16,7 +16,17 @@ or a private network you choose. Super+Space, Connect, "Phone companion" (a pane
   obuntu-phone devices [--json]      paired phones
   obuntu-phone remove ID|NAME        unpair one phone (it stops working at once)
   obuntu-phone forget-all            unpair every phone
+  obuntu-phone ca-qr [--json]        the QR of the certificate setup page (install the CA on the phone: no more SSL warning)
+  obuntu-phone polkit on|off [ID|NAME]   "Root & permission prompts on phone": polkit / pkexec, GUI sudo and USB prompts
+                                     also go to the phone (off by default; per phone or for all)
+  obuntu-phone locked on|off         keep asking the phone while this screen is locked (on by default; the screen stays locked)
+  obuntu-phone usb-prompt [--rule TEXT | --id VID:PID --name NAME --serial S --port P --interface CC:SS:PP ...]
+                     [--timeout S] [--apply --device-id N] [--json]
+                                     ask at the desk and on the phone whether to allow one USB device (USBGuard hook):
+                                     exit 0 = allow, 1 = block (also when nobody answers in time)
   obuntu-phone serve                 the service itself (systemctl --user, only while turned on)
+
+Pairing needs the one-time QR AND the login password of this computer's user (typed on the phone, encrypted end to end).
 
 Organisation policy ([ai] allow_phone_companion = false) turns it off and cannot be switched on here.
 """
@@ -32,6 +42,7 @@ if not _lib.is_dir():
 sys.path.insert(0, str(_lib))
 
 UNIT = "obuntu-phone.service"
+AGENT_UNIT = "obuntu-polkit-agent.service"
 
 
 def _systemctl(*args: str) -> int:
@@ -43,19 +54,44 @@ def _systemctl(*args: str) -> int:
         return 1
 
 
+def _tls_mode(urls: list) -> str:
+    return "tailscale" if any(u.get("trusted") == "tailscale" for u in urls) else "local-ca"
+
+
+def _setup_url(st: dict) -> str:
+    """http://<address>:<port + 1>/setup (the certificate setup page), from the running service."""
+    for row in st.get("setup", []) or []:
+        if isinstance(row, dict) and str(row.get("url", "")).startswith("http://"):
+            return str(row["url"])
+    for u in st.get("urls", []) or []:
+        m = __import__("re").match(r"^https://(.+):(\d+)$", str(u.get("url", "")))
+        if m and int(m.group(2)) < 65535:
+            return f"http://{m.group(1)}:{int(m.group(2)) + 1}/setup"
+    return ""
+
+
 def _status() -> dict:
     from companion import core, server
     cfg = core.load_config()
     ok, why = core.policy_allows()
     st = server.read_status() if cfg["enabled"] else {}
     ifaces = core.list_interfaces()
+    devs = core.Devices().list()
+    pol_ok, pol_why = core.policy_allows_polkit()
+    prefs = core.load_prefs()
+    lock_pol_ok, lock_pol_why = core.policy_allows_while_locked()
     return {
         "enabled": cfg["enabled"] and ok, "allowed": ok, "why_not": why, "running": bool(st), "port": cfg["port"],
         "urls": st.get("urls", []), "interfaces": [dict(i, chosen=i["name"] in cfg["interfaces"], usable=i["kind"] != "other")
                                                    for i in ifaces if any(core.is_private_addr(a, False) for a in i["addrs"])],
         "default_interface": next((i["name"] for i in ifaces if i["kind"] == "tailscale"), ""),
-        "devices": [{k: d[k] for k in ("id", "name", "added", "last_seen")} for d in core.Devices().list()],
+        "devices": [{"id": d["id"], "name": d["name"], "added": d["added"], "last_seen": d["last_seen"], "allow_polkit": bool(d.get("allow_polkit"))}
+                    for d in devs],
         "pairing_seconds": int(core.pairing_active()),
+        "tls_mode": _tls_mode(st.get("urls", [])), "ca_setup_url": _setup_url(st),
+        "pair_user": core.login_user(),
+        "polkit_enabled": any(d.get("allow_polkit") for d in devs), "polkit_allowed": pol_ok, "polkit_why": pol_why,
+        "allow_while_locked": prefs["allow_while_locked"], "locked_allowed": lock_pol_ok, "locked_why": lock_pol_why,
     }
 
 
@@ -88,6 +124,45 @@ def _wait_listening(timeout_s: float = 3.0) -> None:
         if server.read_status().get("urls"):
             return
         time.sleep(0.1)
+
+
+def _usb_prompt(args: list[str], js: bool) -> int:
+    """USBGuard hook: 0 allow, 1 block. Desk and phone are asked together; nobody answering in time blocks."""
+    from companion import permission
+    dev: dict = {"with-interface": []}
+    timeout, apply_, dev_id, i = 30.0, False, "", 0
+    try:
+        while i < len(args):
+            a = args[i]
+            if a == "--apply":
+                apply_ = True
+            elif a in ("--rule", "--id", "--name", "--serial", "--port", "--interface", "--timeout", "--device-id") and i + 1 < len(args):
+                v = args[i + 1]
+                i += 1
+                if a == "--rule":
+                    parsed = permission.parse_usb_rule(v)
+                    parsed["with-interface"] = list(dev["with-interface"]) + list(parsed.get("with-interface") or [])
+                    dev.update(parsed)
+                elif a == "--interface":
+                    dev["with-interface"].append(v)
+                elif a == "--timeout":
+                    timeout = max(5.0, min(120.0, float(v)))
+                elif a == "--device-id":
+                    dev_id = v if v.isdigit() else ""
+                else:
+                    dev[{"--id": "id", "--name": "name", "--serial": "serial", "--port": "via-port"}[a]] = v
+            else:
+                print("Usage: obuntu-phone usb-prompt [--rule TEXT | --id VID:PID --name NAME ...] [--timeout S] [--apply --device-id N]", file=sys.stderr)
+                return 2
+            i += 1
+    except ValueError:
+        print("Bad --timeout.", file=sys.stderr)
+        return 2
+    allow = permission.usb_prompt(dev, timeout=timeout)
+    if apply_ and dev_id and __import__("shutil").which("usbguard"):
+        subprocess.run(["usbguard", "allow-device" if allow else "block-device", dev_id], capture_output=True, timeout=10)
+    _say({"decision": "allow" if allow else "block"}, js, "allow" if allow else "block")
+    return 0 if allow else 1
 
 
 def main(argv: list[str]) -> int:
@@ -132,6 +207,8 @@ def main(argv: list[str]) -> int:
         rc = _systemctl("enable", "--now", UNIT)
         if rc == 0:
             _wait_listening()
+            if any(d.get("allow_polkit") for d in core.Devices().list()):
+                _systemctl("enable", "--now", AGENT_UNIT)
         _say({"ok": rc == 0}, js, "Phone companion is on." if rc == 0 else "Saved, but the service did not start (systemctl --user status obuntu-phone).")
         return 0 if rc == 0 else 1
     if cmd == "off":
@@ -140,6 +217,7 @@ def main(argv: list[str]) -> int:
         core.save_config(cfg)
         core.cancel_pairing()
         _systemctl("disable", "--now", UNIT)
+        _systemctl("disable", "--now", AGENT_UNIT)          # the desk's own polkit agent comes back (ExecStopPost)
         _say({"ok": True}, js, "Phone companion is off. Paired phones stay paired but cannot reach this computer.")
         return 0
     if cmd == "interfaces":
@@ -183,19 +261,60 @@ def main(argv: list[str]) -> int:
         token, exp = core.new_pairing()
         url = f"{s['urls'][0]['url']}/pair#t={token}&k={st.get('fp', '')}"
         out = {"url": url, "expires_in": int(core.PAIR_TTL_S), "qr": core.qr_matrix(url), "urls": [u["url"] for u in s["urls"]],
-               "trusted": s["urls"][0].get("trusted", "pinned")}
+               "trusted": s["urls"][0].get("trusted", "local-ca"), "user": core.login_user(), "needs_password": True}
         if js:
             print(json.dumps(out))
         else:
             print("Scan this with the phone's camera (valid for 2 minutes, one phone):\n  " + url)
+            print(f"The phone will also ask for the login password of '{core.login_user()}' on this computer.")
         return 0
+    if cmd == "ca-qr":
+        st = _status()
+        url = st["ca_setup_url"]
+        if not st["enabled"] or not url:
+            print(st["why_not"] or "Turn the phone companion on and connect a network first.", file=sys.stderr)
+            return 3
+        out = {"url": url, "qr": core.qr_matrix(url), "tls_mode": st["tls_mode"]}
+        if js:
+            print(json.dumps(out))
+        else:
+            print("Open this on the phone to install the certificate (no more SSL warning):\n  " + url)
+        return 0
+    if cmd == "polkit" and rest[:1] in (["on"], ["off"]) and len(rest) <= 2:
+        want = rest[0] == "on"
+        key = rest[1] if len(rest) == 2 else None
+        if want:
+            ok, why = core.policy_allows_polkit()
+            if not ok:
+                print(why, file=sys.stderr)
+                return 2
+        n = core.Devices().set_polkit(want, key)
+        if not n:
+            print("No such phone. Pair one first." if key or not core.Devices().list() else "Nothing to change.", file=sys.stderr)
+            return 1
+        anyon = any(d.get("allow_polkit") for d in core.Devices().list())
+        if anyon and core.load_config()["enabled"]:
+            _systemctl("enable", "--now", AGENT_UNIT)
+        elif not anyon:
+            _systemctl("disable", "--now", AGENT_UNIT)
+        _say({"ok": True, "polkit_enabled": anyon}, js, f"Root & permission prompts on phone: {'on' if anyon else 'off'}.")
+        return 0
+    if cmd == "locked" and rest[:1] in (["on"], ["off"]) and len(rest) == 1:
+        prefs = core.load_prefs()
+        prefs["allow_while_locked"] = rest[0] == "on"
+        core.save_prefs(prefs)
+        _say({"ok": True, "allow_while_locked": prefs["allow_while_locked"]}, js,
+             "Phone prompts keep working while the screen is locked." if prefs["allow_while_locked"] else "Phone prompts pause while the screen is locked.")
+        return 0
+    if cmd == "usb-prompt":
+        return _usb_prompt(rest, js)
     if cmd == "pair-cancel":
         core.cancel_pairing()
         return 0
     if cmd == "devices":
         devs = core.Devices().list()
         if js:
-            print(json.dumps([{k: d[k] for k in ("id", "name", "added", "last_seen")} for d in devs]))
+            print(json.dumps([dict({k: d[k] for k in ("id", "name", "added", "last_seen")}, allow_polkit=bool(d.get("allow_polkit"))) for d in devs]))
         else:
             for d in devs:
                 print(f"{d['id']}  {d['name']}  added {d['added'][:10]}  last seen {d['last_seen'] or 'never'}")

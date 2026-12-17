@@ -45,16 +45,35 @@
       return r;
     }
 
-    // token and k come from the QR's fragment; k is the fingerprint of the computer's identity key
-    async function pair(token, k, name) {
+    // The computer's identity key, checked against the QR's fingerprint `k`, and its encryption key (signed by the identity key):
+    // needed BEFORE pairing so the laptop password can be encrypted for this computer only.
+    async function pairKey(k) {
+      const r = await f('/api/pairkey', { cache: 'no-store' });
+      if (!r.ok) throw new Error('Could not reach the computer. Is the code still showing?');
+      let j = {};
+      try { j = JSON.parse(td.decode(new Uint8Array(await r.arrayBuffer()))); } catch (e) { /* ignore */ }
+      const srv = C.unb64u(j.srv_pub || ''), enc = C.unb64u(j.enc_pub || '');
+      const good = (await C.fingerprint(srv)) === k && await C.verify(srv, C.encMessage(enc), C.unb64u(j.enc_sig || ''));
+      if (!good) throw new Error('This is not the computer in the QR code. Nothing was sent.');
+      return { user: String(j.user || '').slice(0, 64), srv, enc };
+    }
+
+    // token and k come from the QR's fragment; k is the fingerprint of the computer's identity key.
+    // Pairing needs the QR's token AND the computer user's login password (encrypted end to end, bound to this token and nonce).
+    async function pair(token, k, name, password) {
+      if (!password) throw new Error('Enter the password you use to log in to the computer.');
+      const pk = await pairKey(k);
       const key = await C.newDeviceKey(), n = C.nonce();
       const sig = await C.sign(key.priv, C.pairMessage(token, name, n));
+      const pw = C.b64u(await C.encryptPassword(pk.enc, password, 'pair|' + token + '|' + n));
       const r = await f('/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
-        body: JSON.stringify({ token, name, pub: C.b64u(key.pub), nonce: n, sig: C.b64u(sig) }) });
+        body: JSON.stringify({ token, name, pub: C.b64u(key.pub), nonce: n, sig: C.b64u(sig), pw }) });
       const buf = new Uint8Array(await r.arrayBuffer());
       let j = {};
       try { j = JSON.parse(td.decode(buf)); } catch (e) { /* ignore */ }
       if (r.status === 409) throw new Error(j.error || 'Too many phones are paired.');
+      if (r.status === 403 && j.error === 'password') throw new Error('That password is not right for the computer. Try again.');
+      if (r.status === 429) throw new Error(j.error || 'Too many tries. Wait a few minutes and make a new code on the computer.');
       if (!r.ok) throw new Error('That code did not work. It may have expired: make a new one on the computer.');
       const srv = C.unb64u(j.srv_pub);
       const good = (await C.fingerprint(srv)) === k && r.headers.get('X-Srv-Sig')
@@ -70,7 +89,7 @@
       call('POST', '/api/password', { id: card.id, seen: card.seen, ct: C.b64u(await C.encryptPassword(C.unb64u(st.dev.encPub), value, card.id)) });
     const answer = (card, decision, extra) => call('POST', '/api/answer', Object.assign({ id: card.id, seen: card.seen, decision }, extra || {}));
 
-    return { st, call, pair, hello, sendPassword, answer };
+    return { st, call, pair, pairKey, hello, sendPassword, answer };
   }
 
   const api = { create };

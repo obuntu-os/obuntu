@@ -8,13 +8,22 @@ computer's identity key (so a phone can tell a real answer even over a self-sign
 
 Listens only on the private addresses of the interfaces the person chose (Tailscale by default), never on
 0.0.0.0, and refuses clients that are not on a private / VPN address.
+
+TLS: a Tailscale (Let's Encrypt) certificate for the machine's .ts.net name when the tailnet has HTTPS on (no warning
+anywhere), else a certificate from this machine's own CA. The CA is installed once on the phone from a tiny read-only
+plain-HTTP page on port + 1 (the same private addresses; only the setup page and the public CA certificate: no secret,
+no pairing token, no API). Pairing needs the QR's one-time token AND the laptop user's login password (checked by PAM,
+sent end to end encrypted). A second, local-only unix socket (the permission bus) carries polkit / sudo / USB prompts
+between the requesters and the paired phones.
 """
 from __future__ import annotations
 
+import html
 import http.server
 import json
 import os
 import pathlib
+import re
 import socket
 import socketserver
 import ssl
@@ -36,7 +45,11 @@ STATIC = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/icon.svg": ("icon.svg", "image/svg+xml"),
+    "/icon-180.png": ("icon-180.png", "image/png"),
+    "/icon-192.png": ("icon-192.png", "image/png"),
+    "/icon-512.png": ("icon-512.png", "image/png"),
 }
+CA_ROUTES = ("/ca.crt", "/ca.mobileconfig")
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 BASE_HEADERS = {"Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
@@ -62,15 +75,20 @@ class App:
     """Everything the server decides, as a function of (method, path, headers, body, client address): testable without sockets."""
 
     def __init__(self, *, devices: core.Devices | None = None, identity=None, enc_key=None, desk: cards.Desk | None = None,
-                 config: Callable[[], dict] = core.load_config, policy: Callable[[], tuple[bool, str]] = core.policy_allows,
+                 config: Callable[[], dict] | None = None, policy: Callable[[], tuple[bool, str]] | None = None,
                  clock: Callable[[], float] = time.time, mono: Callable[[], float] = time.monotonic,
-                 allow_loopback: bool = False, run: pathlib.Path | None = None, web: pathlib.Path | None = None) -> None:
+                 allow_loopback: bool = False, run: pathlib.Path | None = None, web: pathlib.Path | None = None,
+                 bus: cards.PermissionBus | None = None, pam: Callable[[str, bytearray], bool] | None = None,
+                 ca_dir: pathlib.Path | None = None, login: str | None = None,
+                 bus_gate: Callable[[], tuple[bool, str]] | None = None) -> None:
         cd = core.config_dir()
         self.devices = devices or core.Devices()
         self.identity = identity or core.load_or_create_key(cd / "identity.pem")
         self.enc_key = enc_key or core.load_or_create_key(cd / "enc.pem")
         self.desk = desk or cards.Desk()
-        self.config, self.policy_fn, self.now = config, policy, clock
+        self.config = config or (lambda: core.load_config())
+        self.policy_fn = policy or (lambda: core.policy_allows())
+        self.now = clock
         self.allow_loopback = allow_loopback
         self.run_dir = run or core.run_dir()
         self.web = web or web_root()
@@ -80,6 +98,12 @@ class App:
         self.answers = core.Buckets(1 / 6, 10, mono)         # 10 answers, then one every 6 s, per phone
         self.lockout = core.Lockout(clock=mono)
         self.pair_global = core.Buckets(10 / 60, 10, mono)   # 10 pairing attempts a minute across every address
+        self.pw_lockout = core.Lockout(limit=5, window=300.0, hold=300.0, clock=mono)   # laptop-password guesses: 5 per 5 minutes, all addresses
+        self.pam = pam or core.pam_verify
+        self.login = login or core.login_user()
+        self.ca_dir = ca_dir or cd
+        self.bus = bus or cards.PermissionBus(gate=bus_gate or self._bus_gate, clock=clock, mono=mono, notifier=getattr(self.desk, "_notify", None),
+                                              audit=getattr(self.desk, "_audit", None))
         self._gate: tuple[float, bool, str] = (0.0, False, "")
         self.id_pub = core.pub_raw(self.identity)
         self.enc_pub = core.pub_raw(self.enc_key)
@@ -94,6 +118,9 @@ class App:
                 ok, why = False, "The phone companion is off."
             self._gate = (t, ok, why)
         return self._gate[1], self._gate[2]
+
+    def _bus_gate(self) -> tuple[bool, str]:
+        return core.phone_prompts_gate(self.devices.list(), bool(self.config().get("enabled")), policy=self.policy_fn)
 
     def _signed(self, status: int, obj: Any, nonce: str) -> tuple[int, dict[str, str], bytes]:
         st, h, b = _json(status, obj)
@@ -115,6 +142,10 @@ class App:
             return _json(413, {"error": "too large"})
         if method == "GET" and path in STATIC:
             return self._static(path)
+        if method == "GET" and path in CA_ROUTES:
+            return ca_response(self.ca_dir, path)
+        if method == "GET" and path == "/api/pairkey":
+            return self._pairkey()
         try:
             if method == "POST" and path == "/api/pair":
                 return self._pair(ip, body)
@@ -138,7 +169,14 @@ class App:
             h["Service-Worker-Allowed"] = "/"
         return 200, h, data
 
-    # ---- pairing
+    # ---- pairing: the QR's one-time token AND the laptop user's login password
+    def _pairkey(self):
+        """Public, signed key material the phone needs BEFORE it can encrypt the laptop password: this computer's
+        identity key (the phone checks it against the QR's fingerprint), its encryption key and the identity key's
+        signature over it, and the account name to show."""
+        return _json(200, {"srv_pub": core.b64u(self.id_pub), "enc_pub": core.b64u(self.enc_pub), "enc_sig": core.b64u(self.enc_sig),
+                           "user": self.login})
+
     def _pair(self, ip: str, body: bytes):
         def refuse():
             self.lockout.fail(ip)
@@ -151,11 +189,33 @@ class App:
             name = core.clean_name(d.get("name"))
             pub = core.unb64u(d["pub"])
             sig = core.unb64u(d["sig"])
+            blob = core.unb64u(d["pw"])
             core.pub_from_raw(pub)
         except Exception:
             return refuse()
         if not core._NONCE_RE.match(nonce) or not core.verify_sig(pub, core.pair_message(token, str(d.get("name", "")), nonce), sig):
             return refuse()
+        if not core.check_pairing(token, self.run_dir, self.now()):          # factor 1: the live QR token (not spent yet)
+            return refuse()
+        if self.pw_lockout.blocked("pw"):
+            core.cancel_pairing(self.run_dir)
+            return _json(429, {"error": "Too many wrong passwords. Wait five minutes, then make a new code."})
+        pw = core.decrypt_password(self.enc_key, blob, core.pair_bind(token, nonce))
+        if pw is None:
+            return refuse()
+        try:                                                                  # factor 2: the laptop user's own password, by PAM
+            good = bool(self.pam(self.login, pw))
+        except Exception:
+            good = False
+        finally:
+            for i in range(len(pw)):
+                pw[i] = 0
+        if not good:
+            self.pw_lockout.fail("pw")
+            self.lockout.fail(ip)
+            if self.pw_lockout.blocked("pw"):
+                core.cancel_pairing(self.run_dir)                             # the QR is burnt too
+            return _json(403, {"error": "password"})
         if not core.consume_pairing(token, self.run_dir, self.now()):
             return refuse()
         dev = self.devices.add(name, pub, self.now())
@@ -209,7 +269,7 @@ class App:
         except ValueError:
             return S(400, {"error": "bad request"})
         if method == "GET" and path == "/api/cards":
-            return S(200, {"card": self.desk.public(self.desk.pending())})
+            return S(200, {"card": self.bus.public(dev) or self.desk.public(self.desk.pending())})
         if method == "GET" and path == "/api/notifications":
             return S(200, {"items": self.desk.notifications()})
         if method == "POST" and path == "/api/unpair":
@@ -220,9 +280,12 @@ class App:
             if not self.answers.allow(dev["id"]):
                 return S(429, {"error": "slow down"})
             cid = str(req.get("id", ""))
+            on_bus = self.bus.owns(cid)
             if path == "/api/answer":
-                st, out = self.desk.answer(cid, req, dev)
+                st, out = self.bus.answer(cid, req, dev) if on_bus else self.desk.answer(cid, req, dev)
                 return S(st, out)
+            if on_bus:       # the phone's ciphertext goes to the requester that holds the key; this server never opens it
+                return S(*self.bus.password(cid, str(req.get("seen", "")), str(req.get("ct", "")), dev))
             try:
                 blob = core.unb64u(req.get("ct", ""))
             except Exception:
@@ -233,6 +296,139 @@ class App:
             st, out = self.desk.password(cid, str(req.get("seen", "")), value, dev)
             return S(st, out)
         return S(404, {"error": "not found"})
+
+
+def ca_response(ca_dir: pathlib.Path, path: str) -> tuple[int, dict[str, str], bytes]:
+    """The public CA certificate only (never a key): as a profile for iPhone / iPad, as a certificate file for Android."""
+    der = core.ca_der(ca_dir)
+    if not der:
+        return _json(404, {"error": "missing"})
+    if path == "/ca.mobileconfig":
+        return 200, {"Content-Type": "application/x-apple-aspen-config", "Content-Disposition": 'attachment; filename="obuntu-phone-ca.mobileconfig"'}, core.mobileconfig(der)
+    return 200, {"Content-Type": "application/x-x509-ca-cert", "Content-Disposition": 'attachment; filename="obuntu-phone-ca.crt"'}, der
+
+
+SETUP_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+_HOST_RE = re.compile(r"^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]{1,253})(:\d{1,5})?$")
+SETUP_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0b0c"><title>Obuntu: trust this computer</title><style>
+body{margin:0;background:#0b0b0c;color:#ececee;font:16px/1.45 system-ui,-apple-system,sans-serif;padding:18px;max-width:34rem;margin:auto}
+h1{font-size:1.3rem}h2{font-size:1rem;margin:1.4rem 0 .4rem}a.b{display:block;text-align:center;padding:14px;margin:.5rem 0;border-radius:12px;background:#ececee;color:#0b0b0c;font-weight:600;text-decoration:none}
+a.s{background:#151517;color:#ececee;border:1px solid #2a2a2e}ol{padding-left:1.2rem}li{margin:.3rem 0}.m{color:#8d8d94;font-size:.9rem}</style></head><body>
+<h1>Make the warning go away</h1>
+<p>This page installs your Obuntu computer's own certificate authority, once, so the phone companion opens without a security warning. It holds no passwords and no pairing code.</p>
+<h2>iPhone / iPad</h2>
+<a class="b" href="/ca.mobileconfig">Install profile for iPhone / iPad</a>
+<ol><li>Tap the button, then <b>Allow</b>.</li><li>Settings &rarr; <b>Profile Downloaded</b> &rarr; <b>Install</b>.</li><li>Settings &rarr; General &rarr; About &rarr; <b>Certificate Trust Settings</b> &rarr; turn on full trust for <b>Obuntu Phone CA</b>.</li></ol>
+<h2>Android</h2>
+<a class="b" href="/ca.crt">Download certificate for Android</a>
+<ol><li>Tap the button and save the file.</li><li>Settings &rarr; Security (or Security &amp; privacy) &rarr; <b>Encryption &amp; credentials</b> &rarr; <b>Install a certificate</b> &rarr; <b>CA certificate</b>.</li><li>Pick <b>obuntu-phone-ca.crt</b> and confirm.</li></ol>
+<h2>Then</h2>
+<a class="b s" href="__APP__">Open the Obuntu companion</a>
+<p class="m">The certificate only vouches for private-network addresses and Tailscale names. With Tailscale HTTPS Certificates turned on you do not need this step at all.</p>
+</body></html>"""
+
+
+class SetupApp:
+    """The plain-HTTP certificate setup page (port + 1). Read-only: GET /, /setup, /ca.crt, /ca.mobileconfig. No API, no
+    secret, no token, no form; private clients only; same on/off gate and rate limits as the app."""
+
+    def __init__(self, app: App, https_port: int) -> None:
+        self.app, self.https_port = app, https_port
+
+    def handle(self, method: str, path: str, headers: dict[str, str], body: bytes, ip: str) -> tuple[int, dict[str, str], bytes]:
+        app = self.app
+        path = path.split("?", 1)[0]
+        if not core.client_allowed(ip, app.allow_loopback):
+            return _json(403, {"error": "not allowed"})
+        if app.lockout.blocked(ip) or not app.per_ip.allow(ip):
+            return _json(429, {"error": "slow down"})
+        if not app.gate()[0]:
+            return _json(403, {"error": "off"})
+        if method != "GET":
+            return _json(405, {"error": "read only"})
+        if path in CA_ROUTES:
+            return ca_response(app.ca_dir, path)
+        if path in ("/", "/setup"):
+            host = headers.get("host", "")
+            if not _HOST_RE.match(host):
+                return _json(400, {"error": "bad host"})
+            h = host[:host.index("]") + 1] if host.startswith("[") else host.split(":")[0]
+            page = SETUP_PAGE.replace("__APP__", html.escape(f"https://{h}:{self.https_port}/", quote=True))
+            return 200, {"Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": SETUP_CSP}, page.encode()
+        return _json(404, {"error": "not found"})
+
+
+# --------------------------------------------------------------------------- the permission bus socket (local requesters)
+
+class _BusConn:
+    def __init__(self, sock: socket.socket) -> None:
+        self.sock, self.lock = sock, threading.Lock()
+
+    def send(self, obj: dict) -> bool:
+        try:
+            with self.lock:
+                self.sock.sendall(json.dumps(obj, separators=(",", ":")).encode() + b"\n")
+            return True
+        except OSError:
+            return False
+
+
+class _BusHandler(socketserver.StreamRequestHandler):
+    def handle(self) -> None:
+        import struct
+        try:
+            uid = struct.unpack("3i", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
+        except OSError:
+            return
+        if uid != os.getuid():
+            return
+        bus: cards.PermissionBus = self.server.bus      # type: ignore[attr-defined]
+        conn = _BusConn(self.request)
+        try:
+            while True:
+                line = self.rfile.readline(core.MAX_BODY + 1)
+                if not line or len(line) > core.MAX_BODY:
+                    return
+                try:
+                    msg = json.loads(line)
+                    op = msg["op"]
+                except (ValueError, KeyError, TypeError):
+                    return
+                if op == "post":
+                    ok, why = bus.post(conn, msg)
+                    conn.send({"event": "accepted"} if ok else {"event": "refused", "why": why})
+                elif op == "result":
+                    bus.verdict(conn, bool(msg.get("ok")), str(msg.get("error", "")))
+                elif op == "withdraw":
+                    bus.withdraw(conn)
+        except OSError:
+            pass
+        finally:
+            bus.withdraw(conn)
+
+
+class BusServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+    def __init__(self, path: pathlib.Path, bus: cards.PermissionBus) -> None:
+        path.unlink(missing_ok=True)
+        old = os.umask(0o177)
+        try:
+            super().__init__(str(path), _BusHandler)
+        finally:
+            os.umask(old)
+        os.chmod(path, 0o600)
+        self.bus, self.path = bus, path
+
+    def close(self) -> None:
+        self.shutdown()
+        self.server_close()
+        self.path.unlink(missing_ok=True)
+
+
+def bus_socket_path() -> pathlib.Path:
+    return core.run_dir() / "perm.sock"
 
 
 # --------------------------------------------------------------------------- HTTP plumbing
@@ -331,11 +527,23 @@ def tls_context(cert: pathlib.Path, key: pathlib.Path) -> ssl.SSLContext:
     return ctx
 
 
-# --------------------------------------------------------------------------- Tailscale's own HTTPS certificate (when available)
+# --------------------------------------------------------------------------- Tier 1: Tailscale's own HTTPS certificate (when available)
+
+def _cert_ok(cert: pathlib.Path, dns: str, min_days: int = core.RENEW_DAYS) -> bool:
+    """Is this a real certificate for `dns` with more than `min_days` left?"""
+    try:
+        c = core.x509.load_pem_x509_certificate(cert.read_bytes())
+        names = c.extensions.get_extension_for_class(core.x509.SubjectAlternativeName).value.get_values_for_type(core.x509.DNSName)
+        return dns in names and c.not_valid_after_utc - core._now() > core.datetime.timedelta(days=min_days)
+    except Exception:
+        return False
+
 
 def tailscale_https(directory: pathlib.Path, runner: Callable[[list[str]], tuple[int, str]] | None = None) -> tuple[str, pathlib.Path, pathlib.Path] | None:
-    """(dns name, cert, key) from `tailscale cert` when the tailnet has HTTPS on; None otherwise (the self-signed
-    certificate, pinned by the phone's app-level check, is used then)."""
+    """(dns name, cert, key) when the tailnet has HTTPS certificates on and `tailscale cert` works; None otherwise (the
+    local CA's certificate is used then). `tailscale status --json` must list the machine's name in CertDomains (an
+    older client that does not report CertDomains is simply tried). The certificate and key are kept 0600 in the
+    companion's own directory and fetched again when under 30 days are left."""
     def _run(argv: list[str]) -> tuple[int, str]:
         try:
             r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
@@ -345,20 +553,33 @@ def tailscale_https(directory: pathlib.Path, runner: Callable[[list[str]], tuple
     run = runner or _run
     rc, out = run(["tailscale", "status", "--json"])
     try:
-        dns = str(json.loads(out)["Self"]["DNSName"]).rstrip(".")
+        st = json.loads(out)
+        dns = str(st["Self"]["DNSName"]).rstrip(".")
     except Exception:
         return None
     if rc != 0 or not dns or not all(c.isalnum() or c in ".-" for c in dns):
         return None
+    domains = st.get("CertDomains") if isinstance(st, dict) else None
+    if isinstance(domains, list) and dns.lower() not in {str(d).rstrip(".").lower() for d in domains}:
+        return None                          # HTTPS certificates are not enabled for this tailnet
     cert, key = directory / "ts-cert.pem", directory / "ts-key.pem"
-    rc, _ = run(["tailscale", "cert", "--cert-file", str(cert), "--key-file", str(key), dns])
-    return (dns, cert, key) if rc == 0 and cert.is_file() and key.is_file() else None
+    if not (cert.is_file() and key.is_file() and _cert_ok(cert, dns)):
+        rc, _ = run(["tailscale", "cert", "--cert-file", str(cert), "--key-file", str(key), dns])
+        if rc != 0 or not (cert.is_file() and key.is_file()):
+            return None
+    for f in (cert, key):
+        try:
+            os.chmod(f, 0o600)
+        except OSError:
+            return None
+    return dns, cert, key
 
 
 # --------------------------------------------------------------------------- the service
 
-def write_status(urls: list[dict[str, str]], fp: str) -> None:
-    core.write_private(core.run_dir() / "status.json", json.dumps({"pid": os.getpid(), "urls": urls, "fp": fp, "ts": time.time()}).encode())
+def write_status(urls: list[dict[str, str]], fp: str, setup: list[dict[str, str]] | None = None) -> None:
+    core.write_private(core.run_dir() / "status.json", json.dumps({"pid": os.getpid(), "urls": urls, "fp": fp, "ts": time.time(),
+                                                                    "setup": setup or []}).encode())
 
 
 def read_status() -> dict[str, Any]:
@@ -374,11 +595,17 @@ def serve(allow_loopback: bool = False, interval: float = 15.0, stop: threading.
     stop = stop or threading.Event()
     app = App(allow_loopback=allow_loopback)
     cd = core.config_dir()
-    listeners: dict[tuple[str, str], tuple[Listener, threading.Thread]] = {}
-    ts_cache: tuple[float, Any] = (0.0, None)
+    listeners: dict[tuple[str, str], tuple[Any, threading.Thread]] = {}
+    ts_cache: tuple[float, Any] = (float("-inf"), None)     # (not 0.0: monotonic() can be under a day after boot)
     current: tuple = ()
     fp = core.fingerprint(app.id_pub)
     status = 0
+    bus_srv: BusServer | None = None
+    try:
+        bus_srv = BusServer(bus_socket_path(), app.bus)
+        threading.Thread(target=bus_srv.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True).start()
+    except OSError as e:
+        print(f"companion: permission bus unavailable ({e.strerror})", file=sys.stderr, flush=True)
     try:
         while not stop.is_set():
             cfg = core.load_config()
@@ -387,7 +614,15 @@ def serve(allow_loopback: bool = False, interval: float = 15.0, stop: threading.
                 print(f"companion: stopping ({why or 'turned off'})", file=sys.stderr, flush=True)
                 break
             binds = core.select_binds(cfg["interfaces"], core.list_interfaces(), allow_loopback)
-            want = (tuple(binds), cfg["port"])
+            has_ts = any(n.startswith("tailscale") for n, _ in binds)
+            if has_ts and time.monotonic() - ts_cache[0] > 86400:        # also renews the certificate when it is near its end
+                ts_cache = (time.monotonic(), tailscale_https(cd))
+            ts = ts_cache[1] if has_ts else None
+            try:
+                ts_sig = (ts[0], os.stat(ts[1]).st_mtime_ns) if ts else None
+            except OSError:
+                ts_sig = None
+            want = (tuple(binds), cfg["port"], ts_sig)
             if want != current:
                 for lis, th in listeners.values():
                     lis.shutdown()
@@ -395,15 +630,13 @@ def serve(allow_loopback: bool = False, interval: float = 15.0, stop: threading.
                 listeners.clear()
                 current = want
                 urls: list[dict[str, str]] = []
+                setup: list[dict[str, str]] = []
                 failed = False
                 if binds:
-                    if time.monotonic() - ts_cache[0] > 86400 and any(n.startswith("tailscale") for n, _ in binds):
-                        ts_cache = (time.monotonic(), tailscale_https(cd))
-                    ts = ts_cache[1] if any(n.startswith("tailscale") for n, _ in binds) else None
-                    cert = core.ensure_cert(app.identity, [a for _, a in binds], cd / "server-cert.pem")
+                    cert = core.ensure_cert(app.identity, [a for _, a in binds], cd / "server-cert.pem", names=[ts[0]] if ts else None)
                     ctx_self = tls_context(cert, cd / "identity.pem")
                     ctx_ts = tls_context(ts[1], ts[2]) if ts else None
-                    failed = False
+                    setup_app = SetupApp(app, cfg["port"])
                     for name, addr in binds:
                         use_ts = bool(ts and ctx_ts and name.startswith("tailscale"))
                         try:
@@ -416,15 +649,27 @@ def serve(allow_loopback: bool = False, interval: float = 15.0, stop: threading.
                         th.start()
                         listeners[(name, addr)] = (lis, th)
                         host = ts[0] if use_ts else (f"[{addr}]" if ":" in addr else addr)
-                        urls.append({"iface": name, "url": f"https://{host}:{cfg['port']}", "trusted": "tailscale" if use_ts else "pinned"})
-                write_status(urls, fp)
+                        urls.append({"iface": name, "url": f"https://{host}:{cfg['port']}", "trusted": "tailscale" if use_ts else "local-ca"})
+                        if cfg["port"] < 65535:                                   # the certificate setup page: same address, port + 1, GET only
+                            try:
+                                sl = Listener(addr, cfg["port"] + 1, setup_app, None)    # type: ignore[arg-type]
+                                sth = threading.Thread(target=sl.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True)
+                                sth.start()
+                                listeners[(name + "/setup", addr)] = (sl, sth)
+                                setup.append({"iface": name, "url": f"http://{f'[{addr}]' if ':' in addr else addr}:{cfg['port'] + 1}/setup"})
+                            except OSError as e:
+                                print(f"companion: cannot serve certificate setup on {name}:{cfg['port'] + 1} ({e.strerror})", file=sys.stderr, flush=True)
+                    urls.sort(key=lambda u: u["trusted"] != "tailscale")          # the trusted address is the primary one
+                write_status(urls, fp, setup)
                 if binds and failed:
                     current = ()                    # try again next round (the port may have been busy)
-                print(f"companion: listening on {len(listeners)} private address(es)", file=sys.stderr, flush=True)
+                print(f"companion: listening on {len([k for k in listeners if not k[0].endswith('/setup')])} private address(es)", file=sys.stderr, flush=True)
             stop.wait(interval)
     finally:
         for lis, _ in listeners.values():
             lis.shutdown()
             lis.server_close()
+        if bus_srv:
+            bus_srv.close()
         (core.run_dir() / "status.json").unlink(missing_ok=True)
     return status

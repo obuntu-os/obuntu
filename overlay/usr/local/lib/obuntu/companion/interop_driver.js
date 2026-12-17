@@ -6,7 +6,7 @@ const { create } = require(path.join(web, 'client.js'));
 (async () => {
   const h = new URLSearchParams(qr.hash.slice(1));
   const cl = create({ fetch: (p, init) => fetch(base + p, init) });
-  await cl.pair(h.get('t'), h.get('k'), 'Test phone');
+  await cl.pair(h.get('t'), h.get('k'), 'Test phone', process.env.OBUNTU_STANDIN_LOGIN_PASSWORD || 'stand-in-login-password');
   const cards = await cl.call('GET', '/api/cards');
   const card = cards.data.card;
   let r;
