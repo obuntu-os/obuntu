@@ -85,7 +85,11 @@ pre code,.check code,.cmds code{background:none;padding:0;color:inherit}
   .nav.has-mobile-nav ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;width:100%;font-size:14px}
   .nav.has-mobile-nav li.opt{display:list-item}
   .nav.has-mobile-nav ul a{display:block;padding:10px 12px;background:var(--surface);border:1px solid var(--rule);text-align:left}
-  .nav.has-mobile-nav ul a.nav-cta{margin-left:0;text-align:center;grid-column:1 / -1}
+  .nav.has-mobile-nav ul a:hover{background:var(--surface-2);border-color:var(--rule-hi);color:var(--ink)}
+  .nav.has-mobile-nav ul a[aria-current="page"]{background:var(--surface-2);border-color:var(--rule-hi);color:var(--ink)}
+  .nav.has-mobile-nav ul li.nav-cta-item{grid-column:1 / -1}
+  .nav.has-mobile-nav ul a.nav-cta,
+  .nav.has-mobile-nav ul a.nav-cta:hover{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);margin-left:0;text-align:center}
   /* No-JS graceful fallback: wrap cleanly, never overflow */
   .nav:not(.has-mobile-nav) ul{flex-wrap:wrap;justify-content:flex-end;gap:4px;font-size:12.5px}
   .nav:not(.has-mobile-nav) ul a{padding:5px 7px}
