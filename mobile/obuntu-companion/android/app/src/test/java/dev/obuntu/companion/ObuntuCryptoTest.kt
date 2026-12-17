@@ -1,0 +1,128 @@
+package dev.obuntu.companion
+
+import dev.obuntu.companion.crypto.ObuntuCrypto
+import dev.obuntu.companion.model.QrPairingPayload
+import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.security.KeyPair
+
+/**
+ * Verifies ObuntuCrypto and QrPairingPayload byte-for-byte against mobile/obuntu-companion/test-vectors.json.
+ */
+class ObuntuCryptoTest {
+    private fun loadVectors(): JSONObject {
+        val candidates = listOf(
+            File("../../test-vectors.json"),
+            File("../test-vectors.json"),
+            File("test-vectors.json")
+        )
+        val file = candidates.firstOrNull { it.isFile }
+            ?: error("Could not locate mobile/obuntu-companion/test-vectors.json")
+        return JSONObject(file.readText(StandardCharsets.UTF_8))
+    }
+
+    private fun hexToBytes(hex: String): ByteArray =
+        ByteArray(hex.length / 2) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+
+    @Test
+    fun verifiesKeysFingerprintsAndSignatures() {
+        val v = loadVectors()
+        val idKey = v.getJSONObject("keys").getJSONObject("identity")
+        val encKey = v.getJSONObject("keys").getJSONObject("enc")
+        val devKey = v.getJSONObject("keys").getJSONObject("device")
+
+        val idPub = ObuntuCrypto.unb64u(idKey.getString("public_raw_b64u"))
+        val encPub = ObuntuCrypto.unb64u(encKey.getString("public_raw_b64u"))
+        val devPub = ObuntuCrypto.unb64u(devKey.getString("public_raw_b64u"))
+
+        assertEquals(idKey.getString("fingerprint"), ObuntuCrypto.fingerprint(idPub))
+        assertEquals(idKey.getString("tls_spki_pin"), ObuntuCrypto.spkiPin(ObuntuCrypto.pubFromRaw(idPub)))
+        assertTrue(ObuntuCrypto.verify(idPub, ObuntuCrypto.encMessage(encPub), ObuntuCrypto.unb64u(encKey.getString("enc_sig_b64u"))))
+
+        val pair = v.getJSONObject("pairing")
+        val pairMsg = ObuntuCrypto.pairMessage(pair.getString("token"), pair.getString("name"), pair.getString("nonce"))
+        assertEquals(pair.getString("pair_message_utf8"), String(pairMsg, StandardCharsets.UTF_8))
+        assertTrue(ObuntuCrypto.verify(devPub, pairMsg, ObuntuCrypto.unb64u(pair.getString("pair_sig_b64u"))))
+
+        val sr = v.getJSONObject("signed_request_response")
+        val reqMsg = ObuntuCrypto.requestMessage(
+            sr.getString("method"),
+            sr.getString("path"),
+            sr.getString("ts"),
+            sr.getString("nonce"),
+            sr.getString("body_utf8").toByteArray(StandardCharsets.UTF_8),
+            sr.getString("session")
+        )
+        assertEquals(sr.getString("request_message_utf8"), String(reqMsg, StandardCharsets.UTF_8))
+        assertTrue(ObuntuCrypto.verify(devPub, reqMsg, ObuntuCrypto.unb64u(sr.getString("request_sig_b64u"))))
+
+        val respMsg = ObuntuCrypto.responseMessage(
+            sr.getString("nonce"),
+            sr.getInt("response_status"),
+            sr.getString("response_body_utf8").toByteArray(StandardCharsets.UTF_8)
+        )
+        assertEquals(sr.getString("response_message_utf8"), String(respMsg, StandardCharsets.UTF_8))
+        assertTrue(ObuntuCrypto.verify(idPub, respMsg, ObuntuCrypto.unb64u(sr.getString("response_sig_b64u"))))
+    }
+
+    @Test
+    fun verifiesAadBoundPasswordEncryptionRoundTrip() {
+        val v = loadVectors()
+        val encKey = v.getJSONObject("keys").getJSONObject("enc")
+        val encPriv = ObuntuCrypto.privateKeyFromScalar(encKey.getString("private_scalar_hex"))
+        val encPub = ObuntuCrypto.unb64u(encKey.getString("public_raw_b64u"))
+
+        val sys = v.getJSONObject("system_auth_password")
+        val computedBindId = ObuntuCrypto.bindId(
+            sys.getString("card_nonce"),
+            sys.getString("action_id"),
+            sys.getString("polkit_cookie")
+        )
+        assertEquals(sys.getString("bind_id"), computedBindId)
+
+        val ephPriv = ObuntuCrypto.privateKeyFromScalar(sys.getString("ephemeral_private_scalar_hex"))
+        val ephPub = ObuntuCrypto.pubFromRaw(ObuntuCrypto.unb64u(sys.getString("ephemeral_public_raw_b64u")))
+        val blob = ObuntuCrypto.encryptPasswordWithParams(
+            encPubRaw = encPub,
+            plaintextUtf8 = sys.getString("password_utf8").toByteArray(StandardCharsets.UTF_8),
+            aad = computedBindId,
+            ephemeralKeyPair = KeyPair(ephPub, ephPriv),
+            iv12 = hexToBytes(sys.getString("iv_hex"))
+        )
+        assertEquals(sys.getString("ct_b64u"), ObuntuCrypto.b64u(blob))
+
+        val decrypted = ObuntuCrypto.decryptPassword(encPriv, blob, computedBindId)
+        assertNotNull(decrypted)
+        assertArrayEquals(sys.getString("password_utf8").toByteArray(StandardCharsets.UTF_8), decrypted)
+        assertNull(ObuntuCrypto.decryptPassword(encPriv, blob, computedBindId + "tampered"))
+    }
+
+    @Test
+    fun parsesBothQrFormats() {
+        val v = loadVectors()
+        val qrs = v.getJSONObject("qr_uris")
+        val exp = qrs.getJSONObject("expected")
+
+        val pwa = QrPairingPayload.parse(qrs.getString("https_pwa"))
+        assertNotNull(pwa)
+        assertEquals(exp.getString("base_url"), pwa!!.baseUrl)
+        assertEquals(exp.getString("token"), pwa.token)
+        assertEquals(exp.getString("k"), pwa.identityFingerprint)
+
+        val nativeQr = QrPairingPayload.parse(qrs.getString("obp1_native"))
+        assertNotNull(nativeQr)
+        assertEquals(exp.getString("base_url"), nativeQr!!.baseUrl)
+        assertEquals(exp.getString("token"), nativeQr.token)
+        assertEquals(exp.getString("k"), nativeQr.identityFingerprint)
+        assertEquals(exp.getString("pin_b64u"), nativeQr.spkiPinB64u)
+        assertFalse(ObuntuCrypto.verify(ByteArray(65), ByteArray(4), ByteArray(64)))
+    }
+}

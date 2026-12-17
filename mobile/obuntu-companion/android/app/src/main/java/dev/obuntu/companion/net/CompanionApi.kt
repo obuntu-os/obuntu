@@ -1,0 +1,380 @@
+package dev.obuntu.companion.net
+
+import dev.obuntu.companion.crypto.ObuntuCrypto
+import dev.obuntu.companion.model.CompanionCard
+import dev.obuntu.companion.model.DesktopNotification
+import dev.obuntu.companion.model.NativeInfo
+import dev.obuntu.companion.model.PairedHost
+import dev.obuntu.companion.model.QrPairingPayload
+import dev.obuntu.companion.model.SseEvent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.security.KeyPair
+
+class CompanionApiException(val status: Int, message: String, val removed: Boolean = false) : IOException(message)
+
+data class PairKeyResult(
+    val user: String,
+    val srvPubRaw: ByteArray,
+    val encPubRaw: ByteArray
+)
+
+/**
+ * Signed HTTP + real-time SSE client for Obuntu Companion.
+ * Every request is signed with the phone's non-extractable P-256 key, and every response
+ * (including GET /api/events handshakes) is verified against the laptop's pinned identity key.
+ */
+class CompanionApi(
+    private val host: PairedHost,
+    private val deviceKeyPair: KeyPair
+) {
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+    private val srvPubRaw = ObuntuCrypto.unb64u(host.srvPubB64u)
+    private val encPubRaw = ObuntuCrypto.unb64u(host.encPubB64u)
+    private val pinSpec = TlsPinSpec(
+        expectedCertSha256Hex = host.tlsCertSha256.ifBlank { null },
+        expectedSpkiPin = host.tlsSpkiPin.ifBlank { null },
+        expectedIdentityPubRaw = srvPubRaw
+    )
+    private val httpClient = PinnedTlsClient.build(pinSpec, forSse = false)
+    private val sseClient = PinnedTlsClient.build(pinSpec, forSse = true)
+
+    @Volatile
+    private var sessionToken: String? = null
+
+    suspend fun fetchNativeInfo(): NativeInfo =
+        NativeInfo.fromJson(signedCall("GET", "/api/native-info", null))
+
+    suspend fun fetchCard(): CompanionCard? {
+        val j = signedCall("GET", "/api/cards", null)
+        val c = j.optJSONObject("card") ?: return null
+        return CompanionCard.fromJson(c)
+    }
+
+    suspend fun fetchNotifications(): List<DesktopNotification> {
+        val j = signedCall("GET", "/api/notifications", null)
+        return parseNotifications(j.optJSONArray("items"))
+    }
+
+    suspend fun answerCard(
+        card: CompanionCard,
+        decision: String,
+        scopes: List<String>? = null,
+        remember: String? = null
+    ): JSONObject {
+        val body = JSONObject().apply {
+            put("id", card.id)
+            put("seen", card.seen)
+            put("decision", decision)
+            if (scopes != null) put("scopes", JSONArray(scopes))
+            if (remember != null) put("remember", remember)
+        }
+        return signedCall("POST", "/api/answer", body)
+    }
+
+    suspend fun sendPassword(card: CompanionCard, passwordChars: CharArray): JSONObject {
+        val blob = ObuntuCrypto.encryptPassword(encPubRaw, passwordChars, card.id)
+        val body = JSONObject().apply {
+            put("id", card.id)
+            put("seen", card.seen)
+            put("ct", ObuntuCrypto.b64u(blob))
+        }
+        return signedCall("POST", "/api/password", body)
+    }
+
+    suspend fun unpair() {
+        runCatching { signedCall("POST", "/api/unpair", JSONObject()) }
+        sessionToken = null
+    }
+
+    /**
+     * Subscribes to authenticated `GET /api/events` (SSE) and emits parsed [SseEvent] frames
+     * instantaneously as cards, root password prompts, USB prompts, or notifications arrive.
+     */
+    fun streamEvents(): Flow<SseEvent> = flow {
+        val sess = ensureSession()
+        val path = "/api/events"
+        val ts = (System.currentTimeMillis() / 1000L).toString()
+        val nonce = ObuntuCrypto.nonce()
+        val msg = ObuntuCrypto.requestMessage("GET", path, ts, nonce, ByteArray(0), sess)
+        val sig = ObuntuCrypto.b64u(ObuntuCrypto.sign(deviceKeyPair.private, msg))
+
+        val req = Request.Builder()
+            .url(host.baseUrl.trimEnd('/') + path)
+            .get()
+            .header("Accept", "text/event-stream")
+            .header("Authorization", "Bearer $sess")
+            .header("X-Device", host.deviceId)
+            .header("X-Ts", ts)
+            .header("X-Nonce", nonce)
+            .header("X-Sig", sig)
+            .build()
+
+        val call = sseClient.newCall(req)
+        call.execute().use { resp ->
+            if (resp.code == 401) {
+                val errBody = resp.body?.string().orEmpty()
+                val errCode = runCatching { JSONObject(errBody).optString("error") }.getOrDefault("")
+                sessionToken = null
+                if (errCode == "session") {
+                    throw CompanionApiException(401, "Session expired; reconnecting")
+                }
+                throw CompanionApiException(401, "This phone was unpaired on the computer", removed = true)
+            }
+            if (resp.code != 200) {
+                throw CompanionApiException(resp.code, "Event stream refused (${resp.code})")
+            }
+            val srvSig = resp.header("X-Srv-Sig")
+                ?: throw CompanionApiException(502, "Missing computer signature on event stream")
+            val handshakeMsg = ObuntuCrypto.responseMessage(nonce, 200, "text/event-stream".toByteArray(StandardCharsets.UTF_8))
+            if (!ObuntuCrypto.verify(srvPubRaw, handshakeMsg, ObuntuCrypto.unb64u(srvSig))) {
+                throw CompanionApiException(502, "Could not verify computer signature on event stream")
+            }
+
+            val source = resp.body?.source() ?: throw CompanionApiException(502, "Empty SSE stream")
+            var currentEvent = ""
+            val dataLines = StringBuilder()
+
+            while (currentCoroutineContext().isActive && !source.exhausted()) {
+                val line = source.readUtf8Line() ?: break
+                when {
+                    line.isEmpty() -> {
+                        if (currentEvent.isNotEmpty() && dataLines.isNotEmpty()) {
+                            parseSseFrame(currentEvent, dataLines.toString())?.let { emit(it) }
+                        }
+                        currentEvent = ""
+                        dataLines.setLength(0)
+                    }
+                    line.startsWith(":") -> Unit // SSE comment
+                    line.startsWith("event:") -> currentEvent = line.substring(6).trim()
+                    line.startsWith("data:") -> {
+                        if (dataLines.isNotEmpty()) dataLines.append('\n')
+                        dataLines.append(line.substring(5).trimStart())
+                    }
+                }
+            }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private suspend fun ensureSession(): String {
+        sessionToken?.let { return it }
+        val r = rawSignedFetch("POST", "/api/session", JSONObject(), "")
+        if (r.status == 401) {
+            throw CompanionApiException(401, "This phone was unpaired on the computer", removed = true)
+        }
+        if (r.status != 200 || !r.verified) {
+            throw CompanionApiException(r.status, "Could not verify computer during sign-in")
+        }
+        val encPub = r.data.optString("enc_pub")
+        val encSig = r.data.optString("enc_sig")
+        if (encPub != host.encPubB64u ||
+            !ObuntuCrypto.verify(srvPubRaw, ObuntuCrypto.encMessage(ObuntuCrypto.unb64u(encPub)), ObuntuCrypto.unb64u(encSig))
+        ) {
+            throw CompanionApiException(502, "Computer encryption key mismatch")
+        }
+        val tok = r.data.getString("session")
+        sessionToken = tok
+        return tok
+    }
+
+    private suspend fun signedCall(method: String, path: String, bodyObj: JSONObject?, retried: Boolean = false): JSONObject {
+        val sess = ensureSession()
+        val r = rawSignedFetch(method, path, bodyObj, sess)
+        if (r.status == 401 && r.data.optString("error") == "session" && !retried) {
+            sessionToken = null
+            return signedCall(method, path, bodyObj, retried = true)
+        }
+        if (r.status == 401) {
+            sessionToken = null
+            throw CompanionApiException(401, "This phone was unpaired on the computer", removed = true)
+        }
+        if (r.status == 200 && !r.verified) {
+            throw CompanionApiException(502, "Response signature could not be verified")
+        }
+        if (r.status != 200) {
+            throw CompanionApiException(r.status, r.data.optString("error", "Request failed (${r.status})"))
+        }
+        return r.data
+    }
+
+    private data class SignedResponse(val status: Int, val verified: Boolean, val data: JSONObject)
+
+    private suspend fun rawSignedFetch(
+        method: String,
+        path: String,
+        bodyObj: JSONObject?,
+        session: String
+    ): SignedResponse = withContext(Dispatchers.IO) {
+        val bodyBytes = bodyObj?.toString()?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
+        val ts = (System.currentTimeMillis() / 1000L).toString()
+        val nonce = ObuntuCrypto.nonce()
+        val sig = ObuntuCrypto.sign(deviceKeyPair.private, ObuntuCrypto.requestMessage(method, path, ts, nonce, bodyBytes, session))
+
+        val builder = Request.Builder()
+            .url(host.baseUrl.trimEnd('/') + path)
+            .header("X-Device", host.deviceId)
+            .header("X-Ts", ts)
+            .header("X-Nonce", nonce)
+            .header("X-Sig", ObuntuCrypto.b64u(sig))
+        if (session.isNotEmpty()) builder.header("Authorization", "Bearer $session")
+        if (method == "POST") {
+            builder.post(bodyBytes.toRequestBody(jsonType))
+        } else {
+            builder.get()
+        }
+
+        httpClient.newCall(builder.build()).execute().use { resp ->
+            val rawBody = resp.body?.bytes() ?: ByteArray(0)
+            val srvSig = resp.header("X-Srv-Sig")
+            val verified = !srvSig.isNullOrBlank() && ObuntuCrypto.verify(
+                srvPubRaw,
+                ObuntuCrypto.responseMessage(nonce, resp.code, rawBody),
+                ObuntuCrypto.unb64u(srvSig)
+            )
+            val data = runCatching { JSONObject(String(rawBody, StandardCharsets.UTF_8)) }.getOrDefault(JSONObject())
+            SignedResponse(resp.code, verified, data)
+        }
+    }
+
+    companion object {
+        suspend fun fetchPairKey(qr: QrPairingPayload): PairKeyResult = withContext(Dispatchers.IO) {
+            require(PinnedTlsClient.isPrivateOrTailscaleUrl(qr.baseUrl)) {
+                "Refusing to pair over a non-private address."
+            }
+            val client = PinnedTlsClient.build(
+                TlsPinSpec(
+                    expectedSpkiPin = qr.spkiPinB64u,
+                    expectedIdentityFingerprint = qr.identityFingerprint
+                )
+            )
+            val req = Request.Builder().url(qr.baseUrl.trimEnd('/') + "/api/pairkey").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.code != 200) throw CompanionApiException(resp.code, "Could not reach computer (${resp.code})")
+                val j = JSONObject(resp.body?.string().orEmpty())
+                val srvPub = ObuntuCrypto.unb64u(j.getString("srv_pub"))
+                val encPub = ObuntuCrypto.unb64u(j.getString("enc_pub"))
+                val encSig = ObuntuCrypto.unb64u(j.getString("enc_sig"))
+                if (ObuntuCrypto.fingerprint(srvPub) != qr.identityFingerprint ||
+                    !ObuntuCrypto.verify(srvPub, ObuntuCrypto.encMessage(encPub), encSig)
+                ) {
+                    throw CompanionApiException(502, "Computer identity does not match the QR code.")
+                }
+                PairKeyResult(user = j.optString("user", ""), srvPubRaw = srvPub, encPubRaw = encPub)
+            }
+        }
+
+        suspend fun pairDevice(
+            qr: QrPairingPayload,
+            deviceName: String,
+            loginPasswordChars: CharArray,
+            keyAlias: String
+        ): PairedHost = withContext(Dispatchers.IO) {
+            val pk = fetchPairKey(qr)
+            val kp = ObuntuCrypto.generateOrLoadKeystoreKey(keyAlias)
+            val nonce = ObuntuCrypto.nonce()
+            val cleanName = deviceName.trim().ifEmpty { "Phone" }.take(32)
+            val sig = ObuntuCrypto.sign(kp.private, ObuntuCrypto.pairMessage(qr.token, cleanName, nonce))
+            val pwBlob = ObuntuCrypto.encryptPassword(pk.encPubRaw, loginPasswordChars, ObuntuCrypto.pairBind(qr.token, nonce))
+
+            val payload = JSONObject().apply {
+                put("token", qr.token)
+                put("name", cleanName)
+                put("pub", ObuntuCrypto.b64u(ObuntuCrypto.pubRaw(kp.public)))
+                put("nonce", nonce)
+                put("sig", ObuntuCrypto.b64u(sig))
+                put("pw", ObuntuCrypto.b64u(pwBlob))
+            }
+
+            val client = PinnedTlsClient.build(
+                TlsPinSpec(expectedSpkiPin = qr.spkiPinB64u, expectedIdentityPubRaw = pk.srvPubRaw)
+            )
+            val req = Request.Builder()
+                .url(qr.baseUrl.trimEnd('/') + "/api/pair")
+                .post(payload.toString().toByteArray(StandardCharsets.UTF_8).toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                val rawBody = resp.body?.bytes() ?: ByteArray(0)
+                val j = runCatching { JSONObject(String(rawBody, StandardCharsets.UTF_8)) }.getOrDefault(JSONObject())
+                when {
+                    resp.code == 403 && j.optString("error") == "password" ->
+                        throw CompanionApiException(403, "Incorrect computer login password. Try again.")
+                    resp.code == 409 ->
+                        throw CompanionApiException(409, j.optString("error", "Too many phones are paired."))
+                    resp.code == 429 ->
+                        throw CompanionApiException(429, j.optString("error", "Too many attempts. Wait five minutes."))
+                    resp.code != 200 ->
+                        throw CompanionApiException(resp.code, "Pairing code expired or rejected.")
+                }
+                val srvPub = ObuntuCrypto.unb64u(j.getString("srv_pub"))
+                val encPub = ObuntuCrypto.unb64u(j.getString("enc_pub"))
+                val encSig = ObuntuCrypto.unb64u(j.getString("enc_sig"))
+                val srvSig = resp.header("X-Srv-Sig").orEmpty()
+                val valid = ObuntuCrypto.fingerprint(srvPub) == qr.identityFingerprint &&
+                    srvSig.isNotBlank() &&
+                    ObuntuCrypto.verify(srvPub, ObuntuCrypto.responseMessage(nonce, resp.code, rawBody), ObuntuCrypto.unb64u(srvSig)) &&
+                    ObuntuCrypto.verify(srvPub, ObuntuCrypto.encMessage(encPub), encSig)
+                if (!valid) {
+                    throw CompanionApiException(502, "Computer response signature could not be verified.")
+                }
+                var host = PairedHost(
+                    deviceId = j.getString("device"),
+                    deviceName = j.optString("name", cleanName),
+                    baseUrl = qr.baseUrl,
+                    keyAlias = keyAlias,
+                    srvPubB64u = j.getString("srv_pub"),
+                    encPubB64u = j.getString("enc_pub"),
+                    tlsSpkiPin = qr.spkiPinB64u.orEmpty(),
+                    loginUser = pk.user
+                )
+                // Immediately fetch /api/native-info to lock in the leaf cert SHA-256 and SPKI pin.
+                runCatching {
+                    val info = CompanionApi(host, kp).fetchNativeInfo()
+                    host = host.copy(
+                        tlsCertSha256 = info.tlsCertSha256,
+                        tlsSpkiPin = info.tlsSpkiPin.ifBlank { host.tlsSpkiPin }
+                    )
+                }
+                host
+            }
+        }
+
+        internal fun parseSseFrame(eventType: String, jsonText: String): SseEvent? {
+            val j = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
+            return when (eventType) {
+                "hello" -> SseEvent.Hello(
+                    device = j.optString("device"),
+                    name = j.optString("name"),
+                    polkit = j.optBoolean("polkit", false),
+                    locked = j.optBoolean("locked", false)
+                )
+                "card" -> j.optJSONObject("card")?.let { SseEvent.Card(CompanionCard.fromJson(it)) }
+                "cleared" -> SseEvent.Cleared(id = j.optString("id"), reason = j.optString("reason", "cleared"))
+                "notification" -> SseEvent.Notification(parseNotifications(j.optJSONArray("items")))
+                "ping" -> SseEvent.Ping(ts = j.optDouble("ts", 0.0))
+                else -> null
+            }
+        }
+
+        private fun parseNotifications(arr: JSONArray?): List<DesktopNotification> {
+            if (arr == null) return emptyList()
+            val out = mutableListOf<DesktopNotification>()
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { out += DesktopNotification.fromJson(it) }
+            }
+            return out
+        }
+    }
+}

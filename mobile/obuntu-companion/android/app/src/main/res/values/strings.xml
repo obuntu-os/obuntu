@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Obuntu Companion</string>
+    <string name="channel_connection_name">Companion Connection</string>
+    <string name="channel_connection_desc">Maintains the local encrypted stream to your paired Obuntu computer</string>
+    <string name="channel_prompts_name">Obuntu Prompts &amp; Root Auth</string>
+    <string name="channel_prompts_desc">High-priority permission, USB, sudo, and administrator password requests</string>
+    <string name="channel_notes_name">Desktop Notifications</string>
+    <string name="channel_notes_desc">Redacted notifications mirrored from your Obuntu desktop</string>
+</resources>
