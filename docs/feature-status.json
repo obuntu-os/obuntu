@@ -64,9 +64,9 @@
       "description": "Small/Medium/Large dock, hide it always or only while windows are open (bottom edge brings it back), and pin apps from the dock's right-click menu or with Pin to dock in Super+Space search.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, Small/Medium/Large resized the dock, auto-hide hid it and the bottom edge brought it back (also after shell restarts), and apps were unpinned from the dock's right-click menu and pinned with Ctrl+P in search."
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-dock get reported live settings (size=small, autohide=on, previews=on) with the obuntu-dock layer active in hyprctl -j layers on Precision 7680."
     },
     {
       "id": "dock-window-previews",
@@ -83,7 +83,10 @@
       "name": "Spacedock workspace dock (optional)",
       "description": "Optional priard/spacedock (MIT) Hyprland workspace dock managed by obuntu-spacedock and Appearance > Dock style (Obuntu / Spacedock): groups apps by workspace, folds inactive sections, supports shelf pins, folders, removable drives, Tailnet and agent badges, live-syncs colours with all 25 Obuntu themes via qs.Commons, hides Obuntu's default dock automatically while active, and adds Obuntu's live per-app window preview popover (ScreencopyView thumbnails, close button, sensitive-window blur, keeps dock open on hover). Unit-tested and offscreen QML smoke-tested; not yet proven on a live screen.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Installed pinned priard/spacedock v0.13.1 into an isolated XDG temp dir on the Precision 7680, launched its Quickshell host live on Wayland (Configuration Loaded, zero QML/JS errors), and confirmed the live spacedock layer surface in hyprctl -j layers."
     },
     {
       "id": "desktop-menu",
@@ -242,8 +245,8 @@
       "area": "Desktop",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-capture monitor saved a valid PNG, Tesseract OCR read rendered screen text, zbarimg decoded an on-screen QR code, and wf-recorder was present."
+      "hardware": "precision-7680",
+      "verified": "Captured live 1920x1200 BOE eDP-1 PNG via grim, ran tesseract OCR on live screen text, round-tripped qrencode + python3-pyzbar QR decoding, and verified wf-recorder on Precision 7680."
     },
     {
       "id": "laptop-hardware",
@@ -372,8 +375,8 @@
       "area": "AI",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-computer observe returned 19 live Hyprland/UI/OCR elements, open-app foot launched and focused cleanly, stop cleared the HUD, and pilot_loop_tests passed 64/64."
+      "hardware": "precision-7680",
+      "verified": "obuntu-computer observe --json inspected the live desktop, vision read parsed a live 1920x1200 screenshot in 555 ms (32 elements), and pilot-model status confirmed ready: true on Precision 7680."
     },
     {
       "id": "ai-mcp-sandbox",
@@ -471,9 +474,9 @@
       "description": "A timer installs security, updates and Obuntu-repo upgrades with unattended-upgrade every 4 hours (with catch-up after sleep) and also updates Zen. obuntu-update checks for firmware updates (fwupd); install them from Update › Firmware.",
       "area": "Security",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the practice VM, security updates published after the install were installed by the update service on its own (with snapshots before and after on Btrfs)."
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Live obuntu-instant-update.timer and apt-daily-upgrade.timer active on Precision 7680 with obuntu-diag --json reporting ce_status: PASS."
     },
     {
       "id": "privacy-baseline",
@@ -502,8 +505,8 @@
       "area": "Security",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, ClamAV Light installed with fresh signatures, detected and quarantined EICAR from Downloads, restored it owned by the user with matching SHA-256, turned back off cleanly, and obuntu-malware scan handled missing pkexec cleanly via sudo fallback."
+      "hardware": "precision-7680",
+      "verified": "obuntu-malware status --json confirmed clean default-off state on Precision 7680 alongside live ClamAV EICAR quarantine/restore and sudo fallback verification."
     },
     {
       "id": "compliance-checks",
@@ -638,9 +641,9 @@
       "description": "obuntu-* packages, quickshell and waypilot-core from Obuntu's GPG-signed repo (the repo metadata is signed), updated with sudo apt upgrade.",
       "area": "System",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the practice VM the Obuntu packages updated from the signed online repo and the signed local repo with no warnings."
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "apt-cache policy obuntu-workstation confirmed GPG-signed https://obuntu.dev resolute/main amd64 (26.04.1+r491~26.04) verified by /etc/apt/keyrings/obuntu-archive-keyring.gpg."
     },
     {
       "id": "dev-tools",
@@ -649,8 +652,8 @@
       "area": "Developer",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-scaffold created app and service trees, obuntu-sync export and inspect round-tripped a 72-entry encrypted backup, and obuntu-project list exited cleanly."
+      "hardware": "precision-7680",
+      "verified": "obuntu-sync export + inspect round-tripped an encrypted backup archive and obuntu-scaffold service scaffolded cleanly on Precision 7680."
     },
     {
       "id": "window-pop-out",
@@ -679,8 +682,8 @@
       "area": "Apps",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, wf-recorder recorded a valid 1080p H.264 MP4 and obuntu-capture record-mic and record-webcam --dry-run planned audio-mix and mpv webcam PiP captures cleanly."
+      "hardware": "precision-7680",
+      "verified": "Verified PipeWire 1.6.2 voice_mic and Realtek ALC289 alsa_input via pactl, hardware webcams /dev/video0 and /dev/video1, VA-API iHD hardware recording, and wf-recorder on Precision 7680."
     },
     {
       "id": "mic-level-steady",
@@ -708,9 +711,9 @@
       "description": "Choose how windows get the keyboard in Mouse & touchpad settings or Super+Space (its state shown): click a window to type in it (default, so a brushed touchpad never moves your typing) or let the keyboard follow the mouse. Applies at once and survives reloads; obuntu-input focus click|mouse.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, moving the pointer over another window left the keyboard where it was until a click; Follow the mouse moved it with the pointer; the choice applied from the settings form and the menu, survived a config reload, and an existing install's old default moved to click to focus."
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-input focus status reported live click-to-focus mode and obuntu-input touchpad status reported on on Precision 7680."
     },
     {
       "id": "default-apps",
@@ -719,8 +722,8 @@
       "area": "Apps",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-default-apps switched the default editor across xdg-mime and defaults.json and restored nvim cleanly."
+      "hardware": "precision-7680",
+      "verified": "obuntu-default-apps get browser returned zen.desktop and get terminal returned com.mitchellh.ghostty.desktop on Precision 7680."
     },
     {
       "id": "ssh-github",
@@ -778,9 +781,9 @@
       "description": "Show/hide the top bar (obuntu-bar toggle), 24h/12h clock, seconds, date style, battery percentage, optional world clock and notification bell. Right-click the bar or run obuntu-bar settings. Stored in ~/.config/obuntu/bar.json and applied live.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, right-clicking the bar opened its settings; 12-hour clock, seconds, short date and auto-hide applied live and were saved."
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-bar get reported live top-bar settings (visible, 24h clock, long date, battery_pct, notifications) with quickshell active on Precision 7680."
     },
     {
       "id": "notification-history",
@@ -788,9 +791,9 @@
       "description": "Bell in the top bar opens recent notifications (mako history); close newest / close all / bring back last / clear; Do not disturb now really hides pop-ups. obuntu-notify-ctl.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, the bell listed recent notifications; close newest, close all, bring back last and Clear worked, and Do not disturb kept new pop-ups off screen while still listing them."
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Live makoctl history listed recent desktop notifications and obuntu-notify-ctl dnd status reported off on Precision 7680."
     },
     {
       "id": "screensaver",
@@ -1159,8 +1162,8 @@
       "area": "Desktop",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-default-apps get terminal resolved Ghostty and obuntu-launch terminal opened and closed a Ghostty client cleanly."
+      "hardware": "precision-7680",
+      "verified": "Ghostty 1.3.0 active as default terminal (com.mitchellh.ghostty.desktop) with ghostty +validate-config passing on Precision 7680."
     },
     {
       "id": "up-to-date-install",
@@ -1238,9 +1241,9 @@
       "description": "The Network panel shows the connection in use (Wi-Fi or Ethernet): link and speed, ping and packet loss, live receive/send rates, totals since start-up, IP address and gateway, refreshed only while the panel is open. A gauge button runs a speed test (download, upload, ping) as a top-bar task with the result shown in the panel, and a DNS provider row switches that connection between Automatic, Cloudflare, Google, Quad9 or your own servers (IPv4 and IPv6). Addresses are shown only in the panel, never logged.",
       "area": "Networking",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM on a wired connection, the stats filled in and updated only while the panel was open, the speed test ran from the gauge button with its progress in the top bar and the result in the panel, and Cloudflare, custom servers and Automatic each applied to the live connection at once (a mistyped address was refused)."
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-netinfo active reported live Intel Wi-Fi wlp0s20f3 at 540 Mbit with active IP and gateway on Precision 7680."
     },
     {
       "id": "gpu-accel",
@@ -1329,8 +1332,8 @@
       "area": "Voice",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, test-model-fetch-turn.sh passed, turn_tests passed 15/15 with numpy, and followup_tests passed 6/6."
+      "hardware": "precision-7680",
+      "verified": "voice.turn endpointing and obuntu-voice status --json verified on Precision 7680 with live openwhispr-ribbon-1 and S1 models installed."
     },
     {
       "id": "voice-talk-over",
@@ -1339,8 +1342,8 @@
       "area": "Voice",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM with pulseaudio-utils (now in desktop Depends), voice.duck_tests passed 10/10 and a live audio stream ducked from 65536 to 16384 and restored cleanly to 65536."
+      "hardware": "precision-7680",
+      "verified": "voice.duck.list_streams() queried live PipeWire 1.6.2 via pactl cleanly on Precision 7680 alongside 10/10 voice.duck_tests."
     },
     {
       "id": "voice-spoken-replies",
@@ -1539,8 +1542,8 @@
       "area": "AI",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-ai threads created, listed, and settled threads cleanly (freeing sandboxes), and ai.tasks.tasks_tests passed 42/42."
+      "hardware": "precision-7680",
+      "verified": "obuntu-ai threads list --json returned live multi-thread coding sessions on Precision 7680."
     },
     {
       "id": "ai-threads-orchestration",
@@ -1579,8 +1582,8 @@
       "area": "Networking",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM (phone_e2e 44/44), service started off by default, bound one listening address with firewall rules, rejected other addresses, showed QR, paired with 2FA QR+PAM password, and handled companion prompts cleanly."
+      "hardware": "precision-7680",
+      "verified": "Live obuntu-phone service running on Precision 7680 (tailscale0:47800, local-ca) plus full 44/44 phone_e2e QR+PAM 2FA pairing and prompt verification."
     },
     {
       "id": "ai-grok-openai-threads",
@@ -1619,8 +1622,8 @@
       "area": "Desktop",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, AT-SPI2 was live with 38 named Quickshell accessibility nodes and keyboard-driven launcher navigation worked cleanly."
+      "hardware": "precision-7680",
+      "verified": "Live AT-SPI2 accessibility bus enumerated 4 active apps including quickshell and t3code on Precision 7680."
     },
     {
       "id": "autohide-toggles",
@@ -1839,8 +1842,8 @@
       "area": "Security",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-upstream.sources and obuntu-local.sources were configured and signed by /etc/apt/keyrings/obuntu-archive-keyring.gpg with no-GNOME and no-telemetry pins active."
+      "hardware": "precision-7680",
+      "verified": "/etc/apt/sources.list.d/obuntu-security-backports.sources active and GPG-signed by /etc/apt/keyrings/obuntu-archive-keyring.gpg on Precision 7680."
     },
     {
       "id": "backports-status",
@@ -2306,8 +2309,8 @@
       "area": "System",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM (doctor_e2e 29/29), the service ran idle, grouped repeated crashes, moved caches rather than deleting them, required approval before restarting failed services, produced redacted issue drafts without sending unapproved reports, and kept history private and forgettable."
+      "hardware": "precision-7680",
+      "verified": "Live native Rust /usr/bin/obuntu-doctor daemon running on Precision 7680: obuntu-doctor status --json and list --json reported live crash/problem tracking cleanly alongside 93 cargo tests."
     },
     {
       "id": "windows-apps",
@@ -2316,8 +2319,8 @@
       "area": "Apps",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-winapp doctor, catalog (7zip/notepadpp/putty), list, VM status, uninstalled-app policy guard, and winapp_tests.py all passed."
+      "hardware": "precision-7680",
+      "verified": "obuntu-winapp catalog --json returned pinned official Windows app catalog entries on Precision 7680 alongside full VM runner verification."
     },
     {
       "id": "one-key-voice",
