@@ -250,6 +250,8 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "menu group: the menu closed after the choice" [ "$(ctx)" = "closed" ]
   ipc launcher contextnow action Connect >/dev/null; sleep 0.5; ck down; ck down; ck enter; sleep 0.8
   expect "menu group: Assign keyboard shortcut… opens Super+K asking for keys for that action" [ "$(ipc shortcuts state | tr -d '"')" = "true|capture|Connect|obuntu-menu setup.network" ]
+  sleep 1.0
+  expect "menu group: Super+K is still in key-capture mode a second later (not dropped back to browsing)" [ "$(ipc shortcuts state | tr -d '"')" = "true|capture|Connect|obuntu-menu setup.network" ]
   ipc shortcuts close >/dev/null; sleep 0.3
   ipc launcher open root >/dev/null; sleep 0.6
   ipc launcher contextnow action Connect >/dev/null; sleep 0.5; ck down; ck enter
@@ -313,6 +315,8 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "all apps: the grid lists the installed apps" grep -q 'app|Zyxqb Win App' <<<"$(ipc appgrid rows)"
   chips="$(ipc appgrid chips | tr -d '"')"
   expect "all apps: category chips (All first)" [ "${chips%%;*}" = All ]
+  lay="$(ipc appgrid layout | tr -d '"')"
+  expect "all apps: the grid fills the card body (not a clipped strip): $lay" python3 -c 'import sys; g,c,n=map(int,sys.argv[1].split("|")); sys.exit(0 if g>=c*0.5 and n>0 else 1)' "$lay"
   ipc appgrid search zyxqb >/dev/null; sleep 0.5
   expect "all apps: search narrows the grid" [ "$(ipc appgrid rows | wc -l)" = "1" ]
   ipc appgrid context zyxqb >/dev/null; sleep 0.9
