@@ -13,6 +13,9 @@
     controls.className = "nav-mobile-controls";
 
     if (cta) {
+      if (cta.parentElement && cta.parentElement.tagName === "LI") {
+        cta.parentElement.classList.add("nav-cta-item");
+      }
       var mobileCta = cta.cloneNode(true);
       mobileCta.classList.add("nav-cta-mobile");
       controls.appendChild(mobileCta);
