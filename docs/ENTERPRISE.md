@@ -228,8 +228,26 @@ sudo obuntu-policy sync
 **USB stick or file, no network:** `sudo obuntu-policy import /media/usb/policy.toml` (the `.minisig` must sit next
 to it). The PC must already trust the key (`obuntu-policy configure ...` without `--url`).
 
-**With AD:** you can combine both. Join AD for sign-in, then enrol the same PCs in a policy URL. Obuntu does not read
-GPO Registry.pol into this policy yet; an `Obuntu.admx` is on the roadmap.
+**With AD:** you can combine both. Join AD for sign-in, then enrol the same PCs in a policy URL. Group Policy
+templates are described in the next section.
+
+### Windows Group Policy templates (ADMX) and Registry.pol (Experimental)
+
+Admins who use the Windows Group Policy editor can manage Obuntu from it. Obuntu ships `Obuntu.admx` and
+`en-US/Obuntu.adml` (in `/usr/share/obuntu/enterprise/admx/`) covering the `lock`, `screen`, `usb`, `firewall`, `ai`,
+`voice`, `flatpak`, `snap`, `browser` and `wifi_8021x` settings. Settings live under
+`HKLM\Software\Policies\Obuntu\<Section>`; list settings are multi-line, and rule/table settings take JSON.
+
+```sh
+obuntu-policy admx export --out ./PolicyDefinitions    # copy both files into the PolicyDefinitions folder
+obuntu-policy admx import-pol Registry.pol --org "Example Ltd" --serial 5 --out policy.json
+obuntu-policy admx verify                              # check the templates against the policy schema
+```
+
+`import-pol` reads a GPO's `Registry.pol`, checks every value with the normal policy rules, and writes an **unsigned**
+policy bundle. Sign it (`minisign -S`) and publish or import it as usual. Windows clients and live GPO
+processing are not involved: Obuntu never reads SYSVOL `Registry.pol` on its own, and values outside
+`Software\Policies\Obuntu` are ignored with a note. Not yet verified in a Windows Group Policy editor.
 
 ### Where the policy is enforced, and how strong that is
 
