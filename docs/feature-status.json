@@ -1477,7 +1477,7 @@
     {
       "id": "ai-hub-window",
       "name": "AI Hub as a normal window",
-      "description": "The AI Hub (Super+Ctrl+X, `obuntu-ai panel`, the dock's AI icon) is now an app window with its own app id (dev.obuntu.ai): a dock icon with a running dot, minimise, maximise, move, tile and close (window button or Super+W) like any app. One instance: opening it again brings it to the front, even from the minimised shelf. It remembers its size and last tab, and closing it never stops a running thread. Tested offscreen only; not yet tried on a real compositor.",
+      "description": "The AI Hub (Super+Ctrl+X, `obuntu-ai panel`, the dock's AI icon) is now an app window with its own app id (dev.obuntu.ai): a dock icon with a running dot, minimise, maximise, move, tile and close (window button or Super+W) like any app. One instance: opening it again brings it to the front, even from the minimised shelf. It remembers its size and last tab, and closing it never stops a running thread.",
       "area": "AI",
       "status": "tested",
       "tested_on": "2026-12-17",
