@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Scoped Obuntu bridge for `omarchy-tailscale-send` (Taildrop).
+set -euo pipefail
+peer="${1:-}"
+shift || true
+[[ -n "$peer" && $# -gt 0 ]] || exit 1
+if command -v tailscale >/dev/null 2>&1; then
+  exec tailscale file cp "$@" "${peer}:"
+fi
+exit 1

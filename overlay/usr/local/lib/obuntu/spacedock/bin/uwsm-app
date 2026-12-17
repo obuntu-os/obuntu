@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Scoped Obuntu bridge for `uwsm-app` called by priard/spacedock.
+set -euo pipefail
+while [[ "${1:-}" == --* ]]; do
+  if [[ "$1" == "--" ]]; then
+    shift
+    break
+  fi
+  shift
+done
+[[ $# -gt 0 ]] || exit 0
+if [[ "$1" == "gtk-launch" ]] && ! command -v gtk-launch >/dev/null 2>&1; then
+  shift
+  [[ "${1:-}" == "--" ]] && shift
+  desktop_id="${1:-}"
+  [[ -n "$desktop_id" ]] || exit 0
+  exec python3 - "$desktop_id" <<'PY'
+import sys
+from gi.repository import Gio
+did = sys.argv[1]
+if not did.endswith(".desktop"):
+    did += ".desktop"
+info = Gio.DesktopAppInfo.new(did)
+if info:
+    info.launch([], None)
+PY
+fi
+exec "$@"

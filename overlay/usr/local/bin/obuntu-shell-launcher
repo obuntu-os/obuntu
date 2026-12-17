@@ -63,6 +63,9 @@ ours_running() {
   done
   return 1
 }
+if command -v obuntu-spacedock >/dev/null 2>&1; then
+  obuntu-spacedock stop >/dev/null 2>&1 || true
+fi
 kill_ours quickshell
 kill_ours waybar
 
@@ -133,3 +136,11 @@ fi
 ) >/dev/null 2>&1 &
 echo $! >"$SUP_PIDFILE"
 disown
+
+# If the user chose Spacedock (priard/spacedock), launch its Quickshell host too
+if command -v obuntu-spacedock >/dev/null 2>&1; then
+  _dock_style="$(jq -r '.style // "obuntu"' "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock-settings.json" 2>/dev/null || echo obuntu)"
+  if [[ "$_dock_style" == "spacedock" ]]; then
+    obuntu-spacedock start >/dev/null 2>&1 || true
+  fi
+fi

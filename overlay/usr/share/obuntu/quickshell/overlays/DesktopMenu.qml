@@ -181,6 +181,7 @@ PanelWindow {
                 Item_ { icon: desk.light ? "󰖔" : "󰖨"; text: desk.light ? "Switch to dark mode" : "Switch to light mode"; onPicked: desk.run("obuntu-theme-set --mode toggle") }
                 Item_ { icon: "󰍹"; text: "Display & scaling…"; onPicked: desk.openPanel("display") }
                 Item_ { icon: "󰘔"; text: "Auto-hide dock on/off"; onPicked: desk.run("obuntu-dock set autohide toggle") }
+                Item_ { icon: "󰘔"; text: "Switch dock (Obuntu / Spacedock)"; onPicked: desk.run("obuntu-dock set style toggle") }
                 Item_ { icon: "󰘖"; text: "Auto-hide top bar on/off"; onPicked: desk.run("obuntu-bar set autohide toggle") }
                 Item_ { icon: "󰘔"; text: "Dock size & more…"; onPicked: desk.openPanel("appearance") }
                 Item_ { icon: "󰖯"; text: "Window title bars…"; onPicked: desk.openPanel("titlebars") }
