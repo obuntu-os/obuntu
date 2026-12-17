@@ -83,8 +83,12 @@ def _find_focused_atspi(node, depth: int = 0):
         return None
     try:
         ss = node.get_state_set()
+        if ss and ss.contains(Atspi.StateType.DEFUNCT):  # type: ignore[name-defined]
+            return None
         if ss and ss.contains(Atspi.StateType.FOCUSED):  # type: ignore[name-defined]
             return node
+        if depth > 1 and ss and not ss.contains(Atspi.StateType.SHOWING):  # type: ignore[name-defined]
+            return None                                   # hidden subtrees keep stale FOCUSED flags
         count = min(node.get_child_count(), 64)
         for i in range(count):
             found = _find_focused_atspi(node.get_child_at_index(i), depth + 1)
@@ -93,6 +97,25 @@ def _find_focused_atspi(node, depth: int = 0):
     except Exception:
         return None
     return None
+
+
+PASSWORD_ROLES = ("password text", "password")
+
+
+def is_password_role(role: str) -> bool:
+    """Only the focused control's own AT-SPI role counts: never the window title, app name or neighbouring widgets."""
+    return (role or "").strip().lower() in PASSWORD_ROLES
+
+
+def _active_window_pid() -> int:
+    """pid of the window that has the keyboard (Hyprland), 0 when it cannot be told."""
+    if not shutil.which("hyprctl"):
+        return 0
+    try:
+        r = subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True, text=True, timeout=1.5)
+        return int(json.loads(r.stdout or "{}").get("pid") or 0)
+    except Exception:
+        return 0
 
 
 def _atspi_bus_reachable() -> bool:
@@ -153,16 +176,25 @@ def detect_focused_input(allow_atspi: bool = True) -> dict:
             Atspi = _Atspi
             desktop = _Atspi.get_desktop(0)
             if desktop is not None:
+                # Every app keeps its own FOCUSED widget even when its window is not the one with the keyboard, so only
+                # look inside the app of the active window (else another app's password box reads as "this" box).
+                active_pid = _active_window_pid()
                 for i in range(min(desktop.get_child_count(), 40)):
                     app = desktop.get_child_at_index(i)
                     if app is None:
                         continue
+                    if active_pid:
+                        try:
+                            if (app.get_process_id() or 0) != active_pid:
+                                continue
+                        except Exception:
+                            continue
                     focused = _find_focused_atspi(app, 0)
                     if focused is not None:
                         role = (focused.get_role_name() or "").lower()
                         ss = focused.get_state_set()
                         is_editable_state = bool(ss and ss.contains(_Atspi.StateType.EDITABLE))
-                        is_pwd = ("password" in role)
+                        is_pwd = is_password_role(role)
                         info["app"] = app.get_name() or ""
                         info["role"] = role
                         info["password"] = is_pwd

@@ -806,9 +806,16 @@ class Command(unittest.TestCase):
     def test_unit_file_is_off_by_default_and_locked_down(self):
         unit = (LIB.parents[2] / ".." / "etc" / "systemd" / "user" / "obuntu-phone.service").resolve().read_text()
         self.assertIn("ExecCondition=/usr/local/bin/obuntu-phone allowed", unit)
-        for need in ("NoNewPrivileges=yes", "ProtectSystem=strict", "UMask=0077", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK"):
+        for need in ("RestrictSUIDSGID=yes", "ProtectSystem=strict", "UMask=0077", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK"):
             self.assertIn(need, unit)
         self.assertNotIn("0.0.0.0", unit)
+
+    def test_unit_does_not_block_unix_chkpwd(self):
+        """pam_unix runs the setgid-shadow unix_chkpwd as the unprivileged user; NoNewPrivileges would break every pairing."""
+        unit = (LIB.parents[2] / ".." / "etc" / "systemd" / "user" / "obuntu-phone.service").resolve().read_text()
+        active = [l.strip() for l in unit.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+        self.assertNotIn("NoNewPrivileges=yes", active)
+        self.assertFalse([l for l in active if l.startswith(("CapabilityBoundingSet", "PrivateUsers", "ProtectHome=yes"))])
 
 
 # =========================================================================== SSL: the local CA, the setup page, Tailscale's certificate

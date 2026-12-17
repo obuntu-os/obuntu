@@ -270,5 +270,20 @@ class Wiring(unittest.TestCase):
         self.assertFalse(self.d.hud.state["can_stop"])
 
 
+class PasswordDetection(unittest.TestCase):
+    def test_only_the_focused_controls_own_role_is_a_password(self):
+        from voice import dictate_live as dl
+        for r in ("password text", "Password Text", "password"):
+            self.assertTrue(dl.is_password_role(r), r)
+        for r in ("text", "entry", "terminal", "document web", "password manager window", "", None):
+            self.assertFalse(dl.is_password_role(r), r)
+
+    def test_only_the_active_windows_app_is_searched(self):
+        from voice import dictate_live as dl
+        src = _pl.Path(dl.__file__).read_text()
+        self.assertIn("_active_window_pid()", src)
+        self.assertNotIn('"password" in role', src)
+
+
 if __name__ == "__main__":
     unittest.main()
