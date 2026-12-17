@@ -9,9 +9,19 @@
         (the password is read from stdin, or asked for when stdin is a terminal)
   obuntu-enterprise leave [--dry-run]   leave the organisation (local accounts are kept)
   obuntu-enterprise compliance [--json] local compliance report (obuntu-diag + policy + directory)
-  obuntu-enterprise join --cloud URL --code CODE [--fingerprint FP] [--dry-run]
-                                        join Obuntu Cloud (a service run for your organisation) with a one-time code
-  obuntu-enterprise cloud status|sync   Obuntu Cloud: show state / fetch policy and check in now
+  obuntu-enterprise join --cloud URL --code CODE [--fingerprint FP] [--tpm]
+                         [--with-directory [--directory-realm REALM]] [--dry-run]
+                                        join Obuntu Cloud (a service run for your organisation) with a one-time code.
+                                        --tpm vouches for the device key with this computer's TPM 2.0 (needs tpm2-tools);
+                                        --with-directory pairs a computer that is ALREADY in a directory (Samba AD,
+                                        FreeIPA, LDAP) without touching its sign-in setup
+  obuntu-enterprise cloud status|sync   Obuntu Cloud: show state / check in now (the check-in also brings the policy)
+  obuntu-enterprise cloud rotate-key [--tpm]
+                                        replace this computer's device key (a TPM-backed key stays TPM-backed)
+  obuntu-enterprise cloud wipe approve|decline|complete [--yes]
+                                        answer an administrator's wipe request. Always asks you first; nothing is ever
+                                        erased by this command (approve records your permission, complete records that
+                                        your organisation's own wipe procedure was carried out)
   obuntu-enterprise permissions plan|apply|show|mine|allowed
                                         roles from domain groups: show the diff, apply (obuntu-policy), who may do what
 
@@ -249,11 +259,17 @@ def directory_wizard() -> int:
         return launch_join(params, r.get("pw", ""))
 
 
-def launch_cloud_join(url: str, code: str, fingerprint: str = "") -> int:
+def launch_cloud_join(url: str, code: str, fingerprint: str = "", tpm: bool = False, directory: bool = False,
+                      realm: str = "") -> int:
     """Same hand-off as launch_join: the code goes on stdin through a 0600 file, never on a command line."""
     fd, path = tempfile.mkstemp(prefix="enterprise-", dir=runtime_dir())
     with os.fdopen(fd, "w") as f:
-        f.write(json.dumps({"url": url, "code": code, "fingerprint": fingerprint}) + "\n")
+        req = {"url": url, "code": code, "fingerprint": fingerprint}
+        if tpm:
+            req["tpm"] = True
+        if directory:
+            req.update(directory=True, directory_realm=realm)
+        f.write(json.dumps(req) + "\n")
     q = shlex.quote(path)
     cmd = f"exec 3<{q}; rm -f {q}; pkexec {shlex.quote(cloud_helper())} join <&3"
     if gui():
@@ -269,9 +285,45 @@ def cloud_status_text(s: dict) -> str:
              (f": {s['last_sync']['detail']}" if s["last_sync"].get("detail") else ""))]
     if s["revoked"]:
         rows.append(("Status", "REMOVED by an administrator: policy is no longer updated"))
+    if s.get("key_type") == "tpm2":
+        rows.append(("Device key", "protected by this computer's TPM 2.0"))
+    if s.get("identity_mode") == "directory":
+        rows.append(("Directory", f"{s.get('directory_realm') or 'joined'}: sign-in stays with the directory"))
     if s["wipe_requested"]:
-        rows.append(("Wipe request", "your administrator asked for this computer to be wiped; nothing was erased"))
+        state = {"pending": "waiting for your answer: obuntu-enterprise cloud wipe approve|decline",
+                 "approved_locally": "you approved it; run your organisation's wipe procedure, then: cloud wipe complete",
+                 "declined_locally": "you declined it", "completed": "recorded as completed"}.get(s.get("wipe_state"), "")
+        rows.append(("Wipe request", "your administrator asked for this computer to be wiped; nothing was erased. " + state))
     return "\n".join(f"{k:<12}{v}" for k, v in rows)
+
+
+def cloud_wipe(a) -> int:
+    """approve | decline | complete. The person at the keyboard answers; the root helper only records it."""
+    s = oc.status(oc.Root())
+    if not s.get("enrolled") or not s.get("wipe_requested"):
+        raise oe.EnterpriseError("there is no wipe request for this computer")
+    what = a.sub
+    if what not in ("approve", "decline", "complete"):
+        raise oe.EnterpriseError("obuntu-enterprise cloud wipe approve | decline | complete")
+    text = {"approve": "Your administrator asked for this computer to be WIPED.\nApproving records your permission with the "
+                       "service. This command does not erase anything: the wipe itself is carried out by your organisation's "
+                       "own procedure.",
+            "decline": "Declining tells the administrator that you did not allow the wipe. Nothing is erased.",
+            "complete": "Only answer this once the wipe has really been carried out. The service will then remove this "
+                        "computer from Obuntu Cloud and its device key stops working."}[what]
+    print(text)
+    if a.dry_run:
+        print("\n(dry run: nothing was recorded)")
+        return 0
+    if sys.stdin.isatty():
+        host = os.uname().nodename.split(".")[0]
+        need = host if what != "decline" else "yes"
+        if input(f"\nType {need!r} to {what}, anything else cancels: ").strip().lower() != need.lower():
+            print("Cancelled: nothing was recorded.")
+            return 1
+    elif not a.yes:
+        raise oe.EnterpriseError("a wipe answer must be confirmed by a person: run it in a terminal, or add --yes")
+    return subprocess.call((["pkexec"] if os.geteuid() else []) + [cloud_helper(), "wipe", what, "--confirmed"])
 
 
 def cloud_card() -> int:
@@ -448,10 +500,12 @@ def main(argv: list[str]) -> int:
     ap.add_argument("cmd")
     ap.add_argument("kind", nargs="?")
     for opt in ("cloud", "fingerprint", "domain", "admin", "ou", "computer-name", "login-groups", "admin-groups", "membership", "server",
-                "realm", "hostname", "uri", "base-dn", "ca-file", "bind-dn", "url", "code", "org"):
+                "realm", "hostname", "uri", "base-dn", "ca-file", "bind-dn", "url", "code", "org",
+                "directory-realm"):
         ap.add_argument(f"--{opt}")
+    ap.add_argument("sub", nargs="?")
     ap.add_argument("--host-group", action="append", default=[])
-    for flag in ("gpo-enforce", "fq-names", "gpo-preview", "starttls", "json", "dry-run", "yes"):
+    for flag in ("gpo-enforce", "fq-names", "gpo-preview", "starttls", "json", "dry-run", "yes", "tpm", "with-directory"):
         ap.add_argument(f"--{flag}", action="store_true")
     ap.add_argument("-h", "--help", action="store_true")
     a = ap.parse_args(argv)
@@ -466,20 +520,44 @@ def main(argv: list[str]) -> int:
                 return 0
             if a.kind == "sync":
                 return subprocess.call(["pkexec", cloud_helper(), "sync"] if os.geteuid() else [cloud_helper(), "sync"])
-            raise oe.EnterpriseError("obuntu-enterprise cloud status | sync")
+            if a.kind == "rotate-key":
+                if not oc.enrolled(oc.Root()):
+                    raise oe.EnterpriseError("this computer is not joined to Obuntu Cloud")
+                if a.dry_run:
+                    print("would create a new device key, prove it to the service"
+                          + (" with the TPM" if a.tpm else "") + ", and replace the old key only if the service accepts it")
+                    return 0
+                cmd = [cloud_helper(), "rotate-key", *(["--tpm"] if a.tpm else [])]
+                return subprocess.call((["pkexec"] if os.geteuid() else []) + cmd)
+            if a.kind == "wipe":
+                return cloud_wipe(a)
+            raise oe.EnterpriseError("obuntu-enterprise cloud status | sync | rotate-key | wipe approve|decline|complete")
         if a.cmd == "join" and a.cloud:
             url, code = oc.check_url(a.cloud), oc.check_code(a.code or "")
-            print(oc.plan_text(url))
+            realm = (a.directory_realm or "").strip().upper()
+            if realm and not oc.REALM_RE.match(realm):
+                raise oe.EnterpriseError("the directory realm looks like CORP.EXAMPLE.COM")
+            if a.directory_realm and not a.with_directory:
+                raise oe.EnterpriseError("--directory-realm only goes with --with-directory")
+            if a.tpm and not oc.Tpm().available():
+                raise oe.EnterpriseError("--tpm was asked for, but " + oc.Tpm().missing() + ". Nothing was changed.")
+            if a.with_directory:                                     # fail early, with the reason, before any prompt
+                realm = oc.directory_identity(oc.Root(), realm)[0]
+            print(oc.plan_text(url, a.tpm, realm))
             if a.dry_run:
                 print("\n(dry run: nothing was changed)")
                 return 0
             if not a.yes and sys.stdin.isatty() and input("\nJoin now? [y/N] ").lower() not in ("y", "yes"):
                 return 1
-            return launch_cloud_join(url, code, a.fingerprint or "")
+            return launch_cloud_join(url, code, a.fingerprint or "", a.tpm, a.with_directory, realm)
         if a.cmd == "status":
             s = oe.status(with_trust=not a.json)
             if oc.enrolled(oc.Root()):
                 cs = oc.status(oc.Root())
+                if cs.get("identity_mode") == "directory":          # both: the directory still signs people in
+                    print(json.dumps({"cloud": cs, "directory": s}, indent=2) if a.json
+                          else cloud_status_text(cs) + "\n\n" + status_lines(s))
+                    return 0
                 print(json.dumps(cs, indent=2) if a.json else cloud_status_text(cs))
                 return 0
             print(json.dumps(s, indent=2) if a.json else (status_lines(s) if s["enrolled"] else
