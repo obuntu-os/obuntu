@@ -19,6 +19,12 @@
   obuntu-policy rollback [ID|last] [--dry-run]
                                       put back the files a receipt changed
   obuntu-policy locked KEY [--json]   exit 0 + "Managed by <Org>" if KEY (e.g. ai.mode) is locked
+  obuntu-policy admx export [--out DIR]
+                                      write Obuntu.admx + en-US/Obuntu.adml (Windows Group Policy templates)
+  obuntu-policy admx import-pol FILE.pol --org ORG [--serial N] [--days N] [--out FILE.json] [--json]
+                                      convert a GPO Registry.pol into an unsigned policy bundle (JSON) to sign
+  obuntu-policy admx verify [ADMX [ADML]]
+                                      check the templates: XML, references, coverage of the policy schema
   obuntu-policy self-test             run the offline tests
 
 Changing anything needs root (pkexec). Every change is backed up in
@@ -37,9 +43,12 @@ import subprocess
 import sys
 import urllib.parse
 
-for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
-    if _lib.is_dir() and str(_lib) not in sys.path:
-        sys.path.insert(0, str(_lib))
+for _lib in (pathlib.Path("/usr/local/lib/obuntu"), pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu"):
+    if _lib.is_dir():
+        _s = str(_lib)
+        if _s in sys.path:
+            sys.path.remove(_s)
+        sys.path.insert(0, _s)
 
 from enterprise import policy as op            # noqa: E402
 from enterprise import enforcers as pe         # noqa: E402
@@ -282,6 +291,16 @@ def gui_status(paths: op.Paths) -> int:
 # --------------------------------------------------------------------------- main
 
 
+def read_file(path: pathlib.Path, what: str) -> bytes:
+    """Read a bundle or signature; a missing or unreadable file is a clean error, not a traceback."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        raise op.PolicyError(f"{what} not found: {path}")
+    except OSError as e:
+        raise op.PolicyError(f"cannot read {what} {path}: {e.strerror or e}")
+
+
 def main(argv: list[str]) -> int:
     paths = op.Paths()
     if not argv:
@@ -303,6 +322,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--pubkey-file")
     ap.add_argument("--host-group", action="append", default=[])
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--out", help="admx: output directory (export) or file (import-pol)")
+    ap.add_argument("--serial", type=int, default=1, help="admx import-pol: bundle serial")
+    ap.add_argument("--days", type=int, default=365, help="admx import-pol: days until the bundle expires")
     ap.add_argument("-h", "--help", action="store_true")
     a = ap.parse_args(argv)
     if a.help or a.cmd in ("help",):
@@ -316,6 +338,64 @@ def main(argv: list[str]) -> int:
         else:
             print(f"obuntu-policy: {e}", file=sys.stderr)
         return 3
+
+
+def admx_cmd(a) -> int:
+    """`obuntu-policy admx export|import-pol|verify`: Windows Group Policy templates and Registry.pol."""
+    from enterprise import admx
+    sub, rest = (a.args or [""])[0], (a.args or [""])[1:]
+    if sub == "export":
+        out = pathlib.Path(a.out or ".")
+        (out / "en-US").mkdir(parents=True, exist_ok=True)
+        (out / "Obuntu.admx").write_text(admx.generate_admx(), encoding="utf-8")
+        (out / "en-US" / "Obuntu.adml").write_text(admx.generate_adml("en-US"), encoding="utf-8")
+        print(f"wrote {out / 'Obuntu.admx'} and {out / 'en-US' / 'Obuntu.adml'}")
+        print("Copy them to C:\\Windows\\PolicyDefinitions (or the domain's SYSVOL PolicyDefinitions folder).")
+        return 0
+    if sub == "import-pol":
+        if len(rest) != 1 or not a.org:
+            raise op.PolicyError("usage: obuntu-policy admx import-pol FILE.pol --org ORG [--serial N] [--out FILE.json]")
+        try:
+            data = pathlib.Path(rest[0]).read_bytes()
+        except OSError as e:
+            raise op.PolicyError(f"cannot read {rest[0]}: {e.strerror}") from None
+        pol, notes = admx.convert_pol(data, a.org, a.serial, a.days)
+        text = op.dumps(pol)
+        if a.out:
+            pathlib.Path(a.out).write_text(text, encoding="utf-8")
+        if a.json:
+            print(op.dumps({"ok": True, "policy": pol, "notes": notes, "out": a.out or ""}), end="")
+        else:
+            for n in notes:
+                print(f"note: {n}", file=sys.stderr)
+            if a.out:
+                print(f"wrote {a.out}: {pol['org']} serial {pol['serial']}, "
+                      f"{', '.join(k for k in pol if k in op.SCHEMA_KEYS)}. Sign it, then: obuntu-policy import")
+            else:
+                print(text, end="")
+        return 0
+    if sub == "verify":
+        here = pathlib.Path(__file__).resolve().parent.parent.parent / "share/obuntu/enterprise/admx"
+        d = here if here.is_dir() else pathlib.Path("/usr/share/obuntu/enterprise/admx")
+        f_admx = pathlib.Path(rest[0]) if rest else d / "Obuntu.admx"
+        f_adml = pathlib.Path(rest[1]) if len(rest) > 1 else (d / "en-US/Obuntu.adml" if not rest else
+                                                               f_admx.parent / "en-US" / (f_admx.stem + ".adml"))
+        try:
+            x = f_admx.read_text(encoding="utf-8")
+            m = f_adml.read_text(encoding="utf-8") if f_adml.is_file() else None
+        except OSError as e:
+            raise op.PolicyError(f"cannot read {e.filename}: {e.strerror}") from None
+        errors = admx.verify_admx(x, m)
+        if m is None:
+            errors.append(f"{f_adml} not found (language file not checked)")
+        if a.json:
+            print(op.dumps({"ok": not errors, "errors": errors}), end="")
+        elif errors:
+            print("\n".join(f"error: {e}" for e in errors))
+        else:
+            print(f"OK: {f_admx.name} and {f_adml.name} are valid and cover the policy schema")
+        return 0 if not errors else 4
+    raise op.PolicyError("usage: obuntu-policy admx export|import-pol|verify (see obuntu-policy --help)")
 
 
 def dispatch(a, paths: op.Paths) -> int:
@@ -351,14 +431,14 @@ def dispatch(a, paths: op.Paths) -> int:
         if a.args:
             f = pathlib.Path(a.args[0])
             sig = pathlib.Path(a.args[1] if len(a.args) > 1 else (a.sig or str(f) + ".minisig"))
-            raw = f.read_bytes()
+            raw = read_file(f, "policy file")
             cfg = op.load_source_cfg(paths)
             keys = cfg.get("pubkeys", [])
             if a.pubkey_file:
                 keys = [pathlib.Path(a.pubkey_file).read_text()]
             elif a.pubkey:
                 keys = [a.pubkey]
-            info = op.verify_signature(raw, sig.read_text(), keys)
+            info = op.verify_signature(raw, read_file(sig, "signature file").decode("utf-8", "replace"), keys)
             pol, warnings = op.validate(op.parse_bundle(raw, f.name), op.now_utc())
             rep = {"ok": True, "org": pol["org"], "serial": pol["serial"], "expires": pol["expires"],
                    "signed_by": info["key_id"], "trusted_comment": info["trusted_comment"], "warnings": warnings}
@@ -387,8 +467,8 @@ def dispatch(a, paths: op.Paths) -> int:
             raise op.PolicyError("usage: obuntu-policy import FILE [--sig SIG]")
         need_root(a.dry_run)
         f = pathlib.Path(a.args[0])
-        raw = f.read_bytes()
-        sig = pathlib.Path(a.sig or str(f) + ".minisig").read_text()
+        raw = read_file(f, "policy file")
+        sig = read_file(pathlib.Path(a.sig or str(f) + ".minisig"), "signature file").decode("utf-8", "replace")
         with locked_run(paths, a.dry_run):
             new, warnings, info = incoming(raw, sig, f.name, a.source, paths)
             rep = run_plan(paths, a.dry_run, f"import {f.name}", new=new)
@@ -492,14 +572,17 @@ def dispatch(a, paths: op.Paths) -> int:
                 raise op.PolicyError("no receipts")
             rid = ids[-1]
         for line in pe.rollback(paths, rid, a.dry_run):
-            print(("would " if a.dry_run else "") + line)
+            print(line if line.startswith("note:") else ("would " if a.dry_run else "") + line)
         return 0
+    if a.cmd == "admx":
+        return admx_cmd(a)
     if a.cmd == "self-test":
         import unittest
         from enterprise import enterprise_tests
         from enterprise import policy_tests
+        from enterprise import admx_tests
         suite = unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromModule(m)
-                                    for m in (policy_tests, enterprise_tests)])
+                                    for m in (policy_tests, enterprise_tests, admx_tests)])
         r = unittest.TextTestRunner(verbosity=1).run(suite)
         return 0 if r.wasSuccessful() else 1
     raise op.PolicyError(f"unknown command {a.cmd!r} (see obuntu-policy --help)")

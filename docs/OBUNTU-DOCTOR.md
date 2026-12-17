@@ -1,13 +1,13 @@
-# Obuntu Doctor (Experimental)
+# Obuntu Doctor (Tested in VM)
 
 Obuntu notices when something goes wrong (an app crashes, a service fails, an Obuntu tool shows an error, a panel task
 fails), works out what it can on this computer, offers a **safe fix you approve**, and, when the problem is in Obuntu's
 own code, can prepare a **bug report or pull request for the Obuntu project that you read, edit and approve before
 anything is sent**. It also gives developers a clear, reproducible, redacted report.
 
-Status: **Experimental**. The collector, rules, drafts and sending code are covered by unit tests with fake `gh` and
-local git only, the panel by an offscreen UI test, and the whole flow ran in a practice VM (see "What has been proven").
-It has not been used on real hardware yet.
+Status: **Tested in VM** (2026-12-17). The collector, rules, drafts and sending code are covered by unit tests with fake
+`gh` and local git only, the panel by an offscreen UI test, and the whole flow passed the practice-VM end-to-end run
+(`doctor_e2e`, 29/29; see "What has been proven"). Long-term use on real hardware is still to come.
 
 ## What you see
 

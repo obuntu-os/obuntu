@@ -1,8 +1,8 @@
-# Obuntu agent layer (Experimental, off by default)
+# Obuntu agent layer (Tested, off by default)
 
 The agent layer lets AI agents work with the desktop at every level (windows, widgets, the
 browser, the VM host) without each agent re-discovering the screen from scratch. It is
-optional: with it off, Obuntu behaves exactly as before and Computer Pilot uses its direct path.
+optional (status: **Tested**, 2026-12-17: `agent_layer_tests` pass and `obuntu-agent-layer status` reports correctly): with it off, Obuntu behaves exactly as before and Computer Pilot uses its direct path.
 
 ```
 obuntu-agent-layer status        # what is on

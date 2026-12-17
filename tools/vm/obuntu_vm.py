@@ -595,18 +595,31 @@ def pull_tar(vm_dir: pathlib.Path, name: str, guest_dir: str, dest: pathlib.Path
         raise VmError("copying results out of the guest failed")
 
 
+def overlay_sync_paths(overlay: pathlib.Path) -> list[str]:
+    """What sync_overlay copies, relative to the overlay root: usr, plus the systemd units when present."""
+    paths = ["usr"]
+    for rel in ("etc/systemd/user", "etc/systemd/system"):
+        if (overlay / rel).is_dir():
+            paths.append(rel)
+    return paths
+
+
 def sync_overlay(vm_dir: pathlib.Path, name: str, overlay: pathlib.Path = REPO / "overlay") -> None:
     """Copy this checkout's overlay/usr (Obuntu's scripts, Quickshell QML, menus, themes) over the clone's
     copy and restart the clone's shell, so captures show the branch's desktop rather than the release's.
     Only ever applied to a throwaway clone; the base image and the host are untouched."""
     argv, host = ssh_base_argv(vm_dir, name)
     env = {k: v for k, v in os.environ.items() if k != "SSH_AUTH_SOCK"}
-    p1 = subprocess.Popen(["tar", "-C", str(overlay), "--exclude=__pycache__", "-cf", "-", "usr"],
+    p1 = subprocess.Popen(["tar", "-C", str(overlay), "--exclude=__pycache__", "-cf", "-",
+                           *overlay_sync_paths(overlay)],
                           stdout=subprocess.PIPE)
     r = subprocess.run([*argv, host, "sudo tar -C / --no-same-owner -xf -"], stdin=p1.stdout, env=env,
                        capture_output=True, text=True)
     if p1.wait() != 0 or r.returncode != 0:
         raise VmError(f"overlay sync failed: {r.stderr[-500:]}")
+    # new/changed units: best-effort (the user manager or its bus may not be up yet)
+    ssh(vm_dir, name, ["sh", "-c", "sudo systemctl daemon-reload; "
+                       "XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user daemon-reload"], check=False, timeout=60)
     restart = ("export XDG_RUNTIME_DIR=/run/user/$(id -u) WAYLAND_DISPLAY=wayland-1 "
                "HYPRLAND_INSTANCE_SIGNATURE=$(ls /run/user/$(id -u)/hypr/ | tail -n1); "
                # what the newer obuntu-session does before Hyprland reads its config, then reload it
@@ -746,6 +759,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("dest", type=pathlib.Path)
     p = sub.add_parser("destroy")
     p.add_argument("name")
+    p = sub.add_parser("sync-overlay", help="copy this checkout's overlay (usr + systemd units) into a running clone")
+    p.add_argument("name")
     sub.add_parser("status")
     p = sub.add_parser("capture", help="clone, boot, capture, copy back, destroy")
     res(p)
@@ -797,6 +812,8 @@ def main(argv: list[str] | None = None) -> int:
         push(d, a.name, a.paths[:-1], a.paths[-1])
     elif a.cmd == "pull":
         pull_tar(d, a.name, a.guest_dir, a.dest)
+    elif a.cmd == "sync-overlay":
+        sync_overlay(d, a.name)
     elif a.cmd == "destroy":
         print(json.dumps(destroy(d, a.name)))
     elif a.cmd == "status":

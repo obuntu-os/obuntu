@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# obuntu-model-fetch: download and verify Obuntu's own small on-device models.
+# obuntu-model-fetch: download, verify, or locally install Obuntu's on-device models.
 #
-#   obuntu-model-fetch s1            install the S1 command model (15 MB download, 23 MB on disk)
-#   obuntu-model-fetch speaker       install the speaker recognition model for Obuntu Voice
-#                                    profiles (27 MB; WeSpeaker CAM++, Apache-2.0, VoxCeleb2 CC BY 4.0)
-#   obuntu-model-fetch turn          install end-of-turn detection for Obuntu Voice (11 MB: Silero VAD, MIT;
-#                                    Smart Turn v3.2, BSD-2-Clause), fetched from the upstream projects
-#   obuntu-model-fetch s1 --remove   remove it again
-#   obuntu-model-fetch list          what is installed and where
+#   obuntu-model-fetch s1                         install the S1 command model (15 MB download, 23 MB on disk)
+#   obuntu-model-fetch speaker                    install the speaker recognition model for Obuntu Voice
+#                                                 profiles (27 MB; WeSpeaker CAM++, Apache-2.0, VoxCeleb2 CC BY 4.0)
+#   obuntu-model-fetch turn                       install end-of-turn detection for Obuntu Voice (11 MB: Silero VAD, MIT;
+#                                                 Smart Turn v3.2, BSD-2-Clause), fetched from the upstream projects
+#   obuntu-model-fetch vision --from-local PATH   install screen detector + CRNN OCR ONNX models (alias: screen)
+#   obuntu-model-fetch pilot  --from-local PATH   install Obuntu Pilot Actor GGUF + mmproj (& optional S2 planner)
+#   obuntu-model-fetch <model> --from-local PATH  install any model offline from a directory or .tar.gz bundle
+#   obuntu-model-fetch <model> --remove           remove an installed model
+#   obuntu-model-fetch list                       report installation status and sizes for all models
 #
 # As root it installs for everyone (/usr/share/obuntu/models), otherwise just for you
-# (~/.local/share/obuntu/models). Every download is checked against a pinned SHA-256 before
-# anything is unpacked. Experimental.
+# (~/.local/share/obuntu/models). Every network download is checked against a pinned SHA-256
+# before anything is unpacked.
 set -euo pipefail
 
 REPO_URL="https://github.com/obuntu-os/obuntu/releases/download"
@@ -35,9 +38,34 @@ Obuntu Voice uses them on this computer only; no audio leaves it."
 
 die() { echo "obuntu-model-fetch: $*" >&2; exit 1; }
 
+sys_root() { echo "${OBUNTU_SYSTEM_MODELS_DIR:-/usr/share/obuntu/models}"; }
+user_root() { echo "${XDG_DATA_HOME:-$HOME/.local/share}/obuntu/models"; }
+
 dest_root() {
-  if [[ ${EUID} -eq 0 ]]; then echo "/usr/share/obuntu/models"
-  else echo "${XDG_DATA_HOME:-$HOME/.local/share}/obuntu/models"; fi
+  if [[ ${EUID} -eq 0 ]]; then sys_root
+  else user_root; fi
+}
+
+canon_model() {
+  case "${1:-}" in
+    s1|speaker|turn|pilot) echo "$1" ;;
+    vision|screen) echo "vision" ;;
+    *) return 1 ;;
+  esac
+}
+
+model_subdir() {
+  case "$1" in
+    vision) echo "screen" ;;
+    *) echo "$1" ;;
+  esac
+}
+
+model_label() {
+  case "$1" in
+    vision) echo "vision (screen)" ;;
+    *) echo "$1" ;;
+  esac
 }
 
 lookup() {
@@ -48,24 +76,259 @@ lookup() {
   return 1
 }
 
-cmd_list() {
-  local d
-  for d in "/usr/share/obuntu/models" "${XDG_DATA_HOME:-$HOME/.local/share}/obuntu/models"; do
-    [[ -d "${d}" ]] || continue
-    for m in "${d}"/*/; do
-      [[ -d "${m}" ]] && printf '%-6s %s (%s)\n' "$(basename "${m}")" "${m%/}" "$(du -sh "${m}" | cut -f1)"
+is_direct() { local r; for r in "${DIRECT[@]}"; do [[ "${r%%|*}" == "$1" ]] && return 0; done; return 1; }
+
+atomic_install() {
+  local stage_dir="$1" subdir="$2" label="${3:-$2}" root
+  root="$(dest_root)"
+  mkdir -p "${root}"
+  rm -rf "${root}/${subdir}.new" "${root}/${subdir}.old"
+  mv "${stage_dir}" "${root}/${subdir}.new"
+  chmod -R a+rX,go-w "${root}/${subdir}.new"
+  [[ -d "${root}/${subdir}" ]] && mv "${root}/${subdir}" "${root}/${subdir}.old"
+  mv "${root}/${subdir}.new" "${root}/${subdir}"
+  rm -rf "${root}/${subdir}.old"
+  echo "Installed ${label} in ${root}/${subdir}"
+}
+
+post_install_hint() {
+  local name="$1" root subdir
+  root="$(dest_root)"
+  subdir="$(model_subdir "${name}")"
+  if [[ "${name}" == "s1" ]] && command -v obuntu-s1 >/dev/null; then
+    OBUNTU_S1_DIR="${root}/${subdir}" obuntu-s1 info || true
+  elif [[ "${name}" == "s1" ]]; then
+    echo "Note: install the runner too:  sudo apt install obuntu-s1"
+  elif [[ "${name}" == "speaker" ]]; then
+    echo "Obuntu Voice can now recognise who is speaking: add voices in the AI Hub's Voice tab."
+  elif [[ "${name}" == "turn" ]]; then
+    echo "Obuntu Voice now waits through pauses mid-sentence and answers fast when you are done."
+  elif [[ "${name}" == "vision" ]]; then
+    echo "Obuntu Screen Vision (detector + OCR) is ready: check with  obuntu-computer vision status"
+  elif [[ "${name}" == "pilot" ]]; then
+    echo "Obuntu Pilot local model is ready: check with  obuntu-computer pilot-model status"
+  fi
+}
+
+unpack_archive_safe() {
+  local archive="$1" out_dir="$2"
+  [[ -f "${archive}" ]] || die "archive not found: ${archive}"
+  if tar -tzf "${archive}" | grep -qE '(^/|(^|/)\.\.(/|$))'; then
+    die "unsafe paths in archive: ${archive}"
+  fi
+  if ! tar -tvzf "${archive}" | awk 'substr($1, 1, 1) !~ /^[-d]$/ { exit 1 }'; then
+    die "unsafe non-regular entry in archive: ${archive}"
+  fi
+  mkdir -p "${out_dir}"
+  tar -xzf "${archive}" -C "${out_dir}" --no-same-owner --no-same-permissions
+}
+
+stage_vision_from_dir() {
+  local src="$1" out="$2" det_onnx="" det_json="" ocr_onnx="" ocr_json="" cand
+  for cand in \
+    "${src}/obuntu-screen-det-v1" \
+    "${src}/screen/obuntu-screen-det-v1" \
+    "${src}/obuntu-screen-det" \
+    "${src}/dist/release/obuntu-screen-det"; do
+    if [[ -f "${cand}.onnx" && -f "${cand}.json" ]]; then
+      det_onnx="${cand}.onnx"
+      det_json="${cand}.json"
+      break
+    fi
+  done
+  for cand in \
+    "${src}/obuntu-ocr-rec-v1" \
+    "${src}/ocr/obuntu-ocr-rec-v1" \
+    "${src}/screen/obuntu-ocr-rec-v1" \
+    "${src}/obuntu-ocr-rec" \
+    "${src}/dist/release/obuntu-ocr-rec"; do
+    if [[ -f "${cand}.onnx" && -f "${cand}.json" ]]; then
+      ocr_onnx="${cand}.onnx"
+      ocr_json="${cand}.json"
+      break
+    fi
+  done
+  [[ -n "${det_onnx}" && -n "${det_json}" ]] || die "missing obuntu-screen-det-v1.onnx/.json in ${src}"
+  [[ -n "${ocr_onnx}" && -n "${ocr_json}" ]] || die "missing obuntu-ocr-rec-v1.onnx/.json in ${src}"
+  mkdir -p "${out}"
+  cp -fL "${det_onnx}" "${out}/obuntu-screen-det-v1.onnx"
+  cp -fL "${det_json}" "${out}/obuntu-screen-det-v1.json"
+  cp -fL "${ocr_onnx}" "${out}/obuntu-ocr-rec-v1.onnx"
+  cp -fL "${ocr_json}" "${out}/obuntu-ocr-rec-v1.json"
+  local meta_dir f
+  for meta_dir in "${src}" "${src}/screen" "${src}/ocr"; do
+    [[ -d "${meta_dir}" ]] || continue
+    for f in "${meta_dir}"/LICENSE* "${meta_dir}"/ATTRIBUTION*; do
+      if [[ -f "${f}" ]]; then
+        cp -fL "${f}" "${out}/$(basename "${f}")"
+      fi
     done
   done
-  printf 'available: %s turn\n' "$(printf '%s\n' "${MODELS[@]}" | cut -d'|' -f1 | tr '\n' ' ')"
+  return 0
+}
+
+stage_pilot_from_dir() {
+  local src="$1" out="$2" actor_dir="" cand f base
+  local -a actor_files=() mmproj_files=()
+  for cand in \
+    "${src}" \
+    "${src}/pilot" \
+    "${src}/obuntu-actor" \
+    "${src}/release/obuntu-actor" \
+    "${src}/dist/release"; do
+    [[ -d "${cand}" ]] || continue
+    actor_files=()
+    mmproj_files=()
+    for f in "${cand}"/obuntu-actor*.gguf; do
+      [[ -f "${f}" ]] || continue
+      base="$(basename "${f}")"
+      if [[ "${base,,}" == *mmproj* ]]; then
+        continue
+      fi
+      actor_files+=("${f}")
+    done
+    for f in "${cand}"/*mmproj*.gguf; do
+      [[ -f "${f}" ]] || continue
+      mmproj_files+=("${f}")
+    done
+    if [[ ${#actor_files[@]} -gt 0 && ${#mmproj_files[@]} -gt 0 ]]; then
+      actor_dir="${cand}"
+      break
+    fi
+  done
+  [[ -n "${actor_dir}" ]] || die "missing obuntu-actor*.gguf and *mmproj*.gguf in ${src}"
+
+  mkdir -p "${out}"
+  for f in "${actor_files[@]}" "${mmproj_files[@]}"; do
+    cp -fL "${f}" "${out}/$(basename "${f}")"
+  done
+  for f in \
+    "${actor_dir}"/export.json \
+    "${actor_dir}"/manifest.json \
+    "${actor_dir}"/Modelfile \
+    "${actor_dir}"/*.Modelfile \
+    "${actor_dir}"/LICENSE* \
+    "${actor_dir}"/ATTRIBUTION*; do
+    if [[ -f "${f}" ]]; then
+      cp -fL "${f}" "${out}/$(basename "${f}")"
+    fi
+  done
+
+  # Optional obuntu-s2 planner GGUF & manifest
+  local s2_dir s2_copied=0
+  for s2_dir in \
+    "${actor_dir}" \
+    "${src}" \
+    "${src}/pilot" \
+    "${src}/obuntu-s2" \
+    "${src}/release/obuntu-s2" \
+    "${src}/dist/release"; do
+    [[ -d "${s2_dir}" ]] || continue
+    for f in "${s2_dir}"/obuntu-s2*.gguf; do
+      [[ -f "${f}" ]] || continue
+      cp -fL "${f}" "${out}/$(basename "${f}")"
+      s2_copied=1
+    done
+    if [[ ${s2_copied} -eq 1 ]]; then
+      if [[ -f "${s2_dir}/obuntu-s2.Modelfile" ]]; then
+        cp -fL "${s2_dir}/obuntu-s2.Modelfile" "${out}/obuntu-s2.Modelfile"
+      fi
+      if [[ -f "${s2_dir}/export.json" && "${s2_dir}" != "${actor_dir}" ]]; then
+        cp -fL "${s2_dir}/export.json" "${out}/s2-export.json"
+      fi
+      break
+    fi
+  done
+  return 0
+}
+
+cmd_fetch_local() {
+  local raw_name="$1" src_path="$2" name subdir label tmp src_dir
+  name="$(canon_model "${raw_name}")" || die "unknown model '${raw_name}' (try: obuntu-model-fetch list)"
+  [[ -n "${src_path}" ]] || die "--from-local requires a directory or .tar.gz path"
+  [[ -e "${src_path}" ]] || die "local source not found: ${src_path}"
+  subdir="$(model_subdir "${name}")"
+  label="$(model_label "${name}")"
+
+  tmp="$(mktemp -d)"
+  trap "rm -rf '${tmp}'" EXIT
+
+  if [[ -d "${src_path}" ]]; then
+    src_dir="${src_path}"
+  elif [[ -f "${src_path}" && ( "${src_path}" == *.tar.gz || "${src_path}" == *.tgz ) ]]; then
+    unpack_archive_safe "${src_path}" "${tmp}/raw"
+    src_dir="${tmp}/raw"
+    # Unwrap a single top-level directory inside the archive when present.
+    local -a entries=("${tmp}/raw"/*)
+    if [[ ${#entries[@]} -eq 1 && -d "${entries[0]}" ]]; then
+      src_dir="${entries[0]}"
+    fi
+  else
+    die "--from-local expects a directory or .tar.gz archive (got: ${src_path})"
+  fi
+
+  case "${name}" in
+    vision)
+      stage_vision_from_dir "${src_dir}" "${tmp}/x"
+      ;;
+    pilot)
+      stage_pilot_from_dir "${src_dir}" "${tmp}/x"
+      ;;
+    *)
+      mkdir -p "${tmp}/x"
+      cp -fLR "${src_dir}/." "${tmp}/x/"
+      if [[ -z "$(ls -A "${tmp}/x" 2>/dev/null)" ]]; then
+        die "no files found in ${src_path}"
+      fi
+      ;;
+  esac
+
+  atomic_install "${tmp}/x" "${subdir}" "${label}"
+  post_install_hint "${name}"
+}
+
+cmd_list() {
+  local sroot uroot name sub label found d alt out="" line
+  sroot="$(sys_root)"
+  uroot="$(user_root)"
+  for name in s1 speaker turn vision pilot; do
+    sub="$(model_subdir "${name}")"
+    label="$(model_label "${name}")"
+    found=0
+    for d in "${sroot}/${sub}" "${uroot}/${sub}"; do
+      if [[ -d "${d}" && -n "$(ls -A "${d}" 2>/dev/null)" ]]; then
+        printf -v line '%-16s %-14s %s (%s)\n' "${label}" "installed" "${d}" "$(du -sh "${d}" | cut -f1)"
+        out+="${line}"
+        found=1
+      fi
+    done
+    # Also detect .deb-installed Obuntu Pilot actor in <sys_root>/actor when <sys_root>/pilot is absent.
+    if [[ "${name}" == "pilot" && ${found} -eq 0 ]]; then
+      alt="${sroot}/actor"
+      if [[ -d "${alt}" && -n "$(ls -A "${alt}" 2>/dev/null)" ]]; then
+        printf -v line '%-16s %-14s %s (%s)\n' "${label}" "installed" "${alt}" "$(du -sh "${alt}" | cut -f1)"
+        out+="${line}"
+        found=1
+      fi
+    fi
+    if [[ ${found} -eq 0 ]]; then
+      printf -v line '%-16s %-14s -\n' "${label}" "not installed"
+      out+="${line}"
+    fi
+  done
+  printf -v line 'available: s1 speaker turn vision (screen) pilot\n'
+  out+="${line}"
+  printf '%s' "${out}" || true
 }
 
 cmd_fetch_direct() {
-  local name="$1" row f url sum root tmp
-  root="$(dest_root)"
+  local name="$1" row f url sum tmp subdir label
+  subdir="$(model_subdir "${name}")"
+  label="$(model_label "${name}")"
   command -v curl >/dev/null || die "curl is needed"
   tmp="$(mktemp -d)"
   trap "rm -rf '${tmp}'" EXIT
-  mkdir -p "${tmp}/x" "${root}"
+  mkdir -p "${tmp}/x"
   for row in "${DIRECT[@]}"; do
     [[ "${row%%|*}" == "${name}" ]] || continue
     IFS='|' read -r _ f url sum <<<"${row}"
@@ -74,64 +337,90 @@ cmd_fetch_direct() {
     echo "${sum}  ${tmp}/x/${f}" | sha256sum -c --quiet - || die "checksum mismatch for ${f}: refusing to install"
   done
   printf '%s\n' "${DIRECT_NOTE[${name}]}" > "${tmp}/x/LICENSE-NOTES.txt"
-  rm -rf "${root}/${name}.new" "${root}/${name}.old"
-  mv "${tmp}/x" "${root}/${name}.new"
-  chmod -R a+rX,go-w "${root}/${name}.new"
-  [[ -d "${root}/${name}" ]] && mv "${root}/${name}" "${root}/${name}.old"
-  mv "${root}/${name}.new" "${root}/${name}"
-  rm -rf "${root}/${name}.old"
-  echo "Installed ${name} in ${root}/${name}"
-  [[ "${name}" == "turn" ]] && echo "Obuntu Voice now waits through pauses mid-sentence and answers fast when you are done."
+  atomic_install "${tmp}/x" "${subdir}" "${label}"
+  post_install_hint "${name}"
   return 0
 }
 
-is_direct() { local r; for r in "${DIRECT[@]}"; do [[ "${r%%|*}" == "$1" ]] && return 0; done; return 1; }
-
 cmd_fetch() {
-  local name="$1" row tag file sum root tmp
+  local raw_name="$1" name row tag file sum tmp subdir label
+  name="$(canon_model "${raw_name}")" || die "unknown model '${raw_name}' (try: obuntu-model-fetch list)"
   if is_direct "${name}"; then cmd_fetch_direct "${name}"; return; fi
-  row="$(lookup "${name}")" || die "unknown model '${name}' (try: obuntu-model-fetch list)"
+  if ! row="$(lookup "${name}")"; then
+    die "'${raw_name}' has no pinned remote release archive yet; install from a local bundle or directory with: obuntu-model-fetch ${raw_name} --from-local PATH"
+  fi
   IFS='|' read -r _ tag file sum <<<"${row}"
-  root="$(dest_root)"
+  subdir="$(model_subdir "${name}")"
+  label="$(model_label "${name}")"
   command -v curl >/dev/null || die "curl is needed"
   tmp="$(mktemp -d)"
   trap "rm -rf '${tmp}'" EXIT
   echo "Downloading ${file}..."
   curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "${tmp}/${file}" "${REPO_URL}/${tag}/${file}"
   echo "${sum}  ${tmp}/${file}" | sha256sum -c --quiet - || die "checksum mismatch: refusing to install"
-  # Only plain files, no paths outside the folder.
-  if tar -tzf "${tmp}/${file}" | grep -qE '(^/|(^|/)\.\.(/|$))'; then die "unsafe paths in archive"; fi
-  mkdir -p "${tmp}/x" "${root}"
-  tar -xzf "${tmp}/${file}" -C "${tmp}/x" --no-same-owner --no-same-permissions
-  rm -rf "${root}/${name}.new"
-  mv "${tmp}/x" "${root}/${name}.new"
-  chmod -R a+rX,go-w "${root}/${name}.new"
-  rm -rf "${root}/${name}.old"
-  [[ -d "${root}/${name}" ]] && mv "${root}/${name}" "${root}/${name}.old"
-  mv "${root}/${name}.new" "${root}/${name}"
-  rm -rf "${root}/${name}.old"
-  echo "Installed ${name} in ${root}/${name}"
-  if [[ "${name}" == "s1" ]] && command -v obuntu-s1 >/dev/null; then
-    OBUNTU_S1_DIR="${root}/${name}" obuntu-s1 info || true
-  elif [[ "${name}" == "s1" ]]; then
-    echo "Note: install the runner too:  sudo apt install obuntu-s1"
-  elif [[ "${name}" == "speaker" ]]; then
-    echo "Obuntu Voice can now recognise who is speaking: add voices in the AI Hub's Voice tab."
-  fi
+  unpack_archive_safe "${tmp}/${file}" "${tmp}/x"
+  atomic_install "${tmp}/x" "${subdir}" "${label}"
+  post_install_hint "${name}"
 }
 
 cmd_remove() {
-  local name="$1" root
-  lookup "${name}" >/dev/null || is_direct "${name}" || die "unknown model '${name}'"
+  local raw_name="$1" name subdir label root
+  name="$(canon_model "${raw_name}")" || die "unknown model '${raw_name}'"
+  subdir="$(model_subdir "${name}")"
+  label="$(model_label "${name}")"
   root="$(dest_root)"
-  [[ -d "${root}/${name}" ]] || { echo "${name} is not installed in ${root}"; return 0; }
-  rm -rf "${root:?}/${name}"
-  echo "Removed ${name} from ${root}"
+  [[ -d "${root}/${subdir}" ]] || { echo "${label} is not installed in ${root}"; return 0; }
+  rm -rf "${root:?}/${subdir}"
+  echo "Removed ${label} from ${root}/${subdir}"
 }
 
 case "${1:-}" in
-  ""|-h|--help|help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
-  list) cmd_list ;;
+  ""|-h|--help|help)
+    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+  list)
+    cmd_list
+    ;;
   *)
-    if [[ "${2:-}" == "--remove" ]]; then cmd_remove "$1"; else cmd_fetch "$1"; fi ;;
+    TARGET=""
+    ACTION="fetch"
+    FROM_LOCAL=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --remove)
+          ACTION="remove"
+          shift
+          ;;
+        --from-local)
+          [[ $# -ge 2 ]] || die "--from-local requires a PATH argument"
+          ACTION="local"
+          FROM_LOCAL="$2"
+          shift 2
+          ;;
+        --from-local=*)
+          ACTION="local"
+          FROM_LOCAL="${1#--from-local=}"
+          shift
+          ;;
+        -h|--help)
+          sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+          exit 0
+          ;;
+        -*)
+          die "unknown flag '$1'"
+          ;;
+        *)
+          [[ -z "${TARGET}" ]] || die "unexpected extra argument '$1'"
+          TARGET="$1"
+          shift
+          ;;
+      esac
+    done
+    [[ -n "${TARGET}" ]] || die "missing model name (try: obuntu-model-fetch list)"
+    case "${ACTION}" in
+      remove) cmd_remove "${TARGET}" ;;
+      local)  cmd_fetch_local "${TARGET}" "${FROM_LOCAL}" ;;
+      fetch)  cmd_fetch "${TARGET}" ;;
+    esac
+    ;;
 esac

@@ -64,8 +64,9 @@ PopupWindow {
     function move(d) { if (wins.length) sel = ((sel < 0 ? (d > 0 ? -1 : 0) : sel) + d + wins.length) % wins.length; }
     function pick(w) {
         if (!w) return;
-        if (dock.isMinimised(w)) dock.restore(w); else w.activate();
         dock.pvPicked();
+        if (dock.isMinimised(w)) dock.restore(w); else dock.activateSoon(w);
+        dock.pvWasPicker = false;
     }
     // Keys for the picker; true when handled
     function key(ev) {

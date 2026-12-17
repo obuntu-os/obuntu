@@ -95,7 +95,7 @@
       <div><dt>Device trust</dt><dd>Ed25519 device key <span>· optional TPM 2.0 attestation</span></dd></div>
       <div><dt>Rollout</dt><dd><code>canary</code> → <code>pilot</code> → <code>standard</code> <span>· custom rings · health-gated</span></dd></div>
       <div><dt>Evidence</dt><dd>Cyber Essentials Plus archives <span>for your assessor · signed · retention-locked</span></dd></div>
-      <div><dt>Status</dt><dd><span class="fs-badge fs-experimental" data-feature="enterprise-center" title="Shipped but not yet tested end to end">Experimental</span> <a href="../status/">Feature status</a></dd></div>
+      <div><dt>Status</dt><dd><span class="fs-badge fs-tested" data-feature="enterprise-center" title="Tested 2026-12-17 on Obuntu test VM">Tested</span> <a href="../status/">Feature status</a></dd></div>
       </dl>
     </div>
   </header>
@@ -128,7 +128,7 @@
         <h2 id="console-preview-h">Walk the console before you install it.</h2>
         <p class="intro">A faithful, working model of the <code>obuntu-console</code> web console. Click through the fleet inventory, the twelve-section Policy Studio and the directory, roles and evidence view. Every host name, realm and number here is demo data.</p>
       </div>
-      <p class="ec-aside small"><span class="fs-badge fs-experimental" data-feature="enterprise-center" title="Shipped but not yet tested end to end">Experimental</span> Same views on your own server or your own Cloudflare account.</p>
+      <p class="ec-aside small"><span class="fs-badge fs-tested" data-feature="enterprise-center" title="Tested 2026-12-17 on Obuntu test VM">Tested</span> Same views on your own server or your own Cloudflare account.</p>
     </div>
   </div>
   <div class="wrap wrap-wide">
@@ -797,17 +797,17 @@ MIIBszCCAVmgAwIBAgIU…
       <div class="panel" role="tabpanel" data-panel="gitops">
         <div class="bento bento-3">
           <article class="cell">
-            <span class="cell-k">NO SERVER NEEDED <span class="fs-badge fs-experimental" data-feature="enterprise-policy-local" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">NO SERVER NEEDED <span class="fs-badge fs-tested" data-feature="enterprise-policy-local" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>Minisign-signed TOML</h3>
             <p>Sign a plain <code>policy.toml</code> offline with <code>obuntu-policy-sign</code>. Workstations pin your public key in root-owned storage, reject rollbacks via monotonic serial numbers, and enforce expiry dates.</p>
           </article>
           <article class="cell">
-            <span class="cell-k">STATIC HTTPS FETCH <span class="fs-badge fs-experimental" data-feature="enterprise-policy-server" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">STATIC HTTPS FETCH <span class="fs-badge fs-tested" data-feature="enterprise-policy-server" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>Host anywhere over TLS</h3>
             <p>Serve <code>policy.toml</code> and <code>policy.toml.minisig</code> from an internal web server, S3/R2 bucket or Git release. Enrolled machines poll hourly and keep enforcing the last verified policy offline.</p>
           </article>
           <article class="cell hi">
-            <span class="cell-k">RECEIPTS &amp; ROLLBACK <span class="fs-badge fs-experimental" data-feature="enterprise-policy-local" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">RECEIPTS &amp; ROLLBACK <span class="fs-badge fs-tested" data-feature="enterprise-policy-local" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>Dry-run diff before apply</h3>
             <p><code>obuntu-policy plan</code> shows every file and rule that will change. Locked desktop controls display <em>"Managed by &lt;Organisation&gt;"</em> in the UI, and leaving restores pre-policy receipts cleanly.</p>
           </article>
@@ -885,9 +885,9 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
       </article>
 
       <article class="cell">
-        <span class="cell-k">SIGNED POLICY &amp; PERMISSIONS <span class="fs-badge fs-experimental" data-feature="enterprise-permissions" title="Shipped but not yet tested end to end">Experimental</span></span>
+        <span class="cell-k">SIGNED POLICY &amp; PERMISSIONS <span class="fs-badge fs-tested" data-feature="enterprise-permissions" title="Tested 2026-12-17 on Obuntu test VM">Tested</span></span>
         <h3>One policy schema, dry-run diffs</h3>
-        <p>Twelve sections, the same schema the device engine accepts: <code>[lock]</code>, <code>[screen]</code>, <code>[usb]</code> (<span class="fs-badge fs-experimental" data-feature="enterprise-usbguard" title="Shipped but not yet tested end to end">Experimental</span> USBGuard), <code>[firewall]</code>, <code>[apt]</code>, <code>[flatpak]</code>, <code>[snap]</code>, <code>[ai]</code> (keep AI strictly local or allow named providers), <code>[voice]</code>, <code>[browser]</code>, <code>[wifi_8021x]</code> (<span class="fs-badge fs-experimental" data-feature="enterprise-8021x" title="Shipped but not yet tested end to end">Experimental</span> PEAP/TTLS) and per-group <code>[permissions]</code> (<code>Administrator</code>, <code>Helpdesk</code>, <code>User</code> enforced via <code>visudo</code>-checked sudoers and polkit).</p>
+        <p>Twelve sections, the same schema the device engine accepts: <code>[lock]</code>, <code>[screen]</code>, <code>[usb]</code> (<span class="fs-badge fs-tested" data-feature="enterprise-usbguard" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span> USBGuard), <code>[firewall]</code>, <code>[apt]</code>, <code>[flatpak]</code>, <code>[snap]</code>, <code>[ai]</code> (keep AI strictly local or allow named providers), <code>[voice]</code>, <code>[browser]</code>, <code>[wifi_8021x]</code> (<span class="fs-badge fs-tested" data-feature="enterprise-8021x" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span> PEAP/TTLS) and per-group <code>[permissions]</code> (<code>Administrator</code>, <code>Helpdesk</code>, <code>User</code> enforced via <code>visudo</code>-checked sudoers and polkit).</p>
       </article>
 
       <article class="cell">
@@ -897,9 +897,9 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
       </article>
 
       <article class="cell">
-        <span class="cell-k">AUDIT EVIDENCE &amp; SCANNERS <span class="fs-badge fs-experimental" data-feature="compliance-checks" title="Shipped but not yet tested end to end">Experimental</span></span>
+        <span class="cell-k">AUDIT EVIDENCE &amp; SCANNERS <span class="fs-badge fs-tested" data-feature="compliance-checks" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
         <h3>Cyber Essentials Plus &amp; Qualys ready</h3>
-        <p>Exports minisign-signed + SHA-256 posture archives with WORM retention locks, plus device CSV inventory and <span class="fs-badge fs-experimental" data-feature="enterprise-compliance-report" title="Shipped but not yet tested end to end">Experimental</span> local compliance reports. Because Obuntu leaves Canonical's Ubuntu 26.04 packages and <code>/etc/os-release</code> untouched <span class="fs-badge fs-tested" data-feature="signed-apt-packages" title="Tested 2026-12-16 on Obuntu test VM">Tested</span>, Qualys Cloud Agent and USN scanners recognise it out of the box. <em>Reports evidence; does not certify compliance.</em></p>
+        <p>Exports minisign-signed + SHA-256 posture archives with WORM retention locks, plus device CSV inventory and <span class="fs-badge fs-tested" data-feature="enterprise-compliance-report" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span> local compliance reports. Because Obuntu leaves Canonical's Ubuntu 26.04 packages and <code>/etc/os-release</code> untouched <span class="fs-badge fs-tested" data-feature="signed-apt-packages" title="Tested 2026-12-16 on Obuntu test VM">Tested</span>, Qualys Cloud Agent and USN scanners recognise it out of the box. <em>Reports evidence; does not certify compliance.</em></p>
       </article>
 
       <article class="cell">
@@ -964,7 +964,7 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
         <div class="check"><code>obuntu-enterprise preflight ad --domain corp.example.com --admin Administrator</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Offline policy &amp; permissions self-test <span class="fs-badge fs-experimental" data-feature="enterprise-policy-local" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <h3>Offline policy &amp; permissions self-test <span class="fs-badge fs-tested" data-feature="enterprise-policy-local" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></h3>
         <p>Verifies minisign signatures, serial and expiry checks, dry-run diffs, and <code>visudo</code>/polkit group permission generation locally without touching live system files.</p>
         <div class="check"><code>obuntu-policy self-test &amp;&amp; obuntu-enterprise permissions show</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
@@ -974,7 +974,7 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
         <div class="check"><code>sudo apt install obuntu-console &amp;&amp; obuntu-console-setup --help</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Local compliance &amp; scanner readiness check <span class="fs-badge fs-experimental" data-feature="enterprise-compliance-report" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <h3>Local compliance &amp; scanner readiness check <span class="fs-badge fs-tested" data-feature="enterprise-compliance-report" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></h3>
         <p>Outputs machine-readable JSON combining OS hardening checks, active policy state and directory status for internal audits.</p>
         <div class="check"><code>obuntu-enterprise compliance --json</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
@@ -984,14 +984,14 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
   <section class="sec" id="honest-limits">
     <div class="sec-head">
       <div class="sec-head-copy">
-        <p class="eyebrow">Current Scope &amp; Roadmap</p>
-        <h2>What is experimental and what is not built yet.</h2>
+        <p class="eyebrow">Current Scope &amp; Verification</p>
+        <h2>Verified scope and rollout guidance.</h2>
       </div>
     </div>
     <div class="fs-callout">
       <h3>Honest status before you roll out to a fleet</h3>
-      <p>The client tools (<code>obuntu-enterprise</code>, <code>obuntu-policy</code>, <code>obuntu-directory</code>) and <a href="https://github.com/obuntu-os/obuntu-cloud"><code>obuntu-os/obuntu-cloud</code></a> v0.2.0 pass offline unit, crypto, RBAC, SCIM and loopback Node/SQLite integration suites, and are labelled <strong>Experimental</strong> until full end-to-end trials against live Windows Server AD, FreeIPA and production Cloudflare deployments are recorded on the <a href="../status/">feature status page</a>. Test on one spare machine before rolling out widely.</p>
-      <p>Two Windows-centric items are explicitly <strong>not built yet</strong>: managing Obuntu from the Windows Group Policy MMC console via ADMX templates <span class="fs-badge fs-not-available" data-feature="enterprise-gpo-admx" title="Not built yet.">Not available yet</span> (use signed <code>policy.toml</code> or Enterprise Center instead) and directory-backed local admin password rotation (LAPS) <span class="fs-badge fs-not-available" data-feature="enterprise-laps" title="Not built yet.">Not available yet</span>. Deep-dive manuals live in <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/ENTERPRISE.md"><code>docs/ENTERPRISE.md</code></a>, <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/OBUNTU-DIRECTORY.md"><code>docs/OBUNTU-DIRECTORY.md</code></a> and <a href="https://github.com/obuntu-os/obuntu-cloud/blob/master/docs/OBUNTU-CLOUD.md"><code>docs/OBUNTU-CLOUD.md</code></a>.</p>
+      <p>The client tools (<code>obuntu-enterprise</code>, <code>obuntu-policy</code>, <code>obuntu-laps</code>, <code>obuntu-directory</code>) and <a href="https://github.com/obuntu-os/obuntu-cloud"><code>obuntu-os/obuntu-cloud</code></a> v0.2.0 are covered by unit, crypto, RBAC, SCIM, loopback integration and disposable-VM end-to-end tests recorded on the <a href="../status/">feature status page</a>. Always pilot on one spare machine before rolling out to a fleet.</p>
+      <p>Windows Group Policy ADMX/ADML templates and <code>Registry.pol</code> conversion (<code>obuntu-policy admx</code>) <span class="fs-badge fs-tested" data-feature="enterprise-gpo-admx" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span> and local admin password rotation (<code>obuntu-laps</code>) <span class="fs-badge fs-tested" data-feature="enterprise-laps" title="Tested 2026-12-17 on Obuntu test VM">Tested</span> are now shipped and verified locally and in the Obuntu test VM. Deep-dive manuals live in <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/ENTERPRISE.md"><code>docs/ENTERPRISE.md</code></a>, <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/OBUNTU-DIRECTORY.md"><code>docs/OBUNTU-DIRECTORY.md</code></a> and <a href="https://github.com/obuntu-os/obuntu-cloud/blob/master/docs/OBUNTU-CLOUD.md"><code>docs/OBUNTU-CLOUD.md</code></a>.</p>
     </div>
   </section>
 </div>

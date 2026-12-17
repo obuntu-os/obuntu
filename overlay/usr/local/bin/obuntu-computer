@@ -37,6 +37,8 @@ Usage:
   obuntu-computer run --backend {auto,legacy,anthropic-cu,openai-cu,gemini-cu,claude-sub,codex-sub,local-vlm,text} [--background] <goal...>
   obuntu-computer control {status|take NAME [--pid P]|release NAME|handback} [--json]
   obuntu-computer pilot {status|backends|tasks|steps ID|continue|handle|toggle|handback|pause|reply TEXT|stop|clear|panel} [--json]
+  obuntu-computer vision {status|read <IMAGE.png>} [--json]
+  obuntu-computer pilot-model {status|command [--port 8099] [--threads 4]} [--json]
   obuntu-computer stop
   obuntu-computer doctor [--json]
   obuntu-computer self-test
@@ -48,6 +50,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -58,8 +61,11 @@ for _lib in (
     pathlib.Path("/usr/local/lib/obuntu"),
     pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu",
 ):
-    if _lib.is_dir() and str(_lib) not in sys.path:
-        sys.path.insert(0, str(_lib))
+    if _lib.is_dir():
+        _s = str(_lib)
+        if _s in sys.path:
+            sys.path.remove(_s)
+        sys.path.insert(0, _s)
 
 from ai import providers as ap  # noqa: E402
 from computer import Rect, ScreenState, UIElement, waypilot_bin  # noqa: E402
@@ -1096,6 +1102,17 @@ def main() -> int:
     p_sd.add_argument("sd_cmd", nargs="?", default="status", choices=["status", "detect"])
     p_sd.add_argument("image", nargs="?", default="")
 
+    p_vis = sub.add_parser("vision", help="On-device screen vision (detector + CRNN OCR ONNX): status | read IMAGE.png")
+    p_vis.add_argument("vision_cmd", nargs="?", default="status", choices=["status", "read"])
+    p_vis.add_argument("image", nargs="?", default="")
+    p_vis.add_argument("--json", action="store_true")
+
+    p_pm = sub.add_parser("pilot-model", help="On-device Obuntu Pilot model (actor GGUF + mmproj & S2 planner): status | command")
+    p_pm.add_argument("pm_cmd", nargs="?", default="status", choices=["status", "command"])
+    p_pm.add_argument("--port", type=int, default=8099, help="Loopback port for llama-server (default: 8099)")
+    p_pm.add_argument("--threads", type=int, default=4, help="CPU threads for llama-server (default: 4)")
+    p_pm.add_argument("--json", action="store_true")
+
     sub.add_parser("stop", help="Immediately abort any active computer-control session & clear HUD")
     sub.add_parser("_esc", help=argparse.SUPPRESS)
     sub.add_parser("clear-stale-card", help="Remove an approval card whose requester has gone or whose time ran out")
@@ -1223,6 +1240,69 @@ def main() -> int:
         print(json.dumps({"ready": st["ready"], "error": st["error"], "ms": round((time.monotonic() - t0) * 1000),
                           "elements": [e.to_dict() | {"score": e.score} for e in els]}, indent=1))
         return 0 if st["ready"] else 1
+    if cmd == "vision":
+        from computer import local_models
+        if args.vision_cmd == "status":
+            st = local_models.vision_status()
+            if args.json:
+                print(json.dumps(st, indent=2))
+            else:
+                det = st["detector"]
+                ocr = st["ocr"]
+                rt = st["runtime"]
+                print(f"Obuntu Screen Vision: {'READY' if st['ready'] else 'NOT READY'}")
+                print(f"  Detector ONNX: {'ready' if det['ready'] else ('installed' if det['available'] else 'missing')}"
+                      + (f" ({det['path']})" if det["path"] else ""))
+                print(f"  OCR ONNX:      {'ready' if ocr['ready'] else ('installed' if ocr['available'] else 'missing')}"
+                      + (f" ({ocr['path']})" if ocr["path"] else ""))
+                print(f"  Runtime:       onnxruntime={rt['onnxruntime']} numpy={rt['numpy']} pil={rt['pil']}")
+                if st["hint"]:
+                    print(f"  Hint:          {st['hint']}")
+            return 0
+        if not args.image:
+            print("usage: obuntu-computer vision read IMAGE.png [--json]", file=sys.stderr)
+            return 2
+        res = local_models.vision_analyze(args.image)
+        if args.json:
+            print(json.dumps(res, indent=2))
+            return 0 if res["ok"] else 1
+        if not res["ok"]:
+            print(f"obuntu-computer vision: {res['error']}", file=sys.stderr)
+            return 1
+        print(res["summary"])
+        for e in res["elements"]:
+            clk = " [clickable]" if e["clickable"] else (" [editable]" if e.get("editable") else "")
+            print(f"  [{e['id']}] {e['role']:12s} {e['name']!r} bbox={e['bbox']} score={e['score']:.3f}{clk}")
+        return 0
+    if cmd == "pilot-model":
+        from computer import local_models
+        if args.pm_cmd == "status":
+            info = local_models.find_pilot_model()
+            if args.json:
+                print(json.dumps(info, indent=2))
+            else:
+                print(f"Obuntu Pilot Local Model: {'READY' if info['ready'] else 'NOT INSTALLED'}"
+                      + (f" (source: {info['source']})" if info["source"] else ""))
+                print(f"  Actor GGUF:    {info['actor_gguf'] or 'missing'}")
+                print(f"  Vision mmproj: {info['mmproj_gguf'] or 'missing'}")
+                print(f"  S2 Planner:    {info['s2_gguf'] or 'optional (not installed)'}")
+                print(f"  llama-server:  {info['llama_server'] or 'not found on PATH'}")
+                if info["hint"]:
+                    print(f"  Hint:          {info['hint']}")
+            return 0
+        try:
+            argv = local_models.pilot_server_argv(port=args.port, threads=args.threads)
+        except (FileNotFoundError, ValueError) as e:
+            if args.json:
+                print(json.dumps({"ok": False, "error": str(e), "argv": []}, indent=2))
+            else:
+                print(f"obuntu-computer pilot-model: {e}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps({"ok": True, "argv": argv, "command": shlex.join(argv)}, indent=2))
+        else:
+            print(shlex.join(argv))
+        return 0
     if cmd == "stop":
         trigger_global_stop("Stopped via `obuntu-computer stop`")
         print("Stopped active computer-control session and cleared HUD.")

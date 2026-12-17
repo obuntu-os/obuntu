@@ -27,6 +27,19 @@ for arg in "$@"; do
   case "$arg" in
     --reset)   RESET=1 ;;
     --dry-run) DRY_RUN=1 ;;
+    -h|--help)
+      cat <<'USAGE'
+Usage: try-obuntu.sh [--reset] [--dry-run] [-h|--help]
+
+Download Obuntu and boot it in a KVM/QEMU virtual machine.
+
+  --reset     delete the VM disk and start fresh
+  --dry-run   print what would run (architecture, CPUs, RAM, ISO path) and exit
+  -h, --help  show this help
+
+Environment: OBUNTU_RAM_MB (default 4096), OBUNTU_CPUS (default: half the host's)
+USAGE
+      exit 0 ;;
   esac
 done
 

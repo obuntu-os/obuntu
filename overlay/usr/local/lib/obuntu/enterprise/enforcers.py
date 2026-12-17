@@ -515,6 +515,40 @@ def plan_permissions(settings: dict, ctx: Context):
     return permissions.plan(settings, ctx)
 
 
+LAPS_CONF = "/etc/obuntu/enterprise/laps.json"
+LAPS_TIMER = "obuntu-laps.timer"
+
+
+def plan_laps(settings: dict, ctx: Context):
+    """Managed LAPS config (no secrets, 0600) and the rotation timer. A config an admin made locally is left alone."""
+    from enterprise import laps
+    s = settings.get("laps") or {}
+    if not s:
+        cur = op.read_json(ctx.real(LAPS_CONF), {}) or {}
+        if cur.get("managed"):
+            return [_rm(LAPS_CONF, "LAPS no longer managed"),
+                    Action("run", argv=["systemctl", "disable", "--now", LAPS_TIMER], why="stop password rotation")], []
+        return [], []
+    cfg = {**laps.DEFAULTS, **s, "allow_root": False}
+    errs = laps.validate_config(cfg)
+    if errs:
+        raise op.PolicyError("; ".join(errs))
+    body = {k: cfg[k] for k in ("enabled", "account", "rotate_days", "password_length", "backend", "ldap_uri",
+                                "computer_dn", "directory_url", "use_starttls", "vault_path", "allow_root", "legacy_attrs")}
+    body.update(schema=1, managed=True, org=ctx.org, serial=ctx.serial)
+    acts = [_w(LAPS_CONF, op.dumps(body), "LAPS settings (contain no password)", mode=0o600)]
+    notes = []
+    if cfg["enabled"]:
+        acts.append(Action("run", argv=["systemctl", "enable", "--now", LAPS_TIMER], why="rotate the admin password on schedule"))
+        if cfg["backend"] == "vault":
+            notes.append("laps.backend=vault keeps passwords on this PC only: use ldap or directory for real escrow")
+    else:
+        acts.append(Action("run", argv=["systemctl", "disable", "--now", LAPS_TIMER], why="laps.enabled=false"))
+    return acts, notes
+
+
+enforce_laps = plan_laps
+
 ENFORCERS = {
     "screen": plan_screen,
     "usb": plan_usb,
@@ -526,6 +560,7 @@ ENFORCERS = {
     "flatpak": plan_flatpak,
     "snap": plan_snap,
     "permissions": plan_permissions,
+    "laps": plan_laps,
 }
 
 

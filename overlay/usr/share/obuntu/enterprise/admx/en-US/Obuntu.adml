@@ -1,0 +1,258 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions" revision="1.0" schemaVersion="1.0">
+  <displayName>Obuntu</displayName>
+  <description>Group Policy settings for Obuntu computers. Imported with obuntu-policy admx import-pol.</description>
+  <resources>
+    <stringTable>
+      <string id="SUPPORTED_Obuntu">Obuntu 26.04 or later</string>
+      <string id="Cat_Obuntu">Obuntu</string>
+      <string id="Cat_lock">Locked settings</string>
+      <string id="lock_keys">Locked settings</string>
+      <string id="lock_keys_Help">Settings (for example ai.mode or screen.*) that users cannot change in the Obuntu panels. One per line.</string>
+      <string id="Cat_screen">Screen</string>
+      <string id="screen_lock_after_seconds">Lock the screen after (seconds)</string>
+      <string id="screen_lock_after_seconds_Help">Lock the screen after this many idle seconds (30 to 86400).</string>
+      <string id="screen_require_password_on_resume">Require a password on resume</string>
+      <string id="screen_require_password_on_resume_Help">Ask for the password when the screen is unlocked again.</string>
+      <string id="Cat_usb">USB</string>
+      <string id="usb_storage">USB storage devices</string>
+      <string id="usb_storage_Help">Allow, audit or block USB mass-storage devices.</string>
+      <string id="usb_storage_allow">Allow</string>
+      <string id="usb_storage_audit">Audit only</string>
+      <string id="usb_storage_block">Block</string>
+      <string id="usb_allow">Allowed USB devices</string>
+      <string id="usb_allow_Help">USB devices that stay allowed when storage is blocked, as vendor:product (1050:0407) or vendor:* . One per line.</string>
+      <string id="Cat_firewall">Firewall</string>
+      <string id="firewall_enabled">Turn the firewall on</string>
+      <string id="firewall_enabled_Help">Enable the host firewall. Policy can turn it on, never off.</string>
+      <string id="firewall_default_incoming">Default for incoming connections</string>
+      <string id="firewall_default_incoming_Help">What the firewall does with incoming connections that no rule allows.</string>
+      <string id="firewall_default_incoming_deny">Deny</string>
+      <string id="firewall_default_incoming_reject">Reject</string>
+      <string id="firewall_default_incoming_allow">Allow</string>
+      <string id="firewall_allow">Allowed incoming connections (JSON)</string>
+      <string id="firewall_allow_Help">JSON list of rules, for example [{"port":22,"proto":"tcp","from":"10.0.0.0/8"}].</string>
+      <string id="Cat_ai">AI</string>
+      <string id="ai_mode">AI mode</string>
+      <string id="ai_mode_Help">Where Obuntu AI may run: local only, hybrid, or cloud.</string>
+      <string id="ai_mode_local">Local only</string>
+      <string id="ai_mode_hybrid">Hybrid</string>
+      <string id="ai_mode_cloud">Cloud</string>
+      <string id="ai_allow_cloud_providers">Allow cloud AI providers</string>
+      <string id="ai_allow_cloud_providers_Help">Permit AI requests to leave this computer.</string>
+      <string id="ai_approved_cloud_providers">Approved cloud AI providers</string>
+      <string id="ai_approved_cloud_providers_Help">Provider IDs users may choose. One per line.</string>
+      <string id="ai_allow_subscriptions">Allow AI subscriptions</string>
+      <string id="ai_allow_subscriptions_Help">Permit signing in to a personal AI subscription.</string>
+      <string id="ai_computer_control">Allow AI computer control</string>
+      <string id="ai_computer_control_Help">Permit the AI to operate the desktop.</string>
+      <string id="ai_allow_mcp_control">Allow MCP control</string>
+      <string id="ai_allow_mcp_control_Help">Permit MCP clients to control this computer.</string>
+      <string id="ai_allow_remembered_grants">Allow remembered permissions</string>
+      <string id="ai_allow_remembered_grants_Help">Permit "always allow" AI permission grants.</string>
+      <string id="ai_allow_secret_requests">Allow AI secret requests</string>
+      <string id="ai_allow_secret_requests_Help">Permit the AI to ask the user for secrets.</string>
+      <string id="ai_allow_phone_companion">Allow the phone companion</string>
+      <string id="ai_allow_phone_companion_Help">Permit pairing a phone as an AI companion.</string>
+      <string id="ai_allow_cloud_screenshots">Allow screenshots to cloud AI</string>
+      <string id="ai_allow_cloud_screenshots_Help">Permit screenshots to be sent to a cloud AI provider.</string>
+      <string id="ai_cloud_screenshot_block_apps">Apps whose screenshots never go to cloud AI</string>
+      <string id="ai_cloud_screenshot_block_apps_Help">Application IDs or window classes (for example org.keepassxc.KeePassXC) whose windows are never sent to a cloud AI provider. One per line.</string>
+      <string id="ai_allow_problem_reports">Allow problem reports</string>
+      <string id="ai_allow_problem_reports_Help">Permit AI-assisted problem reports.</string>
+      <string id="Cat_voice">Voice</string>
+      <string id="voice_cloud_dictation">Allow cloud dictation</string>
+      <string id="voice_cloud_dictation_Help">Permit speech to leave this computer for dictation.</string>
+      <string id="Cat_flatpak">Flatpak</string>
+      <string id="flatpak_enabled">Allow Flatpak</string>
+      <string id="flatpak_enabled_Help">Permit installing Flatpak applications.</string>
+      <string id="flatpak_allowed_remotes">Allowed Flatpak remotes</string>
+      <string id="flatpak_allowed_remotes_Help">Remote names or https:// URLs. One per line.</string>
+      <string id="flatpak_allowed_apps">Allowed Flatpak apps</string>
+      <string id="flatpak_allowed_apps_Help">Reverse-DNS app IDs such as org.mozilla.firefox (a trailing .* is allowed). One per line.</string>
+      <string id="flatpak_remove_unlisted">Remove unlisted Flatpak apps</string>
+      <string id="flatpak_remove_unlisted_Help">Uninstall Flatpak apps that are not in the allowed list.</string>
+      <string id="Cat_snap">Snap</string>
+      <string id="snap_enabled">Allow Snap</string>
+      <string id="snap_enabled_Help">Permit installing Snap packages.</string>
+      <string id="snap_allowed_snaps">Allowed Snap packages</string>
+      <string id="snap_allowed_snaps_Help">Snap package names. One per line.</string>
+      <string id="snap_block_unlisted">Block unlisted Snap packages</string>
+      <string id="snap_block_unlisted_Help">Refuse Snap packages that are not in the allowed list.</string>
+      <string id="Cat_browser">Browser</string>
+      <string id="browser_homepage">Browser home page</string>
+      <string id="browser_homepage_Help">An https:// address used as the home page.</string>
+      <string id="browser_chromium_extension_allowlist">Allowed Chromium extensions</string>
+      <string id="browser_chromium_extension_allowlist_Help">Extension IDs. One per line.</string>
+      <string id="browser_firefox_extension_allowlist">Allowed Firefox extensions</string>
+      <string id="browser_firefox_extension_allowlist_Help">Extension IDs. One per line.</string>
+      <string id="browser_block_other_extensions">Block other browser extensions</string>
+      <string id="browser_block_other_extensions_Help">Block every extension that is not in an allow list.</string>
+      <string id="browser_chromium_policies">Extra Chromium policies (JSON)</string>
+      <string id="browser_chromium_policies_Help">A JSON object of Chromium enterprise policies.</string>
+      <string id="browser_firefox_policies">Extra Firefox policies (JSON)</string>
+      <string id="browser_firefox_policies_Help">A JSON object of Firefox enterprise policies.</string>
+      <string id="Cat_wifi_8021x">Enterprise Wi-Fi (802.1X)</string>
+      <string id="wifi_8021x_ssid">Wi-Fi network name (SSID)</string>
+      <string id="wifi_8021x_ssid_Help">The WPA-Enterprise network to configure. Passwords are never part of a policy.</string>
+      <string id="wifi_8021x_eap">Wi-Fi EAP method</string>
+      <string id="wifi_8021x_eap_Help">Outer authentication method.</string>
+      <string id="wifi_8021x_eap_peap">PEAP</string>
+      <string id="wifi_8021x_eap_ttls">TTLS</string>
+      <string id="wifi_8021x_phase2">Wi-Fi inner authentication</string>
+      <string id="wifi_8021x_phase2_Help">Inner (phase 2) authentication method.</string>
+      <string id="wifi_8021x_phase2_mschapv2">MSCHAPv2</string>
+      <string id="wifi_8021x_phase2_pap">PAP</string>
+      <string id="wifi_8021x_ca_cert_pem">Wi-Fi server CA certificate (PEM)</string>
+      <string id="wifi_8021x_ca_cert_pem_Help">The CA certificate that must sign the RADIUS server. Paste the PEM, one line per line.</string>
+      <string id="wifi_8021x_server_name">Wi-Fi server name</string>
+      <string id="wifi_8021x_server_name_Help">RADIUS server name that must appear in its certificate, such as radius.example.com.</string>
+      <string id="wifi_8021x_anonymous_identity">Wi-Fi anonymous identity</string>
+      <string id="wifi_8021x_anonymous_identity_Help">Outer identity, such as anonymous@example.com.</string>
+      <string id="Cat_laps">Local admin password (LAPS)</string>
+      <string id="laps_enabled">Rotate the local admin password</string>
+      <string id="laps_enabled_Help">Turn on local administrator password rotation (obuntu-laps).</string>
+      <string id="laps_account">Managed local account</string>
+      <string id="laps_account_Help">The local account whose password is rotated.</string>
+      <string id="laps_rotate_days">Rotation interval (days)</string>
+      <string id="laps_rotate_days_Help">Rotate the password after this many days (1 to 365).</string>
+      <string id="laps_password_length">Password length</string>
+      <string id="laps_password_length_Help">Length of each generated password.</string>
+      <string id="laps_backend">Password storage backend</string>
+      <string id="laps_backend_Help">Where the rotated password is stored: LDAP directory attribute, Obuntu Directory service, or the local vault.</string>
+      <string id="laps_backend_ldap">LDAP attribute</string>
+      <string id="laps_backend_directory">Obuntu Directory</string>
+      <string id="laps_backend_vault">Local vault</string>
+      <string id="laps_ldap_uri">LDAP server address</string>
+      <string id="laps_ldap_uri_Help">LDAP URI of the directory, such as ldaps://dc.example.com.</string>
+      <string id="laps_computer_dn">Computer object DN</string>
+      <string id="laps_computer_dn_Help">Distinguished name of this computer's directory object.</string>
+      <string id="laps_directory_url">Obuntu Directory URL</string>
+      <string id="laps_directory_url_Help">An https:// address of the Obuntu Directory service.</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="lock_keys">
+        <text>Locked settings</text>
+        <multiTextBox refId="keys" />
+      </presentation>
+      <presentation id="screen_lock_after_seconds">
+        <decimalTextBox refId="lock_after_seconds" defaultValue="300">Lock the screen after (seconds)</decimalTextBox>
+      </presentation>
+      <presentation id="usb_storage">
+        <dropdownList refId="storage" noSort="true" defaultItem="0">USB storage devices</dropdownList>
+      </presentation>
+      <presentation id="usb_allow">
+        <text>Allowed USB devices</text>
+        <multiTextBox refId="allow" />
+      </presentation>
+      <presentation id="firewall_default_incoming">
+        <dropdownList refId="default_incoming" noSort="true" defaultItem="0">Default for incoming connections</dropdownList>
+      </presentation>
+      <presentation id="firewall_allow">
+        <textBox refId="allow">
+          <label>Allowed incoming connections (JSON)</label>
+        </textBox>
+      </presentation>
+      <presentation id="ai_mode">
+        <dropdownList refId="mode" noSort="true" defaultItem="0">AI mode</dropdownList>
+      </presentation>
+      <presentation id="ai_approved_cloud_providers">
+        <text>Approved cloud AI providers</text>
+        <multiTextBox refId="approved_cloud_providers" />
+      </presentation>
+      <presentation id="ai_cloud_screenshot_block_apps">
+        <text>Apps whose screenshots never go to cloud AI</text>
+        <multiTextBox refId="cloud_screenshot_block_apps" />
+      </presentation>
+      <presentation id="flatpak_allowed_remotes">
+        <text>Allowed Flatpak remotes</text>
+        <multiTextBox refId="allowed_remotes" />
+      </presentation>
+      <presentation id="flatpak_allowed_apps">
+        <text>Allowed Flatpak apps</text>
+        <multiTextBox refId="allowed_apps" />
+      </presentation>
+      <presentation id="snap_allowed_snaps">
+        <text>Allowed Snap packages</text>
+        <multiTextBox refId="allowed_snaps" />
+      </presentation>
+      <presentation id="browser_homepage">
+        <textBox refId="homepage">
+          <label>Browser home page</label>
+        </textBox>
+      </presentation>
+      <presentation id="browser_chromium_extension_allowlist">
+        <text>Allowed Chromium extensions</text>
+        <multiTextBox refId="chromium_extension_allowlist" />
+      </presentation>
+      <presentation id="browser_firefox_extension_allowlist">
+        <text>Allowed Firefox extensions</text>
+        <multiTextBox refId="firefox_extension_allowlist" />
+      </presentation>
+      <presentation id="browser_chromium_policies">
+        <textBox refId="chromium_policies">
+          <label>Extra Chromium policies (JSON)</label>
+        </textBox>
+      </presentation>
+      <presentation id="browser_firefox_policies">
+        <textBox refId="firefox_policies">
+          <label>Extra Firefox policies (JSON)</label>
+        </textBox>
+      </presentation>
+      <presentation id="wifi_8021x_ssid">
+        <textBox refId="ssid">
+          <label>Wi-Fi network name (SSID)</label>
+        </textBox>
+      </presentation>
+      <presentation id="wifi_8021x_eap">
+        <dropdownList refId="eap" noSort="true" defaultItem="0">Wi-Fi EAP method</dropdownList>
+      </presentation>
+      <presentation id="wifi_8021x_phase2">
+        <dropdownList refId="phase2" noSort="true" defaultItem="0">Wi-Fi inner authentication</dropdownList>
+      </presentation>
+      <presentation id="wifi_8021x_ca_cert_pem">
+        <text>Wi-Fi server CA certificate (PEM)</text>
+        <multiTextBox refId="ca_cert_pem" />
+      </presentation>
+      <presentation id="wifi_8021x_server_name">
+        <textBox refId="server_name">
+          <label>Wi-Fi server name</label>
+        </textBox>
+      </presentation>
+      <presentation id="wifi_8021x_anonymous_identity">
+        <textBox refId="anonymous_identity">
+          <label>Wi-Fi anonymous identity</label>
+        </textBox>
+      </presentation>
+      <presentation id="laps_account">
+        <textBox refId="account">
+          <label>Managed local account</label>
+        </textBox>
+      </presentation>
+      <presentation id="laps_rotate_days">
+        <decimalTextBox refId="rotate_days" defaultValue="30">Rotation interval (days)</decimalTextBox>
+      </presentation>
+      <presentation id="laps_password_length">
+        <decimalTextBox refId="password_length" defaultValue="20">Password length</decimalTextBox>
+      </presentation>
+      <presentation id="laps_backend">
+        <dropdownList refId="backend" noSort="true" defaultItem="0">Password storage backend</dropdownList>
+      </presentation>
+      <presentation id="laps_ldap_uri">
+        <textBox refId="ldap_uri">
+          <label>LDAP server address</label>
+        </textBox>
+      </presentation>
+      <presentation id="laps_computer_dn">
+        <textBox refId="computer_dn">
+          <label>Computer object DN</label>
+        </textBox>
+      </presentation>
+      <presentation id="laps_directory_url">
+        <textBox refId="directory_url">
+          <label>Obuntu Directory URL</label>
+        </textBox>
+      </presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>

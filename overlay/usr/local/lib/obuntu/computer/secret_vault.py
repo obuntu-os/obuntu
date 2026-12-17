@@ -33,6 +33,21 @@ import threading
 import time
 from typing import Any
 
+
+def _ensure_lib_on_path() -> None:
+    """The broker runs as `python3 -I secret_vault.py`: isolated mode leaves the script's directory off sys.path
+    (and ignores PYTHON* variables), so sibling modules such as lockstate would not import. Add only the fixed,
+    code-derived lib dir (never anything from the environment)."""
+    for d in (pathlib.Path(__file__).resolve().parent.parent, pathlib.Path("/usr/local/lib/obuntu")):
+        if (d / "lockstate.py").is_file():
+            if str(d) not in sys.path:
+                sys.path.append(d.as_posix())
+            return
+
+
+if __name__ == "__main__":
+    _ensure_lib_on_path()
+
 TTL_S = 120.0            # an unused value is dropped after this
 REQUEST_S = 120.0        # how long a card may stay open
 IDLE_EXIT_S = 600.0      # the broker exits when nothing is waiting for this long

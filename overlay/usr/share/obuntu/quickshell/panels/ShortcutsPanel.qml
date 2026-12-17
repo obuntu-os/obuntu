@@ -310,9 +310,18 @@ PanelWindow {
         sp.countdown = 10;
         sp.guarded = false;
         sp.mode = "capture";
+        sp.captureStarted = Date.now();
         Quickshell.execDetached(["obuntu-hotkeys", "capture-guard", "--timeout", "10"]);
         capTimer.restart();
         capturer.forceActiveFocus();
+    }
+    property double captureStarted: 0
+    // The Return that chose "Assign keyboard shortcut…" in the launcher (its repeat, or its key-up arriving as a press at
+    // this panel once focus moved) must never be taken as the new keys: that bound a bare Return and closed the panel.
+    function strayConfirmKey(ev) {
+        if (ev.isAutoRepeat) return true;
+        const bare = ev.key === Qt.Key_Return || ev.key === Qt.Key_Enter;
+        return bare && sp.modsOf(ev).length === 0 && Date.now() - sp.captureStarted < 600;
     }
     function stopCapture() {
         capTimer.stop();
@@ -388,6 +397,7 @@ PanelWindow {
         const mods = sp.modsOf(ev);
         if (sp.isModifierKey(ev.key)) { sp.held = mods.map(m => sp.modLabel[m]).join(" + "); return; }
         if (ev.key === Qt.Key_Escape && mods.length === 0) { sp.cancelCapture("Cancelled."); return; }
+        if (sp.strayConfirmKey(ev)) return;
         const key = sp.hyprKey(ev);
         if (!key) return;
         sp.stopCapture();

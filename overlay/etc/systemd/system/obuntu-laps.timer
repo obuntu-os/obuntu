@@ -1,0 +1,11 @@
+[Unit]
+Description=Check daily whether the Obuntu LAPS admin password is due for rotation (Experimental)
+ConditionPathExists=/etc/obuntu/enterprise/laps.json
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

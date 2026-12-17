@@ -33,7 +33,7 @@ import QtQuick
 //
 // The popup's own layer must ask for the keyboard with
 //   WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
-// never Exclusive: while an Exclusive layer is mapped Hyprland sends the pointer
+// (or, to also take the keyboard when opened by IPC, `keyboardFocus: dismiss.focusMode`), never a lasting Exclusive: while an Exclusive layer is mapped Hyprland sends the pointer
 // only to that layer, so the catcher, the bar and app windows never see the
 // outside click and the popup can't be clicked away. OnDemand still gets the
 // keyboard as soon as the popup opens.
@@ -58,6 +58,17 @@ Scope {
     property bool regrab: false
     readonly property bool held: d.up && !d.regrab
     Timer { id: regrabTimer; interval: 60; onTriggered: d.regrab = false }
+
+    // Bind keyboardFocus to `focusMode` (see the header). A popup opened without a click (IPC,
+    // keyboard shortcut) is not handed the keyboard by an OnDemand layer while an app window
+    // has focus, so Esc went to the app (VM batch 4). The first moments ask for Exclusive
+    // (claims the keyboard like a dialog), then settle on OnDemand so outside clicks still
+    // reach the catcher, the bar and other apps; the surface keeps the keyboard.
+    property bool claiming: false
+    readonly property int focusMode: !d.held ? WlrKeyboardFocus.None
+        : (d.claiming ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.OnDemand)
+    Timer { id: claimTimer; interval: 250; onTriggered: d.claiming = false }
+    onHeldChanged: { if (d.held) { d.claiming = true; claimTimer.restart(); } else d.claiming = false; }
 
     function dismiss(why) {
         if (!d.active) return;

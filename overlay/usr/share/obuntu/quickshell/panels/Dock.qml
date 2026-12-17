@@ -406,9 +406,24 @@ PanelWindow {
         if (!ws.length) { launch(app); return; }
         const visible = ws.filter(w => !isMinimised(w));
         if (!visible.length) { ws.forEach(w => restore(w)); return; }
-        const i = visible.findIndex(w => w.activated);
-        visible[i < 0 ? 0 : (i + 1) % visible.length].activate();
+        // While the picker holds the keyboard no toplevel is "activated": fall back to the one that was
+        // focused when it opened, or "next" would always be the first window (the one already focused)
+        let i = visible.findIndex(w => w.activated);
+        if (i < 0 && dock.pvFocused) i = visible.indexOf(dock.pvFocused);
+        dock.activateSoon(visible[i < 0 ? 0 : (i + 1) % visible.length]);
     }
+    // The picker's keyboard layer unmaps right after a choice and Hyprland then re-focuses whatever it
+    // thinks should have focus (the window under the pointer), undoing an activate sent in the same
+    // breath. So activate once the layer has gone. Stand-in windows (tests) act at once.
+    property var pvFocused: null              // the app window that had focus when the picker opened
+    property var pvActWin: null
+    Timer { id: pvActTimer; interval: 150; onTriggered: { const w = dock.pvActWin; dock.pvActWin = null; if (w) w.activate(); } }
+    function activateSoon(w) {
+        if (!w) return;
+        if (w.stub || !dock.pvWasPicker) { w.activate(); return; }
+        dock.pvActWin = w; pvActTimer.restart();
+    }
+    property bool pvWasPicker: false
 
     // ---- Window previews -------------------------------------------------
     // Hover popover (no keyboard, never takes focus) -> picker on a click when the app has
@@ -429,11 +444,13 @@ PanelWindow {
         pvHoverTimer.stop(); pvGrace.stop(); pvReopen.stop();
         if (menu.visible) menu.visible = false;
         const was = dock.pvOpen, mode = dock.pvPicker, prevAnchor = dock.pvAnchor;
+        if (picker && !(was && mode)) dock.pvFocused = dock.allWindows().find(w => w.activated) || null;
         dock.pvApp = app; dock.pvAnchor = item; dock.pvLast = null;
         if (was && (mode !== picker || prevAnchor !== item)) { dock.pvOpen = false; dock.pvPicker = picker; pvReopen.restart(); }
         else { dock.pvPicker = picker; dock.pvOpen = true; }
     }
     function pvClose() {
+        dock.pvWasPicker = dock.pvPicker || dock.pvWasPicker;
         pvHoverTimer.stop(); pvGrace.stop(); pvReopen.stop();
         dock.pvPending = null; dock.pvLast = null;
         dock.pvOpen = false; dock.pvPicker = false;
@@ -473,8 +490,8 @@ PanelWindow {
         const l = dock.pvLast;
         const again = (dock.pvOpen && dock.pvPicker && dock.pvApp && dock.pvApp.name === app.name)
                       || (l && l.picker && l.name === app.name && Date.now() - l.t < 600);
-        if (n < 2) { dock.pvClose(); dock.focusOrLaunch(app); return; }
-        if (again) { dock.pvClose(); dock.focusOrLaunch(app); return; }
+        if (n < 2) { dock.pvClose(); dock.pvWasPicker = false; dock.focusOrLaunch(app); return; }
+        if (again) { dock.pvClose(); dock.focusOrLaunch(app); dock.pvWasPicker = false; return; }
         dock.pvShow(app, item, true);
     }
     // Middle click: a new window (the app's own "New window" action, else just run it)

@@ -110,12 +110,12 @@
         <div class="check"><code>systemctl status obuntu-instant-update.timer</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Encrypted disk &amp; signed boot <span class="fs-badge fs-experimental" data-feature="disk-encryption" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <h3>Encrypted disk &amp; signed boot <span class="fs-badge fs-tested" data-feature="disk-encryption" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></h3>
         <p>LUKS2 full-disk encryption (LVM + ext4) is set up during install (recommended; you can opt out). Afterwards you can turn on TPM 2.0 unlock (PCR 0+7) in one click from the Security panel. UEFI Secure Boot uses Canonical's signed shim, GRUB2 and kernel.</p>
         <div class="check"><code>lsblk -f; mokutil --sb-state</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Pinned GPG repos &amp; catalogue <span class="fs-badge fs-experimental" data-feature="hardening-defaults" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <h3>Pinned GPG repos &amp; catalogue <span class="fs-badge fs-tested" data-feature="hardening-defaults" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></h3>
         <p>An approved-app catalogue, shipped in our signed packages, replaces random PPAs, and third-party APT keys (Brave, Tailscale, Trivy and more) are checked against pinned 40-character fingerprints over TLS 1.2+ before a keyring is installed. UFW denies inbound traffic and AppArmor enforces.</p>
         <div class="check"><code>obuntu-pkg list</code><span class="btns"><button class="run" type="button" data-run="obuntu-pkg list">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
@@ -125,17 +125,17 @@
         <div class="check"><code>cat /etc/obuntu/ai-policy.toml</code><span class="btns"><button class="run" type="button" data-run="cat /etc/obuntu/ai-policy.toml">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Zero-telemetry privacy baseline <span class="fs-badge fs-experimental" data-feature="privacy-baseline" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <h3>Zero-telemetry privacy baseline <span class="fs-badge fs-tested" data-feature="privacy-baseline" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></h3>
         <p><code>obuntu-privacy</code> removes and APT-pins out Canonical crash and usage reporters, turns off NetworkManager connectivity probes, applies privacy policies to 7 browsers including Zen (keeping Safe Browsing on), and sets 17 CLI/SDK opt-outs.</p>
         <div class="check"><code>obuntu-privacy status</code><span class="btns"><button class="run" type="button" data-run="obuntu-privacy status">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Local CVE scanning &amp; autopatch <span class="fs-badge fs-experimental" data-feature="trivy" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <h3>Local CVE scanning &amp; autopatch <span class="fs-badge fs-tested" data-feature="trivy" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></h3>
         <p><code>obuntu-trivy</code> combines open-source Trivy with live Canonical Ubuntu Security Notices (USN) and CISA KEV feeds, on demand (0&nbsp;MB idle RAM). It counts unique CVEs as fixable vs total, flags only fixable Critical/High or known-exploited CVEs older than 14 days, opens a local HTML dashboard, and can autopatch fixable Critical and High CVEs.</p>
         <div class="check"><code>obuntu-trivy scan</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Hardening self-check <span class="fs-badge fs-experimental" data-feature="compliance-checks" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <h3>Hardening self-check <span class="fs-badge fs-tested" data-feature="compliance-checks" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></h3>
         <p><code>obuntu-diag</code> reports pass/fail across OS identity, patches, privacy baseline, firewall, AppArmor, Secure Boot and encryption so you can spot drift. It reports what it finds; it does not certify Cyber Essentials Plus or any other standard.</p>
         <div class="check"><code>obuntu-diag</code><span class="btns"><button class="run" type="button" data-run="obuntu-diag">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
@@ -161,17 +161,17 @@
       <div class="panel" role="tabpanel" data-panel="trivy">
         <div class="bento bento-3">
           <article class="cell">
-            <span class="cell-k">LIVE FEEDS &amp; MODES <span class="fs-badge fs-experimental" data-feature="trivy" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">LIVE FEEDS &amp; MODES <span class="fs-badge fs-tested" data-feature="trivy" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>On-demand, watch, or always</h3>
             <p>Defaults to <code>on-demand</code> (0&nbsp;MB idle RAM). Switch to <code>boot</code>, <code>daily</code>, <code>watch</code> (30-min Canonical USN + CISA KEV poll + APT post-install hook), or <code>always</code> via <code>obuntu-trivy mode</code>.</p>
           </article>
           <article class="cell">
-            <span class="cell-k">LOCAL DASHBOARD <span class="fs-badge fs-experimental" data-feature="trivy" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">LOCAL DASHBOARD <span class="fs-badge fs-tested" data-feature="trivy" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>HTML report with KEV &amp; USN badges</h3>
             <p><code>obuntu-trivy dashboard</code> builds a local report of unique CVEs grouped by severity, split into fixable vs total, with a CISA KEV (actively exploited) filter, <code>USN LIVE</code> badges, and installed vs fixed versions.</p>
           </article>
           <article class="cell hi">
-            <span class="cell-k">SAFE AUTO-PATCH <span class="fs-badge fs-experimental" data-feature="trivy" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">SAFE AUTO-PATCH <span class="fs-badge fs-tested" data-feature="trivy" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>Patch only what is fixable</h3>
             <p><code>obuntu-trivy autopatch</code> runs <code>apt-get install --only-upgrade</code> strictly on packages with fixable Critical and High CVEs. It takes a Snapper snapshot first only if the root filesystem is Btrfs; standard Obuntu installs use ext4, so no snapshot is taken.</p>
           </article>
@@ -187,17 +187,17 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
       <div class="panel" role="tabpanel" data-panel="privacy" hidden>
         <div class="bento bento-3">
           <article class="cell">
-            <span class="cell-k">OS &amp; NETWORK <span class="fs-badge fs-experimental" data-feature="privacy-baseline" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">OS &amp; NETWORK <span class="fs-badge fs-tested" data-feature="privacy-baseline" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>No crash reporters or probes</h3>
             <p><code>apport</code>, <code>whoopsie</code>, <code>ubuntu-report</code>, <code>popularity-contest</code> and <code>kerneloops</code> are removed and APT-pinned out. <code>motd-news</code> and NetworkManager connectivity checks are turned off.</p>
           </article>
           <article class="cell">
-            <span class="cell-k">BROWSERS <span class="fs-badge fs-experimental" data-feature="privacy-baseline" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">BROWSERS <span class="fs-badge fs-tested" data-feature="privacy-baseline" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>Managed policies, Safe Browsing kept</h3>
             <p>Ships managed privacy policies for Zen, Brave, Firefox, Chromium, Chrome, Edge and Vivaldi that strip vendor telemetry and clutter while leaving Safe Browsing malware protection on.</p>
           </article>
           <article class="cell hi">
-            <span class="cell-k">DEV TOOLS &amp; EXPLICIT GATE <span class="fs-badge fs-experimental" data-feature="privacy-baseline" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">DEV TOOLS &amp; EXPLICIT GATE <span class="fs-badge fs-tested" data-feature="privacy-baseline" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>17 opt-outs + warning gate</h3>
             <p>Sets 17 opt-outs globally in <code>/etc/environment.d/</code>, including <code>DO_NOT_TRACK=1</code> and developer CLI/SDK switches. Turning any telemetry back on requires passing an explicit confirmation gate.</p>
           </article>
@@ -207,17 +207,17 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
       <div class="panel" role="tabpanel" data-panel="defaults" hidden>
         <div class="bento bento-3">
           <article class="cell">
-            <span class="cell-k">NETWORK <span class="fs-badge fs-experimental" data-feature="hardening-defaults" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">NETWORK <span class="fs-badge fs-tested" data-feature="hardening-defaults" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>Firewall &amp; loopback services</h3>
             <p><code>ufw</code> defaults to deny-incoming and allow-outgoing. <code>auditd</code> is enabled; <code>fail2ban</code>'s SSH jail turns on only if you install an SSH server (none by default). Local dev services scaffolded by Obuntu bind to <code>127.0.0.1</code> only.</p>
           </article>
           <article class="cell">
-            <span class="cell-k">ACCESS &amp; CLIPBOARD <span class="fs-badge fs-experimental" data-feature="clipboard-redaction" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">ACCESS &amp; CLIPBOARD <span class="fs-badge fs-tested" data-feature="clipboard-redaction" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>Lock, RAM clipboard &amp; redaction</h3>
             <p>No autologin, no passwordless sudo, <code>libpam-pwquality</code>, 5-minute Hyprlock screen lock, RAM-only clipboard, and <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd> to locally redact private keys, tokens, bearer JWTs, passwords, emails, IP addresses and UK NI numbers in place.</p>
           </article>
           <article class="cell">
-            <span class="cell-k">ENCRYPTED SYNC <span class="fs-badge fs-experimental" data-feature="dev-tools" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">ENCRYPTED SYNC <span class="fs-badge fs-tested" data-feature="dev-tools" title="Tested 2026-12-17 on Obuntu test VM">Tested</span></span>
             <h3><code>obuntu-sync</code></h3>
             <p>Exports and restores your configs, themes and manifests encrypted with AES-256-CBC + PBKDF2 600k iterations + SHA-256 checksum. Never touches <code>~/.ssh</code>.</p>
           </article>

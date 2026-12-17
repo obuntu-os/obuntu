@@ -773,8 +773,20 @@ class WaylandActuator:
                 return True, f"[dry-run] open_app({choice.shell()}) ({choice.reason})"
             ok, _ = hypr_dispatch(f"exec {A11Y_ENV_PREFIX} {choice.shell()}")
             if not ok:
-                subprocess.Popen(choice.argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.Popen(choice.argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
             time.sleep(0.75)
+            # `hyprctl dispatch exec` succeeds even when the launcher then fails (gtk-launch exits
+            # without a window): if no new window shows up, start the entry's own Exec line directly.
+            if choice.kind in ("app", "webapp") and choice.argv[:1] == ["gtk-launch"] and not self._window_appeared(windows):
+                fallback = self._direct_launch_argv(choice)
+                if fallback:
+                    subprocess.Popen(["env", "ACCESSIBILITY_ENABLED=1", "GNOME_ACCESSIBILITY=1",
+                                      "QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1", *fallback],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     stdin=subprocess.DEVNULL, start_new_session=True)
+                    time.sleep(0.75)
+                    return True, f"launched {choice.label} directly ({choice.reason})"
             return True, f"launched {choice.label} ({choice.reason})"
 
         ok, msg = self.focus_window(q, windows)
@@ -821,6 +833,36 @@ class WaylandActuator:
             subprocess.Popen(["bash", "-lc", exec_cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(0.75)
         return True, f"launched '{name}'"
+
+    @staticmethod
+    def _window_appeared(before: list[dict[str, Any]], wait: float = 3.0) -> bool:
+        """True once Hyprland reports a window that was not in `before` (waits up to `wait` s)."""
+        known = {w.get("address") for w in (before or [])}
+        end = time.time() + wait
+        while True:
+            try:
+                now = hypr_request("clients", as_json=True) or []
+            except Exception:
+                return True   # cannot tell: do not start a second copy
+            if not isinstance(now, list):
+                return True
+            if any(w.get("address") not in known for w in now):
+                return True
+            if time.time() >= end:
+                return False
+            time.sleep(0.4)
+
+    @staticmethod
+    def _direct_launch_argv(choice) -> list[str]:
+        try:
+            from .apps import scan_apps, direct_argv
+            stem = choice.argv[-1]
+            for a in scan_apps():
+                if a.id == f"{stem}.desktop" or a.id == stem:
+                    return direct_argv(a)
+        except Exception:
+            pass
+        return []
 
     def open_url(self, url: str) -> tuple[bool, str]:
         u = url.strip()

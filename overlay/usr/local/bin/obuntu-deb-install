@@ -11,23 +11,59 @@ case "${1:-}" in
   -h|--help) sed -n '2,5s/^# \{0,1\}//p' "$0"; exit 0 ;;
 esac
 
-gui=0
-[[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] && command -v zenity >/dev/null 2>&1 && gui=1
+# Dialogs: Obuntu's own obuntu-form first, zenity only if that is absent. With neither (or no
+# display) it talks on the terminal; it never exits 0 without having installed or been cancelled.
+gui=0 form=0
+if [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]; then
+  if command -v obuntu-form >/dev/null 2>&1; then form=1; gui=1
+  elif command -v zenity >/dev/null 2>&1; then gui=1; fi
+fi
+
+plain() { sed -e 's/<[^>]*>//g' -e 's/&amp;/\&/g' <<<"$1"; }
 
 say() {   # say <error|info> <text>
-  if (( gui )); then zenity --"$1" --title="Install package" --text="$2" --width=420 2>/dev/null || true
-  else echo "$2" >&2; fi
+  local text; text="$(printf '%b' "$2")"
+  if (( form )); then
+    local rc=0
+    obuntu-form --info "Install package" "$(plain "$text")" || rc=$?
+    (( rc == 2 )) || return 0
+  fi
+  if (( gui )) && command -v zenity >/dev/null 2>&1; then
+    zenity --"$1" --title="Install package" --text="$2" --width=420 2>/dev/null || true
+  else echo "$(plain "$text")" >&2; fi
+}
+
+# confirm <plain text> <html text>: 0 = install, 1 = cancelled. Dies with a clear error if no dialog can be shown.
+confirm() {
+  local rc=0
+  if (( form )); then
+    obuntu-form --confirm "Install package" "$1" "Install" || rc=$?
+    (( rc == 2 )) || return "$rc"       # 2 = the Obuntu shell isn't running: try the next way
+  fi
+  if [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] && command -v zenity >/dev/null 2>&1; then
+    zenity --question --title="Install package" --width=460 --ok-label="Install" --cancel-label="Cancel" --text="$2" 2>/dev/null
+    return $?
+  fi
+  if [[ -t 0 && -t 2 ]]; then
+    printf '%s\n\nInstall? [y/N] ' "$1" >&2
+    local ans; read -r ans || ans=""
+    [[ "$ans" == [yY]* ]]; return $?
+  fi
+  echo "obuntu-deb-install: can't ask for confirmation: no Obuntu shell (obuntu-form), no zenity and no terminal. Nothing was installed." >&2
+  exit 1
 }
 
 files=("$@")
 if (( ${#files[@]} == 0 )); then
-  (( gui )) || { echo "usage: obuntu-deb-install file.deb [...]" >&2; exit 2; }
+  if ! (( gui )) || ! command -v zenity >/dev/null 2>&1; then
+    echo "usage: obuntu-deb-install file.deb [...]  (no file chooser available: give the .deb path)" >&2; exit 2
+  fi
   pick="$(zenity --file-selection --multiple --separator=$'\n' --title="Choose a .deb package to install" \
             --filename="${XDG_DOWNLOAD_DIR:-$HOME/Downloads}/" --file-filter="Debian packages (*.deb) | *.deb" 2>/dev/null)" || exit 0
   mapfile -t files <<<"$pick"
 fi
 
-paths=() summary=""
+paths=() summary="" plain_summary=""
 for f in "${files[@]}"; do
   [[ "$f" == file://* ]] && f="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.unquote(sys.argv[1][7:]))' "$f")"
   f="$(readlink -f -- "$f" 2>/dev/null || echo "$f")"
@@ -43,13 +79,12 @@ for f in "${files[@]}"; do
   cur="$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null || true)"
   note="new"; [[ -n "$cur" ]] && note="installed: $cur"
   summary+="<b>${pkg//&/&amp;}</b> ${ver//&/&amp;}  <i>(${note})</i>\n${desc//&/&amp;}\n\n"
+  plain_summary+="${pkg} ${ver}  (${note})"$'\n'"${desc}"$'\n\n'
   paths+=("$f")
 done
 
-if (( gui )); then
-  zenity --question --title="Install package" --width=460 --ok-label="Install" --cancel-label="Cancel" \
-    --text="${summary}Packages from outside Ubuntu's archive aren't checked by Ubuntu. Only install software you trust." 2>/dev/null || exit 0
-fi
+warn="Packages from outside Ubuntu's archive aren't checked by Ubuntu. Only install software you trust."
+if ! confirm "${plain_summary}${warn}" "${summary}${warn}"; then exit 0; fi
 
 # apt installs local files and fetches any dependencies; keep existing config files
 cmd="pkexec env DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::=--force-confold"
@@ -63,7 +98,7 @@ if declare -F obuntu_panel_run >/dev/null && obuntu_panel_run "$title" "$cmd"; t
   exit 0
 fi
 # No shell panel: run it with a progress window
-if (( gui )); then
+if (( gui )) && ! (( form )) && command -v zenity >/dev/null 2>&1; then
   log="$(mktemp)"
   if bash -c "$cmd" >"$log" 2>&1 | zenity --progress --pulsate --auto-close --no-cancel --title="$title" --text="$title…" 2>/dev/null; [[ "${PIPESTATUS[0]}" == 0 ]]; then
     say info "Installed."
@@ -72,5 +107,9 @@ if (( gui )); then
   fi
   rm -f "$log"
 else
-  bash -c "$cmd"
+  if bash -c "$cmd"; then
+    (( gui )) && say info "Installed."
+  else
+    rc=$?; say error "Install failed (exit $rc)."; exit "$rc"
+  fi
 fi

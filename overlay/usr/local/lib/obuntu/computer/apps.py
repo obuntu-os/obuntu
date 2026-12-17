@@ -34,6 +34,8 @@ class AppEntry:
     generic: str = ""
     webapp_url: str = ""       # Obuntu web apps: the site they wrap
     path: str = ""
+    exec_line: str = ""
+    dbus_activatable: bool = False
 
     @property
     def is_webapp(self) -> bool:
@@ -138,7 +140,8 @@ def scan_apps(dirs: list[pathlib.Path] | None = None, *, use_cache: bool = True)
             seen[fp.name] = AppEntry(
                 id=fp.name, name=ent.get("Name", fp.stem), path=str(fp),
                 categories=tuple(c for c in ent.get("Categories", "").split(";") if c),
-                keywords=ent.get("Keywords", ""), generic=ent.get("GenericName", ""), webapp_url=url)
+                keywords=ent.get("Keywords", ""), generic=ent.get("GenericName", ""), webapp_url=url,
+                exec_line=ent.get("Exec", ""), dbus_activatable=ent.get("DBusActivatable", "").lower() == "true")
     apps = [a for a in seen.values() if a]
     _CACHE.update(t=time.time(), apps=apps, key=key)
     return apps
@@ -190,7 +193,26 @@ def _launch(app: AppEntry) -> list[str]:
     # background instance that never opens a window. obuntu-launch starts it directly.
     if "ghostty" in stem.lower():
         return ["obuntu-launch", "terminal"]
+    # Any other DBusActivatable entry (Thunar, ...) goes through a D-Bus service that may be missing
+    # or not own a window from a Hyprland exec: gtk-launch then exits 0 and nothing appears.
+    # Run its Exec line directly instead.
+    if app.dbus_activatable:
+        argv = direct_argv(app)
+        if argv:
+            return argv
     return ["gtk-launch", stem]
+
+
+def direct_argv(app: AppEntry) -> list[str]:
+    """The entry's Exec line as an argv, without %-field codes ([] if unusable)."""
+    import shlex
+    try:
+        parts = shlex.split(app.exec_line)
+    except ValueError:
+        return []
+    out = [re.sub(r"%[fFuUdDnNickvm]", "", p) for p in parts]
+    out = [p for p in out if p and p != "%%"]
+    return out if out and shutil.which(out[0]) else []
 
 
 def match_intent(text: str) -> str | None:

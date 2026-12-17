@@ -58,7 +58,7 @@ PanelWindow {
     // lets go of the keyboard while it is up, then comes back with its answers intact.
     readonly property bool shown: open && !FocusGuard.authOpen
     readonly property bool exclusive: true         // other panels close when it shows
-    onShownChanged: if (shown) FocusGuard.popupOpened(form)
+    onShownChanged: if (shown) { FocusGuard.popupOpened(form); focusRetry.step = 0; focusRetry.restart(); }
     visible: shown
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
@@ -95,6 +95,31 @@ PanelWindow {
         form.pristine = JSON.stringify(v);
         form.discardHint = false;
         focusTimer.restart();
+        focusRetry.step = 0;
+        focusRetry.restart();
+    }
+
+    // The layer's keyboard focus arrives a moment after it maps (the compositor grants it
+    // asynchronously), so the first Esc could go nowhere. Re-assert focus on the form at
+    // 50 / 150 / 350 ms, but only if nothing inside it holds focus: never steal it from
+    // a text box (or button) the person already clicked or tabbed to.
+    function reassertFocus() {
+        if (!form.open) return;
+        const cur = keys.Window.activeFocusItem;
+        if (cur && cur !== keys && cur !== form.contentItem) return;   // a control already has focus
+        const first = fieldCol.firstInput() || Theme.firstFocusable(card);
+        if (first) first.forceActiveFocus(Qt.TabFocusReason); else keys.forceActiveFocus();
+    }
+    Timer {
+        id: focusRetry
+        property int step: 0
+        readonly property var delays: [50, 100, 200]      // cumulative 50 / 150 / 350 ms
+        interval: delays[Math.min(step, 2)]
+        onTriggered: {
+            form.reassertFocus();
+            step += 1;
+            if (step < delays.length && form.open) restart();
+        }
     }
 
     function setValue(id, val) {

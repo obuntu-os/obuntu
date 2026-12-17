@@ -63,6 +63,15 @@ class Redaction(unittest.TestCase):
         self.assertIn("~/Documents", out)                       # $HOME shortened, folder kept
         self.assertNotIn("/home/", out)
 
+    def test_active_home_is_shortened_even_outside_home(self):
+        with tempfile.TemporaryDirectory() as d:
+            with unittest.mock.patch.object(pathlib.Path, "home", return_value=pathlib.Path(d)):
+                out = ex.redact(f"cfg {d}/app/config.toml and {d}", NAMES)
+        self.assertIn("~/app/config.toml", out)
+        self.assertNotIn(d, out)
+        self.assertNotIn("~~", out)
+        self.assertNotIn("~~/", out)
+
     def test_ordinary_text_is_left_alone(self):
         t = "Failed to start Bluetooth service: exit code 1 (apt 2.8). See /usr/lib/systemd/system/bluetooth.service"
         self.assertEqual(ex.redact(t, NAMES), t)

@@ -57,6 +57,16 @@ class AppsFirst(unittest.TestCase):
         app = next(a for a in self.apps() if a.id == "com.mitchellh.ghostty.desktop")
         self.assertEqual(A._launch(app), ["obuntu-launch", "terminal"])
 
+    def test_dbus_activatable_entry_runs_its_exec_line_directly(self):
+        # Thunar: gtk-launch exits 0 but no window appears (batch 4), so run Exec without field codes
+        d = SYS
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "thunar.desktop").write_text("[Desktop Entry]\nType=Application\nName=Thunar File Manager\n"
+                                          "Exec=sh --thunar %U\nDBusActivatable=true\n")
+        (d / "plain.desktop").write_text("[Desktop Entry]\nType=Application\nName=Plain\nExec=sh %U\n")
+        self.assertEqual(A.resolve("Thunar", self.apps()).argv, ["sh", "--thunar"])
+        self.assertEqual(A.resolve("plain", self.apps()).argv, ["gtk-launch", "plain"])
+
     def test_web_app_when_no_native_app(self):
         webapp("outlook", "Outlook", "https://outlook.office.com")
         webapp("spotify", "Spotify", "https://open.spotify.com")

@@ -1,0 +1,526 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitions xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions" revision="1.0" schemaVersion="1.0">
+  <policyNamespaces>
+    <target prefix="obuntu" namespace="Obuntu.Policies" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <supportedOn>
+    <definitions>
+      <definition name="SUPPORTED_Obuntu" displayName="$(string.SUPPORTED_Obuntu)" />
+    </definitions>
+  </supportedOn>
+  <categories>
+    <category name="Obuntu" displayName="$(string.Cat_Obuntu)" />
+    <category name="Obuntu_lock" displayName="$(string.Cat_lock)">
+      <parentCategory ref="Obuntu" />
+    </category>
+    <category name="Obuntu_screen" displayName="$(string.Cat_screen)">
+      <parentCategory ref="Obuntu" />
+    </category>
+    <category name="Obuntu_usb" displayName="$(string.Cat_usb)">
+      <parentCategory ref="Obuntu" />
+    </category>
+    <category name="Obuntu_firewall" displayName="$(string.Cat_firewall)">
+      <parentCategory ref="Obuntu" />
+    </category>
+    <category name="Obuntu_ai" displayName="$(string.Cat_ai)">
+      <parentCategory ref="Obuntu" />
+    </category>
+    <category name="Obuntu_voice" displayName="$(string.Cat_voice)">
+      <parentCategory ref="Obuntu" />
+    </category>
+    <category name="Obuntu_flatpak" displayName="$(string.Cat_flatpak)">
+      <parentCategory ref="Obuntu" />
+    </category>
+    <category name="Obuntu_snap" displayName="$(string.Cat_snap)">
+      <parentCategory ref="Obuntu" />
+    </category>
+    <category name="Obuntu_browser" displayName="$(string.Cat_browser)">
+      <parentCategory ref="Obuntu" />
+    </category>
+    <category name="Obuntu_wifi_8021x" displayName="$(string.Cat_wifi_8021x)">
+      <parentCategory ref="Obuntu" />
+    </category>
+    <category name="Obuntu_laps" displayName="$(string.Cat_laps)">
+      <parentCategory ref="Obuntu" />
+    </category>
+  </categories>
+  <policies>
+    <policy name="lock_keys" class="Machine" displayName="$(string.lock_keys)" explainText="$(string.lock_keys_Help)" key="Software\Policies\Obuntu\Lock" presentation="$(presentation.lock_keys)">
+      <parentCategory ref="Obuntu_lock" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <multiText id="keys" valueName="keys" />
+      </elements>
+    </policy>
+    <policy name="screen_lock_after_seconds" class="Machine" displayName="$(string.screen_lock_after_seconds)" explainText="$(string.screen_lock_after_seconds_Help)" key="Software\Policies\Obuntu\Screen" presentation="$(presentation.screen_lock_after_seconds)">
+      <parentCategory ref="Obuntu_screen" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <decimal id="lock_after_seconds" valueName="lock_after_seconds" minValue="30" maxValue="86400" required="true" />
+      </elements>
+    </policy>
+    <policy name="screen_require_password_on_resume" class="Machine" displayName="$(string.screen_require_password_on_resume)" explainText="$(string.screen_require_password_on_resume_Help)" key="Software\Policies\Obuntu\Screen" valueName="require_password_on_resume">
+      <parentCategory ref="Obuntu_screen" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="usb_storage" class="Machine" displayName="$(string.usb_storage)" explainText="$(string.usb_storage_Help)" key="Software\Policies\Obuntu\USB" presentation="$(presentation.usb_storage)">
+      <parentCategory ref="Obuntu_usb" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <enum id="storage" valueName="storage" required="true">
+          <item displayName="$(string.usb_storage_allow)">
+            <value>
+              <string>allow</string>
+            </value>
+          </item>
+          <item displayName="$(string.usb_storage_audit)">
+            <value>
+              <string>audit</string>
+            </value>
+          </item>
+          <item displayName="$(string.usb_storage_block)">
+            <value>
+              <string>block</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="usb_allow" class="Machine" displayName="$(string.usb_allow)" explainText="$(string.usb_allow_Help)" key="Software\Policies\Obuntu\USB" presentation="$(presentation.usb_allow)">
+      <parentCategory ref="Obuntu_usb" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <multiText id="allow" valueName="allow" />
+      </elements>
+    </policy>
+    <policy name="firewall_enabled" class="Machine" displayName="$(string.firewall_enabled)" explainText="$(string.firewall_enabled_Help)" key="Software\Policies\Obuntu\Firewall" valueName="enabled">
+      <parentCategory ref="Obuntu_firewall" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="firewall_default_incoming" class="Machine" displayName="$(string.firewall_default_incoming)" explainText="$(string.firewall_default_incoming_Help)" key="Software\Policies\Obuntu\Firewall" presentation="$(presentation.firewall_default_incoming)">
+      <parentCategory ref="Obuntu_firewall" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <enum id="default_incoming" valueName="default_incoming" required="true">
+          <item displayName="$(string.firewall_default_incoming_deny)">
+            <value>
+              <string>deny</string>
+            </value>
+          </item>
+          <item displayName="$(string.firewall_default_incoming_reject)">
+            <value>
+              <string>reject</string>
+            </value>
+          </item>
+          <item displayName="$(string.firewall_default_incoming_allow)">
+            <value>
+              <string>allow</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="firewall_allow" class="Machine" displayName="$(string.firewall_allow)" explainText="$(string.firewall_allow_Help)" key="Software\Policies\Obuntu\Firewall" presentation="$(presentation.firewall_allow)">
+      <parentCategory ref="Obuntu_firewall" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="allow" valueName="allow" maxLength="16384" />
+      </elements>
+    </policy>
+    <policy name="ai_mode" class="Machine" displayName="$(string.ai_mode)" explainText="$(string.ai_mode_Help)" key="Software\Policies\Obuntu\AI" presentation="$(presentation.ai_mode)">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <enum id="mode" valueName="mode" required="true">
+          <item displayName="$(string.ai_mode_local)">
+            <value>
+              <string>local</string>
+            </value>
+          </item>
+          <item displayName="$(string.ai_mode_hybrid)">
+            <value>
+              <string>hybrid</string>
+            </value>
+          </item>
+          <item displayName="$(string.ai_mode_cloud)">
+            <value>
+              <string>cloud</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="ai_allow_cloud_providers" class="Machine" displayName="$(string.ai_allow_cloud_providers)" explainText="$(string.ai_allow_cloud_providers_Help)" key="Software\Policies\Obuntu\AI" valueName="allow_cloud_providers">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="ai_approved_cloud_providers" class="Machine" displayName="$(string.ai_approved_cloud_providers)" explainText="$(string.ai_approved_cloud_providers_Help)" key="Software\Policies\Obuntu\AI" presentation="$(presentation.ai_approved_cloud_providers)">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <multiText id="approved_cloud_providers" valueName="approved_cloud_providers" />
+      </elements>
+    </policy>
+    <policy name="ai_allow_subscriptions" class="Machine" displayName="$(string.ai_allow_subscriptions)" explainText="$(string.ai_allow_subscriptions_Help)" key="Software\Policies\Obuntu\AI" valueName="allow_subscriptions">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="ai_computer_control" class="Machine" displayName="$(string.ai_computer_control)" explainText="$(string.ai_computer_control_Help)" key="Software\Policies\Obuntu\AI" valueName="computer_control">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="ai_allow_mcp_control" class="Machine" displayName="$(string.ai_allow_mcp_control)" explainText="$(string.ai_allow_mcp_control_Help)" key="Software\Policies\Obuntu\AI" valueName="allow_mcp_control">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="ai_allow_remembered_grants" class="Machine" displayName="$(string.ai_allow_remembered_grants)" explainText="$(string.ai_allow_remembered_grants_Help)" key="Software\Policies\Obuntu\AI" valueName="allow_remembered_grants">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="ai_allow_secret_requests" class="Machine" displayName="$(string.ai_allow_secret_requests)" explainText="$(string.ai_allow_secret_requests_Help)" key="Software\Policies\Obuntu\AI" valueName="allow_secret_requests">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="ai_allow_phone_companion" class="Machine" displayName="$(string.ai_allow_phone_companion)" explainText="$(string.ai_allow_phone_companion_Help)" key="Software\Policies\Obuntu\AI" valueName="allow_phone_companion">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="ai_allow_cloud_screenshots" class="Machine" displayName="$(string.ai_allow_cloud_screenshots)" explainText="$(string.ai_allow_cloud_screenshots_Help)" key="Software\Policies\Obuntu\AI" valueName="allow_cloud_screenshots">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="ai_cloud_screenshot_block_apps" class="Machine" displayName="$(string.ai_cloud_screenshot_block_apps)" explainText="$(string.ai_cloud_screenshot_block_apps_Help)" key="Software\Policies\Obuntu\AI" presentation="$(presentation.ai_cloud_screenshot_block_apps)">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <multiText id="cloud_screenshot_block_apps" valueName="cloud_screenshot_block_apps" />
+      </elements>
+    </policy>
+    <policy name="ai_allow_problem_reports" class="Machine" displayName="$(string.ai_allow_problem_reports)" explainText="$(string.ai_allow_problem_reports_Help)" key="Software\Policies\Obuntu\AI" valueName="allow_problem_reports">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="voice_cloud_dictation" class="Machine" displayName="$(string.voice_cloud_dictation)" explainText="$(string.voice_cloud_dictation_Help)" key="Software\Policies\Obuntu\Voice" valueName="cloud_dictation">
+      <parentCategory ref="Obuntu_voice" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="flatpak_enabled" class="Machine" displayName="$(string.flatpak_enabled)" explainText="$(string.flatpak_enabled_Help)" key="Software\Policies\Obuntu\Flatpak" valueName="enabled">
+      <parentCategory ref="Obuntu_flatpak" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="flatpak_allowed_remotes" class="Machine" displayName="$(string.flatpak_allowed_remotes)" explainText="$(string.flatpak_allowed_remotes_Help)" key="Software\Policies\Obuntu\Flatpak" presentation="$(presentation.flatpak_allowed_remotes)">
+      <parentCategory ref="Obuntu_flatpak" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <multiText id="allowed_remotes" valueName="allowed_remotes" />
+      </elements>
+    </policy>
+    <policy name="flatpak_allowed_apps" class="Machine" displayName="$(string.flatpak_allowed_apps)" explainText="$(string.flatpak_allowed_apps_Help)" key="Software\Policies\Obuntu\Flatpak" presentation="$(presentation.flatpak_allowed_apps)">
+      <parentCategory ref="Obuntu_flatpak" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <multiText id="allowed_apps" valueName="allowed_apps" />
+      </elements>
+    </policy>
+    <policy name="flatpak_remove_unlisted" class="Machine" displayName="$(string.flatpak_remove_unlisted)" explainText="$(string.flatpak_remove_unlisted_Help)" key="Software\Policies\Obuntu\Flatpak" valueName="remove_unlisted">
+      <parentCategory ref="Obuntu_flatpak" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="snap_enabled" class="Machine" displayName="$(string.snap_enabled)" explainText="$(string.snap_enabled_Help)" key="Software\Policies\Obuntu\Snap" valueName="enabled">
+      <parentCategory ref="Obuntu_snap" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="snap_allowed_snaps" class="Machine" displayName="$(string.snap_allowed_snaps)" explainText="$(string.snap_allowed_snaps_Help)" key="Software\Policies\Obuntu\Snap" presentation="$(presentation.snap_allowed_snaps)">
+      <parentCategory ref="Obuntu_snap" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <multiText id="allowed_snaps" valueName="allowed_snaps" />
+      </elements>
+    </policy>
+    <policy name="snap_block_unlisted" class="Machine" displayName="$(string.snap_block_unlisted)" explainText="$(string.snap_block_unlisted_Help)" key="Software\Policies\Obuntu\Snap" valueName="block_unlisted">
+      <parentCategory ref="Obuntu_snap" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="browser_homepage" class="Machine" displayName="$(string.browser_homepage)" explainText="$(string.browser_homepage_Help)" key="Software\Policies\Obuntu\Browser" presentation="$(presentation.browser_homepage)">
+      <parentCategory ref="Obuntu_browser" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="homepage" valueName="homepage" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="browser_chromium_extension_allowlist" class="Machine" displayName="$(string.browser_chromium_extension_allowlist)" explainText="$(string.browser_chromium_extension_allowlist_Help)" key="Software\Policies\Obuntu\Browser" presentation="$(presentation.browser_chromium_extension_allowlist)">
+      <parentCategory ref="Obuntu_browser" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <multiText id="chromium_extension_allowlist" valueName="chromium_extension_allowlist" />
+      </elements>
+    </policy>
+    <policy name="browser_firefox_extension_allowlist" class="Machine" displayName="$(string.browser_firefox_extension_allowlist)" explainText="$(string.browser_firefox_extension_allowlist_Help)" key="Software\Policies\Obuntu\Browser" presentation="$(presentation.browser_firefox_extension_allowlist)">
+      <parentCategory ref="Obuntu_browser" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <multiText id="firefox_extension_allowlist" valueName="firefox_extension_allowlist" />
+      </elements>
+    </policy>
+    <policy name="browser_block_other_extensions" class="Machine" displayName="$(string.browser_block_other_extensions)" explainText="$(string.browser_block_other_extensions_Help)" key="Software\Policies\Obuntu\Browser" valueName="block_other_extensions">
+      <parentCategory ref="Obuntu_browser" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="browser_chromium_policies" class="Machine" displayName="$(string.browser_chromium_policies)" explainText="$(string.browser_chromium_policies_Help)" key="Software\Policies\Obuntu\Browser" presentation="$(presentation.browser_chromium_policies)">
+      <parentCategory ref="Obuntu_browser" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="chromium_policies" valueName="chromium_policies" maxLength="16384" />
+      </elements>
+    </policy>
+    <policy name="browser_firefox_policies" class="Machine" displayName="$(string.browser_firefox_policies)" explainText="$(string.browser_firefox_policies_Help)" key="Software\Policies\Obuntu\Browser" presentation="$(presentation.browser_firefox_policies)">
+      <parentCategory ref="Obuntu_browser" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="firefox_policies" valueName="firefox_policies" maxLength="16384" />
+      </elements>
+    </policy>
+    <policy name="wifi_8021x_ssid" class="Machine" displayName="$(string.wifi_8021x_ssid)" explainText="$(string.wifi_8021x_ssid_Help)" key="Software\Policies\Obuntu\Wifi8021x" presentation="$(presentation.wifi_8021x_ssid)">
+      <parentCategory ref="Obuntu_wifi_8021x" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="ssid" valueName="ssid" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="wifi_8021x_eap" class="Machine" displayName="$(string.wifi_8021x_eap)" explainText="$(string.wifi_8021x_eap_Help)" key="Software\Policies\Obuntu\Wifi8021x" presentation="$(presentation.wifi_8021x_eap)">
+      <parentCategory ref="Obuntu_wifi_8021x" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <enum id="eap" valueName="eap" required="true">
+          <item displayName="$(string.wifi_8021x_eap_peap)">
+            <value>
+              <string>peap</string>
+            </value>
+          </item>
+          <item displayName="$(string.wifi_8021x_eap_ttls)">
+            <value>
+              <string>ttls</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="wifi_8021x_phase2" class="Machine" displayName="$(string.wifi_8021x_phase2)" explainText="$(string.wifi_8021x_phase2_Help)" key="Software\Policies\Obuntu\Wifi8021x" presentation="$(presentation.wifi_8021x_phase2)">
+      <parentCategory ref="Obuntu_wifi_8021x" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <enum id="phase2" valueName="phase2" required="true">
+          <item displayName="$(string.wifi_8021x_phase2_mschapv2)">
+            <value>
+              <string>mschapv2</string>
+            </value>
+          </item>
+          <item displayName="$(string.wifi_8021x_phase2_pap)">
+            <value>
+              <string>pap</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="wifi_8021x_ca_cert_pem" class="Machine" displayName="$(string.wifi_8021x_ca_cert_pem)" explainText="$(string.wifi_8021x_ca_cert_pem_Help)" key="Software\Policies\Obuntu\Wifi8021x" presentation="$(presentation.wifi_8021x_ca_cert_pem)">
+      <parentCategory ref="Obuntu_wifi_8021x" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <multiText id="ca_cert_pem" valueName="ca_cert_pem" />
+      </elements>
+    </policy>
+    <policy name="wifi_8021x_server_name" class="Machine" displayName="$(string.wifi_8021x_server_name)" explainText="$(string.wifi_8021x_server_name_Help)" key="Software\Policies\Obuntu\Wifi8021x" presentation="$(presentation.wifi_8021x_server_name)">
+      <parentCategory ref="Obuntu_wifi_8021x" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="server_name" valueName="server_name" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="wifi_8021x_anonymous_identity" class="Machine" displayName="$(string.wifi_8021x_anonymous_identity)" explainText="$(string.wifi_8021x_anonymous_identity_Help)" key="Software\Policies\Obuntu\Wifi8021x" presentation="$(presentation.wifi_8021x_anonymous_identity)">
+      <parentCategory ref="Obuntu_wifi_8021x" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="anonymous_identity" valueName="anonymous_identity" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="laps_enabled" class="Machine" displayName="$(string.laps_enabled)" explainText="$(string.laps_enabled_Help)" key="Software\Policies\Obuntu\LAPS" valueName="enabled">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="laps_account" class="Machine" displayName="$(string.laps_account)" explainText="$(string.laps_account_Help)" key="Software\Policies\Obuntu\LAPS" presentation="$(presentation.laps_account)">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="account" valueName="account" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="laps_rotate_days" class="Machine" displayName="$(string.laps_rotate_days)" explainText="$(string.laps_rotate_days_Help)" key="Software\Policies\Obuntu\LAPS" presentation="$(presentation.laps_rotate_days)">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <decimal id="rotate_days" valueName="rotate_days" minValue="1" maxValue="365" required="true" />
+      </elements>
+    </policy>
+    <policy name="laps_password_length" class="Machine" displayName="$(string.laps_password_length)" explainText="$(string.laps_password_length_Help)" key="Software\Policies\Obuntu\LAPS" presentation="$(presentation.laps_password_length)">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <decimal id="password_length" valueName="password_length" minValue="16" maxValue="64" required="true" />
+      </elements>
+    </policy>
+    <policy name="laps_backend" class="Machine" displayName="$(string.laps_backend)" explainText="$(string.laps_backend_Help)" key="Software\Policies\Obuntu\LAPS" presentation="$(presentation.laps_backend)">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <enum id="backend" valueName="backend" required="true">
+          <item displayName="$(string.laps_backend_ldap)">
+            <value>
+              <string>ldap</string>
+            </value>
+          </item>
+          <item displayName="$(string.laps_backend_directory)">
+            <value>
+              <string>directory</string>
+            </value>
+          </item>
+          <item displayName="$(string.laps_backend_vault)">
+            <value>
+              <string>vault</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="laps_ldap_uri" class="Machine" displayName="$(string.laps_ldap_uri)" explainText="$(string.laps_ldap_uri_Help)" key="Software\Policies\Obuntu\LAPS" presentation="$(presentation.laps_ldap_uri)">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="ldap_uri" valueName="ldap_uri" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="laps_computer_dn" class="Machine" displayName="$(string.laps_computer_dn)" explainText="$(string.laps_computer_dn_Help)" key="Software\Policies\Obuntu\LAPS" presentation="$(presentation.laps_computer_dn)">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="computer_dn" valueName="computer_dn" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="laps_directory_url" class="Machine" displayName="$(string.laps_directory_url)" explainText="$(string.laps_directory_url_Help)" key="Software\Policies\Obuntu\LAPS" presentation="$(presentation.laps_directory_url)">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="directory_url" valueName="directory_url" maxLength="1024" />
+      </elements>
+    </policy>
+  </policies>
+</policyDefinitions>
