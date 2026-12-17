@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import secrets
 import time
 from typing import Any
@@ -28,6 +29,15 @@ SCHEMA = "obuntu-gym-traj/1"
 OBS_KEYS = ("id", "role", "name", "value", "source", "focused", "checked", "editable")
 MAX_ELEMENTS = 80
 MAX_STEPS = 60
+# Never record Notification Center previews or any control naming confidential chat/mail/password apps.
+_EXCLUDED_RE = re.compile(
+    r"\b(microsoft\s+teams|teams\.microsoft\.com|teams\.live\.com|teams\.cloud\.microsoft|"
+    r"obuntu-webapp-teams|teams-for-linux|teams|slack|discord|whatsapp|telegram|signal|"
+    r"outlook|thunderbird|gmail|protonmail|fastmail|bitwarden|1password|keepass|lastpass|"
+    r"notification\s+from|notifycenter|obuntu-notify)\b",
+    re.IGNORECASE,
+)
+_EXCLUDED_NS = ("obuntu-notify", "notify", "notifications", "mako", "lock", "hyprlock")
 
 
 def _cfg_path() -> pathlib.Path:
@@ -76,6 +86,20 @@ def is_obuntu(e: Any) -> bool:
     return bool(e) and _el_dict(e).get("source") == "obuntu-ui"
 
 
+def is_excluded(e: Any) -> bool:
+    """True for notification surfaces or any control carrying chat/Teams/mail/password-manager content."""
+    d = _el_dict(e)
+    for key in ("ns", "window", "surface", "app", "panel"):
+        val = str(d.get(key) or "").lower()
+        if val and any(tok in val for tok in _EXCLUDED_NS):
+            return True
+    for key in ("name", "value", "app", "window", "surface"):
+        val = str(d.get(key) or "")
+        if val and _EXCLUDED_RE.search(val):
+            return True
+    return False
+
+
 def compact(e: Any) -> dict[str, Any]:
     """The Gym's compact element (recorder OBS_KEYS + rect [x, y, w, h]); redacted; never a sensitive value."""
     d = _el_dict(e)
@@ -115,9 +139,10 @@ def titles_of(state: Any) -> list[str]:
 
 
 def obuntu_obs(elements: list[Any], titles: list[str] | None = None) -> dict[str, Any]:
-    """Only Obuntu's own controls: no app elements, no window titles, no OCR, no clipboard."""
+    """Only Obuntu's own controls: no app elements, no window titles, no OCR, no clipboard, no notifications/chat."""
     titles = titles or []
-    els = [compact(e) for e in elements if is_obuntu(e) and not _mirrors_title(_el_dict(e).get("name", ""), titles)]
+    els = [compact(e) for e in elements
+           if is_obuntu(e) and not is_excluded(e) and not _mirrors_title(_el_dict(e).get("name", ""), titles)]
     return {"elements": els[:MAX_ELEMENTS], "tiers": ["obuntu-ui"]}
 
 
@@ -139,7 +164,7 @@ class SessionRecorder:
         if not self.on:
             return False
         titles = titles or []
-        if not is_obuntu(target) or len(self.steps) >= MAX_STEPS \
+        if not is_obuntu(target) or is_excluded(target) or len(self.steps) >= MAX_STEPS \
                 or _mirrors_title(_el_dict(target).get("name", ""), titles):
             self.dropped += 1
             return False

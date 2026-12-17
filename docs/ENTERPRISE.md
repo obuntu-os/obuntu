@@ -11,6 +11,7 @@ Obuntu has two parts. Use either one, or both:
 |---|---|---|
 | **Join** | `obuntu-enterprise` (Setup → Security → Organisation) | Lets directory users sign in at the Obuntu login screen. Supports Active Directory or Samba AD (realmd + SSSD), FreeIPA (`ipa-client-install`), or LDAP (SSSD, TLS only). |
 | **Policy** | `obuntu-policy` | Applies a policy file that your organisation signs: screen lock, USB storage, firewall rules, apt sources, AI and voice cloud limits, browser policy and an enterprise (802.1X) Wi-Fi network. It never needs a directory. |
+| **Enterprise Center** | `obuntu-enterprise-center` (or `obuntu-enterprise center`) | Standalone desktop window for inspecting organisation status, permissions, policy, directory, updates, security and Windows apps policy, with an Admin view behind polkit confirmation. |
 
 Neither part needs Ubuntu Pro, ADSys or Landscape.
 
@@ -18,10 +19,9 @@ A third, optional part is **Obuntu Directory** ([OBUNTU-DIRECTORY.md](OBUNTU-DIR
 server, set up from a window on one spare computer, with PCs joining by a one-time code and receiving the signed policy from
 the directory itself. Use it if you do not want to run Windows Server, FreeIPA or your own web server for policy.
 
-**Not running a directory?** A third way, **Obuntu Cloud**, manages computers (policy, inventory, Cyber Essentials Plus
-evidence, remote lock) from a service on Cloudflare Workers, with admins signing in through OIDC; it is not a
-directory. A self-hosted directory can also be reached from outside the office through a Cloudflare Tunnel or
-Tailscale. Both are described in [OBUNTU-CLOUD.md](OBUNTU-CLOUD.md).
+**Not running a directory?** An optional companion service, **Obuntu Cloud** (including the browser-based Enterprise Center
+web console for Cloudflare Workers or self-hosted servers), lives in its own repository at
+`https://github.com/obuntu-os/obuntu-cloud`. Obuntu OS works 100% standalone without it; see [OBUNTU-CLOUD.md](OBUNTU-CLOUD.md).
 
 ---
 
@@ -379,8 +379,8 @@ available above), restoring `nsswitch.conf` after updates (not needed so far: no
 | Interop with the `minisign` binary | **Not tested** (format implemented from the spec) |
 | Roles from domain groups or Cloud assignment: validation, sudoers (checked with `visudo -cf`), polkit rules (run under Node with a fake polkit), sshd and PAM fragments, plan/apply/rollback/drift in a temporary root, AI and screen-share hooks | Offline unit tests |
 | The same files on a real PC with sssd/winbind groups: sudo, polkit prompts, `sshd` restart, SSH sign-in by group | **Not tested** |
-| GUI forms (wizard, Organisation card) | **Not tested on screen** |
-| Obuntu Cloud: service code, client, signature compatibility with `policy.py`, tamper rejection (see OBUNTU-CLOUD.md) | Offline tests against a local copy of the service; **not deployed or tested on Cloudflare**, signatures not checked with the `minisign` binary |
+| GUI forms (wizard, Organisation card, Enterprise Center desktop app) | Offscreen QML smoke + unit tests (`center_tests.py`, `qml-smoke-enterprise.sh`); **not tested on a real screen** |
+| Obuntu Cloud & Enterprise Center web console (moved to `obuntu-os/obuntu-cloud`) | Offline tests in `obuntu-os/obuntu-cloud`; **not deployed or tested on Cloudflare**, signatures not checked with the `minisign` binary |
 
 Minimum test before any of this is marked "tested": a Samba AD DC 4.23 VM and a Windows Server DC, a FreeIPA
 container, OpenLDAP with LDAPS. Each should be tested with greeter sign-in, offline sign-in, policy apply and

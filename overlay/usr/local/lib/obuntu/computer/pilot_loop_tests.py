@@ -236,6 +236,20 @@ class NativeLoopTests(unittest.TestCase):
         self.assertEqual(act.calls[0][0], "type_into_element")
         self.assertEqual(res["status"], "done")
 
+    @staticmethod
+    def _reply_when_asked(hud, text):
+        def worker():
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if hud.extra.get("paused_reason") == "question":
+                    PL.reply(text)
+                    return
+                time.sleep(0.01)
+            PL.reply(text)
+        th = threading.Thread(target=worker, daemon=True)
+        th.start()
+        return th
+
     def test_question_waits_for_reply(self):
         replies = iter(['{"action":"ask_user","text":"Which account?","say":"Need input"}',
                         '{"action":"done","text":"Used work","say":"Done"}'])
@@ -244,9 +258,11 @@ class NativeLoopTests(unittest.TestCase):
         def complete(m, s, sc):
             seen.append(m[0]["content"])
             return next(replies), "ollama:qwen3"
-        threading.Timer(0.1, lambda: PL.reply("the work one")).start()
+        hud = FakeHud()
+        th = self._reply_when_asked(hud, "the work one")
         be = P.TextOnlyPlanner(complete=complete)
-        res, _hud, _act = run(be, pol=policy(mode="local", shots=False))
+        res, _hud, _act = run(be, hud=hud, pol=policy(mode="local", shots=False))
+        th.join(2)
         self.assertEqual(res["status"], "done")
         self.assertIn("the work one", seen[1])
 
@@ -254,8 +270,20 @@ class NativeLoopTests(unittest.TestCase):
         replies = iter(['{"action":"key","text":"Ctrl+S","say":"Saving"}'])
         be = P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3"))
         monitor = HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True)
-        threading.Timer(0.2, lambda: monitor.trigger_abort("test stop")).start()
-        res, hud, act = run(be, monitor=monitor, pol=policy(mode="local", shots=False), background=True)
+        hud = FakeHud()
+
+        def abort_once_paused():
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if any("foreground" in str(u.get("caption", "")).lower() for u in hud.updates):
+                    break
+                time.sleep(0.02)
+            monitor.trigger_abort("test stop")
+
+        t = threading.Thread(target=abort_once_paused, daemon=True)
+        t.start()
+        res, hud, act = run(be, hud=hud, monitor=monitor, pol=policy(mode="local", shots=False), background=True)
+        t.join(timeout=2.0)
         self.assertEqual(act.calls, [])
         self.assertTrue(any("foreground" in str(u.get("caption", "")).lower() for u in hud.updates))
         self.assertEqual(res["status"], "aborted")
@@ -273,7 +301,7 @@ class NativeLoopTests(unittest.TestCase):
 
 
     # ---- hand-offs: "Something needs you" -------------------------------------------------
-    def _auto_continue(self, accept=True, delay=0.05):
+    def _auto_continue(self, accept=True, delay=0.05, hud=None):
         """Plays the person: waits for a hand-off, presses "I'll handle it", then Continue."""
         seen = {}
 
@@ -289,7 +317,14 @@ class NativeLoopTests(unittest.TestCase):
                     seen.setdefault("reasons", []).append(d.get("detail", ""))
                     if accept:
                         self.assertTrue(PL.accept_handoff())
-                        time.sleep(delay)
+                        if hud is not None:
+                            wait_end = time.time() + 1.5
+                            while time.time() < wait_end and not any(
+                                str(u.get("caption", "")).startswith("Your turn") for u in list(hud.updates)
+                            ):
+                                time.sleep(0.01)
+                        else:
+                            time.sleep(delay)
                         seen["accepted"] = json.loads(PAUSE_FLAG_PATH.read_text()).get("accepted")
                     PL.handback()
                     return
@@ -313,7 +348,8 @@ class NativeLoopTests(unittest.TestCase):
         def complete(m, s, sc):
             seen_msgs.append(m[0]["content"])
             return next(replies), "ollama:qwen3"
-        seen, th = self._auto_continue()
+        hud = FakeHud()
+        seen, th = self._auto_continue(hud=hud)
         orig_handback = PL.handback
 
         def handback_and_sign_in():
@@ -321,7 +357,6 @@ class NativeLoopTests(unittest.TestCase):
             return orig_handback()
         PL.handback = handback_and_sign_in
         try:
-            hud = FakeHud()
             res = PL.run_native_task("send the mail", P.TextOnlyPlanner(complete=complete), "", hud=hud,
                                      monitor=HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True),
                                      actuator=FakeActuator(), policy=policy(mode="local", shots=False), steps_limit=1,
@@ -410,14 +445,18 @@ class NativeLoopTests(unittest.TestCase):
             if n["i"] > 3:
                 return '{"action":"done","text":"finished","say":"Done"}', "ollama:qwen3"
             return '{"action":"scroll","direction":"down","say":"Scroll %d"}' % n["i"], "ollama:qwen3"
-        threading.Timer(0.2, lambda: PL.reply("yes keep going")).start()
-        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False), steps=2)
+        hud = FakeHud()
+        th = self._reply_when_asked(hud, "yes keep going")
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), hud=hud, pol=policy(mode="local", shots=False), steps=2)
+        th.join(2)
         self.assertEqual(res["status"], "done")
 
     def test_step_limit_no_stops_with_clear_message(self):
         complete = lambda m, s, sc: ('{"action":"scroll","direction":"down","say":"Scroll"}', "ollama:qwen3")
-        threading.Timer(0.2, lambda: PL.reply("no")).start()
-        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False), steps=2)
+        hud = FakeHud()
+        th = self._reply_when_asked(hud, "no")
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), hud=hud, pol=policy(mode="local", shots=False), steps=2)
+        th.join(2)
         self.assertEqual(res["status"], "max_steps")
         self.assertIn("step limit (2)", res["summary"])
 
@@ -692,9 +731,18 @@ class ControlOwnerTests(unittest.TestCase):
         mon = HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True)
         mon.request_pause("takeover", "You moved the mouse")
         hud = FakeHud()
-        threading.Timer(0.1, PL.handback).start()
+        def handback_once_paused():
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if any("Hand back when ready" in str(u.get("caption", "")) for u in list(hud.updates)):
+                    break
+                time.sleep(0.01)
+            PL.handback()
+        th = threading.Thread(target=handback_once_paused, daemon=True)
+        th.start()
         t0 = time.monotonic()
         note = PL.wait_paused(mon, hud, None, 1, 5, sleep=lambda s: time.sleep(0.01))
+        th.join(2)
         self.assertLess(time.monotonic() - t0, 0.5)
         self.assertIn("took over", note)
         self.assertEqual(self.CT.read()["owner"], "pilot")

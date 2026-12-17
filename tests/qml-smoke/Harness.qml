@@ -73,6 +73,7 @@ Scope {
         }
         function dockslot(n: int): void { const d = h.dock0(); if (d) d.slot(n); }
         function dockset(key: string, value: string): void { const d = h.dock0(); if (d) d[key] = value; }
+        function dockanchorx(): int { const d = h.dock0(); return (d && d.previewPopup) ? d.previewPopup.anchorX : -9999; }
         // open|picker|app|selected|cards (title, flags: * focused, ~ minimised, # blurred)|thumbnails|log
         function dockstate(): string {
             const d = h.dock0(); if (!d) return "nodock";

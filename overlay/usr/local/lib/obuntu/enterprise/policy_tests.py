@@ -548,5 +548,135 @@ class Wifi8021xTests(unittest.TestCase):
             self.assertFalse((root / pe.WIFI_CA.lstrip("/")).exists())
 
 
+class AppAllowListTests(unittest.TestCase):
+    """[flatpak] and [snap]: validated strictly, dry-run plans, applied into a temp root, rolled back."""
+
+    FLATPAK_LIST = "org.mozilla.firefox\norg.example.Evil\norg.gnome.Calculator\n"
+    SNAP_LIST = ("Name      Version  Rev   Tracking  Publisher  Notes\n"
+                 "snapd     2.70     1     latest    canonical  snapd\n"
+                 "core24    20250101 1     latest    canonical  base\n"
+                 "firefox   140      1     latest    mozilla    -\n"
+                 "evilsnap  1.0      1     latest    someone    -\n"
+                 "gnome-46-2404 1    1     latest    canonical  -\n")
+
+    def bundle(self, **sections):
+        b = {"schema": 1, "org": "Example Ltd", "serial": 3, "issued": "2026-12-15T10:00:00Z",
+             "expires": "2036-01-15T00:00:00Z"}
+        b.update(sections)
+        return b
+
+    def probe(self, argv):
+        return {"flatpak": self.FLATPAK_LIST, "snap": self.SNAP_LIST}.get(argv[0], "")
+
+    def ctx(self, root, which=lambda n: "/usr/bin/" + n):
+        return pe.Context(paths=op.Paths(root), org="Example Ltd", serial=3, which=which, probe=self.probe)
+
+    def test_validation(self):
+        pol, _ = op.validate(self.bundle(
+            flatpak={"enabled": True, "allowed_apps": ["org.mozilla.firefox", "org.gnome.*"],
+                     "allowed_remotes": ["flathub", "https://dl.example.com/repo"], "remove_unlisted": True},
+            snap={"enabled": True, "allowed_snaps": ["firefox", "core24"], "block_unlisted": True}))
+        self.assertEqual(pol["snap"]["allowed_snaps"], ["firefox", "core24"])
+        for bad in ({"flatpak": {"allowed_apps": ["notreversedns"]}}, {"flatpak": {"allowed_apps": ['org.x";evil']}},
+                    {"flatpak": {"allowed_remotes": ["http://insecure.example.com"]}},
+                    {"flatpak": {"allowed_remotes": ["bad name"]}}, {"flatpak": {"enabled": "yes"}},
+                    {"snap": {"allowed_snaps": ["Upper"]}}, {"snap": {"allowed_snaps": ["a\n"]}},
+                    {"snap": {"block_unlisted": 1}}):
+            with self.assertRaises(op.PolicyError, msg=str(bad)):
+                op.validate(self.bundle(**bad))
+        _, warnings = op.validate(self.bundle(flatpak={"nonsense": 1}))
+        self.assertTrue(any("flatpak.nonsense" in w for w in warnings))
+
+    def test_flatpak_ref_matching(self):
+        allow = ["org.mozilla.firefox", "org.gnome.*"]
+        self.assertTrue(pe.flatpak_ref_allowed(allow, "app/org.mozilla.firefox/x86_64/stable"))
+        self.assertTrue(pe.flatpak_ref_allowed(allow, "app/org.gnome.Calculator/x86_64/stable"))
+        self.assertFalse(pe.flatpak_ref_allowed(allow, "app/org.example.Evil/x86_64/stable"))
+        self.assertFalse(pe.flatpak_ref_allowed(allow, "app/org.mozilla.firefoxevil/x86_64/stable"))
+        self.assertTrue(pe.flatpak_ref_allowed(allow, "runtime/org.freedesktop.Platform/x86_64/24.08"))
+
+    def test_dry_run_plans_and_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            pol, _ = op.validate(self.bundle(
+                flatpak={"allowed_apps": ["org.mozilla.firefox", "org.gnome.*"], "allowed_remotes": ["flathub"],
+                         "remove_unlisted": True},
+                snap={"allowed_snaps": ["firefox"], "block_unlisted": True}))
+            fa, fn = pe.plan_flatpak(pol, self.ctx(root))
+            sa, sn = pe.plan_snap(pol, self.ctx(root))
+            self.assertEqual([a.argv for a in fa if a.kind == "run"],
+                             [["flatpak", "uninstall", "--system", "--noninteractive", "-y", "org.example.Evil"]])
+            self.assertEqual([a.argv for a in sa if a.kind == "run"], [["snap", "remove", "evilsnap"]])   # base/snapd/content kept
+            rule = [a for a in fa if a.path == pe.FLATPAK_POLKIT][0].content
+            self.assertIn('["org.gnome.*", "org.mozilla.firefox"]', rule)
+            self.assertIn("org.freedesktop.Flatpak.app-install", rule)
+            eng = pe.Engine(op.Paths(root), dry_run=True)
+            eng.begin("dry")
+            self.assertTrue(eng.run(fa + sa))
+            self.assertEqual(list(root.rglob("*")), [])
+
+    def test_apply_into_temp_root_is_idempotent_and_rolls_back(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            paths = op.Paths(root)
+            pol, _ = op.validate(self.bundle(flatpak={"enabled": False}, snap={"enabled": False, "allowed_snaps": ["firefox"]}))
+            acts = pe.plan_flatpak(pol, self.ctx(root))[0] + pe.plan_snap(pol, self.ctx(root))[0]
+            r = FakeRunner()
+            eng = pe.Engine(paths, dry_run=False, runner=r)
+            eng.begin("apply")
+            eng.run(acts)
+            eng.finish(True)
+            self.assertIn("polkit.Result.NO", (root / pe.FLATPAK_POLKIT.lstrip("/")).read_text())
+            self.assertIn("io.snapcraft.snapd.manage", (root / pe.SNAP_POLKIT.lstrip("/")).read_text())
+            self.assertEqual(json.loads((root / pe.SNAP_MANAGED.lstrip("/")).read_text())["allowed_snaps"], ["firefox"])
+            eng2 = pe.Engine(paths, dry_run=False, runner=FakeRunner())
+            eng2.begin("again")
+            self.assertEqual(eng2.run(acts), [])                              # nothing to do
+            pe.rollback(paths, eng.receipt["id"], dry_run=False)
+            self.assertEqual([p for p in root.rglob("*") if p.is_file() and "receipts" not in str(p)], [])
+            # removing the sections removes the rules again
+            eng3 = pe.Engine(paths, dry_run=False, runner=FakeRunner())
+            eng3.begin("apply2")
+            eng3.run(acts)
+            eng3.finish(True)
+            eng4 = pe.Engine(paths, dry_run=False, runner=FakeRunner())
+            eng4.begin("unmanage")
+            eng4.run(pe.plan_flatpak({}, self.ctx(root))[0] + pe.plan_snap({}, self.ctx(root))[0])
+            self.assertFalse((root / pe.FLATPAK_POLKIT.lstrip("/")).exists())
+            self.assertFalse((root / pe.SNAP_MANAGED.lstrip("/")).exists())
+
+    def test_failure_during_uninstall_rolls_back_files(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            paths = op.Paths(root)
+            pol, _ = op.validate(self.bundle(flatpak={"allowed_apps": ["org.mozilla.firefox"], "remove_unlisted": True}))
+            acts = pe.plan_flatpak(pol, self.ctx(root))[0]
+            eng = pe.Engine(paths, dry_run=False, runner=FakeRunner(fail_on="flatpak uninstall"))
+            eng.begin("fail")
+            with self.assertRaises(RuntimeError):
+                eng.run(acts)
+            eng.finish(False)
+            pe.rollback(paths, eng.receipt["id"], dry_run=False)
+            self.assertFalse((root / pe.FLATPAK_POLKIT.lstrip("/")).exists())
+
+    def test_empty_allow_list_never_removes_everything(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            pol, _ = op.validate(self.bundle(flatpak={"remove_unlisted": True}, snap={"block_unlisted": True}))
+            fa, fn = pe.plan_flatpak(pol, self.ctx(root))
+            sa, sn = pe.plan_snap(pol, self.ctx(root))
+            self.assertFalse([a for a in fa + sa if a.kind == "run"])
+            self.assertTrue(fn and sn)
+
+    def test_untouched_system_without_tools_and_sections(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            ctx = pe.Context(paths=op.Paths(root), which=lambda n: None)     # no probe, no tools, test root
+            acts, notes = pe.plan_flatpak({"flatpak": {"remove_unlisted": True, "allowed_apps": ["org.a.B"]}}, ctx)
+            self.assertFalse([a for a in acts if a.kind == "run"])
+            self.assertTrue(any("not installed" in n for n in notes))
+            self.assertTrue(all(a.kind == "remove" for a in pe.plan_snap({}, ctx)[0]))
+
+
 if __name__ == "__main__":
     unittest.main()

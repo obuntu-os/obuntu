@@ -551,9 +551,27 @@ def join_gui() -> int:
 def read_password(a, prompt="Password: ") -> str:
     if getattr(a, "password_stdin", False) or not sys.stdin.isatty():
         pw = sys.stdin.readline().rstrip("\n")
-        if not pw:
-            raise DirectoryError("no password on stdin")
-        return pw
+        if pw:
+            return pw
+        if not getattr(a, "password_stdin", False) and gui():
+            res = form({
+                "title": "Directory password",
+                "subtitle": prompt.rstrip(": "),
+                "submit": "Continue",
+                "fields": [
+                    _pw("pw", prompt.rstrip(": ")),
+                    _pw("pw2", "Confirm password"),
+                ],
+            })
+            if res is None:
+                raise DirectoryError("cancelled")
+            pw = str(res.get("pw") or "")
+            if not pw:
+                raise DirectoryError("password cannot be empty")
+            if pw != str(res.get("pw2") or ""):
+                raise DirectoryError("The two passwords differ")
+            return pw
+        raise DirectoryError("no password on stdin")
     pw = getpass.getpass(prompt)
     if pw != getpass.getpass("Again: "):
         raise DirectoryError("The two passwords differ")

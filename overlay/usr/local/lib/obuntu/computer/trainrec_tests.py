@@ -91,6 +91,26 @@ class TrainRecTests(unittest.TestCase):
         self.assertNotIn("hunter2", json.dumps(rec))
         self.assertNotIn("text", rec["steps"][0]["action"])
 
+    def test_teams_chat_and_notifications_are_never_kept(self):
+        trainrec.set_enabled(True)
+        teams_notif = UIElement(id="u10", role="push button", name="Microsoft Teams: Q4 budget review with Alice",
+                                rect=Rect(1400, 50, 320, 60), source="obuntu-ui")
+        slack_notif = UIElement(id="u11", role="label", name="Slack: private incident update",
+                                rect=Rect(1400, 120, 320, 40), source="obuntu-ui")
+        notify_dict = {"id": "u12", "role": "label", "name": "New message", "source": "obuntu-ui",
+                       "ns": "obuntu-notify", "rect": {"x": 1400, "y": 180, "w": 300, "h": 40}}
+        pw_mgr = UIElement(id="u13", role="push button", name="Bitwarden vault",
+                           rect=Rect(200, 900, 80, 40), source="obuntu-ui")
+        e = els() + [teams_notif, slack_notif, notify_dict, pw_mgr]
+        r = trainrec.SessionRecorder("mcp")
+        self.assertFalse(r.step(e, {"type": "click"}, teams_notif, True, ""))
+        self.assertFalse(r.step(e, {"type": "click"}, notify_dict, True, ""))
+        self.assertFalse(r.step(e, {"type": "click"}, pw_mgr, True, ""))
+        self.assertTrue(r.step(e, {"type": "click"}, e[0], True, "clicked Models"))
+        blob = json.dumps(r.finish())
+        for leak in ("Teams", "budget review", "Slack", "incident update", "New message", "Bitwarden"):
+            self.assertNotIn(leak, blob)
+
     def test_delete_all(self):
         trainrec.set_enabled(True)
         r = trainrec.SessionRecorder("mcp")
