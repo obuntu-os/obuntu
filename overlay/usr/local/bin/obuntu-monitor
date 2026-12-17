@@ -58,7 +58,7 @@ def read_load_and_disk():
 def read_failed_units():
     try:
         r = subprocess.run(
-            ["systemctl", "--failed", "--no-legend", "--no-pager"],
+            ["systemctl", "--failed", "--plain", "--no-legend", "--no-pager"],
             capture_output=True, text=True, timeout=4,
         )
         if r.returncode == 0:

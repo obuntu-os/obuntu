@@ -2505,7 +2505,9 @@ Scope {
                                     if (id === "CE-06") { sbSection.autoStart = true; qp.section = "secureboot"; }
                                     else if (id === "AV-01") qp.section = "malware";
                                     else if (id === "CE-03") qp.runTask("Installing updates", ["bash", "-lc", "OBUNTU_IN_PANEL=1 obuntu-update --now"], { doneHint: "Updates installed." });
-                                    else if (id === "SY-01") qp.runTask("Fixing failed services", ["obuntu-restart", "failed"], { doneHint: "Failed services restarted." });
+                                    else if (id === "SY-01") qp.runTask("Fixing failed services", ["obuntu-security", "fix-all"], { doneHint: "Failed services fixed." });
+                                    else if (id === "CE-02" || id === "CE-04" || id === "CE-05" || id === "VS-01" || id === "VS-04")
+                                        qp.runTask("Fixing security issues", ["obuntu-security", "fix-all"], { doneHint: "Security fixes finished." });
                                     else { qp.close(); qp.run("obuntu-security"); }
                                 }
                             }
@@ -2522,8 +2524,16 @@ Scope {
                         Layout.topMargin: 6
                         spacing: 8
                         ObButton {
-                            visible: (qp.diagState.pending_total || 0) > 0
-                            kind: (qp.diagState.pending_security || 0) > 0 ? "primary" : "secondary"
+                            visible: parent.parent.failing.length > 0 || (qp.diagState.pending_security || 0) > 0
+                            kind: "primary"
+                            icon: "󰒃"; text: "Fix all security issues"
+                            accessibleName: "Fix all security issues in one click"
+                            onClicked: qp.runTask("Fixing security issues", ["obuntu-security", "fix-all"],
+                                                  { doneHint: "Security fixes finished." })
+                        }
+                        ObButton {
+                            visible: (qp.diagState.pending_total || 0) > 0 && parent.parent.failing.length === 0 && (qp.diagState.pending_security || 0) === 0
+                            kind: "secondary"
                             icon: "󰚰"; text: "Install updates"
                             onClicked: qp.runTask("Installing updates", ["bash", "-lc", "OBUNTU_IN_PANEL=1 obuntu-update --now"],
                                                   { doneHint: "Updates installed." })
