@@ -80,6 +80,72 @@ enable_nvidia_powerd() {
   fi
 }
 
+write_atomic_file() {
+  local dest="$1" tmp
+  mkdir -p "$(dirname "$dest")"
+  tmp="$(mktemp "${dest}.XXXXXX")"
+  cat > "$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$dest"
+}
+
+tune_zram_memory_profile() {
+  # Adaptive RAM-tiered zram & reclaim profile (applies cleanly on next boot;
+  # never live-restarts dev-zram0.swap, which loses a udev race ~25% of the time).
+  # - <= 9 GiB MemTotal (catches 4-8 GiB machines): scale desktop MemoryMin floors to 12.5%
+  # - <= 17 GiB MemTotal (catches 8-16 GiB machines): full-RAM zstd zram + vm.swappiness=100
+  # - > 17 GiB MemTotal (32+ GiB workstations): keep base half-RAM lz4 (max 16 GiB) profile
+  local meminfo="${OBUNTU_MEMINFO:-/proc/meminfo}"
+  local zram_dir="${OBUNTU_ZRAM_DIR:-/etc/systemd/zram-generator.conf.d}"
+  local sysctl_dir="${OBUNTU_SYSCTL_DIR:-/etc/sysctl.d}"
+  local systemd_dir="${OBUNTU_SYSTEMD_DIR:-/etc/systemd}"
+  local low_memory_kib=9437184     # 9 GiB (catches 8 GiB hosts whose MemTotal is ~7.3-7.9 GiB)
+  local zram_profile_kib=17825792  # 17 GiB (catches 12-16 GiB hosts; 32+ GiB keep default)
+
+  [[ -r "$meminfo" ]] || return 0
+  local total_kib
+  total_kib="$(awk '$1 == "MemTotal:" { print $2; exit }' "$meminfo" 2>/dev/null || true)"
+  [[ "$total_kib" =~ ^[0-9]+$ ]] && (( total_kib > 0 )) || return 0
+
+  if (( total_kib <= low_memory_kib )); then
+    local spec rel section dir
+    for spec in \
+      "system/user.slice.d:Slice" \
+      "system/user-.slice.d:Slice" \
+      "system/user@.service.d:Service" \
+      "user/session.slice.d:Slice"; do
+      rel="${spec%%:*}"
+      section="${spec##*:}"
+      dir="${systemd_dir}/${rel}"
+      printf '# <=8 GiB machines: scale desktop memory floors so kernel reclaim is not starved.\n[%s]\nMemoryMin=12.5%%\n' "$section" |
+        write_atomic_file "${dir}/95-obuntu-low-memory.conf"
+    done
+    RESULTS+=("low-memory floors 12.5%")
+  else
+    rm -f "${systemd_dir}"/system/{user.slice,user-.slice,user@.service}.d/95-obuntu-low-memory.conf \
+          "${systemd_dir}/user/session.slice.d/95-obuntu-low-memory.conf"
+  fi
+
+  if (( total_kib <= zram_profile_kib )); then
+    write_atomic_file "${zram_dir}/95-obuntu-memory.conf" <<'EOF'
+# <=16 GiB machines: full-RAM zstd zram so systemd-oomd does not trip early on browser tabs.
+# Applied at boot by systemd-zram-generator (never live-restarted).
+[zram0]
+zram-size = ram
+compression-algorithm = zstd
+swap-priority = 100
+EOF
+    write_atomic_file "${sysctl_dir}/99-obuntu-memory-ram.conf" <<'EOF'
+# <=16 GiB machines: prefer compressing cold anonymous pages into RAM-backed zram
+# rather than evicting hot executable page cache to disk.
+vm.swappiness = 100
+EOF
+    RESULTS+=("<=16 GiB full-RAM zstd zram (next boot)")
+  else
+    rm -f "${zram_dir}/95-obuntu-memory.conf" "${sysctl_dir}/99-obuntu-memory-ram.conf"
+  fi
+}
+
 set_llm_epp_mode() {
   # During memory-bound LLM decode on shared-heatsink laptops, capping CPU EPP slightly
   # (`balance_power`) preserves full DDR5 bandwidth while giving the RTX GPU extra thermal budget.
@@ -283,6 +349,7 @@ EOF
   pin_nvme_irqs_to_ecores
   tune_luks_nvme_workqueues
   enable_nvidia_powerd
+  tune_zram_memory_profile
 
   # Dell Precision 7680 dedicated profile marker (13850HX + RTX 2000 Ada + 1920x1200 eDP-1 + TB4)
   if [[ "$MODEL" == *"Precision 7680"* ]]; then
@@ -300,9 +367,10 @@ EOF
 }
 
 case "${1:-status}" in
-  apply)    apply_tuning ;;
-  status)   show_profile ;;
-  llm-mode) set_llm_epp_mode "${2:-status}" ;;
-  quirks)   apply_quirks show ;;   # read-only: what apply would do on this machine
-  *)        echo "Usage: obuntu-hardware-tune {status|apply|quirks|llm-mode {on|off|status}}" ;;
+  apply)          apply_tuning ;;
+  status)         show_profile ;;
+  llm-mode)       set_llm_epp_mode "${2:-status}" ;;
+  quirks)         apply_quirks show ;;   # read-only: what apply would do on this machine
+  memory-profile) tune_zram_memory_profile ;;
+  *)              echo "Usage: obuntu-hardware-tune {status|apply|quirks|memory-profile|llm-mode {on|off|status}}" ;;
 esac
