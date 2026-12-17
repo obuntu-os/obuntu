@@ -13,12 +13,16 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
-import subprocess
 import sys
+import tempfile
 from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import obuntu_vm as VM  # noqa: E402
+
 VM_CLI = HERE / "obuntu_vm.py"
 GUEST_SCRIPT = HERE / "guest" / "site_demo_shots.py"
 VM_GUARD = HERE / "guest" / "vm_guard.py"
@@ -58,46 +62,59 @@ def build_plan(clone_name: str, shots: list[str], out_dir: pathlib.Path, cpus: i
     }
 
 
-def _vm(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([sys.executable, str(VM_CLI), *args], capture_output=True, text=True, check=check)
-
-
-def run_capture(clone_name: str, shots: list[str], out_dir: pathlib.Path, cpus: int, mem_mb: int) -> dict[str, Any]:
-    status = json.loads(_vm("status").stdout)
-    if status.get("running"):
-        raise RuntimeError(f"another VM is already running: {status['running']}; wait until the VM slot is free")
-
+def run_capture(
+    clone_name: str,
+    shots: list[str],
+    out_dir: pathlib.Path,
+    cpus: int,
+    mem_mb: int,
+    *,
+    vm_dir: pathlib.Path | None = None,
+    sync: bool = True,
+) -> dict[str, Any]:
+    vdir = vm_dir or VM.DEFAULT_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
     cloned = False
     try:
-        _vm("clone", clone_name)
+        VM.clone(vdir, clone_name)
         cloned = True
-        _vm("boot", clone_name, "--cpus", str(cpus), "--mem-mb", str(mem_mb))
-        _vm("ssh", clone_name, "mkdir -p /tmp/site-shots/guest /tmp/site-shots/out")
-        _vm("push", clone_name, str(VM_GUARD), "/tmp/site-shots/guest/vm_guard.py")
-        _vm("push", clone_name, str(GUEST_SCRIPT), "/tmp/site-shots/guest/site_demo_shots.py")
-        cmd = (
-            "OBUNTU_DATAGEN_DISPOSABLE=1 python3 /tmp/site-shots/guest/site_demo_shots.py "
-            f"--disposable-vm --out /tmp/site-shots/out --shots {','.join(shots)}"
-        )
-        r = _vm("ssh", clone_name, cmd, check=False)
-        if r.returncode != 0:
-            raise RuntimeError(f"guest capture failed (exit {r.returncode}): {(r.stderr or r.stdout)[-800:]}")
-        manifest = json.loads(r.stdout)
-        converted = []
-        for item in manifest.get("results", []):
-            if not item.get("ok"):
-                continue
-            local_png = out_dir / f"{item['name']}.png"
-            _vm("pull", clone_name, item["png"], str(local_png))
-            local_webp = out_dir / item["filename"]
-            meta = convert_and_validate_png(local_png, local_webp)
-            local_png.unlink(missing_ok=True)
-            converted.append({**item, "webp": str(local_webp), **meta})
-        return {"ok": True, "converted": converted}
+        with VM.vm_lock(vdir):
+            VM.boot(vdir, clone_name, cpus=cpus, mem_mb=mem_mb)
+            VM.wait_for_session(vdir, clone_name)
+            if sync:
+                VM.sync_overlay(vdir, clone_name, REPO / "overlay")
+            VM.ssh(vdir, clone_name, ["mkdir", "-p", "/tmp/site-shots/guest", "/tmp/site-shots/out"])
+            VM.push(vdir, clone_name, [str(VM_GUARD), str(GUEST_SCRIPT)], "/tmp/site-shots/guest/")
+            cmd = [
+                "env",
+                "OBUNTU_DATAGEN_DISPOSABLE=1",
+                "python3",
+                "/tmp/site-shots/guest/site_demo_shots.py",
+                "--disposable-vm",
+                "--out",
+                "/tmp/site-shots/out",
+                "--shots",
+                ",".join(shots),
+            ]
+            r = VM.ssh(vdir, clone_name, cmd, check=False, timeout=300)
+            if r.returncode != 0:
+                raise RuntimeError(f"guest capture failed (exit {r.returncode}): {(r.stderr or r.stdout)[-800:]}")
+            manifest = json.loads(r.stdout)
+            converted = []
+            with tempfile.TemporaryDirectory(prefix="obuntu-site-shots-") as td:
+                pull_root = pathlib.Path(td)
+                VM.pull_tar(vdir, clone_name, "/tmp/site-shots/out", pull_root)
+                for item in manifest.get("results", []):
+                    if not item.get("ok"):
+                        continue
+                    local_png = pull_root / pathlib.Path(item["png"]).name
+                    local_webp = out_dir / item["filename"]
+                    meta = convert_and_validate_png(local_png, local_webp)
+                    converted.append({**item, "webp": str(local_webp), **meta})
+            return {"ok": True, "converted": converted}
     finally:
         if cloned:
-            _vm("destroy", clone_name, check=False)
+            VM.destroy(vdir, clone_name)
 
 
 def main(argv: list[str] | None = None) -> int:
