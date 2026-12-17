@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Obuntu xdg-terminal-exec shim: routes `xdg-terminal-exec [--dir=DIR] [cmd...]`
+# (used by Flea's Ctrl+T / "Open Terminal Here" and XDG apps) to Obuntu's
+# configured terminal via `obuntu-launch terminal`.
+set -euo pipefail
+
+dir=""
+title=""
+app_id=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dir=*) dir="${1#--dir=}"; shift ;;
+    --dir) dir="${2:-}"; shift 2 ;;
+    --title=*) title="${1#--title=}"; shift ;;
+    --title) title="${2:-}"; shift 2 ;;
+    --app-id=*) app_id="${1#--app-id=}"; shift ;;
+    --app-id) app_id="${2:-}"; shift 2 ;;
+    --wait|--hold) shift ;;
+    --) shift; break ;;
+    -e) shift; break ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+
+args=()
+[[ -n "$dir" ]] && args+=(--cwd "$dir")
+[[ -n "$title" ]] && args+=(--title "$title")
+[[ -n "$app_id" ]] && args+=(--class "$app_id")
+if [[ $# -gt 0 ]]; then
+  args+=(-- "$@")
+fi
+
+if command -v obuntu-launch >/dev/null 2>&1; then
+  exec obuntu-launch terminal "${args[@]}"
+fi
+if command -v ghostty >/dev/null 2>&1; then
+  gargs=(--gtk-single-instance=false)
+  [[ -n "$dir" ]] && gargs+=("--working-directory=$dir")
+  [[ -n "$title" ]] && gargs+=("--title=$title")
+  [[ $# -gt 0 ]] && gargs+=(-e "$@")
+  exec ghostty "${gargs[@]}"
+fi
+if command -v foot >/dev/null 2>&1; then
+  fargs=()
+  [[ -n "$dir" ]] && fargs+=("--working-directory=$dir")
+  [[ -n "$title" ]] && fargs+=("--title=$title")
+  [[ $# -gt 0 ]] && fargs+=(-e "$@")
+  exec foot "${fargs[@]}"
+fi
+echo "xdg-terminal-exec: no terminal emulator found" >&2
+exit 127
