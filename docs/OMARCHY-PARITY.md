@@ -30,7 +30,7 @@ The Status column is generated from [`feature-status.json`](feature-status.json)
 | Window groups (tabbed) | Window groups | <!--fs:window-groups-->Tested |
 | Magnifier / zoom | Magnifier | <!--fs:magnifier-->Tested |
 | Touchpad gestures | Touchpad gestures | <!--fs:touchpad-gestures-->Tested |
-| Universal copy and paste | Universal copy and paste | <!--fs:universal-copy-paste-->Experimental |
+| Universal copy and paste | Universal copy and paste | <!--fs:universal-copy-paste-->Tested |
 | Web apps for sites, TUIs as launcher entries | Make a web app; terminal apps in the launcher | <!--fs:web-apps-->Tested |
 | TUI apps in the launcher | Show terminal apps in the launcher | <!--fs:tui-launchers-->Tested |
 | Install dev environments, databases, AI tools, editors | Install groups (Developer tools, AI coding tools, Code editors, Programming languages) | <!--fs:dev-tools-->Tested |

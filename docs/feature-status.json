@@ -563,14 +563,20 @@
       "name": "Offline install",
       "description": "Installing from the ISO with no network: the ISO carries a signed pool of the packages it needs. Anything that needs the internet (the chosen browser, extra apps, GPU drivers) is queued and finishes automatically once you are online.",
       "area": "Install",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM under unshare --net (zero network), signed local APT update passed with gpgv Good signature; on return online, obuntu-finish-install deferred safely across a dpkg lock then installed the queued package, emptied /var/lib/obuntu/pending-packages, and exited 0 alongside 58/58 tests/test-installer.sh checks."
     },
     {
       "id": "convert-ubuntu",
       "name": "Convert an existing Ubuntu 26.04 install",
       "description": "obuntu-customize.sh adds the signed APT repo and installs obuntu-workstation. By default it also removes GNOME/XFCE, LibreOffice, Thunderbird, Rhythmbox, Nautilus, apport, whoopsie and multipath-tools.",
       "area": "Install",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-customize.sh --defaults --local-repo /var/lib/obuntu/local-repo completed cleanly on a single pass (exit 0) even with a locally modified dpkg conffile, preserving genuine Ubuntu 26.04 /etc/os-release, clean dpkg --audit, obuntu-workstation installed, active ufw, and 5/5 obuntu-privacy blocks."
     },
     {
       "id": "repair-script",
@@ -590,14 +596,24 @@
       "status": "tested",
       "tested_on": "2026-12-17",
       "hardware": "precision-7680",
-      "verified": "scripts/try-obuntu.sh passed syntax check, --help, and --dry-run (arch=amd64, qemu-system-x86_64, 4096 MB) with SHA-256 verification enforced in try-obuntu.sh and try-obuntu.ps1."
+      "verified": "scripts/try-obuntu.sh (Linux KVM) passed syntax check, --help, and --dry-run (arch=amd64, qemu-system-x86_64, 4096 MB) with SHA-256 verification enforced in try-obuntu.sh and try-obuntu.ps1; macOS Apple Silicon app is tracked separately as Experimental."
+    },
+    {
+      "id": "try-macos",
+      "name": "Try Obuntu for macOS (Apple Silicon)",
+      "description": "109 KB native Apple Virtualization.framework app (M1–M5 Macs, macOS 14+) and Homebrew cask with VirtIO GPU, audio, shared folder and Super/Command keys; macOS host testing pending.",
+      "area": "Install",
+      "status": "experimental"
     },
     {
       "id": "try-browser",
       "name": "Browser preview",
       "description": "Boots a WebAssembly Linux kernel with the Obuntu desktop in a browser tab.",
       "area": "Install",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Booted https://obuntu.dev/try/?boot=1 in Chrome (WebGL2): unkernel.wasm (5.04 MB) loaded, streamed obuntu-desktop.ext4 via HTTP 206 range requests, initialised virglrenderer (wasm) in 0.61 s, dismissed the boot overlay, and rendered the live desktop canvas with zero exceptions in 59 s."
     },
     {
       "id": "locale-utf8",
@@ -1934,7 +1950,10 @@
       "name": "Universal copy/paste",
       "description": "Super+C / Super+V copy and paste in any app, including terminals.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Hyprland Super+C/Super+V bindings (sendshortcut CTRL/SHIFT,Insert,) and obuntu-migrate terminal bindings worked live: clipboard-only Super+V (primary cleared) and Super+C copy verified via kernel uinput in Foot, and Super+C/Super+V verified live in Ghostty with ghostty +validate-config and foot --check-config passing."
     },
     {
       "id": "window-groups",
