@@ -501,6 +501,16 @@ class TakeoverGraceTests(unittest.TestCase):
         self.assertEqual(m.take_takeover(), 0)
         self.assertFalse(m._aborted)
 
+    def test_suspend_mouse_takeover_clears_stale_movement(self):
+        m = self._mon()
+        m.sync_cursor_baseline = lambda: None
+        m._takeover_px = 97
+        m.suspend_mouse_takeover(True)
+        self.assertEqual(m.take_takeover(), 0)
+        m._takeover_px = 69
+        m.suspend_mouse_takeover(False)
+        self.assertEqual(m.take_takeover(), 0)
+
     def test_observe_carries_on_but_an_action_pauses_once_calmly(self):
         s = new_session(Person([]))
         mon = self._mon()

@@ -200,9 +200,13 @@ PanelWindow {
                 hud.hudPid = s.pid || 0;
                 hud.hudTs = s.ts || 0;
                 hud.backendInfo = s.backend || null;
-                const wasOpen = !!hud.confirmObj;
-                hud.confirmObj = hud.cardLive(s.confirm) ? s.confirm : null;
-                if (hud.confirmObj && !wasOpen) approveArm.restart();
+                const prevNonce = hud.confirmObj ? hud.confirmObj.nonce : "";
+                const nextConfirm = hud.cardLive(s.confirm) ? s.confirm : null;
+                const nextNonce = nextConfirm ? nextConfirm.nonce : "";
+                if (nextNonce !== prevNonce) {
+                    hud.confirmObj = nextConfirm;
+                    if (nextConfirm) approveArm.restart();
+                }
                 if (hud.confirmObj && hud.isPrimary) (hud.isSecret ? secretField.input : confirmKeyCatcher).forceActiveFocus();
             } catch (e) {}
         }

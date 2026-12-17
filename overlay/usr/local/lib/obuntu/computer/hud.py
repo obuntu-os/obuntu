@@ -437,6 +437,12 @@ class HudController:
                 CONFIRM_RESP_PATH.unlink(missing_ok=True)
                 CONFIRM_REQ_PATH.unlink(missing_ok=True)
                 self._my_nonce = ""
+                try:
+                    cur = _read_hud()
+                    if cur and isinstance(cur.get("confirm"), dict) and cur["confirm"].get("nonce") == nonce:
+                        self.update(status="active", caption="", confirm=None)
+                except Exception:
+                    pass
                 turn.release()
 
         access = (extra or {}).get("kind") == "access"

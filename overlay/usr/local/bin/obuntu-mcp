@@ -837,8 +837,14 @@ class ComputerSession:
             want_clip = bool(args.get("include_clipboard", False))
             clip_ok = want_clip and bool(cpol.get("allow_clipboard_read", False))
             self._clear_last_state()
-            st = observe_desktop(tier=tier, need_som=inc_som, redact_pii=redact_pii, hud=self._hud,
-                                 include_clipboard=clip_ok)
+            if self._monitor is not None:
+                self._monitor.suspend_mouse_takeover(True)
+            try:
+                st = observe_desktop(tier=tier, need_som=inc_som, redact_pii=redact_pii, hud=self._hud,
+                                     include_clipboard=clip_ok)
+            finally:
+                if self._monitor is not None:
+                    self._monitor.suspend_mouse_takeover(False)
             self._last_state = st
             txt = format_for_model(st, compact=False, goal_hint=str(args.get("goal_hint", "")), redact=redact_pii)
             if want_clip and not clip_ok:

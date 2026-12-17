@@ -204,6 +204,15 @@ class ConfirmQueueTests(unittest.TestCase):
         st = json.loads(HUD_STATE_PATH.read_text())
         self.assertEqual((st["active"], st["status"]), (False, "idle"))
 
+    def test_card_is_cleared_from_hud_json_when_confirmation_returns(self):
+        person = Person(["approve"])
+        person.start()
+        self.assertEqual(hud.HudController().request_confirmation("x", "y", timeout_s=5), "approve")
+        person.stop.set()
+        st = json.loads(HUD_STATE_PATH.read_text())
+        self.assertIsNone(st["confirm"])
+        self.assertNotEqual(st["status"], "confirm")
+
     def test_stop_while_waiting_for_a_turn(self):
         holder = hud._ConfirmTurn(1.0)
         self.assertEqual(holder.acquire(), "ok")

@@ -480,6 +480,7 @@ class HumanOverrideMonitor:
         """Temporarily disables mouse takeover while waiting for the user to click a HUD button."""
         with self._lock:
             self._suspended = suspended
+            self._takeover_px = 0
         if not suspended:
             self.sync_cursor_baseline()
             self.follow_cursor_for(2.5)
