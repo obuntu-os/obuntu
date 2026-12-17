@@ -215,6 +215,18 @@ class MenuTests(unittest.TestCase):
         self.assertIn('target: "appgrid"', (qs / "overlays" / "AppGrid.qml").read_text())
         self.assertIn("AppGrid {", (qs / "shell.qml").read_text())
 
+    def test_all_apps_grid_rows_do_not_stretch_and_assign_shortcut_sticks_in_capture(self):
+        qs = SHARE / "quickshell"
+        grid = (qs / "overlays" / "AppGrid.qml").read_text()
+        # header and footer RowLayouts must not take the free height (a nested layout fills by default),
+        # or the tile grid is squeezed to a clipped strip and tiles cannot be right-clicked
+        self.assertGreaterEqual(grid.count("Layout.fillHeight: false"), 2)
+        self.assertIn("function layout(): string", grid)
+        sp = (qs / "panels" / "ShortcutsPanel.qml").read_text()
+        self.assertIn("assignSettle", sp)
+        self.assertIn("pendingAssign", sp)
+        self.assertIn("sp.startCapture();", sp.split("function assign(")[1].split("IpcHandler")[0])
+
 
 if __name__ == "__main__":
     unittest.main()

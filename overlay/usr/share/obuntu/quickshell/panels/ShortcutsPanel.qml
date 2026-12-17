@@ -65,6 +65,7 @@ PanelWindow {
         const s = sp.focusedScreen();
         if (s) sp.screen = s;
         sp.query = "";
+        sp.pendingAssign = false;
         sp.mode = "browse";
         sp.toast = "";
         sp.kbSel = false;
@@ -85,6 +86,22 @@ PanelWindow {
         sp.show();
         sp.target = { add: true, action: { label: label || command, dispatcher: "exec", arg: command, category: "Your shortcuts" } };
         sp.startCapture();
+        // The launcher is closing as we open (focus moves, the list reload lands): re-assert once things settle,
+        // so the panel never sits in browse mode for a request that asked for key capture.
+        sp.pendingAssign = true;
+        assignSettle.restart();
+    }
+    property bool pendingAssign: false
+    Timer {
+        id: assignSettle
+        interval: 250
+        onTriggered: {
+            if (!sp.pendingAssign) return;
+            sp.pendingAssign = false;
+            if (!sp.target || !sp.target.add || !sp.target.action) return;
+            if (!sp.open) sp.show();
+            if (sp.mode === "browse") sp.startCapture();
+        }
     }
 
     IpcHandler {

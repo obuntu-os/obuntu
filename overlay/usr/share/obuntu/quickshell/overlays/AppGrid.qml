@@ -52,6 +52,8 @@ PanelWindow {
         function category(name: string): void { grid.show(); grid.category = name; }
         // For tests and scripts: the visible tiles as "app|name|group" lines; the chips; the options menu on the
         // first tile whose name contains `text`; what it shows; a key sent to it; a pointer click on a tile
+        // For tests: "<grid height>|<card height>|<tile rows visible>" (the grid must fill the card body)
+        function layout(): string { return Math.round(gv.height) + "|" + Math.round(card.height) + "|" + gv.count; }
         function rows(): string { return grid.tiles.map(r => "app|" + r.label + "|" + r.group).join("\n"); }
         function chips(): string { return grid.categories.join(";"); }
         function context(text: string): void { grid.show(); grid.query = text; ctxTimer.restart(); }
@@ -261,6 +263,7 @@ PanelWindow {
 
             RowLayout {
                 Layout.fillWidth: true
+                Layout.fillHeight: false
                 Layout.preferredHeight: 60
                 Layout.leftMargin: 18
                 Layout.rightMargin: 14
@@ -421,6 +424,7 @@ PanelWindow {
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: grid.theme.border }
             RowLayout {
                 Layout.fillWidth: true
+                Layout.fillHeight: false
                 Layout.preferredHeight: 34
                 Layout.leftMargin: 16
                 Layout.rightMargin: 16
