@@ -1,16 +1,20 @@
 name: Upstream Release Sync (Auto-PR)
 
-# Daily (and on demand): check pinned upstream GitHub-release .deb builders
-# (obuntu-flea, obuntu-gliff, etc.) against their creators' latest stable
-# semver releases. For each outdated package:
-#   1. Download upstream release assets, compute real SHA-256 digests
-#      (cross-checking upstream SHASUMS256.txt / .sha256 files), and update
-#      ONLY the pinned version & digest lines via scripts/upstream-sync.py.
-#   2. Run a real .deb build smoke check (dpkg-deb --info + strict 0755 dir
-#      permissions) so broken upstream tarballs NEVER open a noisy PR.
+# Daily (and on demand): check pinned upstream GitHub-release packages and
+# desktop integrations (obuntu-flea, obuntu-gliff, obuntu-spacedock, etc.)
+# against their creators' latest stable semver releases. For each outdated item:
+#   1. Download upstream release assets / tag tarballs, compute real SHA-256
+#      digests (cross-checking upstream SHASUMS256.txt / .sha256 files when
+#      present), and update ONLY the pinned version & digest lines via
+#      scripts/upstream-sync.py.
+#   2. Run verification before opening a PR: a real .deb build smoke check
+#      (dpkg-deb --info + strict 0755 dir permissions) for .deb builders, or
+#      py_compile + desktop.spacedock_tests for obuntu-spacedock, so broken
+#      upstream releases NEVER open a noisy PR.
 #   3. Open or update a PR against master (chore/upstream-<pkg>-<ver>).
-# Merging the PR automatically triggers .github/workflows/upstream-apt-release.yml
-# to publish the new GPG-signed .deb to https://obuntu.dev APT for all users.
+# Merging a .deb builder PR automatically triggers
+# .github/workflows/upstream-apt-release.yml to publish the new GPG-signed .deb
+# to https://obuntu.dev APT for all users.
 
 on:
   schedule:
@@ -18,11 +22,17 @@ on:
   workflow_dispatch:
     inputs:
       package:
-        description: 'Specific registered package to sync (blank = check all)'
+        description: 'Specific registered package to sync (all = check all)'
         required: false
-        default: ''
+        type: choice
+        default: 'all'
+        options:
+          - all
+          - obuntu-flea
+          - obuntu-gliff
+          - obuntu-spacedock
       version:
-        description: 'Optional upstream release tag override (requires package input)'
+        description: 'Optional upstream release tag override (requires specific package)'
         required: false
         default: ''
 
@@ -54,7 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           args=(check --json)
-          if [[ -n "$INPUT_PACKAGE" ]]; then
+          if [[ -n "$INPUT_PACKAGE" && "$INPUT_PACKAGE" != "all" ]]; then
             args+=(--package "$INPUT_PACKAGE")
           fi
           report="$(python3 -I scripts/upstream-sync.py "${args[@]}")"
@@ -65,6 +75,8 @@ jobs:
 
           report = json.loads(sys.argv[1])
           req_pkg = sys.argv[2].strip()
+          if req_pkg == "all":
+              req_pkg = ""
           req_ver = sys.argv[3].strip()
 
           if req_ver and not req_pkg:
@@ -129,12 +141,13 @@ jobs:
           updated="$(python3 -I -c 'import json; print("true" if json.load(open("build/sync-result.json")).get("updated") else "false")')"
           echo "updated=${updated}" >> "$GITHUB_OUTPUT"
 
-      - name: Real .deb build smoke check and 0755 permission verification
+      - name: Verify updated package (smoke .deb build or Python unit tests)
         if: steps.update.outputs.updated == 'true'
         run: |
           set -euo pipefail
           rm -rf build/smoke-debs
           mkdir -p build/smoke-debs
+          : > build/smoke-verify.txt
 
           case "$PKG" in
             obuntu-flea)
@@ -145,8 +158,20 @@ jobs:
               bash scripts/build-gliff-deb.sh
               cp -v build/debs/obuntu-gliff_*.deb build/smoke-debs/
               ;;
+            obuntu-spacedock)
+              {
+                echo "=== python3 -m py_compile ==="
+                python3 -B -m py_compile overlay/usr/local/lib/obuntu/desktop/spacedock.py
+                echo "py_compile OK: overlay/usr/local/lib/obuntu/desktop/spacedock.py"
+                echo "=== desktop.spacedock_tests ==="
+                (cd overlay/usr/local/lib/obuntu && python3 -B -m unittest -v desktop.spacedock_tests 2>&1)
+                echo "=== tests/test-upstream-sync.py ==="
+                python3 -B tests/test-upstream-sync.py -v 2>&1
+              } | tee build/smoke-verify.txt
+              exit 0
+              ;;
             *)
-              echo "ERROR: no smoke build configured for ${PKG}" >&2
+              echo "ERROR: no verification configured for ${PKG}" >&2
               exit 1
               ;;
           esac
@@ -158,7 +183,6 @@ jobs:
             exit 1
           fi
 
-          : > build/smoke-verify.txt
           for deb in "${debs[@]}"; do
             echo "=== $(basename "$deb") ===" | tee -a build/smoke-verify.txt
             dpkg-deb --info "$deb" | tee -a build/smoke-verify.txt
@@ -234,6 +258,15 @@ jobs:
                       f"| `{arch}` | `{info['asset']}` | `{info['sha256']}` | {matched} |"
                   )
               lines.append("")
+          elif res.get("kind") == "python-tarball-pin" and res.get("sha256"):
+              lines += [
+                  "### Verified Upstream Tag Tarball Pin",
+                  "",
+                  "| Tag | Tarball URL | SHA-256 |",
+                  "|---|---|---|",
+                  f"| `{res['new_tag']}` | `{res['tarball_url']}` | `{res['sha256']}` |",
+                  "",
+              ]
           elif res.get("commit"):
               lines += [
                   "### Verified Upstream Tag Pin",
@@ -244,16 +277,27 @@ jobs:
                   "",
               ]
 
-          lines += [
-              "### Package Build Smoke Verification (`dpkg-deb --info` & `0755` dir check)",
-              "",
-              "```text",
-              smoke,
-              "```",
-              "",
-              "> Merging this PR automatically triggers `.github/workflows/upstream-apt-release.yml`, "
-              "publishing the newly built GPG-signed `.deb` to `https://obuntu.dev` APT for all users.",
-          ]
+          if res.get("kind") == "python-tarball-pin":
+              lines += [
+                  "### Verification (`py_compile` & `desktop.spacedock_tests`)",
+                  "",
+                  "```text",
+                  smoke,
+                  "```",
+                  "",
+                  "> Users on Obuntu can apply the new pinned release with `obuntu-spacedock update` once merged and published.",
+              ]
+          else:
+              lines += [
+                  "### Package Build Smoke Verification (`dpkg-deb --info` & `0755` dir check)",
+                  "",
+                  "```text",
+                  smoke,
+                  "```",
+                  "",
+                  "> Merging this PR automatically triggers `.github/workflows/upstream-apt-release.yml`, "
+                  "publishing the newly built GPG-signed `.deb` to `https://obuntu.dev` APT for all users.",
+              ]
           print("\n".join(lines))
           PY
 

@@ -14,6 +14,7 @@ when `style` is `"spacedock"`, Dock.qml hides cleanly so two docks never overlap
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -27,7 +28,8 @@ import urllib.request
 
 UPSTREAM_REPO = "https://github.com/priard/spacedock.git"
 UPSTREAM_OWNER_REPO = "priard/spacedock"
-PINNED_REF = "v0.13.1"
+PINNED_REF = "v0.13.2"
+PINNED_SHA256 = "94854ed83187fa873ba9efcff9eec6ddb2fdde95a7bb33e00e7dd90cc060d738"
 REQUIRED_FILES = ("Spacedock.qml", "manifest.json", "DockWindow.qml", "Model.js")
 
 
@@ -217,13 +219,52 @@ def _copy_local_tree(src: pathlib.Path, dst: pathlib.Path) -> None:
     )
 
 
-def _download_tarball(ref: str, dst: pathlib.Path) -> None:
+def _sha256_file(path: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def _verify_tarball_sha256(
+    tgz: pathlib.Path,
+    ref: str,
+    expected_sha256: str | None = None,
+) -> str:
+    """Compute tarball SHA-256 and enforce digest match before extraction."""
+    digest = _sha256_file(tgz)
+    if expected_sha256 is not None:
+        expected = expected_sha256.strip().lower()
+    elif ref == PINNED_REF:
+        expected = PINNED_SHA256.strip().lower()
+        if not expected:
+            raise ValueError(f"missing PINNED_SHA256 for pinned ref {ref}")
+    else:
+        return digest
+
+    if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
+        raise ValueError(f"invalid SHA-256 pin for {ref}: {expected!r}")
+    if digest != expected:
+        raise ValueError(
+            f"SHA-256 mismatch for Spacedock {ref}: expected {expected}, got {digest}"
+        )
+    return digest
+
+
+def _download_tarball(
+    ref: str,
+    dst: pathlib.Path,
+    expected_sha256: str | None = None,
+) -> str:
     url = f"https://github.com/{UPSTREAM_OWNER_REPO}/archive/refs/tags/{ref}.tar.gz"
     req = urllib.request.Request(url, headers={"User-Agent": "obuntu-spacedock"})
     with tempfile.TemporaryDirectory(prefix="obuntu-spacedock-dl-") as td:
         tgz = pathlib.Path(td) / "spacedock.tar.gz"
         with urllib.request.urlopen(req, timeout=30) as resp, tgz.open("wb") as out:
             shutil.copyfileobj(resp, out)
+        # Verify tarball SHA-256 BEFORE opening or extracting anything.
+        digest = _verify_tarball_sha256(tgz, ref, expected_sha256=expected_sha256)
         extract = pathlib.Path(td) / "extract"
         extract.mkdir()
         with tarfile.open(tgz, "r:gz") as tf:
@@ -232,11 +273,16 @@ def _download_tarball(ref: str, dst: pathlib.Path) -> None:
                 p = pathlib.PurePosixPath(m.name)
                 if p.is_absolute() or ".." in p.parts:
                     raise ValueError(f"unsafe tarball entry: {m.name}")
+                if m.issym() or m.islnk():
+                    lp = pathlib.PurePosixPath(m.linkname)
+                    if lp.is_absolute() or ".." in lp.parts:
+                        raise ValueError(f"unsafe tarball link: {m.name} -> {m.linkname}")
             tf.extractall(extract)
         children = [c for c in extract.iterdir() if c.is_dir()]
         if len(children) != 1:
             raise ValueError("unexpected archive layout")
         _copy_local_tree(children[0], dst)
+        return digest
 
 
 def install(
@@ -246,6 +292,7 @@ def install(
     env: dict[str, str] | None = None,
 ) -> dict:
     e = os.environ if env is None else env
+    effective_ref = ref or PINNED_REF
     target = _xdg_data(e) / "obuntu/spacedock/upstream"
     if e.get("OBUNTU_SPACEDOCK_DIR"):
         target = pathlib.Path(e["OBUNTU_SPACEDOCK_DIR"])
@@ -255,30 +302,48 @@ def install(
         return {"ok": True, "already_installed": True, "version": ver_existing, "path": str(target)}
 
     target.parent.mkdir(parents=True, exist_ok=True)
+    verified_sha256 = ""
     with tempfile.TemporaryDirectory(prefix=".spacedock-stage-", dir=str(target.parent)) as td:
         stage = pathlib.Path(td) / "upstream"
         if source and pathlib.Path(source).is_dir():
             _copy_local_tree(pathlib.Path(source), stage)
-        else:
-            repo = source or UPSTREAM_REPO
+        elif source and source != UPSTREAM_REPO:
             git = shutil.which("git")
-            cloned = False
-            if git:
-                cmd = [git, "clone", "--depth", "1"]
-                if ref:
-                    cmd += ["--branch", ref]
-                cmd += [repo, str(stage)]
-                r = subprocess.run(cmd, capture_output=True, text=True)
-                if r.returncode == 0:
-                    shutil.rmtree(stage / ".git", ignore_errors=True)
-                    cloned = True
-            if not cloned:
-                if source and source != UPSTREAM_REPO:
-                    return {"ok": False, "error": f"git clone failed for {source}"}
-                try:
-                    _download_tarball(ref or PINNED_REF, stage)
-                except Exception as exc:
-                    return {"ok": False, "error": f"failed to download Spacedock {ref}: {exc}"}
+            if not git:
+                return {"ok": False, "error": f"git is required to clone {source}"}
+            cmd = [git, "clone", "--depth", "1"]
+            if effective_ref:
+                cmd += ["--branch", effective_ref]
+            cmd += [source, str(stage)]
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            if r.returncode != 0:
+                return {"ok": False, "error": f"git clone failed for {source}"}
+            shutil.rmtree(stage / ".git", ignore_errors=True)
+        elif effective_ref == PINNED_REF:
+            # Always use the SHA-256-verified release tarball for the pinned ref (fail closed).
+            try:
+                verified_sha256 = _download_tarball(effective_ref, stage, expected_sha256=PINNED_SHA256)
+            except Exception as exc:
+                return {"ok": False, "error": f"failed to download Spacedock {effective_ref}: {exc}"}
+        else:
+            downloaded = False
+            dl_err: Exception | None = None
+            try:
+                verified_sha256 = _download_tarball(effective_ref, stage)
+                downloaded = True
+            except Exception as exc:
+                dl_err = exc
+            if not downloaded:
+                git = shutil.which("git")
+                cloned = False
+                if git:
+                    cmd = [git, "clone", "--depth", "1", "--branch", effective_ref, UPSTREAM_REPO, str(stage)]
+                    r = subprocess.run(cmd, capture_output=True, text=True)
+                    if r.returncode == 0:
+                        shutil.rmtree(stage / ".git", ignore_errors=True)
+                        cloned = True
+                if not cloned:
+                    return {"ok": False, "error": f"failed to download Spacedock {effective_ref}: {dl_err}"}
 
         ok, info = validate_tree(stage)
         if not ok:
@@ -298,7 +363,57 @@ def install(
             shutil.rmtree(backup, ignore_errors=True)
 
     sync_wallpaper_link(e)
-    return {"ok": True, "already_installed": False, "version": info, "ref": ref, "path": str(target)}
+    res = {"ok": True, "already_installed": False, "version": info, "ref": effective_ref, "path": str(target)}
+    if verified_sha256:
+        res["sha256"] = verified_sha256
+    return res
+
+
+def update(
+    ref: str = PINNED_REF,
+    source: str | None = None,
+    force: bool = False,
+    env: dict[str, str] | None = None,
+) -> dict:
+    """Update an installed Spacedock tree to ``ref`` (default PINNED_REF) and restart if running."""
+    e = os.environ if env is None else env
+    effective_ref = ref or PINNED_REF
+    target = _xdg_data(e) / "obuntu/spacedock/upstream"
+    if e.get("OBUNTU_SPACEDOCK_DIR"):
+        target = pathlib.Path(e["OBUNTU_SPACEDOCK_DIR"])
+    ok_existing, ver_existing = validate_tree(target)
+    target_ver = effective_ref.lstrip("v")
+
+    if ok_existing and not force and source is None and ver_existing == target_ver:
+        sync_wallpaper_link(e)
+        return {
+            "ok": True,
+            "updated": False,
+            "already_up_to_date": True,
+            "previous_version": ver_existing,
+            "version": ver_existing,
+            "ref": effective_ref,
+            "restarted": False,
+            "path": str(target),
+        }
+
+    was_running = is_running(e)
+    res = install(ref=effective_ref, source=source, force=True, env=e)
+    if not res.get("ok"):
+        return res
+
+    restarted = False
+    if was_running:
+        st = start(e)
+        restarted = bool(st.get("ok"))
+        if not restarted:
+            res["restart_error"] = st.get("error", "restart failed")
+
+    res["updated"] = True
+    res["already_up_to_date"] = False
+    res["previous_version"] = ver_existing if ok_existing else ""
+    res["restarted"] = restarted
+    return res
 
 
 def _matching_pids(env: dict[str, str]) -> list[int]:
@@ -463,6 +578,8 @@ def status(env: dict[str, str] | None = None) -> dict:
         "installed": ok,
         "version": info if ok else "",
         "pinned_ref": PINNED_REF,
+        "pinned_sha256": PINNED_SHA256,
+        "update_available": bool(ok and info != PINNED_REF.lstrip("v")),
         "path": str(idir),
         "host": str(host_qml(e)),
         "running": is_running(e),
@@ -501,7 +618,7 @@ def main(argv: list[str] | None = None) -> int:
             "\n"
             "  obuntu-spacedock status [--json]       show installation, running state & tools\n"
             "  obuntu-spacedock install [--ref TAG]   install priard/spacedock (default " + PINNED_REF + ")\n"
-            "  obuntu-spacedock update [--ref TAG]    update upstream priard/spacedock\n"
+            "  obuntu-spacedock update [--ref TAG]    update upstream priard/spacedock (alias: upgrade)\n"
             "  obuntu-spacedock on                    install if needed, switch dock to Spacedock & start\n"
             "  obuntu-spacedock off                   stop Spacedock and restore Obuntu's dock\n"
             "  obuntu-spacedock toggle                switch between Obuntu dock and Spacedock\n"
@@ -525,10 +642,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Optional helpers not installed: {', '.join(missing)}")
         return 0
 
-    if cmd in ("install", "update"):
+    if cmd in ("install", "update", "upgrade"):
         ref = PINNED_REF
         source = None
-        force = cmd == "update"
+        force = False
         i = 0
         while i < len(rest):
             if rest[i] == "--ref" and i + 1 < len(rest):
@@ -542,14 +659,23 @@ def main(argv: list[str] | None = None) -> int:
                 i += 1
             else:
                 i += 1
-        was_running = is_running()
-        res = install(ref=ref, source=source, force=force)
-        if res.get("ok") and cmd == "update" and was_running:
-            start()
+        if cmd in ("update", "upgrade"):
+            res = update(ref=ref, source=source, force=force)
+        else:
+            was_running = is_running()
+            res = install(ref=ref, source=source, force=force)
+            if res.get("ok") and not res.get("already_installed") and was_running:
+                st = start()
+                res["restarted"] = bool(st.get("ok"))
+                if not res["restarted"]:
+                    res["restart_error"] = st.get("error", "restart failed")
         if as_json:
             print(json.dumps(res))
         elif res.get("ok"):
-            print(f"Spacedock {res.get('version', '')} ready at {res['path']}")
+            if res.get("already_up_to_date"):
+                print(f"Spacedock {res.get('version', '')} is already up to date at {res['path']}")
+            else:
+                print(f"Spacedock {res.get('version', '')} ready at {res['path']}")
         else:
             print(res.get("error", "install failed"), file=sys.stderr)
         return 0 if res.get("ok") else 1
