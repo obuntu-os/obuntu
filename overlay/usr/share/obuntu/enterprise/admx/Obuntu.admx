@@ -41,6 +41,9 @@
     <category name="Obuntu_wifi_8021x" displayName="$(string.Cat_wifi_8021x)">
       <parentCategory ref="Obuntu" />
     </category>
+    <category name="Obuntu_laps" displayName="$(string.Cat_laps)">
+      <parentCategory ref="Obuntu" />
+    </category>
   </categories>
   <policies>
     <policy name="lock_keys" class="Machine" displayName="$(string.lock_keys)" explainText="$(string.lock_keys_Help)" key="Software\Policies\Obuntu\Lock" presentation="$(presentation.lock_keys)">
@@ -247,6 +250,13 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="ai_cloud_screenshot_block_apps" class="Machine" displayName="$(string.ai_cloud_screenshot_block_apps)" explainText="$(string.ai_cloud_screenshot_block_apps_Help)" key="Software\Policies\Obuntu\AI" presentation="$(presentation.ai_cloud_screenshot_block_apps)">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <multiText id="cloud_screenshot_block_apps" valueName="cloud_screenshot_block_apps" />
+      </elements>
+    </policy>
     <policy name="ai_allow_problem_reports" class="Machine" displayName="$(string.ai_allow_problem_reports)" explainText="$(string.ai_allow_problem_reports_Help)" key="Software\Policies\Obuntu\AI" valueName="allow_problem_reports">
       <parentCategory ref="Obuntu_ai" />
       <supportedOn ref="SUPPORTED_Obuntu" />
@@ -435,6 +445,81 @@
       <supportedOn ref="SUPPORTED_Obuntu" />
       <elements>
         <text id="anonymous_identity" valueName="anonymous_identity" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="laps_enabled" class="Machine" displayName="$(string.laps_enabled)" explainText="$(string.laps_enabled_Help)" key="Software\Policies\Obuntu\LAPS" valueName="enabled">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="laps_account" class="Machine" displayName="$(string.laps_account)" explainText="$(string.laps_account_Help)" key="Software\Policies\Obuntu\LAPS" presentation="$(presentation.laps_account)">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="account" valueName="account" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="laps_rotate_days" class="Machine" displayName="$(string.laps_rotate_days)" explainText="$(string.laps_rotate_days_Help)" key="Software\Policies\Obuntu\LAPS" presentation="$(presentation.laps_rotate_days)">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <decimal id="rotate_days" valueName="rotate_days" minValue="1" maxValue="365" required="true" />
+      </elements>
+    </policy>
+    <policy name="laps_password_length" class="Machine" displayName="$(string.laps_password_length)" explainText="$(string.laps_password_length_Help)" key="Software\Policies\Obuntu\LAPS" presentation="$(presentation.laps_password_length)">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <decimal id="password_length" valueName="password_length" minValue="16" maxValue="64" required="true" />
+      </elements>
+    </policy>
+    <policy name="laps_backend" class="Machine" displayName="$(string.laps_backend)" explainText="$(string.laps_backend_Help)" key="Software\Policies\Obuntu\LAPS" presentation="$(presentation.laps_backend)">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <enum id="backend" valueName="backend" required="true">
+          <item displayName="$(string.laps_backend_ldap)">
+            <value>
+              <string>ldap</string>
+            </value>
+          </item>
+          <item displayName="$(string.laps_backend_directory)">
+            <value>
+              <string>directory</string>
+            </value>
+          </item>
+          <item displayName="$(string.laps_backend_vault)">
+            <value>
+              <string>vault</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="laps_ldap_uri" class="Machine" displayName="$(string.laps_ldap_uri)" explainText="$(string.laps_ldap_uri_Help)" key="Software\Policies\Obuntu\LAPS" presentation="$(presentation.laps_ldap_uri)">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="ldap_uri" valueName="ldap_uri" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="laps_computer_dn" class="Machine" displayName="$(string.laps_computer_dn)" explainText="$(string.laps_computer_dn_Help)" key="Software\Policies\Obuntu\LAPS" presentation="$(presentation.laps_computer_dn)">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="computer_dn" valueName="computer_dn" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="laps_directory_url" class="Machine" displayName="$(string.laps_directory_url)" explainText="$(string.laps_directory_url_Help)" key="Software\Policies\Obuntu\LAPS" presentation="$(presentation.laps_directory_url)">
+      <parentCategory ref="Obuntu_laps" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="directory_url" valueName="directory_url" maxLength="1024" />
       </elements>
     </policy>
   </policies>

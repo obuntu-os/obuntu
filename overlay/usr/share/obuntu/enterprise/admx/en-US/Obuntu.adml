@@ -56,6 +56,8 @@
       <string id="ai_allow_phone_companion_Help">Permit pairing a phone as an AI companion.</string>
       <string id="ai_allow_cloud_screenshots">Allow screenshots to cloud AI</string>
       <string id="ai_allow_cloud_screenshots_Help">Permit screenshots to be sent to a cloud AI provider.</string>
+      <string id="ai_cloud_screenshot_block_apps">Apps whose screenshots never go to cloud AI</string>
+      <string id="ai_cloud_screenshot_block_apps_Help">Application IDs or window classes (for example org.keepassxc.KeePassXC) whose windows are never sent to a cloud AI provider. One per line.</string>
       <string id="ai_allow_problem_reports">Allow problem reports</string>
       <string id="ai_allow_problem_reports_Help">Permit AI-assisted problem reports.</string>
       <string id="Cat_voice">Voice</string>
@@ -107,6 +109,26 @@
       <string id="wifi_8021x_server_name_Help">RADIUS server name that must appear in its certificate, such as radius.example.com.</string>
       <string id="wifi_8021x_anonymous_identity">Wi-Fi anonymous identity</string>
       <string id="wifi_8021x_anonymous_identity_Help">Outer identity, such as anonymous@example.com.</string>
+      <string id="Cat_laps">Local admin password (LAPS)</string>
+      <string id="laps_enabled">Rotate the local admin password</string>
+      <string id="laps_enabled_Help">Turn on local administrator password rotation (obuntu-laps).</string>
+      <string id="laps_account">Managed local account</string>
+      <string id="laps_account_Help">The local account whose password is rotated.</string>
+      <string id="laps_rotate_days">Rotation interval (days)</string>
+      <string id="laps_rotate_days_Help">Rotate the password after this many days (1 to 365).</string>
+      <string id="laps_password_length">Password length</string>
+      <string id="laps_password_length_Help">Length of each generated password.</string>
+      <string id="laps_backend">Password storage backend</string>
+      <string id="laps_backend_Help">Where the rotated password is stored: LDAP directory attribute, Obuntu Directory service, or the local vault.</string>
+      <string id="laps_backend_ldap">LDAP attribute</string>
+      <string id="laps_backend_directory">Obuntu Directory</string>
+      <string id="laps_backend_vault">Local vault</string>
+      <string id="laps_ldap_uri">LDAP server address</string>
+      <string id="laps_ldap_uri_Help">LDAP URI of the directory, such as ldaps://dc.example.com.</string>
+      <string id="laps_computer_dn">Computer object DN</string>
+      <string id="laps_computer_dn_Help">Distinguished name of this computer's directory object.</string>
+      <string id="laps_directory_url">Obuntu Directory URL</string>
+      <string id="laps_directory_url_Help">An https:// address of the Obuntu Directory service.</string>
     </stringTable>
     <presentationTable>
       <presentation id="lock_keys">
@@ -137,6 +159,10 @@
       <presentation id="ai_approved_cloud_providers">
         <text>Approved cloud AI providers</text>
         <multiTextBox refId="approved_cloud_providers" />
+      </presentation>
+      <presentation id="ai_cloud_screenshot_block_apps">
+        <text>Apps whose screenshots never go to cloud AI</text>
+        <multiTextBox refId="cloud_screenshot_block_apps" />
       </presentation>
       <presentation id="flatpak_allowed_remotes">
         <text>Allowed Flatpak remotes</text>
@@ -196,6 +222,35 @@
       <presentation id="wifi_8021x_anonymous_identity">
         <textBox refId="anonymous_identity">
           <label>Wi-Fi anonymous identity</label>
+        </textBox>
+      </presentation>
+      <presentation id="laps_account">
+        <textBox refId="account">
+          <label>Managed local account</label>
+        </textBox>
+      </presentation>
+      <presentation id="laps_rotate_days">
+        <decimalTextBox refId="rotate_days" defaultValue="30">Rotation interval (days)</decimalTextBox>
+      </presentation>
+      <presentation id="laps_password_length">
+        <decimalTextBox refId="password_length" defaultValue="20">Password length</decimalTextBox>
+      </presentation>
+      <presentation id="laps_backend">
+        <dropdownList refId="backend" noSort="true" defaultItem="0">Password storage backend</dropdownList>
+      </presentation>
+      <presentation id="laps_ldap_uri">
+        <textBox refId="ldap_uri">
+          <label>LDAP server address</label>
+        </textBox>
+      </presentation>
+      <presentation id="laps_computer_dn">
+        <textBox refId="computer_dn">
+          <label>Computer object DN</label>
+        </textBox>
+      </presentation>
+      <presentation id="laps_directory_url">
+        <textBox refId="directory_url">
+          <label>Obuntu Directory URL</label>
         </textBox>
       </presentation>
     </presentationTable>

@@ -27,6 +27,7 @@ import struct
 import xml.etree.ElementTree as ET
 from typing import NamedTuple
 
+from enterprise import laps
 from enterprise import policy as op
 
 PReg_HEADER = b"PReg\x01\x00\x00\x00"
@@ -41,9 +42,9 @@ DELVALS = "**delvals."         # delete every value in the key
 # Registry subkey name per policy section (case-insensitive on import).
 SECTION_NAMES = {"lock": "Lock", "screen": "Screen", "usb": "USB", "firewall": "Firewall", "apt": "Apt", "ai": "AI",
                  "voice": "Voice", "flatpak": "Flatpak", "snap": "Snap", "browser": "Browser",
-                 "permissions": "Permissions", "wifi_8021x": "Wifi8021x"}
+                 "permissions": "Permissions", "wifi_8021x": "Wifi8021x", "laps": "LAPS"}
 # Sections the shipped ADMX template exposes (the others stay in the signed-bundle workflow).
-ADMX_SECTIONS = ("lock", "screen", "usb", "firewall", "ai", "voice", "flatpak", "snap", "browser", "wifi_8021x")
+ADMX_SECTIONS = ("lock", "screen", "usb", "firewall", "ai", "voice", "flatpak", "snap", "browser", "wifi_8021x", "laps")
 
 NS = "http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions"
 ADMX_NAMESPACE = "Obuntu.Policies"
@@ -294,6 +295,7 @@ TEXT = {
     ("ai", "allow_secret_requests"): ("Allow AI secret requests", "Permit the AI to ask the user for secrets."),
     ("ai", "allow_phone_companion"): ("Allow the phone companion", "Permit pairing a phone as an AI companion."),
     ("ai", "allow_cloud_screenshots"): ("Allow screenshots to cloud AI", "Permit screenshots to be sent to a cloud AI provider."),
+    ("ai", "cloud_screenshot_block_apps"): ("Apps whose screenshots never go to cloud AI", "Application IDs or window classes (for example org.keepassxc.KeePassXC) whose windows are never sent to a cloud AI provider. One per line."),
     ("ai", "allow_problem_reports"): ("Allow problem reports", "Permit AI-assisted problem reports."),
     ("voice", "cloud_dictation"): ("Allow cloud dictation", "Permit speech to leave this computer for dictation."),
     ("flatpak", "enabled"): ("Allow Flatpak", "Permit installing Flatpak applications."),
@@ -315,14 +317,24 @@ TEXT = {
     ("wifi_8021x", "ca_cert_pem"): ("Wi-Fi server CA certificate (PEM)", "The CA certificate that must sign the RADIUS server. Paste the PEM, one line per line."),
     ("wifi_8021x", "server_name"): ("Wi-Fi server name", "RADIUS server name that must appear in its certificate, such as radius.example.com."),
     ("wifi_8021x", "anonymous_identity"): ("Wi-Fi anonymous identity", "Outer identity, such as anonymous@example.com."),
+    ("laps", "enabled"): ("Rotate the local admin password", "Turn on local administrator password rotation (obuntu-laps)."),
+    ("laps", "account"): ("Managed local account", "The local account whose password is rotated."),
+    ("laps", "rotate_days"): ("Rotation interval (days)", "Rotate the password after this many days (1 to 365)."),
+    ("laps", "password_length"): ("Password length", "Length of each generated password."),
+    ("laps", "backend"): ("Password storage backend", "Where the rotated password is stored: LDAP directory attribute, Obuntu Directory service, or the local vault."),
+    ("laps", "ldap_uri"): ("LDAP server address", "LDAP URI of the directory, such as ldaps://dc.example.com."),
+    ("laps", "computer_dn"): ("Computer object DN", "Distinguished name of this computer's directory object."),
+    ("laps", "directory_url"): ("Obuntu Directory URL", "An https:// address of the Obuntu Directory service."),
 }
 SECTION_TITLES = {"lock": "Locked settings", "screen": "Screen", "usb": "USB", "firewall": "Firewall", "ai": "AI",
                   "voice": "Voice", "flatpak": "Flatpak", "snap": "Snap", "browser": "Browser",
-                  "wifi_8021x": "Enterprise Wi-Fi (802.1X)"}
+                  "wifi_8021x": "Enterprise Wi-Fi (802.1X)", "laps": "Local admin password (LAPS)"}
 ENUM_LABELS = {"allow": "Allow", "audit": "Audit only", "block": "Block", "deny": "Deny", "reject": "Reject",
                "local": "Local only", "hybrid": "Hybrid", "cloud": "Cloud", "peap": "PEAP", "ttls": "TTLS",
-               "mschapv2": "MSCHAPv2", "pap": "PAP"}
-INT_LIMITS = {("screen", "lock_after_seconds"): (30, 86400, 300)}
+               "mschapv2": "MSCHAPv2", "pap": "PAP", "ldap": "LDAP attribute",
+               "directory": "Obuntu Directory", "vault": "Local vault"}
+INT_LIMITS = {("screen", "lock_after_seconds"): (30, 86400, 300), ("laps", "rotate_days"): (1, 365, 30),
+              ("laps", "password_length"): (laps.MIN_LEN, laps.MAX_LEN, laps.DEFAULT_LEN)}
 APPLIES = "Obuntu 26.04 or later"
 
 
