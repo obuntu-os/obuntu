@@ -284,6 +284,34 @@ class PasswordDetection(unittest.TestCase):
         self.assertIn("_active_window_pid()", src)
         self.assertNotIn('"password" in role', src)
 
+    def test_active_app_matches_by_pid_or_by_window_title(self):
+        from voice import dictate_live as dl
+
+        class W:
+            def __init__(self, name): self.name = name
+            def get_name(self): return self.name
+
+        class App:
+            def __init__(self, pid, wins, boom=False): self.pid, self.wins, self.boom = pid, wins, boom
+            def get_process_id(self):
+                if self.boom:
+                    raise RuntimeError("no pid")
+                return self.pid
+            def get_child_count(self): return len(self.wins)
+            def get_child_at_index(self, i): return W(self.wins[i])
+
+        self.assertTrue(dl._app_is_active(App(42, []), 42, "t"))
+        self.assertFalse(dl._app_is_active(App(7, ["other"]), 42, "t"))
+        self.assertTrue(dl._app_is_active(App(0, ["onekey-test-text"]), 42, "onekey-test-text"))     # AT-SPI cannot tell its pid
+        self.assertTrue(dl._app_is_active(App(0, ["onekey-test-text"], boom=True), 0, "onekey-test-text"))
+        self.assertFalse(dl._app_is_active(App(0, ["x"], boom=True), 42, ""))
+
+    def test_detection_refreshes_atspi_cache_and_retries_without_the_showing_prune(self):
+        from voice import dictate_live as dl
+        src = _pl.Path(dl.__file__).read_text()
+        self.assertIn("desktop.clear_cache()", src)          # the long-lived daemon must see apps opened after its first call
+        self.assertIn("for strict in (True, False)", src)    # GTK4 may not set SHOWING on every container
+
 
 if __name__ == "__main__":
     unittest.main()

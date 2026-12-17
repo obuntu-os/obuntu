@@ -78,7 +78,7 @@ def get_vocab_prompt(field_context: str = "") -> str:
     return base
 
 
-def _find_focused_atspi(node, depth: int = 0):
+def _find_focused_atspi(node, depth: int = 0, strict: bool = True):
     if node is None or depth > 14:
         return None
     try:
@@ -87,11 +87,11 @@ def _find_focused_atspi(node, depth: int = 0):
             return None
         if ss and ss.contains(Atspi.StateType.FOCUSED):  # type: ignore[name-defined]
             return node
-        if depth > 1 and ss and not ss.contains(Atspi.StateType.SHOWING):  # type: ignore[name-defined]
-            return None                                   # hidden subtrees keep stale FOCUSED flags
+        if strict and depth > 1 and ss and not ss.contains(Atspi.StateType.SHOWING):  # type: ignore[name-defined]
+            return None                                   # hidden subtrees keep stale FOCUSED flags (GTK4 may not set SHOWING: see the 2nd pass)
         count = min(node.get_child_count(), 64)
         for i in range(count):
-            found = _find_focused_atspi(node.get_child_at_index(i), depth + 1)
+            found = _find_focused_atspi(node.get_child_at_index(i), depth + 1, strict)
             if found is not None:
                 return found
     except Exception:
@@ -107,15 +107,41 @@ def is_password_role(role: str) -> bool:
     return (role or "").strip().lower() in PASSWORD_ROLES
 
 
-def _active_window_pid() -> int:
-    """pid of the window that has the keyboard (Hyprland), 0 when it cannot be told."""
+def _active_window() -> dict:
+    """{pid, title} of the window that has the keyboard (Hyprland); {} when it cannot be told."""
     if not shutil.which("hyprctl"):
-        return 0
+        return {}
     try:
         r = subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True, text=True, timeout=1.5)
-        return int(json.loads(r.stdout or "{}").get("pid") or 0)
+        w = json.loads(r.stdout or "{}")
+        return {"pid": int(w.get("pid") or 0), "title": str(w.get("title") or "")}
     except Exception:
-        return 0
+        return {}
+
+
+def _active_window_pid() -> int:
+    """pid of the window that has the keyboard (Hyprland), 0 when it cannot be told."""
+    return int(_active_window().get("pid") or 0)
+
+
+def _app_is_active(app, pid: int, title: str) -> bool:
+    """Is this AT-SPI application the one that owns the active window? By pid; when AT-SPI cannot tell its pid (0/-1 or an
+    error) or reports another one (a launcher/wrapper process), by a top-level window with the active window's title."""
+    try:
+        if pid and (app.get_process_id() or 0) == pid:
+            return True
+    except Exception:
+        pass
+    if not title:
+        return False
+    try:
+        for j in range(min(app.get_child_count(), 16)):
+            w = app.get_child_at_index(j)
+            if w is not None and (w.get_name() or "") == title:
+                return True
+    except Exception:
+        pass
+    return False
 
 
 def _atspi_bus_reachable() -> bool:
@@ -178,19 +204,25 @@ def detect_focused_input(allow_atspi: bool = True) -> dict:
             if desktop is not None:
                 # Every app keeps its own FOCUSED widget even when its window is not the one with the keyboard, so only
                 # look inside the app of the active window (else another app's password box reads as "this" box).
-                active_pid = _active_window_pid()
+                win = _active_window()
+                active_pid, active_title = int(win.get("pid") or 0), win.get("title", "")
+                try:
+                    desktop.clear_cache()                 # a long-lived daemon never sees apps opened since its first call otherwise
+                except Exception:
+                    pass
+                apps = []
                 for i in range(min(desktop.get_child_count(), 40)):
                     app = desktop.get_child_at_index(i)
                     if app is None:
                         continue
-                    if active_pid:
-                        try:
-                            if (app.get_process_id() or 0) != active_pid:
-                                continue
-                        except Exception:
+                    if (active_pid or active_title) and not _app_is_active(app, active_pid, active_title):
+                        continue
+                    apps.append(app)
+                for strict in (True, False):
+                    for app in apps:
+                        focused = _find_focused_atspi(app, 0, strict)
+                        if focused is None:
                             continue
-                    focused = _find_focused_atspi(app, 0)
-                    if focused is not None:
                         role = (focused.get_role_name() or "").lower()
                         ss = focused.get_state_set()
                         is_editable_state = bool(ss and ss.contains(_Atspi.StateType.EDITABLE))

@@ -14,24 +14,14 @@ UMask=0077
 MemoryHigh=96M
 MemoryMax=192M
 TasksMax=64
-# Only what it needs: private files of this user, the card files in the runtime dir, TCP on private interfaces.
-# NOT NoNewPrivileges=yes: pairing checks the login password with PAM, and pam_unix runs the setgid-shadow helper
-# unix_chkpwd as this unprivileged user. NoNewPrivileges makes exec ignore that setgid bit, so every correct password
-# would fail ("403 password"). RestrictSUIDSGID below still stops this service creating setuid/setgid files.
-PrivateTmp=yes
-ProtectSystem=strict
-ProtectKernelTunables=yes
-ProtectControlGroups=yes
-RestrictNamespaces=yes
-RestrictRealtime=yes
-RestrictSUIDSGID=yes
-LockPersonality=yes
-SystemCallArchitectures=native
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# NO sandboxing directives on purpose. pairing checks the login password with PAM, and pam_unix runs the setgid-shadow
+# helper unix_chkpwd as this unprivileged user. In a systemd --user instance EVERY sandbox/seccomp directive
+# (ProtectSystem, PrivateTmp, ProtectKernel*, ProtectControlGroups, Restrict*, LockPersonality, SystemCallArchitectures...)
+# implicitly sets no_new_privs, which makes exec ignore that setgid bit so every correct password fails ("403 password").
+# The service already runs as the unprivileged user, binds only the chosen interface, and has the resource limits above.
 RuntimeDirectory=obuntu
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
-ReadWritePaths=-%h/.config/obuntu -%h/.local/state/obuntu
 
 [Install]
 WantedBy=default.target

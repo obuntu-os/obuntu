@@ -56,8 +56,8 @@ There is **no** route that runs a command, reads a file, opens a shell, changes 
 * **Firewall**: the machine's firewall (deny incoming) stays in front: only the interface you allow is opened, for this one port.
 * **Where it listens**: only the private addresses (RFC 1918, Tailscale 100.64.0.0/10, IPv6 unique-local) of interfaces you
   chose; Tailscale only when you chose nothing; **never 0.0.0.0 or ::**, never a public or loopback address. Clients whose
-  address is not private are refused too. The unit allows only AF_UNIX/INET/INET6/NETLINK, no capabilities,
-  `ProtectSystem=strict`, `RestrictSUIDSGID` (not `NoNewPrivileges`: PAM's setgid `unix_chkpwd` must run), 96 MB.
+  address is not private are refused too. The unit runs unprivileged with no sandbox directives
+  (any of them makes systemd --user set no_new_privs, which stops PAM's setgid `unix_chkpwd` and every pairing fails), 96 MB.
 * **Pairing needs two things**: the QR's one-time code **and** the login password of this computer's user. The phone fetches this
   computer's public keys (`/api/pairkey`, checked against the QR's fingerprint), encrypts the password end to end (ECDH P-256 + HKDF +
   AES-GCM, bound to the pairing token and the request's nonce, so it cannot be replayed for another pairing), and this computer checks it
