@@ -453,6 +453,7 @@
   if (btns.length) apply(btns[0]);
 
   /* Shortcut filter pills */
+  var fbtns = document.querySelectorAll("#key-filters [data-filter]");
   var rows = document.querySelectorAll("#key-table tbody tr");
   fbtns.forEach(function(b){
     b.addEventListener("click", function(){
