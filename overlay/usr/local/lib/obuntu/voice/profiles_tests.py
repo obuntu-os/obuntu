@@ -604,9 +604,24 @@ class TuneLightTests(Base):
 
     def fake(self, pid: str, mode: str):
         from collections import Counter
-        text_of = {str(w): p["text"] for w, p in en.good_takes(pid)}
-        word = Counter(w for t in text_of.values() for w in t.lower().split()
-                       if len(w) > 3 and w.isalpha()).most_common(1)[0][0]
+        takes = en.good_takes(pid)
+        text_of = {str(w): p["text"] for w, p in takes}
+        train_c = Counter(w for _p, m in takes if m.get("split") != "heldout"
+                          for w in m["text"].lower().split() if len(w) > 3 and w.isalpha())
+        held_c = Counter(w for _p, m in takes if m.get("split") == "heldout"
+                         for w in m["text"].lower().split() if len(w) > 3 and w.isalpha())
+        shared = [w for w, n in train_c.most_common() if n >= 2 and held_c.get(w, 0) >= 1]
+        if shared:
+            word = shared[0]
+        else:
+            # Fallback if a random prompt draw shares no >3-char alpha word across splits:
+            # pick the most common alpha word of length >= 2 present in both train (>=2) and heldout (>=1).
+            t2 = Counter(w for _p, m in takes if m.get("split") != "heldout"
+                         for w in m["text"].lower().split() if len(w) >= 2 and w.isalpha())
+            h2 = Counter(w for _p, m in takes if m.get("split") == "heldout"
+                         for w in m["text"].lower().split() if len(w) >= 2 and w.isalpha())
+            word = next((w for w, n in t2.most_common() if n >= 2 and h2.get(w, 0) >= 1),
+                        t2.most_common(1)[0][0])
         calls = {"n": 0}
 
         def transcribe(path, prompt=""):
