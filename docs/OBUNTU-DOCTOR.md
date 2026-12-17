@@ -1,13 +1,14 @@
-# Obuntu Doctor (Tested in VM)
+# Obuntu Doctor (Tested)
 
 Obuntu notices when something goes wrong (an app crashes, a service fails, an Obuntu tool shows an error, a panel task
 fails), works out what it can on this computer, offers a **safe fix you approve**, and, when the problem is in Obuntu's
 own code, can prepare a **bug report or pull request for the Obuntu project that you read, edit and approve before
 anything is sent**. It also gives developers a clear, reproducible, redacted report.
 
-Status: **Tested in VM** (2026-12-17). The collector, rules, drafts and sending code are covered by unit tests with fake
-`gh` and local git only, the panel by an offscreen UI test, and the whole flow passed the practice-VM end-to-end run
-(`doctor_e2e`, 29/29; see "What has been proven"). Long-term use on real hardware is still to come.
+Status: **Tested** (2026-12-17, `obuntu-doctor` in [feature-status.json](feature-status.json)). The native Rust
+`/usr/bin/obuntu-doctor` daemon is verified running live on real hardware (Dell Precision 7680: `obuntu-doctor status --json`
+and `list --json` live crash/problem tracking), covered by 93 cargo unit tests (fake `gh` and local git only), an offscreen
+QML UI test, and the practice-VM end-to-end run (`doctor_e2e`, 29/29; see "What has been proven").
 
 ## What you see
 
@@ -141,7 +142,7 @@ obuntu-doctor open [ID] | focus | status [--json] | pause | resume | daemon | --
 
 ## What has been proven (and what has not)
 
-* Unit tests (`cargo test -p obuntu-doctor`, 90+ tests ported from the former Python suite): grouping and the notification rate limit, redaction with made-up names/IPs/tokens,
+* Unit tests (`cargo test -p obuntu-doctor`, 93 tests ported from the former Python suite): grouping and the notification rate limit, redaction with made-up names/IPs/tokens,
   Obuntu-vs-third-party classification, each fix rule and its approval gate and undo, a tampered history, context building,
   issue/upstream/bundle drafts, patch checks, sending through a **fake `gh`** with local git repositories only (issue,
   fork branch, draft PR, wrong hash, policy off, signed out), the push hooks (zero-PII payload, HMAC, throttling, cleartext
@@ -150,4 +151,5 @@ obuntu-doctor open [ID] | focus | status [--json] | pause | resume | daemon | --
   the editable report, the posting confirmation, the policy lock, forget and pause.
 * Practice VM (`tools/vm/guest/doctor_e2e.py`): a real coredump, a real failing user service and an Obuntu error
   notification through the real service; see `docs/feature-status.json` for the result and date.
-* Not done: real hardware, a real GitHub issue/PR, a real AI answer, the panel inside a live Hyprland session.
+* Real hardware (Dell Precision 7680, 2026-12-17): live native Rust `/usr/bin/obuntu-doctor` daemon verified via `obuntu-doctor status --json` and `list --json`.
+* Not yet exercised live: posting a real GitHub issue/PR, a live AI answer, or the panel inside a live Hyprland session.

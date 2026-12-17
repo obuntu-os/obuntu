@@ -1,11 +1,13 @@
 # Obuntu Directory: your organisation's own sign-in and policy server
 
-**Status: Experimental (phase 1).** Covered by 37 offline unit tests; the two-VM proof script (`tools/vm/directory_e2e.py`)
-is included and its full live run is pending. Two companion pieces are now available and tested separately: Windows-style
-ADMX/ADML templates and `Registry.pol` import via `obuntu-policy admx`, and local admin password rotation via `obuntu-laps`.
-The directory itself stays Experimental until the two-VM proof completes. It has **not** been used on real hardware, with a Windows client, with more
-than one domain controller, or by anyone but the people who built it. See "What is proven" and "Limits" at the end before
-you rely on it.
+**Status: Tested in VM (phase 1, 2026-12-17).** Marked `Tested` (`obuntu-directory`) in [feature-status.json](feature-status.json).
+Covered by 77 offline unit tests (49 in `directory/directory_tests.py` + 28 in `enterprise/enterprise_tests.py`) and the live
+two-VM Samba AD DC + Ubuntu 26.04 client end-to-end proof (`tools/vm/directory_e2e.py`, **46/46 checks passing** after PR #88:
+`wait_signins()`, least-privilege `Obuntu Joiners` delegation, hardened `smb.conf` with `restrict anonymous = 1`, and SSSD
+offline PAM caching via `pam-auth-update --disable krb5 --enable sss mkhomedir`). Two companion pieces are also tested:
+Windows-style ADMX/ADML templates and `Registry.pol` import via `obuntu-policy admx`, and local admin password rotation via
+`obuntu-laps`. It has **not** yet been tested on real hardware, with a Windows client, or with more than one domain controller.
+See "What is proven" and "Limits" at the end before you rely on it.
 
 Obuntu Directory is an **optional add-on**. Nothing in it is installed or switched on by default. It lets an organisation run
 its own Active Directory (Samba AD, `samba-ad-dc`) and a signed-policy server on one Ubuntu 26.04 computer, without Windows
@@ -56,9 +58,9 @@ window runs the steps (about five minutes):
 6. write the hardened `smb.conf` (see section 4) and `/etc/krb5.conf`;
 7. `chrony`: the server hands out time to the domain (Kerberos needs clocks within 5 minutes of each other);
 8. `ufw`: allow only the directory's ports, only from your network;
-9. start `samba-ad-dc`, wait until DNS and LDAP answer;
-10. password rules (12+ characters, complexity, lockout after 10 tries for 15 minutes), groups **Obuntu Users** and
-    **Obuntu Admins**;
+9. start `samba-ad-dc`, wait until DNS, LDAP and sign-ins (`wait_signins()`) answer;
+10. password rules (12+ characters, complexity, lockout after 10 tries for 15 minutes), groups **Obuntu Users**,
+    **Obuntu Admins** and **Obuntu Joiners** (delegated `CN=Computers` create-child ACL + `SeMachineAccountPrivilege`);
 11. make the organisation's **policy signing key**, publish the organisation info, the CA and a first (empty) policy;
 12. switch on the join-code clean-up timer (every 30 s) and the daily maintenance timer.
 
@@ -115,8 +117,8 @@ it). A **local administrator is always kept**, and the wizard refuses to join wi
 **What the code is.** `join-xxxx` is an ordinary, unprivileged directory account created when you make the code with a random
 password. It exists for at most the chosen time. As soon as a new computer account appears (or the time runs out) the
 clean-up timer deletes it, so a code is single-use and a leaked code is worthless after the join. You can revoke it earlier.
-The account can only do what any ordinary domain user can do, including Active Directory's default "add up to 10 computers"
-quota, which is how it joins a PC.
+The account is placed only in the least-privilege **Obuntu Joiners** group (delegated "Create child objects" on `CN=Computers`
+and `SeMachineAccountPrivilege` — not Account Operators or Domain Admins), which lets it add a computer to the domain and nothing else.
 
 ---
 
@@ -150,7 +152,7 @@ Obuntu's signed policy (see [ENTERPRISE.md](ENTERPRISE.md)) is delivered through
 |---|---|
 | GPO linked to a domain, OU or site | `default` policy / a host-group policy |
 | Security filtering, WMI filters | `targets = ["host:obu-*", "group:kiosks"]` in the policy file |
-| Settings (ADMX) | the fixed set of Obuntu keys; **no ADMX, no Registry.pol, no scripts** |
+| Settings (ADMX) | the fixed set of Obuntu keys (ADMX/ADML export and `Registry.pol` import are handled separately via `obuntu-policy admx`; no GPO login scripts) |
 | "Enforced" / locked settings | `[lock] keys = [...]`: panels show them as "Managed by <Org>" and refuse changes |
 | Refresh interval | hourly timer, jittered; offline PCs keep the last good policy |
 | Signing | **mandatory**; a GPO is protected by SYSVOL ACLs only |
@@ -270,27 +272,27 @@ On the server these run as root through `directory-admin` (`pkexec` asks once an
 
 ## 8. What is proven
 
-Unit tests (`directory/directory_tests.py`, 37 tests, in `tests/run-unit-tests.sh`) cover config generation, command building and
-injection attempts, join codes, signing and verification (tamper, wrong key, rollback), the client download, and the join plan.
+Unit tests (77 total: 49 in `directory/directory_tests.py` + 28 in `enterprise/enterprise_tests.py`, run by `tests/run-unit-tests.sh`)
+cover config generation (including `restrict anonymous = 1`), `Obuntu Joiners` delegation, command building and injection
+attempts, join codes, signing and verification (tamper, wrong key, rollback), the client download, PAM configuration
+(`--disable krb5 --enable sss mkhomedir`), and the join plan.
 
-`tools/vm/directory_e2e.py` is the two-VM end-to-end driver (isolated loopback cable, `restrict=on` NAT); its full live run is
-pending. It is designed to check:
+`tools/vm/directory_e2e.py` is the two-VM end-to-end driver (isolated loopback cable, `restrict=on` NAT). Following PR #88, its
+full live two-VM Samba AD DC + Ubuntu 26.04 client run passed **46/46 checks** (promoted to `Tested` in
+[feature-status.json](feature-status.json) on 2026-12-17), proving:
 
-- VM A: `obuntu-directory setup` provisions the domain; the hardened `smb.conf`, firewall rules, LDAPS (certificate verifies
-  against the generated CA), health page;
+- VM A: `obuntu-directory setup` provisions the domain, waits for sign-ins (`wait_signins()`), delegates `Obuntu Joiners`,
+  and configures hardened `smb.conf` (`restrict anonymous = 1`), firewall rules, LDAPS (certificate verifies against the
+  generated CA), and the health page;
 - users, groups, a policy and a join code made with the management commands; a user name with shell characters is refused;
 - VM B: joins with the long code; the code is used up and its account deleted; B appears under Computers;
 - a directory user signs in on B through a real login on a pseudo-terminal (PAM + SSSD + home folder) and through the login
   screen's own authentication path (greetd with the same PAM service) when it is available; a wrong password is refused;
-  sign-in works offline (directory unreachable) from the cache;
+  sign-in works offline (directory unreachable) from the SSSD cache (with `pam_krb5` disabled so SSSD sees and caches the password);
 - the default and host-group policies reach B and are enforced and locked; a policy change on A reaches B; a policy edited on
   the share without a signature is refused and the previous one stays; the next signed one is accepted;
 - password reset on A changes what B accepts; a disabled user cannot sign in; an enabled one can;
 - backup files are written and restore into a scratch folder.
-
-The exact pass/fail list of the last run is in the commit message of the change that added this page.
-Unit tests (`directory/directory_tests.py`, in `tests/run-unit-tests.sh`) cover config generation, command building and
-injection attempts, join codes, signing and verification (tamper, wrong key, rollback), the client download, and the join plan.
 
 ## 9. Limits
 
@@ -307,7 +309,6 @@ injection attempts, join codes, signing and verification (tamper, wrong key, rol
 ## 10. Phase-2 ideas
 
 Second DC and replication; restore wizard with a rehearsal; signing key on a hardware key or offline with a "sign" button on a
-laptop; OU/security-group based policy scoping (read the PC's groups over Kerberos); delegated join permission instead of the
-computer quota (a join OU with create-child only for the code account); RADIUS (FreeRADIUS against Samba) for 802.1X; LAPS-style
-local administrator password rotation; BitLocker-like disk key escrow for Obuntu's LUKS; audit log page; email/ntfy alerts for the
-health page; import users from CSV; self-service password change from the PC with Kerberos expiry warnings.
+laptop; OU/security-group based policy scoping (read the PC's groups over Kerberos); RADIUS (FreeRADIUS against Samba) for
+802.1X; BitLocker-like disk key escrow for Obuntu's LUKS; audit log page; email/ntfy alerts for the health page; import users
+from CSV; self-service password change from the PC with Kerberos expiry warnings.
