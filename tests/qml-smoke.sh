@@ -231,6 +231,14 @@ if [[ -z "${custom_steps:-}" ]]; then
   ck esc
   expect "app options: Esc closes only the menu" [ "$(ctx)" = "closed" ]
   expect "app options: the launcher is still open after that Esc" grep -q 'app|Zyxqb Win App' <<<"$(ipc launcher rows)"
+  # A setting row: Down / Down / Enter reach the menu (not the result list behind it) and pick Assign keyboard shortcut…
+  ipc launcher contextrow root "night light" action "Night light" >/dev/null; sleep 0.9
+  expect "setting options: Open, Pin to favourites, Assign keyboard shortcut…, Copy command" [ "$(ctx)" = "menu|0|Open;Pin to favourites;Assign keyboard shortcut…;Copy command" ]
+  ck down; ck down
+  expect "setting options: two Down keys land on Assign keyboard shortcut…" [ "$(ctx | cut -c1-7)" = "menu|2|" ]
+  ck enter; sleep 0.8
+  expect "setting options: Enter picks it: the menu and launcher close for the shortcut panel" [ "$(ctx)" = "closed" ]
+  expect "setting options: the launcher closed to make way for it" grep -q '^false|' <<<"$(ipc launcher state | tr -d '"')"
   ipc launcher context zyxqc >/dev/null; sleep 0.9
   ck end; ck enter; sleep 1
   expect "app options: a core app is refused with a plain reason" bash -c '[[ "$0" == confirm\|0\|*"file manager"*"can'"'"'t be removed"* ]]' "$(ctx)"
