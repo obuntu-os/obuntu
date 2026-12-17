@@ -205,7 +205,10 @@ def smb_conf(p: dict) -> str:
         "\tlanman auth = no",
         "\tclient lanman auth = no",
         "\tldap server require strong auth = yes",
-        "\trestrict anonymous = 2",
+        # NOT 2: level 2 refuses every anonymous IPC$ connection, and `net ads join` (realm join, Samba membership)
+        # looks the domain SID up over an anonymous LSA pipe first, so it fails with NT_STATUS_INVALID_SID. Level 1
+        # still forbids anonymous enumeration of users, groups and shares.
+        "\trestrict anonymous = 1",
         "\tallow dns updates = secure only",
         f"\trpc server dynamic port range = {RPC_RANGE}",
         "\ttls enabled = yes",
