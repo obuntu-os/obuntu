@@ -1,8 +1,10 @@
 # Phone companion (optional, off by default)
 
 See Obuntu's notifications and answer its approval cards and password cards from your phone, over **Tailscale** or a
-private network you choose. Phase 1. Status: **Tested** in the Obuntu test VM (`phone_e2e` 44/44 with a stand-in phone, not yet with a real
-phone). Phase 2 (root and permission prompts on the phone: polkit, `sudo`, USB devices) is built, behind its own switch:
+private network you choose. Phase 1 + Phase 2 live VM proof: **Tested** in the Obuntu KVM test VM (`phone_e2e` 74/74 with a stand-in
+phone covering Phase 1 cards, real `pam_unix` 2FA pairing, live `polkitd`, `sudo -A`, `usb-prompt`, leak scan, and the `obuntu.polkit-agent`
+AppArmor profile; real physical iOS/Android phone hardware testing remains a hardware-only check). Phase 2 (root and permission prompts on
+the phone: polkit, `sudo`, USB devices) is behind its own switch:
 [PHONE-COMPANION-PHASE2.md](PHONE-COMPANION-PHASE2.md).
 
 ## How you use it
@@ -125,15 +127,16 @@ There is **no** route that runs a command, reads a file, opens a shell, changes 
 ## Files
 
 `overlay/usr/local/lib/obuntu/companion/` (`core.py` keys, the local CA and certificates, pairing, PAM check, signatures, limits, interfaces; `cards.py` the card bridge and the
-permission bus; `permission.py` desk + phone prompts, USB; `polkit_agent.py` the polkit agent and `sudo -A` helper; `server.py` incl. the setup page; `standin_phone.py` the test phone), `overlay/usr/share/obuntu/phone/` (the web app), `usr/local/bin/obuntu-phone`,
-`etc/systemd/user/obuntu-phone.service`, panel in `AiHubOverlay.qml`. Needs `python3-cryptography` and `qrencode`.
+permission bus; `permission.py` desk + phone prompts, USB; `polkit_agent.py` the polkit agent and `sudo -A` helper; `server.py` incl. the setup page; `standin_phone.py` the test phone), `overlay/usr/share/obuntu/phone/` (the web app), `usr/local/bin/obuntu-phone`, `usr/local/bin/obuntu-polkit-agent`,
+`etc/systemd/user/obuntu-phone.service`, `etc/systemd/user/obuntu-polkit-agent.service`, `etc/apparmor.d/obuntu.polkit-agent`, panel in `AiHubOverlay.qml`. Needs `python3-cryptography` and `qrencode`.
 
 ## Tests
 
 * `companion/companion_tests.py` (47 original tests, now with the laptop-password pairing, plus the local CA, the setup page, Tailscale tier and 2FA tests) and
-  `companion/polkit_agent_tests.py` (the polkit agent, askpass, USB prompt, permission bus, locked-screen rules): pairing token one-use and expiry, signatures, replay, sessions, rate limits and
+  `companion/polkit_agent_tests.py` (the polkit agent, askpass, USB prompt, permission bus, locked-screen rules, D-Bus signatures, and the `obuntu.polkit-agent` AppArmor profile): pairing token one-use and expiry, signatures, replay, sessions, rate limits and
   lockout, interface binding (never 0.0.0.0, public or link-local), who may connect, redaction, password encryption, policy off,
   card answering (first answer wins, scopes, password card), a real TLS server with a Python stand-in phone, **and the web
   app's own `crypto.js` + `client.js` run under Node against the real server** (WebCrypto ↔ Python interoperability).
 * `tests/qml-smoke-phone.sh`: the panel (switch, networks, QR, countdown, pairing closes when a phone pairs, Remove, policy lock).
-* `tools/vm/guest/phone_e2e.py`: inside a throwaway VM, with the phone in a second network namespace joined by a veth pair.
+* `tests/test-security-backports.sh`: offline `apparmor_parser -Q` check and `obuntu-confine` wiring for `obuntu.polkit-agent` and the decoder profiles.
+* `tools/vm/guest/phone_e2e.py`: 74/74 checks inside a throwaway KVM VM, with the phone in a second network namespace joined by a veth pair (Phase 1 cards + Phase 2 live `polkitd`, PAM 2FA, `sudo -A`, `usb-prompt`, leak scan, and AppArmor confinement).

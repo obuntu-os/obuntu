@@ -16,7 +16,7 @@ set -eu
 D=/etc/apparmor.d
 FC="$D/force-complain"
 STATE=/var/lib/obuntu/confine-mode
-PROFILES="obuntu.mpv obuntu.ffmpeg obuntu.tesseract obuntu.tumblerd obuntu.imv"
+PROFILES="obuntu.mpv obuntu.ffmpeg obuntu.tesseract obuntu.tumblerd obuntu.imv obuntu.polkit-agent"
 
 aa_on() { command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ] &&
           [ -r /sys/module/apparmor/parameters/enabled ] &&

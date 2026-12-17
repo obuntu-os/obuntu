@@ -139,6 +139,7 @@ def classify(rel: str) -> str | None:
         "etc/apparmor.d/obuntu.tesseract",
         "etc/apparmor.d/obuntu.tumblerd",
         "etc/apparmor.d/obuntu.imv",
+        "etc/apparmor.d/obuntu.polkit-agent",
         "etc/apparmor.d/abstractions/obuntu-decoder-secrets",
         "etc/apt/preferences.d/60-obuntu-security-backports",
         "etc/apt/sources.list.d/obuntu-security-backports.sources",

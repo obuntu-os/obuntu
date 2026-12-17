@@ -618,6 +618,38 @@ class Transports(unittest.TestCase):
         out = subprocess.run(["sh", "-n", str(root / "usr/local/lib/obuntu/sh/askpass")], capture_output=True)
         self.assertEqual(out.returncode, 0)
 
+    def test_polkit_dbus_registration_signatures_use_string_object_path(self):
+        """polkitd's RegisterAuthenticationAgent takes ((sa{sv})ss) and UnregisterAuthenticationAgent takes ((sa{sv})s)."""
+        src = pathlib.Path(polkit_agent.__file__).read_text()
+        self.assertIn('GLib.Variant("((sa{sv})ss)"', src)
+        self.assertIn('GLib.Variant("((sa{sv})s)"', src)
+        self.assertNotIn('GLib.Variant("((sa{sv})so)"', src)
+        self.assertNotIn('GLib.Variant("((sa{sv})o)"', src)
+
+    def test_apparmor_profile_exists_is_wired_and_parses(self):
+        lib = pathlib.Path(__file__).resolve().parents[1]
+        overlay = lib.parents[3]
+        repo = overlay.parent
+        prof = overlay / "etc/apparmor.d/obuntu.polkit-agent"
+        self.assertTrue(prof.is_file(), f"missing {prof}")
+        text = prof.read_text()
+        self.assertIn("profile obuntu-polkit-agent /usr/local/bin/obuntu-polkit-agent", text)
+        self.assertNotRegex(text, r"(?m)^profile .*complain", "obuntu-confine manages complain/enforce via force-complain symlinks")
+        for need in ("deny network inet,", "deny network inet6,", "deny ptrace (trace),",
+                     "include <abstractions/obuntu-decoder-secrets>", "peer=(name=org.freedesktop.PolicyKit1)",
+                     "peer=(name=org.freedesktop.login1)", "@{run}/polkit/agent-helper.socket rw,",
+                     "/usr/lib/polkit-1/polkit-agent-helper-1 PUx,"):
+            self.assertIn(need, text)
+        confine = (overlay / "usr/local/lib/obuntu/sh/obuntu-confine").read_text()
+        self.assertIn("obuntu.polkit-agent", confine)
+        debs = (repo / "scripts/build-obuntu-debs.sh").read_text()
+        self.assertIn('"etc/apparmor.d/obuntu.polkit-agent"', debs)
+        if shutil.which("apparmor_parser"):
+            r = subprocess.run(["apparmor_parser", "-Q", "-K", "--skip-cache",
+                                "-I", str(overlay / "etc/apparmor.d"), "-I", "/etc/apparmor.d", str(prof)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
 
 # --------------------------------------------------------------------------- sudo -A
 
