@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Automated upstream GitHub-release sync for pinned Obuntu .deb builders.
+"""Automated upstream GitHub-release sync for pinned Obuntu packages & integrations.
 
-Tracks upstream releases for pinned third-party .deb build scripts in this
-repository (for example ``obuntu-flea`` from ``thisisgm/flea`` and
-``obuntu-gliff`` from ``omacom/gliff``).
+Tracks upstream releases for pinned third-party .deb build scripts and desktop
+integrations in this repository (for example ``obuntu-flea`` from
+``thisisgm/flea``, ``obuntu-gliff`` from ``omacom/gliff``, and
+``obuntu-spacedock`` from ``priard/spacedock``).
 
 Commands:
-  check   Read pinned versions from build scripts, query GitHub Releases API,
-          and report whether each package is up to date or outdated.
-  update  Download upstream release assets (or resolve git tag commit), verify
-          SHA-256 digests (cross-checking upstream checksum files when
-          present), update ONLY the pinned version/digest lines, and validate
-          the rewritten build script with ``bash -n``.
+  check   Read pinned versions from build scripts / integration modules, query
+          GitHub Releases API, and report whether each package is up to date
+          or outdated.
+  update  Download upstream release assets or tag tarballs (or resolve git tag
+          commit), verify SHA-256 digests (cross-checking upstream checksum
+          files when present), update ONLY the pinned version/digest lines, and
+          validate rewritten shell scripts with ``bash -n`` or Python modules
+          with ``py_compile`` + unit tests.
 
 Safety guarantees:
   - Standard library only; never executes downloaded binaries or scripts.
@@ -71,11 +74,11 @@ class ArchAssetSpec:
 
 @dataclass(frozen=True)
 class PackageSpec:
-    """Registry entry for a pinned upstream GitHub-release .deb builder."""
+    """Registry entry for a pinned upstream GitHub-release package or integration."""
 
     name: str
     repo: str
-    kind: str  # "release-assets" or "git-tag-commit"
+    kind: str  # "release-assets", "git-tag-commit", or "python-tarball-pin"
     script: str
     tag_var: str
     aliases: tuple[str, ...] = ()
@@ -84,6 +87,10 @@ class PackageSpec:
     checksum_assets: tuple[str, ...] = ()
     comment_prefix: str | None = None
     commit_var: str | None = None
+    sha_var: str | None = None
+    tarball_url_template: str | None = None
+    unittest_cwd: str | None = None
+    unittest_module: str | None = None
     dockerfile: str | None = None
     arches: tuple[str, ...] = ("amd64", "arm64")
 
@@ -123,6 +130,19 @@ REGISTRY: dict[str, PackageSpec] = {
         commit_var="GLIFF_COMMIT",
         dockerfile="docker/Dockerfile.gliff",
         arches=("amd64",),
+    ),
+    "obuntu-spacedock": PackageSpec(
+        name="obuntu-spacedock",
+        repo="priard/spacedock",
+        kind="python-tarball-pin",
+        script="overlay/usr/local/lib/obuntu/desktop/spacedock.py",
+        tag_var="PINNED_REF",
+        aliases=("spacedock",),
+        sha_var="PINNED_SHA256",
+        tarball_url_template="https://github.com/{repo}/archive/refs/tags/{tag}.tar.gz",
+        unittest_cwd="overlay/usr/local/lib/obuntu",
+        unittest_module="desktop.spacedock_tests",
+        arches=("all",),
     ),
 }
 
@@ -252,6 +272,15 @@ def _shell_var_pattern(var_name: str, value_pattern: str) -> re.Pattern[str]:
     )
 
 
+def _python_str_var_pattern(var_name: str, value_pattern: str) -> re.Pattern[str]:
+    return re.compile(
+        rf'^(?P<prefix>{re.escape(var_name)}\s*=\s*")'
+        rf"(?P<val>{value_pattern})"
+        r'(?P<suffix>")$',
+        re.MULTILINE,
+    )
+
+
 def _extract_single(pattern: re.Pattern[str], text: str, label: str, path: Path) -> str:
     matches = list(pattern.finditer(text))
     if len(matches) != 1:
@@ -273,11 +302,28 @@ def _replace_single(
 
 
 def read_current_pin(spec: PackageSpec, repo_root: Path) -> dict[str, Any]:
-    """Read the currently pinned version and digests/commit from a package's build script."""
+    """Read the currently pinned version and digests/commit from a package's source file."""
     script_path = repo_root / spec.script
     if not script_path.is_file():
-        raise SyncError(f"Build script not found: {script_path}")
+        raise SyncError(f"Pinned source file not found: {script_path}")
     text = script_path.read_text(encoding="utf-8")
+
+    if spec.kind == "python-tarball-pin":
+        tag_pat = _python_str_var_pattern(spec.tag_var, r'[^"\s]+')
+        current_tag = _extract_single(tag_pat, text, spec.tag_var, script_path)
+        if parse_stable_semver(current_tag) is None:
+            raise SyncError(
+                f"Pinned {spec.tag_var}={current_tag!r} in {script_path} is not valid stable semver"
+            )
+        if not spec.sha_var:
+            raise SyncError(f"Package {spec.name} missing sha_var configuration")
+        sha_pat = _python_str_var_pattern(spec.sha_var, r'[^"\s]+')
+        raw_sha = _extract_single(sha_pat, text, spec.sha_var, script_path)
+        return {
+            "tag": current_tag,
+            "script": str(script_path),
+            "sha256": validate_sha256(raw_sha),
+        }
 
     tag_pat = _shell_var_pattern(spec.tag_var, r'[^"}\s]+')
     current_tag = _extract_single(tag_pat, text, spec.tag_var, script_path)
@@ -425,6 +471,37 @@ def rewrite_dockerfile_pins(
     return out
 
 
+def rewrite_python_tarball_pin(
+    text: str,
+    spec: PackageSpec,
+    new_tag: str,
+    new_sha256: str,
+    script_path: Path,
+) -> str:
+    """Return updated Python module content with ONLY pinned tag/SHA-256 lines rewritten."""
+    if parse_stable_semver(new_tag) is None:
+        raise SyncError(f"Refusing to write non-semver tag: {new_tag!r}")
+    sha = validate_sha256(new_sha256)
+    if not spec.sha_var:
+        raise SyncError(f"Package {spec.name} missing sha_var")
+
+    out = _replace_single(
+        _python_str_var_pattern(spec.tag_var, r'[^"\s]+'),
+        text,
+        new_tag,
+        spec.tag_var,
+        script_path,
+    )
+    out = _replace_single(
+        _python_str_var_pattern(spec.sha_var, r'[^"\s]+'),
+        out,
+        sha,
+        spec.sha_var,
+        script_path,
+    )
+    return out
+
+
 def validate_bash_syntax(script_path: Path) -> None:
     """Validate shell script syntax with ``bash -n``."""
     proc = subprocess.run(
@@ -436,6 +513,46 @@ def validate_bash_syntax(script_path: Path) -> None:
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout).strip()
         raise SyncError(f"bash -n validation failed for {script_path}: {err}")
+
+
+def validate_python_syntax(script_path: Path) -> None:
+    """Validate Python module syntax with ``py_compile`` without writing __pycache__."""
+    with tempfile.TemporaryDirectory(prefix="obuntu-pycompile-") as td:
+        cfile = str(Path(td) / "check.pyc")
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                "import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)",
+                str(script_path),
+                cfile,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout).strip()
+        raise SyncError(f"py_compile validation failed for {script_path}: {err}")
+
+
+def validate_python_unittests(repo_root: Path, cwd_rel: str, module_name: str) -> None:
+    """Run a package's Python unittest suite when present in ``repo_root``."""
+    cwd = repo_root / cwd_rel
+    mod_file = cwd / (module_name.replace(".", "/") + ".py")
+    if not mod_file.is_file():
+        return
+    proc = subprocess.run(
+        [sys.executable, "-B", "-m", "unittest", "-q", module_name],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout).strip()
+        raise SyncError(f"unittest {module_name} failed after update: {err}")
 
 
 def _validate_https_url(url: str) -> None:
@@ -467,6 +584,35 @@ def _atomic_write_script(target_path: Path, content: str, dry_run: bool) -> None
             fh.write(content)
         shutil.copymode(target_path, tmp_path)
         validate_bash_syntax(tmp_path)
+        os.replace(tmp_path, target_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_write_python(target_path: Path, content: str, dry_run: bool) -> None:
+    """Validate rewritten Python module with ``py_compile`` and atomically replace target."""
+    if dry_run:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", suffix=".py", delete=False
+        ) as tf:
+            tf.write(content)
+            tmp_path = Path(tf.name)
+        try:
+            validate_python_syntax(tmp_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        return
+
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(target_path.parent), prefix=f".{target_path.name}.", suffix=".tmp"
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        shutil.copymode(target_path, tmp_path)
+        validate_python_syntax(tmp_path)
         os.replace(tmp_path, target_path)
     except Exception:
         tmp_path.unlink(missing_ok=True)
@@ -649,6 +795,8 @@ def check_package(
     }
     if "digests" in current:
         entry["current_digests"] = current["digests"]
+    if "sha256" in current:
+        entry["current_sha256"] = current["sha256"]
     if "commit" in current:
         entry["current_commit"] = current["commit"]
     return entry
@@ -723,6 +871,17 @@ def update_package(
 
     if spec.kind == "git-tag-commit":
         return _update_git_tag_commit_package(
+            spec=spec,
+            current_tag=current_tag,
+            target_tag=target_tag,
+            release_url=release_url,
+            dry_run=dry_run,
+            repo_root=repo_root,
+            gh=gh,
+        )
+
+    if spec.kind == "python-tarball-pin":
+        return _update_python_tarball_pin_package(
             spec=spec,
             current_tag=current_tag,
             target_tag=target_tag,
@@ -915,6 +1074,64 @@ def _update_git_tag_commit_package(
     }
 
 
+def _update_python_tarball_pin_package(
+    *,
+    spec: PackageSpec,
+    current_tag: str,
+    target_tag: str,
+    release_url: str,
+    dry_run: bool,
+    repo_root: Path,
+    gh: GitHubClient,
+) -> dict[str, Any]:
+    tarball_url = (
+        spec.tarball_url_template or "https://github.com/{repo}/archive/refs/tags/{tag}.tar.gz"
+    ).format(repo=spec.repo, tag=target_tag, version=target_tag.lstrip("v"))
+
+    with tempfile.TemporaryDirectory(prefix="obuntu-upstream-sync-") as tmp_dir:
+        dest = Path(tmp_dir) / f"{spec.name}-{target_tag}.tar.gz"
+        digest, size_bytes = gh.download_and_sha256(tarball_url, dest)
+
+    script_path = repo_root / spec.script
+    original = script_path.read_text(encoding="utf-8")
+    updated = rewrite_python_tarball_pin(
+        original,
+        spec=spec,
+        new_tag=target_tag,
+        new_sha256=digest,
+        script_path=script_path,
+    )
+
+    _atomic_write_python(script_path, updated, dry_run=dry_run)
+
+    if (
+        not dry_run
+        and updated != original
+        and spec.unittest_cwd
+        and spec.unittest_module
+    ):
+        try:
+            validate_python_unittests(repo_root, spec.unittest_cwd, spec.unittest_module)
+        except Exception:
+            _atomic_write_python(script_path, original, dry_run=False)
+            raise
+
+    return {
+        "package": spec.name,
+        "repo": spec.repo,
+        "kind": spec.kind,
+        "previous_tag": current_tag,
+        "new_tag": target_tag,
+        "sha256": digest,
+        "tarball_url": tarball_url,
+        "size_bytes": size_bytes,
+        "updated": (updated != original),
+        "dry_run": dry_run,
+        "release_url": release_url,
+        "files_changed": [spec.script] if updated != original else [],
+    }
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     specs = (
@@ -935,7 +1152,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         for r in results:
             flag = "OUTDATED" if r["outdated"] else r["status"].upper()
             print(
-                f"{r['package']:14s} {r['current_tag']:10s} -> {r['latest_tag']:10s} "
+                f"{r['package']:16s} {r['current_tag']:10s} -> {r['latest_tag']:10s} "
                 f"[{flag}] ({r['repo']})"
             )
     return 0
@@ -970,6 +1187,8 @@ def cmd_update(args: argparse.Namespace) -> int:
             if "digests" in result:
                 for arch, sha in result["digests"].items():
                     print(f"  {arch}: {sha}")
+            if "sha256" in result:
+                print(f"  sha256: {result['sha256']}")
             if "commit" in result:
                 print(f"  commit: {result['commit']}")
     return 0

@@ -1,9 +1,24 @@
 #!/usr/bin/env bash
 # Scoped Obuntu bridge for `omarchy-hyprland-workspace-layout-current`.
+# Upstream Spacedock Model.parseLayouts() accepts: dwindle | scrolling | floating.
 set -euo pipefail
+
+ws="${1:-}"
+if [[ -n "$ws" ]]; then
+  fdir="${XDG_RUNTIME_DIR:-/tmp}/obuntu-floating-ws"
+  if [[ -f "${fdir}/floating-ws-${ws//\//_}" ]]; then
+    echo "floating"
+    exit 0
+  fi
+fi
+
+layout=""
 if command -v hyprctl >/dev/null 2>&1; then
   layout="$(hyprctl -j getoption general:layout 2>/dev/null | jq -r '.str // "dwindle"' 2>/dev/null || echo dwindle)"
-  echo "${layout:-dwindle}"
-else
-  echo "dwindle"
 fi
+
+case "${layout:-dwindle}" in
+  scrolling) echo "scrolling" ;;
+  floating|freedom) echo "floating" ;;
+  *) echo "dwindle" ;;
+esac

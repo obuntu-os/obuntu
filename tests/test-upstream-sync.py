@@ -221,6 +221,17 @@ class RealRepoParsingTests(unittest.TestCase):
         self.assertIsNotNone(sync.parse_stable_semver(pin["tag"]))
         sync.validate_git_commit(pin["commit"])
 
+    def test_parse_real_spacedock_pin(self):
+        spec = sync.resolve_package("obuntu-spacedock")
+        self.assertEqual(spec.name, "obuntu-spacedock")
+        self.assertEqual(spec.kind, "python-tarball-pin")
+        self.assertEqual(sync.resolve_package("spacedock").name, "obuntu-spacedock")
+        pin = sync.read_current_pin(spec, REPO_ROOT)
+        semver = sync.parse_stable_semver(pin["tag"])
+        self.assertIsNotNone(semver)
+        self.assertGreaterEqual(semver, (0, 13, 2))
+        sync.validate_sha256(pin["sha256"])
+
     def test_unknown_package_raises(self):
         with self.assertRaises(sync.SyncError):
             sync.resolve_package("nonexistent-pkg")
@@ -232,9 +243,14 @@ class UpdateBehaviorTests(unittest.TestCase):
         self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
         (self.tmp / "scripts").mkdir(parents=True)
         (self.tmp / "docker").mkdir(parents=True)
+        (self.tmp / "overlay" / "usr" / "local" / "lib" / "obuntu" / "desktop").mkdir(parents=True)
         shutil.copy2(REPO_ROOT / "scripts" / "build-flea-deb.sh", self.tmp / "scripts" / "build-flea-deb.sh")
         shutil.copy2(REPO_ROOT / "scripts" / "build-gliff-deb.sh", self.tmp / "scripts" / "build-gliff-deb.sh")
         shutil.copy2(REPO_ROOT / "docker" / "Dockerfile.gliff", self.tmp / "docker" / "Dockerfile.gliff")
+        shutil.copy2(
+            REPO_ROOT / "overlay" / "usr" / "local" / "lib" / "obuntu" / "desktop" / "spacedock.py",
+            self.tmp / "overlay" / "usr" / "local" / "lib" / "obuntu" / "desktop" / "spacedock.py",
+        )
 
     def test_update_flea_temp_copy_rewrites_pins_and_passes_bash_n(self):
         spec = sync.resolve_package("obuntu-flea")
@@ -413,6 +429,101 @@ class UpdateBehaviorTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_check_spacedock_reports_outdated_and_up_to_date(self):
+        spec = sync.resolve_package("obuntu-spacedock")
+        current_pin = sync.read_current_pin(spec, self.tmp)
+        current_tag = current_pin["tag"]
+
+        rel_same = {
+            "tag_name": current_tag,
+            "draft": False,
+            "prerelease": False,
+            "html_url": f"https://github.com/priard/spacedock/releases/tag/{current_tag}",
+            "assets": [],
+        }
+        rel_pre = {
+            "tag_name": "v0.99.0-rc1",
+            "draft": False,
+            "prerelease": True,
+            "assets": [],
+        }
+        c_same = FakeGitHubClient(releases={"priard/spacedock": [rel_pre, rel_same]})
+        r_same = sync.check_package(spec, repo_root=self.tmp, client=c_same)
+        self.assertFalse(r_same["outdated"])
+        self.assertEqual(r_same["status"], "up-to-date")
+        self.assertEqual(r_same["current_sha256"], current_pin["sha256"])
+
+        rel_new = {
+            "tag_name": "v0.14.0",
+            "draft": False,
+            "prerelease": False,
+            "html_url": "https://github.com/priard/spacedock/releases/tag/v0.14.0",
+            "assets": [],
+        }
+        c_new = FakeGitHubClient(releases={"priard/spacedock": [rel_pre, rel_new, rel_same]})
+        r_new = sync.check_package(spec, repo_root=self.tmp, client=c_new)
+        self.assertTrue(r_new["outdated"])
+        self.assertEqual(r_new["status"], "outdated")
+        self.assertEqual(r_new["latest_tag"], "v0.14.0")
+
+    def test_update_spacedock_rewrites_pin_sha256_and_validates_syntax(self):
+        spec = sync.resolve_package("obuntu-spacedock")
+        target_path = self.tmp / spec.script
+        orig_pin = sync.read_current_pin(spec, self.tmp)
+        orig_text = target_path.read_text(encoding="utf-8")
+
+        tarball_bytes = b"mock-spacedock-v0.14.0-source-tarball"
+        expected_sha = hashlib.sha256(tarball_bytes).hexdigest().lower()
+        tarball_url = "https://github.com/priard/spacedock/archive/refs/tags/v0.14.0.tar.gz"
+        rel = {
+            "tag_name": "v0.14.0",
+            "draft": False,
+            "prerelease": False,
+            "html_url": "https://github.com/priard/spacedock/releases/tag/v0.14.0",
+            "assets": [],
+        }
+        client = FakeGitHubClient(
+            releases={"priard/spacedock": [rel]},
+            blobs={tarball_url: tarball_bytes},
+        )
+
+        # Dry run validates syntax without modifying the file
+        dry = sync.update_package(spec, dry_run=True, repo_root=self.tmp, client=client)
+        self.assertTrue(dry["updated"])
+        self.assertTrue(dry["dry_run"])
+        self.assertEqual(dry["sha256"], expected_sha)
+        self.assertEqual(target_path.read_text(encoding="utf-8"), orig_text)
+
+        # Real update rewrites ONLY PINNED_REF and PINNED_SHA256
+        res = sync.update_package(spec, repo_root=self.tmp, client=client)
+        self.assertTrue(res["updated"])
+        self.assertEqual(res["previous_tag"], orig_pin["tag"])
+        self.assertEqual(res["new_tag"], "v0.14.0")
+        self.assertEqual(res["sha256"], expected_sha)
+        self.assertEqual(res["tarball_url"], tarball_url)
+        self.assertEqual(res["files_changed"], [spec.script])
+
+        new_pin = sync.read_current_pin(spec, self.tmp)
+        self.assertEqual(new_pin["tag"], "v0.14.0")
+        self.assertEqual(new_pin["sha256"], expected_sha)
+
+        updated_text = target_path.read_text(encoding="utf-8")
+        self.assertEqual(len(updated_text.splitlines()), len(orig_text.splitlines()))
+        sync.validate_python_syntax(target_path)
+
+        # Idempotent no-op once already at v0.14.0
+        client.downloaded_urls.clear()
+        noop = sync.update_package(spec, repo_root=self.tmp, client=client)
+        self.assertFalse(noop["updated"])
+        self.assertEqual(noop["reason"], "already-up-to-date")
+        self.assertEqual(client.downloaded_urls, [])
+
+    def test_validate_python_syntax_rejects_invalid_python(self):
+        bad_py = self.tmp / "broken.py"
+        bad_py.write_text("def broken(:\n    pass\n", encoding="utf-8")
+        with self.assertRaisesRegex(sync.SyncError, "py_compile validation failed"):
+            sync.validate_python_syntax(bad_py)
 
 
 if __name__ == "__main__":

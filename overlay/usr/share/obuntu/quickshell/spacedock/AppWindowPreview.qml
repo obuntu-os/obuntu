@@ -163,12 +163,22 @@ PopupWindow {
 
     function activateWin(w) {
         if (!w) return;
-        if (w.minimised && w.address) {
+        const addr = String(w.address || "");
+        const validAddr = /^0x[0-9a-f]+$/i.test(addr);
+        if (w.minimised && validAddr) {
             const ws = spacedock.activeWs > 0 ? spacedock.activeWs : 1;
-            Hyprland.dispatch("movetoworkspace " + ws + ",address:" + w.address);
-            Hyprland.dispatch("focuswindow address:" + w.address);
+            Hyprland.dispatch("movetoworkspace " + ws + ",address:" + addr);
+            Hyprland.dispatch("focuswindow address:" + addr);
+            Hyprland.dispatch("alterzorder top,address:" + addr);
         } else if (spacedock && spacedock.focusWindow && w.raw) {
             spacedock.focusWindow(w.raw);
+            if (validAddr) {
+                Hyprland.dispatch("focuswindow address:" + addr);
+                Hyprland.dispatch("alterzorder top,address:" + addr);
+            }
+        } else if (validAddr) {
+            Hyprland.dispatch("focuswindow address:" + addr);
+            Hyprland.dispatch("alterzorder top,address:" + addr);
         } else if (w.toplevel) {
             w.toplevel.activate();
         }
