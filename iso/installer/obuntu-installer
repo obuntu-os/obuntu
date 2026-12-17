@@ -1027,6 +1027,7 @@ step_encryption() {
 # Enterprise profile, which blocks it.
 OBI_APP_SET="bare"
 OBI_FILES="flea"
+OBI_DOCK_STYLE="obuntu"
 OBI_BROWSER="zen"
 OBI_ADDONS=""
 step_apps() {
@@ -1044,6 +1045,14 @@ step_apps() {
   case "${c}" in
     Thunar*) OBI_FILES="thunar" ;;
     *) OBI_FILES="flea" ;;
+  esac
+
+  c="$(choose "Dock" \
+    "Obuntu Dock (compact bottom dock with live window previews — default)" \
+    "SpaceDock (floating workspace dock + live window previews)")" || return 1
+  case "${c}" in
+    SpaceDock*) OBI_DOCK_STYLE="spacedock" ;;
+    *) OBI_DOCK_STYLE="obuntu" ;;
   esac
 
   c="$(choose "Default web browser" \
@@ -1132,6 +1141,7 @@ step_review() {
     "Drive:       ${OBI_DISK_LABEL}" \
     "Encryption:  ${enc}" \
     "Filesystem:  $( [[ "${OBI_FS}" == btrfs ]] && echo "Btrfs with snapshots (whole drive)" || echo "ext4 on LVM (whole drive)")" \
+    "Dock:        $( [[ "${OBI_DOCK_STYLE}" == spacedock ]] && echo "SpaceDock (floating workspace dock + live window previews)" || echo "Obuntu Dock" )" \
     "Apps:        $(apps_summary)"
   echo
   note "ALL DATA ON ${OBI_DISK} WILL BE PERMANENTLY ERASED." "${DANGER}"
@@ -1253,6 +1263,7 @@ apply() {
      OBI_WIFI_PASSWORD="${OBI_WIFI_PASSWORD}" \
      OBI_APP_SET="${OBI_APP_SET}" \
      OBI_FILES="${OBI_FILES}" \
+     OBI_DOCK_STYLE="${OBI_DOCK_STYLE}" \
      OBI_BROWSER="${OBI_BROWSER}" \
      OBI_ADDONS="${OBI_ADDONS}" \
      write_config 2>>"${LOG}"; then

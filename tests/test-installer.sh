@@ -33,7 +33,7 @@ run_installer() {
 echo "--- Guided install (encrypted, whole disk) ---"
 cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
 # welcome, keyboard (search + pick), time zone (search + pick), name, username,
-# hostname, password x2, disk, encryption, apps (set, browser, add-ons, antivirus), review, ERASE
+# hostname, password x2, disk, encryption, apps (set, files, dock, browser, add-ons, antivirus), review, ERASE
 cat >"${WORK}/answers" <<'EOF'
 1
 
@@ -49,6 +49,7 @@ secret123
 1
 1
 2
+1
 1
 3
 1,3
@@ -157,6 +158,7 @@ password1
 1
 1
 1
+1
 
 1
 1
@@ -199,6 +201,7 @@ secret123
 1
 1
 2
+1
 2
 
 1
@@ -241,6 +244,7 @@ secret123
 1
 1
 1
+1
 
 1
 1
@@ -277,6 +281,7 @@ Pat
 
 hunter22
 hunter22
+1
 1
 1
 1
@@ -507,5 +512,56 @@ grep -q 'SET=standard' "${WORK}/autoinstall.yaml" \
 out_phone="$(bash "${APPS}" system --set bare --files flea --browser none --addons phone --dry-run 2>&1)"
 grep -q 'Installing add-on: phone' <<<"${out_phone}" && grep -q 'obuntu-phone' <<<"${out_phone}" \
   && pass "obuntu-apps-setup installs optional obuntu-phone only when opted in" || fail "phone add-on plan: ${out_phone}"
+
+echo "--- TUI SpaceDock selection & obuntu-apps-setup SpaceDock dry-run ---"
+cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+cat >"${WORK}/answers-spacedock" <<'EOF'
+1
+
+1
+London
+1
+Space User
+
+space-box
+secret123
+secret123
+1
+2
+1
+1
+1
+2
+1
+
+1
+1
+ERASE
+EOF
+run_installer "${WORK}/answers-spacedock"
+grep -q 'Dock:.*SpaceDock (floating workspace dock + live window previews)' "${WORK}/out.txt" \
+  && pass "TUI review displays SpaceDock choice" || fail "SpaceDock missing from TUI review"
+python3 - "${WORK}/autoinstall.yaml" <<'PY' || fail "TUI SpaceDock autoinstall check failed"
+import base64, json, re, sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1]))["autoinstall"]
+first = cfg["late-commands"][0]
+assert "DOCK_STYLE=spacedock" in first, first
+m = re.search(r"printf '%s' '([A-Za-z0-9+/=]+)' \| base64 -d > /target/etc/obuntu/setup-choices\.json", first)
+assert m is not None, first
+decl = json.loads(base64.b64decode(m.group(1)).decode("utf-8"))
+assert decl["dock_style"] == "spacedock", decl
+print("  [PASS] TUI SpaceDock choice wired to DOCK_STYLE=spacedock and setup-choices.json")
+PY
+
+out_sd_sys="$(bash "${APPS}" system --set bare --files flea --browser none --dock-style spacedock --dry-run 2>&1)"
+grep -q '\[dry-run\] obuntu-spacedock install --system' <<<"${out_sd_sys}" \
+  && pass "obuntu-apps-setup install-system pre-installs SpaceDock system-wide when selected" || fail "SpaceDock system plan: ${out_sd_sys}"
+
+printf 'SET=bare\nFILES=flea\nBROWSER=none\nADDONS=\nASKED=installer\nDOCK_STYLE=spacedock\n' > "${OBUNTU_SETUP_CHOICES}"
+out_sd_usr="$(XDG_DATA_HOME="${WORK}/data" XDG_STATE_HOME="${WORK}/state-sd" XDG_CONFIG_HOME="${WORK}/config-sd" \
+  bash "${APPS}" user-steps --dry-run 2>&1)"
+grep -q '\[dry-run\] obuntu-dock set style spacedock' <<<"${out_sd_usr}" \
+  && grep -q '\[dry-run\] obuntu-dock set previews on' <<<"${out_sd_usr}" \
+  && pass "obuntu-apps-setup user-steps enables SpaceDock + live window previews" || fail "SpaceDock user-steps plan: ${out_sd_usr}"
 
 echo "=== GUIDED INSTALLER TESTS PASSED ==="

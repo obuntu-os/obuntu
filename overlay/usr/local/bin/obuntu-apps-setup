@@ -331,6 +331,12 @@ install_system() {
   if has_addon enterprise; then
     say "Add-on enabled: Enterprise & directory tools"
   fi
+  if [[ "$C_DOCK_STYLE" == spacedock ]]; then
+    if [[ "$DRY" == 1 ]] || command -v obuntu-spacedock >/dev/null 2>&1; then
+      say "Pre-installing SpaceDock workspace dock (system-wide)..."
+      run obuntu-spacedock install --system || true
+    fi
+  fi
   # Optional antivirus (off unless chosen): packages, then the mode (units are enabled, signatures
   # are fetched when there is internet). Full wins if both are somehow set.
   local m
@@ -450,10 +456,21 @@ user_steps() {
     fi
   fi
   if [[ -n "$C_DOCK_STYLE" && "$(cat "$st/apps-dock-done" 2>/dev/null)" != "$C_DOCK_STYLE" ]]; then
-    if [[ "$DRY" == 1 ]]; then say "[dry-run] dock-style $C_DOCK_STYLE"
+    if [[ "$DRY" == 1 ]]; then
+      say "[dry-run] dock-style $C_DOCK_STYLE"
+      if [[ "$C_DOCK_STYLE" == spacedock ]]; then
+        say "[dry-run] obuntu-dock set style spacedock"
+        say "[dry-run] obuntu-dock set autohide off"
+        say "[dry-run] obuntu-dock set previews on"
+      fi
     elif command -v obuntu-dock >/dev/null 2>&1; then
       case "$C_DOCK_STYLE" in
-        obuntu|spacedock) obuntu-dock set style "$C_DOCK_STYLE" >/dev/null 2>&1 || true; obuntu-dock set autohide off >/dev/null 2>&1 || true ;;
+        obuntu) obuntu-dock set style obuntu >/dev/null 2>&1 || true; obuntu-dock set autohide off >/dev/null 2>&1 || true ;;
+        spacedock)
+          obuntu-dock set style spacedock >/dev/null 2>&1 || true
+          obuntu-dock set autohide off >/dev/null 2>&1 || true
+          obuntu-dock set previews on >/dev/null 2>&1 || true
+          ;;
         autohide) obuntu-dock set autohide smart >/dev/null 2>&1 || true ;;
         hidden) obuntu-dock set autohide on >/dev/null 2>&1 || true ;;
       esac

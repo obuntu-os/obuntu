@@ -79,6 +79,7 @@ class ObuntuPhonePackageSplitTests(unittest.TestCase):
             # Phone companion files live in obuntu-phone, NOT in obuntu-ai
             phone_contents = subprocess.check_output(["dpkg-deb", "-c", str(debs["obuntu-phone"])], text=True)
             ai_contents = subprocess.check_output(["dpkg-deb", "-c", str(debs["obuntu-ai"])], text=True)
+            desk_contents = subprocess.check_output(["dpkg-deb", "-c", str(debs["obuntu-desktop"])], text=True)
             for rel in (
                 "./usr/local/bin/obuntu-phone",
                 "./usr/local/bin/obuntu-polkit-agent",
@@ -89,6 +90,12 @@ class ObuntuPhonePackageSplitTests(unittest.TestCase):
             ):
                 self.assertIn(rel, phone_contents, f"{rel} missing from obuntu-phone .deb")
                 self.assertNotIn(rel, ai_contents, f"{rel} still present in obuntu-ai .deb")
+
+            # Both original Obuntu SpaceDock themes are packaged in obuntu-desktop
+            for theme_id in ("obuntu-spacedock-light", "obuntu-spacedock-dark"):
+                for fname in ("theme.toml", "colors.toml", "wallpaper.jpg"):
+                    rel = f"./usr/share/obuntu/themes/{theme_id}/{fname}"
+                    self.assertIn(rel, desk_contents, f"{rel} missing from obuntu-desktop .deb")
 
     def test_build_debs_classifies_setup_gui_into_desktop(self):
         script = BUILD_DEBS.read_text(encoding="utf-8")
@@ -301,9 +308,87 @@ class SetupGuiCliAndLauncherTests(unittest.TestCase):
         )
         state = json.loads(res.stdout)
         self.assertEqual(state["mode"], "install")
-        self.assertGreaterEqual(len(state["themes"]), 15)
+        self.assertGreaterEqual(len(state["themes"]), 27)
         self.assertEqual(state["disks"][0]["path"], "/dev/fakedisk0")
         self.assertFalse(state["choices"]["modules"]["phone_companion"])
+
+        # Both SpaceDock themes appear prominently at the top of the theme picker with accurate swatches
+        top_ids = [t["id"] for t in state["themes"][:3]]
+        self.assertIn("obuntu-spacedock-dark", top_ids)
+        self.assertIn("obuntu-spacedock-light", top_ids)
+        by_id = {t["id"]: t for t in state["themes"]}
+        sd_light = by_id["obuntu-spacedock-light"]
+        sd_dark = by_id["obuntu-spacedock-dark"]
+        self.assertEqual(sd_light["name"], "Obuntu SpaceDock Light")
+        self.assertEqual(sd_light["appearance"], "light")
+        self.assertEqual(sd_light["bg"], "#fffaf0")
+        self.assertEqual(sd_light["accent"], "#b33d0c")
+        self.assertEqual(sd_dark["name"], "Obuntu SpaceDock Dark")
+        self.assertEqual(sd_dark["appearance"], "dark")
+        self.assertEqual(sd_dark["bg"], "#0d141e")
+        self.assertEqual(sd_dark["accent"], "#e87335")
+
+        # SpaceDock dock style description highlights Obuntu features
+        dock_meta = {d["id"]: d for d in state["dock_styles"]}
+        self.assertIn("live window previews", dock_meta["spacedock"]["hint"])
+        self.assertIn("Obuntu theme sync", dock_meta["spacedock"]["hint"])
+
+    def test_spacedock_dry_run_enables_previews(self):
+        choices = sb.profile_defaults("custom")
+        choices["dock_style"] = "spacedock"
+        choices["theme"] = "obuntu-spacedock-dark"
+        plan = sb.apply_choices(choices, mode="customize", dry_run=True)
+        self.assertTrue(plan["ok"])
+        flat_cmds = [" ".join(c) for c in plan["commands"]]
+        self.assertIn("obuntu-dock set style spacedock", flat_cmds)
+        self.assertIn("obuntu-dock set previews on", flat_cmds)
+        self.assertIn("obuntu-theme-set obuntu-spacedock-dark", flat_cmds)
+
+    def test_spacedock_app_window_preview_parity_and_system_flag(self):
+        pv = (ROOT / "overlay/usr/share/obuntu/quickshell/spacedock/AppWindowPreview.qml").read_text(encoding="utf-8")
+        for token in (
+            "Qt.MiddleButton",
+            "launchNewWindow",
+            "spacedock.launchApp",
+            "obuntu-launch",
+            "Qt.Key_Left",
+            "Qt.Key_Right",
+            "Qt.Key_Return",
+            "Qt.Key_Enter",
+            "Qt.Key_Delete",
+            "Qt.Key_Escape",
+            "teams",
+            "thunderbird",
+            "bitwarden",
+            "ScreencopyView",
+        ):
+            self.assertIn(token, pv, f"AppWindowPreview.qml missing {token}")
+
+        # Verify obuntu-spacedock install --system installs to target cleanly
+        sd_bin = ROOT / "overlay/usr/local/bin/obuntu-spacedock"
+        with tempfile.TemporaryDirectory(prefix="obuntu-sd-sys-") as td:
+            td_p = pathlib.Path(td)
+            src = td_p / "src"
+            src.mkdir()
+            (src / "manifest.json").write_text(json.dumps({
+                "schemaVersion": 1, "id": "priard.spacedock", "name": "Spacedock", "version": "0.13.2",
+            }), encoding="utf-8")
+            for f in ("Spacedock.qml", "DockWindow.qml", "Model.js"):
+                (src / f).write_text("// stub\n", encoding="utf-8")
+            dst = td_p / "sys/upstream"
+            env = dict(os.environ, OBUNTU_SPACEDOCK_DIR=str(dst), HOME=str(td_p / "home"))
+            (td_p / "home").mkdir()
+            res = subprocess.run(
+                [sys.executable, str(sd_bin), "install", "--system", "--source", str(src), "--json"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            payload = json.loads(res.stdout)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["path"], str(dst))
+            self.assertTrue((dst / "Spacedock.qml").is_file())
 
     def test_installer_gui_hook_switches_between_wayland_and_tui(self):
         with tempfile.TemporaryDirectory(prefix="obuntu-hook-test-") as td:

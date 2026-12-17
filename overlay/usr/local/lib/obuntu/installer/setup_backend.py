@@ -180,7 +180,7 @@ WINDOW_LAYOUTS_META = [
 
 DOCK_STYLES_META = [
     {"id": "obuntu", "title": "Obuntu Dock", "hint": "Compact bottom dock with live previews"},
-    {"id": "spacedock", "title": "SpaceDock", "hint": "Floating macOS-style dock"},
+    {"id": "spacedock", "title": "SpaceDock", "hint": "Floating workspace dock with live window previews, pin/unpin, auto-hide & Obuntu theme sync"},
     {"id": "autohide", "title": "Smart Auto-Hide", "hint": "Hides when windows are open"},
     {"id": "hidden", "title": "Minimal / Hidden", "hint": "Launcher-first, dock tucked away"},
 ]
@@ -339,15 +339,12 @@ def default_themes_dir() -> pathlib.Path:
     env_dir = os.environ.get("OBUNTU_THEMES_DIR")
     if env_dir and pathlib.Path(env_dir).is_dir():
         return pathlib.Path(env_dir)
-    installed = pathlib.Path("/usr/share/obuntu/themes")
-    if installed.is_dir():
-        return installed
     repo = _repo_root()
     if repo is not None:
         cand = repo / "overlay" / "usr" / "share" / "obuntu" / "themes"
         if cand.is_dir():
             return cand
-    return installed
+    return pathlib.Path("/usr/share/obuntu/themes")
 
 
 def default_installer_path() -> pathlib.Path:
@@ -382,7 +379,7 @@ def load_themes(themes_dir: pathlib.Path | None = None) -> list[dict[str, Any]]:
                     meta = tomllib.loads(tfile.read_text(encoding="utf-8")).get("theme", {})
                 items.append({
                     "id": d.name,
-                    "name": str(meta.get("name") or d.name.replace("-", " ").title()),
+                    "name": str(meta.get("display_name") or meta.get("name") or d.name.replace("-", " ").title()),
                     "appearance": str(meta.get("appearance") or "dark"),
                     "bg": str(colors.get("bg") or "#0b0e14"),
                     "surface": str(colors.get("surface") or "#141a24"),
@@ -393,14 +390,18 @@ def load_themes(themes_dir: pathlib.Path | None = None) -> list[dict[str, Any]]:
                 })
             except Exception:
                 continue
-    # Put Obuntu's flagship default first, then Obuntu originals, then classics.
+    # Put Obuntu's flagship default & SpaceDock originals first, then Obuntu originals, then classics.
     def _sort_key(t: dict[str, Any]) -> tuple[int, str]:
         tid = t["id"]
         if tid == "obuntu-obsidian":
             return (0, tid)
-        if tid.startswith("obuntu-"):
+        if tid == "obuntu-spacedock-dark":
             return (1, tid)
-        return (2, tid)
+        if tid == "obuntu-spacedock-light":
+            return (2, tid)
+        if tid.startswith("obuntu-"):
+            return (3, tid)
+        return (4, tid)
 
     items.sort(key=_sort_key)
     if not items:
@@ -898,6 +899,8 @@ def apply_choices(
     if dock in ("obuntu", "spacedock"):
         planned_cmds.append(["obuntu-dock", "set", "style", dock])
         planned_cmds.append(["obuntu-dock", "set", "autohide", "off"])
+        if dock == "spacedock":
+            planned_cmds.append(["obuntu-dock", "set", "previews", "on"])
     elif dock == "autohide":
         planned_cmds.append(["obuntu-dock", "set", "autohide", "smart"])
     elif dock == "hidden":

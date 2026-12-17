@@ -11,10 +11,11 @@ import qs.Commons as Commons
 // (ScreencopyView) whenever you hover any running app icon on the active
 // workspace or shelf:
 //   - Live capture only while the popup is visible (zero idle CPU, never saved)
-//   - Sensitive windows (password managers, polkit, pinentry, keyring) blurred
+//   - Sensitive windows (Teams/chat/mail/password managers, polkit, pinentry, keyring) hidden
 //   - Minimised windows shown dimmed and restored on click
 //   - Hovering the preview keeps an auto-hidden Spacedock open until you leave
-//   - Close (×) button per window card, plus workspace badge when on another WS
+//   - Close (×) button per window card, workspace badge when on another WS,
+//     middle-click to launch a new window, and keyboard navigation (Arrows/Enter/Delete/Esc)
 PopupWindow {
     id: pv
 
@@ -28,6 +29,7 @@ PopupWindow {
     property string appTitle: ""
     property string appKey: ""
     property bool open: false
+    property int selectedIndex: -1
 
     readonly property bool over: bodyHover.hovered
     readonly property bool thumbs: previewsMode === "on"
@@ -64,13 +66,36 @@ PopupWindow {
     onAnchorYChanged: if (visible && anchor.updateAnchor) anchor.updateAnchor()
     onImplicitWidthChanged: if (visible && anchor.updateAnchor) anchor.updateAnchor()
     onImplicitHeightChanged: if (visible && anchor.updateAnchor) anchor.updateAnchor()
+    onOpenChanged: {
+        if (!open) selectedIndex = -1;
+    }
+    onVisibleChanged: {
+        if (visible) {
+            if (selectedIndex < 0 && trackedWindows.length > 0) {
+                const idx = trackedWindows.findIndex(w => w && w.focused);
+                selectedIndex = idx >= 0 ? idx : 0;
+            }
+            popupBody.forceActiveFocus();
+        } else {
+            selectedIndex = -1;
+        }
+    }
+    onTrackedWindowsChanged: {
+        if (!trackedWindows.length) selectedIndex = -1;
+        else if (selectedIndex >= trackedWindows.length) selectedIndex = trackedWindows.length - 1;
+    }
 
     function isSensitive(win) {
         const cls = String((win && win.appId) || "").toLowerCase();
         const ttl = String((win && win.title) || "").toLowerCase();
         const sensitive = [
-            "keepassxc", "bitwarden", "1password", "enpass", "seahorse",
-            "polkit", "pinentry", "gcr-prompter", "obuntu-secret"
+            "keepass", "keepassxc", "bitwarden", "1password", "protonpass", "proton-pass",
+            "enpass", "lastpass", "dashlane", "seahorse", "keyring",
+            "polkit", "pinentry", "gcr-prompter", "obuntu-secret", "obuntu-secure",
+            "password", "passphrase", "vault",
+            "teams", "teams-for-linux", "slack", "signal", "telegram", "whatsapp",
+            "discord", "element", "thunderbird", "geary", "protonmail", "webmail",
+            "gmail", "outlook"
         ];
         for (let i = 0; i < sensitive.length; i++) {
             if (cls.indexOf(sensitive[i]) >= 0 || ttl.indexOf(sensitive[i]) >= 0) return true;
@@ -141,6 +166,8 @@ PopupWindow {
         appKey = icon.key;
         appTitle = spacedock.nameFor ? spacedock.nameFor(icon.key) : icon.key;
         trackedWindows = wins;
+        const focusedIdx = wins.findIndex(w => w && w.focused);
+        selectedIndex = focusedIdx >= 0 ? focusedIdx : 0;
         closeTimer.stop();
         if (switching) {
             // Reopen cleanly so Wayland remaps above the newly hovered icon
@@ -193,6 +220,70 @@ PopupWindow {
         onTriggered: if (!pv.over && !(pv.dockWindow && pv.dockWindow.hovered === pv.activeIcon)) pv.closeNow()
     }
 
+    function moveSelection(delta) {
+        if (!trackedWindows.length) return;
+        const base = selectedIndex < 0 ? (delta > 0 ? -1 : 0) : selectedIndex;
+        selectedIndex = (base + delta + trackedWindows.length) % trackedWindows.length;
+    }
+
+    function closeWin(w) {
+        if (w && w.toplevel) w.toplevel.close();
+    }
+
+    function launchNewWindow(w) {
+        const key = String(appKey || (w && w.appId) || "").trim();
+        if (!key) return;
+        if (spacedock && typeof spacedock.launchApp === "function") {
+            spacedock.launchApp(key);
+        } else {
+            const entry = DesktopEntries.byId(key) || DesktopEntries.heuristicLookup(key);
+            if (entry) {
+                const acts = entry.actions || [];
+                let launched = false;
+                for (let i = 0; i < acts.length; i++) {
+                    const label = String((acts[i].id || "") + " " + (acts[i].name || ""));
+                    if (/new[-_ ]?window/i.test(label) && !/private|incognito/i.test(label)) {
+                        acts[i].execute();
+                        launched = true;
+                        break;
+                    }
+                }
+                if (!launched) entry.execute();
+            } else {
+                Quickshell.execDetached(["obuntu-launch", key]);
+            }
+        }
+        closeNow();
+    }
+
+    function handleKey(ev) {
+        if (!visible || !trackedWindows.length) {
+            if (ev.key === Qt.Key_Escape && open) { closeNow(); return true; }
+            return false;
+        }
+        const k = ev.key;
+        if (k === Qt.Key_Right) moveSelection(1);
+        else if (k === Qt.Key_Left) moveSelection(-1);
+        else if (k === Qt.Key_Down) {
+            if (selectedIndex >= 0 && selectedIndex + cols < trackedWindows.length) selectedIndex += cols;
+            else moveSelection(1);
+        } else if (k === Qt.Key_Up) {
+            if (selectedIndex >= cols) selectedIndex -= cols;
+            else moveSelection(-1);
+        } else if (k === Qt.Key_Home) selectedIndex = 0;
+        else if (k === Qt.Key_End) selectedIndex = trackedWindows.length - 1;
+        else if (k === Qt.Key_Return || k === Qt.Key_Enter) {
+            activateWin(trackedWindows[selectedIndex >= 0 ? selectedIndex : 0]);
+        } else if (k === Qt.Key_Delete) {
+            closeWin(trackedWindows[selectedIndex >= 0 ? selectedIndex : 0]);
+        } else if (k === Qt.Key_Escape) {
+            closeNow();
+        } else {
+            return false;
+        }
+        return true;
+    }
+
     // Keep an auto-hidden Spacedock open while the pointer is over the preview popup
     onOverChanged: {
         if (over) {
@@ -241,11 +332,16 @@ PopupWindow {
     }
 
     Rectangle {
+        id: popupBody
         anchors.fill: parent
         radius: Math.min(Commons.Style.cornerRadius, 9)
         color: Commons.Color.popups.background
         border.width: Commons.Style.normalBorderWidth
         border.color: Commons.Color.popups.border
+        focus: pv.visible
+        Keys.onPressed: ev => {
+            if (pv.handleKey(ev)) ev.accepted = true;
+        }
 
         HoverHandler { id: bodyHover }
 
@@ -260,19 +356,24 @@ PopupWindow {
                 delegate: Item {
                     id: card
                     required property var modelData
+                    required property int index
                     readonly property var win: modelData
                     readonly property bool sensitive: pv.isSensitive(win)
                     readonly property bool hasShot: shotLoader.item ? !!shotLoader.item.hasContent : false
+                    readonly property bool kbSelected: pv.selectedIndex === index
                     width: pv.cardW
                     height: pv.cardH
 
-                    HoverHandler { id: cardHover }
+                    HoverHandler {
+                        id: cardHover
+                        onHoveredChanged: if (hovered) pv.selectedIndex = card.index
+                    }
 
                     Rectangle {
                         anchors.fill: parent
                         radius: Math.min(Commons.Style.cornerRadius, 5)
-                        color: cardHover.hovered ? Commons.Style.hoverFill : "transparent"
-                        border.width: win.focused ? 1 : 0
+                        color: (cardHover.hovered || card.kbSelected) ? Commons.Style.hoverFill : "transparent"
+                        border.width: (card.kbSelected || win.focused) ? 1 : 0
                         border.color: Commons.Color.accent
                     }
 
@@ -348,8 +449,12 @@ PopupWindow {
 
                     MouseArea {
                         anchors.fill: parent
+                        acceptedButtons: Qt.LeftButton | Qt.MiddleButton
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: pv.activateWin(card.win)
+                        onClicked: mouse => {
+                            if (mouse.button === Qt.MiddleButton) pv.launchNewWindow(card.win);
+                            else pv.activateWin(card.win);
+                        }
                     }
 
                     // Bottom bar: window title + close button
