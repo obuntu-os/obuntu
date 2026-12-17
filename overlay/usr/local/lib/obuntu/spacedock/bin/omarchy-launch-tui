@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Scoped Obuntu bridge for `omarchy-launch-tui` called by priard/spacedock.
+set -euo pipefail
+exec obuntu-launch terminal "$@"

@@ -28,30 +28,36 @@ current_zram() {
 
 set_zram() {
   local algo="${1:?Usage: obuntu-power zram <lz4|zstd|off>}"
+  local total_kib size_expr
+  total_kib="$(awk '$1 == "MemTotal:" { print $2; exit }' /proc/meminfo 2>/dev/null || echo 33554432)"
+  if (( total_kib <= 17825792 )); then
+    size_expr="ram"
+  else
+    size_expr="min(ram / 2, 16384)"
+  fi
   case "$algo" in
     lz4|zstd)
       sudo tee "$ZRAM_CONF" >/dev/null <<EOF
-# Managed by obuntu-power zram ${algo}
+# Managed by obuntu-power zram ${algo} (applies cleanly on next boot)
 [zram0]
-zram-size = min(ram / 2, 16384)
+zram-size = ${size_expr}
 compression-algorithm = ${algo}
 swap-priority = 100
 EOF
+      # Do not swapoff/restart dev-zram0.swap live: live zram resize races with udev
+      # and can leave the system with no swap until reboot.
       sudo systemctl daemon-reload 2>/dev/null || true
-      sudo swapoff /dev/zram0 2>/dev/null || true
-      sudo systemctl restart systemd-zram-setup@zram0.service 2>/dev/null || true
-      echo "ZRAM compression set to: ${algo}"
-      obuntu_notify "Performance / ZRAM" "ZRAM compression switched to ${algo^^}"
+      echo "ZRAM compression set to: ${algo} (size=${size_expr}, applies on next boot)"
+      obuntu_notify "Performance / ZRAM" "ZRAM compression set to ${algo^^} (applies on next boot)"
       ;;
     off)
       sudo tee "$ZRAM_CONF" >/dev/null <<'EOF'
-# ZRAM disabled by obuntu-power zram off (pure uncompressed RAM only)
+# ZRAM disabled by obuntu-power zram off (pure uncompressed RAM only; applies on next boot)
 EOF
-      sudo swapoff /dev/zram0 2>/dev/null || true
-      sudo systemctl stop systemd-zram-setup@zram0.service 2>/dev/null || true
+      sudo rm -f /etc/systemd/zram-generator.conf.d/95-obuntu-memory.conf 2>/dev/null || true
       sudo systemctl daemon-reload 2>/dev/null || true
-      echo "ZRAM disabled (pure uncompressed RAM only)."
-      obuntu_notify "Performance / ZRAM" "ZRAM disabled — pure uncompressed RAM mode"
+      echo "ZRAM disabled (takes effect on next boot)."
+      obuntu_notify "Performance / ZRAM" "ZRAM disabled — takes effect on next boot"
       ;;
     *)
       echo "Invalid ZRAM mode: ${algo} (expected: lz4, zstd, or off)" >&2

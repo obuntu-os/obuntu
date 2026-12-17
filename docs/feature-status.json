@@ -79,6 +79,13 @@
       "verified": "In the test VM (dock_previews_e2e 13/13), hovering showed live window previews, Down+Enter focused the chosen window and closed the picker, second click cycled windows, close × and minimised restore worked, and Window previews Off showed icons/titles only."
     },
     {
+      "id": "dock-spacedock",
+      "name": "Spacedock workspace dock (optional)",
+      "description": "Optional priard/spacedock (MIT) Hyprland workspace dock managed by obuntu-spacedock and Appearance > Dock style (Obuntu / Spacedock): groups apps by workspace, folds inactive sections, supports shelf pins, folders, removable drives, Tailnet and agent badges, live-syncs colours with all 25 Obuntu themes via qs.Commons, hides Obuntu's default dock automatically while active, and adds Obuntu's live per-app window preview popover (ScreencopyView thumbnails, close button, sensitive-window blur, keeps dock open on hover). Unit-tested and offscreen QML smoke-tested; not yet proven on a live screen.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
       "id": "desktop-menu",
       "name": "Right-click desktop menu",
       "description": "Right-click the empty desktop to change theme, switch dark/light, open Display, Dock and title-bar settings, or open search, terminal, files and screenshots.",
@@ -2295,7 +2302,7 @@
     {
       "id": "obuntu-doctor",
       "name": "Obuntu Doctor",
-      "description": "Lightweight background diagnostics service and Security > Problems panel (obuntu-doctor): watches journal crashes and failed units plus failed Obuntu tasks and error notifications, builds PII-redacted context packs, offers known safe reversible local fixes with approval cards and Undo, and drafts redacted GitHub issues and small pull requests (always shown and approved before sending; org-policy gated). Verified by 62 unit tests, QML smoke and VM idle-load checks.",
+      "description": "Lightweight background diagnostics service and Security > Problems panel (obuntu-doctor): a native Rust program (APT package obuntu-doctor, about 2 MB idle) that watches journal crashes and failed units plus failed Obuntu tasks and error notifications, builds PII-redacted context packs, offers known safe reversible local fixes with approval cards and Undo, drafts redacted GitHub issues and small pull requests (always shown and approved before sending; org-policy gated), and can push zero-PII webhook / local-command hooks (opt-in, off by default). Verified by 93 cargo tests, QML smoke and VM idle-load checks.",
       "area": "System",
       "status": "tested",
       "tested_on": "2026-12-17",
