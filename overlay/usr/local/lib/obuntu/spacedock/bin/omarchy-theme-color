@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Scoped Obuntu bridge for `omarchy-theme-color` called by priard/spacedock."""
+
+import json
+import os
+import pathlib
+import sys
+
+SHELL_JSON = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or (pathlib.Path.home() / ".config")) / "obuntu/current/shell.json"
+
+MAP = {
+    "background": "bg",
+    "foreground": "fg",
+    "accent": "accent",
+    "muted": "muted",
+    "surface": "surface",
+    "border": "border",
+    "warning": "yellow",
+    "urgent": "red",
+}
+
+
+def main() -> int:
+    try:
+        colors = json.loads(SHELL_JSON.read_text(encoding="utf-8")).get("colors", {})
+    except Exception:
+        colors = {}
+    args = sys.argv[1:]
+    if "--all" in args:
+        for k, ok in MAP.items():
+            v = colors.get(ok)
+            if v:
+                print(f"{k}\t{v}")
+        return 0
+    for a in args:
+        if a.startswith("-"):
+            continue
+        v = colors.get(MAP.get(a, a))
+        if v:
+            print(v)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

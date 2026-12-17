@@ -30,6 +30,10 @@ Status: **Tested in VM** (2026-12-17). The collector, rules, drafts and sending 
 
 ## What is collected (and what is not)
 
+Doctor is a small native program (Rust, package `obuntu-doctor`, `/usr/bin/obuntu-doctor`; about 2 MB of memory while
+idle and a CLI that starts in milliseconds; there is no Python in the background). Only the explicit AI commands
+(`diagnose --ai/--preview`, `report --pr`) ask `python3` for the Ask-AI router; the service never starts Python.
+
 One light user service, `obuntu-doctor.service`, runs `journalctl --follow` for exactly two kinds of journal entry:
 systemd-coredump crashes and "Failed with result" of units. It sleeps on a pipe the rest of the time: no polling, no timers,
 about 0 CPU while idle. On start it also looks once at units that are already failed. Obuntu's own tools add to the history
@@ -54,7 +58,7 @@ Nothing leaves the computer unless **you** press Send on something you were show
 
 `obuntu-doctor diagnose ID` builds a redacted context (the problem, what was recorded, the backtrace summary from
 `coredumpctl` when the core is still kept, the unit's state and recent log, the versions of Obuntu, Ubuntu, the kernel and
-the package, recent apt changes) and runs the **known-fix rules** (`doctor/fixes.py`):
+the package, recent apt changes) and runs the **known-fix rules** (`rust/obuntu-doctor/src/fixes.rs`):
 
 | Rule | When | Fix (always shown first) |
 | --- | --- | --- |
@@ -99,6 +103,27 @@ Markdown document: classification (Obuntu or third party, component, path, packa
 section (backtrace summary, unit state, logs, recent changes, versions), the fixes proposed and tried, any AI analysis, and
 where to report. It is redacted the same way and safe to attach to an issue.
 
+## Push hooks (opt-in, off by default)
+
+With no `~/.config/obuntu/doctor-hooks.json` (mode 0600) Doctor never opens a network connection. You can add webhooks and
+local commands that are told about **new** problems and, throttled, about ones that keep repeating:
+
+```
+obuntu-doctor hook add --name NAME --url HTTPS_URL [--secret S] [--min-delta 10] [--min-seconds 1800] [--disabled]
+obuntu-doctor hook list [--json] | remove NAME | test [ID] [--name NAME]
+```
+
+* A webhook receives only `{"event_id", "event", "problem": {"id", "kind", "count", "origin"}}` with `event` one of
+  `problem.new`, `problem.milestone` (a repeat after at least `--min-delta` more occurrences AND `--min-seconds`) or
+  `problem.test`: **no title, log, path, command line, user or host name ever leaves the computer.**
+* The URL must be `https://` (or loopback `http://`). With a secret, the body is signed:
+  `X-Obuntu-Doctor-Signature: sha256=<HMAC-SHA256 of the body>`.
+* Delivery runs in the background with a 5 second limit and goes through the system `curl`; the URL, the signature and the
+  body are handed over on curl's standard input, never on a command line. `hook list` hides URL tokens and secrets.
+* `"commands": [["/path/to/script", "arg"]]` in the hooks file runs a local program with `OBUNTU_DOCTOR_PROBLEM_ID`,
+  `_EVENT`, `_COUNT`, `_KIND` and `_ORIGIN` in its environment.
+* Quiet records (error notifications, failed panel tasks) and a paused Doctor never trigger hooks.
+
 ## Command line
 
 ```
@@ -110,15 +135,17 @@ obuntu-doctor undo ID FIXID
 obuntu-doctor report ID [--upstream|--pr|--bundle [--out FILE]|--send --yes|--send-pr --yes --hash H]
 obuntu-doctor forget ID | --all
 obuntu-doctor record --source notification|task --title T [--body B --component C --log L --code N]
-obuntu-doctor open [ID] | status [--json] | pause | resume | daemon
+obuntu-doctor hook list|add|remove|test [ARG] [--name N --url U --secret S --min-delta N --min-seconds N --disabled --json]
+obuntu-doctor open [ID] | focus | status [--json] | pause | resume | daemon | --version
 ```
 
 ## What has been proven (and what has not)
 
-* Unit tests (`doctor/doctor_tests.py`): grouping and the notification rate limit, redaction with made-up names/IPs/tokens,
+* Unit tests (`cargo test -p obuntu-doctor`, 90+ tests ported from the former Python suite): grouping and the notification rate limit, redaction with made-up names/IPs/tokens,
   Obuntu-vs-third-party classification, each fix rule and its approval gate and undo, a tampered history, context building,
   issue/upstream/bundle drafts, patch checks, sending through a **fake `gh`** with local git repositories only (issue,
-  fork branch, draft PR, wrong hash, policy off, signed out).
+  fork branch, draft PR, wrong hash, policy off, signed out), the push hooks (zero-PII payload, HMAC, throttling, cleartext
+  refusal, network errors) and Chromium/Electron crashes named after the program instead of their thread (`CrBrowserMain`).
 * Offscreen UI test (`tests/qml-smoke-problems.sh`): the list, Diagnose, the fix card and its approval, the AI preview,
   the editable report, the posting confirmation, the policy lock, forget and pause.
 * Practice VM (`tools/vm/guest/doctor_e2e.py`): a real coredump, a real failing user service and an Obuntu error

@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""obuntu-spacedock — optional priard/spacedock Hyprland workspace dock manager."""
+
+import pathlib
+import sys
+
+LIB = pathlib.Path("/usr/local/lib/obuntu")
+if not LIB.is_dir():
+    LIB = pathlib.Path(__file__).resolve().parents[1] / "lib/obuntu"
+sys.path.insert(0, str(LIB))
+
+from desktop.spacedock import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())

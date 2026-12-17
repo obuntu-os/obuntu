@@ -55,7 +55,7 @@ obuntu_package_list() {
     hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent pkexec
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
     greetd tuigreet wlsunset x11-xserver-utils hyprland-plugin-hyprbars
-    quickshell qt6-wayland waypilot-core obuntu-workstation waybar mako-notifier fuzzel
+    quickshell qt6-wayland waypilot-core obuntu-doctor obuntu-workstation waybar mako-notifier fuzzel
     # Ghostty is the terminal people use; foot stays as a hidden helper (drop-down terminal,
     # sign-in windows, obuntu-task fallback). Its menu entries are hidden by
     # /usr/local/share/applications/foot*.desktop.

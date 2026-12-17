@@ -1,0 +1,22 @@
+[package]
+name = "obuntu-doctor"
+description = "Obuntu Doctor: notices crashes and failed services, explains them with known fixes first, drafts a report you approve (native, ~2 MB idle)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "obuntu-doctor"
+path = "src/main.rs"
+
+[dependencies]
+serde = "1"
+# preserve_order: keep problems.json / `show --json` keys in the order Python wrote them.
+serde_json = { version = "1", features = ["preserve_order"] }
+libc = "0.2"
+regex = "1"
+# Lookbehind/lookahead for the redaction patterns (exact parity with the Python redactor).
+fancy-regex = "0.21"
+sha1 = "0.11"
+sha2 = "0.11"
+hmac = "0.13"
