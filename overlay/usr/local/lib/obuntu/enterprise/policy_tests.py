@@ -16,6 +16,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))  # .../lib/obuntu
@@ -403,6 +404,42 @@ class EnforcerDryRunTests(Base):
         self.assertTrue(pol["DisableTelemetry"])                           # shipped policy kept
         self.assertEqual(pol["ExtensionSettings"]["*"]["installation_mode"], "blocked")
         self.assertEqual(pol["ExtensionSettings"]["uBlock0@raymondhill.net"]["installation_mode"], "allowed")
+
+
+class MissingFileCliTests(Base):
+    def run_main(self, argv):
+        import contextlib, io
+        cli = load_cli()
+        out, err = io.StringIO(), io.StringIO()
+        with unittest.mock.patch.object(cli.op, "Paths", return_value=self.paths), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(argv)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_missing_signature_is_a_clean_error_not_a_traceback(self):
+        f = self.root / "policy.toml"
+        f.write_text(policy_text())
+        for argv in (["verify", str(f)], ["import", "--dry-run", str(f)]):
+            rc, _, err = self.run_main(argv)
+            self.assertNotEqual(rc, 0, argv)
+            self.assertIn("obuntu-policy: signature file not found:", err)
+            self.assertIn("policy.toml.minisig", err)
+            self.assertNotIn("Traceback", err)
+
+    def test_missing_bundle_is_a_clean_error(self):
+        rc, _, err = self.run_main(["import", "--dry-run", str(self.root / "nope.toml")])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("policy file not found:", err)
+
+    def test_rollback_dry_run_note_reads_as_english(self):
+        cli = load_cli()
+        lines = ["restore /etc/x", "note: not undone: ufw allow 22"]
+        with unittest.mock.patch.object(cli.pe, "rollback", return_value=lines):
+            rc, out, _ = self.run_main(["rollback", "--dry-run", "abc"])
+        self.assertEqual(rc, 0)
+        self.assertIn("would restore /etc/x", out)
+        self.assertIn("\nnote: not undone: ufw allow 22", out)
+        self.assertNotIn("would note", out)
 
 
 class EngineTests(Base):

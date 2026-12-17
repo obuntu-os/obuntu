@@ -150,9 +150,21 @@ def _nm_names() -> list[str]:
     return [ln.replace("\\:", ":").strip() for ln in r.stdout.splitlines() if ln.strip() and not ln.startswith(("lo", "docker", "virbr"))]
 
 
+def _redact_home(text: str) -> str:
+    """The active home folder (wherever it is, even under /tmp) becomes ~ before anything else."""
+    try:
+        home = str(pathlib.Path.home()).rstrip("/")
+    except Exception:
+        return text
+    if len(home) > 1 and home != "/root":
+        text = re.sub(re.escape(home) + r"(?![A-Za-z0-9_.-])", "~", text)
+    return text
+
+
 def redact(text: str, names: list[str] | None = None) -> str:
     """Shared redactor first, then the extra patterns, then the personal names."""
-    out = _base_redact(text or "")
+    out = _redact_home(text or "")
+    out = _base_redact(out)
     for rx, repl in _RX:
         out = rx.sub(repl, out)
     for n in (names if names is not None else private_names()):

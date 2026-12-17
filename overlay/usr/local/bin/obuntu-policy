@@ -291,6 +291,16 @@ def gui_status(paths: op.Paths) -> int:
 # --------------------------------------------------------------------------- main
 
 
+def read_file(path: pathlib.Path, what: str) -> bytes:
+    """Read a bundle or signature; a missing or unreadable file is a clean error, not a traceback."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        raise op.PolicyError(f"{what} not found: {path}")
+    except OSError as e:
+        raise op.PolicyError(f"cannot read {what} {path}: {e.strerror or e}")
+
+
 def main(argv: list[str]) -> int:
     paths = op.Paths()
     if not argv:
@@ -421,14 +431,14 @@ def dispatch(a, paths: op.Paths) -> int:
         if a.args:
             f = pathlib.Path(a.args[0])
             sig = pathlib.Path(a.args[1] if len(a.args) > 1 else (a.sig or str(f) + ".minisig"))
-            raw = f.read_bytes()
+            raw = read_file(f, "policy file")
             cfg = op.load_source_cfg(paths)
             keys = cfg.get("pubkeys", [])
             if a.pubkey_file:
                 keys = [pathlib.Path(a.pubkey_file).read_text()]
             elif a.pubkey:
                 keys = [a.pubkey]
-            info = op.verify_signature(raw, sig.read_text(), keys)
+            info = op.verify_signature(raw, read_file(sig, "signature file").decode("utf-8", "replace"), keys)
             pol, warnings = op.validate(op.parse_bundle(raw, f.name), op.now_utc())
             rep = {"ok": True, "org": pol["org"], "serial": pol["serial"], "expires": pol["expires"],
                    "signed_by": info["key_id"], "trusted_comment": info["trusted_comment"], "warnings": warnings}
@@ -457,8 +467,8 @@ def dispatch(a, paths: op.Paths) -> int:
             raise op.PolicyError("usage: obuntu-policy import FILE [--sig SIG]")
         need_root(a.dry_run)
         f = pathlib.Path(a.args[0])
-        raw = f.read_bytes()
-        sig = pathlib.Path(a.sig or str(f) + ".minisig").read_text()
+        raw = read_file(f, "policy file")
+        sig = read_file(pathlib.Path(a.sig or str(f) + ".minisig"), "signature file").decode("utf-8", "replace")
         with locked_run(paths, a.dry_run):
             new, warnings, info = incoming(raw, sig, f.name, a.source, paths)
             rep = run_plan(paths, a.dry_run, f"import {f.name}", new=new)
@@ -562,7 +572,7 @@ def dispatch(a, paths: op.Paths) -> int:
                 raise op.PolicyError("no receipts")
             rid = ids[-1]
         for line in pe.rollback(paths, rid, a.dry_run):
-            print(("would " if a.dry_run else "") + line)
+            print(line if line.startswith("note:") else ("would " if a.dry_run else "") + line)
         return 0
     if a.cmd == "admx":
         return admx_cmd(a)
