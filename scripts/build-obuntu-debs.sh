@@ -269,6 +269,8 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-toggle",
         "usr/local/bin/obuntu-transcode",
         "usr/local/bin/obuntu-webapp",
+        "usr/local/bin/obuntu-android",
+        "usr/share/applications/obuntu-apk-install.desktop",
         "usr/local/bin/obuntu-winapp",
         "usr/share/applications/obuntu-winapp-install.desktop",
         "usr/share/applications/obuntu-winapp-open.desktop",
@@ -304,6 +306,7 @@ def classify(rel: str) -> str | None:
     desk_prefixes = (
         "usr/local/lib/obuntu/desktop/",
         "usr/local/lib/obuntu/spacedock/",
+        "usr/local/lib/obuntu/android/",
         "usr/local/lib/obuntu/winapp/",
         "usr/share/obuntu/winapp/",
         "usr/share/obuntu/migrations/",
