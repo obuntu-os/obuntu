@@ -376,6 +376,9 @@ if [ "$1" = "configure" ]; then
   rm -f /etc/systemd/system/multi-user.target.wants/obuntu-cooling.service
 """ + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer", "obuntu-cooling.service") + """  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl is-enabled --quiet obuntu-cooling.service 2>/dev/null && systemctl restart obuntu-cooling.service 2>/dev/null || true
+    command -v sysctl >/dev/null 2>&1 && sysctl --system >/dev/null 2>&1 || true
+    command -v systemd-tmpfiles >/dev/null 2>&1 && systemd-tmpfiles --create /etc/tmpfiles.d/obuntu-zswap.conf >/dev/null 2>&1 || true
+    command -v udevadm >/dev/null 2>&1 && udevadm control --reload-rules >/dev/null 2>&1 || true
   fi
 fi
 exit 0
@@ -549,6 +552,7 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
                 if (
                     rel_s.startswith("usr/local/bin/obuntu")
                     or rel_s == "etc/grub.d/41_obuntu_snapshots"
+                    or rel_s.startswith("usr/lib/systemd/system-sleep/")
                     # lib/obuntu scripts and modules (not computer/, not package __init__.py)
                     or (rel_s.startswith("usr/local/lib/obuntu/") and not rel_s.startswith("usr/local/lib/obuntu/computer/")
                         and not rel_s.endswith("/__init__.py") and (rel_s.endswith(".sh") or rel_s.endswith(".py")))
