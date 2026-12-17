@@ -58,6 +58,20 @@ class WlsunsetInPackageLists(unittest.TestCase):
         self.assertIsNotNone(m, "obuntu-desktop depends block not found")
         self.assertIn("wlsunset", m.group(1))
 
+    def test_each_list_names_cpio(self):
+        # Ubuntu 26.04 satisfies dracut-core with 3cpio, leaving /usr/bin/cpio absent even though
+        # /usr/lib/dracut/dracut-initramfs-restore invokes `cpio -id` at shutdown (breaking LUKS2 teardown).
+        for rel in LISTS:
+            with self.subTest(file=rel):
+                text = (ROOT / rel).read_text()
+                self.assertRegex(text, r"(?<![\w-])cpio(?![\w-])", f"{rel} does not list cpio")
+
+    def test_obuntu_core_depends_on_cpio(self):
+        text = (ROOT / "scripts/build-obuntu-debs.sh").read_text()
+        m = re.search(r'"obuntu-core": \{.*?"depends": "([^"]+)"', text, re.S)
+        self.assertIsNotNone(m, "obuntu-core depends string not found")
+        self.assertRegex(m.group(1), r"(?<![\w-])cpio(?![\w-])")
+
 
 if __name__ == "__main__":
     unittest.main()
