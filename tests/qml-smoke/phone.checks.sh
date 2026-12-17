@@ -107,6 +107,49 @@ touch "$T/home/phone-polkit-off"; ipc phone act refresh x >/dev/null; sleep 1.8
 expect "organisation policy greys it out with the reason" bash -c 'grep -q "\"polkitAllowed\":false" <<<"$0" && grep -q "polkitWhy\":\"Password and permission prompts on phones are turned off by your organisation" <<<"$0"' "$(pstate)"
 rm -f "$T/home/phone-polkit-off"
 
+# 5d. Phone screen & DeX control: install tools, detect Android/iOS, start DeX/Mirror/AirPlay, and stop
+d="$(ipc ui describe)"
+expect "Phone screen & DeX control section is present" grep -q 'Phone screen & DeX control' <<<"$d"
+expect "Mirror & Control, DeX Desktop and iOS Screen buttons exist" bash -c 'grep -q "\"name\":\"Mirror & Control\"" <<<"$0" && grep -q "\"name\":\"DeX Desktop\"" <<<"$0" && grep -q "\"name\":\"iOS Screen (AirPlay)\"" <<<"$0"' "$d"
+expect "Install tools button shows while tools are missing" grep -q '"name":"Install tools"' <<<"$d"
+expect "Stop button is hidden when no screen session is active" bash -c '! grep -q "\"name\":\"Stop\"" <<<"$0"' "$d"
+
+: > "$CALLS"
+ipc phone act screen_install x >/dev/null; sleep 1.8
+expect "Install tools runs obuntu-phone screen install all" grep -q '\["screen", "install", "all"\]' "$CALLS"
+expect "Install tools hides once tools are installed" grep -q '"screenMissingTools":false' <<<"$(pstate)"
+
+python3 - "$T/home/phone-state.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+s = json.load(open(p))
+s["screen"]["devices"] = [
+    {"platform": "android", "serial": "R58M123456A", "name": "Pixel 8", "transport": "usb", "state": "device", "connected": True, "saved": False},
+    {"platform": "ios", "serial": "00008110-1234", "name": "Test iPhone", "transport": "usb", "state": "device", "connected": True, "saved": False},
+]
+json.dump(s, open(p, "w"))
+PY
+ipc phone act refresh x >/dev/null; sleep 1.8
+s="$(pstate)"
+expect "detected Android and iOS devices are listed" bash -c 'grep -q "Pixel 8" <<<"$0" && grep -q "Test iPhone" <<<"$0"' "$s"
+
+: > "$CALLS"
+ipc phone act screen_dex x >/dev/null; sleep 1.8
+expect "DeX Desktop starts scrcpy DeX with detected serial" grep -q '\["screen", "dex", "--serial", "R58M123456A"\]' "$CALLS"
+s="$(pstate)"; d="$(ipc ui describe)"
+expect "DeX session is active" bash -c 'grep -q "\"screenActive\":true" <<<"$0" && grep -q "\"screenMode\":\"dex\"" <<<"$0"' "$s"
+expect "Stop button appears while session is active" grep -q '"name":"Stop"' <<<"$d"
+
+: > "$CALLS"
+ipc phone act screen_ios x >/dev/null; sleep 1.8
+expect "iOS Screen (AirPlay) starts uxplay" grep -q '\["screen", "ios"\]' "$CALLS"
+expect "AirPlay session is active" grep -q '"screenMode":"ios"' <<<"$(pstate)"
+
+: > "$CALLS"
+ipc phone act screen_stop x >/dev/null; sleep 1.8
+expect "Stop calls obuntu-phone screen stop" grep -q '\["screen", "stop"\]' "$CALLS"
+expect "session is no longer active" grep -q '"screenActive":false' <<<"$(pstate)"
+
 # 6. Organisation policy: greyed out, with the reason, and nothing to pair
 ipc phone act toggle x >/dev/null; sleep 1.2
 touch "$T/home/phone-policy-off"
