@@ -22,7 +22,12 @@ ColumnLayout {
 
     property var info: ({ enabled: false, allowed: true, why_not: "", running: false, urls: [], interfaces: [], devices: [], pairing_seconds: 0,
                           tls_mode: "local-ca", ca_setup_url: "", pair_user: "", polkit_enabled: false, polkit_allowed: true, polkit_why: "",
-                          allow_while_locked: true, locked_allowed: true, locked_why: "" })
+                          allow_while_locked: true, locked_allowed: true, locked_why: "",
+                          screen: { active: false, session: null, tools: { scrcpy: false, adb: false, uxplay: false, idevice_id: false, ideviceinfo: false, android_ready: false, ios_ready: false }, devices: [], capabilities: {} } })
+    readonly property var screenInfo: (ph.info && ph.info.screen) ? ph.info.screen : ({ active: false, session: null, tools: {}, devices: [], capabilities: {} })
+    readonly property var screenTools: (screenInfo && screenInfo.tools) ? screenInfo.tools : ({})
+    readonly property var screenDevices: (screenInfo && screenInfo.devices) ? screenInfo.devices : []
+    readonly property bool missingScreenTools: !screenTools.scrcpy || !screenTools.adb || !screenTools.uxplay
     property var caCard: null
     property bool loaded: false
     property var pair: null
@@ -58,8 +63,12 @@ ColumnLayout {
     }
     Process {
         id: actProc
+        stderr: StdioCollector { id: actErrCollector }
         onExited: (code, status) => {
-            if (code !== 0) ph.say("error", "That didn't work. Check obuntu-phone status.");
+            if (code !== 0) {
+                const msg = (actErrCollector.text || "").trim();
+                ph.say("error", msg !== "" ? msg : "That didn't work. Check obuntu-phone status.");
+            }
             ph.refresh();
         }
     }
@@ -69,6 +78,28 @@ ColumnLayout {
         note = "";
         actProc.command = ["obuntu-phone"].concat(argv);
         actProc.running = true;
+    }
+    function firstAndroidSerial() {
+        const list = ph.screenDevices || [];
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].platform === "android" && list[i].connected && list[i].serial) return String(list[i].serial);
+        }
+        return "";
+    }
+    function startScreen(sub) {
+        if (sub === "start" || sub === "dex") {
+            const ser = ph.firstAndroidSerial();
+            ph.cmd(ser ? ["screen", sub, "--serial", ser] : ["screen", sub]);
+            return;
+        }
+        ph.cmd(["screen", sub]);
+    }
+    function installScreenTools() {
+        const t = ph.screenTools || {};
+        const needAndroid = !t.scrcpy || !t.adb;
+        const needIos = !t.uxplay;
+        const target = (needAndroid && needIos) ? "all" : needAndroid ? "android" : "ios";
+        ph.cmd(["screen", "install", target]);
     }
     Process {
         id: pairProc
@@ -140,12 +171,22 @@ ColumnLayout {
             if (op === "polkit") { ph.cmd(["polkit", ph.info.polkit_enabled ? "off" : "on"]); return "ok"; }
             if (op === "locked") { ph.cmd(["locked", ph.info.allow_while_locked ? "off" : "on"]); return "ok"; }
             if (op === "remove") { ph.cmd(["remove", arg]); return "ok"; }
+            if (op === "screen_mirror") { ph.startScreen("start"); return "ok"; }
+            if (op === "screen_dex") { ph.startScreen("dex"); return "ok"; }
+            if (op === "screen_ios") { ph.startScreen("ios"); return "ok"; }
+            if (op === "screen_stop") { ph.cmd(["screen", "stop"]); return "ok"; }
+            if (op === "screen_install") { ph.installScreenTools(); return "ok"; }
+            if (op === "screen_connect") { ph.cmd(["screen", "connect", "--host", arg]); return "ok"; }
             return JSON.stringify({ shown: ph.shown, enabled: !!ph.info.enabled, allowed: !!ph.info.allowed, pairing: !!ph.pair,
                                     qr: ph.pair ? ph.pair.qr.length : 0, left: ph.pairLeft, why: ph.info.why_not || "", note: ph.note,
                                     devices: (ph.info.devices || []).map(d => d.name), tls: ph.info.tls_mode || "", ca: !!ph.caCard,
                                     caqr: ph.caCard ? ph.caCard.qr.length : 0, polkit: !!ph.info.polkit_enabled, polkitAllowed: !!ph.info.polkit_allowed,
                                     whileLocked: !!ph.info.allow_while_locked, lockedAllowed: !!ph.info.locked_allowed, user: ph.info.pair_user || "",
-                                    polkitWhy: ph.info.polkit_allowed ? "" : (ph.info.polkit_why || "") });
+                                    polkitWhy: ph.info.polkit_allowed ? "" : (ph.info.polkit_why || ""),
+                                    screenActive: !!ph.screenInfo.active,
+                                    screenMode: (ph.screenInfo.session && ph.screenInfo.session.mode) ? String(ph.screenInfo.session.mode) : "",
+                                    screenDevices: (ph.screenDevices || []).map(d => d.name),
+                                    screenMissingTools: ph.missingScreenTools });
         }
     }
 
@@ -448,6 +489,146 @@ ColumnLayout {
                     onClicked: ph.cmd(["remove", modelData.id])
                 }
             }
+        }
+    }
+
+    // ---------------- phone screen & DeX control (works over USB / wireless ADB / AirPlay even when daemon is off)
+    ColumnLayout {
+        visible: !!ph.info.allowed
+        Layout.fillWidth: true
+        spacing: Theme.space2
+
+        ObSection {
+            text: "Phone screen & DeX control"
+            action: "Refresh"
+            onActivated: ph.refresh()
+        }
+        RowLayout {
+            visible: !!ph.screenInfo.active
+            Layout.fillWidth: true
+            spacing: Theme.space2
+            ObChip {
+                text: (ph.screenInfo.session && ph.screenInfo.session.mode === "dex") ? "DeX active"
+                    : (ph.screenInfo.session && ph.screenInfo.session.mode === "ios") ? "AirPlay active"
+                    : "Mirroring"
+                selected: true
+                tone: "ok"
+                accessibleName: "Phone screen session: " + text
+            }
+            Text {
+                Layout.fillWidth: true; elide: Text.ElideRight
+                text: {
+                    const s = ph.screenInfo.session;
+                    if (!s) return "";
+                    if (s.mode === "dex") return (s.resolution ? s.resolution + " virtual desktop" : "Android DeX desktop") + (s.serial ? " · " + s.serial : "");
+                    if (s.mode === "ios") return "AirPlay receiver: " + (s.title || "Obuntu");
+                    return "Android screen" + (s.serial ? " · " + s.serial : "");
+                }
+                textFormat: Text.PlainText
+                color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm
+            }
+        }
+        Text {
+            visible: (ph.screenDevices || []).length === 0
+            Layout.fillWidth: true; wrapMode: Text.Wrap
+            text: "No phone detected. Plug in an Android phone with USB debugging, pair wireless ADB (obuntu-phone screen pair), or tap iOS Screen (AirPlay) and pick Obuntu in Control Center."
+            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+        }
+        Repeater {
+            model: ph.screenDevices || []
+            delegate: RowLayout {
+                required property var modelData
+                Layout.fillWidth: true
+                spacing: Theme.space2
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 0
+                    Text {
+                        Layout.fillWidth: true; elide: Text.ElideRight
+                        text: String(modelData.name || modelData.serial || "")
+                        textFormat: Text.PlainText
+                        color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd
+                    }
+                    Text {
+                        Layout.fillWidth: true; elide: Text.ElideRight
+                        text: (modelData.platform === "ios" ? "iOS" : "Android")
+                              + " · " + (modelData.transport === "wireless" ? "Wireless" : "USB")
+                              + " · " + (modelData.connected ? "Connected" : modelData.state === "saved" ? "Saved" : String(modelData.state || ""))
+                        textFormat: Text.PlainText
+                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                    }
+                }
+                ObButton {
+                    visible: modelData.platform === "android" && modelData.state === "saved"
+                    kind: "secondary"
+                    implicitHeight: 24
+                    text: "Connect"
+                    accessibleName: "Connect " + String(modelData.name || modelData.serial || "")
+                    description: "Reconnect saved wireless ADB endpoint"
+                    enabled_: !actProc.running && !!ph.screenTools.adb
+                    onClicked: ph.cmd(["screen", "connect", "--host", String(modelData.serial || "")])
+                }
+                ObChip {
+                    visible: !(modelData.platform === "android" && modelData.state === "saved")
+                    text: modelData.platform === "ios" ? "AirPlay mirror"
+                        : modelData.connected ? "Control + DeX"
+                        : String(modelData.state || "Offline")
+                    selected: !!modelData.connected
+                    tone: modelData.platform === "ios" ? "accent" : modelData.connected ? "ok" : "warn"
+                    accessibleName: String(modelData.name || "Phone") + ": " + text
+                }
+            }
+        }
+        Flow {
+            Layout.fillWidth: true
+            spacing: Theme.space2
+            ObButton {
+                kind: "secondary"
+                implicitHeight: 28
+                text: "Mirror & Control"
+                description: "Mirror your Android screen with full mouse, keyboard and clipboard control (scrcpy)"
+                enabled_: !actProc.running && !!ph.screenTools.scrcpy
+                onClicked: ph.startScreen("start")
+            }
+            ObButton {
+                kind: "primary"
+                implicitHeight: 28
+                text: "DeX Desktop"
+                description: "Launch an Android desktop-sized virtual display controllable like Samsung DeX"
+                enabled_: !actProc.running && !!ph.screenTools.scrcpy
+                onClicked: ph.startScreen("dex")
+            }
+            ObButton {
+                kind: "secondary"
+                implicitHeight: 28
+                text: "iOS Screen (AirPlay)"
+                description: "Start an AirPlay receiver (uxplay) to mirror iPhone or iPad video and audio into an Obuntu window"
+                enabled_: !actProc.running && !!ph.screenTools.uxplay
+                onClicked: ph.startScreen("ios")
+            }
+            ObButton {
+                visible: !!ph.screenInfo.active
+                kind: "danger"
+                implicitHeight: 28
+                text: "Stop"
+                description: "Stop the active phone screen, DeX or AirPlay session"
+                enabled_: !actProc.running
+                onClicked: ph.cmd(["screen", "stop"])
+            }
+            ObButton {
+                visible: ph.missingScreenTools
+                kind: "secondary"
+                implicitHeight: 28
+                text: "Install tools"
+                description: "Install scrcpy, adb, uxplay and libimobiledevice-utils on demand (asks for your password)"
+                enabled_: !actProc.running
+                onClicked: ph.installScreenTools()
+            }
+        }
+        Text {
+            Layout.fillWidth: true; wrapMode: Text.Wrap
+            text: "Android supports full mouse, keyboard, clipboard control and DeX virtual desktop (scrcpy). iOS mirrors screen and audio over AirPlay (uxplay); remote touch control is restricted by iOS."
+            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
         }
     }
 }

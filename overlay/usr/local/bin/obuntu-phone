@@ -24,6 +24,10 @@ or a private network you choose. Super+Space, Connect, "Phone companion" (a pane
                      [--timeout S] [--apply --device-id N] [--json]
                                      ask at the desk and on the phone whether to allow one USB device (USBGuard hook):
                                      exit 0 = allow, 1 = block (also when nobody answers in time)
+  obuntu-phone screen [status|devices|start|dex|ios|stop|pair|connect|install]
+                     [--serial S] [--dex] [--resolution WxH] [--dpi N] [--host HOST:PORT] [--code N] [--json]
+                                     mirror & control Android (scrcpy), launch Android DeX virtual desktop, or mirror
+                                     iOS via AirPlay (uxplay); tools are installed on demand only
   obuntu-phone serve                 the service itself (systemctl --user, only while turned on)
 
 Pairing needs the one-time QR AND the login password of this computer's user (typed on the phone, encrypted end to end).
@@ -71,7 +75,7 @@ def _setup_url(st: dict) -> str:
 
 
 def _status() -> dict:
-    from companion import core, server
+    from companion import core, screen, server
     cfg = core.load_config()
     ok, why = core.policy_allows()
     st = server.read_status() if cfg["enabled"] else {}
@@ -80,6 +84,10 @@ def _status() -> dict:
     pol_ok, pol_why = core.policy_allows_polkit()
     prefs = core.load_prefs()
     lock_pol_ok, lock_pol_why = core.policy_allows_while_locked()
+    try:
+        scr = screen.status()
+    except Exception:
+        scr = {"active": False, "session": None, "tools": {}, "devices": [], "capabilities": {}}
     return {
         "enabled": cfg["enabled"] and ok, "allowed": ok, "why_not": why, "running": bool(st), "port": cfg["port"],
         "urls": st.get("urls", []), "interfaces": [dict(i, chosen=i["name"] in cfg["interfaces"], usable=i["kind"] != "other")
@@ -92,6 +100,7 @@ def _status() -> dict:
         "pair_user": core.login_user(),
         "polkit_enabled": any(d.get("allow_polkit") for d in devs), "polkit_allowed": pol_ok, "polkit_why": pol_why,
         "allow_while_locked": prefs["allow_while_locked"], "locked_allowed": lock_pol_ok, "locked_why": lock_pol_why,
+        "screen": scr,
     }
 
 
@@ -163,6 +172,165 @@ def _usb_prompt(args: list[str], js: bool) -> int:
         subprocess.run(["usbguard", "allow-device" if allow else "block-device", dev_id], capture_output=True, timeout=10)
     _say({"decision": "allow" if allow else "block"}, js, "allow" if allow else "block")
     return 0 if allow else 1
+
+
+def _screen_err(msg: str, js: bool, extra: dict | None = None, code: int = 1) -> int:
+    if js:
+        out = {"ok": False, "error": msg}
+        if extra:
+            out.update(extra)
+        print(json.dumps(out))
+    else:
+        print(msg, file=sys.stderr)
+    return code
+
+
+def _screen(args: list[str], js: bool) -> int:
+    """Phone screen mirroring, Android DeX virtual desktop, and iOS AirPlay receiver."""
+    from companion import screen
+
+    sub = "status"
+    rest = list(args)
+    if rest and not rest[0].startswith("-"):
+        sub, rest = rest[0], rest[1:]
+
+    opts: dict[str, str] = {}
+    flags: set[str] = set()
+    pos: list[str] = []
+    value_opts = {"--serial", "--resolution", "--dpi", "--title", "--host", "--code", "--name"}
+    bool_opts = {"--dex", "--turn-screen-off", "--no-audio", "--no-stay-awake", "--fullscreen"}
+
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if "=" in a and a.split("=", 1)[0] in value_opts:
+            k, v = a.split("=", 1)
+            opts[k] = v
+        elif a in value_opts:
+            if i + 1 >= len(rest):
+                return _screen_err(f"Option {a} requires a value.", js, code=2)
+            opts[a] = rest[i + 1]
+            i += 1
+        elif a in bool_opts:
+            flags.add(a)
+        elif a.startswith("-"):
+            return _screen_err(f"Unknown screen option: {a}", js, code=2)
+        else:
+            pos.append(a)
+        i += 1
+
+    if sub == "status":
+        st = screen.status()
+        if js:
+            print(json.dumps(st))
+        else:
+            sess = st["session"]
+            print("Phone screen: " + (f"active ({sess['mode']}, pid {sess['pid']})" if sess else "idle"))
+            tools = st["tools"]
+            print(f"  Android tools (scrcpy/adb): {'ready' if tools['android_ready'] else 'not installed'}")
+            print(f"  iOS tools (uxplay):         {'ready' if tools['ios_ready'] else 'not installed'}")
+            for d in st["devices"]:
+                print(f"  device: [{d['platform']}] {d['name']} ({d['serial']}) {d['transport']} {d['state']}")
+        return 0
+
+    if sub == "devices":
+        devs = screen.detect_devices()
+        if js:
+            print(json.dumps(devs))
+        else:
+            if not devs:
+                print("No Android or iOS devices detected.")
+            for d in devs:
+                print(f"{d['platform']}  {d['serial']}  {d['name']}  {d['transport']}  {d['state']}")
+        return 0
+
+    if sub in ("start", "dex"):
+        dex = (sub == "dex") or ("--dex" in flags)
+        dpi_raw = opts.get("--dpi", str(screen.DEFAULT_DPI))
+        try:
+            dpi_val = screen.validate_dpi(dpi_raw)
+            res = screen.start_android(
+                serial=opts.get("--serial") or (pos[0] if pos else None),
+                dex=dex,
+                resolution=opts.get("--resolution", screen.DEFAULT_RESOLUTION),
+                dpi=dpi_val,
+                title=opts.get("--title"),
+                stay_awake="--no-stay-awake" not in flags,
+                turn_screen_off="--turn-screen-off" in flags,
+                audio="--no-audio" not in flags,
+            )
+        except ValueError as exc:
+            return _screen_err(str(exc), js, code=2)
+        if not res.get("ok"):
+            rc = 3 if res.get("missing_tools") else 1
+            return _screen_err(res.get("error", "Could not start Android screen session."), js, extra=res, code=rc)
+        _say(res, js, res.get("message", "Started Android screen session."))
+        return 0
+
+    if sub == "ios":
+        try:
+            res = screen.start_ios(
+                name=opts.get("--name") or opts.get("--title"),
+                fullscreen="--fullscreen" in flags,
+            )
+        except ValueError as exc:
+            return _screen_err(str(exc), js, code=2)
+        if not res.get("ok"):
+            rc = 3 if res.get("missing_tools") else 1
+            return _screen_err(res.get("error", "Could not start iOS AirPlay receiver."), js, extra=res, code=rc)
+        _say(res, js, res.get("message", "Started iOS AirPlay receiver."))
+        return 0
+
+    if sub == "stop":
+        res = screen.stop()
+        _say(res, js, res.get("message", "Stopped phone screen session."))
+        return 0
+
+    if sub == "pair":
+        host = opts.get("--host") or (pos[0] if len(pos) >= 1 else "")
+        code = opts.get("--code") or (pos[1] if len(pos) >= 2 else "")
+        if not host or not code:
+            return _screen_err("Usage: obuntu-phone screen pair --host HOST:PORT --code CODE", js, code=2)
+        try:
+            res = screen.pair_wireless_adb(host, code)
+        except ValueError as exc:
+            return _screen_err(str(exc), js, code=2)
+        if not res.get("ok"):
+            rc = 3 if res.get("missing_tools") else 1
+            return _screen_err(res.get("error") or res.get("message", "Wireless ADB pairing failed."), js, extra=res, code=rc)
+        _say(res, js, res.get("message", "Paired wireless ADB."))
+        return 0
+
+    if sub == "connect":
+        host = opts.get("--host") or (pos[0] if len(pos) >= 1 else "")
+        if not host:
+            return _screen_err("Usage: obuntu-phone screen connect --host HOST:PORT", js, code=2)
+        try:
+            res = screen.connect_wireless_adb(host, name=opts.get("--name", ""))
+        except ValueError as exc:
+            return _screen_err(str(exc), js, code=2)
+        if not res.get("ok"):
+            rc = 3 if res.get("missing_tools") else 1
+            return _screen_err(res.get("error") or res.get("message", "Wireless ADB connection failed."), js, extra=res, code=rc)
+        _say(res, js, res.get("message", "Connected wireless ADB."))
+        return 0
+
+    if sub == "install":
+        platform = pos[0] if pos else "all"
+        try:
+            res = screen.install_tools(platform)
+        except ValueError as exc:
+            return _screen_err(str(exc), js, code=2)
+        if not res.get("ok"):
+            return _screen_err(res.get("message", "Tool installation failed."), js, extra=res, code=1)
+        _say(res, js, res.get("message", "Tools installed."))
+        return 0
+
+    return _screen_err(
+        "Usage: obuntu-phone screen [status|devices|start|dex|ios|stop|pair|connect|install] [--json]",
+        js,
+        code=2,
+    )
 
 
 def main(argv: list[str]) -> int:
@@ -308,6 +476,8 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd == "usb-prompt":
         return _usb_prompt(rest, js)
+    if cmd == "screen":
+        return _screen(rest, js)
     if cmd == "pair-cancel":
         core.cancel_pairing()
         return 0

@@ -9,6 +9,14 @@ import sys
 H = pathlib.Path(os.environ["HOME"])
 ST = H / "phone-state.json"
 S = json.loads(ST.read_text()) if ST.exists() else {"enabled": False, "devices": []}
+SCR = S.setdefault("screen", {
+    "active": False,
+    "session": None,
+    "tools": {"scrcpy": False, "adb": False, "uxplay": False, "idevice_id": False, "ideviceinfo": False, "android_ready": False, "ios_ready": False},
+    "devices": [],
+    "capabilities": {"android": {"mirror": True, "control": True, "dex": True, "audio": True},
+                     "ios": {"mirror": True, "control": False, "dex": False, "audio": True}},
+})
 a = sys.argv[1:]
 with (H / "phone-calls.log").open("a") as f:
     f.write(json.dumps(a) + "\n")
@@ -31,7 +39,8 @@ if a[:1] == ["status"]:
                       "pair_user": "zyxqa", "polkit_enabled": S.get("polkit", False) and bool(S["devices"]), "polkit_allowed": not (H / "phone-polkit-off").exists(),
                       "polkit_why": "Password and permission prompts on phones are turned off by your organisation.",
                       "allow_while_locked": S.get("locked", True), "locked_allowed": not (H / "phone-locked-off").exists(),
-                      "locked_why": "Phone prompts while the screen is locked are turned off by your organisation."}))
+                      "locked_why": "Phone prompts while the screen is locked are turned off by your organisation.",
+                      "screen": SCR}))
 elif a[:1] in (["on"], ["off"]):
     S["enabled"] = a[0] == "on"
     save()
@@ -53,3 +62,23 @@ elif a[:1] == ["locked"] and len(a) == 2:
 elif a[:1] == ["remove"] and len(a) == 2:
     S["devices"] = [d for d in S["devices"] if d["id"] != a[1]]
     save()
+elif a[:1] == ["screen"] and len(a) >= 2:
+    sub = a[1]
+    if sub == "install":
+        SCR["tools"].update(scrcpy=True, adb=True, uxplay=True, idevice_id=True, ideviceinfo=True, android_ready=True, ios_ready=True)
+        save()
+    elif sub in ("start", "dex"):
+        ser = a[a.index("--serial") + 1] if "--serial" in a and a.index("--serial") + 1 < len(a) else ""
+        SCR["active"] = True
+        SCR["session"] = {"pid": 4242, "mode": "dex" if sub == "dex" else "mirror", "platform": "android",
+                          "serial": ser, "title": "Obuntu Phone DeX" if sub == "dex" else "Obuntu Phone",
+                          "resolution": "1920x1080" if sub == "dex" else "", "dpi": 240 if sub == "dex" else 0}
+        save()
+    elif sub == "ios":
+        SCR["active"] = True
+        SCR["session"] = {"pid": 5151, "mode": "ios", "platform": "ios", "serial": "", "title": "Obuntu", "resolution": "", "dpi": 0}
+        save()
+    elif sub == "stop":
+        SCR["active"] = False
+        SCR["session"] = None
+        save()
