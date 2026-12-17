@@ -1,0 +1,307 @@
+name: Upstream Release Sync (Auto-PR)
+
+# Daily (and on demand): check pinned upstream GitHub-release .deb builders
+# (obuntu-flea, obuntu-gliff, etc.) against their creators' latest stable
+# semver releases. For each outdated package:
+#   1. Download upstream release assets, compute real SHA-256 digests
+#      (cross-checking upstream SHASUMS256.txt / .sha256 files), and update
+#      ONLY the pinned version & digest lines via scripts/upstream-sync.py.
+#   2. Run a real .deb build smoke check (dpkg-deb --info + strict 0755 dir
+#      permissions) so broken upstream tarballs NEVER open a noisy PR.
+#   3. Open or update a PR against master (chore/upstream-<pkg>-<ver>).
+# Merging the PR automatically triggers .github/workflows/upstream-apt-release.yml
+# to publish the new GPG-signed .deb to https://obuntu.dev APT for all users.
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+    inputs:
+      package:
+        description: 'Specific registered package to sync (blank = check all)'
+        required: false
+        default: ''
+      version:
+        description: 'Optional upstream release tag override (requires package input)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: upstream-sync-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.check.outputs.matrix }}
+      any: ${{ steps.check.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check pinned upstream packages against GitHub Releases
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_PACKAGE: ${{ inputs.package }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          args=(check --json)
+          if [[ -n "$INPUT_PACKAGE" ]]; then
+            args+=(--package "$INPUT_PACKAGE")
+          fi
+          report="$(python3 -I scripts/upstream-sync.py "${args[@]}")"
+          echo "$report"
+
+          python3 -I - "$report" "$INPUT_PACKAGE" "$INPUT_VERSION" >> "$GITHUB_OUTPUT" <<'PY'
+          import json, re, sys
+
+          report = json.loads(sys.argv[1])
+          req_pkg = sys.argv[2].strip()
+          req_ver = sys.argv[3].strip()
+
+          if req_ver and not req_pkg:
+              sys.exit("ERROR: 'version' input requires 'package' input to be set.")
+
+          items = []
+          for entry in report.get("packages", []):
+              pkg = str(entry["package"])
+              if req_ver:
+                  target_ver = req_ver
+              elif entry.get("outdated"):
+                  target_ver = str(entry["latest_tag"])
+              else:
+                  continue
+
+              if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", pkg):
+                  sys.exit(f"ERROR: unsafe package name: {pkg!r}")
+              if not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+", target_ver):
+                  sys.exit(f"ERROR: unsafe release tag: {target_ver!r}")
+
+              items.append({
+                  "package": pkg,
+                  "version": target_ver,
+                  "kind": str(entry["kind"]),
+              })
+
+          print(f"matrix={json.dumps({'include': items}, separators=(',', ':'))}")
+          print(f"any={'true' if items else 'false'}")
+          PY
+
+  sync:
+    needs: check
+    if: needs.check.outputs.any == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.check.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PKG: ${{ matrix.package }}
+      VER: ${{ matrix.version }}
+      KIND: ${{ matrix.kind }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync upstream release pin and verify digests
+        id: update
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          python3 -I scripts/upstream-sync.py update \
+            --package "$PKG" \
+            --version "$VER" \
+            --json > build/sync-result.json
+          cat build/sync-result.json
+          updated="$(python3 -I -c 'import json; print("true" if json.load(open("build/sync-result.json")).get("updated") else "false")')"
+          echo "updated=${updated}" >> "$GITHUB_OUTPUT"
+
+      - name: Real .deb build smoke check and 0755 permission verification
+        if: steps.update.outputs.updated == 'true'
+        run: |
+          set -euo pipefail
+          rm -rf build/smoke-debs
+          mkdir -p build/smoke-debs
+
+          case "$PKG" in
+            obuntu-flea)
+              FLEA_ARCH=amd64 bash scripts/build-flea-deb.sh build/smoke-debs
+              FLEA_ARCH=arm64 bash scripts/build-flea-deb.sh build/smoke-debs
+              ;;
+            obuntu-gliff)
+              bash scripts/build-gliff-deb.sh
+              cp -v build/debs/obuntu-gliff_*.deb build/smoke-debs/
+              ;;
+            *)
+              echo "ERROR: no smoke build configured for ${PKG}" >&2
+              exit 1
+              ;;
+          esac
+
+          shopt -s nullglob
+          debs=(build/smoke-debs/*.deb)
+          if [[ ${#debs[@]} -eq 0 ]]; then
+            echo "ERROR: smoke build produced no .deb files for ${PKG}" >&2
+            exit 1
+          fi
+
+          : > build/smoke-verify.txt
+          for deb in "${debs[@]}"; do
+            echo "=== $(basename "$deb") ===" | tee -a build/smoke-verify.txt
+            dpkg-deb --info "$deb" | tee -a build/smoke-verify.txt
+
+            python3 -I - "$deb" "$PKG" <<'PY' | tee -a build/smoke-verify.txt
+          import subprocess, sys
+
+          deb_path, pkg = sys.argv[1], sys.argv[2]
+          out = subprocess.check_output(["dpkg-deb", "--contents", deb_path], text=True)
+          bad_dirs = []
+          bad_perms = []
+          paths = set()
+          for line in out.splitlines():
+              parts = line.split()
+              if len(parts) < 6:
+                  continue
+              mode, path = parts[0], parts[5]
+              paths.add(path)
+              if mode.startswith("d") and mode != "drwxr-xr-x":
+                  bad_dirs.append(f"{mode} {path}")
+              if not mode.startswith("l") and len(mode) >= 10:
+                  if mode[5] == "w" or mode[8] == "w":
+                      bad_perms.append(f"{mode} {path}")
+
+          if bad_dirs:
+              sys.exit(f"ERROR: non-0755 directories in {deb_path}: {bad_dirs}")
+          if bad_perms:
+              sys.exit(f"ERROR: group/other-writable entries in {deb_path}: {bad_perms}")
+
+          if pkg == "obuntu-flea":
+              for req in (
+                  "./usr/bin/flea",
+                  "./usr/bin/flea-gui",
+                  "./usr/share/applications/com.thisisgm.flea.desktop",
+              ):
+                  if req not in paths:
+                      sys.exit(f"ERROR: expected entry {req} missing from {deb_path}")
+
+          print(f"Verified {len(paths)} archive entries: all directories 0755, zero go+w files.")
+          PY
+          done
+
+      - name: Generate pull request body
+        if: steps.update.outputs.updated == 'true'
+        run: |
+          set -euo pipefail
+          python3 -I - build/sync-result.json build/smoke-verify.txt > build/pr-body.md <<'PY'
+          import json, pathlib, sys
+
+          res = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          smoke = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").strip()
+
+          lines = [
+              f"Automated upstream release sync for **`{res['package']}`** (`{res['repo']}`).",
+              "",
+              f"- **Previous version:** `{res['previous_tag']}`",
+              f"- **New version:** `{res['new_tag']}`",
+              f"- **Upstream release:** {res['release_url']}",
+              f"- **Files updated:** {', '.join(f'`{f}`' for f in res.get('files_changed', []))}",
+              "",
+          ]
+
+          if res.get("kind") == "release-assets" and res.get("assets"):
+              lines += [
+                  "### Verified SHA-256 Digests",
+                  "",
+                  "| Architecture | Upstream Asset | SHA-256 | Upstream Checksum Match |",
+                  "|---|---|---|---|",
+              ]
+              for arch, info in sorted(res["assets"].items()):
+                  matched = "Yes" if info.get("upstream_checksum_verified") else "Computed only"
+                  lines.append(
+                      f"| `{arch}` | `{info['asset']}` | `{info['sha256']}` | {matched} |"
+                  )
+              lines.append("")
+          elif res.get("commit"):
+              lines += [
+                  "### Verified Upstream Tag Pin",
+                  "",
+                  "| Tag | Resolved Git Commit SHA |",
+                  "|---|---|",
+                  f"| `{res['new_tag']}` | `{res['commit']}` |",
+                  "",
+              ]
+
+          lines += [
+              "### Package Build Smoke Verification (`dpkg-deb --info` & `0755` dir check)",
+              "",
+              "```text",
+              smoke,
+              "```",
+              "",
+              "> Merging this PR automatically triggers `.github/workflows/upstream-apt-release.yml`, "
+              "publishing the newly built GPG-signed `.deb` to `https://obuntu.dev` APT for all users.",
+          ]
+          print("\n".join(lines))
+          PY
+
+      - name: Commit, push, and open or update PR
+        if: steps.update.outputs.updated == 'true'
+        run: |
+          set -euo pipefail
+          BRANCH="chore/upstream-${PKG}-${VER}"
+
+          git config user.name "Obuntu Bot"
+          git config user.email "security@obuntu.local"
+
+          mapfile -t changed_files < <(python3 -I -c 'import json; [print(f) for f in json.load(open("build/sync-result.json"))["files_changed"]]')
+          if [[ ${#changed_files[@]} -eq 0 ]]; then
+            echo "No files changed; skipping commit and PR."
+            exit 0
+          fi
+
+          git checkout -B "$BRANCH"
+          git add -- "${changed_files[@]}"
+          git commit -m "chore(upstream): bump ${PKG} to ${VER}"
+
+          need_push=true
+          if git fetch origin "$BRANCH" 2>/dev/null; then
+            remote_tree="$(git rev-parse "FETCH_HEAD^{tree}")"
+            local_tree="$(git rev-parse "HEAD^{tree}")"
+            if [[ "$remote_tree" == "$local_tree" ]]; then
+              echo "Remote branch ${BRANCH} already matches tree ${local_tree}; skipping push."
+              need_push=false
+            fi
+          fi
+
+          if [[ "$need_push" == "true" ]]; then
+            git push --force origin "HEAD:refs/heads/${BRANCH}"
+          fi
+
+          gh label create upstream-sync --color 0E8A16 \
+            --description "Automated upstream release sync" 2>/dev/null || true
+
+          existing_pr="$(gh pr list --base "$DEFAULT_BRANCH" --head "$BRANCH" --state open \
+            --json number -q '.[0].number' || true)"
+          title="chore(upstream): bump ${PKG} to ${VER}"
+          if [[ -n "$existing_pr" ]]; then
+            gh pr edit "$existing_pr" --title "$title" --body-file build/pr-body.md
+            echo "Updated existing PR #${existing_pr} for ${BRANCH}."
+          else
+            gh pr create --base "$DEFAULT_BRANCH" --head "$BRANCH" \
+              --label upstream-sync \
+              --title "$title" \
+              --body-file build/pr-body.md
+          fi
