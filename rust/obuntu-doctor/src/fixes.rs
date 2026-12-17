@@ -56,6 +56,32 @@ fn oom_rx() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     rx(&R, r"out of memory|oom-kill|cannot allocate memory|std::bad_alloc")
 }
+fn dracut_unpack_rx() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    rx(&R, r"unpacking of /boot/initrd\.img[^\s]* to /run/initramfs failed")
+}
+fn unsafe_root_transition_rx() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    rx(&R, r"detected unsafe path transition /(?:\s|\(|->|$)")
+}
+fn owner_rx() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    rx(&R, &full(r"\d{1,10}:\d{1,10}"))
+}
+fn mode_rx() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    rx(&R, &full(r"[0-7]{3,4}"))
+}
+fn parse_stat_owner_mode(text: &str) -> Option<(String, String)> {
+    let mut parts = text.trim().split_whitespace();
+    let owner = parts.next()?;
+    let raw_mode = parts.next()?;
+    if parts.next().is_some() || !owner_rx().is_match(owner) || !mode_rx().is_match(raw_mode) {
+        return None;
+    }
+    let mode = if raw_mode.len() == 3 { format!("0{raw_mode}") } else { raw_mode.to_string() };
+    Some((owner.to_string(), mode))
+}
 /// never offered as a one-click restart: restarting these can lock you out, cut the session or hurt the disk
 fn never_restart() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -323,8 +349,73 @@ pub fn parse_snapshots(text: &str) -> Vec<Snapshot> {
     out
 }
 
+fn rule_dracut_missing_cpio(p: &Value, ctx: &Context, env: &Env) -> Vec<Value> {
+    let f = &ctx.facts;
+    if f.unit != "dracut-shutdown.service" && gs(p, "subject") != "dracut-shutdown.service" {
+        return vec![];
+    }
+    if !dracut_unpack_rx().is_match(&f.log_text) {
+        return vec![];
+    }
+    if (env.run)(&["dpkg-query", "-W", "-f=${Status}", "cpio"]).contains("install ok installed") {
+        return vec![];
+    }
+    vec![fix(
+        "dracut-missing-cpio",
+        "Install cpio for dracut-shutdown",
+        "dracut-shutdown.service failed to unpack the initrd because /usr/bin/cpio is missing: on Ubuntu 26.04, 3cpio satisfies dracut-core's cpio dependency without providing /usr/bin/cpio. Installing the cpio package fixes shutdown initramfs unpacking; undo removes cpio. Asks for your password.",
+        vec![s(&["pkexec", "apt-get", "install", "-y", "--", "cpio"])],
+        true,
+        Some(json!({"type": "apt-remove", "pkg": "cpio"})),
+        "low",
+        "dracut-missing-cpio",
+    )]
+}
+
+fn rule_finalrd_root_perms(p: &Value, ctx: &Context, env: &Env) -> Vec<Value> {
+    let f = &ctx.facts;
+    if f.unit != "finalrd.service" && gs(p, "subject") != "finalrd.service" {
+        return vec![];
+    }
+    if !unsafe_root_transition_rx().is_match(&f.log_text) {
+        return vec![];
+    }
+    let stat_out = (env.run)(&["stat", "-c", "%u:%g %a", "/"]);
+    let (why, undo) = match parse_stat_owner_mode(&stat_out) {
+        Some((owner, mode)) if owner == "0:0" && mode == "0755" => return vec![],
+        Some((owner, mode)) => (
+            format!(
+                "finalrd.service failed because the root directory / has drifted ownership or permissions ({owner}, mode {mode} instead of root:root 0755). Restores / to root:root and mode 0755; undo restores {owner} and {mode}. Asks for your password."
+            ),
+            Some(json!({"type": "path-perms", "path": "/", "owner": owner, "mode": mode})),
+        ),
+        None => (
+            "finalrd.service failed because systemd detected unsafe ownership or permissions on the root directory /. Restores / to root:root and mode 0755. Asks for your password.".to_string(),
+            None,
+        ),
+    };
+    vec![fix(
+        "finalrd-root-perms",
+        "Restore root directory (/) ownership and mode",
+        &why,
+        vec![s(&["pkexec", "bash", "-c", "chown root:root / && chmod 0755 /"])],
+        true,
+        undo,
+        "low",
+        "finalrd-root-perms",
+    )]
+}
+
 type Rule = fn(&Value, &Context, &Env) -> Vec<Value>;
-const RULES: [Rule; 5] = [rule_restart_component, rule_restart_unit, rule_clear_cache, rule_reinstall_package, rule_rollback_update];
+const RULES: [Rule; 7] = [
+    rule_restart_component,
+    rule_dracut_missing_cpio,
+    rule_finalrd_root_perms,
+    rule_restart_unit,
+    rule_clear_cache,
+    rule_reinstall_package,
+    rule_rollback_update,
+];
 
 pub fn advice(ctx: &Context) -> Vec<String> {
     let t = &ctx.facts.log_text;
@@ -405,6 +496,10 @@ pub fn undo_steps(undo: Option<&Value>) -> Option<Vec<Vec<String>>> {
         }
         "apt" if pkg_rx().is_match(gs(u, "pkg")) && ver_rx().is_match(gs(u, "version")) => {
             Some(vec![s(&["pkexec", "apt-get", "install", "--allow-downgrades", "-y", "--", &format!("{}={}", gs(u, "pkg"), gs(u, "version"))])])
+        }
+        "apt-remove" if pkg_rx().is_match(gs(u, "pkg")) => Some(vec![s(&["pkexec", "apt-get", "remove", "-y", "--", gs(u, "pkg")])]),
+        "path-perms" if gs(u, "path") == "/" && owner_rx().is_match(gs(u, "owner")) && mode_rx().is_match(gs(u, "mode")) => {
+            Some(vec![s(&["pkexec", "bash", "-c", "chown \"$1\" / && chmod \"$2\" /", "_", gs(u, "owner"), gs(u, "mode")])])
         }
         _ => None,
     }

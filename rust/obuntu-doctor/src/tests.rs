@@ -886,7 +886,117 @@ fn apply_stops_at_the_first_failing_step_and_reports_it() {
 fn undo_is_rebuilt_from_typed_fields_only() {
     assert!(fixes::undo_steps(Some(&json!({"type": "shell", "cmd": "rm -rf /"}))).is_none());
     assert!(fixes::undo_steps(Some(&json!({"type": "apt", "pkg": "x; rm", "version": "1"}))).is_none());
+    assert!(fixes::undo_steps(Some(&json!({"type": "apt-remove", "pkg": "cpio; id"}))).is_none());
+    assert!(fixes::undo_steps(Some(&json!({"type": "path-perms", "path": "/etc/shadow", "owner": "0:0", "mode": "0755"}))).is_none());
+    assert!(fixes::undo_steps(Some(&json!({"type": "path-perms", "path": "/", "owner": "0:0; id", "mode": "0755"}))).is_none());
+    assert!(fixes::undo_steps(Some(&json!({"type": "path-perms", "path": "/", "owner": "0:0", "mode": "777; id"}))).is_none());
     assert!(fixes::undo_steps(None).is_none());
+}
+
+#[test]
+fn dracut_shutdown_missing_cpio_proposes_reversible_fix() {
+    let f = Fx::new();
+    let r = Rules(&f);
+    let p = r.prob(unitfail("dracut-shutdown.service", false, "exit-code"), &no_runner);
+    let run_missing = fake_runner(&[
+        ("systemctl show", "LoadState=loaded\nActiveState=failed\nResult=exit-code\n"),
+        (
+            "journalctl",
+            "dracut-initramfs-restore[912]: Unpacking of /boot/initrd.img-6.19.0-14-generic to /run/initramfs failed\n",
+        ),
+        ("dpkg-query -W -f=${Status} cpio", ""),
+    ]);
+    let (fl, _) = r.fx(&p, &run_missing, None, None, None);
+    assert_eq!(gs(&fl[0], "id"), "dracut-missing-cpio");
+    assert_eq!(fl[0]["root"], true);
+    assert_eq!(fl[0]["reversible"], true);
+    let why = gs(&fl[0], "why");
+    assert!(why.contains("3cpio") && why.contains("dracut-core") && why.contains("/usr/bin/cpio"), "{why}");
+    assert_eq!(steps(&fl[0]), json!([["pkexec", "apt-get", "install", "-y", "--", "cpio"]]));
+    assert_eq!(
+        fixes::undo_steps(Some(&fl[0]["undo"])),
+        Some(vec![["pkexec", "apt-get", "remove", "-y", "--", "cpio"].iter().map(|s| s.to_string()).collect()])
+    );
+    let ran: RefCell<Vec<Vec<String>>> = RefCell::new(vec![]);
+    let exec = |s: &[String]| {
+        ran.borrow_mut().push(s.to_vec());
+        (0, "ok".to_string())
+    };
+    assert!(fixes::apply(&fl[0], false, &exec).is_err());
+    assert!(ran.borrow().is_empty());
+    assert!(fixes::apply(&fl[0], true, &exec).unwrap().ok);
+    assert_eq!(*ran.borrow(), [["pkexec", "apt-get", "install", "-y", "--", "cpio"]]);
+
+    // When cpio is already installed, do not propose installing it again
+    let run_installed = fake_runner(&[
+        ("systemctl show", "LoadState=loaded\nActiveState=failed\nResult=exit-code\n"),
+        (
+            "journalctl",
+            "dracut-initramfs-restore[912]: Unpacking of /boot/initrd.img-6.19.0-14-generic to /run/initramfs failed\n",
+        ),
+        ("dpkg-query -W -f=${Status} cpio", "install ok installed\n"),
+    ]);
+    let (fl_installed, _) = r.fx(&p, &run_installed, None, None, None);
+    assert!(fl_installed.iter().all(|x| gs(x, "rule") != "dracut-missing-cpio"));
+
+    // Unrelated dracut-shutdown error does not trigger the missing-cpio rule
+    let run_other = fake_runner(&[
+        ("systemctl show", "LoadState=loaded\n"),
+        ("journalctl", "dracut-shutdown.service: some other failure\n"),
+    ]);
+    let (fl_other, _) = r.fx(&p, &run_other, None, None, None);
+    assert!(fl_other.iter().all(|x| gs(x, "rule") != "dracut-missing-cpio"));
+}
+
+#[test]
+fn finalrd_unsafe_root_transition_proposes_reversible_fix() {
+    let f = Fx::new();
+    let r = Rules(&f);
+    let p = r.prob(unitfail("finalrd.service", false, "exit-code"), &no_runner);
+    let run_drifted = fake_runner(&[
+        ("systemctl show", "LoadState=loaded\nActiveState=failed\nResult=exit-code\n"),
+        (
+            "journalctl",
+            "systemd[1]: finalrd.service: Detected unsafe path transition / (owned by 1000) -> /run (owned by 0) during canonicalization of /run.\n",
+        ),
+        ("stat -c %u:%g %a /", "1000:1000 775\n"),
+    ]);
+    let (fl, _) = r.fx(&p, &run_drifted, None, None, None);
+    assert_eq!(gs(&fl[0], "id"), "finalrd-root-perms");
+    assert_eq!(fl[0]["root"], true);
+    assert_eq!(fl[0]["reversible"], true);
+    assert_eq!(steps(&fl[0]), json!([["pkexec", "bash", "-c", "chown root:root / && chmod 0755 /"]]));
+    assert_eq!(
+        fixes::undo_steps(Some(&fl[0]["undo"])),
+        Some(vec![["pkexec", "bash", "-c", "chown \"$1\" / && chmod \"$2\" /", "_", "1000:1000", "0775"].iter().map(|s| s.to_string()).collect()])
+    );
+    let ran: RefCell<Vec<Vec<String>>> = RefCell::new(vec![]);
+    let exec = |s: &[String]| {
+        ran.borrow_mut().push(s.to_vec());
+        (0, "ok".to_string())
+    };
+    assert!(fixes::apply(&fl[0], false, &exec).is_err());
+    assert!(ran.borrow().is_empty());
+    assert!(fixes::apply(&fl[0], true, &exec).unwrap().ok);
+    assert_eq!(*ran.borrow(), [["pkexec", "bash", "-c", "chown root:root / && chmod 0755 /"]]);
+
+    // When / already has root:root 0755, do not offer the fix
+    let run_healthy = fake_runner(&[
+        ("systemctl show", "LoadState=loaded\n"),
+        ("journalctl", "finalrd.service: Detected unsafe path transition / (owned by 1000) -> /run\n"),
+        ("stat -c %u:%g %a /", "0:0 755\n"),
+    ]);
+    let (fl_healthy, _) = r.fx(&p, &run_healthy, None, None, None);
+    assert!(fl_healthy.iter().all(|x| gs(x, "rule") != "finalrd-root-perms"));
+
+    // Non-root unsafe path transition (e.g. /var/tmp) must not trigger root fix
+    let run_non_root = fake_runner(&[
+        ("systemctl show", "LoadState=loaded\n"),
+        ("journalctl", "finalrd.service: Detected unsafe path transition /var/tmp (owned by 1000) -> /var/tmp/x\n"),
+        ("stat -c %u:%g %a /", "1000:1000 775\n"),
+    ]);
+    let (fl_non_root, _) = r.fx(&p, &run_non_root, None, None, None);
+    assert!(fl_non_root.iter().all(|x| gs(x, "rule") != "finalrd-root-perms"));
 }
 
 #[test]
@@ -1991,4 +2101,91 @@ fn journal_byte_array_message_decodes_stack_trace() {
     let p = f.first();
     assert_eq!(gs(&p["evidence"], "target"), "Demo.app");
     assert_eq!(gs(&p["evidence"], "symbol"), "my_crash_fn");
+}
+
+#[test]
+fn transient_t3code_scopes_and_timeout_variants_stay_quiet_without_hooks() {
+    let h = Hk { f: Fx::new() };
+    h.write_hooks(json!({"webhooks": [{"name": "watcher", "url": "https://example.invalid/hook", "enabled": true}], "commands": []}));
+    let (posts, spawned): (Posts, Spawned) = Default::default();
+    let d = delivery(&posts, &spawned, Ok(202));
+    let dispatch = |p: &Value, is_new: bool| {
+        hooks::dispatch(p, is_new, &h.f.store, None, &d);
+    };
+    let n = h.f.notifier();
+    let run = fake_runner(&[("dpkg -S", "coreutils-from-uutils: /usr/bin/timeout\n")]);
+    let env = sys_env(&run, true);
+
+    // 1. Transient t3code-*.scope unit failures (both user and system, and no-coredump crash fallback) are quiet + no_hooks
+    let scope_exit = unitfail("t3code-agent-1234.scope", true, "exit-code");
+    let scope_timeout = unitfail("t3code-cmd-9876.scope", false, "timeout");
+    let ev_exit = events::event_from_journal(&scope_exit, &env).unwrap();
+    let ev_timeout = events::event_from_journal(&scope_timeout, &env).unwrap();
+    assert_eq!((ev_exit["quiet"].clone(), ev_exit["no_hooks"].clone()), (json!(true), json!(true)));
+    assert_eq!((ev_timeout["quiet"].clone(), ev_timeout["no_hooks"].clone()), (json!(true), json!(true)));
+    assert_eq!(gs(&ev_exit["evidence"], "transient scope"), "yes");
+    let ev_no_cd = events::event_from_journal(&unitfail("t3code-run-55.scope", true, "signal"), &sys_env(&no_runner, false)).unwrap();
+    assert_eq!((ev_no_cd["quiet"].clone(), ev_no_cd["no_hooks"].clone()), (json!(true), json!(true)));
+    assert_eq!(gs(&ev_no_cd["evidence"], "transient scope"), "yes");
+
+    // 2. timeout signal-passthrough coredumps across GNU / rust-coreutils / multicall variants and target-triple cargo tests
+    let timeout_usr = cd()
+        .name("timeout")
+        .sig("SIGSEGV")
+        .exe("/usr/bin/timeout")
+        .cmd("timeout 30 /usr/local/bin/obuntu-phone serve")
+        .build();
+    let timeout_uutils = cd()
+        .name("coreutils")
+        .sig("SIGABRT")
+        .exe("/usr/lib/cargo/bin/coreutils/timeout")
+        .cmd("timeout 15 /opt/demo/bin")
+        .build();
+    let timeout_multicall = cd()
+        .name("coreutils")
+        .sig("SIGSEGV")
+        .exe("/usr/bin/coreutils")
+        .cmd("/usr/bin/coreutils --coreutils-prog=timeout 20 /opt/demo/bin")
+        .build();
+    let cargo_triple = cd()
+        .name("obuntu_doctor-99")
+        .sig("SIGABRT")
+        .exe("/opt/proj/target/x86_64-unknown-linux-gnu/debug/deps/obuntu_doctor-99abcdef")
+        .cmd("/opt/proj/target/x86_64-unknown-linux-gnu/debug/deps/obuntu_doctor-99abcdef")
+        .build();
+
+    // timeout wrapping an obuntu path must not be misattributed as origin=obuntu
+    let ev_timeout_usr = events::event_from_journal(&timeout_usr, &env).unwrap();
+    assert_eq!((ev_timeout_usr["quiet"].clone(), ev_timeout_usr["no_hooks"].clone()), (json!(true), json!(true)));
+    assert_eq!(gs(&ev_timeout_usr["origin"], "origin"), "third-party");
+
+    daemon::handle_entries(
+        [scope_exit, scope_timeout, timeout_usr, timeout_uutils, timeout_multicall, cargo_triple].into_iter(),
+        &h.f.store,
+        &n,
+        &env,
+        &dispatch,
+    );
+    // All recorded quietly, ZERO desktop toasts and ZERO webhook pushes
+    assert_eq!(h.f.store.all().len(), 6);
+    assert!(h.f.popups.borrow().is_empty());
+    assert!(posts.lock().unwrap().is_empty());
+
+    // 3. Real crashes and service failures still push immediately (even when launched inside a t3code-*.scope)
+    let mut mac_in_scope = cd()
+        .name("obuntu-mac")
+        .sig("SIGSEGV")
+        .exe("/opt/obuntu-mac/obuntu-mac")
+        .cmd("obuntu-mac run /Applications/Demo.app/Contents/MacOS/Demo")
+        .build();
+    mac_in_scope.insert("COREDUMP_USER_UNIT".into(), "t3code-agent-42.scope".into());
+    let sys_svc = unitfail("finalrd.service", false, "exit-code");
+    let user_app = cd().name("firefox").sig("SIGSEGV").exe("/usr/bin/firefox").cmd("/usr/bin/firefox").build();
+
+    daemon::handle_entries([mac_in_scope, sys_svc, user_app].into_iter(), &h.f.store, &n, &env, &dispatch);
+    assert_eq!(posts.lock().unwrap().len(), 3);
+    // Pop-ups are capped at NOTIFY_MAX (2) + 1 summary, proving loud notifications fired immediately
+    assert!(!h.f.popups.borrow().is_empty());
+    assert!(h.f.popup_titles().iter().any(|t| t.contains("obuntu-mac")));
+    assert!(h.f.popup_titles().iter().any(|t| t.contains("finalrd")));
 }
