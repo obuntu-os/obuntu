@@ -358,7 +358,12 @@ PACKAGES = {
         "postinst": """#!/bin/sh
 set -e
 if [ "$1" = "configure" ]; then
-""" + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer", "obuntu-cooling.service") + """fi
+  # Clean up old multi-user.target symlink that caused an ordering cycle with power-profiles-daemon
+  rm -f /etc/systemd/system/multi-user.target.wants/obuntu-cooling.service
+""" + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer", "obuntu-cooling.service") + """  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl is-enabled --quiet obuntu-cooling.service 2>/dev/null && systemctl restart obuntu-cooling.service 2>/dev/null || true
+  fi
+fi
 exit 0
 """,
     },
