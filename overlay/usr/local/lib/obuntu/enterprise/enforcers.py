@@ -87,8 +87,10 @@ def plan_screen(settings: dict, ctx: Context):
         return [_rm(LOGIND_DROPIN, "screen lock no longer managed"),
                 _w(HYPRIDLE_MANAGED, "# No managed screen-lock policy.\n")], notes
     logind = (ctx.header() + "[Login]\nIdleAction=lock\n" f"IdleActionSec={int(secs)}s\n")
+    # Lock directly with hyprlock: `loginctl lock-session` needs $XDG_SESSION_ID (which hypridle
+    # does not have, so it exits 0 without locking), and `lock-sessions` is refused by polkit.
     hypr = (ctx.header() + "# Sourced by the Obuntu hypridle.conf. Lock after the organisation's timeout.\n"
-            "listener {\n" f"    timeout = {int(secs)}\n" "    on-timeout = loginctl lock-session\n}\n")
+            "listener {\n" f"    timeout = {int(secs)}\n" "    on-timeout = pidof hyprlock || hyprlock\n}\n")
     if s.get("require_password_on_resume") is False:
         notes.append("screen.require_password_on_resume=false is ignored: hyprlock always asks for a password")
     return [_w(LOGIND_DROPIN, logind, f"logind locks idle sessions after {secs}s"),
@@ -266,6 +268,8 @@ def plan_ai(settings: dict, ctx: Context):
         "remembered_grants_allowed": ai.get("allow_remembered_grants"),
         "secret_requests_allowed": ai.get("allow_secret_requests"),
         "phone_companion_allowed": ai.get("allow_phone_companion"),
+        "phone_polkit_allowed": ai.get("allow_phone_polkit"),
+        "phone_while_locked_allowed": ai.get("allow_phone_while_locked"),
         "cloud_screenshots_allowed": ai.get("allow_cloud_screenshots"),
         "cloud_voice_allowed": voice.get("cloud_dictation"),
     }

@@ -453,6 +453,8 @@ def load_full_policy() -> dict[str, Any]:
         "allow_remembered_grants": True,
         "allow_secret_requests": True,
         "allow_phone_companion": True,
+        "allow_phone_polkit": True,
+        "allow_phone_while_locked": True,
         "browser_cdp": "auto",
     }
     if POLICY_PATH.is_file():

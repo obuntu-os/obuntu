@@ -327,9 +327,14 @@ class EnforcerDryRunTests(Base):
         self.assertIn("IdleAction=lock", acts[0].content)
         self.assertIn("IdleActionSec=300s", acts[0].content)
         self.assertIn("timeout = 300", acts[1].content)
+        self.assertIn("on-timeout = pidof hyprlock || hyprlock", acts[1].content)
+        self.assertNotIn("loginctl lock-session", acts[1].content)
         self.assertEqual(acts[2].argv[:3], ["systemctl", "kill", "-s"])
         acts, _ = pe.plan_screen({}, self.ctx())
         self.assertEqual(acts[0].kind, "remove")
+        self.assertEqual(acts[1].kind, "write")
+        self.assertEqual(acts[1].path, pe.HYPRIDLE_MANAGED)
+        self.assertNotIn("listener", acts[1].content)
 
     def test_usb_with_and_without_usbguard(self):
         s = self.settings()["settings"]
@@ -390,6 +395,49 @@ class EnforcerDryRunTests(Base):
         self.assertNotIn("voice.cloud_dictation", doc["locked"])
         acts, _ = pe.plan_ai({}, self.ctx())
         self.assertEqual(acts[0].kind, "remove")
+
+    def test_ai_phone_polkit_and_while_locked_policy_roundtrip(self):
+        from ai import providers as ap
+
+        raw = policy_text().replace(
+            "allow_cloud_screenshots = false",
+            "allow_cloud_screenshots = false\nallow_phone_companion = true\n"
+            "allow_phone_polkit = false\nallow_phone_while_locked = false",
+        )
+        pol, warns = op.validate(op.parse_bundle(raw.encode()), NOW)
+        self.assertEqual(warns, [])
+        self.assertIs(pol["ai"]["allow_phone_polkit"], False)
+        self.assertIs(pol["ai"]["allow_phone_while_locked"], False)
+
+        # Non-boolean values must be rejected by validation
+        for bad_key in ("allow_phone_polkit", "allow_phone_while_locked"):
+            bad_pol = op.parse_bundle(raw.encode())
+            bad_pol["ai"][bad_key] = "no"
+            with self.assertRaisesRegex(op.PolicyError, f"ai\\.{bad_key}"):
+                op.validate(bad_pol, NOW)
+
+        m = op.merge({"file": pol})
+        acts, _ = pe.plan_ai(m["settings"], self.ctx(locks=m["locks"]))
+        doc = json.loads(acts[0].content)
+        self.assertIs(doc["ai"]["allow_phone_polkit"], False)
+        self.assertIs(doc["ai"]["allow_phone_while_locked"], False)
+        self.assertIs(doc["effective"]["phone_polkit_allowed"], False)
+        self.assertIs(doc["effective"]["phone_while_locked_allowed"], False)
+        self.assertIn("ai.allow_phone_polkit", doc["locked"])
+        self.assertIn("ai.allow_phone_while_locked", doc["locked"])
+
+        # Confirm the generated managed ai.json overrides user ai-policy.toml in ai.providers
+        user_toml = self.root / "ai-policy.toml"
+        managed_ai = self.root / "managed-ai.json"
+        user_toml.write_text("[computer]\nallow_phone_polkit = true\nallow_phone_while_locked = true\n")
+        managed_ai.write_text(acts[0].content)
+        with unittest.mock.patch.object(ap, "POLICY_PATH", user_toml), \
+                unittest.mock.patch.object(ap, "MANAGED_AI_PATH", managed_ai):
+            eff = ap.load_full_policy()
+        self.assertIs(eff["computer"]["allow_phone_polkit"], False)
+        self.assertIs(eff["computer"]["allow_phone_while_locked"], False)
+        self.assertEqual(ap.managed_label("ai.allow_phone_polkit", eff), "Set by Example Ltd")
+        self.assertEqual(ap.managed_label("ai.allow_phone_while_locked", eff), "Set by Example Ltd")
 
     def test_browser(self):
         s = self.settings()["settings"]
@@ -713,6 +761,65 @@ class AppAllowListTests(unittest.TestCase):
             self.assertFalse([a for a in acts if a.kind == "run"])
             self.assertTrue(any("not installed" in n for n in notes))
             self.assertTrue(all(a.kind == "remove" for a in pe.plan_snap({}, ctx)[0]))
+
+
+class ManagedHypridleTests(unittest.TestCase):
+    """Managed screen.lock_after_seconds stays loaded by hypridle even when a user edits their local config."""
+
+    @classmethod
+    def setUpClass(cls):
+        path = HERE.parents[2] / "bin/obuntu-idle-lock"
+        if not path.exists():
+            path = pathlib.Path("/usr/local/bin/obuntu-idle-lock")
+        loader = importlib.machinery.SourceFileLoader("obuntu_idle_lock_policy_test", str(path))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        cls.idle_lock = mod
+
+    def test_edited_user_config_cannot_skip_managed_policy(self):
+        with tempfile.TemporaryDirectory() as td:
+            t = pathlib.Path(td)
+            managed = t / "managed.conf"
+            default = t / "default.conf"
+            user = t / "user.conf"
+            rt = t / "rt"
+            rt.mkdir()
+
+            acts, _ = pe.plan_screen({"screen": {"lock_after_seconds": 180}},
+                                     pe.Context(paths=op.Paths(t), org="Example Ltd", serial=2))
+            managed.write_text(acts[1].content)
+            default.write_text(f"general {{ lock_cmd = pidof hyprlock || hyprlock }}\nsource = {managed}\n")
+
+            # 1. Unedited config sourcing the shipped default -> used directly (no duplicate wrapper)
+            user.write_text(f"source = {default}\n")
+            self.assertEqual(self.idle_lock.effective_config(user, managed, default, rt), user)
+
+            # 2. User edits ~/.config/hypr/hypridle.conf and removes the managed source -> wrapper loads both
+            user.write_text("listener {\n    timeout = 900\n    on-timeout = hyprctl dispatch dpms off\n}\n")
+            eff = self.idle_lock.effective_config(user, managed, default, rt)
+            self.assertNotEqual(eff, user)
+            body = eff.read_text()
+            self.assertIn(f"source = {user}", body)
+            self.assertIn(f"source = {managed}", body)
+
+            # 3. User comments out the managed source -> still wrapped
+            user.write_text(f"# source = {managed}\nlistener {{ timeout = 900 }}\n")
+            eff2 = self.idle_lock.effective_config(user, managed, default, rt)
+            self.assertNotEqual(eff2, user)
+            self.assertIn(f"source = {managed}", eff2.read_text())
+
+            # 4. Circular source in user config does not loop forever
+            loop = t / "loop.conf"
+            user.write_text(f"source = {loop}\n")
+            loop.write_text(f"source = {user}\n")
+            eff3 = self.idle_lock.effective_config(user, managed, default, rt)
+            self.assertNotEqual(eff3, user)
+            self.assertIn(f"source = {managed}", eff3.read_text())
+
+            # 5. Missing managed file never produces a broken `source =`
+            managed.unlink()
+            self.assertEqual(self.idle_lock.effective_config(user, managed, default, rt), user)
 
 
 if __name__ == "__main__":

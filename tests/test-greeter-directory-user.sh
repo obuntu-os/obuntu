@@ -15,6 +15,9 @@ P = collections.namedtuple("P", "pw_name pw_passwd pw_uid pw_gid pw_gecos pw_dir
 local = [P("alice", "x", 1000, 1000, "Alice A,,,", "/home/alice", "/bin/bash"),
          P("svc", "x", 1001, 1001, "", "/", "/usr/sbin/nologin")]
 directory = {"jdoe@corp.example": P("jdoe@corp.example", "*", 1515600001, 1515600001, "Jane Doe", "/home/jdoe", "/bin/bash"),
+             "JDOE@CORP.EXAMPLE": P("jdoe@corp.example", "*", 1515600001, 1515600001, "Jane Doe", "/home/jdoe", "/bin/bash"),
+             "jdoe": P("jdoe@corp.example", "*", 1515600001, 1515600001, "Jane Doe", "/home/jdoe", "/bin/bash"),
+             "ALICE": P("alice", "x", 1000, 1000, "Alice A,,,", "/home/alice", "/bin/bash"),
              "locked@corp.example": P("locked@corp.example", "*", 1515600002, 1515600002, "", "/", "/usr/sbin/nologin")}
 pwd.getpwall = lambda: local
 def getpwnam(n):
@@ -40,7 +43,12 @@ PY
 check "jdoe@corp.example" "jdoe@corp.example" 2 && echo "ok - remembers a directory user with a high UID"
 du="$(python3 -c 'import json,sys; print([u for u in json.load(open(sys.argv[1]))["users"] if u.get("directory")][0]["realName"])' "$T/out.json")"
 [[ "$du" == "Jane Doe" ]] && echo "ok - shows the directory user's real name"
+check "jdoe" "jdoe@corp.example" 2 && echo "ok - canonicalizes short directory name to NSS pw_name"
+check "JDOE@CORP.EXAMPLE" "jdoe@corp.example" 2 && echo "ok - canonicalizes uppercase UPN to NSS pw_name"
+check "ALICE" "alice" 1 && echo "ok - local alias does not duplicate user"
 check "alice" "alice" 1 && echo "ok - local user unchanged"
 check "locked@corp.example" "alice" 1 && echo "ok - no-login directory accounts are not offered"
 check "nobody-known" "alice" 1 && echo "ok - unknown names are dropped"
 check "../etc/x" "alice" 1 && echo "ok - odd names are ignored"
+check "-rf" "alice" 1 && echo "ok - leading dash rejected"
+check "alice;id" "alice" 1 && echo "ok - shell metacharacters rejected"

@@ -65,13 +65,14 @@ name; never its arguments), the **action id** and the **account**.
 |---|---|
 | phone companion on, organisation `allow_phone_companion` | the base requirement |
 | **Root & permission prompts on phone** (`obuntu-phone polkit on|off [ID|NAME]`, per phone in `devices.json`) | at least one paired phone must have it on; default **off** |
-| organisation `[computer] allow_phone_polkit = false` | forbids it (`obuntu-phone polkit on` refuses, prompts stay at the desk). Unset means allowed. |
+| organisation `[ai] allow_phone_polkit = false` (effective `[computer]`) | forbids it (`obuntu-phone polkit on` refuses, prompts stay at the desk). Unset means allowed. |
 | **Also while the screen is locked** (`obuntu-phone locked on|off`, `prefs.json: allow_while_locked`) | default **on**, see below |
-| organisation `[computer] allow_phone_while_locked = false` | forbids phone prompts while locked. Unset means allowed. |
+| organisation `[ai] allow_phone_while_locked = false` (effective `[computer]`) | forbids phone prompts while locked. Unset means allowed. |
 | desk-only actions | disk encryption (`udisks2.encrypted-*`, `modify-device`, `format`), user and group management, polkit rules and `pkexec` of an arbitrary program (`org.freedesktop.policykit.*`), Obuntu enterprise tooling are **never** offered to a phone |
 
-Managed (enterprise) machines: the two `allow_phone_*` keys are read from the effective `[computer]` policy. `ai-policy.toml` passes
-them straight through; to set them from the managed `ai.json`, add them to `_MANAGED_MAP` in `ai/providers.py` (not done here).
+Managed (enterprise) machines: set `allow_phone_polkit` and `allow_phone_while_locked` under `[ai]` in the signed policy bundle
+(`enterprise/policy.py`, `enterprise/enforcers.py`, written to `/etc/obuntu/managed/ai.json`). `_MANAGED_MAP` in `ai/providers.py`
+maps both into the effective `[computer]` policy so organisation policy overrides `ai-policy.toml` and user preferences.
 
 ## While the screen is locked
 
