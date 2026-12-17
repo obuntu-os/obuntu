@@ -236,6 +236,20 @@ class NativeLoopTests(unittest.TestCase):
         self.assertEqual(act.calls[0][0], "type_into_element")
         self.assertEqual(res["status"], "done")
 
+    @staticmethod
+    def _reply_when_asked(hud, text):
+        def worker():
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if hud.extra.get("paused_reason") == "question":
+                    PL.reply(text)
+                    return
+                time.sleep(0.01)
+            PL.reply(text)
+        th = threading.Thread(target=worker, daemon=True)
+        th.start()
+        return th
+
     def test_question_waits_for_reply(self):
         replies = iter(['{"action":"ask_user","text":"Which account?","say":"Need input"}',
                         '{"action":"done","text":"Used work","say":"Done"}'])
@@ -244,9 +258,11 @@ class NativeLoopTests(unittest.TestCase):
         def complete(m, s, sc):
             seen.append(m[0]["content"])
             return next(replies), "ollama:qwen3"
-        threading.Timer(0.1, lambda: PL.reply("the work one")).start()
+        hud = FakeHud()
+        th = self._reply_when_asked(hud, "the work one")
         be = P.TextOnlyPlanner(complete=complete)
-        res, _hud, _act = run(be, pol=policy(mode="local", shots=False))
+        res, _hud, _act = run(be, hud=hud, pol=policy(mode="local", shots=False))
+        th.join(2)
         self.assertEqual(res["status"], "done")
         self.assertIn("the work one", seen[1])
 
@@ -429,14 +445,18 @@ class NativeLoopTests(unittest.TestCase):
             if n["i"] > 3:
                 return '{"action":"done","text":"finished","say":"Done"}', "ollama:qwen3"
             return '{"action":"scroll","direction":"down","say":"Scroll %d"}' % n["i"], "ollama:qwen3"
-        threading.Timer(0.2, lambda: PL.reply("yes keep going")).start()
-        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False), steps=2)
+        hud = FakeHud()
+        th = self._reply_when_asked(hud, "yes keep going")
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), hud=hud, pol=policy(mode="local", shots=False), steps=2)
+        th.join(2)
         self.assertEqual(res["status"], "done")
 
     def test_step_limit_no_stops_with_clear_message(self):
         complete = lambda m, s, sc: ('{"action":"scroll","direction":"down","say":"Scroll"}', "ollama:qwen3")
-        threading.Timer(0.2, lambda: PL.reply("no")).start()
-        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), pol=policy(mode="local", shots=False), steps=2)
+        hud = FakeHud()
+        th = self._reply_when_asked(hud, "no")
+        res, _h, _a = run(P.TextOnlyPlanner(complete=complete), hud=hud, pol=policy(mode="local", shots=False), steps=2)
+        th.join(2)
         self.assertEqual(res["status"], "max_steps")
         self.assertIn("step limit (2)", res["summary"])
 
@@ -711,9 +731,18 @@ class ControlOwnerTests(unittest.TestCase):
         mon = HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True)
         mon.request_pause("takeover", "You moved the mouse")
         hud = FakeHud()
-        threading.Timer(0.1, PL.handback).start()
+        def handback_once_paused():
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if any("Hand back when ready" in str(u.get("caption", "")) for u in list(hud.updates)):
+                    break
+                time.sleep(0.01)
+            PL.handback()
+        th = threading.Thread(target=handback_once_paused, daemon=True)
+        th.start()
         t0 = time.monotonic()
         note = PL.wait_paused(mon, hud, None, 1, 5, sleep=lambda s: time.sleep(0.01))
+        th.join(2)
         self.assertLess(time.monotonic() - t0, 0.5)
         self.assertIn("took over", note)
         self.assertEqual(self.CT.read()["owner"], "pilot")
