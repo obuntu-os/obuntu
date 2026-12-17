@@ -6,14 +6,18 @@
 //! `threads watch --jsonl` child, stopped while the window is hidden.
 
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::BufReader;
+use std::ops::Range;
 use std::process::Child;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    actions, deferred, div, prelude::*, px, AnyElement, App, ClickEvent, Context, Entity, FocusHandle,
-    Focusable, FontWeight, PathPromptOptions, ScrollHandle, SharedString, Task, Window, WindowVisibility,
+    actions, deferred, div, prelude::*, px, AnyElement, App, ClickEvent, ClipboardItem, Context,
+    Entity, FocusHandle, Focusable, FontStyle, FontWeight, HighlightStyle, InteractiveText,
+    PathPromptOptions, ScrollHandle, SharedString, StrikethroughStyle, StyledText, Task,
+    UnderlineStyle, Window, WindowVisibility,
 };
 use obuntu_ai_core::cli::{Backend, BackendError};
 use obuntu_ai_core::stream::{StreamItem, WatchReader};
@@ -22,6 +26,7 @@ use obuntu_ai_core::usage::{parse_usage, UsageChip};
 use obuntu_ai_core::*;
 
 use crate::input::{InputColors, TextInput};
+use crate::rich::{self, Block, InlineSpan, TableAlign};
 use crate::theme::Theme;
 
 actions!(
@@ -78,9 +83,13 @@ pub struct Studio {
     composer: Entity<TextInput>,
     model_input: Entity<TextInput>,
     folder_input: Entity<TextInput>,
+    search_input: Entity<TextInput>,
     route: Route,
     sandbox: bool,
     new_mode: bool,
+    sidebar_open: bool,
+    html_toggles: HashSet<String>,
+    copied_key: Option<String>,
     import: Option<ImportState>,
     picker: Option<PickerFor>,
     picker_focus: FocusHandle,
@@ -148,9 +157,10 @@ fn provider_name(p: &str) -> String {
 impl Studio {
     pub fn new(backend: Backend, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let ic = input_colors(&theme);
-        let composer = cx.new(|cx| TextInput::new(cx, "Describe the job  ·  Alt+Space to speak", ic));
+        let composer = cx.new(|cx| TextInput::new(cx, "Ask anything or describe a task  ·  Alt+Space to speak", ic));
         let model_input = cx.new(|cx| TextInput::new(cx, "default model", ic));
         let folder_input = cx.new(|cx| TextInput::new(cx, "project folder", ic));
+        let search_input = cx.new(|cx| TextInput::new(cx, "Search threads…", ic));
         let start_dir = std::env::current_dir()
             .ok()
             .map(|p| p.display().to_string())
@@ -159,6 +169,7 @@ impl Studio {
         folder_input.update(cx, |i, cx| i.set_text(tilde(&start_dir), cx));
 
         let subs = vec![
+            cx.observe(&search_input, |_, _, cx| cx.notify()),
             cx.observe_window_visibility(window, |this, vis, _w, cx| this.set_visible(vis == WindowVisibility::Visible, cx)),
             cx.observe_window_activation(window, |this, w, cx| {
                 if w.is_window_active() {
@@ -197,9 +208,13 @@ impl Studio {
             composer,
             model_input,
             folder_input,
+            search_input,
             route: Route::auto(),
             sandbox: true,
             new_mode: false,
+            sidebar_open: true,
+            html_toggles: HashSet::new(),
+            copied_key: None,
             import: None,
             picker: None,
             picker_focus: cx.focus_handle(),
@@ -246,7 +261,7 @@ impl Studio {
     fn reload_theme(&mut self, cx: &mut Context<Self>) {
         let t = load_theme(cx);
         let ic = input_colors(&t);
-        for i in [&self.composer, &self.model_input, &self.folder_input] {
+        for i in [&self.composer, &self.model_input, &self.folder_input, &self.search_input] {
             i.update(cx, |i, cx| {
                 i.colors = ic;
                 cx.notify();
@@ -855,11 +870,79 @@ impl Studio {
         }
     }
 
+    fn copy_text(&mut self, key: String, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied_key = Some(key.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1600)).await;
+            let _ = this.update(cx, |s, cx| {
+                if s.copied_key.as_deref() == Some(key.as_str()) {
+                    s.copied_key = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(test)]
+    fn toggle_html_mode(&mut self, key: String, cx: &mut Context<Self>) {
+        if !self.html_toggles.remove(&key) {
+            self.html_toggles.insert(key);
+        }
+        cx.notify();
+    }
+
+    fn open_html_preview(&mut self, raw_html: &str, cx: &mut Context<Self>) {
+        let doc = rich::build_standalone_html_preview(
+            raw_html,
+            &self.theme.bg_hex,
+            &self.theme.fg_hex,
+            &self.theme.surface_hex,
+            &self.theme.border_hex,
+            &self.theme.accent_hex,
+        );
+        let mut hasher = DefaultHasher::new();
+        doc.hash(&mut hasher);
+        let path = std::env::temp_dir().join(format!("obuntu-ai-studio-preview-{:016x}.html", hasher.finish()));
+        if let Err(e) = std::fs::write(&path, doc) {
+            self.notice = Some(Notice::Error(format!("Couldn't save HTML preview: {e}")));
+            cx.notify();
+            return;
+        }
+        cx.open_with_system(&path);
+    }
+
+    fn filtered_threads(&self, cx: &App) -> Vec<ThreadSummary> {
+        let needle = self.search_input.read(cx).text().trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return self.threads.clone();
+        }
+        self.threads
+            .iter()
+            .filter(|th| {
+                th.display_title().to_ascii_lowercase().contains(&needle)
+                    || th.project.to_ascii_lowercase().contains(&needle)
+                    || th.group.to_ascii_lowercase().contains(&needle)
+                    || th.provider_label.to_ascii_lowercase().contains(&needle)
+                    || th.model.to_ascii_lowercase().contains(&needle)
+                    || th.state_label().to_ascii_lowercase().contains(&needle)
+            })
+            .cloned()
+            .collect()
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.sidebar_open {
+            return div().into_any_element();
+        }
         let t = &self.theme;
         let now = now_epoch();
-        let tree = thread_tree(&self.threads);
-        let waiting: Vec<&ThreadSummary> = self.threads.iter().filter(|x| x.needs_user.on).collect();
+        let filtered = self.filtered_threads(cx);
+        let query = self.search_input.read(cx).text().trim().to_string();
+        let tree = thread_tree(&filtered);
+        let waiting: Vec<&ThreadSummary> = filtered.iter().filter(|x| x.needs_user.on).collect();
 
         let row = |th: &ThreadSummary, key: &str, depth: usize, cx: &mut Context<Self>| -> AnyElement {
             let sel = self.selected.as_deref() == Some(th.id.as_str()) && !self.new_mode;
@@ -868,16 +951,17 @@ impl Studio {
             div()
                 .id(SharedString::from(format!("{key}-{}", th.id)))
                 .tab_index(0)
+                .relative()
                 .flex()
                 .items_center()
                 .gap_2()
-                .h(px(40.))
+                .h(px(42.))
                 .px(px(10.))
-                .ml(px(6. + 14. * depth.min(3) as f32))
-                .mr(px(6.))
-                .rounded(px(6.))
+                .ml(px(8. + 12. * depth.min(3) as f32))
+                .mr(px(8.))
+                .rounded(px(8.))
                 .border_1()
-                .border_color(gpui::transparent_black())
+                .border_color(if sel { t.accent.opacity(0.32) } else { gpui::transparent_black() })
                 .when(sel, |d| d.bg(t.selected()))
                 .hover(move |s| s.bg(hover))
                 .focus_visible({
@@ -886,6 +970,18 @@ impl Studio {
                 })
                 .cursor_pointer()
                 .on_click(cx.listener(move |s, _: &ClickEvent, _, cx| s.open_thread(id.clone(), cx)))
+                .when(sel, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(2.))
+                            .top(px(8.))
+                            .bottom(px(8.))
+                            .w(px(3.))
+                            .rounded(px(2.))
+                            .bg(t.accent),
+                    )
+                })
                 .child(t.dot(t.status(th.state_class())))
                 .child(
                     div()
@@ -898,6 +994,7 @@ impl Studio {
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(12.5))
+                                .when(sel, |d| d.font_weight(FontWeight::SEMIBOLD))
                                 .text_color(if sel { t.fg } else { t.fg.opacity(0.86) })
                                 .child(format!("{}{}", if depth > 0 { "↳ " } else { "" }, th.display_title())),
                         )
@@ -907,7 +1004,11 @@ impl Studio {
                                 .truncate()
                                 .text_size(px(10.5))
                                 .text_color(t.muted)
-                                .child(format!("{}{}", th.state_label(), if th.detail_line().is_empty() { String::new() } else { format!(" · {}", th.detail_line()) })),
+                                .child(format!(
+                                    "{}{}",
+                                    th.state_label(),
+                                    if th.detail_line().is_empty() { String::new() } else { format!(" · {}", th.detail_line()) }
+                                )),
                         ),
                 )
                 .when(th.needs_user.on, |d| {
@@ -926,7 +1027,7 @@ impl Studio {
                 .into_any_element()
         };
 
-        let mut list = div().id("thread-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().pb(px(8.));
+        let mut list = div().id("thread-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().pb(px(10.));
         if !waiting.is_empty() {
             list = list.child(self.section_label("Needs you", None));
             for th in &waiting {
@@ -937,55 +1038,94 @@ impl Studio {
             match r {
                 TreeRow::Group { name, is_project, count, running } => {
                     let label = if *is_project { project_name(name).to_string() } else { name.clone() };
-                    let path = if *is_project { Some(tilde(name)) } else { Some(format!("{count} thread{}{}", if *count == 1 { "" } else { "s" }, if *running > 0 { format!(" · {running} running") } else { String::new() })) };
+                    let path = if *is_project {
+                        Some(tilde(name))
+                    } else {
+                        Some(format!(
+                            "{count} thread{}{}",
+                            if *count == 1 { "" } else { "s" },
+                            if *running > 0 { format!(" · {running} running") } else { String::new() }
+                        ))
+                    };
                     list = list.child(self.section_label(&label, path));
                 }
-                TreeRow::Thread { index, depth } => list = list.child(row(&self.threads[*index], "t", *depth, cx)),
+                TreeRow::Thread { index, depth } => list = list.child(row(&filtered[*index], "t", *depth, cx)),
             }
         }
         if self.threads.is_empty() && self.backend_problem.is_none() && self.loaded_once {
             list = list.child(
-                div().px(px(16.)).py(px(12.)).text_size(px(12.)).text_color(t.muted).child("No threads yet. Start one with New."),
+                div().px(px(16.)).py(px(12.)).text_size(px(12.)).text_color(t.muted).child("No threads yet. Start a new chat above."),
+            );
+        } else if !query.is_empty() && filtered.is_empty() {
+            list = list.child(
+                div()
+                    .px(px(16.))
+                    .py(px(12.))
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child(format!("No threads match \"{query}\".")),
             );
         }
 
         div()
             .flex()
             .flex_col()
-            .w(px(272.))
+            .w(px(276.))
             .flex_none()
             .h_full()
+            .bg(t.surface.opacity(if t.is_dark { 0.45 } else { 0.65 }))
             .border_r_1()
             .border_color(t.border)
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(48.))
-                    .px(px(14.))
+                    .flex_col()
+                    .gap_2()
+                    .px(px(12.))
+                    .pt(px(12.))
+                    .pb(px(10.))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(div().size(px(8.)).rounded(px(2.)).border_1().border_color(t.fg))
-                            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("Obuntu AI")),
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().text_size(px(13.5)).text_color(t.accent).child("✦"))
+                                    .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child("Obuntu AI")),
+                            )
+                            .child(t.ghost("import-open", "Import").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.open_import(cx)))),
+                    )
+                    .child(
+                        t.primary("new-thread", "+ New chat")
+                            .w_full()
+                            .h(px(32.))
+                            .justify_center()
+                            .rounded(px(8.))
+                            .child(div().text_size(px(10.)).opacity(0.75).child("Ctrl+N"))
+                            .on_click(cx.listener(|s, _: &ClickEvent, w, cx| s.new_thread(&NewThread, w, cx))),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
-                            .child(t.ghost("import-open", "Import").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.open_import(cx))))
-                            .child(
-                                t.button("new-thread", "New")
-                                    .child(t.kbd("Ctrl+N"))
-                                    .on_click(cx.listener(|s, _: &ClickEvent, w, cx| s.new_thread(&NewThread, w, cx))),
-                            ),
+                            .gap_2()
+                            .h(px(30.))
+                            .px(px(10.))
+                            .rounded(px(8.))
+                            .bg(t.bg.opacity(0.75))
+                            .border_1()
+                            .border_color(t.border)
+                            .text_size(px(12.))
+                            .child(div().text_color(t.muted).child("⌕"))
+                            .child(self.search_input.clone()),
                     ),
             )
             .child(list)
+            .into_any_element()
     }
 
     fn section_label(&self, text: &str, path: Option<String>) -> impl IntoElement {
@@ -1003,7 +1143,23 @@ impl Studio {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
-        let bar = div().flex().items_center().gap_3().h(px(56.)).px(px(20.)).border_b_1().border_color(t.border).flex_none();
+        let toggle_btn = t
+            .ghost("sidebar-toggle", if self.sidebar_open { "◧" } else { "☰" })
+            .px(px(8.))
+            .on_click(cx.listener(|s, _: &ClickEvent, _, cx| {
+                s.sidebar_open = !s.sidebar_open;
+                cx.notify();
+            }));
+        let bar = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .h(px(54.))
+            .px(px(18.))
+            .border_b_1()
+            .border_color(t.border)
+            .flex_none()
+            .child(toggle_btn);
         if self.import.is_some() {
             return bar
                 .child(
@@ -1019,7 +1175,7 @@ impl Studio {
                 .into_any_element();
         }
         if self.new_mode || self.current.is_none() {
-            let title = if self.new_mode { "New thread" } else if self.selected.is_some() { "Loading…" } else { "Obuntu AI" };
+            let title = if self.new_mode { "New chat" } else if self.selected.is_some() { "Loading…" } else { "Obuntu AI" };
             return bar
                 .child(
                     div()
@@ -1028,7 +1184,7 @@ impl Studio {
                         .flex_1()
                         .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title))
                         .child(div().text_size(px(11.)).text_color(t.muted).child(
-                            "Describe the job. Auto picks the provider and account with the most allowance left; sandboxed work comes back as a diff to apply.",
+                            "Auto picks the best ready AI; sandboxed edits return as a reviewable diff.",
                         )),
                 )
                 .into_any_element();
@@ -1173,7 +1329,7 @@ impl Studio {
 
     fn render_timeline(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.theme;
-        let mut col = div().flex().flex_col().gap(px(14.)).px(px(28.)).py(px(20.)).max_w(px(860.)).w_full();
+        let mut col = div().flex().flex_col().gap(px(16.)).px(px(28.)).py(px(22.)).max_w(px(800.)).w_full();
         if let Some(th) = &self.current {
             let who = if th.summary.provider_label.is_empty() { provider_name(&th.summary.provider) } else { th.summary.provider_label.clone() };
             for ev in &th.events {
@@ -1183,7 +1339,7 @@ impl Studio {
                 col = col.child(div().text_color(t.muted).text_size(px(12.)).child("Nothing here yet."));
             }
         } else if self.new_mode {
-            col = col.child(self.render_new_hints());
+            col = col.child(self.render_new_hints(cx));
         }
         div()
             .id("timeline")
@@ -1323,71 +1479,249 @@ impl Studio {
             .into_any_element()
     }
 
-    fn render_new_hints(&self) -> impl IntoElement {
+    fn render_new_hints(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
+        const STARTERS: &[(&str, &str, &str)] = &[
+            ("starter-explain", "Explain this codebase", "Explain the structure of this project and where the main entry points live."),
+            ("starter-test", "Fix a failing test", "Run the test suite, diagnose any failing tests, and fix the root cause."),
+            ("starter-diff", "Review my recent diff", "Review my uncommitted changes for bugs, edge cases, and clarity."),
+            ("starter-html", "Build an HTML summary", "Create a clean HTML status table summarizing recent commits and open TODOs."),
+        ];
+
+        let mut grid = div().flex().flex_wrap().gap(px(10.)).w_full().max_w(px(680.));
+        for (id, title, prompt) in STARTERS {
+            let prompt_str = (*prompt).to_string();
+            let hover = t.accent.opacity(0.08);
+            let hover_border = t.accent.opacity(0.45);
+            grid = grid.child(
+                div()
+                    .id(*id)
+                    .tab_index(0)
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .w(px(330.))
+                    .px(px(14.))
+                    .py(px(11.))
+                    .rounded(px(10.))
+                    .bg(t.surface)
+                    .border_1()
+                    .border_color(t.border)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover).border_color(hover_border))
+                    .focus_visible({
+                        let a = t.accent;
+                        move |s| s.border_color(a)
+                    })
+                    .on_click(cx.listener(move |s, _: &ClickEvent, w, cx| {
+                        let txt = prompt_str.clone();
+                        s.composer.update(cx, |i, cx| i.set_text(txt, cx));
+                        let fh = s.composer.read(cx).focus_handle.clone();
+                        w.focus(&fh, cx);
+                        cx.notify();
+                    }))
+                    .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.fg).child(*title))
+                    .child(div().text_size(px(11.)).text_color(t.muted).truncate().child(*prompt)),
+            );
+        }
+
         let item = |k: &'static str, v: &'static str| {
             div()
                 .flex()
                 .gap_3()
-                .child(div().w(px(130.)).flex_none().text_size(px(12.)).text_color(t.fg).child(k))
-                .child(div().text_size(px(12.)).text_color(t.muted).child(v))
+                .child(div().w(px(110.)).flex_none().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(t.fg).child(k))
+                .child(div().text_size(px(11.5)).text_color(t.muted).child(v))
         };
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .pt(px(24.))
-            .child(item("Auto routing", "Uses the account with the most allowance left, across every provider and account you've signed in."))
-            .child(item("Sandbox", "Works on a copy or git worktree. You review the diff, then Apply or Discard."))
-            .child(item("Direct", "Works straight in the folder. For quick, trusted edits."))
-            .child(item("Local models", "Pick Ollama or another engine on this computer: private, no quota."))
-            .child(item("Voice", "Alt+Space, then speak: your words land here."))
-            .child(item("Hand-offs", "When the Pilot or a tool needs you, the thread moves to Needs you."))
+            .items_center()
+            .gap(px(20.))
+            .pt(px(32.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(42.))
+                            .rounded(px(12.))
+                            .bg(t.accent.opacity(0.14))
+                            .border_1()
+                            .border_color(t.accent.opacity(0.35))
+                            .text_size(px(18.))
+                            .text_color(t.accent)
+                            .child("✦"),
+                    )
+                    .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("How can I help you today?"))
+                    .child(
+                        div()
+                            .max_w(px(520.))
+                            .text_center()
+                            .text_size(px(12.5))
+                            .text_color(t.muted)
+                            .child("Auto picks the provider and account with the most allowance left; sandboxed edits come back as a diff to apply."),
+                    ),
+            )
+            .child(grid)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .w_full()
+                    .max_w(px(680.))
+                    .pt(px(6.))
+                    .child(item("Sandbox", "Works on a copy or git worktree. Review the diff, then Apply or Discard."))
+                    .child(item("Local models", "Pick Ollama on this computer: private, no quota."))
+                    .child(item("Voice", "Alt+Space, then speak directly into the composer.")),
+            )
     }
 
     fn render_event(&self, ev: &Event, who: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.theme;
-        let label = |s: String| div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.muted).child(s.to_uppercase());
         match &ev.kind {
-            EventKind::User => div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .pl(px(12.))
-                .border_l_2()
-                .border_color(t.fg.opacity(0.5))
-                .child(label("You".into()))
-                .child(self.render_text(&ev.text))
-                .into_any_element(),
+            // RIGHT-ALIGNED user bubble (T3 Chat style)
+            EventKind::User => {
+                let queued = ev.data.get("queued").and_then(|v| v.as_bool()).unwrap_or(false);
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_end()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_end()
+                            .gap_1()
+                            .max_w(px(560.))
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.muted)
+                                    .child(if queued { "You · queued" } else { "You" }),
+                            )
+                            .child(
+                                div()
+                                    .px(px(14.))
+                                    .py(px(10.))
+                                    .rounded(px(14.))
+                                    .rounded_br(px(4.))
+                                    .bg(t.user_bubble_bg())
+                                    .border_1()
+                                    .border_color(t.user_bubble_border())
+                                    .child(self.render_rich_text(&ev.text, &format!("u-{}", ev.seq), cx)),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            // LEFT-ALIGNED AI prose layout (clean full readable width, no heavy frame)
             EventKind::Assistant => {
                 let name = ev.data.get("provider").and_then(|v| v.as_str()).map(provider_name).unwrap_or_else(|| who.to_string());
-                div().flex().flex_col().gap_1().pl(px(14.)).child(label(name)).child(self.render_text(&ev.text)).into_any_element()
+                let model = ev.data.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let copy_id = format!("copy-msg-{}", ev.seq);
+                let copied = self.copied_key.as_deref() == Some(copy_id.as_str());
+                let raw_text = ev.text.clone();
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(22.))
+                                    .rounded(px(6.))
+                                    .bg(t.accent.opacity(0.14))
+                                    .border_1()
+                                    .border_color(t.accent.opacity(0.32))
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.accent)
+                                    .child("✦"),
+                            )
+                            .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(t.fg).child(name))
+                            .when(!model.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(px(99.))
+                                        .bg(t.surface)
+                                        .border_1()
+                                        .border_color(t.border)
+                                        .text_size(px(10.))
+                                        .text_color(t.muted)
+                                        .child(model),
+                                )
+                            })
+                            .child(div().flex_1())
+                            .child(
+                                t.mini_action(
+                                    SharedString::from(copy_id.clone()),
+                                    if copied { "Copied" } else { "Copy" },
+                                    copied,
+                                )
+                                .on_click(cx.listener(move |s, _: &ClickEvent, _, cx| {
+                                    s.copy_text(copy_id.clone(), raw_text.clone(), cx);
+                                })),
+                            ),
+                    )
+                    .child(div().pl(px(30.)).child(self.render_rich_text(&ev.text, &format!("a-{}", ev.seq), cx)))
+                    .into_any_element()
             }
             EventKind::Child => div()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .p(px(10.))
-                .rounded(px(6.))
+                .p(px(12.))
+                .rounded(px(10.))
                 .border_1()
-                .border_color(t.accent.opacity(0.4))
-                .bg(t.accent.opacity(0.06))
-                .child(label("Sub-thread report".into()))
-                .child(self.render_text(&ev.text))
+                .border_color(t.accent.opacity(0.38))
+                .bg(t.accent.opacity(0.07))
+                .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(t.accent).child("Sub-thread report"))
+                .child(self.render_rich_text(&ev.text, &format!("c-{}", ev.seq), cx))
                 .into_any_element(),
             EventKind::Tool => div()
                 .flex()
                 .gap_2()
-                .pl(px(14.))
+                .pl(px(30.))
                 .font_family(t.mono.clone())
                 .text_size(px(11.5))
                 .text_color(t.muted)
                 .child("›")
                 .child(div().min_w_0().truncate().child(ev.text.clone()))
                 .into_any_element(),
-            EventKind::Status => {
-                div().pl(px(14.)).text_size(px(11.5)).text_color(t.muted).child(ev.text.clone()).into_any_element()
-            }
+            EventKind::Status => div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .px(px(10.))
+                        .py(px(3.))
+                        .rounded(px(99.))
+                        .bg(t.surface.opacity(0.7))
+                        .border_1()
+                        .border_color(t.border)
+                        .text_size(px(11.))
+                        .text_color(t.muted)
+                        .child(ev.text.clone()),
+                )
+                .into_any_element(),
             EventKind::Swap => {
                 let (from, to, why) = ev.swap().unwrap_or_default();
                 let line = || div().flex_1().h(px(1.)).bg(t.border);
@@ -1430,10 +1764,10 @@ impl Studio {
                     .flex_col()
                     .gap_2()
                     .p(px(12.))
-                    .rounded(px(8.))
+                    .rounded(px(10.))
                     .border_1()
                     .border_color(t.yellow.opacity(0.6))
-                    .bg(t.yellow.opacity(0.06))
+                    .bg(t.yellow.opacity(0.08))
                     .child(
                         div()
                             .flex()
@@ -1446,7 +1780,7 @@ impl Studio {
                                 "Something needs you"
                             })),
                     )
-                    .child(self.render_text(&ev.text))
+                    .child(self.render_rich_text(&ev.text, &format!("nu-{}", ev.seq), cx))
                     .child(
                         div().flex().gap_2().child(
                             t.button(SharedString::from(format!("reply-{}", ev.seq)), "Reply")
@@ -1463,16 +1797,17 @@ impl Studio {
                 .gap_2()
                 .items_center()
                 .p(px(10.))
-                .rounded(px(6.))
+                .rounded(px(8.))
                 .border_1()
                 .border_color(t.red.opacity(0.6))
+                .bg(t.red.opacity(0.08))
                 .text_size(px(12.))
                 .child(t.dot(t.red))
                 .child(div().flex_1().child(ev.text.clone()))
                 .into_any_element(),
             EventKind::Diff => self.render_diff(ev, cx),
             EventKind::Other(k) => div()
-                .pl(px(14.))
+                .pl(px(30.))
                 .text_size(px(11.5))
                 .text_color(t.muted)
                 .child(format!("{k}: {}", ev.text))
@@ -1580,59 +1915,393 @@ impl Studio {
             .into_any_element()
     }
 
-    /// Markdown-ish: ``` fences (mono block), # headings, - bullets, paragraphs.
-    fn render_text(&self, text: &str) -> AnyElement {
+    /// Full Markdown + sanitized HTML renderer using [`crate::rich`].
+    fn render_rich_text(&self, text: &str, prefix: &str, cx: &mut Context<Self>) -> AnyElement {
+        let blocks = rich::parse_markdown(text);
+        self.render_blocks(&blocks, prefix, cx)
+    }
+
+    fn render_blocks(&self, blocks: &[Block], prefix: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.theme;
-        let mut out = div().flex().flex_col().gap(px(4.)).text_size(px(13.)).text_color(t.fg);
-        let mut in_code = false;
-        let mut code: Vec<String> = Vec::new();
-        let flush_code = |code: &mut Vec<String>| {
-            let mut b = div()
-                .flex()
-                .flex_col()
-                .my(px(2.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .bg(t.surface)
-                .border_1()
-                .border_color(t.border)
-                .font_family(t.mono.clone())
-                .text_size(px(12.));
-            for l in code.drain(..) {
-                b = b.child(div().whitespace_nowrap().child(if l.is_empty() { " ".into() } else { l.replace('\t', "    ") }));
-            }
-            b
-        };
-        for line in text.lines() {
-            if line.trim_start().starts_with("```") {
-                if in_code {
-                    out = out.child(flush_code(&mut code));
+        let mut out = div().flex().flex_col().gap(px(8.)).text_size(px(13.5)).text_color(t.fg);
+        for (idx, blk) in blocks.iter().enumerate() {
+            let key = format!("{prefix}-b{idx}");
+            let el: AnyElement = match blk {
+                Block::Heading { level, spans } => {
+                    let sz = match level {
+                        1 => px(18.5),
+                        2 => px(16.0),
+                        3 => px(14.5),
+                        _ => px(13.5),
+                    };
+                    div()
+                        .pt(px(4.))
+                        .text_size(sz)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.fg)
+                        .child(self.render_spans(spans, &key))
+                        .into_any_element()
                 }
-                in_code = !in_code;
-                continue;
-            }
-            if in_code {
-                code.push(line.to_string());
-                continue;
-            }
-            let l = line.trim_end();
-            if l.is_empty() {
-                out = out.child(div().h(px(4.)));
-            } else if let Some(h) = l.strip_prefix("### ").or(l.strip_prefix("## ")).or(l.strip_prefix("# ")) {
-                out = out.child(div().pt(px(4.)).font_weight(FontWeight::SEMIBOLD).child(h.to_string()));
-            } else if let Some(b) = l.strip_prefix("- ").or(l.strip_prefix("* ")) {
-                out = out.child(
-                    div().flex().gap_2().pl(px(4.)).child(div().text_color(t.muted).child("•")).child(div().flex_1().child(b.to_string())),
-                );
-            } else {
-                out = out.child(div().child(l.to_string()));
-            }
-        }
-        if in_code && !code.is_empty() {
-            out = out.child(flush_code(&mut code));
+                Block::Paragraph(spans) => div().child(self.render_spans(spans, &key)).into_any_element(),
+                Block::BulletList(items) => {
+                    let mut ul = div().flex().flex_col().gap(px(4.)).pl(px(4.));
+                    for (li, spans) in items.iter().enumerate() {
+                        ul = ul.child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap_2()
+                                .child(div().flex_none().text_color(t.muted).child("•"))
+                                .child(div().flex_1().min_w_0().child(self.render_spans(spans, &format!("{key}-l{li}")))),
+                        );
+                    }
+                    ul.into_any_element()
+                }
+                Block::OrderedList(items) => {
+                    let mut ol = div().flex().flex_col().gap(px(4.)).pl(px(4.));
+                    for (li, (num, spans)) in items.iter().enumerate() {
+                        ol = ol.child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap_2()
+                                .child(div().flex_none().min_w(px(18.)).text_color(t.muted).child(format!("{num}.")))
+                                .child(div().flex_1().min_w_0().child(self.render_spans(spans, &format!("{key}-o{li}")))),
+                        );
+                    }
+                    ol.into_any_element()
+                }
+                Block::Blockquote(lines) => {
+                    let mut bq = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .pl(px(12.))
+                        .pr(px(10.))
+                        .py(px(8.))
+                        .rounded(px(6.))
+                        .bg(t.surface.opacity(0.55))
+                        .border_l_2()
+                        .border_color(t.accent.opacity(0.65))
+                        .text_color(t.muted);
+                    for (qi, spans) in lines.iter().enumerate() {
+                        bq = bq.child(self.render_spans(spans, &format!("{key}-q{qi}")));
+                    }
+                    bq.into_any_element()
+                }
+                Block::HorizontalRule => div().my(px(4.)).h(px(1.)).w_full().bg(t.border).into_any_element(),
+                Block::Table { headers, alignments, rows } => {
+                    let mut card = div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(t.border)
+                        .overflow_hidden();
+                    let mut hdr = div().flex().w_full().bg(t.surface).px(px(10.)).py(px(7.)).gap_2();
+                    for (ci, spans) in headers.iter().enumerate() {
+                        let al = alignments.get(ci).copied().unwrap_or(TableAlign::Left);
+                        let mut cell = div().flex_1().min_w_0().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(t.fg);
+                        if al == TableAlign::Center {
+                            cell = cell.text_center();
+                        } else if al == TableAlign::Right {
+                            cell = cell.text_right();
+                        }
+                        hdr = hdr.child(cell.child(self.render_spans(spans, &format!("{key}-th{ci}"))));
+                    }
+                    card = card.child(hdr);
+                    for (ri, r) in rows.iter().enumerate() {
+                        let mut row_el = div()
+                            .flex()
+                            .w_full()
+                            .px(px(10.))
+                            .py(px(6.))
+                            .gap_2()
+                            .border_t_1()
+                            .border_color(t.border)
+                            .when(ri % 2 == 1, |d| d.bg(t.surface.opacity(0.38)));
+                        for (ci, spans) in r.iter().enumerate() {
+                            let al = alignments.get(ci).copied().unwrap_or(TableAlign::Left);
+                            let mut cell = div().flex_1().min_w_0().text_size(px(12.)).text_color(t.fg);
+                            if al == TableAlign::Center {
+                                cell = cell.text_center();
+                            } else if al == TableAlign::Right {
+                                cell = cell.text_right();
+                            }
+                            row_el = row_el.child(cell.child(self.render_spans(spans, &format!("{key}-td{ri}-{ci}"))));
+                        }
+                        card = card.child(row_el);
+                    }
+                    card.into_any_element()
+                }
+                Block::CodeBlock { lang, code, is_html } => {
+                    let preview_on = *is_html && self.html_toggles.contains(&key);
+                    let copy_key = format!("cp-{key}");
+                    let copied = self.copied_key.as_deref() == Some(copy_key.as_str());
+                    let code_for_copy = code.clone();
+                    let code_for_browser = code.clone();
+                    let key_for_code = key.clone();
+                    let key_for_prev = key.clone();
+
+                    let mut header = div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .h(px(30.))
+                        .px(px(12.))
+                        .bg(t.bg.opacity(0.45))
+                        .border_b_1()
+                        .border_color(t.border)
+                        .child(
+                            div()
+                                .font_family(t.mono.clone())
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.muted)
+                                .child(if lang.is_empty() { "CODE".to_string() } else { lang.to_uppercase() }),
+                        )
+                        .child(div().flex_1());
+
+                    if *is_html {
+                        header = header
+                            .child(
+                                t.mini_action(SharedString::from(format!("code-{key}")), "Code", !preview_on).on_click(
+                                    cx.listener(move |s, _: &ClickEvent, _, cx| {
+                                        if s.html_toggles.remove(&key_for_code) {
+                                            cx.notify();
+                                        }
+                                    }),
+                                ),
+                            )
+                            .child(
+                                t.mini_action(SharedString::from(format!("prev-{key}")), "Preview", preview_on).on_click(
+                                    cx.listener(move |s, _: &ClickEvent, _, cx| {
+                                        if s.html_toggles.insert(key_for_prev.clone()) {
+                                            cx.notify();
+                                        }
+                                    }),
+                                ),
+                            )
+                            .child(
+                                t.mini_action(SharedString::from(format!("brw-{key}")), "Browser", false).on_click(cx.listener(
+                                    move |s, _: &ClickEvent, _, cx| {
+                                        s.open_html_preview(&code_for_browser, cx);
+                                    },
+                                )),
+                            );
+                    }
+
+                    header = header.child(
+                        t.mini_action(SharedString::from(copy_key.clone()), if copied { "Copied" } else { "Copy" }, copied).on_click(
+                            cx.listener(move |s, _: &ClickEvent, _, cx| {
+                                s.copy_text(copy_key.clone(), code_for_copy.clone(), cx);
+                            }),
+                        ),
+                    );
+
+                    let body: AnyElement = if preview_on {
+                        let safe = rich::sanitize_html(code);
+                        let parsed = rich::parse_html_to_blocks(&safe);
+                        div().p(px(12.)).child(self.render_blocks(&parsed, &format!("{key}-hp"), cx)).into_any_element()
+                    } else {
+                        let mut lines_div = div()
+                            .flex()
+                            .flex_col()
+                            .px(px(12.))
+                            .py(px(10.))
+                            .font_family(t.mono.clone())
+                            .text_size(px(12.))
+                            .text_color(t.fg);
+                        for l in code.lines() {
+                            lines_div = lines_div.child(div().whitespace_nowrap().child(if l.is_empty() {
+                                " ".to_string()
+                            } else {
+                                l.replace('\t', "    ")
+                            }));
+                        }
+                        lines_div.into_any_element()
+                    };
+
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .rounded(px(8.))
+                        .bg(t.surface)
+                        .border_1()
+                        .border_color(t.border)
+                        .overflow_hidden()
+                        .child(header)
+                        .child(body)
+                        .into_any_element()
+                }
+                Block::HtmlBlock { raw, sanitized: _, blocks: inner, is_complex } => {
+                    let show_source = self.html_toggles.contains(&key);
+                    if !is_complex {
+                        self.render_blocks(inner, &format!("{key}-hi"), cx)
+                    } else {
+                        let copy_key = format!("cp-{key}");
+                        let copied = self.copied_key.as_deref() == Some(copy_key.as_str());
+                        let raw_copy = raw.clone();
+                        let raw_browser = raw.clone();
+                        let k_prev = key.clone();
+                        let k_src = key.clone();
+
+                        let header = div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .h(px(28.))
+                            .px(px(12.))
+                            .bg(t.bg.opacity(0.4))
+                            .border_b_1()
+                            .border_color(t.border)
+                            .child(div().font_family(t.mono.clone()).text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.muted).child("HTML"))
+                            .child(div().flex_1())
+                            .child(
+                                t.mini_action(SharedString::from(format!("hprev-{key}")), "Preview", !show_source).on_click(
+                                    cx.listener(move |s, _: &ClickEvent, _, cx| {
+                                        if s.html_toggles.remove(&k_prev) {
+                                            cx.notify();
+                                        }
+                                    }),
+                                ),
+                            )
+                            .child(
+                                t.mini_action(SharedString::from(format!("hsrc-{key}")), "Source", show_source).on_click(
+                                    cx.listener(move |s, _: &ClickEvent, _, cx| {
+                                        if s.html_toggles.insert(k_src.clone()) {
+                                            cx.notify();
+                                        }
+                                    }),
+                                ),
+                            )
+                            .child(
+                                t.mini_action(SharedString::from(format!("hbrw-{key}")), "Browser", false).on_click(cx.listener(
+                                    move |s, _: &ClickEvent, _, cx| {
+                                        s.open_html_preview(&raw_browser, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                t.mini_action(SharedString::from(copy_key.clone()), if copied { "Copied" } else { "Copy" }, copied)
+                                    .on_click(cx.listener(move |s, _: &ClickEvent, _, cx| {
+                                        s.copy_text(copy_key.clone(), raw_copy.clone(), cx);
+                                    })),
+                            );
+
+                        let body: AnyElement = if show_source {
+                            let mut src_div = div()
+                                .flex()
+                                .flex_col()
+                                .px(px(12.))
+                                .py(px(10.))
+                                .font_family(t.mono.clone())
+                                .text_size(px(12.))
+                                .text_color(t.fg);
+                            for l in raw.lines() {
+                                src_div = src_div.child(div().whitespace_nowrap().child(if l.is_empty() { " ".to_string() } else { l.to_string() }));
+                            }
+                            src_div.into_any_element()
+                        } else {
+                            div().p(px(12.)).child(self.render_blocks(inner, &format!("{key}-hb"), cx)).into_any_element()
+                        };
+
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .rounded(px(8.))
+                            .bg(t.surface.opacity(0.55))
+                            .border_1()
+                            .border_color(t.border)
+                            .overflow_hidden()
+                            .child(header)
+                            .child(body)
+                            .into_any_element()
+                    }
+                }
+            };
+            out = out.child(el);
         }
         out.into_any_element()
+    }
+
+    fn render_spans(&self, spans: &[InlineSpan], id: &str) -> AnyElement {
+        let t = &self.theme;
+        if spans.is_empty() {
+            return div().into_any_element();
+        }
+        let mut full = String::new();
+        let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+        let mut link_ranges: Vec<Range<usize>> = Vec::new();
+        let mut link_urls: Vec<String> = Vec::new();
+
+        for sp in spans {
+            let start = full.len();
+            if sp.code {
+                full.push(' ');
+                full.push_str(&sp.text);
+                full.push(' ');
+            } else {
+                full.push_str(&sp.text);
+            }
+            let end = full.len();
+            if start == end {
+                continue;
+            }
+            let mut hs = HighlightStyle::default();
+            let mut styled = false;
+            if sp.bold {
+                hs.font_weight = Some(FontWeight::SEMIBOLD);
+                styled = true;
+            }
+            if sp.italic {
+                hs.font_style = Some(FontStyle::Italic);
+                styled = true;
+            }
+            if sp.underline || sp.link.is_some() {
+                hs.underline = Some(UnderlineStyle {
+                    thickness: px(1.0),
+                    color: if sp.link.is_some() { Some(t.accent) } else { None },
+                    wavy: false,
+                });
+                styled = true;
+            }
+            if sp.strike {
+                hs.strikethrough = Some(StrikethroughStyle { thickness: px(1.0), color: None });
+                styled = true;
+            }
+            if sp.code {
+                hs.background_color = Some(t.surface);
+                styled = true;
+            }
+            if let Some(url) = &sp.link {
+                hs.color = Some(t.accent);
+                styled = true;
+                link_ranges.push(start..end);
+                link_urls.push(url.clone());
+            }
+            if styled {
+                highlights.push((start..end, hs));
+            }
+        }
+
+        let styled_text = StyledText::new(full).with_highlights(highlights);
+        if link_ranges.is_empty() {
+            styled_text.into_any_element()
+        } else {
+            InteractiveText::new(SharedString::from(id.to_string()), styled_text)
+                .on_click(link_ranges, move |ix, _w, cx| {
+                    if let Some(url) = link_urls.get(ix) {
+                        if rich::is_browser_safe_url(url) {
+                            cx.open_url(url);
+                        }
+                    }
+                })
+                .into_any_element()
+        }
     }
 
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1657,6 +2326,7 @@ impl Studio {
                     cx.notify();
                 }))
         };
+        let working = !fresh && self.current.as_ref().map(|c| c.summary.state_class() == StatusClass::Working).unwrap_or(false);
         let can_send = self.busy.is_none();
         div()
             .flex_none()
@@ -1665,19 +2335,20 @@ impl Studio {
             .items_center()
             .px(px(20.))
             .pb(px(14.))
-            .pt(px(6.))
+            .pt(px(8.))
             .child(
                 div()
                     .w_full()
-                    .max_w(px(860.))
+                    .max_w(px(800.))
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .p(px(10.))
-                    .rounded(px(10.))
+                    .gap(px(10.))
+                    .p(px(12.))
+                    .rounded(px(14.))
                     .border_1()
                     .border_color(t.border)
                     .bg(t.surface)
+                    .shadow_sm()
                     .when_some(self.notice.clone(), |d, n| {
                         let (txt, col) = match n {
                             Notice::Info(s) => (s, t.muted),
@@ -1690,7 +2361,7 @@ impl Studio {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .min_h(px(28.))
+                            .min_h(px(30.))
                             .px(px(4.))
                             .text_size(px(13.5))
                             .child(self.composer.clone()),
@@ -1703,6 +2374,7 @@ impl Studio {
                             .flex_wrap()
                             .child(
                                 t.button("route", route_text)
+                                    .rounded(px(99.))
                                     .child(div().text_color(t.muted).child("▾"))
                                     .child(t.kbd("Ctrl+K"))
                                     .on_click(cx.listener(|s, _: &ClickEvent, w, cx| s.switch_model(&SwitchModel, w, cx))),
@@ -1712,10 +2384,10 @@ impl Studio {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .w(px(130.))
+                                        .w(px(126.))
                                         .h(px(26.))
                                         .px(px(8.))
-                                        .rounded(px(6.))
+                                        .rounded(px(8.))
                                         .border_1()
                                         .border_color(t.border)
                                         .text_size(px(12.))
@@ -1724,7 +2396,7 @@ impl Studio {
                                 .child(
                                     div()
                                         .flex()
-                                        .rounded(px(6.))
+                                        .rounded(px(8.))
                                         .border_1()
                                         .border_color(t.border)
                                         .overflow_hidden()
@@ -1736,11 +2408,11 @@ impl Studio {
                                         .flex()
                                         .items_center()
                                         .flex_1()
-                                        .min_w(px(160.))
+                                        .min_w(px(150.))
                                         .h(px(26.))
                                         .px(px(8.))
                                         .gap_2()
-                                        .rounded(px(6.))
+                                        .rounded(px(8.))
                                         .border_1()
                                         .border_color(t.border)
                                         .text_size(px(12.))
@@ -1755,10 +2427,20 @@ impl Studio {
                                     d.child(div().text_size(px(11.)).text_color(t.muted).child(b))
                                 }),
                             )
+                            .when(working, |d| {
+                                d.child(
+                                    t.button("c-stop", "Stop")
+                                        .border_color(t.red.opacity(0.6))
+                                        .text_color(t.red)
+                                        .on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.thread_verb("stop", cx))),
+                                )
+                            })
                             .child(
-                                t.primary("send", if fresh { "Start" } else { "Send" })
+                                t.primary("send", if fresh { "Start" } else if working { "Queue" } else { "Send" })
+                                    .rounded(px(99.))
+                                    .px(px(14.))
                                     .when(!can_send, |b| b.opacity(0.5))
-                                    .child(div().text_size(px(10.)).opacity(0.7).child("Ctrl+↵"))
+                                    .child(div().text_size(px(10.)).opacity(0.75).child("↵"))
                                     .on_click(cx.listener(|s, _: &ClickEvent, w, cx| s.send(w, cx))),
                             ),
                     ),
@@ -2161,6 +2843,43 @@ mod tests {
             assert!(matches!(s.notice, Some(Notice::Info(_))));
         });
         view.update(cx, |s, _| s.stop_watch());
+        cx.update(|_, cx| cx.quit());
+    }
+
+    #[gpui::test]
+    fn sidebar_search_collapse_and_rich_html_render(cx: &mut TestAppContext) {
+        let Some((backend, _env)) = mock_backend("rich") else { return };
+        bind(cx);
+        let theme = Theme::from_palette(&Palette::default(), |_| true);
+        let (view, cx) = cx.add_window_view(|w, cx| Studio::new(backend, theme, w, cx));
+        cx.run_until_parked();
+        view.update(cx, |s, cx| {
+            assert_eq!(s.filtered_threads(cx).len(), 4);
+            s.search_input.update(cx, |i, cx| i.set_text("dentist", cx));
+            assert_eq!(s.filtered_threads(cx).len(), 1);
+            assert_eq!(s.filtered_threads(cx)[0].id, "th-21c9");
+            s.search_input.update(cx, |i, cx| i.set_text("", cx));
+
+            // Inject a rich Markdown + HTML assistant event and toggle its preview mode.
+            if let Some(cur) = s.current.as_mut() {
+                cur.events.push(Event {
+                    seq: 99,
+                    ts: "2026-12-15T17:00:00Z".into(),
+                    kind: EventKind::Assistant,
+                    text: "## Summary\n\n| Key | Val |\n| --- | --- |\n| Safe | **Yes** |\n\n```html\n<div><b>Preview</b><script>alert(1)</script></div>\n```\n\n<table><tr><th>A</th></tr><tr><td>1</td></tr></table>".into(),
+                    data: Default::default(),
+                });
+            }
+            s.toggle_html_mode("a-99-b2".into(), cx);
+            assert!(s.html_toggles.contains("a-99-b2"));
+            s.sidebar_open = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |s, _| {
+            assert!(!s.sidebar_open);
+            s.stop_watch();
+        });
         cx.update(|_, cx| cx.quit());
     }
 

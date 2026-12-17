@@ -47,7 +47,9 @@ elif cmd == "show":
     if not t:
         print(json.dumps({"error": "no such thread"})); sys.exit(1)
     ev = [{"seq": 1, "ts": "2026-12-15T10:00:00Z", "kind": "user", "text": t["title"], "data": {}},
-          {"seq": 2, "ts": "2026-12-15T10:01:00Z", "kind": "assistant", "text": "Done. Two files changed.", "data": {"key": "claude-sub"}}]
+          {"seq": 2, "ts": "2026-12-15T10:01:00Z", "kind": "assistant",
+           "text": "### Release summary\n\nDone. **Two files** changed with `safe` formatting:\n\n| Area | Status |\n| --- | --- |\n| Tests | **Pass** |\n| Notes | Ready |\n\n```html\n<div><strong>Preview OK</strong><script>alert(1)</script></div>\n```",
+           "data": {"key": "claude-sub", "model": "sonnet"}}]
     if t["id"] == "rel":
         ev.append({"seq": 3, "ts": "2026-12-15T10:02:00Z", "kind": "child", "text": "Sub-thread “Fix the flaky test” finished:\nFixed.", "data": {"child": "tests"}})
     print(json.dumps({**t, "events": ev, "last_seq": len(ev)}))
