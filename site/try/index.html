@@ -102,7 +102,8 @@ canvas:focus{outline:none}
 .boot .err{color:var(--brick)}
 kbd{font:600 11.5px "Martian Mono",monospace;border:1px solid var(--rule);border-bottom-width:2px;border-radius:5px;padding:1px 6px;color:var(--ink);background:var(--bar)}
 .keys{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 16px;font-size:13.5px;color:var(--ink-2)}
-@media (max-width:720px){.hide-sm{display:none}.boot-card{padding:24px 20px}}
+@media (max-width:720px){.hide-sm{display:none}.boot-card{padding:24px 20px}.bar{padding:8px 12px;gap:8px 10px}}
+@media (max-width:420px){.bar{flex-wrap:wrap}.status{order:3;flex-basis:100%}.tool{padding:6px 10px;font-size:12.5px}}
 @media (prefers-reduced-motion:no-preference){.steps li.doing::before{animation:pulse 1s ease-in-out infinite alternate}@keyframes pulse{to{opacity:.35}}}
 </style>
 </head>
