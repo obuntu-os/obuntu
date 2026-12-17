@@ -592,5 +592,46 @@ class Fetch(unittest.TestCase):
             client.fetch_org("dc1.corp.example", "corp.example", runner)
 
 
+class CliReadPasswordTests(unittest.TestCase):
+    @staticmethod
+    def _load_cli():
+        import importlib.machinery, importlib.util
+        cli_path = pathlib.Path(__file__).resolve().parents[3] / "bin" / "obuntu-directory"
+        loader = importlib.machinery.SourceFileLoader("obuntu_directory_cli", str(cli_path))
+        spec = importlib.util.spec_from_loader("obuntu_directory_cli", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
+
+    def test_gui_password_fallback_when_stdin_empty(self):
+        import io, types
+        cli = self._load_cli()
+        ns = types.SimpleNamespace(password_stdin=False)
+        old_stdin, old_gui, old_form = cli.sys.stdin, cli.gui, cli.form
+        try:
+            cli.sys.stdin = io.StringIO("")
+            cli.gui = lambda: True
+            cli.form = lambda spec: {"pw": "S3cret!Pass", "pw2": "S3cret!Pass"}
+            self.assertEqual(cli.read_password(ns, "New password: "), "S3cret!Pass")
+
+            cli.sys.stdin = io.StringIO("")
+            cli.form = lambda spec: {"pw": "one", "pw2": "two"}
+            with self.assertRaises(cli.DirectoryError):
+                cli.read_password(ns)
+
+            cli.sys.stdin = io.StringIO("")
+            cli.form = lambda spec: None
+            with self.assertRaises(cli.DirectoryError):
+                cli.read_password(ns)
+
+            # Explicit --password-stdin never opens a GUI prompt
+            cli.sys.stdin = io.StringIO("")
+            cli.form = lambda spec: {"pw": "should-not-use", "pw2": "should-not-use"}
+            with self.assertRaises(cli.DirectoryError):
+                cli.read_password(types.SimpleNamespace(password_stdin=True))
+        finally:
+            cli.sys.stdin, cli.gui, cli.form = old_stdin, old_gui, old_form
+
+
 if __name__ == "__main__":
     unittest.main()
