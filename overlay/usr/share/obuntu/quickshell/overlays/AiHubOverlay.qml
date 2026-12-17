@@ -58,8 +58,8 @@ FloatingWindow {
     implicitWidth: hub.savedW
     implicitHeight: hub.savedH
     minimumSize: Qt.size(560, 420)
-    property int savedW: 980
-    property int savedH: 700
+    property int savedW: 1120
+    property int savedH: 740
     // the window's close button (or Super+W) hides it: keep `open` in step
     onVisibleChanged: if (!visible && open) open = false
     function stepAside() { if (!hub.windowed) hub.open = false; }

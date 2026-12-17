@@ -396,7 +396,7 @@ PanelWindow {
         id: card
         width: Math.min(640, Math.max(300, parent.width - 40))
         height: aiOverlay.answer.length > 0
-            ? Math.max(108, Math.min(parent.height - 80, Math.min(480, 152 + answerText.implicitHeight + (aiOverlay.proposedCmd ? 26 : 0))))
+            ? Math.max(108, Math.min(parent.height - 80, Math.min(520, 152 + answerRich.implicitHeight + (aiOverlay.proposedCmd ? 26 : 0))))
             : 108
         visible: aiOverlay.explainPv === null
         anchors.centerIn: parent
@@ -654,7 +654,7 @@ PanelWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: aiOverlay.answer.length > 0
-                contentHeight: answerText.implicitHeight
+                contentHeight: answerRich.implicitHeight
                 clip: true
                 // Tab here to read / scroll the answer: Up/Down, Page Up/Down, Home/End
                 activeFocusOnTab: true
@@ -681,14 +681,13 @@ PanelWindow {
                     radius: 2
                 }
 
-                Text {
-                    id: answerText
+                RichMessage {
+                    id: answerRich
                     width: parent.width
                     text: aiOverlay.answer
-                    color: aiOverlay.theme.fg
-                    font.family: Theme.mono
-                    font.pixelSize: Theme.textMd
-                    wrapMode: Text.Wrap
+                    textColor: aiOverlay.theme.fg
+                    textSize: Theme.textMd
+                    compact: true
                 }
             }
 
