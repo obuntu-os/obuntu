@@ -90,17 +90,24 @@ write_atomic_file() {
 }
 
 tune_zram_memory_profile() {
-  # Adaptive RAM-tiered zram & reclaim profile (applies cleanly on next boot;
+  # Adaptive RAM-tiered zram, watermark & reclaim profile (applies cleanly on next boot;
   # never live-restarts dev-zram0.swap, which loses a udev race ~25% of the time).
   # - <= 9 GiB MemTotal (catches 4-8 GiB machines): scale desktop MemoryMin floors to 12.5%
   # - <= 17 GiB MemTotal (catches 8-16 GiB machines): full-RAM zstd zram + vm.swappiness=100
   # - > 17 GiB MemTotal (32+ GiB workstations): keep base half-RAM lz4 (max 16 GiB) profile
+  #   and scale vm.watermark_scale_factor inversely (50 / 25 / 10) for steady ~200-400 MiB runway
+  # - >= 56 GiB MemTotal (64+ GiB workstations): cap app-graphical.slice MemoryMax & MemorySwapMax
+  #   while leaving obuntu-heavy.slice (local AI models / VMs) uncapped
   local meminfo="${OBUNTU_MEMINFO:-/proc/meminfo}"
   local zram_dir="${OBUNTU_ZRAM_DIR:-/etc/systemd/zram-generator.conf.d}"
   local sysctl_dir="${OBUNTU_SYSCTL_DIR:-/etc/sysctl.d}"
   local systemd_dir="${OBUNTU_SYSTEMD_DIR:-/etc/systemd}"
+  local user_runtime_dir="${OBUNTU_USER_RUNTIME_DIR:-/run/systemd/user}"
   local low_memory_kib=9437184     # 9 GiB (catches 8 GiB hosts whose MemTotal is ~7.3-7.9 GiB)
   local zram_profile_kib=17825792  # 17 GiB (catches 12-16 GiB hosts; 32+ GiB keep default)
+  local wm_32g_kib=35651584        # 34 GiB (catches 32 GiB hosts)
+  local wm_64g_kib=71303168        # 68 GiB (catches 64 GiB hosts)
+  local high_memory_kib=58720256   # 56 GiB (catches 64+ GiB hosts)
 
   [[ -r "$meminfo" ]] || return 0
   local total_kib
@@ -134,15 +141,37 @@ tune_zram_memory_profile() {
 zram-size = ram
 compression-algorithm = zstd
 swap-priority = 100
+options = discard=pages
 EOF
     write_atomic_file "${sysctl_dir}/99-obuntu-memory-ram.conf" <<'EOF'
 # <=16 GiB machines: prefer compressing cold anonymous pages into RAM-backed zram
 # rather than evicting hot executable page cache to disk.
 vm.swappiness = 100
 EOF
+    rm -f "${sysctl_dir}/99-obuntu-watermark.conf"
     RESULTS+=("<=16 GiB full-RAM zstd zram (next boot)")
   else
     rm -f "${zram_dir}/95-obuntu-memory.conf" "${sysctl_dir}/99-obuntu-memory-ram.conf"
+    local wm_scale
+    if (( total_kib <= wm_32g_kib )); then
+      wm_scale=50
+    elif (( total_kib <= wm_64g_kib )); then
+      wm_scale=25
+    else
+      wm_scale=10
+    fi
+    printf '# >16 GiB machines: scale watermark_scale_factor inversely for a steady ~200-400 MiB kswapd runway.\nvm.watermark_scale_factor = %d\n' "$wm_scale" |
+      write_atomic_file "${sysctl_dir}/99-obuntu-watermark.conf"
+    RESULTS+=("watermark_scale_factor=${wm_scale}")
+  fi
+
+  if (( total_kib >= high_memory_kib )); then
+    local mem_max_mib=$(( total_kib / 1024 - 11264 ))
+    printf '# >=56 GiB machines: cap runaway graphical apps while leaving obuntu-heavy.slice uncapped.\n[Slice]\nMemoryMax=%dM\nMemorySwapMax=8192M\n' "$mem_max_mib" |
+      write_atomic_file "${user_runtime_dir}/app-graphical.slice.d/10-obuntu-high-memory.conf"
+    RESULTS+=("app-graphical.slice MemoryMax=${mem_max_mib}M")
+  else
+    rm -f "${user_runtime_dir}/app-graphical.slice.d/10-obuntu-high-memory.conf"
   fi
 }
 
@@ -350,6 +379,10 @@ EOF
   tune_luks_nvme_workqueues
   enable_nvidia_powerd
   tune_zram_memory_profile
+  if [[ "$(id -u)" -eq 0 && ! -f /.dockerenv ]] && command -v sysctl >/dev/null 2>&1; then
+    [[ -f /etc/sysctl.d/99-obuntu-memory-ram.conf ]] && sysctl -q -p /etc/sysctl.d/99-obuntu-memory-ram.conf 2>/dev/null || true
+    [[ -f /etc/sysctl.d/99-obuntu-watermark.conf ]] && sysctl -q -p /etc/sysctl.d/99-obuntu-watermark.conf 2>/dev/null || true
+  fi
 
   # Dell Precision 7680 dedicated profile marker (13850HX + RTX 2000 Ada + 1920x1200 eDP-1 + TB4)
   if [[ "$MODEL" == *"Precision 7680"* ]]; then

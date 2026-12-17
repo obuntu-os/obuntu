@@ -43,6 +43,7 @@ set_zram() {
 zram-size = ${size_expr}
 compression-algorithm = ${algo}
 swap-priority = 100
+options = discard=pages
 EOF
       # Do not swapoff/restart dev-zram0.swap live: live zram resize races with udev
       # and can leave the system with no swap until reboot.

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Lazy-unmount GVFS FUSE mounts before suspend/hibernate so SMB/SFTP/Tailscale
+# shares never wedge system sleep, and restart gvfs-daemon shortly after resume.
+set -uo pipefail
+
+case "${1:-}" in
+  pre)
+    fusermount_bin=""
+    if command -v fusermount3 >/dev/null 2>&1; then
+      fusermount_bin="fusermount3"
+    elif command -v fusermount >/dev/null 2>&1; then
+      fusermount_bin="fusermount"
+    fi
+    [[ -n "$fusermount_bin" ]] || exit 0
+
+    while IFS= read -r mp; do
+      [[ -n "$mp" ]] || continue
+      "$fusermount_bin" -uz "$mp" 2>/dev/null || true
+    done < <(
+      if command -v findmnt >/dev/null 2>&1; then
+        findmnt -rn -t fuse.gvfsd-fuse -o TARGET 2>/dev/null || true
+      else
+        awk '$3 == "fuse.gvfsd-fuse" { gsub(/\\040/, " ", $2); print $2 }' /proc/mounts 2>/dev/null || true
+      fi
+    )
+    ;;
+  post)
+    command -v systemd-run >/dev/null 2>&1 || exit 0
+    command -v systemctl >/dev/null 2>&1 || exit 0
+    shopt -s nullglob
+    for bus in /run/user/*/bus; do
+      [[ -S "$bus" ]] || continue
+      uid="${bus#/run/user/}"
+      uid="${uid%/bus}"
+      [[ "$uid" =~ ^[0-9]+$ ]] || continue
+      systemd-run --quiet --no-block --collect \
+        --on-active=5 --timer-property=AccuracySec=1s \
+        --uid="$uid" \
+        --setenv="XDG_RUNTIME_DIR=/run/user/${uid}" \
+        --setenv="DBUS_SESSION_BUS_ADDRESS=unix:path=${bus}" \
+        systemctl --user restart gvfs-daemon.service 2>/dev/null || true
+    done
+    ;;
+esac
+
+exit 0
