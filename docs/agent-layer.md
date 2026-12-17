@@ -2,7 +2,7 @@
 
 The agent layer lets AI agents work with the desktop at every level (windows, widgets, the
 browser, the VM host) without each agent re-discovering the screen from scratch. It is
-optional (status: **Tested**, 2026-12-17: `agent_layer_tests` pass and `obuntu-agent-layer status` reports correctly): with it off, Obuntu behaves exactly as before and Computer Pilot uses its direct path.
+optional (status: **Tested**, 2026-12-17: unit tests and live KVM VM E2E proof `tools/vm/guest/agent_layer_e2e.py` pass 35/35): with it off, Obuntu behaves exactly as before and Computer Pilot uses its direct path.
 
 ```
 obuntu-agent-layer status        # what is on
@@ -19,7 +19,7 @@ so the switch ships as a CLI only for now.
 | Layer | Source | In obuntu-agentd |
 |---|---|---|
 | Spatial | Hyprland IPC (`.socket.sock` requests, `.socket2.sock` events) | window/monitor/workspace list kept current from events (open, close, move, focus, workspace, title); geometry re-read with one `j/clients` when older than 250 ms |
-| Semantic | AT-SPI2 (GTK, Qt, Chromium/Electron, LibreOffice...) | focused window's elements cached; `children-changed`, `state-changed`, `focus`, `text-changed` events mark it dirty; re-walked in the background with Pilot's own walker (Rust `waypilot-core`, Python fallback) |
+| Semantic | AT-SPI2 (GTK, Qt, Chromium/Electron, LibreOffice...) | focused window's elements cached; `children-changed`, `state-changed`, `focus`, `text-changed`, `property-change:accessible-name`, and `bounds-changed` events mark it dirty; re-walked in the background with Pilot's own walker (Rust `waypilot-core`, Python fallback) |
 | Semantic (browser) | Chrome DevTools Protocol | unchanged: Pilot's `browser_cdp.py` in the client, only when browser control is on |
 | Stitching | both | elements are stored relative to their window and stitched to global coordinates with the window's *current* origin, so moving a window never needs a new walk; a resize does |
 
@@ -82,10 +82,28 @@ via `waypilot-core atspi-walk`). The windows open during the run exposed **no** 
 | obuntu-agentd `snapshot`, 300 ms apart (re-reads `j/clients`) | 2.4 ms | 2.9 ms |
 | obuntu-agentd `snapshot` serving 65 cached elements (synthetic tree, PII-redacted) | 1.9 ms | 2.2 ms |
 
-Daemon RSS: 36-37 MB (Python + PyGObject/libatspi ~27 MB, Pilot's perception module ~7 MB).
-Idle CPU: 20 ms over 30 s (~0.07 %; it sleeps in the GLib loop and reads PSI every 2 s).
-Not measured live: event-driven re-walks and Hyprland event handling (no window changes and no
-accessible app during the run); both are covered by unit tests with fakes.
+Daemon RSS: 36-37 MB bare metal, ~43 MB (44000 kB) inside the KVM VM after 35 live AT-SPI2 walks (Python + PyGObject/libatspi ~27 MB, Pilot's perception module ~7 MB).
+Idle CPU: 20 ms over 30 s bare metal (~0.07 %); 0.0 ms over 5 s in the live VM (it sleeps in the GLib loop and reads PSI every 2 s).
+
+### Live event-driven VM proof (`tools/vm/guest/agent_layer_e2e.py`)
+
+Verified end-to-end in a throwaway KVM VM (4 vCPUs, 4 GiB RAM, Hyprland 0.53.3, real GTK3 windows on AT-SPI2 with `waypilot-core atspi-walk`, 35/35 checks passing):
+
+- **Lifecycle & socket security**: `obuntu-agent-layer on` enables and starts `obuntu-agentd.service`, creates `$XDG_RUNTIME_DIR/obuntu/agentd.sock` (`0600` in a `0700` dir), answers `ping` and `status`, sets `toolkit-accessibility` + `60-obuntu-agent-layer.conf`, and `obuntu-agent-layer off` cleanly stops the daemon and restores every change.
+- **Live Hyprland IPC events**: opening, focusing, retitling (`windowtitlev2`), moving floating windows (window-relative global coordinate stitching without re-walking AT-SPI2), and closing windows keep `snapshot` current with zero stale entries.
+- **Live AT-SPI2 events & redaction**: real buttons, text entries, and password entries resolve with accurate global coordinates; password fields stay redacted to `<HIDDEN_PASSWORD>` in `snapshot`/`elements`/`status`/journal and refuse `set_text`/`invoke`; remote views hide titles/values and omit `atspi_ref`; dynamic widget creation, removal, and label changes trigger live event-driven re-walks and `wait_for` wakeups without polling.
+- **Actions & safety gates**: `act` invokes real GTK button handlers and `set_text` via AT-SPI2, rejects stale refs from prior tree generations, enforces the Hyprland dispatcher allowlist (refusing `exec`, `pass`, `sendshortcut`, `exit`, `killactive`, and argument injection), and refuses all actions when Pilot's abort or pause flag is set.
+
+| Live VM (real GTK3 accessible tree, Hyprland 0.53.3) | median | p90 |
+|---|---|---|
+| Cold: `get_hyprland_context()` + `collect_atspi_elements()` (n=20) | 27.2 ms | 50.2 ms |
+| (of which Hyprland context / AT-SPI walk) | 5.4 ms / 22.0 ms | 17.2 ms / 31.6 ms |
+| obuntu-agentd `snapshot`, back-to-back cache hit (n=30) | 0.51 ms | 0.90 ms |
+| obuntu-agentd `snapshot`, 300 ms apart (re-reads `j/clients`, n=10) | 9.3 ms | 11.9 ms |
+| Event-driven `wait_for` (window focus switch, n=5) | 12.0 ms | 25.8 ms |
+| Event-driven `wait_for` (AT-SPI2 element added, n=5) | 72.8 ms | 90.3 ms |
+| Event-driven `wait_for` (AT-SPI2 element removed, n=5) | 72.5 ms | 84.7 ms |
+| Live AT-SPI2 walk average inside daemon (35 walks, 612 AT-SPI2 events) | 16.4 ms | — |
 
 ## Trade-offs
 
