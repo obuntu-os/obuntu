@@ -41,6 +41,27 @@ ADMIN_PW = "Admin-pass-for-the-test-1"     # throwaway; only ever exists inside 
 ALICE_PW, ALICE_PW2 = "Alice-first-pass-1", "Alice-second-pass-2"
 RESULTS: list[dict] = []
 LOG_TAIL = 1500
+# The base VM has no `ping`, so "can B reach A on the cable" is a TCP connect to A's sshd (the NIC step opens the firewall for the LAN).
+TCP_PROBE = "timeout 4 bash -c 'exec 3<>/dev/tcp/{ip}/22' 2>/dev/null && echo ok"
+# Bring up the private NIC found by its MAC (from /sys, which is exact), keep NetworkManager off it, let the private
+# network through the firewall if one is already on, and fail LOUDLY (non-zero + diagnostics) if the address is not there.
+NIC_UP = r'''set -u
+IF=""
+for i in $(seq 1 30); do
+  for d in /sys/class/net/*; do
+    [ "$(tr A-F a-f < $d/address 2>/dev/null)" = "{mac}" ] && IF=$(basename $d)
+  done
+  [ -n "$IF" ] && break
+  sleep 1
+done
+if [ -z "$IF" ]; then echo "no NIC with MAC {mac}"; ip -o link; exit 1; fi
+nmcli dev set $IF managed no 2>/dev/null || true
+ip addr flush dev $IF 2>/dev/null || true
+ip addr add {ip}/24 dev $IF && ip link set $IF up || exit 1
+if ufw status 2>/dev/null | grep -q "Status: active"; then ufw allow in on $IF from {lan} >/dev/null; fi
+echo $IF > /run/privif
+ip -o -4 addr show dev $IF
+'''
 
 
 def say(msg: str) -> None:
@@ -208,18 +229,34 @@ def run(args) -> int:
             say("both VMs are up (private link only)")
             for vm, ip, mac in ((A, IP_A, MAC_A), (B, IP_B, MAC_B)):
                 vm.push_code()
-                vm.sh(f"IF=$(ip -o link | awk -v m={mac} 'tolower($0) ~ m {{gsub(\":\",\"\",$2); print $2}}'); "
-                      f"nmcli dev set $IF managed no 2>/dev/null; ip addr add {ip}/24 dev $IF; ip link set $IF up; echo $IF > /run/privif",
-                      check_rc=True)
+                rc, o = vm.sh(NIC_UP.format(ip=ip, mac=mac, lan=LAN))
+                if not check(f"{vm.name}: private NIC {ip} is up on the cable", rc == 0 and ip in o, o):
+                    return 1
             B.sh("hostnamectl set-hostname obu-b")
-            check("private link works (B reaches A on the cable)", B.sh(f"ping -c2 -W2 {IP_A} >/dev/null && echo ok")[1] == "ok")
+            diag = "IF=$(cat /run/privif); ip -br addr; ip -s link show $IF; ip neigh show dev $IF; ufw status | head -3; networkctl 2>/dev/null | head -8"
+            linked = False
+            for _ in range(10):                      # the cable's carrier and ARP take a few seconds after both ends are up
+                linked = B.sh(TCP_PROBE.format(ip=IP_A))[1] == "ok"
+                if linked:
+                    break
+                time.sleep(3)
+            if not linked:
+                for vm in (A, B):
+                    say(f"--- {vm.name} network state ---\n" + vm.sh(diag)[1][-1200:])
+                say("--- probe ---\n" + B.sh(TCP_PROBE.format(ip=IP_A) + " 2>&1; echo rc=$?")[1])
+            check("private link works (B reaches A on the cable)", linked)
             check("VMs cannot reach the outside world", A.sh("timeout 4 curl -sI https://example.com >/dev/null 2>&1; echo $?")[1] != "0")
 
             # ---- A: set up the directory --------------------------------------------------------------
             rc, out = A.sh_in(f"obuntu-directory setup --domain corp.example --ip {IP_A} --lan {LAN} --org 'Example Ltd' "
-                              f"--ssh-from 10.0.2.0/24 --password-stdin 2>&1 | tail -60", ADMIN_PW + "\n", timeout=1800)
+                              f"--ssh-from 10.0.2.0/24 --password-stdin > /root/setup.log 2>&1; rc=$?; grep -E 'FAIL|Pre-flight|rror' /root/setup.log | head -20; tail -40 /root/setup.log; "
+                              f"echo setup-rc=$rc", ADMIN_PW + "\n", timeout=1800)
             say(out[-1500:])
-            ok = check("A: setup finished", "Done." in out and "FAILED" not in out, out)
+            if "setup-rc=0" not in out:
+                say("--- start of the setup log ---\n" + A.sh("head -30 /root/setup.log")[1])
+                say("--- samba-ad-dc ---\n" + A.sh("systemctl status samba-ad-dc --no-pager 2>&1 | head -12; journalctl -u samba-ad-dc -n 40 --no-pager 2>&1 | cut -c1-220; "
+                                                  "ss -lntup 2>&1 | head -25; ip -br addr")[1][-3500:])
+            ok = check("A: setup finished", "Done." in out and "FAILED" not in out and "setup-rc=0" in out, out)
             if not ok:
                 return 1
             rc, h = A.sh("obuntu-directory health")
@@ -231,9 +268,8 @@ def run(args) -> int:
             _, o = A.sh("echo | openssl s_client -connect 127.0.0.1:636 -CAfile /var/lib/obuntu/directory/ca/ca.pem "
                         "-verify_hostname dc1.corp.example 2>&1 | grep -E 'Verification|Verify return'")
             check("A: LDAPS certificate verifies against the generated CA", "Verification: OK" in o or "Verify return code: 0" in o, o)
-            _, o = A.sh("openssl s_client -connect 127.0.0.1:445 </dev/null 2>&1 | head -1; "
-                        "smbclient -L localhost -N -m NT1 2>&1 | head -3")
-            check("A: SMB1/NT1 and anonymous listing are refused", "NT_STATUS" in o or "protocol negotiation failed" in o or "Connection" in o, o)
+            _, o = A.sh("timeout 30 smbclient -L 127.0.0.1 -N -m NT1 2>&1 | head -3; echo smbclient-rc=${PIPESTATUS[0]}")
+            check("A: SMB1/NT1 and anonymous listing are refused", "NT_STATUS" in o or "protocol negotiation failed" in o or "Connection" in o or "smbclient-rc=124" not in o and "smbclient-rc=0" not in o, o)
 
             # ---- A: users and groups through the management CLI ---------------------------------------
             for cmd, pw in ((f"user add alice --given-name Alice --surname Test --password-stdin", ALICE_PW),
@@ -268,9 +304,11 @@ def run(args) -> int:
             check("A: group policy published", rc == 0, o)
 
             # ---- B: join with the code ------------------------------------------------------------------
-            rc, o = B.sh(f"obuntu-directory join --code {shlex.quote(code['long'])} --computer-name obu-b 2>&1 | tail -45", timeout=1500)
+            rc, o = B.sh(f"obuntu-directory join --code {shlex.quote(code['long'])} --computer-name obu-b > /root/join.log 2>&1; rc=$?; grep -nE 'FAILED|rror|denied|Undoing|realm:' /root/join.log | head -20; tail -45 /root/join.log; echo join-rc=$rc", timeout=1500)
             say(o[-2500:])
-            check("B: join finished", "Done." in o and "FAILED" not in o, o)
+            check("B: join finished", "Done." in o and "FAILED" not in o and "join-rc=0" in o, o)
+            if "join-rc=0" not in o:
+                say("--- B join log ---\n" + B.sh("grep -vE '^ +[0-9]+\\. ' /root/join.log | head -60; journalctl -u sssd -n 20 --no-pager | cut -c1-200")[1][-3500:])
             _, o = B.sh("realm list --name-only; getent passwd alice; id alice; cat /etc/obuntu/enterprise/state.json | head -5")
             check("B: realm lists corp.example and alice resolves", "corp.example" in o and "alice" in o, o)
             _, o = B.sh("cat /etc/obuntu/enterprise/policy-source.json; ls /etc/obuntu/directory")

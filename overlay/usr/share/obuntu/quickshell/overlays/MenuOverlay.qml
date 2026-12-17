@@ -667,7 +667,7 @@ PanelWindow {
                         Accessible.role: Accessible.EditableText
                         Accessible.name: overlay.currentMenuId === "apps" ? "Search apps" : "Search apps, settings and files"
                         Accessible.description: "Up and Down pick a result, Enter opens it, Backspace goes back, Escape closes"
-                        Keys.onEscapePressed: overlay.open = false
+                        Keys.onEscapePressed: event => { if (appMenu.handleKey(event)) event.accepted = true; else overlay.open = false; }   // Esc closes only the options menu while it is up
                         Keys.onUpPressed: overlay.move(-1)
                         Keys.onDownPressed: overlay.move(1)
                         Keys.onTabPressed: overlay.move(1)

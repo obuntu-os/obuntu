@@ -30,6 +30,11 @@ def _run(argv: list[str], timeout: int = 5) -> str:
         return ""
 
 
+def coredump_available() -> bool:
+    """True when systemd-coredump is installed, i.e. a real MSG_COREDUMP entry will follow a crashed unit."""
+    return any(os.path.exists(p) for p in ("/usr/lib/systemd/systemd-coredump", "/lib/systemd/systemd-coredump"))
+
+
 def friendly(name: str) -> str:
     n = re.sub(r"\.service$", "", name or "")
     return n or "a program"
@@ -39,6 +44,7 @@ def make_event(kind: str, subject: str, title: str, *, source: str, unit: str = 
                component: str = "", fragment: str = "", extra_fp: str = "", evidence: dict[str, Any] | None = None,
                quiet: bool = False, runner: Callable[[list[str]], str] = _run) -> dict[str, Any]:
     org = cl.classify(exe=exe, cmdline=cmdline, unit=unit, component=component or subject, fragment=fragment, runner=runner)
+    org = {k: (redact(v) if isinstance(v, str) else v) for k, v in org.items()}      # e.g. the path of a unit file in the home folder
     ev = {k: redact(str(v)) for k, v in (evidence or {}).items() if v not in (None, "")}
     return {"fp": fingerprint(kind, subject, extra_fp), "kind": kind, "subject": subject, "unit": unit,
             "title": redact(title)[:120], "origin": org, "source": source, "evidence": ev, "quiet": quiet}
@@ -70,6 +76,17 @@ def event_from_journal(e: dict[str, str], uid: int | None = None, runner: Callab
             return None                       # another user's service
         result = e.get("UNIT_RESULT", "")
         scope = "user" if user_unit else "system"
+        if result in ("core-dump", "signal") and not coredump_available():
+            # No systemd-coredump on this system, so no coredump entry will ever arrive: the unit failure is
+            # the only evidence of the crash. Record it as the crash it is (same shape as a coredump event).
+            prog = friendly(unit)
+            log = unit_log(unit, scope, runner)
+            m = re.search(r"status=\d+/([A-Z0-9]+)", log)          # "code=dumped, status=11/SEGV"
+            sig = ("SIG" + m.group(1)) if m else ""
+            return make_event("crash", prog, f"{prog} stopped unexpectedly", source="journal", unit=unit,
+                              component=unit, extra_fp=sig or result, runner=runner, evidence={
+                "program": prog, "signal": sig, "unit": unit, "scope": scope, "result": result,
+                "message": e.get("MESSAGE", ""), "log": cap(log, 25, 2400)})
         frag = runner(["systemctl"] + (["--user"] if user_unit else []) + ["show", "-p", "FragmentPath", "--value", unit]).strip()
         return make_event("unit", unit, f"{friendly(unit)} failed", source="journal", unit=unit, fragment=frag,
                           component=unit, extra_fp=result, runner=runner, evidence={

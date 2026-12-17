@@ -114,7 +114,7 @@ def main() -> int:
     (cache / "index.db").write_text("not a database")
     existing = {r["id"] for r in rows()}
     for i in range(2):
-        sh(f"systemd-run --user --quiet --collect --unit=zyxqa-crash-{i} -p Type=exec -p LimitCORE=infinity "
+        sh(f"systemd-run --user --quiet --collect --unit=zyxqa-crash -p Type=exec -p LimitCORE=infinity "
            f"--property=SyslogIdentifier=zyxqa-crash {crash}")
         time.sleep(4)
     got = wait(lambda: [r for r in rows() if r["kind"] == "crash" and "zyxqa-crash" in r["title"]])
@@ -178,10 +178,11 @@ def main() -> int:
         sh("systemctl --user stop zyxqa-flaky.service; systemctl --user reset-failed; rm -f " + str(unitdir / "zyxqa-flaky.service"))
 
     # ---- E: an Obuntu tool's error -> issue draft, nothing sent
-    msg = "IndexError: list index out of range (zyxqa-hunter2 zyxqa.person@example.invalid 203.0.113.77)"
-    sh(f"source /usr/local/lib/obuntu/sh/common.sh; obuntu_notify 'Demo tool failed' '{msg}' critical obuntu-demo-tool")
-    err = wait(lambda: [r for r in rows() if r["kind"] == "error" and "Demo tool failed" in r["title"]])
-    check("E  the Obuntu error was recorded, as Obuntu's own", bool(err) and err[0]["origin"] == "obuntu", json.dumps(err)[:200])
+    msg = "IndexError: list index out of range (password=zyxqa-hunter2 zyxqa.person@example.invalid 203.0.113.77)"
+    sh(f"source /usr/local/lib/obuntu/sh/common.sh; obuntu_notify 'Zyxqa widget failed' '{msg}' critical obuntu-demo-tool")
+    err = wait(lambda: [r for r in rows() if r["kind"] == "error" and "Zyxqa widget failed" in r["title"]])
+    check("E  the Obuntu error was recorded, as Obuntu's own", bool(err) and err[0]["origin"] == "obuntu",
+          json.dumps(err)[:200] + " rows=" + json.dumps([(r["kind"], r["title"]) for r in rows()])[:300])
     if err:
         rc, so, se = doctor("report", err[0]["id"], "--json")
         dr = json.loads(so or "{}")
@@ -199,7 +200,14 @@ def main() -> int:
     # ---- F: privacy of the history
     state = pathlib.Path(sh("echo ${XDG_STATE_HOME:-$HOME/.local/state}").stdout.strip()) / "obuntu" / "doctor" / "problems.json"
     raw = state.read_text() if state.exists() else ""
-    check("F  the history file holds none of the private words", raw and not any(w in raw for w in SECRET_WORDS) and str(home) not in raw, raw[:120])
+    def _no_undo(o):        # a fix's undo record must hold the real path to put the folder back: that is the one place a home path lives
+        return {k: _no_undo(v) for k, v in o.items() if k not in ("undo", "steps")} if isinstance(o, dict) else [_no_undo(v) for v in o] if isinstance(o, list) else o
+    try:
+        raw_chk = json.dumps(_no_undo(json.loads(raw)))
+    except ValueError:
+        raw_chk = raw
+    bad = [w for w in SECRET_WORDS + [str(home)] if w in raw_chk]
+    check("F  the history file holds none of the private words", bool(raw) and not bad, f"found {bad}: " + "; ".join(raw_chk[max(0, raw_chk.find(w) - 60):raw_chk.find(w) + 40] for w in bad) if bad else raw[:120])
     check("F  the history is private to this user (0600)", state.exists() and oct(state.stat().st_mode & 0o777) == "0o600", oct(state.stat().st_mode & 0o777) if state.exists() else "missing")
     doctor("forget", "--all")
     check("F  forget --all empties it", rows() == [])

@@ -20,6 +20,8 @@ Item {
     FileView {
         path: la.recentPath
         printErrors: false   // optional file: a missing one is normal, not log spam
+        watchChanges: true
+        onFileChanged: reload()
         onLoaded: { try { la.recent = JSON.parse(text()) || {}; } catch (e) {} }
     }
     Process { id: recentWriter }
