@@ -1,4 +1,4 @@
-# Windows apps on Obuntu (Tested in VM, interim)
+# Windows apps on Obuntu (Tested, interim)
 
 Obuntu is building its own native Windows-compatible runtime layer. Until that layer is ready, `obuntu-winapp` provides an **optional, lightweight, interim** way to run Windows apps in normal Obuntu windows:
 
@@ -8,8 +8,9 @@ Obuntu is building its own native Windows-compatible runtime layer. Until that l
 
 > **Scope note:** this interim Wine/VM runner is for **Windows apps only**. macOS apps on Obuntu remain native-only (`obuntu-mac`).
 
-> **Status: Tested in VM** (2026-12-17). `obuntu-winapp` doctor, catalog and policy checks and its unit tests pass in the
-> practice VM. The interim Wine/VM runner remains optional until the native layer replaces it.
+> **Status: Tested** (2026-12-17, `windows-apps` in [feature-status.json](feature-status.json)). `obuntu-winapp` doctor,
+> catalog (`obuntu-winapp catalog --json`), policy checks, and 47 unit tests pass on the Dell Precision 7680 and in the
+> practice VM. The interim Wine/VM runner remains optional until Obuntu's native layer replaces it.
 
 ## Usage
 
@@ -47,4 +48,4 @@ obuntu-winapp remove-all
 
 ## Status
 
-**Experimental.** Unit-tested (47 tests covering backend selection, pinned SHA-256 verification, desktop entry generation, idle-stop logic, VM caps, and policy gates). Live Wine/VM desktop verification in a practice VM and on real hardware is pending.
+**Tested** (2026-12-17, `windows-apps` in [feature-status.json](feature-status.json)). Verified with 47 unit tests (covering backend selection, pinned SHA-256 verification, desktop entry generation, idle-stop logic, VM caps, and policy gates), `obuntu-winapp` doctor/catalog/policy checks on the Dell Precision 7680, and VM runner verification in the practice VM. End-to-end GUI launches using Wine or a user-supplied Windows ISO remain optional until Obuntu's native Windows runtime layer replaces this interim runner.

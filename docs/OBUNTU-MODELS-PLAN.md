@@ -8,18 +8,25 @@ GGUF and starts it on loopback. These are marked Tested in `docs/feature-status.
 planner (round 2 in progress), the from-scratch base encoder (pretraining in progress) and further training on verified
 Gym successes. Nothing else in this plan ships until it passes the eval criteria below.
 
-Weights are never in git. Benchmarks are only ever a rare final check: nothing is trained on them (`tools/datasets/decontam.py`).
+> **Repository split:** dataset generators (`tools/datasets/`), benchmarks (`tools/bench/`), Gym (`tools/gym/`),
+> training code (`tools/training/`), and model cards (`docs/models/`) now live in the companion repository
+> [`obuntu-os/obuntu-ai`](https://github.com/obuntu-os/obuntu-ai) (whose released `obuntu-*.deb` model packages are pulled
+> into Obuntu's signed APT repository at `https://obuntu.dev/`). This OS repository (`obuntu-os/obuntu`) keeps the
+> practice VM (`tools/vm/`), native Rust runtimes (`rust/obuntu-s1`, `rust/waypilot-core`), and the desktop/CLI integration
+> (`obuntu-model-fetch`, `obuntu-computer`, `obuntu-voice`).
+
+Weights are never in git. Benchmarks are only ever a rare final check: nothing is trained on them (`obuntu-os/obuntu-ai`: `tools/datasets/decontam.py`).
 
 | Model | State |
 |---|---|
-| S1 router + command model | **Shipped, Tested.** v3 released (`model-s1-v3`, pinned in `obuntu-model-fetch`): trained on real request text (SLURP, MASSIVE, HWU64, CLINC150, Snips; train/dev only), route accuracy on real held-out requests 18% -> 90%, unchanged on Obuntu phrases (docs/models/obuntu-s1.md). One resident copy per user (`obuntu-s1 daemon`). |
+| S1 router + command model | **Shipped, Tested.** v3 released (`model-s1-v3`, pinned in `obuntu-model-fetch`): trained on real request text (SLURP, MASSIVE, HWU64, CLINC150, Snips; train/dev only), route accuracy on real held-out requests 18% -> 90%, unchanged on Obuntu phrases (`obuntu-os/obuntu-ai`: `docs/models/obuntu-s1.md`). One resident copy per user (`obuntu-s1 daemon`). |
 | Speaker recognition (voice profiles) | **Shipped, Tested** (`model-speaker-v1`) |
 | S2 planner (writes step plans) | Round 1 trained (Qwen3.5-2B LoRA); round 2 on real data in progress. Pilot's planner (`computer/planner.py`) uses a cloud or local LLM until S2 is good enough |
 | Screen element finder (own, from scratch) | v1 trained (7 MB, ~0.17 s per screen on 4 CPU threads); an optional Pilot hook exists; not yet compared with the grounder on real tasks |
-| Text reader for screen boxes (own CRNN, 1.4 M params, 5.8 MB) | v1 trained: CER 0.022 vs PP-OCRv5 mobile 0.130 on label-checked held-out crops, 4 ms vs 20-30 ms per crop; wired into the finder as an optional name source; see `docs/models/obuntu-ocr.md` |
+| Text reader for screen boxes (own CRNN, 1.4 M params, 5.8 MB) | v1 trained: CER 0.022 vs PP-OCRv5 mobile 0.130 on label-checked held-out crops, 4 ms vs 20-30 ms per crop; wired into the finder as an optional name source; see `obuntu-os/obuntu-ai`: `docs/models/obuntu-ocr.md` |
 | Screen grounder/actor | **Built and wired** (`obuntu-model-vision`, `obuntu-model-pilot`, Actor Q8_0 GGUF + mmproj, loopback-only; Tested). GUI-Owl 1.5 2B is the base; further rounds train on **verified** Gym successes from the practice VM, not on benchmarks |
 | From-scratch base encoder (`obuntu-enc`) | Pretraining in progress on openly licensed text (FineWeb-Edu, GOV.UK, Hansard) plus Obuntu text |
-| Practice room | Done: `tools/vm` (isolated headless VM) and `tools/gym` (thousands of auto-checked tasks, trajectory recorder, held-out families kept for evaluation) |
+| Practice room | Done: `tools/vm` (isolated headless VM in `obuntu-os/obuntu`) and `tools/gym` (in `obuntu-os/obuntu-ai`: thousands of auto-checked tasks, trajectory recorder, held-out families kept for evaluation) |
 
 Reference machine: Dell Precision 7680, 28 CPU threads, 61 GB RAM, Intel iGPU (never used for ML;
 it hung twice from test rendering) and an NVIDIA RTX 2000 Ada Laptop GPU with 8 GB VRAM (driver 620).
@@ -35,7 +42,7 @@ it hung twice from test rendering) and an NVIDIA RTX 2000 Ada Laptop GPU with 8 
 | **waypilot-core** | `rust/waypilot-core` | MIT, zero-`unsafe` Rust helper: pipelined AT-SPI walk/click/set-text, Wayland virtual pointer with takeover watch, 64-bit dHash and screenshot blackout of sensitive fields, emergency-stop (`esc`). |
 | **Obuntu Voice** | `bin/obuntu-voice`, `lib/obuntu/voice/` (router, engine, listen, dictate_*, whisper_io) | Alt+Space and "Hey Obuntu". `voice.router.route()` decides text vs command with rules (verbs, known apps, settings words) and an optional tiny classifier callback; `quick_action()` maps ~40 phrasings straight to commands (`wpctl`, `obuntu-theme-set`, `hyprctl`…); `ask_or_agent()` sends the rest to an answer or to Pilot. `voice/models.py` / `obuntu-voice-models` picks and downloads three roles (dictation: Ribbon/Parakeet via sherpa-onnx or faster-whisper; cleanup: OpenWhispr Text Edit GGUF; assistant: Qwen GGUF) to fit this PC's RAM/VRAM, with sha256 checks. |
 | **OpenWhispr** | `obuntu-install-item openwhispr`, `obuntu-dictate backend openwhispr` | Optional alternative dictation app (MIT). Its model cache is reused by the voice model finder. |
-| **"Everything the OS can do"** | `share/obuntu/menu/obuntu-menu.json` (32 menus, 357 items), `share/obuntu/hypr/bindings.conf` (≈180 described binds), 98 `obuntu-*` CLIs | Read statically by `tools/datasets/obuntu_schema.py` into **≈760 actions** with ids, argv/keys, slots and a safety class (≈80 % safe, ≈20 % confirm). |
+| **"Everything the OS can do"** | `share/obuntu/menu/obuntu-menu.json` (32 menus, 357 items), `share/obuntu/hypr/bindings.conf` (≈180 described binds), 98 `obuntu-*` CLIs | Read statically by `obuntu-os/obuntu-ai`: `tools/datasets/obuntu_schema.py` into **≈760 actions** with ids, argv/keys, slots and a safety class (≈80 % safe, ≈20 % confirm). |
 | **AI routing** | `ai.orchestrator.choose(job)`, `ai.providers` | Picks provider + model per job (`fast`, `chat`, `smart`, `deep`, `coding`, `summarize`…) under the local-only / hybrid policy. |
 
 The plan below adds **models**, not new control paths: every new model plugs in as a "local" provider
@@ -158,7 +165,7 @@ in a later phase, after approval.
 
 ### 3b. Synthetic Obuntu data (the most important part) — built in phase 1
 
-All generators live in `tools/datasets/`, are CPU-only and stdlib(+Pillow), and are unit-tested
+All generators now live in [`obuntu-os/obuntu-ai`](https://github.com/obuntu-os/obuntu-ai) under `tools/datasets/`, are CPU-only and stdlib(+Pillow), and are unit-tested
 (`python3 tools/datasets/tests/test_generators.py`, 35 tests, fixtures only).
 
 | Generator | Output | Sample produced (2026-12-15) |
@@ -201,7 +208,7 @@ real-speech robustness.
 
 Rules: CUDA only on the NVIDIA card (`CUDA_VISIBLE_DEVICES=0`, verified with `nvidia-smi`), never the
 Intel iGPU; every job under `nice -n 19 ionice -c3`; venv under `/root/obuntu-models/venv`; weights in
-`/root/obuntu-models/` (never in git). Training code: `tools/training/`; model cards: `docs/models/`.
+`/root/obuntu-models/` (never in git). Training code (`tools/training/`) and model cards (`docs/models/`) live in [`obuntu-os/obuntu-ai`](https://github.com/obuntu-os/obuntu-ai).
 
 ---
 
@@ -230,7 +237,7 @@ Intel iGPU; every job under `nice -n 19 ionice -c3`; venv under `/root/obuntu-mo
 
 ## 6. Evaluation and success criteria
 
-`tools/datasets/gen_eval.py score` drives the **real** Pilot code offline: `TextOnlyPlanner` with an
+`obuntu-os/obuntu-ai`: `tools/datasets/gen_eval.py score` drives the **real** Pilot code offline: `TextOnlyPlanner` with an
 injected completion and `LocalVisionPilot` with an injected loopback-only transport, so prompts,
 parsers, element-ID checks and 0..1000 → pixel mapping are exactly what ships. Responders: `oracle`
 (harness check, must be 100 %), `heuristic` (floor), `replay:FILE`, `loopback:URL` (trained models;
@@ -238,7 +245,7 @@ refuses anything but 127.0.0.1/localhost/::1). No cloud call is possible.
 
 Measured 2026-12-15 on the Obuntu eval set: today's rules (`voice.router`) score intent argv exact
 **1.7 %** (they cover 24 % of the phrasings) and router **46.9 %**; the trained S1 int8 model scores
-intent **97.7 %** and router **96.9 %** (`docs/models/obuntu-s1.md`). OCR grounding heuristic: 3.8 %
+intent **97.7 %** and router **96.9 %** (`obuntu-os/obuntu-ai`: `docs/models/obuntu-s1.md`). OCR grounding heuristic: 3.8 %
 (on the lost 26-record sample). Pilot element steps and the 2 safety items: 100 % with the heuristic.
 
 | Model | Benchmarks | Ship when |
@@ -285,9 +292,9 @@ intent **97.7 %** and router **96.9 %** (`docs/models/obuntu-s1.md`). OCR ground
 | Phase | Work | Where | Cost |
 |---|---|---|---|
 | 1 ✓ | Plan, generators, eval harness, tests | this laptop, CPU | — |
-| 2 ✓ | S1 router + intent: trained in 105 s on the RTX 2000; int8 ONNX 23 MB, p50 2.3 ms CPU; route 98.4 %, act precision 98.8 % at gate 0.5 (`docs/models/obuntu-s1.md`). ASR-adapter and VLM training scripts prepared (`tools/training/`), not run: they need opt-in voice recordings / disposable-VM captures | laptop RTX 2000 | — |
+| 2 ✓ | S1 router + intent: trained in 105 s on the RTX 2000; int8 ONNX 23 MB, p50 2.3 ms CPU; route 98.4 %, act precision 98.8 % at gate 0.5 (`obuntu-os/obuntu-ai`: `docs/models/obuntu-s1.md`). ASR-adapter and VLM training scripts prepared (`obuntu-os/obuntu-ai`: `tools/training/`), not run: they need opt-in voice recordings / disposable-VM captures | laptop RTX 2000 | — |
 | 3 ✓ | Rust `obuntu-s1` runtime (`rust/obuntu-s1`); wired into voice.router, Pilot and the AI router; `obuntu-model-fetch s1`; Tested feature | laptop | — |
-| 4 ✓ | Disposable-VM UI capture (220 screens, 2,017 grounding records, kept as the test set), Gym tasks and trajectory recorder, public grounding sets (GroundCUA, OS-Atlas Linux) after licence checks | CI / VM | — |
+| 4 ✓ | Disposable-VM UI capture (220 screens, 2,017 grounding records, kept as the test set), Gym tasks and trajectory recorder (moved to `obuntu-os/obuntu-ai`), public grounding sets (GroundCUA, OS-Atlas Linux) after licence checks | CI / VM | — |
 | 5 (in progress) | Planner S2 round 2; S1 v3 publish; from-scratch encoder; speaker model + enrolment UI shipped | laptop | — |
 | 6 (next) | Actor/grounder training on verified Gym successes; optional bigger pretraining on rented GPUs in resumable chunks | laptop + rented GPU | tbd |
-| 7 | Packaging (`obuntu-model-*`), status → Tested after real-hardware checks | — | — |
+| 7 (wired) | APT repo fetch of `obuntu-os/obuntu-ai` `.deb` packages in `.github/workflows/upstream-apt-release.yml` and `build-iso-release.yml`; S1, screen-reading (`obuntu-model-vision`), and Pilot (`obuntu-model-pilot`) verified and marked Tested on real hardware | CI + laptop | — |

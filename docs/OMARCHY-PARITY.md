@@ -46,7 +46,9 @@ The Status column is generated from [`feature-status.json`](feature-status.json)
 | Regional formats | Formats (dates, numbers, currency, paper, units) | <!--fs:region-formats-->Tested |
 | Wi-Fi tools (QR, captive portal) | Wi-Fi QR code, hotel / café sign-in page | <!--fs:wifi-tools-->Tested |
 | Network settings | One Network panel (Wi-Fi, VPN, Tailscale, Wired) and a Network settings app (IP, DNS, proxy, hotspot) | <!--fs:network-panel-->Tested |
-| Tailscale and file sharing | Tailscale, Taildrop, QR code sharing, SMB / SFTP / SSH in the file manager | <!--fs:share-taildrop-->Tested |
+| File manager with remote shares | Native Rust/GPUI **Flea** (`obuntu-flea`, default; classic Thunar selectable during install or anytime) with Quick Look, live theme sync, archive extraction, `smb://`, `sftp://`, `davs://` shares, and Tailscale peers in the sidebar | <!--fs:thunar-remote-->Tested |
+| Tailscale and file sharing | Tailscale, built-in `flea.tailscale` (Taildrop), `flea.localsend`, QR code sharing, and SMB / SFTP / SSH in Flea | <!--fs:share-taildrop-->Tested |
+| LocalSend-style LAN sharing | Built-in `flea.localsend` in Flea (`obuntu-flea`), alongside `flea.tailscale` (Taildrop), QR code sharing, and SMB / SFTP | <!--fs:thunar-remote-->Tested |
 | SSH key to GitHub | Put your SSH key on GitHub | <!--fs:ssh-github-->Tested |
 | Fingerprint and FIDO2 sign-in | Menu entries under Privacy & security › Sign-in methods | Not tracked as a feature: treat as Experimental |
 | Full-disk encryption | LUKS2 on LVM at install | <!--fs:disk-encryption-->Tested |
@@ -69,9 +71,8 @@ and genuine Ubuntu 26.04 LTS underneath so vulnerability scanners and Ubuntu sec
 
 | Omarchy has | Obuntu | Status | Why |
 |---|---|---|---|
-| Btrfs snapshots you can boot into (Snapper + Limine) | Config rollback and Obuntu's own receipts | <!--fs:rollback-->Tested | Optional at install: 'Btrfs with snapshots' (ext4 stays the default). Snapper snapshots before and after apt, bootable from the GRUB menu (read-only, changes in memory), and obuntu-recovery os-rollback to keep one |
+| Btrfs snapshots you can boot into (Snapper + Limine) | Optional Btrfs + Snapper bootable GRUB snapshots, plus config rollback and Obuntu's own receipts | <!--fs:rollback-->Tested | Optional at install: 'Btrfs with snapshots' (ext4 stays the default). Snapper snapshots before and after apt, bootable from the GRUB menu (read-only, changes in memory), and obuntu-recovery os-rollback to keep one |
 | A rolling Arch base and the AUR | Ubuntu 26.04 LTS with signed apt and Obuntu's own update jobs | By design | Obuntu is genuine Ubuntu, so scanners and security notices work as normal |
-| LocalSend-style LAN sharing | Taildrop (over Tailscale), QR code, SMB / SFTP | Not planned | The Tailscale and SMB forms cover the same jobs |
 | Arch package tools in the menu | `apt`, Flatpak, Snap and AppImage entries | By design | Different distribution |
 
 Anything missing from this list that you expect from Omarchy: please open an issue.
