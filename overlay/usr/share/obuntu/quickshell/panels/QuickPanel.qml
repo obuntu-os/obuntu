@@ -1694,6 +1694,18 @@ Scope {
                             Accessible.name: "Temperatures and fan speeds: " + text
                         }
                         Text {
+                            readonly property int cap: (qp.cool && qp.cool.cpu_perf_pct !== undefined && qp.cool.cpu_perf_pct !== null)
+                                                       ? Number(qp.cool.cpu_perf_pct) : 100
+                            visible: cap < 100
+                            Layout.fillWidth: true
+                            text: "CPU boost " + cap + "% (thermal protection)"
+                            wrapMode: Text.WordWrap
+                            color: qp.theme.muted
+                            font.family: Theme.mono; font.pixelSize: Theme.textXs
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: text
+                        }
+                        Text {
                             visible: !!qp.cool && qp.cool.restart
                             Layout.fillWidth: true
                             text: "Restart to fully apply: the BIOS cooling mode changes at the next start."
