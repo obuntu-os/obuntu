@@ -209,7 +209,9 @@ apt-get install -y --no-install-recommends curl ca-certificates gnupg
 
 if [[ -n "${LOCAL_REPO}" && -d "${LOCAL_REPO}" ]]; then
   mkdir -p /var/lib/obuntu/local-repo
-  cp -a "${LOCAL_REPO}/." /var/lib/obuntu/local-repo/
+  if [[ "$(readlink -f "${LOCAL_REPO}")" != "$(readlink -f /var/lib/obuntu/local-repo)" ]]; then
+    cp -a "${LOCAL_REPO}/." /var/lib/obuntu/local-repo/
+  fi
   cp /var/lib/obuntu/local-repo/obuntu-archive-keyring.gpg /etc/apt/keyrings/obuntu-archive-keyring.gpg
   cat > /etc/apt/sources.list.d/obuntu-local.sources <<'EOF'
 Types: deb

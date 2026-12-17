@@ -415,23 +415,35 @@ if [[ "${ONLINE}" -eq 0 || -s "${PENDING_FILE}" || -f "${APPS_INCOMPLETE}" || -f
 # Completes an Obuntu install that was done without internet. Retries every boot until it succeeds.
 set -uo pipefail
 export DEBIAN_FRONTEND=noninteractive
-PENDING_FILE=/var/lib/obuntu/pending-packages
+PENDING_FILE="${OBUNTU_PENDING_FILE:-/var/lib/obuntu/pending-packages}"
+NEEDS_UPGRADE="${OBUNTU_NEEDS_FULL_UPGRADE:-/var/lib/obuntu/needs-full-upgrade}"
+APPS_SETUP="${OBUNTU_APPS_SETUP:-/usr/local/bin/obuntu-apps-setup}"
+apt_update() {
+  local i
+  for i in 1 2 3; do
+    if apt-get -o Acquire::Retries=3 update "$@"; then return 0; fi
+    sleep 10
+  done
+  return 1
+}
 ok=1
 apt_update || ok=0
 if [[ -s "${PENDING_FILE}" ]]; then
-  mapfile -t pkgs < "${PENDING_FILE}"
-  apt-get install -y --no-install-recommends "${pkgs[@]}" && : > "${PENDING_FILE}" || ok=0
+  mapfile -t pkgs < <(awk 'NF && !seen[$0]++' "${PENDING_FILE}")
+  if [[ ${#pkgs[@]} -gt 0 ]]; then
+    apt-get install -y --no-install-recommends "${pkgs[@]}" && : > "${PENDING_FILE}" || ok=0
+  fi
 fi
 # The chosen browser and add-ons (idempotent: only what's missing is installed)
-if [[ -x /usr/local/bin/obuntu-apps-setup ]]; then
-  /usr/local/bin/obuntu-apps-setup install-system || ok=0
+if [[ -x "${APPS_SETUP}" ]]; then
+  "${APPS_SETUP}" install-system || ok=0
 fi
 command -v ubuntu-drivers >/dev/null 2>&1 && { ubuntu-drivers install || ok=0; }
 # Offline install: everything on the media may be months old, so upgrade it all
-if [[ "${ok}" -eq 1 && -f /var/lib/obuntu/needs-full-upgrade ]]; then
+if [[ "${ok}" -eq 1 && -f "${NEEDS_UPGRADE}" ]]; then
   if apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
        --no-install-recommends full-upgrade; then
-    rm -f /var/lib/obuntu/needs-full-upgrade
+    rm -f "${NEEDS_UPGRADE}"
     command -v flatpak >/dev/null 2>&1 && { flatpak update -y --noninteractive || true; }
   else
     ok=0

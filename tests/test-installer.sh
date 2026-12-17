@@ -361,4 +361,53 @@ printf 'SET=bare\nBROWSER=none\nADDONS=malware-light\nASKED=installer\n' > "${OB
 out="$(OBUNTU_MALWARE_MODE_FILE="${WORK}/mode-now" bash "${APPS}" install-system --dry-run 2>&1)"
 grep -q 'root-mode' <<<"${out}" && fail "re-ran the mode switch although Light is already on" || pass "already-on antivirus is not reinstalled"
 
+echo "--- Offline finish-install queue & customizer self-copy guard ---"
+FINISH_SCRIPT="${WORK}/obuntu-finish-install"
+awk '/^  cat > \/usr\/local\/sbin\/obuntu-finish-install <<'\''EOF'\''$/{flag=1; next} flag && /^EOF$/{exit} flag{print}' "${PROV}" > "${FINISH_SCRIPT}"
+[[ -s "${FINISH_SCRIPT}" ]] && pass "extracted obuntu-finish-install from install-obuntu-overlay.sh" || fail "could not extract obuntu-finish-install"
+bash -n "${FINISH_SCRIPT}" && pass "obuntu-finish-install syntax valid" || fail "obuntu-finish-install syntax error"
+grep -q '^apt_update()' "${FINISH_SCRIPT}" && pass "obuntu-finish-install defines its own apt_update()" || fail "obuntu-finish-install calls undefined apt_update"
+
+MOCKBIN="${WORK}/mockbin"
+mkdir -p "${MOCKBIN}"
+MOCKLOG="${WORK}/finish.log"
+: > "${MOCKLOG}"
+cat > "${MOCKBIN}/apt-get" <<EOF
+#!/usr/bin/env bash
+echo "apt-get \$*" >> "${MOCKLOG}"
+exit 0
+EOF
+cat > "${MOCKBIN}/systemctl" <<EOF
+#!/usr/bin/env bash
+echo "systemctl \$*" >> "${MOCKLOG}"
+exit 0
+EOF
+cat > "${MOCKBIN}/ubuntu-drivers" <<EOF
+#!/usr/bin/env bash
+echo "ubuntu-drivers \$*" >> "${MOCKLOG}"
+exit 0
+EOF
+cat > "${MOCKBIN}/obuntu-apps-setup" <<EOF
+#!/usr/bin/env bash
+echo "obuntu-apps-setup \$*" >> "${MOCKLOG}"
+exit 0
+EOF
+chmod +x "${MOCKBIN}/apt-get" "${MOCKBIN}/systemctl" "${MOCKBIN}/ubuntu-drivers" "${MOCKBIN}/obuntu-apps-setup"
+printf 'pkg-alpha\n\npkg-beta\npkg-alpha\n' > "${WORK}/pending-finish"
+touch "${WORK}/needs-full-upgrade"
+PATH="${MOCKBIN}:/usr/bin:/bin" \
+  OBUNTU_PENDING_FILE="${WORK}/pending-finish" \
+  OBUNTU_NEEDS_FULL_UPGRADE="${WORK}/needs-full-upgrade" \
+  OBUNTU_APPS_SETUP="${MOCKBIN}/obuntu-apps-setup" \
+  bash "${FINISH_SCRIPT}"
+grep -q 'apt-get -o Acquire::Retries=3 update' "${MOCKLOG}" && pass "obuntu-finish-install runs apt-get update" || fail "no apt-get update: $(cat "${MOCKLOG}")"
+grep -q 'apt-get install -y --no-install-recommends pkg-alpha pkg-beta' "${MOCKLOG}" && pass "obuntu-finish-install deduplicates and installs queued packages" || fail "bad queued install: $(cat "${MOCKLOG}")"
+[[ ! -s "${WORK}/pending-finish" ]] && pass "obuntu-finish-install clears pending-packages queue" || fail "pending queue not cleared"
+[[ ! -e "${WORK}/needs-full-upgrade" ]] && pass "obuntu-finish-install clears needs-full-upgrade marker after full-upgrade" || fail "needs-full-upgrade still present"
+grep -q 'systemctl disable obuntu-finish-install.service' "${MOCKLOG}" && pass "obuntu-finish-install disables itself once complete" || fail "did not disable service: $(cat "${MOCKLOG}")"
+
+bash -n "${ROOT_DIR}/scripts/obuntu-customize.sh" && pass "obuntu-customize.sh syntax valid" || fail "obuntu-customize.sh syntax error"
+grep -q 'readlink -f "${LOCAL_REPO}"' "${ROOT_DIR}/scripts/obuntu-customize.sh" \
+  && pass "obuntu-customize.sh guards against copying --local-repo onto itself" || fail "missing same-dir local-repo guard"
+
 echo "=== GUIDED INSTALLER TESTS PASSED ==="
