@@ -94,7 +94,7 @@
     </div>
     <div class="sheet" id="sheet">
       <div class="row">
-        <h3>Genuine Ubuntu base <span class="fs-badge fs-experimental" data-feature="signed-apt-packages" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <h3>Genuine Ubuntu base <span class="fs-badge fs-tested" data-feature="signed-apt-packages" title="Tested 2026-12-16 on Obuntu test VM">Tested</span></h3>
         <p>Official Ubuntu 26.04 LTS packages supported to 2031. We never edit <code>/etc/os-release</code> or replace Ubuntu's kernel or base packages, so scanners match straight to Canonical Security Notices. Obuntu adds its own 7 GPG-signed APT packages (<code>obuntu-core</code>, <code>obuntu-desktop</code>, <code>obuntu-security</code>, <code>obuntu-ai</code>, <code>obuntu-workstation</code>, <code>quickshell</code> and <code>waypilot-core</code>), updated via standard <code>sudo apt upgrade</code>, plus APT pins that keep telemetry and GNOME out.</p>
         <div class="check"><code>grep ^ID= /etc/os-release</code><span class="btns"><button class="run" type="button" data-run="grep -E '^(ID|VERSION)=' /etc/os-release">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
@@ -104,7 +104,7 @@
         <div class="check"><code>obuntu-update</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>4-hour automatic updates <span class="fs-badge fs-experimental" data-feature="auto-security-updates" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <h3>4-hour automatic updates <span class="fs-badge fs-tested" data-feature="auto-security-updates" title="Tested 2026-12-16 on Obuntu test VM">Tested</span></h3>
         <p>Every 4 hours a timer installs Ubuntu security and regular updates, Obuntu updates, updates from third-party repos you've added, and Zen, AI CLI, Flatpak and snap updates, catching up after sleep. <code>obuntu-update</code> also checks for firmware updates (<code>fwupd</code>).</p>
         <div class="check"><code>systemctl status obuntu-instant-update.timer</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
@@ -274,8 +274,8 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
       </div>
     </div>
     <div class="fs-callout">
-      <h3>Btrfs snapshots &amp; GRUB rollback <span class="fs-badge fs-not-available" data-feature="rollback" title="The 26.04 installer has no guided Btrfs layout, so Obuntu installs on LUKS2 + LVM + ext4, where Snapper snapshots are not possible.">Not available yet</span></h3>
-      <p>Earlier versions of this page described Snapper snapshots before every <code>apt</code> change that you could boot from GRUB. The Obuntu 26.04 ISO does not deliver that: Ubuntu 26.04's installer has no guided Btrfs layout, so the guided install creates LUKS2-encrypted LVM with ext4, where Snapper snapshots are not possible.</p>
+      <h3>Btrfs snapshots &amp; GRUB rollback <span class="fs-badge fs-tested" data-feature="rollback" title="Tested 2026-12-16 on Obuntu test VM">Tested</span></h3>
+      <p>Choose <strong>Btrfs with snapshots</strong> in the guided installer (ext4 on LVM stays the default). Obuntu then lays the drive out as <code>@</code>, <code>@home</code> and <code>@snapshots</code> (inside LUKS2 when encrypted) with an ext4 <code>/boot</code>. Snapper takes a snapshot before and after every <code>apt</code> change; each one appears in the GRUB menu and boots read-only with your changes kept in memory, and <code>obuntu-recovery os-rollback N</code> makes it the system again after a restart. Your home folder is never rolled back. Hibernation isn't available on this layout.</p>
       <p><code>obuntu-recovery</code> still keeps config snapshots, and tells you plainly when the root filesystem is not Btrfs. See the full <a href="../status/">feature status</a>.</p>
     </div>
   </section>

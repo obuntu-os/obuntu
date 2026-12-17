@@ -103,6 +103,7 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "install_item": "claude-code",
         "label": "Claude Pro / Max (via Claude Code CLI)",
         "default_model": "sonnet",
+        "fast_model": "haiku",           # quick / summarise jobs: the plan's smallest model
         "supports_vision": False,
         "supports_json_schema": False,
         "login_cmd": ["claude", "auth", "login"],
@@ -143,6 +144,18 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "supports_json_schema": False,
         "login_cmd": ["opencode", "auth", "login"],
         "auth_files": ["~/.local/share/opencode/auth.json"],
+    },
+    "grok-sub": {
+        "kind": "subscription",
+        "protocol": "cli",
+        "cli": "grok",
+        "install_item": "grok-cli",
+        "label": "xAI Grok (via Grok Build CLI sign-in)",
+        "default_model": "auto",
+        "supports_vision": False,
+        "supports_json_schema": False,
+        "login_cmd": ["grok", "login"],
+        "auth_files": ["~/.grok/auth.json"],
     },
     "antigravity-sub": {
         "kind": "subscription",
@@ -349,6 +362,64 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
 # Policy, Redaction & Audit Helpers
 # ---------------------------------------------------------------------------
 
+MANAGED_AI_PATH = pathlib.Path("/etc/obuntu/managed/ai.json")   # written by obuntu-policy (enterprise/enforcers.py)
+
+# managed key -> (section, key) in the effective policy
+_MANAGED_MAP = {
+    "mode": ("ai", "mode"),
+    "allow_cloud_providers": ("ai", "allow_cloud_providers"),
+    "allow_subscriptions": ("ai", "allow_subscriptions"),
+    "approved_cloud_providers": ("ai", "approved_cloud_providers"),
+    "allow_cloud_screenshots": ("computer", "allow_cloud_screenshots"),
+    "computer_control": ("computer", "enabled"),
+    "allow_mcp_control": ("computer", "allow_mcp_control"),
+    "allow_remembered_grants": ("computer", "allow_remembered_grants"),
+    "allow_secret_requests": ("computer", "allow_secret_requests"),
+    "allow_phone_companion": ("computer", "allow_phone_companion"),
+}
+
+
+def load_managed() -> dict[str, Any] | None:
+    """The organisation's AI / voice settings (None when the machine isn't managed)."""
+    try:
+        d = json.loads(MANAGED_AI_PATH.read_text())
+    except (OSError, ValueError):
+        return None
+    d = d if isinstance(d, dict) and d.get("managed") else None
+    try:                                  # a role (helpdesk, user...) can only be limited further, never loosened
+        from enterprise import permissions
+        return permissions.narrow_ai(d)
+    except Exception:
+        return d
+
+
+def apply_managed(pol: dict[str, Any], managed: dict[str, Any] | None) -> dict[str, Any]:
+    """Organisation settings win over /etc/obuntu/ai-policy.toml and anything the user picked.
+    pol["managed"] = {"org": ..., "keys": ["ai.mode", ...]} so panels can say who set what."""
+    pol.setdefault("voice", {"cloud_allowed": True})
+    if not managed:
+        pol["managed"] = None
+        return pol
+    keys: list[str] = []
+    for k, v in (managed.get("ai") or {}).items():
+        if k in _MANAGED_MAP and v is not None:
+            sec, key = _MANAGED_MAP[k]
+            pol[sec][key] = v
+            keys.append(f"ai.{k}")
+    vc = (managed.get("voice") or {}).get("cloud_dictation")
+    if vc is not None:
+        pol["voice"]["cloud_allowed"] = bool(vc)
+        keys.append("voice.cloud_dictation")
+    pol["managed"] = {"org": str(managed.get("org") or "your organisation"), "keys": sorted(keys)}
+    return pol
+
+
+def managed_label(key: str, pol: dict[str, Any] | None = None) -> str:
+    """'Set by Example Ltd' when the organisation sets `key` (e.g. 'ai.mode'), else ''."""
+    m = (pol or load_full_policy()).get("managed")
+    return f"Set by {m['org']}" if m and key in m.get("keys", []) else ""
+
+
 def load_full_policy() -> dict[str, Any]:
     ai = {
         "mode": "local",
@@ -371,8 +442,13 @@ def load_full_policy() -> dict[str, Any]:
         "require_confirmation": True,
         "mouse_takeover": True,
         "allow_cloud_screenshots": False,
+        "allow_clipboard_read": False,
         "max_steps": 20,
         "allow_mcp_control": True,
+        "remember_grants": True,
+        "allow_remembered_grants": True,
+        "allow_secret_requests": True,
+        "allow_phone_companion": True,
         "browser_cdp": "auto",
     }
     if POLICY_PATH.is_file():
@@ -382,7 +458,11 @@ def load_full_policy() -> dict[str, Any]:
             computer.update(raw.get("computer", {}))
         except Exception:
             pass
-    return {"ai": ai, "computer": computer}
+    return apply_managed({"ai": ai, "computer": computer, "voice": {"cloud_allowed": True}}, load_managed())
+
+
+def voice_cloud_allowed() -> bool:
+    return bool(load_full_policy().get("voice", {}).get("cloud_allowed", True))
 
 
 def load_policy() -> dict[str, Any]:
@@ -702,7 +782,7 @@ def probe_local_openai(user_url: str = "") -> tuple[str, list[str]]:
 
 
 _CLI_AUTH_CACHE: dict[str, tuple[float, bool]] = {}
-STRICT_AUTH_CLIS = ("claude", "codex", "gemini", "agy")
+STRICT_AUTH_CLIS = ("claude", "codex", "gemini", "agy", "grok")
 
 
 def _gemini_account_active() -> bool:
@@ -767,6 +847,8 @@ def _sub_auth_detected(meta: dict[str, Any]) -> tuple[bool, bool]:
     if cli == "codex" and (os.environ.get("OPENAI_API_KEY") or os.environ.get("CODEX_API_KEY")):
         return True, True
     if cli == "gemini" and (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
+        return True, True
+    if cli == "grok" and os.environ.get("XAI_API_KEY"):
         return True, True
     if cli == "cursor-agent" and os.environ.get("CURSOR_API_KEY"):
         return True, True
@@ -1474,6 +1556,17 @@ def _call_subscription_cli(
             text = raw
         return text, f"gemini-sub:{model or 'default'}"
 
+    if provider_id == "grok-sub":
+        # Grok Build headless: -p reads the prompt from stdin; plan mode = read-only, no edits
+        cmd = ["grok", "-p", "--permission-mode", "plan"]
+        if model and model != "auto":
+            cmd.extend(["-m", model])
+        with tempfile.TemporaryDirectory(prefix="obuntu-grok-") as wd:
+            r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True, timeout=timeout, cwd=wd)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "grok CLI failed").strip()[:300])
+        return r.stdout.strip(), f"grok-sub:{model or 'default'}"
+
     if provider_id == "antigravity-sub":
         # Antigravity CLI headless mode (antigravity.google/docs/cli/reference): `-p` runs one
         # prompt and prints the answer. --mode plan + --disable-slash-commands keep untrusted
@@ -1645,6 +1738,12 @@ def chat_complete(
         allowed, reason = policy_allows(pid, cfg, custom_url=base_url)
         if not allowed:
             errors.append(f"{pid}: {reason}")
+            continue
+
+        # Organisation: voice text may not go to cloud AI (managed voice.cloud_dictation = false)
+        if task.startswith("voice") and meta.get("kind") != "local" and not (pid == "custom" and is_local_url(base_url)) \
+                and not voice_cloud_allowed():
+            errors.append(f"{pid}: voice may not use cloud AI (set by your organisation)")
             continue
 
         # Privacy gate: never send desktop screenshots to cloud unless explicitly allowed

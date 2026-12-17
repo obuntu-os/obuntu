@@ -56,12 +56,25 @@ if [[ -f "$SUP_PIDFILE" ]]; then
   kill "$(cat "$SUP_PIDFILE")" 2>/dev/null || true
   rm -f "$SUP_PIDFILE"
 fi
+ours_running() {
+  local name="$1" pid
+  for pid in $(pgrep -u "$(id -u)" -x "$name" 2>/dev/null); do
+    tr '\0' '\n' < "/proc/${pid}/environ" 2>/dev/null | grep -qx "WAYLAND_DISPLAY=${WL}" && return 0
+  done
+  return 1
+}
 kill_ours quickshell
 kill_ours waybar
-kill_ours mako
 
 # Quickshell has no notification server: mako handles notifications in both modes.
-nohup mako >"$MAKO_LOG" 2>&1 &
+# A mako that already runs for this display is kept (reloaded), so restarting the
+# shell (theme change, restart helpers) doesn't wipe the notification history.
+if ours_running mako && makoctl reload >/dev/null 2>&1; then
+  :
+else
+  kill_ours mako
+  nohup mako >"$MAKO_LOG" 2>&1 &
+fi
 
 # Wait (up to ~10s) until the compositor answers IPC, i.e. it has finished
 # initialising its globals and outputs.

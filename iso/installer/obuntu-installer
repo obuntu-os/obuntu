@@ -101,6 +101,45 @@ if env("OBI_ENCRYPT") == "1":
     storage_layout["password"] = env("OBI_LUKS_PASSWORD")
 cfg["storage"] = {"layout": storage_layout}
 
+# Btrfs with snapshots (optional; ext4 on LVM stays the default). subiquity has no guided
+# Btrfs layout, so the partitions are spelled out: ESP, an ext4 /boot (GRUB never reads the
+# encrypted or Btrfs volume) and the rest of the drive as Btrfs, inside LUKS2 when encrypted.
+# btrfs-layout.sh (first late-command) then makes the @, @home and @snapshots subvolumes.
+fs_choice = env("OBI_FS", "ext4").strip() or "ext4"
+if fs_choice not in ("ext4", "btrfs"):
+    sys.exit("obuntu-installer: bad filesystem " + fs_choice)
+if fs_choice == "btrfs":
+    acts = [
+        {"type": "disk", "id": "disk0", "path": env("OBI_DISK"), "ptable": "gpt",
+         "wipe": "superblock-recursive", "preserve": False, "grub_device": False},
+        {"type": "partition", "id": "esp", "device": "disk0", "number": 1, "size": "1G",
+         "flag": "boot", "grub_device": True, "wipe": "superblock", "preserve": False},
+        {"type": "format", "id": "esp-fs", "volume": "esp", "fstype": "fat32", "preserve": False},
+        {"type": "partition", "id": "bootpart", "device": "disk0", "number": 2, "size": "2G",
+         "wipe": "superblock", "preserve": False},
+        {"type": "format", "id": "boot-fs", "volume": "bootpart", "fstype": "ext4", "preserve": False},
+        {"type": "partition", "id": "rootpart", "device": "disk0", "number": 3, "size": -1,
+         "wipe": "superblock", "preserve": False},
+    ]
+    root_vol = "rootpart"
+    if env("OBI_ENCRYPT") == "1":
+        acts.append({"type": "dm_crypt", "id": "rootcrypt", "volume": "rootpart", "dm_name": "dm_crypt-0",
+                     "key": env("OBI_LUKS_PASSWORD"), "preserve": False})
+        root_vol = "rootcrypt"
+    acts += [
+        {"type": "format", "id": "root-fs", "volume": root_vol, "fstype": "btrfs", "preserve": False},
+        {"type": "mount", "id": "root-mnt", "device": "root-fs", "path": "/"},
+        {"type": "mount", "id": "boot-mnt", "device": "boot-fs", "path": "/boot"},
+        {"type": "mount", "id": "esp-mnt", "device": "esp-fs", "path": "/boot/efi"},
+    ]
+    cfg["storage"] = {"config": acts}
+    layout_cmd = "sh /cdrom/obuntu-installer/btrfs-layout.sh /target"
+    late = [c for c in (cfg.get("late-commands") or []) if "btrfs-layout.sh" not in str(c)]
+    # After everything else: the boot menu and initramfs must know / is now subvolume @
+    tail = ["curtin in-target --target=/target -- update-grub",
+            "curtin in-target --target=/target -- update-initramfs -u -k all"]
+    cfg["late-commands"] = [layout_cmd] + [c for c in late if c not in tail] + tail
+
 ssid = env("OBI_WIFI_SSID", "")
 wifi_if = env("OBI_WIFI_IFACE", "")
 network = {
@@ -140,16 +179,18 @@ if app_set:
     if browser not in ("zen", "ladybird", "firefox", "chromium", "brave", "chrome", "none"):
         sys.exit("obuntu-installer: bad browser " + browser)
     addons = [a for a in env("OBI_ADDONS", "").replace(" ", "").split(",") if a]
-    bad = [a for a in addons if a not in ("ai", "ai-app", "office", "dev", "media", "gaming")]
+    bad = [a for a in addons if a not in ("ai", "ai-app", "office", "dev", "media", "gaming", "malware-light", "malware-full")]
     if bad:
         sys.exit("obuntu-installer: bad add-on " + ",".join(bad))
     body = "SET=%s\\nBROWSER=%s\\nADDONS=%s\\nASKED=installer\\n" % (app_set, browser, ",".join(addons))
     choices_cmd = "mkdir -p /target/etc/obuntu && printf '" + body + "' > /target/etc/obuntu/setup-choices"
     late = [c for c in (cfg.get("late-commands") or []) if "/target/etc/obuntu/setup-choices" not in str(c)]
-    cfg["late-commands"] = [choices_cmd] + late
+    # (after btrfs-layout.sh, which must see the freshly installed system first)
+    lead = [c for c in late[:1] if "btrfs-layout.sh" in str(c)]
+    cfg["late-commands"] = lead + [choices_cmd] + late[len(lead):]
 
 missing = [k for k in ("username", "hostname", "password") if not cfg["identity"].get(k)]
-if not storage_layout["match"]["path"]:
+if not env("OBI_DISK"):
     missing.append("disk")
 if missing:
     sys.exit("obuntu-installer: missing " + ", ".join(missing))
@@ -710,6 +751,7 @@ step_disk() {
   done
 }
 
+OBI_FS="ext4"
 OBI_ENCRYPT="1"
 step_encryption() {
   STEP=6
@@ -717,6 +759,10 @@ step_encryption() {
   local c
   c="$(choose "Encrypt the drive?" "Encrypt with my password (recommended)" "Don't encrypt")" || return 1
   if [[ "${c}" == Encrypt* ]]; then OBI_ENCRYPT="1"; else OBI_ENCRYPT="0"; fi
+  c="$(choose "Filesystem" \
+    "ext4 (recommended, simplest)" \
+    "Btrfs with snapshots (undo a bad update from the boot menu)")" || return 1
+  if [[ "${c}" == Btrfs* ]]; then OBI_FS="btrfs"; else OBI_FS="ext4"; fi
 }
 
 # What to install on top of the desktop. Everything here can be changed later from the
@@ -768,6 +814,15 @@ step_apps() {
       Media*) addons+="${addons:+,}media" ;;
     esac
   done <<<"${picked}"
+  # Optional antivirus: its own question, because it is a choice of three (off by default)
+  c="$(choose "Antivirus & malware protection (optional)" \
+    "Off: nothing installed (default)" \
+    "Light: scheduled low-priority scans on mains power when idle, no background program" \
+    "Full: Light + on-access scanning of Downloads and USB drives (about 1 GB of memory all the time)")" || return 1
+  case "${c}" in
+    Light*) addons+="${addons:+,}malware-light" ;;
+    Full*) addons+="${addons:+,}malware-full" ;;
+  esac
   OBI_ADDONS="${addons}"
 }
 
@@ -777,6 +832,7 @@ apps_summary() {
   case "${b}" in zen) b="Zen" ;; ladybird) b="Ladybird" ;; firefox) b="Firefox" ;; chromium) b="Chromium" ;; brave) b="Brave" ;; chrome) b="Google Chrome" ;; none) b="None" ;; esac
   # ai-app before ai, and ai only as a whole item, so "ai-app" isn't mangled.
   a=",${a//ai-app/Obuntu AI window},"; a="${a//dev/developer tools}"; a="${a//,ai,/,AI tools,}"
+  a="${a//malware-light/antivirus (Light)}"; a="${a//malware-full/antivirus (Full)}"
   a="${a#,}"; a="${a%,}"; a="${a//,/, }"
   printf '%s, browser: %s, add-ons: %s' "${set}" "${b}" "${a}"
 }
@@ -800,7 +856,7 @@ step_review() {
     "Network:     ${net}" \
     "Drive:       ${OBI_DISK_LABEL}" \
     "Encryption:  ${enc}" \
-    "Filesystem:  ext4 on LVM (whole drive)" \
+    "Filesystem:  $( [[ "${OBI_FS}" == btrfs ]] && echo "Btrfs with snapshots (whole drive)" || echo "ext4 on LVM (whole drive)")" \
     "Apps:        $(apps_summary)"
   echo
   note "ALL DATA ON ${OBI_DISK} WILL BE PERMANENTLY ERASED." "${DANGER}"
@@ -915,6 +971,7 @@ apply() {
      OBI_PASSWORD_HASH="${hash}" \
      OBI_DISK="${OBI_DISK}" \
      OBI_ENCRYPT="${OBI_ENCRYPT}" \
+     OBI_FS="${OBI_FS}" \
      OBI_LUKS_PASSWORD="${OBI_PASSWORD}" \
      OBI_WIFI_IFACE="${OBI_WIFI_IFACE}" \
      OBI_WIFI_SSID="${OBI_WIFI_SSID}" \

@@ -4,6 +4,8 @@
 #   obuntu-model-fetch s1            install the S1 command model (15 MB download, 23 MB on disk)
 #   obuntu-model-fetch speaker       install the speaker recognition model for Obuntu Voice
 #                                    profiles (27 MB; WeSpeaker CAM++, Apache-2.0, VoxCeleb2 CC BY 4.0)
+#   obuntu-model-fetch turn          install end-of-turn detection for Obuntu Voice (11 MB: Silero VAD, MIT;
+#                                    Smart Turn v3.2, BSD-2-Clause), fetched from the upstream projects
 #   obuntu-model-fetch s1 --remove   remove it again
 #   obuntu-model-fetch list          what is installed and where
 #
@@ -15,8 +17,20 @@ set -euo pipefail
 REPO_URL="https://github.com/obuntu-os/obuntu/releases/download"
 # name|release tag|file|sha256
 MODELS=(
-  "s1|model-s1-v2|obuntu-model-s1-v2.tar.gz|68b43997fe36cc6bf28f7369a35a10150b1199b46e996cc4e7c934ada13d39dc"
+  "s1|model-s1-v3|obuntu-model-s1-v3.tar.gz|9a142f1bd88b3bf1743fe0cc9e0a8caf605aa1e89f1fb221aaedc5bb995a4323"
   "speaker|model-speaker-v1|obuntu-model-speaker-v1.tar.gz|ddb6be803e4a972fbc511da0d514a9c5828c6552ec8a0fad6f66b7feb92b6545"
+)
+
+# Models fetched straight from the upstream project at a pinned revision, file by file.
+# name|file|url|sha256   (every file is checked before anything is installed)
+DIRECT=(
+  "turn|silero_vad.onnx|https://raw.githubusercontent.com/snakers4/silero-vad/v5.1.2/src/silero_vad/data/silero_vad.onnx|2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f"
+  "turn|smart-turn-v3.2-cpu.onnx|https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx|2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f"
+)
+declare -A DIRECT_NOTE=(
+  [turn]="Silero VAD v5.1.2: MIT License, Copyright (c) 2020-present Silero Team (github.com/snakers4/silero-vad).
+Smart Turn v3.2: BSD 2-Clause License, Copyright (c) Daily / pipecat-ai (huggingface.co/pipecat-ai/smart-turn-v3).
+Obuntu Voice uses them on this computer only; no audio leaves it."
 )
 
 die() { echo "obuntu-model-fetch: $*" >&2; exit 1; }
@@ -42,11 +56,40 @@ cmd_list() {
       [[ -d "${m}" ]] && printf '%-6s %s (%s)\n' "$(basename "${m}")" "${m%/}" "$(du -sh "${m}" | cut -f1)"
     done
   done
-  printf 'available: %s\n' "$(printf '%s\n' "${MODELS[@]}" | cut -d'|' -f1 | tr '\n' ' ')"
+  printf 'available: %s turn\n' "$(printf '%s\n' "${MODELS[@]}" | cut -d'|' -f1 | tr '\n' ' ')"
 }
+
+cmd_fetch_direct() {
+  local name="$1" row f url sum root tmp
+  root="$(dest_root)"
+  command -v curl >/dev/null || die "curl is needed"
+  tmp="$(mktemp -d)"
+  trap "rm -rf '${tmp}'" EXIT
+  mkdir -p "${tmp}/x" "${root}"
+  for row in "${DIRECT[@]}"; do
+    [[ "${row%%|*}" == "${name}" ]] || continue
+    IFS='|' read -r _ f url sum <<<"${row}"
+    echo "Downloading ${f}..."
+    curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "${tmp}/x/${f}" "${url}"
+    echo "${sum}  ${tmp}/x/${f}" | sha256sum -c --quiet - || die "checksum mismatch for ${f}: refusing to install"
+  done
+  printf '%s\n' "${DIRECT_NOTE[${name}]}" > "${tmp}/x/LICENSE-NOTES.txt"
+  rm -rf "${root}/${name}.new" "${root}/${name}.old"
+  mv "${tmp}/x" "${root}/${name}.new"
+  chmod -R a+rX,go-w "${root}/${name}.new"
+  [[ -d "${root}/${name}" ]] && mv "${root}/${name}" "${root}/${name}.old"
+  mv "${root}/${name}.new" "${root}/${name}"
+  rm -rf "${root}/${name}.old"
+  echo "Installed ${name} in ${root}/${name}"
+  [[ "${name}" == "turn" ]] && echo "Obuntu Voice now waits through pauses mid-sentence and answers fast when you are done."
+  return 0
+}
+
+is_direct() { local r; for r in "${DIRECT[@]}"; do [[ "${r%%|*}" == "$1" ]] && return 0; done; return 1; }
 
 cmd_fetch() {
   local name="$1" row tag file sum root tmp
+  if is_direct "${name}"; then cmd_fetch_direct "${name}"; return; fi
   row="$(lookup "${name}")" || die "unknown model '${name}' (try: obuntu-model-fetch list)"
   IFS='|' read -r _ tag file sum <<<"${row}"
   root="$(dest_root)"
@@ -79,7 +122,7 @@ cmd_fetch() {
 
 cmd_remove() {
   local name="$1" root
-  lookup "${name}" >/dev/null || die "unknown model '${name}'"
+  lookup "${name}" >/dev/null || is_direct "${name}" || die "unknown model '${name}'"
   root="$(dest_root)"
   [[ -d "${root}/${name}" ]] || { echo "${name} is not installed in ${root}"; return 0; }
   rm -rf "${root:?}/${name}"
@@ -87,7 +130,7 @@ cmd_remove() {
 }
 
 case "${1:-}" in
-  ""|-h|--help|help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+  ""|-h|--help|help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
   list) cmd_list ;;
   *)
     if [[ "${2:-}" == "--remove" ]]; then cmd_remove "$1"; else cmd_fetch "$1"; fi ;;

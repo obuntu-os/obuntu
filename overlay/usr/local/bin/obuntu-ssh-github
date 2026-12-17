@@ -14,7 +14,7 @@ args=()
 for a in "$@"; do [[ "$a" == "--dry-run" ]] && DRY=1 || args+=("$a"); done
 set -- "${args[@]+"${args[@]}"}"
 cmd="${1:-menu}"
-gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" && -z "${OBUNTU_IN_PANEL:-}" ]]; }
+gui() { [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) && -z "${OBUNTU_IN_PANEL:-}" ]]; }
 
 say() {   # title, text
   if gui; then obuntu_info "$1" "$2" || obuntu_notify "$1" "$2"; else printf '%s\n%s\n' "$1" "$2"; fi

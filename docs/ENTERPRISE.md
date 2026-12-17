@@ -1,7 +1,7 @@
 # Obuntu Enterprise: join a directory and apply organisation policy
 
 **Status: Experimental.** Nothing here has been tested end to end against a real domain controller yet. The tests
-that do exist run offline (`obuntu-policy self-test`, 57 tests) and cover the policy format, signatures,
+that do exist run offline (`obuntu-policy self-test`) and cover the policy format, signatures,
 serials and expiry, the merge, each enforcer's dry run, and the join plan, backups and rollback. Before you trust it on
 more than one PC, test it on one machine that you can reinstall. See "What is tested" at the end.
 
@@ -10,9 +10,18 @@ Obuntu has two parts. Use either one, or both:
 | Part | Command | What it does |
 |---|---|---|
 | **Join** | `obuntu-enterprise` (Setup → Security → Organisation) | Lets directory users sign in at the Obuntu login screen. Supports Active Directory or Samba AD (realmd + SSSD), FreeIPA (`ipa-client-install`), or LDAP (SSSD, TLS only). |
-| **Policy** | `obuntu-policy` | Applies a policy file that your organisation signs: screen lock, USB storage, firewall rules, apt sources, AI and voice cloud limits, and browser policy. It never needs a directory. |
+| **Policy** | `obuntu-policy` | Applies a policy file that your organisation signs: screen lock, USB storage, firewall rules, apt sources, AI and voice cloud limits, browser policy and an enterprise (802.1X) Wi-Fi network. It never needs a directory. |
 
 Neither part needs Ubuntu Pro, ADSys or Landscape.
+
+A third, optional part is **Obuntu Directory** ([OBUNTU-DIRECTORY.md](OBUNTU-DIRECTORY.md)): your own Samba AD and policy
+server, set up from a window on one spare computer, with PCs joining by a one-time code and receiving the signed policy from
+the directory itself. Use it if you do not want to run Windows Server, FreeIPA or your own web server for policy.
+
+**Not running a directory?** A third way, **Obuntu Cloud**, manages computers (policy, inventory, Cyber Essentials Plus
+evidence, remote lock) from a service on Cloudflare Workers, with admins signing in through OIDC; it is not a
+directory. A self-hosted directory can also be reached from outside the office through a Cloudflare Tunnel or
+Tailscale. Both are described in [OBUNTU-CLOUD.md](OBUNTU-CLOUD.md).
 
 ---
 
@@ -90,7 +99,9 @@ sudo systemctl unmask samba-ad-dc && sudo systemctl enable --now samba-ad-dc
 sudo samba-tool group add "Obuntu Users"; sudo samba-tool group add "Obuntu Admins"
 ```
 
-Point the clients' DNS at the DC, then join them as in 1a. **Support caveat:** `samba-ad-dc` is in Ubuntu
+Point the clients' DNS at the DC, then join them as in 1a. Prefer a guided way? **Obuntu Directory** does all of this from a
+window (hardened Samba, your own CA and LDAPS, firewall, backups, health page, a users/groups/computers window, one-time join
+codes, and signed policy served from SYSVOL): see [OBUNTU-DIRECTORY.md](OBUNTU-DIRECTORY.md). **Support caveat:** `samba-ad-dc` is in Ubuntu
 **universe**. It is free and maintained by the community, but without Ubuntu Pro (ESM-Apps) Canonical gives no
 security-fix SLA for universe. Keep the DC patched and consider the upstream Samba release notes.
 
@@ -153,6 +164,20 @@ keys = ["screen.*", "usb.*", "ai.*"]   # panels show these as "Managed by Exampl
 
 (The real file uses one key per line; see the example.)
 
+AI agent access (`[ai]`): `computer_control = false` or `allow_mcp_control = false` blocks outside AI agents from the
+desktop altogether. `allow_remembered_grants = false` keeps them but removes "Always allow": every new agent session
+asks again and nothing is stored in `~/.config/obuntu/computer-grants.json`. Risky single steps (send, buy, post, delete,
+sign in) always ask, whatever the policy says.
+`allow_secret_requests = false` stops agents asking the person for a password privately (`computer_request_secret`,
+`computer_type_secret`, `computer_run_with_secret`, `obuntu-secret run`); by default each request shows a private card and
+nothing is ever remembered.
+`allow_phone_companion = false` turns the optional phone companion off (`obuntu-phone`: pairing a phone to see
+notifications and answer approval and password cards): the service stops, `obuntu-phone on` refuses, and the Phone companion
+switch is greyed out. Paired phones are kept but cannot connect while the policy is in force. See PHONE-COMPANION.md.
+`allow_problem_reports = false` turns off Obuntu Doctor's "Report to Obuntu": the report drafts can still be read and copied
+for the IT team, but nothing can be sent to GitHub from the computer. The rest of Doctor (history, known fixes, the local AI)
+stays on this computer and is not affected. Cloud AI use follows the `[ai]` mode as everywhere else. See OBUNTU-DOCTOR.md.
+
 ### What a client refuses
 
 A client refuses a policy when:
@@ -214,7 +239,8 @@ GPO Registry.pol into this policy yet; an `Obuntu.admx` is on the roadmap.
 | `usb.storage = "block"` | usbguard rules `/etc/usbguard/rules.d/50-obuntu-policy.conf` if usbguard is installed. Otherwise a modprobe.d block of `usb_storage`/`uas`, which ignores the allow list. | System-level. Note that usbguard's own `rules.conf` is evaluated first. |
 | `firewall` | ufw rules with the comment `obuntu-policy`. Only rules Obuntu added are ever removed. Policy can turn ufw on, never off. | System-level. |
 | `apt.sources` / `allowed_origins` | A managed `/etc/apt/sources.list.d/obuntu-policy.sources`. Off-list source files are reported; with `remove_unlisted = true`, files whose sources are all off-list are renamed to `.disabled`. | System-level. Admins with sudo can still change apt. |
-| `ai.*`, `voice.cloud_dictation` | `/etc/obuntu/managed/ai.json` | Only as strong as the AI tools that read it. The changes `obuntu-ai`, `obuntu-computer` and `obuntu-dictate` need are listed as pending. **Until they land, this is advisory.** |
+| `ai.*`, `voice.cloud_dictation` | `/etc/obuntu/managed/ai.json`, read by every Obuntu AI tool through `ai.providers.load_full_policy()`: it wins over `/etc/obuntu/ai-policy.toml` and the user's choices in AI routing, Pilot, `obuntu-mcp`, the agent layer and voice (voice text stays on local models when `cloud_dictation = false`). The AI Hub greys out a managed setting and says "Set by <Org>"; `obuntu-ai policy` refuses to change a managed mode. | User-level tools: a user who can edit system files or run other AI software is not stopped by it. |
+| `wifi_8021x` | A root-only NetworkManager profile `/etc/NetworkManager/system-connections/obuntu-policy-wifi.nmconnection` plus the CA certificate in `/etc/obuntu/managed/8021x-ca.pem`; `nmcli connection reload` runs when it changes. PEAP or TTLS only. The CA certificate and server name are required, so the server is always verified. **No password is in the policy**: NetworkManager asks the user the first time they connect. | System-level (NetworkManager). Wired 802.1X and EAP-TLS client certificates are not supported. **Not tested against a real RADIUS server.** |
 | `browser` | Chromium-family `…/policies/managed/50-obuntu-policy.json`. Firefox: managed keys merged into `/etc/firefox/policies/policies.json`, with the shipped file kept and restored when the policy is removed. | Browser-enforced. |
 
 Every apply backs up the files it touches to `/var/lib/obuntu/policy/receipts/<id>/`. `obuntu-policy rollback last`
@@ -239,6 +265,93 @@ obuntu-policy locked KEY [--json] | self-test
 
 ---
 
+## 2b. Permissions: who may do what, by group (Experimental)
+
+One permission model, enforced on the computer, driven by either way of managing it:
+
+| | Obuntu Directory / Active Directory | Obuntu Cloud |
+|---|---|---|
+| Where the role comes from | the person's **domain groups**, as sssd or winbind report them | the signed policy lists which **local users** hold which role (`members`), per device group (`targets = ["group:finance"]`) |
+| Why | the directory *is* the identity system | Cloud manages computers, not people (accounts stay local) |
+
+Both arrive as the same `[permissions]` section of the signed policy and go through the same planner, so a PC that is
+managed by a directory and a PC managed by Cloud behave the same way.
+
+**Roles.** The group names are yours to choose; these are the defaults.
+
+| Role | Default group | sudo | Default for the capabilities below |
+|---|---|---|---|
+| Administrator | `Obuntu Admins` | full | everything allowed |
+| Helpdesk | `Obuntu Helpdesk` | only an approved list of exact commands, password asked again after 5 minutes | apps, updates, network, printers, USB, VMs allowed; Secure Boot and AI computer use refused |
+| User | everyone else (`Users` is a label) | none | apps, updates, network, printers, Secure Boot, VMs refused; own VPN/Wi-Fi, USB, camera, mic, screen sharing, AI allowed |
+
+A person in several groups gets the highest role. `Obuntu Admins@corp.example`, `CORP\Obuntu Admins` and `obuntu admins` are
+the same group. Local `sudo` members that existed before are not removed (Obuntu only adds): `obuntu-enterprise status`
+lists them.
+
+```toml
+[permissions]
+ssh_login_groups = ["Obuntu Admins", "Obuntu Helpdesk"]   # sshd AllowGroups (+ local sudo group, so nobody is locked out)
+rdp_login_groups = ["Obuntu Admins"]                       # PAM fragment for a remote-desktop server
+helpdesk_actions = ["diagnostics", "updates", "network", "printers", "directory", "policy"]   # + "reboot"
+
+[permissions.groups]                       # only to rename
+admin = "Obuntu Admins"
+helpdesk = "Obuntu Helpdesk"
+
+[permissions.members]                      # Cloud / local accounts: named users (also works next to groups)
+admin = ["alice"]
+helpdesk = ["hank"]
+
+[permissions.roles.helpdesk]
+printers = true
+ai_computer_use = false
+[permissions.roles.user]
+usb_storage = false
+camera = false
+```
+
+**Capabilities** (`apps`, `updates`, `network`, `vpn`, `printers`, `usb_storage`, `secure_boot`, `virtual_machines`, `camera`,
+`microphone`, `screen_sharing`, `phone_companion`, `ai_cloud`, `ai_computer_use`) and `sudo = "full" | "approved" | "none"`
+per role. What each one becomes on the computer:
+
+| Capability | How it is enforced | Strength |
+|---|---|---|
+| sudo | `/etc/sudoers.d/50-obuntu-permissions`: groups and named users, helpdesk gets exact commands only (no wildcards), checked with `visudo -cf` **before** it is written | sudo itself |
+| apps, updates, network, vpn, printers, usb_storage, secure_boot, virtual_machines | `/etc/polkit-1/rules.d/49-obuntu-permissions.rules`: the action is refused (`NO`), or needs the person's **own** password instead of an administrator's, depending on role | polkit |
+| SSH sign-in groups | `/etc/ssh/sshd_config.d/50-obuntu-permissions.conf` (`AllowGroups`), `sshd -t` first | sshd |
+| Remote-desktop sign-in groups | `/etc/pam.d/obuntu-rdp-access` (a PAM `substack` for your remote-desktop server; Obuntu ships none, so you add one line to its PAM service) | PAM, once wired |
+| camera, microphone | refused to **every** role: a udev rule removes the session ACL; for one role only: Obuntu's own tools (below) | kernel only if refused to all |
+| screen sharing, AI (cloud / computer use), phone companion | `/etc/obuntu/managed/permissions.json` read by Obuntu's screen-share picker and AI loader; an AI limit for a role can only **narrow** the organisation-wide `[ai]` policy | Obuntu's tools |
+
+The last row is the honest limit: the kernel cannot tell two people's roles apart for the camera, so a program that does not
+go through Obuntu can still open it unless it is refused to all roles.
+
+**Commands** (`obuntu-enterprise permissions ...`):
+
+```
+plan [--json]       what apply would change on this PC, as unified diffs; changes nothing; exit 4 if there is drift
+apply [--dry-run]   obuntu-policy apply (pkexec): one atomic run with a receipt, undone with `obuntu-policy rollback`
+show [--json]       the roles, groups and the effective table
+mine [--user U]     what this person may do and why (the Organisation card's "What I can do here")
+allowed CAP [--user U]   exit 0 / 1, for scripts
+```
+
+*Atomic and reversible:* every file is written by the policy engine (temporary file, rename, backup in a receipt); a failed
+check (`sshd -t`, a reload) rolls the whole run back. *Drift:* `obuntu-policy verify` and `plan` compare the files with what the
+signed policy generates; a hand-edited sudoers drop-in or polkit rule is reported and `apply` repairs it. *Users* see "Managed
+by your organisation": **What I can do here** in the Organisation card lists each capability as Allowed or Blocked with the
+reason (which group, or which rule), and the AI Hub greys out what the organisation limits.
+
+Not done yet: per-user camera/microphone at the kernel, Samba GPO rights for roles, a polkit-based approval prompt on the phone.
+
+**What was adopted from other projects.** [omarchy-enterprise](https://github.com/piermark/omarchy-enterprise) (MIT; its README
+and docs were read, no code was copied): sign-in to SSH and remote desktop limited to chosen directory groups; privileged
+actions limited to a named list instead of blanket root, with short-lived approvals (here: exact sudo commands that ask for
+the password again after 5 minutes); a polkit rule for virtual-machine control; policy validate / plan / apply as separate steps;
+drift detection against what was generated. Considered and *not* adopted here: LAPS-style rotated admin password (listed as not
+available above), restoring `nsswitch.conf` after updates (not needed so far: nothing in Obuntu's update path rewrites it), profile export from a reference PC (a signed policy is the profile).
+
 ## 3. Packages and support
 
 - **Bare installs stay lean.** Directory packages are installed on demand by the wizard:
@@ -260,10 +373,14 @@ obuntu-policy locked KEY [--json] | self-test
 | Policy parse, validation, signatures (minisign format), serial/expiry rules, targets, merge, locks | Offline unit tests |
 | Each enforcer's dry run, apply into a temporary root, idempotent re-apply, rollback after a failure | Offline unit tests |
 | Join plan, pre-flight logic (with simulated DNS, ports and NTP), sssd/sudoers/polkit/PAM writers, apply and rollback in a temporary root | Offline unit tests |
-| `realm join` against Samba AD DC / Windows Server, FreeIPA enrolment, LDAP sign-in at the greeter | **Not tested** |
+| Obuntu Directory (Samba AD DC setup, join codes, signed policy from SYSVOL, management CLI) | Offline unit tests (37 tests); two-VM proof script ready, live run pending (OBUNTU-DIRECTORY.md) |
+| `realm join` against Windows Server, FreeIPA enrolment, LDAP sign-in at the greeter | **Not tested** |
 | logind `IdleAction=lock` under Hyprland, usbguard rules.d ordering, ufw on a live PC | **Not tested** |
 | Interop with the `minisign` binary | **Not tested** (format implemented from the spec) |
+| Roles from domain groups or Cloud assignment: validation, sudoers (checked with `visudo -cf`), polkit rules (run under Node with a fake polkit), sshd and PAM fragments, plan/apply/rollback/drift in a temporary root, AI and screen-share hooks | Offline unit tests |
+| The same files on a real PC with sssd/winbind groups: sudo, polkit prompts, `sshd` restart, SSH sign-in by group | **Not tested** |
 | GUI forms (wizard, Organisation card) | **Not tested on screen** |
+| Obuntu Cloud: service code, client, signature compatibility with `policy.py`, tamper rejection (see OBUNTU-CLOUD.md) | Offline tests against a local copy of the service; **not deployed or tested on Cloudflare**, signatures not checked with the `minisign` binary |
 
 Minimum test before any of this is marked "tested": a Samba AD DC 4.23 VM and a Windows Server DC, a FreeIPA
 container, OpenLDAP with LDAPS. Each should be tested with greeter sign-in, offline sign-in, policy apply and

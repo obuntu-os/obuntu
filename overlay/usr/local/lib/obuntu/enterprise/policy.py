@@ -41,7 +41,7 @@ import urllib.request
 
 SCHEMA = 1
 MAX_BUNDLE = 1024 * 1024
-SOURCES = ("file", "server")          # merge order: later wins
+SOURCES = ("file", "server", "directory", "directory-group")   # merge order: later wins
 FUTURE_SKEW = dt.timedelta(minutes=10)
 
 # --------------------------------------------------------------------------- paths
@@ -215,6 +215,8 @@ ENUMS = {
     ("usb", "storage"): ("allow", "audit", "block"),
     ("firewall", "default_incoming"): ("deny", "reject", "allow"),
     ("ai", "mode"): ("local", "hybrid", "cloud"),
+    ("wifi_8021x", "eap"): ("peap", "ttls"),
+    ("wifi_8021x", "phase2"): ("mschapv2", "pap"),
 }
 # section -> key -> type ("bool", "int", "str", "list[str]", "enum", "table", "rules", "sources", "url")
 SCHEMA_KEYS: dict[str, dict[str, str]] = {
@@ -224,16 +226,27 @@ SCHEMA_KEYS: dict[str, dict[str, str]] = {
     "firewall": {"enabled": "bool", "default_incoming": "enum", "allow": "rules"},
     "apt": {"sources": "sources", "allowed_origins": "list[str]", "remove_unlisted": "bool"},
     "ai": {"mode": "enum", "allow_cloud_providers": "bool", "approved_cloud_providers": "list[str]",
-           "allow_subscriptions": "bool", "computer_control": "bool", "allow_mcp_control": "bool",
-           "allow_cloud_screenshots": "bool"},
+           "allow_subscriptions": "bool", "computer_control": "bool", "allow_mcp_control": "bool", "allow_remembered_grants": "bool", "allow_secret_requests": "bool", "allow_phone_companion": "bool",
+           "allow_cloud_screenshots": "bool", "allow_problem_reports": "bool"},
     "voice": {"cloud_dictation": "bool"},
     "browser": {"homepage": "url", "chromium_extension_allowlist": "list[str]",
                 "firefox_extension_allowlist": "list[str]", "block_other_extensions": "bool",
                 "chromium_policies": "table", "firefox_policies": "table"},
+    # Enterprise Wi-Fi (WPA2/WPA3-Enterprise). Passwords are never in a policy: NetworkManager
+    # asks the user. ca_cert_pem and server_name are required so the server is always verified.
+    # Roles from domain groups (Directory) or Cloud assignment; deep checks in permissions.validate.
+    "permissions": {"groups": "table", "members": "table", "roles": "table", "helpdesk_actions": "list[str]",
+                    "ssh_login_groups": "list[str]", "rdp_login_groups": "list[str]", "ssh_keep_local_admins": "bool"},
+    "wifi_8021x": {"ssid": "ssid", "eap": "enum", "phase2": "enum", "ca_cert_pem": "pem",
+                   "server_name": "hostname", "anonymous_identity": "identity"},
 }
 # Recognised from the design but not enforced in this release (reported, never applied).
-FUTURE_SECTIONS = ("privacy", "admins", "ssh", "wifi_8021x")
+FUTURE_SECTIONS = ("privacy", "admins", "ssh")
 TOP_KEYS = {"schema", "org", "serial", "issued", "expires", "targets", "description"}
+SSID_RE = re.compile(r"^[\w .:@#()+,-]{1,32}$")
+HOSTNAME_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
+IDENTITY_RE = re.compile(r"^[\w.@+-]{1,64}$")
+PEM_RE = re.compile(r"^-----BEGIN CERTIFICATE-----\n(?:[A-Za-z0-9+/=]{1,128}\n)+-----END CERTIFICATE-----\n?$")
 USB_ID = re.compile(r"^[0-9a-f]{4}:([0-9a-f]{4}|\*)$")
 PROVIDER = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 
@@ -285,6 +298,14 @@ def _check_value(sec: str, key: str, kind: str, v, errors: list[str]):
             errors.append(f"{where} is too large")
     elif kind == "url" and not (isinstance(v, str) and v.startswith("https://") and " " not in v):
         errors.append(f"{where} must be an https:// URL")
+    elif kind == "ssid" and not (isinstance(v, str) and SSID_RE.match(v)):
+        errors.append(f"{where} must be a network name of 1-32 letters, digits, spaces or . : @ # ( ) + , -")
+    elif kind == "hostname" and not (isinstance(v, str) and HOSTNAME_RE.match(v)):
+        errors.append(f"{where} must be a host name such as radius.example.com")
+    elif kind == "identity" and not (isinstance(v, str) and IDENTITY_RE.match(v)):
+        errors.append(f"{where} must be a short identity such as anonymous@example.com")
+    elif kind == "pem" and not (isinstance(v, str) and len(v) <= 16384 and PEM_RE.match(v.replace("\r\n", "\n"))):
+        errors.append(f"{where} must be one PEM certificate (-----BEGIN CERTIFICATE-----)")
     elif kind == "rules":
         if not isinstance(v, list):
             errors.append(f"{where} must be a list of rules")
@@ -404,6 +425,14 @@ def validate(policy: dict, now: dt.datetime | None = None) -> tuple[dict, list[s
             _check_value(sec, k, kind, v, errors)
             clean[k] = v
         out[sec] = clean
+    if "permissions" in out:
+        from enterprise import permissions as _perm
+        errors += _perm.validate(out["permissions"])
+    w = out.get("wifi_8021x")
+    if w is not None:
+        for need in ("ssid", "ca_cert_pem", "server_name"):
+            if not w.get(need):
+                errors.append(f"wifi_8021x.{need} is required (the server must always be verified)")
     sc = out.get("screen", {}).get("lock_after_seconds")
     if isinstance(sc, int) and not 30 <= sc <= 86400:
         errors.append("screen.lock_after_seconds must be between 30 and 86400")
@@ -562,6 +591,15 @@ def store_bundle(raw: bytes, sig_text: str, name: str, source: str, policy: dict
     st["sources"][source] = {"serial": policy["serial"], "sha256": hashlib.sha256(raw).hexdigest(),
                              "org": policy["org"], "issued": policy["issued"], "expires": policy["expires"],
                              "accepted": now_utc().isoformat()}
+    save_state(paths, st)
+
+
+def drop_bundle(source: str, paths: Paths):
+    """Forget a stored bundle (the directory stopped publishing it)."""
+    for old in paths.bundles.glob(f"{source}.*") if paths.bundles.is_dir() else []:
+        old.unlink()
+    st = load_state(paths)
+    st["sources"].pop(source, None)
     save_state(paths, st)
 
 

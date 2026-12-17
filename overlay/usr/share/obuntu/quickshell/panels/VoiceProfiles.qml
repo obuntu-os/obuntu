@@ -7,7 +7,7 @@ import QtQuick.Layouts
 import qs.controls
 import qs.theme
 
-// Voices panel (AI Hub > Voice > "Manage voices" / `qs ipc call voiceprofiles open`).
+// Voices panel (AI Hub > Voice > "Manage voices" / `qs -p /usr/share/obuntu/quickshell/shell.qml ipc call voiceprofiles open`).
 // Obuntu Voice learns several people's voices, recognises who is speaking and answers each
 // person their way (name, reply style, language, what they may do without the owner's OK).
 // Backend: `obuntu-voice profile ... --json` (list / add / record-prompt / skip / stop / more /
@@ -50,7 +50,7 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "obuntu-voice-profiles"
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
     function focusedScreen() {
         const mon = Hyprland.focusedMonitor;
@@ -252,6 +252,7 @@ PanelWindow {
     }
     FileView {
         path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/obuntu/voice-enrol.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: vpp.recording
         onFileChanged: reload()
         onLoaded: { try { vpp.level = JSON.parse(text()); } catch (e) {} }
@@ -278,7 +279,7 @@ PanelWindow {
         Accessible.checked: chip.on
         Accessible.onPressAction: chip.clicked()
         FocusRing {}
-        Text { id: chipTxt; anchors.centerIn: parent; text: chip.text; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm }
+        Text { id: chipTxt; anchors.centerIn: parent; text: chip.text; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
         MouseArea { id: chipMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: chip.clicked() }
     }
     component Tag: Rectangle {
@@ -288,15 +289,15 @@ PanelWindow {
         implicitHeight: 18
         radius: 9
         color: Theme.alpha(tone, 0.14)
-        Text { id: tagTxt; anchors.centerIn: parent; text: parent.text; color: parent.tone; font.family: Theme.font; font.pixelSize: Theme.textXs; font.weight: Font.DemiBold }
+        Text { id: tagTxt; anchors.centerIn: parent; text: parent.text; color: parent.tone; font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold }
     }
     component Label: Text {
-        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd
         Layout.preferredWidth: 130
     }
     component Note: Text {
         Layout.fillWidth: true; wrapMode: Text.WordWrap
-        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.text
     }
     component PermRow: RowLayout {
         id: pr
@@ -319,9 +320,23 @@ PanelWindow {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 0
-            Text { text: pr.title; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
-            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: pr.hint; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
+            Text { text: pr.title; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text }
+            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: pr.hint; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd }
         }
+    }
+
+    // Closes on Esc, a click on another monitor or app, another panel opening,
+    // focus / workspace changes and password prompts (PopupDismiss).
+    PopupDismiss {
+        id: dismiss
+        name: "VoiceProfiles"
+        active: vpp.open
+        screen: vpp.screen
+        backdrop: false            // full-screen: its own scrim takes outside clicks
+        windows: [vpp]
+        grab: !vpp.recording
+        closeOnFocusChange: !vpp.recording
+        onDismissed: vpp.hide()
     }
 
     // ---------- UI ----------
@@ -393,7 +408,7 @@ PanelWindow {
                         visible: vpp.loaded && !vpp.vd.backend.available
                         Layout.fillWidth: true
                         spacing: 8
-                        Rectangle { width: 7; height: 7; radius: 4; color: Theme.c.yellow }
+                        Rectangle { width: 7; height: 7; radius: width / 2; color: Theme.c.yellow }
                         Note {
                             text: "Speaker recognition isn't installed yet, so Obuntu can't tell voices apart. You can still add voices and record them now."
                         }
@@ -407,7 +422,7 @@ PanelWindow {
                     Text {
                         visible: vpp.loaded && !!vpp.vd.speaker && !!vpp.vd.speaker.display_name
                         text: "Last heard: " + ((vpp.vd.speaker || {}).display_name || "")
-                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd
                     }
                     Repeater {
                         model: vpp.vd.profiles || []
@@ -423,13 +438,13 @@ PanelWindow {
                                 anchors.fill: parent
                                 anchors.leftMargin: 10; anchors.rightMargin: 6
                                 spacing: 10
-                                Rectangle { width: 7; height: 7; radius: 4; color: prow.modelData.recognised ? Theme.c.green : Theme.c.border }
+                                Rectangle { width: 7; height: 7; radius: width / 2; color: prow.modelData.recognised ? Theme.c.green : Theme.c.border }
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 1
                                     RowLayout {
                                         spacing: 6
-                                        Text { text: prow.modelData.display_name; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 2; font.weight: Font.Medium }
+                                        Text { text: prow.modelData.display_name; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text; font.weight: Font.Medium }
                                         Tag { text: vpp.roleLabel[prow.modelData.role] || prow.modelData.role; tone: prow.modelData.role === "owner" ? Theme.c.accent : Theme.c.muted }
                                     }
                                     Text {
@@ -439,7 +454,7 @@ PanelWindow {
                                               ? "Voice learned from " + prow.modelData.samples + " recordings · replies " + (vpp.styleLabel[prow.modelData.respond.style] || "").toLowerCase()
                                                 + (prow.modelData.asr.adapter ? " · speech recognition tuned" : "")
                                               : (pg.total ? "Not learned yet: " + pg.done + " of " + pg.total + " sentences recorded" : "Not learned yet")
-                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd
                                     }
                                 }
                                 ObButton {
@@ -459,7 +474,7 @@ PanelWindow {
                     Text {
                         visible: vpp.loaded && !(vpp.vd.profiles || []).length
                         text: "No voices yet. Add yours first: the first voice is the owner."
-                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.text
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -530,7 +545,7 @@ PanelWindow {
                     spacing: 10
                     Text {
                         text: vpp.prog.next ? "Sentence " + vpp.prog.next_index + " of " + vpp.prog.total : "All " + vpp.prog.total + " sentences done"
-                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd
                     }
                     Rectangle {
                         Layout.fillWidth: true
@@ -585,7 +600,7 @@ PanelWindow {
                                 radius: 1.5
                                 anchors.verticalCenter: parent.verticalCenter
                                 color: v > 0.92 ? Theme.c.yellow : Theme.alpha(Theme.c.fg, 0.3 + Math.min(1, v) * 0.6)
-                                Behavior on height { NumberAnimation { duration: 90 } }
+                                Behavior on height { NumberAnimation { duration: Theme.fast } }
                             }
                         }
                     }
@@ -595,8 +610,8 @@ PanelWindow {
                         text: vpp.recording ? "Listening… read the sentence now"
                             : vpp.lastTake ? (vpp.lastTake.status === "ok" ? "Good take." : "Please record that one again: " + ((vpp.lastTake.quality || {}).problems || []).join("; ") + ".")
                             : ((vpp.prog.last_problem || []).length ? "Last try: " + vpp.prog.last_problem.join("; ") : "")
-                        color: vpp.lastTake && vpp.lastTake.status !== "ok" ? Theme.c.yellow : Theme.c.muted
-                        font.family: Theme.font; font.pixelSize: Theme.textSm
+                        color: vpp.lastTake && vpp.lastTake.status !== "ok" ? Theme.yellowText : Theme.c.muted
+                        font.family: Theme.font; font.pixelSize: Theme.textMd
                         Accessible.role: Accessible.StaticText
                         Accessible.name: text
                     }
@@ -797,8 +812,8 @@ PanelWindow {
                 visible: vpp.toast !== ""
                 wrapMode: Text.WordWrap
                 text: vpp.toast
-                color: vpp.toastBad ? Theme.c.red : Theme.c.fg
-                font.family: Theme.font; font.pixelSize: Theme.textSm
+                color: vpp.toastBad ? Theme.redText : Theme.c.fg
+                font.family: Theme.font; font.pixelSize: Theme.textMd
                 Accessible.role: Accessible.AlertMessage
                 Accessible.name: text
             }

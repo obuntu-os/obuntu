@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Offscreen harness stand-in for obuntu-vpn: example VPNs, changes nothing.
+FAKE_VPN_SCENE=failed shows a rejected pre-shared key."""
+import json, os, sys, time
+now = int(time.time())
+a = sys.argv[1:]
+cmd = a[0] if a else ""
+if cmd == "panel":
+    err = {"code": "psk", "needs": ["psk"], "text": "The server didn't accept the pre-shared key. Re-enter it exactly as you were given it: a missing or extra character, space or backslash is the usual cause.", "detail": "Error: Connection activation failed: Timeout was reached", "at": now}
+    vpns = [
+        {"name": "Work VPN", "uuid": "u1", "type": "wireguard", "label": "WireGuard", "state": "on", "since": now - 8040, "error": None},
+        {"name": "Office L2TP", "uuid": "u2", "type": "l2tp", "label": "L2TP/IPsec", "state": "failed", "since": None, "error": err},
+        {"name": "Travel", "uuid": "u3", "type": "openvpn", "label": "OpenVPN", "state": "off", "since": None, "error": None},
+    ]
+    types = [{"id": "wireguard", "label": "WireGuard", "hint": "Easiest with the .conf file from your provider: use Import below.", "installed": True},
+             {"id": "openvpn", "label": "OpenVPN", "hint": "OpenVPN needs the .ovpn file: use Import below.", "installed": True},
+             {"id": "l2tp", "label": "L2TP/IPsec", "hint": "Needs the server, your user name and the pre-shared key.", "installed": True},
+             {"id": "ikev2", "label": "IKEv2", "hint": "Needs the server and your user name.", "installed": False},
+             {"id": "openconnect", "label": "Company (AnyConnect, GlobalProtect…)", "hint": "Pick which one, then type the server.", "installed": True}]
+    print(json.dumps({"vpns": vpns, "connected": 1, "total": 3, "types": types,
+                      "protocols": [{"id": "anyconnect", "label": "Cisco AnyConnect"}, {"id": "gp", "label": "GlobalProtect"}], "now": now}))
+elif cmd == "files":
+    print(json.dumps([{"path": "/nonexistent/home.conf", "name": "home", "type": "wireguard", "mtime": now, "where": "~/Downloads/home.conf"}]))
+elif cmd == "details":
+    print(json.dumps({"ok": True, "name": "Office L2TP", "label": "L2TP/IPsec", "server": "vpn.example.com", "user": "me", "autoconnect": False, "saved_password": True, "error": {"detail": "Error: Connection activation failed: Timeout was reached"}}))
+else:
+    sys.stdin.readline() if not sys.stdin.isatty() else None
+    print(json.dumps({"ok": False, "code": "error", "text": "Harness: nothing is changed."}))

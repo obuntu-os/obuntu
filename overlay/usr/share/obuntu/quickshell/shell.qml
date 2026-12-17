@@ -1,3 +1,4 @@
+//@ pragma AppId dev.obuntu.ai
 import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
@@ -36,6 +37,7 @@ ShellRoot {
     FileView {
         id: themeFile
         path: Quickshell.env("HOME") + "/.config/obuntu/current/shell.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -49,6 +51,7 @@ ShellRoot {
     FileView {
         id: diagFile
         path: "/run/obuntu/diagnostics.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -70,6 +73,7 @@ ShellRoot {
     FileView {
         id: monFile
         path: "/run/obuntu/monitor.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -93,6 +97,7 @@ ShellRoot {
     FileView {
         id: trivyFile
         path: "/run/obuntu/trivy.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -114,6 +119,7 @@ ShellRoot {
     FileView {
         id: pilotHudFile
         path: root.pilotRuntimeDir + "/hud.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -158,6 +164,8 @@ ShellRoot {
         target: "shell"
         function bar(): void { const b = root.onFocusedScreen(bars); if (b) b.kbFocus(); }
         function dock(): void { const d = root.onFocusedScreen(docks); if (d) d.kbFocus(); }
+        // Super+Alt+1..9: the nth dock app (again for its next window)
+        function dockSlot(n: int): void { const d = root.onFocusedScreen(docks); if (d) d.slot(n); }
         function desktopMenu(): void { const d = root.onFocusedScreen(desks); if (d) d.openFromKeyboard(); }
         // One key for both: bar first, pressed again moves to the dock, then lets go
         function cycle(): void {
@@ -227,10 +235,18 @@ ShellRoot {
     }
 
     // Native Obuntu Command Menu overlay (Super+Space; ? / ! hands off to AI)
+    // What the options menu of Super+Space and the All apps screen can do (favourites, pins, copy, shortcuts, uninstall)
+    LauncherActions { id: launcherActions; panel: quickPanel; shortcuts: shortcutsPanel }
+
     MenuOverlay {
+        id: menuOverlay
         theme: root.theme
+        actions: launcherActions
         onAskAiRequested: query => aiOverlay.openWithQuery(query)
     }
+
+    // All apps: icon grid with search and categories (Super+Space > Apps > All apps, `obuntu-menu grid`)
+    AppGrid { id: appGrid; theme: root.theme; actions: launcherActions }
 
     // User plugins: ~/.config/quickshell/obuntu/plugins/<name>/shell.qml (from `obuntu-scaffold plugin`).
     // Scanned once per shell start (obuntu-shell-launcher reloads); `touch <plugin>/disabled` skips one.
@@ -254,11 +270,14 @@ ShellRoot {
     }
 
     // Native forms for scripts (obuntu-form): replaces terminal prompts
-    FormOverlay {}
+    FormOverlay { id: formOverlay }
+
+    // Screen-share picker (obuntu-share-picker asks for it when an app wants to share): screens, windows, region
+    SharePicker { id: sharePicker }
 
     // Voice typing pill above the dock (Alt+Space / obuntu-dictate)
-    DictateHud {}
-    Osd {}
+    DictateHud { id: dictateHud }
+    Osd { id: osd }
 
     // Native AI-First Obsidian Ask, Safe Command & Computer Control Overlay (Super+A)
     AiOverlay {
@@ -281,10 +300,17 @@ ShellRoot {
     }
 
     // Keyboard shortcuts: see, search and change them (Super+K / obuntu-hotkeys)
-    ShortcutsPanel {}
+    ShortcutsPanel { id: shortcutsPanel }
 
     // Voices: learn several people's voices, who may do what (AI Hub > Voice > Manage voices)
-    VoiceProfiles {}
+    VoiceProfiles { id: voiceProfiles }
+
+    // Obuntu's own UI described for agents (qs -p shell.qml ipc call ui describe; merged by computer/perception.py)
+    UiDescribe {
+        roots: [barPanel, notifyCenter, quickPanel, menuOverlay, appGrid, formOverlay, sharePicker, dictateHud, osd, aiOverlay,
+                aiHubOverlay, pilotPanel, shortcutsPanel, voiceProfiles]
+        variantRoots: [bars, docks, desks]
+    }
 
     // Transparent Click-Through Computer Control HUD on every monitor (0 CPU when idle)
     Variants {

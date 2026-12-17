@@ -7,14 +7,26 @@
 #   Vulkan/VA-API, NetworkManager Wi-Fi/VPN, PipeWire audio, Bluetooth) + Hyprland + Quickshell.
 set -euo pipefail
 
+# apt-get update that survives an Ubuntu mirror mid-sync ("File has unexpected size",
+# "Hash Sum mismatch"): retry a few times with a pause instead of failing the install.
+apt_update() {
+  local i
+  for i in 1 2 3 4 5; do
+    if apt-get -o Acquire::Retries=3 update "$@"; then return 0; fi
+    echo "[obuntu] Package index download failed (mirror syncing?), retry ${i}/5 in 30 s..." >&2
+    sleep 30
+  done
+  return 1
+}
+
 # Packages the provisioner installs, in three tiers:
 #  - core:   the "Bare" set: everything needed to boot into a working Obuntu desktop (drivers,
 #            network, audio, Hyprland, greeter, Quickshell, obuntu-*, Thunar, Ghostty, security
 #            baseline) plus what Obuntu's own tools call (tesseract, foot...).
 #            This is all that's installed unless more is chosen.
-#  - extras: NOT installed by default. The "Standard" set and the Developer add-on, bundled on
-#            the ISO so they install offline when chosen. Must equal
-#            "obuntu-apps-setup packages standard dev" (tests/test-installer.sh checks it).
+#  - extras: NOT installed by default. The "Standard" set, the Developer add-on and the optional
+#            antivirus add-on, bundled on the ISO so they install offline when chosen. Must equal
+#            "obuntu-apps-setup packages standard dev malware-full" (tests/test-installer.sh checks it).
 #  - ondemand: NOT installed by any set. Bundled in the offline pool only, because an Obuntu
 #            tool installs it on first use (wf-recorder: obuntu-capture record*). Keeps the
 #            whole FFmpeg stack out of Bare.
@@ -39,8 +51,8 @@ obuntu_package_list() {
   core+=(
     linux-firmware ubuntu-drivers-common mesa-vulkan-drivers libva-drm2 va-driver-all
     bolt tpm2-tools
-    network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
-    hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent
+    network-manager wpasupplicant iputils-ping pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
+    hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent pkexec
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
     greetd tuigreet wlsunset hyprland-plugin-hyprbars
     quickshell qt6-wayland waypilot-core obuntu-workstation waybar mako-notifier fuzzel
@@ -50,7 +62,7 @@ obuntu_package_list() {
     ghostty foot
     bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
     grim slurp wl-clipboard cliphist wtype wlrctl python3-pyzbar qrencode zenity
-    at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w
+    at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w python3-cryptography
     thunar tumbler gvfs-backends gvfs-fuse sshfs librsvg2-bin librsvg2-common
     locales fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
     ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality
@@ -71,6 +83,9 @@ obuntu_package_list() {
     mpv imv zathura zathura-pdf-poppler xarchiver thunar-archive-plugin
     # Developer tools add-on (ffmpeg CLI too; obuntu-transcode / obuntu-gpu install it on first use)
     neovim gh build-essential podman podman-compose ffmpeg
+    # Optional antivirus add-on (Light / Full): ClamAV + rkhunter from Ubuntu. The signatures
+    # (~300 MB) are not bundled: freshclam fetches them when there is internet.
+    clamav clamav-freshclam clamav-daemon rkhunter
   )
   case "${tier}" in
     core) printf '%s\n' "${core[@]}" ;;
@@ -203,7 +218,7 @@ echo "[obuntu 2/7] Configuring GPG-signed Obuntu APT repo (obuntu-*, quickshell,
 # The Obuntu repo is HTTPS-only: without a CA bundle apt fails with "certificate verify failed"
 # (minimal/container installs ship without ca-certificates).
 if [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
-  apt-get update || true
+  apt_update || true
   apt-get install -y --no-install-recommends ca-certificates curl || true
 fi
 mkdir -p /etc/apt/keyrings /etc/obuntu /var/lib/obuntu /var/log/obuntu /run/obuntu
@@ -252,7 +267,7 @@ EOF
 
 command -v add-apt-repository >/dev/null 2>&1 && add-apt-repository -y -n universe || true
 # Offline, the internet sources fail to refresh; that's expected, the local pools still index fine.
-apt-get update || echo "[obuntu] Some APT sources could not be refreshed (offline?); continuing with local sources."
+apt_update || echo "[obuntu] Some APT sources could not be refreshed (offline?); continuing with local sources."
 
 echo "[obuntu 3/7] Installing official Ubuntu 26.04 LTS desktop drivers, Hyprland, desktop tools & CE+ security + Obuntu APT packages..."
 CPU_VENDOR=""
@@ -369,7 +384,7 @@ if command -v systemctl >/dev/null 2>&1; then
   disable_units gdm3 gdm lightdm sddm systemd-networkd-wait-online \
     multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final
   enable_units NetworkManager greetd ufw apparmor auditd fail2ban systemd-oomd \
-    thermald bolt fstrim.timer obuntu-hardware-tune.service \
+    thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-cooling.service \
     obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer
 fi
 
@@ -379,7 +394,7 @@ fi
 mkdir -p /var/lib/obuntu
 if [[ "${ONLINE}" -eq 1 ]]; then
   echo "[obuntu] Bringing everything up to date (latest versions of all installed packages)..."
-  if apt-get update && apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+  if apt_update && apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
        --no-install-recommends full-upgrade; then
     apt-get -y autoremove --purge || true
   else
@@ -402,7 +417,7 @@ set -uo pipefail
 export DEBIAN_FRONTEND=noninteractive
 PENDING_FILE=/var/lib/obuntu/pending-packages
 ok=1
-apt-get update || ok=0
+apt_update || ok=0
 if [[ -s "${PENDING_FILE}" ]]; then
   mapfile -t pkgs < "${PENDING_FILE}"
   apt-get install -y --no-install-recommends "${pkgs[@]}" && : > "${PENDING_FILE}" || ok=0

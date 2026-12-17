@@ -1,5 +1,9 @@
 """Offline tests for the apps-first inventory (computer.apps). Fake .desktop dirs only."""
 from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 
 import atexit
 import json
@@ -46,6 +50,12 @@ class AppsFirst(unittest.TestCase):
         ch = A.resolve("email", self.apps())
         self.assertEqual((ch.kind, ch.argv), ("app", ["gtk-launch", "thunderbird"]))
         self.assertEqual(A.resolve("check my mail", self.apps()).label, "Thunderbird")
+
+    def test_ghostty_is_started_directly_not_through_its_desktop_entry(self):
+        # Ghostty 1.3's desktop entry is DBusActivatable: gtk-launch never opens a window
+        desk(SYS, "com.mitchellh.ghostty.desktop", "Ghostty", "System;TerminalEmulator;")
+        app = next(a for a in self.apps() if a.id == "com.mitchellh.ghostty.desktop")
+        self.assertEqual(A._launch(app), ["obuntu-launch", "terminal"])
 
     def test_web_app_when_no_native_app(self):
         webapp("outlook", "Outlook", "https://outlook.office.com")

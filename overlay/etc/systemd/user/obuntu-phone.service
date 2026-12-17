@@ -1,0 +1,35 @@
+[Unit]
+Description=Obuntu phone companion: answer Obuntu's cards from a paired phone (optional; Super+Space, Connect, Phone companion)
+Documentation=file:///usr/local/bin/obuntu-phone
+# Off by default: only `obuntu-phone on` enables it. ExecCondition also stops it when it is turned off or
+# organisation policy forbids it, without a failed unit.
+
+[Service]
+Type=simple
+ExecCondition=/usr/local/bin/obuntu-phone allowed
+ExecStart=/usr/local/bin/obuntu-phone serve
+Restart=on-failure
+RestartSec=5
+UMask=0077
+MemoryHigh=96M
+MemoryMax=192M
+TasksMax=64
+# Only what it needs: private files of this user, the card files in the runtime dir, TCP on private interfaces.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RuntimeDirectory=obuntu
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=-%h/.config/obuntu -%h/.local/state/obuntu
+
+[Install]
+WantedBy=default.target

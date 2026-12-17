@@ -42,6 +42,22 @@ step_for() {
 
 has_backlight() { brightnessctl -c backlight -m >/dev/null 2>&1 && [[ -n "$(brightnessctl -c backlight -m 2>/dev/null)" ]]; }
 
+# Set a backlight/LED level as the signed-in user. logind lets the active session's user
+# change it without being in the "video" group; brightnessctl alone needs that group (or
+# root) and fails silently, so the brightness keys did nothing. Order: direct write when
+# allowed, then logind, then brightnessctl.
+set_level() {   # set_level CLASS DEVICE VALUE
+  local cls="$1" dev="$2" val="$3"
+  if [[ -w "/sys/class/${cls}/${dev}/brightness" ]] && echo "$val" > "/sys/class/${cls}/${dev}/brightness" 2>/dev/null; then
+    return 0
+  fi
+  if command -v busctl >/dev/null 2>&1 && busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto \
+       org.freedesktop.login1.Session SetBrightness ssu "$cls" "$dev" "$val" >/dev/null 2>&1; then
+    return 0
+  fi
+  brightnessctl -q -c "$cls" -d "$dev" set "$val" >/dev/null 2>&1
+}
+
 # ---- external monitors (DDC/CI); silently skipped without ddcutil or i2c access ----
 ddc_displays() {
   command -v ddcutil >/dev/null 2>&1 || return 0
@@ -91,9 +107,15 @@ brightness_change() {
   step="$(step_for "$@")"
   sign="+"; [[ "$dir" == "down" ]] && sign="-"
   if has_backlight; then
-    max="$(brightnessctl -c backlight max 2>/dev/null || echo 100)"
+    local line name cur min new
+    line="$(brightnessctl -c backlight -m 2>/dev/null | head -n1)"
+    name="$(cut -d, -f1 <<<"$line")"; cur="$(cut -d, -f3 <<<"$line")"; max="$(cut -d, -f5 <<<"$line")"
     # Never go fully black: keep at least 1% of the panel's range
-    brightnessctl -q -c backlight --min-value="$(( max / 100 > 1 ? max / 100 : 1 ))" set "${step}%${sign}" >/dev/null 2>&1 || true
+    min=$(( max / 100 > 1 ? max / 100 : 1 ))
+    new=$(( cur ${sign} max * step / 100 ))
+    (( new < min )) && new=$min
+    (( new > max )) && new=$max
+    set_level backlight "$name" "$new" || true
     brightness_show
     # External monitors follow in the background (DDC is slow)
     if command -v ddcutil >/dev/null 2>&1; then
@@ -135,18 +157,20 @@ kbd() {
     osd_notify kbd "Keyboard Backlight" "No keyboard backlight found"
     return 0
   fi
+  local name
+  name="$(cut -d, -f1 <<<"$line")"
   max="$(cut -d, -f5 <<<"$line")"
   cur="$(cut -d, -f3 <<<"$line")"
   case "${1:-}" in
-    up)   brightnessctl -q "${dev[@]}" set 1+ >/dev/null 2>&1 || true ;;
-    down) brightnessctl -q "${dev[@]}" -n 0 set 1- >/dev/null 2>&1 || true ;;
+    up)   set_level leds "$name" "$(( cur + 1 > max ? max : cur + 1 ))" || true ;;
+    down) set_level leds "$name" "$(( cur - 1 < 0 ? 0 : cur - 1 ))" || true ;;
     toggle)
       mkdir -p -m 0700 "$RUNTIME"
       if [[ "$cur" -gt 0 ]]; then
         echo "$cur" > "${RUNTIME}/kbd-backlight.last"
-        brightnessctl -q "${dev[@]}" -n 0 set 0 >/dev/null 2>&1 || true
+        set_level leds "$name" 0 || true
       else
-        brightnessctl -q "${dev[@]}" set "$(cat "${RUNTIME}/kbd-backlight.last" 2>/dev/null || echo "$max")" >/dev/null 2>&1 || true
+        set_level leds "$name" "$(cat "${RUNTIME}/kbd-backlight.last" 2>/dev/null || echo "$max")" || true
       fi
       ;;
   esac

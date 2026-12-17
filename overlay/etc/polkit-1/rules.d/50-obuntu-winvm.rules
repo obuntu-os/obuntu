@@ -1,0 +1,10 @@
+// Obuntu Windows apps: the person at the keyboard (a local, active session) may start, stop and wake the Windows VM
+// without a password. Only this one unit, and only these verbs: no other service and no podman/docker group needed.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") == "obuntu-winvm.service" &&
+        ["start", "stop", "restart", "reload"].indexOf(action.lookup("verb")) >= 0 &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

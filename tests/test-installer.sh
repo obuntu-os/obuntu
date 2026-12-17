@@ -33,7 +33,7 @@ run_installer() {
 echo "--- Guided install (encrypted, whole disk) ---"
 cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
 # welcome, keyboard (search + pick), time zone (search + pick), name, username,
-# hostname, password x2, disk, encryption, apps (set, browser, add-ons), review, ERASE
+# hostname, password x2, disk, encryption, apps (set, browser, add-ons, antivirus), review, ERASE
 cat >"${WORK}/answers" <<'EOF'
 1
 
@@ -47,15 +47,17 @@ secret123
 secret123
 1
 1
+1
 2
 3
 1,3
+2
 1
 ERASE
 EOF
 run_installer "${WORK}/answers"
 
-grep -q 'Standard, browser: Firefox, add-ons: AI tools, developer tools' "${WORK}/out.txt" \
+grep -q 'Standard, browser: Firefox, add-ons: AI tools, developer tools, antivirus (Light)' "${WORK}/out.txt" \
   && pass "review shows the app choices" || fail "app choices missing from review"
 grep -q '\[dry-run\] wipefs -af /dev/fakedisk0' "${WORK}/out.txt" \
   && pass "wipes the whole chosen disk" || { cat "${WORK}/out.txt"; fail "no whole-disk wipe"; }
@@ -87,13 +89,50 @@ assert any("install-obuntu-overlay.sh" in c for c in cfg["late-commands"])
 # App choices reach the installed system before the provisioner runs.
 first = cfg["late-commands"][0]
 assert "/target/etc/obuntu/setup-choices" in first, first
-assert "SET=standard" in first and "BROWSER=firefox" in first and "ADDONS=ai,dev" in first, first
+assert "SET=standard" in first and "BROWSER=firefox" in first and "ADDONS=ai,dev,malware-light" in first, first
 assert sum("setup-choices" in c for c in cfg["late-commands"]) == 1
 assert any("launch.sh" in c for c in cfg["early-commands"])
 print("  [PASS] autoinstall rewritten for an unattended LVM + LUKS install")
 PY
 head -n1 "${WORK}/autoinstall.yaml" | grep -qx '#cloud-config' && pass "keeps #cloud-config header" || fail "lost #cloud-config header"
 [[ "$(stat -c %a "${WORK}/autoinstall.yaml")" == "600" ]] && pass "autoinstall is mode 600" || fail "autoinstall not private"
+
+echo "--- Btrfs with snapshots (write-config) ---"
+for enc in 1 0; do
+  cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+  OBUNTU_AUTOINSTALL="${WORK}/autoinstall.yaml" OBI_USERNAME=bt OBI_HOSTNAME=bt-box OBI_PASSWORD_HASH='$6$x$y' \
+    OBI_DISK=/dev/fakedisk0 OBI_ENCRYPT="${enc}" OBI_LUKS_PASSWORD=secret123 OBI_FS=btrfs OBI_APP_SET=bare \
+    bash "${INSTALLER}" write-config || fail "write-config btrfs (encrypt=${enc})"
+  python3 - "${WORK}/autoinstall.yaml" "${enc}" <<'PY' || fail "btrfs storage config wrong (encrypt=${enc})"
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1]))["autoinstall"]
+enc = sys.argv[2] == "1"
+acts = cfg["storage"]["config"]
+assert "layout" not in cfg["storage"]
+by = {a["id"]: a for a in acts}
+assert by["disk0"]["path"] == "/dev/fakedisk0" and by["disk0"]["ptable"] == "gpt"
+assert by["esp-fs"]["fstype"] == "fat32" and by["boot-fs"]["fstype"] == "ext4"
+assert by["rootpart"]["size"] == -1, "Btrfs root must use the rest of the drive"
+assert by["root-fs"]["fstype"] == "btrfs"
+if enc:
+    assert by["rootcrypt"]["key"] == "secret123" and by["root-fs"]["volume"] == "rootcrypt"
+else:
+    assert "rootcrypt" not in by and by["root-fs"]["volume"] == "rootpart"
+mounts = {a["path"]: a["device"] for a in acts if a["type"] == "mount"}
+assert mounts == {"/": "root-fs", "/boot": "boot-fs", "/boot/efi": "esp-fs"}, mounts
+late = cfg["late-commands"]
+assert "btrfs-layout.sh /target" in late[0], late[0]          # subvolumes before anything writes /target
+assert "/target/etc/obuntu/setup-choices" in late[1], late[1]
+assert late[-2:] == ["curtin in-target --target=/target -- update-grub",
+                     "curtin in-target --target=/target -- update-initramfs -u -k all"], late[-2:]
+assert sum("btrfs-layout.sh" in str(c) for c in late) == 1
+PY
+done
+pass "Btrfs: ESP + ext4 /boot + whole-drive Btrfs (LUKS2 when encrypted), subvolumes first, boot files rebuilt last"
+cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+OBUNTU_AUTOINSTALL="${WORK}/autoinstall.yaml" OBI_USERNAME=bt OBI_HOSTNAME=b OBI_PASSWORD_HASH=x OBI_DISK=/dev/x OBI_FS=zfs \
+  bash "${INSTALLER}" write-config 2>/dev/null && fail "accepted an unknown filesystem" || pass "rejects unknown filesystems"
+sh -n "${ROOT_DIR}/iso/installer/btrfs-layout.sh" && pass "btrfs-layout.sh parses" || fail "btrfs-layout.sh syntax"
 
 echo "--- Unencrypted, with a typo'd password and reserved username first ---"
 cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
@@ -115,7 +154,9 @@ password1
 2
 1
 1
+1
 
+1
 1
 ERASE
 EOF
@@ -154,8 +195,10 @@ secret123
 1
 2
 1
+1
 2
 
+1
 1
 ERASE
 EOF
@@ -193,7 +236,9 @@ secret123
 2
 1
 1
+1
 
+1
 1
 ERASE
 EOF
@@ -232,7 +277,9 @@ hunter22
 1
 1
 1
+1
 
+1
 1
 erase
 x
@@ -247,8 +294,8 @@ cmp -s "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml" \
 echo "--- App sets: install lists and obuntu-apps-setup (dry-run) ---"
 APPS="${ROOT_DIR}/overlay/usr/local/bin/obuntu-apps-setup"
 PROV="${ROOT_DIR}/scripts/install-obuntu-overlay.sh"
-diff <(bash "${PROV}" --print-packages amd64 intel extras | sort) <(bash "${APPS}" packages standard dev | sort) >/dev/null \
-  && pass "offline-pool extras == Standard + Developer groups" || fail "install-obuntu-overlay.sh extras out of sync with obuntu-apps-setup"
+diff <(bash "${PROV}" --print-packages amd64 intel extras | sort) <(bash "${APPS}" packages standard dev malware-full | sort) >/dev/null \
+  && pass "offline-pool extras == Standard + Developer + antivirus groups" || fail "install-obuntu-overlay.sh extras out of sync with obuntu-apps-setup"
 core="$(bash "${PROV}" --print-packages amd64 intel core)"
 for p in ghostty foot thunar; do grep -qx "$p" <<<"${core}" || fail "Bare is missing ${p}"; done
 for p in mpv imv zathura xarchiver libreoffice-writer gimp neovim brave-browser; do
@@ -284,5 +331,34 @@ out="$(XDG_DATA_HOME="${WORK}/data" XDG_STATE_HOME="${WORK}/state" XDG_CONFIG_HO
   bash "${APPS}" user-steps --dry-run 2>&1 || true)"
 grep -q 'obuntu-default-apps set browser org.ladybird.Ladybird.desktop' <<<"${out}" \
   && pass "the new user's default browser (xdg-settings, mimeapps, defaults.json) is Ladybird" || fail "user-steps: ${out}"
+
+echo "--- Optional antivirus add-on ---"
+for av in malware-light malware-full "dev,malware-full"; do
+  cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+  OBUNTU_AUTOINSTALL="${WORK}/autoinstall.yaml" OBI_USERNAME=av OBI_HOSTNAME=av-box OBI_PASSWORD_HASH='$6$x$y' \
+    OBI_DISK=/dev/fakedisk0 OBI_FS=ext4 OBI_APP_SET=bare OBI_ADDONS="${av}" bash "${INSTALLER}" write-config \
+    && grep -q "ADDONS=${av}" "${WORK}/autoinstall.yaml" && pass "installer passes the add-on ${av} to the installed system" || fail "write-config rejected add-on ${av}"
+done
+cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+OBUNTU_AUTOINSTALL="${WORK}/autoinstall.yaml" OBI_USERNAME=av OBI_HOSTNAME=av-box OBI_PASSWORD_HASH='$6$x$y' \
+  OBI_DISK=/dev/fakedisk0 OBI_FS=ext4 OBI_APP_SET=bare OBI_ADDONS="malware-max" bash "${INSTALLER}" write-config >/dev/null 2>&1 \
+  && fail "accepted an unknown antivirus level" || pass "rejects unknown antivirus levels"
+grep -q 'Antivirus & malware protection (optional)' "${INSTALLER}" && grep -q 'Off: nothing installed (default)' "${INSTALLER}" \
+  && pass "the guided installer asks about antivirus, Off first" || fail "no antivirus question in the installer"
+printf 'SET=bare\nBROWSER=none\nADDONS=\nASKED=installer\n' > "${OBUNTU_SETUP_CHOICES}"
+out="$(OBUNTU_MALWARE_MODE_FILE="${WORK}/none" bash "${APPS}" install-system --dry-run 2>&1)"
+grep -qi 'clamav\|obuntu-malware' <<<"${out}" && fail "antivirus planned without being chosen: ${out}" || pass "antivirus is off unless chosen"
+printf 'SET=bare\nBROWSER=none\nADDONS=malware-light\nASKED=installer\n' > "${OBUNTU_SETUP_CHOICES}"
+out="$(OBUNTU_MALWARE_MODE_FILE="${WORK}/none" bash "${APPS}" install-system --dry-run 2>&1)"
+grep -q 'install -y --no-install-recommends clamav clamav-freshclam rkhunter' <<<"${out}" && ! grep -q clamav-daemon <<<"${out}" \
+  && grep -q 'obuntu-malware root-mode light' <<<"${out}" && pass "Light installs ClamAV + rkhunter without the daemon, then switches Light on" || fail "Light plan: ${out}"
+printf 'SET=bare\nBROWSER=none\nADDONS=malware-light,malware-full\nASKED=installer\n' > "${OBUNTU_SETUP_CHOICES}"
+out="$(OBUNTU_MALWARE_MODE_FILE="${WORK}/none" bash "${APPS}" install-system --dry-run 2>&1)"
+grep -q 'clamav-daemon' <<<"${out}" && grep -q 'obuntu-malware root-mode full' <<<"${out}" && ! grep -q 'root-mode light' <<<"${out}" \
+  && pass "Full wins when both are set" || fail "Full plan: ${out}"
+echo malware-light-on > "${WORK}/mode-now"; echo light > "${WORK}/mode-now"
+printf 'SET=bare\nBROWSER=none\nADDONS=malware-light\nASKED=installer\n' > "${OBUNTU_SETUP_CHOICES}"
+out="$(OBUNTU_MALWARE_MODE_FILE="${WORK}/mode-now" bash "${APPS}" install-system --dry-run 2>&1)"
+grep -q 'root-mode' <<<"${out}" && fail "re-ran the mode switch although Light is already on" || pass "already-on antivirus is not reinstalled"
 
 echo "=== GUIDED INSTALLER TESTS PASSED ==="

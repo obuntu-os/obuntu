@@ -1,9 +1,10 @@
 {
   "_comment": "Single source of truth for Obuntu feature status. Edit this file, then run `make feature-status` (or `python3 scripts/gen-feature-status.py`) to refresh README.md, docs/ARCHITECTURE-AND-FEATURES.md, site/status/index.html and every status badge on the site. Status values: tested (verified end to end on real hardware: needs tested_on, hardware and verified), experimental (shipped but not yet tested end to end; the default), not-available (advertised before but not in this release: needs reason).",
   "release": "26.04.1",
-  "updated": "2026-12-15",
+  "updated": "2026-12-16",
   "hardware": {
-    "precision-7680": "Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realtek ALC289 audio, LUKS2 + LVM + ext4)"
+    "precision-7680": "Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realtek ALC289 audio, LUKS2 + LVM + ext4)",
+    "obuntu-vm": "Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obuntu installed from the release ISO, demo data only; tools/vm)"
   },
   "areas": [
     "Desktop",
@@ -38,9 +39,39 @@
       "verified": "Every panel opens and its controls work, including lock, suspend, log out, restart and shut down."
     },
     {
+      "id": "popup-dismiss",
+      "name": "Popups that close properly and never block a password prompt",
+      "description": "Every panel, menu and overlay closes on a click outside, Esc, another panel opening (one at a time), or an app or workspace change, and lets go of the keyboard at once. While a password prompt (polkit, keyring, pinentry) is open, the shell steps aside so the prompt is always on top and focused.",
+      "area": "Desktop",
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, open panels closed on an outside click, Esc, another bar icon (one click switches), a workspace change and a newly opened app window; a password prompt opened over a panel and over a running install came up on top with the keyboard."
+    },
+    {
+      "id": "progress-chip",
+      "name": "Top-bar progress chip",
+      "description": "Installs, downloads and VPN connects show as a small top-bar item ('Installing Brave · 62%' with a mini bar) instead of a window. It never takes the keyboard; click it for details. Success shows for 4 seconds, a failure stays red until you look.",
+      "area": "Desktop",
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, a running task showed in the top bar with its percentage, never took the keyboard, let a password prompt come first, opened its details on a click and kept running when hidden; queued and failed tasks are checked by the shell tests."
+    },
+    {
       "id": "dock-options",
       "name": "Dock size, auto-hide and pinning",
       "description": "Small/Medium/Large dock, hide it always or only while windows are open (bottom edge brings it back), and pin apps from the dock's right-click menu or with Pin to dock in Super+Space search.",
+      "area": "Desktop",
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Small/Medium/Large resized the dock, auto-hide hid it and the bottom edge brought it back (also after shell restarts), and apps were unpinned from the dock's right-click menu and pinned with Ctrl+P in search."
+    },
+    {
+      "id": "dock-window-previews",
+      "name": "Dock window previews and window picker",
+      "description": "Hover a running app in the dock for a small popover with a live thumbnail and title of each of its windows (minimised ones dimmed), each with its own close ×. With several windows the first click opens the same popover as a picker (arrows, Enter, Delete, Esc), a second click or Super+Alt+number cycles the windows, middle-click opens a new window. Thumbnails are captured only while the popover is open (about twice a second), never saved, and windows of password managers or password prompts are blurred. Without screen capture, or with Window previews set to Off in the dock options, it shows icons and titles only.",
       "area": "Desktop",
       "status": "experimental"
     },
@@ -49,7 +80,10 @@
       "name": "Right-click desktop menu",
       "description": "Right-click the empty desktop to change theme, switch dark/light, open Display, Dock and title-bar settings, or open search, terminal, files and screenshots.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, right-clicking the desktop opened the menu; its items worked by mouse and by arrow keys + Enter, and it closed on Esc or a click elsewhere."
     },
     {
       "id": "display-settings",
@@ -63,7 +97,10 @@
       "name": "Dark / light mode and theme picker",
       "description": "Appearance panel with a Dark/Light switch (brings back your last theme of that kind) and a visual grid of the 25 themes.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Dark to Light to Dark came back to the same dark theme (and Light to Dark to Light to the same light one), from the panel, desktop menu and command line."
     },
     {
       "id": "native-forms",
@@ -81,6 +118,20 @@
       "tested_on": "2026-12-15",
       "hardware": "precision-7680",
       "verified": "App, settings and action search, calculator and file search all return results and launch."
+    },
+    {
+      "id": "app-context-menu",
+      "name": "Options menu (right-click) on every row",
+      "description": "Right-click any row in Super+Space (or press the Menu key / Shift+F10): apps get Open, Open in new window, Add to favourites, Pin to dock, App info and Uninstall… (asks first, names what goes, refuses the file manager, terminal, settings and Obuntu's own apps; apt, Snap, Flatpak, AppImage); web apps get Remove web app…; menu groups, settings and toggles get Open, Pin to favourites, Assign keyboard shortcut… (opens Super+K already asking for keys for it) and Copy command; files get Open, Open containing folder and Copy path. A click elsewhere only closes the menu. Favourites show at the top of the menu.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "app-grid",
+      "name": "All apps (icon grid)",
+      "description": "Super+Space, Apps, All apps (or obuntu-menu grid): every installed app as an icon grid with search, category chips and keyboard navigation, with the same right-click options menu as Super+Space on each tile.",
+      "area": "Desktop",
+      "status": "experimental"
     },
     {
       "id": "dock",
@@ -113,11 +164,21 @@
       "verified": "Whole-screen sharing works from the browser via the Hyprland portal."
     },
     {
+      "id": "screen-share-picker",
+      "name": "Screen-share picker",
+      "description": "Obuntu's own picker for every screen-sharing request (browser calls, recorders, remote help): Screens with a live thumbnail of each monitor, Windows with app icon, title and live thumbnail, and Region (drag a rectangle on a monitor's preview, or move and resize it with the arrow keys). It names the app that is asking, has a \"Remember for <app>\" box (whole screens only; remembered apps skip the picker and are listed with Forget buttons in Privacy & security, Screen sharing) and Share / Cancel; fully keyboard-driven (arrows, 1 2 3, Enter, Esc). Thumbnails are captured only while it is open and never saved. With no Obuntu shell running a plain menu lists the screens and windows instead; the Qt picker that ships inside the portal package is never used. obuntu-share-picker. Tested with stand-in windows offscreen and with a stand-in app calling the real ScreenCast portal in the practice VM (screen, window and region choices, a remembered app skipping the picker, Esc, the plain-menu fallback); not yet on real hardware, with several monitors or with a browser.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
       "id": "themes",
       "name": "25 themes + 10 wallpapers",
       "description": "obuntu-theme-set switches Hyprland borders, Quickshell, dock, GTK, Foot, Ghostty, Neovim, tmux, Mako and wallpaper together.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, picking a theme card recoloured the shell, window borders and wallpaper and rewrote the GTK, Foot, Ghostty, Mako, tmux, btop and lock-screen colours."
     },
     {
       "id": "greeter",
@@ -138,7 +199,10 @@
       "name": "Live shortcut cheat sheet (Super+K)",
       "description": "Lists every active shortcut, read from your Hyprland config.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Super+K opened the searchable shortcut list read from the live Hyprland config, and Esc closed it."
     },
     {
       "id": "capture",
@@ -156,8 +220,8 @@
     },
     {
       "id": "zen-browser",
-      "name": "Zen as the default browser",
-      "description": "Zen is offered as the default browser at install and kept up to date; hardware video decoding policies are applied on install and every update. Your chosen default (any browser) is respected everywhere, including the dock.",
+      "name": "Zen browser",
+      "description": "Zen is one of the browsers you can pick at install (listed first, never forced) and is kept up to date; hardware video decoding policies are applied on install and every update. Your chosen default (any browser) is respected everywhere, including the dock.",
       "area": "Apps",
       "status": "experimental"
     },
@@ -219,7 +283,7 @@
     {
       "id": "ai-studio-app",
       "name": "Obuntu AI window (optional native app)",
-      "description": "obuntu-ai-studio: a light Rust + GPUI window for AI threads. Work list by project with Needs you hand-offs, the thread with tool steps, collapsible diffs and context moves between providers, a composer with Auto routing or a chosen account and model, Sandbox or Direct and a project folder, Stop / Switch / Pin / Apply / Discard / Open folder, and a paid-allowance strip per account. Keyboard first (Ctrl+N, Ctrl+Enter, Ctrl+K, Esc), follows your Obuntu theme, single instance (--thread ID). Optional: the Obuntu AI window add-on in the installer and Setup > Apps. All state and routing stay in the obuntu-ai backend.",
+      "description": "obuntu-ai-studio: a light Rust + GPUI window for AI threads. Work list by group or project with sub-threads nested under their parent, state dots, model and token count per row, Needs you hand-offs, Import from other AI tools, Sub-thread / Steer / Cancel all / Settle / Retry bigger, the thread with tool steps, collapsible diffs and context moves between providers, a composer with Auto routing or a chosen account and model, Sandbox or Direct and a project folder, Stop / Switch / Pin / Apply / Discard / Open folder, and a paid-allowance strip per account. Keyboard first (Ctrl+N, Ctrl+Enter, Ctrl+K, Esc), follows your Obuntu theme, single instance (--thread ID). Optional: the Obuntu AI window add-on in the installer and Setup > Apps. All state and routing stay in the obuntu-ai backend.",
       "area": "AI",
       "status": "experimental"
     },
@@ -324,7 +388,10 @@
       "name": "Automatic security updates",
       "description": "A timer installs security, updates and Obuntu-repo upgrades with unattended-upgrade every 4 hours (with catch-up after sleep) and also updates Zen. obuntu-update checks for firmware updates (fwupd); install them from Update › Firmware.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the practice VM, security updates published after the install were installed by the update service on its own (with snapshots before and after on Btrfs)."
     },
     {
       "id": "privacy-baseline",
@@ -337,6 +404,13 @@
       "id": "trivy",
       "name": "CVE scanning (Trivy + USN + CISA KEV)",
       "description": "Counts unique CVEs (fixable vs total) and flags fixable Critical/High or known-exploited CVEs whose fix has been available for 14 days or more. Autopatch takes a snapshot first only when the root is Btrfs with Snapper set up.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "malware-protection",
+      "name": "Optional antivirus & malware protection (ClamAV + rkhunter)",
+      "description": "Off by default; Light (low-priority scheduled scans on mains power when idle, no daemon) or Full (adds clamd and on-access scanning of Downloads and USB drives), weekly rootkit check, root-owned quarantine with Restore/Delete, CE+ check AV-01. Chosen in the guided installer or in Security > Malware protection. Light and Full were installed, caught and quarantined the EICAR test file, restored it and switched off again in a practice VM; the ISO installer path, the password-free polkit scan and real hardware (battery gating) have not been tested.",
       "area": "Security",
       "status": "experimental"
     },
@@ -370,11 +444,13 @@
     },
     {
       "id": "rollback",
-      "name": "Btrfs snapshots and GRUB rollback",
-      "description": "Snapper snapshots before/after apt, bootable from GRUB.",
+      "name": "Btrfs snapshots and rollback (install option)",
+      "description": "Pick 'Btrfs with snapshots' in the guided installer (ext4 stays the default): @, @home and @snapshots on the whole drive (inside LUKS2 when encrypted), ext4 /boot. Snapper takes a snapshot before and after every apt run; each one is in the boot menu (booted read-only with changes kept in memory), and obuntu-recovery os-rollback N makes a snapshot the system again after a restart. Your home folder is never rolled back. No hibernation on this layout (no swap file in a snapshotted volume; ZRAM is used).",
       "area": "Security",
-      "status": "not-available",
-      "reason": "The 26.04 installer has no guided Btrfs layout, so Obuntu installs on LUKS2 + LVM + ext4, where Snapper snapshots are not possible."
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "Installed encrypted Btrfs in a VM, then: apt snapshots taken, rollback after a restart, booting a snapshot from the boot menu and keeping it all worked; home files untouched."
     },
     {
       "id": "guided-install",
@@ -433,7 +509,10 @@
       "name": "Signed Obuntu APT packages",
       "description": "obuntu-* packages, quickshell and waypilot-core from Obuntu's GPG-signed repo (the repo metadata is signed), updated with sudo apt upgrade.",
       "area": "System",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the practice VM the Obuntu packages updated from the signed online repo and the signed local repo with no warnings."
     },
     {
       "id": "dev-tools",
@@ -447,14 +526,20 @@
       "name": "Pop-out, centred 4:3 and close-all windows",
       "description": "Pop a window out (floating, pinned on every workspace, on top) and back; centre a lone tiled window at a 4:3 width and back; close every window after a confirmation.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Super+Shift+O floated and pinned a window on every workspace and back, Super+Alt+Backspace centred a lone window at 4:3 and back, and Close all asked first."
     },
     {
       "id": "layout-cycle",
       "name": "Layout cycle and floating workspaces",
       "description": "Cycle Dwindle → Master → Scrolling (when the hyprscrolling plugin is installed); make one workspace all-floating, including windows opened there later, and back.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Super+L switched Dwindle and Master; Super+Shift+Space floated every window in place (new ones too) and tiled them again."
     },
     {
       "id": "record-mic-webcam",
@@ -464,11 +549,28 @@
       "status": "experimental"
     },
     {
+      "id": "mic-level-steady",
+      "name": "Keep my microphone level steady",
+      "description": "On by default for built-in laptop microphones: apps' automatic gain control can no longer push the codec's hardware gain into clipping (software volume on the built-in card, a fixed per-codec hardware gain set at login). Sound panel switch to turn it off, and Test my mic shows a live level that turns red when your voice clips.",
+      "area": "Apps",
+      "status": "experimental"
+    },
+    {
       "id": "touch-input-toggle",
       "name": "Touchpad / touchscreen on and off",
       "description": "Turn the touchpad or touchscreen off and on from the menu or the touchpad key.",
       "area": "Desktop",
       "status": "experimental"
+    },
+    {
+      "id": "window-focus",
+      "name": "Click to focus or focus follows mouse",
+      "description": "Choose how windows get the keyboard in Mouse & touchpad settings or Super+Space (its state shown): click a window to type in it (default, so a brushed touchpad never moves your typing) or let the keyboard follow the mouse. Applies at once and survives reloads; obuntu-input focus click|mouse.",
+      "area": "Desktop",
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, moving the pointer over another window left the keyboard where it was until a click; Follow the mouse moved it with the pointer; the choice applied from the settings form and the menu, survived a config reload, and an existing install's old default moved to click to focus."
     },
     {
       "id": "default-apps",
@@ -517,20 +619,33 @@
       "name": "Top bar settings",
       "description": "Show/hide the top bar (obuntu-bar toggle), 24h/12h clock, seconds, date style, battery percentage, optional world clock and notification bell. Right-click the bar or run obuntu-bar settings. Stored in ~/.config/obuntu/bar.json and applied live.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, right-clicking the bar opened its settings; 12-hour clock, seconds, short date and auto-hide applied live and were saved."
     },
     {
       "id": "notification-history",
       "name": "Notification history & controls",
       "description": "Bell in the top bar opens recent notifications (mako history); close newest / close all / bring back last / clear; Do not disturb now really hides pop-ups. obuntu-notify-ctl.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, the bell listed recent notifications; close newest, close all, bring back last and Clear worked, and Do not disturb kept new pop-ups off screen while still listing them."
     },
     {
       "id": "screensaver",
       "name": "Idle screensaver",
       "description": "Off by default. When turned on (obuntu-screensaver on), a calm full-screen clock with slowly drifting theme-coloured glows appears just before the idle lock; any key, click or mouse move closes it.",
       "area": "Desktop",
+      "status": "experimental"
+    },
+    {
+      "id": "lock-screen-keyboard-ai-pause",
+      "name": "Lock screen always gets the keyboard; AI control pauses while locked",
+      "description": "When the screen locks (idle, lid, Super+Ctrl+L, the Lock button), every Obuntu popup closes (launcher, panels, menus, dock previews, bar and dock keyboard mode, screensaver) and nothing of Obuntu's holds the keyboard or catches clicks, so the password you type always reaches the lock screen. Approval and password cards keep their pending state and take the keyboard back a moment after you unlock. AI control pauses the moment the screen locks instead of being stopped: computer actions (Pilot, MCP agents, obuntu-computer, private-password typing) are refused with \"paused: screen locked\" and never type into the lock screen, the Pilot waits with \"Paused: screen locked\" on its pill and carries on a few seconds after you unlock. Idle lock is never held off by AI activity unless you turn on \"Don't lock while an AI agent is actively working\" (off by default, at most 30 minutes, never with the lid closed, ignored under an organisation lock timeout; obuntu-idle-lock). Tested with unit tests, an offscreen shell test and the real hyprlock in the practice VM.",
+      "area": "Security",
       "status": "experimental"
     },
     {
@@ -545,7 +660,10 @@
       "name": "Camera privacy switch",
       "description": "obuntu-privacy camera on|off|toggle|status unloads/reloads the USB webcam driver (asks for your password); refuses while an app is using the camera. Off lasts until turned back on or restart.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "precision-7680",
+      "verified": "Turning the camera off disconnects the built-in webcam at USB level (no camera devices, no app can open it); turning it on reconnects it. \"Keep off after a restart\" stayed blocked through a simulated reconnect and came back on cleanly. No kernel module is touched, so Secure Boot is unaffected."
     },
     {
       "id": "hibernate",
@@ -622,7 +740,10 @@
       "name": "Wallpaper picker",
       "description": "Appearance > Wallpaper: thumbnails of the theme's background, every theme's artwork and your own images (~/Pictures/Wallpapers). Add image… opens a file picker. Your pick is kept when you change theme until you choose Theme's again. obuntu-wallpaper next for a hotkey.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, clicking a thumbnail changed the background and Theme's put the theme's own back."
     },
     {
       "id": "font-picker",
@@ -704,9 +825,12 @@
     {
       "id": "show-desktop",
       "name": "Show desktop",
-      "description": "Super+D minimises every window; press again to bring them back.",
+      "description": "Super+D shows an empty desktop; press again and your windows come back exactly as they were laid out.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Super+D showed an empty desktop and pressing it again brought every window back in exactly the same layout."
     },
     {
       "id": "use-whole-disk",
@@ -720,14 +844,30 @@
       "name": "Dock shows every open window",
       "description": "Each running app gets one dot per window in the dock (up to three); the focused window is highlighted and minimised ones are hollow.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, three terminal windows showed as three dots under the terminal icon."
     },
     {
       "id": "menu-conditions",
       "name": "Menu items that appear when ready",
       "description": "Menu entries such as Hibernate show only when they will work.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Hibernate and the touchpad/touchscreen rows stayed hidden where they can't work, and opening the menu sent no notifications."
+    },
+    {
+      "id": "menu-job-groups",
+      "name": "Menu grouped by job",
+      "description": "The Super+Space menu is nine job groups: Apps, Connect, Look & feel, AI & voice, Capture (Ctrl+Shift+PrtSc opens it; PrtSc alone snips an area), Devices, Privacy & security, System and Help (rare tools under Help > Advanced). Labels say what happens, shortcuts show on the right, toggles show whether they are on, and duplicates were merged without removing anything.",
+      "area": "Desktop",
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Super+Space showed the nine groups, toggles showed their real state, and search found actions and apps (also by plural words)."
     },
     {
       "id": "ai-model-picker",
@@ -741,14 +881,20 @@
       "name": "Choose apps while installing",
       "description": "The guided installer asks Bare or Standard, the default browser (Zen, Firefox, Chromium, Brave, Chrome or none) and optional add-ons (AI tools, Office, Developer tools, Media & creative). Only what you pick is installed.",
       "area": "Install",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "Bare + Firefox + Office chosen through the installer's answers installed exactly those, with Firefox as the default browser."
     },
     {
       "id": "lean-bare-install",
       "name": "Lean Bare install",
       "description": "A default install is just Hyprland, the Obuntu shell, Thunar, the Ghostty terminal, settings, network/audio/Bluetooth and security updates. Viewers, dev tools and other apps are only installed when chosen.",
       "area": "Install",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "A Bare install in the practice VM had Hyprland, the shell, Thunar, Ghostty and the security baseline, and none of the optional apps."
     },
     {
       "id": "apps-setup-form",
@@ -776,7 +922,10 @@
       "name": "Installs finish fully up to date",
       "description": "When online, the installer installs every available update (not just security fixes) and upgrades every package before first boot; offline installs upgrade everything on the first boot with internet.",
       "area": "Install",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "A fresh online install in the practice VM finished with no package left to upgrade."
     },
     {
       "id": "xwayland-scaling",
@@ -790,14 +939,20 @@
       "name": "WireGuard VPN (import or type in)",
       "description": "Add WireGuard VPNs from a .conf file or a form (with key-pair generation), then connect from the menu or the CLI. Uses NetworkManager, no extra apps; VPNs belong to the user, so no admin password is needed.",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the practice VM, against a test WireGuard server: added from the form and from a .conf file, connected, traffic passed, disconnected and removed as a normal user with no admin password."
     },
     {
       "id": "vpn-openvpn-import",
       "name": "OpenVPN import",
       "description": "Import a provider's .ovpn file through NetworkManager's OpenVPN plugin (installed on demand) and connect with a password prompt in a native form.",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the practice VM, against a test OpenVPN server: imported a provider-style .ovpn with inline certificates, connected, traffic passed, disconnected and removed as a normal user."
     },
     {
       "id": "vpn-work-openconnect",
@@ -809,9 +964,26 @@
     {
       "id": "vpn-l2tp-ikev2",
       "name": "L2TP/IPsec and IKEv2 VPNs",
-      "description": "L2TP with a pre-shared key and IKEv2 with user name and password, through NetworkManager's official plugins (installed on demand). PPTP is only offered if its plugin is already installed, with an insecurity warning.",
+      "description": "L2TP with a pre-shared key and IKEv2 with user name and password, through NetworkManager's official plugins (installed on demand). PPTP is only offered if its plugin is already installed, with an insecurity warning. IKEv2 (user name + password) connected and passed traffic against a test server in the practice VM; L2TP has not been tested yet.",
       "area": "Networking",
       "status": "experimental"
+    },
+    {
+      "id": "network-panel",
+      "name": "Network panel with Wi-Fi, VPN, Tailscale and Wired tabs",
+      "description": "One panel from the top-bar network item. VPNs connect with a switch, no dialog; a password, one-time code or pre-shared key is asked right in the row, and a failure says why in plain words with the field to fix it and Retry. Add a VPN (WireGuard, L2TP/IPsec, IKEv2, company SSL VPNs) or import a .conf/.ovpn file inline. Aeroplane mode switch in the header.",
+      "area": "Networking",
+      "status": "experimental"
+    },
+    {
+      "id": "network-connection-stats",
+      "name": "Connection stats, speed test and DNS provider",
+      "description": "The Network panel shows the connection in use (Wi-Fi or Ethernet): link and speed, ping and packet loss, live receive/send rates, totals since start-up, IP address and gateway, refreshed only while the panel is open. A gauge button runs a speed test (download, upload, ping) as a top-bar task with the result shown in the panel, and a DNS provider row switches that connection between Automatic, Cloudflare, Google, Quad9 or your own servers (IPv4 and IPv6). Addresses are shown only in the panel, never logged.",
+      "area": "Networking",
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM on a wired connection, the stats filled in and updated only while the panel was open, the speed test ran from the gauge button with its progress in the top bar and the result in the panel, and Cloudflare, custom servers and Automatic each applied to the live connection at once (a mistyped address was refused)."
     },
     {
       "id": "gpu-accel",
@@ -853,7 +1025,10 @@
       "name": "Auto-hide top bar",
       "description": "Top Bar settings › Auto-hide: the bar slides away and comes back when you touch the top edge or open one of its panels.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, auto-hide shrank the bar to a 2 px strip with no reserved space, and touching the top edge brought it back."
     },
     {
       "id": "perf-app-groups",
@@ -868,6 +1043,46 @@
       "description": "Picks the best local speech, cleanup and assistant models for this PC (RAM, NVIDIA/AMD/Intel GPU memory, processor, battery, language) so all three fit together, and downloads them with resume and checksum checks. Reuses identical models already downloaded by OpenWhispr, Hugging Face or Ollama instead of downloading twice.",
       "area": "Voice",
       "status": "experimental"
+    },
+    {
+      "id": "voice-end-of-turn",
+      "name": "Voice knows when you have finished speaking",
+      "description": "Two small on-device models (Silero VAD and Smart Turn) decide whether a pause is the end of your sentence: the assistant answers quickly when you are done and waits through a pause in the middle of a sentence. Optional (11 MB, `obuntu-model-fetch turn`); without it the old fixed pause is used.",
+      "area": "Voice",
+      "status": "experimental",
+      "reason": "Measured only on synthetic speech: finished sentences are recognised, but unfinished ones could not be proven (a text-to-speech voice always sounds finished). Needs the owner's real speech to be called accurate."
+    },
+    {
+      "id": "voice-talk-over",
+      "name": "Talk over the assistant, other sound turned down",
+      "description": "Optional echo cancellation (PipeWire WebRTC) adds one extra microphone that does not hear the computer's own sound, so you can interrupt a spoken reply; your own microphone, its level and the Voice Mic filter are left alone. Optionally turns other apps down while Obuntu listens or speaks and puts them back exactly. Both off by default.",
+      "area": "Voice",
+      "status": "experimental",
+      "reason": "Loads and unloads in a private test PipeWire with fake devices; how well it cancels real room echo on real speakers and the real microphone is not tested (no recordings were made)."
+    },
+    {
+      "id": "voice-spoken-replies",
+      "name": "Spoken replies",
+      "description": "The assistant reads its answers aloud with a voice made on this computer (Kokoro, Apache-2.0), starting while the answer is still being written and stopping when you say stop or talk over it. Choose the voice in AI Hub, Voice. Off by default; needs a 132 MB voice download.",
+      "area": "Voice",
+      "status": "experimental",
+      "reason": "Slow on a busy processor (about 4 s to the first word measured while the laptop was loaded) and the installed speech engine skips words missing from its lexicon (for example app names). Never heard by a person: no sound was played in testing."
+    },
+    {
+      "id": "voice-parakeet",
+      "name": "Parakeet speech to text (NVIDIA, permissive licence)",
+      "description": "NVIDIA Parakeet TDT 0.6B v3 as a dictation model in the voice model finder: fast on the processor, 25 European languages, CC-BY-4.0 (credit: NVIDIA). Chosen instead of Ribbon 1 when only permissive licences are wanted.",
+      "area": "Voice",
+      "status": "experimental",
+      "reason": "Transcribed four test clips correctly (English, German, Spanish, French); not measured on real dictation or on a GPU."
+    },
+    {
+      "id": "voice-corner-indicator",
+      "name": "Voice corner indicator",
+      "description": "While Obuntu listens, thinks or speaks, two thin monochrome lines in the bottom-right corner follow your voice, breathe or pulse in the theme's text colour. Click-through, hidden on the lock screen, can be turned off.",
+      "area": "Voice",
+      "status": "experimental",
+      "reason": "Checked in the offscreen test (the window appears, no QML errors); not looked at on a real screen."
     },
     {
       "id": "voice-gpu-placement",
@@ -989,6 +1204,48 @@
       "status": "experimental"
     },
     {
+      "id": "ai-threads-orchestration",
+      "name": "AI threads that start sub-threads",
+      "description": "A thread can hand a self-contained sub-task to another thread (`obuntu-ai threads delegate`, the Sub-threads box in the AI Hub, or the AI itself when it was started with \"Can start sub-threads\"). The sub-thread runs in its own sandbox on the cheapest model that can do it (this computer, then a small model such as Haiku or Flash, then a bigger one; plans before pay-per-use keys; quota-aware), and its report comes back to the parent as a message. A parent that finished while sub-threads still work shows \"Waiting for sub-threads\" and continues by itself when the last one reports. Threads have four states (running, waiting, done, failed), groups, Queue (sent after the current run) and Steer (interrupt and continue), Cancel all (thread and sub-threads), Retry on a larger model, Settle (archive and free the sandbox) and per-thread token counts (counts only). Limits: 8 sub-threads per thread, 3 levels. Tested with stand-in AI tools only.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-threads-import",
+      "name": "Import sessions from other AI tools",
+      "description": "AI Hub > Threads > Import (or `obuntu-ai threads import --from claude|codex|gemini|grok|opencode [--list]`): a preview list of the sessions Claude Code, OpenAI Codex, Gemini CLI, Grok and OpenCode keep on this computer, then the ones you pick become Obuntu threads with title, project, messages, timestamps, provider, model and token counts. Read-only (the tools' files are only opened for reading), only when you ask, API keys, tokens, passwords and private keys are removed, tool output is left out. An imported thread continues on any AI. Tested with made-up session files only; Grok's format is read from Grok's own documentation.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ask-ai-on-problems",
+      "name": "Ask AI about a problem",
+      "description": "An \"Ask AI\" button wherever Obuntu shows a problem: on error notifications from any app (the notification list shows it on every critical pop-up and on ones that say an app stopped, crashed, failed or hit an exception; right-click such a pop-up, or click Obuntu's own), on a failed panel task next to its log, and on each Security \"Needs attention\" row (next to the direct fix). The AI gets the details itself: Obuntu builds a small pack (the message, which program reported it, the end of its output, the matching Security check result and a few journal lines of the last 10 minutes; for another app, its name, the notification text and that app's recent journal lines), hides names, e-mails, computer/Wi-Fi/VPN names, addresses, keys and your home path, and caps the size. A card first shows exactly what will be shared and where it goes (your local model, or which cloud AI your AI policy picks), with Send, Edit and Cancel; nothing leaves the computer before Send, and what you edit is hidden again before sending. obuntu-ai explain --from notification|task|check. Tested with stand-in AI tools and made-up data only; no real AI has answered one yet.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "phone-companion",
+      "name": "Phone companion",
+      "description": "Optional, off by default (AI Hub, Privacy, Phone companion): see Obuntu's notifications and answer its approval cards and password cards from your phone over Tailscale or a private network you choose. Pair once by scanning a QR code (works once, for 2 minutes); the phone web app (no app store, can be added to the home screen) gets its own non-extractable key and signs every request; this computer's identity is pinned at pairing and signs every answer. The server listens only on the private addresses of the interfaces you pick (never 0.0.0.0), shows notifications after the same redaction as Ask AI, and a password sent from the phone is encrypted in the phone's browser for this computer and goes straight into the private password broker (never stored, never logged). Answering is never stronger than at the desk: only the live card, one answer, first answer wins, risky cards need their own tap, the desk shows \"Answered from <phone>\". Remove a phone to stop it at once; organisation policy allow_phone_companion = false turns it off. obuntu-phone. Tested with a stand-in phone (Python, and the web app's own crypto and protocol code under Node) against a real TLS server, and in the practice VM with the phone in a second network namespace (pair, approve, access scopes, desk-answers-first, password into the broker and in no file, log or process argument, Remove, off); no real phone has been used yet. On a local network (not Tailscale) the firewall needs one \"Allow in firewall\" step. System password (polkit) prompts on the phone are a plan only.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-grok-openai-threads",
+      "name": "Grok and OpenAI in AI threads",
+      "description": "Grok (xAI's Grok Build CLI, signed in with your browser, or an xAI API key) and OpenAI with an API key (through the Codex CLI; ChatGPT Plus/Pro stays as the Codex provider) are Threads providers next to Claude, Codex, Gemini, Antigravity and OpenCode: one-click install and sign-in from the AI Hub, routing by job and quota, and a Grok row in AI Usage with the plan figure from `grok usage` when it reports one. Not tried with a real Grok or OpenAI account yet.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-hub-window",
+      "name": "AI Hub as a normal window",
+      "description": "The AI Hub (Super+Ctrl+X, `obuntu-ai panel`, the dock's AI icon) is now an app window with its own app id (dev.obuntu.ai): a dock icon with a running dot, minimise, maximise, move, tile and close (window button or Super+W) like any app. One instance: opening it again brings it to the front, even from the minimised shelf. It remembers its size and last tab, and closing it never stops a running thread. Tested offscreen only; not yet tried on a real compositor.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
       "id": "ai-orchestrator",
       "name": "Quota-aware model routing",
       "description": "Picks the best signed-in model for each job using your routes, capability and remaining quota; avoids rate-limited or nearly used-up providers, prefers local when cloud quota is low, switches once on a rate-limit error, and keeps a session record per task (obuntu-ai-usage route --explain, sessions).",
@@ -1007,7 +1264,10 @@
       "name": "Auto-hide dock and top bar",
       "description": "Both hide until the mouse touches their screen edge. Turn on from the desktop right-click menu, Super+Space → Toggle, the Appearance / Top bar panels, or obuntu-dock set autohide toggle / obuntu-bar set autohide toggle.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, the dock and top bar auto-hide switches worked from the menu, the bar settings and the command line, and each edge brought its bar back."
     },
     {
       "id": "ai-local-agent-form",
@@ -1080,6 +1340,41 @@
       "status": "experimental"
     },
     {
+      "id": "cloud-service",
+      "name": "Obuntu Cloud service (Cloudflare Workers)",
+      "description": "A device-management and signed-policy service as a Cloudflare Worker with D1, as an alternative to a self-hosted directory: tenants, one-time join codes, device keys, signed policy with update rings, hourly check-in, Cyber Essentials Plus evidence export and OIDC sign-in for admins. Tested locally against an in-memory database; never deployed to Cloudflare. Not a Samba AD replacement.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "cloud-join",
+      "name": "Join Obuntu Cloud",
+      "description": "obuntu-enterprise join --cloud, or \"Join Obuntu Cloud\" in the join wizard: a root-only device key, signed requests, an hourly signed-policy fetch checked like a self-hosted policy, a check-in with no personal data, remote lock and leave. Tested against the local service; not tested on screen or against Cloudflare.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "enterprise-permissions",
+      "name": "Permissions by group (roles)",
+      "description": "One permission model for Obuntu Directory / Active Directory (domain groups through sssd or winbind) and Obuntu Cloud (users named in the signed policy, per device group): Administrator (full sudo), Helpdesk (an approved list of exact sudo commands, asked again after 5 minutes) and User. Generated from the signed policy and enforced locally: sudoers drop-in (checked with visudo first), polkit rules for installing apps, updates, network, printers, USB drives, Secure Boot and VMs, SSH sign-in groups, a PAM fragment for remote desktop, camera/microphone udev rules when refused to everyone, and Obuntu's own screen-share, AI and phone-companion gates. obuntu-enterprise permissions plan|apply|show|mine shows the diff, applies atomically with a receipt and reports drift; the Organisation card shows what you may do and why. Unit-tested in a temporary root (visudo, polkit rules under Node, rollback, drift); not tried on a real PC with a directory, and per-role camera/microphone is enforced by Obuntu's tools only.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "cloud-admin-roles",
+      "name": "Obuntu Cloud administrator roles",
+      "description": "owner, admin, helpdesk and auditor (read-only) enforced on every Obuntu Cloud API route from one table: helpdesk can hand out join codes and lock a screen, auditors can read everything including the audit log, only owners manage administrators. Tested against the local service, not on Cloudflare.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "directory-tunnel",
+      "name": "Reach a self-hosted directory through Cloudflare Tunnel",
+      "description": "obuntu-tunnel sets up the cloudflared connector on the directory server, only when chosen: token in a root-only file, sandboxed service, no inbound port opened. Unit-tested in a temporary root; not tested against Cloudflare.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
       "id": "enterprise-compliance-report",
       "name": "Local compliance report",
       "description": "Combines the Cyber Essentials Plus checks, active policy and directory status into one local report. Never claims Intune compliance.",
@@ -1103,11 +1398,10 @@
     },
     {
       "id": "enterprise-8021x",
-      "name": "802.1X network policy",
-      "description": "Pushing enterprise Wi-Fi/wired 802.1X settings by policy.",
+      "name": "802.1X enterprise Wi-Fi policy",
+      "description": "A signed policy can set up a WPA-Enterprise Wi-Fi network (PEAP or TTLS): a root-only NetworkManager profile with the organisation's CA certificate and the server name, so the RADIUS server is always verified. No password is stored: NetworkManager asks the user. Wired 802.1X and certificate (EAP-TLS) sign-in are not included. Unit-tested offline only.",
       "area": "Security",
-      "status": "not-available",
-      "reason": "Not built yet."
+      "status": "experimental"
     },
     {
       "id": "enterprise-laps",
@@ -1120,7 +1414,7 @@
     {
       "id": "security-backports",
       "name": "Obuntu security backports (no Ubuntu Pro needed)",
-      "description": "For the few universe packages in an Obuntu install whose Ubuntu fixes ship only in Ubuntu Pro, Obuntu rebuilds Ubuntu's package with Debian's or upstream's fix, signs it and serves it from a separate, pinned APT suite (resolute-security-backports). Only allow-listed packages come from it, and any Ubuntu update replaces them. A daily watcher opens one review issue per notice; a person approves each backport. Off by default: sudo obuntu-security backports enable. Not used when Ubuntu Pro is on.",
+      "description": "For the few universe packages in an Obuntu install whose Ubuntu fixes ship only in Ubuntu Pro, Obuntu rebuilds Ubuntu's package with Debian's or upstream's fix, signs it and serves it from a separate, pinned APT suite (resolute-security-backports). Two kinds of recipe: a few fix patches on Ubuntu's source, or Ubuntu's packaging around the fixed point release of the same upstream branch (refused unless the libraries keep their SONAMEs and lose no exported symbol, and the package's own tests pass). Only allow-listed packages come from it, and Ubuntu's own update replaces them. A daily watcher opens one review issue per notice; a person approves each backport. The updater turns the suite on by itself (sudo obuntu-security backports disable keeps it off); nothing is installed from it until a person has approved a recipe. Not used when Ubuntu Pro is on.",
       "area": "Security",
       "status": "experimental"
     },
@@ -1132,9 +1426,30 @@
       "status": "experimental"
     },
     {
+      "id": "backports-pipeline",
+      "name": "Automatic security backport pipeline",
+      "description": "When a new Ubuntu Pro-only fix appears for a package in an Obuntu install, a daily GitHub workflow drafts a recipe (Debian's fixed release, then the upstream point release, then patches), builds it in a clean container with automatic gates (patches apply, build, package tests, SONAME and symbol check, install test) and opens a pull request with the evidence. Only the routes named in policy.json (default: Debian's fixed release) approve themselves; everything else waits for the owner's label. When Ubuntu ships its own fix the recipe is retired. Not run end to end yet. How to turn it off: docs/SECURITY-BACKPORTS-PIPELINE.md.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "vulnerability-self-check",
+      "name": "Built-in vulnerability self-check",
+      "description": "Obuntu reports, before an outside scanner does, the kinds of findings a Qualys-style scan raises: fixes available only in Ubuntu Pro, app repositories the updater never updates, held-back or kept-back packages, old kernels left installed and hand-installed .deb packages nothing updates. They appear as VS-01 to VS-05 in the Security checks (obuntu-diag) and with obuntu-security vulns. Obuntu's Trivy report no longer counts a Pro-only fix as a patch it can apply.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
       "id": "decoder-confinement",
       "name": "AppArmor confinement of media and OCR decoders",
       "description": "AppArmor profiles for mpv, the FFmpeg tools, Tesseract OCR, Thunar's thumbnailer (tumblerd, ffmpegthumbnailer) and imv. Installed in complain mode (logs only, except explicit rules that stop them reading SSH/GPG keys, keyrings, cloud credentials and browser profiles). Turn on full confinement with sudo obuntu-security confine enforce.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "secure-boot-setup",
+      "name": "One-click Secure Boot",
+      "description": "Privacy & security > Secure Boot checks the firmware, the machine key, the NVIDIA driver and other DKMS drivers, then 'Set up Secure Boot' makes or reuses the machine key, has DKMS sign drivers, signs them and queues the key, asking for your password once. The restart step shows the one-time code in big digits and what to press; it never restarts by itself. 'Remove key' undoes it. Tested only in dry-run mode and with fakes.",
       "area": "Security",
       "status": "experimental"
     },
@@ -1157,7 +1472,10 @@
       "name": "Frozen, smart screenshot selection",
       "description": "The screen freezes while you pick; a click takes the window under the pointer; cancel and failure are reported; the notification opens, edits or shows the file. Dell screenshot keys and Ctrl/Super+Shift+Print variants are bound.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, PrtSc froze the screen; dragging saved that area, a single click saved the window under the pointer, Esc cancelled with a notice, and Ctrl+Shift+PrtSc opened the Capture menu."
     },
     {
       "id": "install-on-first-use",
@@ -1248,14 +1566,20 @@
       "name": "Brightness on panels that ignore the default signal",
       "description": "At install Obuntu checks the built-in screen; panels that only take brightness over the eDP AUX channel get i915.enable_dpcd_backlight=1 (after a restart).",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "precision-7680",
+      "verified": "On the Dell Precision 7680 (OLED/DPCD panel) the brightness keys change the screen in 5% steps, set through logind so no extra group is needed; owner confirmed."
     },
     {
       "id": "close-on-outside-click",
       "name": "Pop-ups close when you click away",
-      "description": "Panels, menus, the AI Hub and forms close on a click anywhere else, including app windows; forms with unsaved changes stay open; the computer-use panel only hides.",
+      "description": "Panels, menus and forms close on a click anywhere else, including app windows; forms with unsaved changes stay open; the computer-use panel only hides.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, bar panels, the dock and desktop menus, the AI Hub and an empty form closed on a click elsewhere; a form with typed text stayed open; the Pilot panel only hid. (The AI Hub was a pop-up then; it is a normal window now.)"
     },
     {
       "id": "shortcuts-editor",
@@ -1302,7 +1626,7 @@
     {
       "id": "obuntu-model-voice-intent",
       "name": "Obuntu voice command model",
-      "description": "Understands spoken commands for Obuntu actions with a 23 MB on-device model (about 2 ms on the CPU, nothing sent anywhere). Obuntu Voice asks it only when its own rules don't know a phrase, and it acts only when it is confident, the action is safe and every detail (like a number) was understood; otherwise the AI handles it as before. Install: sudo apt install obuntu-s1 && obuntu-model-fetch s1. Trained on generated phrases, so everyday wording is still weak.",
+      "description": "Understands spoken commands for Obuntu actions with a 23 MB on-device model (about 5 ms on the CPU, nothing sent anywhere; one copy stays loaded for the voice listener, Pilot and every command). Obuntu Voice asks it only when its own rules don't know a phrase, and it acts only when it is confident, the action is safe and every detail (like a number) was understood; otherwise the AI handles it as before. Version 3 also learned from real public request data, so it knows much better what is not a one-step command. Install: sudo apt install obuntu-s1 && obuntu-model-fetch s1.",
       "area": "Voice",
       "status": "experimental",
       "reason": "Trained on this laptop (see docs/models/obuntu-s1.md) but not wired into Obuntu yet."
@@ -1336,6 +1660,93 @@
       "area": "AI",
       "status": "not-available",
       "reason": "Not built yet."
+    },
+    {
+      "id": "agent-layer",
+      "name": "Agent layer (optional, off by default)",
+      "description": "obuntu-agent-layer on starts obuntu-agentd, a live desktop model that stitches Hyprland events and AT-SPI accessibility events into global coordinates, so Pilot and other agents read the screen from a cache, act on widgets directly and wait for events instead of polling; it also turns on GTK, Qt and Chromium accessibility. Off puts everything back.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "computer-obuntu-ui",
+      "name": "Agents can see Obuntu's own panels",
+      "description": "Obuntu's top bar, dock, AI Hub, Pilot panel and quick panels describe their controls to computer-use agents (qs ipc call ui describe): role, name, exact position and state. Pilot and MCP agents can find and use the AI Hub search box, tabs, job pickers, dock icons and bar items like any app button. The approval card and script forms are never offered to an AI; password and key fields never show their text. Keys and typing go to the panel that holds the keyboard, never to the app underneath, and an agent's keys are refused when keyboard focus is not on what it last clicked or named (select-all, delete and close shortcuts always need such a target).",
+      "area": "AI",
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM an agent found the AI Hub model search box among 65 Obuntu controls, clicked it at the reported position, typed a query and read it back; the approval card was never listed. With an app window active under the AI Hub, the agent's Ctrl+A and Backspace cleared the Hub search box and no key reached the app; after the Hub closed, its keys were refused."
+    },
+    {
+      "id": "computer-privacy",
+      "name": "Computer use keeps your clipboard and other windows private",
+      "description": "What computer-use agents see is PII-redacted: never the clipboard's contents (only \"has text\"; reading it needs a per-call request and the owner's opt-in, allow_clipboard_read in ai-policy.toml), only the app name of other windows (the window being worked on keeps a redacted title), and redacted browser tab titles.",
+      "area": "AI",
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, with text on the clipboard and two windows open, the agent's view showed \"clipboard: has text (contents not shared)\", only the app name of the other window and the email in the focused window's title redacted."
+    },
+    {
+      "id": "computer-hud-safety",
+      "name": "Approval cards and the control pill stay truthful",
+      "description": "One approval card at a time across Pilot and outside AI agents, each answered with its own code; a card whose requester has gone or whose time ran out disappears. The \"in control\" pill goes idle when its owner exits or an outside agent has been quiet for a while, names the app (\"Claude Code is using the computer\") for MCP agents, and always matches obuntu-computer control. Keys an agent sends (even Escape) never trigger the Esc Esc emergency stop; yours still do.",
+      "area": "AI",
+      "status": "tested",
+      "tested_on": "2026-12-16",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM: two sessions asking at once got one card each in turn with the right answers; killing a requester removed its card; an agent's pill went idle 6 s after its last action and right after its process was killed; three agent Escape presses did not stop the session while a real Esc Esc did."
+    },
+    {
+      "id": "computer-access-grants",
+      "name": "AI agent access: ask once, remember or always ask",
+      "description": "An outside AI agent (Claude Code, Codex, Gemini CLI...) asks for everything it needs in one go, like an OAuth sign-in: one card names the app and lists the access in plain words (see your screen; click, type and press keys; open apps and links; control the browser; change settings; macros) with a tick box for each. Choose Allow this session, Always allow (optionally for 30 days) or Deny. \"Always\" is remembered for that exact app only (its name and the program that started it), so another program cannot reuse it. Risky single steps (send, buy, post, delete, sign in, risky settings) still ask every time. Remove an app in AI Hub, Usage & tools, Privacy, or with obuntu-computer grants list | revoke APP | revoke-all. \"Always ask\" turns remembering off; an organisation can turn it off for everyone.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-private-passwords",
+      "name": "Private passwords for AI agents",
+      "description": "When a task stops at a password, an AI agent (an outside agent over MCP, or Pilot) can ask you for it on a private card instead of giving up: a masked field that names who asks and why, Send privately or Cancel (Esc). The agent gets back only an opaque one-use reference (secret-ref-...), never the password. The password lives only in the memory of a small per-user helper (no root, cannot be dumped), is used once, is dropped after two minutes and wiped from memory, and is never written to a file, log, task history, training recorder, clipboard, command line or the model's context. Two ways to use it: typed into a password field, only after Obuntu confirms the keyboard focus is on a password field of the app the agent was working in (otherwise it refuses and nothing is typed); or fed on standard input to a known command shape (sudo -S -p '', nmcli --ask, obuntu-network wifi-connect, docker/podman --password-stdin, gpg --passphrase-fd 0, openssl -passin/-pass stdin, cryptsetup --key-file -) after you confirm the exact command. Every request shows the card; it is never remembered. On Pilot's Something-needs-you card the first choice is Type your password privately. An organisation can turn it off (allow_secret_requests = false).",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-token-saving",
+      "name": "Frugal AI token use",
+      "description": "Everyday commands run on rules or the on-device S1 model with no AI call. Quick jobs on Claude Pro/Max use Haiku; Pilot uses Haiku for routine steps and moves up to Sonnet only after a hard step. Pilot sends the accessibility list instead of screenshots when it is enough, sends an unchanged screen as one line, keeps one CLI session per task so prompt caching works, and records the tokens each task used (counts only): obuntu-ai-usage tasks, and on each Pilot task.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "ai-cascade",
+      "name": "Decision model first, AI second",
+      "description": "The on-device decision model answers every request first. When it is confident and the action is safe it just does it, with no AI call and no tokens. Otherwise the AI gets the request together with the model's reading (what kind of job, whether a screenshot is needed, its top action guesses), so its prompt is shorter and it can skip the first screenshot. After each Pilot step a cheap check (did the screen change, did a dialog or error appear, is an \"open X\" goal done) tells the AI what went wrong, and ends simple open-it goals without another AI call. Thresholds are per risk tier (stricter for closing/locking/wiping and for anything that reads the screen, looser for things you can undo), were chosen on held-out data only and can be changed in ~/.config/obuntu/cascade.json. A guard stops negations, questions and \"he told me to...\" sentences from running anything, and short follow-ups (\"a bit more\", \"undo that\") work after a quick action.",
+      "area": "AI",
+      "status": "experimental",
+      "reason": "Built and unit-tested; not yet measured over real Pilot use. The learned step checker is not trained yet (only its label format and the cheap rules exist)."
+    },
+    {
+      "id": "ai-help-train",
+      "name": "Help train Obuntu's model (opt-in)",
+      "description": "Off by default. When you turn it on (AI Hub > Usage & tools > Privacy, or obuntu-computer training on), what Pilot and AI agents do on Obuntu's own panels, bar and dock is kept on this computer: which control and whether it worked. No screenshots, other apps, window titles, clipboard or the words of your request; names go through the PII redactor. Stored in ~/.local/share/obuntu/training, never uploaded, with a list of recent sessions and Delete all.",
+      "area": "AI",
+      "status": "experimental"
+    },
+    {
+      "id": "cooling-control",
+      "name": "Cooling control (fans and thermal mode)",
+      "description": "Power panel > Cooling: Cool, Balanced, Quiet or Performance, each with a one-line explanation, the live CPU and skin temperature and fan speeds (read only while the panel is open). Sets the ACPI platform profile and power-profiles-daemon together so they never fight, and where the firmware allows it (Dell, and Lenovo/HP when they expose a matching setting) the BIOS thermal mode too, with a 'restart to fully apply' note. One password prompt, only when something needs it; skipped when a BIOS password guards the setting. A small service keeps your choice after restarts and follows a power-profile change you make. obuntu-power cooling status|set. Tested only with fake hardware files and offscreen; Lenovo/HP untested.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
+      "id": "background-work-limits",
+      "name": "Cool background AI work (Light / Normal / Full)",
+      "description": "Obuntu's heavy background work (practice VMs, model training, local model servers) runs in its own slice at low priority with a CPU cap of 25% (Light), 50% (Normal, default) or no cap (Full) of all cores, set under Power > Background AI work (obuntu-power ai-work). If the CPU package stays above 90 °C for 30 s the work is paused and you are told; it resumes below 80 °C. Tested with fake temperatures and unit tests only.",
+      "area": "System",
+      "status": "experimental"
     }
   ]
 }

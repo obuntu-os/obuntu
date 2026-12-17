@@ -76,6 +76,8 @@ TOOLS = {
               "check": lambda: _ok(["codex", "login", "status"], bad_text="not logged in")},
     "gemini": {"label": "Google Gemini CLI", "argv": ["gemini"], "tui": True,
                "check": _file(HOME / ".gemini/oauth_creds.json")},
+    "grok": {"label": "xAI Grok", "argv": ["grok", "login"],
+             "check": _file(pathlib.Path(os.environ.get("GROK_HOME") or HOME / ".grok") / "auth.json")},
     "copilot": {"label": "GitHub Copilot CLI", "argv": ["copilot"], "tui": True, "keys": ["/login\r"],
                 "check": lambda: None},
     "cursor": {"label": "Cursor Agent", "argv": ["cursor-agent", "login"],

@@ -85,6 +85,61 @@ to run unless all of these hold:
 `gen_ui_grounding`'s "a Wayland/X11 session socket is visible" refusal still applies everywhere except
 that VM. Inside it, the throwaway Hyprland session is exactly what gets captured.
 
+## Dock window previews (`guest/dock_previews_e2e.py`)
+
+Proves the dock's hover popover and window picker with the real pointer and keys inside a clone (hover delay, leave,
+picker with Down+Enter / Esc, close ×, minimised window, second click cycling, previews Off) and saves screenshots of
+the guest's own screen. Clone, boot, `sync_overlay`, push `guest/dock_previews_e2e.py`, `guest/obuntu_capture.py` and
+`tools/datasets/gen_ui_grounding.py` to `datagen/`, run it, `pull` its `--out` directory, `destroy`. Do not restart the
+shell by hand in the clone (the release's launcher puts its own files back); `sync_overlay` already restarts it.
+
+## Right-click options and All apps (`guest/launcher_menu_e2e.py`)
+
+Proves the options menu on every kind of row of Super+Space (a Recent apps row, a menu group, a setting, a file result)
+and on the All apps grid, with the real pointer (`hyprctl dispatch movecursor`, `wlrctl pointer click`) and real keys:
+a right-click opens the menu at the pointer, hovering while it is open does not move the selection, a click on its padding
+stays on it, a left-click elsewhere only dismisses it (nothing launches), Assign keyboard shortcut… opens Super+K asking for
+keys, and Uninstall… on a grid tile goes only as far as the confirm, then Cancel (nothing is removed). Clone, boot,
+`sync_overlay`, push `guest/launcher_menu_e2e.py` and `guest/obuntu_capture.py` to `datagen/`, run it with `--out shots`,
+`pull` the directory, `destroy`.
+
+## Phone companion (`guest/phone_e2e.py`)
+
+Proves the optional phone companion with the real per-user service, the real cards and a stand-in phone in a **second
+network namespace** joined to the guest by a veth pair (the phone's traffic really crosses an interface): listens only on
+the chosen interface, pair from the QR, see and approve a card, "desk answered first", an access card's scopes, redacted
+notifications, a password card whose value reaches the broker (openssl really encrypts with it) and is in no file, journal or
+process argument/environment, Remove, `off`. Clone, boot, `sync_overlay` (restarts the shell), push `guest/phone_e2e.py`, `guest/obuntu_capture.py`, `tools/datasets/gen_ui_grounding.py` and
+`overlay/etc/systemd/user/obuntu-phone.service` (the sync copies `overlay/usr` only) to `datagen/`, run `python3 datagen/phone_e2e.py --out shots`, `pull` the `--out` directory,
+`destroy`. The passwordless sudo of the throwaway demo user creates and removes the namespace.
+
+## Screen-share picker (`guest/share_picker_e2e.py`)
+
+Proves Obuntu's own screen-share picker through the real ScreenCast portal inside a clone. A stand-in app
+(`guest/share_client.py`, run as the program `sharetest`) asks to share; xdg-desktop-portal-hyprland runs
+`obuntu-share-picker`, which shows the picker in the shell. The test answers with real keys (wtype) and a real
+mouse drag (`guest/uinput_drag.py`, a uinput pointer, root in the clone only): screen + Remember (keyboard only),
+the same app asking again (no picker), Forget, a window (first and second), a region by arrows and by drag, Esc,
+and the plain-menu fallback when no shell answers. `/usr/bin/hyprland-share-picker` (the Qt picker) is made unrunnable
+for the whole run, so any use of it fails. Setup: clone, boot, `sync_overlay`, run
+`/usr/share/obuntu/migrations/20261216150000-share-picker-remember.sh` (writes `~/.config/hypr/xdph.conf`), push the
+three guest scripts plus `obuntu_capture.py` to `datagen/`, run, `pull` its `--out`, `destroy`. The portal's own journal
+output is buffered, so the test reads what the picker handed over from `$XDG_RUNTIME_DIR/obuntu/share-picker.log` and
+what the portal made of it from the app's `SelectSources` / `Start` answers. (Window and region `Start` do not finish
+under the VM's software renderer, so those cases stop at the portal accepting the choice.)
+
+## Lock screen and AI control (`guest/lock_e2e.py`)
+
+Proves, with the real hyprlock, the real shell and real keys (wtype), that the lock screen always gets the keyboard and that AI
+control pauses behind it: launcher + approval card then `loginctl lock-session` and the demo user's password typed with real keys
+(it unlocks, nothing re-grabs the keyboard); a keyboard layer appearing while already locked and the screensaver running when the
+lock arrives; the real `obuntu-mcp --computer` over stdio answering `PAUSED: screen locked` with **nothing** reaching wtype (it is
+wrapped and logged), the pill, `obuntu-computer type` refusing, and the same session working after unlock; the optional "don't lock
+while an AI agent is working" (off by default). The first run against the pre-fix overlay reproduced the report: an agent's typing
+went into the lock screen's password box and the owner's password was then refused. Clone, boot, `sync_overlay`, push
+`guest/lock_e2e.py`, `guest/obuntu_capture.py`, `tools/datasets/gen_ui_grounding.py` to `datagen/` and the demo account's password
+(from `base/base.json`, into a 0600 file in the guest), run `python3 datagen/lock_e2e.py --password-file F --out shots`, `pull`, `destroy`.
+
 ## Release shell vs. this checkout
 
 The v1.3.0 release's Quickshell config has no IPC handlers (`qs ipc show` lists nothing), so its panels

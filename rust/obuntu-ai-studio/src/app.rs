@@ -5,7 +5,7 @@
 //! call runs on the background executor; the live view is one
 //! `threads watch --jsonl` child, stopped while the window is hidden.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::io::BufReader;
 use std::process::Child;
 use std::sync::Arc;
@@ -36,6 +36,16 @@ enum PickerFor {
     Composer,
     Switch,
     Pin,
+}
+
+/// The Import panel: sessions another AI tool has, picked one by one (read-only, nothing is changed there).
+struct ImportState {
+    source: &'static str,
+    loading: bool,
+    importing: bool,
+    list: Option<ImportList>,
+    error: Option<String>,
+    picked: HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -71,6 +81,7 @@ pub struct Studio {
     route: Route,
     sandbox: bool,
     new_mode: bool,
+    import: Option<ImportState>,
     picker: Option<PickerFor>,
     picker_focus: FocusHandle,
 
@@ -189,6 +200,7 @@ impl Studio {
             route: Route::auto(),
             sandbox: true,
             new_mode: false,
+            import: None,
             picker: None,
             picker_focus: cx.focus_handle(),
             visible: true,
@@ -271,7 +283,7 @@ impl Studio {
                     list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
                     s.threads = list;
                     s.backend_problem = None;
-                    if s.selected.is_none() && !s.new_mode && s.current.is_none() {
+                    if s.selected.is_none() && !s.new_mode && s.import.is_none() && s.current.is_none() {
                         if let Some(first) = s.threads.iter().find(|t| t.needs_user.on).or(s.threads.first()) {
                             let id = first.id.clone();
                             s.open_thread(id, cx);
@@ -413,6 +425,7 @@ impl Studio {
     // ------------------------------------------------------------ actions
 
     pub fn open_thread(&mut self, id: String, cx: &mut Context<Self>) {
+        self.import = None;
         if self.selected.as_deref() != Some(&id) {
             self.open_diffs.clear();
             self.confirm_discard = false;
@@ -450,6 +463,7 @@ impl Studio {
     }
 
     fn new_thread(&mut self, _: &NewThread, window: &mut Window, cx: &mut Context<Self>) {
+        self.import = None;
         self.new_mode = true;
         self.selected = None;
         self.current = None;
@@ -510,8 +524,10 @@ impl Studio {
                 }
             });
         } else if let Some(id) = self.selected.clone() {
-            self.busy = Some("Sending…".into());
-            self.bg(cx, move |b| b.send(&id, &prompt), |s, r, cx| {
+            // A thread that is working takes the message after its current run (Steer interrupts instead).
+            let working = self.current.as_ref().map(|c| c.summary.state_class() == StatusClass::Working).unwrap_or(false);
+            self.busy = Some(if working { "Queueing…" } else { "Sending…" }.into());
+            self.bg(cx, move |b| if working { b.queue_or_steer("queue", &id, &prompt) } else { b.send(&id, &prompt) }, |s, r, cx| {
                 s.busy = None;
                 match r {
                     Ok(()) => {
@@ -622,6 +638,9 @@ impl Studio {
         self.confirm_discard = false;
         self.busy = Some(
             match verb {
+                "cancel" => "Cancelling…",
+                "settle" => "Settling…",
+                "retry" => "Retrying on a larger model…",
                 "stop" => "Stopping…",
                 "apply" => "Applying changes…",
                 "discard" => "Discarding…",
@@ -629,7 +648,7 @@ impl Studio {
             }
             .into(),
         );
-        self.bg(cx, move |b| b.simple(verb, &id), move |s, r, cx| {
+        self.bg(cx, move |b| if matches!(verb, "cancel" | "settle" | "retry" | "archive" | "unarchive") { b.orchestrate(verb, &id) } else { b.simple(verb, &id) }, move |s, r, cx| {
             s.busy = None;
             match r {
                 Ok(()) => {
@@ -638,6 +657,9 @@ impl Studio {
                             "apply" => "Changes applied to your project folder.",
                             "discard" => "Sandbox changes discarded.",
                             "stop" => "Stopped.",
+                            "cancel" => "Cancelled the thread and its sub-threads.",
+                            "settle" => "Settled: archived, sandbox freed.",
+                            "retry" => "Running again on a larger model.",
                             _ => "Done.",
                         }
                         .into(),
@@ -647,6 +669,113 @@ impl Studio {
             }
             s.reload_current(cx);
             s.refresh_list_soon(cx);
+        });
+        cx.notify();
+    }
+
+    /// Composer text -> a sub-thread of the open thread (cheapest model that can do it).
+    fn delegate_composer(&mut self, cx: &mut Context<Self>) {
+        let prompt = self.composer.read(cx).text().trim().to_string();
+        let Some(id) = self.selected.clone() else { return };
+        if prompt.is_empty() || self.busy.is_some() {
+            self.notice = Some(Notice::Error("Write the sub-task in the box below first.".into()));
+            cx.notify();
+            return;
+        }
+        self.busy = Some("Starting the sub-thread…".into());
+        self.bg(cx, move |b| b.delegate(&id, &prompt, "auto"), |s, r, cx| {
+            s.busy = None;
+            match r {
+                Ok(_) => {
+                    s.composer.update(cx, |i, cx| i.set_text("", cx));
+                    s.notice = Some(Notice::Info("Sub-thread started. Its report comes back to this thread.".into()));
+                    s.reload_current(cx);
+                    s.refresh_list_soon(cx);
+                }
+                Err(e) => s.notice = Some(Notice::Error(e.to_string())),
+            }
+        });
+        cx.notify();
+    }
+
+    /// Composer text -> interrupt the running thread now and continue with it.
+    fn steer_composer(&mut self, cx: &mut Context<Self>) {
+        let prompt = self.composer.read(cx).text().trim().to_string();
+        let Some(id) = self.selected.clone() else { return };
+        if prompt.is_empty() || self.busy.is_some() {
+            return;
+        }
+        self.busy = Some("Steering…".into());
+        self.bg(cx, move |b| b.queue_or_steer("steer", &id, &prompt), |s, r, cx| {
+            s.busy = None;
+            match r {
+                Ok(()) => {
+                    s.composer.update(cx, |i, cx| i.set_text("", cx));
+                    s.notice = None;
+                    s.reload_current(cx);
+                }
+                Err(e) => s.notice = Some(Notice::Error(e.to_string())),
+            }
+        });
+        cx.notify();
+    }
+
+    fn open_import(&mut self, cx: &mut Context<Self>) {
+        self.new_mode = false;
+        self.selected = None;
+        self.current = None;
+        self.picker = None;
+        self.notice = None;
+        self.load_import(IMPORT_SOURCES[0].0, cx);
+    }
+
+    fn load_import(&mut self, source: &'static str, cx: &mut Context<Self>) {
+        self.import = Some(ImportState { source, loading: true, importing: false, list: None, error: None, picked: HashSet::new() });
+        self.bg(cx, move |b| b.import_list(source), move |s, r, _cx| {
+            if let Some(im) = s.import.as_mut().filter(|im| im.source == source) {
+                im.loading = false;
+                match r {
+                    Ok(l) => im.list = Some(l),
+                    Err(e) => im.error = Some(e.to_string()),
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    fn run_import(&mut self, cx: &mut Context<Self>) {
+        let Some(im) = self.import.as_mut() else { return };
+        if im.picked.is_empty() || im.importing {
+            return;
+        }
+        im.importing = true;
+        let source = im.source;
+        let mut ids: Vec<String> = im.picked.iter().cloned().collect();
+        ids.sort();
+        self.bg(cx, move |b| b.import_sessions(source, &ids), |s, r, cx| match r {
+            Ok(res) => {
+                let first = res.imported.first().and_then(|v| v.get("id")).and_then(|v| v.as_str()).map(str::to_string);
+                let redacted: u64 = res.imported.iter().filter_map(|v| v.get("redacted").and_then(|x| x.as_u64())).sum();
+                let msg = format!(
+                    "Imported {} thread{}{}{}",
+                    res.imported.len(),
+                    if res.imported.len() == 1 { "" } else { "s" },
+                    if redacted > 0 { format!(" ({redacted} secrets removed)") } else { String::new() },
+                    if res.failed.is_empty() { String::new() } else { format!("; {} could not be imported", res.failed.len()) },
+                );
+                s.import = None;
+                s.notice = Some(if res.failed.is_empty() { Notice::Info(msg) } else { Notice::Error(msg) });
+                s.refresh_list(cx);
+                if let Some(id) = first {
+                    s.open_thread(id, cx);
+                }
+            }
+            Err(e) => {
+                if let Some(im) = s.import.as_mut() {
+                    im.importing = false;
+                }
+                s.notice = Some(Notice::Error(e.to_string()));
+            }
         });
         cx.notify();
     }
@@ -729,20 +858,10 @@ impl Studio {
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
         let now = now_epoch();
-        let mut groups: BTreeMap<String, Vec<&ThreadSummary>> = BTreeMap::new();
-        for th in &self.threads {
-            groups.entry(th.project.clone()).or_default().push(th);
-        }
-        // Most recently active project first.
-        let mut groups: Vec<_> = groups.into_iter().collect();
-        groups.sort_by(|a, b| {
-            let ma = a.1.iter().map(|x| x.updated_at.as_str()).max().unwrap_or("");
-            let mb = b.1.iter().map(|x| x.updated_at.as_str()).max().unwrap_or("");
-            mb.cmp(ma)
-        });
+        let tree = thread_tree(&self.threads);
         let waiting: Vec<&ThreadSummary> = self.threads.iter().filter(|x| x.needs_user.on).collect();
 
-        let row = |th: &ThreadSummary, key: &str, cx: &mut Context<Self>| -> AnyElement {
+        let row = |th: &ThreadSummary, key: &str, depth: usize, cx: &mut Context<Self>| -> AnyElement {
             let sel = self.selected.as_deref() == Some(th.id.as_str()) && !self.new_mode;
             let id = th.id.clone();
             let hover = t.hover();
@@ -752,9 +871,10 @@ impl Studio {
                 .flex()
                 .items_center()
                 .gap_2()
-                .h(px(30.))
+                .h(px(40.))
                 .px(px(10.))
-                .mx(px(6.))
+                .ml(px(6. + 14. * depth.min(3) as f32))
+                .mr(px(6.))
                 .rounded(px(6.))
                 .border_1()
                 .border_color(gpui::transparent_black())
@@ -766,15 +886,29 @@ impl Studio {
                 })
                 .cursor_pointer()
                 .on_click(cx.listener(move |s, _: &ClickEvent, _, cx| s.open_thread(id.clone(), cx)))
-                .child(t.dot(t.status(th.status_class())))
+                .child(t.dot(t.status(th.state_class())))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .text_color(if sel { t.fg } else { t.fg.opacity(0.86) })
-                        .child(th.display_title().to_string()),
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .text_color(if sel { t.fg } else { t.fg.opacity(0.86) })
+                                .child(format!("{}{}", if depth > 0 { "↳ " } else { "" }, th.display_title())),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(10.5))
+                                .text_color(t.muted)
+                                .child(format!("{}{}", th.state_label(), if th.detail_line().is_empty() { String::new() } else { format!(" · {}", th.detail_line()) })),
+                        ),
                 )
                 .when(th.needs_user.on, |d| {
                     d.child(
@@ -796,13 +930,17 @@ impl Studio {
         if !waiting.is_empty() {
             list = list.child(self.section_label("Needs you", None));
             for th in &waiting {
-                list = list.child(row(th, "w", cx));
+                list = list.child(row(th, "w", 0, cx));
             }
         }
-        for (project, items) in &groups {
-            list = list.child(self.section_label(project_name(project), Some(tilde(project))));
-            for th in items {
-                list = list.child(row(th, "t", cx));
+        for r in &tree {
+            match r {
+                TreeRow::Group { name, is_project, count, running } => {
+                    let label = if *is_project { project_name(name).to_string() } else { name.clone() };
+                    let path = if *is_project { Some(tilde(name)) } else { Some(format!("{count} thread{}{}", if *count == 1 { "" } else { "s" }, if *running > 0 { format!(" · {running} running") } else { String::new() })) };
+                    list = list.child(self.section_label(&label, path));
+                }
+                TreeRow::Thread { index, depth } => list = list.child(row(&self.threads[*index], "t", *depth, cx)),
             }
         }
         if self.threads.is_empty() && self.backend_problem.is_none() && self.loaded_once {
@@ -835,9 +973,16 @@ impl Studio {
                             .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("Obuntu AI")),
                     )
                     .child(
-                        t.button("new-thread", "New")
-                            .child(t.kbd("Ctrl+N"))
-                            .on_click(cx.listener(|s, _: &ClickEvent, w, cx| s.new_thread(&NewThread, w, cx))),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(t.ghost("import-open", "Import").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.open_import(cx))))
+                            .child(
+                                t.button("new-thread", "New")
+                                    .child(t.kbd("Ctrl+N"))
+                                    .on_click(cx.listener(|s, _: &ClickEvent, w, cx| s.new_thread(&NewThread, w, cx))),
+                            ),
                     ),
             )
             .child(list)
@@ -859,6 +1004,20 @@ impl Studio {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
         let bar = div().flex().items_center().gap_3().h(px(56.)).px(px(20.)).border_b_1().border_color(t.border).flex_none();
+        if self.import.is_some() {
+            return bar
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child("Import from another AI tool"))
+                        .child(div().text_size(px(11.)).text_color(t.muted).child(
+                            "Read-only: nothing in those tools' folders is changed. API keys and tokens are removed, tool output is left out.",
+                        )),
+                )
+                .into_any_element();
+        }
         if self.new_mode || self.current.is_none() {
             let title = if self.new_mode { "New thread" } else if self.selected.is_some() { "Loading…" } else { "Obuntu AI" };
             return bar
@@ -876,7 +1035,7 @@ impl Studio {
         }
         let th = &self.current.as_ref().unwrap().summary;
         let sandboxed = th.sandbox.is_isolated();
-        let working = th.status_class() == StatusClass::Working;
+        let working = th.state_class() == StatusClass::Working;
         let route = {
             let mut s = if th.provider_label.is_empty() { provider_name(&th.provider) } else { th.provider_label.clone() };
             if !th.account.is_empty() && th.account != th.provider {
@@ -895,6 +1054,20 @@ impl Studio {
             if sandboxed { format!("sandbox ({})", th.sandbox.label()) } else { "direct".into() },
             if th.pinned.on { " · pinned" } else { "" }
         );
+        let meta = {
+            let mut m = meta;
+            let own = th.tokens.label();
+            if !own.is_empty() {
+                m.push_str(&format!(" · {own}"));
+            }
+            if !th.children.is_empty() {
+                m.push_str(&format!(" · {} sub-thread{} ({} in total)", th.children.len(), if th.children.len() == 1 { "" } else { "s" }, th.tokens_total.label()));
+            }
+            if !th.parent.is_empty() {
+                m.push_str(" · sub-thread");
+            }
+            m
+        };
         let discard_label = if self.confirm_discard { "Discard? Click again" } else { "Discard" };
         bar.child(
             div()
@@ -907,9 +1080,9 @@ impl Studio {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(t.dot(t.status(th.status_class())))
+                        .child(t.dot(t.status(th.state_class())))
                         .child(div().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(th.display_title().to_string()))
-                        .child(div().flex_none().text_size(px(11.)).text_color(t.muted).child(th.status.replace('_', " "))),
+                        .child(div().flex_none().text_size(px(11.)).text_color(t.muted).child(th.state_label())),
                 )
                 .child(div().min_w_0().truncate().text_size(px(11.)).text_color(t.muted).child(meta))
                 .when(th.needs_user.on && !th.needs_user.reason.is_empty(), |d| {
@@ -923,6 +1096,17 @@ impl Studio {
                 .items_center()
                 .gap_1()
                 .when(working, |d| d.child(t.ghost("h-stop", "Stop").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.thread_verb("stop", cx)))))
+                .when(working, |d| d.child(t.ghost("h-steer", "Steer").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.steer_composer(cx)))))
+                .when(working || th.status == "waiting" || !th.children.is_empty(), |d| {
+                    d.child(t.ghost("h-cancel-all", "Cancel all").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.thread_verb("cancel", cx))))
+                })
+                .child(t.ghost("h-subthread", "Sub-thread").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.delegate_composer(cx))))
+                .when(!working && th.status != "waiting", |d| {
+                    d.child(t.ghost("h-settle", "Settle").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.thread_verb("settle", cx))))
+                })
+                .when(th.state_class() == StatusClass::Failed || th.status == "stopped", |d| {
+                    d.child(t.ghost("h-retry", "Retry bigger").on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.thread_verb("retry", cx))))
+                })
                 .child(
                     t.ghost("h-switch", "Switch")
                         .child(t.kbd("Ctrl+K"))
@@ -1014,6 +1198,131 @@ impl Studio {
             .into_any_element()
     }
 
+    fn render_import(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = &self.theme;
+        let Some(im) = &self.import else { return div().into_any_element() };
+        let mut srcs = div().flex().flex_wrap().gap_2().pb(px(8.));
+        for (id, label) in IMPORT_SOURCES {
+            let on = im.source == id;
+            srcs = srcs.child(
+                t.button(SharedString::from(format!("imp-src-{id}")), label)
+                    .when(on, |b| b.border_color(t.accent).text_color(t.accent))
+                    .on_click(cx.listener(move |s, _: &ClickEvent, _, cx| s.load_import(id, cx))),
+            );
+        }
+        let mut col = div().flex().flex_col().gap_1().px(px(28.)).py(px(20.)).max_w(px(860.)).w_full().child(srcs);
+        if im.loading {
+            col = col.child(div().text_size(px(12.)).text_color(t.muted).child("Looking…"));
+        }
+        if let Some(e) = &im.error {
+            col = col.child(div().text_size(px(12.)).text_color(t.red).child(e.clone()));
+        }
+        if let Some(l) = &im.list {
+            if l.sessions.is_empty() && !im.loading {
+                col = col.child(div().text_size(px(12.)).text_color(t.muted).child(if l.found {
+                    "No sessions found."
+                } else {
+                    "Not installed here, or no sessions yet."
+                }));
+            }
+            for ss in &l.sessions {
+                let picked = im.picked.contains(&ss.id);
+                let id = ss.id.clone();
+                let done = ss.imported;
+                col = col.child(
+                    div()
+                        .id(SharedString::from(format!("imp-{}", ss.id)))
+                        .tab_index(if done { -1 } else { 0 })
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .h(px(44.))
+                        .px(px(10.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .when(picked, |d| d.bg(t.selected()))
+                        .when(done, |d| d.opacity(0.55))
+                        .hover({
+                            let h = t.hover();
+                            move |s| s.bg(h)
+                        })
+                        .focus_visible({
+                            let a = t.accent;
+                            move |s| s.border_color(a)
+                        })
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(14.))
+                                .rounded(px(3.))
+                                .border_1()
+                                .border_color(if picked { t.accent } else { t.border })
+                                .when(picked, |d| d.bg(t.accent)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(div().min_w_0().truncate().text_size(px(12.5)).child(if ss.title.is_empty() { "Untitled".to_string() } else { ss.title.clone() }))
+                                .child(div().min_w_0().truncate().text_size(px(10.5)).text_color(t.muted).child(format!(
+                                    "{} · {} messages{}{}",
+                                    project_name(&ss.project),
+                                    ss.messages,
+                                    if ss.model.is_empty() { String::new() } else { format!(" · {}", ss.model) },
+                                    if ss.updated.is_empty() { String::new() } else { format!(" · {} ago", age(&ss.updated, now_epoch())) },
+                                ))),
+                        )
+                        .when(done, |d| d.child(div().flex_none().text_size(px(10.5)).text_color(t.green).child("already imported")))
+                        .on_click(cx.listener(move |s, _: &ClickEvent, _, cx| {
+                            if done {
+                                return;
+                            }
+                            if let Some(im) = s.import.as_mut() {
+                                if !im.picked.remove(&id) {
+                                    im.picked.insert(id.clone());
+                                }
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        let n = im.picked.len();
+        let label = if im.importing {
+            "Importing…".to_string()
+        } else if n == 0 {
+            "Import".to_string()
+        } else {
+            format!("Import {n} thread{}", if n == 1 { "" } else { "s" })
+        };
+        col = col.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .pt(px(12.))
+                .child(t.primary("imp-run", label).on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.run_import(cx))))
+                .child(t.ghost("imp-cancel", "Cancel").on_click(cx.listener(|s, _: &ClickEvent, _, cx| {
+                    s.import = None;
+                    cx.notify();
+                }))),
+        );
+        div()
+            .id("import-panel")
+            .flex()
+            .flex_col()
+            .items_center()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(col)
+            .into_any_element()
+    }
+
     fn render_new_hints(&self) -> impl IntoElement {
         let t = &self.theme;
         let item = |k: &'static str, v: &'static str| {
@@ -1054,6 +1363,18 @@ impl Studio {
                 let name = ev.data.get("provider").and_then(|v| v.as_str()).map(provider_name).unwrap_or_else(|| who.to_string());
                 div().flex().flex_col().gap_1().pl(px(14.)).child(label(name)).child(self.render_text(&ev.text)).into_any_element()
             }
+            EventKind::Child => div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p(px(10.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(t.accent.opacity(0.4))
+                .bg(t.accent.opacity(0.06))
+                .child(label("Sub-thread report".into()))
+                .child(self.render_text(&ev.text))
+                .into_any_element(),
             EventKind::Tool => div()
                 .flex()
                 .gap_2()
@@ -1683,8 +2004,8 @@ impl Render for Studio {
                 .min_w_0()
                 .h_full()
                 .child(self.render_header(cx))
-                .child(self.render_timeline(cx))
-                .child(self.render_composer(cx))
+                .child(if self.import.is_some() { self.render_import(cx) } else { self.render_timeline(cx) })
+                .when(self.import.is_none(), |d| d.child(self.render_composer(cx)))
                 .when_some(self.picker, |d, m| d.child(self.render_picker(m, cx)))
                 .into_any_element()
         };
@@ -1723,7 +2044,12 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
 
-    fn mock_backend(tag: &str) -> Option<Backend> {
+    /// The mock backend's state dir comes from the process environment, which parallel tests would
+    /// overwrite under each other: a test that uses it holds this lock until it ends.
+    static MOCK_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn mock_backend(tag: &str) -> Option<(Backend, std::sync::MutexGuard<'static, ()>)> {
+        let guard = MOCK_ENV.lock().unwrap_or_else(|e| e.into_inner());
         if std::process::Command::new("python3").arg("-c").arg("pass").status().map(|s| !s.success()).unwrap_or(true) {
             return None;
         }
@@ -1731,11 +2057,14 @@ mod tests {
         let state = std::env::temp_dir().join(format!("obuntu-ai-studio-ui-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&state);
         std::env::set_var("OBUNTU_AI_MOCK_DIR", &state);
-        Some(Backend {
-            ai_bin: dev.join("obuntu-ai").display().to_string(),
-            usage_bin: dev.join("obuntu-ai-usage").display().to_string(),
-            accounts_bin: dev.join("obuntu-ai-accounts").display().to_string(),
-        })
+        Some((
+            Backend {
+                ai_bin: dev.join("obuntu-ai").display().to_string(),
+                usage_bin: dev.join("obuntu-ai-usage").display().to_string(),
+                accounts_bin: dev.join("obuntu-ai-accounts").display().to_string(),
+            },
+            guard,
+        ))
     }
 
     fn bind(cx: &mut TestAppContext) {
@@ -1753,7 +2082,7 @@ mod tests {
     /// Builds and renders the whole window against the mock backend, headless.
     #[gpui::test]
     fn renders_mock_threads_and_keyboard_flow(cx: &mut TestAppContext) {
-        let Some(backend) = mock_backend("render") else { return };
+        let Some((backend, _env)) = mock_backend("render") else { return };
         bind(cx);
         let theme = Theme::from_palette(&Palette::default(), |_| true);
         let (view, cx) = cx.add_window_view(|w, cx| Studio::new(backend, theme, w, cx));
@@ -1784,6 +2113,52 @@ mod tests {
         view.update(cx, |s, _| {
             assert!(!s.open_diffs.is_empty());
             assert!(s.current.as_ref().unwrap().summary.sandbox.is_isolated());
+        });
+        view.update(cx, |s, _| s.stop_watch());
+        cx.update(|_, cx| cx.quit());
+    }
+
+    /// Sub-threads nest under their parent, the Import panel opens and picks, all headless.
+    #[gpui::test]
+    fn sub_threads_nest_and_import_panel_works(cx: &mut TestAppContext) {
+        let Some((backend, _env)) = mock_backend("subs") else { return };
+        bind(cx);
+        let theme = Theme::from_palette(&Palette::default(), |_| true);
+        let (view, cx) = cx.add_window_view(|w, cx| Studio::new(backend, theme, w, cx));
+        cx.run_until_parked();
+        view.update(cx, |s, cx| {
+            s.open_thread("th-7f3a".into(), cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |s, cx| {
+            s.composer.update(cx, |i, cx| i.set_text("update the changelog", cx));
+            s.delegate_composer(cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |s, cx| s.refresh_list(cx));
+        cx.run_until_parked();
+        view.update(cx, |s, _| {
+            assert_eq!(s.threads.len(), 5, "the sub-thread is in the list");
+            let kid = s.threads.iter().find(|t| t.parent == "th-7f3a").expect("sub-thread");
+            assert_eq!(kid.state_class(), StatusClass::Working);
+            let rows = thread_tree(&s.threads);
+            let at = |id: &str| rows.iter().position(|r| matches!(r, TreeRow::Thread { index, .. } if s.threads[*index].id == id)).unwrap();
+            assert_eq!(at(&kid.id), at("th-7f3a") + 1);
+        });
+        view.update(cx, |s, cx| s.open_import(cx));
+        cx.run_until_parked();
+        view.update(cx, |s, cx| {
+            let im = s.import.as_mut().expect("import panel is open");
+            assert_eq!(im.source, "claude");
+            assert_eq!(im.list.as_ref().map(|l| l.sessions.len()), Some(2));
+            im.picked.insert("imp-1".into());
+            s.run_import(cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |s, _| {
+            assert!(s.import.is_none(), "the panel closes after importing");
+            assert!(s.threads.iter().any(|t| t.group == "Imported"), "the imported thread is listed");
+            assert!(matches!(s.notice, Some(Notice::Info(_))));
         });
         view.update(cx, |s, _| s.stop_watch());
         cx.update(|_, cx| cx.quit());

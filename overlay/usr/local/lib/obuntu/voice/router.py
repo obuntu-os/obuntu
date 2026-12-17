@@ -364,8 +364,10 @@ def default_for_context(ctx: dict) -> str:
 
 
 def route(text: str, ctx: dict | None = None,
-          classify: Callable[[str, dict], str | None] | None = None) -> dict:
+          classify: Callable[[str, dict], str | None] | None = None, use_model: bool = True) -> dict:
+    """use_model=False: never call the quick-command model (voice/onekey.py reads it itself, once)."""
     ctx = dict(ctx or {})
+    ctx["_no_model"] = not use_model
     ctx.setdefault("app_kind", app_kind(ctx.get("app", "")))
     raw = _norm(text)
     base = {"payload": raw, "action": None, "forced": False, "score": 0.0, "text": raw}
@@ -383,7 +385,7 @@ def route(text: str, ctx: dict | None = None,
                     "reason": "wake phrase + 'type'"}
         if _low(rest) in STOP_WORDS:
             return {**base, "kind": "stop", "payload": "", "forced": True, "reason": "stop"}
-        return _command(rest, base, forced=True, reason="wake phrase")
+        return _command(rest, base, forced=True, reason="wake phrase", use_model=not ctx["_no_model"])
     if ctx.get("wake_required"):
         # Hands-free listening: anything not addressed to Obuntu is ignored
         return {**base, "kind": "ignore", "reason": "not addressed to Obuntu"}
@@ -395,7 +397,7 @@ def route(text: str, ctx: dict | None = None,
         return {**base, "kind": "text", "payload": m.group("rest").strip(), "forced": True, "reason": "said 'type'/'dictate'"}
     m = FORCE_COMMAND_RE.match(raw)
     if m:
-        return _command(m.group("rest").strip(), base, forced=True, reason="said 'command'")
+        return _command(m.group("rest").strip(), base, forced=True, reason="said 'command'", use_model=not ctx["_no_model"])
 
     s, why = score_command(raw, ctx)
     base["score"] = round(s, 2)
@@ -405,7 +407,7 @@ def route(text: str, ctx: dict | None = None,
     if ctx.get("app_kind") == "terminal" and editable:
         hi = 0.85            # in a terminal "open the log file" is probably a shell intent to type
     if s >= hi:
-        return _command(raw, base, reason=why)
+        return _command(raw, base, reason=why, use_model=not ctx["_no_model"])
     if s <= lo:
         return {**base, "kind": "text", "reason": why}
     if classify is not None:
@@ -415,10 +417,10 @@ def route(text: str, ctx: dict | None = None,
             verdict = None
         if verdict in ("text", "command"):
             if verdict == "command":
-                return _command(raw, base, reason=f"{why}; model says command")
+                return _command(raw, base, reason=f"{why}; model says command", use_model=not ctx["_no_model"])
             return {**base, "kind": "text", "reason": f"{why}; model says text"}
     if default_for_context(ctx) == "command":
-        return _command(raw, base, reason=f"{why}; no text box focused")
+        return _command(raw, base, reason=f"{why}; no text box focused", use_model=not ctx["_no_model"])
     return {**base, "kind": "text", "reason": f"{why}; text box focused"}
 
 
@@ -475,10 +477,10 @@ def ends_session(text: str) -> bool:
     return bool(_STOP_SESSION_RE.match((rest or text or "").strip()))
 
 
-def _command(payload: str, base: dict, forced: bool = False, reason: str = "") -> dict:
+def _command(payload: str, base: dict, forced: bool = False, reason: str = "", use_model: bool = True) -> dict:
     payload = payload.strip().rstrip(".")
     action = quick_action(payload)
-    if action is None and QUICK_MODEL is not None:
+    if action is None and QUICK_MODEL is not None and use_model:
         try:
             action = QUICK_MODEL(payload)
         except Exception:  # noqa: BLE001

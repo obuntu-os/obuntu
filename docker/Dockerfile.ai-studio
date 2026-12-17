@@ -1,7 +1,6 @@
-# syntax=docker/dockerfile:1
 # obuntu-ai-studio: the optional native "Obuntu AI" window (Rust + GPUI).
 # Build context: rust/ (cargo workspace with obuntu-ai-core + obuntu-ai-studio).
-FROM ubuntu:26.04
+FROM public.ecr.aws/docker/library/ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 ARG AI_STUDIO_VERSION=0.1.0
@@ -12,7 +11,7 @@ ARG RUSTUP_VERSION=1.29.3
 ARG RUSTUP_SHA256_AMD64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
 ARG RUSTUP_SHA256_ARM64=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN (for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update && break; sleep 30; done) && apt-get install -y --no-install-recommends \
     ca-certificates curl \
     gcc g++ make cmake pkg-config libc6-dev dpkg-dev \
     libxkbcommon-dev libwayland-dev libfontconfig-dev libfreetype-dev libvulkan-dev \

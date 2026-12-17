@@ -175,7 +175,7 @@ show_menu() {
   local m z
   m="$(current_mode)"
   z="$(current_zram)"
-  if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
+  if [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]] && command -v obuntu-form >/dev/null 2>&1; then
     show_form && return 0
   fi
   local items=(
@@ -218,6 +218,8 @@ case "${1:-status}" in
   mode)      set_perf_mode "${2:-}" ;;
   zram)      set_zram "${2:-}" ;;
   set)       powerprofilesctl set "${2:?Profile required: power-saver|balanced|performance}" && echo "Power profile set to: $2" ;;
+  cooling)   shift; exec obuntu-cooling "$@" ;;
+  ai-work)   shift; exec obuntu-heavy level "$@" ;;
   threshold)
     pct="${2:?Percentage required (e.g. 80, 90, 100)}"
     applied=0
@@ -232,6 +234,6 @@ case "${1:-status}" in
     [[ "$applied" -eq 1 ]] || echo "Battery charge threshold not supported by this hardware."
     ;;
   *)
-    echo "Usage: obuntu-power {status|menu|mode <hyper|balanced|quiet>|zram <lz4|zstd|off>|set <power-saver|balanced|performance>|threshold <80|90|100>}"
+    echo "Usage: obuntu-power {status|menu|mode <hyper|balanced|quiet>|zram <lz4|zstd|off>|set <power-saver|balanced|performance>|threshold <80|90|100>|cooling status|set <cool|balanced|quiet|performance>|ai-work <light|normal|full>}"
     ;;
 esac

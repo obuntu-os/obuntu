@@ -158,9 +158,11 @@ def pilot_readiness(pol: dict | None = None, chain: list | None = None) -> dict:
     hub = {"label": "Open AI Hub", "argv": ["obuntu-ai", "panel"]}
     local = {"label": "Install a local model", "argv": ["obuntu-computer", "models", "--pick"]}
     if not comp.get("enabled", True):
+        who = ap.managed_label("ai.computer_control", pol)
         out.update(headline="Pilot is turned off.",
-                   detail="Computer control is disabled in the AI policy. Turn it back on in AI Hub.",
-                   actions=[hub])
+                   detail=(f"Computer control is off: s{who[1:]}." if who else
+                           "Computer control is disabled in the AI policy. Turn it back on in AI Hub."),
+                   actions=[] if who else [hub])
     elif chain:
         out.update(headline=f"Ready. Pilot plans with {out['planner']}.", detail=out["privacy"])
     elif out["mode"] == "local":
@@ -325,6 +327,10 @@ def cmd_pilot(args) -> int:
         ok = PL.handback()
         print("Pilot is carrying on." if ok else "Pilot was not paused.")
         return 0
+    if sub_cmd == "private-password":
+        ok = PL.request_private_password()
+        print("Pilot is asking you privately." if ok else "Nothing is waiting for a password.")
+        return 0 if ok else 1
     if sub_cmd == "handle":
         ok = PL.accept_handoff()
         print("Over to you. Pilot keeps its hands off until you press Continue." if ok else "Nothing is waiting for you.")
@@ -1080,13 +1086,28 @@ def main() -> int:
     p_ctl.add_argument("--json", action="store_true")
 
     p_pil.add_argument("pilot_cmd", nargs="?", default="status",
-                       choices=["status", "backends", "tasks", "steps", "continue", "handle", "toggle", "handback", "pause", "reply", "stop", "clear", "panel", "prefs", "amend", "cancel"])
+                       choices=["status", "backends", "tasks", "steps", "continue", "handle", "private-password", "toggle", "handback", "pause", "reply", "stop", "clear", "panel", "prefs", "amend", "cancel"])
     p_pil.add_argument("arg", nargs="*")
     p_pil.add_argument("--task", default="")
     p_pil.add_argument("--json", action="store_true")
 
+    p_sd = sub.add_parser("screen-det", help="On-device screen element detector (Experimental): status | detect IMAGE")
+    p_sd.add_argument("sd_cmd", nargs="?", default="status", choices=["status", "detect"])
+    p_sd.add_argument("image", nargs="?", default="")
+
     sub.add_parser("stop", help="Immediately abort any active computer-control session & clear HUD")
     sub.add_parser("_esc", help=argparse.SUPPRESS)
+    sub.add_parser("clear-stale-card", help="Remove an approval card whose requester has gone or whose time ran out")
+    p_tr = sub.add_parser("training", help="Help train Obuntu's model (opt-in, off by default): status | on | off | show | delete")
+    p_tr.add_argument("tr_cmd", nargs="?", default="status", choices=["status", "on", "off", "show", "delete"])
+    p_tr.add_argument("--json", action="store_true")
+
+    p_gr = sub.add_parser("grants", help="Apps allowed to control the computer: list | revoke APP [--scope S] | set APP --scope S on|off | revoke-all | always-ask on|off")
+    p_gr.add_argument("gr_cmd", nargs="?", default="list", choices=["list", "revoke", "set", "revoke-all", "always-ask"])
+    p_gr.add_argument("gr_arg", nargs="?", default="")
+    p_gr.add_argument("gr_val", nargs="?", default="")
+    p_gr.add_argument("--scope", default="")
+    p_gr.add_argument("--json", action="store_true")
 
     p_doc = sub.add_parser("doctor", help="Check Wayland/Hyprland/AT-SPI2/wlrctl/OCR/AI readiness")
     p_doc.add_argument("--json", action="store_true")
@@ -1095,6 +1116,82 @@ def main() -> int:
 
     args = p.parse_args()
     cmd = args.cmd or "doctor"
+    try:   # a card on screen must always be answerable: drop one left by a dead/timed-out requester
+        from computer.hud import clear_stale_confirm, clear_stale_hud
+        stale_removed = clear_stale_confirm()
+        clear_stale_hud()       # an "in control" pill whose owner is gone goes idle
+    except Exception:
+        stale_removed = False
+    if cmd == "grants":
+        from computer import grants
+        from ai import providers as _ap
+        if args.gr_cmd == "revoke-all":
+            print(f"Removed {grants.revoke_all()} app(s). They will ask again.")
+            return 0
+        if args.gr_cmd == "revoke":
+            if not args.gr_arg:
+                print("Name the app (see: obuntu-computer grants list).", file=sys.stderr)
+                return 2
+            n = grants.revoke(args.gr_arg, args.scope)
+            print(f"Removed {args.gr_arg}. It will ask again." if n else f"No allowed app called '{args.gr_arg}'.")
+            return 0 if n else 1
+        if args.gr_cmd == "set":
+            if not args.gr_arg or args.gr_val not in ("on", "off") or not args.scope:
+                print("Use: obuntu-computer grants set APP --scope SCOPE on|off", file=sys.stderr)
+                return 2
+            n = grants.set_scope(args.gr_arg, args.scope, args.gr_val == "on")
+            print("Done." if n else "No such allowed app or permission.")
+            return 0 if n else 1
+        if args.gr_cmd == "always-ask":
+            if args.gr_arg not in ("on", "off"):
+                print("Use: obuntu-computer grants always-ask on|off", file=sys.stderr)
+                return 2
+            grants.set_always_ask(args.gr_arg == "on")
+            print("Always ask is on: every new AI agent session asks, nothing is remembered." if args.gr_arg == "on"
+                  else "Always ask is off: you can tick 'Always allow' on the approval card.")
+            return 0
+        full = _ap.load_full_policy()
+        ok, why = grants.remembering_allowed(full["computer"])
+        rows = grants.list_grants()
+        if args.json:
+            print(json.dumps({"always_ask": grants.load()["always_ask"], "remembering": ok, "why_not": why,
+                              "managed": bool(full.get("managed")) and not full["computer"].get("allow_remembered_grants", True),
+                              "scopes": {k: v["label"] for k, v in grants.SCOPES.items()}, "grants": rows}))
+            return 0
+        if not rows:
+            print("No app is allowed to control this computer without asking." + (f" ({why})" if why else ""))
+        for g in rows:
+            exp = f", until {g['expires'][:10]}" if g["expires"] else ""
+            print(f"{g['name']}: {', '.join(grants.SCOPES[s]['label'] for s in g['scopes'])} (since {g['granted'][:10]}{exp})")
+        return 0
+    if cmd == "training":
+        from computer import trainrec
+        if args.tr_cmd == "on":
+            trainrec.set_enabled(True)
+            print("On: Pilot and AI-agent actions on Obuntu's own panels, bar and dock are kept on this computer "
+                  f"({trainrec.data_dir()}). No screenshots, other apps, window titles or clipboard. Never uploaded.")
+            return 0
+        if args.tr_cmd == "off":
+            trainrec.set_enabled(False)
+            print("Off: nothing new is recorded. Existing recordings stay until you delete them.")
+            return 0
+        if args.tr_cmd == "delete":
+            print(f"Deleted {trainrec.delete_all()} recorded sessions.")
+            return 0
+        st = trainrec.status()
+        if args.tr_cmd == "show" and not args.json:
+            for r in trainrec.episodes(limit=20)[::-1]:
+                print(json.dumps(r, ensure_ascii=False, indent=1))
+            return 0
+        if args.json:
+            print(json.dumps(st))
+        else:
+            print(f"Help train Obuntu's model: {'on' if st['enabled'] else 'off'}. {st['episodes']} sessions, "
+                  f"{st['steps']} steps kept in {st['folder']} (never uploaded).")
+        return 0
+    if cmd == "clear-stale-card":
+        print("Removed a stale approval card." if stale_removed else "No stale approval card.")
+        return 0
 
     if cmd == "_esc":
         handle_escape_press()
@@ -1103,6 +1200,28 @@ def main() -> int:
         return cmd_doctor(as_json=getattr(args, "json", False))
     if cmd == "self-test":
         return cmd_self_test()
+    if cmd == "screen-det":
+        from computer import screen_det
+        if args.sd_cmd == "status":
+            print(json.dumps(screen_det.status(), indent=1))
+            return 0
+        if not args.image or not os.path.isfile(args.image):
+            print("usage: obuntu-computer screen-det detect IMAGE.png", file=sys.stderr)
+            return 2
+        from computer import Rect as _Rect
+        try:
+            from PIL import Image as _Img  # type: ignore
+            with _Img.open(args.image) as _im:
+                iw, ih = _im.size
+        except Exception as e:  # noqa: BLE001
+            print(f"cannot read image: {e}", file=sys.stderr)
+            return 1
+        t0 = time.monotonic()
+        els = screen_det.detect_elements(args.image, _Rect(0, 0, iw, ih))
+        st = screen_det.status()
+        print(json.dumps({"ready": st["ready"], "error": st["error"], "ms": round((time.monotonic() - t0) * 1000),
+                          "elements": [e.to_dict() | {"score": e.score} for e in els]}, indent=1))
+        return 0 if st["ready"] else 1
     if cmd == "stop":
         trigger_global_stop("Stopped via `obuntu-computer stop`")
         print("Stopped active computer-control session and cleared HUD.")
@@ -1384,6 +1503,11 @@ def main() -> int:
     # Direct one-shot primitives (voice commands and MCP agents come through here too)
     ctl_name = re.sub(r"[^a-z0-9:_-]", "", os.environ.get("OBUNTU_CONTROL_OWNER", "obuntu-computer").lower())[:40] or "obuntu-computer"
     holds_control = cmd in ACTING_PRIMITIVES and not getattr(args, "dry_run", False)
+    if holds_control:
+        import lockstate
+        if lockstate.is_locked(0):          # nothing is done behind the lock screen (and never typed into it)
+            print(lockstate.refusal(), file=sys.stderr)
+            return 4
     if holds_control and not take_control_or_wait(ctl_name):
         return 3
     hud = HudController(model_label="cli")

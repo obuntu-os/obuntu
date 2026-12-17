@@ -244,8 +244,8 @@ fi
 if [[ "$OPT_DESKTOP" -eq 1 ]]; then
   PKGS+=(
     obuntu-desktop
-    network-manager wpasupplicant pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
-    hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent
+    network-manager wpasupplicant iputils-ping pipewire pipewire-pulse wireplumber alsa-utils alsa-ucm-conf libspa-0.2-bluetooth bluez rfkill ubuntu-pro-client
+    hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent pkexec
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
     quickshell qt6-wayland waybar mako-notifier fuzzel foot ghostty neovim
     bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv
@@ -283,7 +283,7 @@ if [[ "$OPT_ROLLBACK" -eq 1 ]]; then
 fi
 
 if [[ "$OPT_AI_TOOLS" -eq 1 ]]; then
-  PKGS+=(obuntu-ai waypilot-core bubblewrap at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz wlrctl libsecret-tools python3-tomli-w)
+  PKGS+=(obuntu-ai waypilot-core bubblewrap at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz wlrctl libsecret-tools python3-tomli-w python3-cryptography)
 fi
 
 echo "[obuntu-customize] Installing selected official Ubuntu & GPG-signed Obuntu APT packages..."
@@ -394,7 +394,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     else enable_units NetworkManager; fi
   fi
   [[ "$OPT_CEPLUS" -eq 1 ]] && enable_units ufw apparmor auditd fail2ban obuntu-instant-update.timer obuntu-diagnostics.timer
-  [[ "$OPT_HARDWARE" -eq 1 ]] && enable_units systemd-oomd thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-monitor.timer
+  [[ "$OPT_HARDWARE" -eq 1 ]] && enable_units systemd-oomd thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-monitor.timer obuntu-cooling.service
   true
 fi
 

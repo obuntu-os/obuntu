@@ -16,6 +16,7 @@ Security & CE+ design:
 from __future__ import annotations
 
 import configparser
+import os
 import pathlib
 import re
 import shutil
@@ -23,7 +24,7 @@ import subprocess
 import time
 from typing import Any
 
-from . import UIElement, waypilot_bin
+from . import AGENT_TYPING_PATH, UIElement, waypilot_bin
 from .browser_cdp import cdp_click_element, cdp_fill_element
 from .hypr_ipc import cursor_pos, hypr_dispatch, hypr_request
 from .perception import atspi_invoke_click, atspi_set_text
@@ -75,6 +76,49 @@ MOD_HYPR = {
 BLOCKED_MODS = {"super", "meta", "win", "logo"}
 A11Y_ENV_PREFIX = "env ACCESSIBILITY_ENABLED=1 GNOME_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1"
 
+
+def _agentd_wait_focused(addr: str, within: float) -> bool | None:
+    """Event-driven focus wait through obuntu-agentd (agent layer on). None: daemon off, poll instead."""
+    try:
+        from . import agentd_client
+        if not agentd_client.available():
+            return None
+        return bool(agentd_client.wait_for({"window": {"address": addr}, "state": "focused"}, within).get("ok"))
+    except Exception:
+        return None
+
+
+
+AGENT_TYPING_GRACE_MS = 400
+
+
+def _mark_agent_typing(ms_from_now: int) -> None:
+    """Escape presses until then are Pilot's own wtype keystrokes, not the person (see safety.agent_typing_active).
+    wtype uploads its own keymap; the first key it uses lands on keycode 9, which Hyprland reports as Escape."""
+    try:
+        AGENT_TYPING_PATH.parent.mkdir(parents=True, exist_ok=True)
+        if AGENT_TYPING_PATH.is_symlink():
+            return
+        tmp = AGENT_TYPING_PATH.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(f"{int(time.time() * 1000) + max(0, ms_from_now)}\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, AGENT_TYPING_PATH)
+    except OSError:
+        pass
+
+
+class agent_typing:
+    """with agent_typing(len(text)): ... wtype ...   (expiry, so a crash never disables Esc Esc for long)"""
+
+    def __init__(self, chars: int = 1) -> None:
+        self.ms = 1500 + 40 * max(1, chars)
+
+    def __enter__(self) -> "agent_typing":
+        _mark_agent_typing(self.ms)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        _mark_agent_typing(AGENT_TYPING_GRACE_MS)
 
 class WaylandActuator:
     def __init__(self, monitor: HumanOverrideMonitor | None = None, dry_run: bool = False):
@@ -561,13 +605,15 @@ class WaylandActuator:
                 if self.window_changed(expected_window_addr):
                     return False, "active window changed mid-typing — aborted safely"
                 chunk = line[offset:offset + 32]
-                r = subprocess.run(["wtype", "--", chunk], capture_output=True, text=True, timeout=4)
+                with agent_typing(len(chunk)):
+                    r = subprocess.run(["wtype", "--", chunk], capture_output=True, text=True, timeout=4)
                 if r.returncode != 0:
                     return False, f"wtype failed: {(r.stderr or r.stdout).strip()}"
             if li + 1 < len(lines):
                 if self.window_changed(expected_window_addr):
                     return False, "active window changed before newline — aborted safely"
-                subprocess.run(["wtype", "-k", "Return"], capture_output=True, timeout=2)
+                with agent_typing():
+                    subprocess.run(["wtype", "-k", "Return"], capture_output=True, timeout=2)
 
         if submit:
             if self.window_changed(expected_window_addr):
@@ -575,6 +621,13 @@ class WaylandActuator:
             time.sleep(0.05)
             self.press_key("Return")
         return True, f"typed {len(clean)} chars" + (" + Return" if submit else "")
+
+    def _layer_has_keyboard(self) -> bool:
+        try:
+            from .perception import keyboard_focus
+            return keyboard_focus(active={}).get("kind") in ("obuntu-ui", "obuntu-layer")
+        except Exception:
+            return False
 
     def press_key(self, combo: str) -> tuple[bool, str]:
         if self.dry_run:
@@ -612,8 +665,18 @@ class WaylandActuator:
         aw = hypr_request("activewindow", as_json=True) or {}
         addr = aw.get("address", "") if isinstance(aw, dict) else ""
         hmods = " ".join(sorted(norm_mods))
+        # Hyprland's sendshortcut goes to a WINDOW (the active one), but while an Obuntu panel holds
+        # the keyboard the active window is the app underneath: Ctrl+A / Backspace meant for the AI
+        # Hub search box went to that app. Keys then go through wtype, which types into whatever
+        # surface really has the keyboard.
+        if addr and self._layer_has_keyboard():
+            addr = ""
         if addr:
-            ok, _ = hypr_dispatch(f"sendshortcut {hmods}, {key_norm}, address:{addr}")
+            # Every key the agent sends (Pilot, or an MCP client closing a popup with Escape) is
+            # marked: Hyprland's non-consuming Escape bind sees synthetic keys too, and they must
+            # never count toward the person's Esc Esc emergency stop.
+            with agent_typing():
+                ok, _ = hypr_dispatch(f"sendshortcut {hmods}, {key_norm}, address:{addr}")
             if ok:
                 return True, f"sent shortcut {combo}"
 
@@ -625,7 +688,8 @@ class WaylandActuator:
             cmd.extend(["-k", key_norm])
             for wm in reversed(wmods):
                 cmd.extend(["-m", wm])
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+            with agent_typing():
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
             if r.returncode == 0:
                 return True, f"pressed {combo}"
 
@@ -659,6 +723,13 @@ class WaylandActuator:
                 ok, _ = hypr_dispatch(f"focuswindow address:{addr}")
                 if not ok:
                     break
+                if _agentd_wait_focused(addr, 0.3) is not None:
+                    time.sleep(0.05)  # a thief usually strikes within a frame or two: re-check once
+                    aw = hypr_request("activewindow", as_json=True) or {}
+                    if isinstance(aw, dict) and aw.get("address") == addr:
+                        return True, f"focused {best['class']} (\"{best['title'][:40]}\")"
+                    thief = str(aw.get("class", "") if isinstance(aw, dict) else "")
+                    continue
                 for _ in range(6):
                     time.sleep(0.05)
                     aw = hypr_request("activewindow", as_json=True) or {}
@@ -666,7 +737,15 @@ class WaylandActuator:
                         return True, f"focused {best['class']} (\"{best['title'][:40]}\")"
                     thief = str(aw.get("class", "") if isinstance(aw, dict) else "")
             if thief:
-                return False, (f"'{best['class']}' was focused but '{thief}' took focus straight back; "
+                # The agent's own host window grabbed focus back. One more try after a short pause
+                # (no loop), then say plainly what happened.
+                time.sleep(0.25)
+                hypr_dispatch(f"focuswindow address:{addr}")
+                time.sleep(0.15)
+                aw = hypr_request("activewindow", as_json=True) or {}
+                if isinstance(aw, dict) and aw.get("address") == addr:
+                    return True, f"focused {best['class']} (\"{best['title'][:40]}\") on the second try"
+                return False, (f"'{best['class']}' was focused but '{thief}' took focus straight back (tried twice); "
                                "do not retry focus_window, click inside the target window instead")
         return False, f"failed to focus '{query}'"
 
@@ -842,7 +921,23 @@ def _as_own_input(fn):
     return wrapper
 
 
+# ---- never act on a locked screen -------------------------------------------------------------
+# hyprlock hides every other surface: a key or a click would land in the password box or nowhere. Every
+# input method refuses while the lock screen is up (even in dry-run, so the answer is the same everywhere)
+# and says why; nothing is queued, the agent is told it is paused and resumes after the owner unlocks.
+def _refuse_when_locked(fn):
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(self, *a, **kw):
+        import lockstate
+        if lockstate.is_locked():
+            return False, lockstate.refusal()
+        return fn(self, *a, **kw)
+    return wrapper
+
+
 for _name in ("move_cursor", "hover", "click", "drag", "click_element", "type_into_element", "scroll",
               "type_text", "press_key", "focus_window", "open_app", "open_url"):
     if hasattr(WaylandActuator, _name):
-        setattr(WaylandActuator, _name, _as_own_input(getattr(WaylandActuator, _name)))
+        setattr(WaylandActuator, _name, _refuse_when_locked(_as_own_input(getattr(WaylandActuator, _name))))

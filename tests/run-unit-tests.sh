@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run every Obuntu unit-test suite, each in its own Python process with a throwaway
-# HOME and XDG_RUNTIME_DIR (several suites point HOME/XDG_* at temp dirs when they are
+# HOME and XDG_RUNTIME_DIR (and OBUNTU_TESTING=1; see overlay/usr/local/lib/obuntu/obuntu_testenv.py) (several suites point HOME/XDG_* at temp dirs when they are
 # imported, so sharing one process lets one suite's settings leak into the next).
 # Also runs the dataset/Gym/VM tool tests, the stand-in shell tests and the
 # feature-status consistency check. Nothing here touches a display, a microphone or the network.
@@ -22,9 +22,12 @@ run() {  # name, then the command
   local h r out
   h="$(scratch)"; r="$(scratch)"
   ran=$((ran + 1))
+  # OBUNTU_TESTING=1: obuntu_testenv accepts this sandbox, and computer/ refuses a real
+  # /run/user/<uid> runtime dir, so no test can reach the live shell (tasks, HUD, cards, Esc flags).
   if out="$(env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
-            -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY -u DISPLAY \
-            HOME="$h" XDG_RUNTIME_DIR="$r" PYTHONDONTWRITEBYTECODE=1 timeout 900 "$@" 2>&1)"; then
+            -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u SWAYSOCK \
+            OBUNTU_TESTING=1 HOME="$h" XDG_RUNTIME_DIR="$r" PYTHONDONTWRITEBYTECODE=1 PYTHONFAULTHANDLER=1 \
+            timeout -s ABRT -k 10 600 "$@" 2>&1)"; then   # a hung Python suite prints every thread's stack
     printf 'ok   %s\n' "$name"
   else
     printf 'FAIL %s\n' "$name"; printf '%s\n' "$out" | tail -25 | sed 's/^/     /'
@@ -39,11 +42,11 @@ while IFS= read -r f; do
   if [[ "$mod" == "voice.voice_tests" ]]; then
     run "$mod" bash -c "cd '$LIB' && PYTHONPATH=. python3 ../../bin/obuntu-voice self-test"
   else
-    run "$mod" bash -c "cd '$LIB' && python3 -m unittest -q '$mod'"
+    run "$mod" bash -c "cd '$LIB' && exec python3 -m unittest -q '$mod'"
   fi
 done < <(cd "$LIB" && find . -name '*_tests.py' -not -path '*/__pycache__/*' | sort)
 
-# Tool tests (datasets, Gym, VM)
+# Tool tests (practice VM)
 while IFS= read -r f; do
   run "${f#"$ROOT"/}" python3 "$f"
 done < <(find "$ROOT/tools" -path '*/tests/test_*.py' | sort)
@@ -51,10 +54,32 @@ done < <(find "$ROOT/tools" -path '*/tests/test_*.py' | sort)
 # MCP server self-test (no AI calls)
 run "obuntu-mcp self-test" bash -c "cd '$LIB' && python3 ../../bin/obuntu-mcp --self-test"
 
+# Design-token lint for the shell QML (hard-coded colours/sizes where a token exists; theme contrast)
+run "test-qml-design-tokens.py" python3 "$ROOT/tests/test-qml-design-tokens.py"
+
+# Package lists that install the desktop name every runtime tool (night light needs wlsunset)
+run "test-package-lists.py" python3 "$ROOT/tests/test-package-lists.py"
+
 # Shell tests that use stand-in programs only
-for t in test-launch-terminal.sh test-connect-remote.sh test-scaffold.sh; do
+for t in test-launch-terminal.sh test-connect-remote.sh test-scaffold.sh test-shell-cli.sh test-greeter-directory-user.sh test-model-fetch-turn.sh test-notify-ask-ai.sh test-mako-ask-ai.sh; do
   [[ -f "$ROOT/tests/$t" ]] && run "$t" bash "$ROOT/tests/$t"
 done
+
+# Offscreen QML smoke + popup behaviour checks (software rendering, no compositor;
+# skips itself when Quickshell isn't installed)
+run "test-nightlight-start.sh" bash "$ROOT/tests/test-nightlight-start.sh"
+run "qml-smoke" bash "$ROOT/tests/qml-smoke.sh"
+run "qml-smoke-aihub" bash "$ROOT/tests/qml-smoke-aihub.sh"
+run "qml-smoke-access" bash "$ROOT/tests/qml-smoke-access.sh"
+run "qml-smoke-cooling" bash "$ROOT/tests/qml-smoke-cooling.sh"
+run "qml-smoke-ask-ai" bash "$ROOT/tests/qml-smoke-ask-ai.sh"
+run "qml-smoke-phone" bash "$ROOT/tests/qml-smoke-phone.sh"
+run "qml-smoke-voice" bash "$ROOT/tests/qml-smoke-voice.sh"
+run "qml-smoke-problems" bash "$ROOT/tests/qml-smoke-problems.sh"
+run "qml-smoke-enterprise" bash "$ROOT/tests/qml-smoke-enterprise.sh"
+run "qml-smoke-dock-previews" bash "$ROOT/tests/qml-smoke-dock-previews.sh"
+run "qml-smoke-share-picker" bash "$ROOT/tests/qml-smoke-share-picker.sh"
+run "qml-smoke-lock" bash "$ROOT/tests/qml-smoke-lock.sh"
 
 run "feature-status --check" python3 "$ROOT/scripts/gen-feature-status.py" --check
 

@@ -1,0 +1,26 @@
+{
+ "model": "gui-owl-1.5-2b",
+ "quant": "Q8_0",
+ "mmproj": "mmproj-gui-owl-1.5-2b-f16.gguf",
+ "llama_server": {
+  "-ngl": 99,
+  "-fa": "on",
+  "-ctk": "f16",
+  "-ctv": "f16",
+  "-c": 8192,
+  "-np": 1
+ },
+ "image_max_edge": 1536,
+ "image_format": "png-or-jpeg",
+ "measured": {
+  "accuracy": 0.87,
+  "seconds_per_screen": 1.26,
+  "vram_mib": 4068,
+  "screens": 100,
+  "baseline_full_size": {
+   "accuracy": 0.86,
+   "seconds_per_screen": 2.28
+  }
+ },
+ "source": "tools/bench/owl_gpu_bench.py; docs/models/ai-latency.md"
+}

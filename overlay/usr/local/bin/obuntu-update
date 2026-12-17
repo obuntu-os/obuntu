@@ -36,7 +36,7 @@ run_updates() {
 case "${1:---now}" in
   --now)
     # From a panel button/menu (no terminal): show progress in the top-bar panel
-    if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" && -z "${OBUNTU_IN_PANEL:-}" ]] \
+    if [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) && -z "${OBUNTU_IN_PANEL:-}" ]] \
        && obuntu_panel_run "Installing updates" "OBUNTU_IN_PANEL=1 obuntu-update --now"; then
       exit 0
     fi

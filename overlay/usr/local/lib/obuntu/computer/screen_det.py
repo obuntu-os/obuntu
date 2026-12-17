@@ -1,0 +1,304 @@
+"""Obuntu screen element detector: an optional Pilot element source for apps with no accessibility tree.
+
+Some windows (games, Electron apps without a11y, remote desktops, canvas UIs) give AT-SPI nothing.
+Pilot then only has OCR words. This small on-device model (CenterNet, stride 4, 10 classes,
+obuntu-screen-det-v1.onnx + its .json card) finds buttons, fields, toggles, tabs, links and icons
+in a screenshot, so the planner gets clickable targets with a role.
+
+Optional and Experimental: it runs only when the model file AND python3-onnxruntime (+ numpy and
+Pillow) are installed, and OBUNTU_SCREEN_DET is not "off". Anything missing or failing = it returns
+[] and Pilot carries on exactly as before. The screenshot never leaves the computer.
+
+Model lookup: $OBUNTU_SCREEN_DET (a .onnx path), ~/.local/share/obuntu/models/screen/,
+/usr/share/obuntu/models/screen/, ~/obuntu-models/screen/ (where a local training run exports it).
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import threading
+from typing import Any, Callable
+
+from . import Rect, UIElement, screen_ocr
+
+MODEL_NAME = "obuntu-screen-det-v1.onnx"
+DEFAULT_META: dict[str, Any] = {
+    "classes": ["button", "text_field", "toggle", "list_item", "tab", "link", "icon", "text", "image", "other"],
+    "stride": 4, "size": 1024, "mean": 0.5, "std": 0.25, "thresh": 0.34,
+}
+# Detector class -> Pilot element role (names the planners already know from AT-SPI)
+ROLE = {"button": "push button", "text_field": "entry", "toggle": "check box", "list_item": "list item",
+        "tab": "page tab", "link": "link", "icon": "icon", "text": "label", "image": "image", "other": "panel"}
+CLICKABLE = {"button", "text_field", "toggle", "list_item", "tab", "link", "icon"}
+MAX_DETECTIONS = 40
+MAX_READS = 40            # text-reader calls per screen (each ~ms on CPU)
+MIN_READ_CONF = 0.5       # below this mean character confidence a reading is dropped
+
+
+def disabled() -> bool:
+    return os.environ.get("OBUNTU_SCREEN_DET", "").strip().lower() in ("0", "off", "no", "false")
+
+
+def model_paths() -> list[pathlib.Path]:
+    out: list[pathlib.Path] = []
+    env = os.environ.get("OBUNTU_SCREEN_DET", "").strip()
+    if env and env.lower() not in ("0", "off", "no", "false", "1", "on", "auto"):
+        out.append(pathlib.Path(env).expanduser())
+    home = pathlib.Path.home()
+    out += [home / ".local/share/obuntu/models/screen" / MODEL_NAME,
+            pathlib.Path("/usr/share/obuntu/models/screen") / MODEL_NAME,
+            home / "obuntu-models/screen" / MODEL_NAME]
+    return out
+
+
+def find_model() -> pathlib.Path | None:
+    for p in model_paths():
+        if p.is_file():
+            return p
+    return None
+
+
+def load_meta(model: pathlib.Path) -> dict[str, Any]:
+    meta = dict(DEFAULT_META)
+    try:
+        meta.update(json.loads(model.with_suffix(".json").read_text()))
+    except (OSError, ValueError):
+        pass
+    return meta
+
+
+# ------------------------------------------------------------------ pure decode (numpy only)
+
+def decode(heat_logits: Any, size: Any, offset: Any, *, stride: int, thresh: float,
+           k: int = 300) -> list[tuple[float, float, float, float, int, float]]:
+    """CenterNet decode, same maths as tools/training/screen/detect.py:decode, for one image.
+    heat_logits (C,H,W), size (2,H,W) log w/h in stride units, offset (2,H,W).
+    Returns [(x1, y1, x2, y2, class, score)] in model-input pixels, best first."""
+    import numpy as np
+    hm = 1.0 / (1.0 + np.exp(-np.asarray(heat_logits, dtype=np.float32)))
+    C, H, W = hm.shape
+    pad = np.pad(hm, ((0, 0), (1, 1), (1, 1)), constant_values=-1.0)
+    win = np.max(np.stack([pad[:, dy:dy + H, dx:dx + W] for dy in range(3) for dx in range(3)]), axis=0)
+    hm = np.where(hm == win, hm, 0.0)               # 3x3 max-pool peak keep
+    flat = hm.reshape(-1)
+    k = min(k, flat.size)
+    idx = np.argpartition(-flat, k - 1)[:k]
+    idx = idx[np.argsort(-flat[idx])]
+    wh = np.asarray(size, dtype=np.float32).reshape(2, -1)
+    off = np.asarray(offset, dtype=np.float32).reshape(2, -1)
+    out = []
+    for i in idx:
+        s = float(flat[i])
+        if s <= thresh:
+            break
+        cls, pix = divmod(int(i), H * W)
+        y, x = divmod(pix, W)
+        bw, bh = float(np.exp(wh[0, pix]) * stride), float(np.exp(wh[1, pix]) * stride)
+        cx, cy = (x + float(off[0, pix])) * stride, (y + float(off[1, pix])) * stride
+        out.append((cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2, cls, s))
+    return out
+
+
+def nms(dets: list[tuple[float, float, float, float, int, float]], iou_max: float = 0.6
+        ) -> list[tuple[float, float, float, float, int, float]]:
+    """Class-agnostic suppression of near-duplicate boxes (the heatmap may peak twice on one button)."""
+    keep: list[tuple[float, float, float, float, int, float]] = []
+    for d in sorted(dets, key=lambda t: -t[5]):
+        if all(_iou(d, k) <= iou_max for k in keep):
+            keep.append(d)
+    return keep
+
+
+def _iou(a: tuple, b: tuple) -> float:
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / u if u > 0 else 0.0
+
+
+def to_elements(dets: list[tuple[float, float, float, float, int, float]], *, scale: float, origin: Rect,
+                classes: list[str], text_els: list[UIElement] | None = None,
+                existing: list[UIElement] | None = None, limit: int = MAX_DETECTIONS,
+                reader: Callable[[float, float, float, float], str] | None = None) -> list[UIElement]:
+    """Detections (model pixels) -> UIElements in desktop coordinates. A detection that contains an
+    OCR phrase takes its words as the name; boxes already covered by an accessibility/OCR element of
+    the same place are skipped. A box with no OCR words is handed to `reader` (model-pixel box -> text,
+    Obuntu's own text reader) when given, at most MAX_READS per screen."""
+    out: list[UIElement] = []
+    text_els = text_els or []
+    existing = existing or []
+    reads = 0
+    for x1, y1, x2, y2, c, s in dets:
+        r = Rect(int(origin.x + x1 / scale), int(origin.y + y1 / scale),
+                 max(1, int((x2 - x1) / scale)), max(1, int((y2 - y1) / scale)))
+        if r.w < 6 or r.h < 6 or r.w > origin.w * 0.9 and r.h > origin.h * 0.9:
+            continue
+        cls = classes[c] if 0 <= c < len(classes) else "other"
+        if any(_rect_overlap(r, e.rect) > 0.6 for e in existing if e.source != "ocr"):
+            continue
+        words = [t.name for t in text_els if _inside(t.rect, r)]
+        name = " ".join(words)[:80]
+        if not name and reader is not None and cls != "icon" and reads < MAX_READS and screen_ocr.one_line(x2 - x1, y2 - y1):
+            reads += 1
+            name = reader(x1, y1, x2, y2)[:80]
+        if cls in ("text", "other", "image") and not name:
+            continue                     # unnamed non-controls only add noise for the planner
+        out.append(UIElement(id=f"d{len(out) + 1}", role=ROLE.get(cls, "panel"), name=name or f"({cls})",
+                             rect=r, source="detector", clickable=cls in CLICKABLE,
+                             editable=cls == "text_field", score=round(s, 3)))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _inside(inner: Rect, outer: Rect) -> bool:
+    cx, cy = inner.x + inner.w / 2, inner.y + inner.h / 2
+    return outer.x <= cx <= outer.x + outer.w and outer.y <= cy <= outer.y + outer.h
+
+
+def _rect_overlap(a: Rect, b: Rect) -> float:
+    ix = max(0, min(a.x + a.w, b.x + b.w) - max(a.x, b.x))
+    iy = max(0, min(a.y + a.h, b.y + b.h) - max(a.y, b.y))
+    small = min(a.w * a.h, b.w * b.h)
+    return ix * iy / small if small > 0 else 0.0
+
+
+def merge_with_ocr(dets: list[UIElement], ocr: list[UIElement]) -> tuple[list[UIElement], list[UIElement]]:
+    """OCR phrases now named by a detection are dropped (the detection carries the words and a role)."""
+    used = [t for t in ocr if any(_inside(t.rect, d.rect) and t.name and t.name in d.name for d in dets)]
+    return dets, [t for t in ocr if t not in used]
+
+
+# ------------------------------------------------------------------ runtime
+
+class Detector:
+    def __init__(self, model: pathlib.Path) -> None:
+        import onnxruntime as ort  # type: ignore  # optional dependency
+        so = ort.SessionOptions()
+        # a short burst (~0.1-0.3 s per screen): half the cores up to 8 (4 threads left it 2x slower on a 28-thread CPU)
+        try:
+            threads = int(os.environ.get("OBUNTU_SCREEN_DET_THREADS", "") or 0)
+        except ValueError:
+            threads = 0
+        so.intra_op_num_threads = threads if threads > 0 else max(2, min(8, (os.cpu_count() or 4) // 2))
+        # CPU only: the GPU may be busy (or asleep) and the model is small.
+        self.session = ort.InferenceSession(str(model), sess_options=so, providers=["CPUExecutionProvider"])
+        self.meta = load_meta(model)
+        self.input = self.session.get_inputs()[0].name
+
+    def input_size(self) -> int:
+        """Long edge fed to the model: the trained size, or $OBUNTU_SCREEN_DET_SIZE (e.g. 768: ~1.7x faster,
+        a little less recall on small controls)."""
+        try:
+            return max(256, min(2048, int(os.environ.get("OBUNTU_SCREEN_DET_SIZE", "") or self.meta["size"])))
+        except ValueError:
+            return int(self.meta["size"])
+
+    def preprocess(self, image_path: str) -> tuple[Any, float]:
+        import numpy as np
+        from PIL import Image  # type: ignore
+        S = self.input_size()
+        with Image.open(image_path) as im:
+            img = im.convert("RGB")
+        w, h = img.size
+        scale = S / max(w, h)
+        nw, nh = max(32, int(w * scale)), max(32, int(h * scale))
+        # The network is fully convolutional: pad only to a multiple of 32, not to a square. A 16:9 screen
+        # then costs ~56% of the old SxS input (measured on held-out screens: same boxes, 2x faster).
+        cw, ch = (nw + 31) // 32 * 32, (nh + 31) // 32 * 32
+        canvas = Image.new("RGB", (cw, ch), (0, 0, 0))
+        canvas.paste(img.resize((nw, nh), Image.BILINEAR), (0, 0))
+        x = (np.asarray(canvas, dtype=np.float32) / 255.0 - float(self.meta["mean"])) / float(self.meta["std"])
+        return x.transpose(2, 0, 1)[None], scale
+
+    def detect(self, image_path: str) -> tuple[list[tuple[float, float, float, float, int, float]], float, int]:
+        """Returns (detections in model pixels, model-pixels-per-image-pixel, image width)."""
+        from PIL import Image  # type: ignore
+        x, scale = self.preprocess(image_path)
+        heat, size, off = self.session.run(None, {self.input: x})
+        dets = decode(heat[0], size[0], off[0], stride=int(self.meta["stride"]), thresh=float(self.meta["thresh"]))
+        with Image.open(image_path) as im:
+            iw = im.size[0]
+        return nms(dets), scale, iw
+
+
+_lock = threading.Lock()
+_shared: Detector | None = None
+_failed = ""
+
+
+def status() -> dict[str, Any]:
+    """What `obuntu-computer screen-det status` and the AI Hub show."""
+    m = find_model()
+    try:
+        import onnxruntime  # type: ignore  # noqa: F401
+        import numpy  # noqa: F401
+        from PIL import Image  # type: ignore  # noqa: F401
+        rt = True
+    except Exception:  # noqa: BLE001
+        rt = False
+    return {"enabled": not disabled(), "model": str(m) if m else "", "runtime": rt,
+            "ready": bool(m and rt and not disabled()), "error": _failed,
+            "hint": "" if (m and rt) else ("Install python3-onnxruntime" if m else
+                                           f"Model {MODEL_NAME} not installed")}
+
+
+def shared() -> Detector | None:
+    global _shared, _failed
+    if disabled():
+        return None
+    with _lock:
+        if _shared is not None or _failed:
+            return _shared
+        m = find_model()
+        if not m:
+            _failed = "no model"
+            return None
+        try:
+            _shared = Detector(m)
+        except Exception as e:  # noqa: BLE001  (onnxruntime/numpy/Pillow missing or bad model)
+            _failed = f"{e.__class__.__name__}: {e}"[:160]
+        return _shared
+
+
+def detect_elements(image_path: str, origin: Rect, *, existing: list[UIElement] | None = None,
+                    text_els: list[UIElement] | None = None) -> list[UIElement]:
+    """Elements found in a screenshot of `origin` (desktop coordinates), or [] when the detector is
+    off, missing or fails. Never raises."""
+    if not image_path or not pathlib.Path(image_path).is_file():
+        return []
+    det = shared()
+    if det is None:
+        return []
+    try:
+        dets, scale, iw = det.detect(image_path)
+    except Exception:  # noqa: BLE001
+        return []
+    # model px -> image px (scale) -> desktop px (image may be HiDPI: iw physical vs origin.w logical)
+    phys = iw / max(1, origin.w)
+    return to_elements(dets, scale=scale * phys, origin=origin, classes=list(det.meta["classes"]),
+                       text_els=text_els, existing=existing, reader=_box_reader(image_path, scale))
+
+
+def _box_reader(image_path: str, scale: float) -> Callable[[float, float, float, float], str] | None:
+    """Reads text inside a detection (model pixels) with Obuntu's own text reader (screen_ocr.py), or None when
+    that model/runtime is missing. Never raises: a failed reading is just no name."""
+    rd = screen_ocr.shared()
+    if rd is None:
+        return None
+    try:
+        from PIL import Image  # type: ignore
+        img = Image.open(image_path)
+        img.load()
+    except Exception:  # noqa: BLE001
+        return None
+
+    def read(x1: float, y1: float, x2: float, y2: float) -> str:
+        try:
+            text, conf = rd.read_box(img, (x1 / scale, y1 / scale, x2 / scale, y2 / scale))
+        except Exception:  # noqa: BLE001
+            return ""
+        return text if conf >= MIN_READ_CONF else ""
+    return read

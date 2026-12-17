@@ -5,6 +5,10 @@ Run:  python3 /usr/local/lib/obuntu/ai/usage_tests.py
 Uses a throwaway HOME/XDG dirs; never reads real logs, never calls a provider.
 """
 from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 
 import json
 import os
@@ -139,6 +143,34 @@ class Orchestrator(unittest.TestCase):
         self.assertEqual(r["provider"], "ollama")
         self.assertEqual(r["model"], "qwen3:4b")
 
+    def test_fast_job_on_a_subscription_uses_its_small_model(self):
+        # Token saving: a quick job on Claude Pro/Max runs on Haiku, not the plan's default model.
+        st = [prov("claude-sub", "subscription", model="sonnet")]
+        r = self.pick(job="fast", status=st, usage=snap(use("claude-sub", 90)))
+        self.assertEqual((r["provider"], r["model"]), ("claude-sub", "haiku"))
+        r = self.pick(job="coding", status=st, usage=snap(use("claude-sub", 90)))
+        self.assertEqual(r["model"], "sonnet")
+        st[0]["model"] = "opus"            # the person picked a model: respected for every job
+        self.assertEqual(self.pick(job="fast", status=st, usage=snap(use("claude-sub", 90)))["model"], "opus")
+
+    def test_task_costs_group_by_task_counts_only(self):
+        rows = [
+            {"ts": NOW - 30, "provider": "claude-sub", "model": "sonnet", "job": "computer", "in": 900, "out": 40,
+             "ms": 2000, "ok": True, "est": False, "src": "pilot", "session": "p1"},
+            {"ts": NOW - 20, "provider": "claude-sub", "model": "sonnet", "job": "computer", "in": 300, "out": 20,
+             "ms": 1500, "ok": True, "est": False, "src": "pilot", "session": "p1"},
+            {"ts": NOW - 10, "provider": "codex-sub", "model": "", "job": "coding", "in": 5000, "out": 800,
+             "ms": 9000, "ok": False, "est": True, "src": "tasks", "session": "t7"},
+            {"ts": NOW - 5, "provider": "ollama", "model": "qwen3:4b", "job": "fast", "in": 50, "out": 5,
+             "ms": 300, "ok": True, "est": True, "src": "obuntu"},          # no task id: not a task
+        ]
+        out = au.task_costs(rows=rows)
+        self.assertEqual([t["id"] for t in out], ["t7", "p1"])
+        p1 = out[1]
+        self.assertEqual((p1["in"], p1["out"], p1["total"], p1["calls"], p1["ms"]), (1200, 60, 1260, 2, 3500))
+        self.assertEqual(p1["providers"], ["claude-sub:sonnet"])
+        self.assertEqual((out[0]["failed"], out[0]["estimated"], out[0]["providers"]), (1, True, ["codex-sub:default"]))
+
     def test_scoped_window_blocks_that_model_only(self):
         w = [{"label": "Weekly (Opus)", "scope": "Opus", "remaining_pct": 2}]
         st = [prov("claude-sub", "subscription", model="opus"), prov("codex-sub", "subscription", model="gpt-5")]
@@ -256,7 +288,12 @@ class Usage(unittest.TestCase):
                                               "resets_at": int(NOW + 86400)}}}},
         ]
         (d / "rollout-test.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n")
-        p = au.collect_codex({}, au._Index(), [])
+        real_which = au._which
+        au._which = lambda name: None          # same result whether or not this PC has codex installed
+        try:
+            p = au.collect_codex({}, au._Index(), [])
+        finally:
+            au._which = real_which
         self.assertTrue(p["exact"])
         self.assertAlmostEqual(p["remaining_pct"], 8.5)
         self.assertEqual(p["level"], "crit")

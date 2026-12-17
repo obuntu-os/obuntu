@@ -49,9 +49,10 @@ run "$T/nog" --float --wait -- bash -c 'echo ran >> "$LOG.count"; exit 3'; rc=$?
 grep -q -- '^foot .*--app-id=obuntu-float' "$LOG" && ok "foot fallback keeps obuntu-float" || bad "foot fallback: $(cat "$LOG")"
 [[ $rc -eq 3 && "$(wc -l < "$LOG.count")" -eq 1 ]] && ok "foot fallback runs the command once" || bad "foot fallback rc=$rc runs=$(wc -l < "$LOG.count")"
 
-# Plain window, no options: the Default apps terminal is still honoured (obuntu-default-apps absent here -> Ghostty)
+# Plain window, no options (obuntu-default-apps absent here -> Ghostty): its own process,
+# never through the D-Bus-activated desktop entry (Ghostty 1.3 then opens no window)
 run "$T/bin"
-grep -qx 'ghostty ' "$LOG" && ok "plain window stays a plain Ghostty" || bad "plain: $(cat "$LOG")"
+grep -qx 'ghostty --gtk-single-instance=false' "$LOG" && ok "plain window is its own Ghostty process" || bad "plain: $(cat "$LOG")"
 
 # Obuntu's own tools no longer start foot directly for windows the user sees
 hits="$(grep -rnE "(\"|'|\[|^|[ =])(footclient|foot)\"?,? +(\"|')?(--app-id|-e|-D|--title|--( |\"|'|,|$))" \

@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""obuntu-phone: the optional phone companion (see docs/PHONE-COMPANION.md). Off by default.
+
+Lets you see Obuntu's notifications and answer its approval and password cards from a paired phone, over Tailscale
+or a private network you choose. Super+Space, Connect, "Phone companion" (a panel in the top bar) does all of this with buttons.
+
+  obuntu-phone open                  show the Phone companion panel (no terminal)
+  obuntu-phone state                 just "on" or "off" (the menu shows it)
+  obuntu-phone status [--json]       on/off, where it listens, paired phones, whether a pairing QR is live
+  obuntu-phone on | off              turn it on (starts the per-user service) / off (stops it; phones stay paired)
+  obuntu-phone interfaces            private networks it could listen on
+  obuntu-phone interface add|remove NAME    choose where it listens (Tailscale when none is chosen)
+  obuntu-phone firewall allow|remove NAME   let the phone through this computer's firewall on that network (asks for your password)
+  obuntu-phone pair [--json]         a one-time pairing QR (2 minutes, one phone); scan it with the phone's camera
+  obuntu-phone pair-cancel           drop an unused pairing QR now
+  obuntu-phone devices [--json]      paired phones
+  obuntu-phone remove ID|NAME        unpair one phone (it stops working at once)
+  obuntu-phone forget-all            unpair every phone
+  obuntu-phone serve                 the service itself (systemctl --user, only while turned on)
+
+Organisation policy ([ai] allow_phone_companion = false) turns it off and cannot be switched on here.
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+_lib = pathlib.Path(os.environ.get("OBUNTU_LIB", "/usr/local/lib/obuntu"))
+if not _lib.is_dir():
+    _lib = pathlib.Path(__file__).resolve().parent.parent / "lib" / "obuntu"
+sys.path.insert(0, str(_lib))
+
+UNIT = "obuntu-phone.service"
+
+
+def _systemctl(*args: str) -> int:
+    if os.environ.get("OBUNTU_PHONE_NO_SYSTEMD") == "1":
+        return 0
+    try:
+        return subprocess.run(["systemctl", "--user", *args], capture_output=True, timeout=20).returncode
+    except (OSError, subprocess.SubprocessError):
+        return 1
+
+
+def _status() -> dict:
+    from companion import core, server
+    cfg = core.load_config()
+    ok, why = core.policy_allows()
+    st = server.read_status() if cfg["enabled"] else {}
+    ifaces = core.list_interfaces()
+    return {
+        "enabled": cfg["enabled"] and ok, "allowed": ok, "why_not": why, "running": bool(st), "port": cfg["port"],
+        "urls": st.get("urls", []), "interfaces": [dict(i, chosen=i["name"] in cfg["interfaces"], usable=i["kind"] != "other")
+                                                   for i in ifaces if any(core.is_private_addr(a, False) for a in i["addrs"])],
+        "default_interface": next((i["name"] for i in ifaces if i["kind"] == "tailscale"), ""),
+        "devices": [{k: d[k] for k in ("id", "name", "added", "last_seen")} for d in core.Devices().list()],
+        "pairing_seconds": int(core.pairing_active()),
+    }
+
+
+def _open_panel() -> bool:
+    import shutil
+    if not shutil.which("qs"):
+        return False
+    cfg = "/usr/share/obuntu/quickshell/shell.qml"
+    user_cfg = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", str(pathlib.Path.home() / ".config"))) / "quickshell/obuntu/shell.qml"
+    if user_cfg.is_file():
+        cfg = str(user_cfg)
+    try:
+        return subprocess.run(["qs", "-p", cfg, "ipc", "call", "panel", "open", "phone"], capture_output=True, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _say(obj, as_json: bool, text: str) -> None:
+    print(json.dumps(obj) if as_json else text)
+
+
+def _wait_listening(timeout_s: float = 3.0) -> None:
+    """Give the per-user service a moment to bind its sockets and publish its URLs."""
+    if os.environ.get("OBUNTU_PHONE_NO_SYSTEMD") == "1":
+        return
+    import time
+    from companion import server
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if server.read_status().get("urls"):
+            return
+        time.sleep(0.1)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2 or argv[1] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    cmd, rest = argv[1], argv[2:]
+    js = "--json" in rest
+    rest = [a for a in rest if a != "--json"]
+    if cmd == "serve":
+        from companion import server
+        return server.serve(allow_loopback=os.environ.get("OBUNTU_TESTING") == "1" and "--allow-loopback" in rest)
+    from companion import core
+    if cmd == "allowed":           # the unit's ExecCondition: the service starts only while turned on and allowed
+        return 0 if core.load_config()["enabled"] and core.policy_allows()[0] else 1
+    if cmd == "open":
+        if _open_panel():
+            return 0
+        print("The Obuntu desktop isn't running here. Use: obuntu-phone status | on | off | pair", file=sys.stderr)
+        return 1
+    if cmd == "state":             # cheap: the Super+Space menu shows it as the toggle's state
+        return print("on" if core.load_config()["enabled"] and core.policy_allows()[0] else "off") or 0
+    if cmd == "status":
+        s = _status()
+        if js:
+            print(json.dumps(s))
+        else:
+            print("Phone companion: " + ("on" if s["enabled"] else "off") + ("" if s["allowed"] else f" ({s['why_not']})"))
+            for u in s["urls"]:
+                print(f"  listens on {u['url']} ({u['iface']})")
+            for d in s["devices"]:
+                print(f"  paired: {d['name']} ({d['id']}) last seen {d['last_seen'] or 'never'}")
+        return 0
+    if cmd == "on":
+        ok, why = core.policy_allows()
+        if not ok:
+            print(why, file=sys.stderr)
+            return 2
+        cfg = core.load_config()
+        cfg["enabled"] = True
+        core.save_config(cfg)
+        rc = _systemctl("enable", "--now", UNIT)
+        if rc == 0:
+            _wait_listening()
+        _say({"ok": rc == 0}, js, "Phone companion is on." if rc == 0 else "Saved, but the service did not start (systemctl --user status obuntu-phone).")
+        return 0 if rc == 0 else 1
+    if cmd == "off":
+        cfg = core.load_config()
+        cfg["enabled"] = False
+        core.save_config(cfg)
+        core.cancel_pairing()
+        _systemctl("disable", "--now", UNIT)
+        _say({"ok": True}, js, "Phone companion is off. Paired phones stay paired but cannot reach this computer.")
+        return 0
+    if cmd == "interfaces":
+        s = _status()
+        for i in s["interfaces"]:
+            print(f"{i['name']}  {i['kind']}  {' '.join(i['addrs'])}" + ("  [chosen]" if i["chosen"] else ""))
+        return 0
+    if cmd == "interface" and len(rest) == 2 and rest[0] in ("add", "remove"):
+        cfg = core.load_config()
+        names = [n for n in cfg["interfaces"] if n != rest[1]]
+        if rest[0] == "add":
+            if rest[1] not in [i["name"] for i in core.list_interfaces()]:
+                print("No such network interface (obuntu-phone interfaces).", file=sys.stderr)
+                return 1
+            names.append(rest[1])
+        cfg["interfaces"] = names
+        core.save_config(cfg)
+        if cfg.get("enabled"):
+            _systemctl("restart", UNIT)
+            _wait_listening()
+        return 0
+    if cmd == "firewall" and len(rest) == 2:
+        argv = core.firewall_argv(rest[0], rest[1], core.load_config()["port"])
+        if not argv or rest[1] not in [i["name"] for i in core.list_interfaces()]:
+            print("Use: obuntu-phone firewall allow|remove NETWORK-NAME (see: obuntu-phone interfaces).", file=sys.stderr)
+            return 2
+        if os.environ.get("OBUNTU_PHONE_NO_SYSTEMD") == "1":
+            print(" ".join(argv))
+            return 0
+        return subprocess.run(argv).returncode
+    if cmd == "pair":
+        s = _status()
+        if not s["enabled"]:
+            print(s["why_not"] or "Turn the phone companion on first.", file=sys.stderr)
+            return 2
+        if not s["urls"]:
+            print("The phone companion has no private network to listen on yet (is Tailscale connected?).", file=sys.stderr)
+            return 3
+        from companion import server
+        st = server.read_status()
+        token, exp = core.new_pairing()
+        url = f"{s['urls'][0]['url']}/pair#t={token}&k={st.get('fp', '')}"
+        out = {"url": url, "expires_in": int(core.PAIR_TTL_S), "qr": core.qr_matrix(url), "urls": [u["url"] for u in s["urls"]],
+               "trusted": s["urls"][0].get("trusted", "pinned")}
+        if js:
+            print(json.dumps(out))
+        else:
+            print("Scan this with the phone's camera (valid for 2 minutes, one phone):\n  " + url)
+        return 0
+    if cmd == "pair-cancel":
+        core.cancel_pairing()
+        return 0
+    if cmd == "devices":
+        devs = core.Devices().list()
+        if js:
+            print(json.dumps([{k: d[k] for k in ("id", "name", "added", "last_seen")} for d in devs]))
+        else:
+            for d in devs:
+                print(f"{d['id']}  {d['name']}  added {d['added'][:10]}  last seen {d['last_seen'] or 'never'}")
+        return 0
+    if cmd == "remove" and len(rest) == 1:
+        n = core.Devices().remove(rest[0])
+        print(f"Removed {n} phone(s)." if n else "No such phone.")
+        return 0 if n else 1
+    if cmd == "forget-all":
+        for d in core.Devices().list():
+            core.Devices().remove(d["id"])
+        print("All phones removed.")
+        return 0
+    print("Unknown command. See: obuntu-phone --help", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -262,6 +262,9 @@ def plan_ai(settings: dict, ctx: Context):
         "subscriptions_allowed": ai.get("allow_subscriptions"),
         "computer_control_allowed": ai.get("computer_control"),
         "mcp_control_allowed": ai.get("allow_mcp_control"),
+        "remembered_grants_allowed": ai.get("allow_remembered_grants"),
+        "secret_requests_allowed": ai.get("allow_secret_requests"),
+        "phone_companion_allowed": ai.get("allow_phone_companion"),
         "cloud_screenshots_allowed": ai.get("allow_cloud_screenshots"),
         "cloud_voice_allowed": voice.get("cloud_dictation"),
     }
@@ -333,6 +336,50 @@ def plan_browser(settings: dict, ctx: Context):
     return acts, notes
 
 
+# --------------------------------------------------------------------------- 802.1X Wi-Fi
+
+NM_DIR = "/etc/NetworkManager/system-connections"
+WIFI_KEYFILE = NM_DIR + "/obuntu-policy-wifi.nmconnection"
+WIFI_CA = "/etc/obuntu/managed/8021x-ca.pem"
+
+
+def plan_wifi_8021x(settings: dict, ctx: Context):
+    """A managed enterprise Wi-Fi profile. The password is not stored: NetworkManager asks the user
+    (password-flags=1) and its secret agent keeps it in the user's keyring."""
+    w = settings.get("wifi_8021x") or {}
+    reload_cmd = Action("run", argv=["nmcli", "connection", "reload"], dest=WIFI_KEYFILE,
+                        why="NetworkManager reads the new profile")
+    if not w:
+        return [_rm(WIFI_KEYFILE, "enterprise Wi-Fi no longer managed"), _rm(WIFI_CA), reload_cmd], []
+    eap = w.get("eap", "peap")
+    phase2 = w.get("phase2", "mschapv2")
+    ssid = w["ssid"]
+    key = [
+        ctx.header(),
+        "[connection]\n",
+        f"id={ctx.org or 'Organisation'} Wi-Fi ({ssid})\n",
+        "type=wifi\nautoconnect=true\nautoconnect-priority=10\n",
+        f"\n[wifi]\nmode=infrastructure\nssid={ssid}\n",
+        "\n[wifi-security]\nkey-mgmt=wpa-eap\n",
+        f"\n[802-1x]\neap={eap};\nphase2-auth={phase2}\n",
+        f"ca-cert={WIFI_CA}\ndomain-suffix-match={w['server_name']}\n",
+    ]
+    if w.get("anonymous_identity"):
+        key.append(f"anonymous-identity={w['anonymous_identity']}\n")
+    key.append("password-flags=1\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n")
+    pem = w["ca_cert_pem"].replace("\r\n", "\n")
+    if not pem.endswith("\n"):
+        pem += "\n"
+    return [_w(WIFI_CA, pem, "the CA certificate that must have signed the RADIUS server's certificate"),
+            _w(WIFI_KEYFILE, "".join(key), f"enterprise Wi-Fi '{ssid}' ({eap.upper()}/{phase2})", 0o600),
+            reload_cmd], ["the user is asked for their username and password the first time they connect"]
+
+
+def plan_permissions(settings: dict, ctx: Context):
+    from enterprise import permissions          # roles from domain groups / Cloud assignment: see permissions.py
+    return permissions.plan(settings, ctx)
+
+
 ENFORCERS = {
     "screen": plan_screen,
     "usb": plan_usb,
@@ -340,6 +387,8 @@ ENFORCERS = {
     "apt": plan_apt,
     "ai": plan_ai,
     "browser": plan_browser,
+    "wifi_8021x": plan_wifi_8021x,
+    "permissions": plan_permissions,
 }
 
 

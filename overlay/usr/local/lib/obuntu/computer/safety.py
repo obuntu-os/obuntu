@@ -23,6 +23,8 @@ from typing import Any
 from . import (
     ABORT_FLAG_PATH,
     ACTIVE_FLAG_PATH,
+    CONFIRM_REQ_PATH,
+    AGENT_TYPING_PATH,
     COMPUTER_AUDIT_LOG,
     LAST_ESC_PATH,
     PAUSE_FLAG_PATH,
@@ -292,6 +294,18 @@ class SessionA11yScope:
                 pass
 
 
+def agent_typing_active(now_ms: int | None = None) -> bool:
+    """True while Pilot itself is typing (actuator.agent_typing writes an expiry in ms)."""
+    try:
+        if AGENT_TYPING_PATH.is_symlink():
+            return False
+        raw = AGENT_TYPING_PATH.read_text().strip()
+        until = int(raw) if raw.isascii() and raw.isdigit() else 0
+    except (OSError, ValueError):
+        return False
+    return (now_ms if now_ms is not None else int(time.time() * 1000)) <= until
+
+
 def handle_escape_press() -> bool:
     """
     Fallback handler matching `obuntu-computer-esc` (flock-serialized millisecond epoch in `last-esc`).
@@ -299,6 +313,8 @@ def handle_escape_press() -> bool:
     """
     if not (ACTIVE_FLAG_PATH.is_file() and not ACTIVE_FLAG_PATH.is_symlink()):
         return False
+    if agent_typing_active():
+        return False  # wtype's keymap makes Pilot's own typing look like Escape (see agent_typing)
     get_runtime_dir()
     lock_path = RUNTIME_DIR / ".esc.lock"
     fd_lock = None
@@ -364,8 +380,14 @@ class HumanOverrideMonitor:
     """
 
     def __init__(self, *, enable_mouse_takeover: bool = True, threshold_px: float = 40.0,
-                 pause_on_takeover: bool = False, sustain_polls: int = 3, settle_s: float = 0.6):
+                 pause_on_takeover: bool = False, sustain_polls: int = 3, settle_s: float = 0.6,
+                 soft_takeover: bool = False):
         self.enable_mouse_takeover = enable_mouse_takeover
+        # soft_takeover (MCP): a deliberate mouse move does not kill the session. It is remembered
+        # (take_takeover) so the next mutating call can say "paused, you moved the mouse; continue?"
+        # and read-only calls just carry on. The baseline is re-synced either way.
+        self.soft_takeover = soft_takeover
+        self._takeover_px = 0
         # Pilot: physical input PAUSES the run (user takes over) instead of aborting it;
         # removing the pause flag ("Hand back") resumes with a fresh look at the screen.
         self.pause_on_takeover = pause_on_takeover
@@ -413,6 +435,15 @@ class HumanOverrideMonitor:
     def is_paused(self) -> bool:
         return PAUSE_FLAG_PATH.exists()
 
+    def take_takeover(self) -> int:
+        """Pixels of a person's mouse move noted since the last call (0 = none); clears it and re-baselines."""
+        with self._lock:
+            px, self._takeover_px = self._takeover_px, 0
+        if px:
+            self.sync_cursor_baseline()
+            self.follow_cursor_for(1.0)
+        return px
+
     def pause_reason(self) -> str:
         """'takeover' | 'user' | 'needs_foreground' | 'question' | '' (not paused)."""
         if not PAUSE_FLAG_PATH.exists():
@@ -451,7 +482,7 @@ class HumanOverrideMonitor:
             self._suspended = suspended
         if not suspended:
             self.sync_cursor_baseline()
-            self.follow_cursor_for(1.5)
+            self.follow_cursor_for(2.5)
 
     def trigger_abort(self, reason: str) -> None:
         with self._lock:
@@ -557,19 +588,29 @@ class HumanOverrideMonitor:
             with self._lock:
                 suspended = self._suspended
             paused = self.is_paused()
-            if paused or suspended:
+            # Another process's approval card (a second MCP server of the same client) also means the
+            # person's hand is on the mouse: never read that as a take-over.
+            if paused or suspended or CONFIRM_REQ_PATH.exists():
                 was_inactive = True
                 self._stop_ev.wait(0.05)
                 continue
             if was_inactive:
                 # Resuming from a pause or an approval card: the person's hand is still on the
-                # mouse (they just clicked Continue / Approve). Follow it briefly, then lock on.
-                self.follow_cursor_for(1.5)
+                # mouse (they just clicked Continue / Approve). Re-baseline, follow it for a settle
+                # period, then lock on.
+                self.sync_cursor_baseline()
+                self.follow_cursor_for(2.5)
                 was_inactive = False
 
             if self.enable_mouse_takeover:
                 verdict = self._poll(time.monotonic(), cursor_pos())
                 if verdict:
+                    if self.soft_takeover:
+                        with self._lock:
+                            self._takeover_px = verdict
+                        self.sync_cursor_baseline()
+                        self.follow_cursor_for(1.0)
+                        continue
                     if self.pause_on_takeover:
                         self.request_pause("takeover", f"You moved the mouse ({verdict}px)")
                         continue

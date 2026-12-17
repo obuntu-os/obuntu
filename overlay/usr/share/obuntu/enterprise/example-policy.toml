@@ -44,6 +44,9 @@ approved_cloud_providers = []
 allow_subscriptions = false
 computer_control = true
 allow_mcp_control = false
+allow_remembered_grants = false          # agents ask on every new session (no "Always allow")
+allow_secret_requests = false            # AI agents cannot ask you for a password privately
+allow_phone_companion = false            # no pairing a phone to see notifications or answer approval cards
 allow_cloud_screenshots = false
 
 [voice]
@@ -54,3 +57,16 @@ homepage = "https://intranet.example.ltd"
 block_other_extensions = false
 chromium_extension_allowlist = []
 firefox_extension_allowlist = []
+
+# Enterprise Wi-Fi (WPA-Enterprise, PEAP or TTLS). No password goes here: the user is asked
+# the first time they connect. The CA certificate and the server name are both required.
+# [wifi_8021x]
+# ssid = "Example-Corp"
+# eap = "peap"                      # or "ttls"
+# phase2 = "mschapv2"               # or "pap"
+# server_name = "radius.example.ltd"
+# ca_cert_pem = """
+# -----BEGIN CERTIFICATE-----
+# ...
+# -----END CERTIFICATE-----
+# """

@@ -15,6 +15,24 @@ case "$mode" in
   *) echo "Usage: obuntu-computer-esc [--stop]" >&2; exit 2 ;;
 esac
 
+# While Pilot itself types (wtype), ignore Escape: wtype's own keymap puts the first typed
+# character on keycode 9, which Hyprland's `bindn = , Escape` sees as Escape, so typing
+# "eel" looked like Esc Esc and stopped the task. agent-typing holds an expiry (ms since epoch);
+# Super+Shift+Escape, the Stop button and taking the mouse still stop Pilot at any time.
+agent_typing() {
+  local rt="${XDG_RUNTIME_DIR:-/run/user/${UID}}" f until now
+  f="${rt}/obuntu/computer/agent-typing"
+  [[ -f "$f" && ! -L "$f" ]] || return 1
+  IFS= read -r until < "$f" 2>/dev/null || return 1
+  [[ "$until" =~ ^[0-9]+$ ]] || return 1
+  now="${EPOCHREALTIME/[.,]/}"; now="${now%???}"
+  [[ "$now" =~ ^[0-9]+$ ]] || return 1
+  (( 10#$now <= 10#$until ))
+}
+if [[ "$mode" == "esc" ]] && agent_typing; then
+  exit 0
+fi
+
 # Native zero-unsafe Rust fast path (~1ms, flock-serialized) with guaranteed bash fallback
 if [[ -f /usr/bin/waypilot-core && -x /usr/bin/waypilot-core ]]; then
   if [[ "$mode" == "--stop" ]]; then

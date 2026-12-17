@@ -2075,6 +2075,8 @@ def render_rtd3_socket_units(serve_cmd: list[str], port: int, idle_sec: int) -> 
         "obuntu-llm-backend.service": (
             "[Unit]\nDescription=Obuntu LLM Backend Server\n\n"
             f"[Service]\nExecStart={cmd_str}\nRestart=no\n"
+            # heavy work: low priority, CPU cap of "Background AI work" (obuntu-heavy), paused when the CPU is too hot
+            "Slice=obuntu-heavy.slice\nNice=10\nIOSchedulingClass=best-effort\nIOSchedulingPriority=7\n"
         ),
     }
 

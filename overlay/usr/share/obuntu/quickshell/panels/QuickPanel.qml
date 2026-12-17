@@ -14,9 +14,10 @@ import qs.theme
 // Battery & power, System, Tailscale, Share (Taildrop), Voice typing, plus a
 // task runner that shows live progress for installs and sign-ins. Native Pipewire / BlueZ / UPower bindings and nmcli,
 // so nothing opens a terminal. Click outside or press Esc to close.
-//   qs ipc call panel open audio|network|bluetooth|power|perf|security|session|calendar|titlebars|tailscale|share|voice
+//   qs -p /usr/share/obuntu/quickshell/shell.qml ipc call panel open audio|network|bluetooth|power|perf|security|secureboot|malware|session|calendar|titlebars|tailscale|share|voice|phone
 Scope {
     id: qp
+    readonly property var uiWindow: win   // for UiDescribe (qs -p shell.qml ipc call ui describe)
     required property var theme
     property var diagState: ({})
     property var monState: ({})
@@ -26,27 +27,58 @@ Scope {
     property real anchorX: -1          // screen x of the bar icon that opened us; -1 = right edge
 
     // Old names still work: "system" is now Security, "mem"/"cpu" are Performance
-    function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : n; }
+    function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : (n === "secure-boot" || n === "sb") ? "secureboot" : (n === "antivirus" || n === "av") ? "malware" : (n === "screen-share" || n === "sharing") ? "screenshare" : (n === "phone-companion" || n === "phones") ? "phone" : n === "doctor" ? "problems" : n; }
     function toggle(name, scr, x) {
         name = norm(name);
-        if (grabShut.running && grabShut.section === name && grabShut.screen === scr) return;   // that click already closed it
+        if (dismiss.justClosed(scr) && dismiss.lastSection === name) return;   // that click already closed it
         if (section === name && targetScreen === scr) { close(); return; }
         targetScreen = scr || Quickshell.screens[0];
         anchorX = (x === undefined || x === null) ? -1 : x;
         section = name;
     }
     function close() { section = ""; }
+    // IPC opens (ipc call panel open|network|appearance|toggle): the focused monitor, centred under
+    // the bar because no bar icon is known. Always re-resolved, so a stale screen from an earlier
+    // click can't keep the panel on a monitor the user isn't looking at.
+    function ipcScreen() {
+        const list = Quickshell.screens, mon = Hyprland.focusedMonitor;
+        let scr = list.length ? list[0] : null;
+        for (let i = 0; i < list.length; i++) if (mon && list[i].name === mon.name) scr = list[i];
+        return scr;
+    }
+    function ipcPlace() {
+        const scr = ipcScreen();
+        targetScreen = scr;
+        anchorX = scr ? Math.round(scr.width / 2) : -1;
+    }
     function run(cmd) { Quickshell.execDetached(["bash", "-lc", cmd]); }
 
     IpcHandler {
         target: "panel"
-        function open(name: string): void { qp.targetScreen = qp.targetScreen || Quickshell.screens[0]; qp.anchorX = -1; qp.section = qp.norm(name); }
-        function toggle(name: string): void { qp.toggle(name, Quickshell.screens[0]); }
+        function open(name: string): void { qp.ipcPlace(); qp.section = qp.norm(name); }
+        function toggle(name: string): void { const s = qp.ipcScreen(); qp.toggle(name, s, s ? s.width / 2 : undefined); }
         function close(): void { qp.close(); }
-        // Show a shell command's progress in the panel: qs ipc call panel run "<title>" "<command>"
+        // The "Ask AI" buttons' actions (also for the offscreen smoke test): the failed task / a Security check
+        function askaitask(): void { qp.askAiTask(); }
+        function askaicheck(id: string, name: string, detail: string): void { qp.askAiCheck({ id: id, fail_name: name, detail: detail }); }
+        // VPN tab with its inline form open: qs -p /usr/share/obuntu/quickshell/shell.qml ipc call panel vpn add | import | list
+        function vpn(action: string): void {
+            network("vpn");
+            if (action === "add") { netSection.addType = "wireguard"; netSection.adding = true; }
+            else if (action === "import") netSection.openImport();
+        }
+        // Network panel on a tab: qs -p /usr/share/obuntu/quickshell/shell.qml ipc call panel network vpn   (wifi | vpn | tailscale | wired)
+        function network(tab: string): void {
+            qp.ipcPlace();
+            if (tab === "tailscale") { qp.section = "tailscale"; return; }
+            qp.netTab = tab || "wifi"; qp.section = "network";
+        }
+        // Show a shell command's progress in the panel: qs -p /usr/share/obuntu/quickshell/shell.qml ipc call panel run "<title>" "<command>"
         function run(title: string, command: string): void { qp.runTask(title, ["bash", "-c", command]); }
         // A sign-in (obuntu-ai-signin): status, link and device code as buttons, answers via stdin
         function signin(title: string, command: string): void { qp.runTask(title, ["bash", "-c", command], { interactive: true }); }
+        // What the top-bar progress chip shows now (JSON: show, kind, state, title, pct, queue)
+        function chip(): string { return JSON.stringify(qp.chip); }
     }
 
     onSectionChanged: {
@@ -54,7 +86,7 @@ Scope {
         wifiPassFor = "";
         netStatus = "";
         if (section === "network") { radioProc.running = true; savedProc.running = true; wifiProc.running = true; }
-        if (section === "power") { brightProc.running = true; kbdProc.running = true; }
+        if (section === "power") { brightProc.running = true; kbdProc.running = true; qp.coolError = ""; qp.coolRefresh(); }
         if (section === "perf") { perfConfirm = ""; perfProc.running = true; }
         if (section === "calendar") calOffset = 0;
         if (section === "titlebars") tbProc.running = true;
@@ -64,6 +96,8 @@ Scope {
         if (section === "voice") { voiceProc.running = true; vmMore = ""; vmListProc.running = true; }
         if (section !== "share") qrPath = "";
         if (section === "voice") voiceStatusProc.running = true;
+        // Closing the panel while a task waits for a typed answer cancels that task
+        if (section !== "task" && taskState === "input") { taskState = ""; nextTaskTimer.restart(); }
         if (section !== "") qpFocus.restart();
         Theme.ringHidden = section !== "";     // sticks only for a mouse open (Theme.pointerOpen)
     }
@@ -82,29 +116,29 @@ Scope {
         property bool warn: false
         Layout.fillWidth: true
         implicitHeight: 78
-        radius: 10
+        radius: Theme.radius
         color: qp.theme.surface
         ColumnLayout {
             anchors.fill: parent
             anchors.margins: 10
             spacing: 2
-            Text { text: parent.parent.label; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10 }
+            Text { text: parent.parent.label; color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs }
             Text {
                 text: parent.parent.big !== "" ? parent.parent.big : Math.round(parent.parent.value) + "%"
-                color: parent.parent.warn || parent.parent.value >= 90 ? qp.theme.red : qp.theme.fg
-                font.family: "Inter"; font.pixelSize: 20; font.bold: true
+                color: parent.parent.warn || parent.parent.value >= 90 ? Theme.redText : qp.theme.fg
+                font.family: Theme.font; font.pixelSize: Theme.textXl; font.bold: true
             }
             Rectangle {
                 Layout.fillWidth: true; implicitHeight: 3; radius: 2; color: qp.theme.border
                 Rectangle {
                     width: parent.width * Math.min(1, parent.parent.parent.value / 100); height: 3; radius: 2
                     color: parent.parent.parent.value >= 90 ? qp.theme.red : parent.parent.parent.value >= 70 ? qp.theme.yellow : qp.theme.accent
-                    Behavior on width { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+                    Behavior on width { NumberAnimation { duration: Theme.slow; easing.type: Theme.easing } }
                 }
             }
             Text {
                 Layout.fillWidth: true
-                text: parent.parent.sub; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10
+                text: parent.parent.sub; color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
                 elide: Text.ElideRight
             }
         }
@@ -131,42 +165,19 @@ Scope {
         Repeater {
             id: chRep
             model: ch.options
-            delegate: Rectangle {
+            delegate: ObChip {
                 required property var modelData
                 required property int index
-                readonly property bool on: ch.value === modelData.value
-                activeFocusOnTab: on || activeFocus || (index === 0 && !ch.options.some(o => o.value === ch.value))
-                Keys.onPressed: ev => {
-                    const k = ev.key;
-                    if (Theme.isActivate(ev)) ch.picked(modelData.value);
-                    else if (k === Qt.Key_Right || k === Qt.Key_Down) ch.pickAt(index + 1);
-                    else if (k === Qt.Key_Left || k === Qt.Key_Up) ch.pickAt(index - 1);
-                    else if (k === Qt.Key_Home) ch.pickAt(0);
-                    else if (k === Qt.Key_End) ch.pickAt(chRep.count - 1);
-                    else return;
-                    ev.accepted = true;
-                }
-                Accessible.role: Accessible.RadioButton
-                Accessible.name: modelData.label
-                Accessible.checkable: true
-                Accessible.checked: on
-                Accessible.focusable: true
-                Accessible.onPressAction: ch.picked(modelData.value)
-                FocusRing {}
                 Layout.fillWidth: true
-                implicitHeight: 28
-                radius: 8
-                color: on ? Qt.rgba(Qt.color(qp.theme.accent).r, Qt.color(qp.theme.accent).g, Qt.color(qp.theme.accent).b, 0.18)
-                     : (chMa.containsMouse ? qp.theme.surface : "transparent")
-                border.width: 1
-                border.color: on ? qp.theme.accent : qp.theme.border
-                Text {
-                    anchors.centerIn: parent
-                    text: modelData.label
-                    color: on ? qp.theme.fg : qp.theme.muted
-                    font.family: "Inter"; font.pixelSize: 11; font.bold: on
-                }
-                MouseArea { id: chMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ch.picked(modelData.value) }
+                text: modelData.label
+                clickable: true
+                grouped: true
+                tone: "accent"
+                selected: ch.value === modelData.value
+                tabStop: selected || activeFocus || (index === 0 && !ch.options.some(o => o.value === ch.value))
+                onClicked: ch.picked(modelData.value)
+                onStep: d => ch.pickAt(index + d)
+                onJump: last => ch.pickAt(last ? chRep.count - 1 : 0)
             }
         }
     }
@@ -182,7 +193,7 @@ Scope {
         property bool checked: false
         property bool arrows: true
         property bool deletable: false
-        property real radius: 6
+        property real radius: Theme.radiusSm
         property real ringGap: 2
         signal activated()
         signal deleted()
@@ -224,24 +235,26 @@ Scope {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 0
-            Text { text: sr.text; color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 12 }
-            Text { visible: sr.sub !== ""; Layout.fillWidth: true; text: sr.sub; wrapMode: Text.WordWrap; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10 }
+            Text { text: sr.text; color: qp.theme.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+            Text { visible: sr.sub !== ""; Layout.fillWidth: true; text: sr.sub; wrapMode: Text.WordWrap; color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs }
         }
         ObToggle { checked: sr.checked; label: sr.text; description: sr.sub; onToggled: sr.toggled() }
     }
     component Title: Text {
         color: qp.theme.fg
-        font.family: "Inter"
-        font.pixelSize: 14
+        font.family: Theme.font
+        font.pixelSize: Theme.textLg
         font.bold: true
+        Accessible.role: Accessible.Heading
+        Accessible.name: text
         Layout.fillWidth: true
     }
     component Label: Text {
         color: qp.theme.muted
-        font.family: "Inter"
-        font.pixelSize: 11
+        font.family: Theme.font
+        font.pixelSize: Theme.textSm
         Layout.fillWidth: true
-        Layout.topMargin: 6
+        Layout.topMargin: Theme.space2 - 2
         elide: Text.ElideRight
     }
     component Sep: Rectangle {
@@ -263,13 +276,13 @@ Scope {
         implicitHeight: 32
         Rectangle {
             anchors.fill: parent
-            radius: 6
+            radius: Theme.radiusSm
             color: qp.theme.surface
             visible: ma.containsMouse && !b.active
         }
         Rectangle {
             anchors.fill: parent
-            radius: 6
+            radius: Theme.radiusSm
             color: qp.theme.accent
             opacity: 0.16
             visible: b.active
@@ -283,15 +296,15 @@ Scope {
                 visible: b.icon !== ""
                 text: b.icon
                 color: b.active ? qp.theme.accent : b.tint
-                font.family: "JetBrains Mono"
+                font.family: Theme.mono
                 font.pixelSize: 14
                 Layout.preferredWidth: 18
             }
             Text {
                 text: b.label
                 color: b.active ? qp.theme.accent : b.tint
-                font.family: "Inter"
-                font.pixelSize: 12
+                font.family: Theme.font
+                font.pixelSize: Theme.textMd
                 font.bold: b.active
                 elide: Text.ElideRight
                 Layout.fillWidth: true
@@ -300,8 +313,8 @@ Scope {
                 visible: b.detail !== ""
                 text: b.detail
                 color: qp.theme.muted
-                font.family: "JetBrains Mono"
-                font.pixelSize: 10
+                font.family: Theme.mono
+                font.pixelSize: Theme.textXs
             }
         }
         Hit {
@@ -324,13 +337,13 @@ Scope {
             anchors.fill: parent
             radius: 9
             color: t.checked ? qp.theme.accent : qp.theme.surface
-            border.color: qp.theme.border
+            border.color: t.checked ? qp.theme.accent : Theme.c.muted
             Rectangle {
                 width: 14; height: 14; radius: 7
                 y: 2
                 x: t.checked ? parent.width - width - 2 : 2
-                color: qp.theme.fg
-                Behavior on x { NumberAnimation { duration: 120 } }
+                color: t.checked ? Theme.onAccent : Theme.c.muted
+                Behavior on x { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
             }
         }
         Hit {
@@ -508,6 +521,7 @@ Scope {
         wifiJoin.command = ["obuntu-network", "wifi-connect", ssid];
         wifiJoin.running = true;
     }
+    function refreshWifi() { radioProc.running = true; savedProc.running = true; wifiProc.running = true; }
     function wifiClicked(n) {
         if (n.active) nm(["device", "disconnect", wifiDev], "Disconnecting…");
         else if (savedNets[n.ssid] || !n.secure) joinWifi(n.ssid, "");
@@ -588,10 +602,38 @@ Scope {
     property string taskAsk: ""
     signal taskFinished(string title, int code)
 
+    // "Ask AI" on a problem: `obuntu-ai explain` builds a small redacted pack and opens the
+    // quick-ask card, which shows exactly what would be shared; nothing is sent before Send.
+    // kind: task | check | notification; the AI gets the details itself (no copy-paste).
+    function askAi(kind, id, title, body, component, log) {
+        Quickshell.execDetached(["obuntu-ai", "explain", "--from", kind, "--id", id || "",
+                                 "--title", title || "", "--body", body || "",
+                                 "--component", component || "", "--log", (log || "").slice(-6000)]);
+        qp.close();
+    }
+    function askAiTask() {
+        askAi("task", "", qp.taskTitle, "Didn't finish", qp.taskArgv.join(" "), qp.taskLines.slice(-60).join("\n"));
+    }
+    function askAiCheck(c) {
+        askAi("check", c.id || "", c.fail_name || c.name || "", c.detail || "", "", "");
+    }
+
+    // Progress shows in the top-bar chip (TopBar.qml), never as a window that takes the
+    // keyboard: an install that asks for a password (pkexec) must find the prompt free.
+    // The panel only opens when the task needs an answer typed here (secretLabel,
+    // interactive sign-ins) or someone clicks the chip. Tasks started while one runs
+    // wait their turn (taskQueue) instead of being dropped.
+    property var taskQueue: []
+    property real taskPct: -1            // last "NN%" the task printed; -1 = unknown
+    property bool taskSeen: false        // a failure stays red in the bar until looked at
+    property real taskEndedAt: 0
     function runTask(title, argv, opts) {
         opts = opts || {};
+        if (taskProc.running || taskState === "input") {
+            taskQueue = taskQueue.concat([{ title: title, argv: argv, opts: opts }]);
+            return;
+        }
         targetScreen = opts.screen || targetScreen || Quickshell.screens[0];
-        if (taskProc.running) { section = "task"; return; }
         taskTitle = title;
         taskArgv = argv;
         taskLines = [];
@@ -605,10 +647,71 @@ Scope {
         taskStatus = "";
         taskCode = "";
         taskAsk = "";
-        section = "task";
+        taskPct = -1;
+        taskSeen = false;
+        if (taskSecretLabel !== "" || taskInteractive) section = "task";
         if (taskSecretLabel !== "") { taskState = "input"; return; }
         startTask("");
     }
+    // The chip was clicked: show the details under it
+    function showTask(scr, x) {
+        taskSeen = true;
+        toggle("task", scr, x);
+    }
+    // A task still waiting for its secret was turned down: it never started, so it
+    // must not hold the chip ("needs your answer") or the queue behind it
+    function cancelTaskInput() {
+        if (taskState !== "input") return;
+        taskState = "";
+        taskSecretLabel = "";
+        nextTaskTimer.restart();
+    }
+    function nextTask() {
+        if (!taskQueue.length || taskProc.running) return;
+        const t = taskQueue[0];
+        taskQueue = taskQueue.slice(1);
+        runTask(t.title, t.argv, t.opts);
+    }
+    Timer { id: nextTaskTimer; interval: 600; onTriggered: qp.nextTask() }
+
+    // ---------- top-bar progress chip (TopBar.qml draws it) ----------
+    // One model for everything long-running: the task runner above and VPN connects
+    // from the Network panel. state: running | asking | done | failed.
+    property string vpnActName: ""
+    property string vpnActState: ""      // running | done | failed
+    property bool vpnActSeen: false
+    function vpnActivity(name, state) {
+        vpnActName = name;
+        vpnActState = state;
+        if (state === "failed") vpnActSeen = section === "network";
+        if (state === "done") { chipToast.kind = "vpn"; chipToast.restart(); }
+    }
+    onTaskStateChanged: if (taskState === "done") { chipToast.kind = "task"; chipToast.restart(); }
+    Timer { id: chipToast; interval: 4000; property string kind: "" }
+    readonly property var chip: {
+        if (vpnActState === "running")
+            return { show: true, kind: "vpn", state: "running", title: "Connecting " + vpnActName, pct: -1, queue: 0 };
+        if (vpnActState === "failed" && !vpnActSeen)
+            return { show: true, kind: "vpn", state: "failed", title: vpnActName + " · didn't connect", pct: -1, queue: 0 };
+        const asking = taskState === "input" || (taskState === "running" && taskAsk !== "");
+        if (asking)
+            return { show: true, kind: "task", state: "asking", title: taskTitle + " · needs your answer", pct: -1, queue: taskQueue.length };
+        if (taskState === "running")
+            return { show: true, kind: "task", state: "running", title: taskTitle, pct: taskPct, queue: taskQueue.length };
+        if (chipToast.running && chipToast.kind === "vpn" && vpnActState === "done")
+            return { show: true, kind: "vpn", state: "done", title: vpnActName + " · connected", pct: -1, queue: 0 };
+        if (chipToast.running && chipToast.kind === "task" && taskState === "done")
+            return { show: true, kind: "task", state: "done", title: taskTitle + " · done", pct: -1, queue: 0 };
+        if (taskState === "failed" && !taskSeen)
+            return { show: true, kind: "task", state: "failed", title: taskTitle + " · didn't finish", pct: -1, queue: 0 };
+        return { show: false, kind: "", state: "", title: "", pct: -1, queue: 0 };
+    }
+    // The chip was clicked
+    function openChip(scr, x) {
+        if (chip.kind === "vpn") { vpnActSeen = true; netTab = "vpn"; if (section !== "network") toggle("network", scr, x); }
+        else showTask(scr, x);
+    }
+    property string netTab: "wifi"       // Network panel tab: wifi | vpn | tailscale | wired
     function startTask(secret) {
         const env = {};
         if (taskSecretEnv !== "") env[taskSecretEnv] = secret;
@@ -629,18 +732,22 @@ Scope {
                     if (cm[1] === "status") qp.taskStatus = cm[2];
                     else if (cm[1] === "url") qp.taskUrl = cm[2];
                     else if (cm[1] === "code") qp.taskCode = cm[2];
-                    else if (cm[1] === "ask") { qp.taskAsk = cm[2] || "Answer"; qp.section = "task"; }
+                    else if (cm[1] === "ask") qp.taskAsk = cm[2] || "Answer";   // the chip asks for it
                     return;
                 }
+                // Only a sign-in link (tailscale up, CLI logins print one and wait) offers
+                // "Open sign-in page"; ordinary links in update/install logs (mirrors,
+                // release notes, npm funding) are just log text.
                 const m = qp.taskInteractive ? null : l.match(/https:\/\/[^\s"'<>]+/);
-                if (m && qp.taskUrl === "") {
+                if (m && qp.taskUrl === "" && /login|auth|device|verify|activate|signin|sign-in/i.test(m[0])) {
                     qp.taskUrl = m[0];
-                    // Sign-in flows (tailscale up, CLI logins) print a URL and wait
-                    if (/login|auth|device|verify/i.test(m[0]) && !qp.taskUrlOpened) {
+                    if (!qp.taskUrlOpened) {
                         qp.taskUrlOpened = true;
                         Quickshell.execDetached(["xdg-open", m[0]]);
                     }
                 }
+                const pm = l.match(/(\d{1,3}(?:[.,]\d+)?)\s?%/g);
+                if (pm) { const v = parseFloat(pm[pm.length - 1].replace(",", ".")); if (v >= 0 && v <= 100) qp.taskPct = v; }
                 const a = qp.taskLines.slice(-399);    // whole log, scrollable
                 a.push(l);
                 qp.taskLines = a;
@@ -649,8 +756,17 @@ Scope {
         onExited: code => {
             qp.taskState = code === 0 ? "done" : "failed";
             qp.taskAsk = "";
-            if (qp.section !== "task")
-                Quickshell.execDetached(["notify-send", "-a", "Obuntu", qp.taskTitle, code === 0 ? "Finished" : "Failed: open the panel for details"]);
+            qp.taskEndedAt = Date.now();
+            if (qp.section === "task") qp.taskSeen = true;
+            // Success is a 4-second toast in the bar; a failure stays red there (and
+            // says so once in a notification, for a hidden bar)
+            if (code !== 0 && qp.section !== "task")
+                Quickshell.execDetached(["notify-send", "-a", "Obuntu", qp.taskTitle, "Didn't finish: click the red item in the top bar for details"]);
+            // Obuntu Doctor keeps a record of failed tasks (its own fixes excluded) so Problems can offer help
+            if (code !== 0 && !/^Doctor:/.test(qp.taskTitle))
+                Quickshell.execDetached(["obuntu-doctor", "record", "--source", "task", "--title", qp.taskTitle,
+                                         "--log", qp.taskLines.slice(-60).join("\n"), "--code", String(code)]);
+            nextTaskTimer.restart();
             const after = qp.taskAfter;
             qp.taskAfter = null;
             if (after) after(code);
@@ -857,7 +973,7 @@ Scope {
         readonly property var prog: m ? (qp.vmProg[m.id] || (m.downloading !== null && m.downloading !== undefined ? { pct: m.downloading, text: "downloading…" } : null)) : null
         Layout.fillWidth: true
         implicitHeight: cardCol.implicitHeight + 20
-        radius: 10
+        radius: Theme.radius
         color: qp.theme.surface
         border.width: m && m.in_use ? 1 : 0
         border.color: Qt.rgba(Qt.color(qp.theme.accent).r, Qt.color(qp.theme.accent).g, Qt.color(qp.theme.accent).b, 0.5)
@@ -869,32 +985,32 @@ Scope {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 6
-                Text { text: card.roleLabel; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; font.bold: true; font.capitalization: Font.AllUppercase }
+                Text { text: card.roleLabel; color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; font.bold: true; font.capitalization: Font.AllUppercase }
                 Rectangle {
                     visible: card.role !== "dictation"
                     implicitWidth: optT.implicitWidth + 10; implicitHeight: 15; radius: 7
                     color: "transparent"; border.width: 1; border.color: qp.theme.border
-                    Text { id: optT; anchors.centerIn: parent; text: "Optional"; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 9 }
+                    Text { id: optT; anchors.centerIn: parent; text: "Optional"; color: qp.theme.muted; font.family: Theme.font; font.pixelSize: 9 }
                 }
                 Item { Layout.fillWidth: true }
                 Rectangle {
                     visible: !!(card.m && card.m.recommended)
-                    implicitWidth: recT.implicitWidth + 12; implicitHeight: 16; radius: 8
+                    implicitWidth: recT.implicitWidth + 12; implicitHeight: 16; radius: Theme.radiusMd
                     color: Qt.rgba(Qt.color(qp.theme.accent).r, Qt.color(qp.theme.accent).g, Qt.color(qp.theme.accent).b, 0.18)
-                    Text { id: recT; anchors.centerIn: parent; text: "Recommended for this PC"; color: qp.theme.accent; font.family: "Inter"; font.pixelSize: 9; font.bold: true }
+                    Text { id: recT; anchors.centerIn: parent; text: "Recommended for this PC"; color: qp.theme.accent; font.family: Theme.font; font.pixelSize: 9; font.bold: true }
                 }
             }
             Text {
                 Layout.fillWidth: true
                 text: card.m ? card.m.name + "  ·  " + qp.vmSize(card.m.size_mb) : (qp.vmData.roles ? "No model fits this PC" : "Checking this PC…")
-                color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 13; font.bold: true
+                color: qp.theme.fg; font.family: Theme.font; font.pixelSize: Theme.text; font.bold: true
                 elide: Text.ElideRight
             }
             Text {
                 Layout.fillWidth: true
                 visible: !!card.m
                 text: card.m ? card.m.note : ""
-                color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
+                color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                 wrapMode: Text.WordWrap
             }
             Text {
@@ -905,8 +1021,8 @@ Scope {
                                 + (card.m.installed && !card.m.runtime_ready ? "  ·  needs " + card.m.runtime : "")
                                 + (card.m.installed && card.m.source && card.m.source !== "obuntu" && card.m.source !== "legacy"
                                    ? "  ·  from " + (card.m.source === "openwhispr" ? "OpenWhispr" : card.m.source === "ollama" ? "Ollama" : "Hugging Face") : "")) : ""
-                color: card.m && !card.m.fits ? qp.theme.yellow : qp.theme.muted
-                font.family: "JetBrains Mono"; font.pixelSize: 9
+                color: card.m && !card.m.fits ? Theme.yellowText : qp.theme.muted
+                font.family: Theme.mono; font.pixelSize: 9
                 elide: Text.ElideRight
             }
             // Download progress
@@ -920,13 +1036,13 @@ Scope {
                     Rectangle {
                         width: parent.width * Math.min(1, (card.prog ? card.prog.pct : 0) / 100); height: 4; radius: 2
                         color: qp.theme.accent
-                        Behavior on width { NumberAnimation { duration: 250 } }
+                        Behavior on width { NumberAnimation { duration: Theme.normal } }
                     }
                 }
                 Text {
                     Layout.fillWidth: true
                     text: card.prog ? card.prog.pct + "%  " + card.prog.text : ""
-                    color: qp.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 9; elide: Text.ElideRight
+                    color: qp.theme.muted; font.family: Theme.mono; font.pixelSize: 9; elide: Text.ElideRight
                 }
             }
             RowLayout {
@@ -949,7 +1065,7 @@ Scope {
                 }
                 Text {
                     visible: !!card.m && card.m.in_use
-                    text: "󰄬 In use"; color: qp.theme.accent; font.family: "Inter"; font.pixelSize: 11; font.bold: true
+                    text: "󰄬 In use"; color: qp.theme.accent; font.family: Theme.font; font.pixelSize: Theme.textSm; font.bold: true
                 }
                 ObButton {
                     visible: !!card.m && card.m.in_use && card.role !== "dictation"
@@ -967,7 +1083,7 @@ Scope {
                 Text {
                     text: qp.vmMore === card.role ? "Hide" : "Other models"
                     color: moreMa.containsMouse ? qp.theme.fg : qp.theme.muted
-                    font.family: "Inter"; font.pixelSize: 10
+                    font.family: Theme.font; font.pixelSize: Theme.textXs
                     Hit { id: moreMa; name: (qp.vmMore === card.role ? "Hide other " : "Other ") + card.roleLabel.toLowerCase() + " models"
                           onActivated: qp.vmMore = qp.vmMore === card.role ? "" : card.role }
                 }
@@ -1041,6 +1157,45 @@ Scope {
         interval: 2000; repeat: true
         running: qp.section === "perf"
         onTriggered: if (!perfProc.running) perfProc.running = true
+    }
+
+    // ---------- Cooling + Background AI work (Power panel; obuntu-cooling, obuntu-heavy) ----------
+    property var cool: null           // obuntu-cooling status --json
+    property bool coolBusy: false
+    property string coolError: ""
+    function coolRefresh() { if (!coolProc.running && !qp.coolBusy) coolProc.running = true; }
+    function coolSet(mode) {
+        if (qp.coolBusy) return;
+        qp.coolBusy = true; qp.coolError = "";
+        coolSetProc.command = ["obuntu-cooling", "set", mode, "--json"];
+        coolSetProc.running = true;
+    }
+    function bgSet(level) {
+        bgProc.command = ["obuntu-heavy", "level", level];
+        bgProc.running = true;
+        if (qp.cool) qp.cool = Object.assign({}, qp.cool, { background: Object.assign({}, qp.cool.background, { level: level }) });
+    }
+    function tempText(v) { return v === null || v === undefined ? "–" : Math.round(v) + " °C"; }
+    Process {
+        id: coolProc
+        command: ["obuntu-cooling", "status", "--json"]
+        stdout: StdioCollector { onStreamFinished: { try { qp.cool = JSON.parse(this.text); } catch (e) {} } }
+    }
+    Process {
+        id: coolSetProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try { const r = JSON.parse(this.text.trim().split("\n").pop()); qp.coolError = r.ok ? "" : (r.error || "Could not change the cooling mode."); }
+                catch (e) { qp.coolError = "Could not change the cooling mode."; }
+            }
+        }
+        onExited: { qp.coolBusy = false; coolProc.running = true; }
+    }
+    Process { id: bgProc; onExited: coolProc.running = true }
+    Timer {
+        interval: 3000; repeat: true
+        running: qp.section === "power"          // readings refresh only while the Power panel is open
+        onTriggered: qp.coolRefresh()
     }
 
     // ---------- Window title bars (obuntu-titlebars) ----------
@@ -1126,7 +1281,7 @@ Scope {
         themeSet.command = ["obuntu-theme-set"].concat(args);
         themeSet.running = true;
     }
-    // Tabs: theme | wallpaper | fonts | more  (qs ipc call appearance open wallpaper)
+    // Tabs: theme | wallpaper | fonts | more  (qs -p /usr/share/obuntu/quickshell/shell.qml ipc call appearance open wallpaper)
     property string appTab: "theme"
     onAppTabChanged: if (qp.section === "appearance") qp.appLoad()
     function appLoad() {
@@ -1135,8 +1290,7 @@ Scope {
         else if (qp.appTab === "more") { iconProc.running = true; extrasProc.running = true; cornersProc.running = true; dockProc.running = true; }
     }
     function openAppearance(tab) {
-        qp.targetScreen = qp.targetScreen || Quickshell.screens[0];
-        qp.anchorX = -1;
+        qp.ipcPlace();
         qp.appTab = tab || "theme";
         if (qp.section === "appearance") qp.appLoad(); else qp.section = "appearance";
     }
@@ -1220,7 +1374,10 @@ Scope {
     // ---------- Calendar ----------
     property int calOffset: 0
     property date calNow: new Date()
-    Timer { interval: 30000; repeat: true; running: qp.section === "calendar"; onTriggered: qp.calNow = new Date() }
+    // Fresh the moment the panel opens (triggeredOnStart), then every second while it is
+    // open: with a 30 s tick it showed the time it was last closed, and around
+    // midnight yesterday's date
+    Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: qp.section === "calendar"; onTriggered: qp.calNow = new Date() }
     onCalOffsetChanged: calNow = new Date()
     function isoWeek(d) {
         const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
@@ -1233,26 +1390,18 @@ Scope {
     FileView { id: hostFile; path: "/etc/hostname" }
 
     // ---------- windows ----------
-    // Transparent click-catcher: clicking anywhere else closes the panel
-    PanelWindow {
-        id: qpBackdrop
-        visible: qp.section !== ""
-        screen: qp.targetScreen
-        color: "transparent"
-        anchors { top: true; bottom: true; left: true; right: true }
-        WlrLayershell.layer: WlrLayer.Top
-        WlrLayershell.exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "obuntu-panel-backdrop"
-        MouseArea { anchors.fill: parent; onClicked: qp.close() }
-    }
-    // A click on any other window or monitor (apps, dock, another screen) closes it too.
-    // grabShut stops the bar icon whose press ended the grab from reopening the panel.
-    HyprlandFocusGrab {
-        windows: [qpBackdrop, win]
+    // Closes on a click outside (this monitor, other apps, the dock, other monitors),
+    // Esc, another panel opening, focus or workspace changes and password prompts.
+    // justClosed() stops the bar icon whose press closed it from reopening it.
+    PopupDismiss {
+        id: dismiss
+        name: "quickpanel"
         active: qp.section !== ""
-        onCleared: { grabShut.section = qp.section; grabShut.screen = qp.targetScreen; grabShut.restart(); qp.close(); }
+        screen: qp.targetScreen
+        windows: [win]
+        onDismissed: why => { dismiss.lastSection = qp.section; qp.close(); }
+        property string lastSection: ""
     }
-    Timer { id: grabShut; interval: 400; property string section: ""; property var screen: null }
 
     PanelWindow {
         id: win
@@ -1267,13 +1416,14 @@ Scope {
             left: qp.anchorX < 0 ? win.sw - win.implicitWidth - 8
                 : Math.max(8, Math.min(win.sw - win.implicitWidth - 8, Math.round(qp.anchorX - win.implicitWidth / 2)))
         }
-        implicitWidth: qp.section === "session" ? 440 : qp.section === "calendar" ? 300 : (qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice") ? 380 : 340
+        implicitWidth: qp.section === "calendar" ? Theme.panelNarrow
+            : (qp.section === "session" || qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice" || qp.section === "network" || qp.section === "tailscale" || qp.section === "secureboot" || qp.section === "malware" || qp.section === "screenshare" || qp.section === "phone" || qp.section === "problems") ? Theme.panelWide : Theme.panelW
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
         // Take the keyboard while open (the backdrop click closes it), so Tab, arrows
         // and Escape work however the panel was opened (bar click, keyboard, IPC).
-        WlrLayershell.keyboardFocus: qp.section !== "" ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
         Timer {
             id: qpFocus
@@ -1284,11 +1434,22 @@ Scope {
         Rectangle {
             id: qpCard
             anchors.fill: parent
-            radius: 10
+            radius: Theme.radius
             color: qp.theme.bg
             border.color: qp.theme.border
             border.width: 1
             focus: true
+            // Open: a short fade and 6 px drop-in (instant with reduced motion)
+            transform: Translate { id: cardShift }
+            Connections {
+                target: win
+                function onVisibleChanged() { if (win.visible) openAnim.restart(); }
+            }
+            ParallelAnimation {
+                id: openAnim
+                NumberAnimation { target: qpCard; property: "opacity"; from: 0; to: 1; duration: Theme.normal; easing.type: Theme.easing }
+                NumberAnimation { target: cardShift; property: "y"; from: -6; to: 0; duration: Theme.normal; easing.type: Theme.easing }
+            }
             Keys.onEscapePressed: qp.close()
             PointerSpy {}
             Keys.onPressed: ev => {
@@ -1327,9 +1488,9 @@ Scope {
                             readonly property bool m: !!(parent.parent.sink && parent.parent.sink.audio && parent.parent.sink.audio.muted)
                             text: m ? "󰖁" : "󰕾"
                             color: m ? qp.theme.muted : qp.theme.fg
-                            font.family: "JetBrains Mono"; font.pixelSize: 16
+                            font.family: Theme.mono; font.pixelSize: 16
                             Hit {
-                                name: "Mute output"; checkable: true; checked: parent.m; radius: 4
+                                name: "Mute output"; checkable: true; checked: parent.m; radius: Theme.radiusXs
                                 onActivated: { const s = parent.parent.parent.sink; if (s && s.audio) s.audio.muted = !s.audio.muted; }
                             }
                         }
@@ -1340,7 +1501,7 @@ Scope {
                         }
                         Text {
                             text: (parent.parent.sink && parent.parent.sink.audio) ? Math.round(parent.parent.sink.audio.volume * 100) + "%" : "–"
-                            color: qp.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 11
+                            color: qp.theme.muted; font.family: Theme.mono; font.pixelSize: Theme.textSm
                             Layout.preferredWidth: 34
                             horizontalAlignment: Text.AlignRight
                         }
@@ -1363,10 +1524,10 @@ Scope {
                         Text {
                             readonly property bool m: !!(parent.parent.source && parent.parent.source.audio && parent.parent.source.audio.muted)
                             text: m ? "󰍭" : "󰍬"
-                            color: m ? qp.theme.red : qp.theme.fg
-                            font.family: "JetBrains Mono"; font.pixelSize: 16
+                            color: m ? Theme.redText : qp.theme.fg
+                            font.family: Theme.mono; font.pixelSize: 16
                             Hit {
-                                name: "Mute microphone"; checkable: true; checked: parent.m; radius: 4
+                                name: "Mute microphone"; checkable: true; checked: parent.m; radius: Theme.radiusXs
                                 onActivated: { const s = parent.parent.parent.source; if (s && s.audio) s.audio.muted = !s.audio.muted; }
                             }
                         }
@@ -1377,7 +1538,7 @@ Scope {
                         }
                         Text {
                             text: (parent.parent.source && parent.parent.source.audio) ? Math.round(parent.parent.source.audio.volume * 100) + "%" : "–"
-                            color: qp.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 11
+                            color: qp.theme.muted; font.family: Theme.mono; font.pixelSize: Theme.textSm
                             Layout.preferredWidth: 34
                             horizontalAlignment: Text.AlignRight
                         }
@@ -1392,96 +1553,14 @@ Scope {
                             onClicked: Pipewire.preferredDefaultAudioSource = modelData
                         }
                     }
+                    MicLevelSection { shown: qp.section === "audio" }
                 }
 
-                // ===== Wi-Fi =====
-                ColumnLayout {
+                // ===== Network: Wi-Fi | VPN | Tailscale | Wired (NetworkSection.qml) =====
+                NetworkSection {
+                    id: netSection
+                    qp: qp
                     visible: qp.section === "network"
-                    Layout.fillWidth: true
-                    spacing: 4
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Title { text: "Wi-Fi" }
-                        Toggle {
-                            label: "Wi-Fi"
-                            checked: qp.wifiOn
-                            onToggled: qp.nm(["radio", "wifi", qp.wifiOn ? "off" : "on"], qp.wifiOn ? "Turning Wi-Fi off…" : "Turning Wi-Fi on…")
-                        }
-                    }
-                    Label {
-                        visible: qp.netStatus !== ""
-                        text: qp.netStatus
-                        color: qp.netBusy ? qp.theme.muted : qp.theme.red
-                        wrapMode: Text.WordWrap
-                        elide: Text.ElideNone
-                    }
-                    Label { visible: !qp.wifiOn; text: "Wi-Fi is off." }
-                    Label { visible: qp.wifiOn && qp.wifiList.length === 0; text: "Scanning…" }
-                    Repeater {
-                        model: qp.wifiOn ? qp.wifiList : []
-                        delegate: ColumnLayout {
-                            required property var modelData
-                            Layout.fillWidth: true
-                            spacing: 2
-                            Btn {
-                                icon: modelData.signal >= 70 ? "󰤨" : modelData.signal >= 45 ? "󰤥" : modelData.signal >= 20 ? "󰤢" : "󰤟"
-                                label: modelData.ssid
-                                detail: (modelData.secure ? "󰌾 " : "") + (modelData.active ? "Connected" : (qp.savedNets[modelData.ssid] ? "Saved" : ""))
-                                active: modelData.active
-                                onClicked: qp.wifiClicked(modelData)
-                            }
-                            // Inline password entry for a new secured network
-                            RowLayout {
-                                visible: qp.wifiPassFor === modelData.ssid
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 38
-                                spacing: 6
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    implicitHeight: 28
-                                    radius: 6
-                                    color: qp.theme.surface
-                                    border.width: pw.activeFocus ? Theme.focusWidth : 1
-                                    border.color: pw.activeFocus ? Theme.focusRing : qp.theme.border
-                                    TextInput {
-                                        id: pw
-                                        activeFocusOnTab: true
-                                        Accessible.role: Accessible.EditableText
-                                        Accessible.passwordEdit: true
-                                        Accessible.name: "Password for " + modelData.ssid
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 8
-                                        anchors.rightMargin: 8
-                                        verticalAlignment: TextInput.AlignVCenter
-                                        echoMode: TextInput.Password
-                                        color: qp.theme.fg
-                                        font.family: "Inter"; font.pixelSize: 12
-                                        clip: true
-                                        onVisibleChanged: if (visible) { text = ""; forceActiveFocus(); }
-                                        Keys.onReturnPressed: go.clicked()
-                                        Keys.onEscapePressed: qp.wifiPassFor = ""
-                                        Text {
-                                            visible: pw.text === ""
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: "Password"
-                                            color: qp.theme.muted
-                                            font: pw.font
-                                        }
-                                    }
-                                }
-                                Btn {
-                                    id: go
-                                    Layout.fillWidth: false
-                                    implicitWidth: 76
-                                    label: "Connect"
-                                    tint: qp.theme.accent
-                                    onClicked: if (pw.text.length > 0) { qp.joinWifi(modelData.ssid, pw.text); pw.text = ""; }
-                                }
-                            }
-                        }
-                    }
-                    Sep {}
-                    Btn { icon: "󰒓"; label: "Network settings"; tint: qp.theme.muted; onClicked: { qp.close(); qp.run("obuntu-network"); } }
                 }
 
                 // ===== Bluetooth =====
@@ -1500,7 +1579,7 @@ Scope {
                             onToggled: { const a = parent.parent.adapter; if (a) a.enabled = !a.enabled; }
                         }
                     }
-                    Label { visible: !parent.adapter; text: "No Bluetooth adapter found." }
+                    ObState { visible: !parent.adapter; kind: "empty"; icon: "󰂲"; title: "No Bluetooth adapter found"; hint: "Plug one in and it appears here." }
                     Label { visible: !!(parent.adapter && !parent.adapter.enabled); text: "Bluetooth is off." }
                     Repeater {
                         model: (parent.adapter && parent.adapter.enabled)
@@ -1546,8 +1625,8 @@ Scope {
                         spacing: 10
                         Text {
                             text: Math.round(parent.parent.pct) + "%"
-                            color: parent.parent.pct <= 15 ? qp.theme.red : qp.theme.fg
-                            font.family: "Inter"; font.pixelSize: 22; font.bold: true
+                            color: parent.parent.pct <= 15 ? Theme.redText : qp.theme.fg
+                            font.family: Theme.font; font.pixelSize: 22; font.bold: true
                         }
                         Text {
                             readonly property var d: parent.parent.dev
@@ -1557,7 +1636,7 @@ Scope {
                                 : (d.state === UPowerDeviceState.FullyCharged ? "Fully charged"
                                 : ("On battery" + (qp.fmtTime(d.timeToEmpty) ? " · " + qp.fmtTime(d.timeToEmpty) + " left" : "")))
                             color: qp.theme.muted
-                            font.family: "Inter"; font.pixelSize: 11
+                            font.family: Theme.font; font.pixelSize: Theme.textSm
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                         }
@@ -1573,12 +1652,94 @@ Scope {
                         onClicked: PowerProfiles.profile = PowerProfile.Performance
                     }
 
+                    // ----- Cooling: how hard the fans work (obuntu-cooling) -----
+                    ColumnLayout {
+                        id: coolCol
+                        visible: !!qp.cool && qp.cool.supported
+                        Layout.fillWidth: true
+                        spacing: 4
+                        readonly property var cur: qp.cool ? qp.cool.mode : ""
+                        Label { text: "Cooling" }
+                        Repeater {
+                            model: qp.cool ? qp.cool.options : []
+                            delegate: Btn {
+                                required property var modelData
+                                visible: modelData.available
+                                label: modelData.label
+                                icon: ({ cool: "󰔄", balanced: "󰾅", quiet: "󰌪", performance: "󰓅" })[modelData.id]
+                                active: coolCol.cur === modelData.id
+                                enabled: !qp.coolBusy
+                                onClicked: qp.coolSet(modelData.id)
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            readonly property var o: qp.cool ? qp.cool.options.find(x => x.id === coolCol.cur) : null
+                            text: qp.coolBusy ? "Changing the cooling mode…" : (o ? o.text : "")
+                            wrapMode: Text.WordWrap
+                            color: qp.theme.muted
+                            font.family: Theme.font; font.pixelSize: Theme.textSm
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: "Cooling: " + (o ? o.label + ". " + o.text : "")
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            readonly property var f: qp.cool ? qp.cool.fans : []
+                            text: "CPU " + qp.tempText(qp.cool ? qp.cool.temps.cpu : null) + "  ·  Skin " + qp.tempText(qp.cool ? qp.cool.temps.skin : null)
+                                  + (f.length ? "  ·  " + f.map(x => x.label + " " + x.rpm + " rpm").join("  ·  ") : "")
+                            wrapMode: Text.WordWrap
+                            color: qp.theme.fg
+                            font.family: Theme.mono; font.pixelSize: Theme.textXs
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: "Temperatures and fan speeds: " + text
+                        }
+                        Text {
+                            visible: !!qp.cool && qp.cool.restart
+                            Layout.fillWidth: true
+                            text: "Restart to fully apply: the BIOS cooling mode changes at the next start."
+                            wrapMode: Text.WordWrap
+                            color: Theme.yellowText
+                            font.family: Theme.font; font.pixelSize: Theme.textSm
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: text
+                        }
+                        Text {
+                            visible: qp.coolError !== ""
+                            Layout.fillWidth: true
+                            text: qp.coolError
+                            wrapMode: Text.WordWrap
+                            color: Theme.redText
+                            font.family: Theme.font; font.pixelSize: Theme.textSm
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: text
+                        }
+
+                        Label { text: "Background AI work" }
+                        Repeater {
+                            model: [{ id: "light", label: "Light", detail: "25% of the CPU" }, { id: "normal", label: "Normal", detail: "50%" }, { id: "full", label: "Full", detail: "no limit" }]
+                            delegate: Btn {
+                                required property var modelData
+                                label: modelData.label
+                                detail: modelData.detail
+                                active: !!qp.cool && !!qp.cool.background && qp.cool.background.level === modelData.id
+                                onClicked: qp.bgSet(modelData.id)
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Practice VMs, model training and local models run at low priority within this limit, and pause by themselves when the CPU stays above 90 °C."
+                            wrapMode: Text.WordWrap
+                            color: qp.theme.muted
+                            font.family: Theme.font; font.pixelSize: Theme.textSm
+                        }
+                    }
+
                     Label { visible: qp.brightness >= 0; text: "Screen brightness" }
                     RowLayout {
                         visible: qp.brightness >= 0
                         Layout.fillWidth: true
                         spacing: 10
-                        Text { text: "󰃠"; color: qp.theme.fg; font.family: "JetBrains Mono"; font.pixelSize: 16 }
+                        Text { text: "󰃠"; color: qp.theme.fg; font.family: Theme.mono; font.pixelSize: 16 }
                         Slider {
                             label: "Screen brightness"
                             value: qp.brightness
@@ -1590,7 +1751,7 @@ Scope {
                         }
                         Text {
                             text: Math.round(qp.brightness * 100) + "%"
-                            color: qp.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 11
+                            color: qp.theme.muted; font.family: Theme.mono; font.pixelSize: Theme.textSm
                             Layout.preferredWidth: 34
                             horizontalAlignment: Text.AlignRight
                         }
@@ -1601,7 +1762,7 @@ Scope {
                         visible: qp.kbdLevel >= 0
                         Layout.fillWidth: true
                         spacing: 10
-                        Text { text: "󰌌"; color: qp.theme.fg; font.family: "JetBrains Mono"; font.pixelSize: 16 }
+                        Text { text: "󰌌"; color: qp.theme.fg; font.family: Theme.mono; font.pixelSize: 16 }
                         Slider {
                             label: "Keyboard backlight"
                             value: qp.kbdLevel
@@ -1613,7 +1774,7 @@ Scope {
                         }
                         Text {
                             text: qp.kbdLevel <= 0 ? "Off" : Math.round(qp.kbdLevel * qp.kbdMax) + "/" + qp.kbdMax
-                            color: qp.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 11
+                            color: qp.theme.muted; font.family: Theme.mono; font.pixelSize: Theme.textSm
                             Layout.preferredWidth: 34
                             horizontalAlignment: Text.AlignRight
                         }
@@ -1629,10 +1790,33 @@ Scope {
                         Layout.fillWidth: true
                         Title { text: qp.taskTitle; elide: Text.ElideRight }
                         Text {
-                            text: qp.taskState === "running" ? "Working…" : qp.taskState === "done" ? "Done" : qp.taskState === "failed" ? "Failed" : ""
-                            color: qp.taskState === "done" ? qp.theme.green : qp.taskState === "failed" ? qp.theme.red : qp.theme.muted
-                            font.family: "Inter"; font.pixelSize: 11; font.bold: true
+                            text: qp.taskState === "running" ? (qp.taskPct >= 0 ? Math.round(qp.taskPct) + "%" : "Working…") : qp.taskState === "done" ? "Done" : qp.taskState === "failed" ? "Failed" : ""
+                            color: qp.taskState === "done" ? Theme.greenText : qp.taskState === "failed" ? Theme.redText : qp.theme.muted
+                            font.family: Theme.font; font.pixelSize: Theme.textSm; font.bold: true
                         }
+                    }
+                    // Same thin bar as the top-bar chip: filled to the last NN% printed,
+                    // or a slow pulse when the task doesn't say how far it is
+                    Rectangle {
+                        visible: qp.taskState === "running"
+                        Layout.fillWidth: true
+                        implicitHeight: 3; radius: 2; color: qp.theme.border
+                        Rectangle {
+                            height: 3; radius: 2; color: qp.theme.accent
+                            width: qp.taskPct >= 0 ? parent.width * qp.taskPct / 100 : parent.width
+                            SequentialAnimation on opacity {
+                                running: qp.taskState === "running" && qp.taskPct < 0 && qp.section === "task" && !Theme.reduceMotion
+                                loops: Animation.Infinite
+                                NumberAnimation { to: 0.3; duration: Theme.pulse / 2; easing.type: Easing.InOutSine }
+                                NumberAnimation { to: 1; duration: Theme.pulse / 2; easing.type: Easing.InOutSine }
+                            }
+                        }
+                    }
+                    Label {
+                        visible: qp.taskQueue.length > 0
+                        text: "Next: " + qp.taskQueue.map(t => t.title).join(", ")
+                        Layout.topMargin: 0
+                        elide: Text.ElideRight
                     }
                     // Secret entry (API key / password), passed via environment only
                     ColumnLayout {
@@ -1643,7 +1827,7 @@ Scope {
                         Rectangle {
                             Layout.fillWidth: true
                             implicitHeight: 30
-                            radius: 6
+                            radius: Theme.radiusSm
                             color: qp.theme.surface
                             border.width: secretIn.activeFocus ? Theme.focusWidth : 1
                             border.color: secretIn.activeFocus ? Theme.focusRing : qp.theme.border
@@ -1658,7 +1842,7 @@ Scope {
                                 verticalAlignment: TextInput.AlignVCenter
                                 echoMode: TextInput.Password
                                 color: qp.theme.fg
-                                font.family: "Inter"; font.pixelSize: 12
+                                font.family: Theme.font; font.pixelSize: Theme.textMd
                                 clip: true
                                 onVisibleChanged: if (visible) { text = ""; forceActiveFocus(); }
                                 Keys.onReturnPressed: secretGo.clicked()
@@ -1675,8 +1859,8 @@ Scope {
                         visible: qp.taskInteractive && qp.taskStatus !== ""
                         Layout.fillWidth: true
                         text: qp.taskStatus
-                        color: qp.taskState === "failed" ? qp.theme.red : qp.taskState === "done" ? qp.theme.green : qp.theme.fg
-                        font.family: "Inter"; font.pixelSize: 12; font.bold: true
+                        color: qp.taskState === "failed" ? Theme.redText : qp.taskState === "done" ? Theme.greenText : qp.theme.fg
+                        font.family: Theme.font; font.pixelSize: Theme.textMd; font.bold: true
                         wrapMode: Text.WordWrap
                     }
                     RowLayout {
@@ -1687,7 +1871,7 @@ Scope {
                         Text {
                             text: qp.taskCode
                             color: qp.theme.accent
-                            font.family: "JetBrains Mono"; font.pixelSize: 16; font.bold: true
+                            font.family: Theme.mono; font.pixelSize: 16; font.bold: true
                             Layout.fillWidth: true
                         }
                         Btn {
@@ -1704,7 +1888,7 @@ Scope {
                         Rectangle {
                             Layout.fillWidth: true
                             implicitHeight: 30
-                            radius: 6
+                            radius: Theme.radiusSm
                             color: qp.theme.surface
                             border.width: askIn.activeFocus ? Theme.focusWidth : 1
                             border.color: askIn.activeFocus ? Theme.focusRing : qp.theme.border
@@ -1717,7 +1901,7 @@ Scope {
                                 anchors.leftMargin: 8; anchors.rightMargin: 8
                                 verticalAlignment: TextInput.AlignVCenter
                                 color: qp.theme.fg
-                                font.family: "JetBrains Mono"; font.pixelSize: 12
+                                font.family: Theme.mono; font.pixelSize: Theme.textMd
                                 clip: true
                                 onVisibleChanged: if (visible) { text = ""; forceActiveFocus(); }
                                 Keys.onReturnPressed: askGo.clicked()
@@ -1738,7 +1922,7 @@ Scope {
                         visible: qp.taskState !== "input"
                         Layout.fillWidth: true
                         implicitHeight: Math.min(qp.taskInteractive ? 110 : 260, logText.implicitHeight + 16)
-                        radius: 6
+                        radius: Theme.radiusSm
                         color: qp.theme.surface
                         clip: true
                         // Scroll back through the whole output; follows new lines while at the bottom
@@ -1756,7 +1940,7 @@ Scope {
                                 width: logFlick.width
                                 text: qp.taskLines.length ? qp.taskLines.join("\n") : "Starting…"
                                 color: qp.theme.muted
-                                font.family: "JetBrains Mono"; font.pixelSize: 10
+                                font.family: Theme.mono; font.pixelSize: Theme.textXs
                                 wrapMode: Text.WrapAnywhere
                             }
                         }
@@ -1764,7 +1948,7 @@ Scope {
                     Label {
                         visible: qp.taskState === "done" && qp.taskDoneHint !== ""
                         text: qp.taskDoneHint
-                        color: qp.theme.green
+                        color: Theme.greenText
                         wrapMode: Text.WordWrap; elide: Text.ElideNone
                     }
                     Btn {
@@ -1784,10 +1968,18 @@ Scope {
                         onClicked: Quickshell.execDetached(["pkill", "-TERM", "-f", "^[^ ]*python3[^ ]* [^ ]*obuntu-ai-signin "])
                     }
                     Btn {
+                        visible: qp.taskState === "failed"
+                        icon: "󰧑"; label: "Ask AI what went wrong"; tint: qp.theme.accent
+                        onClicked: qp.askAiTask()
+                    }
+                    Btn {
                         icon: qp.taskState === "running" ? "󰘕" : "󰅖"
-                        label: qp.taskState === "running" ? "Hide (keeps running, you'll get a notification)" : "Close"
+                        // Success shows briefly in the top bar; a failure stays red there
+                        // (and sends one notification), so "Hide" promises only that
+                        label: qp.taskState === "running" ? "Hide (keeps running in the top bar)"
+                             : qp.taskState === "input" ? "Cancel" : "Close"
                         tint: qp.theme.muted
-                        onClicked: qp.close()
+                        onClicked: { if (qp.taskState === "input") qp.cancelTaskInput(); qp.close(); }
                     }
                 }
 
@@ -1796,6 +1988,12 @@ Scope {
                     visible: qp.section === "tailscale"
                     Layout.fillWidth: true
                     spacing: 4
+                    // Tailscale is a tab of the Network panel
+                    NetTabs {
+                        qp: qp
+                        airplane: netSection.airplane
+                        onAirplaneToggled: netSection.setAirplane()
+                    }
                     RowLayout {
                         Layout.fillWidth: true
                         Title { text: "Tailscale" }
@@ -1995,14 +2193,14 @@ Scope {
                         text: "This PC: " + Math.round(h.ram_gb || 0) + " GB RAM"
                               + (h.gpu ? "  ·  " + h.gpu.replace(/^NVIDIA |^AMD |^Intel /, "").replace(/ Generation| Laptop GPU/g, "") + (h.vram_gb ? " " + h.vram_gb + " GB" : "") : "")
                               + "  ·  " + (h.cpu_threads || "?") + " threads" + (h.on_battery ? "  ·  on battery" : "")
-                        color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10
+                        color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
                         elide: Text.ElideRight
                     }
                     Text {
                         Layout.fillWidth: true
                         visible: qp.vmError !== ""
                         text: qp.vmError
-                        color: qp.theme.red; font.family: "Inter"; font.pixelSize: 10
+                        color: Theme.redText; font.family: Theme.font; font.pixelSize: Theme.textXs
                         wrapMode: Text.WordWrap
                     }
                     VmCard { role: "dictation"; roleLabel: "Dictation"; Layout.topMargin: 4 }
@@ -2020,7 +2218,7 @@ Scope {
                         Title { text: "Performance" }
                         Text {
                             text: qp.perf.uptime_s ? "up " + qp.fmtTime(qp.perf.uptime_s) : ""
-                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
+                            color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                         }
                     }
                     RowLayout {
@@ -2078,7 +2276,7 @@ Scope {
                             Layout.fillWidth: true
                             implicitHeight: 30 + (expanded ? procCol.implicitHeight + 6 : 0)
                             Rectangle {
-                                anchors.fill: parent; radius: 8
+                                anchors.fill: parent; radius: Theme.radiusMd
                                 border.width: expanded ? 1 : 0; border.color: qp.theme.border
                                 color: rowMa.containsMouse ? qp.theme.surface : "transparent"
                             }
@@ -2086,7 +2284,7 @@ Scope {
                                 id: rowMa
                                 anchors.fill: undefined
                                 anchors { top: parent.top; left: parent.left; right: parent.right }
-                                height: 30; radius: 8; ringGap: -Theme.focusWidth
+                                height: 30; radius: Theme.radiusMd; ringGap: -Theme.focusWidth
                                 role: Accessible.ListItem
                                 name: modelData.name + ", processor " + Math.round(modelData.cpu) + "%, memory " + modelData.rss_mb + " MB"
                                 desc: modelData.mine ? (confirming ? "Press Delete again to end the app" : "Enter shows its processes, Delete ends it") : "Enter shows its processes"
@@ -2102,19 +2300,19 @@ Scope {
                                 Text {
                                     Layout.fillWidth: true
                                     text: (modelData.count > 1 ? (expanded ? "▾  " : "▸  ") : "    ") + modelData.name + (modelData.count > 1 ? "  ×" + modelData.count : "")
-                                    color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 12
+                                    color: qp.theme.fg; font.family: Theme.font; font.pixelSize: Theme.textMd
                                     elide: Text.ElideRight
                                 }
                                 Text {
                                     text: modelData.cpu.toFixed(modelData.cpu < 10 ? 1 : 0) + "%"
                                     Layout.preferredWidth: 40; horizontalAlignment: Text.AlignRight
-                                    color: modelData.cpu >= 25 ? qp.theme.yellow : qp.theme.muted
-                                    font.family: "JetBrains Mono"; font.pixelSize: 11
+                                    color: modelData.cpu >= 25 ? Theme.yellowText : qp.theme.muted
+                                    font.family: Theme.mono; font.pixelSize: Theme.textSm
                                 }
                                 Text {
                                     text: modelData.rss_mb >= 1024 ? (modelData.rss_mb / 1024).toFixed(1) + " GB" : modelData.rss_mb + " MB"
                                     Layout.preferredWidth: 56; horizontalAlignment: Text.AlignRight
-                                    color: qp.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 11
+                                    color: qp.theme.muted; font.family: Theme.mono; font.pixelSize: Theme.textSm
                                 }
                                 // End app: own processes only, click twice
                                 Rectangle {
@@ -2126,8 +2324,8 @@ Scope {
                                     Text {
                                         anchors.centerIn: parent
                                         text: confirming ? "End app" : "󰅖"
-                                        color: confirming ? "#ffffff" : qp.theme.muted
-                                        font.family: confirming ? "Inter" : "JetBrains Mono"; font.pixelSize: 11
+                                        color: confirming ? Theme.onRed : qp.theme.muted
+                                        font.family: confirming ? "Inter" : "JetBrains Mono"; font.pixelSize: Theme.textSm
                                         font.bold: confirming
                                     }
                                     Hit {
@@ -2159,26 +2357,26 @@ Scope {
                                         Text {
                                             Layout.fillWidth: true
                                             text: modelData.label
-                                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
+                                            color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                                             elide: Text.ElideRight
                                         }
                                         Text {
                                             text: modelData.cpu.toFixed(modelData.cpu < 10 ? 1 : 0) + "%"
                                             Layout.preferredWidth: 40; horizontalAlignment: Text.AlignRight
-                                            color: modelData.cpu >= 25 ? qp.theme.yellow : qp.theme.muted
-                                            font.family: "JetBrains Mono"; font.pixelSize: 10
+                                            color: modelData.cpu >= 25 ? Theme.yellowText : qp.theme.muted
+                                            font.family: Theme.mono; font.pixelSize: Theme.textXs
                                         }
                                         Text {
                                             text: modelData.rss_mb >= 1024 ? (modelData.rss_mb / 1024).toFixed(1) + " GB" : modelData.rss_mb + " MB"
                                             Layout.preferredWidth: 56; horizontalAlignment: Text.AlignRight
-                                            color: qp.theme.muted; font.family: "JetBrains Mono"; font.pixelSize: 10
+                                            color: qp.theme.muted; font.family: Theme.mono; font.pixelSize: Theme.textXs
                                         }
                                     }
                                 }
                                 Text {
                                     visible: (modelData.more || 0) > 0
                                     text: "+ " + modelData.more + " smaller processes"
-                                    color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10
+                                    color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
                                 }
                             }
                         }
@@ -2189,7 +2387,7 @@ Scope {
                         visible: (qp.perf.disk || null) !== null
                         text: qp.perf.disk ? ("Disk " + qp.perf.disk.pct + "% full · " + qp.perf.disk.free_gb + " GB free"
                             + ((qp.perf.mem && qp.perf.mem.swap_used_mb > 0) ? " · swap " + (qp.perf.mem.swap_used_mb / 1024).toFixed(1) + " GB" : "")) : ""
-                        color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
+                        color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                     }
                     RowLayout {
                         id: perfTail
@@ -2215,6 +2413,11 @@ Scope {
                     spacing: 6
                     readonly property var failing: (qp.diagState && qp.diagState.checks) ? qp.diagState.checks.filter(c => !c.pass) : []
                     readonly property int score: (qp.diagState && qp.diagState.score_pct !== undefined) ? qp.diagState.score_pct : -1
+                    // Optional antivirus: its CE+ check when on, otherwise the "optional, off" note
+                    readonly property string avText: {
+                        const c = (qp.diagState && qp.diagState.checks) ? qp.diagState.checks.find(x => x.id === "AV-01") : null;
+                        return c ? c.detail : "Optional antivirus: off";
+                    }
                     Title { text: "Security" }
                     RowLayout {
                         Layout.fillWidth: true
@@ -2222,15 +2425,15 @@ Scope {
                         visible: parent.score >= 0
                         Text {
                             text: parent.parent.score + "%"
-                            color: parent.parent.score >= 90 ? qp.theme.green : parent.parent.score >= 75 ? qp.theme.yellow : qp.theme.red
-                            font.family: "Inter"; font.pixelSize: 26; font.bold: true
+                            color: parent.parent.score >= 90 ? Theme.greenText : parent.parent.score >= 75 ? Theme.yellowText : Theme.redText
+                            font.family: Theme.font; font.pixelSize: 26; font.bold: true
                         }
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 0
                             Text {
                                 text: (qp.diagState.passed || 0) + " of " + (qp.diagState.total || 0) + " checks passing"
-                                color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 12
+                                color: qp.theme.fg; font.family: Theme.font; font.pixelSize: Theme.textMd
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -2238,21 +2441,68 @@ Scope {
                                     ? qp.diagState.pending_security + " security update" + (qp.diagState.pending_security > 1 ? "s" : "") + " waiting"
                                     : ((qp.diagState.pending_total || 0) > 0 ? qp.diagState.pending_total + " updates available" : "Up to date")
                                     + (qp.diagState.reboot_required ? " · restart needed" : "")
-                                color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
+                                color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                                 elide: Text.ElideRight
                             }
                         }
                     }
+                    ObRow {
+                        icon: "󰒃"
+                        label: "Secure Boot"
+                        sublabel: "Check it and set it up in one click"
+                        chevron: true
+                        onClicked: qp.section = "secureboot"
+                    }
+                    ObRow {
+                        icon: "󰹑"
+                        label: "Screen sharing"
+                        sublabel: "Apps allowed to share without asking"
+                        chevron: true
+                        onClicked: qp.section = "screenshare"
+                    }
+                    ObRow {
+                        icon: "󰀦"
+                        label: "Problems"
+                        sublabel: "Crashes and failed services, with safe fixes"
+                        chevron: true
+                        onClicked: qp.section = "problems"
+                    }
+                    ObRow {
+                        icon: "󰯙"
+                        label: "Malware protection"
+                        sublabel: parent.avText
+                        chevron: true
+                        onClicked: qp.section = "malware"
+                    }
                     Label { visible: parent.failing.length > 0; text: "Needs attention" }
                     Repeater {
                         model: parent.failing
-                        delegate: ObRow {
+                        delegate: RowLayout {
+                            id: failRow
                             required property var modelData
-                            icon: "󰀦"
-                            tint: qp.theme.yellow
-                            label: modelData.fail_name || modelData.name     // the problem, not the goal
-                            sublabel: modelData.detail || modelData.id
-                            onClicked: { qp.close(); qp.run("obuntu-security"); }
+                            Layout.fillWidth: true
+                            spacing: 6
+                            ObRow {
+                                icon: "󰀦"
+                                tint: Theme.yellowText
+                                label: failRow.modelData.fail_name || failRow.modelData.name     // the problem, not the goal
+                                sublabel: failRow.modelData.detail || failRow.modelData.id
+                                // Each problem goes straight to its fix, not a general report
+                                onClicked: {
+                                    const id = failRow.modelData.id || "";
+                                    if (id === "CE-06") { sbSection.autoStart = true; qp.section = "secureboot"; }
+                                    else if (id === "AV-01") qp.section = "malware";
+                                    else if (id === "CE-03") qp.runTask("Installing updates", ["bash", "-lc", "OBUNTU_IN_PANEL=1 obuntu-update --now"], { doneHint: "Updates installed." });
+                                    else if (id === "SY-01") qp.runTask("Fixing failed services", ["obuntu-restart", "failed"], { doneHint: "Failed services restarted." });
+                                    else { qp.close(); qp.run("obuntu-security"); }
+                                }
+                            }
+                            // Secondary action: the row itself still goes straight to the fix
+                            ObButton {
+                                kind: "ghost"; icon: "󰧑"; text: "Ask AI"
+                                accessibleName: "Ask AI about " + (failRow.modelData.fail_name || failRow.modelData.name)
+                                onClicked: qp.askAiCheck(failRow.modelData)
+                            }
                         }
                     }
                     RowLayout {
@@ -2274,6 +2524,37 @@ Scope {
                     }
                 }
 
+                // ===== Privacy & security > Secure Boot (SecureBootSection.qml) =====
+                SecureBootSection {
+                    id: sbSection
+                    qp: qp
+                    visible: qp.section === "secureboot"
+                }
+
+                // ===== Privacy & security > Screen sharing (ScreenShareSection.qml) =====
+                ScreenShareSection {
+                    qp: qp
+                    visible: qp.section === "screenshare"
+                }
+
+                // ===== Connect > Phone companion (PhoneSection.qml) =====
+                PhoneSection {
+                    qp: qp
+                    visible: qp.section === "phone"
+                }
+
+                // ===== Security > Problems (ProblemsSection.qml: Obuntu Doctor) =====
+                ProblemsSection {
+                    qp: qp
+                    visible: qp.section === "problems"
+                }
+
+                // ===== Security > Malware protection (MalwareSection.qml) =====
+                MalwareSection {
+                    qp: qp
+                    visible: qp.section === "malware"
+                }
+
                 // ===== Session (lock / suspend / log out / restart / shut down) =====
                 ColumnLayout {
                     visible: qp.section === "session"
@@ -2284,7 +2565,7 @@ Scope {
                         Title { text: qp.userName + "@" + qp.hostName }
                         Text {
                             text: "L  S  E  R  P keys"
-                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10
+                            color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
                         }
                     }
                     RowLayout {
@@ -2306,21 +2587,21 @@ Scope {
                                 radius: 12
                                 color: armed ? (modelData.key === "poweroff" ? qp.theme.red : qp.theme.yellow)
                                      : (tileMa.containsMouse ? qp.theme.border : qp.theme.surface)
-                                Behavior on color { ColorAnimation { duration: 120 } }
+                                Behavior on color { ColorAnimation { duration: Theme.fast } }
                                 Column {
                                     anchors.centerIn: parent
                                     spacing: 8
                                     Text {
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         text: modelData.icon
-                                        color: armed ? "#ffffff" : qp.theme.fg
-                                        font.family: "JetBrains Mono"; font.pixelSize: 24
+                                        color: armed ? Theme.onRed : qp.theme.fg
+                                        font.family: Theme.mono; font.pixelSize: 24
                                     }
                                     Text {
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         text: armed ? "Click again" : modelData.label
-                                        color: armed ? "#ffffff" : qp.theme.fg
-                                        font.family: "Inter"; font.pixelSize: 11; font.bold: armed
+                                        color: armed ? Theme.onRed : qp.theme.fg
+                                        font.family: Theme.font; font.pixelSize: Theme.textSm; font.bold: armed
                                     }
                                 }
                                 Hit {
@@ -2338,7 +2619,7 @@ Scope {
                         text: qp.confirmAction !== "" ? "Unsaved work in open apps will be lost." : ""
                         visible: text !== ""
                         horizontalAlignment: Text.AlignHCenter
-                        color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
+                        color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                     }
                 }
 
@@ -2397,17 +2678,17 @@ Scope {
                                     readonly property bool on: btnChips.col.btns.indexOf(modelData.v) >= 0
                                     Layout.fillWidth: true
                                     implicitHeight: 28
-                                    radius: 8
+                                    radius: Theme.radiusMd
                                     color: on ? qp.theme.surface : "transparent"
                                     border.width: 1
                                     border.color: on ? qp.theme.border : Qt.rgba(Qt.color(qp.theme.border).r, Qt.color(qp.theme.border).g, Qt.color(qp.theme.border).b, 0.5)
                                     Row {
                                         anchors.centerIn: parent
                                         spacing: 6
-                                        Rectangle { width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: on ? qp.theme[modelData.c] : qp.theme.border }
-                                        Text { text: modelData.l; color: on ? qp.theme.fg : qp.theme.muted; font.family: "Inter"; font.pixelSize: 11 }
+                                        Rectangle { width: 8; height: 8; radius: width / 2; anchors.verticalCenter: parent.verticalCenter; color: on ? qp.theme[modelData.c] : qp.theme.border }
+                                        Text { text: modelData.l; color: on ? qp.theme.fg : qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                                     }
-                                    Hit { radius: 8; name: modelData.l + " button"; role: Accessible.CheckBox; checkable: true; checked: on; onActivated: btnChips.col.setBtn(modelData.v, !on) }
+                                    Hit { radius: Theme.radiusMd; name: modelData.l + " button"; role: Accessible.CheckBox; checkable: true; checked: on; onActivated: btnChips.col.setBtn(modelData.v, !on) }
                                 }
                             }
                         }
@@ -2436,7 +2717,7 @@ Scope {
                         Layout.topMargin: 6
                         wrapMode: Text.WordWrap
                         text: "Keys: Super+F fullscreen · Super+T float · Super+Shift+arrows swap · drag a window edge to resize"
-                        color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10
+                        color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
                     }
                 }
 
@@ -2486,12 +2767,12 @@ Scope {
                                 y: map.box.oy + (modelData.y - map.box.y0) * map.box.k
                                 width: Math.max(30, (modelData.rotate % 180 ? modelData.height : modelData.width) / modelData.scale * map.box.k - 3)
                                 height: Math.max(20, (modelData.rotate % 180 ? modelData.width : modelData.height) / modelData.scale * map.box.k - 3)
-                                radius: 6
+                                radius: Theme.radiusSm
                                 opacity: modelData.enabled ? 1 : 0.45
                                 color: sel ? Qt.rgba(Qt.color(qp.theme.accent).r, Qt.color(qp.theme.accent).g, Qt.color(qp.theme.accent).b, 0.22) : qp.theme.surface
                                 border.width: sel ? 2 : 1
                                 border.color: sel ? qp.theme.accent : qp.theme.border
-                                Text { anchors.centerIn: parent; text: index + 1; color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 16; font.bold: true }
+                                Text { anchors.centerIn: parent; text: index + 1; color: qp.theme.fg; font.family: Theme.font; font.pixelSize: 16; font.bold: true }
                                 Hit { name: "Screen " + (index + 1) + ", " + (modelData.builtin ? "built-in" : (modelData.label || modelData.name)); role: Accessible.RadioButton; checkable: true; checked: sel; onActivated: qp.dispSel = modelData.name }
                             }
                         }
@@ -2535,7 +2816,7 @@ Scope {
                         Text {
                             Layout.fillWidth: true
                             text: dispCol.m ? ("Looks like " + Math.round(dispCol.m.width / dispCol.m.scale) + " × " + Math.round(dispCol.m.height / dispCol.m.scale) + ". Bigger % = bigger text and windows.") : ""
-                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                            color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; wrapMode: Text.WordWrap
                         }
 
                         Label { text: "Resolution" }
@@ -2547,13 +2828,13 @@ Scope {
                                 delegate: Rectangle {
                                     required property var modelData
                                     readonly property bool on: modelData.value === dispCol.curRes
-                                    implicitWidth: rTxt.implicitWidth + 20; implicitHeight: 28; radius: 8
+                                    implicitWidth: rTxt.implicitWidth + 20; implicitHeight: 28; radius: Theme.radiusMd
                                     color: on ? Qt.rgba(Qt.color(qp.theme.accent).r, Qt.color(qp.theme.accent).g, Qt.color(qp.theme.accent).b, 0.18) : (rMa.containsMouse ? qp.theme.surface : "transparent")
                                     border.width: 1; border.color: on ? qp.theme.accent : qp.theme.border
-                                    Text { id: rTxt; anchors.centerIn: parent; text: modelData.label + (index === 0 ? " (best)" : ""); color: parent.on ? qp.theme.fg : qp.theme.muted; font.family: "Inter"; font.pixelSize: 11; font.bold: parent.on }
+                                    Text { id: rTxt; anchors.centerIn: parent; text: modelData.label + (index === 0 ? " (best)" : ""); color: parent.on ? qp.theme.fg : qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; font.bold: parent.on }
                                     required property int index
                                     Hit {
-                                        id: rMa; radius: 8
+                                        id: rMa; radius: Theme.radiusMd
                                         name: modelData.label; role: Accessible.RadioButton; checkable: true; checked: parent.on
                                         onActivated: { const md = dispCol.m.modes.find(x => (x.w + "x" + x.h) === modelData.value); if (md) qp.dispRun(["set", dispCol.m.name, "--mode", md.id], true); }
                                     }
@@ -2583,12 +2864,12 @@ Scope {
                         Layout.fillWidth: true
                         Layout.topMargin: 6
                         implicitHeight: 44
-                        radius: 8
+                        radius: Theme.radiusMd
                         color: Qt.rgba(Qt.color(qp.theme.yellow).r, Qt.color(qp.theme.yellow).g, Qt.color(qp.theme.yellow).b, 0.14)
                         border.width: 1; border.color: qp.theme.yellow
                         RowLayout {
                             anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 6; spacing: 6
-                            Text { Layout.fillWidth: true; text: "Keep these settings? Undoing in " + qp.keepLeft + "s"; color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 11; wrapMode: Text.WordWrap }
+                            Text { Layout.fillWidth: true; text: "Keep these settings? Undoing in " + qp.keepLeft + "s"; color: qp.theme.fg; font.family: Theme.font; font.pixelSize: Theme.textSm; wrapMode: Text.WordWrap }
                             ObButton { implicitHeight: 28; kind: "ghost"; text: "Undo"; onClicked: { qp.keepLeft = 0; qp.dispRun(["revert"], false); } }
                             ObButton { implicitHeight: 28; kind: "primary"; text: "Keep"; onClicked: qp.keepLeft = 0 }
                         }
@@ -2632,8 +2913,8 @@ Scope {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: qp.themeBusy !== "" ? "Applying…" : ("Theme: " + (qp.curTheme ? qp.curTheme.display_name : "") + ". Switching mode brings back your last " + (qp.mode === "dark" ? "light" : "dark") + " theme.")
-                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                            text: qp.themeBusy !== "" ? "Applying…" : ((qp.curTheme ? "Theme: " + qp.curTheme.display_name + ". " : "") + "Switching mode brings back your last " + (qp.mode === "dark" ? "light" : "dark") + " theme.")
+                            color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; wrapMode: Text.WordWrap
                         }
                         Label { text: (qp.mode === "dark" ? "Dark" : "Light") + " themes" }
                         GridLayout {
@@ -2648,7 +2929,7 @@ Scope {
                                     required property var modelData
                                     Layout.fillWidth: true
                                     implicitHeight: 52
-                                    radius: 8
+                                    radius: Theme.radiusMd
                                     color: modelData.colors.bg
                                     border.width: modelData.current ? 2 : 1
                                     border.color: modelData.current ? qp.theme.accent : (tMa.containsMouse || tX.containsMouse ? qp.theme.muted : qp.theme.border)
@@ -2664,10 +2945,10 @@ Scope {
                                         text: tTile.modelData.display_name
                                         elide: Text.ElideRight
                                         color: tTile.modelData.colors.fg
-                                        font.family: "Inter"; font.pixelSize: 10; font.bold: tTile.modelData.current
+                                        font.family: Theme.font; font.pixelSize: Theme.textXs; font.bold: tTile.modelData.current
                                     }
                                     Hit {
-                                        id: tMa; radius: 8
+                                        id: tMa; radius: Theme.radiusMd
                                         name: tTile.modelData.display_name; role: Accessible.RadioButton; checkable: true; checked: !!tTile.modelData.current
                                         desc: tTile.modelData.user ? "Delete removes this theme" : ""
                                         deletable: !!tTile.modelData.user
@@ -2679,8 +2960,8 @@ Scope {
                                         visible: !!tTile.modelData.user && (tMa.containsMouse || tX.containsMouse)
                                         anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 5
                                         text: "󰅖"
-                                        color: tX.containsMouse ? qp.theme.red : tTile.modelData.colors.fg
-                                        font.family: "JetBrains Mono"; font.pixelSize: 12
+                                        color: tX.containsMouse ? Theme.redText : tTile.modelData.colors.fg
+                                        font.family: Theme.mono; font.pixelSize: Theme.textMd
                                         MouseArea {
                                             id: tX; anchors.fill: parent; anchors.margins: -4
                                             hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -2698,7 +2979,7 @@ Scope {
                             Text {
                                 Layout.fillWidth: true
                                 text: "Your own wallpaper is kept when you change theme."
-                                color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                                color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; wrapMode: Text.WordWrap
                             }
                             ObButton {
                                 implicitHeight: 24; kind: "ghost"; text: "Use theme's"
@@ -2721,7 +3002,7 @@ Scope {
                             Layout.topMargin: 6
                             text: qp.walls.custom ? "Your pick stays when you change theme. Choose \"Theme's\" to follow the theme again."
                                                   : "Following the theme's background. Pick another to keep it when you change theme."
-                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                            color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; wrapMode: Text.WordWrap
                         }
                         Flickable {
                             id: wallFlick
@@ -2746,7 +3027,7 @@ Scope {
                                         Layout.fillWidth: true
                                         implicitWidth: 100
                                         implicitHeight: 62
-                                        radius: 6
+                                        radius: Theme.radiusSm
                                         color: qp.theme.surface
                                         border.width: on ? 2 : 1
                                         border.color: on ? qp.theme.accent : (wMa.containsMouse || wX.containsMouse ? qp.theme.muted : qp.theme.border)
@@ -2762,12 +3043,13 @@ Scope {
                                         Rectangle {
                                             visible: wTile.modelData.kind === "theme"
                                             anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 5
-                                            width: wLbl.implicitWidth + 10; height: 15; radius: 4
+                                            width: wLbl.implicitWidth + 10; height: 15; radius: Theme.radiusXs
                                             color: Qt.rgba(0, 0, 0, 0.6)
-                                            Text { id: wLbl; anchors.centerIn: parent; text: "Theme's"; color: "#ffffff"; font.family: "Inter"; font.pixelSize: 9 }
+                                            // lint-ok: white over a photo, not a theme surface
+                                            Text { id: wLbl; anchors.centerIn: parent; text: "Theme's"; color: "#ffffff"; font.family: Theme.font; font.pixelSize: 9 }
                                         }
                                         Hit {
-                                            id: wMa; radius: 6
+                                            id: wMa; radius: Theme.radiusSm
                                             name: wTile.modelData.kind === "theme" ? "Theme's wallpaper" : String(wTile.modelData.path).split("/").pop()
                                             role: Accessible.RadioButton; checkable: true; checked: wTile.on
                                             desc: wTile.modelData.removable ? "Delete moves it to the bin" : ""
@@ -2781,7 +3063,8 @@ Scope {
                                             anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 4
                                             width: 18; height: 18; radius: 9
                                             color: wX.containsMouse ? qp.theme.red : Qt.rgba(0, 0, 0, 0.6)
-                                            Text { anchors.centerIn: parent; text: "󰅖"; color: "#ffffff"; font.family: "JetBrains Mono"; font.pixelSize: 10 }
+                                            // lint-ok: white over a photo, not a theme surface
+                                            Text { anchors.centerIn: parent; text: "󰅖"; color: "#ffffff"; font.family: Theme.mono; font.pixelSize: Theme.textXs }
                                             MouseArea {
                                                 id: wX; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                                 onClicked: qp.appRun(["obuntu-wallpaper", "remove", wTile.modelData.path], wallProc)
@@ -2793,17 +3076,17 @@ Scope {
                                     Layout.fillWidth: true
                                     implicitWidth: 100
                                     implicitHeight: 62
-                                    radius: 6
+                                    radius: Theme.radiusSm
                                     color: addMa.containsMouse ? qp.theme.surface : "transparent"
                                     border.width: 1
                                     border.color: addMa.containsMouse ? qp.theme.muted : qp.theme.border
                                     Column {
                                         anchors.centerIn: parent
                                         spacing: 2
-                                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "󰐕"; color: qp.theme.fg; font.family: "JetBrains Mono"; font.pixelSize: 14 }
-                                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Add image…"; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10 }
+                                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "󰐕"; color: qp.theme.fg; font.family: Theme.mono; font.pixelSize: 14 }
+                                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Add image…"; color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs }
                                     }
-                                    Hit { id: addMa; radius: 6; name: "Add image"; onActivated: qp.appDetached(["obuntu-wallpaper", "add"]) }
+                                    Hit { id: addMa; radius: Theme.radiusSm; name: "Add image"; onActivated: qp.appDetached(["obuntu-wallpaper", "add"]) }
                                 }
                             }
                         }
@@ -2811,7 +3094,7 @@ Scope {
                             Layout.fillWidth: true
                             Layout.topMargin: 4
                             text: "Super+Ctrl+W shows the next one. Added images are copied to ~/Pictures/Wallpapers."
-                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                            color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; wrapMode: Text.WordWrap
                         }
                         Btn {
                             icon: "󰉋"; label: "Open the wallpapers folder"
@@ -2834,7 +3117,7 @@ Scope {
                             Layout.fillWidth: true
                             Layout.topMargin: 4
                             implicitHeight: 40
-                            radius: 8
+                            radius: Theme.radiusMd
                             color: qp.theme.surface
                             Text {
                                 anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
@@ -2872,7 +3155,7 @@ Scope {
                                         readonly property bool on: modelData === qp.fontCur.family
                                         width: fontCol.width
                                         height: 28
-                                        radius: 6
+                                        radius: Theme.radiusSm
                                         color: on ? Qt.rgba(Qt.color(qp.theme.accent).r, Qt.color(qp.theme.accent).g, Qt.color(qp.theme.accent).b, 0.16)
                                              : (fMa.containsMouse ? qp.theme.surface : "transparent")
                                         Text {
@@ -2882,12 +3165,12 @@ Scope {
                                             elide: Text.ElideRight
                                             color: fRow.on ? qp.theme.accent : qp.theme.fg
                                             font.family: fRow.modelData
-                                            font.pixelSize: 13
+                                            font.pixelSize: Theme.text
                                         }
                                         Text {
                                             visible: fRow.on
                                             anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
-                                            text: "󰄬"; color: qp.theme.accent; font.family: "JetBrains Mono"; font.pixelSize: 12
+                                            text: "󰄬"; color: qp.theme.accent; font.family: Theme.mono; font.pixelSize: Theme.textMd
                                         }
                                         Hit { id: fMa; ringGap: -Theme.focusWidth; name: fRow.modelData; role: Accessible.RadioButton; checkable: true; checked: fRow.on; onActivated: if (!fRow.on) qp.setFont(fRow.modelData, qp.fontCur.size) }
                                     }
@@ -2898,7 +3181,7 @@ Scope {
                             Layout.fillWidth: true
                             text: qp.fontKind === "mono" ? "Used by foot, Ghostty and code text in apps. Terminals already open keep their font until they're reopened."
                                                          : "Used by apps, the launcher and Obuntu's panels."
-                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                            color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; wrapMode: Text.WordWrap
                         }
                         Label {
                             readonly property var more: (qp.fontInfo.get || []).filter(g => g.status === "available" && (g.kind === "both" || g.kind === qp.fontKind))
@@ -2911,7 +3194,7 @@ Scope {
                                 id: gRow
                                 required property var modelData
                                 Layout.fillWidth: true
-                                Text { Layout.fillWidth: true; Layout.leftMargin: 10; text: gRow.modelData.label; color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 12; elide: Text.ElideRight }
+                                Text { Layout.fillWidth: true; Layout.leftMargin: 10; text: gRow.modelData.label; color: qp.theme.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; elide: Text.ElideRight }
                                 ObButton { implicitHeight: 24; kind: "ghost"; text: "Install"; onClicked: qp.appInstall("Installing " + gRow.modelData.label, ["obuntu-font", "install", gRow.modelData.pkg], "fonts") }
                             }
                         }
@@ -2947,7 +3230,7 @@ Scope {
                                         readonly property bool on: modelData.name === qp.iconInfo.current
                                         width: iconCol.width
                                         height: 30
-                                        radius: 6
+                                        radius: Theme.radiusSm
                                         color: on ? Qt.rgba(Qt.color(qp.theme.accent).r, Qt.color(qp.theme.accent).g, Qt.color(qp.theme.accent).b, 0.16)
                                              : (iMa.containsMouse ? qp.theme.surface : "transparent")
                                         Row {
@@ -2965,12 +3248,12 @@ Scope {
                                             text: iRow.modelData.label
                                             elide: Text.ElideRight
                                             color: iRow.on ? qp.theme.accent : qp.theme.fg
-                                            font.family: "Inter"; font.pixelSize: 12; font.bold: iRow.on
+                                            font.family: Theme.font; font.pixelSize: Theme.textMd; font.bold: iRow.on
                                         }
                                         Text {
                                             visible: iRow.on
                                             anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
-                                            text: "󰄬"; color: qp.theme.accent; font.family: "JetBrains Mono"; font.pixelSize: 12
+                                            text: "󰄬"; color: qp.theme.accent; font.family: Theme.mono; font.pixelSize: Theme.textMd
                                         }
                                         Hit {
                                             id: iMa; ringGap: -Theme.focusWidth
@@ -2990,7 +3273,7 @@ Scope {
                                 id: igRow
                                 required property var modelData
                                 Layout.fillWidth: true
-                                Text { Layout.fillWidth: true; Layout.leftMargin: 10; text: igRow.modelData.label + " icons"; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11; elide: Text.ElideRight }
+                                Text { Layout.fillWidth: true; Layout.leftMargin: 10; text: igRow.modelData.label + " icons"; color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; elide: Text.ElideRight }
                                 ObButton { implicitHeight: 24; kind: "ghost"; text: "Install"; onClicked: qp.appInstall("Installing " + igRow.modelData.label + " icons", ["obuntu-icons", "install", igRow.modelData.pkg], "more") }
                             }
                         }
@@ -3040,7 +3323,7 @@ Scope {
                             Layout.fillWidth: true
                             text: qp.dockCfg.autohide === "off" ? "Pin apps: right-click one in the dock, or use Pin to dock in Super+Space search."
                                   : "Move the mouse to the bottom edge to bring it back."
-                            color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                            color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; wrapMode: Text.WordWrap
                         }
                     }
                     Sep {}
@@ -3057,11 +3340,11 @@ Scope {
                     readonly property date first: new Date(now.getFullYear(), now.getMonth() + qp.calOffset, 1)
                     Text {
                         text: Qt.formatDateTime(parent.now, "dddd d MMMM")
-                        color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 16; font.bold: true
+                        color: qp.theme.fg; font.family: Theme.font; font.pixelSize: 16; font.bold: true
                     }
                     Text {
                         text: Qt.formatDateTime(parent.now, "HH:mm") + " · week " + qp.isoWeek(parent.now)
-                        color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 11
+                        color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -3069,15 +3352,15 @@ Scope {
                         Text {
                             Layout.fillWidth: true
                             text: Qt.formatDate(parent.parent.first, "MMMM yyyy")
-                            color: qp.theme.fg; font.family: "Inter"; font.pixelSize: 13; font.bold: true
+                            color: qp.theme.fg; font.family: Theme.font; font.pixelSize: Theme.text; font.bold: true
                         }
                         Repeater {
                             model: [{ g: "󰅁", d: -1 }, { g: "󰃭", d: 0 }, { g: "󰅂", d: 1 }]
                             delegate: Rectangle {
                                 required property var modelData
-                                implicitWidth: 26; implicitHeight: 24; radius: 6
+                                implicitWidth: 26; implicitHeight: 24; radius: Theme.radiusSm
                                 color: navMa.containsMouse ? qp.theme.surface : "transparent"
-                                Text { anchors.centerIn: parent; text: modelData.g; color: qp.theme.fg; font.family: "JetBrains Mono"; font.pixelSize: 13 }
+                                Text { anchors.centerIn: parent; text: modelData.g; color: qp.theme.fg; font.family: Theme.mono; font.pixelSize: Theme.text }
                                 Hit {
                                     id: navMa
                                     name: modelData.d < 0 ? "Previous month" : (modelData.d > 0 ? "Next month" : "This month")
@@ -3097,7 +3380,7 @@ Scope {
                                 required property var modelData
                                 Layout.fillWidth: true
                                 horizontalAlignment: Text.AlignHCenter
-                                text: modelData; color: qp.theme.muted; font.family: "Inter"; font.pixelSize: 10
+                                text: modelData; color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
                             }
                         }
                         Repeater {
@@ -3117,8 +3400,8 @@ Scope {
                                 Text {
                                     anchors.centerIn: parent
                                     text: parent.day.getDate()
-                                    color: parent.today ? "#ffffff" : (parent.inMonth ? qp.theme.fg : qp.theme.border)
-                                    font.family: "Inter"; font.pixelSize: 12; font.bold: parent.today
+                                    color: parent.today ? Theme.onAccent : (parent.inMonth ? qp.theme.fg : qp.theme.border)
+                                    font.family: Theme.font; font.pixelSize: Theme.textMd; font.bold: parent.today
                                 }
                             }
                         }

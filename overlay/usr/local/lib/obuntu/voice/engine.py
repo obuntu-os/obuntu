@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import urllib.request
+from typing import Callable
 
 from voice import router as vr
 from voice import store as vs
@@ -233,7 +234,8 @@ class LLM:
         if self.spec and self.spec.endswith(".gguf"):
             threading.Thread(target=lambda: with_budget(lambda: self._gguf_server(60), 90), daemon=True).start()
 
-    def chat(self, system: str, user: str, timeout: float = 20.0, max_tokens: int = 400) -> str:
+    def chat(self, system: str, user: str, timeout: float = 20.0, max_tokens: int = 400,
+             on_delta: "Callable[[str], None] | None" = None) -> str:
         spec = self.spec
         if not spec:
             from ai import providers as ap
@@ -243,10 +245,13 @@ class LLM:
             return text
         if spec.startswith(("http://", "https://")):
             base, _, model = spec.partition("#")
-            return _openai_chat(base.rstrip("/"), model or "local", system, user, timeout, max_tokens)
+            from ai import providers as ap
+            if not ap.is_local_url(base) and not ap.voice_cloud_allowed():
+                raise RuntimeError("voice may not use a cloud AI server (set by your organisation)")
+            return _openai_chat(base.rstrip("/"), model or "local", system, user, timeout, max_tokens, on_delta)
         if spec.endswith(".gguf"):
             base = self._gguf_server(timeout)
-            return _openai_chat(base, "local", system, user, timeout, max_tokens)
+            return _openai_chat(base, "local", system, user, timeout, max_tokens, on_delta)
         tag = spec[len("ollama:"):] if spec.startswith("ollama:") else spec
         from ai import providers as ap
         text, _ = ap.chat_complete([{"role": "user", "content": user}], system_prompt=system, provider="ollama",
@@ -267,14 +272,37 @@ def _http_ok(url: str) -> bool:
         return False
 
 
-def _openai_chat(base: str, model: str, system: str, user: str, timeout: float, max_tokens: int) -> str:
-    body = json.dumps({"model": model, "temperature": 0, "max_tokens": max_tokens,
+def _openai_chat(base: str, model: str, system: str, user: str, timeout: float, max_tokens: int,
+                 on_delta: "Callable[[str], None] | None" = None) -> str:
+    """One chat completion from an OpenAI-compatible server. With on_delta the answer is streamed and every new piece of
+    text is handed over as it arrives (spoken replies start before the answer is finished)."""
+    body = json.dumps({"model": model, "temperature": 0, "max_tokens": max_tokens, "stream": bool(on_delta),
                        "chat_template_kwargs": {"enable_thinking": False},   # Qwen3-style models: no thinking
                        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}).encode()
     req = urllib.request.Request(base + "/chat/completions", data=body, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        data = json.loads(r.read())
-    return (data["choices"][0]["message"].get("content") or "").strip()
+        if not on_delta:
+            data = json.loads(r.read())
+            return (data["choices"][0]["message"].get("content") or "").strip()
+        out: list[str] = []
+        for raw in r:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                break
+            try:
+                piece = (json.loads(payload)["choices"][0].get("delta") or {}).get("content") or ""
+            except (ValueError, KeyError, IndexError):
+                continue
+            if piece:
+                out.append(piece)
+                try:
+                    on_delta(piece)
+                except Exception:  # noqa: BLE001
+                    pass
+        return "".join(out).strip()
 
 
 def with_budget(fn, seconds: float):
@@ -485,6 +513,10 @@ def describe(route: dict) -> str:
         if a.get("type") == "ask":
             return f"Answer: {a['question']}"
         return f"Do it with Computer control: {a.get('goal', route['payload'])}"
+    if k == "edit":
+        return f"Edit in the text box: {route.get('edit')}"
+    if k == "refuse":
+        return route.get("note") or "Not done"
     return {"wake": "Listening for your request", "stop": "Stop", "ignore": "Nothing to do"}.get(k, k)
 
 
@@ -520,11 +552,22 @@ def execute(route: dict, dry_run: bool = False, assistant: "LLM | None" = None, 
         q = a["question"]
         facts = system_facts() if re.search(r"(?i)\b(?:my|this|the)\b.*\b(?:cpu|memory|ram|disk|battery|computer|laptop|space|process|running|time|date)\b|\b(?:cpu|ram|battery|disk)\b", q) else ""
         user = (f"System facts:\n{facts}\n\nQuestion: {q}" if facts else q)
+        spoken = None
         try:
-            ans = llm.chat(ASK_SYSTEM + (" " + persona if persona else ""), user, timeout=40, max_tokens=300)
+            from voice import speak
+            spoken = speak.stream_from_settings()[1]          # None unless spoken replies are on and the voice is installed
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            ans = llm.chat(ASK_SYSTEM + (" " + persona if persona else ""), user, timeout=40, max_tokens=300,
+                           on_delta=spoken.feed if spoken else None)
             ans = re.sub(r"(?s)<think>.*?</think>", "", ans).strip()
+            if spoken:
+                spoken.finish(ans)
             return {"ok": bool(ans), "say": ans or "No answer", "answer": ans, "argv": []}
         except Exception as e:  # noqa: BLE001
+            if spoken:
+                spoken.finish("")
             return {"ok": False, "say": f"The assistant isn't available: {e}", "answer": "", "argv": []}
     goal = a.get("goal") or route["payload"]
     argv = ["obuntu-computer", "run", goal]

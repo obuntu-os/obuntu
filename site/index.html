@@ -165,7 +165,7 @@
             <p>We strip GNOME and XFCE desktop sessions and APT-pin them out so they never creep back in. You get Hyprland tiling and floating windows, a 24px Quickshell top bar, a 36px dock, and one command menu (<kbd>Super</kbd> <kbd>Space</kbd>) for apps, files, Wi-Fi, themes and AI.</p>
             <ul class="specs">
               <li><strong>Top bar panels <span class="fs-badge fs-tested" data-feature="topbar-panels" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span></strong><span>Sound, Wi-Fi, Bluetooth, battery, performance, security, session and calendar drop-downs, plus a dock with running apps.</span></li>
-              <li><strong>25 live themes <span class="fs-badge fs-experimental" data-feature="themes" title="Shipped but not yet tested end to end">Experimental</span></strong><span>Borders, bar, dock, GTK, Foot, Ghostty, Neovim and 10 custom wallpapers switch in one go.</span></li>
+              <li><strong>25 live themes <span class="fs-badge fs-tested" data-feature="themes" title="Tested 2026-12-16 on Obuntu test VM">Tested</span></strong><span>Borders, bar, dock, GTK, Foot, Ghostty, Neovim and 10 custom wallpapers switch in one go.</span></li>
               <li><strong>Thunar + Tailscale <span class="fs-badge fs-experimental" data-feature="thunar-remote" title="Shipped but not yet tested end to end">Experimental</span></strong><span>Built-in <code>smb://</code>, <code>sftp://</code>, <code>davs://</code> and Tailscale peer browsing via <code>obuntu-connect</code> (after installing Tailscale from the top bar).</span></li>
               <li><strong>Drop-in AppImages <span class="fs-badge fs-experimental" data-feature="appimages" title="Shipped but not yet tested end to end">Experimental</span></strong><span>Drop a file into <code>~/Applications</code> and it pulls the real icon, adds Wayland hints and puts it in your launcher.</span></li>
             </ul>
@@ -182,7 +182,7 @@
             <article class="cell">
               <span class="cell-k">NORMAL APPS KEPT <span class="fs-badge fs-experimental" data-feature="everyday-apps" title="Shipped but not yet tested end to end">Experimental</span></span>
               <h3>Snaps, your browser and daily apps work</h3>
-              <p><code>snapd</code> and the Ghostty terminal come installed, and you pick your browser while installing (Zen by default, or Firefox, Chromium, Brave, Chrome or none). Flatpak, CUPS printing and ModemManager aren't preinstalled but install normally with apt; we don't block them. We only cut the heavy desktop bloat, not the tools people need for work.</p>
+              <p><code>snapd</code> and the Ghostty terminal come installed, and you pick your browser while installing (Zen, Ladybird, Firefox, Chromium, Brave, Chrome or none; the choice is yours). Flatpak, CUPS printing and ModemManager aren't preinstalled but install normally with apt; we don't block them. We only cut the heavy desktop bloat, not the tools people need for work.</p>
             </article>
           </div>
         </div>
@@ -232,7 +232,7 @@
               <li><strong><code>obuntu-sync</code></strong><span>AES-256 encrypted backup and restore of configs and manifests. Never touches <code>~/.ssh</code>.</span></li>
             </ul>
             <div class="cell-foot">
-              <span class="small">Bootable GRUB rollback <span class="fs-badge fs-not-available" data-feature="rollback" title="The 26.04 installer has no guided Btrfs layout, so Obuntu installs on LUKS2 + LVM + ext4, where Snapper snapshots are not possible.">Not available yet</span> The 26.04 installer has no guided Btrfs layout, so Obuntu installs on LUKS2 + LVM + ext4. <a href="status/#rollback">Why</a></span>
+              <span class="small">Bootable GRUB rollback <span class="fs-badge fs-tested" data-feature="rollback" title="Tested 2026-12-16 on Obuntu test VM">Tested</span> Pick &ldquo;Btrfs with snapshots&rdquo; in the installer: snapshots before every update, bootable from the boot menu. <a href="status/#rollback">Details</a></span>
             </div>
           </article>
           <div class="bento" style="border:0;border-radius:0">
@@ -371,7 +371,7 @@
       <table class="cmp">
         <thead><tr><th scope="col"><span class="vh">Feature</span></th><th scope="col" class="us">Obuntu</th><th scope="col">Stock Ubuntu 26.04</th><th scope="col">DIY Arch + Hyprland</th></tr></thead>
         <tbody>
-          <tr><th scope="row">OS base &amp; packages</th><td class="us">Genuine Ubuntu 26.04 LTS + 7 signed <code>obuntu-*</code> APT packages <span class="fs-badge fs-experimental" data-feature="signed-apt-packages" title="Shipped but not yet tested end to end">Experimental</span></td><td>Ubuntu 26.04 LTS</td><td>Rolling, manual exceptions</td></tr>
+          <tr><th scope="row">OS base &amp; packages</th><td class="us">Genuine Ubuntu 26.04 LTS + 7 signed <code>obuntu-*</code> APT packages <span class="fs-badge fs-tested" data-feature="signed-apt-packages" title="Tested 2026-12-16 on Obuntu test VM">Tested</span></td><td>Ubuntu 26.04 LTS</td><td>Rolling, manual exceptions</td></tr>
           <tr><th scope="row">Desktop</th><td class="us">Hyprland + 36px dock + 25 live themes</td><td>Stock GNOME</td><td>Build &amp; maintain yourself</td></tr>
           <tr><th scope="row">OS rollback</th><td class="us">Not available yet (installs on LUKS2 + LVM + ext4)</td><td>Not set up</td><td>Hand-rolled</td></tr>
           <tr><th scope="row">AI Hub &amp; computer control</th><td class="us">23 providers, Wayland control, CDP, macros &amp; voice (started on demand)</td><td>Not included</td><td>DIY setup</td></tr>

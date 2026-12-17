@@ -23,7 +23,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RECIPE="$(realpath "${1:?usage: build-backport.sh <recipe.json> [out-dir]}")"
 SRC="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["source"])' "$RECIPE")"
 OUT="$(realpath -m "${2:-${HERE}/../../build/security-backports/${SRC}}")"
-IMAGE="${IMAGE:-docker.io/library/ubuntu:26.04}"
+IMAGE="${IMAGE:-public.ecr.aws/docker/library/ubuntu:26.04}"   # AWS public mirror of the official image (Docker Hub rate-limits CI)
 CONTAINER="${CONTAINER:-$(command -v docker >/dev/null 2>&1 && echo docker || echo podman)}"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/obuntu-backport-${SRC}.XXXXXX")"

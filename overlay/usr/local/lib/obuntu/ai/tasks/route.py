@@ -19,8 +19,14 @@ Config (all optional), ~/.config/obuntu/ai-usage.toml:
   watch_interval = 60     # seconds between quota checks while running
   timeout_min = 120
   notify = true           # desktop notification when a thread needs you / is ready
+  default_tier = "off"    # off | auto: which model size top-level threads start on (sub-threads use auto)
+  max_children = 8        # sub-threads one thread may start
+  max_depth = 3           # how deep sub-threads may nest
   [tasks.per_provider]    # runs at once per account of a provider (1 while below 25 % left)
   claude-sub = 2
+  [tasks.tiers.claude-sub]   # model per size, cheapest capable first (local -> small -> medium -> large)
+  small = "haiku"
+  large = "opus"
 """
 from __future__ import annotations
 
@@ -37,9 +43,20 @@ from ai import usage as au
 DEFAULTS: dict[str, Any] = {
     "max_parallel": 4, "reserve_pct": 10.0, "max_handoffs": 3, "default_mode": "edit",
     "default_workspace": "sandbox", "sandbox_max_mb": 2048, "watch_interval": 60.0, "timeout_min": 120.0,
-    "notify": True,
+    "notify": True, "default_tier": "off", "max_children": 8, "max_depth": 3,
     "per_provider": {"claude-sub": 2, "codex-sub": 2, "gemini-sub": 2, "antigravity-sub": 1,
-                     "opencode-sub": 2, "ollama": 1},
+                     "opencode-sub": 2, "ollama": 1, "grok-sub": 2, "openai": 2},
+}
+
+# Model per size and provider ("cheapest capable first"). None = the CLI's own default.
+# Override or extend in ai-usage.toml: [tasks.tiers.<provider>] small = "…" medium = "…" large = "…"
+TIERS_ORDER = ("local", "small", "medium", "large")
+TIER_MODELS: dict[str, dict[str, str]] = {
+    "claude-sub": {"small": "haiku", "medium": "sonnet", "large": "opus"},
+    "gemini-sub": {"small": "gemini-2.5-flash", "large": "gemini-2.5-pro"},
+    "grok-sub": {},
+    "codex-sub": {},
+    "openai": {},
 }
 
 # Providers that can run a thread headless in a folder, and the CLI each one needs.
@@ -50,6 +67,11 @@ HARNESS: dict[str, dict[str, str]] = {
     "antigravity-sub": {"bin": "agy",      "label": "Antigravity"},
     "opencode-sub":    {"bin": "opencode", "label": "OpenCode"},
     "ollama":          {"bin": "ollama",   "label": "Local (Ollama)"},
+    # Grok Build (xAI): browser sign-in like the others; XAI_API_KEY from the keyring as a fallback
+    "grok-sub":        {"bin": "grok",     "label": "Grok"},
+    # OpenAI with an API key (pay per use): runs through the Codex CLI with CODEX_API_KEY from the
+    # keyring. ChatGPT Plus/Pro sign-in is "codex-sub".
+    "openai":          {"bin": "codex",    "label": "OpenAI (API key)"},
 }
 
 
@@ -58,6 +80,8 @@ def cfg() -> dict[str, Any]:
     out = dict(DEFAULTS)
     out["per_provider"] = dict(DEFAULTS["per_provider"])
     for k, v in raw.items():
+        if k == "tiers" and isinstance(v, dict):
+            continue
         if k == "per_provider" and isinstance(v, dict):
             out["per_provider"].update({str(a): int(b) for a, b in v.items() if str(b).lstrip("-").isdigit()})
         elif k in DEFAULTS:
@@ -102,7 +126,25 @@ def guess_job(prompt: str) -> str:
         return "fast"
     if re.search(r"\b(plan|design|architect\w*|research|analy[sz]e|investigate|review|audit|explain why|root cause)\b", p):
         return "deep"
+    if re.search(r"\b(code|coding|bug|fix|refactor|test|function|class|module|compile|build|commit|repo)\b", p):
+        return "coding"
+    # No rule matched: ask the on-device S1 model (Experimental, ~5 ms; off when not installed).
+    j = s1_job(prompt)
+    if j in ("fast", "summarize", "chat"):
+        return "fast"
+    if j in ("deep", "smart"):
+        return "deep"
     return "coding"
+
+
+def s1_job(prompt: str) -> str | None:
+    if os.environ.get("OBUNTU_S1_OFF"):
+        return None
+    try:
+        from voice import s1 as _s1  # type: ignore
+        return _s1.job(prompt)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 # ---- accounts (ai/accounts.py: several subscriptions per provider) ---------------------
@@ -321,9 +363,66 @@ def _choose_usage(snap: dict[str, Any], inp: dict[str, Any], avoid: set[str]) ->
     return {**snap, "providers": rows}
 
 
+# ---- model size per thread: cheapest capable first --------------------------------------
+
+def tier_models() -> dict[str, dict[str, str]]:
+    """TIER_MODELS merged with [tasks.tiers.<provider>] from ai-usage.toml."""
+    out = {k: dict(v) for k, v in TIER_MODELS.items()}
+    raw = (au.load_config().get("tasks") or {}).get("tiers") or {}
+    if isinstance(raw, dict):
+        for pid, d in raw.items():
+            if isinstance(d, dict):
+                out.setdefault(str(pid), {}).update({str(k): str(v) for k, v in d.items()
+                                                     if k in TIERS_ORDER and v})
+    return out
+
+
+def pick_tier(job: str, est_tokens: int, prompt: str = "") -> str:
+    """The smallest model size that can do the job. local: quick chat/summaries; small: short
+    routine coding; large: planning, research, review; medium: everything else."""
+    p = (prompt or "").lower()
+    big = bool(re.search(r"\b(architect\w*|design|plan|research|audit|review|root cause|migrat\w+|rewrite)\b", p))
+    if job in ("fast", "summarize", "chat", "default") and est_tokens < 1500 and not big:
+        return "local"
+    if job == "deep" or big or est_tokens > 12000:
+        return "large"
+    if job in ("fast", "summarize", "chat", "default") or (job in ("coding", "code") and est_tokens < 2500):
+        return "small"
+    return "medium"
+
+
+def resolve_tier(t: dict[str, Any]) -> str | None:
+    """The model size for a thread's next run: its own setting, else the default ([tasks]
+    default_tier). off -> None: the router's usual choice."""
+    tier = t.get("tier") or cfg().get("default_tier") or "off"
+    if tier in TIERS_ORDER:
+        return tier
+    if tier == "auto":
+        return pick_tier(t.get("job") or "coding", au.estimate_tokens(t.get("prompt", "")), t.get("prompt", ""))
+    return None
+
+
+def next_tier(tier: str) -> str:
+    """One size up (for a retry after a failure). Already the largest -> the same."""
+    i = TIERS_ORDER.index(tier) if tier in TIERS_ORDER else 1
+    return TIERS_ORDER[min(len(TIERS_ORDER) - 1, i + 1)]
+
+
+def cost_rank(pid: str, tier: str, tm: dict[str, dict[str, str]]) -> int:
+    """Lower = cheaper to use for this size: 0 on this computer, 1 a plan with a model made for
+    that size, 2 a plan's default model, 3 pay-per-use API keys."""
+    if pid == "ollama":
+        return 0 if tier == "local" else (2 if tier in ("small", "medium") else 4)
+    if pid == "openai":
+        return 3
+    if tier in ("small", "medium", "large") and tm.get(pid, {}).get(tier):
+        return 1
+    return 2
+
+
 def decide(job: str, est_tokens: int, inp: dict[str, Any], *, avoid: set[str] | None = None,
            force: str | None = None, prefer: str | None = None, pinned: str | None = None,
-           model_pref: dict[str, Any] | None = None) -> dict[str, Any]:
+           model_pref: dict[str, Any] | None = None, tier: str | None = None) -> dict[str, Any]:
     """Pick the next (provider, account, model). Returns {pick: key|None, provider, account,
     model, why, queue_reason, candidates:[{key, provider, account, model, ok, why, waiting}]}.
     pick None + queue_reason: something could take it once a slot frees; else nothing can."""
@@ -337,9 +436,13 @@ def decide(job: str, est_tokens: int, inp: dict[str, Any], *, avoid: set[str] | 
     choice = ao.choose(job or "coding", est_tokens, providers_status=inp["providers_status"],
                        usage=_choose_usage(snap, inp, avoid), policy=inp["policy"], routes=inp["routes"],
                        avoid=avoid_pids - ({want_pid} if want_pid else set()))
-    ranked = ([{"provider": choice["provider"], "model": choice["model"], "notes": [], "reason": choice["reason"]}]
+    ranked = ([{"provider": choice["provider"], "model": choice["model"], "notes": [], "reason": choice["reason"],
+                "last_resort": "last resort" in str(choice.get("reason"))}]
               if choice.get("provider") else []) + list(choice.get("alternatives") or [])
     ranked = [r for r in ranked if r["provider"] in HARNESS]
+    tm = tier_models() if tier in TIERS_ORDER else {}
+    if tier in TIERS_ORDER:    # cheapest capable first; the router's quota-aware order breaks ties
+        ranked = sorted(ranked, key=lambda r: (bool(r.get("last_resort")), cost_rank(r["provider"], tier, tm)))
     if want_pid:
         hit = [r for r in ranked if r["provider"] == want_pid]
         if not hit:
@@ -355,6 +458,9 @@ def decide(job: str, est_tokens: int, inp: dict[str, Any], *, avoid: set[str] | 
         model = mp["model"] if mp.get("provider") == pid and mp.get("model") else r.get("model")
         if model in ("auto", "default"):
             model = None
+        if tier in TIERS_ORDER and not (mp.get("provider") == pid and mp.get("model")):
+            model = (tm.get(pid) or {}).get("small" if tier == "local" and pid != "ollama" else tier) or \
+                (None if pid != "ollama" else model)
         accs = list(accs_of.get(pid) or [None])
         if want_pid == pid and want_acct:
             accs = [want_acct]

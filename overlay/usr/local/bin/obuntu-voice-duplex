@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""obuntu-voice-duplex: talk over the assistant (echo cancellation). Experimental, off by default.
+
+  obuntu-voice-duplex status [--json]
+  obuntu-voice-duplex on [--persistent]   load the echo canceller now (--persistent: also at every login)
+  obuntu-voice-duplex off                 unload it and remove the drop-in
+
+Adds one extra microphone ("Obuntu echo-free mic") used only by Obuntu Voice. Your default microphone, its
+gain (obuntu-mic-level) and a "Voice Mic" filter chain are left alone. Also sets the Voice setting talk_over.
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, "/usr/local/lib/obuntu")
+_here = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib", "obuntu")
+if os.path.isfile(os.path.join(_here, "voice", "duplex.py")):
+    sys.path.insert(0, os.path.realpath(_here))
+
+from voice import duplex  # noqa: E402
+from voice import store as vs  # noqa: E402
+
+
+def main(argv):
+    args = [a for a in argv if not a.startswith("--")]
+    cmd = args[0] if args else "status"
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    if cmd == "status":
+        st = duplex.status()
+        st["setting"] = bool(vs.get("talk_over"))
+        if "--json" in argv:
+            print(json.dumps(st))
+        else:
+            print(f"talk-over setting: {'on' if st['setting'] else 'off'}; echo-free microphone: "
+                  f"{'running' if st['active'] else 'not running'}; at login: {'yes' if st['persistent'] else 'no'}"
+                  f"{'; listens through your Voice Mic chain' if st['voice_mic_chain'] else ''}")
+        return 0
+    if cmd == "on":
+        r = duplex.enable(persistent="--persistent" in argv)
+        if r["ok"]:
+            vs.update(talk_over=True)
+        print(r["message"])
+        return 0 if r["ok"] else 1
+    if cmd == "off":
+        r = duplex.disable()
+        vs.update(talk_over=False)
+        print(r["message"])
+        return 0
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

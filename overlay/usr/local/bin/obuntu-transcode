@@ -32,7 +32,7 @@ if [[ $# -ge 2 ]]; then
 fi
 
 # GUI: one form, then progress in the top-bar panel
-if [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
+if [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]] && command -v obuntu-form >/dev/null 2>&1; then
   mapfile -t recent < <(find "$HOME/Videos" "$HOME/Downloads" "$HOME/Music" "$HOME/Pictures" -maxdepth 2 -type f \
     \( -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.mov' -o -iname '*.webm' -o -iname '*.avi' -o -iname '*.gif' \
        -o -iname '*.mp3' -o -iname '*.wav' -o -iname '*.flac' -o -iname '*.m4a' -o -iname '*.ogg' \) \

@@ -185,7 +185,12 @@ def _find_webapp(apps: list[AppEntry], slugs: tuple[str, ...]) -> AppEntry | Non
 
 
 def _launch(app: AppEntry) -> list[str]:
-    return ["gtk-launch", app.id[:-8] if app.id.endswith(".desktop") else app.id]
+    stem = app.id[:-8] if app.id.endswith(".desktop") else app.id
+    # Ghostty's desktop entry is DBusActivatable: through gtk-launch, Ghostty 1.3 starts a
+    # background instance that never opens a window. obuntu-launch starts it directly.
+    if "ghostty" in stem.lower():
+        return ["obuntu-launch", "terminal"]
+    return ["gtk-launch", stem]
 
 
 def match_intent(text: str) -> str | None:

@@ -78,7 +78,7 @@ GEMINI_FREE_DAILY_REQUESTS = 1000
 
 SHORT = {
     "claude-sub": "Claude", "codex-sub": "Codex", "gemini-sub": "Gemini",
-    "antigravity-sub": "Antigravity", "opencode-sub": "OpenCode", "cursor-sub": "Cursor",
+    "antigravity-sub": "Antigravity", "grok-sub": "Grok", "opencode-sub": "OpenCode", "cursor-sub": "Cursor",
     "kiro-sub": "Kiro", "pi-sub": "Pi", "copilot-sub": "Copilot", "ollama": "Ollama",
     "local-openai": "Local", "anthropic": "Anthropic API", "openai": "OpenAI API",
     "gemini": "Gemini API", "openrouter": "OpenRouter", "opencode-zen": "OpenCode Zen",
@@ -328,6 +328,34 @@ def read_log(since: float = 0.0) -> list[dict[str, Any]]:
                     out.append(e)
     except OSError:
         pass
+    return out
+
+
+def task_costs(since: float = 0.0, limit: int = 30, rows: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """What each task cost: usage-log rows grouped by their task/session id (Pilot tasks, AI
+    Threads, orchestrated jobs), newest first. Counts only: tokens, calls, time, providers."""
+    by: dict[str, dict[str, Any]] = {}
+    for e in rows if rows is not None else read_log(since):
+        sid = str(e.get("session") or "")
+        if not sid:
+            continue
+        t = by.setdefault(sid, {"id": sid, "source": e.get("src", ""), "job": e.get("job", ""), "in": 0, "out": 0,
+                                "calls": 0, "failed": 0, "ms": 0, "estimated": False, "providers": [],
+                                "first": e.get("ts", 0), "last": e.get("ts", 0)})
+        t["in"] += int(e.get("in") or 0)
+        t["out"] += int(e.get("out") or 0)
+        t["calls"] += 1
+        t["failed"] += 0 if e.get("ok", True) else 1
+        t["ms"] += int(e.get("ms") or 0)
+        t["estimated"] = t["estimated"] or bool(e.get("est"))
+        pm = f"{e.get('provider', '')}:{e.get('model') or 'default'}"
+        if pm not in t["providers"]:
+            t["providers"].append(pm)
+        t["first"] = min(t["first"], e.get("ts", 0))
+        t["last"] = max(t["last"], e.get("ts", 0))
+    out = sorted(by.values(), key=lambda t: -float(t["last"] or 0))[:max(1, limit)]
+    for t in out:
+        t["total"] = t["in"] + t["out"]
     return out
 
 
@@ -1583,8 +1611,68 @@ OTHER_CLIS = {
     "kiro-sub": ("AWS Kiro (kiro-cli)", ("kiro-cli",),
                  (".local/share/kiro-cli/data.sqlite3",), "Kiro", "kiro"),
     "opencode-sub": ("OpenCode", ("opencode",), (".local/share/opencode/auth.json",), "OpenCode", "opencode"),
+    "grok-sub": ("Grok (Grok Build)", ("grok",), (".grok/auth.json",), "xAI", "grok"),
     "pi-sub": ("Pi coding agent", ("pi",), (".pi/agent/auth.json",), "Pi", ""),
 }
+
+
+GROK_USAGE_TTL = 300.0
+
+
+def _grok_usage_parse(text: str) -> float | None:
+    """Percent of the plan used from `grok usage` (JSON or plain text); None when unclear.
+    Only an explicit "N% used" / "N% left|remaining" or a used/remaining percent key counts."""
+    try:
+        d = json.loads(text)
+    except ValueError:
+        d = None
+    if isinstance(d, dict):
+        flat: dict[str, Any] = {}
+
+        def walk(o: Any, depth: int = 0) -> None:
+            if isinstance(o, dict) and depth < 4:
+                for k, v in o.items():
+                    if isinstance(v, (dict, list)):
+                        walk(v, depth + 1)
+                    else:
+                        flat.setdefault(str(k).lower(), v)
+            elif isinstance(o, list) and depth < 4:
+                for v in o[:5]:
+                    walk(v, depth + 1)
+        walk(d)
+        for k in ("used_percent", "usedpercent", "percent_used", "percentused", "used_pct"):
+            if isinstance(flat.get(k), (int, float)):
+                return float(flat[k])
+        for k in ("remaining_percent", "remainingpercent", "percent_remaining", "remaining_pct"):
+            if isinstance(flat.get(k), (int, float)):
+                return 100.0 - float(flat[k])
+        return None
+    m = re.search(r"(\d{1,3}(?:\.\d+)?)\s*%\s*(used|left|remaining)", text, re.I)
+    if m:
+        v = float(m.group(1))
+        return v if m.group(2).lower() == "used" else 100.0 - v
+    return None
+
+
+def _grok_usage_windows(exe: str) -> list[dict[str, Any]]:
+    """Plan usage from the Grok CLI's own `grok usage` (reads the signed-in plan, no tokens
+    are printed or kept). Cached; any failure just means no figure."""
+    cache = CACHE_DIR / ".grok-usage.json"
+    c = _read_json(cache) or {}
+    used, at = None, now()
+    if isinstance(c, dict) and now() - float(c.get("at") or 0) < GROK_USAGE_TTL:
+        used, at = c.get("used"), float(c.get("at") or now())
+    else:
+        try:
+            r = subprocess.run([exe, "usage"], capture_output=True, text=True, timeout=8, stdin=subprocess.DEVNULL)
+            used = _grok_usage_parse(r.stdout or "") if r.returncode == 0 else None
+        except Exception:
+            used = None
+        try:
+            _write_json_atomic(cache, {"at": now(), "used": used})
+        except OSError:
+            pass
+    return [] if used is None else [_window("plan", "Plan usage", used, None, None, True, "Grok CLI", at)]
 
 
 def collect_other_cli(pid: str, cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1604,6 +1692,8 @@ def collect_other_cli(pid: str, cfg: dict[str, Any], idx: _Index, obuntu_rows: l
         p["signin_tool"] = tool
     if exe:
         _signin_changed(pid.replace("-sub", ""), signed_in)
+    if pid == "grok-sub" and exe and signed_in:
+        p["windows"] = _grok_usage_windows(exe)
     if pid == "opencode-sub":
         rows: list[list[Any]] = []
         for f in _recent_files(str(HOME / ".local/share/opencode/storage/message/*/*.json")):
@@ -1615,7 +1705,7 @@ def collect_other_cli(pid: str, cfg: dict[str, Any], idx: _Index, obuntu_rows: l
         if rows:
             p["tokens"] = {"today": _sum_tokens(rows, local_midnight()), "week": _sum_tokens(rows, now() - 7 * DAY)}
             p["models"] = _by_model(rows, local_midnight())
-    if exe and signed_in:
+    if exe and signed_in and not p["windows"]:
         p["notes"].append(f"no live quota from {who}: signed in; "
                           + ("token counts from OpenCode's own logs" if p["tokens"] else
                              "only calls made through Obuntu are counted"))

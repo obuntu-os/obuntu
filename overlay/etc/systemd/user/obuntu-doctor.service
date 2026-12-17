@@ -1,0 +1,36 @@
+[Unit]
+Description=Obuntu Doctor: notices crashes, failed services and errors, keeps a small private history, offers safe fixes
+Documentation=file:///usr/local/bin/obuntu-doctor
+# Event driven: one `journalctl --follow` that only wakes for a coredump or a failed unit (no polling, no timers).
+# It records and notifies; it never fixes, reports or sends anything by itself. `obuntu-doctor pause` stops recording.
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/obuntu-doctor daemon
+Restart=on-failure
+RestartSec=10
+Nice=10
+CPUWeight=20
+IOWeight=20
+MemoryHigh=64M
+MemoryMax=128M
+TasksMax=32
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX
+RuntimeDirectory=obuntu
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=-%h/.config/obuntu -%h/.local/state/obuntu
+
+[Install]
+WantedBy=default.target

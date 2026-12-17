@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Stand-in for obuntu-app: made-up answers, removes nothing
+case "$1" in
+  info)
+    case "$2" in
+      zyxqc-core)
+        echo '{"id":"zyxqc-core","found":true,"name":"Zyxqc Core App","source":"apt","source_label":"apt package","package":"thunar","version":"4.0","size":1048576,"size_text":"1.0 MB","needs_root":true,"removable":false,"reason":"Zyxqc Core App is the file manager Obuntu is built around, so it can'"'"'t be removed.","what":"the apt package thunar","also":[]}' ;;
+      obuntu-webapp-*)
+        echo '{"id":"'"$2"'","found":true,"name":"Zyxqd Web App","source":"webapp","source_label":"web app","package":"zyxqd","version":"","size":0,"size_text":"","needs_root":false,"removable":true,"reason":"","what":"the web app Zyxqd","also":[]}' ;;
+      *)
+        echo '{"id":"'"$2"'","found":true,"name":"Zyxqa Recent App","source":"apt","source_label":"apt package","package":"zyxqa-pkg","version":"1.2.3","size":2097152,"size_text":"2.0 MB","needs_root":true,"removable":true,"reason":"","what":"the apt package zyxqa-pkg","also":["zyxqa-data"]}' ;;
+    esac ;;
+  uninstall)
+    echo "$2" >> "$HOME/uninstall.log"; echo "50%"; sleep 2; echo "Removed $2." ;;
+esac

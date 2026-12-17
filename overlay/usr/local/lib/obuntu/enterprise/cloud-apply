@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""cloud-apply: the root half of Obuntu Cloud (run through pkexec, or by obuntu-cloud.service). Experimental.
+
+  cloud-apply join [--dry-run]    stdin: one JSON line {"url": "https://...", "code": "ABCD-...", "fingerprint": ""}
+  cloud-apply leave
+  cloud-apply sync [--quiet]      fetch the signed policy, apply it, send the check-in (the hourly timer)
+  cloud-apply status [--json]
+
+The JSON only carries form values; they are validated here again. The join code is used once and not stored.
+"""
+import json
+import os
+import pathlib
+import sys
+
+sys.path.insert(0, "/usr/local/lib/obuntu")
+_root = pathlib.Path(__file__).resolve().parents[1]
+if (_root / "enterprise/cloud.py").is_file():
+    sys.path.insert(0, str(_root))
+
+from enterprise import cloud  # noqa: E402
+
+
+def main(argv):
+    if not argv or argv[0] not in ("join", "leave", "sync", "status"):
+        print(__doc__.strip())
+        return 2
+    root = cloud.Root()
+    dry, quiet, as_json = "--dry-run" in argv, "--quiet" in argv, "--json" in argv
+    if argv[0] != "status" and not dry and root.is_real and os.geteuid() != 0:
+        print("cloud-apply must run as root (pkexec)", file=sys.stderr)
+        return 1
+    os.umask(0o022)
+    try:
+        if argv[0] == "status":
+            s = cloud.status(root)
+            print(json.dumps(s, indent=2) if as_json else s)
+            return 0
+        if argv[0] == "leave":
+            return 0 if cloud.leave(root) else 1
+        if argv[0] == "sync":
+            if not cloud.enrolled(root):
+                return 0
+            rep = cloud.sync(root)
+            if not quiet or not rep["ok"]:
+                print(json.dumps(rep, indent=2))
+            return 0 if rep["ok"] else 5
+        req = json.loads(sys.stdin.readline() or "{}")
+        url = cloud.check_url(req.get("url", ""))
+        cloud.check_code(req.get("code", ""))
+        if dry:
+            print(cloud.plan_text(url) + "\n\n(dry run: nothing was changed)")
+            return 0
+        cloud.enrol(root, url, req["code"], expect_fingerprint=str(req.get("fingerprint", "")))
+        rep = cloud.sync(root)                      # first policy + check-in right away
+        for k in ("policy", "checkin"):
+            if rep[k] and rep[k].get("error"):
+                print(f"note: {k}: {rep[k]['error']}")
+            if rep[k] and rep[k].get("rejected"):
+                print(f"note: policy refused: {rep[k]['rejected']}")
+        return 0
+    except (ValueError, cloud.CloudError) as e:
+        print(f"error: {e}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -8,7 +8,7 @@ mod="${1:-menu}"
 
 # ---- GUI helpers (native Obuntu forms instead of terminals) ----
 # gui: launched from the menu/panel (no terminal attached) on a Wayland session.
-gui() { [[ ! -t 0 && -n "${WAYLAND_DISPLAY:-}" ]]; }
+gui() { [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]]; }
 # gui_form '<spec>': exits the script on Cancel, returns 0 on OK (answers in
 # FORM_OUT, read them with fv <id>) and 2 when no Obuntu shell is running.
 FORM_OUT=""
@@ -189,8 +189,12 @@ try:
 except Exception: print("")' ; }
       ns="$(hopt input:touchpad:natural_scroll)"; tap="$(hopt input:touchpad:tap-to-click)"
       sens="$(hopt input:sensitivity)"; rd="$(hopt input:repeat_delay)"; rr="$(hopt input:repeat_rate)"
+      focus="$(obuntu-input focus status 2>/dev/null || echo click)"
       sp="$(spec '{"title":"Mouse, touchpad & keyboard","icon":"󰟸","ok":"Apply",
-        "fields":[{"id":"ns","type":"toggle","label":"Natural scrolling","value":a[0]!="0","help":"Content follows your fingers, like a phone."},
+        "fields":[{"id":"focus","type":"choice","label":"Window focus","value":a[5],"options":[
+                     {"value":"click","label":"Click to focus"},{"value":"mouse","label":"Follow the mouse"}],
+                   "help":"Click to focus: typing stays in the window you clicked, even if the pointer moves. Follow the mouse: the window under the pointer gets the keyboard."},
+                  {"id":"ns","type":"toggle","label":"Natural scrolling","value":a[0]!="0","help":"Content follows your fingers, like a phone."},
                   {"id":"tap","type":"toggle","label":"Tap to click","value":a[1]!="0"},
                   {"id":"sens","type":"choice","label":"Pointer speed","value":a[2],"options":[
                      {"value":"-0.5","label":"Slow"},{"value":"-0.25","label":"Slower"},{"value":"0","label":"Normal"},
@@ -198,7 +202,7 @@ except Exception: print("")' ; }
                   {"id":"rd","type":"number","label":"Key repeat delay (ms)","value":a[3] or "250","help":"How long to hold a key before it repeats."},
                   {"id":"rr","type":"number","label":"Key repeat rate (per second)","value":a[4] or "40"},
                   {"id":"x","type":"info","value":"Saved to ~/.config/hypr/user.conf. For other settings use Setup \u2192 Edit Hyprland config."}]}' \
-        "${ns:-1}" "${tap:-1}" "$(case "${sens:-0}" in -0.5|-0.25|0|0.25|0.5) echo "${sens:-0}" ;; *) echo 0 ;; esac)" "$rd" "$rr")"
+        "${ns:-1}" "${tap:-1}" "$(case "${sens:-0}" in -0.5|-0.25|0|0.25|0.5) echo "${sens:-0}" ;; *) echo 0 ;; esac)" "$rd" "$rr" "$focus")"
       if gui_form "$sp"; then
         b() { [[ "$(fv "$1")" == true ]] && echo true || echo false; }
         num() { local v; v="$(fv "$1")"; [[ "$v" =~ ^[0-9]+$ ]] && echo "$v" || echo "$2"; }
@@ -222,6 +226,7 @@ input {
 # <<< obuntu-setup input <<<
 EOF
         cat "$tmp" > "$uc"; rm -f "$tmp"
+        case "$(fv focus)" in click|mouse) obuntu-input focus "$(fv focus)" >/dev/null ;; esac
         hyprctl reload >/dev/null 2>&1 || true
         obuntu_notify "Input settings applied"
         exit 0
@@ -231,6 +236,10 @@ EOF
     ;;
   edit-hypr)
     obuntu_term_run "Edit Hyprland Config" bash -lc "${EDITOR:-nvim} ~/.config/hypr/user.conf && hyprctl reload || true"
+    ;;
+  edit-terminal|edit-ghostty)
+    # Ghostty is Obuntu's terminal; it reloads its config itself (Ctrl+Shift+, too)
+    obuntu_term_run "Edit Terminal Config" bash -lc "mkdir -p ~/.config/ghostty && touch ~/.config/ghostty/config && ${EDITOR:-nvim} ~/.config/ghostty/config"
     ;;
   edit-foot)
     obuntu_term_run "Edit Foot Config" bash -lc "${EDITOR:-nvim} ~/.config/foot/foot.ini"

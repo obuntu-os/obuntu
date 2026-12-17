@@ -717,7 +717,7 @@ register(Capability(
     {"type": "boolean"}, _get_dnd,
     _cli(lambda v: ["obuntu-notify-ctl", "dnd", "on" if v else "off"], 6)))
 
-DOCK_DEFAULTS = {"size": "small", "autohide": "off"}   # obuntu-dock DEFAULTS
+DOCK_DEFAULTS = {"size": "small", "autohide": "off", "previews": "on"}   # obuntu-dock DEFAULTS
 
 
 def _dock(ctx: Ctx) -> dict[str, Any]:
@@ -734,6 +734,11 @@ register(Capability(
     {"type": "string", "enum": ["off", "on", "smart"], "x-toggle": ["off", "on"],
      "x-aliases": {"true": "on", "false": "off", "yes": "on", "no": "off"}},
     lambda ctx: _dock(ctx)["autohide"], _cli(lambda v: ["obuntu-dock", "set", "autohide", v])))
+register(Capability(
+    "dock.previews", "Dock window previews: hover a running app for live thumbnails of its windows (off = titles only).",
+    {"type": "string", "enum": ["on", "off"], "x-toggle": ["off", "on"],
+     "x-aliases": {"true": "on", "false": "off", "yes": "on", "no": "off"}},
+    lambda ctx: _dock(ctx)["previews"], _cli(lambda v: ["obuntu-dock", "set", "previews", v])))
 
 
 def _dock_visible(ctx: Ctx) -> bool:
@@ -943,6 +948,19 @@ def _mimeapps_default(ctx: Ctx, mime: str) -> str:
     return ""
 
 
+# Terminals Obuntu opens, best first: obuntu-launch starts Ghostty for a plain window and foot (a
+# hidden helper) only when Ghostty is missing. With no saved choice, the first one installed is the
+# effective default, so a fresh account reads as Ghostty.
+TERMINAL_FALLBACKS = [("com.mitchellh.ghostty.desktop", "ghostty"), ("foot.desktop", "foot")]
+
+
+def _effective_terminal(ctx: Ctx) -> str:
+    for did, binary in TERMINAL_FALLBACKS:
+        if shutil.which(binary, path=ctx.env.get("PATH")):
+            return did
+    return ""
+
+
 def _default_app(kind: str) -> Callable[[Ctx], str]:
     def get(ctx: Ctx) -> str:
         mime = DEFAULT_KINDS[kind]
@@ -952,6 +970,8 @@ def _default_app(kind: str) -> Callable[[Ctx], str]:
                 return v
         d = ctx.read_json(ctx.obuntu_config / "defaults.json")
         v = (d if isinstance(d, dict) else {}).get(kind, "")
+        if not v and kind == "terminal":
+            v = _effective_terminal(ctx)
         if not v:
             raise Unavailable(f"no default {kind} chosen")
         return str(v)

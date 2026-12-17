@@ -1,0 +1,9 @@
+[Unit]
+Description=Obuntu Directory: retire expired and used join codes
+ConditionPathExists=/var/lib/obuntu/directory/server.json
+After=samba-ad-dc.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/obuntu/directory/directory-admin sweep
+Nice=10

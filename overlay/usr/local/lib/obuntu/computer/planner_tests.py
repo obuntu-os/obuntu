@@ -1,5 +1,9 @@
 """Tests for computer.planner (no AI calls, no desktop: fake complete() and run_step())."""
 from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 
 import json
 import os
@@ -52,6 +56,13 @@ class NeedsPlanTests(unittest.TestCase):
 
 
 class MakePlanTests(unittest.TestCase):
+    def test_user_message_without_hints_is_the_trained_prompt(self):
+        self.assertEqual(P.user_message("lock the screen"), "Goal: lock the screen")
+        u = P.user_message("x", context="did A", hints=["command: mute", "gui: Slack"])
+        self.assertTrue(u.startswith("Goal: x\n\nHints from the on-device model"))
+        self.assertIn("- gui: Slack", u)
+        self.assertTrue(u.endswith("Plan only what is still left."))
+
     def test_ai_plan_is_cleaned(self):
         steps, src = P.make_plan(TEAMS_GOAL, FakeAI({"steps": PLAN["steps"] + [{"kind": "weird", "instruction": "x"}, {"kind": "gui"}]}))
         self.assertEqual(src, "ai")

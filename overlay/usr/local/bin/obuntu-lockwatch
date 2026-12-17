@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""obuntu-lockwatch: prints "locked" or "unlocked" when the lock screen comes up or goes away (and once at start).
+
+The Obuntu shell reads this (FocusGuard.qml) so every panel, menu and card lets go of the keyboard the moment the
+lock screen is up, and so the lock screen is never left without it. Uses almost no CPU (computer/lockstate.py).
+"""
+from __future__ import annotations
+
+import pathlib
+import sys
+
+for _lib in (pathlib.Path("/usr/local/lib/obuntu"), pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu"):
+    if _lib.is_dir() and str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+
+import lockstate  # noqa: E402
+
+if __name__ == "__main__":
+    try:
+        for state in lockstate.watch():
+            print("locked" if state else "unlocked", flush=True)
+    except (BrokenPipeError, KeyboardInterrupt):
+        pass

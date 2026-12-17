@@ -1,0 +1,29 @@
+[Unit]
+Description=Obuntu agent layer: live desktop model for AI agents (optional; obuntu-agent-layer on|off)
+Documentation=file:///usr/local/bin/obuntu-agent-layer
+# Off by default: only `obuntu-agent-layer on` enables it (systemctl --user enable --now).
+
+[Service]
+Type=simple
+Slice=obuntu-agent.slice
+ExecStart=/usr/local/bin/obuntu-agentd
+Restart=on-failure
+RestartSec=3
+# Lean: ~40 MB RSS. Its own slice weight keeps it below the desktop; inside the slice it outranks
+# a model server so snapshots stay fast while inference runs.
+CPUWeight=100
+Nice=0
+MemoryHigh=192M
+MemoryMax=384M
+TasksMax=32
+UMask=0077
+# Unix sockets (Hyprland IPC, D-Bus, its own socket) and VM-only vsock. No TCP/UDP at all.
+RestrictAddressFamilies=AF_UNIX AF_VSOCK
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target

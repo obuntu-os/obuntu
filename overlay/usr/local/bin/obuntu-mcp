@@ -134,7 +134,9 @@ COMPUTER_TOOLS = [
         "description": (
             "Observe the live desktop without needing vision: returns active window, open windows, "
             "and a compact numbered UI element map (e1, e2 from AT-SPI2 + t1, t2 from local OCR) "
-            "so you can click/type by ID or visible label instead of guessing pixels. PII-redacted."
+            "so you can click/type by ID or visible label instead of guessing pixels. PII-redacted: other "
+            "apps' window titles are hidden (app names only) and the clipboard's contents are never "
+            "included unless include_clipboard is set AND the owner allowed it ([computer] allow_clipboard_read)."
         ),
         "inputSchema": {
             "type": "object",
@@ -142,6 +144,7 @@ COMPUTER_TOOLS = [
                 "tier": {"type": "string", "enum": ["auto", "atspi", "ocr", "full"], "default": "auto"},
                 "goal_hint": {"type": "string", "description": "Optional goal text to prioritize relevant elements"},
                 "include_som": {"type": "boolean", "default": False, "description": "Generate a Set-of-Mark annotated screenshot inside private 0700 runtime dir"},
+                "include_clipboard": {"type": "boolean", "default": False, "description": "Ask for the clipboard text (first 120 chars, PII-redacted). Refused unless the owner turned on [computer] allow_clipboard_read."},
             },
             "additionalProperties": False,
         },
@@ -349,6 +352,78 @@ COMPUTER_TOOLS = [
         },
     },
     {
+        "name": "computer_request_secret",
+        "description": "Ask the person for a password or code PRIVATELY, so you can carry on instead of stopping. They type it "
+                       "on a private card (masked field, your name and reason shown); you get back ONLY an opaque one-use "
+                       "reference like secret-ref-... and never the value. It works once and expires in 2 minutes. Use it with "
+                       "computer_type_secret (types it into a password field that has keyboard focus) or "
+                       "computer_run_with_secret (feeds it on stdin to sudo -S -p '' ..., nmcli ... --ask and similar). "
+                       "Every request shows the card; it is never remembered. If the person cancels, do not ask again.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "label": {"type": "string", "description": "What it is for, e.g. 'Wi-Fi password for Home' or 'sudo password'."},
+                "reason": {"type": "string", "description": "One short sentence for the person: why you need it."},
+                "kind": {"type": "string", "enum": ["password", "code"], "default": "password"},
+            },
+            "required": ["label", "reason"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_type_secret",
+        "description": "Type a private reference (from computer_request_secret) into a password field. Click or name the "
+                       "password field with `target` first; it types only when keyboard focus is confirmed on a password "
+                       "field of that app, otherwise it refuses and the reference stays valid.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string", "description": "The secret-ref-... reference"},
+                "target": {"type": "string", "description": "Element ID or visible label of the password field to focus first"},
+                "submit": {"type": "boolean", "default": False},
+            },
+            "required": ["ref"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_run_with_secret",
+        "description": "Run an allow-listed command that reads its password from standard input, feeding it a private "
+                       "reference (never argv or env). Allowed shapes: sudo -S -p '' COMMAND, nmcli ... --ask, "
+                       "obuntu-network wifi-connect SSID, docker/podman ... --password-stdin, gpg --batch --passphrase-fd 0, "
+                       "openssl ... -passin stdin, cryptsetup ... --key-file -. The person confirms the exact command first. "
+                       "Output is returned with the secret removed.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string"},
+                "command": {"type": "string", "description": "The command line, e.g. sudo -S -p '' apt-get update"},
+            },
+            "required": ["ref", "command"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "computer_request_access",
+        "description": "Ask the person ONCE, up front, for everything you will need to do on this computer, instead of "
+                       "being stopped at each new kind of action. They see your name and a plain-words list with a tick "
+                       "box per scope, and choose Allow once / Always allow / Deny. Scopes: read_screen (look at windows, "
+                       "read text), control_input (click, type, keys, scroll, drag, focus a window), open_apps_urls "
+                       "(open apps and links), browser (browser tabs/pages), change_settings (obuntu_set), macros. "
+                       "Returns which scopes were allowed. Risky single actions (send, buy, post, delete, sign in) "
+                       "still ask every time, whatever was allowed here.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scopes": {"type": "array", "items": {"type": "string", "enum": ["read_screen", "control_input", "open_apps_urls", "browser", "change_settings", "macros"]},
+                           "description": "Only what you really need. (Private passwords are asked per request with computer_request_secret.)"},
+                "reason": {"type": "string", "description": "One short sentence for the person: what you are going to do."},
+            },
+            "required": ["scopes"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "computer_stop",
         "description": "Clear the live HUD overlay and cleanly end the computer-control session.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -383,6 +458,9 @@ def run_ro(cmd: list[str], timeout: int = 8) -> str:
         return f"error: {e}"
 
 
+READ_ONLY_TOOLS = {"computer_observe", "computer_extract_text", "computer_locate_visual", "computer_annotate"}
+
+
 class ComputerSession:
     """Lazy-initialized on-demand computer session (0 MB RAM until a computer_* tool is actually called)."""
 
@@ -392,7 +470,10 @@ class ComputerSession:
         self._a11y = None
         self._monitor = None
         self._last_state = None
-        self._session_consented = False
+        self._session_scopes: set[str] = set()   # scopes the person allowed for this session (grants.py)
+        self._client_info: dict = {}              # MCP clientInfo from `initialize`
+        self._client_cache: dict | None = None
+        self._kb_target = None   # what the last click/type aimed at (keyboard_focus() terms)
 
     def _init(self, mouse_takeover: bool = True):
         if self._hud is None:
@@ -402,8 +483,14 @@ class ComputerSession:
             clear_control_flags()
             self._a11y = SessionA11yScope()
             self._a11y.__enter__()
-            self._hud = HudController(model_label="mcp-agent")
-            self._monitor = HumanOverrideMonitor(enable_mouse_takeover=mouse_takeover)
+            # An outside agent, not Obuntu's Pilot: its own pill label, and the pill goes idle 25 s
+            # after its last action (or when this process exits) instead of staying "in control".
+            self._hud = HudController(model_label="mcp-agent", owner="mcp", owner_label=self.client()["name"],
+                                      idle_after_s=25.0, on_idle=self._release_control)
+            self._hud.extra["control"] = "mcp"
+            from computer.trainrec import SessionRecorder
+            self._trec = SessionRecorder("mcp")   # opt-in, Obuntu's own UI only (computer/trainrec.py)
+            self._monitor = HumanOverrideMonitor(enable_mouse_takeover=mouse_takeover, soft_takeover=True)
             self._monitor.start()
             self._act = WaylandActuator(monitor=self._monitor)
 
@@ -413,7 +500,29 @@ class ComputerSession:
             cleanup_state_files(self._last_state)
             self._last_state = None
 
+    def _release_control(self):
+        try:
+            from computer import control
+            control.release("mcp")
+        except Exception:
+            pass
+
+    def _train(self, st, action: dict, el, ok: bool, msg: str) -> None:
+        try:
+            if getattr(self, "_trec", None) is not None and st is not None:
+                from computer.trainrec import titles_of
+                self._trec.step(st.elements, action, el, ok, msg, titles=titles_of(st))
+        except Exception:
+            pass
+
     def close(self):
+        try:
+            if getattr(self, "_trec", None) is not None:
+                self._trec.finish()
+        except Exception:
+            pass
+        self._trec = None
+        self._release_control()
         self._clear_last_state()
         if self._monitor is not None:
             self._monitor.stop()
@@ -427,17 +536,146 @@ class ComputerSession:
         if self._a11y is not None:
             self._a11y.__exit__(None, None, None)
             self._a11y = None
-        self._session_consented = False
+        self._session_scopes = set()
 
-    def _confirm(self, summary: str, reason: str, target_rect=None) -> str:
+    def _confirm(self, summary: str, reason: str, target_rect=None, **kw) -> str:
         assert self._hud is not None
         if self._monitor is not None:
             self._monitor.suspend_mouse_takeover(True)
         try:
-            return self._hud.request_confirmation(summary, reason, target_rect=target_rect)
+            return self._hud.request_confirmation(summary, reason, target_rect=target_rect, **kw)
         finally:
             if self._monitor is not None:
                 self._monitor.suspend_mouse_takeover(False)
+
+    def client(self) -> dict:
+        """Who is asking: the MCP clientInfo name + the program that started us (computer/grants.py)."""
+        if self._client_cache is None:
+            from computer import grants
+            self._client_cache = grants.identify_client(self._client_info)
+        return self._client_cache
+
+    def _ensure_scopes(self, needed: list[str], reason: str, cpol: dict) -> tuple[list[str], str]:
+        """OAuth-style consent. Returns (scopes now allowed among `needed`, "" or why not).
+        Remembered grants only ever cover these scopes. The per-action safety cards (send, buy,
+        delete, sign in, risky settings) are separate and are never skipped by a grant."""
+        from computer import grants
+        from computer.safety import log_computer_audit
+        client = self.client()
+        store = grants.load()
+        can_rem, why = grants.remembering_allowed(cpol, store)
+        have = set(self._session_scopes)
+        if can_rem:
+            have |= grants.granted_scopes(client["key"], store=store)
+        missing = [s for s in needed if s not in have]
+        if not missing:
+            return list(needed), ""
+        def ask() -> dict:
+            d: dict = {}
+            dec_ = self._confirm(f"{client['name']} wants to use your computer",
+                                 reason or "An outside AI agent is asking for access",
+                                 extra=grants.access_card(client, missing, reason, can_rem, why), detail_out=d)
+            d["decision"] = dec_
+            d.setdefault("scopes", missing)
+            return d
+        # One card per request even when the same app started several MCP servers (same app + scopes
+        # asked at once: the others wait for this card's answer instead of showing their own).
+        detail = grants.shared_answer(client["key"], missing, ask)
+        dec = detail.get("decision", "deny")
+        choice = grants.read_decision(detail, missing, can_rem)
+        log_computer_audit("mcp_consent", {"client": client["name"], "scopes": ",".join(missing)}, source="obuntu-mcp",
+                           status=f"user-{choice['decision']}" + (f"-{choice['remember']}" if choice["decision"] == "approve" else ""))
+        if choice["decision"] != "approve":
+            self.close()
+            return [], f"MCP computer-control session {'ABORTED' if choice['decision'] == 'abort' else 'DENIED'} by user."
+        if choice["remember"] in ("always", "30d") and can_rem:
+            # Remembered scopes live in the grants file only, so turning one off in Connected apps
+            # takes effect on the very next call of a running session.
+            grants.remember(client, choice["scopes"], days=30 if choice["remember"] == "30d" else None)
+        else:
+            self._session_scopes |= set(choice["scopes"])
+        return [s for s in needed if s in have or s in choice["scopes"]], ""
+
+    def _secret_tool(self, name: str, args: dict, cpol: dict) -> str:
+        """Private passwords (computer/secret_vault.py). The value never passes through this process: the card hands
+        it to the per-user broker, we only hold the opaque reference, and the broker types it / feeds it to a command."""
+        from computer import control, secret_vault as sv
+        from computer.safety import log_computer_audit
+        client = self.client()
+        owner = client["key"]
+        if name == "computer_request_secret":
+            kind = str(args.get("kind", "password"))
+            label = str(args.get("label", ""))
+            got, why = sv.ask(self._confirm, owner, client["name"], label, str(args.get("reason", "")), kind)
+            self._hud.update(status="active", caption="Private answer received" if got else "Nothing was given")   # takes the card down
+            log_computer_audit("secret_request", {"target": label[:60]}, source="obuntu-mcp", status="given" if got else "refused")
+            if not got:
+                return json.dumps({"ok": False, "error": why})
+            return json.dumps({"ok": True, "ref": got["ref"], "kind": got["kind"], "expires_in_s": got["expires_in"],
+                               "note": "Use it once with computer_type_secret or computer_run_with_secret. You never see the value."})
+        ref = str(args.get("ref", ""))
+        if not sv.status(ref, owner):
+            return json.dumps({"ok": False, "error": "That reference is unknown, expired or already used. Ask again with computer_request_secret."})
+        if name == "computer_run_with_secret":
+            argv = sv.parse_command(args.get("command"))
+            ok, why = sv.check_command(argv)
+            if not ok:
+                return json.dumps({"ok": False, "error": why})
+            shown = " ".join(argv)[:140]
+            dec = self._confirm(f"Run with your private password: {shown}",
+                                "An AI agent wants to feed your private password to this command")
+            if dec != "approve":
+                log_computer_audit("secret_run", {"target": argv[0]}, source="obuntu-mcp", status=f"user-{dec}")
+                return json.dumps({"ok": False, "error": f"{dec} by the user at the approval card"})
+            r = sv.run_ref(ref, owner, argv)
+            log_computer_audit("secret_run", {"target": argv[0]}, source="obuntu-mcp", status="ok" if r.get("ok") else "err")
+            return json.dumps({k: r[k] for k in ("ok", "rc", "stdout", "stderr", "error") if k in r})
+        # computer_type_secret
+        from computer.actuator import agent_typing
+        from computer.perception import focus_target_of, keyboard_focus, observe_desktop, resolve_target
+        if not control.acquire("mcp", f"MCP agent: {name}", wait=False):
+            cur = control.read() or {}
+            return json.dumps({"ok": False, "error": f"Not now: {control.friendly(str(cur.get('owner', '')))} is in control of the computer."})
+        from computer.hypr_ipc import hypr_request
+        def live() -> dict:
+            aw = hypr_request("activewindow", as_json=True)
+            return dict(aw) if isinstance(aw, dict) and aw.get("address") else {}
+        tgt = str(args.get("target") or "")
+        if tgt:
+            st = self._last_state or observe_desktop(tier="auto", redact_pii=True, hud=self._hud)
+            res = resolve_target(tgt, st)
+            if not res:
+                self._clear_last_state()
+                st = observe_desktop(tier="full", redact_pii=True, hud=self._hud)
+                self._last_state = st
+                res = resolve_target(tgt, st)
+            if not res:
+                return json.dumps({"ok": False, "error": f"Target field '{tgt}' not found. Nothing was typed."})
+            cx, cy, rect, lbl, el = res
+            self._hud.update(status="active", caption=f"Selecting {lbl}", target_rect=rect, target_label=lbl, ripple=(cx, cy))
+            okc, msgc = self._act.click(cx, cy)
+            if not okc:
+                return json.dumps({"ok": False, "error": msgc})
+            time.sleep(0.25)
+            self._kb_target = focus_target_of(el, live())
+        self._hud.update(status="active", caption="Typing your password privately")   # takes the card down; it held the keyboard
+        time.sleep(0.6)
+        win = live()
+        why = sv.secret_focus_refusal(self._kb_target, keyboard_focus(active=win), win,
+                                      atspi_focus=sv.atspi_focused(int(win.get("pid", 0) or 0)) if win else None)
+        if why:
+            return json.dumps({"ok": False, "error": why, "ref_still_valid": True})
+        if self._act.window_changed(str(win.get("address", ""))):
+            return json.dumps({"ok": False, "error": "The active window changed. Nothing was typed.", "ref_still_valid": True})
+        with agent_typing(40):
+            okt, why = sv.type_ref(ref, owner)
+        log_computer_audit("secret_type", {"target": str(win.get("class", ""))[:40]}, source="obuntu-mcp",
+                           status="ok" if okt else "err", window=str(win.get("title", "")))
+        if okt and args.get("submit"):
+            time.sleep(0.05)
+            self._act.press_key("Return")
+        self._clear_last_state()
+        return json.dumps({"ok": okt, "message": "Typed privately." + (" + Return" if okt and args.get("submit") else "") if okt else why})
 
     def _set(self, args: dict, cpol: dict) -> str:
         """obuntu_set: Agent API change, confirm-class settings behind the HUD approval card."""
@@ -487,6 +725,9 @@ class ComputerSession:
             get_hyprland_context,
             observe_desktop,
             resolve_target,
+            focus_target_of,
+            keyboard_focus,
+            keyboard_refusal,
         )
         from computer.recipes import run_recipe
         from computer.safety import classify_action_safety, is_sensitive_window, log_computer_audit
@@ -496,7 +737,9 @@ class ComputerSession:
         cpol = full["computer"]
 
         if not cpol.get("enabled", True) or not cpol.get("allow_mcp_control", True):
-            return "BLOCKED by /etc/obuntu/ai-policy.toml ([computer].enabled / allow_mcp_control is false)."
+            who = ap.managed_label("ai.allow_mcp_control", full) or ap.managed_label("ai.computer_control", full)
+            return ("BLOCKED: computer control for AI agents is off" + (f" (s{who[1:]})." if who else
+                    " in /etc/obuntu/ai-policy.toml ([computer].enabled / allow_mcp_control is false)."))
 
         if name == "computer_stop":
             self.close()
@@ -508,26 +751,82 @@ class ComputerSession:
             self.close()
             return f"ABORTED ({reason}). Ask the user before resuming."
 
+        # A person's mouse move is not an abort: read-only calls carry on, an action call pauses once with a
+        # calm note (the next call continues, with the pointer re-baselined).
+        if self._monitor is not None:
+            moved = self._monitor.take_takeover()
+            if isinstance(moved, int) and moved and name not in READ_ONLY_TOOLS and name != "computer_request_access":
+                return (f"Paused: the person moved the mouse ({moved}px). Nothing was done. Tell them and ask whether to "
+                        "continue; calling again continues.")
+
+        # The lock screen hides everything and takes every key: computer control is paused until the owner
+        # unlocks. Nothing is run (never type into the lock screen); the agent is told, and carries on later.
+        if name.startswith("computer_"):
+            import lockstate
+            if lockstate.is_locked():
+                if self._hud is not None:
+                    try:
+                        self._hud.extra["paused_reason"] = "locked"
+                        self._hud.update(status="paused", caption=lockstate.PAUSED_TEXT)
+                    except Exception:
+                        pass
+                log_audit(name, {"paused": "screen locked"})
+                return "PAUSED: " + lockstate.refusal()
+
         self._init(mouse_takeover=bool(cpol.get("mouse_takeover", True)))
         assert self._hud is not None and self._act is not None
         redact_pii = bool(ai_cfg.get("redact_pii", True))
 
-        # Per-session explicit human consent gate on the first mutating MCP desktop action!
         is_mutating = (
-            name in {"computer_click", "computer_hover", "computer_drag", "computer_type", "computer_key", "computer_scroll", "computer_open_app", "computer_open_url", "computer_focus_window", "computer_recipe", "obuntu_set"}
+            name in {"computer_click", "computer_hover", "computer_drag", "computer_type", "computer_key", "computer_scroll", "computer_open_app", "computer_open_url", "computer_focus_window", "computer_recipe", "obuntu_set", "computer_type_secret"}
             or (name == "computer_browser" and str(args.get("action", "")) not in ("status", "tabs"))
             or (name == "computer_macro" and str(args.get("action", "")) in ("play", "save_last"))
         )
-        if is_mutating and not self._session_consented and cpol.get("require_confirmation", True):
-            dec = self._confirm(
-                f"Allow MCP agent to control your desktop (first action: {name})",
-                "New external MCP computer-control session consent",
-            )
-            if dec != "approve":
-                log_computer_audit("mcp_consent", {"first_tool": name}, source="obuntu-mcp", status=f"user-{dec}")
-                self.close()
-                return f"MCP computer-control session {dec.upper()} by user."
-            self._session_consented = True
+
+        # Consent is per scope (computer/grants.py): asked once up front, remembered only if the person says so.
+        from computer import grants as _grants
+        if name in ("computer_request_secret", "computer_type_secret", "computer_run_with_secret"):
+            if not cpol.get("allow_secret_requests", True):
+                who = ap.managed_label("ai.allow_secret_requests", full)
+                return ("BLOCKED: private passwords for AI agents are turned off" + (f" (s{who[1:]})." if who else
+                        " in /etc/obuntu/ai-policy.toml ([computer].allow_secret_requests is false)."))
+            return self._secret_tool(name, args, cpol)
+        if name == "computer_request_access":
+            want = _grants.clean_scopes(args.get("scopes"))
+            if not want:
+                return json.dumps({"error": "scopes must list at least one of: " + ", ".join(_grants.SCOPE_ORDER),
+                                   "scopes": {k: v["label"] for k, v in _grants.SCOPES.items()}})
+            if not cpol.get("require_confirmation", True):
+                self._session_scopes |= set(want)
+                return json.dumps({"granted": want, "denied": [], "remembered": False})
+            per_req = [s for s in want if s in _grants.PER_REQUEST]
+            want = [s for s in want if s not in _grants.PER_REQUEST]
+            if not want:
+                return json.dumps({"granted": [], "denied": [], "per_request": per_req,
+                                   "note": "Private passwords are never granted ahead: call computer_request_secret and the person gets a card each time."})
+            ok, msg = self._ensure_scopes(want, str(args.get("reason", ""))[:200], cpol)
+            if msg:
+                return msg
+            return json.dumps({"granted": ok, "denied": [s for s in want if s not in ok], "per_request": per_req,
+                               "remembered": bool(_grants.granted_scopes(self.client()["key"]) >= set(ok)) and bool(ok)})
+        need = _grants.scope_for(name, args)
+        if need in _grants.PER_REQUEST:
+            need = None            # the private card is the permission, every time
+        if need and cpol.get("require_confirmation", True):
+            ok, msg = self._ensure_scopes([need], f"First action: {name}", cpol)
+            if msg:
+                return msg
+            if need not in ok:
+                return (f"Not allowed: you did not allow '{_grants.SCOPES[need]['label']}'. "
+                        "Call computer_request_access if it is really needed.")
+
+        if is_mutating:
+            # One owner of the computer at a time, and the HUD says the same as `obuntu-computer control`.
+            from computer import control
+            if not control.acquire("mcp", f"MCP agent: {name}", wait=False):
+                cur = control.read() or {}
+                return (f"Not now: {control.friendly(str(cur.get('owner', '')))} is in control of the computer. "
+                        "Try again when they are done.")
 
         if name == "obuntu_set":
             return self._set(args, cpol)
@@ -535,10 +834,16 @@ class ComputerSession:
         if name == "computer_observe":
             tier = str(args.get("tier", "auto"))
             inc_som = bool(args.get("include_som", False))
+            want_clip = bool(args.get("include_clipboard", False))
+            clip_ok = want_clip and bool(cpol.get("allow_clipboard_read", False))
             self._clear_last_state()
-            st = observe_desktop(tier=tier, need_som=inc_som, redact_pii=redact_pii, hud=self._hud)
+            st = observe_desktop(tier=tier, need_som=inc_som, redact_pii=redact_pii, hud=self._hud,
+                                 include_clipboard=clip_ok)
             self._last_state = st
-            txt = format_for_model(st, compact=False, goal_hint=str(args.get("goal_hint", "")))
+            txt = format_for_model(st, compact=False, goal_hint=str(args.get("goal_hint", "")), redact=redact_pii)
+            if want_clip and not clip_ok:
+                txt += ("\nCLIPBOARD TEXT REFUSED: the owner has not allowed AI to read the clipboard "
+                        "(ai-policy.toml [computer] allow_clipboard_read = false).")
             if st.som_image_path:
                 txt += f"\nSOM_IMAGE: {st.som_image_path}"
             return txt
@@ -602,6 +907,9 @@ class ComputerSession:
                 expected_window_addr=str(st.active_window.get("address", "")),
             )
             log_computer_audit("click", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
+            self._train(st, {"type": "click"}, el, ok, msg)
+            if ok:
+                self._kb_target = focus_target_of(el, live_active_window())
             self._clear_last_state()
             return msg
 
@@ -675,6 +983,10 @@ class ComputerSession:
             blocked = check_safety("type", args, target_el=el, active_win=live_win)
             if blocked:
                 return blocked
+            if not tgt:   # typing "into the focused field": only where the agent last aimed
+                refusal = keyboard_refusal(self._kb_target, keyboard_focus(active=live_win))
+                if refusal:
+                    return refusal
             cap = str(args.get("caption") or f"Typing into {tgt or 'focused field'}")
             target_pos = None
             if res:
@@ -692,6 +1004,9 @@ class ComputerSession:
                 submit=bool(args.get("submit")),
             )
             log_computer_audit("type", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
+            self._train(st, {"type": "type", "text": str(args.get("text", ""))}, el, ok, msg)
+            if ok and tgt:
+                self._kb_target = focus_target_of(el, live_win)
             self._clear_last_state()
             return msg
 
@@ -721,6 +1036,10 @@ class ComputerSession:
             if blocked:
                 return blocked
             self._hud.update(status="active", caption=str(args.get("caption") or f"Pressing {args.get('combo')}"))
+            refusal = keyboard_refusal(self._kb_target, keyboard_focus(active=live_win), str(args.get("combo", "")))
+            if refusal:
+                log_computer_audit("key", args, source="obuntu-mcp", status="refused-focus", window=live_win.get("title", ""))
+                return refusal
             ok, msg = self._act.press_key(str(args.get("combo", "")))
             log_computer_audit("key", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
             self._clear_last_state()
@@ -742,6 +1061,9 @@ class ComputerSession:
             self._hud.update(status="active", caption=f"Opening {args.get('name')}")
             ok, msg = self._act.open_app(str(args.get("name", "")), wins_live)
             log_computer_audit("open_app", args, source="obuntu-mcp", status="ok" if ok else "err")
+            if ok:
+                time.sleep(0.3)
+                self._kb_target = focus_target_of(None, live_active_window())
             self._clear_last_state()
             return msg
 
@@ -759,6 +1081,9 @@ class ComputerSession:
             _, wins_live, _, _ = get_hyprland_context()
             ok, msg = self._act.focus_window(str(args.get("query", "")), wins_live)
             log_computer_audit("focus_window", args, source="obuntu-mcp", status="ok" if ok else "err")
+            if ok:
+                time.sleep(0.3)
+                self._kb_target = focus_target_of(None, live_active_window())
             self._clear_last_state()
             return msg
 
@@ -799,7 +1124,8 @@ class ComputerSession:
                 tabs = list_tabs()
                 if not tabs:
                     return "No CDP browser tabs active. Call computer_browser(action='launch') to open a CDP-enabled browser."
-                return "\n".join(f"#{t['index']} {t['title'][:60]} — {t['url'][:90]}" for t in tabs)
+                red = (lambda v: ap.redact_text(v)) if redact_pii else (lambda v: v)
+                return "\n".join(f"#{t['index']} {red(t['title'])[:60]} — {red(t['url'])[:90]}" for t in tabs)
             live_win = live_active_window()
             if bact == "launch":
                 if u:
@@ -973,6 +1299,8 @@ def handle_message(msg: dict, computer_enabled: bool = False) -> dict | None:
     tools = READONLY_TOOLS + COMPUTER_TOOLS if computer_enabled else READONLY_TOOLS
 
     if method == "initialize":
+        _SESSION._client_info = params.get("clientInfo") if isinstance(params.get("clientInfo"), dict) else {}
+        _SESSION._client_cache = None
         info = dict(SERVER_INFO)
         if computer_enabled:
             info["name"] = "obuntu-computer"
@@ -1030,6 +1358,10 @@ def main():
         r2 = handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, computer_enabled=False)
         assert r1["result"]["serverInfo"]["name"] == "obuntu-local"
         assert len(r2["result"]["tools"]) == len(READONLY_TOOLS)
+        obs = next(t for t in COMPUTER_TOOLS if t["name"] == "computer_observe")
+        # privacy: clipboard text is a per-call opt-in, off by default, gated by policy
+        assert obs["inputSchema"]["properties"]["include_clipboard"]["default"] is False
+        assert "allow_clipboard_read" in obs["description"]
         if computer_enabled:
             r3 = handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}}, computer_enabled=True)
             assert len(r3["result"]["tools"]) == len(READONLY_TOOLS) + len(COMPUTER_TOOLS)

@@ -18,7 +18,7 @@ Rectangle {
     Layout.fillWidth: true
     implicitWidth: 240
     implicitHeight: 36
-    radius: Theme.radiusSm + 2
+    radius: Theme.radiusMd
     color: Theme.c.surface
     // Keyboard focus thickens the accent outline to the shared 2px focus ring
     border.width: f.kbFocus ? Theme.focusWidth : 1

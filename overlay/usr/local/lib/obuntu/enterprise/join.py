@@ -19,6 +19,7 @@ import configparser
 import dataclasses
 import datetime as dt
 import io
+import ipaddress
 import json
 import os
 import pathlib
@@ -39,6 +40,7 @@ KINDS = {
     "ipa": "FreeIPA / Red Hat IdM",
     "ldap": "LDAP directory (OpenLDAP, 389-DS, LLDAP, Kanidm)",
     "policy": "Obuntu policy server only (no directory)",
+    "obuntu": "Obuntu Directory (your organisation's own Samba AD)",
 }
 PACKAGES = {
     "ad": ["realmd", "sssd", "sssd-ad", "sssd-tools", "libnss-sss", "libpam-sss", "adcli",
@@ -46,6 +48,8 @@ PACKAGES = {
     "ipa": ["freeipa-client", "sssd-ipa", "libnss-sss", "libpam-sss"],
     "ldap": ["sssd", "sssd-ldap", "sssd-tools", "libnss-sss", "libpam-sss", "ldap-utils"],
     "policy": [],
+    "obuntu": ["realmd", "sssd", "sssd-ad", "sssd-tools", "libnss-sss", "libpam-sss", "adcli",
+               "samba-common-bin", "krb5-user", "smbclient"],
 }
 GPO_PREVIEW_PACKAGES = ["python3-samba"]
 BACKUP_COMMON = [
@@ -62,7 +66,14 @@ BACKUP_EXTRA = {
             "/etc/ssh/ssh_config", "/etc/ssh/sshd_config"],
     "ldap": ["/etc/obuntu/enterprise/ldap-ca.pem"],
     "policy": [],
+    "obuntu": ["/etc/samba/smb.conf", "/etc/krb5.keytab", "/etc/systemd/resolved.conf.d/50-obuntu-directory.conf",
+               "/etc/chrony/conf.d/50-obuntu-directory.conf", "/etc/obuntu/directory/org.json",
+               "/etc/obuntu/directory/ca.pem"],
 }
+DIR_DNS = "/etc/systemd/resolved.conf.d/50-obuntu-directory.conf"
+DIR_TIME = "/etc/chrony/conf.d/50-obuntu-directory.conf"
+DIR_ORG = "/etc/obuntu/directory/org.json"
+DIR_CA = "/etc/obuntu/directory/ca.pem"
 STATE = "/etc/obuntu/enterprise/state.json"
 SUDOERS = "/etc/sudoers.d/obuntu-enterprise"
 POLKIT = "/etc/polkit-1/rules.d/50-obuntu-enterprise-admins.rules"
@@ -158,6 +169,35 @@ def validate_params(kind: str, p: dict) -> dict:
         out["gpo_enforce"] = bool(p.get("gpo_enforce"))
         out["fq_names"] = bool(p.get("fq_names"))
         out["gpo_preview"] = bool(p.get("gpo_preview")) and out["membership"] == "samba"
+    elif kind == "obuntu":
+        need("domain", FQDN, "domain must look like corp.example", lower=True)
+        need("dc", FQDN, "the directory server must be a full name like dc1.corp.example", lower=True)
+        ip = str(p.get("dc_ip") or "").strip()
+        if ip:
+            try:
+                ipaddress.ip_address(ip)
+            except ValueError:
+                errs.append("the server address is not an IP address")
+        out["dc_ip"] = ip
+        need("admin_user", re.compile(r"^[A-Za-z0-9._-]{1,64}$"), "the join account is not valid")
+        cn = str(p.get("computer_name") or "").strip()
+        if cn and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,14}", cn):
+            errs.append("computer name: up to 15 letters, digits or '-'")
+        out["computer_name"] = cn
+        out.update(ou="", membership="samba", gpo_enforce=False, fq_names=False, gpo_preview=False)
+        out["login_groups"] = _list(p["login_groups"]) if p.get("login_groups") is not None else ["Obuntu Users"]
+        out["admin_groups"] = _list(p["admin_groups"]) if p.get("admin_groups") is not None else ["Obuntu Admins"]
+        for g in out["login_groups"] + out["admin_groups"]:
+            if not GROUP.match(g):
+                errs.append(f"{g!r} is not a group name")
+        code = str(p.get("code") or "").strip()
+        if code:
+            try:
+                op.key_fingerprint(code)
+            except op.PolicyError:
+                errs.append("the organisation key in the code is not valid")
+        out["code"] = code
+        out["host_groups"] = [g for g in _list(p.get("host_groups")) if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}", g)]
     elif kind == "ipa":
         need("domain", FQDN, "domain must look like ipa.example.com", lower=True)
         need("principal", USERNAME, "principal must be a user like admin")
@@ -204,7 +244,7 @@ def validate_params(kind: str, p: dict) -> dict:
 
 
 def needs_secret(params: dict) -> bool:
-    return params["kind"] in ("ad", "ipa") or (params["kind"] == "ldap" and bool(params.get("bind_dn")))
+    return params["kind"] in ("ad", "ipa", "obuntu") or (params["kind"] == "ldap" and bool(params.get("bind_dn")))
 
 
 # --------------------------------------------------------------------------- probes (pre-flight)
@@ -422,6 +462,8 @@ def preflight(params: dict, root: Root | None = None, probes: Probes | None = No
                            f"already joined to {cur.get('domain') or cur.get('org')}; leave first"))
     if kind == "policy":
         return checks + _preflight_policy(params, pr)
+    if kind == "obuntu":
+        return checks + _preflight_obuntu(params, pr, root)
     host = pr.hostname().split(".")[0]
     hn_ok = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", host) and host.lower() not in ("localhost", "ubuntu", "obuntu")
     if kind == "ad":
@@ -481,6 +523,34 @@ def preflight(params: dict, root: Root | None = None, probes: Probes | None = No
                        "greetd PAM includes common-auth/account/session" if pam["ok"] else
                        "will add: " + ", ".join(pam["missing"])))
     return checks
+
+
+def _preflight_obuntu(params: dict, pr: Probes, root: Root) -> list[dict]:
+    """The PC is not using the directory's DNS yet (the join sets that up), so check the server by name or address."""
+    host = pr.hostname().split(".")[0]
+    name = params.get("computer_name") or host
+    hn_ok = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", host) and host.lower() not in ("localhost", "ubuntu", "obuntu")
+    out = [_chk("hostname", "Computer name", "ok" if hn_ok and len(name) <= 15 else "warn",
+                f"{name}" + ("" if len(name) <= 15 else " is longer than 15 characters: set a computer name")
+                + ("" if hn_ok else " (pick a unique name, not localhost/ubuntu)"))]
+    target = params.get("dc_ip") or params["dc"]
+    closed = [p for p in (88, 389, 445, 464) if not pr.tcp(target, p)]
+    out.append(_chk("ports", f"The directory server answers ({target})",
+                    "fail" if closed else "ok", "closed: " + ", ".join(map(str, closed)) if closed else "all ports reachable"))
+    if not closed:
+        off = pr.ntp(target)
+        if off is not None:
+            out.append(_chk("clock", "Clock matches the directory (Kerberos allows 5 minutes)",
+                            "ok" if abs(off) < 120 else ("warn" if abs(off) < 300 else "fail"), f"offset {off:+.1f}s"))
+    if not params.get("dc_ip"):
+        dcs = pr.srv(f"_ldap._tcp.dc._msdcs.{params['domain']}")
+        out.append(_chk("dns-srv", "DNS finds the directory", "ok" if dcs else "fail",
+                        ", ".join(h for h, _ in dcs[:3]) if dcs else
+                        "no SRV record: use a join code that carries the server address, or point this PC's DNS at the server"))
+    pam = greetd_pam(root)
+    out.append(_chk("pam-greetd", "Login screen can authenticate directory users", "ok" if pam["ok"] else "warn",
+                    "greetd PAM includes common-auth/account/session" if pam["ok"] else "will add: " + ", ".join(pam["missing"])))
+    return out
 
 
 def _preflight_policy(params: dict, pr: Probes) -> list[dict]:
@@ -549,7 +619,12 @@ def build_steps(params: dict, root: Root | None = None) -> list[Step]:
     if miss:
         steps.append(Step("packages", "Install directory packages",
                           ["apt-get", "install", "-y", "--no-install-recommends", *miss]))
-    if k == "ad":
+    if k == "obuntu":
+        steps.append(Step("dns", "Use the directory's DNS for the domain only", func="dir_dns"))
+        steps.append(Step("dns-restart", "Reload DNS settings", ["systemctl", "restart", "systemd-resolved"], optional=True))
+        steps.append(Step("time", "Take the time from the directory (Kerberos needs a matching clock)", func="dir_time"))
+        steps.append(Step("time-restart", "Restart time sync", ["systemctl", "restart", "chrony"], optional=True))
+    if k in ("ad", "obuntu"):
         if params.get("computer_name") and params["computer_name"].lower() != socket.gethostname().split(".")[0].lower():
             steps.append(Step("hostname", "Set the computer name", ["hostnamectl", "set-hostname",
                                                                      params["computer_name"].lower()]))
@@ -564,6 +639,13 @@ def build_steps(params: dict, root: Root | None = None) -> list[Step]:
         steps.append(Step("permit", "Allow directory sign-in",
                           ["realm", "permit", "-g", *params["login_groups"]] if params["login_groups"]
                           else ["realm", "permit", "--all"]))
+        if k == "obuntu":
+            steps.append(Step("dir-org", "Read the organisation's key and CA from the directory, and trust the key",
+                              func="dir_org"))
+            steps.append(Step("dir-policy", "Download, verify and apply the organisation policy",
+                              ["obuntu-policy", "sync"], optional=True))
+            steps.append(Step("dir-timer", "Refresh the policy every hour",
+                              ["systemctl", "enable", "--now", "obuntu-policy.timer"], optional=True))
     elif k == "ipa":
         if params.get("hostname"):
             steps.append(Step("hostname", "Set the full computer name", ["hostnamectl", "set-hostname",
@@ -590,7 +672,7 @@ def build_steps(params: dict, root: Root | None = None) -> list[Step]:
             steps.append(Step("sync", "Download, verify and apply the policy", ["obuntu-policy", "sync"]))
             steps.append(Step("timer", "Refresh the policy every hour",
                               ["systemctl", "enable", "--now", "obuntu-policy.timer"], optional=True))
-    if k in ("ad", "ipa", "ldap"):
+    if k in ("ad", "ipa", "ldap", "obuntu"):
         if params.get("admin_groups"):
             steps.append(Step("admins", "Make directory admin groups local administrators", func="admins"))
         steps.append(Step("pam", "Turn on directory sign-in and home folders",
@@ -610,10 +692,10 @@ def touched_files(params: dict) -> list[str]:
 
 def plan_text(params: dict, checks: list[dict], steps: list[Step]) -> str:
     lines = [f"Join: {KINDS[params['kind']]}"]
-    for key in ("domain", "realm", "server", "uri", "base_dn", "url", "org", "ou", "computer_name", "hostname"):
+    for key in ("domain", "dc", "dc_ip", "realm", "server", "uri", "base_dn", "url", "org", "ou", "computer_name", "hostname"):
         if params.get(key):
             lines.append(f"  {key:<14}{params[key]}")
-    if params["kind"] == "ad":
+    if params["kind"] in ("ad", "obuntu"):
         lines.append(f"  {'sign-in':<14}{', '.join(params['login_groups']) or 'all domain users (realm permit --all)'}")
         lines.append(f"  {'GPO rights':<14}{'enforcing' if params['gpo_enforce'] else 'permissive (logged, not enforced)'}")
     if params.get("admin_groups"):
@@ -762,6 +844,33 @@ class Applier:
             return
         self.write(SSSD_CONF, sssd_ad_tune(p.read_text(), self.params), 0o600)
 
+    def f_dir_dns(self):
+        if not self.params.get("dc_ip"):
+            return
+        self.write(DIR_DNS, f"# obuntu-enterprise: the directory answers for its own domain only\n[Resolve]\n"
+                            f"DNS={self.params['dc_ip']}\nDomains=~{self.params['domain']}\n")
+
+    def f_dir_time(self):
+        self.write(DIR_TIME, f"# obuntu-enterprise: Kerberos needs the directory's clock\nserver {self.params['dc']} iburst\n")
+
+    def f_dir_org(self):
+        if not self.root.is_real:
+            return
+        from directory import client
+        info = client.fetch_org(self.params["dc"], self.params["domain"])
+        if self.params.get("code") and self.params["code"] != info["pubkey"]:
+            raise EnterpriseError("the organisation key in the join code differs from the one the directory publishes")
+        self.params["org"] = info["org"] or self.params.get("org") or self.params["domain"]
+        self.params["key_fingerprint"] = info["fingerprint"]
+        self.params["key_pinned_by_code"] = bool(self.params.get("code"))
+        cfg = {"org": self.params["org"], "url": "", "pubkeys": [info["pubkey"]],
+               "host_groups": self.params.get("host_groups", []),
+               "directory": client.directory_cfg(self.params["dc"], self.params["domain"])}
+        self.write("/etc/obuntu/enterprise/policy-source.json", op.dumps(cfg))
+        self.write(DIR_ORG, op.dumps({"org": info["org"], "domain": info["domain"], "fingerprint": info["fingerprint"]}))
+        if info["ca"].startswith("-----BEGIN CERTIFICATE-----"):
+            self.write(DIR_CA, info["ca"])
+
     def f_ldap_ca(self):
         src = pathlib.Path(self.params["ca_file"]) if self.root.is_real else self.root.p(self.params["ca_file"])
         pem = src.read_text()
@@ -799,10 +908,12 @@ class Applier:
         if not self.root.is_real or self.dry_run:
             return
         k = self.params["kind"]
-        if k == "ad":
+        if k in ("ad", "obuntu"):
             rc, out = run(["realm", "list", "--name-only"], timeout=30)
             if self.params["domain"] not in out.lower():
                 raise EnterpriseError(f"realm does not list {self.params['domain']} after joining")
+            if k == "obuntu":
+                return
             rc, out = run(["id", f"{self.params['admin_user']}@{self.params['domain']}"], timeout=60)
             if rc:
                 self.log(f"warning: directory lookup not answering yet ({out[:200]}); it can take a minute")
@@ -886,7 +997,7 @@ def redact(text: str, secret: str) -> str:
 
 
 def leave_commands(kind: str) -> list[list[str]]:
-    return {"ad": [["realm", "leave"]],
+    return {"ad": [["realm", "leave"]], "obuntu": [["realm", "leave"]],
             "ipa": [["ipa-client-install", "--uninstall", "--unattended"]],
             "ldap": [["systemctl", "stop", "sssd"]],
             "policy": [["obuntu-policy", "unenrol"]]}[kind]
@@ -906,7 +1017,8 @@ def leave(root: Root | None = None, dry_run: bool = True, runner=None, log=print
     cmds = leave_commands(kind)
     if kind != "policy" and (root.p("/etc/obuntu/enterprise/policy-source.json").exists()):
         cmds.append(["obuntu-policy", "unenrol"])
-    files = [SUDOERS, POLKIT, STATE] + ([SSSD_CONF, LDAP_CA] if kind == "ldap" else [])
+    files = [SUDOERS, POLKIT, STATE] + ([SSSD_CONF, LDAP_CA] if kind == "ldap" else []) + \
+        ([DIR_DNS, DIR_TIME, DIR_ORG, DIR_CA] if kind == "obuntu" else [])
     for argv in cmds:
         log(("would run: " if dry_run else "run: ") + " ".join(argv))
         if not dry_run:
@@ -922,7 +1034,7 @@ def leave(root: Root | None = None, dry_run: bool = True, runner=None, log=print
                 shutil.copy2(root.p(f), bak)
                 root.p(f).unlink()
     log("PAM keeps pam_sss (harmless without a directory). Local accounts were not changed.")
-    if kind == "ad":
+    if kind in ("ad", "obuntu"):
         log("The computer account still exists in Active Directory: ask an admin to delete it.")
     return True
 
@@ -939,7 +1051,7 @@ def status(root: Root | None = None, with_trust: bool = False) -> dict:
     if root.is_real:
         rc, o = run(["systemctl", "is-active", "sssd"], timeout=5)
         out["sssd"] = o.strip() or "unknown"
-        if with_trust and st.get("kind") == "ad" and shutil.which("realm"):
+        if with_trust and st.get("kind") in ("ad", "obuntu") and shutil.which("realm"):
             rc, o = run(["realm", "list"], timeout=20)
             out["trust"] = "configured" if rc == 0 and "configured:" in o else "unknown"
     pol = op.Paths(root.root if not root.is_real else None)

@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""directory-admin: the root half of obuntu-directory (run through pkexec). Experimental.
+
+  directory-admin run        stdin: ONE json line {"op": ..., "args": {...}, "password": "..."}
+  directory-admin sweep      retire expired / used join codes (systemd timer)
+  directory-admin maintain   renew policies that are close to expiring, take a weekly backup (systemd timer)
+
+The JSON only carries form values. They are validated again by directory.core, and the commands are built
+here from those values with fixed argument lists (never a shell), so a tampered request cannot run anything
+else. Output: lines starting "# " are progress; the last line is RESULT <json>.
+"""
+import json
+import os
+import pathlib
+import sys
+import time
+
+sys.path.insert(0, "/usr/local/lib/obuntu")
+_root = pathlib.Path(__file__).resolve().parents[1]
+if (_root / "directory/core.py").is_file():
+    sys.path.insert(0, str(_root))
+
+from directory import core, server  # noqa: E402
+from directory.core import DirectoryError  # noqa: E402
+from enterprise import policy as op  # noqa: E402
+
+CALLS = {"user_create", "user_setpassword", "user_enable", "user_disable", "user_delete", "group_create",
+         "group_delete", "group_addmembers", "group_removemembers", "computer_delete", "passwordsettings",
+         "list_users", "list_groups", "list_computers", "group_members"}
+
+
+def log(msg):
+    print("# " + str(msg).replace("\n", " "), flush=True)
+
+
+def result(obj, rc=0):
+    print("RESULT " + json.dumps(obj), flush=True)
+    return rc
+
+
+def handle(srv: server.Server, name: str, a: dict, password: str) -> dict:
+    if name in CALLS:
+        return srv.call(name, a)
+    if name == "setup":
+        ok = srv.setup(a.get("params") or {}, password, dry_run=bool(a.get("dry_run")))
+        return {"ok": ok}
+    if name == "plan":
+        p = core.validate_setup(a.get("params") or {})
+        checks = srv.preflight(p)
+        return {"ok": True, "checks": checks, "plan": srv.plan_text(p, checks)}
+    if name == "status":
+        i = srv.info
+        return {"ok": True, "info": {k: v for k, v in i.items()}, "policies": srv.policy_status() if i.get("domain") else [],
+                "tokens": srv.token_list() if i.get("domain") else []}
+    if name == "health":
+        return {"ok": True, "checks": srv.health()}
+    if name == "token_create":
+        return srv.token_create(int(a.get("minutes") or 30), a.get("group") or "", a.get("label") or "")
+    if name == "token_list":
+        return {"ok": True, "tokens": srv.token_list()}
+    if name == "token_revoke":
+        return srv.token_revoke(str(a.get("id") or ""))
+    if name == "policy_publish":
+        return srv.publish_policy(a.get("scope") or "default", a.get("text") or "", a.get("sig") or None,
+                                  int(a.get("bump_days") or 0), password or None)
+    if name == "policy_text":
+        return {"ok": True, "text": srv.policy_text(a.get("scope") or "default")}
+    if name == "policy_remove":
+        return srv.policy_remove(a.get("scope") or "")
+    if name == "policy_status":
+        return {"ok": True, "policies": srv.policy_status()}
+    if name == "backup":
+        return srv.backup()
+    if name == "backups":
+        return {"ok": True, "backups": srv.backups()}
+    raise DirectoryError(f"unknown operation {name!r}")
+
+
+def main(argv):
+    if not argv or argv[0] not in ("run", "sweep", "maintain"):
+        print(__doc__.strip())
+        return 2
+    srv = server.Server(log=log)
+    if srv.root.is_real and os.geteuid() != 0:
+        print("directory-admin must run as root (pkexec)", file=sys.stderr)
+        return 1
+    os.umask(0o027)
+    try:
+        if argv[0] == "sweep":
+            return result(srv.token_sweep())
+        if argv[0] == "maintain":
+            done = srv.policy_renew()
+            bks = [b for b in srv.backups() if b["name"].startswith("samba-backup")]
+            made = None
+            if srv.info.get("domain") and (not bks or bks[0]["age_days"] >= 6):
+                made = srv.backup()["state"]
+            return result({"ok": True, "renewed": done, "backup": made})
+        req = json.loads(sys.stdin.readline() or "{}")
+        if not isinstance(req, dict) or not isinstance(req.get("op"), str):
+            raise DirectoryError("bad request")
+        return result(handle(srv, req["op"], req.get("args") or {}, str(req.get("password") or "")))
+    except (DirectoryError, op.PolicyError) as e:
+        return result({"ok": False, "error": str(e)}, 1)
+    except json.JSONDecodeError:
+        return result({"ok": False, "error": "bad request"}, 1)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

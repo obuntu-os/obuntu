@@ -9,17 +9,18 @@ import qs.theme
 
 // Top bar settings drop-down: show/hide, clock format, battery percentage, world clock,
 // notification bell. Right-click an empty part of the bar, or:
-//   qs ipc call barsettings toggle      (obuntu-bar settings)
+//   qs -p /usr/share/obuntu/quickshell/shell.qml ipc call barsettings toggle      (obuntu-bar settings)
 // Settings live in ~/.config/obuntu/bar.json; TopBar.qml reloads them live.
 Scope {
     id: bp
+    readonly property var uiWindow: bpWin   // for UiDescribe (qs -p shell.qml ipc call ui describe)
 
     property bool open: false
     property var targetScreen: null
     property var cfg: ({})
 
     function toggle(scr) {
-        if (grabShut.running && (!scr || grabShut.screen === scr)) return;   // that click already closed it
+        if (dismiss.justClosed(scr)) return;   // that click already closed it
         if (open && (!scr || targetScreen === scr)) { open = false; return; }
         targetScreen = scr || Quickshell.screens[0];
         open = true;
@@ -38,6 +39,7 @@ Scope {
 
     FileView {
         path: Quickshell.env("HOME") + "/.config/obuntu/bar.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: { try { bp.cfg = JSON.parse(text()) || {}; } catch (e) {} }
@@ -91,7 +93,7 @@ Scope {
                 FocusRing {}
                 Layout.fillWidth: true
                 implicitHeight: 28
-                radius: 8
+                radius: Theme.radiusMd
                 color: on ? Theme.alpha(Theme.c.accent, 0.18) : (chMa.containsMouse ? Theme.c.surface : "transparent")
                 border.width: 1
                 border.color: on ? Theme.c.accent : Theme.c.border
@@ -99,7 +101,7 @@ Scope {
                     anchors.centerIn: parent
                     text: modelData.label
                     color: on ? Theme.c.fg : Theme.c.muted
-                    font.family: Theme.font; font.pixelSize: 11; font.bold: on
+                    font.family: Theme.font; font.pixelSize: Theme.textSm; font.bold: on
                 }
                 MouseArea { id: chMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ch.picked(modelData.value) }
             }
@@ -117,40 +119,30 @@ Scope {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 0
-            Text { Layout.fillWidth: true; text: sr.text; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: 12 }
-            Text { visible: sr.sub !== ""; Layout.fillWidth: true; text: sr.sub; wrapMode: Text.WordWrap; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: 10 }
+            Text { Layout.fillWidth: true; text: sr.text; wrapMode: Text.WordWrap; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+            Text { visible: sr.sub !== ""; Layout.fillWidth: true; text: sr.sub; wrapMode: Text.WordWrap; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs }
         }
         ObToggle { checked: sr.checked; label: sr.text; description: sr.sub; onToggled: sr.toggled() }
     }
     component Label: Text {
         color: Theme.c.muted
         font.family: Theme.font
-        font.pixelSize: 11
+        font.pixelSize: Theme.textSm
         Layout.fillWidth: true
         Layout.topMargin: 6
     }
     component Sep: Rectangle { Layout.fillWidth: true; Layout.topMargin: 4; Layout.bottomMargin: 4; implicitHeight: 1; color: Theme.c.border }
 
-    // Click anywhere else to close
-    PanelWindow {
-        id: bpBackdrop
-        visible: bp.open
-        screen: bp.targetScreen
-        color: "transparent"
-        anchors { top: true; bottom: true; left: true; right: true }
-        WlrLayershell.layer: WlrLayer.Top
-        WlrLayershell.exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "obuntu-panel-backdrop"
-        MouseArea { anchors.fill: parent; onClicked: bp.open = false }
-    }
-    // ...including other apps, the dock and other monitors (Hyprland focus grab).
-    // grabShut stops the bar click whose press ended the grab from reopening it.
-    HyprlandFocusGrab {
-        windows: [bpBackdrop, bpWin]
+    // Closes on a click outside (this monitor, other apps, the dock, other monitors),
+    // Esc, another panel opening, focus or workspace changes and password prompts.
+    PopupDismiss {
+        id: dismiss
+        name: "barsettings"
         active: bp.open
-        onCleared: { grabShut.screen = bp.targetScreen; grabShut.restart(); bp.open = false; }
+        screen: bp.targetScreen
+        windows: [bpWin]
+        onDismissed: bp.open = false
     }
-    Timer { id: grabShut; interval: 400; property var screen: null }
 
     PanelWindow {
         id: bpWin
@@ -159,20 +151,20 @@ Scope {
         color: "transparent"
         anchors { top: true; right: true }
         margins { top: 6; right: 8 }
-        implicitWidth: 340
+        implicitWidth: Theme.panelW
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
         // Take the keyboard while open (a click outside closes it anyway), and
         // start on the first control so Tab / Space / arrows work immediately
-        WlrLayershell.keyboardFocus: bp.open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         onVisibleChanged: if (visible) bpFocus.restart()
         Timer { id: bpFocus; interval: 50; onTriggered: { const f = Theme.firstFocusable(bpCard); if (f) f.forceActiveFocus(); else bpCard.forceActiveFocus(); } }
 
         Rectangle {
             id: bpCard
             anchors.fill: parent
-            radius: 10
+            radius: Theme.radius
             color: Theme.c.bg
             border.color: Theme.c.border
             border.width: 1
@@ -209,12 +201,15 @@ Scope {
                 Label { text: "Date" }
                 Choice {
                     label: "Date"
-                    options: [{ value: "long", label: "Mon 15 Dec" }, { value: "short", label: "Mon 15" }, { value: "off", label: "Hidden" }]
+                    // Examples are today's date, as the bar will show it
+                    readonly property var today: new Date()
+                    options: [{ value: "long", label: Qt.formatDate(today, "ddd dd MMM") }, { value: "short", label: Qt.formatDate(today, "ddd d") }, { value: "off", label: "Hidden" }]
                     value: bp.cfg.date || "long"
                     onPicked: v => bp.setKey("date", v)
                 }
                 SwitchRow {
-                    text: "Auto-hide the bar (shows when you touch the top edge)"
+                    text: "Auto-hide the bar"
+                    sub: "It comes back when you touch the top edge"
                     checked: bp.cfg.autohide === true
                     onToggled: bp.setKey("autohide", !(bp.cfg.autohide === true))
                 }
@@ -233,7 +228,7 @@ Scope {
                         text: bp.cfg.world_tz ? ((bp.cfg.world_label || bp.cfg.world_tz.split("/").pop().replace(/_/g, " ")) + "  ·  " + bp.cfg.world_tz) : "Off"
                         color: bp.cfg.world_tz ? Theme.c.fg : Theme.c.muted
                         elide: Text.ElideRight
-                        font.family: Theme.font; font.pixelSize: 12
+                        font.family: Theme.font; font.pixelSize: Theme.textMd
                     }
                     ObButton {
                         text: bp.cfg.world_tz ? "Change…" : "Add city…"

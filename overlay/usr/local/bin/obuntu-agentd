@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""obuntu-agentd: Obuntu agent layer daemon (live desktop model for AI agents). Optional, off by default.
+
+  obuntu-agentd [--vsock-port N] [--no-atspi] [--no-warm]   run (normally via obuntu-agentd.service)
+  obuntu-agentd call METHOD ['{"json": "params"}'] [--remote] one request to the running daemon
+
+Turn the whole layer on or off with obuntu-agent-layer. Docs: docs/agent-layer.md in the Obuntu source.
+"""
+import pathlib
+import sys
+
+for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if (_lib / "computer/agentd.py").is_file() and str(_lib) not in sys.path:
+        sys.path.append(str(_lib))
+
+if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help") and len(sys.argv) == 2:
+    print(__doc__.strip())
+    sys.exit(0)
+
+from computer import agentd  # noqa: E402
+
+sys.exit(agentd.main())

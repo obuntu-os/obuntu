@@ -7,12 +7,15 @@ import QtQuick.Layouts
 import qs.controls
 import qs.theme
 
-// Native Obuntu AI Hub Dashboard (Super+Ctrl+X / `obuntu-ai panel`)
+// Native Obuntu AI Hub Dashboard (Super+Ctrl+X / `obuntu-ai panel`) -- a normal window (xdg toplevel, app id
+// dev.obuntu.ai, set by the AppId pragma in shell.qml): it shows in the dock with a running dot, can be
+// minimised, maximised, moved, tiled and closed like any app. Closing it stops no thread (they run in their
+// own helper processes). It remembers its size and last tab.
 // Displays Local Engines, Subscriptions (Antigravity/Claude/ChatGPT/Gemini/OpenCode/Cursor/Kiro/Pi/Copilot),
 // a search over every known model (local library, CLIs, API keys, voice), Voice (OpenWhispr + obuntu-voice-models),
 // Direct APIs (keyring-backed), Open-Source GUI Models (Ollama + HuggingFace GGUF), Task Routing & Usage.
 // 0 MB extra daemon RAM; fetches state only when opened.
-PanelWindow {
+FloatingWindow {
     id: hub
     required property var theme
 
@@ -23,6 +26,11 @@ PanelWindow {
     property string statusToast: ""
     property string statusKind: "info"     // info | ok | error
     property var policy: ({ mode: "local", allow_cloud_providers: false, allow_subscriptions: false, redact_pii: true })
+    // Organisation-managed AI settings (/etc/obuntu/managed/ai.json via obuntu-ai providers --json)
+    function managedBy(key) {
+        const m = hub.policy ? hub.policy.managed : null;
+        return m && (m.keys || []).indexOf(key) >= 0 ? ("Set by " + (m.org || "your organisation")) : "";
+    }
     property var providers: []
     property var routes: ({})
     property var usage: ({ requests_24h: 0, requests_7d: 0, est_tokens_24h: 0, est_tokens_7d: 0, computer_actions_24h: 0, by_provider: ({}) })
@@ -42,16 +50,52 @@ PanelWindow {
         return list;
     }
 
+    // ---- window: one instance, closable and minimisable, remembers its size and tab ----
+    readonly property bool windowed: true       // false = old behaviour: panels close the Hub while they run
+    title: "Obuntu AI"
     visible: open
-    anchors {
-        top: true
-        bottom: true
-        left: true
-        right: true
+    color: Theme.c.bg
+    implicitWidth: hub.savedW
+    implicitHeight: hub.savedH
+    minimumSize: Qt.size(560, 420)
+    property int savedW: 980
+    property int savedH: 700
+    // the window's close button (or Super+W) hides it: keep `open` in step
+    onVisibleChanged: if (!visible && open) open = false
+    function stepAside() { if (!hub.windowed) hub.open = false; }
+    // Open, or bring the existing window to the front (restoring it when it was minimised)
+    function focusWindow() {
+        const ts = Hyprland.toplevels.values || [];
+        for (let i = 0; i < ts.length; i++) {
+            const li = ts[i].lastIpcObject || {};
+            if (li.class !== "dev.obuntu.ai") continue;
+            const addr = "0x" + String(ts[i].address).replace(/^0x/, "");
+            if (li.workspace && li.workspace.name === "special:minimized") Quickshell.execDetached(["obuntu-window", "restore", addr]);
+            Hyprland.dispatch("focuswindow address:" + addr);
+            return;
+        }
     }
-    color: "transparent"
-    WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    FileView {
+        id: winState
+        path: Quickshell.env("HOME") + "/.local/state/obuntu/ai-hub-window.json"
+        printErrors: false
+        onLoaded: {
+            try {
+                const d = JSON.parse(text());
+                if (d.w >= 560 && d.w <= 4000) hub.savedW = d.w;
+                if (d.h >= 420 && d.h <= 3000) hub.savedH = d.h;
+                if (d.tab && hub.validTab(d.tab) && !hub.open) hub.activeTab = d.tab;
+            } catch (e) {}
+        }
+    }
+    Timer {
+        id: winSave
+        interval: 800
+        onTriggered: if (hub.visible && hub.width > 0) winState.setText(JSON.stringify({ w: Math.round(hub.width), h: Math.round(hub.height), tab: hub.activeTab }) + "\n")
+    }
+    onWidthChanged: winSave.restart()
+    onHeightChanged: winSave.restart()
+    Connections { target: hub; function onActiveTabChanged() { winSave.restart(); } }
 
     function restartProc(proc) {
         proc.running = false;
@@ -70,6 +114,7 @@ PanelWindow {
     }
 
     // Keyboard: on open, focus the current tab so Tab / arrows work at once
+    Timer { id: focusLater; interval: 400; onTriggered: hub.focusWindow() }
     Timer {
         id: hubFocus
         interval: 50
@@ -115,6 +160,7 @@ PanelWindow {
         hub.refresh();
         keyCatcher.forceActiveFocus();
         hubFocus.restart();
+        focusLater.restart();        // already open: bring the window to the front
     }
 
     // Drop-down panel (QuickPanel) used to run actions with live progress
@@ -145,7 +191,7 @@ PanelWindow {
             const p = (hub.providers || []).find(x => x.id === a2) || {};
             // Subscription CLIs: one click installs, opens the browser to sign in and connects
             const tool = a2.replace(/-sub$/, "");
-            if (p.kind === "subscription" && ["claude", "codex", "gemini", "copilot", "cursor", "opencode", "antigravity", "kiro"].indexOf(tool) >= 0) {
+            if (p.kind === "subscription" && ["claude", "codex", "gemini", "grok", "copilot", "cursor", "opencode", "antigravity", "kiro"].indexOf(tool) >= 0) {
                 Quickshell.execDetached(["/usr/local/bin/obuntu-ai-setup", tool]);
                 return { direct: true, skip: true };
             }
@@ -169,13 +215,13 @@ PanelWindow {
     function runArgvInTerm(title, argv) {
         const plan = hub.panel ? hub.panelPlan(argv) : null;
         if (plan) {
-            hub.open = false;
+            hub.stepAside();
             if (plan.skip) return;
             if (plan.direct) Quickshell.execDetached(argv);
             else hub.panel.runTask(title, plan.argv, plan.opts || {});
             return;
         }
-        hub.open = false;
+        hub.stepAside();
         // Obuntu's terminal (Ghostty, via obuntu-launch), floating and centred
         const full = [
             "obuntu-launch", "terminal", "--float", "--title", title,
@@ -193,9 +239,30 @@ PanelWindow {
     }
 
 
+    // Scriptable for agents and voice: qs -p /usr/share/obuntu/quickshell/shell.qml ipc call aihub open usage | toggle threads | close | tab | thread ID | selected
+    // (tabs: providers threads search models routes voice usage) · aihub importFrom claude|codex|gemini|grok|opencode
+    IpcHandler {
+        target: "aihub"
+        function open(tab: string): void { if (hub.validTab(tab)) hub.activeTab = tab; hub.openHub(); }
+        function toggle(tab: string): void {
+            if (hub.open && (!tab || tab === hub.activeTab)) { hub.open = false; return; }
+            if (hub.validTab(tab)) hub.activeTab = tab;
+            hub.openHub();
+        }
+        function close(): void { hub.open = false; }
+        function tab(): string { return hub.open ? hub.activeTab : ""; }
+        // Threads: open one by id ("" = the New thread form); which one is open now.
+        function thread(id: string): void { hub.activeTab = "threads"; hub.selectThread(id || ""); hub.openHub(); }
+        function selected(): string { return hub.threadSel; }
+        // Import from another AI tool: "claude" | "codex" | "gemini" | "grok" | "opencode" (preview list first)
+        function importFrom(src: string): void { hub.activeTab = "threads"; hub.openHub(); threadsView.openImport(); threadsView.pickSource(src || "claude"); }
+    }
+    function validTab(t) { return ["providers", "threads", "search", "models", "routes", "voice", "usage"].indexOf(t) >= 0; }
+
     FileView {
         id: hubTrigger
         path: "/tmp/obuntu-qs-ai-hub.trigger"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -204,7 +271,7 @@ PanelWindow {
                 if (msg && msg.ts && Math.abs((Date.now() / 1000) - msg.ts) > 5) return;
                 if (msg && msg.tab) hub.activeTab = msg.tab;
                 if (msg && msg.toggle && hub.open) {
-                    hub.open = false;
+                    hub.focusWindow();           // single instance: bring it to the front
                 } else {
                     hub.openHub();
                 }
@@ -249,6 +316,64 @@ PanelWindow {
             onStreamFinished: { try { const d = JSON.parse(this.text.trim()); if (d) { hub.limits = d; hub.usageAt = Date.now(); } } catch (e) {} }
         }
     }
+    // Privacy: opt-in "Help train Obuntu's model" (computer/trainrec.py; obuntu-computer training)
+    property var trainStatus: ({ enabled: false, episodes: 0, steps: 0, recent: [] })
+    property bool trainDeleteArmed: false
+    Process {
+        id: trainStatusProc
+        command: ["obuntu-computer", "training", "status", "--json"]
+        running: hub.visible && hub.activeTab === "usage"
+        stdout: StdioCollector { onStreamFinished: { try { const d = JSON.parse(this.text.trim()); if (d) hub.trainStatus = d; } catch (e) {} } }
+    }
+    Process {
+        id: trainActProc
+        onExited: (code, status) => { trainStatusProc.running = false; trainStatusProc.running = true; }
+    }
+    function trainCmd(argv) {
+        if (trainActProc.running) return;
+        trainActProc.command = ["obuntu-computer", "training"].concat(argv);
+        trainActProc.running = true;
+    }
+    Timer { id: trainDeleteReset; interval: 5000; onTriggered: hub.trainDeleteArmed = false }
+
+    // Apps allowed to control the computer (obuntu-computer grants; computer/grants.py)
+    property var grantsInfo: ({ always_ask: false, remembering: true, why_not: "", grants: [] })
+    Process {
+        id: grantsProc
+        command: ["obuntu-computer", "grants", "list", "--json"]
+        running: hub.visible && hub.activeTab === "usage"
+        stdout: StdioCollector { onStreamFinished: { try { const d = JSON.parse(this.text.trim()); if (d) hub.grantsInfo = d; } catch (e) {} } }
+    }
+    Process {
+        id: grantsActProc
+        onExited: (code, status) => { grantsProc.running = false; grantsProc.running = true; }
+    }
+    function grantsCmd(argv) {
+        if (grantsActProc.running) return;
+        grantsActProc.command = ["obuntu-computer", "grants"].concat(argv);
+        grantsActProc.running = true;
+    }
+    function scopeWords(ids) {
+        const m = hub.grantsInfo.scopes || {};
+        return (ids || []).map(i => m[i] || i).join(", ");
+    }
+
+    // Agent layer (obuntu-agent-layer on|off; off by default)
+    property var agentLayer: ({ on: false, blocked_by_policy: null })
+    Process {
+        id: layerStatusProc
+        command: ["obuntu-agent-layer", "status", "--json"]
+        running: hub.visible && hub.activeTab === "usage"
+        stdout: StdioCollector { onStreamFinished: { try { const d = JSON.parse(this.text.trim()); if (d) hub.agentLayer = d; } catch (e) {} } }
+    }
+    Process {
+        id: layerActProc
+        onExited: (code, status) => {
+            if (code !== 0) { hub.statusKind = "error"; hub.statusToast = "The agent layer didn't switch. Check obuntu-agent-layer status."; }
+            layerStatusProc.running = false; layerStatusProc.running = true;
+        }
+    }
+
     // Usage tab actions: sign in (panel, no terminal), add / rename / remove accounts.
     // The sign-in shows in the top-bar panel, so the Hub steps aside and comes back on
     // the Usage tab with fresh figures as soon as the sign-in finishes.
@@ -276,7 +401,7 @@ PanelWindow {
         else if (p.signin_tool) argv = ["/usr/local/bin/obuntu-ai-setup", p.signin_tool];
         if (!argv || usageSigninProc.running) return;
         hub.usageSigninPid = p.id;
-        hub.open = false;
+        hub.stepAside();
         usageSigninProc.command = argv;
         usageSigninProc.running = true;
     }
@@ -312,6 +437,7 @@ PanelWindow {
     property bool newThreadReadOnly: false
     property bool newThreadPin: false
     property bool studioInstalled: false
+    property bool threadsShowArchived: false
     property int threadTick: 0
     readonly property var threadGroups: {
         const groups = [], at = {};
@@ -325,8 +451,8 @@ PanelWindow {
     readonly property int threadsNeedingYou: (hub.threads || []).filter(t => !!t.needs_user).length
     function threadStatusText(t) {
         const s = t.status || "";
-        return ({ queued: "Waiting", preparing: "Making sandbox", starting: "Starting", running: "Working",
-                  handing_off: "Switching AI", done: "Done", failed: "Failed", stopped: "Stopped",
+        return ({ queued: "Waiting", waiting: "Waiting for sub-threads", preparing: "Making sandbox", starting: "Starting",
+                  running: "Working", handing_off: "Switching AI", done: "Done", failed: "Failed", stopped: "Stopped",
                   limited: "Out of quota" })[s] || s;
     }
     function threadTone(t) {
@@ -345,8 +471,9 @@ PanelWindow {
         const p = (hub.threadProviders || []).find(x => x.id === key);
         return p ? p.label : String(key || "").replace(/-sub(@|$)/, "$1");
     }
-    function threadAct(args, note) {
+    function threadAct(args, note, selectNew) {
         threadActProc.note = note || "";
+        threadActProc.selectNew = !!selectNew;
         threadActProc.running = false;
         threadActProc.command = ["obuntu-ai", "threads"].concat(args);
         threadActProc.running = true;
@@ -367,22 +494,6 @@ PanelWindow {
         if (hub.threadTick % 8 === 0 && !threadProvProc.running) threadProvProc.running = true;
         hub.threadTick++;
     }
-    function startThread(prompt, project) {
-        const p = String(prompt || "").trim();
-        if (!p) { hub.statusKind = "error"; hub.statusToast = "Describe what the AI should do first."; return; }
-        let args = ["new", "--prompt", p, "--json", newThreadSandbox ? "--sandbox" : "--direct",
-                    "--mode", newThreadReadOnly ? "plan" : "edit"];
-        const proj = String(project || "").trim();
-        if (proj) args = args.concat(["--project", proj]);
-        if (hub.newThreadProvider !== "auto") {
-            const pv = (hub.threadProviders || []).find(x => x.id === hub.newThreadProvider);
-            args = args.concat(["--provider", pv ? pv.provider : hub.newThreadProvider]);
-            if (pv && pv.account) args = args.concat(["--account", pv.account]);
-            if (hub.newThreadPin) args.push("--pin");
-        }
-        threadActProc.selectNew = true;
-        hub.threadAct(args, "Thread started");
-    }
     Timer {
         interval: 2000; repeat: true; triggeredOnStart: true
         running: hub.visible && hub.activeTab === "threads"
@@ -390,8 +501,20 @@ PanelWindow {
     }
     Process {
         id: threadsProc
-        command: ["obuntu-ai", "threads", "list", "--json"]
-        stdout: StdioCollector { onStreamFinished: { const d = hub.parseJson(this.text); if (Array.isArray(d)) hub.threads = d; } }
+        command: ["obuntu-ai", "threads", "list", "--json"].concat(hub.threadsShowArchived ? ["--all"] : [])
+        stdout: StdioCollector { onStreamFinished: { const d = hub.parseJson(this.text); if (Array.isArray(d)) { hub.threads = d; hub.dropGoneThread(d); } } }
+    }
+    // The open thread was deleted, cleaned up or belongs to an old session: never keep showing a
+    // remembered copy (with Stop) that `obuntu-ai threads list` no longer has. Two misses in a row,
+    // so a list read just before a new thread was saved doesn't close it.
+    property int threadMisses: 0
+    function dropGoneThread(list) {
+        if (hub.threadSel === "" || (list || []).some(x => x.id === hub.threadSel)) { hub.threadMisses = 0; return; }
+        if (threadActProc.running || ++hub.threadMisses < 2) return;
+        hub.threadMisses = 0;
+        hub.threadSel = "";
+        hub.threadDetail = null;
+        hub.threadDiff = null;
     }
     Process {
         id: threadProvProc
@@ -403,6 +526,7 @@ PanelWindow {
         stdout: StdioCollector {
             onStreamFinished: {
                 const d = hub.parseJson(this.text);
+                if (d && d.error && hub.threadSel !== "") { hub.dropGoneThread(hub.threads); return; }
                 if (!d || d.error || d.id !== hub.threadSel) return;
                 const fresh = !hub.threadDetail || hub.threadDetail.last_seq !== d.last_seq;
                 hub.threadDetail = d;
@@ -429,7 +553,7 @@ PanelWindow {
             if (code === 0 && !d.error) {
                 hub.statusKind = "ok";
                 hub.statusToast = d.applied ? ("Applied " + d.applied + " file" + (d.applied === 1 ? "" : "s") + " to your folder") : threadActProc.note;
-                if (threadActProc.selectNew && d.id) { hub.threadSel = d.id; hub.threadDetail = null; newPrompt.text = ""; }
+                if (threadActProc.selectNew && d.id) { hub.threadSel = d.id; hub.threadDetail = null; threadsView.clearNew(); }
             } else {
                 hub.statusKind = "error";
                 hub.statusToast = d.error || String(threadActErr.text || "").trim().split("\n").pop() || "That didn't work.";
@@ -977,10 +1101,10 @@ PanelWindow {
             anchors.rightMargin: 6
             spacing: 8
             Rectangle { width: 6; height: 6; radius: 3; color: orow.opt.ok ? Theme.c.green : Theme.c.border; Layout.alignment: Qt.AlignVCenter }
-            Text { text: orow.opt.label || ""; color: orow.opt.ok ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.Medium; Layout.maximumWidth: 220; elide: Text.ElideRight }
+            Text { text: orow.opt.label || ""; color: orow.opt.ok ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.Medium; Layout.maximumWidth: 220; elide: Text.ElideRight }
             Tag { visible: orow.isRec; text: "Recommended"; tone: Theme.c.green }
             Tag { visible: !!orow.opt.vision && orow.role !== "vision" && orow.role !== "grounder"; text: "Vision"; tone: Theme.c.cyan }
-            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: orow.opt.ok ? (orow.opt.note || "") : (orow.opt.status_text + (orow.opt.note ? " · " + orow.opt.note : "")); color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
+            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: orow.opt.ok ? (orow.opt.note || "") : (orow.opt.status_text + (orow.opt.note ? " · " + orow.opt.note : "")); color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
             ObButton {
                 id: oBtn
                 Layout.alignment: Qt.AlignVCenter
@@ -1001,7 +1125,7 @@ PanelWindow {
         color: Theme.alpha(Theme.c.fg, 0.06)
         border.width: 1
         border.color: Theme.c.border
-        Text { anchors.centerIn: parent; text: hub.provGlyph(parent.pid); color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: 13; font.weight: Font.DemiBold }
+        Text { anchors.centerIn: parent; text: hub.provGlyph(parent.pid); color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: Theme.text; font.weight: Font.DemiBold }
     }
 
     // One model in search results: status, tags and its one-click action for `role`
@@ -1038,7 +1162,7 @@ PanelWindow {
                 RowLayout {
                     spacing: 6
                     Layout.fillWidth: true
-                    Text { Layout.maximumWidth: 280; elide: Text.ElideRight; text: crow.e.label || ""; color: crow.e.ok ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.Medium }
+                    Text { Layout.maximumWidth: 280; elide: Text.ElideRight; text: crow.e.label || ""; color: crow.e.ok ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.Medium }
                     Tag { visible: !!crow.e.size_gb; text: (crow.e.size_gb || 0) + " GB"; tone: Theme.c.muted }
                     Tag { visible: (crow.e.tags || []).indexOf("vision") >= 0; text: "Vision"; tone: Theme.c.cyan }
                     Tag { visible: crow.e.kind === "voice"; text: hub.jobShort[(crow.e.roles || [])[0]] || "Voice"; tone: Theme.c.accent }
@@ -1048,8 +1172,8 @@ PanelWindow {
                 Text {
                     Layout.fillWidth: true; elide: Text.ElideRight
                     text: [crow.e.provider_name, crow.e.status_text, crow.e.note].filter(x => x).join(" · ")
-                    color: crow.e.status === "too_big" ? Theme.c.yellow : Theme.c.muted
-                    font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                    color: crow.e.status === "too_big" ? Theme.yellowText : Theme.c.muted
+                    font.family: Theme.font; font.pixelSize: Theme.textSm
                 }
             }
             Rectangle { width: 6; height: 6; radius: 3; Layout.alignment: Qt.AlignVCenter
@@ -1079,28 +1203,12 @@ PanelWindow {
     Item {
         id: keyCatcher
         focus: hub.open
-        Keys.onEscapePressed: hub.open = false
     }
-
-    Rectangle {
-        anchors.fill: parent
-        color: Theme.scrim
-        MouseArea { anchors.fill: parent; onClicked: hub.open = false }
-    }
-    // A click on another app or monitor closes it too (Hyprland focus grab)
-    HyprlandFocusGrab { windows: [hub]; active: hub.open; onCleared: hub.open = false }
 
     Rectangle {
         id: card
-        width: Math.min(840, Math.max(520, parent.width - 40))
-        height: Math.min(620, Math.max(400, parent.height - 60))
-        anchors.centerIn: parent
-        radius: Theme.radiusLg
+        anchors.fill: parent
         color: Theme.c.bg
-        border.color: Theme.c.border
-        border.width: 1
-        // Escape closes the Hub from any control (fields don't consume it)
-        Keys.onEscapePressed: hub.open = false
         // Any key shows the focus ring (it stays hidden after a mouse open)
         Keys.onPressed: ev => { Theme.ringHidden = false; ev.accepted = false; }
 
@@ -1120,7 +1228,7 @@ PanelWindow {
                 Rectangle {
                     width: 38; height: 38; radius: Theme.radius
                     color: Theme.alpha(Theme.c.accent, 0.16)
-                    Text { anchors.centerIn: parent; text: "󰚩"; color: Theme.c.accent; font.family: Theme.mono; font.pixelSize: 20 }
+                    Text { anchors.centerIn: parent; text: "󰚩"; color: Theme.c.accent; font.family: Theme.mono; font.pixelSize: Theme.textXl }
                 }
                 ColumnLayout {
                     spacing: 1
@@ -1135,8 +1243,16 @@ PanelWindow {
                 }
                 Item { Layout.fillWidth: true }
 
-                // Privacy policy switch: Local only <-> Hybrid
+                Text {
+                    visible: hub.managedBy("ai.mode") !== ""
+                    text: "󰒃  " + hub.managedBy("ai.mode")
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: hub.managedBy("ai.mode")
+                }
+                // Privacy policy switch: Local only <-> Hybrid (greyed out, never hidden, when managed)
                 Rectangle {
+                    opacity: hub.managedBy("ai.mode") !== "" ? 0.55 : 1
                     implicitWidth: polRow.implicitWidth + 4
                     implicitHeight: 30
                     radius: 15
@@ -1155,18 +1271,20 @@ PanelWindow {
                                 readonly property bool on: (hub.policy.mode || "local") === modelData.id
                                 width: pTxt.implicitWidth + 20; height: 26; radius: 13
                                 activeFocusOnTab: true
-                                Keys.onPressed: ev => { if (Theme.isActivate(ev)) { if (!polBtn.on) hub.runArgvInTerm("Switch AI policy", ["obuntu-ai", "policy", polBtn.modelData.id]); ev.accepted = true; } }
+                                Keys.onPressed: ev => { if (Theme.isActivate(ev)) { if (!polBtn.on && hub.managedBy("ai.mode") === "") hub.runArgvInTerm("Switch AI policy", ["obuntu-ai", "policy", polBtn.modelData.id]); ev.accepted = true; } }
                                 Accessible.role: Accessible.RadioButton
                                 Accessible.name: polBtn.modelData.id === "local" ? "Local only" : "Cloud allowed"
                                 Accessible.checkable: true
                                 Accessible.checked: polBtn.on
                                 Accessible.focusable: true
+                                Accessible.description: hub.managedBy("ai.mode")
                                 FocusRing {}
                                 color: on ? (modelData.id === "local" ? Theme.alpha(Theme.c.green, 0.2) : Theme.alpha(Theme.c.yellow, 0.2)) : "transparent"
                                 Text { id: pTxt; anchors.centerIn: parent; text: modelData.label; color: parent.on ? Theme.c.fg : Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                                 MouseArea {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
+                                    enabled: hub.managedBy("ai.mode") === ""
                                     onClicked: if (!parent.on) hub.runArgvInTerm("Switch AI policy", ["obuntu-ai", "policy", modelData.id])
                                 }
                             }
@@ -1243,7 +1361,7 @@ PanelWindow {
                     horizontalAlignment: Text.AlignRight
                     elide: Text.ElideRight
                     text: hub.statusToast
-                    color: hub.statusKind === "ok" ? Theme.c.green : (hub.statusKind === "error" ? Theme.c.red : Theme.c.muted)
+                    color: hub.statusKind === "ok" ? Theme.greenText : (hub.statusKind === "error" ? Theme.redText : Theme.c.muted)
                     font.family: Theme.font
                     font.pixelSize: Theme.textSm
                 }
@@ -1294,7 +1412,7 @@ PanelWindow {
                                         anchors.rightMargin: 10
                                         spacing: 12
                                         ProvBadge { pid: prow.modelData.id; Layout.alignment: Qt.AlignVCenter }
-                                        Rectangle { width: 8; height: 8; radius: 4; color: prow.st.tone; Layout.alignment: Qt.AlignVCenter }
+                                        Rectangle { width: 8; height: 8; radius: width / 2; color: prow.st.tone; Layout.alignment: Qt.AlignVCenter }
                                         ColumnLayout {
                                             Layout.fillWidth: true
                                             spacing: 1
@@ -1314,7 +1432,7 @@ PanelWindow {
                                             implicitHeight: 28
                                             kind: "ghost"
                                             text: "Open app"
-                                            onClicked: { hub.open = false; Quickshell.execDetached([prow.modelData.app]); }
+                                            onClicked: { hub.stepAside(); Quickshell.execDetached([prow.modelData.app]); }
                                         }
                                         ObButton {
                                             Layout.alignment: Qt.AlignVCenter
@@ -1387,7 +1505,7 @@ PanelWindow {
                     text: (hub.catalog.models || []).length === 0 ? "Looking for models…"
                         : searchView.results.length + " of " + (hub.catalog.models || []).length + " models"
                           + (hub.catalog.hardware && hub.catalog.hardware.ram_gb ? " · this PC: " + (hub.catalog.hardware.vram_gb || 0) + " GB GPU, " + hub.catalog.hardware.ram_gb + " GB memory" : "")
-                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                 }
                 ListView {
                     Layout.fillWidth: true
@@ -1479,7 +1597,7 @@ PanelWindow {
                             anchors.rightMargin: 10
                             spacing: 12
                             Rectangle {
-                                width: 8; height: 8; radius: 4; Layout.alignment: Qt.AlignVCenter
+                                width: 8; height: 8; radius: width / 2; Layout.alignment: Qt.AlignVCenter
                                 color: mrow.modelData.active ? Theme.c.green : (mrow.modelData.installed ? Theme.c.accent : Theme.c.border)
                             }
                             ColumnLayout {
@@ -1600,12 +1718,12 @@ PanelWindow {
                                                 : (rrow.current === "auto"
                                                     ? (rrow.info.active ? "Automatic: using " + rrow.info.active_label : (hub.routeOpts.hw_tier ? "Automatic: nothing can do this yet" : rrow.modelData.desc))
                                                     : rrow.modelData.desc)
-                                            color: rrow.broken ? Theme.c.yellow : Theme.c.muted
+                                            color: rrow.broken ? Theme.yellowText : Theme.c.muted
                                             font.family: Theme.font; font.pixelSize: Theme.textSm
                                         }
                                     }
                                     Rectangle {
-                                        width: 7; height: 7; radius: 4; Layout.alignment: Qt.AlignVCenter
+                                        width: 7; height: 7; radius: width / 2; Layout.alignment: Qt.AlignVCenter
                                         color: rrow.broken ? Theme.c.yellow : (rrow.info.active ? Theme.c.green : Theme.c.border)
                                     }
                                     Text {
@@ -1624,7 +1742,7 @@ PanelWindow {
                                         text: rrow.test && rrow.test.state === "running" ? "Testing…" : "Test"
                                         onClicked: hub.testRole(rrow.role)
                                     }
-                                    Text { text: rrow.editing ? "󰅃" : "󰅀"; color: Theme.c.muted; font.family: Theme.mono; font.pixelSize: 12 }
+                                    Text { text: rrow.editing ? "󰅃" : "󰅀"; color: Theme.c.muted; font.family: Theme.mono; font.pixelSize: Theme.textMd }
                                 }
 
                                 // Test result / problem with its one-click fix
@@ -1637,7 +1755,7 @@ PanelWindow {
                                         Layout.fillWidth: true
                                         wrapMode: Text.WordWrap
                                         text: rrow.test && rrow.test.state !== "running" ? ((rrow.test.state === "ok" ? "󰄬  " : "󰅖  ") + rrow.test.message) : ""
-                                        color: rrow.test && rrow.test.state === "ok" ? Theme.c.green : Theme.c.red
+                                        color: rrow.test && rrow.test.state === "ok" ? Theme.greenText : Theme.redText
                                         font.family: Theme.font; font.pixelSize: Theme.textSm
                                     }
                                     ObButton {
@@ -1702,7 +1820,7 @@ PanelWindow {
                                         visible: rrow.needs.length > 0
                                         Layout.topMargin: 6
                                         text: rrow.ready.length > 0 ? "More options (one click to set up)" : "Nothing can do this job yet. Set one of these up:"
-                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; font.weight: Font.DemiBold
+                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold
                                     }
                                     Repeater {
                                         model: rrow.needs
@@ -1746,12 +1864,12 @@ PanelWindow {
                                 anchors.leftMargin: 12
                                 anchors.rightMargin: 8
                                 spacing: 10
-                                Rectangle { width: 7; height: 7; radius: 4; color: Theme.c.yellow; Layout.alignment: Qt.AlignVCenter }
+                                Rectangle { width: 7; height: 7; radius: width / 2; color: Theme.c.yellow; Layout.alignment: Qt.AlignVCenter }
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 0
-                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: srow.modelData.title; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.Medium }
-                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: srow.modelData.note; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
+                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: srow.modelData.title; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.Medium }
+                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: srow.modelData.note; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                                 }
                                 ObButton {
                                     visible: !!srow.modelData.fix
@@ -1820,17 +1938,17 @@ PanelWindow {
                                 anchors.fill: parent
                                 anchors.leftMargin: 10; anchors.rightMargin: 6
                                 spacing: 10
-                                Rectangle { width: 7; height: 7; radius: 4; color: vrow.r.installed ? Theme.c.green : Theme.c.border }
+                                Rectangle { width: 7; height: 7; radius: width / 2; color: vrow.r.installed ? Theme.c.green : Theme.c.border }
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 0
-                                    Text { text: hub.jobShort[vrow.modelData] + (vrow.modelData === "dictation" ? " model" : " model (optional)"); color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.Medium }
+                                    Text { text: hub.jobShort[vrow.modelData] + (vrow.modelData === "dictation" ? " model" : " model (optional)"); color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.Medium }
                                     Text {
                                         Layout.fillWidth: true; elide: Text.ElideRight
                                         text: (vrow.r.id ? (vrow.r.name || vrow.r.id) + (vrow.r.accel ? " · runs on " + vrow.r.accel : "") : "None chosen")
                                               + (vrow.r.recommended && vrow.r.recommended !== vrow.r.id ? " · recommended: " + vrow.r.recommended : "")
                                               + (vrow.dl !== undefined ? " · downloading " + vrow.dl + "%" : "")
-                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                                     }
                                 }
                                 ObButton {
@@ -1927,7 +2045,7 @@ PanelWindow {
                             Text {
                                 visible: !hub.vAvail.mics
                                 text: "Microphone list isn't available yet."
-                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                                 height: 26; verticalAlignment: Text.AlignVCenter
                             }
                         }
@@ -1949,10 +2067,10 @@ PanelWindow {
                             Rectangle {
                                 width: parent.width * Math.max(0, hub.vMicLevel); height: parent.height; radius: 3
                                 color: hub.vMicLevel > 0.9 ? Theme.c.yellow : Theme.c.fg
-                                Behavior on width { NumberAnimation { duration: 120 } }
+                                Behavior on width { NumberAnimation { duration: Theme.fast } }
                             }
                         }
-                        Text { Layout.fillWidth: true; elide: Text.ElideRight; text: hub.vMicMsg; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
+                        Text { Layout.fillWidth: true; elide: Text.ElideRight; text: hub.vMicMsg; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                     }
                     RowLayout {
                         visible: voiceView.sOk
@@ -1986,8 +2104,8 @@ PanelWindow {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 0
-                            Text { text: "Clean up dictation"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
-                            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "Removes ums and false starts, fixes punctuation. Your words, not new ones."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
+                            Text { text: "Clean up dictation"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "Removes ums and false starts, fixes punctuation. Your words, not new ones."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                         }
                     }
                     RowLayout {
@@ -2019,8 +2137,8 @@ PanelWindow {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 0
-                            Text { text: "Command mode"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
-                            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "“Open Firefox”, “turn on dark mode”: requests are done instead of typed. Say “type …” to force typing."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1 }
+                            Text { text: "Command mode"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "“Open Firefox”, “turn on dark mode”: requests are done instead of typed. Say “type …” to force typing."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                         }
                     }
                     RowLayout {
@@ -2035,11 +2153,95 @@ PanelWindow {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 0
-                            Text { text: "Hands-free (wake word)"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
+                            Text { text: "Hands-free (wake word)"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
                             Text {
                                 Layout.fillWidth: true; elide: Text.ElideRight
                                 text: "Say “Hey " + [].concat(hub.vs(["wake_words", "wake_word"], ["Obuntu"]))[0] + "” and your request. Listens on this computer only."
-                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                            }
+                        }
+                    }
+
+                    // --- Talking with it: finishing your sentence, talking over it, media, its own voice (all optional) ---
+                    SectionTitle { Layout.topMargin: 12; title: "Talking with it"; note: "Optional extras for the voice assistant. Everything runs on this computer" }
+                    RowLayout {
+                        visible: voiceView.sOk
+                        Layout.fillWidth: true
+                        spacing: 10
+                        ObToggle {
+                            Accessible.name: "Know when I have finished speaking"
+                            checked: String(hub.vs(["turn_detection"], "auto")) !== "off"
+                            onToggled: hub.vset(["turn_detection"], checked ? "off" : "auto", checked ? "Using a fixed pause…" : "Waiting for the end of your sentence…")
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text { text: "Know when I have finished speaking"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Waits through a pause in the middle of a sentence and answers quickly when you are really done. Needs a small download (11 MB); without it a fixed pause is used."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                        }
+                        ObButton { implicitHeight: 26; kind: "ghost"; text: "Get it"; onClicked: hub.voiceCmd(["obuntu-model-fetch", "turn"], "Downloading the end-of-sentence models…") }
+                    }
+                    RowLayout {
+                        visible: voiceView.sOk
+                        Layout.fillWidth: true
+                        spacing: 10
+                        ObToggle {
+                            Accessible.name: "Talk over the assistant"
+                            checked: !!hub.vs(["talk_over"], false)
+                            onToggled: hub.voiceCmd(["obuntu-voice-duplex", checked ? "off" : "on"], checked ? "Turning talk-over off…" : "Turning talk-over on…")
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text { text: "Talk over the assistant"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Cancels the computer's own sound from the microphone, so you can interrupt a spoken reply. Adds one extra microphone; your own microphone and its level are left alone."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                        }
+                    }
+                    RowLayout {
+                        visible: voiceView.sOk
+                        Layout.fillWidth: true
+                        spacing: 10
+                        ObToggle {
+                            Accessible.name: "Turn other sound down while I talk"
+                            checked: !!hub.vs(["duck_media"], false)
+                            onToggled: hub.vset(["duck_media"], checked ? "off" : "on", checked ? "Leaving other sound alone…" : "Turning other sound down while listening…")
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text { text: "Turn other sound down while I talk"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Music and videos go quieter while Obuntu listens or speaks, then come back exactly as they were."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                        }
+                    }
+                    RowLayout {
+                        visible: voiceView.sOk
+                        Layout.fillWidth: true
+                        spacing: 10
+                        ObToggle {
+                            Accessible.name: "Speak the replies"
+                            checked: !!hub.vs(["speak_replies"], false)
+                            onToggled: hub.vset(["speak_replies"], checked ? "off" : "on", checked ? "Replies stay on screen only…" : "Replies will be spoken…")
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text { text: "Speak the replies"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Answers are read aloud with a voice made on this computer, starting while the answer is still being written. Needs the voice (132 MB). Experimental: slow on a busy processor."; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
+                        }
+                        ObButton { implicitHeight: 26; kind: "ghost"; text: "Get the voice"; onClicked: hub.voiceCmd(["obuntu-voice-models", "download", "kokoro-v1.0-int8"], "Downloading the voice…") }
+                    }
+                    Flow {
+                        visible: voiceView.sOk && !!hub.vs(["speak_replies"], false)
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {
+                            model: [["af_heart", "Heart"], ["af_bella", "Bella"], ["af_nicole", "Nicole"], ["bf_emma", "Emma (UK)"], ["bf_alice", "Alice (UK)"],
+                                    ["am_michael", "Michael"], ["am_adam", "Adam"], ["bm_george", "George (UK)"], ["bm_daniel", "Daniel (UK)"]]
+                            delegate: Chip {
+                                required property var modelData
+                                text: modelData[1]
+                                on: String(hub.vs(["speak_voice"], "") || "af_heart") === modelData[0]
+                                onClicked: if (!on) hub.vset(["speak_voice"], modelData[0], "Voice: " + modelData[1])
                             }
                         }
                     }
@@ -2058,11 +2260,11 @@ PanelWindow {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 0
-                            Text { text: "Recognise who is speaking"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1 }
+                            Text { text: "Recognise who is speaking"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
                             Text {
                                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                                 text: "Uses the voices you add below. People it doesn't know are treated as guests: sending, buying, posting, deleting and Pilot tasks need the owner's OK."
-                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                             }
                         }
                     }
@@ -2073,7 +2275,7 @@ PanelWindow {
                             kind: "secondary"; icon: "󰀄"; text: "Manage voices"
                             description: "Add a voice, record it, and choose what each person may do"
                             onClicked: {
-                                hub.open = false;
+                                hub.stepAside();
                                 Quickshell.execDetached(["qs", "-p", "/usr/share/obuntu/quickshell/shell.qml", "ipc", "call", "voiceprofiles", "open"]);
                             }
                         }
@@ -2125,7 +2327,7 @@ PanelWindow {
                         Text {
                             visible: hub.vDict.length === 0
                             text: "No words yet."
-                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                         }
                     }
 
@@ -2236,7 +2438,7 @@ PanelWindow {
                                         : ((voiceView.ow.models || []).filter(m => m.downloaded).length + " model(s) downloaded"
                                            + (voiceView.ow.transcription ? " · speech engine: " + voiceView.ow.transcription : "")
                                            + (voiceView.ow.language ? " · " + voiceView.ow.language : ""))
-                                    color: voiceView.ow.installed && !voiceView.ow.set_up ? Theme.c.yellow : Theme.c.muted
+                                    color: voiceView.ow.installed && !voiceView.ow.set_up ? Theme.yellowText : Theme.c.muted
                                     font.family: Theme.font; font.pixelSize: Theme.textSm
                                 }
                             }
@@ -2273,7 +2475,7 @@ PanelWindow {
                             Text {
                                 Layout.fillWidth: true; elide: Text.ElideRight
                                 text: [modelData.runtime, modelData.in_use.length ? "in use" : (modelData.downloaded ? "downloaded" : "not downloaded")].join(" · ")
-                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                             }
                         }
                     }
@@ -2281,384 +2483,12 @@ PanelWindow {
             }
 
             // ---------- Threads ----------
-            RowLayout {
+            AiThreads {
+                id: threadsView
+                hub: hub
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: hub.activeTab === "threads"
-                spacing: 14
-
-                // Thread list, grouped by project folder
-                ColumnLayout {
-                    Layout.preferredWidth: 250
-                    Layout.maximumWidth: 250
-                    Layout.minimumWidth: 220
-                    Layout.fillWidth: false
-                    Layout.fillHeight: true
-                    spacing: 6
-                    ObButton {
-                        Layout.fillWidth: true
-                        kind: hub.threadSel === "" ? "primary" : "secondary"
-                        icon: "󰐕"; text: "New thread"
-                        onClicked: { hub.threadSel = ""; hub.threadDetail = null; newPrompt.input.forceActiveFocus(Qt.TabFocusReason); }
-                    }
-                    ObButton {
-                        Layout.fillWidth: true
-                        visible: hub.studioInstalled
-                        kind: "ghost"; icon: "󰏌"; text: "Open in Obuntu AI app"
-                        onClicked: { hub.open = false; Quickshell.execDetached(hub.threadSel ? ["obuntu-ai-studio", "--thread", hub.threadSel] : ["obuntu-ai-studio"]); }
-                    }
-                    Flickable {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        clip: true
-                        contentHeight: tList.implicitHeight
-                        boundsBehavior: Flickable.StopAtBounds
-                        ColumnLayout {
-                            id: tList
-                            width: parent.width
-                            spacing: 2
-                            Text {
-                                visible: (hub.threads || []).length === 0
-                                Layout.fillWidth: true; wrapMode: Text.Wrap
-                                text: "No threads yet. Each thread is one job for an AI in one project folder; several can run at once."
-                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
-                            }
-                            Repeater {
-                                model: hub.threadGroups
-                                delegate: ColumnLayout {
-                                    id: tg
-                                    required property var modelData
-                                    Layout.fillWidth: true
-                                    spacing: 1
-                                    Text {
-                                        Layout.topMargin: 6
-                                        text: "󰉋  " + tg.modelData.name
-                                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; font.weight: Font.DemiBold
-                                        elide: Text.ElideMiddle; Layout.fillWidth: true
-                                    }
-                                    Repeater {
-                                        model: tg.modelData.items
-                                        delegate: Rectangle {
-                                            id: trow
-                                            required property var modelData
-                                            readonly property bool _hubRow: true
-                                            readonly property bool sel: hub.threadSel === modelData.id
-                                            Layout.fillWidth: true
-                                            implicitHeight: 44
-                                            radius: Theme.radius - 2
-                                            color: sel ? Theme.c.surface : (trMa.containsMouse ? Theme.alpha(Theme.c.surface, 0.5) : "transparent")
-                                            border.width: sel ? 1 : 0
-                                            border.color: Theme.c.border
-                                            activeFocusOnTab: true
-                                            Keys.onPressed: ev => hub.rowKeys(trow, ev, () => hub.selectThread(trow.modelData.id))
-                                            Accessible.role: Accessible.ListItem
-                                            Accessible.name: (trow.modelData.title || "") + ", " + hub.threadStatusText(trow.modelData)
-                                                             + (trow.modelData.needs_user ? ", needs you" : "")
-                                            Accessible.description: trow.modelData.provider_label || ""
-                                            Accessible.focusable: true
-                                            Accessible.selected: trow.sel
-                                            Accessible.onPressAction: hub.selectThread(trow.modelData.id)
-                                            FocusRing { gap: -Theme.focusWidth }
-                                            MouseArea { id: trMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.selectThread(trow.modelData.id) }
-                                            RowLayout {
-                                                anchors.fill: parent
-                                                anchors.leftMargin: 8; anchors.rightMargin: 8
-                                                spacing: 8
-                                                ProvBadge { pid: trow.modelData.provider || ""; Layout.alignment: Qt.AlignVCenter }
-                                                ColumnLayout {
-                                                    Layout.fillWidth: true
-                                                    Layout.minimumWidth: 0
-                                                    spacing: 1
-                                                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: trow.modelData.title || ""; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm + 1; font.weight: Font.Medium }
-                                                    Text {
-                                                        Layout.fillWidth: true; elide: Text.ElideRight
-                                                        text: (trow.modelData.needs_user ? "Needs you · " : "") + hub.threadStatusText(trow.modelData) + "  ·  " + hub.fmtAgo(trow.modelData.updated_at)
-                                                        color: hub.threadTone(trow.modelData); font.family: Theme.font; font.pixelSize: Theme.textXs + 1
-                                                    }
-                                                }
-                                                Rectangle {
-                                                    width: 6; height: 6; radius: 3; Layout.alignment: Qt.AlignVCenter
-                                                    visible: trow.modelData.running || !!trow.modelData.needs_user
-                                                    color: trow.modelData.needs_user ? Theme.c.yellow : Theme.c.fg
-                                                    SequentialAnimation on opacity {
-                                                        running: trow.modelData.running && hub.visible; loops: Animation.Infinite
-                                                        NumberAnimation { to: 0.25; duration: 700 } NumberAnimation { to: 1; duration: 700 }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Rectangle { Layout.fillHeight: true; implicitWidth: 1; color: Theme.c.border }
-
-                // New thread form
-                Flickable {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    visible: hub.threadSel === ""
-                    clip: true
-                    contentHeight: newCol.implicitHeight + 8
-                    boundsBehavior: Flickable.StopAtBounds
-                    ColumnLayout {
-                        id: newCol
-                        width: parent.width - 4
-                        x: 2
-                        spacing: 10
-                        SectionTitle {
-                            Layout.topMargin: 0
-                            title: "New thread"
-                            note: "Obuntu picks the AI with room for the job and moves on when one runs low."
-                        }
-                        ObField {
-                            id: newPrompt
-                            icon: "󰚩"
-                            placeholder: "What should the AI do? e.g. fix the failing test"
-                            accessibleName: "Task for the AI"
-                            input.onAccepted: hub.startThread(newPrompt.text, newProject.text)
-                        }
-                        ObField {
-                            id: newProject
-                            icon: "󰉋"
-                            placeholder: "Project folder, e.g. ~/code/app (empty: a new folder)"
-                            accessibleName: "Project folder"
-                            input.onAccepted: hub.startThread(newPrompt.text, newProject.text)
-                        }
-                        Text { text: "Where it works"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Chip { text: "Sandbox (recommended)"; on: hub.newThreadSandbox; onClicked: hub.newThreadSandbox = true }
-                            Chip { text: "Work directly in folder"; on: !hub.newThreadSandbox; onClicked: hub.newThreadSandbox = false }
-                        }
-                        Text {
-                            Layout.fillWidth: true; wrapMode: Text.Wrap
-                            text: hub.newThreadSandbox ? "Works on a copy (a git worktree for git projects). Your folder changes only when you press Apply."
-                                                       : "Changes land in your folder as the AI works."
-                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
-                        }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Chip { text: "Can change files"; on: !hub.newThreadReadOnly; onClicked: hub.newThreadReadOnly = false }
-                            Chip { text: "Read-only (plan, review)"; on: hub.newThreadReadOnly; onClicked: hub.newThreadReadOnly = true }
-                        }
-                        Text { text: "Which AI"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Chip { text: "Auto (recommended)"; on: hub.newThreadProvider === "auto"; onClicked: hub.newThreadProvider = "auto" }
-                            Repeater {
-                                model: (hub.threadProviders || []).filter(p => p.ready)
-                                delegate: Chip {
-                                    required property var modelData
-                                    text: modelData.label + (modelData.limited ? " · limited" : (modelData.remaining_pct != null ? " · " + Math.round(modelData.remaining_pct) + "%" : ""))
-                                    on: hub.newThreadProvider === modelData.id
-                                    onClicked: hub.newThreadProvider = modelData.id
-                                }
-                            }
-                        }
-                        Chip {
-                            visible: hub.newThreadProvider !== "auto"
-                            radio: false
-                            text: (hub.newThreadPin ? "󰐃 " : "") + "Keep it on this AI (no automatic switching)"
-                            on: hub.newThreadPin
-                            onClicked: hub.newThreadPin = !hub.newThreadPin
-                        }
-                        Text {
-                            visible: (hub.threadProviders || []).length > 0 && (hub.threadProviders || []).filter(p => p.ready).length === 0
-                            Layout.fillWidth: true; wrapMode: Text.Wrap
-                            text: "No AI coding tool is ready yet. Sign in to one on the Providers tab."
-                            color: Theme.c.yellow; font.family: Theme.font; font.pixelSize: Theme.textSm
-                        }
-                        RowLayout {
-                            ObButton { kind: "primary"; icon: "󰐊"; text: "Start"; onClicked: hub.startThread(newPrompt.text, newProject.text) }
-                            Item { Layout.fillWidth: true }
-                        }
-                    }
-                }
-
-                // One thread: conversation, changes, actions, reply
-                Flickable {
-                    id: tFlick
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    visible: hub.threadSel !== ""
-                    clip: true
-                    contentHeight: tCol.implicitHeight + 8
-                    boundsBehavior: Flickable.StopAtBounds
-                    readonly property var t: hub.threadDetail || (hub.threads || []).find(x => x.id === hub.threadSel) || ({})
-                    ColumnLayout {
-                        id: tCol
-                        width: parent.width - 4
-                        x: 2
-                        spacing: 8
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            ProvBadge { pid: tFlick.t.provider || "" }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                spacing: 1
-                                Text { Layout.fillWidth: true; elide: Text.ElideRight; text: tFlick.t.title || ""; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.text + 1; font.weight: Font.DemiBold }
-                                Text {
-                                    Layout.fillWidth: true; elide: Text.ElideRight
-                                    text: [tFlick.t.provider_label, tFlick.t.model, tFlick.t.sandbox ? "sandbox" : "in folder",
-                                           tFlick.t.mode === "plan" ? "read-only" : "", tFlick.t.pinned ? "pinned" : ""].filter(x => x).join("  ·  ")
-                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
-                                }
-                            }
-                            Tag { text: hub.threadStatusText(tFlick.t); tone: hub.threadTone(tFlick.t) }
-                        }
-                        Text {
-                            Layout.fillWidth: true; wrapMode: Text.Wrap
-                            visible: !!tFlick.t.reason && !tFlick.t.needs_user
-                            text: tFlick.t.reason || ""
-                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
-                        }
-                        Rectangle {   // "Something needs you" banner
-                            Layout.fillWidth: true
-                            visible: !!tFlick.t.needs_user
-                            implicitHeight: nyTxt.implicitHeight + 14
-                            radius: Theme.radius - 2
-                            color: Theme.alpha(Theme.c.yellow, 0.10)
-                            border.width: 1; border.color: Theme.alpha(Theme.c.yellow, 0.5)
-                            Accessible.role: Accessible.AlertMessage
-                            Accessible.name: "Needs you: " + (tFlick.t.needs_user || "")
-                            Text { id: nyTxt; anchors.fill: parent; anchors.margins: 7; wrapMode: Text.Wrap; text: "Needs you: " + (tFlick.t.needs_user || ""); color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm }
-                        }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            ObButton { visible: !!tFlick.t.running; kind: "danger"; icon: "󰓛"; text: "Stop"; implicitHeight: 28; onClicked: hub.threadAct(["stop", hub.threadSel, "--json"], "Stopped") }
-                            ObButton { implicitHeight: 28; icon: "󰑓"; text: "Switch AI"; description: "Move this thread to the next best AI, keeping its context"
-                                       onClicked: hub.threadAct(["switch", hub.threadSel, "--json"], "Switching to the next best AI") }
-                            ObButton { implicitHeight: 28; icon: "󰐃"; text: tFlick.t.pinned ? "Unpin" : "Pin"
-                                       description: tFlick.t.pinned ? "Let Obuntu move it when quota runs low" : "Keep it on the current AI and account"
-                                       enabled_: !!tFlick.t.pinned || !!tFlick.t.provider
-                                       onClicked: hub.threadAct(tFlick.t.pinned ? ["pin", hub.threadSel, "--unpin"] : ["pin", hub.threadSel, "--json"], tFlick.t.pinned ? "Unpinned" : "Pinned") }
-                            ObButton { implicitHeight: 28; icon: "󰉋"; text: "Open folder"
-                                       onClicked: Quickshell.execDetached(["xdg-open", tFlick.t.sandbox_path || tFlick.t.project || ""]) }
-                            ObButton { visible: !tFlick.t.running; kind: "ghost"; implicitHeight: 28; icon: "󰆴"; text: "Delete"
-                                       description: "Delete the thread and its sandbox (your folder is not touched)"
-                                       onClicked: { hub.threadAct(["delete", hub.threadSel, "--json"], "Thread deleted"); hub.threadSel = ""; } }
-                        }
-                        Flow {   // move to a specific AI / account
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Text { text: "Move to:"; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; height: 26; verticalAlignment: Text.AlignVCenter }
-                            Repeater {
-                                model: (hub.threadProviders || []).filter(p => p.ready && p.id !== tFlick.t.key)
-                                delegate: Chip {
-                                    required property var modelData
-                                    radio: false
-                                    text: modelData.label
-                                    onClicked: {
-                                        const a = ["switch", hub.threadSel, "--provider", modelData.provider, "--json"];
-                                        hub.threadAct(modelData.account ? a.concat(["--account", modelData.account]) : a, "Moving to " + modelData.label);
-                                    }
-                                }
-                            }
-                        }
-
-                        // Changes in the sandbox
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            visible: !!hub.threadDiff && (hub.threadDiff.files || []).length > 0 && !tFlick.t.running
-                            spacing: 4
-                            SectionTitle { title: "Changes"; note: "In the sandbox. Your folder is untouched until you press Apply." }
-                            Repeater {
-                                model: hub.threadDiff ? (hub.threadDiff.files || []).slice(0, 30) : []
-                                delegate: Text {
-                                    required property var modelData
-                                    Layout.fillWidth: true; elide: Text.ElideMiddle
-                                    text: modelData.status.charAt(0).toUpperCase() + "  " + modelData.path
-                                          + (modelData.add != null ? "   +" + modelData.add + " −" + modelData.del : "")
-                                    color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: Theme.textXs + 1
-                                }
-                            }
-                            Rectangle {
-                                Layout.fillWidth: true
-                                implicitHeight: Math.min(220, patchTxt.implicitHeight + 12)
-                                radius: Theme.radius - 2
-                                color: Theme.c.surface
-                                clip: true
-                                Text {
-                                    id: patchTxt
-                                    x: 6; y: 6; width: parent.width - 12
-                                    text: hub.threadDiff ? (hub.threadDiff.files || []).map(f => f.patch).join("").split("\n").slice(0, 60).join("\n") : ""
-                                    color: Theme.c.fg; font.family: Theme.mono; font.pixelSize: Theme.textXs
-                                    wrapMode: Text.NoWrap; elide: Text.ElideRight; textFormat: Text.PlainText
-                                    Accessible.ignored: true
-                                }
-                            }
-                            RowLayout {
-                                spacing: 6
-                                ObButton { kind: "primary"; icon: "󰄬"; text: "Apply to my folder"; implicitHeight: 28; onClicked: hub.threadAct(["apply", hub.threadSel, "--json"], "Applied") }
-                                ObButton { icon: "󰜺"; text: "Discard"; implicitHeight: 28; onClicked: hub.threadAct(["discard", hub.threadSel, "--json"], "Changes discarded") }
-                                ObButton { kind: "ghost"; icon: "󰉋"; text: "Open sandbox"; implicitHeight: 28; onClicked: Quickshell.execDetached(["xdg-open", (hub.threadDiff && hub.threadDiff.path) || tFlick.t.sandbox_path || ""]) }
-                            }
-                        }
-
-                        // Conversation (tool lines are shown as live activity below)
-                        Repeater {
-                            model: (tFlick.t.events || []).filter(e => e.kind !== "tool" && !(e.kind === "status" && !/^(Working in a sandbox|pinned|unpinned)/.test(e.text))).slice(-40)
-                            delegate: ColumnLayout {
-                                id: ev
-                                required property var modelData
-                                readonly property bool turn: modelData.kind === "user" || modelData.kind === "assistant"
-                                Layout.fillWidth: true
-                                spacing: 1
-                                Text {
-                                    visible: ev.turn
-                                    text: ev.modelData.kind === "user" ? "You" : ((ev.modelData.data && ev.modelData.data.key) ? hub.providerLabelFor(ev.modelData.data.key) : "AI")
-                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; font.weight: Font.DemiBold
-                                }
-                                Text {
-                                    Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                                    text: ev.turn ? ev.modelData.text : ("— " + ev.modelData.text)
-                                    color: ev.turn ? Theme.c.fg : (ev.modelData.kind === "error" ? Theme.c.red : (ev.modelData.kind === "needs_user" ? Theme.c.yellow : Theme.c.muted))
-                                    font.family: Theme.font; font.pixelSize: ev.turn ? Theme.textSm + 1 : Theme.textXs + 1
-                                    font.italic: !ev.turn
-                                }
-                            }
-                        }
-                        Rectangle {   // live activity
-                            Layout.fillWidth: true
-                            visible: !!tFlick.t.running && (tFlick.t.tail || []).length > 0
-                            implicitHeight: actTxt.implicitHeight + 12
-                            radius: Theme.radius - 2
-                            color: Theme.c.surface
-                            Text {
-                                id: actTxt
-                                x: 6; y: 6; width: parent.width - 12
-                                text: (tFlick.t.tail || []).slice(-8).join("\n")
-                                color: Theme.c.muted; font.family: Theme.mono; font.pixelSize: Theme.textXs
-                                wrapMode: Text.NoWrap; elide: Text.ElideRight; textFormat: Text.PlainText
-                            }
-                        }
-                        RowLayout {   // reply
-                            Layout.fillWidth: true
-                            spacing: 6
-                            ObField {
-                                id: replyField
-                                icon: "󰍩"
-                                placeholder: tFlick.t.running ? "Working… you can reply when it's done" : "Reply to continue this thread"
-                                accessibleName: "Reply"
-                                input.onAccepted: if (!tFlick.t.running && replyField.text.trim()) { hub.threadAct(["send", hub.threadSel, "--prompt", replyField.text, "--json"], "Sent"); replyField.text = ""; }
-                            }
-                            ObButton {
-                                kind: "primary"; icon: "󰒊"; text: "Send"; enabled_: !tFlick.t.running
-                                onClicked: if (replyField.text.trim()) { hub.threadAct(["send", hub.threadSel, "--prompt", replyField.text, "--json"], "Sent"); replyField.text = ""; }
-                            }
-                        }
-                    }
-                }
             }
 
             // ---------- Usage & tools ----------
@@ -2710,7 +2540,7 @@ PanelWindow {
                                          : (!lim.modelData.plan_label && lim.modelData.plan ? "  ·  " + lim.modelData.plan : ""))
                                       + (lim.modelData.rate_limited ? "  ·  rate-limited" : "")
                                       + (lim.modelData.api_key ? "  ·  API key" : "")
-                                color: lim.modelData.rate_limited ? Theme.c.red : (lim.signedOut ? Theme.c.muted : Theme.c.fg)
+                                color: lim.modelData.rate_limited ? Theme.redText : (lim.signedOut ? Theme.c.muted : Theme.c.fg)
                                 font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold
                             }
                             ObField {
@@ -2776,7 +2606,7 @@ PanelWindow {
                         Text {
                             visible: lim.signedOut
                             text: "Not signed in" + (lim.canSignIn ? ": sign in to see its limits" : "")
-                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                         }
                         Repeater {
                             model: lim.modelData.windows || []
@@ -2790,7 +2620,7 @@ PanelWindow {
                                 Accessible.role: Accessible.ProgressBar
                                 Accessible.name: lim.modelData.short + " " + modelData.label + ": " + Math.round(leftPct) + "% left"
                                                  + (modelData.resets_in != null ? ", resets in " + hub.fmtDur(modelData.resets_in) : "")
-                                Text { text: win.modelData.label; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; Layout.preferredWidth: 130; elide: Text.ElideRight }
+                                Text { text: win.modelData.label; color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; Layout.preferredWidth: 130; elide: Text.ElideRight }
                                 Rectangle {
                                     Layout.fillWidth: true; implicitHeight: 4; radius: 2; color: Theme.c.border
                                     Rectangle {
@@ -2800,11 +2630,11 @@ PanelWindow {
                                 }
                                 Text {
                                     text: Math.round(win.leftPct) + "% left" + (win.est ? " est." : "")
-                                    color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; Layout.preferredWidth: 80
+                                    color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textSm; Layout.preferredWidth: 80
                                 }
                                 Text {
                                     text: win.modelData.resets_in != null ? "resets " + hub.fmtDur(win.modelData.resets_in) : ""
-                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs + 1; Layout.preferredWidth: 90
+                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm; Layout.preferredWidth: 90
                                 }
                             }
                         }
@@ -2854,6 +2684,151 @@ PanelWindow {
                     }
                 }
 
+                SectionTitle { title: "Privacy"; note: "Stays on this computer, never uploaded" }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    ObToggle {
+                        Accessible.name: "Help train Obuntu's model"
+                        checked: !!hub.trainStatus.enabled
+                        onToggled: hub.trainCmd([checked ? "off" : "on"])
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+                        Text { text: "Help train Obuntu's model"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                        Text {
+                            Layout.fillWidth: true; wrapMode: Text.Wrap
+                            text: "Keeps what Pilot and AI agents do on Obuntu's own panels, bar and dock: which control, and whether it worked. No screenshots, other apps, window titles or clipboard."
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                        }
+                        Text {
+                            text: (hub.trainStatus.episodes || 0) + " sessions · " + (hub.trainStatus.steps || 0) + " steps kept"
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
+                        }
+                    }
+                    ObButton {
+                        visible: (hub.trainStatus.episodes || 0) > 0
+                        kind: hub.trainDeleteArmed ? "danger" : "secondary"
+                        implicitHeight: 28
+                        text: hub.trainDeleteArmed ? "Delete all?" : "Delete all"
+                        onClicked: {
+                            if (!hub.trainDeleteArmed) { hub.trainDeleteArmed = true; trainDeleteReset.restart(); return; }
+                            hub.trainDeleteArmed = false;
+                            hub.trainCmd(["delete"]);
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    ObToggle {
+                        Accessible.name: "Agent layer"
+                        enabled: !hub.agentLayer.blocked_by_policy && !layerActProc.running
+                        checked: !!hub.agentLayer.on
+                        onToggled: { layerActProc.command = ["obuntu-agent-layer", checked ? "off" : "on"]; layerActProc.running = true; }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+                        Text { text: "Agent layer" + (hub.agentLayer.on ? " · on" : " · off"); color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                        Text {
+                            Layout.fillWidth: true; wrapMode: Text.Wrap
+                            text: hub.agentLayer.blocked_by_policy ? String(hub.agentLayer.blocked_by_policy)
+                                  : "Keeps a live, private map of your windows and their buttons so Pilot and AI agents read the screen faster and more reliably. Turns on app accessibility. Off by default."
+                            color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                        }
+                    }
+                }
+                // Apps allowed to control the computer (asked once, remembered per app; risky steps still ask)
+                ColumnLayout {
+                    id: grantsBox
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Text { text: "Apps allowed to control the computer"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; font.weight: Font.DemiBold; Layout.topMargin: 6 }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        ObToggle {
+                            label: "Always ask"
+                            enabled: hub.grantsInfo.remembering || hub.grantsInfo.always_ask
+                            checked: !!hub.grantsInfo.always_ask || !hub.grantsInfo.remembering
+                            onToggled: hub.grantsCmd(["always-ask", checked ? "off" : "on"])
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text { text: "Always ask"; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd }
+                            Text {
+                                Layout.fillWidth: true; wrapMode: Text.Wrap
+                                text: hub.grantsInfo.why_not && !hub.grantsInfo.always_ask ? String(hub.grantsInfo.why_not)
+                                      : "Ask every time an AI agent starts, and never remember a choice. Risky steps (send, buy, post, delete, sign in) always ask either way."
+                                color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                            }
+                        }
+                    }
+                    Text {
+                        visible: (hub.grantsInfo.grants || []).length === 0
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: "No app is allowed to control the computer without asking."
+                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                    }
+                    Repeater {
+                        model: hub.grantsInfo.grants || []
+                        delegate: RowLayout {
+                            id: grantRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 10
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 0
+                                Text { text: modelData.name; color: Theme.c.fg; font.family: Theme.font; font.pixelSize: Theme.textMd; elide: Text.ElideRight; Layout.fillWidth: true }
+                                Text {
+                                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                                    text: hub.scopeWords(modelData.scopes) + " · since " + String(modelData.granted || "").slice(0, 10)
+                                          + (modelData.expires ? " · until " + String(modelData.expires).slice(0, 10) : "")
+                                    color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
+                                }
+                            }
+                            Flow {
+                                Layout.maximumWidth: 260
+                                spacing: 8
+                                Repeater {
+                                    model: Object.keys(hub.grantsInfo.scopes || {}).filter(k => k !== "secrets" && k !== "type_secret")
+                                    delegate: ObToggle {
+                                        required property string modelData
+                                        label: (hub.grantsInfo.scopes || {})[modelData] || modelData
+                                        checked: (grantRow.modelData.scopes || []).indexOf(modelData) >= 0
+                                        onToggled: hub.grantsCmd(["set", grantRow.modelData.key, checked ? "off" : "on", "--scope", modelData])
+                                    }
+                                }
+                            }
+                            ObButton {
+                                kind: "secondary"
+                                implicitHeight: 28
+                                text: "Remove"
+                                description: "This app asks again next time"
+                                onClicked: hub.grantsCmd(["revoke", modelData.key])
+                            }
+                        }
+                    }
+                }
+                Repeater {
+                    model: (hub.trainStatus.recent || []).slice(0, 4)
+                    delegate: Text {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 46
+                        elide: Text.ElideRight
+                        text: String(modelData.recorded || "").replace("T", " ") + "  ·  " + (modelData.source === "real-mcp" ? "AI agent" : "Pilot")
+                              + "  ·  " + modelData.steps + " steps: " + (modelData.actions || []).join(", ")
+                        color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                    }
+                }
+
                 SectionTitle { title: "Tools"; note: "Each runs in the panel with progress" }
 
                 GridLayout {
@@ -2892,15 +2867,15 @@ PanelWindow {
                 spacing: 8
                 ObButton {
                     kind: "secondary"; icon: "󰍹"; text: "Computer Pilot"
-                    onClicked: { hub.open = false; Quickshell.execDetached(["obuntu-ai", "overlay", "@ "]); }
+                    onClicked: { hub.stepAside(); Quickshell.execDetached(["obuntu-ai", "overlay", "@ "]); }
                 }
                 ObButton {
                     kind: "secondary"; icon: "󰍬"; text: "Voice Pilot"
-                    onClicked: { hub.open = false; Quickshell.execDetached(["obuntu-computer", "voice"]); }
+                    onClicked: { hub.stepAside(); Quickshell.execDetached(["obuntu-computer", "voice"]); }
                 }
                 Item { Layout.fillWidth: true }
                 Text {
-                    text: "Super+Ctrl+X  ·  Esc to close"
+                    text: "Super+Ctrl+X  ·  Super+W to close"
                     color: Theme.c.muted
                     font.family: Theme.font
                     font.pixelSize: Theme.textXs

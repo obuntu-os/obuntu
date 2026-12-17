@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Offscreen harness stand-in: radio status only; changes nothing.
+[[ "$1 $2" == "radio status" ]] && echo '{"wifi": true, "bluetooth": true, "airplane": false, "wwan_present": false}'
+exit 0

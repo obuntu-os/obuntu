@@ -37,7 +37,7 @@ if os.path.isfile(os.path.join(_here, "voice", "models.py")):
 
 from voice import models as vm  # noqa: E402
 
-ROLE_LABEL = {"dictation": "Dictation", "cleanup": "Cleanup", "assistant": "Assistant"}
+ROLE_LABEL = {"dictation": "Dictation", "cleanup": "Cleanup", "assistant": "Assistant", "speech": "Spoken replies"}
 
 
 def human_size(mb: int) -> str:
@@ -109,7 +109,7 @@ def main(argv: list[str]) -> int:
             return 0
 
         if cmd == "path":
-            if not rest or rest[0] not in vm.ROLES:
+            if not rest or rest[0] not in vm.ROLES + vm.EXTRA_ROLES:
                 print("usage: obuntu-voice-models path dictation|cleanup|assistant", file=sys.stderr)
                 return 2
             p = vm.role_path(rest[0])
@@ -119,7 +119,7 @@ def main(argv: list[str]) -> int:
             return 0
 
         if cmd == "accel":
-            if not rest or rest[0] not in vm.ROLES:
+            if not rest or rest[0] not in vm.ROLES + vm.EXTRA_ROLES:
                 print("usage: obuntu-voice-models accel dictation|cleanup|assistant [--json]", file=sys.stderr)
                 return 2
             hw, rt = vm.probe_hardware(wake), vm.probe_runtimes()

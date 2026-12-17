@@ -6,6 +6,10 @@ Recorded / synthetic responses only: no network, no API keys, no CLIs, no screen
 no input injection. A transport or runner that is called when it must not be fails the test.
 """
 from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 
 import atexit
 import base64
@@ -458,6 +462,169 @@ class SubscriptionTests(unittest.TestCase):
         with self.assertRaises(P.ProviderError) as cm:
             b.step(b.start("x"), obs(image=False), policy())
         self.assertNotIn("SECRET", str(cm.exception))
+
+    # --- one persistent claude process per task ---------------------------------
+    FAKE_STREAM_CLI = r"""
+import json, sys, os
+log = open(os.environ["FAKE_LOG"], "a")
+log.write("START " + json.dumps(sys.argv[1:]) + "\n"); log.flush()
+n = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    n += 1
+    text = msg["message"]["content"][0]["text"]
+    log.write(f"TURN {n} {len(text)} {'GOAL:' in text}\n")
+    imgs = sum(1 for c in msg["message"]["content"] if c.get("type") == "image")
+    log.write(f"META {n} images={imgs} unchanged={'SCREEN: unchanged' in text} chars={len(text)}\n"); log.flush()
+    print(json.dumps({"type": "system", "subtype": "init"}), flush=True)
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "thinking"}]}}), flush=True)
+    if os.environ.get("FAKE_MODE") == "die" and n == 2:
+        sys.exit(3)
+    if os.environ.get("FAKE_MODE") == "junk":
+        reply = "no json here"
+    elif n < 3:
+        reply = json.dumps({"action": "key", "text": "Ctrl+L", "say": f"step {n}"})
+    else:
+        reply = json.dumps({"action": "done", "text": "All done", "say": "Done"})
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply,
+                      "usage": {"input_tokens": 12, "cache_read_input_tokens": 900 * (n > 1),
+                                "cache_creation_input_tokens": 900 * (n == 1), "output_tokens": 30,
+                                "service_tier": "standard"}}), flush=True)
+log.write("EXIT\n")
+"""
+
+    def _stream_provider(self, mode="ok", oneshot=None):
+        d = pathlib.Path(tempfile.mkdtemp(dir=_TMP))
+        script = d / "fake_claude.py"
+        script.write_text(self.FAKE_STREAM_CLI)
+        log = d / "log"
+        env = dict(os.environ, FAKE_LOG=str(log), FAKE_MODE=mode)
+
+        def spawner(cmd, **kw):
+            self.assertEqual(cmd[0], "claude")
+            return subprocess.Popen([sys.executable, str(script), *cmd[1:]], env=env, **kw)
+
+        def runner(cmd, input, **kw):
+            if cmd[:2] == ["claude", "--help"]:
+                return subprocess.CompletedProcess(cmd, 0, "  --safe-mode\n  --effort\n  --verbose\n", "")
+            if oneshot is None:
+                raise AssertionError("one-shot CLI must not be used")
+            oneshot.append(cmd)
+            out = {"type": "result", "result": '{"action":"done","text":"fallback","say":"Done"}'}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+        b = P.ClaudeSubscription(runner=runner, spawner=spawner, timeout=20)
+        b._ready = lambda: (True, "ready")
+        return b, log
+
+    def test_one_claude_process_per_task(self):
+        b, log = self._stream_provider()
+        s = b.start("open the address bar")
+        r1 = b.step(s, obs(image=False), policy())
+        self.assertEqual(r1.actions[0].kind, "key")
+        s.record([P.ActionOutcome(r1.actions[0].call_id, ok=True)])
+        r2 = b.step(s, obs(image=False), policy())
+        s.record([P.ActionOutcome(r2.actions[0].call_id, ok=True)])
+        r3 = b.step(s, obs(image=False), policy())
+        self.assertTrue(r3.done)
+        self.assertEqual(r3.message, "All done")
+        b.close(s)
+        b.close(s)  # idempotent
+        lines = log.read_text().splitlines()
+        self.assertEqual(sum(1 for l in lines if l.startswith("START")), 1)
+        argv = json.loads(lines[0][6:])
+        self.assertEqual(argv[argv.index("--output-format") + 1], "stream-json")
+        self.assertIn("--verbose", argv)
+        self.assertIn("--no-session-persistence", argv)
+        self.assertNotIn("--json-schema", argv)
+        self.assertEqual(argv[argv.index("--tools") + 1], "")
+        turns = [l for l in lines if l.startswith("TURN")]
+        self.assertEqual(len(turns), 3)
+        self.assertTrue(turns[0].endswith("True"))   # first turn has the full goal prompt
+        self.assertTrue(turns[1].endswith("False"))  # later turns only send what changed
+        self.assertEqual(lines[-1], "EXIT")          # closed cleanly by end of input
+
+    def test_unchanged_screen_is_not_sent_twice_and_tokens_are_counted(self):
+        b, log = self._stream_provider()
+        s = b.start("open the address bar")
+        o1 = obs(image=True)
+        r1 = b.step(s, o1, policy(shots=True))
+        self.assertEqual(P.normalize_usage(r1.usage), {"in": 912, "out": 30, "cached": 0, "estimated": False})
+        s.record([P.ActionOutcome(r1.actions[0].call_id, ok=True)])
+        o2 = obs(image=True)
+        o2.screen_unchanged = True
+        r2 = b.step(s, o2, policy(shots=True))
+        self.assertEqual(P.normalize_usage(r2.usage)["cached"], 900)   # the CLI's prompt cache is reused
+        b.close(s)
+        meta = [l for l in log.read_text().splitlines() if l.startswith("META")]
+        self.assertIn("images=1 unchanged=False", meta[0])
+        self.assertIn("images=0 unchanged=True", meta[1])           # no second picture, one-line note
+        self.assertLess(int(meta[1].rsplit("=", 1)[1]), 400)
+
+    def test_haiku_for_routine_steps_then_one_size_up_when_hard(self):
+        b, log = self._stream_provider()
+        self.assertEqual((b.model, b.auto_model), ("haiku", True))
+        s = b.start("open the address bar")
+        r1 = b.step(s, obs(image=False), policy())
+        self.assertEqual(r1.label, "claude-sub:haiku")
+        s.record([P.ActionOutcome(r1.actions[0].call_id, ok=False, detail="nothing happened")])
+        self.assertTrue(b.escalate(s, "step failed"))
+        self.assertFalse(b.escalate(s, "again"))                     # once per task
+        r2 = b.step(s, obs(image=False), policy())
+        self.assertEqual(r2.label, "claude-sub:sonnet")
+        b.close(s)
+        starts = [json.loads(l[6:]) for l in log.read_text().splitlines() if l.startswith("START")]
+        self.assertEqual([a[a.index("--model") + 1] for a in starts], ["haiku", "sonnet"])
+
+    def test_a_model_the_person_picked_is_kept(self):
+        b = P.ClaudeSubscription(model="opus")
+        s = b.start("x")
+        self.assertFalse(b.auto_model)
+        self.assertFalse(b.escalate(s, "step failed"))
+        self.assertEqual(b.model_for(s), "opus")
+        self.assertTrue(P.ClaudeSubscription(model="auto").auto_model)
+
+    def test_normalize_usage_shapes(self):
+        n = P.normalize_usage
+        self.assertEqual(n({}), {})
+        self.assertEqual(n(None), {})
+        self.assertEqual(n({"input_tokens": 100, "output_tokens": 5, "input_tokens_details": {"cached_tokens": 60}}),
+                         {"in": 100, "out": 5, "cached": 60, "estimated": False})          # OpenAI Responses
+        self.assertEqual(n({"prompt_tokens": 50, "completion_tokens": 7}),
+                         {"in": 50, "out": 7, "cached": 0, "estimated": False})            # Chat completions
+        self.assertEqual(n({"promptTokenCount": 40, "candidatesTokenCount": 3, "cachedContentTokenCount": 30}),
+                         {"in": 40, "out": 3, "cached": 30, "estimated": False})           # Gemini
+        self.assertEqual(n({"prompt_eval_count": 20, "eval_count": 4}),
+                         {"in": 20, "out": 4, "cached": 0, "estimated": False})            # Ollama
+        self.assertEqual(n({"in": 9, "out": 1, "estimated": True}),
+                         {"in": 9, "out": 1, "cached": 0, "estimated": True})
+        self.assertEqual(n({"input_tokens": 0, "output_tokens": 0}), {})
+
+    def test_dead_session_falls_back_to_one_shot(self):
+        calls = []
+        b, log = self._stream_provider(mode="die", oneshot=calls)
+        s = b.start("x")
+        r1 = b.step(s, obs(image=False), policy())
+        self.assertEqual(r1.actions[0].kind, "key")
+        r2 = b.step(s, obs(image=False), policy())
+        self.assertTrue(r2.done)
+        self.assertEqual(r2.message, "fallback")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("stream_failed", s.state)
+        b.close(s)
+
+    def test_unparseable_stream_reply_falls_back(self):
+        calls = []
+        b, _log = self._stream_provider(mode="junk", oneshot=calls)
+        s = b.start("x")
+        self.assertTrue(b.step(s, obs(image=False), policy()).done)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("stream", s.state)
+
+    def test_persistent_can_be_turned_off(self):
+        b = P.ClaudeSubscription(persistent=False)
+        self.assertFalse(b.persistent)
+        self.assertTrue(P.ClaudeSubscription().persistent)
+        self.assertFalse(P.ClaudeSubscription(runner=lambda *a, **k: None).persistent)
 
     def test_codex_exec(self):
         seen = {}

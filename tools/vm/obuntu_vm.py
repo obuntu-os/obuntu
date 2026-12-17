@@ -258,8 +258,13 @@ def first_existing(paths: tuple[str, ...]) -> str:
 def qemu_argv(*, disk: pathlib.Path, vars_fd: pathlib.Path, ssh_port: int, serial_log: pathlib.Path,
               cpus: int = MAX_CPUS, mem_mb: int = MAX_MEM_MB, cdroms: tuple[pathlib.Path, ...] = (),
               kernel: pathlib.Path | None = None, initrd: pathlib.Path | None = None, append: str = "",
-              ovmf_code: str | None = None, no_reboot: bool = False, run_id: str = "") -> list[str]:
-    """The full QEMU command line. Pure; check_isolation() and the unit tests hold it to the rules."""
+              ovmf_code: str | None = None, no_reboot: bool = False, run_id: str = "",
+              vsock_cid: int = 0, link: tuple[str, int, str] | None = None) -> list[str]:
+    """The full QEMU command line. Pure; check_isolation() and the unit tests hold it to the rules.
+
+    `link` = ("listen" | "connect", port, mac) adds a second NIC wired to the other VM of a pair through a
+    loopback TCP socket on 127.0.0.1 (a private VM-to-VM cable: it reaches nothing else), and then the NAT NIC
+    is `restrict=on` too: the guest can only be reached over the SSH forward and cannot reach anything outside."""
     code = ovmf_code or first_existing(OVMF_CODE)
     argv = [
         "qemu-system-x86_64", "-name", "obuntu-datagen", "-nodefaults", "-no-user-config",
@@ -270,17 +275,28 @@ def qemu_argv(*, disk: pathlib.Path, vars_fd: pathlib.Path, ssh_port: int, seria
         "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
         "-drive", f"if=pflash,format=raw,unit=1,file={vars_fd}",
         "-drive", f"file={disk},if=virtio,format=qcow2,discard=unmap,cache=writeback",
-        "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{int(ssh_port)}-:22",
+        "-netdev", f"user,id=n0{',restrict=on' if link else ''},hostfwd=tcp:127.0.0.1:{int(ssh_port)}-:22",
         "-device", "virtio-net-pci,netdev=n0",
         "-device", "virtio-rng-pci",
         "-smbios", f"type=1,manufacturer=Obuntu,product={SMBIOS_PRODUCT},serial={run_id or 'base'}",
     ]
+    if link:
+        role, lport, mac = link
+        if role not in ("listen", "connect") or not re.fullmatch(r"52:54:00:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}", mac):
+            raise VmError(f"bad private link {link!r}")
+        argv += ["-netdev", f"socket,id=n1,{role}=127.0.0.1:{int(lport)}",
+                 "-device", f"virtio-net-pci,netdev=n1,mac={mac}"]
     for i, cd in enumerate(cdroms):
         argv += ["-drive", f"file={cd},media=cdrom,if=ide,index={i},readonly=on"]
     if kernel:
         argv += ["-kernel", str(kernel), "-initrd", str(initrd), "-append", append]
     if no_reboot:
         argv.append("-no-reboot")
+    if vsock_cid:
+        # optional host<->guest channel for the agent layer (obuntu-agentd --vsock-port); not a network
+        if not 3 <= int(vsock_cid) <= 0xFFFFFFFE:
+            raise VmError(f"bad vsock guest CID {vsock_cid}")
+        argv += ["-device", f"vhost-vsock-pci,guest-cid={int(vsock_cid)}"]
     check_isolation(argv)
     return argv
 
@@ -316,12 +332,19 @@ def check_isolation(argv: list[str]) -> None:
     if len(mem) != 1 or not mem[0].isdigit() or not 512 <= int(mem[0]) <= MAX_MEM_MB:
         raise VmError(f"refusing: -m must be 512..{MAX_MEM_MB} (MiB)")
     for nd in val("-netdev"):
+        if re.fullmatch(r"socket,id=n\d,(listen|connect)=127\.0\.0\.1:\d{2,5}", nd):
+            continue                                       # the private VM-to-VM link: loopback only, nothing else
         if not nd.startswith("user,"):
-            raise VmError("refusing: only user-mode (NAT) networking is allowed")
+            raise VmError("refusing: only user-mode (NAT) networking and the loopback VM-to-VM link are allowed")
         for fwd in re.findall(r"hostfwd=([^,]+)", nd):
             if not fwd.startswith("tcp:127.0.0.1:"):
                 raise VmError(f"refusing host forward {fwd!r}: must be bound to 127.0.0.1")
     for dev in val("-device"):
+        if dev.startswith("vhost-vsock-pci"):
+            # the agent-layer host<->guest channel: exactly one guest CID, nothing else (no chardev, no fds)
+            if not re.fullmatch(r"vhost-vsock-pci,guest-cid=\d+", dev):
+                raise VmError(f"refusing device {dev!r}")
+            continue
         if dev.split(",")[0] not in ("virtio-gpu-pci", "virtio-net-pci", "virtio-rng-pci"):
             raise VmError(f"refusing device {dev!r}")
         if dev.startswith("virtio-gpu") and ("gl" in dev.split(",")[1:] or "blob=" in dev):
@@ -502,7 +525,8 @@ def clone(vm_dir: pathlib.Path, name: str) -> pathlib.Path:
     return rd
 
 
-def boot(vm_dir: pathlib.Path, name: str, *, cpus: int, mem_mb: int, wait: int = 600) -> dict[str, Any]:
+def boot(vm_dir: pathlib.Path, name: str, *, cpus: int, mem_mb: int, wait: int = 600,
+         vsock_cid: int = 0) -> dict[str, Any]:
     rd = run_dir(vm_dir, name)
     if not (rd / "disk.qcow2").is_file():
         raise VmError(f"no clone {name} (run `clone {name}` first)")
@@ -510,10 +534,10 @@ def boot(vm_dir: pathlib.Path, name: str, *, cpus: int, mem_mb: int, wait: int =
         raise VmError(f"a VM is already running: {running_runs(vm_dir)} (one VM at a time)")
     port = free_port()
     argv = qemu_argv(disk=rd / "disk.qcow2", vars_fd=rd / "vars.fd", ssh_port=port,
-                     serial_log=rd / "serial.log", cpus=cpus, mem_mb=mem_mb, run_id=name)
+                     serial_log=rd / "serial.log", cpus=cpus, mem_mb=mem_mb, run_id=name, vsock_cid=vsock_cid)
     proc = launch(argv, rd / "qemu.log")
     info = {"name": name, "pid": proc.pid, "ssh_port": port, "disk": str(rd / "disk.qcow2"), "cpus": cpus,
-            "mem_mb": mem_mb, "started": time.time()}
+            "mem_mb": mem_mb, "started": time.time(), "vsock_cid": vsock_cid or None}
     (rd / "run.json").write_text(json.dumps(info, indent=1))
     t0 = time.time()
     while time.time() - t0 < wait:
@@ -544,7 +568,7 @@ def ssh(vm_dir: pathlib.Path, name: str, cmd: list[str], *, check: bool = True, 
     if stdout is not None:
         kw["stdout"] = stdout
     elif capture:
-        kw.update(capture_output=True, text=True)
+        kw.update(capture_output=True, text=True, errors="replace")
     try:
         r = subprocess.run([*argv, dest, remote], **kw)
     except subprocess.TimeoutExpired:
@@ -655,7 +679,7 @@ def capture(vm_dir: pathlib.Path, data_dir: pathlib.Path, *, cpus: int, mem_mb: 
                 report["overlay"] = "release as installed"
             ssh(vm_dir, name, ["mkdir", "-p", "datagen"])
             push(vm_dir, name, [str(HERE / "guest" / "obuntu_capture.py"),
-                                str(REPO / "tools/datasets/gen_ui_grounding.py")], "datagen/")
+                                str(HERE / "guest" / "vm_guard.py")], "datagen/")
             cmd = ["env", "OBUNTU_DATAGEN_DISPOSABLE=1", "python3", "datagen/obuntu_capture.py", "--disposable-vm",
                    "--out", "capture", "--target", str(target), "--themes", str(themes), *extra]
             t1 = time.time()
@@ -673,9 +697,10 @@ def capture(vm_dir: pathlib.Path, data_dir: pathlib.Path, *, cpus: int, mem_mb: 
     finally:
         if not keep and run_dir(vm_dir, name).exists():
             destroy(vm_dir, name)
-    sys.path.insert(0, str(REPO / "tools/datasets"))
-    import gen_ui_grounding as G  # noqa: E402
-    if (out / "captures.json").is_file():
+    ai_datasets = pathlib.Path(os.environ.get("OBUNTU_AI_DIR") or (REPO.parent / "obuntu-ai")) / "tools/datasets"
+    if (out / "captures.json").is_file() and (ai_datasets / "gen_ui_grounding.py").is_file():
+        sys.path.insert(0, str(ai_datasets))
+        import gen_ui_grounding as G  # noqa: E402
         report["records"] = G.build_records(out, limit=100000, seed=7, per_scene=per_scene)
         n = len(json.loads((out / "captures.json").read_text()).get("captures", []))
         report["screenshots"] = n
@@ -747,6 +772,11 @@ def validate_resources(a: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
+    if argv is None and a.cmd in ("build-base", "boot", "capture"):
+        # heavy: run in obuntu-heavy.slice (CPU cap from "Background AI work", low priority, paused when hot)
+        sys.path.append(str(pathlib.Path(__file__).resolve().parents[1]))
+        import heavy_guard
+        heavy_guard.reexec()
     validate_resources(a)
     d: pathlib.Path = a.vm_dir.resolve()
     if a.cmd == "fetch":

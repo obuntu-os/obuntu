@@ -34,7 +34,7 @@ PanelWindow {
     Timer { id: hintTimer; interval: 4000; onTriggered: form.discardHint = false }
     HyprlandFocusGrab {
         windows: [form]
-        active: form.open && form.grabArm
+        active: form.shown && form.grabArm
         onCleared: {
             form.outsideClick();
             if (form.open) { form.grabArm = false; Qt.callLater(() => form.grabArm = true); }   // still open: re-arm
@@ -54,13 +54,19 @@ PanelWindow {
         if (form.quickPick) form.finish(true);
     }
 
-    visible: open
+    // A password prompt (polkit, keyring, pinentry) always wins: the form hides and
+    // lets go of the keyboard while it is up, then comes back with its answers intact.
+    readonly property bool shown: open && !FocusGuard.authOpen
+    readonly property bool exclusive: true         // other panels close when it shows
+    onShownChanged: if (shown) FocusGuard.popupOpened(form)
+    visible: shown
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "obuntu-form"
-    WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    // Pending answers wait: the lock screen (and the moment after unlocking) is not interrupted
+    WlrLayershell.keyboardFocus: (shown && !FocusGuard.keysBlocked) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     function optsOf(f) {
         return (f.options || []).map(o => typeof o === "object" ? o : ({ value: String(o), label: String(o) }));
@@ -174,7 +180,7 @@ PanelWindow {
                     visible: !!(form.spec && form.spec.icon)
                     width: 36; height: 36; radius: Theme.radius
                     color: Theme.alpha(form.spec && form.spec.danger ? Theme.c.red : Theme.c.accent, 0.16)
-                    Text { anchors.centerIn: parent; text: (form.spec && form.spec.icon) || ""; color: form.spec && form.spec.danger ? Theme.c.red : Theme.c.accent; font.family: Theme.mono; font.pixelSize: 18 }
+                    Text { anchors.centerIn: parent; text: (form.spec && form.spec.icon) || ""; color: form.spec && form.spec.danger ? Theme.redText : Theme.c.accent; font.family: Theme.mono; font.pixelSize: 18 }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true

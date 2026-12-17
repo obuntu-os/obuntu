@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Offscreen harness stand-in for nmcli: fixed example data, changes nothing.
+a="$*"
+case "$a" in
+  *"DEVICE,TYPE device"*) printf 'wlan0:wifi\neth0:ethernet\nlo:loopback\n' ;;
+  "radio wifi") echo enabled ;;
+  *"IN-USE,SSID,SIGNAL,SECURITY"*) printf '*:HomeWiFi:82:WPA2\n :CafeGuest:54:\n :Office 5G:40:WPA2 WPA3\n' ;;
+  *"ACTIVE,SSID dev wifi"*) printf 'yes:HomeWiFi\n' ;;
+  *"TYPE,STATE dev"*|*"TYPE,STATE device"*) printf 'wifi:connected\nethernet:unavailable\n' ;;
+  *"NAME,TYPE connection show"*) printf 'HomeWiFi:802-11-wireless\nWork VPN:vpn\nWired connection 1:802-3-ethernet\n' ;;
+  *"802-11-wireless.ssid"*) echo HomeWiFi ;;
+  *"DEVICE,TYPE,STATE,CONNECTION device"*) printf 'wlan0:wifi:connected:HomeWiFi\neth0:ethernet:unavailable:\n' ;;
+  *) : ;;
+esac
+exit 0

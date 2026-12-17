@@ -5,8 +5,8 @@ Minimised windows live on the hidden special:minimized workspace.
   obuntu-window minimise [address]   minimise the active (or given) window
   obuntu-window restore [address]    bring back the given window, else the last minimised
   obuntu-window restore-all          bring every minimised window back here
-  obuntu-window desktop              show the desktop: minimise every window on this
-                                     workspace; run again to bring them back
+  obuntu-window desktop              show the desktop (an empty workspace; the windows
+                                     stay as they are); run again to go back
   obuntu-window list                 minimised windows as JSON
   obuntu-window float-pin [address]  pop the window out: float it, pin it on every
                                      workspace and keep it above; run again to put it back
@@ -60,28 +60,43 @@ def state_file() -> str:
     return os.path.join(d, "obuntu-show-desktop.json")
 
 
+DESK = "obuntu-desktop"   # empty named workspace per monitor (not one of the bar's 1-10)
+
+
 def show_desktop() -> int:
+    """First press: switch this monitor to an empty workspace of its own; the windows
+    stay exactly where they are. Second press: switch back (anything opened meanwhile
+    comes along). Moving windows out and back rebuilt Hyprland's tiling, so the
+    arrangement changed (stacked top/bottom came back side by side)."""
     close_overlay()
-    ws = current_ws()
+    mon = next((m for m in hj("monitors") or [] if m.get("focused")), None)
+    if not mon:
+        return 1
+    mname, cur = mon["name"], mon["activeWorkspace"]
+    desk = f"{DESK}-{mname}"
     try:
         with open(state_file()) as f:
             st = json.load(f)
     except (OSError, ValueError):
         st = {}
-    hidden = {c["address"] for c in minimised()}
-    mine = [x for x in st.get(ws, []) if x in hidden]
-    here = [c for c in hj("clients") or [] if str(c["workspace"]["id"]) == ws and c.get("mapped", True)]
-    if mine and not here:
-        # Second press: bring back exactly what we hid, oldest first so focus ends on the last used.
-        for addr in reversed(mine):
-            disp("movetoworkspacesilent", f"{ws},address:{addr}")
-        disp("focuswindow", f"address:{mine[0]}")
-        st.pop(ws, None)
+    clients = hj("clients") or []
+    if cur.get("name") == desk:
+        back = str(st.pop(mname, "") or "1")
+        for c in clients:     # opened while the desktop was showing: comes back too
+            if c["workspace"]["name"] == desk:
+                disp("movetoworkspacesilent", f"{back},address:{c['address']}")
+        disp("workspace", back)
     else:
-        order = sorted(here, key=lambda c: c.get("focusHistoryID", 0))
-        for c in order:
-            disp("movetoworkspacesilent", f"{WS},address:{c['address']}")
-        st[ws] = [c["address"] for c in order]
+        legacy = [x for x in st.get(str(cur["id"]), []) if x in {c["address"] for c in minimised()}] \
+            if isinstance(st.get(str(cur["id"])), list) else []
+        here = [c for c in clients if c["workspace"]["id"] == cur["id"] and c.get("mapped", True)]
+        if legacy and not here:   # hidden by the older minimise-everything version
+            for addr in reversed(legacy):
+                disp("movetoworkspacesilent", f"{cur['id']},address:{addr}")
+            st.pop(str(cur["id"]), None)
+        elif here:
+            st[mname] = cur["id"]
+            disp("workspace", f"name:{desk}")
     with open(state_file(), "w") as f:
         json.dump(st, f)
     return 0

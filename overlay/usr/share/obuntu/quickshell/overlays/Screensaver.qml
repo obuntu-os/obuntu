@@ -2,20 +2,28 @@ import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
 import QtQuick
+import qs.controls
 import qs.theme
 
 // Idle screensaver: a full-screen layer with slow drifting colour glows and a
 // wandering clock in the theme's colours. Any key, click or mouse move closes it.
 // Started by hypridle before the lock (obuntu-screensaver), or:
-//   qs ipc call screensaver start | stop | isActive
+//   qs -p /usr/share/obuntu/quickshell/shell.qml ipc call screensaver start | stop | isActive
 Scope {
     id: ss
 
     property bool active: false
+    // A password prompt ends the screensaver so the prompt can be seen and typed into
+    Connections {
+        target: FocusGuard
+        function onAuthOpenChanged() { if (FocusGuard.authOpen) ss.active = false; }
+        // The lock screen takes over: the screensaver ends, and never starts over a locked screen
+        function onScreenLocked() { ss.active = false; }
+    }
 
     IpcHandler {
         target: "screensaver"
-        function start(): void { ss.active = true; }
+        function start(): void { if (!FocusGuard.locked) ss.active = true; }
         function stop(): void { ss.active = false; }
         function isActive(): bool { return ss.active; }
     }

@@ -7,7 +7,7 @@ import QtQuick.Layouts
 import qs.controls
 import qs.theme
 
-// Pilot panel (Super+Alt+P / `obuntu-computer pilot panel` / `qs ipc call pilot toggle`).
+// Pilot panel (Super+Alt+P / `obuntu-computer pilot panel` / `qs -p /usr/share/obuntu/quickshell/shell.qml ipc call pilot toggle`).
 // A slim right-edge panel: the task, which AI drives and what it can see, a live step list with
 // on-device thumbnails, Pause / Hand back / Stop, answers to Pilot's questions, and recent tasks.
 // Reads $XDG_RUNTIME_DIR/obuntu/computer/{hud.json,tasks/index.json,tasks/<id>/steps.jsonl}.
@@ -77,18 +77,21 @@ PanelWindow {
     visible: open
     anchors {
         top: true
-        bottom: true
         right: true
     }
     margins.top: 30
     margins.bottom: 8
     margins.right: 8
-    implicitWidth: 384
+    implicitWidth: Theme.panelWide
+    // Sized to its content (no empty slab under a short panel); scrolls only when the
+    // screen is shorter than the content
+    implicitHeight: Math.min(col.implicitHeight + 2 * Theme.pad + 2,
+                             (pp.screen ? pp.screen.height : 1080) - margins.top - margins.bottom)
     exclusionMode: ExclusionMode.Ignore
     color: "transparent"
     WlrLayershell.layer: WlrLayer.Top
     WlrLayershell.namespace: "obuntu-pilot-panel"
-    WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
     function focusedScreen() {
         const mon = Hyprland.focusedMonitor;
@@ -114,7 +117,19 @@ PanelWindow {
     // task ends, so the panel never pulls keyboard focus out of an app by itself.
     property bool grabArmed: false
     onRunningChanged: if (running) pp.grabArmed = false
-    HyprlandFocusGrab { windows: [pp]; active: pp.open && pp.grabArmed && !pp.running; onCleared: pp.hide() }
+    // Closes on Esc, a click on another monitor or app, another panel opening,
+    // focus / workspace changes and password prompts (PopupDismiss).
+    PopupDismiss {
+        id: dismiss
+        name: "PilotPanel"
+        active: pp.open
+        screen: pp.screen
+        backdrop: false            // a side panel: Pilot must still click the apps
+        windows: [pp]
+        grab: pp.grabArmed && !pp.running
+        closeOnFocusChange: !pp.running    // a running task moves focus itself
+        onDismissed: pp.hide()
+    }
     function toggle() { if (pp.open) pp.hide(); else pp.show(); }
 
     function refreshBackends() {
@@ -142,6 +157,13 @@ PanelWindow {
         pp.cli(["reply", "--task", pp.liveTask.id, t]);
         replyField.text = "";
     }
+    // Tokens a task used (counts only; "~" = estimated). Local-only tasks show nothing.
+    function tokenWord(t) {
+        if (!t || !(t.in || t.out)) return "";
+        const n = (t.in || 0) + (t.out || 0);
+        const f = n >= 1000000 ? (n / 1000000).toFixed(1) + "M" : (n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n));
+        return (t.estimated ? "~" : "") + f + " tokens" + (t.cached ? " (" + Math.round(100 * t.cached / Math.max(1, t.in)) + "% cached)" : "");
+    }
     function statusWord(s) {
         return ({ running: "Working", paused: "Paused", needs_you: "Needs your answer", handoff: "Needs you", needs_foreground: "Needs the foreground",
                   done: "Done", aborted: "Stopped", error: "Failed", offline: "No AI available", max_steps: "Out of steps",
@@ -164,6 +186,7 @@ PanelWindow {
     // `obuntu-computer pilot panel` writes this file (no IPC path needed from scripts/bindings)
     FileView {
         path: pp.runtimeDir + "/panel.trigger"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -178,6 +201,7 @@ PanelWindow {
     FileView {
         id: tasksFile
         path: pp.runtimeDir + "/tasks/index.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -196,6 +220,7 @@ PanelWindow {
     FileView {
         id: stepsFile
         path: pp.shownTask ? (pp.runtimeDir + "/tasks/" + pp.shownTask.id + "/steps.jsonl") : ""
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -212,6 +237,7 @@ PanelWindow {
 
     FileView {
         path: pp.runtimeDir + "/plan.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: { try { pp.plan = JSON.parse(text()); } catch (e) {} }
@@ -236,6 +262,7 @@ PanelWindow {
 
     FileView {
         path: pp.runtimeDir + "/hud.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: { try { pp.hudState = JSON.parse(text()) || {}; } catch (e) {} }
@@ -243,6 +270,7 @@ PanelWindow {
 
     FileView {
         path: pp.runtimeDir + "/control.json"
+        printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: { try { pp.control = JSON.parse(text()); } catch (e) { pp.control = null; } }
@@ -307,7 +335,7 @@ PanelWindow {
                         text: "Experimental"
                         color: Theme.c.muted
                         font.family: Theme.font
-                        font.pixelSize: Theme.textXs + 1
+                        font.pixelSize: Theme.textSm
                         Layout.alignment: Qt.AlignBottom
                         Layout.bottomMargin: 3
                     }
@@ -330,7 +358,7 @@ PanelWindow {
                         text: pp.controlLine
                         color: Theme.c.fg
                         font.family: Theme.font
-                        font.pixelSize: Theme.textSm + 1
+                        font.pixelSize: Theme.textMd
                         wrapMode: Text.Wrap
                     }
                     ObButton {
@@ -370,7 +398,7 @@ PanelWindow {
                             text: pp.readiness.detail
                             color: Theme.c.muted
                             font.family: Theme.font
-                            font.pixelSize: Theme.textSm + 1
+                            font.pixelSize: Theme.textMd
                             wrapMode: Text.Wrap
                         }
                         Flow {
@@ -519,7 +547,7 @@ PanelWindow {
                                 text: "Plan long tasks into steps"
                                 color: Theme.c.fg
                                 font.family: Theme.font
-                                font.pixelSize: Theme.textSm + 1
+                                font.pixelSize: Theme.textMd
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -560,7 +588,7 @@ PanelWindow {
                             text: "Plan"
                             color: Theme.c.fg
                             font.family: Theme.font
-                            font.pixelSize: Theme.textSm + 1
+                            font.pixelSize: Theme.textMd
                             font.weight: Font.DemiBold
                         }
                         Text {
@@ -602,7 +630,7 @@ PanelWindow {
                                       + (modelData.state === "cancelled" ? "  · cancelled" : "")
                                 color: modelData.state === "waiting" ? Theme.c.muted : Theme.c.fg
                                 font.family: Theme.font
-                                font.pixelSize: Theme.textSm + 1
+                                font.pixelSize: Theme.textMd
                                 wrapMode: Text.Wrap
                                 Accessible.name: "Step " + (index + 1) + ", " + modelData.state + ": " + modelData.text
                             }
@@ -638,13 +666,14 @@ PanelWindow {
                             text: pp.shownTask ? pp.statusWord(pp.shownTask.status) : ""
                             color: Theme.c.fg
                             font.family: Theme.font
-                            font.pixelSize: Theme.textSm + 1
+                            font.pixelSize: Theme.textMd
                             font.weight: Font.DemiBold
                         }
                         Text {
                             Layout.fillWidth: true
                             text: pp.shownTask ? ((pp.shownTask.step ? ("step " + pp.shownTask.step + " of " + pp.shownTask.max_steps + " · ") : "")
-                                                  + (pp.shownTask.backend ? pp.shownTask.backend.label : "")) : ""
+                                                  + (pp.shownTask.backend ? pp.shownTask.backend.label : "")
+                                                  + (pp.tokenWord(pp.shownTask.tokens) ? " · " + pp.tokenWord(pp.shownTask.tokens) : "")) : ""
                             color: Theme.c.muted
                             font.family: Theme.font
                             font.pixelSize: Theme.textSm
@@ -671,7 +700,7 @@ PanelWindow {
                               : (pp.shownTask.summary || ""))
                         color: Theme.c.muted
                         font.family: Theme.font
-                        font.pixelSize: Theme.textSm + 1
+                        font.pixelSize: Theme.textMd
                         wrapMode: Text.Wrap
                     }
                     Text {
@@ -800,7 +829,7 @@ PanelWindow {
                         ObRow {
                             required property var modelData
                             icon: modelData.ok ? "󰄬" : "󰅖"
-                            tint: modelData.ok ? Theme.c.fg : Theme.c.red
+                            tint: modelData.ok ? Theme.c.fg : Theme.redText
                             label: modelData.caption
                             sublabel: modelData.approval ? ("Approval: " + modelData.approval) : (modelData.ok ? "" : (modelData.detail || ""))
                             detail: pp.since(modelData.ts)
@@ -837,6 +866,7 @@ PanelWindow {
                             icon: modelData.mode === "background" ? "󰘔" : "󰚩"
                             label: modelData.goal
                             sublabel: pp.statusWord(modelData.status) + " · " + pp.since(modelData.updated)
+                                      + (pp.tokenWord(modelData.tokens) ? " · " + pp.tokenWord(modelData.tokens) : "")
                             selected: pp.shownTask && pp.shownTask.id === modelData.id
                             chevron: true
                             onClicked: pp.viewTaskId = modelData.id
@@ -857,7 +887,7 @@ PanelWindow {
                     text: "Esc closes · Alt+P take over / hand back · Alt+S stop · Esc Esc stops Pilot anywhere"
                     color: Theme.c.muted
                     font.family: Theme.font
-                    font.pixelSize: Theme.textXs + 1
+                    font.pixelSize: Theme.textSm
                     wrapMode: Text.Wrap
                 }
             }

@@ -43,15 +43,16 @@ Item {
         width: parent.width
         height: 6
         radius: 3
-        color: Theme.c.surface
+        color: Theme.alpha(Theme.c.muted, 0.35)      // visible on light and dark, unlike the card colour
         Rectangle { width: parent.width * s.v; height: parent.height; radius: 3; color: Theme.c.accent }
     }
     Rectangle {
-        width: 16; height: 16; radius: 8
+        width: 16; height: 16; radius: width / 2
         anchors.verticalCenter: parent.verticalCenter
         x: (s.width - width) * s.v
-        color: "#ffffff"
-        border.color: Theme.alpha("#000000", 0.15)
+        color: Theme.c.fg                            // the text colour always contrasts the panel
+        border.width: 2
+        border.color: Theme.c.bg
         scale: sma.pressed ? 1.15 : 1
         Behavior on scale { NumberAnimation { duration: Theme.fast } }
     }

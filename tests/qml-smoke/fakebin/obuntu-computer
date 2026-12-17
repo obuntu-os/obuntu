@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Stand-in for `obuntu-computer` in the offscreen QML smoke test: made-up allowed apps only.
+Nothing is read, revoked or run; every other command just succeeds quietly with no output."""
+import json
+import sys
+
+a = sys.argv[1:]
+if a[:2] == ["grants", "list"]:
+    print(json.dumps({"always_ask": False, "remembering": True, "why_not": "", "managed": False,
+                      "scopes": {"read_screen": "See your screen", "control_input": "Click, type and press keys",
+                                 "open_apps_urls": "Open apps and web addresses"},
+                      "grants": [{"key": "k1", "name": "Zyxqa Agent", "exe": "/usr/bin/node", "script": "", "scopes": ["read_screen", "control_input"],
+                                  "granted": "2026-12-16T09:00:00+00:00", "expires": None},
+                                 {"key": "k2", "name": "Other Agent", "exe": "/usr/bin/python3", "script": "", "scopes": ["open_apps_urls"],
+                                  "granted": "2026-12-10T09:00:00+00:00", "expires": "2027-01-09T09:00:00+00:00"}]}))

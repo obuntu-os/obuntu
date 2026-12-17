@@ -21,12 +21,23 @@ Unattended-Upgrade::Origins-Pattern {
     "site=downloads.1password.com";
     "site=aquasecurity.github.io";
     "site=obuntu.dev";
+    "site=apt.ladybird.org";
 };
 
 Unattended-Upgrade::Package-Blacklist {
 };
 
+// Security fixes are never phased by Ubuntu, but a phased -updates release would otherwise sit
+// "kept back" on some machines for days. Obuntu's rule is: latest everything, no staggering.
+APT::Get::Always-Include-Phased-Updates "true";
 Unattended-Upgrade::AutoFixInterruptedDpkg "true";
+// Without these, unattended-upgrade skips any package with a locally changed config file
+// ("has conffile prompt and needs to be upgraded manually") and Obuntu's own packages
+// silently stop updating forever. Keep the local file, take the package's default otherwise.
+Dpkg::Options {
+    "--force-confdef";
+    "--force-confold";
+};
 // MinimalSteps "true" splits the run into one dpkg call per package set (made the
 // 4-hourly run take ~2 minutes); one transaction is faster for a security sync.
 Unattended-Upgrade::MinimalSteps "false";

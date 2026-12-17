@@ -40,6 +40,11 @@ fail() {   # fail "<what went wrong, for people>" [detail for the journal]
 }
 log "start mode=${mode} parent=$(ps -o comm= -p "$PPID" 2>/dev/null || echo ?)"
 
+# Tell the shell a capture is running: open popups (Network, Sound, …) stay visible so
+# they can be captured, and stop catching the first click of the area drag.
+SHELL_QML=/usr/share/obuntu/quickshell/shell.qml
+shell_capture() { command -v qs >/dev/null 2>&1 && timeout 1 qs -p "$SHELL_QML" ipc call capture "$1" >/dev/null 2>&1 || true; }
+
 need() {   # need <command> <package> [what needs it]: offer to install a missing tool (GUI
            # confirm + panel progress, offline from the install media), else fail visibly
   command -v "$1" >/dev/null 2>&1 && return 0
@@ -73,7 +78,7 @@ freeze_stop() {
   FREEZE_PID=""
   rm -f "${RT}/obuntu-capture-freeze.pid" 2>/dev/null || true
 }
-trap freeze_stop EXIT
+trap 'freeze_stop; shell_capture end' EXIT
 
 # A previous pick left on screen (second Print press, or one that got stuck): clear it.
 clear_stale() {
@@ -95,6 +100,10 @@ rects() {
   hyprctl clients -j 2>/dev/null | jq -r --argjson ws "$ws" \
     '[.[] | select(.workspace.id as $i | ($ws | index($i)) != null and .hidden != true and .mapped != false)
       | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"] | unique[]' 2>/dev/null || true
+  # Obuntu's open popups and panels too, so a single click captures just that popup
+  hyprctl layers -j 2>/dev/null | jq -r '[.[] | .levels[] | .[]
+      | select((.namespace | startswith("obuntu-")) and (.namespace | test("backdrop|desktop|capture") | not) and .w > 0 and .h > 0)
+      | "\(.x),\(.y) \(.w)x\(.h)"] | unique[]' 2>/dev/null || true
   hyprctl monitors -j 2>/dev/null | jq -r "${JQ_MON} .[] | select((.mirrorOf // \"none\") == \"none\") | geo" 2>/dev/null || true
 }
 focused_monitor_geo() {
@@ -105,6 +114,7 @@ focused_monitor_geo() {
 pick() {
   need slurp slurp
   clear_stale
+  shell_capture begin
   local boxes err sel rc=0
   boxes="$(rects)"
   [[ "${1:-}" == --freeze ]] && freeze_start
@@ -200,9 +210,10 @@ finish() {
     obuntu_notify "$title" "Saved & copied: $(basename "$file")"
     return 0
   fi
-  # Waits (in the background) for a click on the notification.
+  # Waits (in the background) for a click on the notification: at most 10 minutes, so
+  # each screenshot doesn't leave a process waiting forever on a notification in history.
   (
-    act="$(notify-send -a Obuntu -i "$file" -h "string:image-path:${file}" \
+    act="$(timeout 600 notify-send -a Obuntu -i "$file" -h "string:image-path:${file}" \
       -A "default=Open" -A "edit=Edit" -A "folder=Show in folder" --wait \
       "$title" "Saved & copied: $(basename "$file")" 2>/dev/null || true)"
     case "$act" in

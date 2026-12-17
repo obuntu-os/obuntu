@@ -6,6 +6,10 @@ Fake HUD, fake actuator, synthetic screen state, recorded provider replies. No n
 screen capture, no input injection, no Hyprland calls.
 """
 from __future__ import annotations
+import pathlib as _pl  # noqa: E402  test sandbox first: temp HOME/XDG_*, never the live session
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(next(p for p in _pl.Path(__file__).resolve().parents if (p / "obuntu_testenv.py").is_file())))
+import obuntu_testenv  # noqa: E402,F401
 
 import atexit
 import json
@@ -187,6 +191,42 @@ class NativeLoopTests(unittest.TestCase):
         self.assertTrue(any("took over" in h for h in res["history"]))
         self.assertTrue(any(u.get("status") == "paused" for u in hud.updates))
 
+    def test_lock_screen_pauses_the_task_then_it_resumes_after_unlock(self):
+        import lockstate
+        lockstate.FAKE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        lockstate.FAKE_PATH.write_text("1\n")
+        lockstate.forget()
+        self.addCleanup(lambda: (lockstate.FAKE_PATH.unlink(missing_ok=True), lockstate.forget()))
+        threading.Timer(0.3, lambda: (lockstate.FAKE_PATH.unlink(missing_ok=True), lockstate.forget())).start()
+        rec = Recorder({"content": [tool("t1", "left_click", {"coordinate": [250, 115]})], "stop_reason": "tool_use"}, END)
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        t0 = time.monotonic()
+        res, hud, act = run(be)
+        self.assertEqual(res["status"], "done", res)
+        self.assertGreaterEqual(time.monotonic() - t0, 0.25, "it waited for the unlock")
+        self.assertEqual([c[0] for c in act.calls], ["click"], "and then did the step")
+        paused = [u for u in hud.updates if u.get("status") == "paused"]
+        self.assertTrue(paused and paused[0]["caption"] == "Paused: screen locked", hud.updates)
+        self.assertEqual(len(rec.calls), 2, "the model was not asked anything while locked")
+
+    def test_screen_locking_while_the_model_thinks_drops_the_action(self):
+        import lockstate
+
+        def on_call(n):
+            if n == 1:
+                lockstate.FAKE_PATH.parent.mkdir(parents=True, exist_ok=True)
+                lockstate.FAKE_PATH.write_text("1\n")
+                lockstate.forget()
+                threading.Timer(0.2, lambda: (lockstate.FAKE_PATH.unlink(missing_ok=True), lockstate.forget())).start()
+        self.addCleanup(lambda: (lockstate.FAKE_PATH.unlink(missing_ok=True), lockstate.forget()))
+        rec = Recorder({"content": [tool("t1", "type", {"text": "my password"})], "stop_reason": "tool_use"}, END, on_call=on_call)
+        be = P.AnthropicComputerUse(transport=rec, key_lookup=keys)
+        res, hud, act = run(be)
+        self.assertEqual(act.calls, [], "nothing was typed into the lock screen")
+        block = rec.calls[1]["messages"][2]["content"][0]
+        self.assertTrue(block["is_error"] and "locked" in block["content"], block)
+        self.assertEqual(res["status"], "done")
+
     def test_terminal_command_is_gated_for_text_planner(self):
         replies = iter(['{"action":"type","element_id":"e1","text":"rm -rf ~/build","submit":true,"say":"Cleaning"}',
                         '{"action":"done","text":"Cleaned","say":"Done"}'])
@@ -214,8 +254,20 @@ class NativeLoopTests(unittest.TestCase):
         replies = iter(['{"action":"key","text":"Ctrl+S","say":"Saving"}'])
         be = P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3"))
         monitor = HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True)
-        threading.Timer(0.2, lambda: monitor.trigger_abort("test stop")).start()
-        res, hud, act = run(be, monitor=monitor, pol=policy(mode="local", shots=False), background=True)
+        hud = FakeHud()
+
+        def abort_once_paused():
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if any("foreground" in str(u.get("caption", "")).lower() for u in hud.updates):
+                    break
+                time.sleep(0.02)
+            monitor.trigger_abort("test stop")
+
+        t = threading.Thread(target=abort_once_paused, daemon=True)
+        t.start()
+        res, hud, act = run(be, hud=hud, monitor=monitor, pol=policy(mode="local", shots=False), background=True)
+        t.join(timeout=2.0)
         self.assertEqual(act.calls, [])
         self.assertTrue(any("foreground" in str(u.get("caption", "")).lower() for u in hud.updates))
         self.assertEqual(res["status"], "aborted")
@@ -391,6 +443,58 @@ class NativeLoopTests(unittest.TestCase):
                             st=st, pol=policy(mode="local", shots=False))
         self.assertEqual(res["status"], "done")
         self.assertEqual(len(hud.confirms), 1)                  # typing on a sign-in page still asks; the click didn't
+
+
+class VerifierLoopTests(unittest.TestCase):
+    """The cheap verifier (computer.verifier) inside the loop: fewer model calls, notes only when something is wrong."""
+
+    def setUp(self):
+        PAUSE_FLAG_PATH.unlink(missing_ok=True)
+        (PL.RUNTIME_DIR / "abort").unlink(missing_ok=True)
+
+    def _run(self, goal, replies, states, steps=4):
+        seen = []
+        it = iter(replies)
+
+        def complete(m, s, sc):
+            seen.append(m[-1]["content"] if isinstance(m[-1]["content"], str) else str(m[-1]["content"]))
+            return next(it), "ollama:qwen3"
+        seq = list(states)
+
+        def observe(**_k):
+            return seq.pop(0) if len(seq) > 1 else seq[0]
+        hud = FakeHud()
+        res = PL.run_native_task(goal, P.TextOnlyPlanner(complete=complete), "", hud=hud,
+                                 monitor=HumanOverrideMonitor(enable_mouse_takeover=False, pause_on_takeover=True),
+                                 actuator=FakeActuator(), policy=policy(mode="local", shots=False), steps_limit=steps,
+                                 confirm_enabled=True, observe_override=observe, sleep=lambda s: time.sleep(min(s, 0.01)))
+        return res, seen
+
+    def test_open_only_goal_finishes_without_asking_the_model_again(self):
+        before = state("kitty")
+        after = state("firefox")
+        after.windows = before.windows + after.windows
+        res, seen = self._run("open firefox", ['{"action":"open_app","target":"firefox","say":"Opening Firefox"}'], [before, after])
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual(len(seen), 1)                      # one model call, not two
+        self.assertIn("in front", res["summary"])
+
+    def test_longer_goal_still_asks_the_model_to_confirm(self):
+        before, after = state("kitty"), state("firefox")
+        res, seen = self._run("open firefox and search for cats",
+                              ['{"action":"open_app","target":"firefox","say":"Opening Firefox"}',
+                               '{"action":"done","text":"ok","say":"Done"}'], [before, after])
+        self.assertEqual(res["status"], "done", res)
+        self.assertEqual(len(seen), 2)
+
+    def test_an_action_that_changed_nothing_gets_a_note_and_a_look(self):
+        rich = state()
+        rich.elements.append(UIElement(id="e3", role="label", name="Inbox", rect=Rect(100, 300, 80, 20)))
+        res, seen = self._run("send the mail",
+                              ['{"action":"click","element_id":"e1","say":"Click search"}', '{"action":"done","text":"ok","say":"Done"}'],
+                              [rich, rich])
+        self.assertEqual(res["status"], "done", res)
+        self.assertIn("changed nothing", seen[1])
 
 
 class ChangeOfPlanTests(unittest.TestCase):
@@ -678,6 +782,118 @@ class TaskReapTests(unittest.TestCase):
         self.assertEqual(st, {"a": "aborted", "b": "paused", "c": "aborted", "d": "done"})
         self.assertEqual(json.loads(PL.TASK_INDEX.read_text())[0]["status"], "aborted")
         PL.TASK_INDEX.unlink()
+
+class TokenSavingTests(unittest.TestCase):
+    """Token-frugal Pilot: counts per task, pictures only when needed, unchanged screens flagged."""
+
+    class Seen(P.PilotProvider):
+        id = "fake-sub"
+        kind = "subscription"
+        route_provider = "fake-sub"
+        needs_screenshot = False
+        coordinate_space = "elements"
+
+        def __init__(self, replies, usage):
+            super().__init__(model="small")
+            self.replies, self.usage, self.seen = list(replies), usage, []
+
+        def _step(self, session, obs):
+            self.seen.append(obs.screen_unchanged)
+            a = self.replies.pop(0)
+            res = P.StepResult(actions=[] if a == "done" else [P.PilotAction("key", text="Ctrl+L")],
+                               label="fake", done=a == "done", message="ok")
+            res.usage = dict(self.usage)
+            return res
+
+    def test_tokens_per_task_on_row_and_in_usage_log(self):
+        from ai import usage as au
+        be = self.Seen(["key", "key", "done"], {"input_tokens": 100, "cache_read_input_tokens": 400,
+                                                 "output_tokens": 20})
+        res, _hud, _act = run(be)
+        self.assertTrue(res["ok"], res)
+        row = next(t for t in PL.load_tasks(reap=False) if t["id"] == res["task_id"])
+        self.assertEqual(row["tokens"], {"in": 1500, "out": 60, "cached": 1200, "calls": 3, "estimated": False})
+        mine = [r for r in au.read_log() if r.get("session") == res["task_id"]]
+        self.assertEqual(len(mine), 3)
+        self.assertEqual({(r["provider"], r["job"], r["src"], r["in"], r["out"]) for r in mine},
+                         {("fake-sub", "computer", "pilot", 500, 20)})
+        self.assertFalse(any("text" in r or "prompt" in r for r in mine))   # counts only
+        self.assertEqual(be.seen, [False, True, True])                      # same screen each step
+
+    def test_failed_step_moves_the_task_to_a_bigger_model(self):
+        class Esc(self.Seen):
+            def __init__(self, *a):
+                super().__init__(*a)
+                self.why = []
+
+            def escalate(self, session, why=""):
+                self.why.append(why)
+                return len(self.why) == 1
+        be = Esc(["key", "done"], {})
+        act = FakeActuator()
+        act.press_key = lambda *a, **k: (False, "the key did nothing")
+        res, _h, _a = run(be, act=act)
+        self.assertEqual(be.why[:1], ["step failed"])
+        steps = (PL.TASKS_DIR / res["task_id"] / "steps.jsonl").read_text()
+        self.assertIn("stronger model", steps)
+
+    def test_opt_in_training_keeps_only_obuntu_ui_steps(self):
+        from computer import trainrec
+        trainrec.delete_all()
+        trainrec.set_enabled(True)
+        try:
+            st = state()
+            st.elements.append(UIElement(id="u1", role="page tab", name="Usage & tools", rect=Rect(800, 160, 110, 30),
+                                         source="obuntu-ui"))
+            replies = iter(['{"action":"click","element_id":"u1","say":"Open usage"}',
+                            '{"action":"click","element_id":"b2","say":"Send"}',
+                            '{"action":"done","text":"ok","say":"Done"}'])
+            be = P.TextOnlyPlanner(complete=lambda m, s_, sc: (next(replies), "ollama:qwen3"))
+            res, _h, _a = run(be, st=st)
+            rows = trainrec.episodes()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual([x["action"]["target"]["name"] for x in rows[0]["steps"]], ["Usage & tools"])
+            self.assertNotIn("Mail", json.dumps(rows[0]))          # the app's window title never kept
+        finally:
+            trainrec.set_enabled(False)
+            trainrec.delete_all()
+
+    def test_text_planner_usage_is_not_logged_twice(self):
+        replies = iter(['{"action":"done","text":"ok","say":"Done"}'])
+        be = P.TextOnlyPlanner(complete=lambda m, s, sc: (next(replies), "ollama:qwen3"))
+        be._injected = False          # as in real use: chat_complete has logged the call already
+        be._ready = lambda: (True, "ready")   # don't depend on a real local model being installed (CI has none)
+        from ai import usage as au
+        before = len(au.read_log())
+        res, _h, _a = run(be)
+        row = next(t for t in PL.load_tasks(reap=False) if t["id"] == res["task_id"])
+        self.assertIn("tokens", row, {"result": res, "row": row})   # shows why if a step never reached the model
+        self.assertTrue(row["tokens"]["estimated"])
+        self.assertGreater(row["tokens"]["in"], 0)
+        self.assertEqual(len(au.read_log()), before)
+
+    def test_picture_only_when_the_tree_is_thin(self):
+        sub = P.ClaudeSubscription()
+        rich = state()
+        rich.elements = [UIElement(id=f"e{i}", role="push button", name=f"B{i}", rect=Rect(i * 40, 0, 30, 30))
+                         for i in range(10)]
+        thin = state()
+        shots = policy(shots=True)
+        self.assertFalse(PL._wants_image(sub, shots, rich))                         # tree says enough
+        self.assertTrue(PL._wants_image(sub, shots, thin))                          # 2 elements: look
+        self.assertTrue(PL._wants_image(sub, shots, rich, need_look=True))          # last step failed
+        self.assertTrue(PL._wants_image(sub, shots, rich, sticky=True))             # keep one session mode
+        self.assertFalse(PL._wants_image(sub, policy(shots=False), thin))           # policy wins
+        self.assertTrue(PL._wants_image(P.AnthropicComputerUse(), shots, rich))     # native tool needs it
+        self.assertFalse(PL._wants_image(P.TextOnlyPlanner(), shots, thin))
+        self.assertTrue(PL._wants_image(P.LocalVisionPilot(), policy(shots=False), thin))  # on-device
+
+    def test_screen_signature(self):
+        a = PL.screen_signature("<screen>x</screen>", "ab")
+        self.assertEqual(a, PL.screen_signature("<screen>x</screen>", "ab"))
+        self.assertNotEqual(a, PL.screen_signature("<screen>x</screen>", "ac"))
+        self.assertNotEqual(a, PL.screen_signature("<screen>y</screen>", "ab"))
+
 
 class ResolveTests(unittest.TestCase):
     def test_auto_without_route_uses_semantic_loop(self):

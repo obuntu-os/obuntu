@@ -117,13 +117,13 @@
       <article class="cell">
         <span class="cell-k">HARDWARE <span class="fs-badge fs-experimental" data-feature="laptop-hardware" title="Shipped but not yet tested end to end">Experimental</span></span>
         <h3>Laptops, docks &amp; hybrid GPUs</h3>
-        <p>Official Ubuntu drivers handle NVIDIA and Wi-Fi. Hybrid-GPU laptops keep the discrete card asleep until needed, with Thunderbolt docking, lid handling, TPM 2.0 unlock and battery charge caps wired in. <code>obuntu-gpu</code> shows whether video, screen recording and AI use the GPU, with one-click driver installs <span class="fs-badge fs-experimental" data-feature="gpu-accel" title="Shipped but not yet tested end to end">Experimental</span>, and WireGuard VPNs connect from the menu without extra apps <span class="fs-badge fs-experimental" data-feature="vpn-wireguard" title="Shipped but not yet tested end to end">Experimental</span>.</p>
+        <p>Official Ubuntu drivers handle NVIDIA and Wi-Fi. Hybrid-GPU laptops keep the discrete card asleep until needed, with Thunderbolt docking, lid handling, TPM 2.0 unlock and battery charge caps wired in. <code>obuntu-gpu</code> shows whether video, screen recording and AI use the GPU, with one-click driver installs <span class="fs-badge fs-experimental" data-feature="gpu-accel" title="Shipped but not yet tested end to end">Experimental</span>, and WireGuard VPNs connect from the menu without extra apps <span class="fs-badge fs-tested" data-feature="vpn-wireguard" title="Tested 2026-12-16 on Obuntu test VM">Tested</span>.</p>
       </article>
     </div>
 
     <div class="shot-grid wide">
       <figure class="shot-tile">
-        <img src="../img/obuntu-quick-panels.webp" width="2400" height="788" loading="lazy" decoding="async" alt="Four Quickshell drop-down panels from the top bar: Wi-Fi network list with demo networks, Tailscale devices, calendar, and the Appearance theme picker">
+        <img src="../img/obuntu-quick-panels.webp" width="2400" height="788" loading="lazy" decoding="async" alt="Four Quickshell drop-down panels from the top bar: Wi-Fi network list with demo networks, VPN list with a retry card, Battery &amp; power, and the calendar">
         <figcaption><strong>Top bar panels.</strong> Wi-Fi, Tailscale, calendar and Appearance drop down from the bar.</figcaption>
       </figure>
     </div>
@@ -162,7 +162,7 @@
   <section class="sec" id="themes">
     <div class="sec-head">
       <div class="sec-head-copy">
-        <p class="eyebrow">Live Themes &amp; Custom Artwork <span class="fs-badge fs-experimental" data-feature="themes" title="Shipped but not yet tested end to end">Experimental</span></p>
+        <p class="eyebrow">Live Themes &amp; Custom Artwork <span class="fs-badge fs-tested" data-feature="themes" title="Tested 2026-12-16 on Obuntu test VM">Tested</span></p>
         <h2>Twenty-five themes, ten bespoke developer artworks.</h2>
         <p class="intro">Click any signature theme below to preview its real full-resolution wallpaper, animated Hyprland border glow, Quickshell bar, dock, GTK, Foot, Ghostty and Neovim palette switched in one command via <code>obuntu-theme-set</code>.</p>
       </div>
@@ -292,6 +292,10 @@
         <figcaption><strong>AI Hub · Voice.</strong> Engine, models and dictation settings.</figcaption>
       </figure>
       <figure class="shot-tile">
+        <img src="../img/obuntu-ai-hub-usage.webp" width="1720" height="1280" loading="lazy" decoding="async" alt="AI Hub Usage tab with demo figures: what is left on each paid plan and account (Claude Max 20x and a second Claude Pro account, Codex Plus, Antigravity), with 5-hour and weekly bars and reset times; local models are not listed">
+        <figcaption><strong>AI Hub · Usage.</strong> What's left on every plan and account, live <span class="fs-badge fs-experimental" data-feature="ai-usage-limits" title="Shipped but not yet tested end to end">Experimental</span></figcaption>
+      </figure>
+      <figure class="shot-tile">
         <img src="../img/obuntu-voice-pill.webp" width="1760" height="600" loading="lazy" decoding="async" alt="Obuntu Voice pill above the dock: listening with a live waveform, then answering what is using the CPU">
         <figcaption><strong>Obuntu Voice.</strong> <kbd>Alt</kbd> <kbd>Space</kbd>: listening, then answering.</figcaption>
       </figure>
@@ -367,7 +371,7 @@
           <tr data-cat="core"><th scope="row">Command menu <span class="fs-badge fs-tested" data-feature="launcher" title="Tested 2026-12-15 on Dell Precision 7680">Tested</span></th><td><kbd>Super</kbd> <kbd>Space</kbd></td><td>Apps, themes, Wi-Fi, Tailscale, <code>=calc</code>, <code>/files</code>, <code>?ai</code>, <code>@do</code>, <code>@@guide</code>, <code>!cmd</code></td></tr>
           <tr data-cat="core"><th scope="row">Terminal <span class="fs-badge fs-experimental" data-feature="ghostty-default-terminal" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Super</kbd> <kbd>Return</kbd></td><td>Ghostty (change it in Setup › Defaults)</td></tr>
           <tr data-cat="core"><th scope="row">Close window</th><td><kbd>Super</kbd> <kbd>W</kbd></td><td>Closes the active window</td></tr>
-          <tr data-cat="core"><th scope="row">Live cheat sheet <span class="fs-badge fs-experimental" data-feature="shortcut-sheet" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Super</kbd> <kbd>K</kbd></td><td>Lists Obuntu's shortcuts straight from your Hyprland config</td></tr>
+          <tr data-cat="core"><th scope="row">Live cheat sheet <span class="fs-badge fs-tested" data-feature="shortcut-sheet" title="Tested 2026-12-16 on Obuntu test VM">Tested</span></th><td><kbd>Super</kbd> <kbd>K</kbd></td><td>Lists Obuntu's shortcuts straight from your Hyprland config</td></tr>
           <tr data-cat="ai"><th scope="row">Universal AI Hub <span class="fs-badge fs-experimental" data-feature="ai-hub" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>X</kbd></td><td>23 providers, task routing, MCP/skill sync and local usage stats</td></tr>
           <tr data-cat="ai"><th scope="row">AI bar / scratchpad <span class="fs-badge fs-experimental" data-feature="ai-hub" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Super</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>X</kbd></td><td>Ask AI, run desktop tasks (<code>@</code>), or open the AI scratchpad</td></tr>
           <tr data-cat="ai"><th scope="row">Computer control / Guide <span class="fs-badge fs-experimental" data-feature="ai-computer-pilot" title="Shipped but not yet tested end to end">Experimental</span></th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>A</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Alt</kbd> <kbd>A</kbd></td><td>Wayland automation or Visual Guide mode (highlights without clicking)</td></tr>
