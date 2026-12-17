@@ -280,13 +280,13 @@
     },
     {
       "id": "thunar-remote",
-      "name": "Thunar with network shares",
-      "description": "smb://, sftp://, davs:// and zip extraction. Tailscale machines that share files (SMB on Windows, SSH/SFTP on Linux and macOS) appear in the sidebar automatically and stay up to date.",
+      "name": "Flea file manager with SMB, SFTP & Tailscale",
+      "description": "Fast native Rust/GPUI file manager (obuntu-flea, MIT) with list/columns/grid/dual-pane/TUI views, Quick Look, live Obuntu theme sync, archive extraction, AppImage sandbox/install actions, smb://, sftp://, davs:// shares, Taildrop, and live Tailscale peers in the sidebar.",
       "area": "Apps",
       "status": "tested",
       "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, gio mount sftp://127.0.0.1/ mounted and listed files over gvfsd-sftp and unmounted cleanly alongside gvfsd-smb/dav, Thunar, Xarchiver, and obuntu-connect sync."
+      "hardware": "precision-7680",
+      "verified": "obuntu-flea 0.5.1-1 installed on Precision 7680 with obuntu.appimage and obuntu.tailscale plugins enabled, inode/directory default set, live colors.toml theme sync, /usr/lib/gvfsd-fuse bridge, and integration tests passing alongside gvfsd-smb/sftp/dav and obuntu-connect."
     },
     {
       "id": "appimages",

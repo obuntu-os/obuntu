@@ -79,7 +79,7 @@ QUESTION_WORDS = ("what", "what's", "whats", "how", "why", "when", "where", "who
 
 KNOWN_APPS = {
     "firefox", "brave", "chrome", "chromium", "zen", "browser", "web browser", "files", "file manager",
-    "thunar", "nautilus", "terminal", "foot", "ghostty", "kitty", "settings", "system settings",
+    "flea", "thunar", "nautilus", "terminal", "foot", "ghostty", "kitty", "settings", "system settings",
     "spotify", "code", "vs code", "vscode", "visual studio code", "cursor", "zed", "discord", "slack",
     "steam", "thunderbird", "email", "mail", "calculator", "obsidian", "signal", "telegram", "whatsapp",
     "libreoffice", "writer", "calc", "gimp", "inkscape", "vlc", "mpv", "music", "calendar", "notes",

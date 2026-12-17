@@ -9,18 +9,20 @@
 #   obuntu-apps-setup packages <group>   apt packages of a group (standard dev office media)
 #
 # Root / internal:
-#   obuntu-apps-setup system [--set S] [--browser B] [--addons a,b] [--asked how]
+#   obuntu-apps-setup system [--set S] [--files F] [--browser B] [--addons a,b] [--asked how]
 #                                        save the choices (when given), then install-system
 #   obuntu-apps-setup install-system     install what /etc/obuntu/setup-choices asks for
 #                                        (idempotent; the installer and obuntu-finish-install run it)
 #   obuntu-apps-setup install-browser B  install one browser from its official source, nothing
 #                                        else (Default apps uses it; the saved choices stay as they are)
 #   obuntu-apps-setup browser-desktop B  its .desktop id (zen -> zen.desktop)
-#   obuntu-apps-setup user-steps [--ai]  per user: default browser + terminal (Ghostty); --ai
-#                                        also opens the AI tools setup if it was chosen
+#   obuntu-apps-setup files-desktop F    its .desktop id (flea -> com.thisisgm.flea.desktop)
+#   obuntu-apps-setup user-steps [--ai]  per user: default browser, file manager + terminal (Ghostty);
+#                                        --ai also opens the AI tools setup if it was chosen
 #
-# Sets:     bare (Hyprland, Obuntu shell, Thunar, Ghostty, settings; nothing else)
+# Sets:     bare (Hyprland, Obuntu shell, Flea or Thunar, Ghostty, settings; nothing else)
 #           standard (bare + mpv, imv, Zathura, archive manager)
+# Files:    flea (default) | thunar
 # Browser:  zen ladybird firefox chromium brave chrome none
 # Add-ons:  ai ai-app office dev media gaming (gaming is blocked by the Enterprise profile)
 #           malware-light | malware-full = optional antivirus (ClamAV + rkhunter, obuntu-malware); off unless chosen
@@ -37,14 +39,16 @@ DRY="${OBUNTU_APPS_DRY_RUN:-0}"
 SELF="/usr/local/bin/obuntu-apps-setup"
 
 SETS="bare standard"
+FILE_MANAGERS="flea thunar"
 BROWSERS="zen ladybird firefox chromium brave chrome none"
 ADDONS_ALL="ai ai-app office dev media gaming malware-light malware-full"
 
 # apt groups. install-obuntu-overlay.sh's "extras" (bundled in the ISO's offline pool) must
-# list standard + dev; tests/test-installer.sh checks they stay in sync.
+# list standard + dev + malware-full + thunar; tests/test-installer.sh checks they stay in sync.
 group_packages() {
   case "$1" in
-    standard) echo "mpv imv zathura zathura-pdf-poppler xarchiver thunar-archive-plugin" ;;
+    standard) echo "mpv imv zathura zathura-pdf-poppler xarchiver" ;;
+    thunar)   echo "thunar tumbler thunar-archive-plugin" ;;
     dev)      echo "neovim gh build-essential podman podman-compose ffmpeg" ;;
     office)   echo "libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3" ;;
     media)    echo "gimp inkscape audacity obs-studio" ;;
@@ -52,6 +56,14 @@ group_packages() {
     malware-light) echo "clamav clamav-freshclam rkhunter" ;;
     malware-full)  echo "clamav clamav-freshclam clamav-daemon rkhunter" ;;
     *)        return 1 ;;
+  esac
+}
+
+files_desktop() {
+  case "$1" in
+    flea)   echo com.thisisgm.flea.desktop ;;
+    thunar) echo thunar.desktop ;;
+    *) return 1 ;;
   esac
 }
 
@@ -77,15 +89,16 @@ run() {
 
 # ---------------------------------------------------------------- choices file
 # KEY=value lines, never sourced (it's read by root).
-C_SET=bare C_BROWSER=zen C_ADDONS="" C_ASKED=""
+C_SET=bare C_FILES=flea C_BROWSER=zen C_ADDONS="" C_ASKED=""
 load_choices() {
-  C_SET=bare C_BROWSER=zen C_ADDONS="" C_ASKED=""
+  C_SET=bare C_FILES=flea C_BROWSER=zen C_ADDONS="" C_ASKED=""
   [[ -r "$CHOICES" ]] || return 1
   local k v
   while IFS='=' read -r k v; do
     v="${v//[^a-z0-9,_-]/}"
     case "$k" in
       SET) in_list "$v" "$SETS" && C_SET="$v" ;;
+      FILES) in_list "$v" "$FILE_MANAGERS" && C_FILES="$v" ;;
       BROWSER) in_list "$v" "$BROWSERS" && C_BROWSER="$v" ;;
       ADDONS) C_ADDONS="$(clean_addons "$v")" ;;
       ASKED) C_ASKED="$v" ;;
@@ -105,11 +118,12 @@ clean_addons() {   # "a, b,bogus" -> "a,b" (known add-ons only, no duplicates)
   printf '%s' "$out"
 }
 has_addon() { [[ ",$C_ADDONS," == *",$1,"* ]]; }
-save_choices() {   # save_choices set browser addons asked
+save_choices() {   # save_choices set files browser addons asked
   in_list "$1" "$SETS" || { echo "Unknown set: $1 (bare|standard)" >&2; return 2; }
-  in_list "$2" "$BROWSERS" || { echo "Unknown browser: $2 ($BROWSERS)" >&2; return 2; }
+  in_list "$2" "$FILE_MANAGERS" || { echo "Unknown file manager: $2 ($FILE_MANAGERS)" >&2; return 2; }
+  in_list "$3" "$BROWSERS" || { echo "Unknown browser: $3 ($BROWSERS)" >&2; return 2; }
   local body
-  body="$(printf 'SET=%s\nBROWSER=%s\nADDONS=%s\nASKED=%s\n' "$1" "$2" "$(clean_addons "$3")" "${4:-welcome}")"
+  body="$(printf 'SET=%s\nFILES=%s\nBROWSER=%s\nADDONS=%s\nASKED=%s\n' "$1" "$2" "$3" "$(clean_addons "$4")" "${5:-welcome}")"
   if [[ "$DRY" == 1 ]]; then printf '[dry-run] write %s:\n%s\n' "$CHOICES" "$body"; return 0; fi
   mkdir -p "$(dirname "$CHOICES")"
   printf '%s\n' "$body" > "$CHOICES.tmp" && chmod 0644 "$CHOICES.tmp" && mv -f "$CHOICES.tmp" "$CHOICES"
@@ -163,18 +177,31 @@ ubuntu_codename() {
 # open in it for every user and before anyone's first login; each user's own choice
 # (~/.config/mimeapps.list, set by user-steps / obuntu-default-apps) still wins.
 SYS_MIMEAPPS="${OBUNTU_SYS_MIMEAPPS:-/etc/xdg/mimeapps.list}"
-set_system_browser() {   # set_system_browser id.desktop
-  local did="$1" m body
+set_system_defaults() {   # set_system_defaults [browser.desktop] [files.desktop]
+  local bdid="${1:-}" fdid="${2:-}" m body
   if [[ -f "$SYS_MIMEAPPS" ]] && ! grep -q '^# Managed by obuntu-apps-setup' "$SYS_MIMEAPPS"; then
     say "Leaving ${SYS_MIMEAPPS} alone (not written by Obuntu)."; return 0
   fi
-  body="# Managed by obuntu-apps-setup: the browser chosen at install / in Apps & Browser"$'\n'"[Default Applications]"
-  for m in x-scheme-handler/http x-scheme-handler/https x-scheme-handler/about x-scheme-handler/unknown text/html application/xhtml+xml; do
-    body+=$'\n'"${m}=${did}"
-  done
+  body="# Managed by obuntu-apps-setup: the browser and file manager chosen at install / in Apps & Browser"$'\n'"[Default Applications]"
+  if [[ -n "$bdid" ]]; then
+    for m in x-scheme-handler/http x-scheme-handler/https x-scheme-handler/about x-scheme-handler/unknown text/html application/xhtml+xml; do
+      body+=$'\n'"${m}=${bdid}"
+    done
+  fi
+  if [[ -n "$fdid" ]]; then
+    body+=$'\n'"inode/directory=${fdid}"
+  fi
   if [[ "$DRY" == 1 ]]; then printf '[dry-run] write %s:\n%s\n' "$SYS_MIMEAPPS" "$body"; return 0; fi
   mkdir -p "$(dirname "$SYS_MIMEAPPS")"
   printf '%s\n' "$body" > "$SYS_MIMEAPPS.tmp" && chmod 0644 "$SYS_MIMEAPPS.tmp" && mv -f "$SYS_MIMEAPPS.tmp" "$SYS_MIMEAPPS"
+}
+set_system_browser() { set_system_defaults "$1" "$(files_desktop "$C_FILES" 2>/dev/null || true)"; }
+
+apt_purge_if_installed() {
+  local drop=() p
+  for p in "$@"; do pkg_installed "$p" && drop+=("$p"); done
+  [[ ${#drop[@]} -gt 0 ]] || return 0
+  run env DEBIAN_FRONTEND=noninteractive apt-get purge -y "${drop[@]}"
 }
 
 add_apt_repo() {   # add_apt_repo name key-url keyring fingerprint "deb line" [--dearmor]
@@ -245,11 +272,29 @@ install_browser() {
 
 install_system() {
   if [[ $EUID -ne 0 && "$DRY" != 1 ]]; then echo "install-system needs root." >&2; return 1; fi
-  load_choices || say "No choices saved in ${CHOICES}: using Bare + Zen."
-  say "Obuntu apps: set=${C_SET} browser=${C_BROWSER} add-ons=${C_ADDONS:-none}"
+  load_choices || say "No choices saved in ${CHOICES}: using Bare + Flea + Zen."
+  say "Obuntu apps: set=${C_SET} files=${C_FILES} browser=${C_BROWSER} add-ons=${C_ADDONS:-none}"
   local ok=0
   # Ghostty is the terminal in every set (foot stays as a hidden helper for Obuntu's tools).
   apt_install ghostty || ok=1
+  # File manager: Flea (default) or Thunar. Swapping removes the other cleanly once the chosen one installs.
+  if [[ "$C_FILES" == thunar ]]; then
+    say "Installing file manager: Thunar..."
+    local fm_pkgs=(thunar tumbler)
+    [[ "$C_SET" == standard ]] && fm_pkgs+=(thunar-archive-plugin)
+    if apt_install "${fm_pkgs[@]}"; then
+      apt_purge_if_installed obuntu-flea || true
+    else
+      ok=1
+    fi
+  else
+    say "Installing file manager: Flea..."
+    if apt_install obuntu-flea expect gvfs-backends gvfs-fuse; then
+      apt_purge_if_installed thunar thunar-archive-plugin tumbler || true
+    else
+      ok=1
+    fi
+  fi
   if [[ "$C_SET" == standard ]]; then
     say "Installing the everyday viewers (video, images, PDF, archives)..."
     # shellcheck disable=SC2046
@@ -284,13 +329,18 @@ install_system() {
       apt_install steam || ok=1
     fi
   fi
+  local bdid="" fdid=""
+  fdid="$(files_desktop "$C_FILES" 2>/dev/null || true)"
   if [[ "$C_BROWSER" != none ]]; then
     say "Installing the browser: ${C_BROWSER}..."
     if install_browser "$C_BROWSER"; then
-      set_system_browser "$(browser_desktop "$C_BROWSER")"
+      bdid="$(browser_desktop "$C_BROWSER" 2>/dev/null || true)"
     else
       ok=1; echo "Couldn't install ${C_BROWSER} now; it's retried once you're online." >&2
     fi
+  fi
+  if [[ -n "$bdid" || -n "$fdid" ]]; then
+    set_system_defaults "$bdid" "$fdid"
   fi
   if [[ "$DRY" != 1 ]]; then
     if (( ok )); then mkdir -p "$(dirname "$INCOMPLETE")" && touch "$INCOMPLETE"; else rm -f "$INCOMPLETE"; fi
@@ -333,6 +383,19 @@ user_steps() {
     [[ -z "$(saved_default terminal)" ]] && set_default terminal "$GHOSTTY_DESKTOP"
     [[ "$DRY" == 1 ]] || touch "$st/apps-terminal-done"
   fi
+  # File manager: Flea (default) or Thunar, applied once per choice.
+  local fdid
+  if fdid="$(files_desktop "$C_FILES")" && [[ "$(cat "$st/apps-files-done" 2>/dev/null)" != "$C_FILES" ]]; then
+    if desktop_exists "$fdid"; then
+      if [[ "$C_FILES" == flea ]]; then
+        [[ "$DRY" == 1 ]] && say "[dry-run] obuntu-flea-setup" || { command -v obuntu-flea-setup >/dev/null 2>&1 && obuntu-flea-setup >/dev/null 2>&1 || true; }
+      else
+        [[ "$DRY" == 1 ]] && say "[dry-run] flea --default off; flea --picker off" || { command -v flea >/dev/null 2>&1 && { flea --default off >/dev/null 2>&1 || true; flea --picker off >/dev/null 2>&1 || true; }; }
+      fi
+      set_default files "$fdid"
+      [[ "$DRY" == 1 ]] || printf '%s\n' "$C_FILES" > "$st/apps-files-done"
+    fi
+  fi
   # Browser: retried every login until it's installed (offline installs fetch it later).
   local did
   if did="$(browser_desktop "$C_BROWSER")" && [[ "$(cat "$st/apps-browser-done" 2>/dev/null)" != "$key" ]]; then
@@ -355,9 +418,9 @@ user_steps() {
 
 # ---------------------------------------------------------------- GUI
 form_spec() {   # the "Set up your Obuntu" form, pre-filled with the saved choices
-  python3 - "$C_SET" "$C_BROWSER" "$C_ADDONS" "$(profile)" "$1" <<'PY'
+  python3 - "$C_SET" "$C_FILES" "$C_BROWSER" "$C_ADDONS" "$(profile)" "$1" <<'PY'
 import json, sys
-cur_set, cur_browser, addons, profile, first = sys.argv[1:6]
+cur_set, cur_files, cur_browser, addons, profile, first = sys.argv[1:7]
 addons = set(filter(None, addons.split(",")))
 cur_malware = "full" if "malware-full" in addons else "light" if "malware-light" in addons else "off"
 try:
@@ -371,8 +434,11 @@ fields = [
         {"value": "bare", "label": "Bare", "hint": "Desktop, Files, Ghostty, settings"},
         {"value": "standard", "label": "Standard", "hint": "Bare + video, image, PDF, archives"}]},
     {"id": "set_info", "type": "info",
-     "value": "Bare: Hyprland, the Obuntu shell, Thunar, the Ghostty terminal, settings, Wi-Fi, sound, Bluetooth "
+     "value": "Bare: Hyprland, the Obuntu shell, your file manager, the Ghostty terminal, settings, Wi-Fi, sound, Bluetooth "
               "and security updates. No extra apps.\nStandard adds mpv (video), imv (images), Zathura (PDF) and an archive manager."},
+    {"id": "files", "type": "choice", "label": "File manager", "value": cur_files, "options": [
+        {"value": "flea", "label": "Flea", "hint": "Fast native Rust/GPUI, Quick Look, SMB/SFTP & Tailscale (Obuntu's pick)"},
+        {"value": "thunar", "label": "Thunar", "hint": "Classic lightweight GTK file manager"}]},
     {"id": "browser", "type": "choice", "label": "Default web browser", "value": cur_browser, "options": [
         {"value": "zen", "label": "Zen", "hint": "Firefox-based, privacy-first (Obuntu's pick)"},
         {"value": "ladybird", "label": "Ladybird", "hint": "Independent new engine, from Ladybird's APT repository (alpha)"},
@@ -424,22 +490,22 @@ gui_apply() {
     tries=$((tries + 1)); sleep 1
   done
   [[ $rc -eq 0 ]] || return $rc
-  local set browser addons
-  read -r set browser addons < <(python3 -c '
+  local set files browser addons
+  read -r set files browser addons < <(python3 -c '
 import json, sys
 v = json.loads(sys.argv[1]).get("values", {})
 add = ",".join(a for a in ("ai", "ai-app", "office", "dev", "media", "gaming") if v.get(a) is True)
 if v.get("malware") in ("light", "full"):
     add = ",".join(filter(None, [add, "malware-" + v["malware"]]))
-print(v.get("set") or "bare", v.get("browser") or "zen", add or "-")' "$out")
+print(v.get("set") or "bare", v.get("files") or "flea", v.get("browser") or "zen", add or "-")' "$out")
   [[ "$addons" == "-" ]] && addons=""
-  in_list "$set" "$SETS" && in_list "$browser" "$BROWSERS" || return 1
+  in_list "$set" "$SETS" && in_list "$files" "$FILE_MANAGERS" && in_list "$browser" "$BROWSERS" || return 1
   addons="$(clean_addons "$addons")"
   local dry=""; [[ "$DRY" == 1 ]] && dry=" --dry-run"
   # On first login the AI setup waits until the welcome window is closed (obuntu-first-boot
   # runs "user-steps --ai" then), so two forms never fight for the screen.
   local ai=" --ai"; [[ "$first" == 1 ]] && ai=""
-  local cmd="pkexec ${SELF} system --set ${set} --browser ${browser} --addons '${addons}' --asked welcome${dry}; ${SELF} user-steps${ai}${dry}"
+  local cmd="pkexec ${SELF} system --set ${set} --files ${files} --browser ${browser} --addons '${addons}' --asked welcome${dry}; ${SELF} user-steps${ai}${dry}"
   if [[ "$DRY" == 1 ]]; then say "[dry-run] obuntu-task 'Setting up your apps' \"$cmd\""; return 0; fi
   obuntu-task "Setting up your apps" "$cmd"
 }
@@ -484,17 +550,18 @@ case "$cmd" in
   first-login) first_login "$@" ;;
   show)
     load_choices || echo "(no choices saved; defaults shown)"
-    printf 'set=%s\nbrowser=%s\naddons=%s\nasked=%s\n' "$C_SET" "$C_BROWSER" "${C_ADDONS:-none}" "${C_ASKED:-never}"
+    printf 'set=%s\nfiles=%s\nbrowser=%s\naddons=%s\nasked=%s\n' "$C_SET" "$C_FILES" "$C_BROWSER" "${C_ADDONS:-none}" "${C_ASKED:-never}"
     ;;
   packages)
     for g in "$@"; do group_packages "$g" || { echo "Unknown group: $g" >&2; exit 2; }; done | tr ' ' '\n' | grep -v '^$'
     ;;
   system)
     load_choices || true
-    s="$C_SET" b="$C_BROWSER" ad="$C_ADDONS" asked="${C_ASKED:-welcome}" given=0
+    s="$C_SET" fm="$C_FILES" b="$C_BROWSER" ad="$C_ADDONS" asked="${C_ASKED:-welcome}" given=0
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --set) s="${2:-}"; given=1; shift 2 ;;
+        --files) fm="${2:-}"; given=1; shift 2 ;;
         --browser) b="${2:-}"; given=1; shift 2 ;;
         --addons) ad="${2:-}"; given=1; shift 2 ;;
         --asked) asked="${2:-}"; shift 2 ;;
@@ -502,11 +569,11 @@ case "$cmd" in
       esac
     done
     if [[ $EUID -ne 0 && "$DRY" != 1 ]]; then echo "Run as root (sudo/pkexec)." >&2; exit 1; fi
-    if (( given )); then save_choices "$s" "$b" "$ad" "${asked//[^a-z]/}" || exit $?; fi
+    if (( given )); then save_choices "$s" "$fm" "$b" "$ad" "${asked//[^a-z]/}" || exit $?; fi
     if [[ "$DRY" == 1 && $given -eq 1 ]]; then
       # dry-run never wrote the file: show the plan for the given choices
       tmp="$(mktemp)"
-      printf 'SET=%s\nBROWSER=%s\nADDONS=%s\n' "$s" "$b" "$ad" > "$tmp"
+      printf 'SET=%s\nFILES=%s\nBROWSER=%s\nADDONS=%s\n' "$s" "$fm" "$b" "$ad" > "$tmp"
       CHOICES="$tmp"; install_system; rc=$?; rm -f "$tmp"; exit $rc
     fi
     install_system
@@ -521,6 +588,7 @@ case "$cmd" in
     say "Installed."
     ;;
   browser-desktop) browser_desktop "${1:-}" || exit 2 ;;
+  files-desktop) files_desktop "${1:-}" || exit 2 ;;
   user-steps) user_steps "$@" ;;
   *) echo "Unknown command: $cmd (see obuntu-apps-setup --help)" >&2; exit 2 ;;
 esac

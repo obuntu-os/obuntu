@@ -138,7 +138,8 @@ case "$target" in
     ;;
   files)
     launch_default files
-    if command -v thunar >/dev/null 2>&1; then exec thunar
+    if command -v flea >/dev/null 2>&1; then exec flea --gui
+    elif command -v thunar >/dev/null 2>&1; then exec thunar
     elif command -v yazi >/dev/null 2>&1; then exec "$0" terminal yazi
     else exec "$0" terminal
     fi

@@ -139,7 +139,7 @@ UBUNTU_PKGS=(
   bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
   grim slurp wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng python3-pyzbar qrencode
   at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w
-  thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common
+  expect gvfs-backends gvfs-fuse sshfs poppler-utils imv zathura mpv librsvg2-bin librsvg2-common
   fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
   ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality btrfs-progs snapper
   unattended-upgrades apt-listchanges update-notifier-common fwupd
@@ -148,7 +148,7 @@ UBUNTU_PKGS=(
   gnome-keyring libpam-gnome-keyring bubblewrap libfuse2t64 squashfs-tools
   git python3 python3-yaml python3-venv curl ca-certificates gnupg desktop-file-utils plymouth plymouth-theme-spinner
 )
-OBUNTU_PKGS=(obuntu-core obuntu-desktop obuntu-security obuntu-ai obuntu-workstation quickshell waypilot-core obuntu-doctor)
+OBUNTU_PKGS=(obuntu-core obuntu-desktop obuntu-security obuntu-ai obuntu-workstation quickshell waypilot-core obuntu-doctor obuntu-flea)
 installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'; }
 
 MISSING=(); for p in "${UBUNTU_PKGS[@]}"; do installed "$p" || MISSING+=("$p"); done

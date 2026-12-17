@@ -182,7 +182,7 @@ PanelWindow {
     property var pins: [
         { name: "Terminal", hint: "Super+↵",       glyph: "terminal", cmd: "obuntu-launch terminal", appIds: ["com.mitchellh.ghostty", "foot", "footclient", "obuntu-welcome"] },
         { name: "Browser",  hint: "Super+Shift+B", glyph: "browser",  cmd: "obuntu-launch browser", appIds: ["zen", "brave-browser", "chromium", "org.chromium.Chromium", "google-chrome", "firefox"] },
-        { name: "Files",    hint: "Super+Shift+F", glyph: "files",    cmd: "obuntu-launch files", appIds: ["thunar", "Thunar"] },
+        { name: "Files",    hint: "Super+Shift+F", glyph: "files",    cmd: "obuntu-launch files", appIds: ["com.thisisgm.flea", "flea", "flea-gui", "thunar", "Thunar"] },
         { name: "Monitor",  hint: "Super+Shift+T", glyph: "monitor",  cmd: "obuntu-launch terminal --float btop", appIds: ["obuntu-float", "dev.obuntu.float"] },
         { name: "AI",       hint: "Super+Ctrl+X",  glyph: "ai",       cmd: "obuntu-ai panel",   appIds: ["obuntu-ai", "dev.obuntu.ai"] },
         { name: "Setup",    hint: "Super+Ctrl+Alt+S", glyph: "settings", cmd: "obuntu-menu setup", appIds: [] }
@@ -249,6 +249,7 @@ PanelWindow {
         if (kind && pin.cmd !== "obuntu-launch " + kind) {
             const ids = (pin.appIds || []).slice();
             if (kind === "terminal" && ids.indexOf("com.mitchellh.ghostty") < 0) ids.unshift("com.mitchellh.ghostty");
+            if (kind === "files" && ids.indexOf("com.thisisgm.flea") < 0) ids.unshift("com.thisisgm.flea", "flea", "flea-gui");
             pin = Object.assign({}, pin, { cmd: "obuntu-launch " + kind, appIds: ids });
         }
         const desk = kind ? String(dock.defaults[kind] || (kind === "browser" ? dock.sysBrowser : "") || "") : "";
@@ -263,6 +264,9 @@ PanelWindow {
             "zen": ["zen", "zen-alpha", "zen-browser", "app.zen_browser.zen"],
             "zen-browser": ["zen", "zen-alpha", "zen-browser", "app.zen_browser.zen"],
             "app.zen_browser.zen": ["zen", "zen-alpha", "zen-browser", "app.zen_browser.zen"],
+            "com.thisisgm.flea": ["com.thisisgm.flea", "flea", "flea-gui"],
+            "flea": ["com.thisisgm.flea", "flea", "flea-gui"],
+            "flea-gui": ["com.thisisgm.flea", "flea", "flea-gui"],
             "thunar": ["thunar", "org.xfce.thunar"],
             "org.xfce.thunar": ["thunar", "org.xfce.thunar"],
             "brave-browser": ["brave-browser", "brave"],

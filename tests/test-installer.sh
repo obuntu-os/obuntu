@@ -49,6 +49,7 @@ secret123
 1
 1
 2
+1
 3
 1,3
 2
@@ -57,7 +58,7 @@ ERASE
 EOF
 run_installer "${WORK}/answers"
 
-grep -q 'Standard, browser: Firefox, add-ons: AI tools, developer tools, antivirus (Light)' "${WORK}/out.txt" \
+grep -q 'Standard, files: Flea, browser: Firefox, add-ons: AI tools, developer tools, antivirus (Light)' "${WORK}/out.txt" \
   && pass "review shows the app choices" || fail "app choices missing from review"
 grep -q '\[dry-run\] wipefs -af /dev/fakedisk0' "${WORK}/out.txt" \
   && pass "wipes the whole chosen disk" || { cat "${WORK}/out.txt"; fail "no whole-disk wipe"; }
@@ -89,7 +90,7 @@ assert any("install-obuntu-overlay.sh" in c for c in cfg["late-commands"])
 # App choices reach the installed system before the provisioner runs.
 first = cfg["late-commands"][0]
 assert "/target/etc/obuntu/setup-choices" in first, first
-assert "SET=standard" in first and "BROWSER=firefox" in first and "ADDONS=ai,dev,malware-light" in first, first
+assert "SET=standard" in first and "FILES=flea" in first and "BROWSER=firefox" in first and "ADDONS=ai,dev,malware-light" in first, first
 assert sum("setup-choices" in c for c in cfg["late-commands"]) == 1
 assert any("launch.sh" in c for c in cfg["early-commands"])
 print("  [PASS] autoinstall rewritten for an unattended LVM + LUKS install")
@@ -155,6 +156,7 @@ password1
 1
 1
 1
+1
 
 1
 1
@@ -169,7 +171,7 @@ assert cfg["timezone"] == "geoip", cfg.get("timezone")
 assert cfg["identity"]["username"] == "sam"
 assert cfg["identity"]["hostname"] == "obuntu"
 assert "password" not in cfg["storage"]["layout"], "unexpected LUKS password"
-assert "SET=bare" in cfg["late-commands"][0] and "BROWSER=zen" in cfg["late-commands"][0], cfg["late-commands"][0]
+assert "SET=bare" in cfg["late-commands"][0] and "FILES=flea" in cfg["late-commands"][0] and "BROWSER=zen" in cfg["late-commands"][0], cfg["late-commands"][0]
 assert "ADDONS=\\n" in cfg["late-commands"][0], cfg["late-commands"][0]
 print("  [PASS] unencrypted install, validation re-prompts work")
 PY
@@ -197,6 +199,7 @@ secret123
 1
 1
 2
+2
 
 1
 1
@@ -204,7 +207,7 @@ ERASE
 EOF
 OBUNTU_INSTALLER_FAKE_WIFI=wlan9 OBUNTU_INSTALLER_FAKE_WIRED=0 run_installer "${WORK}/answers"
 grep -q 'Wi-Fi: HomeNet' "${WORK}/out.txt" && pass "review shows the Wi-Fi network" || fail "Wi-Fi not in review"
-grep -q 'Bare, browser: Ladybird, add-ons: none' "${WORK}/out.txt" && pass "Ladybird can be the browser" || fail "Ladybird not offered/shown"
+grep -q 'Bare, files: Thunar, browser: Ladybird, add-ons: none' "${WORK}/out.txt" && pass "Ladybird & Thunar swap can be chosen during install" || fail "Ladybird/Thunar not offered/shown"
 grep -q 'install offline' "${WORK}/out.txt" && fail "still offers an offline install" || pass "no offline-install promise"
 python3 - "${WORK}/autoinstall.yaml" <<'PY' || fail "Wi-Fi check failed"
 import sys, yaml
@@ -213,7 +216,7 @@ wifi = cfg["network"]["wifis"]["wlan9"]
 assert wifi["access-points"] == {"HomeNet": {"password": "wifi-pass-1"}}, wifi
 assert wifi["dhcp4"] is True
 assert cfg["identity"]["username"] == "wifi"
-assert "BROWSER=ladybird" in cfg["late-commands"][0], cfg["late-commands"][0]
+assert "FILES=thunar" in cfg["late-commands"][0] and "BROWSER=ladybird" in cfg["late-commands"][0], cfg["late-commands"][0]
 print("  [PASS] Wi-Fi network written to the autoinstall")
 PY
 
@@ -234,6 +237,7 @@ secret123
 secret123
 1
 2
+1
 1
 1
 1
@@ -278,6 +282,7 @@ hunter22
 1
 1
 1
+1
 
 1
 1
@@ -294,14 +299,14 @@ cmp -s "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml" \
 echo "--- App sets: install lists and obuntu-apps-setup (dry-run) ---"
 APPS="${ROOT_DIR}/overlay/usr/local/bin/obuntu-apps-setup"
 PROV="${ROOT_DIR}/scripts/install-obuntu-overlay.sh"
-diff <(bash "${PROV}" --print-packages amd64 intel extras | sort) <(bash "${APPS}" packages standard dev malware-full | sort) >/dev/null \
-  && pass "offline-pool extras == Standard + Developer + antivirus groups" || fail "install-obuntu-overlay.sh extras out of sync with obuntu-apps-setup"
+diff <(bash "${PROV}" --print-packages amd64 intel extras | sort) <(bash "${APPS}" packages standard dev malware-full thunar | sort) >/dev/null \
+  && pass "offline-pool extras == Standard + Developer + antivirus + optional Thunar groups" || fail "install-obuntu-overlay.sh extras out of sync with obuntu-apps-setup"
 core="$(bash "${PROV}" --print-packages amd64 intel core)"
-for p in ghostty foot thunar; do grep -qx "$p" <<<"${core}" || fail "Bare is missing ${p}"; done
-for p in mpv imv zathura xarchiver libreoffice-writer gimp neovim brave-browser; do
+for p in ghostty foot obuntu-flea expect gvfs-backends gvfs-fuse; do grep -qx "$p" <<<"${core}" || fail "Bare is missing ${p}"; done
+for p in thunar mpv imv zathura xarchiver libreoffice-writer gimp neovim brave-browser; do
   grep -qx "$p" <<<"${core}" && fail "Bare installs ${p}"
 done
-pass "Bare = desktop + Thunar + Ghostty, no extra apps"
+pass "Bare = desktop + Flea + Ghostty, no Thunar or extra apps"
 export OBUNTU_SETUP_CHOICES="${WORK}/setup-choices" OBUNTU_PENDING_FILE="${WORK}/pending" OBUNTU_APPS_INCOMPLETE="${WORK}/incomplete"
 printf 'SET=standard\nBROWSER=firefox\nADDONS=office,bogus,dev\nASKED=installer\nX=$(touch %s/pwned)\n' "${WORK}" > "${OBUNTU_SETUP_CHOICES}"
 out="$(bash "${APPS}" show)"
@@ -314,7 +319,15 @@ grep -q 'everyday viewers' <<<"${out}" && grep -q 'add-on: office' <<<"${out}" \
   && pass "install-system plans Standard + add-ons" || fail "install-system plan: ${out}"
 [[ ! -e "${WORK}/incomplete" ]] && pass "dry-run changes nothing" || fail "dry-run wrote state"
 bash "${APPS}" system --set mega --browser zen --dry-run >/dev/null 2>&1 && fail "accepted an unknown set" || pass "rejects unknown sets"
+bash "${APPS}" system --set bare --files nautilus --browser zen --dry-run >/dev/null 2>&1 && fail "accepted an unknown file manager" || pass "rejects unknown file managers"
 bash "${APPS}" system --set bare --browser netscape --dry-run >/dev/null 2>&1 && fail "accepted an unknown browser" || pass "rejects unknown browsers"
+# File manager swap: Flea (default) vs Thunar
+out_flea="$(OBUNTU_SYS_MIMEAPPS="${WORK}/mimeapps.list" bash "${APPS}" system --set bare --files flea --browser none --dry-run 2>&1)"
+grep -q 'Installing file manager: Flea' <<<"${out_flea}" && grep -q '^inode/directory=com.thisisgm.flea.desktop$' <<<"${out_flea}" \
+  && pass "FILES=flea installs Flea and sets system inode/directory" || fail "FILES=flea plan: ${out_flea}"
+out_thunar="$(OBUNTU_SYS_MIMEAPPS="${WORK}/mimeapps.list" bash "${APPS}" system --set bare --files thunar --browser none --dry-run 2>&1)"
+grep -q 'Installing file manager: Thunar' <<<"${out_thunar}" && grep -q '^inode/directory=thunar.desktop$' <<<"${out_thunar}" \
+  && pass "FILES=thunar installs Thunar and sets system inode/directory" || fail "FILES=thunar plan: ${out_thunar}"
 # Ladybird: the Ladybird project's own APT repo with a pinned key, and the chosen browser
 # becomes the system-wide default (each user's default is set at login by user-steps)
 grep -q '4F3D5DFE64EBD9BB35D58FBDCF9EF7324C4B27AE' "${APPS}" && grep -q 'https://apt.ladybird.org/' "${APPS}" \

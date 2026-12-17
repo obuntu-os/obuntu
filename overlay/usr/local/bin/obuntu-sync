@@ -37,6 +37,8 @@ cmd_export() {
     ".config/hypr/user.conf"
     ".config/obuntu"
     ".local/state/obuntu"
+    ".config/flea/keys.toml"
+    ".config/flea/ui.json"
     ".config/Thunar/uca.xml"
     ".config/foot/foot.ini"
     ".config/starship.toml"

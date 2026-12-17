@@ -296,6 +296,7 @@ def classify(rel: str) -> str | None:
         "etc/systemd/user/obuntu-tailscale-places.timer",
         "usr/local/bin/obuntu-deb-install",
         "usr/local/bin/xdg-terminal-exec",
+        "usr/local/bin/obuntu-flea-setup",
         "usr/share/mime/packages/obuntu-appimage.xml",
         "usr/share/wayland-sessions/obuntu.desktop",
     }
@@ -318,6 +319,7 @@ def classify(rel: str) -> str | None:
         "usr/share/obuntu/menu/",
         "usr/share/obuntu/quickshell/",
         "usr/share/obuntu/themes/",
+        "usr/share/obuntu/flea/",
         "usr/share/obuntu/thunar/",
         "usr/share/obuntu/waybar/",
     )
@@ -382,7 +384,7 @@ exit 0
         ),
         # Window title bars (obuntu-titlebars); optional, the desktop works without it
         # Kept lean ("Bare"): title bars, QR decode, pactl (mic+desktop audio, OpenWhispr) and Ghostty.
-        "recommends": "hyprland-plugin-hyprbars, python3-pil, pulseaudio-utils, ghostty, network-manager-openvpn, libsecret-tools, vainfo",
+        "recommends": "obuntu-flea, hyprland-plugin-hyprbars, python3-pil, pulseaudio-utils, ghostty, network-manager-openvpn, libsecret-tools, vainfo",
         # Used when present: webcam overlay (mpv), monitor brightness (ddcutil), rootless Podman (uidmap)
         "suggests": "mpv, ddcutil, uidmap",
         "description": "Obuntu Hyprland + Quickshell desktop shell, 25 themes, cursors & Plymouth splash\n"
