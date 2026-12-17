@@ -88,6 +88,7 @@ Rectangle {
         if (!cm.info.removable) return cm.info.reason || (cm.appName + " can't be removed.");
         return "This removes " + (cm.info.what || cm.appName) + "."
             + (cm.info.also && cm.info.also.length ? "\nAlso removes: " + cm.info.also.slice(0, 6).join(", ") + (cm.info.also.length > 6 ? " and " + (cm.info.also.length - 6) + " more" : "") + "." : "")
+            + "\n" + (cm.info.data_note || "Your personal files, settings, and project folders are kept.")
             + (cm.info.needs_root ? "\nYou'll be asked for your password." : "");
     }
     readonly property bool canConfirm: !!cm.info && cm.info.removable === true && cm.planned

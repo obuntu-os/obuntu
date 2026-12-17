@@ -177,6 +177,12 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "ui describe gives the keep-off toggle its state" [ "$(ui_state "Keep the camera off after a restart")" = "Off" ]
   ipc launcher search "zyxqas" >/dev/null; sleep 0.5
   expect "launcher search tolerates plurals (zyxqas finds Zyxqa Recent App)" grep -q 'app|Zyxqa Recent App' <<<"$(ipc launcher rows)"
+  ipc launcher search "tailscale" >/dev/null; sleep 0.5
+  expect "launcher search hides destructive actions without destructive intent" no_rows "Remove Tailscale"
+  ipc launcher search "hibernate" >/dev/null; sleep 0.5
+  expect "launcher search hides Turn hibernation off without destructive intent" no_rows "Turn hibernation off"
+  ipc launcher search "remove tailscale" >/dev/null; sleep 0.5
+  expect "launcher search surfaces Remove Tailscale on explicit remove intent" grep -q 'action|Remove Tailscale' <<<"$(ipc launcher rows)"
   ipc launcher close >/dev/null; sleep 0.3
   nlog() { cat "$T/home/netinfo.log" 2>/dev/null | wc -l; }
   ipc panel close >/dev/null; sleep 1; n="$(nlog)"; sleep 6
@@ -214,6 +220,7 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "app options: Esc in App info goes back to the menu" [ "$(ctx)" = "menu|3|Open;Add to favourites;Pin to dock;App info;Uninstall…" ]
   ck down; ck enter; sleep 1
   expect "app options: Uninstall asks first and says what is removed (package, extras, password)" bash -c '[[ "$0" == confirm\|0\|*"zyxqa-pkg"*"zyxqa-data"*password* ]]' "$(ctx)"
+  expect "app options: Uninstall says personal files and settings are kept" bash -c '[[ "$0" == *"Your personal files, settings, and project folders are kept."* ]]' "$(ctx)"
   ck enter
   expect "app options: Cancel (the default) backs out" [ "$(ctx | cut -c1-5)" = "menu|" ]
   expect "app options: nothing was removed yet" [ ! -e "$T/home/uninstall.log" ]

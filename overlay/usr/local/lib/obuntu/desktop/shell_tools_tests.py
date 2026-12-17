@@ -348,7 +348,7 @@ class AppSourceAndUninstall(unittest.TestCase):
         if argv[0] == "dpkg-query":
             return 0, "1.2.3\t2048"
         if argv[:3] == ["env", "LC_ALL=C", "apt-get"]:
-            return 0, "".join(f"Purg {p} [1]\n" for p in self.plan.get(argv[-1], [argv[-1]]))
+            return 0, "".join(f"Remv {p} [1]\n" for p in self.plan.get(argv[-1], [argv[-1]]))
         return 0, ""
 
     plan = {}
@@ -424,7 +424,8 @@ class AppSourceAndUninstall(unittest.TestCase):
         self.app.subprocess = type("S", (), {"call": staticmethod(lambda argv: called.append(argv) or 0)})
         self.assertEqual(self.app.uninstall("zathura"), 0)
         self.assertEqual(called[0][:2], ["pkexec", "env"])
-        self.assertEqual(called[0][-3:], ["purge", "-y", "zathura"])
+        self.assertEqual(called[0][-3:], ["remove", "-y", "zathura"])
+        self.assertNotIn("purge", called[0])
         self.assertIn(["obuntu-dock", "unpin", "zathura.desktop"], self.calls)
         called.clear()
         f = self.desktop("mytool", where=self.app.DATA_HOME / "applications")

@@ -166,9 +166,27 @@ case "${1:-menu}" in
     obuntu_notify "Web App installed" "${PRESETS[$slug]%%|*} is in the app launcher"
     ;;
   remove)
-    sel="$(ls "$APP_DIR"/obuntu-webapp-*.desktop 2>/dev/null | xargs -r -n1 basename | ( [[ -n "${WAYLAND_DISPLAY:-}" ]] && fuzzel --dmenu --prompt="Remove WebApp ❯ " || fzf ))" || exit 0
+    if [[ -n "${2:-}" ]]; then
+      sel="${2#obuntu-webapp-}"
+      sel="obuntu-webapp-${sel%.desktop}.desktop"
+      [[ -f "${APP_DIR}/${sel}" ]] || { echo "Web app not found: ${sel}" >&2; exit 1; }
+    else
+      sel="$(ls "$APP_DIR"/obuntu-webapp-*.desktop 2>/dev/null | xargs -r -n1 basename | ( [[ -n "${WAYLAND_DISPLAY:-}" ]] && fuzzel --dmenu --prompt="Remove WebApp ❯ " || fzf ))" || exit 0
+    fi
+    sel="$(basename -- "$sel")"
+    [[ -n "$sel" && -f "${APP_DIR}/${sel}" ]] || exit 0
+    app_name="$(awk -F= '/^Name=/{print $2; exit}' "${APP_DIR}/${sel}" 2>/dev/null || true)"
+    app_name="${app_name:-$sel}"
+    confirm_msg="Remove the ${app_name} launcher entry? Your browser profile and personal data are kept."
+    if [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0 2>/dev/null || true)" == /dev/tty[0-9]* ) ]]; then
+      obuntu_confirm "Remove web app?" "$confirm_msg" "Remove" || exit 0
+    else
+      printf '%s\nProceed? [y/N] ' "$confirm_msg"
+      read -r ans || exit 0
+      [[ "$ans" == [yY]* ]] || exit 0
+    fi
     rm -f "${APP_DIR}/${sel}"
-    obuntu_notify "Web App Removed" "$sel"
+    obuntu_notify "Web App Removed" "${app_name} removed (browser profile and data kept)"
     ;;
   launch)
     launch_webapp "${2:?Webapp slug required}"

@@ -66,6 +66,7 @@ run "test-qml-design-tokens.py" python3 "$ROOT/tests/test-qml-design-tokens.py"
 
 # Package lists that install the desktop name every runtime tool (night light needs wlsunset)
 run "test-package-lists.py" python3 "$ROOT/tests/test-package-lists.py"
+run "test-safe-remove.py" python3 "$ROOT/tests/test-safe-remove.py"
 run "test-upstream-sync.py" python3 "$ROOT/tests/test-upstream-sync.py"
 run "test-setup-gui.py" python3 "$ROOT/tests/test-setup-gui.py"
 run "test-hypridle-sources.sh" bash "$ROOT/tests/test-hypridle-sources.sh"

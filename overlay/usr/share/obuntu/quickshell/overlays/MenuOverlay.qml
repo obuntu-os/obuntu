@@ -278,6 +278,15 @@ PanelWindow {
         return "";
     }
 
+    function isDestructiveAction(it) {
+        if (!it) return false;
+        if (it.menu === "apps.remove" || it.danger === true) return true;
+        return /^(remove|uninstall|delete|wipe|reset|purge)\b/i.test(String(it.label || "").trim());
+    }
+    function hasDestructiveIntent(ql) {
+        return /\b(remove|uninstall|delete|wipe|reset|purge)\b/i.test(String(ql || ""));
+    }
+
     function appRow(a) {
         return { kind: "app", app: a, label: a.name, sub: a.genericName || a.comment || "", image: iconFor(a.icon), icon: "󰣆" };
     }
@@ -369,12 +378,19 @@ PanelWindow {
         const appHits = overlay.apps.map(a => ({ a, m: matchApp(a, ql) }))
             .filter(x => x.m > 0).map(x => ({ a: x.a, s: x.m + Math.min(10, appScore(x.a) * 2) }))
             .sort((x, y) => y.s - x.s).map(x => x.a);
-        const actHits = overlay.allActions.map(it => ({ it, s: Math.max(score(it.label, ql, true), score(it.path, ql) * 0.4) }))
-            .filter(x => x.s > 0).sort((x, y) => y.s - x.s).map(x => x.it);
+        const inRemoveMenu = overlay.currentMenuId === "apps.remove";
+        const allowDestructive = inRemoveMenu || hasDestructiveIntent(ql);
+        const actHits = overlay.allActions
+            .filter(it => allowDestructive || !isDestructiveAction(it))
+            .map(it => ({ it, d: isDestructiveAction(it) ? 1 : 0, s: Math.max(score(it.label, ql, true), score(it.path, ql) * 0.4) }))
+            .filter(x => x.s > 0)
+            .sort((x, y) => (x.d - y.d) || (y.s - x.s))
+            .map(x => x.it);
 
-        // Inside a submenu, its own items come first
+        // Inside a submenu, its own items come first (destructive items still stay below apps & safe actions unless inside apps.remove)
         if (!inApps && overlay.currentMenuId !== "root" && node) {
-            const here = actHits.filter(it => it.menu === overlay.currentMenuId || (it.path || "").indexOf(node.title || "\u0000") >= 0);
+            const isHere = it => it.menu === overlay.currentMenuId || (it.path || "").indexOf(node.title || "\u0000") >= 0;
+            const here = actHits.filter(it => isHere(it) && (inRemoveMenu || !isDestructiveAction(it)));
             if (here.length) { header("In " + (node.title || "this menu")); here.slice(0, 8).forEach(it => rows.push(actionRow(it))); }
             const others = actHits.filter(it => here.indexOf(it) < 0);
             if (appHits.length) { header("Apps"); appHits.slice(0, 5).forEach(a => rows.push(appRow(a))); }

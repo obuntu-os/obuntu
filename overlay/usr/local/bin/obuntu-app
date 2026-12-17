@@ -38,6 +38,7 @@ KIND_OF = (
 )
 SOURCE_LABEL = {"apt": "apt package", "snap": "Snap", "flatpak": "Flatpak", "appimage": "AppImage",
                 "webapp": "Web app", "user": "Launcher entry", "unknown": "Unknown"}
+USER_DATA_NOTE = "Your personal files, settings, and project folders are kept."
 
 
 def run(argv, timeout=8):
@@ -117,6 +118,8 @@ def classify(path, entry):
 
 def core_reason(ident, name, entry, src):
     """A plain sentence when this app must not be removed, else ''."""
+    if src["source"] in ("webapp", "appimage"):
+        return ""
     pkg = src.get("package", "")
     ident = ident[:-8] if ident.endswith(".desktop") else ident
     if CORE_RE.match(ident) or CORE_RE.match(pathlib.Path(ident).name):
@@ -143,11 +146,11 @@ def apt_details(pkg):
 
 
 def apt_plan(pkg):
-    """Packages apt would purge with it: (list, blocking reason)."""
-    rc, out = run(["env", "LC_ALL=C", "apt-get", "-s", "purge", pkg], timeout=30)
+    """Packages apt would remove with it: (list, blocking reason)."""
+    rc, out = run(["env", "LC_ALL=C", "apt-get", "-s", "remove", pkg], timeout=30)
     if rc != 0:
         return [], "apt could not plan this removal."
-    removed = [ln.split()[1] for ln in out.splitlines() if ln.startswith("Purg ")]
+    removed = [ln.split()[1] for ln in out.splitlines() if ln.startswith(("Remv ", "Purg "))]
     bad = [p for p in removed if PROTECT_RE.match(p)]
     if bad:
         return removed, "Removing it would also remove " + ", ".join(bad) + ", which Obuntu needs."
@@ -176,7 +179,7 @@ def uninstall_cmd(src, path):
     """(argv to run, needs root, one-line description of what goes)."""
     s, pkg = src["source"], src.get("package", "")
     if s == "apt":
-        return ["pkexec", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "purge", "-y", pkg], True, f"the apt package {pkg}"
+        return ["pkexec", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "remove", "-y", pkg], True, f"the apt package {pkg}"
     if s == "snap":
         return ["pkexec", "snap", "remove", pkg], True, f"the Snap {pkg}"
     if s == "flatpak":
@@ -194,7 +197,8 @@ def uninstall_cmd(src, path):
 def info(ident, plan=False):
     path = find_desktop(ident)
     if path is None:
-        return {"id": ident, "found": False, "removable": False, "reason": "That app could not be found."}
+        return {"id": ident, "found": False, "removable": False, "reason": "That app could not be found.",
+                "preserves_user_data": True, "data_note": USER_DATA_NOTE}
     entry = read_entry(path)
     name = entry.get("Name", path.stem)
     src = classify(path, entry)
@@ -210,7 +214,8 @@ def info(ident, plan=False):
     out = {"id": path.stem, "found": True, "name": name, "desktop": str(path), "source": src["source"],
            "source_label": SOURCE_LABEL[src["source"]], "package": src.get("package", ""), "version": ver,
            "size": size, "size_text": human(size) if size else "", "needs_root": root, "removable": not reason,
-           "reason": reason, "what": what, "also": also}
+           "reason": reason, "what": what, "also": also,
+           "preserves_user_data": True, "data_note": USER_DATA_NOTE}
     if src.get("scope"):
         out["scope"] = src["scope"]
     return out
@@ -225,7 +230,7 @@ def uninstall(ident, dry=False):
     entry = read_entry(path)
     src = classify(path, entry)
     argv, _root, what = uninstall_cmd(src, path)
-    print(f"Removing {what}" + (f" (also: {', '.join(i['also'])})" if i["also"] else ""))
+    print(f"Removing {what}" + (f" (also: {', '.join(i['also'])})" if i["also"] else "") + f". {USER_DATA_NOTE}")
     if dry:
         print("Plan: " + (" ".join(argv) if argv else f"delete {path}") + "\n(dry run: nothing changed)")
         return 0
