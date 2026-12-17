@@ -1289,7 +1289,7 @@
     {
       "id": "pilot-native-backends",
       "name": "Pilot: native computer-use for every provider",
-      "description": "Computer control uses each provider's own computer-use protocol (Claude, OpenAI, Gemini, your Claude or ChatGPT plan, local vision models through Ollama) or a text-only planner that never sends screenshots. Cloud screenshots stay off unless you allow them; a cloud route then plans from the window structure only.",
+      "description": "Computer control uses each provider's own computer-use protocol (Claude, OpenAI, Gemini, your Claude or ChatGPT plan, local vision models through Ollama) or a text-only planner that never sends screenshots. Cloud screenshots stay off unless you allow them; a cloud route then plans from the window structure only. Even when allowed, Microsoft Teams, chat, email, password managers, authentication prompts and lock screens are automatically excluded from cloud screenshots and redacted from cloud text.",
       "area": "AI",
       "status": "experimental"
     },
@@ -1637,7 +1637,7 @@
     {
       "id": "voice-train-my-voice",
       "name": "Train Obuntu on my voice",
-      "description": "Optional: read sentences shown on screen to adapt speech recognition to your voice and words (Voices panel, \"Tune speech recognition to this voice\"). It runs in the background on an NVIDIA graphics card only, needs the PyTorch tuning tools installed, and the tuned model is only used if it makes measurably fewer mistakes on sentences it never trained on. Recordings stay on this computer and are deleted with the voice.",
+      "description": "Optional: read sentences shown on screen to adapt speech recognition to your voice and words (obuntu-voice-profiles / Voices panel, \"Tune speech recognition to this voice\"). Works standalone on any PC with on-device CPU vocabulary and pronunciation tuning (no GPU or PyTorch required), and upgrades automatically to GPU LoRA fine-tuning when an NVIDIA card and PyTorch are installed. The tuned profile is only adopted if it makes measurably fewer mistakes on held-out recordings. Recordings stay on this computer and are deleted with the voice.",
       "area": "Voice",
       "status": "experimental"
     },
