@@ -194,7 +194,8 @@ class Dictation:
         import numpy as np
         audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
         try:
-            return (self._adapter_model(speaker) or self.model).transcribe(audio, vocab)
+            return vp.apply_corrections((self._adapter_model(speaker) or self.model).transcribe(audio, vocab),
+                                        (speaker or {}).get("corrections"))
         except Exception as e:  # noqa: BLE001
             print(f"dictate_daemon: transcribe failed: {e}", file=sys.stderr)
             return ""

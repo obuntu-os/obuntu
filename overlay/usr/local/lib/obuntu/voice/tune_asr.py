@@ -106,7 +106,7 @@ def nvidia_available() -> bool:
 
 
 def launch(pid: str) -> dict:
-    """Start tuning in the background (NVIDIA GPU only). Returns {"ok", "message"}."""
+    """Start tuning in the background (LoRA on an NVIDIA GPU when PyTorch+PEFT exist, else the light CPU path). Returns {"ok", "message"}."""
     import subprocess
     vp.get(pid)
     cur = status(pid)
@@ -115,11 +115,9 @@ def launch(pid: str) -> dict:
     rd = readiness(pid)
     if not rd["ready"]:
         return {"ok": False, "message": rd["message"]}
-    if not nvidia_available():
-        return {"ok": False, "message": "Tuning needs an NVIDIA graphics card; this computer doesn't have one in use."}
-    py = find_python()
+    py = find_python() if nvidia_available() else None
     if not py:
-        return {"ok": False, "message": "Tuning needs the speech-tuning tools (PyTorch), which aren't installed on this computer."}
+        return launch_light(pid)
     write_status(pid, state="running", message="Starting…", base=base_for_runtime())
     log = open(tune_dir(pid) / "tune.log", "ab")
     os.chmod(tune_dir(pid) / "tune.log", 0o600)
@@ -129,6 +127,37 @@ def launch(pid: str) -> dict:
         argv = ["nice", "-n", "19"] + argv
     subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
     return {"ok": True, "message": "Tuning in the background on the NVIDIA GPU. You can keep using the computer."}
+
+
+def find_light_python() -> str | None:
+    """A Python with faster-whisper (CPU tuning, no PyTorch), or None."""
+    import subprocess
+    import sys
+    cands = [os.environ.get("OBUNTU_TUNE_PYTHON", ""), str(pathlib.Path.home() / ".local/share/obuntu/dictate-venv/bin/python3"), sys.executable]
+    for py in cands:
+        if py and pathlib.Path(py).exists():
+            r = subprocess.run([py, "-c", "import importlib.util as u, sys; sys.exit(0 if u.find_spec('faster_whisper') and u.find_spec('numpy') else 1)"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if r.returncode == 0:
+                return py
+    return None
+
+
+def launch_light(pid: str) -> dict:
+    """The CPU path (vocabulary + pronunciation corrections, voice/tune_light.py), used when LoRA can't run."""
+    import subprocess
+    py = find_light_python()
+    if not py:
+        return {"ok": False, "message": "Tuning needs the speech engine (faster-whisper), which isn't installed on this computer."}
+    write_status(pid, state="running", message="Starting…", method="light")
+    log = open(tune_dir(pid) / "tune.log", "ab")
+    os.chmod(tune_dir(pid) / "tune.log", 0o600)
+    env = {**os.environ, "PYTHONPATH": str(pathlib.Path(__file__).resolve().parents[1])}
+    argv = [py, str(pathlib.Path(__file__).with_name("tune_light.py")), "--profile", pid]
+    if shutil.which("nice"):
+        argv = ["nice", "-n", "19"] + argv
+    subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+    return {"ok": True, "message": "Tuning in the background. You can keep using the computer."}
 
 
 def main(argv=None) -> int:

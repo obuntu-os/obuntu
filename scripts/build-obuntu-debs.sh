@@ -106,6 +106,7 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-ai-accounts",
         "usr/local/bin/obuntu-voice-models",
         "usr/local/bin/obuntu-voice",
+        "usr/local/bin/obuntu-voice-profiles",
         "etc/systemd/user/obuntu-voice-listen.service",
         "etc/systemd/user/obuntu-dictate.service",
         "usr/local/bin/obuntu-phone",
