@@ -64,7 +64,7 @@ pub struct Ev<'a> {
     pub evidence: Vec<(&'a str, String)>,
     /// Skip the desktop pop-up (e.g. panel tasks and error notifications the user already sees).
     pub quiet: bool,
-    /// Also skip push webhooks / local hook commands (only for noisy test-harness coredumps).
+    /// Also skip push webhooks / local hook commands (for noisy test-harness coredumps and transient agent scopes).
     pub no_hooks: bool,
 }
 
@@ -266,18 +266,7 @@ pub fn coredump_extra_fp(sig: &str, comm: &str, cmdline: &str, message: &str) ->
 /// True for test-harness coredumps (`timeout` re-raising a child's fatal signal, `cargo test` binaries under
 /// `target*/.../deps/`, or `--test-threads` runners) that should stay quiet (no popup, no push webhook).
 pub fn is_test_harness_crash(comm: &str, exe: &str, cmdline: &str) -> bool {
-    if comm.eq_ignore_ascii_case("timeout") {
-        return true;
-    }
-    static CARGO_TEST_EXE: OnceLock<Regex> = OnceLock::new();
-    let cargo_exe = CARGO_TEST_EXE.get_or_init(|| Regex::new(r"/target[^/]*/[^/]+/deps/").unwrap());
-    if cargo_exe.is_match(exe) {
-        return true;
-    }
-    if cmdline.contains("--test-threads") {
-        return true;
-    }
-    false
+    classify::is_test_harness_noise(comm, exe, cmdline)
 }
 
 /// One `journalctl -o json` line -> an event, or None when it is not a problem worth keeping.
@@ -346,6 +335,7 @@ pub fn event_from_journal(e: &HashMap<String, String>, env: &Env) -> Option<Valu
         }
         let result = get("UNIT_RESULT");
         let scope = if user_unit.is_empty() { "system" } else { "user" };
+        let transient_scope = classify::is_transient_agent_scope(unit);
         if (result == "core-dump" || result == "signal") && !env.coredump {
             // No systemd-coredump on this system, so no coredump entry will ever arrive: the unit failure is the
             // only evidence of the crash. Record it as the crash it is (same shape as a coredump event).
@@ -354,6 +344,18 @@ pub fn event_from_journal(e: &HashMap<String, String>, env: &Env) -> Option<Valu
             static R: OnceLock<Regex> = OnceLock::new();
             let m = R.get_or_init(|| Regex::new(r"status=\d+/([A-Z0-9]+)").unwrap()).captures(&log).map(|c| format!("SIG{}", &c[1])).unwrap_or_default();
             let fp = if m.is_empty() { result.to_string() } else { m.clone() };
+            let mut evidence = vec![
+                ("program", prog.clone()),
+                ("signal", m.clone()),
+                ("unit", unit.to_string()),
+                ("scope", scope.to_string()),
+                ("result", result.to_string()),
+                ("message", get("MESSAGE").to_string()),
+                ("log", cap(&log, 25, 2400)),
+            ];
+            if transient_scope {
+                evidence.push(("transient scope", "yes".to_string()));
+            }
             return Some(make_event(
                 "crash",
                 &prog,
@@ -363,15 +365,9 @@ pub fn event_from_journal(e: &HashMap<String, String>, env: &Env) -> Option<Valu
                     unit,
                     component: unit,
                     extra_fp: &fp,
-                    evidence: vec![
-                        ("program", prog.clone()),
-                        ("signal", m.clone()),
-                        ("unit", unit.to_string()),
-                        ("scope", scope.to_string()),
-                        ("result", result.to_string()),
-                        ("message", get("MESSAGE").to_string()),
-                        ("log", cap(&log, 25, 2400)),
-                    ],
+                    evidence,
+                    quiet: transient_scope,
+                    no_hooks: transient_scope,
                     ..Default::default()
                 },
                 env.run,
@@ -384,6 +380,17 @@ pub fn event_from_journal(e: &HashMap<String, String>, env: &Env) -> Option<Valu
         argv.extend(["show", "-p", "FragmentPath", "--value", unit]);
         let frag = (env.run)(&argv).trim().to_string();
         let log = cap(&unit_log(unit, scope, env.run, 25), 25, 2400);
+        let mut evidence = vec![
+            ("unit", unit.to_string()),
+            ("scope", scope.to_string()),
+            ("result", result.to_string()),
+            ("message", get("MESSAGE").to_string()),
+            ("unit file", frag.clone()),
+            ("log", log),
+        ];
+        if transient_scope {
+            evidence.push(("transient scope", "yes".to_string()));
+        }
         return Some(make_event(
             "unit",
             unit,
@@ -394,14 +401,9 @@ pub fn event_from_journal(e: &HashMap<String, String>, env: &Env) -> Option<Valu
                 fragment: &frag,
                 component: unit,
                 extra_fp: result,
-                evidence: vec![
-                    ("unit", unit.to_string()),
-                    ("scope", scope.to_string()),
-                    ("result", result.to_string()),
-                    ("message", get("MESSAGE").to_string()),
-                    ("unit file", frag.clone()),
-                    ("log", log),
-                ],
+                evidence,
+                quiet: transient_scope,
+                no_hooks: transient_scope,
                 ..Default::default()
             },
             env.run,
