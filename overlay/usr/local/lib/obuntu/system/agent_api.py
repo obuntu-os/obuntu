@@ -236,7 +236,8 @@ REGISTRY: dict[str, Capability] = {}
 ALIASES = {"night_light": "display.night_light", "nightlight": "display.night_light",
            "wallpaper": "appearance.wallpaper", "theme": "appearance.theme", "dark_mode": "appearance.mode",
            "volume": "audio.volume", "mute": "audio.mute", "brightness": "display.brightness",
-           "dnd": "notifications.dnd", "do_not_disturb": "notifications.dnd"}
+           "dnd": "notifications.dnd", "do_not_disturb": "notifications.dnd",
+           "layout": "windows.layout", "window_layout": "windows.layout"}
 
 
 def register(cap: Capability) -> Capability:
@@ -856,6 +857,29 @@ register(Capability(
     "windows.focused", "The focused window ({} when none).", {"type": "object"}, _focused, redact=_redact_titles))
 
 
+def _window_layout(ctx: Ctx) -> str:
+    txt = ctx.read_text(ctx.obuntu_config / "window-layout.conf") or ""
+    m = re.search(r"^\s*#\s*obuntu-layout\s*:\s*([a-zA-Z0-9_-]+)", txt, re.M)
+    if m and m.group(1).lower() in ("freedom", "stacked", "tiling", "master"):
+        return m.group(1).lower()
+    if "obuntu-layout-freedom" in txt:
+        return "freedom"
+    if re.search(r"^\s*auto_group\s*=\s*(true|yes|on|1)\b", txt, re.M):
+        return "stacked"
+    if re.search(r"^\s*layout\s*=\s*master\b", txt, re.M):
+        return "master"
+    return "tiling"
+
+
+register(Capability(
+    "windows.layout", "Window layout mode: freedom (floating overlays), stacked (tabbed), tiling (splits) or master.",
+    {"type": "string", "enum": ["freedom", "stacked", "tiling", "master"],
+     "x-aliases": {"floating": "freedom", "float": "freedom", "overlay": "freedom",
+                   "tabbed": "stacked", "tabs": "stacked", "stack": "stacked",
+                   "dwindle": "tiling", "tile": "tiling", "splits": "tiling"}},
+    _window_layout, _cli(lambda v: ["obuntu-window", "layout", v, "--quiet"], 10), settle=3.0))
+
+
 def _active_ws(ctx: Ctx) -> int:
     ws = _hypr_json(ctx, "activeworkspace")
     if not isinstance(ws, dict) or "id" not in ws:
@@ -1406,6 +1430,8 @@ _INTENTS: list[tuple[re.Pattern[str], Callable[[re.Match[str]], tuple[str, Any]]
     (re.compile(r"^(?:switch to |use |set )?(power[- ]saver|balanced|performance) (?:mode|profile)$"),
      lambda m: ("power.profile", m.group(1).replace(" ", "-"))),
     (re.compile(r"^(?:go to |switch to )?workspace (\d{1,2})$"), lambda m: ("workspace.active", int(m.group(1)))),
+    (re.compile(r"^(?:switch to |use |set )?(freedom|stacked|tiling|master) (?:window )?layout$"),
+     lambda m: ("windows.layout", m.group(1))),
 ]
 
 

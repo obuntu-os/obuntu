@@ -22,12 +22,23 @@ PanelWindow {
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
     property bool light: false
+    property string winLayout: "tiling"
     FileView {
         path: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/obuntu/current/shell.json"
         printErrors: false   // optional file: a missing one is normal, not log spam
         watchChanges: true
         onFileChanged: reload()
         onLoaded: { try { desk.light = JSON.parse(text()).appearance === "light"; } catch (e) {} }
+    }
+    FileView {
+        path: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/obuntu/window-layout.conf"
+        printErrors: false
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {
+            const m = String(text()).match(/^\s*#\s*obuntu-layout\s*:\s*([a-z]+)/m);
+            if (m && m[1]) desk.winLayout = m[1];
+        }
     }
 
     // Keyboard: `qs -p /usr/share/obuntu/quickshell/shell.qml ipc call shell desktopMenu` (see shell.qml) opens the menu in the
@@ -184,7 +195,47 @@ PanelWindow {
                 Item_ { icon: "󰘔"; text: "Switch dock (Obuntu / Spacedock)"; onPicked: desk.run("obuntu-dock set style toggle") }
                 Item_ { icon: "󰘖"; text: "Auto-hide top bar on/off"; onPicked: desk.run("obuntu-bar set autohide toggle") }
                 Item_ { icon: "󰘔"; text: "Dock size & more…"; onPicked: desk.openPanel("appearance") }
-                Item_ { icon: "󰖯"; text: "Window title bars…"; onPicked: desk.openPanel("titlebars") }
+                Item_ { icon: "󰖯"; text: "Windows, layout & title bars…"; onPicked: desk.openPanel("titlebars") }
+                Line {}
+                Text {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 10
+                    Layout.topMargin: 2
+                    Layout.bottomMargin: 2
+                    text: "Window layout"
+                    color: Theme.c.muted
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textXs
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 6
+                    Layout.rightMargin: 6
+                    Layout.bottomMargin: 4
+                    columns: 2
+                    columnSpacing: 6
+                    rowSpacing: 6
+                    Repeater {
+                        model: [
+                            { id: "freedom", label: "Freedom" },
+                            { id: "stacked", label: "Stacked" },
+                            { id: "tiling",  label: "Tiling" },
+                            { id: "master",  label: "Master" }
+                        ]
+                        delegate: ObChip {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            text: modelData.label
+                            clickable: true
+                            tone: "accent"
+                            selected: desk.winLayout === modelData.id
+                            onClicked: {
+                                desk.winLayout = modelData.id;
+                                desk.run("obuntu-window layout " + modelData.id);
+                            }
+                        }
+                    }
+                }
                 Line {}
                 Item_ { icon: "󰍉"; text: "Search apps"; hint: "Super+Space"; onPicked: desk.run("obuntu-menu") }
                 Item_ { icon: "󰆍"; text: "Open terminal"; hint: "Super+↵"; onPicked: desk.run("obuntu-launch terminal") }

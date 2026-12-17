@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""obuntu-window: minimise and restore windows (Hyprland has no minimise of its own).
+"""obuntu-window: window management helpers for Hyprland (layouts, snapping, minimise).
 
 Minimised windows live on the hidden special:minimized workspace.
+  obuntu-window layout [freedom|stacked|tiling|master|cycle|status|write] [--json] [--quiet]
+                                     switch, cycle or inspect the persistent window layout
+  obuntu-window snap <left|right|maximize|center> [address]
+                                     float & snap the active (or given) window cleanly
   obuntu-window minimise [address]   minimise the active (or given) window
   obuntu-window restore [address]    bring back the given window, else the last minimised
   obuntu-window restore-all          bring every minimised window back here
@@ -22,6 +26,13 @@ import json
 import os
 import subprocess
 import sys
+
+_REPO_LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib", "obuntu")
+for _p in (_REPO_LIB, "/usr/local/lib/obuntu"):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from desktop import window_layout as wl  # noqa: E402
 
 WS = "special:minimized"
 
@@ -268,9 +279,79 @@ def close_window(addr: str | None) -> int:
     return 0
 
 
+def snap(side: str, addr: str | None = None) -> int:
+    try:
+        target = wl.normalize_snap(side)
+    except ValueError as e:
+        print(f"obuntu-window snap: {e}", file=sys.stderr)
+        return 2
+    c = client(addr)
+    if not c or not c.get("address"):
+        return 1
+    a = c["address"]
+    if c.get("fullscreen"):
+        disp("fullscreen", "0")
+    if c.get("grouped"):
+        disp("focuswindow", f"address:{a}")
+        disp("moveoutofgroup")
+    if not c.get("floating"):
+        disp("setfloating", f"address:{a}")
+    area = monitor_area(c)
+    rx, ry, rw, rh = wl.compute_snap_rect(area, target)
+    place(a, rx, ry, rw, rh)
+    disp("focuswindow", f"address:{a}")
+    disp("alterzorder", f"top,address:{a}")
+    return 0
+
+
+def layout_cmd(args: list[str]) -> int:
+    as_json = "--json" in args
+    quiet = "--quiet" in args
+    no_reload = "--no-reload" in args
+    pos = [x for x in args if not x.startswith("--")]
+    sub = pos[0].lower() if pos else "status"
+
+    if sub in ("status", "get", "show"):
+        data = wl.status_payload()
+        print(json.dumps(data, indent=2) if as_json else data["layout"])
+        return 0
+    if sub == "write":
+        wl.ensure_layout_conf()
+        if as_json:
+            print(json.dumps(wl.status_payload(), indent=2))
+        return 0
+    if sub == "cycle":
+        target = wl.next_layout(wl.read_layout())
+    else:
+        try:
+            target = wl.normalize_layout(sub)
+        except ValueError as e:
+            print(f"obuntu-window layout: {e}", file=sys.stderr)
+            return 2
+
+    res = wl.set_layout(
+        target,
+        reload_live=not no_reload,
+        quiet=quiet,
+        hj=hj,
+        disp=disp,
+        notify_fn=notify,
+    )
+    if as_json:
+        print(json.dumps(res, indent=2))
+    return 0
+
+
 def main(a: list[str]) -> int:
     cmd = a[0] if a else "minimise"
-    if cmd in ("minimise", "minimize"):
+    if cmd == "layout":
+        return layout_cmd(a[1:])
+    elif cmd == "snap":
+        if len(a) < 2:
+            print("Usage: obuntu-window snap <left|right|maximize|center> [address]", file=sys.stderr)
+            return 2
+        return snap(a[1], a[2] if len(a) > 2 else None)
+    elif cmd in ("minimise", "minimize"):
         close_overlay()
         addr = a[1] if len(a) > 1 else (hj("activewindow") or {}).get("address")
         if not addr:

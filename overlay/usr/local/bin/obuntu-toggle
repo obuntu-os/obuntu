@@ -10,9 +10,9 @@ action="${1:-menu}"
 
 case "$action" in
   layout)
-    # obuntu-toggle layout            cycle dwindle -> master -> scrolling (if available) -> dwindle
+    # obuntu-toggle layout            cycle freedom -> stacked -> tiling -> master (via obuntu-window layout)
     # obuntu-toggle layout floating   this workspace: every window floats (run again to tile)
-    # obuntu-toggle layout <name>     set dwindle|master|scrolling directly
+    # obuntu-toggle layout <name>     set freedom|stacked|tiling|master|dwindle|scrolling directly
     sub="${2:-cycle}"
     if [[ "$sub" == "floating" || "$sub" == "float" ]]; then
       ws="$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.name')"
@@ -64,6 +64,13 @@ PY
         obuntu_notify "Workspace ${ws}" "Floating: every window here floats (toggle again to tile)"
       fi
       exit 0
+    fi
+    if [[ "$sub" != "scrolling" ]] && command -v obuntu-window >/dev/null 2>&1; then
+      case "$sub" in
+        freedom|stacked|tiling|master|dwindle|cycle|status)
+          exec obuntu-window layout "$sub" "${@:3}"
+          ;;
+      esac
     fi
     # Scrolling needs the hyprscrolling plugin (hyprpm or a distro package). Load it if it's
     # installed but not loaded; never build or download anything here.

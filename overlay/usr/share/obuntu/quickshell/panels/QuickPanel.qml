@@ -26,8 +26,8 @@ Scope {
     property var targetScreen: null
     property real anchorX: -1          // screen x of the bar icon that opened us; -1 = right edge
 
-    // Old names still work: "system" is now Security, "mem"/"cpu" are Performance
-    function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : (n === "secure-boot" || n === "sb") ? "secureboot" : (n === "antivirus" || n === "av") ? "malware" : (n === "screen-share" || n === "sharing") ? "screenshare" : (n === "phone-companion" || n === "phones") ? "phone" : n === "doctor" ? "problems" : n; }
+    // Old names still work: "system" is now Security, "mem"/"cpu" are Performance, "windows"/"layout" open Windows
+    function norm(n) { return n === "system" ? "security" : (n === "mem" || n === "cpu") ? "perf" : (n === "windows" || n === "layout") ? "titlebars" : (n === "secure-boot" || n === "sb") ? "secureboot" : (n === "antivirus" || n === "av") ? "malware" : (n === "screen-share" || n === "sharing") ? "screenshare" : (n === "phone-companion" || n === "phones") ? "phone" : n === "doctor" ? "problems" : n; }
     function toggle(name, scr, x) {
         name = norm(name);
         if (dismiss.justClosed(scr) && dismiss.lastSection === name) return;   // that click already closed it
@@ -89,9 +89,9 @@ Scope {
         if (section === "power") { brightProc.running = true; kbdProc.running = true; qp.coolError = ""; qp.coolRefresh(); }
         if (section === "perf") { perfConfirm = ""; perfProc.running = true; }
         if (section === "calendar") calOffset = 0;
-        if (section === "titlebars") tbProc.running = true;
+        if (section === "titlebars") { tbProc.running = true; layoutProc.running = true; }
         if (section === "display") { qp.keepLeft = 0; dispProc.running = true; nightProc.running = true; }
-        if (section === "appearance") { themeProc.running = true; dockProc.running = true; appLoad(); }
+        if (section === "appearance") { themeProc.running = true; dockProc.running = true; layoutProc.running = true; appLoad(); }
         if (section === "tailscale" || section === "share") tsProc.running = true;
         if (section === "voice") { voiceProc.running = true; vmMore = ""; vmListProc.running = true; }
         if (section !== "share") qrPath = "";
@@ -1198,7 +1198,7 @@ Scope {
         onTriggered: qp.coolRefresh()
     }
 
-    // ---------- Window title bars (obuntu-titlebars) ----------
+    // ---------- Window title bars & layout (obuntu-titlebars / obuntu-window) ----------
     property var tb: ({})
     Process {
         id: tbProc
@@ -1210,6 +1210,25 @@ Scope {
         const t = Object.assign({}, qp.tb); t[k] = v; qp.tb = t;        // instant feedback
         tbSet.command = ["obuntu-titlebars", "set", k, String(v)];
         tbSet.running = true;
+    }
+    property string winLayout: "tiling"
+    Process {
+        id: layoutProc
+        command: ["obuntu-window", "layout", "status", "--json"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const d = JSON.parse(this.text);
+                    if (d && d.layout) qp.winLayout = d.layout;
+                } catch (e) {}
+            }
+        }
+    }
+    Process { id: layoutSet; onExited: layoutProc.running = true }
+    function setWinLayout(mode) {
+        qp.winLayout = mode;
+        layoutSet.command = ["obuntu-window", "layout", mode, "--quiet"];
+        layoutSet.running = true;
     }
 
     // ---------- Displays (obuntu-display) ----------
@@ -1417,7 +1436,7 @@ Scope {
                 : Math.max(8, Math.min(win.sw - win.implicitWidth - 8, Math.round(qp.anchorX - win.implicitWidth / 2)))
         }
         implicitWidth: qp.section === "calendar" ? Theme.panelNarrow
-            : (qp.section === "session" || qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "voice" || qp.section === "network" || qp.section === "tailscale" || qp.section === "secureboot" || qp.section === "malware" || qp.section === "screenshare" || qp.section === "phone" || qp.section === "problems") ? Theme.panelWide : Theme.panelW
+            : (qp.section === "session" || qp.section === "perf" || qp.section === "display" || qp.section === "appearance" || qp.section === "titlebars" || qp.section === "voice" || qp.section === "network" || qp.section === "tailscale" || qp.section === "secureboot" || qp.section === "malware" || qp.section === "screenshare" || qp.section === "phone" || qp.section === "problems") ? Theme.panelWide : Theme.panelW
         implicitHeight: body.implicitHeight + 28
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "obuntu-panel"
@@ -2659,6 +2678,31 @@ Scope {
                         qp.tbSetKey("buttons", order.filter(x => cur.indexOf(x) >= 0).join(","));
                     }
                     Title { text: "Windows" }
+                    Label { text: "Window layout" }
+                    Choice {
+                        label: "Window layout"
+                        options: [
+                            { value: "freedom", label: "Freedom" },
+                            { value: "stacked", label: "Stacked" },
+                            { value: "tiling",  label: "Tiling" },
+                            { value: "master",  label: "Master" }
+                        ]
+                        value: qp.winLayout
+                        onPicked: v => qp.setWinLayout(v)
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: qp.winLayout === "freedom"
+                            ? "Floating overlays like macOS, Windows & ChromeOS. Snap with Super+Ctrl+arrows."
+                            : qp.winLayout === "stacked"
+                            ? "Tabbed full-area stack. Switch tabs with Super+Alt+Tab; Super+G toggles grouping."
+                            : qp.winLayout === "master"
+                            ? "One primary master pane with a side stack."
+                            : "Automatic split panes (dwindle). Toggle float on any window with Super+T."
+                        color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
+                    }
+                    Sep {}
                     SwitchRow {
                         text: "Title bars"
                         sub: "Drag a bar to move its window, double-click to maximise"
@@ -2738,7 +2782,7 @@ Scope {
                         Layout.fillWidth: true
                         Layout.topMargin: 6
                         wrapMode: Text.WordWrap
-                        text: "Keys: Super+F fullscreen · Super+T float · Super+Shift+arrows swap · drag a window edge to resize"
+                        text: "Keys: Super+L layout · Super+Ctrl+arrows snap · Super+T float · Super+G tabs · Super+F fullscreen"
                         color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
                     }
                 }
@@ -3299,6 +3343,18 @@ Scope {
                                 ObButton { implicitHeight: 24; kind: "ghost"; text: "Install"; onClicked: qp.appInstall("Installing " + igRow.modelData.label + " icons", ["obuntu-icons", "install", igRow.modelData.pkg], "more") }
                             }
                         }
+                        Label { text: "Window layout" }
+                        Choice {
+                            label: "Window layout"
+                            options: [
+                                { value: "freedom", label: "Freedom" },
+                                { value: "stacked", label: "Stacked" },
+                                { value: "tiling",  label: "Tiling" },
+                                { value: "master",  label: "Master" }
+                            ]
+                            value: qp.winLayout
+                            onPicked: v => qp.setWinLayout(v)
+                        }
                         Label { text: "Window corners" }
                         Choice {
                             options: [{ value: "theme", label: "Theme default" }, { value: "rounded", label: "Rounded" }, { value: "sharp", label: "Sharp" }]
@@ -3362,7 +3418,7 @@ Scope {
                     }
                     Sep {}
                     Btn { icon: "󰍹"; label: "Displays & scaling"; onClicked: qp.section = "display" }
-                    Btn { icon: "󰖯"; label: "Window title bars & moving"; onClicked: qp.section = "titlebars" }
+                    Btn { icon: "󰖯"; label: "Windows, layout & title bars"; onClicked: qp.section = "titlebars" }
                 }
 
                 // ===== Calendar =====

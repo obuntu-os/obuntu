@@ -36,6 +36,28 @@ if [[ ! -f "${CFG}/hypr/obuntu-keys.conf" ]]; then
 EOF
 fi
 
+# Window layout config (hyprland.conf sources it, so it must exist on first login)
+if [[ ! -f "${CFG}/obuntu/window-layout.conf" ]]; then
+  if command -v obuntu-window >/dev/null 2>&1; then
+    obuntu-window layout write >/dev/null 2>&1 || true
+  fi
+  if [[ ! -f "${CFG}/obuntu/window-layout.conf" ]]; then
+    mkdir -p "${CFG}/obuntu"
+    cat > "${CFG}/obuntu/window-layout.conf" <<'EOF'
+# obuntu-layout: tiling
+# Managed by `obuntu-window layout`. User overrides belong in ~/.config/hypr/user.conf
+
+general {
+    layout = dwindle
+}
+
+group {
+    auto_group = false
+}
+EOF
+  fi
+fi
+
 # Sync system keyboard layout (/etc/default/keyboard) into Hyprland so UK/US/ISO/ANSI baremetal keyboards work cleanly
 if [[ ! -f "${CFG}/hypr/keyboard.conf" ]] || grep -q '^# auto-synced from /etc/default/keyboard' "${CFG}/hypr/keyboard.conf" 2>/dev/null; then
   k_lay="gb"; k_var=""; k_opt=""
