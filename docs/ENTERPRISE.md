@@ -132,8 +132,8 @@ through `@include login`, and the wizard checks and fixes it.
 Once joined, sign in with **Other user** on the Obuntu login screen. Offline sign-in works after the first online one
 (`cache_credentials = True`).
 
-There is one known gap: the greeter does not yet remember a directory user as the last user. A patch is proposed and
-needs review.
+The greeter remembers the last local or directory user (looked up through NSS/SSSD after safe username validation,
+storing only the username and session name with no passwords or secrets) and offers them again on the next sign-in.
 
 ---
 
@@ -173,7 +173,9 @@ sign in) always ask, whatever the policy says.
 nothing is ever remembered.
 `allow_phone_companion = false` turns the optional phone companion off (`obuntu-phone`: pairing a phone to see
 notifications and answer approval and password cards): the service stops, `obuntu-phone on` refuses, and the Phone companion
-switch is greyed out. Paired phones are kept but cannot connect while the policy is in force. See PHONE-COMPANION.md.
+switch is greyed out. Paired phones are kept but cannot connect while the policy is in force. `allow_phone_polkit = false`
+forbids root, sudo and USB permission prompts on paired phones, and `allow_phone_while_locked = false` blocks phone prompts
+while the screen is locked. See PHONE-COMPANION.md and PHONE-COMPANION-PHASE2.md.
 `allow_problem_reports = false` turns off Obuntu Doctor's "Report to Obuntu": the report drafts can still be read and copied
 for the IT team, but nothing can be sent to GitHub from the computer. The rest of Doctor (history, known fixes, the local AI)
 stays on this computer and is not affected. Cloud AI use follows the `[ai]` mode as everywhere else. See OBUNTU-DOCTOR.md.
@@ -253,7 +255,7 @@ processing are not involved: Obuntu never reads SYSVOL `Registry.pol` on its own
 
 | Policy | Enforcement point | Strength |
 |---|---|---|
-| `screen.lock_after_seconds` | `/etc/systemd/logind.conf.d/50-obuntu-policy.conf` (`IdleAction=lock`), plus a hypridle listener in `/etc/obuntu/managed/hypridle.conf` | logind is system-level. Whether it fires depends on the session reporting idle (IdleHint). **Not yet verified with Hyprland.** The hypridle part is user-editable. |
+| `screen.lock_after_seconds` | `/etc/systemd/logind.conf.d/50-obuntu-policy.conf` (`IdleAction=lock`), plus a hypridle listener (`pidof hyprlock \|\| hyprlock`) in `/etc/obuntu/managed/hypridle.conf` loaded via `obuntu-idle-lock start` | logind is system-level (depends on session `IdleHint`; **not yet verified with Hyprland**). `obuntu-idle-lock start` ensures `/etc/obuntu/managed/hypridle.conf` is loaded even if a user edits `~/.config/hypr/hypridle.conf` (preserving their other overrides), and Presentation/DND mode does not stop `hypridle` while managed. Because `hypridle` runs in the user session, a user who kills or replaces it directly is not stopped at the session level. |
 | `usb.storage = "block"` | usbguard rules `/etc/usbguard/rules.d/50-obuntu-policy.conf` if usbguard is installed. Otherwise a modprobe.d block of `usb_storage`/`uas`, which ignores the allow list. | System-level. Note that usbguard's own `rules.conf` is evaluated first. |
 | `firewall` | ufw rules with the comment `obuntu-policy`. Only rules Obuntu added are ever removed. Policy can turn ufw on, never off. | System-level. |
 | `apt.sources` / `allowed_origins` | A managed `/etc/apt/sources.list.d/obuntu-policy.sources`. Off-list source files are reported; with `remove_unlisted = true`, files whose sources are all off-list are renamed to `.disabled`. | System-level. Admins with sudo can still change apt. |

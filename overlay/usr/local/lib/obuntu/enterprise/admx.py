@@ -294,6 +294,8 @@ TEXT = {
     ("ai", "allow_remembered_grants"): ("Allow remembered permissions", "Permit \"always allow\" AI permission grants."),
     ("ai", "allow_secret_requests"): ("Allow AI secret requests", "Permit the AI to ask the user for secrets."),
     ("ai", "allow_phone_companion"): ("Allow the phone companion", "Permit pairing a phone as an AI companion."),
+    ("ai", "allow_phone_polkit"): ("Allow root and permission prompts on phone", "Permit administrator password, sudo and USB approval prompts on a paired phone."),
+    ("ai", "allow_phone_while_locked"): ("Allow phone prompts while screen is locked", "Permit approval and authentication prompts on a paired phone while the computer's screen is locked."),
     ("ai", "allow_cloud_screenshots"): ("Allow screenshots to cloud AI", "Permit screenshots to be sent to a cloud AI provider."),
     ("ai", "cloud_screenshot_block_apps"): ("Apps whose screenshots never go to cloud AI", "Application IDs or window classes (for example org.keepassxc.KeePassXC) whose windows are never sent to a cloud AI provider. One per line."),
     ("ai", "allow_problem_reports"): ("Allow problem reports", "Permit AI-assisted problem reports."),

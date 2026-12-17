@@ -137,14 +137,14 @@ PY
       rm -f "${STATE_DIR}/presentation"
       makoctl mode -r do-not-disturb 2>/dev/null || true
       if ! pgrep -x hypridle >/dev/null 2>&1; then
-        nohup hypridle >/dev/null 2>&1 &
+        nohup obuntu-idle-lock start >/dev/null 2>&1 &
       fi
       obuntu_notify "Presentation / DND" "Disabled (CE+ screen lock & notifications restored)"
     else
       touch "${STATE_DIR}/presentation"
       makoctl mode -a do-not-disturb 2>/dev/null || true
       obuntu_notify "Presentation / DND" "Enabled (notifications silenced; CE+ idle lock remains active in Enterprise profile)"
-      if [[ "$(obuntu_profile)" != "enterprise" ]]; then
+      if [[ "$(obuntu_profile)" != "enterprise" ]] && ! obuntu-idle-lock managed >/dev/null 2>&1; then
         pkill -x hypridle 2>/dev/null || true
       fi
     fi

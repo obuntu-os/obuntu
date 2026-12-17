@@ -300,6 +300,8 @@ POLICY_WORDS = {
     "ai.computer_control": ("AI may control the computer", allowed),
     "ai.allow_mcp_control": ("Other AI agents may control the computer", allowed),
     "ai.allow_phone_companion": ("Phone companion", allowed),
+    "ai.allow_phone_polkit": ("Root and permission prompts on phone", allowed),
+    "ai.allow_phone_while_locked": ("Phone prompts while screen is locked", allowed),
     "ai.allow_cloud_screenshots": ("Screenshots may go to cloud AI", allowed),
     "ai.allow_problem_reports": ("Problem reports may be sent", allowed),
     "voice.cloud_dictation": ("Cloud voice typing", allowed),

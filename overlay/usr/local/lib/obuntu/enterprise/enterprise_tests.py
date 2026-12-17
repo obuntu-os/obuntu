@@ -340,5 +340,124 @@ class ApplierTests(Root):
         self.assertIn("Intune", rep["note"])
 
 
+class GreeterLastUserTests(unittest.TestCase):
+    """Greeter last-user memory for local and directory (SSSD/NSS) users."""
+
+    @classmethod
+    def setUpClass(cls):
+        overlay_root = pathlib.Path(__file__).resolve().parents[5]
+        cls.greeter_bin = overlay_root / "usr/local/bin/obuntu-greeter"
+        if not cls.greeter_bin.is_file():
+            cls.greeter_bin = pathlib.Path("/usr/local/bin/obuntu-greeter")
+        cls.greeter_qml = overlay_root / "usr/share/obuntu/greeter/greeter.qml"
+        if not cls.greeter_qml.is_file():
+            cls.greeter_qml = pathlib.Path("/usr/share/obuntu/greeter/greeter.qml")
+        lines = cls.greeter_bin.read_text().splitlines()
+        body = []
+        inside = False
+        for ln in lines:
+            if not inside and "<<'PY'" in ln and "cannot build greeter data" in ln:
+                inside = True
+                continue
+            if inside and ln == "PY":
+                break
+            if inside:
+                body.append(ln)
+        assert body, "could not extract greeter data builder from obuntu-greeter"
+        cls.builder_src = "\n".join(body) + "\n"
+
+    def _run_builder(self, state_raw: str | None, *, local=None, directory=None, published_setup=None) -> dict:
+        import collections
+        import pwd
+        from unittest import mock
+
+        P = collections.namedtuple("P", "pw_name pw_passwd pw_uid pw_gid pw_gecos pw_dir pw_shell")
+        local_entries = local if local is not None else [
+            P("alice", "x", 1000, 1000, "Alice Local,,,", "/home/alice", "/bin/bash"),
+            P("svc", "x", 998, 998, "", "/", "/usr/sbin/nologin"),
+        ]
+        dir_entries = directory if directory is not None else {
+            "jdoe@corp.example": P("jdoe@corp.example", "*", 1515600001, 1515600001, "Jane Doe", "/home/jdoe", "/bin/bash"),
+            "JDOE@CORP.EXAMPLE": P("jdoe@corp.example", "*", 1515600001, 1515600001, "Jane Doe", "/home/jdoe", "/bin/bash"),
+            "jdoe": P("jdoe@corp.example", "*", 1515600001, 1515600001, "Jane Doe", "/home/jdoe", "/bin/bash"),
+            "CORP\\jdoe": P("CORP\\jdoe", "*", 1515600003, 1515600003, "Jane NetBIOS", "/home/jdoe", "/bin/bash"),
+            "ALICE": P("alice", "x", 1000, 1000, "Alice Local,,,", "/home/alice", "/bin/bash"),
+            "locked@corp.example": P("locked@corp.example", "*", 1515600002, 1515600002, "Locked", "/", "/usr/sbin/nologin"),
+            "root-alias": P("root", "x", 0, 0, "root", "/root", "/bin/bash"),
+            "nobody-alias": P("nobody", "x", 65534, 65534, "nobody", "/", "/bin/bash"),
+        }
+
+        def fake_getpwnam(name):
+            for p in local_entries:
+                if p.pw_name == name:
+                    return p
+            if name in dir_entries:
+                return dir_entries[name]
+            raise KeyError(name)
+
+        with tempfile.TemporaryDirectory() as td:
+            t = pathlib.Path(td)
+            out = t / "greeter.json"
+            pub = t / "pub"
+            pub.mkdir()
+            state = t / "state.json"
+            if state_raw is not None:
+                state.write_text(state_raw)
+            if published_setup:
+                published_setup(pub)
+            argv = ["build.py", str(out), str(pub), str(state), "Obuntu"]
+            with mock.patch.object(pwd, "getpwall", return_value=local_entries), \
+                    mock.patch.object(pwd, "getpwnam", side_effect=fake_getpwnam), \
+                    mock.patch.object(sys, "argv", argv):
+                exec(compile(self.builder_src, "obuntu-greeter-builder", "exec"), {"__name__": "__main__"})
+            return json.loads(out.read_text())
+
+    def test_remembers_local_and_directory_users(self):
+        d = self._run_builder(json.dumps({"user": "alice", "session": "obuntu"}))
+        self.assertEqual(d["lastUser"], "alice")
+        self.assertEqual([u["name"] for u in d["users"]], ["alice"])
+
+        d2 = self._run_builder(json.dumps({"user": "jdoe@corp.example", "session": "obuntu"}))
+        self.assertEqual(d2["lastUser"], "jdoe@corp.example")
+        self.assertEqual([u["name"] for u in d2["users"]], ["alice", "jdoe@corp.example"])
+        du = next(u for u in d2["users"] if u["name"] == "jdoe@corp.example")
+        self.assertTrue(du["directory"])
+        self.assertEqual(du["realName"], "Jane Doe")
+        self.assertEqual(du["uid"], 1515600001)
+        self.assertNotIn("password", json.dumps(d2).lower())
+
+    def test_canonicalizes_short_and_case_differing_directory_names(self):
+        for typed in ("jdoe", "JDOE@CORP.EXAMPLE", "  jdoe@corp.example  "):
+            d = self._run_builder(json.dumps({"user": typed, "session": "obuntu"}))
+            self.assertEqual(d["lastUser"], "jdoe@corp.example", typed)
+            self.assertEqual([u["name"] for u in d["users"]], ["alice", "jdoe@corp.example"], typed)
+        # Case-differing alias of an existing local user must not duplicate the entry
+        d_local = self._run_builder(json.dumps({"user": "ALICE", "session": "obuntu"}))
+        self.assertEqual(d_local["lastUser"], "alice")
+        self.assertEqual([u["name"] for u in d_local["users"]], ["alice"])
+        # NetBIOS DOMAIN\user form works too
+        d_nb = self._run_builder(json.dumps({"user": "CORP\\jdoe", "session": "obuntu"}))
+        self.assertEqual(d_nb["lastUser"], "CORP\\jdoe")
+        self.assertEqual([u["name"] for u in d_nb["users"]], ["alice", "CORP\\jdoe"])
+
+    def test_drops_nologin_system_nobody_and_invalid_names(self):
+        for bad in ("locked@corp.example", "root-alias", "nobody-alias", "ghost@corp.example",
+                    "../etc/passwd", "-rf", "alice bob", "alice;id", "a\nb", "..", "a" * 257, "CORP\\"):
+            d = self._run_builder(json.dumps({"user": bad, "session": "obuntu"}))
+            self.assertEqual(d["lastUser"], "alice", bad)
+            self.assertEqual([u["name"] for u in d["users"]], ["alice"], bad)
+
+    def test_malformed_state_file_is_ignored_cleanly(self):
+        for raw in ("not-json", "null", "[]", '{"user": 123, "session": ["x"]}'):
+            d = self._run_builder(raw)
+            self.assertEqual(d["lastUser"], "alice", raw)
+            self.assertEqual(d["lastSession"], "obuntu", raw)
+
+    def test_qml_flushes_state_synchronously_without_secrets(self):
+        qml = self.greeter_qml.read_text()
+        self.assertRegex(qml, r"FileView\s*\{\s*id:\s*stateFile;[^\n]*blockWrites:\s*true")
+        self.assertIn("stateFile.setText(JSON.stringify({ user: name, session:", qml)
+
+
 if __name__ == "__main__":
     unittest.main()

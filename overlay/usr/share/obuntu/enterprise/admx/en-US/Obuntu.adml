@@ -54,6 +54,10 @@
       <string id="ai_allow_secret_requests_Help">Permit the AI to ask the user for secrets.</string>
       <string id="ai_allow_phone_companion">Allow the phone companion</string>
       <string id="ai_allow_phone_companion_Help">Permit pairing a phone as an AI companion.</string>
+      <string id="ai_allow_phone_polkit">Allow root and permission prompts on phone</string>
+      <string id="ai_allow_phone_polkit_Help">Permit administrator password, sudo and USB approval prompts on a paired phone.</string>
+      <string id="ai_allow_phone_while_locked">Allow phone prompts while screen is locked</string>
+      <string id="ai_allow_phone_while_locked_Help">Permit approval and authentication prompts on a paired phone while the computer's screen is locked.</string>
       <string id="ai_allow_cloud_screenshots">Allow screenshots to cloud AI</string>
       <string id="ai_allow_cloud_screenshots_Help">Permit screenshots to be sent to a cloud AI provider.</string>
       <string id="ai_cloud_screenshot_block_apps">Apps whose screenshots never go to cloud AI</string>

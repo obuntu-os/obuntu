@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """obuntu-idle-lock: the idle screen lock (hypridle's 5-minute listener), and its one optional exception.
 
-  obuntu-idle-lock run          idle timeout reached: lock now (or, only if you turned it on, wait while an AI agent works)
-  obuntu-idle-lock cancel       you are active again: stop waiting (hypridle runs this on resume)
-  obuntu-idle-lock status       "on" / "off"  (Don't lock while an AI agent is actively working)
+  obuntu-idle-lock start           launch hypridle with user overrides + guaranteed managed policy include
+  obuntu-idle-lock effective-config print the hypridle config path `start` would use
+  obuntu-idle-lock managed         exit 0 when an organisation screen-lock policy is active, else 1
+  obuntu-idle-lock run             idle timeout reached: lock now (or, only if you turned it on, wait while an AI agent works)
+  obuntu-idle-lock cancel          you are active again: stop waiting (hypridle runs this on resume)
+  obuntu-idle-lock status          "on" / "off"  (Don't lock while an AI agent is actively working)
   obuntu-idle-lock on|off|toggle
 
 Security first: AI activity never holds off the lock unless "Don't lock while an AI agent is actively
 working" is on (off by default). Even then it gives up after 30 minutes, never applies while the lid is
-closed, and is ignored when your organisation sets the lock timeout (obuntu-policy). The lock itself is
-always `loginctl lock-session` (hypridle then shows hyprlock).
+closed, and is ignored when your organisation sets the lock timeout (obuntu-policy). The lock itself
+launches hyprlock directly (`pidof hyprlock || hyprlock`), because hypridle has no $XDG_SESSION_ID for
+`loginctl lock-session` and polkit refuses `loginctl lock-sessions` for normal users.
 """
 from __future__ import annotations
 
 import os
 import pathlib
+import re
 import signal
 import subprocess
 import sys
@@ -24,18 +29,118 @@ for _lib in (pathlib.Path("/usr/local/lib/obuntu"), pathlib.Path(__file__).resol
     if _lib.is_dir() and str(_lib) not in sys.path:
         sys.path.insert(0, str(_lib))
 
+DEFAULT_CONF = pathlib.Path("/usr/share/obuntu/hypr/hypridle.conf")
 MANAGED = pathlib.Path("/etc/obuntu/managed/hypridle.conf")
 LOGIND_DROPIN = pathlib.Path("/etc/systemd/logind.conf.d/50-obuntu-policy.conf")
+_SOURCE_RE = re.compile(r"^\s*source\s*=\s*(.+)$")
 
 
 def _lock() -> None:
-    subprocess.run(["loginctl", "lock-session"], check=False)
+    if subprocess.run(["pidof", "hyprlock"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode != 0:
+        subprocess.run(["hyprlock"], check=False)
+
+
+def _runtime_dir(runtime_dir: pathlib.Path | None = None) -> pathlib.Path:
+    if runtime_dir is not None:
+        d = pathlib.Path(runtime_dir) / "obuntu"
+    elif os.environ.get("XDG_RUNTIME_DIR"):
+        d = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]) / "obuntu"
+    else:
+        d = pathlib.Path("/tmp") / f"obuntu-{os.getuid()}"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return d
 
 
 def _pidfile() -> pathlib.Path:
-    d = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "obuntu"
-    d.mkdir(parents=True, exist_ok=True)
-    return d / "idle-lock.pid"
+    return _runtime_dir() / "idle-lock.pid"
+
+
+def _expand_source(raw: str, base_dir: pathlib.Path) -> pathlib.Path:
+    p = os.path.expandvars(os.path.expanduser(raw.strip()))
+    path = pathlib.Path(p)
+    if not path.is_absolute():
+        path = base_dir / path
+    return path
+
+
+def sources_file(conf: pathlib.Path, target: pathlib.Path, _seen: set[pathlib.Path] | None = None) -> bool:
+    """True when `conf` actively (non-comment) `source =`s `target`, directly or transitively."""
+    seen = set() if _seen is None else _seen
+    try:
+        resolved = conf.resolve()
+    except OSError:
+        resolved = conf
+    if resolved in seen:
+        return False
+    seen.add(resolved)
+    try:
+        want = target.resolve()
+    except OSError:
+        want = target
+    try:
+        lines = conf.read_text(errors="replace").splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = _SOURCE_RE.match(stripped)
+        if not m:
+            continue
+        rhs = m.group(1).split("#", 1)[0].strip()
+        if not rhs:
+            continue
+        child = _expand_source(rhs, conf.parent)
+        try:
+            child_res = child.resolve()
+        except OSError:
+            child_res = child
+        if child_res == want or child == target:
+            return True
+        if child.is_file() and sources_file(child, target, seen):
+            return True
+    return False
+
+
+def effective_config(
+    user_conf: pathlib.Path | None = None,
+    managed_conf: pathlib.Path | None = None,
+    default_conf: pathlib.Path | None = None,
+    runtime_dir: pathlib.Path | None = None,
+) -> pathlib.Path:
+    """Return the hypridle config path to pass to `hypridle -c`.
+
+    Preserves the user's own `~/.config/hypr/hypridle.conf` overrides, and guarantees that
+    `/etc/obuntu/managed/hypridle.conf` (when present) is always loaded even if the user edited
+    their local config and removed or commented out its `source =` line.
+    """
+    cfg_home = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or (pathlib.Path.home() / ".config"))
+    user_path = user_conf if user_conf is not None else (cfg_home / "hypr" / "hypridle.conf")
+    managed_path = managed_conf if managed_conf is not None else MANAGED
+    default_path = default_conf if default_conf is not None else DEFAULT_CONF
+
+    base = user_path if user_path.is_file() else default_path
+    if not managed_path.is_file() or sources_file(base, managed_path):
+        return base
+
+    out = _runtime_dir(runtime_dir) / "hypridle-effective.conf"
+    tmp = out.with_suffix(".tmp")
+    body = (
+        "# Generated by obuntu-idle-lock: keeps your hypridle.conf overrides and loads\n"
+        "# the organisation screen-lock policy.\n"
+        f"source = {base}\n"
+        f"source = {managed_path}\n"
+    )
+    tmp.write_text(body)
+    os.replace(tmp, out)
+    return out
+
+
+def start() -> int:
+    cfg = effective_config()
+    os.execvp("hypridle", ["hypridle", "-c", str(cfg)])
+    return 0
 
 
 def _managed() -> bool:
@@ -106,6 +211,13 @@ def cancel() -> int:
 
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else "status"
+    if cmd == "start":
+        return start()
+    if cmd == "effective-config":
+        print(effective_config())
+        return 0
+    if cmd == "managed":
+        return 0 if _managed() else 1
     if cmd == "run":
         return run()
     if cmd == "cancel":

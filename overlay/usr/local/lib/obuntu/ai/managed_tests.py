@@ -21,7 +21,8 @@ from ai import providers as ap  # noqa: E402
 
 LIB = pathlib.Path(__file__).resolve().parents[1]
 USER_HYBRID = '[ai]\nmode = "hybrid"\nallow_cloud_providers = true\nallow_subscriptions = true\n' \
-              '[computer]\nenabled = true\nallow_mcp_control = true\nallow_cloud_screenshots = true\n'
+              '[computer]\nenabled = true\nallow_mcp_control = true\nallow_cloud_screenshots = true\n' \
+              'allow_phone_companion = true\nallow_phone_polkit = true\nallow_phone_while_locked = true\n'
 ORG = {"schema": 1, "managed": True, "org": "Example Ltd", "serial": 3,
        "ai": {"mode": "local", "computer_control": False, "allow_mcp_control": False, "allow_cloud_screenshots": False},
        "voice": {"cloud_dictation": False}}
@@ -99,6 +100,37 @@ class ManagedTests(unittest.TestCase):
                     str(LIB), str(self.d / "ai-policy.toml"), str(self.d / "ai.json"))
         r = subprocess.run([__import__("sys").executable, "-c", code], env=env, capture_output=True, text=True, timeout=30)
         self.assertIn("Example Ltd", r.stdout, r.stderr)
+
+    def test_phone_polkit_and_while_locked_managed_override_user_prefs(self):
+        from companion import core as phone_core
+
+        # Unmanaged: user ai-policy.toml and user prefs allow both
+        pol = ap.load_full_policy()
+        self.assertTrue(pol["computer"]["allow_phone_polkit"])
+        self.assertTrue(pol["computer"]["allow_phone_while_locked"])
+        self.assertTrue(phone_core.policy_allows_polkit()[0])
+        self.assertTrue(phone_core.policy_allows_while_locked()[0])
+        self.assertTrue(phone_core.locked_prompts_allowed({"allow_while_locked": True})[0])
+
+        # Managed ai.json turns both off: organisation wins over ai-policy.toml and user prefs
+        self.manage({
+            "schema": 1, "managed": True, "org": "Example Ltd", "serial": 4,
+            "ai": {"allow_phone_companion": True, "allow_phone_polkit": False, "allow_phone_while_locked": False},
+            "voice": {},
+        })
+        pol = ap.load_full_policy()
+        self.assertFalse(pol["computer"]["allow_phone_polkit"])
+        self.assertFalse(pol["computer"]["allow_phone_while_locked"])
+        self.assertEqual(ap.managed_label("ai.allow_phone_polkit", pol), "Set by Example Ltd")
+        self.assertEqual(ap.managed_label("ai.allow_phone_while_locked", pol), "Set by Example Ltd")
+
+        ok_pk, why_pk = phone_core.policy_allows_polkit()
+        self.assertFalse(ok_pk)
+        self.assertIn("organisation", why_pk)
+
+        ok_lk, why_lk = phone_core.locked_prompts_allowed({"allow_while_locked": True})
+        self.assertFalse(ok_lk)
+        self.assertIn("organisation", why_lk)
 
 
 if __name__ == "__main__":
