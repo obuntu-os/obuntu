@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Scoped Obuntu bridge for `omarchy-i18n` called by priard/spacedock.
+set -euo pipefail
+key="${1:-}"
+shift || true
+case "$key" in
+  tailscale.sendToTitle) echo "Send to ${1:-device}" ;;
+  *) echo "${key##*.}" ;;
+esac

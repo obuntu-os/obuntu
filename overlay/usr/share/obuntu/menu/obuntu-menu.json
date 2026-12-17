@@ -1145,6 +1145,20 @@
           "state": "jq -r '.previews // \"on\"' \"${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock-settings.json\" 2>/dev/null || echo on"
         },
         {
+          "id": "dock_spacedock",
+          "icon": "󰘔",
+          "label": "Spacedock workspace dock (priard/spacedock)",
+          "action": "obuntu-dock set style toggle",
+          "state": "jq -r 'if .style == \"spacedock\" then \"on\" else \"off\" end' \"${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock-settings.json\" 2>/dev/null || echo off"
+        },
+        {
+          "id": "spacedock_settings",
+          "icon": "󰒓",
+          "label": "Spacedock settings (workspaces, folders, appearance)",
+          "action": "obuntu-spacedock settings",
+          "when": "[ \"$(jq -r '.style // \"obuntu\"' \"${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock-settings.json\" 2>/dev/null)\" = spacedock ]"
+        },
+        {
           "id": "bar_autohide",
           "icon": "󰘖",
           "label": "Auto-hide the top bar",

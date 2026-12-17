@@ -76,6 +76,13 @@
       "status": "experimental"
     },
     {
+      "id": "dock-spacedock",
+      "name": "Spacedock workspace dock (optional)",
+      "description": "Optional priard/spacedock (MIT) Hyprland workspace dock managed by obuntu-spacedock and Appearance > Dock style (Obuntu / Spacedock): groups apps by workspace, folds inactive sections, supports shelf pins, folders, removable drives, Tailnet and agent badges, live-syncs colours with all 25 Obuntu themes via qs.Commons, hides Obuntu's default dock automatically while active, and adds Obuntu's live per-app window preview popover (ScreencopyView thumbnails, close button, sensitive-window blur, keeps dock open on hover). Unit-tested and offscreen QML smoke-tested; not yet proven on a live screen.",
+      "area": "Desktop",
+      "status": "experimental"
+    },
+    {
       "id": "desktop-menu",
       "name": "Right-click desktop menu",
       "description": "Right-click the empty desktop to change theme, switch dark/light, open Display, Dock and title-bar settings, or open search, terminal, files and screenshots.",

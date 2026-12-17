@@ -289,6 +289,7 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-form",
         "usr/local/bin/obuntu-task",
         "usr/local/bin/obuntu-dock",
+        "usr/local/bin/obuntu-spacedock",
         "usr/local/bin/obuntu-window",
         "etc/systemd/user/obuntu-tailscale-places.service",
         "etc/systemd/user/obuntu-tailscale-places.timer",
@@ -298,6 +299,7 @@ def classify(rel: str) -> str | None:
     }
     desk_prefixes = (
         "usr/local/lib/obuntu/desktop/",
+        "usr/local/lib/obuntu/spacedock/",
         "usr/local/lib/obuntu/winapp/",
         "usr/share/obuntu/winapp/",
         "usr/share/obuntu/migrations/",

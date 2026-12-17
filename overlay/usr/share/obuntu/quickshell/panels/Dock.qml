@@ -32,6 +32,7 @@ PanelWindow {
     property string autohide: "off"           // off | on | smart (hide when windows are open)
     property bool hovering: false
     property string previews: "on"            // on | off (off = titles only in the popover)
+    property string dockStyle: "obuntu"       // obuntu | spacedock (hides built-in dock when spacedock is active)
     readonly property real k: dsize === "large" ? 1.55 : dsize === "medium" ? 1.25 : 1.0
     readonly property bool busyDesk: {
         const ws = Hyprland.focusedWorkspace;
@@ -131,7 +132,7 @@ PanelWindow {
     // after the real setting loaded, so windows stopped short of the bottom and the
     // hidden dock's trigger strip sat above the screen edge (never revealed).
     property bool settingsLoaded: false
-    visible: settingsLoaded && !hiddenByUser
+    visible: settingsLoaded && !hiddenByUser && dockStyle !== "spacedock"
     anchors.bottom: true
     margins.bottom: autohide === "off" ? 6 : 0
     exclusiveZone: (visible && autohide === "off") ? (implicitHeight + 6) : 0
@@ -150,6 +151,7 @@ PanelWindow {
                 dock.dsize = j.size || "small";
                 dock.autohide = j.autohide || "off";
                 dock.previews = j.previews === "off" ? "off" : "on";
+                dock.dockStyle = j.style === "spacedock" ? "spacedock" : "obuntu";
             } catch (e) {}
             dock.settingsLoaded = true;
         }

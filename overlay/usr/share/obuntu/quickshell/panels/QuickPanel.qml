@@ -1252,7 +1252,7 @@ Scope {
     }
 
     // ---------- Dock (obuntu-dock) ----------
-    property var dockCfg: ({ size: "small", autohide: "off" })
+    property var dockCfg: ({ size: "small", autohide: "off", style: "obuntu" })
     Process {
         id: dockProc
         command: ["obuntu-dock", "get"]
@@ -3319,6 +3319,18 @@ Scope {
                             }
                         }
                         Sep {}
+                        Label { text: "Dock style" }
+                        Choice {
+                            options: [{ value: "obuntu", label: "Obuntu" }, { value: "spacedock", label: "Spacedock" }]
+                            value: qp.dockCfg.style || "obuntu"
+                            onPicked: v => qp.dockSetKey("style", v)
+                        }
+                        Btn {
+                            visible: (qp.dockCfg.style || "obuntu") === "spacedock"
+                            icon: "󰒓"
+                            label: "Spacedock settings…"
+                            onClicked: { qp.close(); Quickshell.execDetached(["obuntu-spacedock", "settings"]); }
+                        }
                         Label { text: "Dock size" }
                         Choice {
                             options: [{ value: "small", label: "Small" }, { value: "medium", label: "Medium" }, { value: "large", label: "Large" }]
