@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Train Obuntu on my voice (optional, local): record short calibration sentences, learn who is speaking,
+# tune speech recognition to a voice. No arguments: open the Voices panel (record in the window, no terminal).
+# With arguments: the same as `obuntu-voice profile ...` (list, add, record-prompt, finish, tune, delete).
+set -u
+if [ "$#" -gt 0 ]; then
+    exec obuntu-voice profile "$@"
+fi
+if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v qs >/dev/null 2>&1 \
+        && qs -p /usr/share/obuntu/quickshell/shell.qml ipc call voiceprofiles open >/dev/null 2>&1; then
+    exit 0
+fi
+echo "The Voices panel needs the desktop. From a terminal:" >&2
+echo "  obuntu-voice-profiles add \"Your name\"      then:  obuntu-voice-profiles record-prompt ID  (repeat), finish ID, tune ID" >&2
+exec obuntu-voice profile list

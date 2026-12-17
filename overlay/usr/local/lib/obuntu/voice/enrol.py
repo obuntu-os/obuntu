@@ -253,6 +253,20 @@ def _write_level(**kw) -> None:
         pass
 
 
+def recorder_cmd() -> list[str]:
+    """Raw 16 kHz s16 mono to stdout, from the first recorder that is installed:
+    pw-record (PipeWire), then arecord (ALSA), then ffmpeg. RuntimeError (plain words) if none."""
+    if shutil.which("pw-record"):
+        from voice import store as vs
+        return vs.record_cmd(RATE)[:-1] + ["--media-name=Obuntu Voice (learning a voice)", "-"]
+    if shutil.which("arecord"):
+        return ["arecord", "-q", "-t", "raw", "-f", "S16_LE", "-r", str(RATE), "-c", "1"]
+    if shutil.which("ffmpeg"):
+        return ["ffmpeg", "-loglevel", "quiet", "-f", "pulse", "-i", "default", "-ac", "1", "-ar", str(RATE),
+                "-f", "s16le", "-"]
+    raise RuntimeError("no recording tool is installed: install pipewire (pw-record) or alsa-utils (arecord)")
+
+
 def _pcm_stream(source_wav: str | None):
     """Yields 100 ms chunks of 16 kHz s16 mono: from the microphone, or a file (tests)."""
     chunk = RATE // 10 * 2
@@ -264,9 +278,10 @@ def _pcm_stream(source_wav: str | None):
         for i in range(0, len(raw), chunk):
             yield raw[i:i + chunk]
         return
-    from voice import store as vs
-    proc = subprocess.Popen(vs.record_cmd(RATE)[:-1] + ["--media-name=Obuntu Voice (learning a voice)", "-"],
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        proc = subprocess.Popen(recorder_cmd(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        raise RuntimeError("the microphone can't be used: " + str(e)) from e
     try:
         while True:
             buf = proc.stdout.read(chunk) if proc.stdout else b""
@@ -280,6 +295,12 @@ def _pcm_stream(source_wav: str | None):
                 proc.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 proc.kill()
+
+
+def _chain(first, rest):
+    if first is not None:
+        yield first
+    yield from rest
 
 
 def record_prompt(pid: str, prompt_id: str, max_seconds: float = 8.0, source_wav: str | None = None) -> dict:
@@ -297,7 +318,13 @@ def record_prompt(pid: str, prompt_id: str, max_seconds: float = 8.0, source_wav
     floor, heard, quiet, t0 = None, False, 0, time.monotonic()
     levels: list[float] = []
     _write_level(state="recording", profile=pid, prompt=prompt_id, level=0.0, levels=[])
-    for buf in _pcm_stream(source_wav):
+    try:
+        stream = _pcm_stream(source_wav)
+        first = next(stream, None)
+    except (RuntimeError, ValueError):
+        _write_level(state="error", profile=pid, prompt=prompt_id, level=0.0, levels=[])
+        raise
+    for buf in _chain(first, stream):
         out += buf
         a = array.array("h")
         a.frombytes(buf[: len(buf) // 2 * 2])

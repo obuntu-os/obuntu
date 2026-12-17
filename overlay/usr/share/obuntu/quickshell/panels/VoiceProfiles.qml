@@ -766,7 +766,7 @@ PanelWindow {
                         ObButton {
                             kind: "secondary"; icon: "󰑓"
                             text: vpp.tune.state === "running" ? "Tuning…" : "Tune speech recognition to this voice"
-                            description: "Runs in the background on the NVIDIA graphics card; only kept if it makes fewer mistakes"
+                            description: "Runs in the background; only kept if it makes fewer mistakes on sentences it has not heard"
                             enabled_: vpp.tune.state !== "running" && !vpp.busy
                             onClicked: vpp.startTune()
                         }
@@ -774,8 +774,11 @@ PanelWindow {
                     }
                     Note {
                         text: vpp.tune.message ? vpp.tune.message
+                            + (vpp.tune.wer_before !== undefined && vpp.tune.wer_after !== undefined
+                               ? " Mistakes on sentences it hadn't heard: " + Math.round(vpp.tune.wer_before * 100) + "% before, "
+                                 + Math.round(vpp.tune.wer_after * 100) + "% after." : "")
                             : (vpp.tune.readiness && !vpp.tune.readiness.ready ? vpp.tune.readiness.message
-                               : "Optional. Obuntu trains a copy of the speech model on these recordings and keeps it only if it understands this person better.")
+                               : "Optional. Obuntu learns this person's words and way of saying them from these recordings (a full model copy too when PyTorch is installed), and keeps it only if it understands them better.")
                     }
 
                     Rectangle { Layout.fillWidth: true; Layout.topMargin: 8; height: 1; color: Theme.c.border }

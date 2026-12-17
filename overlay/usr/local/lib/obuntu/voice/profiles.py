@@ -120,6 +120,26 @@ def get(pid: str) -> dict:
     return _normalise(p)
 
 
+def _clean_corrections(c) -> dict:
+    """{"how it was heard": "what was said"}: learned by light tuning (voice/tune_light.py)."""
+    if not isinstance(c, dict):
+        return {}
+    out = {}
+    for k, v in c.items():
+        k, v = " ".join(str(k).lower().split())[:60], " ".join(str(v).split())[:60]
+        if k and v and k != v.lower():
+            out[k] = v
+    return dict(list(out.items())[:200])
+
+
+def apply_corrections(text: str, corrections: dict | None) -> str:
+    """Whole-word, case-insensitive replacements; longest phrase first."""
+    import re
+    for k in sorted((corrections or {}), key=len, reverse=True):
+        text = re.sub(r"(?<![\w'])" + re.escape(k) + r"(?![\w'])", lambda _m, v=corrections[k]: v, text, flags=re.I)
+    return text
+
+
 def _normalise(p: dict) -> dict:
     role = p.get("role") if p.get("role") in ROLES else "guest"
     resp = p.get("respond") if isinstance(p.get("respond"), dict) else {}
@@ -135,7 +155,8 @@ def _normalise(p: dict) -> dict:
                     "language": str(resp.get("language") or "auto")[:12]},
         "permissions": perms,
         "asr": {"vocab": [str(w)[:80] for w in (asr.get("vocab") or []) if str(w).strip()][:200],
-                "adapter": asr.get("adapter") or None},
+                "adapter": asr.get("adapter") or None,
+                "corrections": _clean_corrections(asr.get("corrections"))},
         "enrolled": bool(p.get("enrolled")),
     }
 
@@ -221,6 +242,8 @@ def update(pid: str, **changes) -> dict:
             elif k == "vocab":
                 words = v if isinstance(v, list) else str(v).split(",")
                 p["asr"]["vocab"] = [" ".join(str(w).split())[:80] for w in words if str(w).strip()][:200]
+            elif k == "corrections":
+                p["asr"]["corrections"] = _clean_corrections(v)
             elif k == "adapter":
                 p["asr"]["adapter"] = str(v) if v else None
             elif k in PERMS:
@@ -352,7 +375,8 @@ def _speaker_from(p: dict, score: float, margin: float, thr: float) -> dict:
     return {"id": p["id"], "display_name": p["display_name"], "address_as": p["respond"]["address_as"] or p["display_name"],
             "role": p["role"], "known": True, "p": round(prob, 3), "score": round(score, 3), "margin": round(margin, 3),
             "reason": "", "style": p["respond"]["style"], "language": p["respond"]["language"],
-            "permissions": dict(p["permissions"]), "vocab": list(p["asr"]["vocab"]), "adapter": p["asr"]["adapter"]}
+            "permissions": dict(p["permissions"]), "vocab": list(p["asr"]["vocab"]), "adapter": p["asr"]["adapter"],
+            "corrections": dict(p["asr"].get("corrections") or {})}
 
 
 def identify(embedding, candidates: list | None = None, margin: float = MARGIN) -> dict:

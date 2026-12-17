@@ -1398,6 +1398,12 @@
           "action": "obuntu-dictate setup"
         },
         {
+          "id": "voice_train",
+          "icon": "󰍬",
+          "label": "Train Obuntu on my voice (optional)",
+          "action": "obuntu-voice-profiles"
+        },
+        {
           "id": "voice_models",
           "icon": "󰓃",
           "label": "Voice models (dictation, clean-up, assistant)",
