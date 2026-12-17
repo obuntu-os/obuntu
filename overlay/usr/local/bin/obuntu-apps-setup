@@ -41,7 +41,10 @@ SELF="/usr/local/bin/obuntu-apps-setup"
 SETS="bare standard"
 FILE_MANAGERS="flea thunar"
 BROWSERS="zen ladybird firefox chromium brave chrome none"
-ADDONS_ALL="ai ai-app office dev media gaming malware-light malware-full"
+WINDOW_LAYOUTS="freedom stacked tiling master"
+DOCK_STYLES="obuntu spacedock autohide hidden"
+BAR_STYLES="default minimal autohide hidden"
+ADDONS_ALL="ai ai-app office dev media gaming malware-light malware-full phone android winapp enterprise"
 
 # apt groups. install-obuntu-overlay.sh's "extras" (bundled in the ISO's offline pool) must
 # list standard + dev + malware-full + thunar; tests/test-installer.sh checks they stay in sync.
@@ -53,6 +56,8 @@ group_packages() {
     office)   echo "libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3" ;;
     media)    echo "gimp inkscape audacity obs-studio" ;;
     ai-app)   echo "obuntu-ai-studio" ;;
+    phone)    echo "obuntu-phone" ;;
+    android)  echo "obuntu-android" ;;
     malware-light) echo "clamav clamav-freshclam rkhunter" ;;
     malware-full)  echo "clamav clamav-freshclam clamav-daemon rkhunter" ;;
     *)        return 1 ;;
@@ -90,18 +95,25 @@ run() {
 # ---------------------------------------------------------------- choices file
 # KEY=value lines, never sourced (it's read by root).
 C_SET=bare C_FILES=flea C_BROWSER=zen C_ADDONS="" C_ASKED=""
+C_WINDOW_LAYOUT="" C_THEME="" C_DOCK_STYLE="" C_BAR_STYLE="" C_PROFILE=""
 load_choices() {
   C_SET=bare C_FILES=flea C_BROWSER=zen C_ADDONS="" C_ASKED=""
+  C_WINDOW_LAYOUT="" C_THEME="" C_DOCK_STYLE="" C_BAR_STYLE="" C_PROFILE=""
   [[ -r "$CHOICES" ]] || return 1
   local k v
   while IFS='=' read -r k v; do
-    v="${v//[^a-z0-9,_-]/}"
+    v="${v//[^a-zA-Z0-9,_-]/}"
     case "$k" in
       SET) in_list "$v" "$SETS" && C_SET="$v" ;;
       FILES) in_list "$v" "$FILE_MANAGERS" && C_FILES="$v" ;;
       BROWSER) in_list "$v" "$BROWSERS" && C_BROWSER="$v" ;;
       ADDONS) C_ADDONS="$(clean_addons "$v")" ;;
       ASKED) C_ASKED="$v" ;;
+      PROFILE) [[ "$v" =~ ^(bare|standard|developer|ai|custom)$ ]] && C_PROFILE="$v" ;;
+      WINDOW_LAYOUT) in_list "$v" "$WINDOW_LAYOUTS" && C_WINDOW_LAYOUT="$v" ;;
+      THEME) [[ "$v" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]] && C_THEME="$v" ;;
+      DOCK_STYLE) in_list "$v" "$DOCK_STYLES" && C_DOCK_STYLE="$v" ;;
+      BAR_STYLE) in_list "$v" "$BAR_STYLES" && C_BAR_STYLE="$v" ;;
     esac
   done < "$CHOICES"
   return 0
@@ -118,12 +130,18 @@ clean_addons() {   # "a, b,bogus" -> "a,b" (known add-ons only, no duplicates)
   printf '%s' "$out"
 }
 has_addon() { [[ ",$C_ADDONS," == *",$1,"* ]]; }
-save_choices() {   # save_choices set files browser addons asked
+save_choices() {   # save_choices set files browser addons asked [layout] [theme] [dock] [bar] [profile]
   in_list "$1" "$SETS" || { echo "Unknown set: $1 (bare|standard)" >&2; return 2; }
   in_list "$2" "$FILE_MANAGERS" || { echo "Unknown file manager: $2 ($FILE_MANAGERS)" >&2; return 2; }
   in_list "$3" "$BROWSERS" || { echo "Unknown browser: $3 ($BROWSERS)" >&2; return 2; }
+  local layout="${6:-$C_WINDOW_LAYOUT}" theme="${7:-$C_THEME}" dock="${8:-$C_DOCK_STYLE}" bar="${9:-$C_BAR_STYLE}" prof="${10:-$C_PROFILE}"
   local body
-  body="$(printf 'SET=%s\nFILES=%s\nBROWSER=%s\nADDONS=%s\nASKED=%s\n' "$1" "$2" "$3" "$(clean_addons "$4")" "${5:-welcome}")"
+  body="$(printf 'SET=%s\nFILES=%s\nBROWSER=%s\nADDONS=%s\nASKED=%s' "$1" "$2" "$3" "$(clean_addons "$4")" "${5:-welcome}")"
+  [[ -n "$prof" ]] && body+=$'\n'"PROFILE=${prof}"
+  [[ -n "$layout" ]] && body+=$'\n'"WINDOW_LAYOUT=${layout}"
+  [[ -n "$theme" ]] && body+=$'\n'"THEME=${theme}"
+  [[ -n "$dock" ]] && body+=$'\n'"DOCK_STYLE=${dock}"
+  [[ -n "$bar" ]] && body+=$'\n'"BAR_STYLE=${bar}"
   if [[ "$DRY" == 1 ]]; then printf '[dry-run] write %s:\n%s\n' "$CHOICES" "$body"; return 0; fi
   mkdir -p "$(dirname "$CHOICES")"
   printf '%s\n' "$body" > "$CHOICES.tmp" && chmod 0644 "$CHOICES.tmp" && mv -f "$CHOICES.tmp" "$CHOICES"
@@ -301,12 +319,18 @@ install_system() {
     apt_install $(group_packages standard) || ok=1
   fi
   local g
-  for g in ai-app dev office media; do
+  for g in ai-app dev office media phone android; do
     has_addon "$g" || continue
     say "Installing add-on: ${g}..."
     # shellcheck disable=SC2046
     apt_install $(group_packages "$g") || ok=1
   done
+  if has_addon winapp; then
+    say "Add-on enabled: Windows apps (obuntu-winapp)"
+  fi
+  if has_addon enterprise; then
+    say "Add-on enabled: Enterprise & directory tools"
+  fi
   # Optional antivirus (off unless chosen): packages, then the mode (units are enabled, signatures
   # are fetched when there is internet). Full wins if both are somehow set.
   local m
@@ -406,6 +430,46 @@ user_steps() {
         # init-user.sh would otherwise make Zen the default the first time it sees it
         mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu" && touch "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/.zen-default-set"
       fi
+    fi
+  fi
+  # Theme, window layout, dock & bar style (applied once per saved choice)
+  if [[ -n "$C_THEME" && "$(cat "$st/apps-theme-done" 2>/dev/null)" != "$C_THEME" ]]; then
+    if [[ "$DRY" == 1 ]]; then say "[dry-run] obuntu-theme-set $C_THEME"
+    elif command -v obuntu-theme-set >/dev/null 2>&1; then
+      obuntu-theme-set "$C_THEME" >/dev/null 2>&1 || true
+      printf '%s\n' "$C_THEME" > "$st/apps-theme-done"
+    fi
+  fi
+  if [[ -n "$C_WINDOW_LAYOUT" && "$(cat "$st/apps-layout-done" 2>/dev/null)" != "$C_WINDOW_LAYOUT" ]]; then
+    if [[ "$DRY" == 1 ]]; then say "[dry-run] window-layout $C_WINDOW_LAYOUT"
+    else
+      mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu"
+      printf '%s\n' "$C_WINDOW_LAYOUT" > "${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/window-layout"
+      command -v obuntu-window >/dev/null 2>&1 && { obuntu-window layout "$C_WINDOW_LAYOUT" >/dev/null 2>&1 || true; }
+      printf '%s\n' "$C_WINDOW_LAYOUT" > "$st/apps-layout-done"
+    fi
+  fi
+  if [[ -n "$C_DOCK_STYLE" && "$(cat "$st/apps-dock-done" 2>/dev/null)" != "$C_DOCK_STYLE" ]]; then
+    if [[ "$DRY" == 1 ]]; then say "[dry-run] dock-style $C_DOCK_STYLE"
+    elif command -v obuntu-dock >/dev/null 2>&1; then
+      case "$C_DOCK_STYLE" in
+        obuntu|spacedock) obuntu-dock set style "$C_DOCK_STYLE" >/dev/null 2>&1 || true; obuntu-dock set autohide off >/dev/null 2>&1 || true ;;
+        autohide) obuntu-dock set autohide smart >/dev/null 2>&1 || true ;;
+        hidden) obuntu-dock set autohide on >/dev/null 2>&1 || true ;;
+      esac
+      printf '%s\n' "$C_DOCK_STYLE" > "$st/apps-dock-done"
+    fi
+  fi
+  if [[ -n "$C_BAR_STYLE" && "$(cat "$st/apps-bar-done" 2>/dev/null)" != "$C_BAR_STYLE" ]]; then
+    if [[ "$DRY" == 1 ]]; then say "[dry-run] bar-style $C_BAR_STYLE"
+    elif command -v obuntu-bar >/dev/null 2>&1; then
+      case "$C_BAR_STYLE" in
+        default) obuntu-bar set visible true >/dev/null 2>&1 || true; obuntu-bar set autohide false >/dev/null 2>&1 || true ;;
+        minimal) obuntu-bar set visible true >/dev/null 2>&1 || true; obuntu-bar set date short >/dev/null 2>&1 || true; obuntu-bar set battery_pct false >/dev/null 2>&1 || true ;;
+        autohide) obuntu-bar set visible true >/dev/null 2>&1 || true; obuntu-bar set autohide true >/dev/null 2>&1 || true ;;
+        hidden) obuntu-bar set visible false >/dev/null 2>&1 || true ;;
+      esac
+      printf '%s\n' "$C_BAR_STYLE" > "$st/apps-bar-done"
     fi
   fi
   if (( want_ai )) && has_addon ai && [[ ! -f "$st/apps-ai-done" ]]; then
@@ -558,22 +622,29 @@ case "$cmd" in
   system)
     load_choices || true
     s="$C_SET" fm="$C_FILES" b="$C_BROWSER" ad="$C_ADDONS" asked="${C_ASKED:-welcome}" given=0
+    wl="$C_WINDOW_LAYOUT" th="$C_THEME" dk="$C_DOCK_STYLE" br="$C_BAR_STYLE" pr="$C_PROFILE"
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --set) s="${2:-}"; given=1; shift 2 ;;
         --files) fm="${2:-}"; given=1; shift 2 ;;
         --browser) b="${2:-}"; given=1; shift 2 ;;
         --addons) ad="${2:-}"; given=1; shift 2 ;;
+        --window-layout) wl="${2:-}"; given=1; shift 2 ;;
+        --theme) th="${2:-}"; given=1; shift 2 ;;
+        --dock-style) dk="${2:-}"; given=1; shift 2 ;;
+        --bar-style) br="${2:-}"; given=1; shift 2 ;;
+        --profile) pr="${2:-}"; given=1; shift 2 ;;
         --asked) asked="${2:-}"; shift 2 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
       esac
     done
     if [[ $EUID -ne 0 && "$DRY" != 1 ]]; then echo "Run as root (sudo/pkexec)." >&2; exit 1; fi
-    if (( given )); then save_choices "$s" "$fm" "$b" "$ad" "${asked//[^a-z]/}" || exit $?; fi
+    if (( given )); then save_choices "$s" "$fm" "$b" "$ad" "${asked//[^a-z]/}" "$wl" "$th" "$dk" "$br" "$pr" || exit $?; fi
     if [[ "$DRY" == 1 && $given -eq 1 ]]; then
       # dry-run never wrote the file: show the plan for the given choices
       tmp="$(mktemp)"
-      printf 'SET=%s\nFILES=%s\nBROWSER=%s\nADDONS=%s\n' "$s" "$fm" "$b" "$ad" > "$tmp"
+      printf 'SET=%s\nFILES=%s\nBROWSER=%s\nADDONS=%s\nWINDOW_LAYOUT=%s\nTHEME=%s\nDOCK_STYLE=%s\nBAR_STYLE=%s\nPROFILE=%s\n' \
+        "$s" "$fm" "$b" "$ad" "$wl" "$th" "$dk" "$br" "$pr" > "$tmp"
       CHOICES="$tmp"; install_system; rc=$?; rm -f "$tmp"; exit $rc
     fi
     install_system

@@ -455,4 +455,57 @@ if command -v ghostty >/dev/null 2>&1; then
     && pass "migrated ghostty.conf passes ghostty +validate-config" || fail "migrated ghostty.conf rejected by ghostty"
 fi
 
+echo "--- Declarative --apply-json & optional phone/android/window_layout ---"
+cp "${ROOT_DIR}/iso/autoinstall/user-data" "${WORK}/autoinstall.yaml"
+cat >"${WORK}/choices-custom.json" <<'EOF'
+{
+  "schema_version": 1,
+  "mode": "install",
+  "profile": "custom",
+  "app_set": "standard",
+  "window_layout": "tiling",
+  "theme": "tokyo-night",
+  "dock_style": "spacedock",
+  "bar_style": "minimal",
+  "file_manager": "flea",
+  "browser": "brave",
+  "modules": {
+    "phone_companion": true,
+    "android_apps": true,
+    "windows_apps": false,
+    "local_ai": false,
+    "developer": true,
+    "office": false,
+    "media": false,
+    "antivirus": "off",
+    "enterprise": false
+  },
+  "install": {
+    "disk": "/dev/fakedisk0",
+    "encrypt": true,
+    "filesystem": "ext4",
+    "realname": "Json User",
+    "username": "jsonuser",
+    "hostname": "json-box",
+    "password": "json-password-1",
+    "keyboard": "gb",
+    "timezone": "Europe/London"
+  }
+}
+EOF
+OBUNTU_AUTOINSTALL="${WORK}/autoinstall.yaml" bash "${INSTALLER}" --apply-json "${WORK}/choices-custom.json" --dry-run >"${WORK}/json-out.txt" 2>&1 \
+  && pass "--apply-json --dry-run succeeds" || { cat "${WORK}/json-out.txt" >&2; fail "--apply-json failed"; }
+grep -q 'SET=standard' "${WORK}/autoinstall.yaml" \
+  && grep -q 'BROWSER=brave' "${WORK}/autoinstall.yaml" \
+  && grep -q 'WINDOW_LAYOUT=tiling' "${WORK}/autoinstall.yaml" \
+  && grep -q 'THEME=tokyo-night' "${WORK}/autoinstall.yaml" \
+  && grep -q 'phone' "${WORK}/autoinstall.yaml" \
+  && grep -q 'android' "${WORK}/autoinstall.yaml" \
+  && grep -q 'setup-choices.json' "${WORK}/autoinstall.yaml" \
+  && pass "--apply-json writes declarative layout, theme, phone & android modules to autoinstall" \
+  || fail "--apply-json missing expected fields in autoinstall"
+out_phone="$(bash "${APPS}" system --set bare --files flea --browser none --addons phone --dry-run 2>&1)"
+grep -q 'Installing add-on: phone' <<<"${out_phone}" && grep -q 'obuntu-phone' <<<"${out_phone}" \
+  && pass "obuntu-apps-setup installs optional obuntu-phone only when opted in" || fail "phone add-on plan: ${out_phone}"
+
 echo "=== GUIDED INSTALLER TESTS PASSED ==="

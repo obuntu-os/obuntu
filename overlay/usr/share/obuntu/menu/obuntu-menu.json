@@ -2342,6 +2342,12 @@
       "parent": "root",
       "items": [
         {
+          "id": "sys_customize",
+          "icon": "󰒓",
+          "label": "Customize Obuntu (setup wizard)",
+          "action": "obuntu-setup-gui"
+        },
+        {
           "id": "sys_updates",
           "icon": "󰚰",
           "label": "Updates",

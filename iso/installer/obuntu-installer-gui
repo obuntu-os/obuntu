@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# ISO live-session graphical installer launcher hook.
+#
+# Launches Obuntu's native Qt6/Quickshell graphical setup wizard (`obuntu-setup-gui --install`)
+# whenever a Wayland compositor is active ($WAYLAND_DISPLAY is set) and both `obuntu-setup-gui`
+# and `qs` are available. Transparently falls back to the TUI installer (`obuntu-installer`) on
+# TTY, serial console, or headless sessions (or when obuntu.installer=tui is on the kernel cmdline).
+set -uo pipefail
+
+SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+TUI_INSTALLER="${OBUNTU_TUI_INSTALLER:-${SELF_DIR}/obuntu-installer}"
+GUI_BIN="${OBUNTU_SETUP_GUI_BIN:-$(command -v obuntu-setup-gui 2>/dev/null || true)}"
+
+if [[ -z "${GUI_BIN}" ]]; then
+  for cand in /usr/local/bin/obuntu-setup-gui "${SELF_DIR}/../../overlay/usr/local/bin/obuntu-setup-gui"; do
+    if [[ -x "${cand}" ]]; then
+      GUI_BIN="${cand}"
+      break
+    fi
+  done
+fi
+
+if grep -qw 'obuntu.installer=classic' /proc/cmdline 2>/dev/null; then
+  exit 0
+fi
+
+FORCE_TUI=0
+if grep -qw 'obuntu.installer=tui' /proc/cmdline 2>/dev/null || [[ "${OBUNTU_INSTALLER_FORCE_TUI:-0}" == "1" ]]; then
+  FORCE_TUI=1
+fi
+
+if [[ "${FORCE_TUI}" == "0" && -n "${WAYLAND_DISPLAY:-}" && -n "${GUI_BIN}" && -x "${GUI_BIN}" ]] && command -v qs >/dev/null 2>&1; then
+  exec "${GUI_BIN}" --install "$@"
+fi
+
+exec /bin/bash "${TUI_INSTALLER}" "$@"
