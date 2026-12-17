@@ -251,7 +251,7 @@ if [[ "$OPT_DESKTOP" -eq 1 ]]; then
     bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv
     grim slurp wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng python3-pyzbar qrencode
     thunar thunar-archive-plugin xarchiver tumbler gvfs-backends gvfs-fuse sshfs imv zathura mpv librsvg2-bin librsvg2-common
-    locales wlsunset x11-xserver-utils fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
+    locales wlsunset pulseaudio-utils x11-xserver-utils fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
     power-profiles-daemon brightnessctl playerctl upower pciutils usbutils
     libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin desktop-file-utils
     plymouth plymouth-theme-spinner
