@@ -78,25 +78,48 @@ def get_vocab_prompt(field_context: str = "") -> str:
     return base
 
 
-def _find_focused_atspi(node, depth: int = 0, strict: bool = True):
-    if node is None or depth > 14:
-        return None
+def _focused_candidates(node, depth: int = 0, strict: bool = True, out: list | None = None) -> list:
+    """Every accessible below `node` that claims FOCUSED. A toolkit can flag the window frame / a container as focused as well
+    as the real text widget under it (and hidden subtrees keep stale flags), so the first hit alone is not trustworthy:
+    the caller picks the editable/password one out of these."""
+    if out is None:
+        out = []
+    if node is None or depth > 14 or len(out) >= 12:
+        return out
     try:
         ss = node.get_state_set()
         if ss and ss.contains(Atspi.StateType.DEFUNCT):  # type: ignore[name-defined]
-            return None
+            return out
         if ss and ss.contains(Atspi.StateType.FOCUSED):  # type: ignore[name-defined]
-            return node
-        if strict and depth > 1 and ss and not ss.contains(Atspi.StateType.SHOWING):  # type: ignore[name-defined]
-            return None                                   # hidden subtrees keep stale FOCUSED flags (GTK4 may not set SHOWING: see the 2nd pass)
+            out.append(node)
+        elif strict and depth > 1 and ss and not ss.contains(Atspi.StateType.SHOWING):  # type: ignore[name-defined]
+            return out                                    # hidden subtrees keep stale FOCUSED flags (GTK4 may not set SHOWING: see the 2nd pass)
         count = min(node.get_child_count(), 64)
         for i in range(count):
-            found = _find_focused_atspi(node.get_child_at_index(i), depth + 1, strict)
-            if found is not None:
-                return found
+            _focused_candidates(node.get_child_at_index(i), depth + 1, strict, out)
     except Exception:
+        pass
+    return out
+
+
+def _find_focused_atspi(node, depth: int = 0, strict: bool = True):
+    """The focused widget of an app: a password box first (never type into it), then an editable one, else the first focused node."""
+    cands = _focused_candidates(node, depth, strict)
+    if not cands:
         return None
-    return None
+
+    def rank(n) -> int:
+        try:
+            role = (n.get_role_name() or "").lower()
+            if is_password_role(role):
+                return 0
+            ss = n.get_state_set()
+            if (ss and ss.contains(Atspi.StateType.EDITABLE)) or role in EDITABLE_ROLES:  # type: ignore[name-defined]
+                return 1
+        except Exception:
+            pass
+        return 2
+    return min(cands, key=rank)         # min keeps the first of equals
 
 
 PASSWORD_ROLES = ("password text", "password")
@@ -181,6 +204,27 @@ def _atspi_bus_reachable() -> bool:
     return bool(addr)
 
 
+def _atspi_info(info: dict, app, focused, role, ss, is_editable_state, is_pwd, _Atspi) -> dict:
+    info["app"] = app.get_name() or ""
+    info["role"] = role
+    info["password"] = is_pwd
+    info["source"] = "at-spi2"
+    if not is_pwd and (is_editable_state or role in EDITABLE_ROLES):
+        info["editable"] = True
+        # Read trailing text before caret to prime Whisper context (non-password only!)
+        try:
+            ti = focused.get_text_iface()
+            if ti is not None:
+                caret = _Atspi.Text.get_caret_offset(ti)
+                end = caret if caret > 0 else _Atspi.Text.get_character_count(ti)
+                start = max(0, end - 180)
+                if end > start:
+                    info["context_tail"] = _Atspi.Text.get_text(ti, start, end) or ""
+        except Exception:
+            pass
+    return info
+
+
 def detect_focused_input(allow_atspi: bool = True) -> dict:
     """Detect active input field via AT-SPI2 (with Hyprland fallback for terminals/IDEs)."""
     info = {
@@ -218,6 +262,7 @@ def detect_focused_input(allow_atspi: bool = True) -> dict:
                     if (active_pid or active_title) and not _app_is_active(app, active_pid, active_title):
                         continue
                     apps.append(app)
+                fallback = None
                 for strict in (True, False):
                     for app in apps:
                         focused = _find_focused_atspi(app, 0, strict)
@@ -227,24 +272,14 @@ def detect_focused_input(allow_atspi: bool = True) -> dict:
                         ss = focused.get_state_set()
                         is_editable_state = bool(ss and ss.contains(_Atspi.StateType.EDITABLE))
                         is_pwd = is_password_role(role)
-                        info["app"] = app.get_name() or ""
-                        info["role"] = role
-                        info["password"] = is_pwd
-                        info["source"] = "at-spi2"
-                        if not is_pwd and (is_editable_state or role in EDITABLE_ROLES):
-                            info["editable"] = True
-                            # Read trailing text before caret to prime Whisper context (non-password only!)
-                            try:
-                                ti = focused.get_text_iface()
-                                if ti is not None:
-                                    caret = _Atspi.Text.get_caret_offset(ti)
-                                    end = caret if caret > 0 else _Atspi.Text.get_character_count(ti)
-                                    start = max(0, end - 180)
-                                    if end > start:
-                                        info["context_tail"] = _Atspi.Text.get_text(ti, start, end) or ""
-                            except Exception:
-                                pass
-                        return info
+                        usable = is_pwd or is_editable_state or role in EDITABLE_ROLES
+                        if not usable:
+                            if fallback is None:
+                                fallback = (app, focused, role, ss, is_editable_state, is_pwd)
+                            continue            # a focused container: look on (2nd pass: the widget GTK4 leaves un-SHOWING)
+                        return _atspi_info(info, app, focused, role, ss, is_editable_state, is_pwd, _Atspi)
+                if fallback is not None:
+                    return _atspi_info(info, *fallback, _Atspi)
         except Exception:
             pass
 

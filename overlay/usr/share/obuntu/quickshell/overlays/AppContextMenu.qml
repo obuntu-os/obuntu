@@ -24,6 +24,7 @@ Rectangle {
     property bool pinned: false
     property bool fav: false            // already a favourite
     property string mode: "menu"        // menu | info | confirm
+    property point lastPtr: Qt.point(-1, -1)   // last pointer position over the menu (-1: none since it opened)
     property int sel: 0                 // picked menu item
     property int btnSel: 0              // confirm: 0 Cancel, 1 Uninstall
     property bool kb: false             // keys were used: draw the focus ring
@@ -117,6 +118,7 @@ Rectangle {
         cm.fav = fav;
         cm.mode = "menu";
         cm.sel = 0;
+        cm.lastPtr = Qt.point(-1, -1);
         cm.kb = !!keyboard;
         cm.info = null;
         cm.planned = false;
@@ -256,7 +258,15 @@ Rectangle {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onPositionChanged: { cm.sel = index; cm.kb = false; }
+                    // Only a pointer that really moved picks a row: a menu that opens under a resting pointer makes Qt send a
+                    // synthetic position, which would yank the keyboard choice to the hovered row (the first event is just noted).
+                    onPositionChanged: m => {
+                        const p = ma.mapToItem(null, m.x, m.y);
+                        const first = cm.lastPtr.x < -0.5;
+                        const moved = Math.abs(p.x - cm.lastPtr.x) + Math.abs(p.y - cm.lastPtr.y) >= 1;
+                        cm.lastPtr = p;
+                        if (!first && moved) { cm.sel = index; cm.kb = false; }
+                    }
                     onClicked: cm.pick(modelData.id)
                 }
             }

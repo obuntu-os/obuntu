@@ -210,7 +210,8 @@ def main() -> int:
         R.shot("4-setting-menu")
         check("setting: right-click gives the action options", ctx() == "menu|0|Open;Pin to favourites;Assign keyboard shortcut…;Copy command", ctx())
         for _ in range(2):
-            R.key("Down")
+            R.key("Down"); time.sleep(0.3)
+        check("setting: two Down keys land on Assign keyboard shortcut…", ctx().startswith("menu|2|"), ctx())
         R.key("Return"); time.sleep(1.0)
         sp = R.ipc("shortcuts", "state")
         check("setting: Assign keyboard shortcut… opens Super+K asking for keys for it", sp.startswith("true|capture|"), sp)

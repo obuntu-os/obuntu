@@ -12,6 +12,7 @@ import obuntu_testenv  # noqa: E402,F401
 
 import time
 import unittest
+from unittest import mock
 import unittest.mock
 
 if not __package__:
@@ -311,6 +312,53 @@ class PasswordDetection(unittest.TestCase):
         src = _pl.Path(dl.__file__).read_text()
         self.assertIn("desktop.clear_cache()", src)          # the long-lived daemon must see apps opened after its first call
         self.assertIn("for strict in (True, False)", src)    # GTK4 may not set SHOWING on every container
+
+
+class FocusedCandidateTests(unittest.TestCase):
+    """The focused widget is the editable/password one, not a FOCUSED window frame above it (GTK4 flags both)."""
+    class St:
+        def __init__(self, *names): self.n = set(names)
+        def contains(self, x): return x in self.n
+
+    class Node:
+        def __init__(self, role, states, kids=(), name=""):
+            self.role, self.states, self.kids, self.name = role, states, list(kids), name
+        def get_state_set(self): return self.states
+        def get_role_name(self): return self.role
+        def get_child_count(self): return len(self.kids)
+        def get_child_at_index(self, i): return self.kids[i]
+
+    def setUp(self):
+        from voice import dictate_live as dl
+        self.dl = dl
+        self.A = mock.MagicMock()
+        self.A.StateType.DEFUNCT, self.A.StateType.FOCUSED = "defunct", "focused"
+        self.A.StateType.SHOWING, self.A.StateType.EDITABLE = "showing", "editable"
+        dl.Atspi = self.A
+        S = self.St
+        self.S = S
+
+    def tree(self, role, states):
+        N, S = self.Node, self.St
+        field = N(role, S(*states))
+        frame = N("frame", S("focused", "showing"), [N("panel", S("showing"), [field])])
+        return N("application", S("showing"), [frame]), field
+
+    def test_text_box_beats_focused_frame(self):
+        app, field = self.tree("text", ("focused", "editable", "showing"))
+        self.assertIs(self.dl._find_focused_atspi(app, 0, True), field)
+
+    def test_password_box_beats_focused_frame(self):
+        app, field = self.tree("password text", ("focused", "showing"))
+        self.assertIs(self.dl._find_focused_atspi(app, 0, True), field)
+        self.assertTrue(self.dl.is_password_role(field.get_role_name()))
+
+    def test_unshowing_widget_is_found_by_the_relaxed_pass_only(self):
+        app, field = self.tree("text", ("focused", "editable"))
+        app.kids[0].kids[0].states = self.St()          # GTK4: the container above the widget lacks SHOWING
+        strict = self.dl._find_focused_atspi(app, 0, True)
+        self.assertIsNot(strict, field)                 # the frame only
+        self.assertIs(self.dl._find_focused_atspi(app, 0, False), field)
 
 
 if __name__ == "__main__":
