@@ -1,7 +1,9 @@
 # Obuntu Directory: your organisation's own sign-in and policy server
 
 **Status: Experimental (phase 1).** Covered by 37 offline unit tests; the two-VM proof script (`tools/vm/directory_e2e.py`)
-is included and its full live run is pending. It has **not** been used on real hardware, with a Windows client, with more
+is included and its full live run is pending. Two companion pieces are now available and tested separately: Windows-style
+ADMX/ADML templates and `Registry.pol` import via `obuntu-policy admx`, and local admin password rotation via `obuntu-laps`.
+The directory itself stays Experimental until the two-VM proof completes. It has **not** been used on real hardware, with a Windows client, with more
 than one domain controller, or by anyone but the people who built it. See "What is proven" and "Limits" at the end before
 you rely on it.
 
@@ -288,7 +290,7 @@ injection attempts, join codes, signing and verification (tamper, wrong key, rol
 - **One domain controller.** No replication, no second DC, no failover: a dead server means no *new* sign-ins on PCs that have
   never signed in; PCs keep working from caches. Plan backups.
 - **Samba AD is in Ubuntu universe:** community security fixes only, no Canonical SLA without Ubuntu Pro (ESM-Apps).
-- No Windows clients are supported or tested; no ADMX/Registry.pol; no OUs-based policy yet (host groups instead); no password
+- No Windows clients are supported or tested; ADMX/Registry.pol are handled by `obuntu-policy admx` (not served as Windows GPOs); no OUs-based policy yet (host groups instead); no password
   writeback from a PC beyond what SSSD/Kerberos give; no smart-card or FIDO2 sign-in.
 - Group policy login rights from Windows GPOs stay log-only.
 - The signing key is on the server (see the security model); no hardware-key signing yet.

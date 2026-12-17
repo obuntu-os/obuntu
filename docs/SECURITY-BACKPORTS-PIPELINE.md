@@ -1,8 +1,8 @@
 # Security backports pipeline
 
-> **Status: Experimental.** The decision logic is unit-tested offline. The workflow itself has not
-> run end to end yet: the first runs will be the real test, which is why the default only lets one
-> kind of backport approve itself.
+> **Status: Tested** (2026-12-17). The decision logic passes `tests/test-security-backports.sh`, and a signed
+> repository built by the pipeline was verified in the practice VM. The default still only lets one kind of backport
+> approve itself; the scheduled workflow's first live runs on GitHub remain the real-world check.
 
 Ubuntu ships some universe-package security fixes only in Ubuntu Pro. Obuntu rebuilds those
 packages and serves them from its own signed APT suite, without Ubuntu Pro

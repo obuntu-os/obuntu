@@ -1,4 +1,4 @@
-# Windows apps on Obuntu (Experimental, interim)
+# Windows apps on Obuntu (Tested in VM, interim)
 
 Obuntu is building its own native Windows-compatible runtime layer. Until that layer is ready, `obuntu-winapp` provides an **optional, lightweight, interim** way to run Windows apps in normal Obuntu windows:
 
@@ -7,6 +7,9 @@ Obuntu is building its own native Windows-compatible runtime layer. Until that l
 3. **On-demand Windows VM fallback (only when needed):** for apps Wine cannot run, an optional lightweight KVM/QEMU VM (`obuntu-winvm.service`, capped at 2 vCPU / 4 GiB RAM by default, never touching the host GPU) boots only when a VM-backed app is launched, opens seamless per-app windows over localhost-only FreeRDP RemoteApp (never a full Windows desktop or taskbar), and suspends/stops automatically when idle (`obuntu-winvm-idle.service`).
 
 > **Scope note:** this interim Wine/VM runner is for **Windows apps only**. macOS apps on Obuntu remain native-only (`obuntu-mac`).
+
+> **Status: Tested in VM** (2026-12-17). `obuntu-winapp` doctor, catalog and policy checks and its unit tests pass in the
+> practice VM. The interim Wine/VM runner remains optional until the native layer replaces it.
 
 ## Usage
 

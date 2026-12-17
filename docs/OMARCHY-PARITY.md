@@ -11,52 +11,52 @@ The Status column is generated from [`feature-status.json`](feature-status.json)
 |---|---|---|
 | One launcher and one menu for everything | `Super+Space` command menu in nine job groups, with search across every group, calculator and file search | <!--fs:launcher-->Tested |
 | Menu grouped by verbs (Trigger, Setup, Install, Remove, Update, System) | Grouped by job instead (Apps, Connect, Look & feel, AI & voice, Capture, Devices, Privacy & security, System, Help) with toggles that show their state | <!--fs:menu-job-groups-->Tested |
-| Key-binding cheat sheet | `Super+K` panel: search, and change, turn off or reset any shortcut with a clash check | <!--fs:shortcuts-editor-->Experimental |
+| Key-binding cheat sheet | `Super+K` panel: search, and change, turn off or reset any shortcut with a clash check | <!--fs:shortcuts-editor-->Tested |
 | Many themes, theme from a Git repo, hot reload | 25 themes + 10 wallpapers, install a theme from Git, one switch recolours everything | <!--fs:themes-->Tested |
 | Install a theme from Git | Menu: Look & feel › More themes | <!--fs:theme-install-git-->Experimental |
 | Background changed without changing the theme | Wallpaper picker, separate from theme colours | <!--fs:wallpaper-picker-->Tested |
-| Fonts, icon theme, window corners | Pickers in Look & feel | <!--fs:font-picker-->Experimental |
-| Icon theme | Icon theme picker | <!--fs:icon-theme-picker-->Experimental |
-| Rounded or square window corners | Window corners option | <!--fs:window-corners-->Experimental |
-| Night light | Night light in Look & feel | <!--fs:night-light-->Experimental |
+| Fonts, icon theme, window corners | Pickers in Look & feel | <!--fs:font-picker-->Tested |
+| Icon theme | Icon theme picker | <!--fs:icon-theme-picker-->Tested |
+| Rounded or square window corners | Window corners option | <!--fs:window-corners-->Tested |
+| Night light | Night light in Look & feel | <!--fs:night-light-->Tested |
 | Do-not-disturb and notification history | Notification centre with history and do not disturb | <!--fs:notification-history-->Tested |
 | Top bar on/off | Top bar settings and auto-hide | <!--fs:bar-settings-->Tested |
-| Screensaver | Obuntu screensaver (off by default) | <!--fs:screensaver-->Experimental |
-| Screenshot with annotation: region, window, screen | Capture menu, `Print` snips an area, `Ctrl+Shift+Print` opens Capture | <!--fs:capture-->Experimental |
+| Screensaver | Obuntu screensaver (off by default) | <!--fs:screensaver-->Tested |
+| Screenshot with annotation: region, window, screen | Capture menu, `Print` snips an area, `Ctrl+Shift+Print` opens Capture | <!--fs:capture-->Tested |
 | Smart region capture | Frozen screen, window-aware area selection | <!--fs:capture-smart-region-->Tested |
 | Hardware-accelerated screen recording | `wf-recorder` with hardware encoders where they exist | <!--fs:hw-screen-recording-->Experimental |
 | Pop a window out (float + pin) | Pop out this window | <!--fs:window-pop-out-->Tested |
 | Cycle the window layout | Next window layout | <!--fs:layout-cycle-->Tested |
-| Window groups (tabbed) | Window groups | <!--fs:window-groups-->Experimental |
-| Magnifier / zoom | Magnifier | <!--fs:magnifier-->Experimental |
+| Window groups (tabbed) | Window groups | <!--fs:window-groups-->Tested |
+| Magnifier / zoom | Magnifier | <!--fs:magnifier-->Tested |
 | Touchpad gestures | Touchpad gestures | <!--fs:touchpad-gestures-->Experimental |
 | Universal copy and paste | Universal copy and paste | <!--fs:universal-copy-paste-->Experimental |
 | Web apps for sites, TUIs as launcher entries | Make a web app; terminal apps in the launcher | <!--fs:web-apps-->Tested |
-| TUI apps in the launcher | Show terminal apps in the launcher | <!--fs:tui-launchers-->Experimental |
-| Install dev environments, databases, AI tools, editors | Install groups (Developer tools, AI coding tools, Code editors, Programming languages) | <!--fs:dev-tools-->Experimental |
-| mise for language runtimes | Mise runtime manager | <!--fs:dev-runtimes-mise-->Experimental |
-| Databases in containers | Rootless Podman databases | <!--fs:test-databases-->Experimental |
-| Remove preinstalled apps and web apps | Remove apps (checklist) | <!--fs:remove-preinstalled-->Experimental |
-| Update channel and migrations | Kernel and update channel; one-off migrations that run once per user | <!--fs:kernel-channel-->Experimental |
-| Migrations for existing installs | Migrations | <!--fs:migrations-->Experimental |
-| Restart a misbehaving part (sound, Wi-Fi, Bluetooth, bar) | Restart a part | <!--fs:restart-helpers-->Experimental |
-| Hibernate set-up | Set up hibernation / status / turn off | <!--fs:hibernate-->Experimental |
-| Hybrid graphics mode | Graphics mode (hybrid / NVIDIA / built-in) | <!--fs:gpu-mode-->Experimental |
+| TUI apps in the launcher | Show terminal apps in the launcher | <!--fs:tui-launchers-->Tested |
+| Install dev environments, databases, AI tools, editors | Install groups (Developer tools, AI coding tools, Code editors, Programming languages) | <!--fs:dev-tools-->Tested |
+| mise for language runtimes | Mise runtime manager | <!--fs:dev-runtimes-mise-->Tested |
+| Databases in containers | Rootless Podman databases | <!--fs:test-databases-->Tested |
+| Remove preinstalled apps and web apps | Remove apps (checklist) | <!--fs:remove-preinstalled-->Tested |
+| Update channel and migrations | Kernel and update channel; one-off migrations that run once per user | <!--fs:kernel-channel-->Tested |
+| Migrations for existing installs | Migrations | <!--fs:migrations-->Tested |
+| Restart a misbehaving part (sound, Wi-Fi, Bluetooth, bar) | Restart a part | <!--fs:restart-helpers-->Tested |
+| Hibernate set-up | Set up hibernation / status / turn off | <!--fs:hibernate-->Tested |
+| Hybrid graphics mode | Graphics mode (hybrid / NVIDIA / built-in) | <!--fs:gpu-mode-->Tested |
 | Input methods, regional formats | Input method and Formats | <!--fs:input-method-->Experimental |
-| Regional formats | Formats (dates, numbers, currency, paper, units) | <!--fs:region-formats-->Experimental |
-| Wi-Fi tools (QR, captive portal) | Wi-Fi QR code, hotel / café sign-in page | <!--fs:wifi-tools-->Experimental |
-| Network settings | One Network panel (Wi-Fi, VPN, Tailscale, Wired) and a Network settings app (IP, DNS, proxy, hotspot) | <!--fs:network-panel-->Experimental |
+| Regional formats | Formats (dates, numbers, currency, paper, units) | <!--fs:region-formats-->Tested |
+| Wi-Fi tools (QR, captive portal) | Wi-Fi QR code, hotel / café sign-in page | <!--fs:wifi-tools-->Tested |
+| Network settings | One Network panel (Wi-Fi, VPN, Tailscale, Wired) and a Network settings app (IP, DNS, proxy, hotspot) | <!--fs:network-panel-->Tested |
 | Tailscale and file sharing | Tailscale, Taildrop, QR code sharing, SMB / SFTP / SSH in the file manager | <!--fs:share-taildrop-->Experimental |
 | SSH key to GitHub | Put your SSH key on GitHub | <!--fs:ssh-github-->Experimental |
 | Fingerprint and FIDO2 sign-in | Menu entries under Privacy & security › Sign-in methods | Not tracked as a feature: treat as Experimental |
-| Full-disk encryption | LUKS2 on LVM at install | <!--fs:disk-encryption-->Experimental |
-| Lock before sleep | Lock before sleep | <!--fs:lock-before-sleep-->Experimental |
+| Full-disk encryption | LUKS2 on LVM at install | <!--fs:disk-encryption-->Tested |
+| Lock before sleep | Lock before sleep | <!--fs:lock-before-sleep-->Tested |
 | Keyring and PIN prompts that don't get lost | Keyring and PIN prompts float centred and keep focus | <!--fs:keyring-prompts-->Experimental |
 | Camera on/off | Camera privacy switch | <!--fs:camera-privacy-->Tested |
-| Keyboard backlight and fine brightness | Keyboard backlight slider; 1% brightness steps | <!--fs:kbd-backlight-->Experimental |
-| Laptop hardware quirks | Hardware-specific fixes | <!--fs:laptop-hardware-->Experimental |
-| Display scaling and monitors | Displays & scaling app | <!--fs:display-settings-->Experimental |
-| Default apps | Default apps & browser form (can also install a browser you pick) | <!--fs:default-apps-->Experimental |
+| Keyboard backlight and fine brightness | Keyboard backlight slider; 1% brightness steps | <!--fs:kbd-backlight-->Tested |
+| Laptop hardware quirks | Hardware-specific fixes | <!--fs:laptop-hardware-->Tested |
+| Display scaling and monitors | Displays & scaling app | <!--fs:display-settings-->Tested |
+| Default apps | Default apps & browser form (can also install a browser you pick) | <!--fs:default-apps-->Tested |
 | Dark / light switch | Dark / light mode that remembers your previous theme | <!--fs:appearance-mode-->Tested |
 
 ## Where Obuntu goes further

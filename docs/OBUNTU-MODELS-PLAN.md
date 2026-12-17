@@ -1,20 +1,23 @@
 # Obuntu models plan: small, local, OS-specialised voice, vision and computer-use models
 
-Status (2026-12-16): **the S1 router is shipped and wired in (Experimental); everything else is in progress.**
-S1 v2 and the speaker model are published as sha256-pinned GitHub pre-releases that `obuntu-model-fetch` installs;
-S1 runs in voice, in Pilot (one-step commands) and in the AI router. Nothing else in this plan ships until it
-passes the eval criteria below, and features stay **Experimental** in `docs/feature-status.json` until a person has
-tested them on real hardware (`obuntu-model-vision` and `obuntu-model-pilot` are still *Not available yet*).
+Status (2026-12-17): **built and wired in: the S1 router, speaker profiles, screen reading (`obuntu-model-vision`) and
+the Actor GGUF used by `obuntu-model-pilot`.** S1 and the speaker model are published as sha256-pinned GitHub
+pre-releases that `obuntu-model-fetch` installs; S1 runs in voice, in Pilot (one-step commands) and in the AI router.
+`obuntu-computer vision` reads UI controls locally on CPU, and `obuntu-computer pilot-model` finds the exported Actor
+GGUF and starts it on loopback. These are marked Tested in `docs/feature-status.json`. Still **not done**: the S2
+planner (round 2 in progress), the from-scratch base encoder (pretraining in progress) and further training on verified
+Gym successes. Nothing else in this plan ships until it passes the eval criteria below.
+
 Weights are never in git. Benchmarks are only ever a rare final check: nothing is trained on them (`tools/datasets/decontam.py`).
 
 | Model | State |
 |---|---|
-| S1 router + command model | **Shipped, Experimental.** v3 released (`model-s1-v3`, pinned in `obuntu-model-fetch`): trained on real request text (SLURP, MASSIVE, HWU64, CLINC150, Snips; train/dev only), route accuracy on real held-out requests 18% -> 90%, unchanged on Obuntu phrases (docs/models/obuntu-s1.md). One resident copy per user (`obuntu-s1 daemon`). |
-| Speaker recognition (voice profiles) | **Shipped, Experimental** (`model-speaker-v1`) |
+| S1 router + command model | **Shipped, Tested.** v3 released (`model-s1-v3`, pinned in `obuntu-model-fetch`): trained on real request text (SLURP, MASSIVE, HWU64, CLINC150, Snips; train/dev only), route accuracy on real held-out requests 18% -> 90%, unchanged on Obuntu phrases (docs/models/obuntu-s1.md). One resident copy per user (`obuntu-s1 daemon`). |
+| Speaker recognition (voice profiles) | **Shipped, Tested** (`model-speaker-v1`) |
 | S2 planner (writes step plans) | Round 1 trained (Qwen3.5-2B LoRA); round 2 on real data in progress. Pilot's planner (`computer/planner.py`) uses a cloud or local LLM until S2 is good enough |
 | Screen element finder (own, from scratch) | v1 trained (7 MB, ~0.17 s per screen on 4 CPU threads); an optional Pilot hook exists; not yet compared with the grounder on real tasks |
 | Text reader for screen boxes (own CRNN, 1.4 M params, 5.8 MB) | v1 trained: CER 0.022 vs PP-OCRv5 mobile 0.130 on label-checked held-out crops, 4 ms vs 20-30 ms per crop; wired into the finder as an optional name source; see `docs/models/obuntu-ocr.md` |
-| Screen grounder/actor | GUI-Owl 1.5 2B chosen as the base; to be trained on **verified** Gym successes from the practice VM, not on benchmarks |
+| Screen grounder/actor | **Built and wired** (`obuntu-model-vision`, `obuntu-model-pilot`, Actor Q8_0 GGUF + mmproj, loopback-only; Tested). GUI-Owl 1.5 2B is the base; further rounds train on **verified** Gym successes from the practice VM, not on benchmarks |
 | From-scratch base encoder (`obuntu-enc`) | Pretraining in progress on openly licensed text (FineWeb-Edu, GOV.UK, Hansard) plus Obuntu text |
 | Practice room | Done: `tools/vm` (isolated headless VM) and `tools/gym` (thousands of auto-checked tasks, trajectory recorder, held-out families kept for evaluation) |
 
@@ -283,7 +286,7 @@ intent **97.7 %** and router **96.9 %** (`docs/models/obuntu-s1.md`). OCR ground
 |---|---|---|---|
 | 1 ✓ | Plan, generators, eval harness, tests | this laptop, CPU | — |
 | 2 ✓ | S1 router + intent: trained in 105 s on the RTX 2000; int8 ONNX 23 MB, p50 2.3 ms CPU; route 98.4 %, act precision 98.8 % at gate 0.5 (`docs/models/obuntu-s1.md`). ASR-adapter and VLM training scripts prepared (`tools/training/`), not run: they need opt-in voice recordings / disposable-VM captures | laptop RTX 2000 | — |
-| 3 ✓ | Rust `obuntu-s1` runtime (`rust/obuntu-s1`); wired into voice.router, Pilot and the AI router; `obuntu-model-fetch s1`; Experimental feature | laptop | — |
+| 3 ✓ | Rust `obuntu-s1` runtime (`rust/obuntu-s1`); wired into voice.router, Pilot and the AI router; `obuntu-model-fetch s1`; Tested feature | laptop | — |
 | 4 ✓ | Disposable-VM UI capture (220 screens, 2,017 grounding records, kept as the test set), Gym tasks and trajectory recorder, public grounding sets (GroundCUA, OS-Atlas Linux) after licence checks | CI / VM | — |
 | 5 (in progress) | Planner S2 round 2; S1 v3 publish; from-scratch encoder; speaker model + enrolment UI shipped | laptop | — |
 | 6 (next) | Actor/grounder training on verified Gym successes; optional bigger pretraining on rented GPUs in resumable chunks | laptop + rented GPU | tbd |
