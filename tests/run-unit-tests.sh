@@ -60,6 +60,7 @@ run "test-qml-design-tokens.py" python3 "$ROOT/tests/test-qml-design-tokens.py"
 # Package lists that install the desktop name every runtime tool (night light needs wlsunset)
 run "test-package-lists.py" python3 "$ROOT/tests/test-package-lists.py"
 run "test-upstream-sync.py" python3 "$ROOT/tests/test-upstream-sync.py"
+run "test-setup-gui.py" python3 "$ROOT/tests/test-setup-gui.py"
 run "test-hypridle-sources.sh" bash "$ROOT/tests/test-hypridle-sources.sh"
 
 # Shell tests that use stand-in programs only
@@ -82,6 +83,7 @@ run "qml-smoke-enterprise" bash "$ROOT/tests/qml-smoke-enterprise.sh"
 run "qml-smoke-dock-previews" bash "$ROOT/tests/qml-smoke-dock-previews.sh"
 run "qml-smoke-share-picker" bash "$ROOT/tests/qml-smoke-share-picker.sh"
 run "qml-smoke-lock" bash "$ROOT/tests/qml-smoke-lock.sh"
+run "qml-smoke-installer" bash "$ROOT/tests/qml-smoke-installer.sh"
 
 run "feature-status --check" python3 "$ROOT/scripts/gen-feature-status.py" --check
 

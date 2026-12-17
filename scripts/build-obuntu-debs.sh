@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Builds the 5 GPG-signable Obuntu Debian packages (Architecture: all) directly from overlay/:
+# Builds the 6 GPG-signable Obuntu Debian packages (Architecture: all) directly from overlay/:
 #   - obuntu-core        : base CLI, hardware tuning, memory/ZRAM, recovery, sync, project
-#   - obuntu-desktop     : Hyprland/Quickshell QML, 25 themes, appimage, connect, cursors, Plymouth splash, menu, hotkeys, greetd
+#   - obuntu-desktop     : Hyprland/Quickshell QML, 25 themes, appimage, connect, cursors, Plymouth splash, menu, hotkeys, greetd, setup GUI
 #   - obuntu-security    : obuntu-privacy, obuntu-trivy, obuntu-diag, qualys-check, telemetry pins, CE+ hardening
 #   - obuntu-ai          : obuntu-ai, obuntu-llm, obuntu-mcp, obuntu-computer*, obuntu-state/-do, obuntu-dictate, skills, llm-native
-#   - obuntu-workstation : meta-package pulling in all four (sudo apt install obuntu-workstation)
+#   - obuntu-phone       : OPTIONAL opt-in phone companion & polkit approval agent (NOT installed by default)
+#   - obuntu-workstation : meta-package pulling in core, desktop, security & AI (Suggests: obuntu-phone only)
 #
 # Preserves 100% genuine Ubuntu 26.04 LTS /etc/os-release and never overwrites official Ubuntu base files.
 set -euo pipefail
@@ -47,10 +48,10 @@ fi
 RELEASE_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["."])' "${ROOT_DIR}/.release-please-manifest.json" 2>/dev/null || true)"
 
 mkdir -p "${OUT_DIR}"
-# Remove only stale copies of the 5 packages built by this script so separately
+# Remove only stale copies of the 6 packages built by this script so separately
 # built or fetched companion packages in OUT_DIR (obuntu-ai-studio, obuntu-s1, obuntu-doctor,
 # obuntu-gliff, obuntu-console, obuntu-os/obuntu-ai model packages, etc.) stay intact.
-for pkg in obuntu-core obuntu-desktop obuntu-security obuntu-ai obuntu-workstation; do
+for pkg in obuntu-core obuntu-desktop obuntu-security obuntu-ai obuntu-phone obuntu-workstation; do
   rm -f "${OUT_DIR}/${pkg}_"*.deb
 done
 
@@ -86,6 +87,20 @@ def classify(rel: str) -> str | None:
     if rel in POSTINST_MANAGED:
         return None
 
+    # --- obuntu-phone (standalone OPTIONAL opt-in package; never pulled in by default) ---
+    phone_exact = {
+        "usr/local/bin/obuntu-phone",
+        "usr/local/bin/obuntu-polkit-agent",
+        "etc/systemd/user/obuntu-phone.service",
+        "etc/systemd/user/obuntu-polkit-agent.service",
+    }
+    phone_prefixes = (
+        "usr/local/lib/obuntu/companion/",
+        "usr/share/obuntu/phone/",
+    )
+    if rel in phone_exact or rel.startswith(phone_prefixes):
+        return "obuntu-phone"
+
     # --- obuntu-ai ---
     ai_exact = {
         "etc/obuntu/ai-policy.toml",
@@ -112,18 +127,12 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-voice-profiles",
         "etc/systemd/user/obuntu-voice-listen.service",
         "etc/systemd/user/obuntu-dictate.service",
-        "usr/local/bin/obuntu-phone",
-        "etc/systemd/user/obuntu-phone.service",
-        "usr/local/bin/obuntu-polkit-agent",
-        "etc/systemd/user/obuntu-polkit-agent.service",
         "etc/systemd/user/obuntu-doctor.service",
     }
     ai_prefixes = (
         "etc/obuntu/llm-profiles/",
         "usr/local/lib/obuntu/ai/",
         "usr/local/lib/obuntu/computer/",
-        "usr/local/lib/obuntu/companion/",
-        "usr/share/obuntu/phone/",
         "usr/local/lib/obuntu/voice/",
         "usr/share/obuntu/llm-native/",
         "usr/share/obuntu/skills/",
@@ -244,6 +253,8 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-reminder",
         "usr/local/bin/obuntu-session",
         "usr/local/bin/obuntu-setup",
+        "usr/local/bin/obuntu-setup-gui",
+        "usr/share/applications/obuntu-setup-gui.desktop",
         "usr/local/lib/obuntu/sh/pro-attach",
         "usr/local/lib/obuntu/sh/update-user-tools.sh",
         "usr/local/bin/obuntu-share",
@@ -305,6 +316,7 @@ def classify(rel: str) -> str | None:
     }
     desk_prefixes = (
         "usr/local/lib/obuntu/desktop/",
+        "usr/local/lib/obuntu/installer/",
         "usr/local/lib/obuntu/spacedock/",
         "usr/local/lib/obuntu/android/",
         "usr/local/lib/obuntu/winapp/",
@@ -469,6 +481,20 @@ fi
 exit 0
 """,
     },
+    "obuntu-phone": {
+        "depends": f"obuntu-core (= {version}), python3, python3-cryptography",
+        "recommends": "qrencode, python3-gi",
+        "description": "Obuntu optional phone companion & remote approval agent (opt-in)\n"
+                       " Pair a phone over encrypted LAN/Tailscale for status, quick actions & polkit approvals.\n"
+                       " Optional package: not installed by default on Bare or Workstation installs.",
+        "postinst": """#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+  find /usr/local/lib/obuntu/companion -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+fi
+exit 0
+""",
+    },
     "obuntu-workstation": {
         "depends": (
             f"obuntu-core (= {version}), "
@@ -476,6 +502,7 @@ exit 0
             f"obuntu-security (= {version}), "
             f"obuntu-ai (= {version})"
         ),
+        "suggests": "obuntu-phone",
         "description": "Obuntu complete workstation metapackage (core, desktop, security, AI)\n"
                        " Installs the full Obuntu workstation suite on genuine Ubuntu 26.04 LTS.",
         "postinst": None,
@@ -610,5 +637,5 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
 
 if skipped_untracked:
     print(f"[obuntu-debs] Left out {skipped_untracked} untracked overlay file(s).", file=sys.stderr)
-print(f"[obuntu-debs] Built 5 signed-ready packages from {total_files} overlay files ({skipped_postinst} managed via postinst).")
+print(f"[obuntu-debs] Built {len(PACKAGES)} signed-ready packages from {total_files} overlay files ({skipped_postinst} managed via postinst).")
 PY

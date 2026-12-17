@@ -30,6 +30,12 @@ mkdir -p "${RUN_DIR}"
 cp -a "${INSTALLER_DIR}/." "${RUN_DIR}/"
 chmod -R u+x "${RUN_DIR}" 2>/dev/null || true
 INSTALLER="${RUN_DIR}/obuntu-installer"
+GUI_LAUNCHER="${RUN_DIR}/obuntu-installer-gui"
+
+if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -x "${GUI_LAUNCHER}" ]; then
+  "${GUI_LAUNCHER}" || true
+  exit 0
+fi
 
 openvt -c "${VT}" -f -s -w -- env TERM=linux LANG=C.UTF-8 /bin/bash "${INSTALLER}" || true
 chvt 1 2>/dev/null || true

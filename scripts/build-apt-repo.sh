@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Generate a multi-arch (amd64 + arm64) GPG-signed APT repository (Ubuntu 26.04 resolute)
 # shipping Obuntu's own APT packages (obuntu-core, obuntu-desktop, obuntu-security, obuntu-ai,
-# obuntu-workstation) plus compiled quickshell & waypilot-core. All base OS & security packages
+# obuntu-phone [optional], obuntu-workstation) plus compiled quickshell & waypilot-core. All base OS & security packages
 # stay 100% genuine official Ubuntu 26.04 LTS.
 set -euo pipefail
 
@@ -12,7 +12,7 @@ KEY_DIR="${ROOT_DIR}/build/gpg"
 
 mkdir -p "${REPO_DIR}" "${KEY_DIR}" "${DEBS_DIR}" "${ROOT_DIR}/build/security-backports/published"
 
-# Build the 5 signed-ready obuntu-* Debian packages directly from overlay/
+# Build the 6 signed-ready obuntu-* Debian packages directly from overlay/
 "${ROOT_DIR}/scripts/build-obuntu-debs.sh" "${DEBS_DIR}"
 
 tar -czf "${REPO_DIR}/obuntu-overlay.tar.gz" -C "${ROOT_DIR}" overlay
@@ -106,8 +106,13 @@ EOF
     if [[ ${#flea_debs[@]} -eq 0 ]]; then
       echo "WARNING: no obuntu-flea_*.deb in /debs; Flea file manager will not be in this repo (build it with scripts/build-flea-deb.sh)" >&2
     fi
-    if [[ ${#ob_debs[@]} -lt 5 ]]; then
-      echo "ERROR: expected 5 obuntu-*.deb packages in /debs, found ${#ob_debs[@]}" >&2
+    phone_debs=(/debs/obuntu-phone_*.deb)
+    if [[ ${#phone_debs[@]} -eq 0 ]]; then
+      echo "ERROR: no obuntu-phone_*.deb in /debs (build it with scripts/build-obuntu-debs.sh)" >&2
+      exit 1
+    fi
+    if [[ ${#ob_debs[@]} -lt 6 ]]; then
+      echo "ERROR: expected at least 6 obuntu-*.deb packages in /debs, found ${#ob_debs[@]}" >&2
       exit 1
     fi
     cp -a "${qs_debs[@]}" "${wp_debs[@]}" "${ob_debs[@]}" /repo/pool/main/   # ob_debs includes obuntu-ai-studio, obuntu-s1 and obuntu-doctor
