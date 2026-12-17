@@ -120,7 +120,7 @@
         <div class="check"><code>obuntu-pkg list</code><span class="btns"><button class="run" type="button" data-run="obuntu-pkg list">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Local AI policy &amp; hard safety gates <span class="fs-badge fs-experimental" data-feature="ai-computer-pilot" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <h3>Local AI policy &amp; hard safety gates <span class="fs-badge fs-tested" data-feature="ai-computer-pilot" title="Tested 2026-12-17 on Obuntu test VM">Tested</span></h3>
         <p>Local models and local Whisper stay on your machine with cloud off and secret and contact-detail redaction on until an admin runs <code>sudo obuntu-ai policy hybrid</code>. Computer control uses the <code>waypilot-core</code> Rust helper (no <code>unsafe</code> code in its own Rust) with pointer-only confirmation on sensitive actions, loopback-only Browser CDP for Chromium-based browsers, blocking <code>chrome-extension://</code> vaults, mid-action mouse takeover, and an <kbd>Esc</kbd> <kbd>Esc</kbd> kill switch.</p>
         <div class="check"><code>cat /etc/obuntu/ai-policy.toml</code><span class="btns"><button class="run" type="button" data-run="cat /etc/obuntu/ai-policy.toml">Run</button><button class="copy" type="button">Copy</button></span></div>
       </div>

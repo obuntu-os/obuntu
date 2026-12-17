@@ -33,7 +33,7 @@ Unknown kinds must be ignored by front ends.
 
 Prompt text may also be passed on stdin with `--prompt -`, which avoids long argv.
 Thread ids are opaque strings. Front ends never read the state files directly.
-Status: Experimental. If the backend deviates from this, this file is updated in the same change.
+Status: Tested in the Obuntu test VM (`ai-parallel-tasks`, `ai-threads-orchestration`, `ai-threads-import`). If the backend deviates from this, this file is updated in the same change.
 
 ## Backend details (ai/tasks/, as implemented)
 

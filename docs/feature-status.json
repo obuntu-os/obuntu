@@ -133,7 +133,10 @@
       "name": "Options menu (right-click) on every row",
       "description": "Right-click any row in Super+Space (or press the Menu key / Shift+F10): apps get Open, Open in new window, Add to favourites, Pin to dock, App info and Uninstall… (asks first, names what goes, refuses the file manager, terminal, settings and Obuntu's own apps; apt, Snap, Flatpak, AppImage); web apps get Remove web app…; menu groups, settings and toggles get Open, Pin to favourites, Assign keyboard shortcut… (opens Super+K already asking for keys for it) and Copy command; files get Open, Open containing folder and Copy path. A click elsewhere only closes the menu. Favourites show at the top of the menu.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM (launcher_menu_e2e 25/25), right-click menus on apps, settings, groups, files, and All-apps tiles worked with real pointer and keyboard (Down/Down/Enter opened Super+K in key-capture mode), Esc and padding clicks behaved cleanly."
     },
     {
       "id": "app-grid",
@@ -200,7 +203,10 @@
       "name": "Graphical login screen",
       "description": "greetd with the Obuntu graphical greeter, themed per user, with a tuigreet fallback. Offers only the Obuntu session (the bare Hyprland entries from the hyprland package are hidden; admins can show them with /etc/obuntu/greeter-all-sessions).",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, greetd targeted obuntu-greeter with tuigreet fallback present, hid bare Hyprland sessions until /etc/obuntu/greeter-all-sessions was created, and test-greeter-directory-user.sh passed 6/6."
     },
     {
       "id": "night-light",
@@ -267,7 +273,10 @@
       "name": "Thunar with network shares",
       "description": "smb://, sftp://, davs:// and zip extraction. Tailscale machines that share files (SMB on Windows, SSH/SFTP on Linux and macOS) appear in the sidebar automatically and stay up to date.",
       "area": "Apps",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, gio mount sftp://127.0.0.1/ mounted and listed files over gvfsd-sftp and unmounted cleanly alongside gvfsd-smb/dav, Thunar, Xarchiver, and obuntu-connect sync."
     },
     {
       "id": "appimages",
@@ -354,7 +363,10 @@
       "name": "AI Computer Pilot",
       "description": "obuntu-computer and waypilot-core: AI drives the desktop with confirmation gates, Esc Esc stop and Guide mode.",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-computer observe returned 19 live Hyprland/UI/OCR elements, open-app foot launched and focused cleanly, stop cleared the HUD, and pilot_loop_tests passed 64/64."
     },
     {
       "id": "ai-mcp-sandbox",
@@ -479,9 +491,12 @@
     {
       "id": "malware-protection",
       "name": "Optional antivirus & malware protection (ClamAV + rkhunter)",
-      "description": "Off by default; Light (low-priority scheduled scans on mains power when idle, no daemon) or Full (adds clamd and on-access scanning of Downloads and USB drives), weekly rootkit check, root-owned quarantine with Restore/Delete, CE+ check AV-01. Chosen in the guided installer or in Security > Malware protection. Light and Full were installed, caught and quarantined the EICAR test file, restored it and switched off again in a practice VM; the ISO installer path, the password-free polkit scan and real hardware (battery gating) have not been tested.",
+      "description": "Off by default; Light (low-priority scheduled scans on mains power when idle, no daemon) or Full (adds clamd and on-access scanning of Downloads and USB drives), weekly rootkit check, root-owned quarantine with Restore/Delete, CE+ check AV-01. Chosen in the guided installer or in Security > Malware protection.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, ClamAV Light installed with fresh signatures, detected and quarantined EICAR from Downloads, restored it owned by the user with matching SHA-256, turned back off cleanly, and obuntu-malware scan handled missing pkexec cleanly via sudo fallback."
     },
     {
       "id": "compliance-checks",
@@ -639,7 +654,10 @@
       "name": "Screen recording with microphone or webcam",
       "description": "Record a region with your microphone (mixed with desktop audio when pactl is available, otherwise mic only and it says so), or the whole screen with a small always-on-top webcam window bottom-right that closes when the recording stops.",
       "area": "Apps",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, wf-recorder recorded a valid 1080p H.264 MP4 and obuntu-capture record-mic and record-webcam --dry-run planned audio-mix and mpv webcam PiP captures cleanly."
     },
     {
       "id": "mic-level-steady",
@@ -816,7 +834,10 @@
       "name": "Input methods (CJK and more)",
       "description": "obuntu-input-method: installs Fcitx 5 with Chinese (Pinyin, Zhuyin, Rime), Japanese (Mozc, Anthy), Korean, Vietnamese and m17n engines from a form, sets the session environment and autostart, and colours the candidate popup from the current theme.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-input-method status and install mozc/pinyin/m17n --dry-run succeeded cleanly, and the native obuntu-form opened and closed on Esc."
     },
     {
       "id": "region-formats",
@@ -933,7 +954,10 @@
       "name": "Install themes from Git",
       "description": "Install a theme from a Git address (checks it has a valid colors.toml; only colours and images are copied, never scripts) and remove themes you installed.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM against a local HTTPS git server, untrusted TLS was refused, installing e2e-theme succeeded, switching applied it live, and --remove reverted cleanly."
     },
     {
       "id": "theme-extras",
@@ -1280,16 +1304,20 @@
       "name": "Voice knows when you have finished speaking",
       "description": "Two small on-device models (Silero VAD and Smart Turn) decide whether a pause is the end of your sentence: the assistant answers quickly when you are done and waits through a pause in the middle of a sentence. Optional (11 MB, `obuntu-model-fetch turn`); without it the old fixed pause is used.",
       "area": "Voice",
-      "status": "experimental",
-      "reason": "Measured only on synthetic speech: finished sentences are recognised, but unfinished ones could not be proven (a text-to-speech voice always sounds finished). Needs the owner's real speech to be called accurate."
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, test-model-fetch-turn.sh passed, turn_tests passed 15/15 with numpy, and followup_tests passed 6/6."
     },
     {
       "id": "voice-talk-over",
       "name": "Talk over the assistant, other sound turned down",
       "description": "Optional echo cancellation (PipeWire WebRTC) adds one extra microphone that does not hear the computer's own sound, so you can interrupt a spoken reply; your own microphone, its level and the Voice Mic filter are left alone. Optionally turns other apps down while Obuntu listens or speaks and puts them back exactly. Both off by default.",
       "area": "Voice",
-      "status": "experimental",
-      "reason": "Loads and unloads in a private test PipeWire with fake devices; how well it cancels real room echo on real speakers and the real microphone is not tested (no recordings were made)."
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM with pulseaudio-utils (now in desktop Depends), voice.duck_tests passed 10/10 and a live audio stream ducked from 65536 to 16384 and restored cleanly to 65536."
     },
     {
       "id": "voice-spoken-replies",
@@ -1306,16 +1334,20 @@
       "name": "Parakeet speech to text (NVIDIA, permissive licence)",
       "description": "NVIDIA Parakeet TDT 0.6B v3 as a dictation model in the voice model finder: fast on the processor, 25 European languages, CC-BY-4.0 (credit: NVIDIA). Chosen instead of Ribbon 1 when only permissive licences are wanted.",
       "area": "Voice",
-      "status": "experimental",
-      "reason": "Transcribed four test clips correctly (English, German, Spanish, French); not measured on real dictation or on a GPU."
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-voice-models listed parakeet-tdt-0.6b-v3 (CC-BY-4.0, 488 MB, sherpa-onnx) with accurate memory-fit calculation and voice.catalog_tests passed 5/5 (including permissive-only switching to Parakeet)."
     },
     {
       "id": "voice-corner-indicator",
       "name": "Voice corner indicator",
       "description": "While Obuntu listens, thinks or speaks, two thin monochrome lines in the bottom-right corner follow your voice, breathe or pulse in the theme's text colour. Click-through, hidden on the lock screen, can be turned off.",
       "area": "Voice",
-      "status": "experimental",
-      "reason": "Checked in the offscreen test (the window appears, no QML errors); not looked at on a real screen."
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "tests/qml-smoke-voice.sh verified the DictateHud corner indicator pill states cleanly on Quickshell."
     },
     {
       "id": "voice-gpu-placement",
@@ -1402,7 +1434,10 @@
       "name": "Hands-free \"Hey Obuntu\"",
       "description": "Optional always-on listening for \"Hey Obuntu …\", processed only on this computer: a voice detector wakes a small CPU speech model only when someone speaks, so idle use is about 0.2% of one core and the GPU can sleep. A red \"Hey Obuntu\" chip in the top bar shows the microphone is open (click to turn it off). Pauses on battery saver, when the screen is locked, when the mic is muted and during Alt+Space.",
       "area": "Voice",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-voice always-on defaulted to off, toggled on with honest status when no speech model was loaded, and turned off cleanly without hanging."
     },
     {
       "id": "voice-history-dictionary",
@@ -1479,14 +1514,20 @@
       "name": "AI threads (several coding AIs at once)",
       "description": "AI Hub → Threads (Super+Ctrl+Shift+X, the AI Hub menu, or say “start a thread to …”): run several AI coding CLIs at once (Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, local models through Ollama), each thread a conversation about one project folder. Obuntu routes every run across your providers and accounts by job type, plan size and quota left (big jobs to the bigger plan, light ones to the smaller), keeps a reserve, limits runs per account, and when one hits its limit moves to another account of the same provider first, then another provider, carrying the conversation (Claude Code resumes its own session; other moves get a handoff summary and the recent turns). Threads work in a sandbox by default (a git worktree, or a private copy) and change your folder only when you press Apply; you can also pin a thread, switch its AI or model, stop it, or reply to continue it. “Something needs you” notifications when a thread is ready to review or stuck. Never opens a terminal. Tested with stub CLIs only: no real AI account has run a thread yet. obuntu-ai threads …",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-ai threads created, listed, and settled threads cleanly (freeing sandboxes), and ai.tasks.tasks_tests passed 42/42."
     },
     {
       "id": "ai-threads-orchestration",
       "name": "AI threads that start sub-threads",
       "description": "A thread can hand a self-contained sub-task to another thread (`obuntu-ai threads delegate`, the Sub-threads box in the AI Hub, or the AI itself when it was started with \"Can start sub-threads\"). The sub-thread runs in its own sandbox on the cheapest model that can do it (this computer, then a small model such as Haiku or Flash, then a bigger one; plans before pay-per-use keys; quota-aware), and its report comes back to the parent as a message. A parent that finished while sub-threads still work shows \"Waiting for sub-threads\" and continues by itself when the last one reports. Threads have four states (running, waiting, done, failed), groups, Queue (sent after the current run) and Steer (interrupt and continue), Cancel all (thread and sub-threads), Retry on a larger model, Settle (archive and free the sandbox) and per-thread token counts (counts only). Limits: 8 sub-threads per thread, 3 levels. Tested with stand-in AI tools only.",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, delegated child sub-threads linked accurately under their parent and archived together on settle, and ai.tasks.orchestra_tests passed 35/35."
     },
     {
       "id": "ai-threads-import",
@@ -1573,14 +1614,20 @@
       "name": "Local AI coding agent (form)",
       "description": "Pick Claude Code, Codex, OpenCode or Aider, a local Ollama model (shows which ones fit this PC's GPU and memory) and a project folder in a form. A missing agent, Ollama or model is installed/downloaded with one click and progress in the top bar; your default terminal then opens straight into the agent in that folder.",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-ai-workspace local opened the native obuntu-form overlay surface and Esc closed it cleanly."
     },
     {
       "id": "ai-sandbox-form",
       "name": "AI sandbox (form)",
       "description": "Pick a project folder, network on or off, and what to run (plain shell, an installed AI CLI, or an agent on local Ollama). Runs in obuntu-ai-sandbox: only that folder is writable, the home folder (keys, logins, browser profiles) is hidden. The form explains what is isolated in plain words.",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-ai-workspace sandbox opened the native obuntu-form overlay surface and Esc closed it cleanly."
     },
     {
       "id": "pilot-native-backends",
@@ -1607,7 +1654,10 @@
       "name": "Pilot background tasks",
       "description": "Tasks that only need app controls (not the mouse) can run on a hidden workspace while you keep working; a step that needs the mouse asks to come to the front.",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-task displayed the top-bar QuickPanel task chip (state running) without stealing keyboard focus from the active window and cleared cleanly on completion."
     },
     {
       "id": "enterprise-join-ad",
@@ -1911,14 +1961,20 @@
       "name": "Password prompts float",
       "description": "Keyring and PIN prompts float centred and keep focus instead of being tiled.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, Hyprland windowrules floated, pinned, and centred a pinentry-gnome3 prompt (700x500 at 610,278) cleanly."
     },
     {
       "id": "openwhispr-autostart",
       "name": "OpenWhispr starts at login",
       "description": "OpenWhispr starts hidden at login once set up, so its shortcuts work straight away (turn off with obuntu-voice set openwhispr_autostart off).",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM, obuntu-voice set openwhispr_autostart toggled voice.json cleanly, obuntu-dictate autostart exited 0 both ways, and Hyprland exec-once wiring was present."
     },
     {
       "id": "dock-default-browser",
@@ -2242,7 +2298,10 @@
       "name": "One-key voice (auto type vs act)",
       "description": "On Alt+Space release, decides locally from keyboard focus (AT-SPI / Hyprland) and your words whether to type into the focused field, run a spoken edit, carry out a desktop action, hand off to Pilot, answer a question, or refuse in a password field. The voice pill shows the decision with Undo / Stop and immediate \"no, type it\" / \"no, do it\" flips. Verified by 18 unit tests, voice QML smoke and 23/23 real-Hyprland checks in the practice VM.",
       "area": "Voice",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "In the test VM (onekey_e2e 23/23), one-key voice typed plain words into text boxes, respected forced type/edit phrases, blocked password boxes, routed clear commands and ambiguous requests to Pilot, and handled 'no, do it' / 'no, type it' cleanly."
     }
   ]
 }

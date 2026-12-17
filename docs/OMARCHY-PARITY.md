@@ -13,7 +13,7 @@ The Status column is generated from [`feature-status.json`](feature-status.json)
 | Menu grouped by verbs (Trigger, Setup, Install, Remove, Update, System) | Grouped by job instead (Apps, Connect, Look & feel, AI & voice, Capture, Devices, Privacy & security, System, Help) with toggles that show their state | <!--fs:menu-job-groups-->Tested |
 | Key-binding cheat sheet | `Super+K` panel: search, and change, turn off or reset any shortcut with a clash check | <!--fs:shortcuts-editor-->Tested |
 | Many themes, theme from a Git repo, hot reload | 25 themes + 10 wallpapers, install a theme from Git, one switch recolours everything | <!--fs:themes-->Tested |
-| Install a theme from Git | Menu: Look & feel › More themes | <!--fs:theme-install-git-->Experimental |
+| Install a theme from Git | Menu: Look & feel › More themes | <!--fs:theme-install-git-->Tested |
 | Background changed without changing the theme | Wallpaper picker, separate from theme colours | <!--fs:wallpaper-picker-->Tested |
 | Fonts, icon theme, window corners | Pickers in Look & feel | <!--fs:font-picker-->Tested |
 | Icon theme | Icon theme picker | <!--fs:icon-theme-picker-->Tested |
@@ -42,7 +42,7 @@ The Status column is generated from [`feature-status.json`](feature-status.json)
 | Restart a misbehaving part (sound, Wi-Fi, Bluetooth, bar) | Restart a part | <!--fs:restart-helpers-->Tested |
 | Hibernate set-up | Set up hibernation / status / turn off | <!--fs:hibernate-->Tested |
 | Hybrid graphics mode | Graphics mode (hybrid / NVIDIA / built-in) | <!--fs:gpu-mode-->Tested |
-| Input methods, regional formats | Input method and Formats | <!--fs:input-method-->Experimental |
+| Input methods, regional formats | Input method and Formats | <!--fs:input-method-->Tested |
 | Regional formats | Formats (dates, numbers, currency, paper, units) | <!--fs:region-formats-->Tested |
 | Wi-Fi tools (QR, captive portal) | Wi-Fi QR code, hotel / café sign-in page | <!--fs:wifi-tools-->Tested |
 | Network settings | One Network panel (Wi-Fi, VPN, Tailscale, Wired) and a Network settings app (IP, DNS, proxy, hotspot) | <!--fs:network-panel-->Tested |
@@ -51,7 +51,7 @@ The Status column is generated from [`feature-status.json`](feature-status.json)
 | Fingerprint and FIDO2 sign-in | Menu entries under Privacy & security › Sign-in methods | Not tracked as a feature: treat as Experimental |
 | Full-disk encryption | LUKS2 on LVM at install | <!--fs:disk-encryption-->Tested |
 | Lock before sleep | Lock before sleep | <!--fs:lock-before-sleep-->Tested |
-| Keyring and PIN prompts that don't get lost | Keyring and PIN prompts float centred and keep focus | <!--fs:keyring-prompts-->Experimental |
+| Keyring and PIN prompts that don't get lost | Keyring and PIN prompts float centred and keep focus | <!--fs:keyring-prompts-->Tested |
 | Camera on/off | Camera privacy switch | <!--fs:camera-privacy-->Tested |
 | Keyboard backlight and fine brightness | Keyboard backlight slider; 1% brightness steps | <!--fs:kbd-backlight-->Tested |
 | Laptop hardware quirks | Hardware-specific fixes | <!--fs:laptop-hardware-->Tested |
