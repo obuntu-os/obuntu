@@ -72,7 +72,7 @@ obuntu_package_list() {
     systemd-zram-generator systemd-oomd
     libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin
     gnome-keyring libpam-gnome-keyring bubblewrap libfuse2t64 squashfs-tools
-    git python3 python3-yaml python3-venv curl ca-certificates gnupg
+    git python3 python3-yaml python3-venv curl ca-certificates gnupg cpio
     desktop-file-utils plymouth plymouth-theme-spinner
     # Used by Obuntu's own tools (OCR / AI screen reading) and firmware updates.
     # wf-recorder (screen recording) is "ondemand": obuntu-capture installs it on first use.

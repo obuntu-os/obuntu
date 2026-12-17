@@ -257,7 +257,7 @@ if [[ "$OPT_DESKTOP" -eq 1 ]]; then
     power-profiles-daemon brightnessctl playerctl upower pciutils usbutils
     libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin desktop-file-utils
     plymouth plymouth-theme-spinner
-    gnome-keyring libpam-gnome-keyring libfuse2t64 squashfs-tools
+    gnome-keyring libpam-gnome-keyring libfuse2t64 squashfs-tools cpio
   )
   if [[ "$OPT_STRIP_GNOME" -eq 1 ]]; then
     PKGS+=(greetd tuigreet)

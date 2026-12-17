@@ -360,7 +360,9 @@ PACKAGES = {
     "obuntu-core": {
         # obuntu-doctor: the native (Rust) Doctor, built by scripts/build-ai-studio-deb.sh and served from the same APT
         # repo, so every fresh install and `apt upgrade` gets /usr/bin/obuntu-doctor.
-        "depends": "bash, python3, jq, curl, obuntu-doctor",
+        # cpio: Ubuntu 26.04 satisfies dracut-core with 3cpio, leaving /usr/bin/cpio absent even though
+        # /usr/lib/dracut/dracut-initramfs-restore invokes `cpio -id` on shutdown (breaking LUKS2 pivot-root).
+        "depends": "bash, python3, jq, curl, cpio, obuntu-doctor",
         "description": "Obuntu core CLI, adaptive hardware tuning, ZRAM/OOMD memory & recovery tools\n"
                        " Genuine Ubuntu 26.04 LTS userland utilities maintained via Obuntu signed APT.",
         "postinst": """#!/bin/sh

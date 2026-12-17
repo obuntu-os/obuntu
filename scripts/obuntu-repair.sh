@@ -146,7 +146,7 @@ UBUNTU_PKGS=(
   power-profiles-daemon brightnessctl playerctl upower pciutils usbutils systemd-zram-generator systemd-oomd
   libnotify-bin xdg-utils polkitd dbus-user-session libglib2.0-bin
   gnome-keyring libpam-gnome-keyring bubblewrap libfuse2t64 squashfs-tools
-  git python3 python3-yaml python3-venv curl ca-certificates gnupg desktop-file-utils plymouth plymouth-theme-spinner
+  git python3 python3-yaml python3-venv curl ca-certificates gnupg cpio desktop-file-utils plymouth plymouth-theme-spinner
 )
 OBUNTU_PKGS=(obuntu-core obuntu-desktop obuntu-security obuntu-ai obuntu-workstation quickshell waypilot-core obuntu-doctor obuntu-flea)
 installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'; }
