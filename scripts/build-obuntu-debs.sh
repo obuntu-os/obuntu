@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the 6 GPG-signable Obuntu Debian packages (Architecture: all) directly from overlay/:
 #   - obuntu-core        : base CLI, hardware tuning, memory/ZRAM, recovery, sync, project
-#   - obuntu-desktop     : Hyprland/Quickshell QML, 25 themes, appimage, connect, cursors, Plymouth splash, menu, hotkeys, greetd, setup GUI
+#   - obuntu-desktop     : Hyprland/Quickshell QML, 27 themes, appimage, connect, cursors, Plymouth splash, menu, hotkeys, greetd, setup GUI
 #   - obuntu-security    : obuntu-privacy, obuntu-trivy, obuntu-diag, qualys-check, telemetry pins, CE+ hardening
 #   - obuntu-ai          : obuntu-ai, obuntu-llm, obuntu-mcp, obuntu-computer*, obuntu-state/-do, obuntu-dictate, skills, llm-native
 #   - obuntu-phone       : OPTIONAL opt-in phone companion & polkit approval agent (NOT installed by default)
@@ -405,7 +405,7 @@ exit 0
         "recommends": "obuntu-flea, hyprland-plugin-hyprbars, python3-pil, pulseaudio-utils, ghostty, network-manager-openvpn, libsecret-tools, vainfo",
         # Used when present: webcam overlay (mpv), monitor brightness (ddcutil), rootless Podman (uidmap)
         "suggests": "mpv, ddcutil, uidmap",
-        "description": "Obuntu Hyprland + Quickshell desktop shell, 25 themes, cursors & Plymouth splash\n"
+        "description": "Obuntu Hyprland + Quickshell desktop shell, 27 themes, cursors & Plymouth splash\n"
                        " Zero-GNOME, zero-XFCE Wayland desktop layer for genuine Ubuntu 26.04 LTS.",
         "postinst": """#!/bin/sh
 set -e

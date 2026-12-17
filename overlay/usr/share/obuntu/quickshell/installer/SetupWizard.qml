@@ -119,10 +119,10 @@ FloatingWindow {
     ]
 
     readonly property var dockModel: [
-        { id: "obuntu", label: "Obuntu Dock" },
-        { id: "spacedock", label: "SpaceDock" },
-        { id: "autohide", label: "Smart Auto-Hide" },
-        { id: "hidden", label: "Hidden" }
+        { id: "obuntu", label: "Obuntu Dock", hint: "Compact bottom dock with live previews" },
+        { id: "spacedock", label: "SpaceDock", hint: "Floating workspace dock with live window previews, pin/unpin, auto-hide & Obuntu theme sync" },
+        { id: "autohide", label: "Smart Auto-Hide", hint: "Hides when windows are open" },
+        { id: "hidden", label: "Hidden", hint: "Launcher-first, dock tucked away" }
     ]
 
     readonly property var barModel: [
@@ -802,6 +802,18 @@ FloatingWindow {
                                         }
                                     }
                                 }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 60
+                                text: {
+                                    for (const d of wiz.dockModel) if (d.id === wiz.dockStyle) return d.hint;
+                                    return "";
+                                }
+                                color: Theme.c.muted
+                                font.family: Theme.font
+                                font.pixelSize: Theme.textSm
+                                wrapMode: Text.WordWrap
                             }
                             RowLayout {
                                 Layout.fillWidth: true
