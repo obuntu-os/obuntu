@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """cloud-apply: the root half of Obuntu Cloud (run through pkexec, or by obuntu-cloud.service). Experimental.
 
-  cloud-apply join [--dry-run]    stdin: one JSON line {"url": "https://...", "code": "ABCD-...", "fingerprint": ""}
+  cloud-apply join [--dry-run]    stdin: one JSON line {"url": "https://...", "code": "ABCD-...", "fingerprint": "",
+                                  "tpm": false, "directory": false, "directory_realm": ""}   (the last three are optional)
+  cloud-apply rotate-key [--tpm]  replace the device key (a TPM-backed key stays TPM-backed)
+  cloud-apply wipe approve|decline|complete --confirmed
+                                  answer an administrator's wipe request; --confirmed is only passed after the person
+                                  at this computer said yes. Nothing here erases anything.
   cloud-apply leave
   cloud-apply sync [--quiet]      fetch the signed policy, apply it, send the check-in (the hourly timer)
   cloud-apply status [--json]
@@ -22,7 +27,7 @@ from enterprise import cloud  # noqa: E402
 
 
 def main(argv):
-    if not argv or argv[0] not in ("join", "leave", "sync", "status"):
+    if not argv or argv[0] not in ("join", "leave", "sync", "status", "rotate-key", "wipe"):
         print(__doc__.strip())
         return 2
     root = cloud.Root()
@@ -36,6 +41,20 @@ def main(argv):
             s = cloud.status(root)
             print(json.dumps(s, indent=2) if as_json else s)
             return 0
+        if argv[0] == "rotate-key":
+            cloud.rotate_key(root, tpm="--tpm" in argv)
+            return 0
+        if argv[0] == "wipe":
+            if len(argv) < 2 or argv[1] not in ("approve", "decline", "complete"):
+                print(__doc__.strip())
+                return 2
+            res = cloud.wipe_respond(root, argv[1], confirmed="--confirmed" in argv)
+            print(f"Recorded: {res['state'].replace('_', ' ')}. Nothing was erased on this computer.")
+            try:                                            # tell the service now; the hourly timer retries otherwise
+                cloud.checkin(root)
+            except cloud.CloudError as e:
+                print(f"note: the answer will be sent at the next check-in ({e})")
+            return 0
         if argv[0] == "leave":
             return 0 if cloud.leave(root) else 1
         if argv[0] == "sync":
@@ -48,10 +67,13 @@ def main(argv):
         req = json.loads(sys.stdin.readline() or "{}")
         url = cloud.check_url(req.get("url", ""))
         cloud.check_code(req.get("code", ""))
+        tpm, directory = bool(req.get("tpm")), bool(req.get("directory"))
+        realm = str(req.get("directory_realm", ""))
         if dry:
-            print(cloud.plan_text(url) + "\n\n(dry run: nothing was changed)")
+            print(cloud.plan_text(url, tpm, realm or ("your directory" if directory else "")) + "\n\n(dry run: nothing was changed)")
             return 0
-        cloud.enrol(root, url, req["code"], expect_fingerprint=str(req.get("fingerprint", "")))
+        cloud.enrol(root, url, req["code"], expect_fingerprint=str(req.get("fingerprint", "")),
+                    tpm=tpm, directory=directory, directory_realm=realm)
         rep = cloud.sync(root)                      # first policy + check-in right away
         for k in ("policy", "checkin"):
             if rep[k] and rep[k].get("error"):
