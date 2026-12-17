@@ -62,7 +62,10 @@ pub struct Ev<'a> {
     pub fragment: &'a str,
     pub extra_fp: &'a str,
     pub evidence: Vec<(&'a str, String)>,
+    /// Skip the desktop pop-up (e.g. panel tasks and error notifications the user already sees).
     pub quiet: bool,
+    /// Also skip push webhooks / local hook commands (only for noisy test-harness coredumps).
+    pub no_hooks: bool,
 }
 
 pub fn make_event(kind: &str, subject: &str, title: &str, o: &Ev, run: Runner) -> Value {
@@ -77,7 +80,8 @@ pub fn make_event(kind: &str, subject: &str, title: &str, o: &Ev, run: Runner) -
         }
     }
     json!({"fp": fingerprint(kind, subject, o.extra_fp), "kind": kind, "subject": subject, "unit": o.unit,
-           "title": head(&redact(title), 120), "origin": org, "source": o.source, "evidence": evidence, "quiet": o.quiet})
+           "title": head(&redact(title), 120), "origin": org, "source": o.source, "evidence": evidence,
+           "quiet": o.quiet, "no_hooks": o.no_hooks})
 }
 
 fn is_digits(s: &str) -> bool {
@@ -299,7 +303,7 @@ pub fn event_from_journal(e: &HashMap<String, String>, env: &Env) -> Option<Valu
         let cmdline = get("COREDUMP_CMDLINE");
         let message = get("MESSAGE");
         let (extra_fp, target, symbol) = coredump_extra_fp(sig, &comm, cmdline, message);
-        let quiet = is_test_harness_crash(&comm, exe, cmdline);
+        let test_harness = is_test_harness_crash(&comm, exe, cmdline);
         let unit = if get("COREDUMP_USER_UNIT").is_empty() { get("COREDUMP_UNIT") } else { get("COREDUMP_USER_UNIT") };
         let mut evidence = vec![("program", comm.clone())];
         if generic {
@@ -311,7 +315,7 @@ pub fn event_from_journal(e: &HashMap<String, String>, env: &Env) -> Option<Valu
         if let Some(s) = symbol {
             evidence.push(("symbol", s));
         }
-        if quiet {
+        if test_harness {
             evidence.push(("test harness", "yes".to_string()));
         }
         evidence.extend([
@@ -327,7 +331,7 @@ pub fn event_from_journal(e: &HashMap<String, String>, env: &Env) -> Option<Valu
             "crash",
             &comm,
             &format!("{comm} stopped unexpectedly"),
-            &Ev { source: "coredump", unit, exe, cmdline, extra_fp: &extra_fp, evidence, quiet, ..Default::default() },
+            &Ev { source: "coredump", unit, exe, cmdline, extra_fp: &extra_fp, evidence, quiet: test_harness, no_hooks: test_harness, ..Default::default() },
             env.run,
         ));
     }
@@ -558,12 +562,13 @@ pub fn ingest(ev: Option<Value>, store: &Store, notifier: Option<&Notifier>, dis
     }
     let (p, is_new) = store.record(&ev, None);
     let quiet = ev.get("quiet").map(util::truthy).unwrap_or(false);
+    let no_hooks = ev.get("no_hooks").map(util::truthy).unwrap_or(false);
     if is_new && store.config().notify && !quiet {
         if let Some(n) = notifier {
             n.notify(&p, None);
         }
     }
-    if !quiet {
+    if !no_hooks {
         dispatch(&p, is_new);
     }
     Some(p)

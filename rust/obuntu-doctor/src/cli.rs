@@ -641,7 +641,13 @@ impl<'a> Cli<'a> {
             events::event_from_notification(title, a.opt("--body").unwrap_or(""), a.opt("--component").unwrap_or(""), self.run)
         };
         let notifier = Notifier::system(self.store);
-        let dispatch = self.dispatch_hooks();
+        // Short-lived CLI invocation: deliver hooks synchronously (bounded by curl's 5 s timeout)
+        // so the process doesn't exit and abort the webhook thread mid-request.
+        let mut sync_delivery = self.delivery.clone();
+        sync_delivery.async_mode = false;
+        let dispatch = |p: &Value, is_new: bool| {
+            hooks::dispatch(p, is_new, self.store, None, &sync_delivery);
+        };
         let p = events::ingest(Some(ev), self.store, Some(&notifier), &dispatch);
         self.say(p.as_ref().map(|p| gs(p, "id")).unwrap_or(""));
         0
