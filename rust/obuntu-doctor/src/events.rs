@@ -84,6 +84,198 @@ fn is_digits(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
 }
 
+fn is_multi_app_runtime(comm: &str) -> bool {
+    let low = comm.to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "obuntu-mac"
+            | "python"
+            | "python3"
+            | "node"
+            | "nodejs"
+            | "electron"
+            | "bash"
+            | "sh"
+            | "zsh"
+            | "ruby"
+            | "perl"
+            | "php"
+            | "wine"
+            | "wine64"
+            | "java"
+            | "dotnet"
+    ) || low.starts_with("python3.")
+}
+
+/// Extract the target `.app` bundle (for macOS/obuntu-mac runtimes) or script/module name (for multi-app runtimes)
+/// from `COREDUMP_CMDLINE`, so crashes in different hosted apps don't collapse into one problem ID.
+pub fn cmdline_target(comm: &str, cmdline: &str) -> Option<String> {
+    let cmd = cmdline.trim();
+    if cmd.is_empty() {
+        return None;
+    }
+    // 1. Prefer the innermost `.app` bundle path segment (handles helper apps like `Microsoft Teams WebView.app`
+    //    nested inside `Microsoft Teams.app`, including bundle names with spaces).
+    static APP_PATH: OnceLock<Regex> = OnceLock::new();
+    let app_path = APP_PATH.get_or_init(|| Regex::new(r"(?i)/([^/\x00\x27\x22]+\.app)(?:[/\s\x27\x22\x00]|$)").unwrap());
+    if let Some(m) = app_path.captures_iter(cmd).last() {
+        let name = m[1].trim();
+        if !name.is_empty() {
+            return Some(head(name, 48));
+        }
+    }
+    static APP_BARE: OnceLock<Regex> = OnceLock::new();
+    let app_bare = APP_BARE.get_or_init(|| Regex::new(r"(?i)(?:^|\s)([^\s/\x00\x27\x22]+\.app)(?:[/\s\x27\x22\x00]|$)").unwrap());
+    if let Some(m) = app_bare.captures_iter(cmd).last() {
+        let name = m[1].trim();
+        if !name.is_empty() {
+            return Some(head(name, 48));
+        }
+    }
+    if !is_multi_app_runtime(comm) {
+        return None;
+    }
+    // 2. For script/runtime hosts (`python3`, `node`, `electron`, `obuntu-mac`, etc.), pick the first target
+    //    module (`-m mod`) or positional script/binary basename.
+    let mut it = cmd.split_whitespace();
+    let _argv0 = it.next()?;
+    let mut take_module = false;
+    let is_mac_host = comm.eq_ignore_ascii_case("obuntu-mac");
+    for tok in it {
+        let tok = tok.trim_matches(|c| c == '\'' || c == '"');
+        if tok.is_empty() {
+            continue;
+        }
+        if take_module {
+            return Some(head(tok, 48));
+        }
+        if tok == "-m" || tok == "--module" {
+            take_module = true;
+            continue;
+        }
+        if tok.starts_with('-') {
+            continue;
+        }
+        if is_mac_host && matches!(tok, "run" | "open" | "launch" | "exec") {
+            continue;
+        }
+        let base = basename(tok);
+        if !base.is_empty() && !base.eq_ignore_ascii_case(comm) {
+            return Some(head(&base, 48));
+        }
+    }
+    None
+}
+
+fn is_noise_module(module: &str) -> bool {
+    let m = basename(module.trim()).to_ascii_lowercase();
+    m.is_empty()
+        || m == "n/a"
+        || m == "linux-vdso.so.1"
+        || m.starts_with("libc.so")
+        || m.starts_with("libpthread.so")
+        || m.starts_with("libm.so")
+        || m.starts_with("libdl.so")
+        || m.starts_with("librt.so")
+        || m.starts_with("ld-linux")
+        || m.starts_with("libgcc_s.so")
+        || m.starts_with("libstdc++.so")
+        || m.starts_with("libasan.so")
+}
+
+fn is_noise_symbol(sym: &str) -> bool {
+    let s = sym.trim();
+    if s.is_empty() || s == "n/a" || s == "?" {
+        return true;
+    }
+    let low = s.to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "abort"
+            | "raise"
+            | "kill"
+            | "gsignal"
+            | "tgkill"
+            | "pthread_kill"
+            | "__pthread_kill_implementation"
+            | "__gi_raise"
+            | "__gi_abort"
+            | "__assert_fail"
+            | "__assert_fail_base"
+            | "__stack_chk_fail"
+            | "rust_begin_unwind"
+            | "rust_panic"
+            | "__cxa_throw"
+            | "__cxa_rethrow"
+            | "_unwind_raiseexception"
+            | "std::terminate"
+            | "_zst9terminatev"
+    ) || low.contains("rust_begin_unwind")
+        || low.contains("panic_fmt")
+        || low.contains("begin_panic")
+}
+
+/// Parse the first meaningful (non-libc, non-`n/a`, non-abort-trampoline) frame symbol from the crashing
+/// thread's `systemd-coredump` stack trace in `MESSAGE`.
+pub fn crash_symbol(message: &str) -> Option<String> {
+    static FRAME: OnceLock<Regex> = OnceLock::new();
+    let frame = FRAME.get_or_init(|| Regex::new(r"^\s*#\d+\s+0x[0-9a-fA-F]+\s+(.+?)\s+\(([^()]+)\)\s*$").unwrap());
+    let mut seen_trace = false;
+    for raw in message.lines() {
+        let line = raw.trim();
+        if line.starts_with("Stack trace of thread ") {
+            if seen_trace {
+                break; // only inspect the crashing (first) thread
+            }
+            seen_trace = true;
+            continue;
+        }
+        let Some(c) = frame.captures(line) else { continue };
+        let sym = c[1].trim();
+        let mod_field = c[2].split(" + ").next().unwrap_or("").trim();
+        if is_noise_symbol(sym) || is_noise_module(mod_field) {
+            continue;
+        }
+        return Some(head(sym, 56));
+    }
+    None
+}
+
+/// Build the coredump fingerprint discriminator: `SIG[|target][|symbol]`.
+/// When neither target nor symbol is present, this equals `sig` (preserving legacy fingerprints).
+pub fn coredump_extra_fp(sig: &str, comm: &str, cmdline: &str, message: &str) -> (String, Option<String>, Option<String>) {
+    let target = cmdline_target(comm, cmdline);
+    let symbol = crash_symbol(message);
+    let mut parts: Vec<&str> = Vec::with_capacity(3);
+    if !sig.is_empty() {
+        parts.push(sig);
+    }
+    if let Some(ref t) = target {
+        parts.push(t.as_str());
+    }
+    if let Some(ref s) = symbol {
+        parts.push(s.as_str());
+    }
+    (parts.join("|"), target, symbol)
+}
+
+/// True for test-harness coredumps (`timeout` re-raising a child's fatal signal, `cargo test` binaries under
+/// `target*/.../deps/`, or `--test-threads` runners) that should stay quiet (no popup, no push webhook).
+pub fn is_test_harness_crash(comm: &str, exe: &str, cmdline: &str) -> bool {
+    if comm.eq_ignore_ascii_case("timeout") {
+        return true;
+    }
+    static CARGO_TEST_EXE: OnceLock<Regex> = OnceLock::new();
+    let cargo_exe = CARGO_TEST_EXE.get_or_init(|| Regex::new(r"/target[^/]*/[^/]+/deps/").unwrap());
+    if cargo_exe.is_match(exe) {
+        return true;
+    }
+    if cmdline.contains("--test-threads") {
+        return true;
+    }
+    false
+}
+
 /// One `journalctl -o json` line -> an event, or None when it is not a problem worth keeping.
 pub fn event_from_journal(e: &HashMap<String, String>, env: &Env) -> Option<Value> {
     let get = |k: &str| e.get(k).map(|s| s.as_str()).unwrap_or("");
@@ -104,25 +296,38 @@ pub fn event_from_journal(e: &HashMap<String, String>, env: &Env) -> Option<Valu
         // Chromium/Electron crash in a thread named "CrBrowserMain": name the program from its executable instead.
         let generic = !exe.is_empty() && classify::is_generic_thread_name(&raw_comm);
         let comm = if generic { basename(exe) } else { raw_comm.clone() };
+        let cmdline = get("COREDUMP_CMDLINE");
+        let message = get("MESSAGE");
+        let (extra_fp, target, symbol) = coredump_extra_fp(sig, &comm, cmdline, message);
+        let quiet = is_test_harness_crash(&comm, exe, cmdline);
         let unit = if get("COREDUMP_USER_UNIT").is_empty() { get("COREDUMP_UNIT") } else { get("COREDUMP_USER_UNIT") };
         let mut evidence = vec![("program", comm.clone())];
         if generic {
             evidence.push(("thread", raw_comm.clone()));
         }
+        if let Some(t) = target {
+            evidence.push(("target", t));
+        }
+        if let Some(s) = symbol {
+            evidence.push(("symbol", s));
+        }
+        if quiet {
+            evidence.push(("test harness", "yes".to_string()));
+        }
         evidence.extend([
             ("executable", exe.to_string()),
             ("signal", sig.to_string()),
             ("pid", get("COREDUMP_PID").to_string()),
-            ("command line", get("COREDUMP_CMDLINE").to_string()),
+            ("command line", cmdline.to_string()),
             ("unit", unit.to_string()),
-            ("message", get("MESSAGE").to_string()),
+            ("message", message.to_string()),
             ("time", get("__REALTIME_TIMESTAMP").to_string()),
         ]);
         return Some(make_event(
             "crash",
             &comm,
             &format!("{comm} stopped unexpectedly"),
-            &Ev { source: "coredump", unit, exe, cmdline: get("COREDUMP_CMDLINE"), extra_fp: sig, evidence, ..Default::default() },
+            &Ev { source: "coredump", unit, exe, cmdline, extra_fp: &extra_fp, evidence, quiet, ..Default::default() },
             env.run,
         ));
     }

@@ -1797,3 +1797,165 @@ fn local_time_helpers_round_trip() {
     assert_eq!(util::strptime_local("2026-12-17 10:30:05", "%Y-%m-%d %H:%M:%S"), Some(t));
     assert_eq!(util::strptime_local("2026-12-17 10:30:05 junk", "%Y-%m-%d %H:%M:%S"), None);
 }
+
+#[test]
+fn coredump_fingerprinting_distinguishes_hosted_apps_and_crashing_symbols() {
+    let h = Hk { f: Fx::new() };
+    h.write_hooks(json!({"webhooks": [{"name": "watcher", "url": "https://example.invalid/hook", "enabled": true}], "commands": []}));
+    let (posts, spawned): (Posts, Spawned) = Default::default();
+    let d = delivery(&posts, &spawned, Ok(202));
+    let dispatch = |p: &Value, is_new: bool| {
+        hooks::dispatch(p, is_new, &h.f.store, None, &d);
+    };
+    let n = h.f.notifier();
+    let env = sys_env(&no_runner, true);
+
+    // 1. Same runtime (obuntu-mac) + same signal (SIGABRT) on two different .app bundles -> two distinct problems, both push problem.new
+    let blender = cd()
+        .name("obuntu-mac")
+        .sig("SIGABRT")
+        .exe("/opt/obuntu-mac/obuntu-mac")
+        .cmd("obuntu-mac run /Applications/Blender.app/Contents/MacOS/Blender")
+        .build();
+    let teams_wv = cd()
+        .name("obuntu-mac")
+        .sig("SIGABRT")
+        .exe("/opt/obuntu-mac/obuntu-mac")
+        .cmd("obuntu-mac run '/apps/Microsoft Teams.app/Contents/Helpers/Microsoft Teams WebView.app/Contents/MacOS/Microsoft Teams WebView' --embedded-browser-webview")
+        .build();
+    daemon::handle_entries([blender, teams_wv].into_iter(), &h.f.store, &n, &env, &dispatch);
+    assert_eq!(h.f.store.all().len(), 2);
+    assert_eq!(posts.lock().unwrap().len(), 2);
+    let targets: std::collections::BTreeSet<String> = h.f.store.all().iter().map(|p| gs(&p["evidence"], "target").to_string()).collect();
+    assert_eq!(targets, ["Blender.app", "Microsoft Teams WebView.app"].iter().map(|s| s.to_string()).collect());
+
+    // 2. Same app + same signal (SIGSEGV) with different crashing stack symbols (skipping libc/n/a) -> two distinct problems, both push problem.new
+    let mut msg_a = cd()
+        .name("CrBrowserMain")
+        .sig("SIGSEGV")
+        .exe("/opt/obuntu-mac/obuntu-mac")
+        .cmd("/opt/obuntu-mac/obuntu-mac open /Applications/Spotify.app")
+        .build();
+    msg_a.insert(
+        "MESSAGE".into(),
+        "Process 100 (CrBrowserMain) dumped core.\n\nStack trace of thread 100:\n\
+         #0  0x00007f0000000001 n/a (n/a + 0x0)\n\
+         #1  0x00007f0000000002 __pthread_kill_implementation (libc.so.6 + 0x98ebb)\n\
+         #2  0x00007f0000000003 objc_msgForward (libobjc.so.4 + 0x42)\n\n\
+         Stack trace of thread 101:\n\
+         #0  0x00007f0000000009 other_thread_fn (obuntu-mac + 0x10)\n"
+            .into(),
+    );
+    let mut msg_b = cd()
+        .name("CrBrowserMain")
+        .sig("SIGSEGV")
+        .exe("/opt/obuntu-mac/obuntu-mac")
+        .cmd("/opt/obuntu-mac/obuntu-mac open /Applications/Spotify.app")
+        .build();
+    msg_b.insert(
+        "MESSAGE".into(),
+        "Process 101 (CrBrowserMain) dumped core.\n\nStack trace of thread 101:\n\
+         #0  0x000055555558a123 obuntu_swift_invoke (obuntu-mac + 0x3a123)\n\
+         #1  0x00007f0000005000 swift::heap::release_n (libswiftCore.so + 0x5678)\n"
+            .into(),
+    );
+    // Repeat of msg_b at a different address/PID must still group into the same problem
+    let mut msg_b_repeat = msg_b.clone();
+    msg_b_repeat.insert(
+        "MESSAGE".into(),
+        "Process 202 (CrBrowserMain) dumped core.\n\nStack trace of thread 202:\n\
+         #0  0x000066666669b456 obuntu_swift_invoke (obuntu-mac + 0x3a123)\n"
+            .into(),
+    );
+    daemon::handle_entries([msg_a, msg_b, msg_b_repeat].into_iter(), &h.f.store, &n, &env, &dispatch);
+    assert_eq!(h.f.store.all().len(), 4);
+    assert_eq!(posts.lock().unwrap().len(), 4);
+    let syms: HashMap<String, i64> = h
+        .f
+        .store
+        .all()
+        .iter()
+        .filter(|p| !gs(&p["evidence"], "symbol").is_empty())
+        .map(|p| (gs(&p["evidence"], "symbol").to_string(), p["count"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(syms.get("objc_msgForward"), Some(&1));
+    assert_eq!(syms.get("obuntu_swift_invoke"), Some(&2));
+
+    // 3. Multi-app script runtime (python3) distinguishes different scripts and -m modules
+    assert_eq!(events::cmdline_target("python3", "/usr/bin/python3 -u /opt/tools/worker.py --port 8080").as_deref(), Some("worker.py"));
+    assert_eq!(events::cmdline_target("python3", "/usr/bin/python3 -m http.server 8000").as_deref(), Some("http.server"));
+    // Non-runtime app keeps legacy sig-only extra_fp when no .app or stack trace is present
+    let (legacy_fp, legacy_target, legacy_sym) = events::coredump_extra_fp("SIGSEGV", "obuntu-widget", "/usr/bin/python3 /usr/local/bin/obuntu-widget serve", "Process 42 (obuntu-widget) dumped core.");
+    assert_eq!((legacy_fp.as_str(), legacy_target, legacy_sym), ("SIGSEGV", None, None));
+}
+
+#[test]
+fn test_harness_coredumps_stay_quiet_without_popups_or_webhooks() {
+    let h = Hk { f: Fx::new() };
+    h.write_hooks(json!({"webhooks": [{"name": "watcher", "url": "https://example.invalid/hook", "enabled": true}], "commands": []}));
+    let (posts, spawned): (Posts, Spawned) = Default::default();
+    let d = delivery(&posts, &spawned, Ok(202));
+    let dispatch = |p: &Value, is_new: bool| {
+        hooks::dispatch(p, is_new, &h.f.store, None, &d);
+    };
+    let n = h.f.notifier();
+    let env = sys_env(&no_runner, true);
+
+    let timeout_crash = cd()
+        .name("timeout")
+        .sig("SIGSEGV")
+        .exe("/usr/lib/cargo/bin/coreutils/timeout")
+        .cmd("timeout 60 /opt/proj/target/debug/deps/foo-deadbeef --test-threads=1")
+        .build();
+    let cargo_dep_crash = cd()
+        .name("obuntu_mac-8841")
+        .sig("SIGSEGV")
+        .exe("/opt/proj/target-main/debug/deps/obuntu_mac-8841abcdef012345")
+        .cmd("/opt/proj/target-main/debug/deps/obuntu_mac-8841abcdef012345 --nocapture")
+        .build();
+    let test_threads_crash = cd()
+        .name("custom-runner")
+        .sig("SIGABRT")
+        .exe("/opt/proj/bin/custom-runner")
+        .cmd("/opt/proj/bin/custom-runner --test-threads=1 suite::case")
+        .build();
+
+    daemon::handle_entries([timeout_crash, cargo_dep_crash, test_threads_crash].into_iter(), &h.f.store, &n, &env, &dispatch);
+    // Recorded quietly for inspection, but ZERO popups and ZERO webhook pushes
+    assert_eq!(h.f.store.all().len(), 3);
+    assert!(h.f.popups.borrow().is_empty());
+    assert!(posts.lock().unwrap().is_empty());
+    for p in h.f.store.all() {
+        assert_eq!(gs(&p["evidence"], "test harness"), "yes");
+    }
+
+    // A real application crash still pops up and fires the webhook immediately
+    let real_crash = cd().name("real-app").sig("SIGSEGV").exe("/usr/bin/real-app").cmd("/usr/bin/real-app").build();
+    daemon::handle_entries([real_crash].into_iter(), &h.f.store, &n, &env, &dispatch);
+    assert_eq!(h.f.popups.borrow().len(), 1);
+    assert_eq!(posts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn journal_byte_array_message_decodes_stack_trace() {
+    let f = Fx::new();
+    let n = f.notifier();
+    let msg = b"Process 55 (obuntu-mac) dumped core.\n\nStack trace of thread 55:\n#0  0x0000555555551234 my_crash_fn (obuntu-mac + 0x1234)\n";
+    let bytes_val: Vec<u8> = msg.to_vec();
+    let row = json!({
+        "MESSAGE_ID": events::MSG_COREDUMP,
+        "COREDUMP_SIGNAL_NAME": "SIGSEGV",
+        "COREDUMP_EXE": "/opt/obuntu-mac/obuntu-mac",
+        "COREDUMP_COMM": "obuntu-mac",
+        "COREDUMP_PID": "55",
+        "COREDUMP_UID": uid().to_string(),
+        "COREDUMP_CMDLINE": "/opt/obuntu-mac/obuntu-mac open /Applications/Demo.app",
+        "MESSAGE": bytes_val,
+    })
+    .to_string();
+    let got = daemon::handle_lines([row].into_iter(), &f.store, &n, &sys_env(&no_runner, true), &|_, _| {});
+    assert_eq!(got, 1);
+    let p = f.first();
+    assert_eq!(gs(&p["evidence"], "target"), "Demo.app");
+    assert_eq!(gs(&p["evidence"], "symbol"), "my_crash_fn");
+}

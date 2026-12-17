@@ -38,10 +38,26 @@ pub fn failed_units(run: Runner) -> Vec<HashMap<String, String>> {
     out
 }
 
-/// Parse one journal line: a flat map of its plain-string fields (lists/bytes of odd entries are dropped).
+/// Parse one journal line: a flat map of its string fields (plus journalctl's UTF-8/byte-array encoding for
+/// fields like MESSAGE/COREDUMP_CMDLINE that contain control or non-UTF-8 bytes; non-byte arrays are dropped).
 fn parse_entry(ln: &str) -> Option<HashMap<String, String>> {
     let Ok(Value::Object(m)) = serde_json::from_str::<Value>(ln) else { return None };
-    Some(m.into_iter().filter_map(|(k, v)| if let Value::String(s) = v { Some((k, s)) } else { None }).collect())
+    Some(
+        m.into_iter()
+            .filter_map(|(k, v)| match v {
+                Value::String(s) => Some((k, s)),
+                Value::Array(arr) if !arr.is_empty() => {
+                    let bytes: Option<Vec<u8>> = arr.iter().map(|x| x.as_u64().and_then(|n| u8::try_from(n).ok())).collect();
+                    bytes.map(|b| {
+                        let s = String::from_utf8_lossy(&b);
+                        let cleaned = if k == "COREDUMP_CMDLINE" { s.replace('\0', " ") } else { s.into_owned() };
+                        (k, cleaned)
+                    })
+                }
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
 pub fn handle_entries(entries: impl Iterator<Item = HashMap<String, String>>, store: &Store, notifier: &Notifier, env: &Env, dispatch: Dispatch) -> usize {
