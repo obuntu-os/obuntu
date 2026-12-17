@@ -35,7 +35,7 @@ PanelWindow {
 
     readonly property bool shown: open && !FocusGuard.authOpen
     readonly property bool exclusive: true         // other panels close when it shows
-    onShownChanged: if (shown) FocusGuard.popupOpened(sp)
+    onShownChanged: { if (shown) { FocusGuard.popupOpened(sp); sp.grabKeys(); } }
     visible: shown
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
@@ -111,7 +111,25 @@ PanelWindow {
         sp.reg = sp.defaultRegion(sp.selScreen);
         sp.remember = !!s.remember && !!s.rememberable;
         sp.tab = s.tab && ["screens", "windows", "region"].indexOf(s.tab) >= 0 ? s.tab : "screens";
-        Qt.callLater(() => keys.forceActiveFocus());
+        sp.grabKeys();
+    }
+    // The key catcher must hold the focus whenever the picker is up. The compositor maps the layer a moment
+    // after the request arrives and Qt restores the window's *previous* focus item (the Share button of the
+    // last request) when it does, so asking once is not enough: ask again right after it has mapped.
+    function grabKeys() {
+        Qt.callLater(() => { if (sp.open) keys.forceActiveFocus(); });
+        grabRetry.restart();
+    }
+    Timer {
+        id: grabRetry
+        interval: 150
+        repeat: true
+        property int n: 0
+        onRunningChanged: if (running) n = 0
+        onTriggered: {
+            if (!sp.open || ++n > 5) { stop(); return; }      // only the first ~0.75 s: after that a Tab-focused control is the person's choice
+            keys.forceActiveFocus();
+        }
     }
 
     readonly property bool canShare: tab === "screens" ? selScreen !== ""
