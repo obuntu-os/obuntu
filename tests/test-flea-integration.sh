@@ -15,7 +15,7 @@ trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # 1. Validate manifests + live `flea plugin validate` when flea is installed
-for pid in obuntu.appimage obuntu.tailscale; do
+for pid in obuntu.appimage obuntu.android obuntu.tailscale; do
   pdir="$ROOT/overlay/usr/share/obuntu/flea/plugins/$pid"
   [[ -f "$pdir/manifest.json" ]] || fail "missing manifest for $pid"
   [[ -x "$pdir/run.py" ]] || fail "non-executable run.py for $pid"
@@ -64,6 +64,42 @@ PY
 sleep 0.2
 grep -q "add --move /tmp/Demo.AppImage" "$T/appimage.log" || fail "appimage add did not call helper"
 grep -q "run --sandbox /tmp/Demo.AppImage" "$T/appimage.log" || fail "appimage sandbox did not call helper"
+
+# 2b. Test obuntu.android NDJSON protocol (hello -> ready, run install -> progress + done)
+cat > "$T/bin/obuntu-android" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_ANDROID_LOG"
+echo "Installed Demo App (org.example.demo). Find it in Super+Space or the Dock."
+exit 0
+EOF
+chmod +x "$T/bin/obuntu-android"
+
+and_out="$(FAKE_ANDROID_LOG="$T/android.log" PATH="$T/bin:/usr/bin:/bin" python3 - "$ROOT/overlay/usr/share/obuntu/flea/plugins/obuntu.android/run.py" <<'PY'
+import json, subprocess, sys
+p = subprocess.Popen([sys.executable, sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def rpc(obj):
+    p.stdin.write(json.dumps(obj) + "\n")
+    p.stdin.flush()
+    out = []
+    while True:
+        line = p.stdout.readline()
+        assert line, "unexpected EOF"
+        msg = json.loads(line)
+        out.append(msg)
+        if msg.get("op") != "progress":
+            return out
+r0 = rpc({"op": "hello", "protocolVersion": 1, "flea": "0.5.1", "language": "en", "decimal": ".", "settings": {}, "kinds": ["menu-action"]})
+assert r0[-1] == {"op": "ready", "protocolVersion": 1}, r0
+r1 = rpc({"op": "run", "action": "install", "paths": ["/tmp/Demo.apk"], "settings": {}})
+assert r1[0]["op"] == "progress" and r1[-1]["op"] == "done", r1
+p.stdin.write(json.dumps({"op": "cancel"}) + "\n")
+p.stdin.flush()
+p.wait(timeout=5)
+print("android-ok")
+PY
+)"
+[[ "$and_out" == "android-ok" ]] || fail "android plugin protocol failed: $and_out"
+grep -q "install /tmp/Demo.apk" "$T/android.log" || fail "android install did not call helper"
 
 # 3. Test obuntu.tailscale NDJSON protocol (offline + mocked tailnet peers)
 ts_off="$(PATH="/usr/bin:/bin" XDG_CACHE_HOME="$T/empty-cache" python3 - "$ROOT/overlay/usr/share/obuntu/flea/plugins/obuntu.tailscale/run.py" <<'PY'

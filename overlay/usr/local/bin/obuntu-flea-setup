@@ -30,6 +30,7 @@ install_plugin() {
 }
 
 install_plugin "obuntu.appimage"
+install_plugin "obuntu.android"
 install_plugin "obuntu.tailscale"
 
 # 2. Register Flea as default file manager (inode/directory) unless user picked another

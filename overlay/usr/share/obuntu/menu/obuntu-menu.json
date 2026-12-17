@@ -126,6 +126,12 @@
           "submenu": "apps.windows"
         },
         {
+          "id": "apps_android",
+          "icon": "󰀲",
+          "label": "Android apps",
+          "submenu": "apps.android"
+        },
+        {
           "id": "apps_games",
           "icon": "󰊗",
           "label": "Games",
@@ -799,6 +805,54 @@
           "icon": "󰓙",
           "label": "Check Windows apps",
           "action": "obuntu-winapp gui check"
+        }
+      ]
+    },
+    "apps.android": {
+      "title": "Android apps",
+      "parent": "apps.menu",
+      "items": [
+        {
+          "id": "and_install",
+          "icon": "󰈔",
+          "label": "Install an Android .apk file",
+          "action": "obuntu-android gui install"
+        },
+        {
+          "id": "and_setup",
+          "icon": "󰇚",
+          "label": "Set up Android runtime (Waydroid)",
+          "action": "obuntu-android gui setup"
+        },
+        {
+          "id": "and_list",
+          "icon": "󰀻",
+          "label": "Installed Android apps",
+          "action": "obuntu-android gui apps"
+        },
+        {
+          "id": "and_start",
+          "icon": "󰐊",
+          "label": "Start Android runtime",
+          "action": "obuntu-android gui start"
+        },
+        {
+          "id": "and_stop",
+          "icon": "󰓛",
+          "label": "Stop Android runtime",
+          "action": "obuntu-android gui stop"
+        },
+        {
+          "id": "and_doctor",
+          "icon": "󰓙",
+          "label": "Run Android diagnostics",
+          "action": "obuntu-android gui doctor"
+        },
+        {
+          "id": "and_remove",
+          "icon": "󰆴",
+          "label": "Remove Android apps and runtime",
+          "action": "obuntu-android gui remove"
         }
       ]
     },

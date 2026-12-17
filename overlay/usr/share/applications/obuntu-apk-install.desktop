@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Install Android App
+Comment=Install a downloaded Android .apk app as a native window
+Exec=/usr/local/bin/obuntu-android install-file %f
+Icon=system-software-install
+Terminal=false
+NoDisplay=true
+Categories=System;PackageManager;
+Keywords=android;apk;waydroid;package;install;
+MimeType=application/vnd.android.package-archive;
+X-Obuntu-Android-Opener=true

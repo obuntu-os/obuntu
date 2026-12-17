@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "obuntu.android",
+  "name": "Obuntu Android APK Actions",
+  "version": "1.0.0",
+  "author": "Obuntu",
+  "license": "MIT",
+  "description": "Install Android .apk apps as native Obuntu Wayland windows via Waydroid.",
+  "kinds": ["menu-action"],
+  "menuActions": [
+    {
+      "id": "install",
+      "label": "Install Android App (.apk)",
+      "glyph": "plus",
+      "when": {
+        "minItems": 1,
+        "maxItems": 1,
+        "folders": false,
+        "mime": ["application/vnd.android.package-archive"]
+      }
+    }
+  ],
+  "access": ["selection"],
+  "entryPoints": {
+    "run": "run.py"
+  }
+}
