@@ -67,6 +67,11 @@ link_or_copy_default "/usr/share/obuntu/mako/config" "${CFG}/mako/config"
 link_or_copy_default "/usr/share/obuntu/fuzzel/fuzzel.ini" "${CFG}/fuzzel/fuzzel.ini"
 link_or_copy_default "/usr/share/obuntu/thunar/uca.xml" "${CFG}/Thunar/uca.xml"
 
+# Flea file manager: install/enable Obuntu plugins (AppImage + Tailscale shares), set default & picker
+if command -v obuntu-flea-setup >/dev/null 2>&1; then
+  obuntu-flea-setup >/dev/null 2>&1 || true
+fi
+
 # Ensure ~/Applications exists, register AppImage double-click handler & zero-RAM PathChanged watcher
 mkdir -p "${HOME}/Applications"
 if command -v xdg-mime >/dev/null 2>&1; then

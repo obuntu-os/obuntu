@@ -55,7 +55,7 @@ obuntu_package_list() {
     hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent pkexec
     xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
     greetd tuigreet wlsunset pulseaudio-utils x11-xserver-utils hyprland-plugin-hyprbars
-    quickshell qt6-wayland waypilot-core obuntu-doctor obuntu-workstation waybar mako-notifier fuzzel
+    quickshell qt6-wayland waypilot-core obuntu-doctor obuntu-flea obuntu-workstation waybar mako-notifier fuzzel
     # Ghostty is the terminal people use; foot stays as a hidden helper (drop-down terminal,
     # sign-in windows, obuntu-task fallback). Its menu entries are hidden by
     # /usr/local/share/applications/foot*.desktop.
@@ -63,7 +63,7 @@ obuntu_package_list() {
     bash-completion less starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
     grim slurp wl-clipboard cliphist wtype wlrctl python3-pyzbar qrencode zenity
     at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w python3-cryptography
-    thunar tumbler gvfs-backends gvfs-fuse sshfs librsvg2-bin librsvg2-common
+    expect gvfs-backends gvfs-fuse sshfs librsvg2-bin librsvg2-common poppler-utils
     locales fontconfig fonts-inter fonts-jetbrains-mono fonts-firacode fonts-noto-core fonts-noto-color-emoji fonts-font-awesome
     ufw apparmor apparmor-utils auditd fail2ban libpam-pwquality
     btrfs-progs snapper
@@ -80,7 +80,9 @@ obuntu_package_list() {
   )
   extras+=(
     # Standard set
-    mpv imv zathura zathura-pdf-poppler xarchiver thunar-archive-plugin
+    mpv imv zathura zathura-pdf-poppler xarchiver
+    # Optional Thunar alternative (bundled in ISO offline pool so users can pick Thunar during install)
+    thunar tumbler thunar-archive-plugin
     # Developer tools add-on (ffmpeg CLI too; obuntu-transcode / obuntu-gpu install it on first use)
     neovim gh build-essential podman podman-compose ffmpeg
     # Optional antivirus add-on (Light / Full): ClamAV + rkhunter from Ubuntu. The signatures
@@ -301,7 +303,7 @@ fi
 # obuntu-finish-install. obuntu-webapp uses a Chromium-based browser when one is installed and
 # otherwise opens web apps in the default browser.
 if [[ ! -f /etc/obuntu/setup-choices ]]; then
-  printf 'SET=bare\nBROWSER=zen\nADDONS=\nASKED=default\n' > /etc/obuntu/setup-choices
+  printf 'SET=bare\nFILES=flea\nBROWSER=zen\nADDONS=\nASKED=default\n' > /etc/obuntu/setup-choices
 fi
 chmod 0644 /etc/obuntu/setup-choices
 APPS_INCOMPLETE=/var/lib/obuntu/apps-setup-incomplete

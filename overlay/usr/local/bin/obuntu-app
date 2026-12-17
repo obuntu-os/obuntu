@@ -23,16 +23,16 @@ SNAP_DIR = pathlib.Path("/var/lib/snapd/desktop/applications")
 
 # Same list as obuntu-remove-apps: packages that are never removed, whatever apt would like to take along.
 PROTECT_RE = re.compile(
-    r"^(obuntu-.*|quickshell|waypilot-core|hyprland|hyprlock|hypridle|hyprpaper|greetd|tuigreet|foot|thunar|"
+    r"^(obuntu-.*|quickshell|waypilot-core|hyprland|hyprlock|hypridle|hyprpaper|greetd|tuigreet|foot|flea|thunar|"
     r"network-manager|pipewire|wireplumber|bluez|ufw|apparmor|auditd|fail2ban|polkitd|linux-.*|systemd.*|sudo|"
     r"apt|dpkg|libc6|python3|bash|grub.*|cryptsetup.*|lvm2|nvidia-.*|ubuntu-minimal|ubuntu-standard|"
     r"mako-notifier|fuzzel|xdg-desktop-portal.*)$")
 # Desktop ids that are part of Obuntu or the basics of the desktop: file manager, terminal, settings.
 CORE_RE = re.compile(
-    r"^(obuntu[-.].*|dev\.obuntu\..*|(org\.xfce\.)?thunar.*|foot(client|-server)?|org\.codeberg\.dnkl\.foot.*|"
+    r"^(obuntu[-.].*|dev\.obuntu\..*|com\.thisisgm\.flea.*|flea|(org\.xfce\.)?thunar.*|foot(client|-server)?|org\.codeberg\.dnkl\.foot.*|"
     r"nm-connection-editor|blueman-manager|xdg-desktop-portal.*)$", re.I)
 KIND_OF = (
-    (re.compile(r"^(org\.xfce\.)?thunar", re.I), "the file manager"),
+    (re.compile(r"^(com\.thisisgm\.flea|flea|(org\.xfce\.)?thunar)", re.I), "the file manager"),
     (re.compile(r"^(foot|org\.codeberg\.dnkl\.foot)", re.I), "the terminal"),
     (re.compile(r"^(nm-connection-editor|blueman-manager)", re.I), "part of the network and Bluetooth settings"),
 )

@@ -178,11 +178,14 @@ if app_set:
     browser = env("OBI_BROWSER", "zen").strip() or "zen"
     if browser not in ("zen", "ladybird", "firefox", "chromium", "brave", "chrome", "none"):
         sys.exit("obuntu-installer: bad browser " + browser)
+    files = env("OBI_FILES", "flea").strip() or "flea"
+    if files not in ("flea", "thunar"):
+        sys.exit("obuntu-installer: bad file manager " + files)
     addons = [a for a in env("OBI_ADDONS", "").replace(" ", "").split(",") if a]
     bad = [a for a in addons if a not in ("ai", "ai-app", "office", "dev", "media", "gaming", "malware-light", "malware-full")]
     if bad:
         sys.exit("obuntu-installer: bad add-on " + ",".join(bad))
-    body = "SET=%s\\nBROWSER=%s\\nADDONS=%s\\nASKED=installer\\n" % (app_set, browser, ",".join(addons))
+    body = "SET=%s\\nFILES=%s\\nBROWSER=%s\\nADDONS=%s\\nASKED=installer\\n" % (app_set, files, browser, ",".join(addons))
     choices_cmd = "mkdir -p /target/etc/obuntu && printf '" + body + "' > /target/etc/obuntu/setup-choices"
     late = [c for c in (cfg.get("late-commands") or []) if "/target/etc/obuntu/setup-choices" not in str(c)]
     # (after btrfs-layout.sh, which must see the freshly installed system first)
@@ -769,6 +772,7 @@ step_encryption() {
 # menu (Setup > Defaults > Apps & Browser, obuntu-apps-setup). Gaming isn't offered: installs get the
 # Enterprise profile, which blocks it.
 OBI_APP_SET="bare"
+OBI_FILES="flea"
 OBI_BROWSER="zen"
 OBI_ADDONS=""
 step_apps() {
@@ -779,6 +783,14 @@ step_apps() {
     "Bare: desktop, Files, Ghostty terminal, settings (no extra apps)" \
     "Standard: Bare + video player, image viewer, PDF viewer, archive manager")" || return 1
   if [[ "${c}" == Standard* ]]; then OBI_APP_SET="standard"; else OBI_APP_SET="bare"; fi
+
+  c="$(choose "File manager" \
+    "Flea (fast native Rust/GPUI, Quick Look, SMB/SFTP & Tailscale — default)" \
+    "Thunar (classic lightweight GTK file manager)")" || return 1
+  case "${c}" in
+    Thunar*) OBI_FILES="thunar" ;;
+    *) OBI_FILES="flea" ;;
+  esac
 
   c="$(choose "Default web browser" \
     "Zen (Firefox-based, privacy-first)" \
@@ -827,14 +839,15 @@ step_apps() {
 }
 
 apps_summary() {
-  local set="Bare" b="${OBI_BROWSER}" a="${OBI_ADDONS:-none}"
+  local set="Bare" fm="Flea" b="${OBI_BROWSER}" a="${OBI_ADDONS:-none}"
   [[ "${OBI_APP_SET}" == "standard" ]] && set="Standard"
+  [[ "${OBI_FILES}" == "thunar" ]] && fm="Thunar"
   case "${b}" in zen) b="Zen" ;; ladybird) b="Ladybird" ;; firefox) b="Firefox" ;; chromium) b="Chromium" ;; brave) b="Brave" ;; chrome) b="Google Chrome" ;; none) b="None" ;; esac
   # ai-app before ai, and ai only as a whole item, so "ai-app" isn't mangled.
   a=",${a//ai-app/Obuntu AI window},"; a="${a//dev/developer tools}"; a="${a//,ai,/,AI tools,}"
   a="${a//malware-light/antivirus (Light)}"; a="${a//malware-full/antivirus (Full)}"
   a="${a#,}"; a="${a%,}"; a="${a//,/, }"
-  printf '%s, browser: %s, add-ons: %s' "${set}" "${b}" "${a}"
+  printf '%s, files: %s, browser: %s, add-ons: %s' "${set}" "${fm}" "${b}" "${a}"
 }
 
 step_review() {
@@ -977,6 +990,7 @@ apply() {
      OBI_WIFI_SSID="${OBI_WIFI_SSID}" \
      OBI_WIFI_PASSWORD="${OBI_WIFI_PASSWORD}" \
      OBI_APP_SET="${OBI_APP_SET}" \
+     OBI_FILES="${OBI_FILES}" \
      OBI_BROWSER="${OBI_BROWSER}" \
      OBI_ADDONS="${OBI_ADDONS}" \
      write_config 2>>"${LOG}"; then

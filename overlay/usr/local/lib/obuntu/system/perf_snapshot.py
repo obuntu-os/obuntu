@@ -110,7 +110,7 @@ ALIASES = {
     "firefox": "Firefox", "code": "VS Code", "electron": "Electron", "ghostty": "Ghostty",
     "foot": "Foot", "quickshell": "Obuntu shell", "qs": "Obuntu shell", "Hyprland": "Hyprland",
     "claude": "Claude", "node": "Node.js", "python3": "Python", "ollama": "Ollama",
-    "open-whispr": "OpenWhispr", "thunar": "Files", "Xwayland": "XWayland",
+    "open-whispr": "OpenWhispr", "flea": "Files", "flea-gui": "Files", "thunar": "Files", "Xwayland": "XWayland",
 }
 
 # Executable path -> app (checked before the process name: Brave's processes are called "chrome")

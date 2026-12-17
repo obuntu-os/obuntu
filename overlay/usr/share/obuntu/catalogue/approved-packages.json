@@ -5,6 +5,7 @@
     {"name": "firefox", "category": "Browser", "description": "Mozilla Firefox web browser"},
     {"name": "chromium-browser", "category": "Browser", "description": "Chromium web browser (managed policies supported)"},
     {"name": "thunderbird", "category": "Communication", "description": "Mozilla Thunderbird email client"},
+    {"name": "obuntu-flea", "category": "Files", "description": "Fast native Rust/GPUI file manager with Quick Look, SMB/SFTP, and Tailscale"},
     {"name": "thunar", "category": "Files", "description": "Lightweight file manager (zero GNOME bloat)"},
     {"name": "zathura", "category": "Documents", "description": "Keyboard-driven PDF viewer"},
     {"name": "imv", "category": "Media", "description": "Minimal Wayland image viewer"},
