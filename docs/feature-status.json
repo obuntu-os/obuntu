@@ -1128,12 +1128,12 @@
     {
       "id": "lean-bare-install",
       "name": "Lean Bare install",
-      "description": "A default install is just Hyprland, the Obuntu shell, Thunar, the Ghostty terminal, settings, network/audio/Bluetooth and security updates. Viewers, dev tools and other apps are only installed when chosen.",
+      "description": "A default install is just Hyprland, the Obuntu shell, Flea (with Thunar selectable during install or anytime), the Ghostty terminal, settings, network/audio/Bluetooth and security updates. Viewers, dev tools and other apps are only installed when chosen.",
       "area": "Install",
       "status": "tested",
       "tested_on": "2026-12-16",
       "hardware": "obuntu-vm",
-      "verified": "A Bare install in the practice VM had Hyprland, the shell, Thunar, Ghostty and the security baseline, and none of the optional apps."
+      "verified": "A Bare install in the practice VM had Hyprland, the shell, the default file manager, Ghostty and the security baseline, and none of the optional apps; installer file-manager choice (Flea default / Thunar optional) verified by test-installer.sh and test-flea-integration.sh."
     },
     {
       "id": "apps-setup-form",
@@ -2288,9 +2288,12 @@
     {
       "id": "obuntu-directory",
       "name": "Obuntu Directory",
-      "description": "Optional self-hosted Samba Active Directory domain controller (obuntu-directory, window and CLI): guided setup with hardened smb.conf, its own CA and LDAPS, firewall rules, chrony, user/group/computer management, weekly backups, short and obd1. one-time join codes, and SYSVOL signed policy read by obuntu-policy and obuntu-enterprise join. Verified by 37 unit tests; live two-VM proof pending.",
+      "description": "Optional self-hosted Samba Active Directory domain controller (obuntu-directory, window and CLI): guided setup with hardened smb.conf (restrict anonymous = 2), its own CA and LDAPS, firewall rules, chrony, least-privilege Obuntu Joiners delegation, user/group/computer management, weekly backups, short and obd1. one-time join codes, and SYSVOL signed policy read by obuntu-policy and obuntu-enterprise join.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "obuntu-vm",
+      "verified": "Two-VM Samba AD DC + Ubuntu 26.04 client end-to-end proof passed 46/46 checks (DC setup, wait_signins, Obuntu Joiners delegation, realm join, online and offline SSSD PAM login, signed default and group policy enforcement, tamper rejection, password reset, disable/re-enable, and backup/restore) plus 77/77 directory and enterprise unit tests."
     },
     {
       "id": "enterprise-center",
