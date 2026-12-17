@@ -734,6 +734,303 @@ class UnknownQuota(unittest.TestCase):
         self.assertFalse(any(i["id"] in au.LOCAL_PROVIDERS for i in b["items"]))
 
 
+class CursorAndGrokUsage(unittest.TestCase):
+    def setUp(self):
+        _clear_caches()
+        self.home = pathlib.Path(_TMP)
+        self._orig = (au._grok_live_fetch, au._cmd_signed_in, au._api_keys_present)
+        au._api_keys_present = lambda catalog: set()
+        self._clean_paths()
+
+    def tearDown(self):
+        au._grok_live_fetch, au._cmd_signed_in, au._api_keys_present = self._orig
+        au.clear_limited("cursor-sub")
+        au.clear_limited("grok-sub")
+        self._clean_paths()
+        _clear_caches()
+
+    def _clean_paths(self):
+        import shutil as _sh
+        for rel in (".cursor", ".config/cursor", "config/cursor", ".local/share/cursor-agent",
+                    "state/obuntu", ".grok", ".t3/caches"):
+            p = self.home / rel
+            if p.is_dir():
+                _sh.rmtree(p, ignore_errors=True)
+            elif p.exists():
+                p.unlink(missing_ok=True)
+
+    def _make_cursor_db(self, db_path: pathlib.Path, runs: list[tuple]):
+        import sqlite3
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(db_path))
+        try:
+            con.execute(
+                "CREATE TABLE runs (run_id TEXT, model TEXT, status TEXT, error_code TEXT, "
+                "usage_json TEXT, result TEXT, created_at TEXT, finished_at TEXT)"
+            )
+            con.executemany(
+                "INSERT INTO runs (run_id, model, status, error_code, usage_json, result, created_at, finished_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                runs,
+            )
+            con.commit()
+        finally:
+            con.close()
+
+    def test_cursor_local_sqlite_tokens_privacy_and_fallback(self):
+        auth = self.home / ".cursor/auth.json"
+        auth.parent.mkdir(parents=True, exist_ok=True)
+        auth.write_text(json.dumps({
+            "accessToken": "cur-tok-SECRET",
+            "email": "person@example.com",
+            "accountId": "acct-999-SECRET",
+            "membershipType": "pro",
+        }))
+        db = self.home / ".cursor/projects/proj1/sdk-agent-store/a1/store.db"
+        ts = au.iso(time.time() - 60)
+        self._make_cursor_db(db, [
+            ("r1", "claude-4.5-sonnet", "FINISHED", None, json.dumps({
+                "inputTokens": 1500, "outputTokens": 300, "cacheReadTokens": 1000,
+                "cacheWriteTokens": 0, "totalTokens": 1800, "reasoningTokens": 80,
+            }), "PRIVATE_CURSOR_REPLY", ts, ts),
+        ])
+        with _FakeBins("cursor-agent"):
+            p = au.collect_cursor({}, au._Index(), [])
+        self.assertTrue(p["installed"] and p["signed_in"] and p["available"])
+        self.assertEqual(p["plan"], "pro")
+        self.assertEqual(p["tokens"]["today"]["in"], 500)
+        self.assertEqual(p["tokens"]["today"]["cache_read"], 1000)
+        self.assertEqual(p["tokens"]["today"]["out"], 300)
+        self.assertEqual(p["tokens"]["today"]["total"], 800)
+        self.assertEqual(p["tokens"]["today"]["requests"], 1)
+        self.assertEqual(p["models"], {"claude-4.5-sonnet": 800})
+        self.assertIsNone(p["remaining_pct"])
+        self.assertEqual(p["windows"], [])
+        self.assertIn("no live quota from Cursor: signed in; token counts from Cursor's own logs", p["notes"])
+        dumped = json.dumps(p) + (au.INDEX_FILE.read_text() if au.INDEX_FILE.exists() else "")
+        for secret in ("cur-tok-SECRET", "person@example.com", "acct-999-SECRET", "PRIVATE_CURSOR_REPLY"):
+            self.assertNotIn(secret, dumped)
+
+    def test_cursor_t3_cache_windows_and_db_rate_limit(self):
+        auth = self.home / ".config/cursor/auth.json"
+        auth.parent.mkdir(parents=True, exist_ok=True)
+        auth.write_text(json.dumps({"accessToken": "tok-SECRET", "plan": "person@example.com"}))
+        t3 = self.home / ".t3/caches/cursor.json"
+        t3.parent.mkdir(parents=True, exist_ok=True)
+        reset = au.iso(time.time() + 86400)
+        t3.write_text(json.dumps({
+            "auth": {"status": "authenticated", "email": "person@example.com", "label": "Person Name"},
+            "usageLimits": {
+                "checkedAt": au.iso(time.time() - 30),
+                "windows": [
+                    {"id": "autoPercentUsed", "label": "Cursor Models", "usedPercent": 95,
+                     "resetsAt": reset, "windowDurationMins": 10080},
+                    {"id": "totalPercentUsed", "label": "Overall", "usedPercent": 40,
+                     "resetsAt": reset, "windowDurationMins": 10080},
+                ],
+            },
+        }))
+        with _FakeBins("cursor-agent"):
+            p = au.collect_cursor({}, au._Index(), [])
+        self.assertIsNone(p["plan"])                  # email in plan field is rejected
+        self.assertTrue(p["exact"])
+        self.assertAlmostEqual(p["remaining_pct"], 60.0)
+        by = {w["id"]: w for w in p["windows"]}
+        self.assertNotIn("scope", by["totalPercentUsed"])
+        self.assertEqual(by["autoPercentUsed"]["scope"], "Cursor Models")
+        self.assertNotIn("person@example.com", json.dumps(p))
+        self.assertNotIn("Person Name", json.dumps(p))
+
+        # Local DB usage-limit error marks Cursor rate-limited until a newer run succeeds
+        t3.unlink()
+        db = self.home / ".cursor/projects/proj1/sdk-agent-store/a2/store.db"
+        err_ts = au.iso(time.time() - 30)
+        self._make_cursor_db(db, [
+            ("r-lim", "gpt-5", "ERROR",
+             "Weekly usage limit reached. It resets in 7 days. Buy credits to keep going now.",
+             None, None, err_ts, err_ts),
+        ])
+        with _FakeBins("cursor-agent"):
+            p_lim = au.collect_cursor({}, au._Index(), [])
+        self.assertIsNotNone(p_lim["rate_limited"])
+        self.assertEqual(p_lim["remaining_pct"], 0.0)
+        self.assertEqual(p_lim["level"], "crit")
+        self.assertFalse(au.can_run("cursor-sub", 0, {"providers": [p_lim]})[0])
+
+    def test_cursor_obuntu_log_and_mark_limited_fallback(self):
+        auth = self.home / ".cursor/auth.json"
+        auth.parent.mkdir(parents=True, exist_ok=True)
+        auth.write_text(json.dumps({"apiKey": "cur-key-SECRET"}))
+        au.record("cursor-sub", "sonnet-4.5", 400, 120, 900, True, "coding")
+        rows = au.read_log()
+        with _FakeBins("cursor-agent"):
+            p = au.collect_cursor({}, au._Index(), rows)
+        self.assertEqual(p["tokens"]["today"]["total"], 520)
+        self.assertEqual(p["tokens"]["today"]["requests"], 1)
+        self.assertEqual(p["obuntu"]["calls_today"], 1)
+        self.assertTrue(p["notes"][0].startswith("no live quota from Cursor"))
+
+        au.mark_limited("cursor-sub", until=time.time() + 600, reason="rate_limit")
+        with _FakeBins("cursor-agent"):
+            p2 = au.collect_cursor({}, au._Index(), rows)
+        self.assertIsNotNone(p2["rate_limited"])
+        self.assertEqual(p2["remaining_pct"], 0.0)
+        self.assertEqual(p2["level"], "crit")
+        ok, why = au.can_run("cursor-sub", 0, {"providers": [p2]})
+        self.assertFalse(ok)
+        self.assertIn("rate_limit", why)
+
+    def test_cursor_signed_out_and_grok_agent_symlink_ignored(self):
+        # Empty auth.json + cli-config without tokens + unauthenticated JSON status => signed out
+        cfg_dir = self.home / ".config/cursor"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "auth.json").write_text("{}")
+        (cfg_dir / "cli-config.json").write_text('{"editor": "nvim"}')
+        self.assertFalse(au._status_signed_in(
+            0, '{"status":"unauthenticated","isAuthenticated":false,"message":"Not logged in"}'))
+        self.assertTrue(au._status_signed_in(
+            0, '{"status":"authenticated","isAuthenticated":true,"email":"secret@example.com"}'))
+        au._cmd_signed_in = lambda *a, **k: False
+        with _FakeBins("cursor-agent"):
+            p = au.collect_cursor({}, au._Index(), [])
+        self.assertTrue(p["installed"])
+        self.assertFalse(p["signed_in"])
+        self.assertFalse(p["available"])
+        self.assertTrue(p["notes"][0].startswith("signed out"))
+
+        # Grok's ~/.grok/bin/agent symlink must not pretend Cursor CLI is installed
+        grok_agent = self.home / ".grok/bin/agent"
+        grok_agent.parent.mkdir(parents=True, exist_ok=True)
+        grok_agent.write_text("#!/bin/sh\n")
+        grok_agent.chmod(0o755)
+        orig_which = au._which
+        au._which = lambda *ns: str(grok_agent) if "agent" in ns and "cursor-agent" not in ns else (
+            str(grok_agent) if ns == ("agent",) else "")
+        try:
+            self.assertEqual(au._cursor_exe(), "")
+        finally:
+            au._which = orig_which
+
+    def test_grok_local_sessions_live_quota_and_fallback(self):
+        auth = self.home / ".grok/auth-xai-subscription-token.json"
+        auth.parent.mkdir(parents=True, exist_ok=True)
+        auth.write_text(json.dumps({
+            "access_token": "xai-sub-SECRET",
+            "email": "grokuser@example.com",
+            "subscription_tier": "supergrok",
+        }))
+        sdir = self.home / ".grok/sessions/%2Fwork%2Fsecret-proj/sess-1"
+        sdir.mkdir(parents=True, exist_ok=True)
+        ts = au.iso(time.time() - 45)
+        (sdir / "summary.json").write_text(json.dumps({
+            "generated_title": "PRIVATE GROK TITLE",
+            "current_model_id": "grok-4.7",
+            "created_at": ts,
+            "last_active_at": ts,
+            "info": {"id": "sess-1", "cwd": "/work/secret-proj"},
+        }))
+        (sdir / "signals.json").write_text(json.dumps({
+            "tokens": {
+                "input_tokens": 2400,
+                "output_tokens": 600,
+                "cached_input_tokens": 1400,
+                "total_tokens": 3000,
+            },
+        }))
+
+        # 1) When `grok usage --json` has no live quota (e.g. shell route exits 1): clean fallback
+        au._grok_live_fetch = lambda exe: ""
+        with _FakeBins("grok"):
+            p = au.collect_grok({}, au._Index(), [])
+        self.assertTrue(p["installed"] and p["signed_in"] and p["available"])
+        self.assertEqual(p["plan"], "supergrok")
+        self.assertEqual(p["signin_tool"], "grok")
+        self.assertEqual(p["tokens"]["today"]["in"], 1000)
+        self.assertEqual(p["tokens"]["today"]["cache_read"], 1400)
+        self.assertEqual(p["tokens"]["today"]["out"], 600)
+        self.assertEqual(p["tokens"]["today"]["total"], 1600)
+        self.assertEqual(p["models"], {"grok-4.7": 1600})
+        self.assertEqual(p["windows"], [])
+        self.assertIsNone(p["remaining_pct"])
+        self.assertIn("no live quota from Grok: signed in; token counts from Grok's own logs", p["notes"])
+        dumped = json.dumps(p) + (au.INDEX_FILE.read_text() if au.INDEX_FILE.exists() else "")
+        for secret in ("xai-sub-SECRET", "grokuser@example.com", "PRIVATE GROK TITLE", "secret-proj"):
+            self.assertNotIn(secret, dumped)
+
+        # 2) Active rate-limit via record() / mark_limited() works with no live quota endpoint
+        _clear_caches()
+        au.record("grok-sub", "grok-4.7", 200, 50, 800, False, "coding",
+                  error="HTTP 429 Too Many Requests, retry-after: 300")
+        with _FakeBins("grok"):
+            p_lim = au.collect_grok({}, au._Index(), au.read_log())
+        self.assertIsNotNone(p_lim["rate_limited"])
+        self.assertEqual(p_lim["remaining_pct"], 0.0)
+        self.assertEqual(p_lim["level"], "crit")
+        self.assertFalse(au.can_run("grok-sub", 0, {"providers": [p_lim]})[0])
+        au.clear_limited("grok-sub")
+
+        # 3) When `grok usage --json` returns plan usage windows: cached and exact
+        _clear_caches()
+        calls = []
+        reset = au.iso(time.time() + 7200)
+
+        def fake_grok_usage(exe):
+            calls.append(exe)
+            return json.dumps({
+                "email": "grokuser@example.com",
+                "accountId": "grok-acct-SECRET",
+                "plan": "supergrok",
+                "windows": [{"id": "weekly", "label": "Weekly", "usedPercent": 35.0,
+                             "resetsAt": reset, "windowDurationMins": 10080}],
+            })
+
+        au._grok_live_fetch = fake_grok_usage
+        with _FakeBins("grok"):
+            p_live = au.collect_grok({}, au._Index(), [])
+            au.collect_grok({}, au._Index(), [])
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(p_live["exact"])
+        self.assertAlmostEqual(p_live["remaining_pct"], 65.0)
+        self.assertEqual(p_live["windows"][0]["label"], "Weekly")
+        cache_txt = (au.CACHE_DIR / "grok-live-usage.json").read_text()
+        for secret in ("grokuser@example.com", "grok-acct-SECRET"):
+            self.assertNotIn(secret, cache_txt)
+            self.assertNotIn(secret, json.dumps(p_live))
+
+        # 4) Opt-out via [grok] live = false
+        with _FakeBins("grok"):
+            p_off = au.collect_grok({"grok": {"live": False}}, au._Index(), [])
+        self.assertEqual(p_off["windows"], [])
+        self.assertTrue(p_off["notes"][0].startswith("no live quota from Grok"))
+        self.assertTrue(any("live = false" in n for n in p_off["notes"]))
+
+    def test_uninstalled_hidden_and_signin_refreshes_snapshot(self):
+        au._cmd_signed_in = lambda *a, **k: False
+        au._grok_live_fetch = lambda exe: "Plan usage: 25% used, resets in 2h"
+        # Uninstalled Cursor & Grok do not clutter the AI Hub usage list
+        with _FakeBins():
+            s0 = au.snapshot(fresh=True)
+        shown_ids = {p["id"] for p in s0["providers"]}
+        self.assertNotIn("cursor-sub", shown_ids)
+        self.assertNotIn("grok-sub", shown_ids)
+
+        # Installed + signed-out Grok appears as signed out; signing in refreshes snapshot immediately
+        with _FakeBins("grok"):
+            s1 = au.snapshot(fresh=True)
+            g1 = next(p for p in s1["providers"] if p["id"] == "grok-sub")
+            self.assertFalse(g1["signed_in"])
+            self.assertEqual(g1["windows"], [])
+            auth = self.home / ".grok/auth.json"
+            auth.parent.mkdir(parents=True, exist_ok=True)
+            auth.write_text(json.dumps({"access_token": "xai-tok-SECRET"}))
+            s2 = au.snapshot()          # no fresh=True: sign-in fingerprint invalidates cache
+        g2 = next(p for p in s2["providers"] if p["id"] == "grok-sub")
+        self.assertTrue(g2["signed_in"])
+        self.assertAlmostEqual(g2["remaining_pct"], 75.0)
+        self.assertIsNotNone(g2["resets_in"])
+        self.assertNotIn("xai-tok-SECRET", json.dumps(s2))
+
+
 class Accounts(unittest.TestCase):
     def setUp(self):
         from ai import accounts as ai_accounts

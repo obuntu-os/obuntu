@@ -39,7 +39,7 @@ PanelWindow {
         Hyprland.toplevels.values.length;
         return Hyprland.toplevels.values.some(t => t.workspace && t.workspace.id === ws.id);
     }
-    readonly property bool shown: autohide === "off" || hovering || menu.visible || pvOpen || pvPop.over || kbActive
+    readonly property bool shown: autohide === "off" || hovering || menu.visible || pvOpen || pvReopen.running || pvPop.over || kbActive
                                   || (autohide === "smart" && !busyDesk)
 
     // ---- Keyboard access ----------------------------------------------
@@ -253,13 +253,31 @@ PanelWindow {
         if (!desk) return pin;
         const e = DesktopEntries.byId(desk.replace(/^.*\//, "").replace(/\.desktop$/, ""));
         if (!e) return pin;
+        const aliases = {
+            "com.mitchellh.ghostty": ["com.mitchellh.ghostty", "ghostty"],
+            "ghostty": ["com.mitchellh.ghostty", "ghostty"],
+            "foot": ["foot", "footclient"],
+            "footclient": ["foot", "footclient"],
+            "zen": ["zen", "zen-alpha", "zen-browser", "app.zen_browser.zen"],
+            "zen-browser": ["zen", "zen-alpha", "zen-browser", "app.zen_browser.zen"],
+            "app.zen_browser.zen": ["zen", "zen-alpha", "zen-browser", "app.zen_browser.zen"],
+            "thunar": ["thunar", "org.xfce.thunar"],
+            "org.xfce.thunar": ["thunar", "org.xfce.thunar"],
+            "brave-browser": ["brave-browser", "brave"],
+            "chromium": ["chromium", "chromium-browser", "org.chromium.chromium"],
+            "chromium-browser": ["chromium", "chromium-browser", "org.chromium.chromium"],
+            "google-chrome": ["google-chrome", "google-chrome-stable"],
+            "firefox": ["firefox", "org.mozilla.firefox"]
+        };
         const ids = [e.id, e.startupClass];
         const exe = (e.command && e.command.length) ? String(e.command[0]).replace(/^.*\//, "") : "";
         if (exe) ids.push(exe);
         const appIds = [];
         for (const i of ids) {
             if (!i) continue;
-            for (const v of [i, i.toLowerCase()]) if (appIds.indexOf(v) < 0) appIds.push(v);
+            const low = String(i).toLowerCase();
+            const group = aliases[low] ? [i, low].concat(aliases[low]) : [i, low];
+            for (const v of group) if (appIds.indexOf(v) < 0) appIds.push(v);
         }
         // Keep the thin monochrome glyph (the dock's look); the default app only decides
         // which windows count as this pin and what gets launched
@@ -294,14 +312,21 @@ PanelWindow {
             dock.stubWins = dock.stubWins.slice();
         }
     }
+    function hasAppId(appIds, appId) {
+        if (!appId || !appIds || !appIds.length) return false;
+        const low = String(appId).toLowerCase();
+        for (let i = 0; i < appIds.length; i++)
+            if (String(appIds[i]).toLowerCase() === low) return true;
+        return false;
+    }
     function openWindow(appIds) {
         const all = dock.allWindows();
         for (let i = 0; i < all.length; i++)
-            if (appIds.indexOf(all[i].appId) >= 0) return all[i];
+            if (dock.hasAppId(appIds, all[i].appId)) return all[i];
         return null;
     }
     function windowsOf(appIds) {
-        return dock.allWindows().filter(w => (appIds || []).indexOf(w.appId) >= 0);
+        return dock.allWindows().filter(w => dock.hasAppId(appIds, w.appId));
     }
 
     // Window app id -> desktop entry: id, then StartupWMClass, then Quickshell's heuristic
@@ -324,10 +349,10 @@ PanelWindow {
     // Running apps not covered by a pin, one entry per app
     readonly property var others: {
         const wins = dock.allWindows();
-        const pinned = [].concat(...dock.shownPins.map(p => p.appIds || []));
+        const pinned = [].concat(...dock.shownPins.map(p => (p.appIds || []).map(a => String(a).toLowerCase())));
         const byKey = {}, out = [];
         for (const w of wins) {
-            if (!w.appId || pinned.indexOf(w.appId) >= 0) continue;
+            if (!w.appId || pinned.indexOf(String(w.appId).toLowerCase()) >= 0) continue;
             const e = dock.entryFor(w.appId);
             const key = e ? e.id : w.appId;
             if (!byKey[key]) {
@@ -396,14 +421,14 @@ PanelWindow {
     property var pvLast: null                 // picker the compositor just closed (outside click)
     readonly property var previewPopup: pvPop
     Timer { id: pvHoverTimer; interval: 400; onTriggered: if (dock.pvPending) dock.pvShow(dock.pvPending, dock.pvPendingItem, false) }
-    Timer { id: pvGrace; interval: 350; onTriggered: if (dock.pvOver === "" && !pvPop.over) dock.pvClose() }
-    Timer { id: pvReopen; interval: 40; onTriggered: dock.pvOpen = true }   // a grab can only change while hidden
+    Timer { id: pvGrace; interval: 350; onTriggered: if ((dock.pvOver === "" || (dock.pvApp && dock.pvOver !== dock.pvApp.name)) && !pvPop.over) dock.pvClose() }
+    Timer { id: pvReopen; interval: 40; onTriggered: dock.pvOpen = true }   // grab / anchor changes remap cleanly while hidden
     function pvShow(app, item, picker) {
         pvHoverTimer.stop(); pvGrace.stop(); pvReopen.stop();
         if (menu.visible) menu.visible = false;
-        const was = dock.pvOpen, mode = dock.pvPicker;
+        const was = dock.pvOpen, mode = dock.pvPicker, prevAnchor = dock.pvAnchor;
         dock.pvApp = app; dock.pvAnchor = item; dock.pvLast = null;
-        if (was && mode !== picker) { dock.pvOpen = false; dock.pvPicker = picker; pvReopen.restart(); }
+        if (was && (mode !== picker || prevAnchor !== item)) { dock.pvOpen = false; dock.pvPicker = picker; pvReopen.restart(); }
         else { dock.pvPicker = picker; dock.pvOpen = true; }
     }
     function pvClose() {
@@ -420,8 +445,14 @@ PanelWindow {
     }
     function pvPicked() { dock.pvClose(); if (dock.kbActive) dock.kbRelease(); }
     function pvHover(app, item) {                 // the pointer is on an app's tile
+        if (dock.kbActive || menu.visible) return;
+        if (!dock.windowsOf(app.appIds).length) {
+            pvHoverTimer.stop();
+            dock.pvPending = null;
+            if (dock.pvOpen && !dock.pvPicker) pvGrace.restart();
+            return;
+        }
         pvGrace.stop();
-        if (dock.kbActive || menu.visible || !dock.windowsOf(app.appIds).length) return;
         if (dock.pvOpen) {
             if (!(dock.pvPicker && dock.pvApp && dock.pvApp.name === app.name)) dock.pvShow(app, item, false);
             return;
@@ -430,6 +461,7 @@ PanelWindow {
     }
     function pvLeave(app) {                       // off a tile or off the popover
         if (app && dock.pvPending && dock.pvPending.name === app.name) pvHoverTimer.stop();
+        if (pvReopen.running && !dock.pvPicker && !dock.kbActive) { pvReopen.stop(); return; }
         if (dock.pvOpen && !dock.kbActive) pvGrace.restart();
     }
     // Click or Enter on an app: one window focuses it; several open the picker, and a
@@ -733,7 +765,7 @@ PanelWindow {
                         implicitWidth: label.implicitWidth + 14
                         implicitHeight: label.implicitHeight + 8
                         visible: (mouse.containsMouse || (slot.activeFocus && dock.kbActive)) && !menu.visible
-                                 && !(dock.pvOpen && dock.pvApp && dock.pvApp.name === slot.modelData.name)
+                                 && !((dock.pvOpen || pvReopen.running) && dock.pvApp && dock.pvApp.name === slot.modelData.name)
                         color: "transparent"
                         Rectangle {
                             anchors.fill: parent
@@ -865,7 +897,7 @@ PanelWindow {
                         implicitWidth: runLabel.implicitWidth + 14
                         implicitHeight: runLabel.implicitHeight + 8
                         visible: (runMouse.containsMouse || (run.activeFocus && dock.kbActive)) && !menu.visible
-                                 && !(dock.pvOpen && dock.pvApp && dock.pvApp.name === run.modelData.name)
+                                 && !((dock.pvOpen || pvReopen.running) && dock.pvApp && dock.pvApp.name === run.modelData.name)
                         color: "transparent"
                         Rectangle {
                             anchors.fill: parent

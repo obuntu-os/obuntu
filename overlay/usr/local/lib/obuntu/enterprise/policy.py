@@ -229,6 +229,9 @@ SCHEMA_KEYS: dict[str, dict[str, str]] = {
            "allow_subscriptions": "bool", "computer_control": "bool", "allow_mcp_control": "bool", "allow_remembered_grants": "bool", "allow_secret_requests": "bool", "allow_phone_companion": "bool",
            "allow_cloud_screenshots": "bool", "allow_problem_reports": "bool"},
     "voice": {"cloud_dictation": "bool"},
+    # Application allow-lists (Obuntu Cloud v0.2.0 schema; also valid in any signed bundle).
+    "flatpak": {"enabled": "bool", "allowed_remotes": "list[str]", "allowed_apps": "list[str]", "remove_unlisted": "bool"},
+    "snap": {"enabled": "bool", "allowed_snaps": "list[str]", "block_unlisted": "bool"},
     "browser": {"homepage": "url", "chromium_extension_allowlist": "list[str]",
                 "firefox_extension_allowlist": "list[str]", "block_other_extensions": "bool",
                 "chromium_policies": "table", "firefox_policies": "table"},
@@ -249,6 +252,9 @@ IDENTITY_RE = re.compile(r"^[\w.@+-]{1,64}$")
 PEM_RE = re.compile(r"^-----BEGIN CERTIFICATE-----\n(?:[A-Za-z0-9+/=]{1,128}\n)+-----END CERTIFICATE-----\n?$")
 USB_ID = re.compile(r"^[0-9a-f]{4}:([0-9a-f]{4}|\*)$")
 PROVIDER = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+FLATPAK_APP = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_-]+)+(\.\*)?$")          # org.mozilla.firefox, org.gnome.*
+FLATPAK_REMOTE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]{0,63}|https://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]{1,250})$")
+SNAP_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
 
 def parse_bundle(data: bytes, name: str = "policy.toml") -> dict:
@@ -442,6 +448,13 @@ def validate(policy: dict, now: dt.datetime | None = None) -> tuple[dict, list[s
     for p in out.get("ai", {}).get("approved_cloud_providers", []) or []:
         if isinstance(p, str) and not PROVIDER.match(p):
             errors.append(f"ai.approved_cloud_providers entry {p!r} is not a provider id")
+    for sec, key, rx, what in (("flatpak", "allowed_apps", FLATPAK_APP, "a reverse-DNS app ID such as org.mozilla.firefox"),
+                               ("flatpak", "allowed_remotes", FLATPAK_REMOTE, "a remote name or an https:// URL"),
+                               ("snap", "allowed_snaps", SNAP_NAME, "a lowercase snap package name")):
+        vals = out.get(sec, {}).get(key)
+        for x in vals if isinstance(vals, list) else []:
+            if isinstance(x, str) and not rx.fullmatch(x):
+                errors.append(f"{sec}.{key} entry {x!r} must be {what}")
     for g in out.get("lock", {}).get("keys", []) or []:
         if isinstance(g, str) and not re.fullmatch(r"[a-z0-9_]+(\.[a-z0-9_*]+)*|[a-z0-9_]+\.\*|\*", g):
             errors.append(f"lock key {g!r} must look like screen.* or ai.mode")
@@ -561,6 +574,15 @@ def short_hostname() -> str:
     return socket.gethostname().split(".")[0]
 
 
+def source_trust(cfg: dict, source: str) -> tuple[list[str], str]:
+    """(pubkeys, org) a bundle from this source must match. Normally the single pinned organisation; a computer that
+    is ALSO paired with Obuntu Cloud while joined to a directory pins the cloud tenant for the `server` source only
+    (`source_pubkeys` / `source_orgs`), so neither organisation's key can sign the other's bundles."""
+    keys = (cfg.get("source_pubkeys") or {}).get(source) or cfg.get("pubkeys", [])
+    org = (cfg.get("source_orgs") or {}).get(source) or cfg.get("org")
+    return keys, org
+
+
 def accept_bundle(raw: bytes, sig_text: str, name: str, source: str, paths: Paths,
                   now: dt.datetime | None = None, hostname: str | None = None) -> tuple[dict, list[str], dict]:
     """Full gate for one bundle: signature -> parse -> validate -> freshness -> target.
@@ -569,13 +591,15 @@ def accept_bundle(raw: bytes, sig_text: str, name: str, source: str, paths: Path
     """
     now = now or now_utc()
     cfg = load_source_cfg(paths)
-    info = verify_signature(raw, sig_text, cfg.get("pubkeys", []))
+    keys, want_org = source_trust(cfg, source)
+    info = verify_signature(raw, sig_text, keys)
     policy, warnings = validate(parse_bundle(raw, name), now)
-    if cfg.get("org") and cfg["org"] != policy["org"]:
-        raise PolicyError(f"bundle is for {policy['org']!r}, this computer is enrolled with {cfg['org']!r}")
+    if want_org and want_org != policy["org"]:
+        raise PolicyError(f"bundle is for {policy['org']!r}, this computer is enrolled with {want_org!r}")
     st = load_state(paths)
     check_freshness(policy, raw, st["sources"].get(source), now)
-    if not targeted(policy, hostname or short_hostname(), cfg.get("host_groups", [])):
+    groups = (cfg.get("source_host_groups") or {}).get(source, cfg.get("host_groups", []))
+    if not targeted(policy, hostname or short_hostname(), groups):
         raise PolicyError("this policy does not target this computer (see targets)")
     return policy, warnings, info
 
@@ -616,7 +640,7 @@ def cached_bundles(paths: Paths, now: dt.datetime | None = None) -> tuple[dict[s
         sig = f.with_name(f.name + ".minisig")
         try:
             raw = f.read_bytes()
-            verify_signature(raw, sig.read_text(), cfg.get("pubkeys", []))
+            verify_signature(raw, sig.read_text(), source_trust(cfg, src)[0])
             pol, _ = validate(parse_bundle(raw, f.name))
         except (OSError, PolicyError) as e:
             notes.append(f"{src}: stored bundle rejected: {e}")

@@ -20,8 +20,15 @@ other probe is Ollama's /api/ps on 127.0.0.1.
                          (agy fetches it from Google with its own sign-in; we never read the token).
   Copilot                live monthly premium requests from api.github.com/copilot_internal/user
                          (gh / Copilot CLI sign-in saved in a file). Experimental.
-  Cursor, Kiro, OpenCode sign-in status and Obuntu's own calls; OpenCode token counts from
-  Pi                     ~/.local/share/opencode/storage; "no live quota from <provider>".
+  Grok CLI (Grok Build)  plan usage from `grok usage --json` when available; token counts and
+                         models from ~/.grok/sessions/*/*/signals.json; else Obuntu's call log
+                         + active rate limits ("no live quota from Grok").
+  Cursor (cursor-agent)  sign-in status (auth files, CURSOR_API_KEY, `cursor-agent status`),
+                         cached windows from ~/.t3/caches/cursor.json when present, token counts
+                         and rate-limit errors from ~/.cursor/projects/*/sdk-agent-store/*/*.db;
+                         else Obuntu's call log + active rate limits ("no live quota from Cursor").
+  Kiro, OpenCode, Pi     sign-in status and Obuntu's own calls; OpenCode token counts from
+                         ~/.local/share/opencode/storage; "no live quota from <provider>".
   Extra accounts         one row per account from ai/accounts.py ("claude-sub@work"), each
                          reading its own config dir with its own live cache and back-off.
   Sign-in changes        re-checked every snapshot (file mtimes; status commands cached 10 s);
@@ -46,9 +53,11 @@ import os
 import pathlib
 import re
 import shutil
+import sqlite3
 import subprocess
 import time
 import tomllib
+import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
@@ -208,7 +217,8 @@ def load_config() -> dict[str, Any]:
     anthropic = 2000000
     openai = 1000000
     """
-    cfg: dict[str, Any] = {"thresholds": {}, "claude": {}, "gemini": {}, "codex": {}, "budgets": {}}
+    cfg: dict[str, Any] = {"thresholds": {}, "claude": {}, "gemini": {}, "codex": {},
+                           "cursor": {}, "grok": {}, "budgets": {}}
     try:
         raw = tomllib.loads(CONFIG_FILE.read_text())
         for k, v in raw.items():
@@ -254,19 +264,27 @@ def classify_error(text: str | BaseException | None) -> str:
     return "other"
 
 
-def parse_retry_after(text: str | BaseException | None) -> float | None:
+def parse_retry_after(text: str | BaseException | None, base_ts: float | None = None) -> float | None:
     """Best-effort reset time (epoch) from a provider error message."""
     s = str(text or "")
+    ref = base_ts if base_ts is not None else now()
     m = re.search(r"limit reached\|(\d{9,13})", s)            # Claude Code: "...|<epoch>"
     if m:
         return parse_ts(int(m.group(1)))
     m = re.search(r"retry[- ]after[:= ]+(\d+)", s, re.I)
     if m:
-        return now() + int(m.group(1))
-    m = re.search(r"try again in\s+(?:(\d+)\s*h)?\s*(?:(\d+)\s*m(?:in)?)?\s*(?:(\d+(?:\.\d+)?)\s*s)?", s, re.I)
-    if m and any(m.groups()):
-        h, mi, se = (float(g) if g else 0.0 for g in m.groups())
-        return now() + h * 3600 + mi * 60 + se
+        return ref + int(m.group(1))
+    for m in re.finditer(
+        r"(?:try again|resets?) in\s+"
+        r"(?:(\d+(?:\.\d+)?)\s*d(?:ays?)?\s*)?"
+        r"(?:(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?\s*)?"
+        r"(?:(\d+(?:\.\d+)?)\s*m(?:in(?:ute)?s?)?\s*)?"
+        r"(?:(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?)?",
+        s, re.I,
+    ):
+        if any(m.groups()):
+            d, h, mi, se = (float(g) if g else 0.0 for g in m.groups())
+            return ref + d * DAY + h * 3600 + mi * 60 + se
     m = re.search(r"resets?(?: at)?\s+(\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:?\d\d)?)", s, re.I)
     if m:
         return parse_ts(m.group(1))
@@ -1285,7 +1303,8 @@ def collect_gemini(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str,
 
 SIGNIN_TTL = 10.0
 SIGNIN_STATE = CACHE_DIR / "ai-usage-signin.json"
-USER_BIN_DIRS = (".local/bin", ".opencode/bin", ".cargo/bin", ".npm-global/bin", ".bun/bin")
+USER_BIN_DIRS = (".local/bin", ".grok/bin", ".cursor/bin", ".opencode/bin", ".cargo/bin",
+                 ".npm-global/bin", ".bun/bin")
 
 
 def _which(*names: str) -> str:
@@ -1581,37 +1600,520 @@ def collect_copilot(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str
 
 
 # ---------------------------------------------------------------------------
-# Cursor, Kiro, OpenCode, Pi: sign-in status, plan if known, local token counts
+# Cursor, Grok, Kiro, OpenCode, Pi: sign-in status, plan if known, local token counts
 # ---------------------------------------------------------------------------
-# None of these exposes a quota API that works with the CLI's own sign-in, so they
-# show what is honest: installed / signed in, Obuntu's own calls, OpenCode's local
-# token counts, and "no live quota from <provider>".
+# Grok uses `grok usage --json` when its background service exposes plan limits, plus
+# local session token totals under ~/.grok/sessions. Cursor reads local run token totals
+# and rate-limit events from ~/.cursor/projects/*/sdk-agent-store/*/*.db (and cached
+# T3 Code windows in ~/.t3/caches/cursor.json when present). When no live quota endpoint
+# is available, every CLI reports installed / signed-in status, local + Obuntu token
+# logs, active rate-limit windows, and "no live quota from <provider>".
 
-def _parse_opencode_message(path: str) -> dict[str, Any]:
+_KNOWN_PLAN_RE = re.compile(
+    r"^(?:free|hobby|pro|ultra|business|team|teams|enterprise|edu|plus|max|supergrok|premium|standard)"
+    r"(?:[-_ +]?(?:plus|heavy|tier|\d+x))?$"
+)
+_AUTH_TOKEN_KEYS = ("accessToken", "access_token", "refreshToken", "refresh_token",
+                    "apiKey", "api_key", "idToken", "id_token", "oauth_token", "token", "sessionToken")
+_PLAN_KEYS = ("plan", "plan_type", "planType", "membershipType", "membership_type",
+              "subscriptionType", "subscription_type", "subscription_tier", "subscriptionTier", "tier")
+
+
+def _clean_plan(val: Any) -> str | None:
+    """Allow-listed subscription plan slug only (never emails, account IDs, or names)."""
+    if not isinstance(val, str):
+        return None
+    s = " ".join(val.strip().lower().split())
+    return s if _KNOWN_PLAN_RE.fullmatch(s) else None
+
+
+def _extract_plan_from_dict(d: Any) -> str | None:
+    if not isinstance(d, dict):
+        return None
+    for k in _PLAN_KEYS:
+        p = _clean_plan(d.get(k))
+        if p:
+            return p
+    for sub in ("subscription", "account", "auth", "billing", "usage"):
+        if isinstance(d.get(sub), dict):
+            for k in _PLAN_KEYS:
+                p = _clean_plan(d[sub].get(k))
+                if p:
+                    return p
+    return None
+
+
+def _json_auth_info(path: pathlib.Path, *, strict_keys: bool = False) -> tuple[bool, str | None]:
+    """Check whether a JSON credential/config file carries an active sign-in (and optional safe plan).
+    Never returns or logs tokens, emails, account IDs, or names."""
+    if not _nonempty(path):
+        return False, None
+    d = _read_json(path)
+    if d is None:
+        return (False if strict_keys else True), None
+    if not isinstance(d, dict):
+        return (False if strict_keys else bool(d)), None
+    plan = _extract_plan_from_dict(d)
+    for k in _AUTH_TOKEN_KEYS:
+        v = d.get(k)
+        if isinstance(v, str) and v.strip():
+            return True, plan
+        if isinstance(v, dict) and any(isinstance(x, str) and x.strip() for x in v.values()):
+            return True, plan
+    for sub in ("auth", "tokens", "credentials", "session", "oauth"):
+        sd = d.get(sub)
+        if isinstance(sd, dict):
+            for k in _AUTH_TOKEN_KEYS:
+                v = sd.get(k)
+                if isinstance(v, str) and v.strip():
+                    return True, plan
+    if strict_keys:
+        return False, plan
+    # Generic auth.json: any truthy credential value counts, empty {} or blank strings do not.
+    has_val = any(
+        (bool(v.strip()) if isinstance(v, str) else bool(v))
+        for k, v in d.items()
+        if k not in ("version", "schemaVersion", "schema_version", "updatedAt", "updated_at")
+    )
+    return has_val, plan
+
+
+def _status_signed_in(rc: int, out: str) -> bool:
+    """Parse JSON or plain-text CLI auth status (`cursor-agent status`, `grok whoami --format json`).
+    Only returns a bool; raw output is never stored."""
+    s = (out or "").strip()
+    if s.startswith("{"):
+        try:
+            d = json.loads(s)
+        except ValueError:
+            d = None
+        if isinstance(d, dict):
+            for k in ("isAuthenticated", "loggedIn", "authenticated", "signedIn"):
+                if isinstance(d.get(k), bool):
+                    return d[k]
+            st = str(d.get("status") or "").strip().lower()
+            if st in ("authenticated", "logged_in", "signed_in", "active"):
+                return True
+            if st in ("unauthenticated", "logged_out", "signed_out", "none", "expired"):
+                return False
+    low = s.lower()
+    if any(bad in low for bad in ("not logged in", "not signed in", "unauthenticated", "logged out", "sign in to")):
+        return False
+    return rc == 0 and any(ok in low for ok in ("logged in", "signed in", "authenticated"))
+
+
+def _t3_cache_windows(cache_file: str, *, overall_ids: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    """Read cached usageLimits windows from ~/.t3/caches/<driver>.json (never reads auth/email fields)."""
+    if _ACCT.get("dir"):
+        return []
+    t3 = _read_json(HOME / ".t3/caches" / cache_file)
+    ul = t3.get("usageLimits") if isinstance(t3, dict) else None
+    raw_wins = ul.get("windows") if isinstance(ul, dict) else None
+    if not isinstance(raw_wins, list) or not raw_wins:
+        return []
+    as_of = parse_ts(ul.get("checkedAt"))
+    has_overall = bool(overall_ids) and any(
+        isinstance(w, dict) and str(w.get("id") or "").lower() in overall_ids
+        and w.get("usedPercent") is not None
+        for w in raw_wins
+    )
+    overall: list[dict[str, Any]] = []
+    scoped: list[dict[str, Any]] = []
+    for w in raw_wins:
+        if not isinstance(w, dict) or w.get("usedPercent") is None:
+            continue
+        wid = str(w.get("id") or "limit")[:48]
+        raw_label = str(w.get("label") or wid).strip()[:48]
+        label = wid if "@" in raw_label else (raw_label or wid)
+        mins = w.get("windowDurationMins")
+        mins_i = int(mins) if isinstance(mins, (int, float)) and mins > 0 else None
+        is_overall = str(wid).lower() in overall_ids
+        scope = "" if (not has_overall or is_overall) else label
+        win = _window(wid, label, w.get("usedPercent"), parse_ts(w.get("resetsAt")),
+                      mins_i, True, "T3 Code", as_of, scope)
+        (overall if is_overall else scoped).append(win)
+    return overall + scoped
+
+
+def _split_cached_input(raw_in: int, raw_out: int, cache_read: int, cache_write: int, total: int = 0) -> int:
+    """Return uncached input tokens when raw_in includes cache_read (Cursor/Codex/Grok convention)."""
+    if cache_read > 0 and raw_in >= cache_read + cache_write:
+        if not total or raw_in + raw_out == total:
+            return max(0, raw_in - cache_read - cache_write)
+    return max(0, raw_in)
+
+
+def _merge_local_and_obuntu_tokens(p: dict[str, Any], cli_rows: list[list[Any]],
+                                   obuntu_rows: list[dict[str, Any]]) -> str:
+    """Populate p['tokens'] and p['models'] from local CLI logs and/or Obuntu's own call log.
+    Returns 'cli' when local CLI token logs exist, 'obuntu' when only Obuntu's log has calls, else ''."""
+    t = now()
+    mid = local_midnight()
+    obu_rows = [
+        [float(e.get("ts", 0)), str(e.get("model") or ""), int(e.get("in") or 0), int(e.get("out") or 0), 0, 0]
+        for e in obuntu_rows
+        if e.get("provider") == p["id"] and (e.get("in") or e.get("out") or e.get("ok", True))
+    ]
+    if cli_rows:
+        today = _sum_tokens(cli_rows, mid)
+        week = _sum_tokens(cli_rows, t - 7 * DAY)
+        models = _by_model(cli_rows, mid)
+        if obu_rows:
+            obu_today = _sum_tokens(obu_rows, mid)
+            obu_week = _sum_tokens(obu_rows, t - 7 * DAY)
+            for dst, src in ((today, obu_today), (week, obu_week)):
+                for k in ("in", "out", "cache_read", "cache_write", "requests"):
+                    dst[k] = max(dst[k], src[k])
+                dst["total"] = dst["in"] + dst["out"] + dst["cache_write"]
+            for m, cnt in _by_model(obu_rows, mid).items():
+                models[m] = max(models.get(m, 0), cnt)
+            models = dict(sorted(models.items(), key=lambda kv: -kv[1]))
+        p["tokens"] = {"today": today, "week": week}
+        p["models"] = models
+        return "cli"
+    if obu_rows:
+        p["tokens"] = {"today": _sum_tokens(obu_rows, mid), "week": _sum_tokens(obu_rows, t - 7 * DAY)}
+        p["models"] = _by_model(obu_rows, mid)
+        return "obuntu"
+    return ""
+
+
+def _cursor_root() -> pathlib.Path:
+    d = _acct_dir("cursor")
+    if d:
+        return d / ".cursor" if (d / ".cursor").is_dir() else d
+    return pathlib.Path(os.environ.get("CURSOR_HOME") or HOME / ".cursor")
+
+
+def _cursor_auth_files() -> tuple[pathlib.Path, ...]:
+    d = _acct_dir("cursor")
+    if d:
+        cands = [d / "auth.json", d / ".cursor/auth.json", d / ".config/cursor/auth.json"]
+    else:
+        cfgd = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
+        datad = pathlib.Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share")
+        cands = [
+            HOME / ".config/cursor/auth.json",
+            cfgd / "cursor/auth.json",
+            _cursor_root() / "auth.json",
+            HOME / ".local/share/cursor-agent/auth.json",
+            datad / "cursor-agent/auth.json",
+        ]
+    out: list[pathlib.Path] = []
+    for p in cands:
+        if p not in out:
+            out.append(p)
+    return tuple(out)
+
+
+def _cursor_cli_configs() -> tuple[pathlib.Path, ...]:
+    d = _acct_dir("cursor")
+    if d:
+        return (d / "cli-config.json", d / ".config/cursor/cli-config.json")
+    cfgd = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
+    out = [HOME / ".config/cursor/cli-config.json"]
+    if cfgd / "cursor/cli-config.json" not in out:
+        out.append(cfgd / "cursor/cli-config.json")
+    return tuple(out)
+
+
+def _cursor_exe() -> str:
+    exe = _which("cursor-agent")
+    if exe:
+        return exe
+    for base in (HOME / ".local/share/cursor-agent",
+                 pathlib.Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share") / "cursor-agent"):
+        cand = base / "cursor-agent"
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+        for v in sorted(base.glob("versions/*/cursor-agent"), reverse=True):
+            if v.is_file() and os.access(v, os.X_OK):
+                return str(v)
+    # Fallback binary `agent`: skip if it is Grok Build's ~/.grok/bin/agent symlink.
+    agent = _which("agent")
+    if agent:
+        try:
+            rp = os.path.realpath(agent)
+        except OSError:
+            rp = agent
+        if "/.grok/" not in rp.replace("\\", "/") and not rp.endswith(("/grok", "/gork")):
+            return agent
+    return ""
+
+
+def _parse_cursor_store_db(path: str) -> dict[str, Any]:
+    """Read token counts and usage-limit errors from Cursor's sdk-agent-store SQLite `runs` table.
+    Read-only URI; prompts, results, workspace paths and error prose are never stored."""
+    rows: dict[str, list[Any]] = {}
+    limits: list[list[Any]] = []
+    cutoff = now() - SCAN_DAYS * DAY
+    if not os.path.isfile(path) or os.path.islink(path):
+        return {"rows": [], "limits": []}
+    uri = f"file:{urllib.parse.quote(os.path.abspath(path), safe='/')}?mode=ro"
+    con = None
+    try:
+        con = sqlite3.connect(uri, uri=True, timeout=1.0)
+        tbl = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").fetchone()
+        if not tbl:
+            return {"rows": [], "limits": []}
+        cols = {str(r[1]) for r in con.execute("PRAGMA table_info(runs)").fetchall()}
+        want = [c for c in ("run_id", "model", "status", "error_code", "usage_json",
+                            "created_at", "updated_at", "started_at", "finished_at") if c in cols]
+        if "usage_json" not in cols and "error_code" not in cols:
+            return {"rows": [], "limits": []}
+        q = "SELECT " + ", ".join(want) + " FROM runs"
+        for rec in con.execute(q):
+            row = dict(zip(want, rec))
+            ts = (parse_ts(row.get("finished_at")) or parse_ts(row.get("updated_at"))
+                  or parse_ts(row.get("started_at")) or parse_ts(row.get("created_at")))
+            if ts is None or ts < cutoff:
+                continue
+            err = row.get("error_code")
+            if isinstance(err, str) and err and classify_error(err) in ("rate_limit", "quota"):
+                limits.append([ts, parse_retry_after(err, base_ts=ts)])
+            uj = row.get("usage_json")
+            if not isinstance(uj, str) or not uj.strip():
+                continue
+            try:
+                u = json.loads(uj)
+            except ValueError:
+                continue
+            if not isinstance(u, dict):
+                continue
+            raw_in = int(u.get("inputTokens") or u.get("input_tokens") or u.get("prompt_tokens") or 0)
+            raw_out = int(u.get("outputTokens") or u.get("output_tokens") or u.get("completion_tokens") or 0)
+            cr = int(u.get("cacheReadTokens") or u.get("cache_read_input_tokens") or u.get("cached_input_tokens") or 0)
+            cw = int(u.get("cacheWriteTokens") or u.get("cache_creation_input_tokens") or 0)
+            tot = int(u.get("totalTokens") or u.get("total_tokens") or 0)
+            if not (raw_in or raw_out or cr or cw):
+                continue
+            in_tok = _split_cached_input(raw_in, raw_out, cr, cw, tot)
+            key = str(row.get("run_id") or f"{ts}:{len(rows)}")
+            rows[key] = [ts, str(row.get("model") or ""), in_tok, raw_out, cr, cw]
+    except sqlite3.Error:
+        return {"rows": [], "limits": []}
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except sqlite3.Error:
+                pass
+    return {"rows": list(rows.values()), "limits": limits}
+
+
+def _parse_cursor_meta(path: str) -> dict[str, Any]:
+    """Optional token counts and activity timestamp from ~/.cursor/chats/*/*/meta.json."""
     d = _read_json(pathlib.Path(path))
-    if not isinstance(d, dict) or d.get("role") != "assistant":
-        return {"rows": []}
-    tok = d.get("tokens") if isinstance(d.get("tokens"), dict) else {}
-    tm = d.get("time") if isinstance(d.get("time"), dict) else {}
-    ts = parse_ts(tm.get("created"))
-    if ts is None or not tok:
-        return {"rows": []}
-    cache = tok.get("cache") if isinstance(tok.get("cache"), dict) else {}
-    model = str(d.get("modelID") or "")
-    if d.get("providerID"):
-        model = f"{d['providerID']}/{model}"
-    return {"rows": [[ts, model, int(tok.get("input") or 0), int(tok.get("output") or 0) + int(tok.get("reasoning") or 0),
-                      int(cache.get("read") or 0), int(cache.get("write") or 0)]]}
+    if not isinstance(d, dict):
+        return {"rows": [], "last_ts": None}
+    ts = (parse_ts(d.get("updatedAtMs")) or parse_ts(d.get("lastUpdatedAt"))
+          or parse_ts(d.get("updated_at_ms")) or parse_ts(d.get("createdAt")))
+    u = d.get("usage") if isinstance(d.get("usage"), dict) else (
+        d.get("tokens") if isinstance(d.get("tokens"), dict) else None)
+    rows: list[list[Any]] = []
+    if isinstance(u, dict) and ts is not None:
+        raw_in = int(u.get("inputTokens") or u.get("input_tokens") or u.get("input") or 0)
+        raw_out = int(u.get("outputTokens") or u.get("output_tokens") or u.get("output") or 0)
+        cr = int(u.get("cacheReadTokens") or u.get("cache_read_input_tokens") or u.get("cached") or 0)
+        cw = int(u.get("cacheWriteTokens") or u.get("cache_creation_input_tokens") or 0)
+        tot = int(u.get("totalTokens") or u.get("total_tokens") or 0)
+        if raw_in or raw_out or cr or cw:
+            rows.append([ts, str(d.get("model") or ""), _split_cached_input(raw_in, raw_out, cr, cw, tot),
+                         raw_out, cr, cw])
+    return {"rows": rows, "last_ts": ts}
+
+
+def collect_cursor(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    p = _base("cursor-sub", "Cursor (cursor-agent)", "subscription")
+    exe = _cursor_exe()
+    auth_files = _cursor_auth_files()
+    cli_cfgs = _cursor_cli_configs()
+    signed_in = False
+    plan: str | None = None
+    for f in auth_files:
+        ok, pl = _json_auth_info(f)
+        plan = plan or pl
+        if ok:
+            signed_in = True
+    for f in cli_cfgs:
+        ok, pl = _json_auth_info(f, strict_keys=True)
+        plan = plan or pl
+        if ok:
+            signed_in = True
+    if not signed_in and not _ACCT.get("dir") and os.environ.get("CURSOR_API_KEY"):
+        signed_in = True
+    if exe and not signed_in:
+        watch = auth_files + cli_cfgs + (HOME / ".config/cursor",
+                                         HOME / ".local/share/keyrings/login.keyring",
+                                         HOME / ".local/share/keyrings/Default_Keyring.keyring")
+        signed_in = _cmd_signed_in(_live_name("cursor"), [exe, "status"], watch, _status_signed_in, _acct_env())
+    p.update(installed=bool(exe), signed_in=signed_in, available=bool(exe) and signed_in, signin_tool="cursor")
+    if plan:
+        p["plan"] = plan
+    if exe:
+        _signin_changed(_live_name("cursor"), signed_in)
+
+    root = _cursor_root()
+    rows: list[list[Any]] = []
+    limit_events: list[list[Any]] = []
+    activity_ts: list[float] = []
+    for f in _recent_files(str(root / "projects/*/sdk-agent-store/*/*.db")):
+        r = idx.get(f, _parse_cursor_store_db)
+        if r:
+            rows.extend(r.get("rows") or [])
+            limit_events.extend(r.get("limits") or [])
+    for f in _recent_files(str(root / "chats/*/*/meta.json")):
+        r = idx.get(f, _parse_cursor_meta)
+        if r:
+            rows.extend(r.get("rows") or [])
+            if r.get("last_ts"):
+                activity_ts.append(float(r["last_ts"]))
+    for f in _recent_files(str(root / "projects/*/agent-transcripts/*/*.jsonl")):
+        try:
+            activity_ts.append(os.path.getmtime(f))
+        except OSError:
+            pass
+    rows.sort(key=lambda r: r[0])
+    if rows:
+        activity_ts.append(rows[-1][0])
+    p["last_used"] = max(activity_ts) if activity_ts else None
+    tok_src = _merge_local_and_obuntu_tokens(p, rows, obuntu_rows)
+
+    t = now()
+    if signed_in:
+        wins = _t3_cache_windows("cursor.json", overall_ids=("totalpercentused", "total", "overall", "plan"))
+        if wins:
+            p["windows"] = wins
+            p["exact"] = True
+        recent_lim = [e for e in limit_events if e[0] > t - 7 * DAY]
+        if recent_lim:
+            last_lim = max(recent_lim, key=lambda e: e[0])
+            latest_ok = rows[-1][0] if rows else 0.0
+            until = last_lim[1] or (last_lim[0] + 900)
+            if last_lim[0] >= latest_ok and until > t:
+                p["rate_limited"] = {"until": iso(until), "reason": "Cursor hit a usage limit",
+                                     "resets_in": int(until - t)}
+    if exe and signed_in and not p["windows"]:
+        p["notes"].append("no live quota from Cursor: signed in; "
+                          + ("token counts from Cursor's own logs" if tok_src == "cli" else
+                             "only calls made through Obuntu are counted"))
+    _attach_obuntu(p, obuntu_rows)
+    return _finish(p)
+
+
+def _grok_root() -> pathlib.Path:
+    d = _acct_dir("grok")
+    if d:
+        return d / ".grok" if (d / ".grok").is_dir() else d
+    return pathlib.Path(os.environ.get("GROK_HOME") or HOME / ".grok")
+
+
+def _grok_auth_files() -> tuple[pathlib.Path, ...]:
+    root = _grok_root()
+    out = [root / "auth.json", root / "auth-xai-subscription-token.json"]
+    if not _ACCT.get("dir") and os.environ.get("GROK_AUTH_PATH"):
+        ap = pathlib.Path(os.environ["GROK_AUTH_PATH"]).expanduser()
+        if ap not in out:
+            out.insert(0, ap)
+    return tuple(out)
+
+
+def _extract_grok_token_tuple(obj: Any) -> tuple[int, int, int, int] | None:
+    if not isinstance(obj, dict):
+        return None
+    flat: dict[str, Any] = {}
+    for src in (obj,
+                obj.get("tokens") if isinstance(obj.get("tokens"), dict) else {},
+                obj.get("usage") if isinstance(obj.get("usage"), dict) else {},
+                obj.get("session") if isinstance(obj.get("session"), dict) else {}):
+        for k, v in src.items():
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                flat[k] = v
+    raw_in = int(flat.get("input_tokens") or flat.get("inputTokens")
+                 or flat.get("prompt_tokens") or flat.get("promptTokens") or 0)
+    raw_out = int(flat.get("output_tokens") or flat.get("outputTokens")
+                  or flat.get("completion_tokens") or flat.get("completionTokens") or 0)
+    cr = int(flat.get("cache_read_input_tokens") or flat.get("cacheReadTokens")
+             or flat.get("cached_input_tokens") or flat.get("cachedTokens") or flat.get("cache_read") or 0)
+    cw = int(flat.get("cache_creation_input_tokens") or flat.get("cacheWriteTokens")
+             or flat.get("cache_write") or 0)
+    tot = int(flat.get("total_tokens") or flat.get("totalTokens") or 0)
+    if not (raw_in or raw_out or cr or cw):
+        return None
+    return _split_cached_input(raw_in, raw_out, cr, cw, tot), raw_out, cr, cw
+
+
+def _parse_grok_signals(path: str) -> dict[str, Any]:
+    """Read persisted token counts and model from ~/.grok/sessions/*/*/signals.json (+ summary.json).
+    Only counts, timestamps and model IDs are kept; titles, cwds and conversation text are ignored."""
+    p = pathlib.Path(path)
+    sig = _read_json(p)
+    if not isinstance(sig, dict):
+        return {"rows": [], "last_ts": None}
+    summary = _read_json(p.parent / "summary.json")
+    summary = summary if isinstance(summary, dict) else {}
+    info = summary.get("info") if isinstance(summary.get("info"), dict) else {}
+    model = str(summary.get("current_model_id") or summary.get("model_id") or summary.get("model")
+                or info.get("model") or sig.get("model") or "")
+    ts = (parse_ts(summary.get("last_active_at")) or parse_ts(summary.get("updated_at"))
+          or parse_ts(sig.get("updated_at")) or parse_ts(sig.get("updatedAt"))
+          or parse_ts(summary.get("created_at")))
+    if ts is None:
+        try:
+            ts = p.stat().st_mtime
+        except OSError:
+            return {"rows": [], "last_ts": None}
+    rows: list[list[Any]] = []
+    turns = sig.get("turns")
+    if isinstance(turns, list) and turns:
+        for tr in turns:
+            if not isinstance(tr, dict):
+                continue
+            tok = _extract_grok_token_tuple(tr)
+            if not tok:
+                continue
+            tts = (parse_ts(tr.get("timestamp")) or parse_ts(tr.get("updatedAt"))
+                   or parse_ts(tr.get("created_at")) or ts)
+            tmodel = str(tr.get("model") or tr.get("modelId") or tr.get("model_id") or model)
+            rows.append([tts, tmodel, *tok])
+    if not rows:
+        tok = _extract_grok_token_tuple(sig)
+        if tok:
+            rows.append([ts, model, *tok])
+    return {"rows": rows, "last_ts": ts}
+
+
+def _parse_grok_summary_only(path: str) -> dict[str, Any]:
+    """Fallback for Grok sessions that have summary.json without signals.json."""
+    p = pathlib.Path(path)
+    summary = _read_json(p)
+    if not isinstance(summary, dict):
+        return {"rows": [], "last_ts": None}
+    ts = (parse_ts(summary.get("last_active_at")) or parse_ts(summary.get("updated_at"))
+          or parse_ts(summary.get("created_at")))
+    if ts is None:
+        try:
+            ts = p.stat().st_mtime
+        except OSError:
+            ts = None
+    rows: list[list[Any]] = []
+    tok = _extract_grok_token_tuple(summary)
+    if tok and ts is not None:
+        model = str(summary.get("current_model_id") or summary.get("model_id") or summary.get("model") or "")
+        rows.append([ts, model, *tok])
+    return {"rows": rows, "last_ts": ts}
 
 
 OTHER_CLIS = {
     # pid: (label, executables, sign-in files, provider name, tool for obuntu-ai-setup)
     "cursor-sub": ("Cursor (cursor-agent)", ("cursor-agent", "agent"),
-                   (".config/cursor/auth.json", ".cursor/auth.json", ".config/cursor/cli-config.json"), "Cursor", "cursor"),
+                   (".config/cursor/auth.json", ".cursor/auth.json",
+                    ".local/share/cursor-agent/auth.json", ".config/cursor/cli-config.json"), "Cursor", "cursor"),
     "kiro-sub": ("AWS Kiro (kiro-cli)", ("kiro-cli",),
                  (".local/share/kiro-cli/data.sqlite3",), "Kiro", "kiro"),
     "opencode-sub": ("OpenCode", ("opencode",), (".local/share/opencode/auth.json",), "OpenCode", "opencode"),
-    "grok-sub": ("Grok (Grok Build)", ("grok",), (".grok/auth.json",), "xAI", "grok"),
+    "grok-sub": ("Grok (Grok Build)", ("grok",),
+                 (".grok/auth.json", ".grok/auth-xai-subscription-token.json"), "Grok", "grok"),
     "pi-sub": ("Pi coding agent", ("pi",), (".pi/agent/auth.json",), "Pi", ""),
 }
 
@@ -1641,10 +2143,10 @@ def _grok_usage_parse(text: str) -> float | None:
                     walk(v, depth + 1)
         walk(d)
         for k in ("used_percent", "usedpercent", "percent_used", "percentused", "used_pct"):
-            if isinstance(flat.get(k), (int, float)):
+            if isinstance(flat.get(k), (int, float)) and not isinstance(flat.get(k), bool):
                 return float(flat[k])
         for k in ("remaining_percent", "remainingpercent", "percent_remaining", "remaining_pct"):
-            if isinstance(flat.get(k), (int, float)):
+            if isinstance(flat.get(k), (int, float)) and not isinstance(flat.get(k), bool):
                 return 100.0 - float(flat[k])
         return None
     m = re.search(r"(\d{1,3}(?:\.\d+)?)\s*%\s*(used|left|remaining)", text, re.I)
@@ -1654,37 +2156,209 @@ def _grok_usage_parse(text: str) -> float | None:
     return None
 
 
-def _grok_usage_windows(exe: str) -> list[dict[str, Any]]:
-    """Plan usage from the Grok CLI's own `grok usage` (reads the signed-in plan, no tokens
-    are printed or kept). Cached; any failure just means no figure."""
-    cache = CACHE_DIR / ".grok-usage.json"
+def _grok_live_fetch(exe: str) -> str:   # separated so tests can replace it
+    r = subprocess.run([exe, "usage", "--json"], capture_output=True, text=True, timeout=8,
+                       stdin=subprocess.DEVNULL, env=_acct_env())
+    if r.returncode == 0 and (r.stdout or "").strip():
+        return r.stdout
+    err = (r.stderr or "").lower()
+    if "unexpected argument '--json'" in err or "unknown option '--json'" in err:
+        r2 = subprocess.run([exe, "usage"], capture_output=True, text=True, timeout=8,
+                            stdin=subprocess.DEVNULL, env=_acct_env())
+        if r2.returncode == 0:
+            return r2.stdout or ""
+    return ""
+
+
+def _grok_live_parse(text: str, as_of: float) -> dict[str, Any]:
+    """Extract only safe usage figures (windows + optional plan slug) from `grok usage` output."""
+    if not text or not text.strip():
+        return {}
+    out: dict[str, Any] = {"windows": []}
+    try:
+        d = json.loads(text)
+    except ValueError:
+        d = None
+    if isinstance(d, dict):
+        plan = _extract_plan_from_dict(d)
+        if plan:
+            out["plan"] = plan
+        raw_list = d.get("windows") if isinstance(d.get("windows"), list) else (
+            d.get("limits") if isinstance(d.get("limits"), list) else None)
+        if isinstance(raw_list, list):
+            for i, w in enumerate(raw_list):
+                if not isinstance(w, dict):
+                    continue
+                used = None
+                for k in ("usedPercent", "used_percent", "percent_used", "used_pct", "utilization"):
+                    if isinstance(w.get(k), (int, float)) and not isinstance(w.get(k), bool):
+                        used = float(w[k])
+                        break
+                if used is None:
+                    for k in ("remainingPercent", "remaining_percent", "percent_remaining", "remaining_pct"):
+                        if isinstance(w.get(k), (int, float)) and not isinstance(w.get(k), bool):
+                            used = 100.0 - float(w[k])
+                            break
+                if used is None and isinstance(w.get("remaining_fraction"), (int, float)):
+                    used = 100.0 * (1.0 - float(w["remaining_fraction"]))
+                if used is None:
+                    continue
+                wid = str(w.get("id") or w.get("kind") or f"window_{i}")[:48]
+                raw_label = str(w.get("label") or w.get("name") or wid).strip()[:48]
+                label = wid if "@" in raw_label else (raw_label or "Plan usage")
+                reset = parse_ts(w.get("resetsAt") or w.get("resets_at") or w.get("reset_time"))
+                mins = w.get("windowDurationMins") or w.get("window_minutes")
+                mins_i = int(mins) if isinstance(mins, (int, float)) and mins > 0 else None
+                out["windows"].append({"id": wid, "label": label, "used": used,
+                                       "resets_at": reset, "mins": mins_i})
+        if not out["windows"]:
+            used = _grok_usage_parse(text)
+            if used is not None:
+                reset = parse_ts(d.get("resetsAt") or d.get("resets_at") or d.get("reset_time"))
+                mins = d.get("windowDurationMins") or d.get("window_minutes")
+                mins_i = int(mins) if isinstance(mins, (int, float)) and mins > 0 else None
+                out["windows"].append({"id": "plan", "label": "Plan usage", "used": used,
+                                       "resets_at": reset, "mins": mins_i})
+        return out if (out["windows"] or out.get("plan")) else {}
+
+    used = _grok_usage_parse(text)
+    if used is not None:
+        reset = parse_retry_after(text, base_ts=as_of)
+        out["windows"].append({"id": "plan", "label": "Plan usage", "used": used,
+                               "resets_at": reset, "mins": None})
+        return out
+    return {}
+
+
+def _grok_usage_windows(exe: str, cfg: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], str | None]:
+    """Plan usage from the Grok CLI's own `grok usage --json` (reads the signed-in plan;
+    tokens, emails and raw output are never printed or cached). Cached; any failure means no figure."""
+    if ((cfg or {}).get("grok") or {}).get("live") is False:
+        return [], None
+    cache = CACHE_DIR / f"{_live_name('grok')}-live-usage.json"
     c = _read_json(cache) or {}
-    used, at = None, now()
-    if isinstance(c, dict) and now() - float(c.get("at") or 0) < GROK_USAGE_TTL:
-        used, at = c.get("used"), float(c.get("at") or now())
+    t = now()
+    if isinstance(c, dict) and c.get("at") and t - float(c.get("at") or 0) < GROK_USAGE_TTL:
+        data = c.get("data") if isinstance(c.get("data"), dict) else {}
+        at = float(c["at"])
     else:
+        at = t
         try:
-            r = subprocess.run([exe, "usage"], capture_output=True, text=True, timeout=8, stdin=subprocess.DEVNULL)
-            used = _grok_usage_parse(r.stdout or "") if r.returncode == 0 else None
+            data = _grok_live_parse(_grok_live_fetch(exe), at)
         except Exception:
-            used = None
+            data = {}
         try:
-            _write_json_atomic(cache, {"at": now(), "used": used})
+            _write_json_atomic(cache, {"at": at, "data": data})
         except OSError:
             pass
-    return [] if used is None else [_window("plan", "Plan usage", used, None, None, True, "Grok CLI", at)]
+    wins = [
+        _window(str(w.get("id") or "plan"), str(w.get("label") or "Plan usage"),
+                w.get("used"), w.get("resets_at"), w.get("mins"), True, "Grok CLI", at)
+        for w in (data.get("windows") or []) if isinstance(w, dict) and w.get("used") is not None
+    ]
+    return wins, _clean_plan(data.get("plan"))
+
+
+def collect_grok(cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    p = _base("grok-sub", "Grok (Grok Build)", "subscription")
+    exe = _which("grok")
+    auth_files = _grok_auth_files()
+    signed_in = False
+    plan: str | None = None
+    for f in auth_files:
+        ok, pl = _json_auth_info(f)
+        plan = plan or pl
+        if ok:
+            signed_in = True
+    if not signed_in and not _ACCT.get("dir") and (os.environ.get("XAI_API_KEY") or os.environ.get("GROK_AUTH")):
+        signed_in = True
+    root = _grok_root()
+    if exe and not signed_in:
+        watch = auth_files + (root / "config.toml",
+                              HOME / ".local/share/keyrings/login.keyring",
+                              HOME / ".local/share/keyrings/Default_Keyring.keyring")
+        signed_in = _cmd_signed_in(_live_name("grok"), [exe, "whoami", "--format", "json"],
+                                   watch, _status_signed_in, _acct_env())
+    p.update(installed=bool(exe), signed_in=signed_in, available=bool(exe) and signed_in, signin_tool="grok")
+    if exe:
+        _signin_changed(_live_name("grok"), signed_in)
+
+    rows: list[list[Any]] = []
+    activity_ts: list[float] = []
+    sig_dirs: set[str] = set()
+    for f in _recent_files(str(root / "sessions/*/*/signals.json")):
+        sig_dirs.add(str(pathlib.Path(f).parent))
+        r = idx.get(f, _parse_grok_signals)
+        if r:
+            rows.extend(r.get("rows") or [])
+            if r.get("last_ts"):
+                activity_ts.append(float(r["last_ts"]))
+    for f in _recent_files(str(root / "sessions/*/*/summary.json")):
+        if str(pathlib.Path(f).parent) in sig_dirs:
+            continue
+        r = idx.get(f, _parse_grok_summary_only)
+        if r:
+            rows.extend(r.get("rows") or [])
+            if r.get("last_ts"):
+                activity_ts.append(float(r["last_ts"]))
+    for f in _recent_files(str(root / "sessions/*/*/updates.jsonl")):
+        try:
+            activity_ts.append(os.path.getmtime(f))
+        except OSError:
+            pass
+    rows.sort(key=lambda r: r[0])
+    if rows:
+        activity_ts.append(rows[-1][0])
+    p["last_used"] = max(activity_ts) if activity_ts else None
+    tok_src = _merge_local_and_obuntu_tokens(p, rows, obuntu_rows)
+
+    if exe and signed_in:
+        wins, live_plan = _grok_usage_windows(exe, cfg)
+        plan = live_plan or plan
+        if not wins:
+            wins = _t3_cache_windows("grok.json", overall_ids=("totalpercentused", "total", "overall", "plan"))
+        if wins:
+            p["windows"] = wins
+            p["exact"] = True
+    if plan:
+        p["plan"] = plan
+    if exe and signed_in and not p["windows"]:
+        p["notes"].append("no live quota from Grok: signed in; "
+                          + ("token counts from Grok's own logs" if tok_src == "cli" else
+                             "only calls made through Obuntu are counted"))
+        if (cfg.get("grok") or {}).get("live") is False:
+            p["notes"].append("live quota check is off ([grok] live = false)")
+    _attach_obuntu(p, obuntu_rows)
+    return _finish(p)
+
+
+def _parse_opencode_message(path: str) -> dict[str, Any]:
+    d = _read_json(pathlib.Path(path))
+    if not isinstance(d, dict) or d.get("role") != "assistant":
+        return {"rows": []}
+    tok = d.get("tokens") if isinstance(d.get("tokens"), dict) else {}
+    tm = d.get("time") if isinstance(d.get("time"), dict) else {}
+    ts = parse_ts(tm.get("created"))
+    if ts is None or not tok:
+        return {"rows": []}
+    cache = tok.get("cache") if isinstance(tok.get("cache"), dict) else {}
+    model = str(d.get("modelID") or "")
+    if d.get("providerID"):
+        model = f"{d['providerID']}/{model}"
+    return {"rows": [[ts, model, int(tok.get("input") or 0), int(tok.get("output") or 0) + int(tok.get("reasoning") or 0),
+                      int(cache.get("read") or 0), int(cache.get("write") or 0)]]}
 
 
 def collect_other_cli(pid: str, cfg: dict[str, Any], idx: _Index, obuntu_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    if pid == "cursor-sub":
+        return collect_cursor(cfg, idx, obuntu_rows)
+    if pid == "grok-sub":
+        return collect_grok(cfg, idx, obuntu_rows)
     label, exes, files, who, tool = OTHER_CLIS[pid]
     p = _base(pid, label, "subscription")
     exe = _which(*exes)
     paths = tuple(HOME / f for f in files)
     signed_in = any(_nonempty(f) for f in paths)
-    if exe and not signed_in and pid == "cursor-sub":
-        signed_in = bool(os.environ.get("CURSOR_API_KEY")) or _cmd_signed_in(
-            "cursor", [exe, "status"], paths + (HOME / ".config/cursor",),
-            lambda rc, out: rc == 0 and "logged in" in out.lower() and "not logged in" not in out.lower())
     if exe and not signed_in and pid == "kiro-sub":
         signed_in = _cmd_signed_in("kiro", [exe, "whoami"], paths, lambda rc, out: rc == 0)
     p.update(installed=bool(exe), signed_in=signed_in, available=bool(exe) and signed_in)
@@ -1692,8 +2366,7 @@ def collect_other_cli(pid: str, cfg: dict[str, Any], idx: _Index, obuntu_rows: l
         p["signin_tool"] = tool
     if exe:
         _signin_changed(pid.replace("-sub", ""), signed_in)
-    if pid == "grok-sub" and exe and signed_in:
-        p["windows"] = _grok_usage_windows(exe)
+    tok_src = ""
     if pid == "opencode-sub":
         rows: list[list[Any]] = []
         for f in _recent_files(str(HOME / ".local/share/opencode/storage/message/*/*.json")):
@@ -1702,12 +2375,12 @@ def collect_other_cli(pid: str, cfg: dict[str, Any], idx: _Index, obuntu_rows: l
                 rows.extend(r.get("rows") or [])
         rows.sort(key=lambda r: r[0])
         p["last_used"] = rows[-1][0] if rows else None
-        if rows:
-            p["tokens"] = {"today": _sum_tokens(rows, local_midnight()), "week": _sum_tokens(rows, now() - 7 * DAY)}
-            p["models"] = _by_model(rows, local_midnight())
+        tok_src = _merge_local_and_obuntu_tokens(p, rows, obuntu_rows)
+    else:
+        tok_src = _merge_local_and_obuntu_tokens(p, [], obuntu_rows)
     if exe and signed_in and not p["windows"]:
         p["notes"].append(f"no live quota from {who}: signed in; "
-                          + ("token counts from OpenCode's own logs" if p["tokens"] else
+                          + (f"token counts from {who}'s own logs" if tok_src == "cli" else
                              "only calls made through Obuntu are counted"))
     _attach_obuntu(p, obuntu_rows)
     return _finish(p)
@@ -1951,7 +2624,7 @@ def _signin_fingerprint() -> list[float]:
              HOME / ".gemini/antigravity-cli/jetski_state.pbtxt", HOME / ".gemini/antigravity-unified-session",
              cfgd / "antigravity/plugin-secrets.json", cfgd / "obuntu/ai-accounts.toml",
              cfgd / "obuntu/ai-providers.toml", cfgd / "obuntu/.ai-secrets.json"]
-    paths += list(_copilot_auth_files())
+    paths += list(_copilot_auth_files()) + list(_cursor_auth_files()) + list(_cursor_cli_configs()) + list(_grok_auth_files())
     for _l, _e, files, _w, _t in OTHER_CLIS.values():
         paths += [HOME / x for x in files]
     for a in _accounts():
@@ -1991,7 +2664,7 @@ def _account_fields(p: dict[str, Any], aa: Any, acct: dict[str, Any]) -> None:
 
 
 ACCOUNT_COLLECTORS = {"claude": "collect_claude", "codex": "collect_codex", "gemini": "collect_gemini",
-                      "antigravity": "collect_antigravity"}
+                      "antigravity": "collect_antigravity", "cursor": "collect_cursor", "grok": "collect_grok"}
 
 
 def _collect_safe(fn: Callable[..., dict[str, Any]], pid: str, *args: Any) -> dict[str, Any]:
@@ -2038,7 +2711,7 @@ def snapshot(*, fresh: bool = False, include_local: bool = True) -> dict[str, An
     # Extra accounts: one row each ("Claude · Work"), with its own config dir, live
     # cache, back-off and sign-in state.
     prefixes = [str(HOME / ".claude"), str(HOME / ".codex"), str(HOME / ".gemini"),
-                str(HOME / ".local/share/opencode")]
+                str(HOME / ".local/share/opencode"), str(_cursor_root()), str(_grok_root())]
     for a in _accounts():
         fn = globals().get(ACCOUNT_COLLECTORS.get(a["provider"], ""))
         if not fn:

@@ -376,6 +376,8 @@ _MANAGED_MAP = {
     "allow_remembered_grants": ("computer", "allow_remembered_grants"),
     "allow_secret_requests": ("computer", "allow_secret_requests"),
     "allow_phone_companion": ("computer", "allow_phone_companion"),
+    "allow_phone_polkit": ("computer", "allow_phone_polkit"),
+    "allow_phone_while_locked": ("computer", "allow_phone_while_locked"),
 }
 
 

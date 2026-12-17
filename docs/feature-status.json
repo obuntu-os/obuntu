@@ -1227,8 +1227,8 @@
     {
       "id": "phone-companion",
       "name": "Phone companion",
-      "description": "Optional, off by default (AI Hub, Privacy, Phone companion): see Obuntu's notifications and answer its approval cards and password cards from your phone over Tailscale or a private network you choose. Pair once by scanning a QR code (works once, for 2 minutes); the phone web app (no app store, can be added to the home screen) gets its own non-extractable key and signs every request; this computer's identity is pinned at pairing and signs every answer. The server listens only on the private addresses of the interfaces you pick (never 0.0.0.0), shows notifications after the same redaction as Ask AI, and a password sent from the phone is encrypted in the phone's browser for this computer and goes straight into the private password broker (never stored, never logged). Answering is never stronger than at the desk: only the live card, one answer, first answer wins, risky cards need their own tap, the desk shows \"Answered from <phone>\". Remove a phone to stop it at once; organisation policy allow_phone_companion = false turns it off. obuntu-phone. Tested with a stand-in phone (Python, and the web app's own crypto and protocol code under Node) against a real TLS server, and in the practice VM with the phone in a second network namespace (pair, approve, access scopes, desk-answers-first, password into the broker and in no file, log or process argument, Remove, off); no real phone has been used yet. On a local network (not Tailscale) the firewall needs one \"Allow in firewall\" step. System password (polkit) prompts on the phone are a plan only.",
-      "area": "Security",
+      "description": "Optional, off by default (Super+Space, Connect, Phone companion, or Super+Shift+P, or `obuntu-phone open`): see Obuntu's notifications and answer approval cards, password cards, root/polkit prompts (`obuntu-polkit-agent`), GUI `sudo`, and USB device prompts from a paired phone — including while the laptop screen is locked (toggleable; org-policy gated). Pairing requires both the 2-minute QR code and the laptop user's PAM login password (end-to-end encrypted, rate-limited, never stored or logged). Serves an installable standalone PWA over an automatic Tailscale Let's Encrypt certificate when enabled, or a per-machine 2-tier local CA with a 1-tap iOS `.mobileconfig` / Android `.crt` setup QR. Passwords are encrypted end to end (ECDH + AES-GCM) and zeroed in memory immediately. 121 unit tests and phone QML smoke pass; real phone and live polkit testing pending.",
+      "area": "Networking",
       "status": "experimental"
     },
     {
@@ -1342,7 +1342,7 @@
     {
       "id": "cloud-service",
       "name": "Obuntu Cloud service (Cloudflare Workers)",
-      "description": "A device-management and signed-policy service as a Cloudflare Worker with D1, as an alternative to a self-hosted directory: tenants, one-time join codes, device keys, signed policy with update rings, hourly check-in, Cyber Essentials Plus evidence export and OIDC sign-in for admins. Tested locally against an in-memory database; never deployed to Cloudflare. Not a Samba AD replacement.",
+      "description": "An optional device-management and signed-policy service (Cloudflare Workers with D1, plus the Enterprise Center web console and self-hosted console server) that lives in its own open-source repository (https://github.com/obuntu-os/obuntu-cloud), as an alternative to a self-hosted directory: tenants, one-time join codes, device keys, signed policy with update rings, hourly check-in, Cyber Essentials Plus evidence export and OIDC sign-in for admins. Obuntu stays 100% standalone without it (only the optional dormant client ships in the OS and stays inactive unless an organisation joins a server). Tested locally against an in-memory database; never deployed to Cloudflare. Not a Samba AD replacement.",
       "area": "Security",
       "status": "experimental"
     },
@@ -1746,6 +1746,41 @@
       "name": "Cool background AI work (Light / Normal / Full)",
       "description": "Obuntu's heavy background work (practice VMs, model training, local model servers) runs in its own slice at low priority with a CPU cap of 25% (Light), 50% (Normal, default) or no cap (Full) of all cores, set under Power > Background AI work (obuntu-power ai-work). If the CPU package stays above 90 °C for 30 s the work is paused and you are told; it resumes below 80 °C. Tested with fake temperatures and unit tests only.",
       "area": "System",
+      "status": "experimental"
+    },
+    {
+      "id": "obuntu-directory",
+      "name": "Obuntu Directory",
+      "description": "Optional self-hosted Samba Active Directory domain controller (obuntu-directory, window and CLI): guided setup with hardened smb.conf, its own CA and LDAPS, firewall rules, chrony, user/group/computer management, weekly backups, short and obd1. one-time join codes, and SYSVOL signed policy read by obuntu-policy and obuntu-enterprise join. Verified by 37 unit tests; live two-VM proof pending.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "enterprise-center",
+      "name": "Enterprise Center desktop app",
+      "description": "Standalone 11-section Quickshell window for users and IT admins (obuntu-enterprise-center / obuntu-enterprise center): Overview, Join / Leave, Policy & permissions, Compliance, Devices, Users & groups, Updates, Network & access, Remote support, Apps and Diagnostics, with standard vs Admin view and pkexec confirmation cards. Verified by 11 unit tests, offscreen QML smoke and design-token lint.",
+      "area": "Security",
+      "status": "experimental"
+    },
+    {
+      "id": "obuntu-doctor",
+      "name": "Obuntu Doctor",
+      "description": "Lightweight background diagnostics service and Security > Problems panel (obuntu-doctor): watches journal crashes and failed units plus failed Obuntu tasks and error notifications, builds PII-redacted context packs, offers known safe reversible local fixes with approval cards and Undo, and drafts redacted GitHub issues and small pull requests (always shown and approved before sending; org-policy gated). Verified by 62 unit tests, QML smoke and VM idle-load checks.",
+      "area": "System",
+      "status": "experimental"
+    },
+    {
+      "id": "windows-apps",
+      "name": "Windows apps interim runner",
+      "description": "Optional interim Windows app runner (obuntu-winapp): tries Obuntu's native layer first, then an isolated per-app Wine prefix with its own launcher entry and no Wine console or menu clutter, and finally an optional on-demand 2 vCPU / 4 GiB RemoteApp VM using a user-supplied Windows ISO and licence. Includes a SHA-256-pinned curated catalog, Super+Space > Apps > Windows apps and file right-click 'Open with Windows app…'. Verified by 47 unit tests; live Wine and VM proof pending.",
+      "area": "Apps",
+      "status": "experimental"
+    },
+    {
+      "id": "one-key-voice",
+      "name": "One-key voice (auto type vs act)",
+      "description": "On Alt+Space release, decides locally from keyboard focus (AT-SPI / Hyprland) and your words whether to type into the focused field, run a spoken edit, carry out a desktop action, hand off to Pilot, answer a question, or refuse in a password field. The voice pill shows the decision with Undo / Stop and immediate \"no, type it\" / \"no, do it\" flips. Verified by 18 unit tests, voice QML smoke and 23/23 real-Hyprland checks in the practice VM.",
+      "area": "Voice",
       "status": "experimental"
     }
   ]

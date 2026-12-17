@@ -4,9 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0b0c">
-<title>Obuntu</title>
+<meta name="application-name" content="Obuntu Companion">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Obuntu">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Obuntu Companion</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -17,6 +23,9 @@
     <p id="pairInfo">This links this phone to your Obuntu computer. Only you, from this phone, will be able to see its notifications and answer its cards.</p>
     <label for="devName">Name for this phone</label>
     <input id="devName" maxlength="32" value="Phone" autocomplete="off">
+    <label for="loginPw">Login password of <b id="pairUser">your account</b> on the computer</label>
+    <input id="loginPw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <p class="muted">The code you scanned is the first step; this password is the second. It is encrypted on this phone for your computer only, checked there, and never stored.</p>
     <button id="pairBtn" class="primary">Pair</button>
     <p id="pairErr" class="err" role="alert"></p>
   </section>

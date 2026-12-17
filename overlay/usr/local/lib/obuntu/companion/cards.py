@@ -20,6 +20,7 @@ import pathlib
 import re
 import secrets
 import subprocess
+import threading
 import time
 from typing import Any, Callable
 
@@ -218,3 +219,163 @@ class Desk:
         COMPUTER_AUDIT_LOG.parent.mkdir(parents=True, exist_ok=True)
         with COMPUTER_AUDIT_LOG.open("a") as f:
             f.write(json.dumps(row) + "\n")
+
+
+# --------------------------------------------------------------------------- the operating-system permission bus
+#
+# Everything that needs the owner's yes/no or password at the operating-system level uses ONE path, so the phone and
+# the desk see the same prompt, the first answer wins, and the same limits apply:
+#
+#   requester (obuntu-polkit-agent for pkexec / system settings / updates, `sudo -A` askpass, obuntu-phone usb-prompt
+#   for USB devices, any future kernel / privacy hook)
+#        |  one line of JSON each way over a 0600 unix socket in the per-user runtime directory
+#   PermissionBus (the phone service, this file)  <--- signed, rate-limited requests --->  paired phone
+#
+# Card kinds:  system-auth    a password is needed (polkit, sudo): answered with an end-to-end encrypted password
+#              usb-auth       a USB device wants access: Allow / Block
+#              os-permission  any other yes/no permission: Approve / Deny
+# The bus never sees a password: it passes the phone's ciphertext to the requester, which alone holds the key.
+
+BUS_KINDS = {"system-auth": "password", "usb-auth": "decision", "os-permission": "decision"}
+_BUS_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+BUS_MAX_LIFE_S = 120.0
+
+
+def _s(v: Any, n: int) -> str:
+    return str(v if v is not None else "")[:n]
+
+
+class PermissionBus:
+    def __init__(self, *, gate: Callable[[], tuple[bool, str]] | None = None, clock: Callable[[], float] = time.time,
+                 mono: Callable[[], float] = time.monotonic, notifier: Callable[[str, str], None] | None = None,
+                 audit: Callable[[dict], None] | None = None) -> None:
+        self.gate, self.now = gate or (lambda: (True, "")), clock
+        self.pw_tries = core.Buckets(3 / 60, 3, mono)           # 3 password tries a minute per phone, as the design asks
+        self._notify = notifier or Desk._notify_send
+        self._audit = audit or Desk._audit_file
+        self.cur: dict[str, Any] | None = None
+        self.lock = threading.RLock()
+
+    # ---- requester side
+    def post(self, conn: Any, req: dict) -> tuple[bool, str]:
+        kind = str(req.get("kind", "system-auth"))
+        cid = str(req.get("id", ""))
+        if kind not in BUS_KINDS or not _BUS_ID.match(cid):
+            return False, "bad request"
+        ok, why = self.gate()
+        if not ok:
+            return False, why or "phone prompts are not available"
+        deadline = min(float(req.get("deadline") or 0) or self.now() + 60, self.now() + BUS_MAX_LIFE_S)
+        card: dict[str, Any] = {"id": cid, "kind": kind, "summary": _s(req.get("summary"), 160), "action_id": _s(req.get("action_id"), 120),
+                                "program": _s(req.get("program"), 80), "account": _s(req.get("account"), 40), "notice": _s(req.get("notice"), 120),
+                                "warn": _s(req.get("warn"), 160), "deadline": deadline, "allow_label": _s(req.get("allow_label"), 16),
+                                "deny_label": _s(req.get("deny_label"), 16),
+                                "details": [{"label": _s(d.get("label"), 30), "value": _s(d.get("value"), 120)}
+                                            for d in (req.get("details") or [])[:8] if isinstance(d, dict)]}
+        card["seen"] = hashlib.sha256(json.dumps(card, sort_keys=True).encode()).hexdigest()[:16]
+        with self.lock:
+            if self.cur and self.cur["conn"] is not conn and self.cur["deadline"] > self.now():
+                return False, "busy"
+            self.cur = {"conn": conn, "card": card, "deadline": deadline, "verdict": None, "ev": threading.Event(), "waiting": False}
+        return True, ""
+
+    def withdraw(self, conn: Any) -> None:
+        with self.lock:
+            if self.cur and self.cur["conn"] is conn:
+                self.cur["ev"].set()
+                self.cur = None
+
+    def verdict(self, conn: Any, ok: bool, error: str = "") -> None:
+        with self.lock:
+            if self.cur and self.cur["conn"] is conn:
+                self.cur["verdict"] = (bool(ok), _s(error, 120))
+                self.cur["ev"].set()
+
+    # ---- phone side
+    def _live(self) -> dict[str, Any] | None:
+        with self.lock:
+            c = self.cur
+            if c and c["deadline"] <= self.now():
+                try:
+                    c["conn"].send({"event": "expired"})
+                except Exception:
+                    pass
+                c["ev"].set()
+                self.cur = None
+                return None
+            return c
+
+    def owns(self, cid: str) -> bool:
+        c = self._live()
+        return bool(c and c["card"]["id"] == cid)
+
+    def public(self, dev: dict | None) -> dict[str, Any] | None:
+        c = self._live()
+        if not c or not dev or not dev.get("allow_polkit") or not self.gate()[0]:
+            return None
+        return {k: v for k, v in c["card"].items()}
+
+    def _mine(self, cid: str, seen: str, dev: dict) -> tuple[dict | None, tuple[int, dict] | None]:
+        c = self._live()
+        if not c or c["card"]["id"] != cid or not dev.get("allow_polkit") or not self.gate()[0]:
+            return None, (409, {"error": "That prompt is no longer waiting."})
+        if str(seen) != c["card"]["seen"]:
+            return None, (409, {"error": "The prompt changed. Look again."})
+        return c, None
+
+    def answer(self, cid: str, body: dict, dev: dict) -> tuple[int, dict]:
+        c, err = self._mine(cid, str(body.get("seen", "")), dev)
+        if err or not c:
+            return err or (409, {"error": "That prompt is no longer waiting."})
+        dec = str(body.get("decision", "")).lower()
+        kind = c["card"]["kind"]
+        if dec not in ("approve", "deny", "abort") or (kind == "system-auth" and dec == "approve"):
+            return 400, {"error": "A password prompt is answered by sending the password, or cancelled."}
+        if not c["conn"].send({"event": "decision" if kind != "system-auth" else "cancel", "decision": dec, "device": dev["name"]}):
+            return 409, {"error": "That prompt is no longer waiting."}
+        self._announce(dev, kind, c["card"], "cancelled" if kind == "system-auth" else dec)
+        with self.lock:
+            if self.cur is c:
+                self.cur = None
+        return 200, {"ok": True, "decision": dec}
+
+    def password(self, cid: str, seen: str, ct: str, dev: dict) -> tuple[int, dict]:
+        c, err = self._mine(cid, seen, dev)
+        if err or not c:
+            return err or (409, {"error": "That prompt is no longer waiting."})
+        if c["card"]["kind"] != "system-auth":
+            return 409, {"error": "That prompt does not take a password."}
+        if not self.pw_tries.allow(dev["id"]):
+            return 429, {"error": "Too many tries. Wait a minute."}
+        with self.lock:
+            if c["waiting"]:
+                return 409, {"error": "Already checking a password."}
+            c["waiting"], c["verdict"] = True, None
+            c["ev"].clear()
+        if not c["conn"].send({"event": "password", "id": cid, "ct": str(ct), "device": dev["name"]}):
+            return 409, {"error": "That prompt is no longer waiting."}
+        c["ev"].wait(25)
+        with self.lock:
+            c["waiting"] = False
+            v = c["verdict"]
+        if v is None:
+            return 409, {"error": "That prompt is no longer waiting."}
+        ok, why = v
+        self._announce(dev, "system-auth", c["card"], "password sent" if ok else "wrong password")
+        if ok:
+            with self.lock:
+                if self.cur is c:
+                    self.cur = None
+            return 200, {"ok": True}
+        return 403, {"error": why or "Wrong password, try again."}
+
+    def _announce(self, dev: dict, kind: str, card: dict, what: str) -> None:
+        try:
+            self._notify(f"Answered from {dev['name']}", f"{kind}: {what}")
+        except Exception:
+            pass
+        try:   # who, what kind, which action and the outcome: never the password, never card text
+            self._audit({"ts": round(time.time(), 3), "event": "phone-permission", "device": dev["name"], "kind": kind,
+                         "action_id": card.get("action_id", ""), "outcome": what})
+        except Exception:
+            pass

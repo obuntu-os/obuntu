@@ -28,14 +28,23 @@ PopupWindow {
     readonly property int cardW: thumbs ? 176 : 232
     readonly property int cardH: thumbs ? 128 : 28
 
+    readonly property int anchorX: {
+        dock.width; dock.k;
+        return dock.pvAnchor
+            ? Math.round(dock.pvAnchor.mapToItem(null, dock.pvAnchor.width / 2, 0).x - implicitWidth / 2)
+            : 0;
+    }
+
     color: "transparent"
     grabFocus: false                           // the dock holds the keyboard / focus grab for the picker
-    anchor.item: dock.pvAnchor
-    anchor.rect.x: dock.pvAnchor ? dock.pvAnchor.width / 2 - implicitWidth / 2 : 0
+    anchor.window: dock
+    anchor.rect.x: anchorX
     anchor.rect.y: -implicitHeight - 6
     anchor.adjustment: PopupAdjustment.SlideX
     implicitWidth: cols * cardW + (cols - 1) * 4 + 12
     implicitHeight: rows * cardH + (rows - 1) * 4 + 12
+    onAnchorXChanged: if (visible && anchor.updateAnchor) anchor.updateAnchor()
+    onImplicitHeightChanged: if (visible && anchor.updateAnchor) anchor.updateAnchor()
 
     // The dock owns "open"; the compositor may also close the popup (outside click)
     visible: false

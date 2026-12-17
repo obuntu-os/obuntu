@@ -106,3 +106,21 @@ ipc harness dockwins '{"w":[{"appId":"zyxqb-win","title":"Home page"}]}' >/dev/n
 ipc harness dockhover "Zyxqb Win App" >/dev/null; sleep 0.7
 ipc harness dockmiddle "Zyxqb Win App" >/dev/null; sleep 0.3
 expect "middle click closes the popover (and runs the app's New window action)" like "$(st)" 'closed*'
+
+# Regression: sliding from an unpinned app to Browser/Terminal repositions the popover anchor,
+# matches appIds case-insensitively, and hovering an unrunning pin closes the stale popover.
+ipc harness dockset sysBrowser zen.desktop >/dev/null; sleep 0.2
+ipc harness dockwins '{"w":[{"appId":"COM.MITCHELLH.GHOSTTY","title":"Shell"},{"appId":"Zen","title":"Docs"},{"appId":"zyxqb-win","title":"Chat"}]}' >/dev/null; sleep 0.4
+ipc harness dockhover "Zyxqb Win App" >/dev/null; sleep 0.7
+ax_other="$(ipc harness dockanchorx | tr -d '"')"
+expect "hovering unpinned app opens its preview" like "$(st)" 'open|hover|Zyxqb Win App|*|Chat|*'
+ipc harness dockhover Browser >/dev/null; sleep 0.25
+ax_browser="$(ipc harness dockanchorx | tr -d '"')"
+expect "sliding to Browser switches preview and matches case-insensitively" like "$(st)" 'open|hover|Browser|*|Docs|*'
+expect "sliding to Browser moves popup anchor left of unpinned app ($ax_browser < $ax_other)" [ "$ax_browser" -lt "$ax_other" ]
+ipc harness dockhover Terminal >/dev/null; sleep 0.25
+ax_term="$(ipc harness dockanchorx | tr -d '"')"
+expect "sliding to Terminal switches preview and matches case-insensitively" like "$(st)" 'open|hover|Terminal|*|Shell|*'
+expect "sliding to Terminal moves popup anchor left of Browser ($ax_term < $ax_browser)" [ "$ax_term" -lt "$ax_browser" ]
+ipc harness dockhover Setup >/dev/null; sleep 0.6
+expect "hovering an unrunning pin closes the previous preview after grace delay" [ "$(st | cut -d'|' -f1)" = "closed" ]
