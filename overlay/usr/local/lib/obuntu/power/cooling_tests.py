@@ -245,6 +245,13 @@ class Daemon(unittest.TestCase):
         self.assertEqual(f.plat(), "quiet")
         f.close()
 
+    def test_cooling_service_avoids_multi_user_ppd_ordering_cycle(self):
+        unit = pathlib.Path(__file__).resolve().parents[5] / "etc/systemd/system/obuntu-cooling.service"
+        lines = [l.strip() for l in unit.read_text().splitlines() if l.strip() and not l.strip().startswith("#")]
+        self.assertIn("After=multi-user.target display-manager.target power-profiles-daemon.service", lines)
+        self.assertIn("WantedBy=graphical.target", lines)
+        self.assertNotIn("WantedBy=multi-user.target", lines)
+
 
 if __name__ == "__main__":
     unittest.main()

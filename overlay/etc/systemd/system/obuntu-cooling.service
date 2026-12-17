@@ -1,7 +1,9 @@
 [Unit]
 Description=Obuntu Cooling: keep the chosen fan mode, follow power-profiles-daemon
 Documentation=man:obuntu-power(1)
-After=power-profiles-daemon.service
+# power-profiles-daemon.service orders itself After=multi-user.target display-manager.target,
+# so WantedBy=multi-user.target creates a boot ordering cycle that deletes this job.
+After=multi-user.target display-manager.target power-profiles-daemon.service
 ConditionPathExists=/sys/firmware/acpi/platform_profile
 ConditionVirtualization=!container
 
@@ -19,4 +21,4 @@ NoNewPrivileges=yes
 Nice=10
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=graphical.target
