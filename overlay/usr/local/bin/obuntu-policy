@@ -43,9 +43,12 @@ import subprocess
 import sys
 import urllib.parse
 
-for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
-    if _lib.is_dir() and str(_lib) not in sys.path:
-        sys.path.insert(0, str(_lib))
+for _lib in (pathlib.Path("/usr/local/lib/obuntu"), pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu"):
+    if _lib.is_dir():
+        _s = str(_lib)
+        if _s in sys.path:
+            sys.path.remove(_s)
+        sys.path.insert(0, _s)
 
 from enterprise import policy as op            # noqa: E402
 from enterprise import enforcers as pe         # noqa: E402
