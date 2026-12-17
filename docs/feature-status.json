@@ -964,9 +964,12 @@
     {
       "id": "vpn-l2tp-ikev2",
       "name": "L2TP/IPsec and IKEv2 VPNs",
-      "description": "L2TP with a pre-shared key and IKEv2 with user name and password, through NetworkManager's official plugins (installed on demand). PPTP is only offered if its plugin is already installed, with an insecurity warning. IKEv2 (user name + password) connected and passed traffic against a test server in the practice VM; L2TP has not been tested yet.",
+      "description": "L2TP with a pre-shared key and IKEv2 with user name and password, through NetworkManager's official plugins (installed on demand). PPTP is only offered if its plugin is already installed, with an insecurity warning.",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "L2TP/IPsec with a pre-shared key confirmed working on the Dell Precision 7680 (2026-12-17); IKEv2 (user name + password) connected and passed traffic against a test server in the practice VM."
     },
     {
       "id": "network-panel",
@@ -1473,9 +1476,9 @@
       "description": "The screen freezes while you pick; a click takes the window under the pointer; cancel and failure are reported; the notification opens, edits or shows the file. Dell screenshot keys and Ctrl/Super+Shift+Print variants are bound.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-16",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, PrtSc froze the screen; dragging saved that area, a single click saved the window under the pointer, Esc cancelled with a notice, and Ctrl+Shift+PrtSc opened the Capture menu."
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Physical Print Screen key confirmed working on the Dell Precision 7680 (2026-12-17); in the test VM, PrtSc froze the screen, dragging saved that area, a single click saved the window under the pointer, Esc cancelled with a notice, and Ctrl+Shift+PrtSc opened the Capture menu."
     },
     {
       "id": "install-on-first-use",
