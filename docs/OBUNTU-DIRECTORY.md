@@ -178,7 +178,8 @@ the server verifies the signature before publishing. **Back the key up**: withou
   to `ntlmv2-only` in `obuntu-extra.conf` if you do not use that), `lanman auth = no`;
 - LDAP needs strong auth (signing or TLS); **LDAPS** on 636 with a certificate from the directory's own CA (ECDSA P-256, 825 days;
   CA 10 years, CA key at `/var/lib/obuntu/directory/ca/ca.key`, root only);
-- `restrict anonymous = 2`, secure-only dynamic DNS updates, Samba bound only to `lo` and the server's address;
+- `restrict anonymous = 1` (no anonymous listing of users, groups or shares; not 2, because `realm join` reads the domain SID
+  over an anonymous pipe first and level 2 makes that fail with "SID structure is not valid"), secure-only dynamic DNS updates, Samba bound only to `lo` and the server's address;
 - Kerberos, DNS, LDAP and SMB are served by Samba only, the RPC dynamic ports are limited to 49152-49251;
 - the firewall opens only: DNS 53, Kerberos 88 and 464, NTP 123/udp, RPC 135 and 49152-49251, LDAP 389, SMB 445, LDAPS 636,
   global catalog 3268/3269 (tcp, plus udp where needed), **from your client network only**, plus SSH from the network you chose;

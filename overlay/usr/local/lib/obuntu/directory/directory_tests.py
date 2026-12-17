@@ -48,11 +48,14 @@ class Setup(unittest.TestCase):
         conf = core.smb_conf(core.validate_setup(SETUP))
         for line in ("server min protocol = SMB3", "server signing = mandatory", "client signing = mandatory",
                      "ntlm auth = mschapv2-and-ntlmv2-only", "lanman auth = no", "ldap server require strong auth = yes",
-                     "restrict anonymous = 2", "tls enabled = yes", "bind interfaces only = yes", "interfaces = lo 10.0.0.5",
+                     "restrict anonymous = 1", "tls enabled = yes", "bind interfaces only = yes", "interfaces = lo 10.0.0.5",
                      "dns forwarder = 9.9.9.9", "server role = active directory domain controller",
                      "rpc server dynamic port range = 49152-49251"):
             self.assertIn(line, conf)
         self.assertNotIn("ntlm auth = yes", conf)
+        # `restrict anonymous = 2` breaks `realm join`/`net ads join` (anonymous LSA domain-SID lookup -> INVALID_SID)
+        self.assertNotIn("restrict anonymous = 2", conf)
+        self.assertNotIn("restrict anonymous = 0", conf)
         self.assertNotIn("guest ok = yes", conf)
 
     def test_firewall_opens_only_the_dc_ports_for_the_lan(self):
