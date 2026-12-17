@@ -1655,14 +1655,44 @@ fn paused_quiet_disabled_cleartext_and_network_error_safety() {
     assert_eq!(*dispatched.borrow(), 0);
     h.f.set_enabled(true);
 
-    // Quiet events (notification/task) never fire push hooks
+    // Panel task and error notification events skip the duplicate desktop toast (quiet)
+    // while still firing push hooks so external watchers see them immediately.
     let qev = events::event_from_task("Backup", "disk full", Some(1), &no_runner);
-    assert!(events::ingest(Some(qev), store, None, &count).is_some());
-    assert_eq!(*dispatched.borrow(), 0);
-    // ...but a loud one does
-    let ev = events::event_from_journal(&cd().name("obuntu-bar").exe("/usr/local/bin/obuntu-bar").build(), &sys_env(&no_runner, true));
-    assert!(events::ingest(ev, store, None, &count).is_some());
+    assert!(events::ingest(Some(qev), store, Some(&h.f.notifier()), &count).is_some());
+    assert!(h.f.popups.borrow().is_empty());
     assert_eq!(*dispatched.borrow(), 1);
+    let nev = events::event_from_notification("Sync error", "offline", "obuntu-sync", &no_runner);
+    assert!(events::ingest(Some(nev), store, Some(&h.f.notifier()), &count).is_some());
+    assert!(h.f.popups.borrow().is_empty());
+    assert_eq!(*dispatched.borrow(), 2);
+    // Test-harness coredumps set both quiet and no_hooks, suppressing both toast and hooks.
+    let th = events::event_from_journal(
+        &cd().name("timeout").exe("/usr/bin/timeout").cmd("timeout 10 /opt/foo --test-threads=1").build(),
+        &sys_env(&no_runner, true),
+    );
+    assert!(events::ingest(th, store, Some(&h.f.notifier()), &count).is_some());
+    assert!(h.f.popups.borrow().is_empty());
+    assert_eq!(*dispatched.borrow(), 2);
+    // Loud coredump fires both toast and hooks.
+    let ev = events::event_from_journal(&cd().name("obuntu-bar").exe("/usr/local/bin/obuntu-bar").build(), &sys_env(&no_runner, true));
+    assert!(events::ingest(ev, store, Some(&h.f.notifier()), &count).is_some());
+    assert_eq!(h.f.popups.borrow().len(), 1);
+    assert_eq!(*dispatched.borrow(), 3);
+
+    // CLI `record --source task` delivers webhook synchronously before exiting even when delivery.async_mode is true.
+    let (rec_posts, rec_spawned): (Posts, Spawned) = Default::default();
+    let rec_delivery = Delivery { poster: fake_poster(&rec_posts, Ok(202)), spawn: fake_spawn(&rec_spawned), async_mode: true };
+    let exec = |_: &[String]| (0, String::new());
+    let (rc, _, _) = h.f.cli_with(
+        &["record", "--source", "task", "--title", "Panel task", "--log", "boom", "--code", "1"],
+        &no_runner,
+        &exec,
+        &FakeAi::default(),
+        rec_delivery,
+        "",
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(rec_posts.lock().unwrap().len(), 1);
 
     // Network errors and cleartext URLs never raise; local commands still get env vars
     let ev = events::event_from_journal(&cd().name("obuntu-bar").exe("/usr/local/bin/obuntu-bar").sig("SIGABRT").build(), &sys_env(&no_runner, true)).unwrap();
