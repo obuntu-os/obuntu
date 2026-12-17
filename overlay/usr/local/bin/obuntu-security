@@ -47,6 +47,20 @@ crypttab_add_tpm() {
 # repositories the updater skips, held packages, old kernels, hand-installed debs). Read-only.
 [[ "$act" == "vulns" ]] && { shift; exec python3 /usr/local/lib/obuntu/security/vulnscan.py "$@"; }
 
+# One-click remediation for all auto-fixable security checks (elevates once via pkexec when needed)
+if [[ "$act" == "fix-all" ]]; then
+  shift
+  dry=0
+  for _a in "$@"; do [[ "$_a" == "--dry-run" ]] && dry=1; done
+  if [[ "$dry" -eq 0 && "$(id -u)" -ne 0 ]]; then
+    if command -v pkexec >/dev/null 2>&1; then
+      exec pkexec /usr/bin/python3 /usr/local/lib/obuntu/security/fix_all.py "$@"
+    fi
+    exec sudo /usr/bin/python3 /usr/local/lib/obuntu/security/fix_all.py "$@"
+  fi
+  exec /usr/bin/python3 /usr/local/lib/obuntu/security/fix_all.py "$@"
+fi
+
 # AppArmor confinement of untrusted-file decoders (mpv, ffmpeg, tesseract, tumblerd, imv).
 # Installed in complain mode (logs; the explicit deny rules for keys/browser profiles still
 # apply); "enforce" confines them fully, "complain" goes back to logging.
