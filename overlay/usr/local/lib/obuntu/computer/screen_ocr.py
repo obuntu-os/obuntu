@@ -35,9 +35,17 @@ def model_paths() -> list[pathlib.Path]:
     if env and env.lower() not in ("0", "off", "no", "false", "1", "on", "auto"):
         out.append(pathlib.Path(env).expanduser())
     home = pathlib.Path.home()
-    out += [home / ".local/share/obuntu/models/screen" / MODEL_NAME,
-            pathlib.Path("/usr/share/obuntu/models/screen") / MODEL_NAME,
-            home / "obuntu-models/ocr" / MODEL_NAME]
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg:
+        p_xdg = pathlib.Path(xdg).expanduser() / "obuntu/models/screen" / MODEL_NAME
+        if p_xdg not in out:
+            out.append(p_xdg)
+    sys_dir = pathlib.Path(os.environ.get("OBUNTU_SYSTEM_MODELS_DIR", "/usr/share/obuntu/models"))
+    for p in (home / ".local/share/obuntu/models/screen" / MODEL_NAME,
+              sys_dir / "screen" / MODEL_NAME,
+              home / "obuntu-models/ocr" / MODEL_NAME):
+        if p not in out:
+            out.append(p)
     return out
 
 

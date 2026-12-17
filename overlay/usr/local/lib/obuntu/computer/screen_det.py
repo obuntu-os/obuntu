@@ -46,9 +46,17 @@ def model_paths() -> list[pathlib.Path]:
     if env and env.lower() not in ("0", "off", "no", "false", "1", "on", "auto"):
         out.append(pathlib.Path(env).expanduser())
     home = pathlib.Path.home()
-    out += [home / ".local/share/obuntu/models/screen" / MODEL_NAME,
-            pathlib.Path("/usr/share/obuntu/models/screen") / MODEL_NAME,
-            home / "obuntu-models/screen" / MODEL_NAME]
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg:
+        p_xdg = pathlib.Path(xdg).expanduser() / "obuntu/models/screen" / MODEL_NAME
+        if p_xdg not in out:
+            out.append(p_xdg)
+    sys_dir = pathlib.Path(os.environ.get("OBUNTU_SYSTEM_MODELS_DIR", "/usr/share/obuntu/models"))
+    for p in (home / ".local/share/obuntu/models/screen" / MODEL_NAME,
+              sys_dir / "screen" / MODEL_NAME,
+              home / "obuntu-models/screen" / MODEL_NAME):
+        if p not in out:
+            out.append(p)
     return out
 
 
@@ -280,6 +288,19 @@ def detect_elements(image_path: str, origin: Rect, *, existing: list[UIElement] 
     phys = iw / max(1, origin.w)
     return to_elements(dets, scale=scale * phys, origin=origin, classes=list(det.meta["classes"]),
                        text_els=text_els, existing=existing, reader=_box_reader(image_path, scale))
+
+
+def detect_image(image_path: str) -> list[UIElement]:
+    """Detect and OCR UI elements across a full standalone screenshot file. Never raises."""
+    if not image_path or not pathlib.Path(image_path).is_file():
+        return []
+    try:
+        from PIL import Image  # type: ignore
+        with Image.open(image_path) as im:
+            iw, ih = im.size
+    except Exception:  # noqa: BLE001
+        return []
+    return detect_elements(image_path, Rect(0, 0, iw, ih))
 
 
 def _box_reader(image_path: str, scale: float) -> Callable[[float, float, float, float], str] | None:
