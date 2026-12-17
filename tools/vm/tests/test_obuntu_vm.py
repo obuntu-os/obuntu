@@ -282,6 +282,17 @@ class TestCli(unittest.TestCase):
         with self.assertRaises(SystemExit):
             V.clone(pathlib.Path(_TMP) / "nobase", "c1")
 
+    def test_sync_overlay_subcommand_and_unit_paths(self) -> None:
+        self.assertEqual(self.parse("sync-overlay", "c1").name, "c1")
+        ov = pathlib.Path(_TMP) / "ov"
+        (ov / "usr").mkdir(parents=True, exist_ok=True)
+        self.assertEqual(V.overlay_sync_paths(ov), ["usr"])
+        (ov / "etc/systemd/user").mkdir(parents=True, exist_ok=True)
+        (ov / "etc/systemd/system").mkdir(parents=True, exist_ok=True)
+        self.assertEqual(V.overlay_sync_paths(ov), ["usr", "etc/systemd/user", "etc/systemd/system"])
+        self.assertEqual(V.overlay_sync_paths(REPO / "overlay")[:1], ["usr"])
+        self.assertIn("etc/systemd/user", V.overlay_sync_paths(REPO / "overlay"))
+
     def test_status_empty(self) -> None:
         self.assertEqual(V.main(["--vm-dir", f"{_TMP}/empty", "status"]), 0)
 

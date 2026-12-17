@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -509,6 +510,46 @@ class _PilotHud:
             sv.submit(extra["secret_nonce"], SECRET)
             return "approve"
         return "deny"
+
+
+class IsolatedBrokerTests(unittest.TestCase):
+    """The real broker process is spawned `python3 -I`; lockstate must still import (no ModuleNotFoundError)."""
+
+    def test_isolated_broker_imports_lockstate_and_types_a_password(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="svi"))
+        try:
+            (tmp / "bin").mkdir()
+            out = tmp / "typed"
+            w = tmp / "bin" / "wtype"
+            w.write_text(f'#!/bin/bash\nsha256sum | cut -d" " -f1 > "{out}"\n')
+            w.chmod(0o755)
+            sock = tmp / "d" / "broker.sock"
+            env = dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}", OBUNTU_SECRET_SOCK=str(sock))
+            script = pathlib.Path(sv.__file__).resolve()
+            proc = subprocess.Popen([sys.executable, "-I", str(script)], env=env, cwd=str(tmp),
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                for _ in range(100):
+                    try:
+                        if sv._call({"op": "ping"}, timeout=1, path=sock).get("ok"):
+                            break
+                    except (OSError, ValueError):
+                        time.sleep(0.1)
+                else:
+                    self.fail("isolated broker did not start")
+                with mock.patch.dict(os.environ, {"OBUNTU_SECRET_SOCK": str(sock)}):
+                    n = sv.begin("a" * 20, "sudo password", "password")
+                    self.assertTrue(sv.submit(n, SECRET))
+                    ref = sv.claim(n, "a" * 20)["ref"]
+                    self.assertEqual(sv.type_ref(ref, "a" * 20), (True, ""))
+                self.assertEqual(out.read_text().strip(), SHA)
+            finally:
+                proc.terminate()
+                _, err = proc.communicate(timeout=10)
+                self.assertNotIn(b"ModuleNotFoundError", err)
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 class GrantsTests(unittest.TestCase):
