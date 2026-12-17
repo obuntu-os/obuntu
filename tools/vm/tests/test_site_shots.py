@@ -75,6 +75,54 @@ class SiteDemoShotsTests(unittest.TestCase):
         self.assertIn("--mem-mb", plan["commands"][1])
         self.assertIn("destroy", plan["commands"][2])
 
+    def test_run_capture_waits_for_session_syncs_overlay_and_always_destroys(self):
+        import contextlib
+        import json
+        from PIL import Image, ImageDraw
+
+        calls: list[str] = []
+
+        @contextlib.contextmanager
+        def fake_lock(_vdir):
+            calls.append("lock")
+            yield
+
+        def fake_ssh(_vdir, _name, cmd, **kwargs):
+            calls.append(f"ssh:{cmd[0]}")
+            if cmd[0] == "env":
+                out = json.dumps({
+                    "results": [
+                        {"name": "phone", "ok": True, "png": "/tmp/site-shots/out/phone.png", "filename": "obuntu-phone.webp", "title": "Phone"}
+                    ]
+                })
+                return mock.Mock(returncode=0, stdout=out, stderr="")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        def fake_pull_tar(_vdir, _name, _guest_dir, dest):
+            calls.append("pull_tar")
+            im = Image.new("RGB", (1280, 720), (14, 18, 26))
+            ImageDraw.Draw(im).rectangle((80, 60, 800, 540), fill=(180, 230, 90))
+            im.save(pathlib.Path(dest) / "phone.png")
+
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = pathlib.Path(td) / "out"
+            with mock.patch.object(host.VM, "clone", side_effect=lambda *a, **k: calls.append("clone")), \
+                 mock.patch.object(host.VM, "vm_lock", side_effect=fake_lock), \
+                 mock.patch.object(host.VM, "boot", side_effect=lambda *a, **k: calls.append("boot")), \
+                 mock.patch.object(host.VM, "wait_for_session", side_effect=lambda *a, **k: calls.append("wait_for_session")), \
+                 mock.patch.object(host.VM, "sync_overlay", side_effect=lambda *a, **k: calls.append("sync_overlay")), \
+                 mock.patch.object(host.VM, "ssh", side_effect=fake_ssh), \
+                 mock.patch.object(host.VM, "push", side_effect=lambda *a, **k: calls.append("push")), \
+                 mock.patch.object(host.VM, "pull_tar", side_effect=fake_pull_tar), \
+                 mock.patch.object(host.VM, "destroy", side_effect=lambda *a, **k: calls.append("destroy")):
+                res = host.run_capture("site-shots-demo", ["phone"], out_dir, 4, 4096, vm_dir=pathlib.Path(td))
+            self.assertTrue(res["ok"])
+            self.assertTrue((out_dir / "obuntu-phone.webp").is_file())
+            self.assertEqual(
+                calls,
+                ["clone", "lock", "boot", "wait_for_session", "sync_overlay", "ssh:mkdir", "push", "ssh:env", "pull_tar", "destroy"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
