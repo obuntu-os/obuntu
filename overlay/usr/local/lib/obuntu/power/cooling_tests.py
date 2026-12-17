@@ -252,6 +252,26 @@ class Daemon(unittest.TestCase):
         self.assertIn("WantedBy=graphical.target", lines)
         self.assertNotIn("WantedBy=multi-user.target", lines)
 
+    def test_thermal_step_throttles_cpu_boost_in_cool_mode_and_recovers(self):
+        f = Fake(platform="cool", ppd="balanced")
+        w(f.root, c.INTEL_MAX_PERF, "100")
+        w(f.root, "/sys/class/thermal/thermal_zone0/type", "x86_pkg_temp")
+        w(f.root, "/sys/class/thermal/thermal_zone0/temp", "88000")
+        c.save_state(f.env, {"mode": "cool"})
+        self.assertEqual(c.reconcile(f.env), "perf:90")
+        self.assertEqual(c.cpu_perf_pct(f.env), 90)
+        # Step down to floor 50 when staying hot
+        for expected in (80, 70, 60, 50):
+            self.assertEqual(c.reconcile(f.env), f"perf:{expected}")
+        self.assertEqual(c.reconcile(f.env), "")
+        # Cooling below 72 C recovers smoothly by +5%
+        w(f.root, "/sys/class/thermal/thermal_zone0/temp", "68000")
+        self.assertEqual(c.reconcile(f.env), "perf:55")
+        # Switching to performance restores 100 immediately
+        c.apply_root(f.env, "performance")
+        self.assertEqual(c.cpu_perf_pct(f.env), 100)
+        f.close()
+
 
 if __name__ == "__main__":
     unittest.main()
