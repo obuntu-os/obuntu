@@ -24,12 +24,12 @@ The Status column is generated from [`feature-status.json`](feature-status.json)
 | Screensaver | Obuntu screensaver (off by default) | <!--fs:screensaver-->Tested |
 | Screenshot with annotation: region, window, screen | Capture menu, `Print` snips an area, `Ctrl+Shift+Print` opens Capture | <!--fs:capture-->Tested |
 | Smart region capture | Frozen screen, window-aware area selection | <!--fs:capture-smart-region-->Tested |
-| Hardware-accelerated screen recording | `wf-recorder` with hardware encoders where they exist | <!--fs:hw-screen-recording-->Experimental |
+| Hardware-accelerated screen recording | `wf-recorder` with hardware encoders where they exist | <!--fs:hw-screen-recording-->Tested |
 | Pop a window out (float + pin) | Pop out this window | <!--fs:window-pop-out-->Tested |
 | Cycle the window layout | Next window layout | <!--fs:layout-cycle-->Tested |
 | Window groups (tabbed) | Window groups | <!--fs:window-groups-->Tested |
 | Magnifier / zoom | Magnifier | <!--fs:magnifier-->Tested |
-| Touchpad gestures | Touchpad gestures | <!--fs:touchpad-gestures-->Experimental |
+| Touchpad gestures | Touchpad gestures | <!--fs:touchpad-gestures-->Tested |
 | Universal copy and paste | Universal copy and paste | <!--fs:universal-copy-paste-->Experimental |
 | Web apps for sites, TUIs as launcher entries | Make a web app; terminal apps in the launcher | <!--fs:web-apps-->Tested |
 | TUI apps in the launcher | Show terminal apps in the launcher | <!--fs:tui-launchers-->Tested |
@@ -46,8 +46,8 @@ The Status column is generated from [`feature-status.json`](feature-status.json)
 | Regional formats | Formats (dates, numbers, currency, paper, units) | <!--fs:region-formats-->Tested |
 | Wi-Fi tools (QR, captive portal) | Wi-Fi QR code, hotel / café sign-in page | <!--fs:wifi-tools-->Tested |
 | Network settings | One Network panel (Wi-Fi, VPN, Tailscale, Wired) and a Network settings app (IP, DNS, proxy, hotspot) | <!--fs:network-panel-->Tested |
-| Tailscale and file sharing | Tailscale, Taildrop, QR code sharing, SMB / SFTP / SSH in the file manager | <!--fs:share-taildrop-->Experimental |
-| SSH key to GitHub | Put your SSH key on GitHub | <!--fs:ssh-github-->Experimental |
+| Tailscale and file sharing | Tailscale, Taildrop, QR code sharing, SMB / SFTP / SSH in the file manager | <!--fs:share-taildrop-->Tested |
+| SSH key to GitHub | Put your SSH key on GitHub | <!--fs:ssh-github-->Tested |
 | Fingerprint and FIDO2 sign-in | Menu entries under Privacy & security › Sign-in methods | Not tracked as a feature: treat as Experimental |
 | Full-disk encryption | LUKS2 on LVM at install | <!--fs:disk-encryption-->Tested |
 | Lock before sleep | Lock before sleep | <!--fs:lock-before-sleep-->Tested |

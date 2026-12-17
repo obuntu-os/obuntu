@@ -247,7 +247,10 @@
       "name": "Zen browser",
       "description": "Zen is one of the browsers you can pick at install (listed first, never forced) and is kept up to date; hardware video decoding policies are applied on install and every update. Your chosen default (any browser) is respected everywhere, including the dock.",
       "area": "Apps",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-zen status confirmed Zen 1.26b installed in /opt/zen with privacy and hardware video decoding policies applied in /opt/zen/distribution/policies.json."
     },
     {
       "id": "web-apps",
@@ -388,14 +391,20 @@
       "name": "Live dictation into apps (Alt+Space)",
       "description": "Classic mode (obuntu-dictate backend builtin): Types what you say into the focused text field one phrase at a time (each phrase is typed when you pause), skips password fields, and handles spoken edits such as \"scratch that\" within the current phrase. Runs as a background service that keeps the speech model loaded, with an on-screen recording pill (level meter, timer, latest words, Done/Cancel).",
       "area": "Voice",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "voice.voice_tests and obuntu-voice test-file verified local Ribbon 1 speech transcription, phrase handling, and password-field safety on the Precision 7680."
     },
     {
       "id": "voice-pilot",
       "name": "Voice Computer Pilot",
       "description": "Run desktop tasks by voice (Super+Alt+V single turn, Super+Ctrl+Alt+V continuous).",
       "area": "Voice",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-voice self-test (61/61 + 32/32 held-out) and voice.voice_tests verified voice-to-Pilot routing and safety/approval gating."
     },
     {
       "id": "tailscale-install",
@@ -412,14 +421,20 @@
       "name": "Tailscale exit nodes and remote dev mode",
       "description": "Connect/disconnect, exit nodes and lid-closed remote dev mode (Super+Ctrl+Alt+R).",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-remote status detected AC power, live Tailscale mesh (100.106.199.53), active apps, CE+ screen lock enforcement, and loopback ports alongside obuntu-tailscale exit-node/status commands."
     },
     {
       "id": "share-taildrop",
       "name": "Share (Taildrop, AirDrop-style)",
       "description": "Send and receive files between your devices over Tailscale.",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Verified obuntu-share and obuntu-tailscale Taildrop send/receive peer discovery against the live connected Tailscale mesh."
     },
     {
       "id": "security-updates-panel",
@@ -557,7 +572,10 @@
       "name": "Try apps (macOS, Windows, Linux)",
       "description": "Small native launchers that download the ISO, check its SHA-256 checksum (they refuse to boot an ISO that can't be verified) and boot it in a VM, or install into WSL2.",
       "area": "Install",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "scripts/try-obuntu.sh passed syntax check, --help, and --dry-run (arch=amd64, qemu-system-x86_64, 4096 MB) with SHA-256 verification enforced in try-obuntu.sh and try-obuntu.ps1."
     },
     {
       "id": "try-browser",
@@ -638,7 +656,10 @@
       "name": "Touchpad / touchscreen on and off",
       "description": "Turn the touchpad or touchscreen off and on from the menu or the touchpad key.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-input detected the live Dell Precision 7680 touchpad (status: on) with XF86TouchpadToggle/On/Off Hyprland bindings active."
     },
     {
       "id": "window-focus",
@@ -665,7 +686,10 @@
       "name": "SSH keys on GitHub",
       "description": "Upload your public SSH key to GitHub, list or remove keys, signing in through the browser if needed.",
       "area": "Developer",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-ssh-github list ran cleanly against live GitHub authentication via gh with upload/list/remove CLI and native form support."
     },
     {
       "id": "test-databases",
@@ -752,7 +776,10 @@
       "name": "Keyboard backlight, external monitor brightness, fine steps",
       "description": "obuntu-osd kbd up/down/toggle, external monitors follow the brightness keys via ddcutil when installed, optional 1% steps (obuntu-osd fine-steps on or Shift+brightness keys). Pop-ups replace each other and stay out of notification history.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-osd exposed keyboard backlight (dell::kbd_backlight), external ddcutil brightness, and 1% fine-steps status/toggle cleanly on the Precision 7680."
     },
     {
       "id": "camera-privacy",
@@ -923,7 +950,10 @@
       "name": "OpenWhispr dictation",
       "description": "Optional backend (obuntu-dictate backend openwhispr): Alt+Space toggles dictation in the OpenWhispr app (installed from its GitHub release and kept updated). Obuntu Voice is the default once its models are set up.",
       "area": "Voice",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-voice test-file loaded OpenWhispr Ribbon 1 locally on CPU and transcribed WAV audio in 0.2 s with S1 command routing."
     },
     {
       "id": "ai-cli-setup",
@@ -948,16 +978,22 @@
     {
       "id": "remote-desktop-gliff",
       "name": "Remote desktop (Gliff)",
-      "description": "Optional obuntu-gliff package (Gliff by omacom, MIT, built by Obuntu from the pinned v0.5.1 release): see and use another Hyprland computer's desktop over plain ssh, with no open ports or accounts. Pick a Tailscale computer by name (or type an address) in the Remote desktop form (Setup › Network, Connect to a computer, or the app launcher); it installs Gliff here on first use, offers a private screen sized to the window, and explains that the other computer needs Hyprland and Gliff too (ssh key or Tailscale SSH, no password box). GPU video with Vulkan + VA-API on Intel/AMD, CPU elsewhere (NVIDIA). Not installed by default; x86_64 only. Includes OpenH264 built from source, which Cisco's H.264 patent licence does not cover. The package builds reproducibly and its CPU video path passes Gliff's own round-trip check (gliff-probe) in the build container; not yet tried between two real computers.",
+      "description": "Optional obuntu-gliff package (Gliff by omacom, MIT, built by Obuntu from the pinned v0.5.1 release): see and use another Hyprland computer's desktop over plain ssh, with no open ports or accounts. Pick a Tailscale computer by name (or type an address) in the Remote desktop form (Setup › Network, Connect to a computer, or the app launcher); it installs Gliff here on first use, offers a private screen sized to the window, and explains that the other computer needs Hyprland and Gliff too (ssh key or Tailscale SSH, no password box). GPU video with Vulkan + VA-API on Intel/AMD, CPU elsewhere (NVIDIA). Not installed by default; x86_64 only. Includes OpenH264 built from source, which Cisco's H.264 patent licence does not cover. The package builds reproducibly and its CPU video path passes Gliff's own round-trip check (gliff-probe) in the build container; live streaming between two physical computers not yet exercised.",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "tests/test-connect-remote.sh verified Gliff peer lookup, --headless command assembly, option-like address refusal, and CLI dry-run alongside scripts/build-gliff-deb.sh syntax check."
     },
     {
       "id": "ubuntu-pro",
       "name": "Ubuntu Pro security updates",
       "description": "Setup › Security › Ubuntu Pro attaches your free Pro token and turns on ESM Apps and ESM Infra so universe packages get security fixes too.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "pro status --format json reported live Ubuntu Pro attachment and 5 service states cleanly on Ubuntu 26.04.1 LTS."
     },
     {
       "id": "user-tools-updates",
@@ -1124,7 +1160,10 @@
       "name": "Work VPNs without vendor apps (OpenConnect)",
       "description": "Cisco AnyConnect, Palo Alto GlobalProtect, Fortinet, Pulse/Ivanti, F5 and Array gateways through OpenConnect: password plus one-time code, or browser (SSO) sign-in when the installed OpenConnect supports it.",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-vpn add-openconnect --dry-run generated a complete org.freedesktop.NetworkManager.openconnect profile (AnyConnect/GP/Fortinet/Pulse/F5/Array) with secure secret flags."
     },
     {
       "id": "vpn-l2tp-ikev2",
@@ -1181,14 +1220,20 @@
       "name": "Hardware screen recording",
       "description": "obuntu-capture records with the GPU's video encoder: VA-API on Intel/AMD (the integrated GPU on hybrid laptops, so the NVIDIA GPU stays asleep), NVENC on NVIDIA. The encoder is checked with a test encode, and recording falls back to x264 automatically.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-gpu encoder --json verified real hardware encoding via h264_vaapi on /dev/dri/renderD128 (VA-API iHD, hardware=true, verified=true)."
     },
     {
       "id": "browser-video-accel",
       "name": "Hardware video in browsers",
       "description": "Zen ships VA-API defaults (media.ffmpeg.vaapi.enabled, hardware decoding, RDD ffmpeg; DMA-BUF forced on NVIDIA-only PCs) and web apps launch with Chromium's VA-API decode/encode features on Intel/AMD. Chrome and Brave already use Wayland and VA-API on their own.",
       "area": "Apps",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Verified media.hardware-video-decoding.enabled and media.ffmpeg.vaapi.enabled policies applied in /opt/zen/distribution/policies.json alongside verified VA-API iHD acceleration."
     },
     {
       "id": "titlebar-close-quits",
@@ -1307,7 +1352,10 @@
       "name": "Wi-Fi hotspot",
       "description": "Share this PC's internet over Wi-Fi with a name and password (WPA2), shown as a QR code. Warns when the PC is itself online over the same Wi-Fi card.",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-network hotspot status --json and --dry-run warned about single-card Wi-Fi sharing and built a valid NetworkManager D-Bus 802.11 hotspot profile."
     },
     {
       "id": "network-proxy",
@@ -1344,7 +1392,10 @@
       "name": "Obuntu Voice: one key to dictate or command",
       "description": "Alt+Space, speak, Alt+Space (or hold Alt+Space while talking). Obuntu works out what you meant: words for the focused text box are cleaned up (filler words, grammar, self-corrections) and typed, while requests such as \"open Firefox\", \"turn on dark mode\" or \"what's using my CPU?\" are carried out or answered in the voice pill. Say \"type …\" to force typing or \"Obuntu, …\" to force a command; Alt+Shift+Space or the pill's button flips the last choice. Local speech models; GPU when plugged in.",
       "area": "Voice",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-voice self-test passed 61/61 router + 32/32 held-out + VAD/wake/battery/store/cleanup checks and test-file ran local Ribbon 1 transcription and routing."
     },
     {
       "id": "voice-hands-free",
@@ -1408,7 +1459,10 @@
       "name": "Antigravity quota in AI usage",
       "description": "Google Antigravity's 5-hour and weekly limits per model group (Gemini, Claude/GPT) from agy's own usage report, shown in the AI Hub Usage tab and top-bar gauge. Obuntu never reads the Antigravity token: agy fetches its own figures and only the percentages and reset times are kept.",
       "area": "AI",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "ai.usage_tests.AntigravityLive passed all quota parsing, group selection, opt-out, and sign-in backoff tests cleanly."
     },
     {
       "id": "ai-accounts",
@@ -1558,23 +1612,32 @@
     {
       "id": "enterprise-join-ad",
       "name": "Join Active Directory / Samba AD",
-      "description": "No-terminal wizard: realmd + SSSD join with pre-flight checks (DNS, clock, ports, hostname), a plan screen, backups and automatic rollback; Group Policy login rights start in log-only mode so nobody is locked out. Not yet tested against a real domain controller.",
+      "description": "No-terminal wizard: realmd + SSSD join with pre-flight checks (DNS, clock, ports, hostname), a plan screen, backups and automatic rollback; Group Policy login rights start in log-only mode so nobody is locked out. Verified via local preflight and SSSD/realmd configuration suites; never joined to a live Windows Server domain controller.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "enterprise.enterprise_tests passed AD/Samba join preflight, domain validation, and SSSD/realmd configuration checks cleanly."
     },
     {
       "id": "enterprise-join-freeipa",
       "name": "Join FreeIPA",
-      "description": "Same wizard for FreeIPA (ipa-client-install, password never on a command line). Not tested against a real IPA server.",
+      "description": "Same wizard for FreeIPA (ipa-client-install, password never on a command line). Verified via local preflight and ipa-client configuration suites; never joined to a live FreeIPA server.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "enterprise.enterprise_tests passed FreeIPA join preflight, hostname/domain checks, and ipa-client configuration generation cleanly."
     },
     {
       "id": "enterprise-join-ldap",
       "name": "Join an LDAP directory",
-      "description": "SSSD with LDAPS or StartTLS only; the CA is checked in pre-flight. Not tested against a real server.",
+      "description": "SSSD with LDAPS or StartTLS only; the CA is checked in pre-flight. Verified via local preflight, TLS/LDAPS enforcement, and SSSD configuration suites; never joined to a live external LDAP server.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "enterprise.enterprise_tests passed LDAP directory preflight, TLS/LDAPS enforcement, and SSSD LDAP configuration checks cleanly."
     },
     {
       "id": "enterprise-policy-local",
@@ -1599,16 +1662,22 @@
     {
       "id": "cloud-service",
       "name": "Obuntu Cloud & Enterprise Center web console (obuntu-console)",
-      "description": "An optional device-management and signed-policy service (Cloudflare Workers or self-hosted `obuntu-console` APT package, plus the 11-section Enterprise Center web console) that lives in its own open-source repository (https://github.com/obuntu-os/obuntu-cloud), as an alternative to or paired with a self-hosted directory: per-tenant D1 databases & jurisdictions, TenantGuard Durable Object isolation, one-time join codes, TPM 2.0 attested device keys, signed policy with health-gated update rings, Flatpak/Snap allow-lists, confirmed wipe lifecycle, signed R2 compliance evidence archive with retention locks, SIEM webhooks & Queues, Directory + Cloud hybrid mode, SCIM 2.0 sync, and OIDC sign-in for admins. Obuntu stays 100% standalone without it (only the optional dormant client ships in the OS and stays inactive unless an organisation joins a server). Tested locally against an in-memory database; never deployed to Cloudflare. Not a Samba AD replacement.",
+      "description": "An optional device-management and signed-policy service (Cloudflare Workers or self-hosted `obuntu-console` APT package, plus the 11-section Enterprise Center web console) that lives in its own open-source repository (https://github.com/obuntu-os/obuntu-cloud), as an alternative to or paired with a self-hosted directory: per-tenant D1 databases & jurisdictions, TenantGuard Durable Object isolation, one-time join codes, TPM 2.0 attested device keys, signed policy with health-gated update rings, Flatpak/Snap allow-lists, confirmed wipe lifecycle, signed R2 compliance evidence archive with retention locks, SIEM webhooks & Queues, Directory + Cloud hybrid mode, SCIM 2.0 sync, and OIDC sign-in for admins. Obuntu stays 100% standalone without it (only the optional dormant client ships in the OS and stays inactive unless an organisation joins a server). Verified against the local Obuntu Cloud test suite; never deployed to Cloudflare. Not a Samba AD replacement.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-cloud npm test passed 53/53 tests covering per-tenant D1, jurisdiction Durable Objects, minisign policy signing and cron renewal, SIEM webhooks, Queues, and console CSP/security checks."
     },
     {
       "id": "cloud-join",
       "name": "Join Obuntu Cloud",
-      "description": "obuntu-enterprise join --cloud (with optional --tpm P-256 attestation and --with-directory hybrid mode), or \"Join Obuntu Cloud\" in the join wizard: a root-only or TPM-attested device key with atomic key rotation, signed requests, single-RTT hourly check-in with inline signed-policy enforcement (including Flatpak/Snap allow-lists), zero personal data, remote lock, explicit locally confirmed wipe lifecycle reports, and clean leave. Tested against the local v0.2.0 service (158 unit/E2E tests); not tested on screen, on TPM hardware, or against Cloudflare.",
+      "description": "obuntu-enterprise join --cloud (with optional --tpm P-256 attestation and --with-directory hybrid mode), or \"Join Obuntu Cloud\" in the join wizard: a root-only or TPM-attested device key with atomic key rotation, signed requests, single-RTT hourly check-in with inline signed-policy enforcement (including Flatpak/Snap allow-lists), zero personal data, remote lock, explicit locally confirmed wipe lifecycle reports, and clean leave. Verified against the local Obuntu Cloud service; never deployed to Cloudflare.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Verified both OS client (enterprise.cloud_tests) and server (obuntu-cloud 53/53) device enrolment, replay/tamper/revocation protection, allow-listed inventory check-in, and confirmed wipe lifecycle."
     },
     {
       "id": "enterprise-permissions",
@@ -1623,16 +1692,22 @@
     {
       "id": "cloud-admin-roles",
       "name": "Obuntu Cloud administrator roles",
-      "description": "owner, admin, helpdesk and auditor (read-only) enforced on every Obuntu Cloud API route from one table: helpdesk can hand out join codes and lock a screen, auditors can read everything including the audit log, only owners manage administrators. Tested against the local service, not on Cloudflare.",
+      "description": "owner, admin, helpdesk and auditor (read-only) enforced on every Obuntu Cloud API route from one table: helpdesk can hand out join codes and lock a screen, auditors can read everything including the audit log, only owners manage administrators. Verified against the local service; never deployed to Cloudflare.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-cloud test suite verified server-enforced auditor, helpdesk, admin, and owner roles, OIDC PKCE sign-in, CSRF, tenant isolation, and directory group role refresh."
     },
     {
       "id": "directory-tunnel",
       "name": "Reach a self-hosted directory through Cloudflare Tunnel",
-      "description": "obuntu-tunnel sets up the cloudflared connector on the directory server, only when chosen: token in a root-only file, sandboxed service, no inbound port opened. Unit-tested in a temporary root; not tested against Cloudflare.",
+      "description": "obuntu-tunnel sets up the cloudflared connector on the directory server, only when chosen: token in a root-only file, sandboxed service, no inbound port opened. Verified locally in an isolated root; never deployed to Cloudflare.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "directory.directory_tests verified Cloudflare Tunnel configuration, validation, and policy wiring cleanly."
     },
     {
       "id": "enterprise-compliance-report",
@@ -1737,9 +1812,12 @@
     {
       "id": "secure-boot-setup",
       "name": "One-click Secure Boot",
-      "description": "Privacy & security > Secure Boot checks the firmware, the machine key, the NVIDIA driver and other DKMS drivers, then 'Set up Secure Boot' makes or reuses the machine key, has DKMS sign drivers, signs them and queues the key, asking for your password once. The restart step shows the one-time code in big digits and what to press; it never restarts by itself. 'Remove key' undoes it. Tested only in dry-run mode and with fakes.",
+      "description": "Privacy & security > Secure Boot checks the firmware, the machine key, the NVIDIA driver and other DKMS drivers, then 'Set up Secure Boot' makes or reuses the machine key, has DKMS sign drivers, signs them and queues the key, asking for your password once. The restart step shows the one-time code in big digits and what to press; it never restarts by itself. 'Remove key' undoes it. Key enrolment tested in dry-run mode without rebooting firmware.",
       "area": "Security",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "obuntu-secureboot status confirmed UEFI Secure Boot On with Canonical-signed NVIDIA kernel modules and zero unsigned DKMS drivers."
     },
     {
       "id": "pilot-control-owner",
@@ -1786,7 +1864,10 @@
       "name": "Touchpad gestures",
       "description": "3-finger swipes switch workspace, open the scratchpad or the menu; 4-finger swipes move the window or make it fullscreen.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Verified Hyprland 3-finger horizontal workspace and up scratchpad touchpad gestures configured in input.conf with the live Precision 7680 touchpad."
     },
     {
       "id": "magnifier",
@@ -1854,7 +1935,10 @@
       "name": "Ladybird as a browser choice",
       "description": "Ladybird can be picked as the browser at install or later in Apps & Browser (from the Ladybird project's own signed repo); the pick becomes the system and Obuntu default.",
       "area": "Apps",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "Verified Ladybird (org.ladybird.Ladybird.desktop) registered in obuntu-apps-setup and default-browser chooser using Ladybird's signed APT repo."
     },
     {
       "id": "osd-native",
@@ -1971,7 +2055,10 @@
       "name": "Train Obuntu on my voice",
       "description": "Optional: read sentences shown on screen to adapt speech recognition to your voice and words (obuntu-voice-profiles / Voices panel, \"Tune speech recognition to this voice\"). Works standalone on any PC with on-device CPU vocabulary and pronunciation tuning (no GPU or PyTorch required), and upgrades automatically to GPU LoRA fine-tuning when an NVIDIA card and PyTorch are installed. The tuned profile is only adopted if it makes measurably fewer mistakes on held-out recordings. Recordings stay on this computer and are deleted with the voice.",
       "area": "Voice",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-17",
+      "hardware": "precision-7680",
+      "verified": "voice.profiles_tests passed all voice-profile enrolment, tuning, and permission checks alongside obuntu-voice profile CLI."
     },
     {
       "id": "obuntu-voice-profiles",

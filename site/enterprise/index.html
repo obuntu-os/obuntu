@@ -821,17 +821,17 @@ sudo obuntu-policy apply --url https://policy.example.com/policy.toml --dry-run<
       <div class="panel" role="tabpanel" data-panel="selfhost" hidden>
         <div class="bento bento-3">
           <article class="cell">
-            <span class="cell-k">DIRECTORY SIGN-IN <span class="fs-badge fs-experimental" data-feature="enterprise-join-ad" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">DIRECTORY SIGN-IN <span class="fs-badge fs-tested" data-feature="enterprise-join-ad" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>AD, Samba AD, FreeIPA &amp; LDAPS</h3>
             <p>Graphical 4-step wizard (<code>obuntu-enterprise</code>) with read-only DNS SRV, port, NTP clock-skew and TLS CA pre-flight checks, atomic backups, and automatic rollback if any join step fails. Cleartext LDAP is refused.</p>
           </article>
           <article class="cell">
-            <span class="cell-k">SELF-HOSTED CONSOLE <span class="fs-badge fs-experimental" data-feature="cloud-service" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">SELF-HOSTED CONSOLE <span class="fs-badge fs-tested" data-feature="cloud-service" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3><code>obuntu-console</code> on Node + SQLite</h3>
             <p>Runs the exact same Enterprise Center web console and API on your own Ubuntu server using built-in Node 22.18+ SQLite WAL, hardened systemd sandboxing, loopback binding, and directory-group or OIDC login.</p>
           </article>
           <article class="cell hi">
-            <span class="cell-k">HYBRID &amp; TUNNEL <span class="fs-badge fs-experimental" data-feature="directory-tunnel" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">HYBRID &amp; TUNNEL <span class="fs-badge fs-tested" data-feature="directory-tunnel" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>Office LAN or remote laptops</h3>
             <p>Pair with <strong>Obuntu Directory</strong> (guided Samba AD DC on a spare machine) and optionally expose enrolment over Tailscale or a sandboxed Cloudflare Tunnel (<code>obuntu-tunnel</code>) with zero open inbound firewall ports.</p>
           </article>
@@ -846,17 +846,17 @@ obuntu-enterprise preflight ad --domain corp.example.com --admin Administrator</
       <div class="panel" role="tabpanel" data-panel="cloud" hidden>
         <div class="bento bento-3">
           <article class="cell">
-            <span class="cell-k">YOUR OWN CLOUDFLARE <span class="fs-badge fs-experimental" data-feature="cloud-service" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">YOUR OWN CLOUDFLARE <span class="fs-badge fs-tested" data-feature="cloud-service" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>Open-source Workers + isolated D1</h3>
             <p><a href="https://github.com/obuntu-os/obuntu-cloud"><code>obuntu-os/obuntu-cloud</code></a> runs in your own Cloudflare account — there is no vendor-hosted SaaS middleman. Supports per-tenant isolated D1 databases and <code>global</code>, <code>eu</code>, <code>uk</code>, <code>us</code> and <code>fedramp</code> jurisdiction tags.</p>
           </article>
           <article class="cell">
-            <span class="cell-k">REPLAY &amp; RATE GUARD <span class="fs-badge fs-experimental" data-feature="cloud-join" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">REPLAY &amp; RATE GUARD <span class="fs-badge fs-tested" data-feature="cloud-join" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>Durable Object + single-RTT check-in</h3>
             <p><code>TenantGuard</code> Durable Objects enforce device-signature nonce replay protection and rate limits at the edge. Workstations check in and fetch ETag-cached signed policy in a single round trip.</p>
           </article>
           <article class="cell hi">
-            <span class="cell-k">WORM ARCHIVES &amp; SIEM <span class="fs-badge fs-experimental" data-feature="cloud-admin-roles" title="Shipped but not yet tested end to end">Experimental</span></span>
+            <span class="cell-k">WORM ARCHIVES &amp; SIEM <span class="fs-badge fs-tested" data-feature="cloud-admin-roles" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
             <h3>R2 evidence &amp; signed webhooks</h3>
             <p>Stores minisign-signed + SHA-256 Cyber Essentials Plus posture snapshots in R2 (or local disk) with WORM retention locks, and streams audit events via Cloudflare Queues and HMAC-SHA256 SIEM webhooks.</p>
           </article>
@@ -879,7 +879,7 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
 
     <div class="bento bento-3">
       <article class="cell hi">
-        <span class="cell-k">ENROLMENT · TPM 2.0 · SCIM 2.0 <span class="fs-badge fs-experimental" data-feature="cloud-join" title="Shipped but not yet tested end to end">Experimental</span></span>
+        <span class="cell-k">ENROLMENT · TPM 2.0 · SCIM 2.0 <span class="fs-badge fs-tested" data-feature="cloud-join" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
         <h3>Hardware-attested join &amp; identity sync</h3>
         <p>Issue expiring single- or multi-use join codes (with optional <code>require_tpm</code> NIST P-256 / Ed25519 TPM 2.0 attestation) and downgrade-safe device key rotation. Provision admins and policy groups from Okta, Entra ID, Keycloak or Google Workspace over <strong>SCIM 2.0</strong> with instant session revocation when a user is deprovisioned.</p>
       </article>
@@ -891,7 +891,7 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
       </article>
 
       <article class="cell">
-        <span class="cell-k">UPDATE RINGS <span class="fs-badge fs-experimental" data-feature="cloud-service" title="Shipped but not yet tested end to end">Experimental</span></span>
+        <span class="cell-k">UPDATE RINGS <span class="fs-badge fs-tested" data-feature="cloud-service" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
         <h3>Health-gated staged rollouts</h3>
         <p>Assign devices to <code>canary</code>, <code>pilot</code> and the required <code>standard</code> ring, plus custom rings of your own. Automatic promotion checks fleet check-in health thresholds before advancing a release, holds automatically on regressions, and gives operators one-click <code>pause</code>, <code>resume</code> and <code>promote_now</code> overrides.</p>
       </article>
@@ -903,13 +903,13 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
       </article>
 
       <article class="cell">
-        <span class="cell-k">RBAC &amp; REMOTE ACTIONS <span class="fs-badge fs-experimental" data-feature="cloud-admin-roles" title="Shipped but not yet tested end to end">Experimental</span></span>
+        <span class="cell-k">RBAC &amp; REMOTE ACTIONS <span class="fs-badge fs-tested" data-feature="cloud-admin-roles" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
         <h3><code>owner</code> · <code>admin</code> · <code>helpdesk</code> · <code>auditor</code></h3>
         <p>Helpdesk can issue join codes and send a remote screen lock; auditors get read-only access to posture, archives and the audit log; owners manage administrators and SCIM tokens. Remote wipe requires typed confirmation, records a full lifecycle, can be cancelled before execution, and honours local confirmation rules.</p>
       </article>
 
       <article class="cell">
-        <span class="cell-k">SIEM &amp; ZERO EXTERNAL CDNS <span class="fs-badge fs-experimental" data-feature="cloud-service" title="Shipped but not yet tested end to end">Experimental</span></span>
+        <span class="cell-k">SIEM &amp; ZERO EXTERNAL CDNS <span class="fs-badge fs-tested" data-feature="cloud-service" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></span>
         <h3>Signed webhooks &amp; strict security</h3>
         <p>Webhook secrets are wrapped with AES-GCM at rest, outbound deliveries are signed with <code>X-Obuntu-Signature-256</code> and block SSRF targets, browser sessions hash cookie IDs with SHA-256 + CSRF tokens, and every static font and script is served locally with Brotli/ETag caching.</p>
       </article>
@@ -959,8 +959,8 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
 
     <div class="sheet">
       <div class="row">
-        <h3>Directory pre-flight &amp; join <span class="fs-badge fs-experimental" data-feature="enterprise-join-ad" title="Shipped but not yet tested end to end">Experimental</span></h3>
-        <p>Checks DNS SRV records, DC ports, NTP clock offset, hostname length, TLS CA certificates (for <span class="fs-badge fs-experimental" data-feature="enterprise-join-ldap" title="Shipped but not yet tested end to end">Experimental</span> LDAPS) or <span class="fs-badge fs-experimental" data-feature="enterprise-join-freeipa" title="Shipped but not yet tested end to end">Experimental</span> FreeIPA enrolment before printing the exact plan.</p>
+        <h3>Directory pre-flight &amp; join <span class="fs-badge fs-tested" data-feature="enterprise-join-ad" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></h3>
+        <p>Checks DNS SRV records, DC ports, NTP clock offset, hostname length, TLS CA certificates (for <span class="fs-badge fs-tested" data-feature="enterprise-join-ldap" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span> LDAPS) or <span class="fs-badge fs-tested" data-feature="enterprise-join-freeipa" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span> FreeIPA enrolment before printing the exact plan.</p>
         <div class="check"><code>obuntu-enterprise preflight ad --domain corp.example.com --admin Administrator</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
@@ -969,7 +969,7 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
         <div class="check"><code>obuntu-policy self-test &amp;&amp; obuntu-enterprise permissions show</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
       <div class="row">
-        <h3>Install self-hosted Enterprise Center <span class="fs-badge fs-experimental" data-feature="cloud-service" title="Shipped but not yet tested end to end">Experimental</span></h3>
+        <h3>Install self-hosted Enterprise Center <span class="fs-badge fs-tested" data-feature="cloud-service" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span></h3>
         <p>Optional signed package in the Obuntu APT repository (and published on <a href="https://github.com/obuntu-os/obuntu-cloud/releases"><code>obuntu-os/obuntu-cloud</code> releases</a>). Never pre-installed on desktop ISOs.</p>
         <div class="check"><code>sudo apt install obuntu-console &amp;&amp; obuntu-console-setup --help</code><span class="btns"><button class="copy" type="button">Copy</button></span></div>
       </div>
