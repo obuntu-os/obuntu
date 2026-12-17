@@ -48,7 +48,7 @@ RELEASE_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]
 
 mkdir -p "${OUT_DIR}"
 # Remove only stale copies of the 5 packages built by this script so separately
-# built or fetched companion packages in OUT_DIR (obuntu-ai-studio, obuntu-s1,
+# built or fetched companion packages in OUT_DIR (obuntu-ai-studio, obuntu-s1, obuntu-doctor,
 # obuntu-gliff, obuntu-console, obuntu-os/obuntu-ai model packages, etc.) stay intact.
 for pkg in obuntu-core obuntu-desktop obuntu-security obuntu-ai obuntu-workstation; do
   rm -f "${OUT_DIR}/${pkg}_"*.deb
@@ -116,7 +116,6 @@ def classify(rel: str) -> str | None:
         "etc/systemd/user/obuntu-phone.service",
         "usr/local/bin/obuntu-polkit-agent",
         "etc/systemd/user/obuntu-polkit-agent.service",
-        "usr/local/bin/obuntu-doctor",
         "etc/systemd/user/obuntu-doctor.service",
     }
     ai_prefixes = (
@@ -124,7 +123,6 @@ def classify(rel: str) -> str | None:
         "usr/local/lib/obuntu/ai/",
         "usr/local/lib/obuntu/computer/",
         "usr/local/lib/obuntu/companion/",
-        "usr/local/lib/obuntu/doctor/",
         "usr/share/obuntu/phone/",
         "usr/local/lib/obuntu/voice/",
         "usr/share/obuntu/llm-native/",
@@ -354,7 +352,9 @@ def enable_units_sh(*units: str) -> str:
 
 PACKAGES = {
     "obuntu-core": {
-        "depends": "bash, python3, jq, curl",
+        # obuntu-doctor: the native (Rust) Doctor, built by scripts/build-ai-studio-deb.sh and served from the same APT
+        # repo, so every fresh install and `apt upgrade` gets /usr/bin/obuntu-doctor.
+        "depends": "bash, python3, jq, curl, obuntu-doctor",
         "description": "Obuntu core CLI, adaptive hardware tuning, ZRAM/OOMD memory & recovery tools\n"
                        " Genuine Ubuntu 26.04 LTS userland utilities maintained via Obuntu signed APT.",
         "postinst": """#!/bin/sh

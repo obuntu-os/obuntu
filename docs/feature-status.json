@@ -1775,7 +1775,7 @@
     {
       "id": "obuntu-doctor",
       "name": "Obuntu Doctor",
-      "description": "Lightweight background diagnostics service and Security > Problems panel (obuntu-doctor): watches journal crashes and failed units plus failed Obuntu tasks and error notifications, builds PII-redacted context packs, offers known safe reversible local fixes with approval cards and Undo, and drafts redacted GitHub issues and small pull requests (always shown and approved before sending; org-policy gated). Verified by 62 unit tests, QML smoke and VM idle-load checks.",
+      "description": "Lightweight background diagnostics service and Security > Problems panel (obuntu-doctor): a native Rust program (APT package obuntu-doctor, about 2 MB idle) that watches journal crashes and failed units plus failed Obuntu tasks and error notifications, builds PII-redacted context packs, offers known safe reversible local fixes with approval cards and Undo, drafts redacted GitHub issues and small pull requests (always shown and approved before sending; org-policy gated), and can push zero-PII webhook / local-command hooks (opt-in, off by default). Verified by 93 cargo tests, QML smoke and VM idle-load checks.",
       "area": "System",
       "status": "experimental"
     },
