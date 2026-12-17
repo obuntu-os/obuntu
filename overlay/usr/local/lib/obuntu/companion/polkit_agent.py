@@ -354,8 +354,9 @@ def run_gio(agent: Agent, stop: threading.Event | None = None) -> int:
             GLib.idle_add(done)
         agent.dispatch(method, params.unpack(), reply)
 
+    sid = session_id()
     bus.register_object(OBJECT_PATH, node.interfaces[0], on_call, None, None)
-    subject = GLib.Variant("((sa{sv})so)", (("unix-session", {"session-id": GLib.Variant("s", session_id())}), "en_US.UTF-8", OBJECT_PATH))
+    subject = GLib.Variant("((sa{sv})ss)", (("unix-session", {"session-id": GLib.Variant("s", sid)}), "en_US.UTF-8", OBJECT_PATH))
     for attempt in range(10):                                    # the desk's own agent may take a moment to let go
         try:
             bus.call_sync("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority", "org.freedesktop.PolicyKit1.Authority",
@@ -375,7 +376,7 @@ def run_gio(agent: Agent, stop: threading.Event | None = None) -> int:
     finally:
         try:
             bus.call_sync("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority", "org.freedesktop.PolicyKit1.Authority",
-                          "UnregisterAuthenticationAgent", GLib.Variant("((sa{sv})o)", (("unix-session", {"session-id": GLib.Variant("s", session_id())}), OBJECT_PATH)),
+                          "UnregisterAuthenticationAgent", GLib.Variant("((sa{sv})s)", (("unix-session", {"session-id": GLib.Variant("s", sid)}), OBJECT_PATH)),
                           None, Gio.DBusCallFlags.NONE, 3000, None)
         except GLib.Error:
             pass

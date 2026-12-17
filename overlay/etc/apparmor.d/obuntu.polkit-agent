@@ -1,0 +1,98 @@
+# Obuntu: confine obuntu-polkit-agent, Obuntu's polkit authentication agent and GUI `sudo -A`
+# askpass helper. It handles decrypted passwords in memory for milliseconds and talks only over
+# local UNIX sockets (system D-Bus, polkit's helper socket, the phone permission bus); it never
+# needs network access or unrelated user secrets.
+# Installed in COMPLAIN mode (via /etc/apparmor.d/force-complain/, so this file is never
+# edited): only the explicit "deny" lines apply until you run: sudo obuntu-security confine enforce
+# Local additions: /etc/apparmor.d/local/obuntu.polkit-agent
+abi <abi/4.0>,
+include <tunables/global>
+
+profile obuntu-polkit-agent /usr/local/bin/obuntu-polkit-agent {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+  include <abstractions/openssl>
+  include <abstractions/python>
+  include <abstractions/dbus-strict>
+  include <abstractions/dbus-session-strict>
+  include <abstractions/user-tmp>
+  include <abstractions/obuntu-decoder-secrets>
+
+  # The agent never talks to the network (only local UNIX sockets) and never traces processes.
+  deny network inet,
+  deny network inet6,
+  deny ptrace (trace),
+
+  network unix stream,
+  network unix dgram,
+  unix (connect, send, receive) type=stream,
+
+  /usr/local/bin/obuntu-polkit-agent r,
+  /usr/local/bin/ r,
+  /usr/bin/env ix,
+  /usr/lib/cargo/bin/coreutils/env ix,
+  /usr/bin/python3* ix,
+  /usr/local/lib/obuntu/ r,
+  /usr/local/lib/obuntu/** r,
+  /usr/lib/@{multiarch}/girepository-1.0/** r,
+  /usr/share/gir-1.0/** r,
+
+  # System D-Bus: polkitd (agent registration & callbacks) and logind (session_id lookup).
+  dbus (send, receive)
+       bus=system
+       peer=(name=org.freedesktop.PolicyKit1),
+  dbus receive
+       bus=system
+       path=/org/obuntu/PolkitAgent
+       interface=org.freedesktop.PolicyKit1.AuthenticationAgent,
+  dbus send
+       bus=system
+       peer=(name=org.freedesktop.login1),
+  # User D-Bus: systemctl --user / systemd-run --user to step aside / restore hyprpolkitagent.
+  dbus send
+       bus=session
+       path=/org/freedesktop/systemd1
+       interface=org.freedesktop.systemd1.Manager,
+  owner @{run}/user/@{uid}/systemd/private rw,
+
+  # Polkit's socket-activated helper (polkit 126+) and setuid helper fallback.
+  @{run}/polkit/agent-helper.socket rw,
+  /usr/lib/polkit-1/polkit-agent-helper-1 PUx,
+
+  # Phone companion permission bus and Obuntu runtime/config state.
+  owner @{run}/user/@{uid}/obuntu/ r,
+  owner @{run}/user/@{uid}/obuntu/** rwk,
+  owner @{run}/user/@{uid}/hypr/{,**} r,
+  owner @{HOME}/.config/obuntu/ r,
+  owner @{HOME}/.config/obuntu/phone/{,**} rwk,
+  owner @{HOME}/.config/obuntu/{ai-policy.toml,ai*.json} r,
+  owner @{HOME}/.local/state/obuntu/{,**} rw,
+  /etc/obuntu/{,**} r,
+  /etc/hostname r,
+
+  # Process inspection for program_of() (/proc/<pid>/exe), sudo parent chain, pkill and lockstate.
+  @{PROC}/ r,
+  @{PROC}/tty/drivers r,
+  @{PROC}/@{pid}/** r,
+  @{PROC}/[0-9]*/ r,
+  @{PROC}/[0-9]*/{comm,stat,exe,cmdline,status} r,
+  ptrace (read) peer=unconfined,
+  /sys/devices/system/cpu/ r,
+  /sys/devices/system/node/ r,
+  /sys/fs/cgroup/** r,
+
+  # Desk prompts and session helpers (GUI prompts and policy probes run under their own/unconfined profile).
+  /usr/local/bin/obuntu-form PUx,
+  /usr/bin/zenity PUx,
+  /usr/bin/qs PUx,
+  /usr/bin/quickshell PUx,
+  /usr/bin/nmcli PUx,
+  /usr/bin/loginctl ix,
+  /usr/bin/systemctl ix,
+  /usr/bin/systemd-run ix,
+  /usr/bin/pkill ix,
+  /usr/bin/pgrep ix,
+  signal (send) set=(term, kill),
+
+  include if exists <local/obuntu.polkit-agent>
+}

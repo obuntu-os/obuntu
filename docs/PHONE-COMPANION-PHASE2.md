@@ -1,7 +1,9 @@
 # Phone companion, phase 2: root, permission and USB prompts on the phone
 
-Status: **Experimental**, built and unit-tested with fakes (a fake polkit helper, a fake desk prompt, the real permission bus and
-the stand-in phone); **not yet run against a live polkitd or on a real phone** (see "Still to prove" below).
+Status: **Experimental** — unit-tested and **proven live in the Obuntu KVM test VM** (`tools/vm/guest/phone_e2e.py`, 74/74 checks
+passing against live `polkitd`, real `pam_unix` 2FA pairing, real `pkcheck` polkit auth + desk-only refusal, real `sudo -A` via
+`sh/askpass`, `obuntu-phone usb-prompt` allow/block/timeout, full leak scan, and the `obuntu.polkit-agent` AppArmor profile in both
+complain and enforce modes); **not yet tested on real physical iOS/Android phone hardware** (see "Still to prove" below).
 
 When the desktop asks for the **administrator password** (polkit: installing a package from a panel, changing a system setting,
 `pkexec`), when a GUI tool runs `sudo -A`, or when the kernel meets a **new USB device**, the same prompt also appears on the paired
@@ -58,6 +60,11 @@ name; never its arguments), the **action id** and the **account**.
   comes back through a pipe as bytes; the bytearray made from it is zeroed the same way. Python still holds the immutable `bytes`
   from the AEAD library and the pipe until they are collected: no worse than any pure-Python agent.)
 * Per phone **3 password tries a minute** on top of PAM's own delay; one prompt at a time; 60-second cards.
+* **AppArmor confinement**: `/etc/apparmor.d/obuntu.polkit-agent` (packaged in `obuntu-security`, managed by `obuntu-confine` in complain
+  mode by default and switchable with `sudo obuntu-security confine enforce|complain`) denies all `inet`/`inet6` networking, `ptrace (trace)`,
+  and unrelated user secrets/browser profiles (`abstractions/obuntu-decoder-secrets`) even while in complain mode, while permitting only the
+  local UNIX sockets (`org.freedesktop.PolicyKit1`, `org.freedesktop.login1`, `/run/polkit/agent-helper.socket`, `perm.sock`) and helpers the
+  agent needs. Verified passing the full 74/74 VM proof in both complain and enforce modes.
 
 ## Switches and policy (all checked by the phone service for every prompt, and by the requester)
 
@@ -96,19 +103,43 @@ block**, and with `--apply` runs `usbguard allow-device|block-device N`. **Nobod
 ID, class, port and the last four characters of the serial; a device that identifies as a keyboard gets a plain warning (it could type
 commands). Wire it as USBGuard's implicit-policy hook, or from a udev rule for a device you want asked about.
 
+## Proven in the VM
+
+`tools/vm/guest/phone_e2e.py` (74/74 passing inside a throwaway KVM VM with the stand-in phone in a second network namespace joined by a
+veth pair):
+
+* Real 2FA pairing over `pam_unix`: wrong login password refused (HTTP 403, no device paired, QR token preserved) and correct login password
+  accepted.
+* `obuntu-phone polkit on` starts `obuntu-polkit-agent.service`, steps `hyprpolkitagent` aside, registers
+  `org.freedesktop.PolicyKit1.AuthenticationAgent` on the live system D-Bus with `polkitd` (confirmed by duplicate-registration refusal for the
+  session and `AccessDenied` for non-`polkitd` callers), and `obuntu-phone polkit off` restores `hyprpolkitagent` via `ExecStopPost`.
+* Real polkit authorization checks via `pkcheck` inside the graphical session: desk-only `org.freedesktop.policykit.exec` stays at the desk
+  and is never offered to the phone; non-desk-only `org.obuntu.cooling.set` reaches the phone as a `system-auth` card, rejects a wrong
+  encrypted password (403) and issues a fresh card with notice, then accepts the encrypted login password (200) through live `polkitd`/PAM
+  (`pkcheck` exits 0, `phone-permission` logged to the audit trail without secrets).
+* Real `sudo -A` via `sh/askpass` answered from the stand-in phone with encrypted password (`sudo -k -A /usr/bin/id -u` exits 0 with `0`).
+* Real `obuntu-phone usb-prompt`: phone allow (exit 0, keyboard warning + masked serial), phone block (exit 1), and timeout blocks (exit 1,
+  card withdrawn).
+* Leak scan confirming neither the vault secret nor the login password ever appeared in system/user journald, `~/.local/state/obuntu/phone`,
+  `~/.config/obuntu`, guest logs/files, or any `/proc/*/cmdline` or `/proc/*/environ`.
+* AppArmor profile `/etc/apparmor.d/obuntu.polkit-agent` loaded via `obuntu-confine` and verified passing all 74/74 checks in both complain
+  and enforce modes.
+
 ## Still to prove (before this leaves Experimental)
 
-1. A live `pkexec true` on a real session with `obuntu-polkit-agent` registered, answered from a phone in a second network namespace
-   (the VM flow of `tools/vm/guest/phone_e2e.py`; its stand-in phone now needs `OBUNTU_STANDIN_LOGIN_PASSWORD` for pairing), and a leak scan of
-   files, journal, argv and environ.
-2. Real-phone tests of the CA profile on iOS and Android, and of the Tailscale certificate.
-3. Not implemented from the original plan: WebAuthn user-verification before the password field, the "paired for 24 hours" rule, an AppArmor
-   profile for the agent.
+1. Real physical iOS and Android phone hardware tests (installing the local CA profile/certificate, Tailscale HTTPS certificate, and PWA
+   behaviour on real mobile browsers — a hardware-only check).
+2. Optional items not implemented from the original plan: WebAuthn user-verification before the password field, and the "paired for 24 hours"
+   rule.
 
 ## Tests
 
-`companion/polkit_agent_tests.py`: helper protocol parsing, both helper transports (setuid-style stdin and the socket), desk first / phone
-first / wrong password / cancel from either side, **AAD binding** to nonce + action id + cookie, password buffers zeroed and absent from
-files, logs and the audit trail, desk-only actions, org policy, **delivered while locked** (default) and **blocked** when the person or the
-organisation turns it off (also mid-prompt), `sudo -A` (and the askpass script's exit codes), the USB flow (phone allow / block, desk allow,
-timeout blocks, locked), the bus socket's rules, and the web app's own WebCrypto code under Node round-tripping `system-auth` and `usb-auth` cards.
+* `companion/polkit_agent_tests.py`: helper protocol parsing, both helper transports (setuid-style stdin and the socket), desk first / phone
+  first / wrong password / cancel from either side, **AAD binding** to nonce + action id + cookie, password buffers zeroed and absent from
+  files, logs and the audit trail, desk-only actions, org policy, **delivered while locked** (default) and **blocked** when the person or the
+  organisation turns it off (also mid-prompt), `sudo -A` (and the askpass script's exit codes), the USB flow (phone allow / block, desk allow,
+  timeout blocks, locked), the bus socket's rules, polkit D-Bus registration signatures, the `obuntu.polkit-agent` AppArmor profile syntax and
+  packaging, and the web app's own WebCrypto code under Node round-tripping `system-auth` and `usb-auth` cards.
+* `tools/vm/guest/phone_e2e.py`: 74/74 live VM checks covering Phase 1 + Phase 2 end to end.
+* `tests/test-security-backports.sh`: offline `apparmor_parser -Q` syntax check and `obuntu-confine` wiring check for all `obuntu.*` profiles
+  including `obuntu.polkit-agent`.

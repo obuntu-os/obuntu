@@ -87,7 +87,9 @@ def client_main() -> int:
 
 
 def login_password(path: str | None = None) -> str:
-    """The demo user's login password: --password-file, else OBUNTU_STANDIN_LOGIN_PASSWORD."""
+    """The demo user's login password: --password-file ('-' for stdin), else OBUNTU_STANDIN_LOGIN_PASSWORD."""
+    if path == "-":
+        return sys.stdin.read().strip()
     if path:
         return pathlib.Path(path).read_text().strip()
     return os.environ.get("OBUNTU_STANDIN_LOGIN_PASSWORD", "")
@@ -195,15 +197,19 @@ def scan(needle: str, extra_dirs: list[str]) -> list[str]:
 
 
 class ProcWatch(threading.Thread):
-    def __init__(self, needle: str) -> None:
+    def __init__(self, needle: str, *, skip_env_pids: set[int] | None = None) -> None:
         super().__init__(daemon=True)
         self.needle, self.hits, self.stop, self.sweeps = needle.encode(), [], False, 0
+        self.skip_env_pids = skip_env_pids or set()
 
     def run(self) -> None:
         while not self.stop:
             for d in pathlib.Path("/proc").iterdir():
                 if d.name.isdigit():
+                    pid = int(d.name)
                     for f in ("cmdline", "environ"):
+                        if f == "environ" and pid in self.skip_env_pids:
+                            continue
                         try:
                             if self.needle in (d / f).read_bytes():
                                 self.hits.append(f"{d.name}/{f}")
@@ -211,6 +217,27 @@ class ProcWatch(threading.Thread):
                             pass
             self.sweeps += 1
             time.sleep(0.05)
+
+
+def hypr_exec(env: dict, tmp: pathlib.Path, tag: str, cmd: str) -> dict[str, pathlib.Path]:
+    """Run a command inside the guest's graphical Hyprland session (session-1.scope) so polkitd sees its real session."""
+    sh_p = tmp / f"{tag}.sh"
+    pid_p, out_p, err_p, rc_p = (tmp / f"{tag}.{ext}" for ext in ("pid", "out", "err", "rc"))
+    for p in (pid_p, out_p, err_p, rc_p):
+        p.unlink(missing_ok=True)
+    sh_p.write_text(f"#!/bin/sh\necho $$ > {pid_p}\n{cmd} > {out_p} 2> {err_p}\necho $? > {rc_p}\n")
+    sh_p.chmod(0o755)
+    sh("hyprctl", "dispatch", "exec", str(sh_p), env=env)
+    return {"sh": sh_p, "pid": pid_p, "out": out_p, "err": err_p, "rc": rc_p}
+
+
+def dbus_agent_name(pid: int) -> str:
+    """Unique system-bus name owned by `pid`, or ''."""
+    for ln in sh("busctl", "--system", "list", "--no-legend").stdout.splitlines():
+        cols = ln.split()
+        if len(cols) >= 2 and cols[0].startswith(":") and cols[1] == str(pid):
+            return cols[0]
+    return ""
 
 
 def main() -> int:
@@ -233,15 +260,21 @@ def main() -> int:
     cfgdir = pathlib.Path.home() / ".config/obuntu/phone"
     tmp = pathlib.Path("/tmp/phone-e2e"); tmp.mkdir(exist_ok=True)
     watch = ProcWatch(SECRET)
+    skip_env = {os.getpid()} if (not a.password_file and "OBUNTU_STANDIN_LOGIN_PASSWORD" in os.environ) else set()
+    login_watch = ProcWatch(LOGIN_PW, skip_env_pids=skip_env)
+    sudoers_tmp = "/etc/sudoers.d/99-obuntu-phone-e2e-askpass"
+    me = sh("id", "-un").stdout.strip()
+    display_sid = sh("loginctl", "show-user", str(os.getuid()), "--property=Display", "--value").stdout.strip() or "1"
 
     def op(*args: str) -> subprocess.CompletedProcess:
         return sh("/usr/local/bin/obuntu-phone", *args, env=S.env)
 
-    unit = pathlib.Path("/etc/systemd/user/obuntu-phone.service")
-    src = pathlib.Path(__file__).with_name("obuntu-phone.service")
-    if src.is_file():               # sync_overlay copies overlay/usr only; the package puts the unit in /etc
-        sh("sudo", "-n", "cp", str(src), str(unit))
-        sh("systemctl", "--user", "daemon-reload", env=S.env)
+    for uname in ("obuntu-phone.service", "obuntu-polkit-agent.service"):
+        unit = pathlib.Path("/etc/systemd/user") / uname
+        src = pathlib.Path(__file__).with_name(uname)
+        if src.is_file():           # sync_overlay copies overlay/usr + etc/systemd/user; keep fallback if pushed directly
+            sh("sudo", "-n", "cp", str(src), str(unit))
+            sh("systemctl", "--user", "daemon-reload", env=S.env)
     # the second network: a veth pair, the phone end inside its own namespace
     sh("sudo", "-n", "ip", "netns", "del", NS)
     sh("sudo", "-n", "ip", "link", "del", VG)
@@ -279,11 +312,15 @@ def main() -> int:
             sh("sudo", "-n", "ufw", "delete", "allow", "47800/tcp")
             check("...the guest's other address is refused: the server is not listening there", c.get("open") is False, f"{guest_other} {c}")
 
-        # ---------------------------------------------------------------- pairing
+        # ---------------------------------------------------------------- pairing (2FA: QR token + real PAM login password)
+        login_watch.start()
         pj = json.loads(op("pair", "--json").stdout)
         check("pairing gives a QR (a module matrix) and a URL with a one-time code", len(pj["qr"]) > 20 and "/pair#t=" in pj["url"])
+        r_bad = phone(op="pair", url=pj["url"], name="Wrong PW", password="wrong-login-password-e2e")
+        check("2FA pairing refuses a wrong login password via PAM (403) without pairing",
+              r_bad.get("ok") is False and "403" in str(r_bad.get("error", "")) and json.loads(op("devices", "--json").stdout) == [], str(r_bad))
         r = phone(op="pair", url=pj["url"], name="E2E phone")
-        check("the phone pairs from the QR", r.get("ok"), str(r))
+        check("the phone pairs from the QR with the real login password", r.get("ok"), str(r))
         devs = json.loads(op("devices", "--json").stdout)
         check("the desk lists the paired phone", [d["name"] for d in devs] == ["E2E phone"])
         r2 = phone(op="pair", url=pj["url"], name="Second")
@@ -355,7 +392,8 @@ def main() -> int:
         res = card.result(60)
         check("the asker got a one-use reference", res.get("ref") is True, str(res))
         check("the value reached the broker intact: openssl encrypted with it", res.get("run_ok") is True, str(res))
-        dec = sh("openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-in", str(enc), "-pass", f"pass:{SECRET}")
+        dec = subprocess.run(["openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-in", str(enc), "-pass", "stdin"],
+                             input=SECRET + "\n", capture_output=True, text=True, timeout=30)
         check("...and only that value decrypts it", dec.stdout == "obuntu phone e2e", dec.stderr[:100])
         time.sleep(1)
         watch.stop = True
@@ -364,6 +402,152 @@ def main() -> int:
         check("the password was never in any process argument or environment", watch.hits == [] and watch.sweeps > 20, f"{watch.hits[:3]} sweeps={watch.sweeps}")
         for p in (tmp / "plain.txt", enc):
             p.unlink(missing_ok=True)
+
+        # ---------------------------------------------------------------- Phase 2: live polkitd, sudo -A, and USB prompts
+        check("obuntu-polkit-agent.service is inactive before polkit on",
+              sh("systemctl", "--user", "is-active", "obuntu-polkit-agent.service", env=S.env).stdout.strip() != "active")
+        since = time.strftime("%Y-%m-%d %H:%M:%S")
+        r = op("polkit", "on")
+        check("obuntu-phone polkit on enables phone root prompts", r.returncode == 0 and json.loads(op("status", "--json").stdout).get("polkit_enabled") is True, r.stdout + r.stderr)
+        agent_up = wait_for(lambda: sh("systemctl", "--user", "is-active", "obuntu-polkit-agent.service", env=S.env).stdout.strip() == "active", 15)
+        check("obuntu-polkit-agent.service is active", bool(agent_up))
+        reg_log = wait_for(lambda: "obuntu-polkit-agent: registered" in sh("journalctl", "--user", "-u", "obuntu-polkit-agent.service", "--since", since, "--no-pager", "-q", env=S.env).stdout, 15)
+        check("obuntu-polkit-agent registers with live polkitd on system D-Bus", bool(reg_log),
+              sh("journalctl", "--user", "-u", "obuntu-polkit-agent.service", "--since", since, "--no-pager", "-q", env=S.env).stdout[-200:])
+        agent_pid_s = sh("systemctl", "--user", "show", "-p", "MainPID", "--value", "obuntu-polkit-agent.service", env=S.env).stdout.strip()
+        agent_bus = wait_for(lambda: dbus_agent_name(int(agent_pid_s)) if agent_pid_s.isdigit() and int(agent_pid_s) > 0 else "", 10) or ""
+        dup = hypr_exec(S.env, tmp, "pk-dup-reg",
+                        f"busctl --system call org.freedesktop.PolicyKit1 /org/freedesktop/PolicyKit1/Authority "
+                        f"org.freedesktop.PolicyKit1.Authority RegisterAuthenticationAgent '(sa{{sv}})ss' "
+                        f"unix-session 1 session-id s {display_sid} en_US.UTF-8 /org/obuntu/TestDuplicate")
+        dup_rc = wait_for(lambda: dup["rc"].read_text().strip() if dup["rc"].is_file() else "", 10) or ""
+        dup_err = dup["err"].read_text() if dup["err"].is_file() else ""
+        check("live polkitd confirms an authentication agent is registered for this session on system D-Bus",
+              bool(agent_bus) and dup_rc != "0" and "already exists" in dup_err,
+              f"bus={agent_bus} rc={dup_rc} err={dup_err[:120]}")
+        unauth = sh("sudo", "-n", "busctl", "--system", "call", agent_bus, "/org/obuntu/PolkitAgent", "org.freedesktop.PolicyKit1.AuthenticationAgent", "CancelAuthentication", "s", "fake-cookie") if agent_bus else None
+        check("non-polkitd D-Bus caller to /org/obuntu/PolkitAgent is refused (AccessDenied)",
+              bool(unauth and unauth.returncode != 0 and ("access denied" in unauth.stderr.lower() or "only polkitd" in unauth.stderr.lower())),
+              unauth.stderr if unauth else "")
+        check("hyprpolkitagent stepped aside while obuntu-polkit-agent runs", sh("pgrep", "-u", str(os.getuid()), "-x", "hyprpolkitagent").returncode != 0)
+
+        # revoke any temporary polkit authorizations so every check genuinely prompts
+        sh("sudo", "-n", "busctl", "--system", "call", "org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority",
+           "org.freedesktop.PolicyKit1.Authority", "RevokeTemporaryAuthorizations", "(sa{sv})", "unix-session", "1", "session-id", "s", display_sid)
+
+        # desk-only action (org.freedesktop.policykit.exec): NEVER offered to phone
+        desk_only = hypr_exec(S.env, tmp, "pk-desk-only", "/usr/bin/pkcheck --action-id org.freedesktop.policykit.exec --process $$ --allow-user-interaction")
+        desk_pid = wait_for(lambda: desk_only["pid"].read_text().strip() if desk_only["pid"].is_file() else "", 10) or ""
+        time.sleep(3)
+        desk_card = phone(op="card")["card"]
+        check("desk-only polkit action (org.freedesktop.policykit.exec) is still waiting and never offered to the phone",
+              desk_card is None and not desk_only["rc"].is_file(),
+              f"card={desk_card} rc_exists={desk_only['rc'].is_file()} err={(desk_only['err'].read_text() if desk_only['err'].is_file() else '')[:120]}")
+        if desk_pid.isdigit():
+            sh("pkill", "-TERM", "-P", desk_pid)
+            sh("kill", "-TERM", desk_pid)
+        wait_for(lambda: desk_only["rc"].is_file(), 10)
+        time.sleep(0.8)
+
+        # non-desk-only polkit action (org.obuntu.cooling.set) via live pkcheck + live polkitd
+        time.sleep(6)                                     # keep headroom in the per-phone answer bucket
+        pk = hypr_exec(S.env, tmp, "pk-cooling", "/usr/bin/pkcheck --action-id org.obuntu.cooling.set --process $$ --allow-user-interaction")
+        pcard = wait_for(lambda: phone(op="card")["card"], 20)
+        check("live polkitd BeginAuthentication delivers a system-auth card to the phone",
+              bool(pcard) and pcard.get("kind") == "system-auth" and pcard.get("action_id") == "org.obuntu.cooling.set"
+              and pcard.get("account") == me and "cookie" not in json.dumps(pcard),
+              str(pcard)[:200])
+        if pcard:
+            r_wrong = phone(op="password", card=pcard, value="wrong-polkit-pw-e2e")
+            check("live polkitd/PAM refuses a wrong password from the phone (403)",
+                  r_wrong.get("status") == 403 and "Wrong password" in json.dumps(r_wrong), str(r_wrong))
+            pcard2 = wait_for(lambda: (lambda c: c if c and c.get("id") != pcard["id"] else None)(phone(op="card")["card"]), 20)
+            check("after wrong password, polkit agent posts a fresh card with notice",
+                  bool(pcard2) and pcard2.get("kind") == "system-auth" and "Wrong password" in str(pcard2.get("notice", "")), str(pcard2)[:200])
+            if pcard2:
+                r_ok = phone(op="password", card=pcard2, value=LOGIN_PW)
+                check("live polkitd/PAM accepts the encrypted password from the phone (200)", r_ok.get("status") == 200, str(r_ok))
+        pk_rc = wait_for(lambda: pk["rc"].read_text().strip() if pk["rc"].is_file() else "", 20) or ""
+        check("real polkit authorization check succeeded after phone auth (exit 0)",
+              pk_rc == "0", f"rc={pk_rc} out={(pk['out'].read_text() if pk['out'].is_file() else '')[:120]} err={(pk['err'].read_text() if pk['err'].is_file() else '')[:120]}")
+        audit_text = (pathlib.Path.home() / ".local/state/obuntu/computer-audit.jsonl").read_text()
+        check("polkit phone auth recorded in audit log without secrets",
+              "phone-permission" in audit_text and "org.obuntu.cooling.set" in audit_text and LOGIN_PW not in audit_text)
+
+        # sudo -A via sh/askpass answered from the stand-in phone
+        time.sleep(6)
+        subprocess.run(["sudo", "-n", "tee", sudoers_tmp], input=f"{me} ALL=(root) PASSWD: /usr/bin/id\n", text=True, capture_output=True, check=True)
+        sh("sudo", "-n", "chmod", "0440", sudoers_tmp)
+        try:
+            ask_env = {**S.env, "SUDO_ASKPASS": "/usr/local/lib/obuntu/sh/askpass"}
+            sudo_p = subprocess.Popen(["sudo", "-k", "-A", "/usr/bin/id", "-u"], env=ask_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            scard = wait_for(lambda: phone(op="card")["card"], 20)
+            check("sudo -A via sh/askpass delivers a system-auth card (org.obuntu.sudo) to the phone",
+                  bool(scard) and scard.get("kind") == "system-auth" and scard.get("action_id") == "org.obuntu.sudo", str(scard)[:200])
+            if scard:
+                r_sudo = phone(op="password", card=scard, value=LOGIN_PW)
+                check("phone answers sudo -A with encrypted password (200)", r_sudo.get("status") == 200, str(r_sudo))
+            try:
+                so, se = sudo_p.communicate(timeout=20)
+                sudo_rc = sudo_p.returncode
+            except subprocess.TimeoutExpired:
+                sudo_p.kill()
+                so, se, sudo_rc = "", "timeout", -1
+            check("sudo -A authenticated as root (id -u == 0)", sudo_rc == 0 and so.strip() == "0", f"rc={sudo_rc} out={so!r} err={se[:120]!r}")
+        finally:
+            sh("sudo", "-n", "rm", "-f", sudoers_tmp)
+
+        # obuntu-phone usb-prompt: allow, block, and timeout-blocks
+        time.sleep(12)                                    # replenish per-phone answer bucket
+        usb_rule = 'allow id 046d:c31c serial "000012345678" name "E2E Keyboard" via-port "1-4" with-interface { 03:01:01 }'
+        u1 = subprocess.Popen(["/usr/local/bin/obuntu-phone", "usb-prompt", "--rule", usb_rule, "--timeout", "20", "--json"],
+                              env=S.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        uc1 = wait_for(lambda: phone(op="card")["card"], 20)
+        check("usb-prompt delivers a usb-auth card with keyboard warning and masked serial",
+              bool(uc1) and uc1.get("kind") == "usb-auth" and "keyboard" in str(uc1.get("warn", "")).lower() and "...5678" in json.dumps(uc1) and "00001234" not in json.dumps(uc1),
+              str(uc1)[:200])
+        if uc1:
+            r_u1 = phone(op="answer", card=uc1, decision="approve")
+            check("phone allows USB device (200)", r_u1.get("status") == 200, str(r_u1))
+        u1_out, u1_err = u1.communicate(timeout=25)
+        check("usb-prompt allow exits 0 with decision=allow", u1.returncode == 0 and '"allow"' in u1_out, f"rc={u1.returncode} out={u1_out!r} err={u1_err[:120]!r}")
+
+        time.sleep(6)
+        u2 = subprocess.Popen(["/usr/local/bin/obuntu-phone", "usb-prompt", "--id", "1234:5678", "--name", "E2E Stick", "--interface", "08:06:50", "--timeout", "20", "--json"],
+                              env=S.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        uc2 = wait_for(lambda: phone(op="card")["card"], 20)
+        check("usb-prompt delivers a non-keyboard usb-auth card (no keyboard warning)",
+              bool(uc2) and uc2.get("kind") == "usb-auth" and not uc2.get("warn"), str(uc2)[:200])
+        if uc2:
+            r_u2 = phone(op="answer", card=uc2, decision="deny")
+            check("phone blocks USB device (200)", r_u2.get("status") == 200, str(r_u2))
+        u2_out, u2_err = u2.communicate(timeout=25)
+        check("usb-prompt block exits 1 with decision=block", u2.returncode == 1 and '"block"' in u2_out, f"rc={u2.returncode} out={u2_out!r} err={u2_err[:120]!r}")
+
+        u3 = subprocess.Popen(["/usr/local/bin/obuntu-phone", "usb-prompt", "--id", "1234:9999", "--name", "E2E Timeout", "--timeout", "5", "--json"],
+                              env=S.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        uc3 = wait_for(lambda: phone(op="card")["card"], 10)
+        check("usb-prompt timeout test posts card to phone", bool(uc3) and uc3.get("kind") == "usb-auth", str(uc3)[:200])
+        u3_out, u3_err = u3.communicate(timeout=20)
+        check("usb-prompt timeout blocks (exit 1, decision=block) and withdraws card",
+              u3.returncode == 1 and '"block"' in u3_out and wait_for(lambda: phone(op="card")["card"] is None, 5),
+              f"rc={u3.returncode} out={u3_out!r} err={u3_err[:120]!r}")
+
+        # polkit off stops agent and restores hyprpolkitagent
+        r_poff = op("polkit", "off")
+        check("obuntu-phone polkit off disables phone root prompts",
+              r_poff.returncode == 0 and wait_for(lambda: sh("systemctl", "--user", "is-active", "obuntu-polkit-agent.service", env=S.env).stdout.strip() != "active", 15))
+        check("ExecStopPost restores hyprpolkitagent when obuntu-polkit-agent stops",
+              bool(wait_for(lambda: sh("pgrep", "-u", str(os.getuid()), "-f", "hyprpolkitagent").returncode == 0, 10)))
+
+        # leak scan for LOGIN_PW across journald, state/config files, and process argv/environ
+        time.sleep(1)
+        login_watch.stop = True
+        login_hits = scan(LOGIN_PW, [str(cfgdir), str(pathlib.Path.home() / ".config/obuntu"), str(pathlib.Path.home() / ".local/state/obuntu/phone")])
+        check("the login password never leaked to journald, ~/.local/state/obuntu/phone, ~/.config/obuntu or any guest file",
+              login_hits == [], str(login_hits))
+        check("the login password never appeared in any process argv or environ",
+              login_watch.hits == [] and login_watch.sweeps > 20, f"{login_watch.hits[:3]} sweeps={login_watch.sweeps}")
 
         # ---------------------------------------------------------------- rate limits and unknown routes
         codes = [phone(op="raw", method="GET", path=p)["status"] for p in ("/api/run", "/etc/passwd", "/../../etc/shadow")]
@@ -385,8 +569,11 @@ def main() -> int:
         check("the unit is inactive", sh("systemctl", "--user", "is-active", "obuntu-phone.service", env=S.env).stdout.strip() in ("inactive", "failed", "unknown"))
     finally:
         watch.stop = True
+        login_watch.stop = True
+        sh("sudo", "-n", "rm", "-f", sudoers_tmp)
         if phone:
             phone.close()
+        op("polkit", "off")
         op("off")
         op("forget-all")
         op("interface", "remove", VG)
