@@ -70,6 +70,12 @@ class ObuntuPhonePackageSplitTests(unittest.TestCase):
             self.assertNotIn("obuntu-phone", ws_depends, f"obuntu-phone leaked into obuntu-workstation Depends: {ws_depends}")
             self.assertIn("obuntu-phone", ws_suggests, f"obuntu-phone missing from obuntu-workstation Suggests: {ws_suggests}")
 
+            # obuntu-phone must cleanly replace pre-split obuntu-ai packages on upgrade
+            phone_breaks = subprocess.check_output(["dpkg-deb", "-f", str(debs["obuntu-phone"]), "Breaks"], text=True)
+            phone_replaces = subprocess.check_output(["dpkg-deb", "-f", str(debs["obuntu-phone"]), "Replaces"], text=True)
+            self.assertIn("obuntu-ai (<<", phone_breaks)
+            self.assertIn("obuntu-ai (<<", phone_replaces)
+
             # Phone companion files live in obuntu-phone, NOT in obuntu-ai
             phone_contents = subprocess.check_output(["dpkg-deb", "-c", str(debs["obuntu-phone"])], text=True)
             ai_contents = subprocess.check_output(["dpkg-deb", "-c", str(debs["obuntu-ai"])], text=True)

@@ -484,6 +484,8 @@ exit 0
     "obuntu-phone": {
         "depends": f"obuntu-core (= {version}), python3, python3-cryptography",
         "recommends": "qrencode, python3-gi",
+        "breaks": f"obuntu-ai (<< {version})",
+        "replaces": f"obuntu-ai (<< {version})",
         "description": "Obuntu optional phone companion & remote approval agent (opt-in)\n"
                        " Pair a phone over encrypted LAN/Tailscale for status, quick actions & polkit approvals.\n"
                        " Optional package: not installed by default on Bare or Workstation installs.",
@@ -603,6 +605,8 @@ with tempfile.TemporaryDirectory(prefix="obuntu-debs-") as td:
             f"Depends: {meta['depends']}\n"
             + (f"Recommends: {meta['recommends']}\n" if meta.get("recommends") else "")
             + (f"Suggests: {meta['suggests']}\n" if meta.get("suggests") else "")
+            + (f"Breaks: {meta['breaks']}\n" if meta.get("breaks") else "")
+            + (f"Replaces: {meta['replaces']}\n" if meta.get("replaces") else "")
             + f"Description: {meta['description']}\n"
         )
         (debian_dir / "control").write_text(control, encoding="utf-8")
