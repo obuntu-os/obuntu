@@ -1715,21 +1715,24 @@ fn paused_quiet_disabled_cleartext_and_network_error_safety() {
 fn async_delivery_never_blocks_the_caller() {
     let h = Hk { f: Fx::new() };
     h.write_hooks(json!({"webhooks": [{"name": "slow", "url": "https://example.invalid/slow"}], "commands": []}));
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
-    let tx = Mutex::new(tx);
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<String>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let done_tx = Mutex::new(done_tx);
+    let release_rx = Mutex::new(release_rx);
     let poster: Poster = Arc::new(move |url: &str, _h: &[(String, String)], _b: &[u8]| {
-        std::thread::sleep(Duration::from_millis(300));
-        tx.lock().unwrap().send(url.to_string()).unwrap();
+        let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+        done_tx.lock().unwrap().send(url.to_string()).unwrap();
         Ok(200)
     });
     let d = Delivery { poster, spawn: hooks::default_spawn(), async_mode: true };
     let ev = events::event_from_journal(&coredump(), &sys_env(&no_runner, true)).unwrap();
     let (p, new) = h.f.store.record(&ev, None);
-    let t = std::time::Instant::now();
+    // If dispatch blocked on the poster, this call would wait for release_tx (which hasn't fired yet).
     let res = hooks::dispatch(&p, new, &h.f.store, None, &d);
-    assert!(t.elapsed() < Duration::from_millis(250));
     assert_eq!((gs(&res[0], "name"), res[0]["queued"].clone()), ("slow", json!(true)));
-    assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), "https://example.invalid/slow");
+    assert!(done_rx.try_recv().is_err());
+    release_tx.send(()).unwrap();
+    assert_eq!(done_rx.recv_timeout(Duration::from_secs(5)).unwrap(), "https://example.invalid/slow");
 }
 
 #[test]
