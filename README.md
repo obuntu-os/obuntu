@@ -256,7 +256,7 @@ Test machine: Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obunt
 | Security | Join an LDAP directory | Experimental | Not tested end to end yet. |
 | Security | Signed organisation policy | Experimental | Not tested end to end yet. |
 | Security | Policy from your own HTTPS server | Experimental | Not tested end to end yet. |
-| Security | Obuntu Cloud service (Cloudflare Workers) | Experimental | Not tested end to end yet. |
+| Security | Obuntu Cloud & Enterprise Center web console (obuntu-console) | Experimental | Not tested end to end yet. |
 | Security | Join Obuntu Cloud | Experimental | Not tested end to end yet. |
 | Security | Permissions by group (roles) | Experimental | Not tested end to end yet. |
 | Security | Obuntu Cloud administrator roles | Experimental | Not tested end to end yet. |

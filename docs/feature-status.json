@@ -1341,15 +1341,15 @@
     },
     {
       "id": "cloud-service",
-      "name": "Obuntu Cloud service (Cloudflare Workers)",
-      "description": "An optional device-management and signed-policy service (Cloudflare Workers with D1, plus the Enterprise Center web console and self-hosted console server) that lives in its own open-source repository (https://github.com/obuntu-os/obuntu-cloud), as an alternative to a self-hosted directory: tenants, one-time join codes, device keys, signed policy with update rings, hourly check-in, Cyber Essentials Plus evidence export and OIDC sign-in for admins. Obuntu stays 100% standalone without it (only the optional dormant client ships in the OS and stays inactive unless an organisation joins a server). Tested locally against an in-memory database; never deployed to Cloudflare. Not a Samba AD replacement.",
+      "name": "Obuntu Cloud & Enterprise Center web console (obuntu-console)",
+      "description": "An optional device-management and signed-policy service (Cloudflare Workers or self-hosted `obuntu-console` APT package, plus the 11-section Enterprise Center web console) that lives in its own open-source repository (https://github.com/obuntu-os/obuntu-cloud), as an alternative to or paired with a self-hosted directory: per-tenant D1 databases & jurisdictions, TenantGuard Durable Object isolation, one-time join codes, TPM 2.0 attested device keys, signed policy with health-gated update rings, Flatpak/Snap allow-lists, confirmed wipe lifecycle, signed R2 compliance evidence archive with retention locks, SIEM webhooks & Queues, Directory + Cloud hybrid mode, SCIM 2.0 sync, and OIDC sign-in for admins. Obuntu stays 100% standalone without it (only the optional dormant client ships in the OS and stays inactive unless an organisation joins a server). Tested locally against an in-memory database; never deployed to Cloudflare. Not a Samba AD replacement.",
       "area": "Security",
       "status": "experimental"
     },
     {
       "id": "cloud-join",
       "name": "Join Obuntu Cloud",
-      "description": "obuntu-enterprise join --cloud, or \"Join Obuntu Cloud\" in the join wizard: a root-only device key, signed requests, an hourly signed-policy fetch checked like a self-hosted policy, a check-in with no personal data, remote lock and leave. Tested against the local service; not tested on screen or against Cloudflare.",
+      "description": "obuntu-enterprise join --cloud (with optional --tpm P-256 attestation and --with-directory hybrid mode), or \"Join Obuntu Cloud\" in the join wizard: a root-only or TPM-attested device key with atomic key rotation, signed requests, single-RTT hourly check-in with inline signed-policy enforcement (including Flatpak/Snap allow-lists), zero personal data, remote lock, explicit locally confirmed wipe lifecycle reports, and clean leave. Tested against the local v0.2.0 service (158 unit/E2E tests); not tested on screen, on TPM hardware, or against Cloudflare.",
       "area": "Security",
       "status": "experimental"
     },
