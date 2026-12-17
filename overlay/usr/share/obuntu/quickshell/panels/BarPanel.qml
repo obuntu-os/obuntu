@@ -157,7 +157,7 @@ Scope {
         WlrLayershell.namespace: "obuntu-panel"
         // Take the keyboard while open (a click outside closes it anyway), and
         // start on the first control so Tab / Space / arrows work immediately
-        WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+        WlrLayershell.keyboardFocus: dismiss.focusMode
         onVisibleChanged: if (visible) bpFocus.restart()
         Timer { id: bpFocus; interval: 50; onTriggered: { const f = Theme.firstFocusable(bpCard); if (f) f.forceActiveFocus(); else bpCard.forceActiveFocus(); } }
 

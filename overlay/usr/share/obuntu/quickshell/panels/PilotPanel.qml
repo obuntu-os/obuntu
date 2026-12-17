@@ -91,7 +91,7 @@ PanelWindow {
     color: "transparent"
     WlrLayershell.layer: WlrLayer.Top
     WlrLayershell.namespace: "obuntu-pilot-panel"
-    WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: dismiss.focusMode
 
     function focusedScreen() {
         const mon = Hyprland.focusedMonitor;
@@ -110,7 +110,10 @@ PanelWindow {
         Quickshell.execDetached(["obuntu-computer", "pilot", "tasks"]);   // marks tasks whose Pilot has gone as stopped
         tasksFile.reload();
         goalField.input.forceActiveFocus();
+        focusTimer.restart();
     }
+    // The window is not mapped yet in show(): assert focus again once it is (Esc must reach the card)
+    Timer { id: focusTimer; interval: 80; onTriggered: if (pp.open) goalField.input.forceActiveFocus() }
     function hide() { pp.open = false; }
     // Clicking another app or monitor hides the panel (only hides: tasks keep running).
     // Off while a task runs (Pilot's own clicks must not hide it) and not re-armed when the

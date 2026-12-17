@@ -1423,7 +1423,7 @@ Scope {
         WlrLayershell.namespace: "obuntu-panel"
         // Take the keyboard while open (the backdrop click closes it), so Tab, arrows
         // and Escape work however the panel was opened (bar click, keyboard, IPC).
-        WlrLayershell.keyboardFocus: dismiss.held ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+        WlrLayershell.keyboardFocus: dismiss.focusMode
 
         Timer {
             id: qpFocus

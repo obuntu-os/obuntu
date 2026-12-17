@@ -160,9 +160,12 @@ Scope {
                 acceptedButtons: Qt.AllButtons
                 onPressed: win.wake()
                 onWheel: win.wake()
+                // Motion while still arming just records where the pointer rests. Once armed, any
+                // real movement wakes: a lone jump (hyprctl movecursor, a warp) is a single event,
+                // so it must not be swallowed as the baseline.
                 onPositionChanged: m => {
-                    if (win.sx < 0) { win.sx = m.x; win.sy = m.y; return; }
-                    if (Math.abs(m.x - win.sx) + Math.abs(m.y - win.sy) > 8) win.wake();
+                    if (!win.armed) { win.sx = m.x; win.sy = m.y; return; }
+                    if (win.sx < 0 || Math.abs(m.x - win.sx) + Math.abs(m.y - win.sy) > 12) win.wake();
                 }
             }
         }
