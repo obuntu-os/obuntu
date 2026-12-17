@@ -36,12 +36,22 @@ class SiteDemoShotsTests(unittest.TestCase):
             self.assertTrue((home / ".hidden").is_file())
             self.assertIn("datagen", (home / ".hidden").read_text())
             self.assertTrue((home / "projects" / "obuntu-demo" / "src" / "main.rs").is_file())
+            self.assertTrue((home / "Projects" / "acme-api" / "Cargo.toml").is_file())
+            self.assertTrue((home / "Projects" / "acme-api" / "README.md").is_file())
+            self.assertTrue((home / "Projects" / "acme-api" / "src" / "main.rs").is_file())
+            self.assertTrue((home / ".config" / "user-dirs.dirs").is_file())
+            demo_term = pathlib.Path(info["demo_terminal"]).read_text()
+            self.assertIn("alex@obuntu", demo_term)
+            self.assertEqual(guest.check_text_neutral(demo_term), [])
             inc = (home / ".local" / "share" / "obuntu" / "doctor" / "incidents.json").read_text()
             self.assertEqual(guest.check_text_neutral(inc), [])
             prompt = (home / ".config" / "obuntu" / "demo-prompt.sh").read_text()
             self.assertEqual(guest.check_text_neutral(prompt), [])
             self.assertEqual(guest.check_text_neutral("demo6966 on obuntu-datagen-vm"), ["demo6966", "obuntu-datagen-vm"])
             self.assertTrue(pathlib.Path(info["doctor_incidents"]).is_file())
+            self.assertIn("desktop", guest.SHOT_SPECS)
+            self.assertEqual(guest.SHOT_SPECS["desktop"]["filename"], "obuntu-desktop.webp")
+            self.assertEqual(guest.SHOT_SPECS["desktop"]["png_filename"], "obuntu-desktop.png")
 
     def test_convert_and_validate_rejects_blank_and_converts_real_image(self):
         from PIL import Image, ImageDraw
@@ -122,6 +132,58 @@ class SiteDemoShotsTests(unittest.TestCase):
                 calls,
                 ["clone", "lock", "boot", "wait_for_session", "sync_overlay", "ssh:mkdir", "push", "ssh:env", "pull_tar", "destroy"],
             )
+
+    def test_run_capture_copies_png_when_png_filename_present(self):
+        import contextlib
+        import json
+        from PIL import Image, ImageDraw
+
+        @contextlib.contextmanager
+        def fake_lock(_vdir):
+            yield
+
+        def fake_ssh(_vdir, _name, cmd, **kwargs):
+            if cmd[0] == "env":
+                out = json.dumps({
+                    "results": [
+                        {
+                            "name": "desktop",
+                            "ok": True,
+                            "png": "/tmp/site-shots/out/desktop.png",
+                            "filename": "obuntu-desktop.webp",
+                            "png_filename": "obuntu-desktop.png",
+                            "title": "Obuntu desktop with Flea file manager and Ghostty terminal",
+                            "file_manager": "flea",
+                            "terminal": "ghostty",
+                        }
+                    ]
+                })
+                return mock.Mock(returncode=0, stdout=out, stderr="")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        def fake_pull_tar(_vdir, _name, _guest_dir, dest):
+            im = Image.new("RGB", (1920, 1080), (11, 14, 20))
+            ImageDraw.Draw(im).rectangle((64, 92, 952, 746), fill=(20, 26, 36))
+            ImageDraw.Draw(im).rectangle((968, 212, 1872, 862), fill=(59, 109, 255))
+            im.save(pathlib.Path(dest) / "desktop.png")
+
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = pathlib.Path(td) / "out"
+            with mock.patch.object(host.VM, "clone"), \
+                 mock.patch.object(host.VM, "vm_lock", side_effect=fake_lock), \
+                 mock.patch.object(host.VM, "boot"), \
+                 mock.patch.object(host.VM, "wait_for_session"), \
+                 mock.patch.object(host.VM, "sync_overlay"), \
+                 mock.patch.object(host.VM, "ssh", side_effect=fake_ssh), \
+                 mock.patch.object(host.VM, "push"), \
+                 mock.patch.object(host.VM, "pull_tar", side_effect=fake_pull_tar), \
+                 mock.patch.object(host.VM, "destroy"):
+                res = host.run_capture("siteshots", ["desktop"], out_dir, 4, 4096, vm_dir=pathlib.Path(td))
+            self.assertTrue(res["ok"])
+            self.assertTrue((out_dir / "obuntu-desktop.webp").is_file())
+            self.assertTrue((out_dir / "obuntu-desktop.png").is_file())
+            self.assertEqual(res["converted"][0]["file_manager"], "flea")
+            self.assertEqual(res["converted"][0]["terminal"], "ghostty")
 
 
 if __name__ == "__main__":

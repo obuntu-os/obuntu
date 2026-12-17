@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import shutil
 import sys
 import tempfile
 from typing import Any
@@ -110,7 +111,14 @@ def run_capture(
                     local_png = pull_root / pathlib.Path(item["png"]).name
                     local_webp = out_dir / item["filename"]
                     meta = convert_and_validate_png(local_png, local_webp)
-                    converted.append({**item, "webp": str(local_webp), **meta})
+                    entry: dict[str, Any] = {**item, "webp": str(local_webp), **meta}
+                    png_name = item.get("png_filename")
+                    if png_name:
+                        dest_png = out_dir / png_name
+                        dest_png.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(local_png, dest_png)
+                        entry["png_out"] = str(dest_png)
+                    converted.append(entry)
             return {"ok": True, "converted": converted}
     finally:
         if cloned:
@@ -120,7 +128,7 @@ def run_capture(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Capture neutral demo WebP screenshots in a throwaway practice VM")
     ap.add_argument("--clone", default="site-shots-demo", help="Disposable clone name")
-    ap.add_argument("--shots", default="phone,doctor,enterprise,all-apps", help="Comma-separated shots")
+    ap.add_argument("--shots", default="desktop,phone,doctor,enterprise,all-apps", help="Comma-separated shots")
     ap.add_argument("--out-dir", default=str(REPO / "build" / "site-shots"), help="Staging output directory")
     ap.add_argument("--cpus", type=int, default=4)
     ap.add_argument("--mem-mb", type=int, default=4096)
