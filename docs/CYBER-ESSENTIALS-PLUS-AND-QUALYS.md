@@ -36,7 +36,7 @@ What each control is mapped to, and the command to check it yourself. A row here
 | Automatic Security Updates | `unattended-upgrades` on a 4-hour systemd timer with catch-up | `systemctl status obuntu-instant-update.timer` |
 | Host Firewall | `ufw` enabled by default (`deny incoming`, `allow outgoing`) | `sudo ufw status verbose` |
 | Mandatory Access Control | AppArmor + `auditd` + sysctl hardening (Obuntu's own CE+ check only confirms the AppArmor module is loaded; use `aa-status` to see enforcing profiles). `fail2ban`'s SSH jail is enabled only when an SSH server is installed (none is by default) | `sudo aa-status` |
-| Full-Disk Encryption | LUKS2 on LVM + ext4, set up by the guided Obuntu installer (experimental) or the classic Ubuntu installer | `lsblk -f` |
+| Full-Disk Encryption | LUKS2 on LVM + ext4, set up by the guided Obuntu installer (tested) or the classic Ubuntu installer | `lsblk -f` |
 | UEFI Secure Boot | Official Ubuntu signed shim & kernel preserved in ISO | `mokutil --sb-state` |
 | Least Privilege | Checks for passwordless `sudo` and auto-login (doesn't change them). Password strength uses Ubuntu's default pwquality rules; the guided installer only warns about passwords shorter than 6 characters. WSL installs give the WSL user passwordless `sudo` | `obuntu-security sudo` |
 | Screen Lock Timeout | `hypridle` 5-minute lock by default (`hyprlock` PAM); users can change it in `~/.config/hypr/hypridle.conf`, so it is not enforced | `/usr/share/obuntu/hypr/hypridle.conf` |

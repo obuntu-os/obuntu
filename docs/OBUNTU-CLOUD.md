@@ -7,7 +7,7 @@ The optional **Obuntu Cloud** server (Cloudflare Workers + D1 service, 11-sectio
 - **Repository:** https://github.com/obuntu-os/obuntu-cloud
 - **Optional APT package (`obuntu.dev`):** `sudo apt install obuntu-console` (installs `/opt/obuntu-console`, `/usr/sbin/obuntu-console-setup`, and `obuntu-console.service` without starting any unconfigured service; also available in **Super+Space → Apps → Install → Service**).
 
-### Server & console capabilities (Experimental)
+### Server & console capabilities (Tested locally & in integration suite)
 - 11-section Enterprise Center web console (Cloudflare Workers or self-hosted `obuntu-console`)
 - Per-tenant D1 databases & jurisdictions, `TenantGuard` Durable Object rate/concurrency isolation
 - Signed R2 compliance evidence archive with retention locks, SIEM webhooks & Queues

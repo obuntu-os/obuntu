@@ -231,7 +231,7 @@ to it). The PC must already trust the key (`obuntu-policy configure ...` without
 **With AD:** you can combine both. Join AD for sign-in, then enrol the same PCs in a policy URL. Group Policy
 templates are described in the next section.
 
-### Windows Group Policy templates (ADMX) and Registry.pol (Experimental)
+### Windows Group Policy templates (ADMX) and Registry.pol (Tested)
 
 Admins who use the Windows Group Policy editor can manage Obuntu from it. Obuntu ships `Obuntu.admx` and
 `en-US/Obuntu.adml` (in `/usr/share/obuntu/enterprise/admx/`) covering the `lock`, `screen`, `usb`, `firewall`, `ai`,
@@ -283,7 +283,7 @@ obuntu-policy locked KEY [--json] | self-test
 
 ---
 
-## 2b. Permissions: who may do what, by group (Experimental)
+## 2b. Permissions: who may do what, by group (Tested)
 
 One permission model, enforced on the computer, driven by either way of managing it:
 
@@ -369,7 +369,7 @@ actions limited to a named list instead of blanket root, with short-lived approv
 the password again after 5 minutes); a polkit rule for virtual-machine control; policy validate / plan / apply as separate steps;
 drift detection against what was generated. Considered and *not* adopted here: restoring `nsswitch.conf` after updates (not needed so far: nothing in Obuntu's update path rewrites it), profile export from a reference PC (a signed policy is the profile).
 
-## 2c. Local admin password rotation (`obuntu-laps`, Experimental)
+## 2c. Local admin password rotation (`obuntu-laps`, Tested)
 
 LAPS: a random password for one local admin account, rotated on a schedule and escrowed where only admins can read it.
 
