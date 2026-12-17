@@ -1893,7 +1893,8 @@
           "id": "hibernate_off",
           "icon": "󰒲",
           "label": "Turn hibernation off",
-          "action": "obuntu-hibernate remove"
+          "action": "obuntu-hibernate remove",
+          "danger": true
         }
       ]
     },

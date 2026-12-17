@@ -40,11 +40,11 @@ list() {
   done <<<"$APPS"
 }
 
-# Simulate the purge; prints every package apt would remove. Fails if any is protected.
+# Simulate the removal; prints every package apt would remove. Fails if any is protected.
 check() {
   local sim removed bad
-  sim="$(LC_ALL=C apt-get -s purge "$@" 2>&1)" || { echo "$sim" | tail -5 >&2; return 1; }
-  removed="$(awk '/^Purg /{print $2}' <<<"$sim")"
+  sim="$(LC_ALL=C apt-get -s remove "$@" 2>&1)" || { echo "$sim" | tail -5 >&2; return 1; }
+  removed="$(awk '/^(Remv|Purg) /{print $2}' <<<"$sim")"
   echo "$removed"
   bad="$(grep -E "$PROTECT_RE" <<<"$removed" | tr '\n' ' ')"
   if [[ -n "$bad" ]]; then
@@ -71,8 +71,9 @@ remove() {
   removed="$(check "${pkgs[@]}" 2>"${TMPDIR:-/tmp}/obuntu-remove-apps.$$")" || rc=$?
   local err; err="$(cat "${TMPDIR:-/tmp}/obuntu-remove-apps.$$" 2>/dev/null)"; rm -f "${TMPDIR:-/tmp}/obuntu-remove-apps.$$"
   if (( dry )); then
-    echo "Plan: pkexec apt-get purge -y ${pkgs[*]}"
+    echo "Plan: pkexec apt-get remove -y ${pkgs[*]}"
     echo "  apt would remove: $(tr '\n' ' ' <<<"$removed")"
+    echo "  Your personal files, settings, and project folders are kept."
     (( rc == 0 )) || echo "  BLOCKED: ${err}"
     echo "(dry run: nothing changed)"
     return $rc
@@ -81,12 +82,12 @@ remove() {
     if gui; then obuntu_info "Not removed" "${err:-apt could not plan this removal.}"; else echo "$err" >&2; fi
     exit 1
   fi
-  local cmd="pkexec env DEBIAN_FRONTEND=noninteractive apt-get purge -y ${pkgs[*]} && echo && echo 'Removed. You can install them again from Install > Package.'"
+  local cmd="pkexec env DEBIAN_FRONTEND=noninteractive apt-get remove -y ${pkgs[*]} && echo && echo 'Removed. Your personal files, settings, and project folders are kept. You can install them again from Install > Package.'"
   if gui; then
     exec obuntu-task "Removing apps" "$cmd"
   else
-    printf 'Will remove: %s\nProceed? [y/N] ' "$(tr '\n' ' ' <<<"$removed")"; read -r a; [[ "$a" == [yY]* ]] || exit 0
-    sudo env DEBIAN_FRONTEND=noninteractive apt-get purge -y "${pkgs[@]}"
+    printf 'Will remove: %s\nYour personal files, settings, and project folders are kept.\nProceed? [y/N] ' "$(tr '\n' ' ' <<<"$removed")"; read -r a; [[ "$a" == [yY]* ]] || exit 0
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get remove -y "${pkgs[@]}"
   fi
 }
 
@@ -98,7 +99,7 @@ form() {
   if (( ${#avail[@]} == 0 )); then obuntu_info "Remove apps" "None of the optional preinstalled apps are left."; exit 0; fi
   spec="$(python3 -c '
 import json, sys
-fields = [{"id": "x", "type": "info", "value": "Tick the apps to remove. You can install them again later from Install > Package."}]
+fields = [{"id": "x", "type": "info", "value": "Tick the apps to remove. Your personal files, settings, and project folders are kept. You can install them again later from Install > Package."}]
 for row in sys.argv[1:]:
     i, l, n = row.split("|", 2)
     f = {"id": i, "type": "toggle", "label": l, "value": False}
@@ -109,11 +110,12 @@ print(json.dumps({"title": "Remove preinstalled apps", "icon": "󰆴", "ok": "Re
 ' "${avail[@]}")"
   out="$(obuntu-form "$spec")" || rc=$?
   (( rc == 0 )) || exit 0
-  local chosen
+  local chosen names
   chosen="$(python3 -c 'import json,sys; v=json.loads(sys.argv[1]).get("values",{}); print(" ".join(k for k,x in v.items() if x is True))' "$out")"
   [[ -n "$chosen" ]] || exit 0
   # shellcheck disable=SC2086
-  obuntu_confirm "Remove these apps?" "$(for id in $chosen; do field "$id" 3; done | paste -sd ',' | sed 's/,/, /g')" "Remove" || exit 0
+  names="$(for id in $chosen; do field "$id" 3; done | paste -sd ',' | sed 's/,/, /g')"
+  obuntu_confirm "Remove these apps?" "${names}. Your personal files, settings, and project folders are kept." "Remove" || exit 0
   # shellcheck disable=SC2086
   remove $chosen
 }
