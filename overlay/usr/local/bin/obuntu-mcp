@@ -838,6 +838,13 @@ class ComputerSession:
             want_clip = bool(args.get("include_clipboard", False))
             clip_ok = want_clip and bool(cpol.get("allow_clipboard_read", False))
             self._clear_last_state()
+            # Pre-check before observe_desktop so grim never even captures pixels when
+            # Teams, chat, mail, or a password manager is visible on the workspace.
+            _mons, _wins, _act, _cur = get_hyprland_context()
+            pre_hits = cloud_guard.blocked_apps(_wins, _act, monitors=_mons, policy=full)
+            if pre_hits:
+                tier = "fast"
+                inc_som = False
             if self._monitor is not None:
                 self._monitor.suspend_mouse_takeover(True)
             try:
@@ -846,10 +853,9 @@ class ComputerSession:
             finally:
                 if self._monitor is not None:
                     self._monitor.suspend_mouse_takeover(False)
-            self._last_state = st
             # Privacy guard: an outside AI agent is treated as cloud. With Teams, chat, mail or a password
             # manager on the captured workspace, no picture path and no text from those windows is returned.
-            hits = cloud_guard.blocked_in_state(st, full)
+            hits = cloud_guard.blocked_in_state(st, full) or pre_hits
             view = st
             if hits:
                 for pth in (st.som_image_path, st.screenshot_path):
@@ -857,6 +863,7 @@ class ComputerSession:
                         pathlib.Path(pth).unlink(missing_ok=True)
                 st.som_image_path = st.screenshot_path = ""
                 view = cloud_guard.redact_state(st, full)
+            self._last_state = view
             txt = format_for_model(view, compact=False, goal_hint=str(args.get("goal_hint", "")), redact=redact_pii)
             if hits:
                 txt = txt.replace("<screen untrusted>", "<screen untrusted>\n" + cloud_guard.model_note(hits), 1)
@@ -1241,11 +1248,20 @@ class ComputerSession:
         if name == "computer_locate_visual":
             desc = str(args.get("description", ""))
             self._clear_last_state()
+            _mons, _wins, _act, _cur = get_hyprland_context()
+            pre_hits = cloud_guard.blocked_apps(_wins, _act, monitors=_mons, policy=full)
+            if pre_hits:
+                return "REFUSED: " + cloud_guard.status_note(pre_hits) + ". Visual grounding is skipped."
             st_full = observe_desktop(tier="full", need_som=False, redact_pii=redact_pii, hud=self._hud)
-            self._last_state = st_full
             hits = cloud_guard.blocked_in_state(st_full, full)
             if hits:
+                for pth in (st_full.som_image_path, st_full.screenshot_path):
+                    if pth:
+                        pathlib.Path(pth).unlink(missing_ok=True)
+                st_full.som_image_path = st_full.screenshot_path = ""
+                self._clear_last_state()
                 return "REFUSED: " + cloud_guard.status_note(hits) + ". Visual grounding is skipped."
+            self._last_state = st_full
             tgt_id, backend = locate_visual_with_grounder(desc, st_full, ai_cfg)
             if tgt_id:
                 return f"Visual grounder ({backend}) located '{desc}' at target '{tgt_id}'. You can now call computer_click(target='{tgt_id}')."
