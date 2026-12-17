@@ -95,11 +95,18 @@ EOF
     if [[ ${#s1_debs[@]} -eq 0 ]]; then
       echo "WARNING: no obuntu-s1_*.deb in /debs; the on-device command model runner will not be in this repo" >&2
     fi
+    # obuntu-doctor (native Doctor) is a hard Depends of obuntu-core, so a repo without it could not install obuntu-core.
+    # The obuntu-*.deb glob above already picks it up; the explicit check is there to fail loudly when it is missing.
+    doc_debs=(/debs/obuntu-doctor_*.deb)
+    if [[ ${#doc_debs[@]} -eq 0 ]]; then
+      echo "ERROR: no obuntu-doctor_*.deb in /debs (obuntu-core depends on it; build it with scripts/build-ai-studio-deb.sh)" >&2
+      exit 1
+    fi
     if [[ ${#ob_debs[@]} -lt 5 ]]; then
       echo "ERROR: expected 5 obuntu-*.deb packages in /debs, found ${#ob_debs[@]}" >&2
       exit 1
     fi
-    cp -a "${qs_debs[@]}" "${wp_debs[@]}" "${ob_debs[@]}" /repo/pool/main/
+    cp -a "${qs_debs[@]}" "${wp_debs[@]}" "${ob_debs[@]}" /repo/pool/main/   # ob_debs includes obuntu-ai-studio, obuntu-s1 and obuntu-doctor
 
     cd /repo
     apt-ftparchive --arch amd64 packages pool/main > dists/resolute/main/binary-amd64/Packages

@@ -56,7 +56,7 @@ jobs:
       - name: Build waypilot-core Rust accelerator .deb natively (${{ matrix.arch }}) against official Ubuntu 26.04 LTS
         run: ./scripts/build-waypilot-core-deb.sh
 
-      - name: Build obuntu-ai-studio (optional Rust + GPUI "Obuntu AI" window) + obuntu-s1 (on-device command model runner) .debs natively (${{ matrix.arch }})
+      - name: Build obuntu-ai-studio (optional Rust + GPUI "Obuntu AI" window) + obuntu-s1 (on-device command model runner) + obuntu-doctor (native Doctor) .debs natively (${{ matrix.arch }})
         run: ./scripts/build-ai-studio-deb.sh
 
       - name: Build obuntu-gliff (optional Gliff remote desktop, pinned upstream tag; amd64 only) .deb
@@ -71,6 +71,7 @@ jobs:
             build/debs/waypilot-core_*.deb
             build/debs/obuntu-ai-studio_*.deb
             build/debs/obuntu-s1_*.deb
+            build/debs/obuntu-doctor_*.deb
             build/debs/obuntu-gliff_*.deb
 
   unit-tests:
