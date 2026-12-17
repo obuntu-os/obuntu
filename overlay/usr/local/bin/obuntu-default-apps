@@ -319,6 +319,9 @@ def main(a: list[str]) -> int:
         sync(kinds=[a[1]])
         did = load().get(a[1], "")
         p = find_path(did) if did else ""
+        if not p and a[1] == "terminal":
+            # Nothing chosen: Ghostty is Obuntu's terminal, so report it rather than an empty default
+            p = find_path("com.mitchellh.ghostty.desktop")
         if p:
             print(p)
             return 0

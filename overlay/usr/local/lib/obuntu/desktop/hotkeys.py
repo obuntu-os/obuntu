@@ -1104,11 +1104,13 @@ def layer_open() -> bool | None:
     return walk(data)
 
 
-def capture_guard(timeout: float = 10.0, poll: float = 0.2) -> int:
+def capture_guard(timeout: float = 10.0, poll: float = 0.2, grace: float = 3.0) -> int:
     """Enter the empty key mode, then ALWAYS leave it: when the panel ends the capture
     (token removed), when the panel's surface goes away (closed or crashed), or after
     `timeout` seconds, whichever comes first. Runs detached from the shell, so a shell
-    crash can't leave the keyboard in the empty mode."""
+    crash can't leave the keyboard in the empty mode. A panel that is still opening (the
+    launcher's "Assign keyboard shortcut…" starts the capture as the panel appears) has no
+    layer surface yet, so "gone" only counts once it was seen, or after `grace` seconds."""
     tok = capture_token()
     tok.parent.mkdir(parents=True, exist_ok=True)
     mine = f"{os.getpid()} {time.time()}"
@@ -1120,12 +1122,16 @@ def capture_guard(timeout: float = 10.0, poll: float = 0.2) -> int:
             return 1
         deadline = time.monotonic() + timeout
         misses = 0
+        seen = False
+        grace_end = time.monotonic() + grace
         while time.monotonic() < deadline:
             time.sleep(poll)
             if read_or_none(tok) != mine:
                 break                                   # ended (or a newer capture took over)
             st = layer_open()
-            misses = misses + 1 if st is False else 0
+            if st:
+                seen = True
+            misses = misses + 1 if (st is False and (seen or time.monotonic() >= grace_end)) else 0
             if misses >= 2:
                 break                                   # panel closed or the shell died
         return 0
