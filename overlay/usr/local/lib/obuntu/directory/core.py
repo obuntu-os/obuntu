@@ -51,7 +51,7 @@ FIREWALL_PORTS = (
     ("tcp", "464", "Kerberos password change"), ("udp", "464", "Kerberos password change"),
     ("tcp", "636", "LDAPS"),
     ("tcp", "3268", "Global catalog"), ("tcp", "3269", "Global catalog over TLS"),
-    ("tcp", "49152:49251", "RPC (Samba's restricted dynamic range)"),
+    ("tcp", "49152:49251", "RPC (restricted dynamic range)"),
 )
 RPC_RANGE = "49152-49251"
 

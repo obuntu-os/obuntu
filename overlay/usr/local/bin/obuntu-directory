@@ -659,6 +659,9 @@ def dispatch(a) -> int:
             return 0
         if any(x["status"] == "fail" for x in res["checks"]):
             print("\nPre-flight failed.", file=sys.stderr)
+            for x in res["checks"]:
+                if x["status"] == "fail":
+                    print(f"  FAIL {x['label']}: {x.get('detail', '')}", file=sys.stderr)
             return 1
         pw = read_password(a, "Administrator password: ")
         ok = admin("setup", {"params": p}, pw, stream=lambda ln: print(ln, flush=True))["ok"]

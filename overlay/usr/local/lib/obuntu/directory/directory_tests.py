@@ -90,6 +90,27 @@ class Setup(unittest.TestCase):
         self.assertGreater(core.cert_days_left(crt), 800)
 
 
+class UfwComments(unittest.TestCase):
+    def test_comments_are_plain_text_ufw_accepts(self):
+        """ufw rejects a comment with a quote character (\"Invalid syntax\"), which stopped a real setup at the RPC range rule."""
+        for c in core.ufw_commands(core.validate_setup(SETUP)):
+            comment = c[c.index("comment") + 1]
+            self.assertRegex(comment, r"^[A-Za-z0-9 :(),./-]+$", comment)
+
+
+class DcDetection(unittest.TestCase):
+    def test_stock_smb_conf_comment_is_not_a_domain_controller(self):
+        stock = ('# Most people will want "standalone server" or "member server".\n'
+                 '# Running as "active directory domain controller" will require first\n'
+                 '# running "samba-tool domain provision" to wipe databases and create a new domain.\n'
+                 '   server role = standalone server\n')
+        self.assertFalse(server.is_dc_conf(stock))
+
+    def test_a_configured_domain_controller_is_detected(self):
+        self.assertTrue(server.is_dc_conf("[global]\n\tserver role = active directory domain controller\n"))
+        self.assertFalse(server.is_dc_conf("# server role = active directory domain controller\n"))
+
+
 class Commands(unittest.TestCase):
     def test_every_command_is_a_list_and_passwords_use_stdin(self):
         cases = {"user_create": {"user": "alice", "given_name": "Alice", "mail": "a@corp.example", "password": STRONG},
@@ -310,6 +331,11 @@ class ServerOps(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_the_stock_file_server_is_stopped_not_only_masked(self):
+        """A still-running smbd kept port 445 and its pidfile, so samba-ad-dc could not start (seen in the VM proof)."""
+        steps = server.setup_steps(core.validate_setup(SETUP), self.root, self.srv.runner)
+        self.assertIn("--now", next(st.argv for st in steps if st.id == "services"))
 
     def test_setup_plan_has_the_whole_story_and_dry_run_runs_nothing(self):
         steps = server.setup_steps(core.validate_setup(SETUP), self.root, self.srv.runner)

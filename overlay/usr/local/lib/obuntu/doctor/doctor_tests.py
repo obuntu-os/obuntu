@@ -63,6 +63,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="doctor-test-"))
         self.store = st.Store(self.tmp / "state")
+        p = mock.patch.object(core, "coredump_available", return_value=True)
+        p.start()
+        self.addCleanup(p.stop)
         self.popups: list[list[str]] = []
         self.notifier = core.Notifier(self.store, spawn=self.popups.append)
         patcher = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.tmp / "cfg"), "OBUNTU_DOCTOR_VERIFY_WAIT": "0"})
@@ -97,6 +100,27 @@ class CollectorTests(Base):
         # an ordinary failure of the same service (not a crash) is still its own problem
         self.feed(unitfail("zyxqa-svc.service", user=True, result="exit-code"))
         self.assertEqual(sorted(p["kind"] for p in self.store.all()), ["crash", "unit"])
+
+    def test_crashed_unit_without_systemd_coredump_is_a_crash(self):
+        with mock.patch.object(core, "coredump_available", return_value=False):
+            fail = unitfail("zyxqa-svc.service", user=True, result="core-dump")
+            self.feed(fail, fail)
+            rows = self.store.all()
+            self.assertEqual([(p["kind"], p["count"]) for p in rows], [("crash", 2)])
+            self.assertIn("stopped unexpectedly", rows[0]["title"])
+            # an ordinary failure is still a failed unit
+            self.feed(unitfail("zyxqa-svc.service", user=True, result="exit-code"))
+            self.assertEqual(sorted(p["kind"] for p in self.store.all()), ["crash", "unit"])
+
+    def test_crash_without_coredump_reads_signal_and_scope_from_the_unit_log(self):
+        log = "zyxqa-svc.service: Main process exited, code=dumped, status=11/SEGV\n"
+        with mock.patch.object(core, "coredump_available", return_value=False):
+            ev = core.event_from_journal(unitfail("zyxqa-svc.service", user=True, result="core-dump"), runner=lambda a: log if a[0] == "journalctl" else "")
+        self.assertEqual((ev["kind"], ev["evidence"]["signal"], ev["evidence"]["scope"]), ("crash", "SIGSEGV", "user"))
+
+    def test_crashed_unit_with_systemd_coredump_stays_a_unit_event(self):
+        ev = core.event_from_journal(unitfail("zyxqa-svc.service", user=True, result="signal"), runner=lambda a: "")
+        self.assertEqual(ev["kind"], "unit")
 
     def test_different_signal_is_a_different_problem(self):
         self.feed(coredump(sig="SIGSEGV"), coredump(sig="SIGABRT"))

@@ -25,6 +25,15 @@ KEEP_BACKUPS = 8
 RENEW_WITHIN_DAYS = 10
 
 
+DC_ROLE_RX = re.compile(r"^\s*server\s+role\s*=\s*(active\s+directory\s+domain\s+controller|domain\s+controller|dc)\s*$", re.I | re.M)
+
+
+def is_dc_conf(text: str) -> bool:
+    """True only when smb.conf SETS the domain-controller role. Ubuntu's stock smb.conf merely MENTIONS it in a
+    comment ('Running as "active directory domain controller" will require ...'), which is not a DC."""
+    return bool(DC_ROLE_RX.search(text))
+
+
 @dataclasses.dataclass
 class Step:
     id: str
@@ -59,7 +68,7 @@ def setup_steps(p: dict, root: Root, runner=run) -> list[Step]:
         s.append(Step("qr", "Install the QR code maker (optional)", ["apt-get", "install", "-y", "--no-install-recommends", *opt],
                       optional=True))
     s.append(Step("services", "Turn off the file-server daemons (a domain controller runs only samba-ad-dc)",
-                  ["systemctl", "mask", "smbd", "nmbd", "winbind"], optional=True))
+                  ["systemctl", "mask", "--now", "smbd", "nmbd", "winbind"], optional=True))
     s.append(Step("prep", "Set the computer name, hosts entry and DNS", func="prep"))
     s.append(Step("dns", "Use this server's own DNS", ["systemctl", "restart", "systemd-resolved"], optional=True))
     s.append(Step("provision", f"Create the domain {p['realm']}", core.provision_argv(p)))
@@ -125,7 +134,7 @@ class Server:
         else:
             chk("fresh", "No directory here yet", "ok")
         conf = self.p("/etc/samba/smb.conf")
-        if conf.exists() and "active directory domain controller" in conf.read_text(errors="replace"):
+        if conf.exists() and is_dc_conf(conf.read_text(errors="replace")):
             chk("smbconf", "No other Samba domain controller", "fail", "/etc/samba/smb.conf is already a DC")
         if self.root.is_real:
             rc, o = run(["ip", "-4", "-o", "addr", "show"], timeout=10)

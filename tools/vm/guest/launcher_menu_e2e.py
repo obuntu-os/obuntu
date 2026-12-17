@@ -23,7 +23,7 @@ import subprocess
 import sys
 import time
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # obuntu_capture.py and vm_guard.py are pushed side by side
 from obuntu_capture import Session  # noqa: E402  (the guest's session environment)
 
 RESULTS: list[dict] = []
@@ -66,7 +66,9 @@ class Rig:
         lay = self.layer(ns)
         out = []
         for w in data["windows"]:
-            if w.get("ns") == ns:
+            # `ui describe` names the launcher's window by its own namespace when the layer-shell
+            # namespace is readable and "quickshell" when it is not; the screen rect is the launcher layer's either way
+            if w.get("ns") in (ns, "quickshell"):
                 for c in w["controls"]:
                     out.append({**c, "sx": lay.get("x", 0) + c["x"], "sy": lay.get("y", 0) + c["y"]})
         return out
@@ -139,9 +141,19 @@ def main() -> int:
     # ---- a Recent apps row ----------------------------------------------------------------------
     R.ipc("launcher", "open", "root"); time.sleep(1.2)
     name = apps[0][1]
-    row = R.find(LN, name)
+    row = None
+    for _ in range(8):                      # the shell watches launcher-recent.json; give it a moment to reload
+        row = R.find(LN, name)
+        if row:
+            break
+        time.sleep(1)
     check("Recent apps: the app's row is on screen", row is not None, name)
     if not row:
+        raw = R.S.run("qs", "-p", R.S.qs, "ipc", "call", "ui", "describe", timeout=20)
+        print("describe rc", raw.returncode, "stdout", (raw.stdout or "")[:500].replace("\n", " "), "stderr", (raw.stderr or "")[-300:], flush=True)
+        names = [c["name"] for c in R.controls(LN)]
+        print("launcher state:", st(), "| layer:", R.layer(LN), "| controls:", names[:40], flush=True)
+        R.shot("0-recent-missing")
         json.dump(RESULTS, open(a.out / "report.json", "w"), indent=1)
         return 1
     R.right_click(row)
@@ -166,7 +178,7 @@ def main() -> int:
     # ---- a left-click elsewhere only dismisses --------------------------------------------------
     before = R.windows()
     if other:
-        R.left_click(other)
+        R.move(*R.at(other, 0.08)); R.click("left")      # left of the pointer-anchored menu, not on its padding
         time.sleep(1.0)
         check("a left-click on another row while open only dismisses the menu", ctx() == "closed" and st().startswith("true|root|"), f"{ctx()} {st()}")
         check("nothing was launched by that click", R.windows() == before, f"{before} -> {R.windows()}")
@@ -175,7 +187,11 @@ def main() -> int:
     # ---- Esc closes only the menu (Menu key opens it) ------------------------------------------
     R.key("Menu")
     check("the Menu key opens the options for the picked row", ctx().startswith("menu|"), ctx())
+    time.sleep(0.8)
+    pre = (ctx(), st())
     R.key("Escape")
+    time.sleep(0.4)
+    print("before Esc:", pre, "after:", ctx(), st(), flush=True)
     check("Esc closes only the menu; the launcher stays", ctx() == "closed" and st().startswith("true|"), f"{ctx()} {st()}")
 
     # ---- a menu group and a setting ---------------------------------------------------------------

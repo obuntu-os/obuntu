@@ -16,6 +16,8 @@ listen on that one interface. The cards are the guest's real ones (computer/hud.
   - Remove stops that phone at once; `obuntu-phone off` stops the service and closes the port
 
     python3 phone_e2e.py --out shots          prints a JSON report, exit 0 when every check passes
+    The pairing's second factor is the demo user's LOGIN password (checked by PAM): give it as OBUNTU_STANDIN_LOGIN_PASSWORD
+    or --password-file F (0600). It goes to the stand-in over its stdin, never on a command line.
     (internal) python3 phone_e2e.py --client  the stand-in phone, run inside the namespace by the above
 """
 from __future__ import annotations
@@ -52,7 +54,7 @@ def client_main() -> int:
         try:
             op = req["op"]
             if op == "pair":
-                out = {"ok": True, "device": ph.pair(req["url"], req.get("name", "Phone"))["device"]}
+                out = {"ok": True, "device": ph.pair(req["url"], req.get("name", "Phone"), req.get("password"))["device"]}
             elif op == "card":
                 out = {"ok": True, "card": ph.card()}
             elif op == "notes":
@@ -84,6 +86,16 @@ def client_main() -> int:
     return 0
 
 
+def login_password(path: str | None = None) -> str:
+    """The demo user's login password: --password-file, else OBUNTU_STANDIN_LOGIN_PASSWORD."""
+    if path:
+        return pathlib.Path(path).read_text().strip()
+    return os.environ.get("OBUNTU_STANDIN_LOGIN_PASSWORD", "")
+
+
+LOGIN_PW = ""
+
+
 class Phone:
     def __init__(self) -> None:
         self.p = subprocess.Popen(["sudo", "-n", "ip", "netns", "exec", NS, "env", "PYTHONPATH=/usr/local/lib/obuntu",
@@ -91,6 +103,8 @@ class Phone:
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
     def __call__(self, **req) -> dict:
+        if req.get("op") == "pair" and LOGIN_PW:
+            req.setdefault("password", LOGIN_PW)
         self.p.stdin.write(json.dumps(req) + "\n")
         self.p.stdin.flush()
         return json.loads(self.p.stdout.readline() or '{"ok": false, "error": "client gone"}')
@@ -203,9 +217,15 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("shots"))
     ap.add_argument("--client", action="store_true")
+    ap.add_argument("--password-file", default=None, help="file holding the demo user's login password (else OBUNTU_STANDIN_LOGIN_PASSWORD)")
     a = ap.parse_args()
     if a.client:
         return client_main()
+    global LOGIN_PW
+    LOGIN_PW = login_password(a.password_file)
+    if not LOGIN_PW:
+        print("FAIL no login password: set OBUNTU_STANDIN_LOGIN_PASSWORD or pass --password-file (pairing is 2FA now)")
+        return 2
     from obuntu_capture import Session
     S = Session()
     a.out.mkdir(parents=True, exist_ok=True)
