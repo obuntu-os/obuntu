@@ -33,8 +33,18 @@ PLATFORM_CHOICES = "/sys/firmware/acpi/platform_profile_choices"
 FW_ATTR_ROOT = "/sys/class/firmware-attributes"
 THERMAL = "/sys/class/thermal"
 HWMON = "/sys/class/hwmon"
+INTEL_MAX_PERF = "/sys/devices/system/cpu/intel_pstate/max_perf_pct"
 STATE = "/etc/obuntu/cooling.json"
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
+
+# Dynamic CPU boost ceiling (intel_pstate/max_perf_pct) per cooling mode so sustained
+# mixed CPU+GPU loads stay below the thermal target without killing background GPU work.
+THERMAL_TARGETS = {
+    "cool": {"hot": 80.0, "cool": 72.0, "floor": 50, "cap": 100},
+    "balanced": {"hot": 86.0, "cool": 78.0, "floor": 65, "cap": 100},
+    "quiet": {"hot": 78.0, "cool": 70.0, "floor": 45, "cap": 75},
+    "performance": {"hot": None, "cool": None, "floor": 100, "cap": 100},
+}
 
 MODES = ("cool", "balanced", "quiet", "performance")
 INFO = {
@@ -243,6 +253,44 @@ def save_state(env: Env, st: dict) -> bool:
         return False
 
 
+def cpu_perf_pct(env: Env) -> int | None:
+    """Current intel_pstate max_perf_pct (0..100), or None when unsupported."""
+    raw = _read(env.path(INTEL_MAX_PERF))
+    try:
+        v = int(raw)
+        return v if 1 <= v <= 100 else None
+    except ValueError:
+        return None
+
+
+def thermal_step(env: Env, mode: str) -> str:
+    """Step intel_pstate max_perf_pct down when CPU exceeds the mode's hot threshold, recover when cool."""
+    tgt = THERMAL_TARGETS.get(mode)
+    if not tgt:
+        return ""
+    cur = cpu_perf_pct(env)
+    if cur is None:
+        return ""
+    cap, floor = tgt["cap"], tgt["floor"]
+    if mode == "performance":
+        if cur != 100 and _write(env.path(INTEL_MAX_PERF), "100"):
+            return "perf:100"
+        return ""
+    new = cur
+    if cur > cap:
+        new = cap
+    else:
+        cpu = temps(env).get("cpu")
+        if cpu is not None:
+            if tgt["hot"] is not None and cpu >= tgt["hot"]:
+                new = max(floor, cur - 10)
+            elif tgt["cool"] is not None and cpu <= tgt["cool"] and cur < cap:
+                new = min(cap, cur + 5)
+    if new != cur and _write(env.path(INTEL_MAX_PERF), str(new)):
+        return f"perf:{new}"
+    return ""
+
+
 # ---------------------------------------------------------------- status
 def status(env: Env) -> dict:
     """What the Power panel shows."""
@@ -265,7 +313,7 @@ def status(env: Env) -> dict:
         bool(fw.get("pending_flag")) or (bool(st.get("bios_changed")) and st.get("boot_id") == boot_id(env)))
     return {"supported": bool(choices) or bool(ppd), "mode": mode, "chosen": chosen, "platform": plat,
             "ppd": ppd, "options": options, "bios": bios, "restart": pending,
-            "temps": temps(env), "fans": fans(env)}
+            "temps": temps(env), "fans": fans(env), "cpu_perf_pct": cpu_perf_pct(env)}
 
 
 # ---------------------------------------------------------------- set
@@ -321,30 +369,39 @@ def apply_root(env: Env, mode: str) -> dict:
         else:
             st["bios_value"] = p["bios_value"]
     save_state(env, st)
+    thermal_step(env, mode)
     res["restart"] = res["restart"] or bool(status(env)["restart"])
     return res
 
 
 # ---------------------------------------------------------------- daemon: keep the mode, never fight PPD
 def reconcile(env: Env) -> str:
-    """One daemon tick. Returns what it did: '', 'reapplied' or 'adopted:<mode>'."""
+    """One daemon tick. Returns what it did: '', 'reapplied', 'adopted:<mode>', or 'perf:<pct>'."""
     st = load_state(env)
     mode = st.get("mode")
     if mode not in MODES:
-        return ""
+        live = FROM_PLATFORM.get(platform_profile(env), "") or FROM_PPD.get(ppd_get(env), "")
+        return thermal_step(env, live) if live in MODES else ""
     want = platform_for(mode, platform_choices(env))
-    if not want or platform_profile(env) == want:
-        return ""
-    new = adopt_ppd(mode, ppd_get(env))
-    if new != mode:                           # the person changed PPD's profile: follow it
-        st["mode"] = new
-        save_state(env, st)
-        return "adopted:" + new
-    return "reapplied" if _write(env.path(PLATFORM), want) else ""
+    if want and platform_profile(env) != want:
+        new = adopt_ppd(mode, ppd_get(env))
+        if new != mode:                           # the person changed PPD's profile: follow it
+            st["mode"] = new
+            save_state(env, st)
+            thermal_step(env, new)
+            return "adopted:" + new
+        if _write(env.path(PLATFORM), want):
+            thermal_step(env, mode)
+            return "reapplied"
+    return thermal_step(env, mode)
 
 
-def daemon(env: Env | None = None, interval: float = 15.0, stop=lambda: False) -> None:
+def daemon(env: Env | None = None, interval: float = 10.0, stop=lambda: False) -> None:
     env = env or Env()
-    while not stop():
-        reconcile(env)
-        time.sleep(interval)
+    try:
+        while not stop():
+            reconcile(env)
+            time.sleep(interval)
+    finally:
+        if cpu_perf_pct(env) not in (None, 100):
+            _write(env.path(INTEL_MAX_PERF), "100")

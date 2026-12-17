@@ -45,6 +45,8 @@ def say_status(as_json: bool) -> int:
     print("Cooling: %s%s" % (c.INFO[st["mode"]]["label"] if st["mode"] else "unknown",
                               " (restart to fully apply)" if st["restart"] else ""))
     print("CPU %s, skin %s" % (f(t["cpu"]), f(t["skin"])))
+    if st.get("cpu_perf_pct") is not None and st["cpu_perf_pct"] < 100:
+        print("CPU boost cap: %d%% (thermal protection)" % st["cpu_perf_pct"])
     for fan in st["fans"]:
         print("%s: %d rpm" % (fan["label"], fan["rpm"]))
     if st["bios"]["present"]:
