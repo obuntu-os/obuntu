@@ -22,7 +22,9 @@
     "look": "appearance",
     "hardware": "devices",
     "toggles": "trigger.toggle",
-    "power": "system"
+    "power": "system",
+    "windows": "look.windows",
+    "layout": "look.windows.layout"
   },
   "menus": {
     "root": {
@@ -1244,6 +1246,12 @@
       "parent": "appearance",
       "items": [
         {
+          "id": "window_layout",
+          "icon": "󰙀",
+          "label": "Window layout",
+          "submenu": "look.windows.layout"
+        },
+        {
           "id": "titlebars",
           "icon": "󰖯",
           "label": "Title bars & moving windows",
@@ -1268,18 +1276,6 @@
           "action": "obuntu-toggle animations"
         },
         {
-          "id": "layout",
-          "icon": "󰙀",
-          "label": "Next window layout",
-          "action": "obuntu-toggle layout"
-        },
-        {
-          "id": "layout_float",
-          "icon": "󰉧",
-          "label": "Floating windows on this workspace: on / off",
-          "action": "obuntu-toggle layout floating"
-        },
-        {
           "id": "win_pop",
           "icon": "󰐃",
           "label": "Pop out this window (float + pin)",
@@ -1302,6 +1298,82 @@
           "icon": "󰅙",
           "label": "Close all windows",
           "action": "obuntu-window close-all"
+        }
+      ]
+    },
+    "look.windows.layout": {
+      "title": "Window layout",
+      "parent": "look.windows",
+      "items": [
+        {
+          "id": "layout_freedom",
+          "icon": "󰖲",
+          "label": "Freedom (floating overlays)",
+          "action": "obuntu-window layout freedom",
+          "state": "obuntu-window layout status | grep -qx freedom && echo on || echo off"
+        },
+        {
+          "id": "layout_stacked",
+          "icon": "󰓩",
+          "label": "Stacked (tabbed windows)",
+          "action": "obuntu-window layout stacked",
+          "state": "obuntu-window layout status | grep -qx stacked && echo on || echo off"
+        },
+        {
+          "id": "layout_tiling",
+          "icon": "󰕮",
+          "label": "Tiling (split panes)",
+          "action": "obuntu-window layout tiling",
+          "state": "obuntu-window layout status | grep -qx tiling && echo on || echo off"
+        },
+        {
+          "id": "layout_master",
+          "icon": "󰕰",
+          "label": "Master (main pane + stack)",
+          "action": "obuntu-window layout master",
+          "state": "obuntu-window layout status | grep -qx master && echo on || echo off"
+        },
+        {
+          "id": "layout",
+          "icon": "󰙀",
+          "label": "Next window layout",
+          "action": "obuntu-toggle layout",
+          "hint": "Super+L"
+        },
+        {
+          "id": "layout_float",
+          "icon": "󰉧",
+          "label": "Floating windows on this workspace: on / off",
+          "action": "obuntu-toggle layout floating",
+          "hint": "Super+Shift+Space"
+        },
+        {
+          "id": "snap_left",
+          "icon": "󰘟",
+          "label": "Snap window to left half",
+          "action": "obuntu-window snap left",
+          "hint": "Super+Ctrl+Left"
+        },
+        {
+          "id": "snap_right",
+          "icon": "󰘠",
+          "label": "Snap window to right half",
+          "action": "obuntu-window snap right",
+          "hint": "Super+Ctrl+Right"
+        },
+        {
+          "id": "snap_maximize",
+          "icon": "󰊓",
+          "label": "Snap window to full work area",
+          "action": "obuntu-window snap maximize",
+          "hint": "Super+Ctrl+Up"
+        },
+        {
+          "id": "snap_center",
+          "icon": "󰹑",
+          "label": "Centre floating window",
+          "action": "obuntu-window snap center",
+          "hint": "Super+Ctrl+Down"
         }
       ]
     },

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Stand-in obuntu-window for tests/qml-smoke.sh (never touches live Hyprland)
+if [[ "${1:-}" == "layout" ]]; then
+  if [[ "${2:-}" == "status" ]]; then
+    if [[ " $* " == *" --json "* ]]; then
+      printf '{"layout":"tiling","label":"Tiling","short":"Split panes (dwindle)"}\n'
+    else
+      printf 'tiling\n'
+    fi
+  fi
+  exit 0
+fi
+if [[ "${1:-}" == "list" ]]; then
+  printf '[]\n'
+  exit 0
+fi
+exit 0
