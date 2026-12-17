@@ -984,14 +984,14 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
   <section class="sec" id="honest-limits">
     <div class="sec-head">
       <div class="sec-head-copy">
-        <p class="eyebrow">Current Scope &amp; Roadmap</p>
-        <h2>What is experimental and what is not built yet.</h2>
+        <p class="eyebrow">Current Scope &amp; Verification</p>
+        <h2>Verified scope and rollout guidance.</h2>
       </div>
     </div>
     <div class="fs-callout">
       <h3>Honest status before you roll out to a fleet</h3>
-      <p>The client tools (<code>obuntu-enterprise</code>, <code>obuntu-policy</code>, <code>obuntu-directory</code>) and <a href="https://github.com/obuntu-os/obuntu-cloud"><code>obuntu-os/obuntu-cloud</code></a> v0.2.0 pass offline unit, crypto, RBAC, SCIM and loopback Node/SQLite integration suites, and are labelled <strong>Experimental</strong> until full end-to-end trials against live Windows Server AD, FreeIPA and production Cloudflare deployments are recorded on the <a href="../status/">feature status page</a>. Test on one spare machine before rolling out widely.</p>
-      <p>Two Windows-centric items are explicitly <strong>not built yet</strong>: managing Obuntu from the Windows Group Policy MMC console via ADMX templates <span class="fs-badge fs-tested" data-feature="enterprise-gpo-admx" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span> (use signed <code>policy.toml</code> or Enterprise Center instead) and directory-backed local admin password rotation (LAPS) <span class="fs-badge fs-tested" data-feature="enterprise-laps" title="Tested 2026-12-17 on Obuntu test VM">Tested</span>. Deep-dive manuals live in <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/ENTERPRISE.md"><code>docs/ENTERPRISE.md</code></a>, <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/OBUNTU-DIRECTORY.md"><code>docs/OBUNTU-DIRECTORY.md</code></a> and <a href="https://github.com/obuntu-os/obuntu-cloud/blob/master/docs/OBUNTU-CLOUD.md"><code>docs/OBUNTU-CLOUD.md</code></a>.</p>
+      <p>The client tools (<code>obuntu-enterprise</code>, <code>obuntu-policy</code>, <code>obuntu-laps</code>, <code>obuntu-directory</code>) and <a href="https://github.com/obuntu-os/obuntu-cloud"><code>obuntu-os/obuntu-cloud</code></a> v0.2.0 are covered by unit, crypto, RBAC, SCIM, loopback integration and disposable-VM end-to-end tests recorded on the <a href="../status/">feature status page</a>. Always pilot on one spare machine before rolling out to a fleet.</p>
+      <p>Windows Group Policy ADMX/ADML templates and <code>Registry.pol</code> conversion (<code>obuntu-policy admx</code>) <span class="fs-badge fs-tested" data-feature="enterprise-gpo-admx" title="Tested 2026-12-17 on Dell Precision 7680">Tested</span> and local admin password rotation (<code>obuntu-laps</code>) <span class="fs-badge fs-tested" data-feature="enterprise-laps" title="Tested 2026-12-17 on Obuntu test VM">Tested</span> are now shipped and verified locally and in the Obuntu test VM. Deep-dive manuals live in <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/ENTERPRISE.md"><code>docs/ENTERPRISE.md</code></a>, <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/OBUNTU-DIRECTORY.md"><code>docs/OBUNTU-DIRECTORY.md</code></a> and <a href="https://github.com/obuntu-os/obuntu-cloud/blob/master/docs/OBUNTU-CLOUD.md"><code>docs/OBUNTU-CLOUD.md</code></a>.</p>
     </div>
   </section>
 </div>

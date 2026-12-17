@@ -71,7 +71,7 @@
         {
           "@type": "Question",
           "name": "Do I need an NVIDIA GPU for the local AI tools?",
-          "acceptedAnswer": { "@type": "Answer", "text": "No. Whisper dictation, obuntu-ai and obuntu-computer use a GPU when present and fall back to CPU models when not (tested for Whisper transcription; experimental for the rest)." }
+          "acceptedAnswer": { "@type": "Answer", "text": "No. Whisper dictation, obuntu-ai, local vision/router models and obuntu-computer use a GPU when present and fall back to CPU models when not." }
         }
       ]
     }
@@ -205,7 +205,7 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
         <span class="cell-k">BOOTABLE USB</span>
         <h3>Flash and keep Secure Boot on</h3>
         <p>Use any 4&nbsp;GB+ USB stick with <a href="https://etcher.balena.io/">balenaEtcher</a> (macOS, Windows, Linux), <a href="https://rufus.ie/">Rufus</a> (Windows), or drop the ISO onto a <a href="https://www.ventoy.net/">Ventoy</a> drive.</p>
-        <p>Leave UEFI Secure Boot on. Internet is optional during install; when online, the installer also installs every available update before first boot. The guided installer sets up keyboard layout, Wi-Fi, your account, your apps and browser, and LUKS2-encrypted LVM with ext4 (recommended; you can opt out). It does not create Btrfs snapshots, so bootable GRUB rollback is not available.</p>
+        <p>Leave UEFI Secure Boot on. Internet is optional during install; when online, the installer also installs every available update before first boot. The guided installer sets up keyboard layout, Wi-Fi, your account, your apps and browser, and LUKS2-encrypted LVM with ext4 (default) or optional Btrfs with bootable Snapper rollback snapshots.</p>
       </article>
     </div>
   </section>
@@ -256,7 +256,7 @@ sha256sum -c SHA256SUMS --ignore-missing</pre><button class="copy" type="button"
     </details>
     <details>
       <summary>Do I need an NVIDIA GPU for the local AI tools?</summary>
-      <p>No. Whisper dictation, <code>obuntu-ai</code> and <code>obuntu-computer</code> use a GPU when present and fall back to CPU models when not (tested for Whisper transcription; experimental for the rest). Run <code>obuntu-computer bench</code> or <code>obuntu-ai setup-local</code> to pick what fits your machine, and <code>obuntu-gpu</code> to see what uses the GPU.</p>
+      <p>No. Whisper dictation, <code>obuntu-ai</code>, local vision/router models and <code>obuntu-computer</code> use a GPU when present and fall back to CPU models when not. Run <code>obuntu-computer bench</code> or <code>obuntu-ai setup-local</code> to pick what fits your machine, and <code>obuntu-gpu</code> to see what uses the GPU.</p>
     </details>
   </section>
 </div>
