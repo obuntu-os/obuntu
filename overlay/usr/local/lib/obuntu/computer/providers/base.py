@@ -126,6 +126,9 @@ class Observation:
     # Same accessibility text (and picture) as the previous step: adapters that keep the
     # conversation (one CLI per task) send a one-line "unchanged" note instead of it again.
     screen_unchanged: bool = False
+    # Confidential apps visible on the captured workspace (cloud_guard). Set by the loop; the
+    # adapters re-check the active window too, so a picture can never leave with one of them on it.
+    blocked_apps: list[str] = dataclasses.field(default_factory=list)
 
     @property
     def has_image(self) -> bool:
@@ -343,6 +346,14 @@ def policy_allows_kind(provider_id: str, kind: str, policy: dict[str, Any]) -> t
     return True, "allowed"
 
 
+def _guard_hits(obs: Observation, policy: dict[str, Any]) -> list[str]:
+    try:
+        from .. import cloud_guard
+        return cloud_guard.blocked_apps([], obs.active_window or {}, policy=policy)
+    except Exception:
+        return []
+
+
 def cloud_screenshots_allowed(policy: dict[str, Any]) -> bool:
     return bool(policy.get("computer", {}).get("allow_cloud_screenshots", False))
 
@@ -488,6 +499,13 @@ class PilotProvider:
 
     def guard_observation(self, obs: Observation, policy: dict[str, Any]) -> Observation:
         """Strip or refuse the screenshot according to policy. Called before every request."""
+        if self.sends_screenshots_off_device():
+            hits = list(obs.blocked_apps) or _guard_hits(obs, policy)
+            if hits:
+                if self.needs_screenshot:
+                    raise PrivacyBlocked(f"{self.label}: no screenshot sent, blocked sensitive app visible: "
+                                         f"{', '.join(hits)}")
+                return dataclasses.replace(obs, screenshot_b64="", blocked_apps=hits) if obs.has_image else obs
         if obs.has_image and self.sends_screenshots_off_device() and not cloud_screenshots_allowed(policy):
             if self.needs_screenshot:
                 raise PrivacyBlocked(f"{self.label}: screenshots may not leave this computer (policy)")

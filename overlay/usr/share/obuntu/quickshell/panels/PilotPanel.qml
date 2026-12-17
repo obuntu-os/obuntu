@@ -69,7 +69,7 @@ PanelWindow {
         if (pp.mode === "background") return "Works out of sight with the text-only planner. Nothing leaves this computer unless your AI route is in the cloud.";
         const b = pp.chosenBackend;
         if (!b) return pp.readiness.privacy || "";
-        if (b.privacy === "screenshots to cloud") return "Screenshots of your screen go to " + b.label + ".";
+        if (b.privacy === "screenshots to cloud") return "Screenshots of your screen go to " + b.label + ", except when Microsoft Teams, chat, mail or password-manager apps are visible: those are automatically excluded and Pilot uses text only.";
         if (b.privacy === "text to cloud") return "Only the window structure (no screenshots) goes to " + b.label + ".";
         return "Everything stays on this computer.";
     }

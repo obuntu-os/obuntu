@@ -699,5 +699,48 @@ class AgentActionShapeTests(unittest.TestCase):
             A("rm_rf")
 
 
+class CloudScreenshotGuardProviderTests(unittest.TestCase):
+    """Defence in depth: the adapters themselves refuse to attach a picture with a blocked app active."""
+
+    def obs(self, cls="teams-for-linux", title="Chat | Microsoft Teams", blocked=None):
+        return P.Observation(a11y_text="<screen untrusted></screen>", screenshot_b64=FAKE_PNG,
+                             active_window={"class": cls, "title": title}, blocked_apps=blocked or [])
+
+    def test_native_cloud_backends_refuse_and_never_call_the_network(self):
+        for be in (P.AnthropicComputerUse(transport=no_net, key_lookup=keys),
+                   P.OpenAIComputerUse(transport=no_net, key_lookup=keys),
+                   P.GeminiComputerUse(transport=no_net, key_lookup=keys)):
+            with self.subTest(be=be.id):
+                sess = be.start("do it")
+                with self.assertRaises(P.PrivacyBlocked) as cm:
+                    be.step(sess, self.obs(), policy(shots=True))
+                self.assertIn("blocked sensitive app visible: Microsoft Teams", str(cm.exception))
+
+    def test_non_native_cloud_backend_drops_only_the_picture(self):
+        class Plain(P.PilotProvider):
+            id, kind, needs_screenshot = "plain", "cloud", False
+        out = Plain().guard_observation(self.obs(), policy(shots=True))
+        self.assertEqual(out.screenshot_b64, "")
+        self.assertEqual(out.blocked_apps, ["Microsoft Teams"])
+
+    def test_web_app_and_title_forms_are_caught(self):
+        class Plain(P.PilotProvider):
+            id, kind, needs_screenshot = "plain", "cloud", False
+        for cls, title in (("chrome-teams.microsoft.com__-Default", ""), ("firefox", "Chat | Microsoft Teams"),
+                           ("org.keepassxc.KeePassXC", ""), ("Slack", "")):
+            self.assertEqual(Plain().guard_observation(self.obs(cls, title), policy(shots=True)).screenshot_b64, "", cls)
+
+    def test_local_backend_keeps_the_picture(self):
+        be = P.LocalVisionPilot()
+        out = be.guard_observation(self.obs(), policy(shots=False))
+        self.assertEqual(out.screenshot_b64, FAKE_PNG)
+
+    def test_normal_app_still_goes_to_cloud_when_allowed(self):
+        class Plain(P.PilotProvider):
+            id, kind, needs_screenshot = "plain", "cloud", False
+        out = Plain().guard_observation(self.obs("foot", "terminal"), policy(shots=True))
+        self.assertEqual(out.screenshot_b64, FAKE_PNG)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

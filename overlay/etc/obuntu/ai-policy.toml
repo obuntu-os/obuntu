@@ -34,6 +34,13 @@ require_confirmation = true
 mouse_takeover = true
 # Keep raw desktop screenshots local unless explicitly opted in (semantic text + OCR still work!)
 allow_cloud_screenshots = false
+# Even when cloud screenshots are allowed, Pilot NEVER sends one while Microsoft Teams, a chat or
+# mail app (Slack, Discord, WhatsApp, Signal, Telegram, Thunderbird, Evolution, Outlook/Gmail), a
+# password manager (KeePassXC, Bitwarden, 1Password, Proton Pass), an authentication prompt or the
+# lock screen is on the captured workspace: it falls back to redacted text. Add more apps here
+# (matched against window class and title; always enforced, users cannot remove these). Users can
+# add their own in ~/.config/obuntu/pilot.json under the same key.
+cloud_screenshot_block_apps = []
 # Let AI read the clipboard's text when a call asks for it (MCP computer_observe include_clipboard).
 # Off: AI only learns "clipboard has text", never what is in it.
 allow_clipboard_read = false

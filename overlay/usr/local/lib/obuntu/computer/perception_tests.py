@@ -322,5 +322,83 @@ class KeyboardFocusTests(unittest.TestCase):
                                                                    "class": "com.t3tools.T3Code"})
 
 
+class CloudGuardTests(unittest.TestCase):
+    """cloud_guard: which windows count as visible, and what is blocked."""
+
+    @staticmethod
+    def w(cls, title="", ws="1", addr=None):
+        return {"address": addr or cls, "class": cls, "title": title, "workspace": ws, "x": 0, "y": 0, "w": 500, "h": 500}
+
+    def apps(self, windows, active=None, policy=None, prefs=None, monitors=None):
+        from computer import cloud_guard
+        return cloud_guard.blocked_apps(windows, active if active is not None else windows[0],
+                                        monitors=monitors, policy=policy, prefs=prefs or {})
+
+    def test_teams_forms(self):
+        for cls, title in (("teams", ""), ("teams-for-linux", ""), ("chrome-teams.microsoft.com__-Default", ""),
+                           ("ms-teams", ""), ("firefox", "Chat | Microsoft Teams"), ("x", "microsoft teams")):
+            self.assertEqual(self.apps([self.w(cls, title)]), ["Microsoft Teams"], (cls, title))
+
+    def test_does_not_overmatch(self):
+        for cls, title in (("steam", "Library"), ("foot", "~/code"), ("firefox", "Signal processing - Wikipedia"),
+                           ("code", "teams.py - project")):
+            self.assertEqual(self.apps([self.w(cls, title)]), [], (cls, title))
+
+    def test_workspace_visibility(self):
+        a, t = self.w("foot", ws="1"), self.w("teams-for-linux", ws="2")
+        self.assertEqual(self.apps([a, t], a), [])
+        t2 = self.w("teams-for-linux", ws="1")
+        self.assertEqual(self.apps([a, t2], a), ["Microsoft Teams"])
+        # unknown workspace and scratchpads err towards blocking
+        self.assertEqual(self.apps([a, self.w("teams-for-linux", ws="")], a), ["Microsoft Teams"])
+        self.assertEqual(self.apps([a, self.w("teams-for-linux", ws="special:scratch")], a), ["Microsoft Teams"])
+        mons = [{"focused": True, "workspace": "2"}]
+        self.assertEqual(self.apps([a, t], a, monitors=mons), ["Microsoft Teams"])   # focused monitor shows ws 2
+
+    def test_obuntu_own_window_titles_are_not_matched(self):
+        self.assertEqual(self.apps([self.w("dev.obuntu.pilot", "Message John on Teams")]), [])
+
+    def test_policy_and_prefs_extras_and_org_wins(self):
+        pol = {"computer": {"cloud_screenshot_block_apps": ["acme-vault"]}}
+        self.assertEqual(self.apps([self.w("Acme-Vault")], policy=pol), ["acme-vault"])
+        self.assertEqual(self.apps([self.w("notes", "Wiki")], prefs={"cloud_screenshot_block_apps": ["wiki"]}), ["wiki"])
+        # built-ins can never be removed; non-core chat apps may be relaxed by the person only
+        self.assertEqual(self.apps([self.w("teams")], prefs={"cloud_screenshot_unblock_apps": ["microsoft teams"]}),
+                         ["Microsoft Teams"])
+        self.assertEqual(self.apps([self.w("keepassxc")], prefs={"cloud_screenshot_unblock_apps": ["keepassxc"]}),
+                         ["KeePassXC"])
+        self.assertEqual(self.apps([self.w("Slack")], prefs={"cloud_screenshot_unblock_apps": ["slack"]}), [])
+        org = {"computer": {"cloud_screenshot_block_apps": ["slack"]}}
+        self.assertEqual(self.apps([self.w("Slack")], policy=org, prefs={"cloud_screenshot_unblock_apps": ["slack"]}), ["Slack", "slack"][:1])
+
+    def test_redact_state_hides_blocked_windows(self):
+        import time
+        from computer import ScreenState, UIElement, cloud_guard
+        t = self.w("teams-for-linux", "Chat | Microsoft Teams")
+        st = ScreenState(timestamp=time.time(), monitors=[], windows=[t, self.w("foot", "ok")], active_window=dict(t),
+                         cursor=(0, 0), elements=[UIElement(id="e1", role="text", name="Secret message", rect=Rect(0, 0, 1, 1))],
+                         tiers_used=["atspi"], browser_tabs=[{"index": 1, "title": "Chat | Microsoft Teams", "url": ""}],
+                         clipboard_preview="hunter2")
+        red = cloud_guard.redact_state(st, {}, {})
+        txt = perception.format_for_model(red, redact=False)
+        for needle in ("Secret message", "Microsoft Teams", "teams-for-linux", "hunter2"):
+            self.assertNotIn(needle, txt)
+        self.assertIn("foot", txt)
+        self.assertEqual(st.elements[0].name, "Secret message")   # the original is untouched
+
+    def test_user_prefs_file_is_read(self):
+        import json
+        from computer import cloud_guard
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "obuntu").mkdir()
+        (d / "obuntu" / "pilot.json").write_text(json.dumps({"cloud_screenshot_block_apps": ["Zed Notes"]}))
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(d)}):
+            self.assertEqual(cloud_guard.blocked_apps([self.w("zed notes")], self.w("zed notes")), ["zed notes"])
+
+    def test_monitor_context_reports_the_visible_workspace(self):
+        mons = perception.compact_monitors([{"name": "A", "width": 100, "height": 100, "activeWorkspace": {"id": 3, "name": "3"}}])
+        self.assertEqual(mons[0]["workspace"], "3")
+
+
 if __name__ == "__main__":
     unittest.main()
