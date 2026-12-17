@@ -289,7 +289,7 @@ if [[ "$OPT_AI_TOOLS" -eq 1 ]]; then
 fi
 
 echo "[obuntu-customize] Installing selected official Ubuntu & GPG-signed Obuntu APT packages..."
-apt-get install -y --no-install-recommends "${PKGS[@]}"
+apt-get install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --no-install-recommends "${PKGS[@]}"
 
 # Ensure at least one native Wayland browser is available if DESKTOP=1 and none installed yet (pinned GPG fingerprint)
 if [[ "$OPT_DESKTOP" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1 && ! command -v firefox >/dev/null 2>&1 && ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
@@ -299,7 +299,7 @@ if [[ "$OPT_DESKTOP" -eq 1 ]] && ! command -v brave-browser >/dev/null 2>&1 && !
        "DBF1A116C220B8C7164F98230686B78420038257" 2>/dev/null; then
     echo 'deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main' \
       > /etc/apt/sources.list.d/brave-browser-release.list
-    apt-get update -qq && apt-get install -y --no-install-recommends brave-browser || true
+    apt-get update -qq && apt-get install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --no-install-recommends brave-browser || true
   fi
 fi
 

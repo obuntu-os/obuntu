@@ -409,5 +409,25 @@ grep -q 'systemctl disable obuntu-finish-install.service' "${MOCKLOG}" && pass "
 bash -n "${ROOT_DIR}/scripts/obuntu-customize.sh" && pass "obuntu-customize.sh syntax valid" || fail "obuntu-customize.sh syntax error"
 grep -q 'readlink -f "${LOCAL_REPO}"' "${ROOT_DIR}/scripts/obuntu-customize.sh" \
   && pass "obuntu-customize.sh guards against copying --local-repo onto itself" || fail "missing same-dir local-repo guard"
+grep -q -- '--force-confold' "${ROOT_DIR}/scripts/obuntu-customize.sh" \
+  && pass "obuntu-customize.sh sets noninteractive dpkg conffile policy (--force-confold)" || fail "missing --force-confold in obuntu-customize.sh"
+
+FOOT_MIG="${ROOT_DIR}/overlay/usr/share/obuntu/migrations/20261217140000-foot-clipboard-keys.sh"
+bash -n "${FOOT_MIG}" && pass "foot clipboard migration syntax valid" || fail "foot clipboard migration syntax error"
+mkdir -p "${WORK}/footcfg/foot" "${WORK}/footcfg/obuntu/current"
+: > "${WORK}/footcfg/obuntu/current/foot-colors.ini"
+printf 'include=%s/footcfg/obuntu/current/foot-colors.ini\n\n[main]\nfont=JetBrains Mono:size=11\n' "${WORK}" > "${WORK}/footcfg/foot/foot.ini"
+XDG_CONFIG_HOME="${WORK}/footcfg" bash "${FOOT_MIG}"
+grep -q '^clipboard-copy=Control+Shift+c XF86Copy Control+Insert$' "${WORK}/footcfg/foot/foot.ini" \
+  && grep -q '^clipboard-paste=Control+Shift+v XF86Paste Shift+Insert$' "${WORK}/footcfg/foot/foot.ini" \
+  && grep -q '^primary-paste=none$' "${WORK}/footcfg/foot/foot.ini" \
+  && pass "foot migration adds Super+C/Super+V clipboard bindings to existing foot.ini" || fail "foot migration did not append bindings"
+before_lines="$(wc -l < "${WORK}/footcfg/foot/foot.ini")"
+XDG_CONFIG_HOME="${WORK}/footcfg" bash "${FOOT_MIG}"
+after_lines="$(wc -l < "${WORK}/footcfg/foot/foot.ini")"
+[[ "${before_lines}" == "${after_lines}" ]] && pass "foot migration is idempotent" || fail "foot migration duplicated lines"
+if command -v foot >/dev/null 2>&1; then
+  foot --check-config -c "${WORK}/footcfg/foot/foot.ini" && pass "migrated foot.ini passes foot --check-config" || fail "migrated foot.ini rejected by foot"
+fi
 
 echo "=== GUIDED INSTALLER TESTS PASSED ==="
