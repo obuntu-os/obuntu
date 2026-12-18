@@ -1034,14 +1034,18 @@ Scope {
         }
     }
 
-    // Hands-free ("Hey Obuntu") and which engine Alt+Space uses (obuntu-voice status --json)
+    // Hands-free ("Hey Obuntu"), spoken replies and which engine Alt+Space uses (obuntu-voice status/voices --json)
     property bool voiceHave: false      // obuntu-voice answered
     property bool voiceAlwaysOn: false
+    property bool voiceSpeakReplies: false
+    property bool voiceSpeakInstalled: false
+    property bool voiceListening: false
+    property bool voiceShowAdvanced: false
     property string altSpace: ""        // voice | openwhispr | builtin
     property bool owInstalled: false
     Process {
         id: voiceStatusProc
-        command: ["bash", "-c", "obuntu-voice status --json 2>/dev/null | tr -d '\\n'; echo; [ -x /opt/OpenWhispr/open-whispr ] && echo OW; true"]
+        command: ["bash", "-c", "obuntu-voice status --json 2>/dev/null | tr -d '\\n'; echo; obuntu-voice voices --json 2>/dev/null | tr -d '\\n'; echo; [ -x /opt/OpenWhispr/open-whispr ] && echo OW; true"]
         stdout: StdioCollector {
             onStreamFinished: {
                 const l = this.text.split("\n");
@@ -1050,8 +1054,14 @@ Scope {
                     const d = JSON.parse(l[0]);
                     qp.voiceHave = d.always_on !== undefined;
                     qp.voiceAlwaysOn = d.always_on === true;
+                    qp.voiceListening = !!(d.service && d.service.listening);
                     qp.altSpace = d.alt_space_backend || qp.altSpace;
                 } catch (e) { qp.voiceHave = false; }
+                try {
+                    const v = JSON.parse(l[1]);
+                    qp.voiceSpeakReplies = v.speak_replies === true;
+                    qp.voiceSpeakInstalled = v.installed === true;
+                } catch (e) {}
             }
         }
     }
@@ -2344,86 +2354,172 @@ Scope {
                     }
                 }
 
-                // ===== Voice typing (OpenWhisper) =====
+                // ===== Voice =====
                 ColumnLayout {
                     visible: qp.section === "voice"
                     Layout.fillWidth: true
-                    spacing: 4
-                    Title { text: "Voice typing" }
-                    Label {
-                        visible: !qp.voiceInstalled
-                        text: "OpenWhisper turns speech into text entirely on this PC. Nothing is sent to the cloud."
-                        wrapMode: Text.WordWrap; elide: Text.ElideNone
+                    spacing: Theme.space2 - 2
+                    Title { text: "Voice" }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Speak to type in text boxes or ask Obuntu to do things — everything stays on this computer."
+                        color: qp.theme.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textSm
+                        wrapMode: Text.WordWrap
                     }
-                    Btn {
+                    ObButton {
                         visible: !qp.voiceInstalled
-                        icon: "󰇚"; label: "Install OpenWhisper"; detail: "~300 MB"; tint: qp.theme.accent
-                        onClicked: qp.runTask("Installing OpenWhisper", ["obuntu-install-item", "whisper"],
-                                              { doneHint: "Installed. Press Alt+Space in any text box to dictate." })
+                        Layout.fillWidth: true
+                        Layout.topMargin: Theme.space1
+                        implicitHeight: Theme.rowH
+                        kind: "primary"
+                        icon: "󰇚"
+                        text: "Set up voice (~300 MB)"
+                        description: "Installs local speech recognition on this computer"
+                        onClicked: qp.runTask("Installing voice recognition", ["obuntu-install-item", "whisper"],
+                                              { doneHint: "Installed. Press Alt+Space anytime to talk to Obuntu." })
                     }
-                    Btn {
+                    ObButton {
                         visible: qp.voiceInstalled
-                        icon: qp.voiceState === "active" || qp.voiceState === "live-streaming" ? "󰍭" : "󰍬"
-                        label: qp.voiceState === "active" || qp.voiceState === "live-streaming" ? "Stop dictation" : "Start dictation"
-                        detail: "Alt+Space"
-                        active: qp.voiceState === "active" || qp.voiceState === "live-streaming"
+                        Layout.fillWidth: true
+                        Layout.topMargin: Theme.space1
+                        implicitHeight: Theme.rowH
+                        readonly property bool live: qp.voiceListening || qp.voiceState === "active" || qp.voiceState === "live-streaming"
+                        kind: live ? "danger" : "primary"
+                        icon: live ? "󰍭" : "󰍬"
+                        text: live ? "Listening… (tap to stop)" : "Talk to Obuntu  ·  Alt+Space"
+                        description: "Types in text boxes or controls your PC automatically"
                         onClicked: { qp.close(); qp.run("obuntu-dictate toggle"); }
                     }
-                    Btn {
+                    Text {
                         visible: qp.voiceInstalled
-                        icon: "󰗋"; label: "Voice control (talk to your PC)"; detail: "Super+Alt+V"
-                        onClicked: { qp.close(); Quickshell.execDetached(["obuntu-computer", "voice"]); }
+                        Layout.fillWidth: true
+                        text: "Types in text boxes or controls your PC automatically."
+                        color: qp.theme.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textXs
+                        wrapMode: Text.WordWrap
                     }
-                    SwitchRow {
+                    Rectangle {
                         visible: qp.voiceHave
-                        text: "Hands-free: say \"Hey Obuntu\""
-                        sub: "Listens for the wake word on this PC only"
-                        checked: qp.voiceAlwaysOn
-                        onToggled: { qp.voiceAlwaysOn = !qp.voiceAlwaysOn; qp.voiceRun(["obuntu-voice", "always-on", qp.voiceAlwaysOn ? "on" : "off"]); }
+                        Layout.fillWidth: true
+                        Layout.topMargin: Theme.space1
+                        implicitHeight: voiceTogglesCol.implicitHeight + Theme.space3 * 2
+                        radius: Theme.radius
+                        color: qp.theme.surface
+                        border.color: qp.theme.border
+                        border.width: 1
+                        ColumnLayout {
+                            id: voiceTogglesCol
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: Theme.space3
+                            spacing: Theme.space2
+                            SwitchRow {
+                                Layout.topMargin: 0
+                                text: "Hands-free (\"Hey Obuntu\")"
+                                sub: qp.voiceAlwaysOn ? "On · listens quietly on this computer only" : "Say \"Hey Obuntu\" without touching the keyboard"
+                                checked: qp.voiceAlwaysOn
+                                onToggled: { qp.voiceAlwaysOn = !qp.voiceAlwaysOn; qp.voiceRun(["obuntu-voice", "always-on", qp.voiceAlwaysOn ? "on" : "off"]); }
+                            }
+                            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: qp.theme.border }
+                            SwitchRow {
+                                Layout.topMargin: 0
+                                text: "Speak replies aloud"
+                                sub: qp.voiceSpeakReplies
+                                     ? (qp.voiceSpeakInstalled ? "On · reads answers aloud on this computer" : "On · install the voice model in Options to hear replies")
+                                     : "Have Obuntu read its answers out loud"
+                                checked: qp.voiceSpeakReplies
+                                onToggled: { qp.voiceSpeakReplies = !qp.voiceSpeakReplies; qp.voiceRun(["obuntu-voice", "set", "speak_replies", qp.voiceSpeakReplies ? "on" : "off"]); }
+                            }
+                        }
                     }
-                    Label { visible: qp.voiceHave; text: "Alt+Space uses" }
-                    Choice {
-                        visible: qp.voiceHave
-                        label: "Alt+Space uses"
-                        options: [{ value: "voice", label: "Obuntu Voice" }]
-                                 .concat(qp.owInstalled || qp.altSpace === "openwhispr" ? [{ value: "openwhispr", label: "OpenWhispr" }] : [])
-                                 .concat([{ value: "builtin", label: "Basic Whisper" }])
-                        value: qp.altSpace
-                        onPicked: v => { if (v !== qp.altSpace) { qp.altSpace = v; qp.voiceRun(["obuntu-dictate", "backend", v]); } }
+                    Sep {}
+                    Btn {
+                        icon: "󰚩"; label: "Open Pilot assistant"; detail: "Super+Alt+P"; tint: qp.theme.accent
+                        onClicked: { qp.close(); Quickshell.execDetached(["qs", "-p", "/usr/share/obuntu/quickshell/shell.qml", "ipc", "call", "pilot", "open"]); }
                     }
-                    // ----- Voice models: three roles that work together, picked for this PC -----
+                    Btn {
+                        icon: "󰀄"; label: "Manage voices & train my voice"
+                        onClicked: { qp.close(); Quickshell.execDetached(["obuntu-voice-profiles"]); }
+                    }
+                    // Advanced voice models & engine selector (collapsed by default; opens automatically while downloading/error)
                     RowLayout {
                         Layout.fillWidth: true
-                        Layout.topMargin: 8
-                        Label { Layout.topMargin: 0; text: "Voice models" }
+                        Layout.topMargin: Theme.space1
+                        Text {
+                            Layout.fillWidth: true
+                            text: qp.vmAllSet ? "Local voice models ready" : "Voice models & engine"
+                            color: qp.theme.muted
+                            font.family: Theme.font
+                            font.pixelSize: Theme.textSm
+                            elide: Text.ElideRight
+                        }
                         ObButton {
-                            visible: !qp.vmAllSet && !!qp.vmData.roles
-                            implicitHeight: 26; kind: "primary"; icon: "󰁨"
-                            text: qp.vmBusy === "setup" ? "Setting up…" : "Set up recommended"
+                            visible: !qp.vmAllSet && !!qp.vmData.roles && !qp.voiceShowAdvanced
+                            implicitHeight: Theme.chipH + 2; kind: "secondary"; icon: "󰁨"
+                            text: qp.vmBusy === "setup" ? "Setting up…" : "Set up"
                             enabled_: qp.vmBusy === ""
                             onClicked: qp.vmRun("setup", ["setup"])
                         }
+                        ObButton {
+                            implicitHeight: Theme.chipH + 2
+                            kind: "ghost"
+                            text: (qp.voiceShowAdvanced || qp.vmBusy !== "" || qp.vmError !== "") ? "Options ▴" : "Options ▾"
+                            accessibleName: "Toggle voice models and engine options"
+                            onClicked: qp.voiceShowAdvanced = !qp.voiceShowAdvanced
+                        }
                     }
-                    Text {
+                    ColumnLayout {
+                        visible: qp.voiceShowAdvanced || qp.vmBusy !== "" || qp.vmError !== ""
                         Layout.fillWidth: true
-                        visible: !!qp.vmData.hardware
-                        readonly property var h: qp.vmData.hardware || ({})
-                        text: "This PC: " + Math.round(h.ram_gb || 0) + " GB RAM"
-                              + (h.gpu ? "  ·  " + h.gpu.replace(/^NVIDIA |^AMD |^Intel /, "").replace(/ Generation| Laptop GPU/g, "") + (h.vram_gb ? " " + h.vram_gb + " GB" : "") : "")
-                              + "  ·  " + (h.cpu_threads || "?") + " threads" + (h.on_battery ? "  ·  on battery" : "")
-                        color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
-                        elide: Text.ElideRight
+                        spacing: Theme.space1
+                        Label { visible: qp.voiceHave; text: "Alt+Space uses" }
+                        Choice {
+                            visible: qp.voiceHave
+                            label: "Alt+Space uses"
+                            options: [{ value: "voice", label: "Obuntu Voice" }]
+                                     .concat(qp.owInstalled || qp.altSpace === "openwhispr" ? [{ value: "openwhispr", label: "OpenWhispr" }] : [])
+                                     .concat([{ value: "builtin", label: "Basic Whisper" }])
+                            value: qp.altSpace
+                            onPicked: v => { if (v !== qp.altSpace) { qp.altSpace = v; qp.voiceRun(["obuntu-dictate", "backend", v]); } }
+                        }
+                        // ----- Voice models: three roles that work together, picked for this PC -----
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.topMargin: Theme.space2
+                            Label { Layout.topMargin: 0; text: "Voice models" }
+                            ObButton {
+                                visible: !qp.vmAllSet && !!qp.vmData.roles
+                                implicitHeight: Theme.chipH + 2; kind: "primary"; icon: "󰁨"
+                                text: qp.vmBusy === "setup" ? "Setting up…" : "Set up recommended"
+                                enabled_: qp.vmBusy === ""
+                                onClicked: qp.vmRun("setup", ["setup"])
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            visible: !!qp.vmData.hardware
+                            readonly property var h: qp.vmData.hardware || ({})
+                            text: "This PC: " + Math.round(h.ram_gb || 0) + " GB RAM"
+                                  + (h.gpu ? "  ·  " + h.gpu.replace(/^NVIDIA |^AMD |^Intel /, "").replace(/ Generation| Laptop GPU/g, "") + (h.vram_gb ? " " + h.vram_gb + " GB" : "") : "")
+                                  + "  ·  " + (h.cpu_threads || "?") + " threads" + (h.on_battery ? "  ·  on battery" : "")
+                            color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            visible: qp.vmError !== ""
+                            text: qp.vmError
+                            color: Theme.redText; font.family: Theme.font; font.pixelSize: Theme.textXs
+                            wrapMode: Text.WordWrap
+                        }
+                        VmCard { role: "dictation"; roleLabel: "Dictation"; Layout.topMargin: Theme.space1 }
+                        VmCard { role: "cleanup"; roleLabel: "Cleanup" }
+                        VmCard { role: "assistant"; roleLabel: "Assistant" }
                     }
-                    Text {
-                        Layout.fillWidth: true
-                        visible: qp.vmError !== ""
-                        text: qp.vmError
-                        color: Theme.redText; font.family: Theme.font; font.pixelSize: Theme.textXs
-                        wrapMode: Text.WordWrap
-                    }
-                    VmCard { role: "dictation"; roleLabel: "Dictation"; Layout.topMargin: 4 }
-                    VmCard { role: "cleanup"; roleLabel: "Cleanup" }
-                    VmCard { role: "assistant"; roleLabel: "Assistant" }
                 }
 
                 // ===== Performance (CPU / memory / GPU / top apps) =====

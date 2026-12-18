@@ -21,6 +21,7 @@ PanelWindow {
     property string mode: "do"          // do | guide | background (saved in ~/.config/obuntu/pilot.json)
     property string backendId: "auto"
     property bool planLong: true        // split long multi-step goals into a visible plan
+    property bool showAdvanced: false   // power-user AI engine & macro drawer (collapsed by default)
     property var plan: null             // plan.json: {goal, state, steps:[{kind, app, text, state}], summary}
     readonly property bool planShown: !!pp.plan && (pp.plan.state === "planning" || pp.plan.state === "running"
                                        || (Date.now() / 1000 - (pp.plan.ts || 0)) < 1800)
@@ -36,6 +37,16 @@ PanelWindow {
     property var hudState: ({})
     property string toast: ""
     property var control: null        // control.json: {owner, since, reason}
+    // Voice live state & hands-free settings (obuntu-voice + dictate-hud.json)
+    readonly property string voiceHudPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/obuntu/dictate-hud.json"
+    property var voiceHud: ({ state: "idle" })
+    property bool voiceHudWatchBroken: false
+    property bool voiceHave: false
+    property bool voiceAlwaysOn: false
+    property bool voiceSpeakReplies: false
+    property bool voiceSpeakInstalled: false
+    property bool voiceDaemonListening: false
+    readonly property bool voiceListening: (pp.voiceHud.state === "listening" || pp.voiceHud.state === "loading") || pp.voiceDaemonListening
     readonly property string controlLine: {
         const o = pp.control ? (pp.control.owner || "") : "";
         if (o === "") return "";
@@ -73,6 +84,32 @@ PanelWindow {
         if (b.privacy === "text to cloud") return "Only the window structure (no screenshots) goes to " + b.label + ".";
         return "Everything stays on this computer.";
     }
+    // Plain-English engine summary for the collapsed Advanced bar (never raw route IDs)
+    readonly property string engineSummary: {
+        if (!pp.readiness.ready && pp.backendId === "auto") return "Needs a quick setup";
+        if (pp.mode === "background") {
+            return pp.readiness.mode === "local" ? "Private · Quiet mode (on this computer)" : "Quiet mode (text only)";
+        }
+        const b = pp.backendId === "auto" ? null : pp.chosenBackend;
+        if (!b) {
+            const planner = String(pp.readiness.planner || "");
+            const mode = String(pp.readiness.mode || "");
+            const isLocal = mode === "" || mode === "local" || planner.indexOf("ollama:") === 0 || planner.indexOf("local") === 0;
+            if (isLocal) return "Private · Automatic (on this computer)";
+            if (pp.readiness.cloud_screenshots) return "Automatic (cloud, private apps hidden)";
+            return "Automatic (cloud text only)";
+        }
+        if (b.privacy === "on this computer") return "Private · " + b.label + " (on this computer)";
+        if (b.privacy === "text to cloud") return b.label + " (cloud text only)";
+        if (b.privacy === "screenshots to cloud") return b.label + " (cloud, private apps hidden)";
+        return b.label;
+    }
+    readonly property string engineIcon: {
+        if (pp.engineSummary.indexOf("Private") === 0) return "󰌾";
+        if (pp.engineSummary.indexOf("text only") >= 0) return "󰅠";
+        if (pp.engineSummary.indexOf("cloud") >= 0) return "󰅟";
+        return "󰁔";
+    }
 
     visible: open
     anchors {
@@ -107,8 +144,10 @@ PanelWindow {
         pp.toast = "";
         pp.viewTaskId = "";
         pp.refreshBackends();
+        pp.refreshVoice();
         Quickshell.execDetached(["obuntu-computer", "pilot", "tasks"]);   // marks tasks whose Pilot has gone as stopped
         tasksFile.reload();
+        voiceHudFile.reload();
         goalField.input.forceActiveFocus();
         focusTimer.restart();
     }
@@ -139,6 +178,25 @@ PanelWindow {
         pp.loadingBackends = true;
         backendsProc.running = false;
         backendsProc.running = true;
+    }
+    function refreshVoice() {
+        voiceStateProc.running = false;
+        voiceStateProc.running = true;
+    }
+    function voiceRun(argv) {
+        if (voiceSetProc.running) {
+            Quickshell.execDetached(argv);
+            voiceRefreshTimer.restart();
+            return;
+        }
+        voiceSetProc.command = argv;
+        voiceSetProc.running = true;
+    }
+    function toggleSpeak() {
+        Quickshell.execDetached(["obuntu-voice", "toggle"]);
+        pp.toast = pp.voiceListening ? "Stopping…" : "Listening…";
+        toastTimer.restart();
+        voiceRefreshTimer.restart();
     }
     function run() {
         const g = pp.goal.trim();
@@ -261,7 +319,54 @@ PanelWindow {
             }
         }
     }
-    Component.onCompleted: prefsProc.running = true
+    Component.onCompleted: { prefsProc.running = true; pp.refreshVoice(); }
+
+    FileView {
+        id: voiceHudFile
+        path: pp.voiceHudPath
+        printErrors: false   // optional file: a missing one is normal, not log spam
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {
+            pp.voiceHudWatchBroken = false;
+            try {
+                const j = JSON.parse(text());
+                if (j && j.state) {
+                    pp.voiceHud = j;
+                    if (j.state !== "listening" && j.state !== "loading") pp.voiceDaemonListening = false;
+                }
+            } catch (e) {}
+        }
+        onLoadFailed: { pp.voiceHud = ({ state: "idle" }); pp.voiceHudWatchBroken = true; }
+    }
+    Timer {
+        interval: 2500
+        running: pp.open && pp.voiceHudWatchBroken
+        repeat: true
+        onTriggered: voiceHudFile.reload()
+    }
+    Process {
+        id: voiceStateProc
+        command: ["bash", "-c", "obuntu-voice status --json 2>/dev/null | tr -d '\\n'; echo; obuntu-voice voices --json 2>/dev/null | tr -d '\\n'; echo; true"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const l = this.text.split("\n");
+                try {
+                    const d = JSON.parse(l[0]);
+                    pp.voiceHave = d.always_on !== undefined;
+                    pp.voiceAlwaysOn = d.always_on === true;
+                    pp.voiceDaemonListening = !!(d.service && d.service.listening);
+                } catch (e) { pp.voiceHave = false; }
+                try {
+                    const v = JSON.parse(l[1]);
+                    pp.voiceSpeakReplies = v.speak_replies === true;
+                    pp.voiceSpeakInstalled = v.installed === true;
+                } catch (e) {}
+            }
+        }
+    }
+    Process { id: voiceSetProc; onExited: pp.refreshVoice() }
+    Timer { id: voiceRefreshTimer; interval: 450; onTriggered: { voiceHudFile.reload(); pp.refreshVoice(); } }
 
     FileView {
         path: pp.runtimeDir + "/hud.json"
@@ -327,23 +432,35 @@ PanelWindow {
                 // Header
                 RowLayout {
                     Layout.fillWidth: true
-                    Text {
-                        text: "Pilot"
-                        color: Theme.c.fg
-                        font.family: Theme.font
-                        font.pixelSize: Theme.textXl
-                        font.weight: Font.DemiBold
+                    spacing: Theme.space2
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            text: "Pilot"
+                            color: Theme.c.fg
+                            font.family: Theme.font
+                            font.pixelSize: Theme.textXl
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Tell Obuntu what you need — speak or type."
+                            color: Theme.c.muted
+                            font.family: Theme.font
+                            font.pixelSize: Theme.textSm
+                            wrapMode: Text.Wrap
+                        }
                     }
-                    Text {
-                        text: "Experimental"
-                        color: Theme.c.muted
-                        font.family: Theme.font
-                        font.pixelSize: Theme.textSm
-                        Layout.alignment: Qt.AlignBottom
-                        Layout.bottomMargin: 3
+                    ObButton {
+                        Layout.alignment: Qt.AlignTop
+                        kind: "ghost"
+                        icon: "󰅖"
+                        text: ""
+                        accessibleName: "Close Pilot panel"
+                        implicitWidth: Theme.controlH
+                        onClicked: pp.hide()
                     }
-                    Item { Layout.fillWidth: true }
-                    ObButton { kind: "ghost"; icon: "󰅖"; text: ""; accessibleName: "Close Pilot panel"; implicitWidth: 32; onClicked: pp.hide() }
                 }
 
                 // Who is in control right now (sticky: only an explicit act changes it)
@@ -427,158 +544,393 @@ PanelWindow {
                     Timer { id: recheck; interval: 15000; onTriggered: if (pp.open) pp.refreshBackends() }
                 }
 
-                // Task field
+                // Hero input + primary Speak & Start buttons
                 ObField {
                     id: goalField
                     Layout.fillWidth: true
                     icon: "󰚩"
-                    placeholder: pp.running ? "Pilot is busy with a task" : "What should Pilot do?"
-                    accessibleName: "Task for Pilot"
+                    placeholder: pp.running ? "Pilot is busy with a task" : "Ask Obuntu to do something…"
+                    accessibleName: "Ask Obuntu to do something"
                     onTextChanged: pp.goal = text
                     input.onAccepted: pp.run()
                 }
 
-                // Mode
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 6
-                    Repeater {
-                        model: [
-                            { id: "do", label: "Do it" },
-                            { id: "guide", label: "Guide me" },
-                            { id: "background", label: "In the background" }
-                        ]
-                        ObButton {
-                            required property var modelData
-                            implicitHeight: 28
-                            kind: pp.mode === modelData.id ? "primary" : "secondary"
-                            text: modelData.label
-                            description: modelData.id === "guide" ? "Highlights each step; you click"
-                                       : modelData.id === "background" ? "Works on a hidden workspace while you keep working" : "Pilot clicks and types for you"
-                            onClicked: pp.setMode(modelData.id)
-                        }
+                    spacing: Theme.space2
+                    ObButton {
+                        id: speakBtn
+                        Layout.fillWidth: true
+                        implicitHeight: Theme.rowH
+                        kind: pp.voiceListening ? "danger" : "primary"
+                        icon: pp.voiceListening ? "󰍭" : "󰍬"
+                        text: pp.voiceListening ? "Listening…" : "Speak"
+                        description: "Tap to talk to Obuntu, or press Alt+Space anytime"
+                        onClicked: pp.toggleSpeak()
                     }
-                }
-
-                // Which AI drives it
-                ColumnLayout {
-                    visible: pp.mode === "do"
-                    Layout.fillWidth: true
-                    spacing: 2
-                    Text {
-                        text: "AI driving the computer"
-                        color: Theme.c.muted
-                        font.family: Theme.font
-                        font.pixelSize: Theme.textSm
-                    }
-                    ObRow {
-                        icon: "󰁔"
-                        label: "Automatic"
-                        sublabel: pp.readiness.route ? ("Your AI Hub route: " + pp.readiness.route) : "Obuntu's planner on your default AI route"
-                        active: pp.backendId === "auto"
-                        onClicked: pp.setBackend("auto")
-                    }
-                    Repeater {
-                        model: pp.backends
-                        ObRow {
-                            required property var modelData
-                            icon: modelData.privacy === "screenshots to cloud" ? "󰅟" : (modelData.privacy === "text to cloud" ? "󰅠" : "󰍹")
-                            label: modelData.label
-                            sublabel: modelData.ready ? modelData.privacy : modelData.reason
-                            tint: modelData.ready ? Theme.c.fg : Theme.c.muted
-                            active: pp.backendId === modelData.id
-                            onClicked: pp.setBackend(modelData.id)
-                        }
-                    }
-                    Text {
-                        visible: pp.loadingBackends
-                        text: "Checking providers…"
-                        color: Theme.c.muted
-                        font.family: Theme.font
-                        font.pixelSize: Theme.textSm
+                    ObButton {
+                        id: startBtn
+                        Layout.fillWidth: true
+                        implicitHeight: Theme.rowH
+                        kind: pp.goal.trim() !== "" && !pp.running ? "primary" : "secondary"
+                        icon: pp.mode === "guide" ? "󰋗" : "󰐊"
+                        text: pp.mode === "guide" ? "Show me" : "Start"
+                        enabled_: pp.goal.trim() !== "" && !pp.running
+                        description: "Run what you typed"
+                        onClicked: pp.run()
                     }
                 }
                 Text {
+                    visible: pp.toast !== ""
                     Layout.fillWidth: true
-                    text: pp.seesText
-                    visible: text !== ""
+                    text: pp.toast
                     color: Theme.c.muted
                     font.family: Theme.font
                     font.pixelSize: Theme.textSm
-                    wrapMode: Text.Wrap
                 }
-                RowLayout {
+
+                // One-tap starter examples (only while idle with an empty box)
+                ColumnLayout {
+                    visible: !pp.running && pp.goal.trim() === ""
                     Layout.fillWidth: true
-                    ObButton {
-                        kind: "primary"
-                        text: pp.mode === "guide" ? "Guide me" : "Start"
-                        enabled_: pp.goal.trim() !== "" && !pp.running
-                        onClicked: pp.run()
-                    }
-                    ObButton {
-                        kind: "ghost"
-                        text: "Record a macro"
-                        description: "Write down steps once; Pilot can replay them later"
-                        onClicked: { Quickshell.execDetached(["obuntu-computer", "macro", "record", "--gui"]); pp.hide(); }
-                    }
+                    spacing: Theme.space2 - 2
                     Text {
-                        visible: pp.toast !== ""
-                        text: pp.toast
+                        text: "Try asking"
                         color: Theme.c.muted
                         font.family: Theme.font
                         font.pixelSize: Theme.textSm
                     }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Theme.space2 - 2
+                        Repeater {
+                            model: [
+                                "Make text bigger",
+                                "Connect to Wi-Fi",
+                                "Open my browser",
+                                "Tidy my windows",
+                                "Check for updates"
+                            ]
+                            Rectangle {
+                                id: starterChip
+                                required property string modelData
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.Button
+                                Accessible.name: starterChip.modelData
+                                Accessible.description: "Fill this example into Pilot"
+                                Accessible.focusable: true
+                                Accessible.onPressAction: starterChip.pick()
+                                Keys.onPressed: ev => {
+                                    if (Theme.isActivate(ev)) { starterChip.pick(); ev.accepted = true; }
+                                }
+                                function pick() {
+                                    goalField.text = starterChip.modelData;
+                                    Qt.callLater(() => startBtn.forceActiveFocus());
+                                }
+                                implicitHeight: Theme.chipH + 4
+                                implicitWidth: chipLabel.implicitWidth + Theme.space3 * 2
+                                radius: height / 2
+                                color: chipMa.pressed ? Theme.alpha(Theme.c.accent, Theme.pressAlpha)
+                                     : (chipMa.containsMouse ? Theme.alpha(Theme.c.accent, Theme.hoverAlpha) : pp.theme.surface)
+                                border.width: 1
+                                border.color: chipMa.containsMouse ? Theme.c.accent : Theme.c.border
+                                Behavior on color { ColorAnimation { duration: Theme.fast } }
+                                Behavior on border.color { ColorAnimation { duration: Theme.fast } }
+                                FocusRing {}
+                                Text {
+                                    id: chipLabel
+                                    anchors.centerIn: parent
+                                    text: starterChip.modelData
+                                    color: Theme.c.fg
+                                    font.family: Theme.font
+                                    font.pixelSize: Theme.textSm
+                                }
+                                MouseArea {
+                                    id: chipMa
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: starterChip.pick()
+                                }
+                            }
+                        }
+                    }
                 }
 
-                // Preferences: remembered between sessions
+                // Simple hands-free voice strip (always visible when idle, 1 tap)
+                Rectangle {
+                    visible: !pp.running
+                    Layout.fillWidth: true
+                    implicitHeight: voiceStripCol.implicitHeight + Theme.space3 * 2
+                    radius: Theme.radius
+                    color: pp.theme.surface
+                    border.color: Theme.c.border
+                    border.width: 1
+                    ColumnLayout {
+                        id: voiceStripCol
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: Theme.space3
+                        spacing: Theme.space2
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.space2
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                Text {
+                                    text: "Hands-free (\"Hey Obuntu\")"
+                                    color: Theme.c.fg
+                                    font.family: Theme.font
+                                    font.pixelSize: Theme.textMd
+                                    font.weight: Font.Medium
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: pp.voiceAlwaysOn ? "On · listens quietly on this computer only" : "Say \"Hey Obuntu\" without touching the keyboard"
+                                    color: Theme.c.muted
+                                    font.family: Theme.font
+                                    font.pixelSize: Theme.textXs
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                            ObToggle {
+                                checked: pp.voiceAlwaysOn
+                                label: "Hands-free (Hey Obuntu)"
+                                onToggled: {
+                                    pp.voiceAlwaysOn = !pp.voiceAlwaysOn;
+                                    pp.voiceRun(["obuntu-voice", "always-on", pp.voiceAlwaysOn ? "on" : "off"]);
+                                }
+                            }
+                        }
+                        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.c.border }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.space2
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                Text {
+                                    text: "Speak replies aloud"
+                                    color: Theme.c.fg
+                                    font.family: Theme.font
+                                    font.pixelSize: Theme.textMd
+                                    font.weight: Font.Medium
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: pp.voiceSpeakReplies
+                                          ? (pp.voiceSpeakInstalled ? "On · reads answers aloud on this computer" : "On · install the voice model in Voice setup to hear replies")
+                                          : "Have Obuntu read its answers out loud"
+                                    color: Theme.c.muted
+                                    font.family: Theme.font
+                                    font.pixelSize: Theme.textXs
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                            ObToggle {
+                                checked: pp.voiceSpeakReplies
+                                label: "Speak replies aloud"
+                                onToggled: {
+                                    pp.voiceSpeakReplies = !pp.voiceSpeakReplies;
+                                    pp.voiceRun(["obuntu-voice", "set", "speak_replies", pp.voiceSpeakReplies ? "on" : "off"]);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Plain-English mode pills
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 4
+                    spacing: Theme.space2 - 2
                     Text {
-                        text: "Preferences"
+                        text: "How should Pilot help?"
                         color: Theme.c.muted
                         font.family: Theme.font
                         font.pixelSize: Theme.textSm
                     }
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 10
-                        ColumnLayout {
+                        spacing: Theme.space2 - 2
+                        Repeater {
+                            model: [
+                                { id: "do", label: "Do it for me", desc: "Pilot clicks and types while you watch" },
+                                { id: "guide", label: "Show me how", desc: "Highlights each step so you click" },
+                                { id: "background", label: "Quietly", desc: "Works out of the way while you keep working" }
+                            ]
+                            ObButton {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: Theme.controlH - 2
+                                kind: pp.mode === modelData.id ? "primary" : "secondary"
+                                text: modelData.label
+                                description: modelData.desc
+                                onClicked: pp.setMode(modelData.id)
+                            }
+                        }
+                    }
+                }
+
+                // Collapsed-by-default AI Engine & Advanced drawer
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space2
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.space2 - 2
+                        Text {
+                            text: pp.engineIcon
+                            color: Theme.c.muted
+                            font.family: Theme.mono
+                            font.pixelSize: Theme.textMd
+                        }
+                        Text {
                             Layout.fillWidth: true
-                            spacing: 0
-                            Text {
-                                text: "Plan long tasks into steps"
-                                color: Theme.c.fg
-                                font.family: Theme.font
-                                font.pixelSize: Theme.textMd
+                            text: pp.engineSummary
+                            color: Theme.c.muted
+                            font.family: Theme.font
+                            font.pixelSize: Theme.textSm
+                            elide: Text.ElideRight
+                        }
+                        ObButton {
+                            kind: "ghost"
+                            implicitHeight: Theme.chipH + 2
+                            text: pp.showAdvanced ? "Options ▴" : "Options ▾"
+                            accessibleName: pp.showAdvanced ? "Hide AI engine and advanced options" : "Show AI engine and advanced options"
+                            onClicked: pp.showAdvanced = !pp.showAdvanced
+                        }
+                    }
+
+                    Rectangle {
+                        visible: pp.showAdvanced
+                        Layout.fillWidth: true
+                        implicitHeight: advCol.implicitHeight + Theme.space3 * 2
+                        radius: Theme.radius
+                        color: pp.theme.surface
+                        border.color: Theme.c.border
+                        border.width: 1
+                        ColumnLayout {
+                            id: advCol
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: Theme.space3
+                            spacing: Theme.space2
+
+                            // Full AI provider / backend list
+                            ColumnLayout {
+                                visible: pp.mode === "do"
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Text {
+                                    text: "AI engine"
+                                    color: Theme.c.muted
+                                    font.family: Theme.font
+                                    font.pixelSize: Theme.textSm
+                                }
+                                ObRow {
+                                    icon: "󰁔"
+                                    label: "Automatic"
+                                    sublabel: pp.readiness.route ? ("Your AI Hub route: " + pp.readiness.route) : "Obuntu's planner on your default AI route"
+                                    active: pp.backendId === "auto"
+                                    onClicked: pp.setBackend("auto")
+                                }
+                                Repeater {
+                                    model: pp.backends
+                                    ObRow {
+                                        required property var modelData
+                                        icon: modelData.privacy === "screenshots to cloud" ? "󰅟" : (modelData.privacy === "text to cloud" ? "󰅠" : "󰍹")
+                                        label: modelData.label
+                                        sublabel: modelData.ready ? modelData.privacy : modelData.reason
+                                        tint: modelData.ready ? Theme.c.fg : Theme.c.muted
+                                        active: pp.backendId === modelData.id
+                                        onClicked: pp.setBackend(modelData.id)
+                                    }
+                                }
+                                Text {
+                                    visible: pp.loadingBackends
+                                    text: "Checking providers…"
+                                    color: Theme.c.muted
+                                    font.family: Theme.font
+                                    font.pixelSize: Theme.textSm
+                                }
                             }
                             Text {
                                 Layout.fillWidth: true
-                                text: "For goals like \"message Sam in Teams, then look something up\": Pilot shows the plan here and works through it on your screen, one step at a time."
+                                text: pp.seesText
+                                visible: text !== ""
                                 color: Theme.c.muted
                                 font.family: Theme.font
                                 font.pixelSize: Theme.textSm
                                 wrapMode: Text.Wrap
                             }
+
+                            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.c.border }
+
+                            // Plan long tasks into steps
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.space2
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+                                    Text {
+                                        text: "Plan long tasks into steps"
+                                        color: Theme.c.fg
+                                        font.family: Theme.font
+                                        font.pixelSize: Theme.textMd
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: "Breaks multi-step requests into a visible checklist on screen."
+                                        color: Theme.c.muted
+                                        font.family: Theme.font
+                                        font.pixelSize: Theme.textXs
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                                ObToggle {
+                                    checked: pp.planLong
+                                    label: "Plan long tasks into steps"
+                                    onToggled: { pp.planLong = !pp.planLong; pp.setPref("plan_long_tasks", pp.planLong ? "true" : "false"); }
+                                }
+                            }
+
+                            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.c.border }
+
+                            // Power-user tools
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: Theme.space2
+                                ObButton {
+                                    kind: "secondary"
+                                    implicitHeight: Theme.controlH - 2
+                                    icon: "󰑋"
+                                    text: "Record a macro"
+                                    description: "Write down steps once; Pilot can replay them later"
+                                    onClicked: { Quickshell.execDetached(["obuntu-computer", "macro", "record", "--gui"]); pp.hide(); }
+                                }
+                                ObButton {
+                                    kind: "secondary"
+                                    implicitHeight: Theme.controlH - 2
+                                    icon: "󰀄"
+                                    text: "Voice setup & profiles"
+                                    description: "Manage voices and train Obuntu on your voice"
+                                    onClicked: { Quickshell.execDetached(["obuntu-voice-profiles"]); pp.hide(); }
+                                }
+                            }
                         }
-                        ObToggle {
-                            checked: pp.planLong
-                            label: "Plan long tasks into steps"
-                            onToggled: { pp.planLong = !pp.planLong; pp.setPref("plan_long_tasks", pp.planLong ? "true" : "false"); }
-                        }
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: "Pilot remembers how you like it to work (" + (pp.mode === "do" ? "on your screen, so you see every click"
-                              : pp.mode === "guide" ? "guiding you" : "in the background") + "). Move the mouse or press Esc twice to take over at any time."
-                        color: Theme.c.muted
-                        font.family: Theme.font
-                        font.pixelSize: Theme.textSm
-                        wrapMode: Text.Wrap
                     }
                 }
 
-                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.c.border }
+                Rectangle {
+                    visible: pp.planShown || !!pp.shownTask || pp.steps.length > 0 || pp.tasks.length > 0
+                    Layout.fillWidth: true
+                    implicitHeight: 1
+                    color: Theme.c.border
+                }
 
                 // Plan: long goals split into steps, updated live
                 ColumnLayout {
@@ -884,14 +1236,26 @@ PanelWindow {
                     }
                 }
 
-                Text {
+                ColumnLayout {
                     Layout.fillWidth: true
-                    Layout.topMargin: 4
-                    text: "Esc closes · Alt+P take over / hand back · Alt+S stop · Esc Esc stops Pilot anywhere"
-                    color: Theme.c.muted
-                    font.family: Theme.font
-                    font.pixelSize: Theme.textSm
-                    wrapMode: Text.Wrap
+                    Layout.topMargin: Theme.space1
+                    spacing: 2
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Move your mouse or press Esc twice anytime to take back control."
+                        color: Theme.c.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textSm
+                        wrapMode: Text.Wrap
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Alt+Space to speak · Esc to close"
+                        color: Theme.c.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textXs
+                        opacity: 0.8
+                    }
                 }
             }
         }
