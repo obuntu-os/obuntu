@@ -791,7 +791,7 @@ pub fn flush_ca_contexts() {
             hdr.slot_dirty[next_slot][i].store(dirty[i], std::sync::atomic::Ordering::Release);
         }
         hdr.active_slot.store(next_slot as u32, std::sync::atomic::Ordering::Release);
-        let seq = CA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let seq = cur_seq.wrapping_add(1).max(1);
         hdr.seq.store(seq, std::sync::atomic::Ordering::Release);
         crate::telemetry::inc_ca_flush();
         if std::env::var_os("OBUNTU_MAC_CA").is_some() {
@@ -800,7 +800,7 @@ pub fn flush_ca_contexts() {
     }
 }
 
-pub fn with_remote_context_dirty<R>(cid: u32, f: impl FnOnce(u32, u32, u32, [u32; 4], &[u8]) -> R) -> Option<R> {
+pub fn with_remote_context_slot<R>(cid: u32, f: impl FnOnce(u32, usize, u32, u32, [u32; 4], &[u8]) -> R) -> Option<R> {
     if cid == 0 { return None; }
     let (ptr, len, writable) = open_reader_shm(cid)?;
     let mapped = MappedShm { ptr, len, writable };
@@ -821,7 +821,27 @@ pub fn with_remote_context_dirty<R>(cid: u32, f: impl FnOnce(u32, u32, u32, [u32
         hdr.slot_dirty[slot][3].load(std::sync::atomic::Ordering::Acquire),
     ];
     let px = &mapped.slot_ref(slot)[..need];
-    Some(f(seq, w, h, dirty, px))
+    Some(f(seq, slot, w, h, dirty, px))
+}
+
+pub fn with_remote_context_exact_slot<R>(cid: u32, slot: usize, f: impl FnOnce(u32, u32, &[u8]) -> R) -> Option<R> {
+    if cid == 0 { return None; }
+    let (ptr, len, writable) = open_reader_shm(cid)?;
+    let mapped = MappedShm { ptr, len, writable };
+    let hdr = mapped.header();
+    let s = slot & (CA_SHM_SLOTS - 1);
+    let w = hdr.slot_w[s].load(std::sync::atomic::Ordering::Acquire);
+    let h = hdr.slot_h[s].load(std::sync::atomic::Ordering::Acquire);
+    let need = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    if w == 0 || h == 0 || need > CA_SHM_SLOT_CAP {
+        return None;
+    }
+    let px = &mapped.slot_ref(s)[..need];
+    Some(f(w, h, px))
+}
+
+pub fn with_remote_context_dirty<R>(cid: u32, f: impl FnOnce(u32, u32, u32, [u32; 4], &[u8]) -> R) -> Option<R> {
+    with_remote_context_slot(cid, |seq, _, w, h, dirty, px| f(seq, w, h, dirty, px))
 }
 
 pub fn with_remote_context<R>(cid: u32, f: impl FnOnce(u32, u32, u32, &[u8]) -> R) -> Option<R> {

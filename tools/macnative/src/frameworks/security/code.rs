@@ -884,6 +884,103 @@ unsafe extern "C" fn sec_acl_set_contents(_acl: CFTypeRef, _apps: CFTypeRef, _de
     OK
 }
 
+use std::ffi::{c_char, c_void};
+
+const ERR_SEC_UNIMPLEMENTED: i32 = -4;
+const ERR_AUTH_DENIED: i32 = -60005;
+
+unsafe extern "C" fn auth_create(
+    _rights: *const c_void,
+    _env: *const c_void,
+    _flags: u32,
+    out: *mut *mut c_void,
+) -> i32 {
+    if !out.is_null() {
+        unsafe { *out = std::ptr::null_mut() };
+    }
+    ERR_AUTH_DENIED
+}
+unsafe extern "C" fn auth_copy_rights(
+    _auth: *mut c_void,
+    _rights: *const c_void,
+    _env: *const c_void,
+    _flags: u32,
+    authorized: *mut *mut c_void,
+) -> i32 {
+    if !authorized.is_null() {
+        unsafe { *authorized = std::ptr::null_mut() };
+    }
+    ERR_AUTH_DENIED
+}
+unsafe extern "C" fn auth_copy_info(
+    _auth: *mut c_void,
+    _tag: *const c_char,
+    info: *mut *mut c_void,
+) -> i32 {
+    if !info.is_null() {
+        unsafe { *info = std::ptr::null_mut() };
+    }
+    ERR_AUTH_DENIED
+}
+unsafe extern "C" fn auth_exec_priv(
+    _auth: *mut c_void,
+    _path: *const c_char,
+    _flags: u32,
+    _args: *const *mut c_char,
+    _pipe: *mut *mut c_void,
+) -> i32 {
+    ERR_AUTH_DENIED
+}
+unsafe extern "C" fn auth_free(_auth: *mut c_void, _flags: u32) -> i32 {
+    0
+}
+unsafe extern "C" fn auth_free_item_set(_set: *mut c_void) -> i32 {
+    0
+}
+unsafe extern "C" fn auth_right_get(_name: *const c_char, out: *mut CFTypeRef) -> i32 {
+    if !out.is_null() {
+        unsafe { *out = std::ptr::null() };
+    }
+    ERR_AUTH_DENIED
+}
+unsafe extern "C" fn auth_right_set(
+    _auth: *mut c_void,
+    _name: *const c_char,
+    _def: CFTypeRef,
+    _desc: CFTypeRef,
+    _bundle: CFTypeRef,
+    _table: CFTypeRef,
+) -> i32 {
+    ERR_AUTH_DENIED
+}
+unsafe extern "C" fn auth_right_remove(_auth: *mut c_void, _name: *const c_char) -> i32 {
+    ERR_AUTH_DENIED
+}
+unsafe extern "C" fn sec_code_signer_create(
+    _params: CFTypeRef,
+    _flags: u32,
+    out: *mut CFTypeRef,
+) -> i32 {
+    if !out.is_null() {
+        unsafe { *out = std::ptr::null() };
+    }
+    ERR_SEC_UNIMPLEMENTED
+}
+unsafe extern "C" fn sec_code_signer_add_sig(_signer: CFTypeRef, _code: CFTypeRef, _flags: u32) -> i32 {
+    ERR_SEC_UNIMPLEMENTED
+}
+unsafe extern "C" fn sec_code_signer_add_sig_err(
+    _signer: CFTypeRef,
+    _code: CFTypeRef,
+    _flags: u32,
+    err: *mut CFTypeRef,
+) -> i32 {
+    if !err.is_null() {
+        unsafe { *err = std::ptr::null() };
+    }
+    ERR_SEC_UNIMPLEMENTED
+}
+
 pub(super) fn lookup(n: &str) -> Option<u64> {
     Some(match n {
         "SecCodeCopySelf" => sec_code_copy_self as u64,
@@ -919,6 +1016,18 @@ pub(super) fn lookup(n: &str) -> Option<u64> {
         "SecAccessControlCreateWithFlags" => sec_access_control_create as u64,
         "SecACLCopyContents" => sec_acl_copy_contents as u64,
         "SecACLSetContents" => sec_acl_set_contents as u64,
+        "AuthorizationCreate" => auth_create as u64,
+        "AuthorizationCopyRights" => auth_copy_rights as u64,
+        "AuthorizationCopyInfo" => auth_copy_info as u64,
+        "AuthorizationExecuteWithPrivileges" => auth_exec_priv as u64,
+        "AuthorizationFree" => auth_free as u64,
+        "AuthorizationFreeItemSet" => auth_free_item_set as u64,
+        "AuthorizationRightGet" => auth_right_get as u64,
+        "AuthorizationRightSet" => auth_right_set as u64,
+        "AuthorizationRightRemove" => auth_right_remove as u64,
+        "SecCodeSignerCreate" => sec_code_signer_create as u64,
+        "SecCodeSignerAddSignature" => sec_code_signer_add_sig as u64,
+        "SecCodeSignerAddSignatureWithErrors" => sec_code_signer_add_sig_err as u64,
         _ => return None,
     })
 }
@@ -943,9 +1052,15 @@ mod tests {
         let missing = cf::str_new("com.example.not-set");
         assert!(unsafe { sec_task_copy_value(task, missing, std::ptr::null_mut()) }.is_null());
         cf::drop_cf(missing);
-        // Apple signature emission and SecurityAgent Authorization* are not faked.
-        assert!(lookup("SecCodeSignerCreate").is_none());
-        assert!(lookup("AuthorizationCreate").is_none());
+        // Apple signature emission and SecurityAgent Authorization* resolve cleanly and refuse/return error rather than aborting.
+        assert!(lookup("SecCodeSignerCreate").is_some());
+        assert!(lookup("AuthorizationCreate").is_some());
+        let mut signer = 1 as CFTypeRef;
+        assert_eq!(unsafe { sec_code_signer_create(std::ptr::null(), 0, &mut signer) }, ERR_SEC_UNIMPLEMENTED);
+        assert!(signer.is_null());
+        let mut auth = 1 as *mut c_void;
+        assert_eq!(unsafe { auth_create(std::ptr::null(), std::ptr::null(), 0, &mut auth) }, ERR_AUTH_DENIED);
+        assert!(auth.is_null());
         cf::drop_cf(info);
         cf::drop_cf(code);
         cf::drop_cf(task);

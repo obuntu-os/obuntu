@@ -126,8 +126,8 @@ fn layer_geom(l: &layer::Layer, ox: f64, oy: f64, sx: f64, sy: f64) -> (i32, i32
     let (sub_sx, sub_sy) = transform_scale_xy(&l.sublayer_transform);
     let csx = nsx * sub_sx;
     let csy = nsy * sub_sy;
-    let child_ox = x0 - l.bounds.origin.x * csx + l.sublayer_transform.m41 * nsx;
-    let child_oy = y0 - l.bounds.origin.y * csy + l.sublayer_transform.m42 * nsy;
+    let child_ox = px - (l.bounds.origin.x + l.anchor.x * bw) * csx + l.sublayer_transform.m41 * nsx;
+    let child_oy = py - (l.bounds.origin.y + l.anchor.y * bh) * csy + l.sublayer_transform.m42 * nsy;
     (min_x.round() as i32, min_y.round() as i32, w, h, csx, csy, child_ox, child_oy)
 }
 
@@ -231,7 +231,7 @@ pub fn render_to(root: u64, target: &RenderTarget) -> bool {
 
 enum FastTex {
     None,
-    RemoteShm(u32),
+    RemoteShm { cid: u32, slot: usize },
     IoSurface { cf_obj: *const std::ffi::c_void, ptr: *const u8, len: usize, w: u32, h: u32, bpr: usize, is_bgra: bool },
     IoSurfaceYuv {
         cf_obj: *const std::ffi::c_void,
@@ -376,11 +376,11 @@ fn collect_fast(
             if vw > 0 && vh > 0 {
                 layer::set_remote_host_size(l.context_id, vw, vh);
             }
-            if let Some((rseq, rw, rh, rdirty)) = layer::with_remote_context_dirty(l.context_id, |seq, rw, rh, dirty, _| (seq, rw, rh, dirty)) {
+            if let Some((rseq, rslot, rw, rh, rdirty)) = layer::with_remote_context_slot(l.context_id, |seq, slot, rw, rh, dirty, _| (seq, slot, rw, rh, dirty)) {
                 // CALayerHost renders its remote context 1:1 without stretching/squishing!
                 w = rw;
                 h = rh;
-                (FastTex::RemoteShm(l.context_id), rw, rh, false, 2u8, l.context_id as u64, rseq as u64, Some(rdirty))
+                (FastTex::RemoteShm { cid: l.context_id, slot: rslot }, rw, rh, false, 2u8, l.context_id as u64, rseq as u64, Some(rdirty))
             } else {
                 (FastTex::None, 0, 0, false, 0u8, 0u64, 0u64, None)
             }
@@ -535,13 +535,19 @@ fn collect_fast(
         let base_v0 = cr.origin.y as f32;
         let base_u1 = (cr.origin.x + cr.size.width) as f32;
         let base_v1 = (cr.origin.y + cr.size.height) as f32;
-        let (dx, dy, dw, dh, gu0, gv0, gu1, gv1) = if has_tex && !baked_opacity && !matches!(tex, FastTex::RemoteShm(_)) {
+        let (dx, dy, dw, dh, gu0, gv0, gu1, gv1) = if has_tex && !baked_opacity && !matches!(tex, FastTex::RemoteShm { .. }) {
             let is_iosurface = matches!(tex, FastTex::IoSurface { .. } | FastTex::IoSurfaceYuv { .. } | FastTex::Shared { .. });
             if is_iosurface && !matches!(l.gravity.as_str(), "resizeAspect" | "resizeAspectFill") {
-                // Chromium / Metal IOSurface tiles always map to the layer's bounds
-                // (using contentsRect for sub-tile cropping); never let kCAGravityTopLeft
-                // expand a padded/oversized IOSurface past its layer bounds.
-                (x, y, w, h, base_u0, base_v0, base_u1, base_v1)
+                // Chromium / Metal IOSurface tiles map to the layer's bounds (using contentsRect
+                // for sub-tile cropping); prevent kCAGravityTopLeft from expanding padded/oversized
+                // IOSurface tiles beyond their layer bounds while keeping non-oversized gravity exact.
+                let (gx, gy, gw, gh, u0, v0, u1, v1) =
+                    apply_contents_gravity(&l.gravity, x, y, w, h, tw, th, l.scale, base_u0, base_v0, base_u1, base_v1);
+                if gw > w || gh > h {
+                    (x, y, w, h, base_u0, base_v0, base_u1, base_v1)
+                } else {
+                    (gx, gy, gw, gh, u0, v0, u1, v1)
+                }
             } else {
                 apply_contents_gravity(&l.gravity, x, y, w, h, tw, th, l.scale, base_u0, base_v0, base_u1, base_v1)
             }
@@ -551,16 +557,19 @@ fn collect_fast(
         let eff_clip = if l.masks { Some(clip_rect_arr(clip, x, y, w, h)) } else { clip };
         let (cx, cy, cw, ch) = clip_rect(dx, dy, dw, dh, eff_clip);
         if cw > 0 && ch > 0 {
+            let (_, ly) = transform_scale_xy(&l.transform);
+            let flip_y = sy * ly < 0.0;
             let fx0 = (cx - dx) as f32 / dw as f32;
             let fy0 = (cy - dy) as f32 / dh as f32;
             let fx1 = (cx - dx + cw as i32) as f32 / dw as f32;
             let fy1 = (cy - dy + ch as i32) as f32 / dh as f32;
             let u0 = gu0 + (gu1 - gu0) * fx0;
-            let v0 = gv0 + (gv1 - gv0) * fy0;
             let u1 = gu0 + (gu1 - gu0) * fx1;
-            let v1 = gv0 + (gv1 - gv0) * fy1;
-            let (_, ly) = transform_scale_xy(&l.transform);
-            let flip_y = sy * ly < 0.0;
+            let (v0, v1) = if flip_y {
+                (gv0 + (gv1 - gv0) * (1.0 - fy1), gv0 + (gv1 - gv0) * (1.0 - fy0))
+            } else {
+                (gv0 + (gv1 - gv0) * fy0, gv0 + (gv1 - gv0) * fy1)
+            };
             let col_f = [color[0] as f32, color[1] as f32, color[2] as f32, color[3] as f32];
             let opaque_flag = l.opaque && draw_opacity >= 0.999;
             let key = DrawKey {
@@ -1412,8 +1421,8 @@ fn composite_draws_in_rect(draws: &[FastDraw], width: u32, height: u32, dst: &mu
             continue;
         }
         match &d.tex {
-            FastTex::RemoteShm(cid) => {
-                let _ = layer::with_remote_context(*cid, |_, rw, rh, px| {
+            FastTex::RemoteShm { cid, slot } => {
+                let _ = layer::with_remote_context_exact_slot(*cid, *slot, |rw, rh, px| {
                     blit_slice_fast(dst, width, height, stride, clip_bounds, d, px, (rw as usize) * 4, rw, rh, false, true);
                 });
             }
@@ -1495,6 +1504,21 @@ pub fn composite_incremental(
 ) -> CompositeOutcome {
     let mut draws = Vec::new();
     collect_fast(root, 0.0, 0.0, 1.0, 1.0, 1.0, Some([0, 0, width as i32, height as i32]), &mut draws, 0);
+    if std::env::var_os("OBUNTU_MAC_CA_TREE").is_some() && draws.len() >= 2 {
+        static DUMP_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = DUMP_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if n < 8 || n % 60 == 0 {
+            eprintln!("obuntu-mac[ca-tree] pid={} cache_key={cache_key:#x} {width}x{height} draws={}", std::process::id(), draws.len());
+            for (i, d) in draws.iter().enumerate() {
+                if let Some(l) = layer::get(d.key.layer_id) {
+                    eprintln!(
+                        "  [{i}] id={:#x} rect=({},{},{}x{}) tex=({}x{} k={}) uv=({:.3},{:.3}..{:.3},{:.3}) grav={:?} sc={:.2} gflip={} flip_y={} pos=({:.1},{:.1}) bnd=({:.1},{:.1},{:.1}x{:.1}) cr=({:.3},{:.3},{:.3}x{:.3})",
+                        d.key.layer_id, d.x, d.y, d.w, d.h, d.tw, d.th, d.key.tex_kind, d.u0, d.v0, d.u1, d.v1, l.gravity, l.scale, l.geometry_flipped, d.flip_y, l.position.x, l.position.y, l.bounds.origin.x, l.bounds.origin.y, l.bounds.size.width, l.bounds.size.height, l.contents_rect.origin.x, l.contents_rect.origin.y, l.contents_rect.size.width, l.contents_rect.size.height
+                    );
+                }
+            }
+        }
+    }
     let full = [0i32, 0, width as i32, height as i32];
     let dirty_opt: Option<Option<[i32; 4]>> = if force_full {
         Some(Some(full))
@@ -1536,10 +1560,10 @@ pub fn composite_incremental(
         cache.insert(cache_key, CachedComposite { w: width, h: height, keys });
     }
     CompositeOutcome::Updated([
-        dirty[0].max(0) as u32,
-        dirty[1].max(0) as u32,
-        (dirty[2] - dirty[0]).max(0) as u32,
-        (dirty[3] - dirty[1]).max(0) as u32,
+        effective_clip[0].max(0) as u32,
+        effective_clip[1].max(0) as u32,
+        (effective_clip[2] - effective_clip[0]).max(0) as u32,
+        (effective_clip[3] - effective_clip[1]).max(0) as u32,
     ])
 }
 
@@ -1636,16 +1660,19 @@ fn collect(
         let base_v1 = (cr.origin.y + cr.size.height) as f32;
         let (cx, cy, cw, ch) = clip_rect(x, y, w, h, clip);
         if cw > 0 && ch > 0 {
+            let (_, ly) = transform_scale_xy(&l.transform);
+            let flip_y = sy * ly < 0.0;
             let fx0 = (cx - x) as f32 / w as f32;
             let fy0 = (cy - y) as f32 / h as f32;
             let fx1 = (cx - x + cw as i32) as f32 / w as f32;
             let fy1 = (cy - y + ch as i32) as f32 / h as f32;
             let u0 = base_u0 + (base_u1 - base_u0) * fx0;
-            let v0 = base_v0 + (base_v1 - base_v0) * fy0;
             let u1 = base_u0 + (base_u1 - base_u0) * fx1;
-            let v1 = base_v0 + (base_v1 - base_v0) * fy1;
-            let (_, ly) = transform_scale_xy(&l.transform);
-            let flip_y = sy * ly < 0.0;
+            let (v0, v1) = if flip_y {
+                (base_v0 + (base_v1 - base_v0) * (1.0 - fy1), base_v0 + (base_v1 - base_v0) * (1.0 - fy0))
+            } else {
+                (base_v0 + (base_v1 - base_v0) * fy0, base_v0 + (base_v1 - base_v0) * fy1)
+            };
             out.push(Draw {
                 x: cx, y: cy, w: cw, h: ch,
                 color: [color[0] as f32, color[1] as f32, color[2] as f32, color[3] as f32],
@@ -2069,6 +2096,67 @@ mod tests {
         let mut out = vec![0u8; 4 * 4 * 4];
         composite_into(layer, 4, 4, &mut out, 16);
         assert!(out[0] >= 245 && out[1] >= 245 && out[2] >= 245 && out[3] == 255, "expected bright white P010 pixel, got {:?}", &out[0..4]);
+        cf::release(surf);
+    }
+
+    #[test]
+    fn clipped_flipped_layer_samples_correct_uv_band() {
+        use crate::frameworks::corefoundation::cf;
+        use crate::frameworks::coregraphics::cg::geom::{CGPoint, CGRect, CGSize};
+        use crate::frameworks::iokit;
+        use crate::frameworks::objc;
+        super::super::ensure();
+        // 4x4 BGRA IOSurface with distinct solid rows in buffer order:
+        // row 0 = blue (0,0,255), row 1 = green (0,255,0), row 2 = yellow (255,255,0), row 3 = red (255,0,0).
+        // When flipped vertically (m22 = -1), unclipped screen rows are:
+        // y=0: red, y=1: yellow, y=2: green, y=3: blue.
+        let surf = iokit::create_surface(4, 4, 4, 16, 0x42475241); // 'BGRA'
+        let sb = iokit::bytes_of(surf).unwrap();
+        let rows_bgra: [[u8; 4]; 4] = [
+            [255, 0, 0, 255],   // row 0: blue
+            [0, 255, 0, 255],   // row 1: green
+            [0, 255, 255, 255], // row 2: yellow
+            [0, 0, 255, 255],   // row 3: red
+        ];
+        unsafe {
+            for (r, bgra) in rows_bgra.iter().enumerate() {
+                for c in 0..4 {
+                    std::ptr::copy_nonoverlapping(bgra.as_ptr(), sb.ptr.add(r * sb.bpr + c * 4), 4);
+                }
+            }
+        }
+        // Clip parent masks to y=1..4 (clipping off the top 1px row y=0).
+        let root = unsafe { objc::msg_send(objc::class_by_name("CALayer"), "layer", &[]) };
+        let clip_parent = unsafe { objc::msg_send(objc::class_by_name("CALayer"), "layer", &[]) };
+        let flipped_child = unsafe { objc::msg_send(objc::class_by_name("CALayer"), "layer", &[]) };
+        layer::with_mut(root, |l| {
+            l.bounds = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 4.0, height: 4.0 } };
+            l.position = CGPoint { x: 2.0, y: 2.0 };
+            l.kids.push(clip_parent);
+        });
+        layer::with_mut(clip_parent, |l| {
+            l.parent = root;
+            l.anchor = CGPoint { x: 0.0, y: 0.0 };
+            l.position = CGPoint { x: 0.0, y: 1.0 };
+            l.bounds = CGRect { origin: CGPoint { x: 0.0, y: 1.0 }, size: CGSize { width: 4.0, height: 3.0 } };
+            l.masks = true;
+            l.kids.push(flipped_child);
+        });
+        layer::with_mut(flipped_child, |l| {
+            l.parent = clip_parent;
+            l.anchor = CGPoint { x: 0.5, y: 0.5 };
+            l.position = CGPoint { x: 2.0, y: 2.0 };
+            l.bounds = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 4.0, height: 4.0 } };
+            l.transform.m22 = -1.0;
+            l.contents = surf as u64;
+        });
+        let mut out = vec![0u8; 4 * 4 * 4];
+        composite_into(root, 4, 4, &mut out, 16);
+        // y=0 is clipped out (transparent); y=1 must be yellow (255,255,0), y=2 green (0,255,0), y=3 blue (0,0,255).
+        assert_eq!(&out[0..4], &[0, 0, 0, 0]);
+        assert_eq!(&out[16..20], &[255, 255, 0, 255], "y=1 must be yellow, not shifted red");
+        assert_eq!(&out[32..36], &[0, 255, 0, 255], "y=2 must be green");
+        assert_eq!(&out[48..52], &[0, 0, 255, 255], "y=3 must be blue");
         cf::release(surf);
     }
 }

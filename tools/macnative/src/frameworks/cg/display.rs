@@ -4,6 +4,7 @@ use crate::cg_type_id;
 
 use super::color;
 use super::geom::{self, CGPoint, CGRect, CGSize};
+use super::image;
 use super::obj;
 use crate::frameworks::corefoundation::cf::{self, array, dict, number, string, CFTypeRef};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -149,6 +150,7 @@ fn mon(id: u32) -> Option<Mon> {
     m.get(id as usize - 1).cloned().or_else(|| m.first().cloned())
 }
 
+#[derive(Clone)]
 pub struct OwnWindow {
     pub id: i64,
     pub pid: i32,
@@ -162,6 +164,239 @@ pub struct OwnWindow {
     pub onscreen: bool,
 }
 static WINS: Mutex<Vec<OwnWindow>> = Mutex::new(Vec::new());
+
+struct DesktopWinCache {
+    at: Instant,
+    wins: Vec<OwnWindow>,
+}
+static DESKTOP_WINS: Mutex<Option<DesktopWinCache>> = Mutex::new(None);
+
+fn pair_after(s: &str, key: &str) -> Option<(f64, f64)> {
+    let i = s.find(key)?;
+    let rest = s[i + key.len()..].trim_start_matches(|c: char| c == ':' || c.is_whitespace());
+    let rest = rest.strip_prefix('[')?;
+    let end = rest.find(']')?;
+    let mut parts = rest[..end].split(',');
+    let a = parts.next()?.trim().parse::<f64>().ok()?;
+    let b = parts.next()?.trim().parse::<f64>().ok()?;
+    Some((a, b))
+}
+
+fn bool_after(s: &str, key: &str) -> Option<bool> {
+    let i = s.find(key)?;
+    let rest = s[i + key.len()..].trim_start_matches(|c: char| c == ':' || c.is_whitespace());
+    if rest.starts_with("true") {
+        Some(true)
+    } else if rest.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn parse_hypr_clients(json: &str) -> Vec<OwnWindow> {
+    let b = json.as_bytes();
+    let mut i = 0;
+    let mut out = Vec::new();
+    while i < b.len() {
+        if b[i] == b'{' {
+            let start = i;
+            let mut d = 0i32;
+            let mut in_str = false;
+            let mut esc = false;
+            while i < b.len() {
+                let c = b[i];
+                if in_str {
+                    if esc {
+                        esc = false;
+                    } else if c == b'\\' {
+                        esc = true;
+                    } else if c == b'"' {
+                        in_str = false;
+                    }
+                } else if c == b'"' {
+                    in_str = true;
+                } else if c == b'{' {
+                    d += 1;
+                } else if c == b'}' {
+                    d -= 1;
+                    if d == 0 {
+                        i += 1;
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            let obj = &json[start..i.min(json.len())];
+            let mapped = bool_after(obj, "\"mapped\"").unwrap_or(false);
+            let hidden = bool_after(obj, "\"hidden\"").unwrap_or(false);
+            let Some((x, y)) = pair_after(obj, "\"at\"") else { continue };
+            let Some((w, h)) = pair_after(obj, "\"size\"") else { continue };
+            if w <= 1.0 || h <= 1.0 {
+                continue;
+            }
+            let addr_s = str_after(obj, "\"address\"").unwrap_or_default();
+            let addr = u64::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or((out.len() as u64) + 1);
+            let id = ((addr & 0x3fff_ffff) as i64) | 0x1000_0000;
+            let pid = num_after(obj, "\"pid\"").unwrap_or(0.0) as i32;
+            let name = str_after(obj, "\"title\"").unwrap_or_default();
+            let owner = str_after(obj, "\"class\"").unwrap_or_default();
+            out.push(OwnWindow {
+                id,
+                pid,
+                name,
+                owner,
+                x,
+                y,
+                w,
+                h,
+                layer: 0,
+                onscreen: mapped && !hidden,
+            });
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn screen_capture_authorized(prompt: bool) -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    use crate::frameworks::avfoundation::privacy::{self, Kind};
+    match privacy::status(Kind::Screen) {
+        privacy::AUTHORIZED => true,
+        privacy::DENIED => false,
+        _ => if prompt { privacy::request(Kind::Screen) } else { false },
+    }
+}
+
+fn desktop_windows() -> Vec<OwnWindow> {
+    if !screen_capture_authorized(false) {
+        return Vec::new();
+    }
+    let mut g = DESKTOP_WINS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(c) = g.as_ref() {
+        if c.at.elapsed() < Duration::from_millis(250) {
+            return c.wins.clone();
+        }
+    }
+    let wins = std::process::Command::new("hyprctl")
+        .args(["-j", "clients"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| parse_hypr_clients(&s))
+        .unwrap_or_default();
+    *g = Some(DesktopWinCache { at: Instant::now(), wins: wins.clone() });
+    wins
+}
+
+fn all_windows() -> Vec<OwnWindow> {
+    let mut list: Vec<OwnWindow> = WINS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let d = desktop_windows();
+    for w in d {
+        if !list.iter().any(|e| e.id == w.id) {
+            list.push(w);
+        }
+    }
+    list
+}
+
+fn parse_ppm_p6_to_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if !bytes.starts_with(b"P6") {
+        return None;
+    }
+    let mut i = 2usize;
+    let mut tokens = [0u32; 3];
+    let mut tok_idx = 0usize;
+    while tok_idx < 3 && i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if start == i {
+            return None;
+        }
+        let s = std::str::from_utf8(&bytes[start..i]).ok()?;
+        tokens[tok_idx] = s.parse::<u32>().ok()?;
+        tok_idx += 1;
+    }
+    if tok_idx < 3 || i >= bytes.len() || tokens[0] == 0 || tokens[1] == 0 || tokens[2] == 0 {
+        return None;
+    }
+    // Exactly one whitespace byte separates maxval from raw RGB pixels.
+    i += 1;
+    let w = tokens[0];
+    let h = tokens[1];
+    let rgb_len = (w as usize).checked_mul(h as usize)?.checked_mul(3)?;
+    if bytes.len() < i + rgb_len {
+        return None;
+    }
+    let rgb = &bytes[i..i + rgb_len];
+    let mut rgba = vec![255u8; (w as usize) * (h as usize) * 4];
+    for (dst, src) in rgba.chunks_exact_mut(4).zip(rgb.chunks_exact(3)) {
+        dst[0] = src[0];
+        dst[1] = src[1];
+        dst[2] = src[2];
+        dst[3] = 255;
+    }
+    Some((w, h, rgba))
+}
+
+fn capture_grim_image(output_name: Option<&str>, rect: Option<CGRect>) -> CFTypeRef {
+    if !screen_capture_authorized(true) {
+        return std::ptr::null();
+    }
+    let mut cmd = std::process::Command::new("grim");
+    cmd.args(["-t", "ppm"]);
+    if let Some(r) = rect {
+        if r.size.width.is_finite()
+            && r.size.height.is_finite()
+            && r.origin.x.is_finite()
+            && r.origin.y.is_finite()
+            && r.size.width >= 1.0
+            && r.size.height >= 1.0
+            && r.size.width < 100_000.0
+            && r.size.height < 100_000.0
+        {
+            let geom = format!(
+                "{},{} {}x{}",
+                r.origin.x.round() as i32,
+                r.origin.y.round() as i32,
+                r.size.width.round().max(1.0) as i32,
+                r.size.height.round().max(1.0) as i32
+            );
+            cmd.args(["-g", &geom]);
+        }
+    } else if let Some(name) = output_name {
+        if !name.is_empty() && name != "fallback" {
+            cmd.args(["-o", name]);
+        }
+    }
+    cmd.arg("-");
+    let Ok(out) = cmd.output() else {
+        return std::ptr::null();
+    };
+    if !out.status.success() {
+        return std::ptr::null();
+    }
+    let Some((w, h, rgba)) = parse_ppm_p6_to_rgba(&out.stdout) else {
+        return std::ptr::null();
+    };
+    image::make_rgba_image(w, h, rgba)
+}
 
 /// AppKit (or tests) register windows here. Host compositor windows are never listed.
 pub fn register_window(w: OwnWindow) {
@@ -435,9 +670,14 @@ fn libc_getuid() -> u32 {
     unsafe { getuid() }
 }
 
-pub unsafe extern "C" fn CGWindowListCopyWindowInfo(_option: u32, _relative: u32) -> CFTypeRef {
-    let g = WINS.lock().unwrap_or_else(|e| e.into_inner());
-    let dicts: Vec<CFTypeRef> = g.iter().map(window_dict).collect();
+pub unsafe extern "C" fn CGWindowListCopyWindowInfo(option: u32, _relative: u32) -> CFTypeRef {
+    let onscreen_only = (option & 1) != 0; // kCGWindowListOptionOnScreenOnly
+    let all = all_windows();
+    let dicts: Vec<CFTypeRef> = all
+        .iter()
+        .filter(|w| !onscreen_only || w.onscreen)
+        .map(window_dict)
+        .collect();
     let arr = array::from_values(&dicts);
     for d in dicts {
         cf::release(d);
@@ -446,9 +686,9 @@ pub unsafe extern "C" fn CGWindowListCopyWindowInfo(_option: u32, _relative: u32
 }
 pub unsafe extern "C" fn CGWindowListCreateDescriptionFromArray(ids: CFTypeRef) -> CFTypeRef {
     let wanted = array::values(ids).unwrap_or_default();
-    let g = WINS.lock().unwrap_or_else(|e| e.into_inner());
+    let all = all_windows();
     let mut dicts = Vec::new();
-    for w in g.iter() {
+    for w in all.iter() {
         let keep = wanted.iter().any(|n| number::get_f64(*n).unwrap_or(-1.0) as i64 == w.id);
         if wanted.is_empty() || keep {
             dicts.push(window_dict(w));
@@ -460,11 +700,62 @@ pub unsafe extern "C" fn CGWindowListCreateDescriptionFromArray(ids: CFTypeRef) 
     }
     arr
 }
-pub unsafe extern "C" fn CGWindowListCreateImage(_rect: CGRect, _opt: u32, _id: u32, _flags: u32) -> CFTypeRef {
-    std::ptr::null()
+fn is_usable_capture_rect(r: CGRect) -> bool {
+    r.origin.x.is_finite()
+        && r.origin.y.is_finite()
+        && r.size.width.is_finite()
+        && r.size.height.is_finite()
+        && r.size.width >= 1.0
+        && r.size.height >= 1.0
+        && r.size.width < 100_000.0
+        && r.size.height < 100_000.0
 }
-pub unsafe extern "C" fn CGWindowListCreateImageFromArray(_rect: CGRect, _ids: CFTypeRef, _flags: u32) -> CFTypeRef {
-    std::ptr::null()
+pub unsafe extern "C" fn CGWindowListCreateImage(rect: CGRect, _opt: u32, id: u32, _flags: u32) -> CFTypeRef {
+    if is_usable_capture_rect(rect) {
+        return capture_grim_image(None, Some(rect));
+    }
+    if id != 0 {
+        let all = all_windows();
+        if let Some(w) = all.iter().find(|w| w.id == id as i64) {
+            return capture_grim_image(
+                None,
+                Some(CGRect {
+                    origin: CGPoint { x: w.x, y: w.y },
+                    size: CGSize { width: w.w, height: w.h },
+                }),
+            );
+        }
+    }
+    capture_grim_image(None, None)
+}
+pub unsafe extern "C" fn CGWindowListCreateImageFromArray(rect: CGRect, ids: CFTypeRef, _flags: u32) -> CFTypeRef {
+    if is_usable_capture_rect(rect) {
+        return capture_grim_image(None, Some(rect));
+    }
+    let wanted = array::values(ids).unwrap_or_default();
+    if !wanted.is_empty() {
+        let all = all_windows();
+        let mut union: Option<(f64, f64, f64, f64)> = None;
+        for w in &all {
+            if wanted.iter().any(|n| number::get_f64(*n).unwrap_or(-1.0) as i64 == w.id) {
+                let r = (w.x, w.y, w.x + w.w, w.y + w.h);
+                union = Some(match union {
+                    Some(u) => (u.0.min(r.0), u.1.min(r.1), u.2.max(r.2), u.3.max(r.3)),
+                    None => r,
+                });
+            }
+        }
+        if let Some((x0, y0, x1, y1)) = union {
+            return capture_grim_image(
+                None,
+                Some(CGRect {
+                    origin: CGPoint { x: x0, y: y0 },
+                    size: CGSize { width: (x1 - x0).max(1.0), height: (y1 - y0).max(1.0) },
+                }),
+            );
+        }
+    }
+    capture_grim_image(None, None)
 }
 pub unsafe extern "C" fn CGWindowLevelForKey(key: i32) -> i32 {
     match key {
@@ -668,8 +959,22 @@ pub unsafe extern "C" fn CGEventTapCreate(_tap: u32, _place: u32, _opt: u32, _ma
 }
 pub unsafe extern "C" fn CGEventTapEnable(_tap: CFTypeRef, _en: bool) {}
 
-pub unsafe extern "C" fn CGDisplayCreateImage(_id: u32) -> CFTypeRef {
-    std::ptr::null()
+pub unsafe extern "C" fn CGDisplayCreateImage(id: u32) -> CFTypeRef {
+    let name = mon(id).map(|m| m.name);
+    capture_grim_image(name.as_deref(), None)
+}
+pub unsafe extern "C" fn CGDisplayCreateImageForRect(id: u32, rect: CGRect) -> CFTypeRef {
+    if is_usable_capture_rect(rect) {
+        let (ox, oy) = mon(id).map(|m| (m.x, m.y)).unwrap_or((0.0, 0.0));
+        return capture_grim_image(
+            None,
+            Some(CGRect {
+                origin: CGPoint { x: ox + rect.origin.x, y: oy + rect.origin.y },
+                size: rect.size,
+            }),
+        );
+    }
+    CGDisplayCreateImage(id)
 }
 pub unsafe extern "C" fn CGDisplayStreamCreate(_id: u32, _w: usize, _h: usize, _fmt: i32, _props: CFTypeRef, _cb: *const u8, _user: *mut u8) -> CFTypeRef {
     std::ptr::null()
@@ -991,6 +1296,7 @@ pub fn lookup(n: &str) -> Option<u64> {
         "CGEventTapCreate" => CGEventTapCreate as u64,
         "CGEventTapEnable" => CGEventTapEnable as u64,
         "CGDisplayCreateImage" => CGDisplayCreateImage as u64,
+        "CGDisplayCreateImageForRect" => CGDisplayCreateImageForRect as u64,
         "CGDisplayStreamCreate" => CGDisplayStreamCreate as u64,
         "CGDisplayStreamStart" => CGDisplayStreamStart as u64,
         "CGDisplayStreamStop" => CGDisplayStreamStop as u64,

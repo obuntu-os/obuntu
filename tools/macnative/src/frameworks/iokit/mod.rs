@@ -29,6 +29,7 @@ const NO_DEVICE: i32 = 0xe00002c0u32 as i32;
 const NOT_PERMITTED: i32 = 0xe00002c1u32 as i32;
 const BAD_ARG: i32 = 0xe00002c2u32 as i32;
 const NOT_OPEN: i32 = 0xe00002cd_u32 as i32;
+const UNSUPPORTED: i32 = 0xe00002c7_u32 as i32;
 const IO_ERR: i32 = 0xe00002bc_u32 as i32;
 
 const SLOT_HID_DEVICE: u16 = 273;
@@ -1599,6 +1600,121 @@ unsafe extern "C" fn io_reg_get_path(entry: u32, _plane: *const c_char, path: *m
     0
 }
 unsafe extern "C" fn io_service_wait_quiet(_svc: u32, _wait: *const c_void) -> i32 { 0 }
+unsafe extern "C" fn io_service_open(_svc: u32, _task: u32, _ty: u32, connect: *mut u32) -> i32 {
+    if !connect.is_null() {
+        unsafe { *connect = 0 };
+    }
+    UNSUPPORTED
+}
+unsafe extern "C" fn io_connect_call_method(
+    _conn: u32,
+    _sel: u32,
+    _in_scalars: *const u64,
+    _in_cnt: u32,
+    _in_struct: *const c_void,
+    _in_struct_cnt: usize,
+    _out_scalars: *mut u64,
+    out_cnt: *mut u32,
+    _out_struct: *mut c_void,
+    out_struct_cnt: *mut usize,
+) -> i32 {
+    if !out_cnt.is_null() {
+        unsafe { *out_cnt = 0 };
+    }
+    if !out_struct_cnt.is_null() {
+        unsafe { *out_struct_cnt = 0 };
+    }
+    UNSUPPORTED
+}
+unsafe extern "C" fn io_connect_call_struct_method(
+    _conn: u32,
+    _sel: u32,
+    _in_struct: *const c_void,
+    _in_struct_cnt: usize,
+    _out_struct: *mut c_void,
+    out_struct_cnt: *mut usize,
+) -> i32 {
+    if !out_struct_cnt.is_null() {
+        unsafe { *out_struct_cnt = 0 };
+    }
+    UNSUPPORTED
+}
+unsafe extern "C" fn io_connect_call_scalar_method(
+    _conn: u32,
+    _sel: u32,
+    _in_scalars: *const u64,
+    _in_cnt: u32,
+    _out_scalars: *mut u64,
+    out_cnt: *mut u32,
+) -> i32 {
+    if !out_cnt.is_null() {
+        unsafe { *out_cnt = 0 };
+    }
+    UNSUPPORTED
+}
+unsafe extern "C" fn io_connect_call_async_method(
+    _conn: u32,
+    _sel: u32,
+    _wake_port: u32,
+    _ref_: *mut u64,
+    _ref_cnt: u32,
+    _in_scalars: *const u64,
+    _in_cnt: u32,
+    _in_struct: *const c_void,
+    _in_struct_cnt: usize,
+    _out_scalars: *mut u64,
+    out_cnt: *mut u32,
+    _out_struct: *mut c_void,
+    out_struct_cnt: *mut usize,
+) -> i32 {
+    if !out_cnt.is_null() {
+        unsafe { *out_cnt = 0 };
+    }
+    if !out_struct_cnt.is_null() {
+        unsafe { *out_struct_cnt = 0 };
+    }
+    UNSUPPORTED
+}
+unsafe extern "C" fn io_connect_call_async_struct_method(
+    _conn: u32,
+    _sel: u32,
+    _wake_port: u32,
+    _ref_: *mut u64,
+    _ref_cnt: u32,
+    _in_struct: *const c_void,
+    _in_struct_cnt: usize,
+    _out_struct: *mut c_void,
+    out_struct_cnt: *mut usize,
+) -> i32 {
+    if !out_struct_cnt.is_null() {
+        unsafe { *out_struct_cnt = 0 };
+    }
+    UNSUPPORTED
+}
+unsafe extern "C" fn io_connect_call_async_scalar_method(
+    _conn: u32,
+    _sel: u32,
+    _wake_port: u32,
+    _ref_: *mut u64,
+    _ref_cnt: u32,
+    _in_scalars: *const u64,
+    _in_cnt: u32,
+    _out_scalars: *mut u64,
+    out_cnt: *mut u32,
+) -> i32 {
+    if !out_cnt.is_null() {
+        unsafe { *out_cnt = 0 };
+    }
+    UNSUPPORTED
+}
+unsafe extern "C" fn io_connect_set_cf_prop(_conn: u32, _key: CFTypeRef, _val: CFTypeRef) -> i32 { UNSUPPORTED }
+unsafe extern "C" fn io_connect_set_cf_props(_conn: u32, _props: CFTypeRef) -> i32 { UNSUPPORTED }
+unsafe extern "C" fn io_connect_map_memory(_conn: u32, _ty: u32, _task: u32, addr: *mut u64, size: *mut u64, _opts: u32) -> i32 {
+    if !addr.is_null() { unsafe { *addr = 0 }; }
+    if !size.is_null() { unsafe { *size = 0 }; }
+    UNSUPPORTED
+}
+unsafe extern "C" fn io_connect_unmap_memory(_conn: u32, _ty: u32, _task: u32, _addr: u64) -> i32 { UNSUPPORTED }
 unsafe extern "C" fn hid_device_get_value(_dev: CFTypeRef, _el: CFTypeRef, out: *mut CFTypeRef) -> i32 {
     if !out.is_null() { unsafe { *out = std::ptr::null() }; }
     BAD_ARG
@@ -1628,7 +1744,18 @@ fn lookup(n: &str) -> Option<u64> {
         "IOCreatePlugInInterfaceForService" => io_create_plugin as u64,
         "IODestroyPlugInInterface" => io_destroy_plugin as u64,
         "IOObjectRelease" => io_object_release as u64,
+        "IOServiceOpen" => io_service_open as u64,
         "IOServiceClose" => io_object_release as u64,
+        "IOConnectCallMethod" => io_connect_call_method as u64,
+        "IOConnectCallStructMethod" => io_connect_call_struct_method as u64,
+        "IOConnectCallScalarMethod" => io_connect_call_scalar_method as u64,
+        "IOConnectCallAsyncMethod" => io_connect_call_async_method as u64,
+        "IOConnectCallAsyncStructMethod" => io_connect_call_async_struct_method as u64,
+        "IOConnectCallAsyncScalarMethod" => io_connect_call_async_scalar_method as u64,
+        "IOConnectSetCFProperty" => io_connect_set_cf_prop as u64,
+        "IOConnectSetCFProperties" => io_connect_set_cf_props as u64,
+        "IOConnectMapMemory" | "IOConnectMapMemory64" => io_connect_map_memory as u64,
+        "IOConnectUnmapMemory" | "IOConnectUnmapMemory64" => io_connect_unmap_memory as u64,
         "IOObjectRetain" => io_object_retain as u64,
         "IOObjectConformsTo" => io_object_conforms as u64,
         "IOIteratorNext" => io_iterator_next as u64,
@@ -1808,9 +1935,16 @@ mod tests {
         assert_eq!(elems[5].logical_max, 127);
         assert_eq!(elems[5].report_id, 1);
 
-        // Raw kernel user-client traps are not faked.
-        assert!(resolve("_IOServiceOpen").is_none());
-        assert!(resolve("_IOConnectCallMethod").is_none());
+        // Kernel user-client traps resolve cleanly and return kIOReturnUnsupported instead of aborting.
+        assert!(resolve("_IOServiceOpen").is_some());
+        assert!(resolve("_IOConnectCallMethod").is_some());
+        assert!(resolve("_IOConnectCallStructMethod").is_some());
+        let mut conn = 99u32;
+        assert_eq!(unsafe { io_service_open(0, 0, 0, &mut conn) }, UNSUPPORTED);
+        assert_eq!(conn, 0);
+        let mut out_sz = 16usize;
+        assert_eq!(unsafe { io_connect_call_struct_method(0, 0, std::ptr::null(), 0, std::ptr::null_mut(), &mut out_sz) }, UNSUPPORTED);
+        assert_eq!(out_sz, 0);
 
         // Live Linux `/sys/class/hidraw` enumeration via IOHIDManager
         let mgr = unsafe { hid_manager_create(std::ptr::null(), 0) };
