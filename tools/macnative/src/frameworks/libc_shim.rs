@@ -1397,14 +1397,9 @@ extern "C" fn w_cond_timedwait_rel(c: *mut c_void, m: *mut c_void, rel: *const i
         abs[1] += ns;
         if abs[1] >= 1_000_000_000 { abs[0] += 1; abs[1] -= 1_000_000_000; }
     }
-    // Reuse the signature fix by calling the exported wrapper path: zero a Darwin signature in place.
-    if !c.is_null() && unsafe { (c as *const u64).read() } == 0x3CB0_B1BB { unsafe { std::ptr::write_bytes(c as *mut u8, 0, 48) }; }
-    if !m.is_null() {
-        let sig = unsafe { (m as *const u64).read() };
-        if sig == 0x32AA_ABA7 || sig == 0x32AA_ABA1 {
-            unsafe { std::ptr::write_bytes(m as *mut u8, 0, 40) };
-            if sig == 0x32AA_ABA1 { unsafe { (m as *mut i32).add(4).write(1) }; }
-        }
+    unsafe {
+        crate::libsystem::fix_cond(c);
+        crate::libsystem::fix_mutex(m);
     }
     abi::linux_to_mac_errno(unsafe { lin::pthread_cond_timedwait(c, m, abs.as_ptr() as *const c_void) })
 }
@@ -3196,18 +3191,7 @@ extern "C" fn w_pthread_attr_destroy(a: *mut c_void) -> i32 {
 }
 const DARWIN_RWLOCK_SIG_INIT: u64 = 0x2DA8_B3B4;
 unsafe fn fix_rwlock(l: *mut c_void) {
-    if l.is_null() { return; }
-    let w = &*(l as *const std::sync::atomic::AtomicU64);
-    if w.load(std::sync::atomic::Ordering::Acquire) == DARWIN_RWLOCK_SIG_INIT {
-        // Race-safe clear: zero tail bytes [8..56] first (Darwin initializer already has them zero),
-        // then CAS the signature word [0..8] from 0x2DA8_B3B4 to 0.
-        let _ = w.compare_exchange(
-            DARWIN_RWLOCK_SIG_INIT,
-            0,
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-        );
-    }
+    crate::libsystem::fix_rwlock(l);
 }
 extern "C" fn w_pthread_rwlock_init(l: *mut c_void, _a: *const c_void) -> i32 {
     unsafe extern "C" { fn pthread_rwlock_init(l: *mut c_void, a: *const c_void) -> i32; }

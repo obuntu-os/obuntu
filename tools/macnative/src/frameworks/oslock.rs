@@ -90,25 +90,38 @@ extern "C" fn ulock_wait(op: u32, addr: *mut u32, value: u64, timeout_us: u32) -
     if addr.is_null() {
         return -22;
     }
-    let is64 = op & 0xff == 3 || op & 0x0100_0000 != 0;
+    let no_errno = (op & 0x0100_0000) != 0;
+    let is64 = (op & 0xff) == 3 || (op & 0xff) == 5;
     if is64 {
-        let cur = unsafe { (addr as *const u64).read() };
+        let cur = unsafe { (addr as *const std::sync::atomic::AtomicU64).as_ref().unwrap().load(Ordering::Acquire) };
         if cur != value {
             return 0;
         }
-    } else if unsafe { addr.read() } != value as u32 {
+    } else if lock_word(addr).load(Ordering::Acquire) != value as u32 {
         return 0;
     }
     let to = if timeout_us == 0 { None } else { Some(timeout_us as u64 * 1000) };
     let r = unsafe { futex(addr, FUTEX_WAIT, value as u32, to) };
-    if r < 0 { -1 } else { 0 }
+    if r == 0 || r == -11 /* EAGAIN */ {
+        0
+    } else {
+        let mac_err = super::abi::linux_to_mac_errno((-r) as i32);
+        if no_errno {
+            -mac_err
+        } else {
+            unsafe extern "C" { fn __errno_location() -> *mut i32; }
+            unsafe { *__errno_location() = mac_err };
+            -1
+        }
+    }
 }
 
-extern "C" fn ulock_wake(_op: u32, addr: *mut u32, wake: u64) -> i32 {
+extern "C" fn ulock_wake(op: u32, addr: *mut u32, _wake: u64) -> i32 {
     if addr.is_null() {
         return -22;
     }
-    let n = if wake == 0 { 1 } else { wake as u32 };
+    // ULF_WAKE_ALL = 0x0000_0100 wakes every waiter; otherwise wake one waiter.
+    let n = if (op & 0x0100) != 0 { i32::MAX as u32 } else { 1 };
     unsafe { futex(addr, FUTEX_WAKE, n, None) };
     0
 }

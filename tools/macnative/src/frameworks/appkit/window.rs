@@ -607,6 +607,7 @@ fn composite_layers_fast_direct(win: u64, fv: u64, fsize: NSSize, force_full: bo
     let scale = scale_of(win);
     let pw = (r.size.width * scale).round().max(1.0) as i32;
     let ph = (r.size.height * scale).round().max(1.0) as i32;
+    crate::frameworks::quartzcore::set_hosted_sizes_for_roots(&[layer], pw as u32, ph as u32);
     let x0 = (r.origin.x * scale).round() as i32;
     let y0 = ((fsize.height - r.origin.y - r.size.height) * scale).round() as i32;
     let Some(w) = ws(win) else { return FastLayerResult::NotApplicable };
@@ -637,6 +638,14 @@ fn composite_layers(win: u64, fv: u64, fsize: NSSize) {
     let roots = collect_root_layers(fv);
     if roots.is_empty() {
         return;
+    }
+    {
+        let sc = scale_of(win).max(1.0);
+        for &(_, l, r) in &roots {
+            let pw = (r.size.width * sc).round().max(1.0) as u32;
+            let ph = (r.size.height * sc).round().max(1.0) as u32;
+            crate::frameworks::quartzcore::set_hosted_sizes_for_roots(&[l], pw, ph);
+        }
     }
     let scale = scale_of(win);
     for (_v, layer, r) in roots {
@@ -1013,7 +1022,14 @@ pub fn set_frame(win: u64, r: NSRect, display: bool, from_compositor: bool) {
             let sc = w.scale.max(1.0);
             let pw = (r.size.width * sc).round().max(1.0) as u32;
             let ph = (r.size.height * sc).round().max(1.0) as u32;
-            crate::frameworks::quartzcore::set_all_hosted_sizes(pw, ph);
+            let roots: Vec<u64> = if fv != 0 {
+                collect_root_layers(fv).into_iter().map(|(_, l, _)| l).collect()
+            } else {
+                Vec::new()
+            };
+            if !roots.is_empty() {
+                crate::frameworks::quartzcore::set_hosted_sizes_for_roots(&roots, pw, ph);
+            }
         }
         if std::env::var_os("OBUNTU_MAC_TRACE_RESIZE").is_some() {
             let cf = if content != 0 { view::frame(content) } else { zero_rect() };

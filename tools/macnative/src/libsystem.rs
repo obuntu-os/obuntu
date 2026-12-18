@@ -24,11 +24,13 @@ extern "C" {
     fn pthread_mutex_lock(m: *mut c_void) -> c_int;
     fn pthread_mutex_trylock(m: *mut c_void) -> c_int;
     fn pthread_mutex_unlock(m: *mut c_void) -> c_int;
+    fn pthread_mutex_destroy(m: *mut c_void) -> c_int;
     fn pthread_mutexattr_settype(a: *mut c_void, t: c_int) -> c_int;
     fn pthread_cond_wait(c: *mut c_void, m: *mut c_void) -> c_int;
     fn pthread_cond_timedwait(c: *mut c_void, m: *mut c_void, t: *const c_void) -> c_int;
     fn pthread_cond_signal(c: *mut c_void) -> c_int;
     fn pthread_cond_broadcast(c: *mut c_void) -> c_int;
+    fn pthread_cond_destroy(c: *mut c_void) -> c_int;
     fn pthread_once(o: *mut c_void, f: extern "C" fn()) -> c_int;
     fn pthread_key_create(k: *mut u32, d: Option<extern "C" fn(*mut c_void)>) -> c_int;
     fn pthread_getspecific(k: u32) -> *mut c_void;
@@ -162,7 +164,7 @@ const SAME_ABI: &[&str] = &[
     "getenv", "getpid", "getppid", "getuid", "geteuid", "getgid", "getegid", "isatty", "pipe", "printf", "putchar", "puts", "qsort", "read", "setenv", "snprintf", "sprintf", "strerror", "strtod",
     "strtof", "strtol", "strtoll", "strtoul", "strtoull", "sysconf", "unsetenv", "usleep", "sleep",
     "vprintf", "vsnprintf", "vsprintf", "write", "unlink", "rmdir", "mkdir", "chdir", "getcwd", "rename", "access",
-    "pthread_self", "pthread_equal", "pthread_join", "pthread_detach", "pthread_mutex_destroy", "pthread_cond_destroy",
+    "pthread_self", "pthread_equal", "pthread_join", "pthread_detach",
     "pthread_mutexattr_init", "pthread_mutexattr_destroy", "pthread_condattr_init", "pthread_condattr_destroy",
     "pthread_attr_init", "pthread_attr_destroy", "pthread_attr_setstacksize", "pthread_attr_setdetachstate", "pthread_attr_getdetachstate",
     "pthread_rwlockattr_init", "pthread_rwlockattr_destroy",
@@ -238,11 +240,13 @@ pub fn resolve(mac_name: &str, weak: bool, missing: &mut Vec<String>) -> u64 {
         "pthread_mutex_lock" => Some(mac_mutex_lock as u64),
         "pthread_mutex_trylock" => Some(mac_mutex_trylock as u64),
         "pthread_mutex_unlock" => Some(mac_mutex_unlock as u64),
+        "pthread_mutex_destroy" => Some(mac_mutex_destroy as u64),
         "pthread_mutexattr_settype" => Some(mac_mutexattr_settype as u64),
         "pthread_cond_wait" => Some(mac_cond_wait as u64),
         "pthread_cond_timedwait" => Some(mac_cond_timedwait as u64),
         "pthread_cond_signal" => Some(mac_cond_signal as u64),
         "pthread_cond_broadcast" => Some(mac_cond_broadcast as u64),
+        "pthread_cond_destroy" => Some(mac_cond_destroy as u64),
         "pthread_once" => Some(mac_once as u64),
         "pthread_key_create" => Some(mac_key_create as u64),
         "pthread_mach_thread_np" => Some(mac_mach_thread_np as u64),
@@ -503,19 +507,36 @@ extern "C" fn mac_openat(d: c_int, p: *const c_char, flags: c_int, mode: u32) ->
 }
 
 // macOS static initialisers carry a signature word; glibc expects zeroed storage.
+// Conversion MUST be atomic across concurrent first-use callers so a second thread
+// never zeroes a mutex/cond/rwlock after the first thread has already acquired it.
 const MUTEX_SIG_INIT: u64 = 0x32AA_ABA7;
 const MUTEX_SIG_RECURSIVE: u64 = 0x32AA_ABA1;
 const COND_SIG_INIT: u64 = 0x3CB0_B1BB;
+const RWLOCK_SIG_INIT: u64 = 0x2DA8_B3B4;
 const ONCE_SIG_INIT: u64 = 0x30B1_BCBA;
 
+static STATIC_SYNC_INIT_LOCK: Mutex<()> = Mutex::new(());
+
 pub(crate) unsafe fn fix_mutex(m: *mut c_void) {
-    let w = m as *mut u64;
-    let sig = w.read();
+    if (m as usize) < 0x1000 {
+        return;
+    }
+    let w = &*(m as *const AtomicU64);
+    let sig = w.load(Ordering::Acquire);
+    if sig != MUTEX_SIG_INIT && sig != MUTEX_SIG_RECURSIVE {
+        return;
+    }
+    let _g = STATIC_SYNC_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let sig = w.load(Ordering::Relaxed);
     if sig == MUTEX_SIG_INIT {
-        std::ptr::write_bytes(m as *mut u8, 0, 40);
+        // Zero bytes 8..40 BEFORE releasing word 0 so fast-path Acquire readers never
+        // observe sig!=INIT while bytes 8..40 are still uninitialized.
+        std::ptr::write_bytes((m as *mut u8).add(8), 0, 32);
+        w.store(0, Ordering::Release);
     } else if sig == MUTEX_SIG_RECURSIVE {
-        std::ptr::write_bytes(m as *mut u8, 0, 40);
+        std::ptr::write_bytes((m as *mut u8).add(8), 0, 32);
         (m as *mut i32).add(4).write(1); // glibc __kind = PTHREAD_MUTEX_RECURSIVE
+        w.store(0, Ordering::Release);
     }
 }
 fn pret(r: c_int) -> c_int {
@@ -545,6 +566,15 @@ extern "C" fn mac_mutex_unlock(m: *mut c_void) -> c_int {
     }
     unsafe { pret(pthread_mutex_unlock(m)) }
 }
+extern "C" fn mac_mutex_destroy(m: *mut c_void) -> c_int {
+    if (m as usize) < 0x1000 {
+        return 22; // EINVAL
+    }
+    unsafe {
+        fix_mutex(m);
+        pret(pthread_mutex_destroy(m))
+    }
+}
 extern "C" fn mac_mutexattr_settype(a: *mut c_void, t: c_int) -> c_int {
     // macOS: NORMAL 0, ERRORCHECK 1, RECURSIVE 2; glibc: NORMAL 0, RECURSIVE 1, ERRORCHECK 2
     let t = match t {
@@ -555,8 +585,31 @@ extern "C" fn mac_mutexattr_settype(a: *mut c_void, t: c_int) -> c_int {
     unsafe { pret(pthread_mutexattr_settype(a, t)) }
 }
 pub(crate) unsafe fn fix_cond(c: *mut c_void) {
-    if (c as *mut u64).read() == COND_SIG_INIT {
-        std::ptr::write_bytes(c as *mut u8, 0, 48);
+    if (c as usize) < 0x1000 {
+        return;
+    }
+    let w = &*(c as *const AtomicU64);
+    if w.load(Ordering::Acquire) != COND_SIG_INIT {
+        return;
+    }
+    let _g = STATIC_SYNC_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if w.load(Ordering::Relaxed) == COND_SIG_INIT {
+        std::ptr::write_bytes((c as *mut u8).add(8), 0, 40);
+        w.store(0, Ordering::Release);
+    }
+}
+pub(crate) unsafe fn fix_rwlock(l: *mut c_void) {
+    if (l as usize) < 0x1000 {
+        return;
+    }
+    let w = &*(l as *const AtomicU64);
+    if w.load(Ordering::Acquire) != RWLOCK_SIG_INIT {
+        return;
+    }
+    let _g = STATIC_SYNC_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if w.load(Ordering::Relaxed) == RWLOCK_SIG_INIT {
+        std::ptr::write_bytes((l as *mut u8).add(8), 0, 48);
+        w.store(0, Ordering::Release);
     }
 }
 extern "C" fn mac_cond_wait(c: *mut c_void, m: *mut c_void) -> c_int {
@@ -597,10 +650,27 @@ extern "C" fn mac_cond_broadcast(c: *mut c_void) -> c_int {
         pret(pthread_cond_broadcast(c))
     }
 }
-extern "C" fn mac_once(o: *mut c_void, f: extern "C" fn()) -> c_int {
+extern "C" fn mac_cond_destroy(c: *mut c_void) -> c_int {
+    if (c as usize) < 0x1000 {
+        return 22; // EINVAL
+    }
     unsafe {
-        if (o as *mut u64).read() == ONCE_SIG_INIT {
-            (o as *mut u64).write(0);
+        fix_cond(c);
+        pret(pthread_cond_destroy(c))
+    }
+}
+extern "C" fn mac_once(o: *mut c_void, f: extern "C" fn()) -> c_int {
+    if (o as usize) < 0x1000 {
+        return 22; // EINVAL
+    }
+    unsafe {
+        let w = &*(o as *const AtomicU64);
+        if w.load(Ordering::Acquire) == ONCE_SIG_INIT {
+            let _g = STATIC_SYNC_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if w.load(Ordering::Relaxed) == ONCE_SIG_INIT {
+                (o as *mut u64).add(1).write(0);
+                w.store(0, Ordering::Release);
+            }
         }
         pret(pthread_once((o as *mut u64).add(1) as *mut c_void, f))
     }
@@ -1025,5 +1095,47 @@ mod tests {
         let get_ver: extern "C" fn() -> *const c_char = unsafe { std::mem::transmute(mac_dlsym(h, c"GetCdmVersion".as_ptr())) };
         let ver = unsafe { CStr::from_ptr(get_ver()) }.to_string_lossy();
         assert!(!ver.is_empty(), "GetCdmVersion returned empty string");
+    }
+
+    #[test]
+    fn static_darwin_mutex_and_rwlock_init_is_race_free() {
+        use std::sync::{Arc, Barrier};
+        for _ in 0..32 {
+            let mut m = Box::new([0u64; 8]);
+            m[0] = MUTEX_SIG_INIT;
+            let m_ptr = m.as_mut_ptr() as usize;
+            let counter = Arc::new(std::cell::UnsafeCell::new(0usize));
+            struct SendCounter(Arc<std::cell::UnsafeCell<usize>>);
+            unsafe impl Send for SendCounter {}
+            unsafe impl Sync for SendCounter {}
+            let sc = Arc::new(SendCounter(counter));
+            let bar = Arc::new(Barrier::new(8));
+            let mut threads = Vec::new();
+            for _ in 0..8 {
+                let b = bar.clone();
+                let c = sc.clone();
+                threads.push(std::thread::spawn(move || {
+                    b.wait();
+                    for _ in 0..200 {
+                        assert_eq!(mac_mutex_lock(m_ptr as *mut c_void), 0);
+                        unsafe {
+                            let p = c.0.get();
+                            let v = *p;
+                            *p = v + 1;
+                        }
+                        assert_eq!(mac_mutex_unlock(m_ptr as *mut c_void), 0);
+                    }
+                }));
+            }
+            for t in threads {
+                t.join().unwrap();
+            }
+            assert_eq!(unsafe { *sc.0.get() }, 1600);
+            assert_eq!(mac_mutex_destroy(m_ptr as *mut c_void), 0);
+        }
+        let mut rw = [0u64; 25];
+        rw[0] = RWLOCK_SIG_INIT;
+        unsafe { fix_rwlock(rw.as_mut_ptr() as *mut c_void) };
+        assert_eq!(rw[0], 0);
     }
 }

@@ -627,6 +627,35 @@ pub fn set_remote_host_size(cid: u32, w: u32, h: u32) {
     }
 }
 
+pub fn set_hosted_sizes_for_roots(roots: &[u64], w: u32, h: u32) {
+    if roots.is_empty() || w == 0 || h == 0 {
+        return;
+    }
+    let mut cids = Vec::new();
+    {
+        let g = guard();
+        let mut stack: Vec<u64> = roots.to_vec();
+        let mut visited = 0usize;
+        while let Some(id) = stack.pop() {
+            if visited >= 1024 {
+                break;
+            }
+            visited += 1;
+            if let Some((_, l)) = g.iter().find(|(k, _)| *k == id) {
+                if l.kind == Kind::Host && l.context_id != 0 && !cids.contains(&l.context_id) {
+                    cids.push(l.context_id);
+                }
+                for &kid in &l.kids {
+                    stack.push(kid);
+                }
+            }
+        }
+    }
+    for cid in cids {
+        set_remote_host_size(cid, w, h);
+    }
+}
+
 pub fn set_all_hosted_sizes(w: u32, h: u32) {
     if w == 0 || h == 0 {
         return;
