@@ -24,17 +24,44 @@ pick() {
 # Graphical Share panel when the desktop shell is running
 obuntu_panel share && exit 0
 
-choice="$(printf '%s\n' \
-  "📤  Tailscale Send (Taildrop File)" \
-  "📥  Tailscale Receive (Taildrop -> ~/Downloads/Taildrop)" \
-  "📱  QR Code from Clipboard" \
-  "🌐  Tailscale Menu & Exit Nodes" \
-  | pick)" || exit 0
+choice=""
+if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
+  spec="$(python3 -c 'import json; print(json.dumps({
+    "title": "Share",
+    "icon": "󰆓",
+    "ok": "Open",
+    "text": "Share files over Taildrop or turn your clipboard into a QR code.",
+    "fields": [{"id": "act", "type": "choice", "label": "Action", "value": "send", "options": [
+      {"value": "send", "label": "Tailscale Send (Taildrop File)"},
+      {"value": "receive", "label": "Tailscale Receive (Taildrop -> ~/Downloads/Taildrop)"},
+      {"value": "qr", "label": "QR Code from Clipboard"},
+      {"value": "tailscale", "label": "Tailscale Menu & Exit Nodes"}
+    ]}]
+  }))')"
+  rc=0
+  choice="$(obuntu-form --get act "$spec")" || rc=$?
+  if (( rc == 0 )); then
+    [[ -n "$choice" ]] || exit 0
+  elif (( rc == 2 )); then
+    choice=""
+  else
+    exit 0
+  fi
+fi
+
+if [[ -z "$choice" ]]; then
+  choice="$(printf '%s\n' \
+    "📤  Tailscale Send (Taildrop File)" \
+    "📥  Tailscale Receive (Taildrop -> ~/Downloads/Taildrop)" \
+    "📱  QR Code from Clipboard" \
+    "🌐  Tailscale Menu & Exit Nodes" \
+    | pick)" || exit 0
+fi
 
 case "$choice" in
-  *"Send"*)      exec obuntu-tailscale send ;;
-  *"Receive"*)   exec obuntu-task "Receiving Taildrop files" "obuntu-tailscale receive" ;;
-  *"QR Code"*)
+  send|*"Send"*)      exec obuntu-tailscale send ;;
+  receive|*"Receive"*) exec obuntu-task "Receiving Taildrop files" "obuntu-tailscale receive" ;;
+  qr|*"QR Code"*)
     if [[ -t 0 || -z "${WAYLAND_DISPLAY:-}" ]]; then
       wl-paste | qrencode -t ANSIUTF8
     else
@@ -47,5 +74,5 @@ case "$choice" in
       fi
     fi
     ;;
-  *"Tailscale Menu"*) exec obuntu-tailscale menu ;;
+  tailscale|*"Tailscale Menu"*) exec obuntu-tailscale menu ;;
 esac

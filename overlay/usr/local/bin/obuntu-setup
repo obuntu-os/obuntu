@@ -15,12 +15,55 @@ FORM_OUT=""
 gui_form() {
   local rc=0
   FORM_OUT="$(obuntu-form "$1")" || rc=$?
-  [[ $rc -eq 1 ]] && exit 0
-  return $rc
+  [[ $rc -eq 0 ]] && return 0
+  [[ $rc -eq 2 ]] && return 2
+  exit 0
 }
 fv() { python3 -c 'import json,sys; v=json.loads(sys.argv[1]).get("values",{}).get(sys.argv[2],""); print(("true" if v else "false") if isinstance(v,bool) else v)' "$FORM_OUT" "$1"; }
 # spec: build a form spec from a small Python dict expression (argv as a[0], a[1], ...)
 spec() { local expr="$1"; shift; python3 -c 'import json,sys; a=sys.argv[2:]; print(json.dumps(eval(sys.argv[1])))' "$expr" "$@"; }
+
+gui_edit_config() {
+  local title="$1" path="$2" post_cmd="${3:-}"
+  mkdir -p "$(dirname "$path")"
+  [[ -f "$path" ]] || touch "$path"
+  if gui; then
+    local content sp
+    content="$(head -c 32768 "$path" 2>/dev/null || true)"
+    [[ -n "$content" ]] || content="(Empty file — ${path})"
+    sp="$(spec '{"title":a[0],"icon":"󰈙","ok":"Open in editor","cancel":"Close",
+      "text":"Config file: "+a[1],
+      "fields":[{"id":"cfg","type":"info","mono":True,"value":a[2]}]}' "$title" "$path" "$content")"
+    if gui_form "$sp"; then
+      local gui_ed="" ed
+      for ed in "${VISUAL:-}" zed code cursor gnome-text-editor kate mousepad xed; do
+        if [[ -n "$ed" && "$ed" != "nvim" && "$ed" != "vim" && "$ed" != "vi" && "$ed" != "nano" ]] && command -v "$ed" >/dev/null 2>&1; then
+          gui_ed="$ed"
+          break
+        fi
+      done
+      if [[ -n "$gui_ed" ]]; then
+        nohup "$gui_ed" "$path" >/dev/null 2>&1 &
+        exit 0
+      fi
+      local q_path
+      printf -v q_path '%q' "$path"
+      if [[ -n "$post_cmd" ]]; then
+        obuntu_term_run "$title" bash -lc "${EDITOR:-nvim} ${q_path} && ${post_cmd} || true"
+      else
+        obuntu_term_run "$title" bash -lc "${EDITOR:-nvim} ${q_path}"
+      fi
+      exit 0
+    fi
+  fi
+  local q_path
+  printf -v q_path '%q' "$path"
+  if [[ -n "$post_cmd" ]]; then
+    obuntu_term_run "$title" bash -lc "${EDITOR:-nvim} ${q_path} && ${post_cmd} || true"
+  else
+    obuntu_term_run "$title" bash -lc "${EDITOR:-nvim} ${q_path}"
+  fi
+}
 
 case "$mod" in
   menu)
@@ -42,8 +85,8 @@ case "$mod" in
     if gui; then
       con="$(nmcli -t -f NAME connection show --active 2>/dev/null | grep -v '^lo$' | head -n1 || true)"
       if [[ -z "$con" ]]; then
-        obuntu_info "DNS servers" "You're not connected to a network yet. Connect first, then try again." && exit 0
-        [[ $? -eq 2 ]] || exit 0
+        rc=0; obuntu_info "DNS servers" "You're not connected to a network yet. Connect first, then try again." || rc=$?
+        [[ $rc -eq 2 ]] || exit 0
       else
         dns_now="$(nmcli -g ipv4.dns connection show "$con" 2>/dev/null | tr ',' ' ' || true)"
         auto_now="$(nmcli -g ipv4.ignore-auto-dns connection show "$con" 2>/dev/null || true)"
@@ -92,7 +135,7 @@ case "$mod" in
     ;;
   hostname)
     if gui; then
-      cur="$(hostnamectl --static 2>/dev/null || hostname)"
+      cur="$(hostnamectl --static 2>/dev/null || hostname 2>/dev/null || uname -n)"
       sp="$(spec '{"title":"Computer name","icon":"󰍹","ok":"Rename",
         "text":"This is how your computer appears to other devices on the network.",
         "fields":[{"id":"hn","type":"text","label":"Name","value":a[0],"placeholder":"my-laptop",
@@ -126,18 +169,19 @@ case "$mod" in
       sec="$(sed -n 's/^Security: //p' <<<"$info" | head -n1)"
       pw="$(sed -n 's/^Password: //p' <<<"$info" | head -n1)"
       if [[ -z "$ssid" ]]; then
-        obuntu_info "Share Wi-Fi" "Connect to a Wi-Fi network first." && exit 0
-        [[ $? -eq 2 ]] || exit 0
+        rc=0; obuntu_info "Share Wi-Fi" "Connect to a Wi-Fi network first." || rc=$?
+        [[ $rc -eq 2 ]] || exit 0
       else
         esc() { sed -e 's/[\\;,:"]/\\&/g' <<<"$1"; }
         case "$sec" in *WEP*) t=WEP ;; ""|*[Nn]one*|--) t=nopass ;; *) t=WPA ;; esac
         payload="WIFI:T:${t};S:$(esc "$ssid");P:$(esc "$pw");;"
         qr="$(qrencode -t UTF8 -m 1 "$payload" 2>/dev/null || true)"
         png="${XDG_RUNTIME_DIR:-/tmp}/obuntu-wifi-qr.png"
+        has_qr=""; [[ -n "$qr" ]] && has_qr=1
         sp="$(spec '{"title":"Share Wi-Fi","icon":"󰖩","ok":"Open as picture" if a[3] else "Close","cancel":"Close" if a[3] else "",
           "text":"Scan this with a phone camera to join the network.",
           "fields":[{"id":"net","type":"info","value":"Network:  "+a[0]+"\nPassword: "+(a[1] or "(none)")},
-                    {"id":"qr","type":"info","mono":True,"value":a[2] or "Install qrencode to show a QR code."}]}' "$ssid" "$pw" "$qr" "$([[ -n "$qr" ]] && echo 1)")"
+                    {"id":"qr","type":"info","mono":True,"value":a[2] or "Install qrencode to show a QR code."}]}' "$ssid" "$pw" "$qr" "$has_qr")"
         if gui_form "$sp"; then
           if [[ -n "$qr" ]] && qrencode -s 10 -m 2 -o "$png" "$payload" 2>/dev/null; then
             xdg-open "$png" >/dev/null 2>&1 &
@@ -226,7 +270,7 @@ input {
 # <<< obuntu-setup input <<<
 EOF
         cat "$tmp" > "$uc"; rm -f "$tmp"
-        case "$(fv focus)" in click|mouse) obuntu-input focus "$(fv focus)" >/dev/null ;; esac
+        case "$(fv focus)" in click|mouse) obuntu-input focus "$(fv focus)" >/dev/null || true ;; esac
         hyprctl reload >/dev/null 2>&1 || true
         obuntu_notify "Input settings applied"
         exit 0
@@ -235,28 +279,170 @@ EOF
     obuntu_term_run "Input & Touchpad" bash -lc "echo 'Edit input settings in ~/.config/hypr/user.conf (touchpad natural_scroll, tap-to-click, sensitivity, repeat_rate).'; ${EDITOR:-nvim} ~/.config/hypr/user.conf"
     ;;
   edit-hypr)
-    obuntu_term_run "Edit Hyprland Config" bash -lc "${EDITOR:-nvim} ~/.config/hypr/user.conf && hyprctl reload || true"
+    gui_edit_config "Hyprland config" "${XDG_CONFIG_HOME:-$HOME/.config}/hypr/user.conf" "hyprctl reload"
     ;;
   edit-terminal|edit-ghostty)
     # Ghostty is Obuntu's terminal; it reloads its config itself (Ctrl+Shift+, too)
-    obuntu_term_run "Edit Terminal Config" bash -lc "mkdir -p ~/.config/ghostty && touch ~/.config/ghostty/config && ${EDITOR:-nvim} ~/.config/ghostty/config"
+    gui_edit_config "Terminal config (Ghostty)" "${XDG_CONFIG_HOME:-$HOME/.config}/ghostty/config"
     ;;
   edit-foot)
-    obuntu_term_run "Edit Foot Config" bash -lc "${EDITOR:-nvim} ~/.config/foot/foot.ini"
+    gui_edit_config "Foot config" "${XDG_CONFIG_HOME:-$HOME/.config}/foot/foot.ini"
     ;;
   ai-policy)
+    pol="${OBUNTU_AI_POLICY_FILE:-/etc/obuntu/ai-policy.toml}"
     if gui; then
-      sp="$(spec '{"title":"AI data boundary policy","icon":"󰒃","ok":"Edit as administrator","cancel":"Close",
-        "text":"Controls what data Obuntu AI features may send off this computer.",
-        "fields":[{"id":"p","type":"info","mono":True,"value":a[0]}]}' \
-        "$(cat /etc/obuntu/ai-policy.toml 2>/dev/null || echo '(No policy file at /etc/obuntu/ai-policy.toml)')")"
+      sp="$(python3 - "$pol" <<'PY'
+import json, pathlib, sys
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+
+pol_path = pathlib.Path(sys.argv[1])
+data = {}
+raw = ""
+if pol_path.is_file():
+    raw = pol_path.read_text(encoding="utf-8", errors="replace")
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(raw)
+        except Exception:
+            data = {}
+ai = data.get("ai") if isinstance(data.get("ai"), dict) else {}
+comp = data.get("computer") if isinstance(data.get("computer"), dict) else {}
+mode = str(ai.get("mode", "local"))
+if mode not in ("local", "hybrid", "cloud"):
+    mode = "local"
+
+def b(d, key, default):
+    v = d.get(key, default)
+    return bool(v)
+
+spec = {
+    "title": "AI data boundary policy",
+    "icon": "󰒃",
+    "ok": "Apply",
+    "cancel": "Cancel",
+    "text": f"Controls what data Obuntu AI and computer control may access or send off this computer ({pol_path}).",
+    "fields": [
+        {
+            "id": "mode",
+            "type": "choice",
+            "label": "AI routing mode",
+            "value": mode,
+            "options": [
+                {"value": "local", "label": "Local only", "hint": "100% on-device inference (CE+ default)"},
+                {"value": "hybrid", "label": "Hybrid", "hint": "Local models + approved cloud & subscriptions"},
+                {"value": "cloud", "label": "Cloud first", "hint": "Prefer cloud/subscriptions, fall back to local"},
+            ],
+        },
+        {"id": "allow_cloud_providers", "type": "toggle", "label": "Allow cloud AI providers", "value": b(ai, "allow_cloud_providers", False)},
+        {"id": "allow_subscriptions", "type": "toggle", "label": "Allow AI subscriptions", "value": b(ai, "allow_subscriptions", False)},
+        {"id": "redact_pii", "type": "toggle", "label": "Redact personal data (PII) before sending", "value": b(ai, "redact_pii", True)},
+        {"id": "log_audit_trail", "type": "toggle", "label": "Keep local AI audit log", "value": b(ai, "log_audit_trail", True)},
+        {"id": "computer_enabled", "type": "toggle", "label": "Allow AI desktop control", "value": b(comp, "enabled", True)},
+        {"id": "require_confirmation", "type": "toggle", "label": "Require confirmation before sensitive actions", "value": b(comp, "require_confirmation", True)},
+        {"id": "allow_cloud_screenshots", "type": "toggle", "label": "Allow cloud screenshots", "value": b(comp, "allow_cloud_screenshots", False)},
+        {"id": "allow_clipboard_read", "type": "toggle", "label": "Allow AI to read clipboard", "value": b(comp, "allow_clipboard_read", False)},
+        {"id": "allow_mcp_control", "type": "toggle", "label": "Allow external MCP agents", "value": b(comp, "allow_mcp_control", True)},
+    ],
+}
+print(json.dumps(spec))
+PY
+)"
       if gui_form "$sp"; then
-        # Editing a config file is a genuine text-editor job (no GUI editor ships).
-        obuntu_term_run "AI Data Boundary Policy" bash -lc "sudo ${EDITOR:-nvim} /etc/obuntu/ai-policy.toml"
-        exit 0
+        tf="$(mktemp)"
+        chmod 600 "$tf"
+        python3 - "$pol" "$FORM_OUT" "$tf" <<'PY'
+import json, pathlib, re, sys
+
+pol_path, form_json, out_path = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
+vals = json.loads(form_json).get("values", {})
+src = pol_path.read_text(encoding="utf-8", errors="replace") if pol_path.is_file() else "[ai]\n\n[computer]\n"
+
+mode = str(vals.get("mode", "local"))
+if mode not in ("local", "hybrid", "cloud"):
+    mode = "local"
+
+def tbool(k, default):
+    v = vals.get(k, default)
+    if isinstance(v, str):
+        v = v.lower() == "true"
+    return "true" if v else "false"
+
+ai_updates = {
+    "mode": f'"{mode}"',
+    "allow_cloud_providers": tbool("allow_cloud_providers", False),
+    "allow_subscriptions": tbool("allow_subscriptions", False),
+    "redact_pii": tbool("redact_pii", True),
+    "log_audit_trail": tbool("log_audit_trail", True),
+}
+comp_updates = {
+    "enabled": tbool("computer_enabled", True),
+    "require_confirmation": tbool("require_confirmation", True),
+    "allow_cloud_screenshots": tbool("allow_cloud_screenshots", False),
+    "allow_clipboard_read": tbool("allow_clipboard_read", False),
+    "allow_mcp_control": tbool("allow_mcp_control", True),
+}
+
+def update_section(text: str, section: str, updates: dict[str, str]) -> str:
+    lines = text.splitlines(keepends=True)
+    sec_re = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
+    start = None
+    end = len(lines)
+    for idx, ln in enumerate(lines):
+        m = sec_re.match(ln)
+        if m:
+            if m.group(1).strip() == section:
+                start = idx + 1
+            elif start is not None:
+                end = idx
+                break
+    if start is None:
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += "\n"
+        if lines and lines[-1].strip():
+            lines.append("\n")
+        lines.append(f"[{section}]\n")
+        for k, v in updates.items():
+            lines.append(f"{k} = {v}\n")
+        return "".join(lines)
+
+    seen = set()
+    sec_lines = lines[start:end]
+    new_sec = []
+    for ln in sec_lines:
+        replaced = False
+        for k, v in updates.items():
+            m = re.match(rf"^(\s*{re.escape(k)}\s*=\s*)([^#\n]*)(.*)$", ln)
+            if m:
+                suffix = m.group(3)
+                nl = "\n" if ln.endswith("\n") else ""
+                if suffix and not suffix.startswith(" ") and not suffix.startswith("\t"):
+                    suffix = " " + suffix
+                new_sec.append(f"{m.group(1)}{v}{suffix.rstrip(chr(10))}{nl}")
+                seen.add(k)
+                replaced = True
+                break
+        if not replaced:
+            new_sec.append(ln)
+    missing = [f"{k} = {v}\n" for k, v in updates.items() if k not in seen]
+    if missing:
+        if new_sec and not new_sec[-1].endswith("\n"):
+            new_sec[-1] += "\n"
+        new_sec.extend(missing)
+    return "".join(lines[:start] + new_sec + lines[end:])
+
+updated = update_section(src, "ai", ai_updates)
+updated = update_section(updated, "computer", comp_updates)
+out_path.write_text(updated, encoding="utf-8")
+PY
+        printf -v q_tf '%q' "$tf"
+        printf -v q_pol '%q' "$pol"
+        exec obuntu-task "Updating AI data boundary policy" "pkexec bash -c 'dir=\$(dirname \"\$2\") && mkdir -p \"\$dir\" && tmp=\$(mktemp \"\$dir/.ai-policy.XXXXXX\") && cp \"\$1\" \"\$tmp\" && chmod 0644 \"\$tmp\" && mv -f \"\$tmp\" \"\$2\"' _ ${q_tf} ${q_pol}; rc=\$?; rm -f ${q_tf}; [[ \$rc -eq 0 ]] && echo 'AI data boundary policy updated.'; exit \$rc"
       fi
     fi
-    obuntu_term_run "AI Data Boundary Policy" bash -lc "cat /etc/obuntu/ai-policy.toml; echo; read -rp 'Edit with sudo? [y/N]: ' yn; [[ \"\$yn\" =~ ^[Yy]$ ]] && sudo ${EDITOR:-nvim} /etc/obuntu/ai-policy.toml"
+    obuntu_term_run "AI Data Boundary Policy" bash -lc "cat $(printf '%q' "$pol"); echo; read -rp 'Edit with sudo? [y/N]: ' yn; [[ \"\$yn\" =~ ^[Yy]$ ]] && sudo ${EDITOR:-nvim} $(printf '%q' "$pol")"
     ;;
   audio)
     obuntu_panel audio && exit 0
@@ -282,7 +468,9 @@ EOF
     if gui; then
       sp="$(spec '{"title":"Memory","icon":"󰍛","ok":"Free cached memory","cancel":"Close",
         "fields":[{"id":"s","type":"info","mono":True,"value":a[0]}]}' "$(obuntu-mem status 2>&1 || true)")"
-      gui_form "$sp" && exec obuntu-task "Freeing cached memory" "pkexec obuntu-mem trim"
+      if gui_form "$sp"; then
+        exec obuntu-task "Freeing cached memory" "pkexec obuntu-mem trim"
+      fi
     fi
     obuntu_term_run "Memory & ZRAM Footprint" bash -lc "obuntu-mem status; echo; read -rp 'Trim page cache now? [y/N]: ' yn; [[ \"\$yn\" =~ ^[Yy]$ ]] && obuntu-mem trim; read -rp 'Press Enter...'"
     ;;
@@ -379,14 +567,18 @@ EOF
     if gui; then
       if ! command -v fprintd-enroll >/dev/null; then
         rc=0; obuntu_confirm "Fingerprint sign-in" "Fingerprint support isn't installed yet. Install it now? You'll be asked for your password." "Install" || rc=$?
-        if (( rc == 0 )); then
-          exec obuntu-task "Installing fingerprint support" "pkexec apt-get install -y fprintd libpam-fprintd && echo 'Installed. Open Setup > Fingerprint again to add your finger.'"
-        fi
-        (( rc == 1 )) && exit 0
+        case $rc in
+          0) exec obuntu-task "Installing fingerprint support" "pkexec apt-get install -y fprintd libpam-fprintd && echo 'Installed. Open Setup > Fingerprint again to add your finger.'" ;;
+          2) ;;
+          *) exit 0 ;;
+        esac
       else
         rc=0; obuntu_confirm "Fingerprint sign-in" "Touch the sensor repeatedly when asked; progress shows in the top bar. You'll then be asked for your password to turn on fingerprint sign-in." "Start" || rc=$?
-        (( rc == 0 )) && exec obuntu-task "Adding your fingerprint" "fprintd-enroll && pkexec pam-auth-update --enable fprintd && echo 'Fingerprint sign-in is on.'"
-        (( rc == 1 )) && exit 0
+        case $rc in
+          0) exec obuntu-task "Adding your fingerprint" "fprintd-enroll && pkexec pam-auth-update --enable fprintd && echo 'Fingerprint sign-in is on.'" ;;
+          2) ;;
+          *) exit 0 ;;
+        esac
       fi
     fi
     obuntu_term_run "Fingerprint Setup" bash -lc "echo '=== Fingerprint (fprintd + PAM) ==='; if ! command -v fprintd-enroll >/dev/null; then echo 'Install via: obuntu-pkg install fprintd && sudo apt install -y libpam-fprintd'; else fprintd-enroll && sudo pam-auth-update --enable fprintd; fi; read -rp 'Press Enter...'"
@@ -474,12 +666,16 @@ EOF
         sp="$(spec '{"title":"Firmware updates","icon":"󰍛","ok":"Install updates","cancel":"Not now",
           "text":"Updates are available for your hardware. Your computer may need to restart.",
           "fields":[{"id":"o","type":"info","mono":True,"value":a[0]}]}' "$fout")"
-        gui_form "$sp" && exec obuntu-task "Installing firmware updates" "pkexec fwupdmgr update -y --no-reboot-check"
+        if gui_form "$sp"; then
+          exec obuntu-task "Installing firmware updates" "pkexec fwupdmgr update -y --no-reboot-check"
+        fi
       else
         sp="$(spec '{"title":"Firmware updates","icon":"󰍛","ok":"Close","cancel":"",
           "text":"No firmware updates are available right now.",
           "fields":[{"id":"o","type":"info","mono":True,"value":a[0]}]}' "$fout")"
-        gui_form "$sp" && exit 0
+        if gui_form "$sp"; then
+          exit 0
+        fi
       fi
     fi
     obuntu_term_run "Firmware Updates (fwupd)" bash -lc "fwupdmgr refresh --force || true; fwupdmgr get-updates || true; read -rp 'Apply firmware updates now? [y/N]: ' yn; [[ \"\$yn\" =~ ^[Yy]$ ]] && sudo fwupdmgr update; read -rp 'Press Enter...'"
@@ -494,6 +690,7 @@ EOF
           {"value":"enterprise","label":"Enterprise","hint":"Stricter, compliance-ready defaults"}]}]}' "$(obuntu profile 2>/dev/null || echo enterprise)")"
       if gui_form "$sp"; then
         p="$(fv p)"
+        [[ -n "$p" ]] || exit 0
         if out="$(obuntu profile "$p" 2>&1)"; then obuntu_notify "Profile changed" "$out"
         else obuntu_notify "Couldn't change profile" "$out" critical; fi
         exit 0
