@@ -113,12 +113,27 @@
       <article class="cell">
         <span class="cell-k">FILES, APPS &amp; CURSORS <span class="fs-badge fs-tested fs-hidden" data-feature="thunar-remote" hidden></span></span>
         <h3>Flea, Tailscale shares &amp; AppImages</h3>
-        <p>Flea (native Rust/GPUI, with Thunar selectable during install or anytime) handles <code>smb://</code>, <code>sftp://</code>, <code>davs://</code>, archive extraction, Taildrop and live Tailscale peer browsing via <code>obuntu-connect</code> (after installing Tailscale from the top bar). Drop any <code>.AppImage</code> into <code>~/Applications</code> and it pulls the real icon and adds Wayland hints automatically <span class="fs-badge fs-vm" data-feature="appimages" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span>.</p>
+        <p>Flea (native Rust/GPUI, with Thunar selectable during install or anytime) handles <code>smb://</code>, <code>sftp://</code>, <code>davs://</code>, archive extraction, Taildrop and live Tailscale peer browsing via <code>obuntu-connect</code> (after installing Tailscale from the top bar). Drop any <code>.AppImage</code> into <code>~/Applications</code> and it pulls the real icon and adds Wayland hints automatically <span class="fs-badge fs-vm" data-feature="appimages" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span>. <code>obuntu-open</code> launches <code>Terminal=true</code> handlers visibly in Ghostty and offers native Quickshell installs for unhandled file types <span class="fs-badge fs-tested fs-hidden" data-feature="smart-file-opener" hidden></span>.</p>
       </article>
       <article class="cell">
         <span class="cell-k">HARDWARE <span class="fs-badge fs-tested fs-hidden" data-feature="laptop-hardware" hidden></span></span>
         <h3>Laptops, docks &amp; hybrid GPUs</h3>
         <p>Official Ubuntu drivers handle NVIDIA and Wi-Fi. Hybrid-GPU laptops keep the discrete card asleep until needed, with Thunderbolt docking, lid handling, TPM 2.0 unlock and battery charge caps wired in. <code>obuntu-gpu</code> shows whether video, screen recording and AI use the GPU, with one-click driver installs <span class="fs-badge fs-tested fs-hidden" data-feature="gpu-accel" hidden></span>, and WireGuard VPNs connect from the menu without extra apps <span class="fs-badge fs-vm" data-feature="vpn-wireguard" title="Tested 2026-12-16 in Obuntu test VM (real hardware test pending)">VM tested</span>.</p>
+      </article>
+      <article class="cell">
+        <span class="cell-k">SPOTLIGHT &amp; EXPOSÉ <span class="fs-badge fs-tested fs-hidden" data-feature="unified-spotlight" hidden></span><span class="fs-badge fs-tested fs-hidden" data-feature="obuntu-expose" hidden></span></span>
+        <h3>Unified Spotlight, Exposé &amp; Hot Corners</h3>
+        <p><kbd>Super</kbd> <kbd>Space</kbd> combines grouped inline choice pills, an inline visual Apps grid, offline unit/time conversions, URL detection, live open-window switching and automatic <code>$HOME</code> file search. <kbd>Super</kbd> <kbd>E</kbd>, a 4-finger swipe up or Hot Corners open native Exposé with live <code>ScreencopyView</code> previews, CE+ privacy blur, workspace drag-to-move and <kbd>Space</kbd> Quick Look.</p>
+      </article>
+      <article class="cell">
+        <span class="cell-k">PRIVACY CLIPBOARD &amp; CAPTURES <span class="fs-badge fs-tested fs-hidden" data-feature="clipboard-overlay-privacy" hidden></span><span class="fs-badge fs-tested fs-hidden" data-feature="ram-only-screenshots" hidden></span></span>
+        <h3>OCR privacy shield &amp; RAM-only screenshots</h3>
+        <p><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>V</kbd> opens the native Quickshell clipboard overlay with local offline <code>tesseract</code> OCR secret/PII and Luhn card detection, 45-second ephemeral auto-purge, Privacy Shield masking and RAM-only Taildrop sharing. Screenshots stay in RAM and the clipboard by default — zero PNGs hit disk unless you pick Save to Pictures.</p>
+      </article>
+      <article class="cell">
+        <span class="cell-k">POST-QUANTUM &amp; MEMORY <span class="fs-badge fs-tested fs-hidden" data-feature="pqc-and-kernel7" hidden></span><span class="fs-badge fs-tested fs-hidden" data-feature="real-memory-ai-headroom" hidden></span></span>
+        <h3>Post-Quantum crypto &amp; real AI headroom</h3>
+        <p>Includes OpenSSL 3.5 hybrid <code>ML-KEM</code> TLS 1.3, OpenSSH 10.2 <code>ML-KEM</code>, <code>obuntu-crypto</code> (<code>ML-KEM-768</code>, <code>ML-DSA-65</code>, <code>SLH-DSA</code> and WireGuard ML-KEM PSK exchange), LUKS2 512-bit XTS audits and Kernel 7.0 hardening. <code>obuntu-mem</code> and <code>obuntu-llm memory</code> separate <code>kswapd</code> watermarks and ZRAM savings for honest 3-tier local AI model headroom.</p>
       </article>
     </div>
 
@@ -284,9 +299,9 @@
         <p>Whisper speech-to-text (faster-whisper) runs on your machine, on an NVIDIA GPU when present with CPU fallback <span class="fs-badge fs-tested fs-hidden" data-feature="voice-transcription" hidden></span>. Obuntu Voice <span class="fs-badge fs-tested fs-hidden" data-feature="obuntu-voice" hidden></span>: tap or hold <kbd>Alt</kbd> <kbd>Space</kbd> and speak; words for the focused text box are cleaned up and typed, while requests like <em>"open Firefox"</em> or <em>"what's using my CPU?"</em> are carried out or answered, using local speech models (<kbd>Super</kbd> <kbd>Alt</kbd> <kbd>V</kbd> works too). <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>V</kbd> turns optional hands-free <em>"Hey Obuntu"</em> listening on or off, processed only on this computer <span class="fs-badge fs-vm" data-feature="voice-hands-free" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span>. Optional engines: classic Whisper dictation <span class="fs-badge fs-tested fs-hidden" data-feature="voice-dictation" hidden></span>, which types each phrase when you pause, skips password fields and handles spoken edits like <em>"scratch that"</em> within the current phrase, or the OpenWhispr app <span class="fs-badge fs-tested fs-hidden" data-feature="openwhispr-dictation" hidden></span>.</p>
       </article>
       <article class="cell">
-        <span class="cell-k">HUMAN GATES &amp; MCP <span class="fs-badge fs-tested fs-hidden" data-feature="ai-mcp-sandbox" hidden></span></span>
-        <h3>Kill switch, Guide mode &amp; offline sandbox</h3>
-        <p>Sensitive actions (passwords, delete, send, pay, terminal commands) require a real mouse click to confirm. Move your physical mouse or double-tap <kbd>Esc</kbd> <kbd>Esc</kbd> and <code>waypilot-core</code> stops execution. <code>obuntu-mcp</code> gives agents read-only system and LLM hardware tools (<code>obuntu_llm_probe</code>, <code>obuntu_llm_plan</code>), or 17 gated computer/CDP/macro tools with <code>--computer</code> (you approve each session and every sensitive action). Untrusted tools run in <code>obuntu-ai-sandbox --offline</code>.</p>
+        <span class="cell-k">HUMAN GATES &amp; MCP <span class="fs-badge fs-tested fs-hidden" data-feature="ai-mcp-sandbox" hidden></span><span class="fs-badge fs-tested fs-hidden" data-feature="copilot-mcp-hud" hidden></span></span>
+        <h3>Co-Pilot HUD, kill switch &amp; offline sandbox</h3>
+        <p>Sensitive actions (passwords, delete, send, pay, terminal commands) require a real mouse click to confirm. Co-Pilot mouse-free MCP mode keeps your physical cursor free during semantic actions while an active <em>&lt;Agent&gt; is driving</em> HUD provides explicit Pause/Resume and Stop buttons alongside double-tap <kbd>Esc</kbd> <kbd>Esc</kbd> and deliberate mouse-yank override in <code>waypilot-core</code>. <code>obuntu-mcp</code> gives agents 9 read-only system and LLM hardware tools (<code>obuntu_llm_probe</code>, <code>obuntu_llm_plan</code>), or 22 gated computer/CDP/macro tools with <code>--computer</code> (you approve each session and every sensitive action). Untrusted tools run in <code>obuntu-ai-sandbox --offline</code>.</p>
       </article>
     </div>
     <div class="shot-grid">
@@ -314,7 +329,7 @@
       </figure>
       <figure class="shot-tile">
         <img src="../img/obuntu-pilot-panel.webp" width="808" height="2124" loading="lazy" decoding="async" alt="Pilot panel: who is in control, Do it / Guide me / In the background, the AI driving the computer, and a five-step plan with two steps done, one running and two waiting">
-        <figcaption><strong>Pilot.</strong> <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>P</kbd>: a plan you can watch, step by step <span class="fs-badge fs-vm" data-feature="pilot-panel" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span></figcaption>
+        <figcaption><strong>Pilot.</strong> <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>P</kbd>: a plan you can watch, step by step <span class="fs-badge fs-tested fs-hidden" data-feature="pilot-panel" hidden></span></figcaption>
       </figure>
       <figure class="shot-tile">
         <img src="../img/obuntu-voice-profiles.webp" width="1496" height="1336" loading="lazy" decoding="async" alt="Voices panel with three demo people: Alex (owner) and Sam (family) learned from 30 recordings each, and Robin (guest) not learned yet">
@@ -375,7 +390,8 @@
       <table class="cmp" id="key-table">
         <thead><tr><th scope="col">Action</th><th scope="col">Shortcut</th><th scope="col">What it does</th></tr></thead>
         <tbody>
-          <tr data-cat="core"><th scope="row">Command menu <span class="fs-badge fs-tested fs-hidden" data-feature="launcher" hidden></span></th><td><kbd>Super</kbd> <kbd>Space</kbd></td><td>Apps, themes, Wi-Fi, Tailscale, <code>=calc</code>, <code>/files</code>, <code>?ai</code>, <code>@do</code>, <code>@@guide</code>, <code>!cmd</code></td></tr>
+          <tr data-cat="core"><th scope="row">Command menu <span class="fs-badge fs-tested fs-hidden" data-feature="launcher" hidden></span><span class="fs-badge fs-tested fs-hidden" data-feature="unified-spotlight" hidden></span></th><td><kbd>Super</kbd> <kbd>Space</kbd></td><td>Unified Spotlight: apps, visual Apps grid, inline choice pills, open windows, conversions, URLs, <code>=calc</code>, <code>/files</code>, <code>?ai</code>, <code>@do</code></td></tr>
+          <tr data-cat="core"><th scope="row">Exposé &amp; Mission Control <span class="fs-badge fs-tested fs-hidden" data-feature="obuntu-expose" hidden></span></th><td><kbd>Super</kbd> <kbd>E</kbd></td><td>Live window overview with CE+ privacy blur, workspace strip drag-to-move and <kbd>Space</kbd> Quick Look (also 4-finger swipe up / Hot Corners)</td></tr>
           <tr data-cat="core"><th scope="row">Terminal <span class="fs-badge fs-tested fs-hidden" data-feature="ghostty-default-terminal" hidden></span></th><td><kbd>Super</kbd> <kbd>Return</kbd></td><td>Ghostty (change it in Setup › Defaults)</td></tr>
           <tr data-cat="core"><th scope="row">Close window</th><td><kbd>Super</kbd> <kbd>W</kbd></td><td>Closes the active window</td></tr>
           <tr data-cat="core"><th scope="row">Live cheat sheet <span class="fs-badge fs-vm" data-feature="shortcut-sheet" title="Tested 2026-12-16 in Obuntu test VM (real hardware test pending)">VM tested</span></th><td><kbd>Super</kbd> <kbd>K</kbd></td><td>Lists Obuntu's shortcuts straight from your Hyprland config</td></tr>
@@ -387,6 +403,7 @@
           <tr data-cat="ai"><th scope="row">Emergency AI stop <span class="fs-badge fs-tested fs-hidden" data-feature="ai-computer-pilot" hidden></span></th><td><kbd>Esc</kbd> <kbd>Esc</kbd> / <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>Esc</kbd></td><td>Rust kill switch via <code>waypilot-core</code> (or move your mouse)</td></tr>
           <tr data-cat="dev"><th scope="row">Project repo switcher <span class="fs-badge fs-tested fs-hidden" data-feature="dev-tools" hidden></span></th><td><kbd>Super</kbd> <kbd>P</kbd></td><td>Jump straight into any git repo in a named tmux session</td></tr>
           <tr data-cat="dev"><th scope="row">Remote phone dev mode <span class="fs-badge fs-tested fs-hidden" data-feature="tailscale-extras" hidden></span></th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>R</kbd></td><td>AC lid-closed keep-awake + Tailscale IP while screen lock stays on</td></tr>
+          <tr data-cat="dev"><th scope="row">Clipboard overlay <span class="fs-badge fs-tested fs-hidden" data-feature="clipboard-overlay-privacy" hidden></span></th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>V</kbd></td><td>RAM-only clipboard history with offline OCR secret/Luhn detection, 45s ephemeral auto-purge, Privacy Shield and Taildrop sharing</td></tr>
           <tr data-cat="dev"><th scope="row">Redact clipboard PII <span class="fs-badge fs-tested fs-hidden" data-feature="clipboard-redaction" hidden></span></th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>V</kbd></td><td>Redacts private keys, API tokens, bearer JWTs, passwords, emails, IP addresses and UK NI numbers in place</td></tr>
           <tr data-cat="dev"><th scope="row">Keep-Awake picker</th><td><kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>A</kbd></td><td>Prevents sleep on AC for chosen apps while screen lock stays on</td></tr>
           <tr data-cat="dev"><th scope="row">Scaffold project <span class="fs-badge fs-tested fs-hidden" data-feature="dev-tools" hidden></span></th><td><kbd>Super</kbd> <kbd>Alt</kbd> <kbd>N</kbd></td><td>Creates an app, service, Quickshell plugin or theme (most stacks work offline)</td></tr>
