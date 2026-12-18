@@ -637,50 +637,17 @@ PanelWindow {
 
         Item { Layout.fillWidth: true }
 
-        // CENTRE: Bare crisp clock (+ optional muted world clock)
-        Text {
-            visible: bar.worldText !== ""
-            text: bar.worldLabel + " " + bar.worldText
-            color: bar.theme.muted
-            font.family: Theme.mono
-            font.pixelSize: Theme.textSm
-            activeFocusOnTab: bar.kbActive
-            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
-            Accessible.role: Accessible.Button
-            Accessible.name: "World clock, " + bar.worldLabel + " " + bar.worldText
-            FocusRing {}
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
-            }
-        }
-        Text {
-            text: bar.clockText
-            color: bar.theme.fg
-            font.family: Theme.mono
-            font.pixelSize: Theme.textSm
-            font.bold: true
-            activeFocusOnTab: bar.kbActive
-            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
-            Accessible.role: Accessible.Button
-            Accessible.name: "Clock and calendar, " + bar.clockText
-            FocusRing {}
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
-            }
-        }
-
-        Item { Layout.fillWidth: true }
-
         // RIGHT: Minimal monochrome glyphs + silent-until-needed AI & System alert dots
         Row {
+            id: rightRow
             spacing: 12
+            height: 24
+            Layout.preferredHeight: 24
+            Layout.alignment: Qt.AlignVCenter
 
             // Keep-Awake indicator (left-click: menu/pick app, right-click: manual stay-awake toggle)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 text: bar.awakeLabel !== "" ? ("󰅶 " + bar.awakeLabel) : "󰅶"
                 color: bar.awakeLabel !== "" ? bar.theme.accent : bar.theme.muted
                 font.family: Theme.mono
@@ -750,6 +717,7 @@ PanelWindow {
             // Active AI / Local Model / Computer Pilot indicator
             // Left: Ask/@ Pilot (Super+A) · Right: AI Hub (Super+Ctrl+X) · Middle: Voice Pilot (Super+Alt+V)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 readonly property bool busy: bar.aiLive || bar.aiCount > 0 || bar.pilotActive
                 text: busy
                     ? ("✦ " + Math.max(1, bar.aiCount))
@@ -777,6 +745,7 @@ PanelWindow {
 
             // Silent-until-needed Trivy CVE alert (only visible when Critical or High CVEs found)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 visible: bar.trivyCritHigh > 0
                 text: "󰒃 " + bar.trivyCritHigh + " CVE"
                 color: ((bar.trivyState && bar.trivyState.critical) || 0) > 0 ? Theme.redText : Theme.yellowText
@@ -801,6 +770,7 @@ PanelWindow {
 
             // Silent-until-needed Security / System Alert dot (click -> AI Triage / Security)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 visible: bar.hasAlert
                 text: (bar.diagState.pending_security || 0) > 0
                     ? ("● " + bar.diagState.pending_security + " sec")
@@ -823,6 +793,7 @@ PanelWindow {
 
             // CPU + GPU + memory (muted normally, red when CPU/memory >= 85%) -> Performance panel
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 readonly property bool hot: bar.ramPct >= 85 || bar.cpuPct >= 85
                 // CPU always; GPU whenever one is awake; memory only joins in when it's getting full
                 text: "󰻠 " + bar.cpuPct + "%" + (bar.gpuPct >= 0 ? "  󰢮 " + bar.gpuPct + "%" : "")
@@ -845,6 +816,7 @@ PanelWindow {
 
             // Audio
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 visible: bar.volText !== ""
                 text: (bar.volText === "MUTE" ? "󰖁 " : "󰕾 ") + bar.volText
                 color: bar.volText === "MUTE" ? bar.theme.muted : bar.theme.fg
@@ -869,6 +841,7 @@ PanelWindow {
             // Success: a 4-second toast. Failure: stays red until someone looks.
             Item {
                 id: taskChip
+                anchors.verticalCenter: parent.verticalCenter
                 readonly property var c: bar.panel ? bar.panel.chip : ({ show: false })
                 readonly property bool show: !!c.show
                 visible: show
@@ -936,6 +909,7 @@ PanelWindow {
             // VPN is up. Opens the Network panel (Wi-Fi | VPN | Tailscale | Wired).
             Item {
                 id: netChip
+                anchors.verticalCenter: parent.verticalCenter
                 readonly property bool wired: bar.netText === "Wired"
                 implicitWidth: netRow.implicitWidth
                 implicitHeight: 16
@@ -978,6 +952,7 @@ PanelWindow {
 
             // Tailscale (only once installed; lit while connected)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 visible: bar.tsState !== ""
                 text: "󰖂"
                 color: bar.tsState === "Running" ? bar.theme.accent : bar.theme.muted
@@ -997,6 +972,7 @@ PanelWindow {
 
             // Bluetooth
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 text: "󰂯"
                 color: bar.theme.muted
                 font.family: Theme.mono
@@ -1015,6 +991,7 @@ PanelWindow {
 
             // Notification history (bell; slashed while Do not disturb is on)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 visible: bar.cfg.notifications !== false && bar.notifyPanel !== null
                 text: (bar.notifyPanel && bar.notifyPanel.dnd) ? "󰂛" : "󰂚"
                 color: bellMa.containsMouse ? bar.theme.fg : bar.theme.muted
@@ -1127,6 +1104,7 @@ PanelWindow {
 
             // Power glyph
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 text: "󰐥"
                 color: pwrMa.containsMouse ? Theme.redText : bar.theme.muted
                 font.family: Theme.mono
@@ -1143,6 +1121,52 @@ PanelWindow {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: bar.openPanel("session", "obuntu-menu system", parent)
                 }
+            }
+        }
+    }
+
+    // CENTRE: True screen-centered crisp clock (+ optional muted world clock)
+    Row {
+        id: centerClock
+        visible: bar.shown
+        anchors.centerIn: parent
+        height: 24
+        spacing: 8
+        z: 1
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            visible: bar.worldText !== ""
+            text: bar.worldLabel + " " + bar.worldText
+            color: bar.theme.muted
+            font.family: Theme.mono
+            font.pixelSize: Theme.textSm
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "World clock, " + bar.worldLabel + " " + bar.worldText
+            FocusRing {}
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
+            }
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: bar.clockText
+            color: bar.theme.fg
+            font.family: Theme.mono
+            font.pixelSize: Theme.textSm
+            font.bold: true
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "Clock and calendar, " + bar.clockText
+            FocusRing {}
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
             }
         }
     }

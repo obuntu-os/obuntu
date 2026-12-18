@@ -173,6 +173,27 @@ brightness_show() {
   fi
 }
 
+brightness_set() {
+  local pct="${1:-}" quiet=0
+  shift || true
+  for _a in "$@"; do [[ "$_a" == "--quiet" ]] && quiet=1; done
+  [[ "$pct" =~ ^[0-9]+$ ]] || { echo "Usage: obuntu-osd brightness set <1-100> [--quiet]" >&2; return 2; }
+  (( pct < 1 )) && pct=1
+  (( pct > 100 )) && pct=100
+  if has_backlight; then
+    local line name max min new
+    line="$(brightnessctl -c backlight -m 2>/dev/null | head -n1)"
+    name="$(cut -d, -f1 <<<"$line")"; max="$(cut -d, -f5 <<<"$line")"
+    [[ -n "$name" && "$max" =~ ^[0-9]+$ && "$max" -gt 0 ]] || return 1
+    min=$(( max / 100 > 1 ? max / 100 : 1 ))
+    new=$(( (max * pct + 50) / 100 ))
+    (( new < min )) && new=$min
+    (( new > max )) && new=$max
+    set_level backlight "$name" "$new" || return 1
+    (( quiet )) || brightness_show
+  fi
+}
+
 brightness_change() {
   local dir="$1"; shift
   local step sign ext pct max
@@ -223,10 +244,11 @@ external_change() {
 
 kbd() {
   local dev=(-d '*kbd_backlight*')
-  local line cur max pct
+  local line cur max pct quiet=0
+  for _a in "$@"; do [[ "$_a" == "--quiet" ]] && quiet=1; done
   line="$(brightnessctl "${dev[@]}" -m 2>/dev/null | head -n1)"
   if [[ -z "$line" ]]; then
-    osd_notify kbd "Keyboard Backlight" "No keyboard backlight found"
+    (( quiet )) || osd_notify kbd "Keyboard Backlight" "No keyboard backlight found"
     return 0
   fi
   local name
@@ -236,6 +258,13 @@ kbd() {
   case "${1:-}" in
     up)   set_level leds "$name" "$(( cur + 1 > max ? max : cur + 1 ))" || true ;;
     down) set_level leds "$name" "$(( cur - 1 < 0 ? 0 : cur - 1 ))" || true ;;
+    set)
+      local lvl="${2:-0}"
+      [[ "$lvl" =~ ^[0-9]+$ ]] || { echo "Usage: obuntu-osd kbd set <level> [--quiet]" >&2; return 2; }
+      (( lvl < 0 )) && lvl=0
+      (( lvl > max )) && lvl=$max
+      set_level leds "$name" "$lvl" || return 1
+      ;;
     toggle)
       mkdir -p -m 0700 "$RUNTIME"
       if [[ "$cur" -gt 0 ]]; then
@@ -246,6 +275,7 @@ kbd() {
       fi
       ;;
   esac
+  (( quiet )) && return 0
   line="$(brightnessctl "${dev[@]}" -m 2>/dev/null | head -n1)"
   cur="$(cut -d, -f3 <<<"$line")"
   pct="$(cut -d, -f4 <<<"$line" | tr -d '%')"
@@ -288,11 +318,12 @@ case "$kind" in
   brightness)
     case "${2:-}" in
       up|down) brightness_change "$2" "${@:3}" ;;
+      set)     brightness_set "${3:-}" "${@:4}" ;;
       *) brightness_show ;;
     esac
     ;;
   kbd|keyboard|kbd-backlight)
-    kbd "${2:-}"
+    kbd "${@:2}"
     ;;
   external|monitor|ddc)
     external_change "${2:-}" "${@:3}"

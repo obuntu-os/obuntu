@@ -1942,7 +1942,7 @@ Scope {
                             onMoved: v => {
                                 const p = Math.max(5, Math.round(v * 100));
                                 qp.brightness = p / 100;
-                                Quickshell.execDetached(["brightnessctl", "-q", "-c", "backlight", "set", p + "%"]);
+                                Quickshell.execDetached(["obuntu-osd", "brightness", "set", String(p), "--quiet"]);
                             }
                         }
                         Text {
@@ -1965,7 +1965,7 @@ Scope {
                             onMoved: v => {
                                 const lvl = Math.round(v * qp.kbdMax);
                                 qp.kbdLevel = qp.kbdMax > 0 ? lvl / qp.kbdMax : 0;
-                                Quickshell.execDetached(["brightnessctl", "-q", "-d", "*kbd_backlight*", "set", String(lvl)]);
+                                Quickshell.execDetached(["obuntu-osd", "kbd", "set", String(lvl), "--quiet"]);
                             }
                         }
                         Text {
