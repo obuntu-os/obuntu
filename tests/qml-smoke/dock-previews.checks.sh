@@ -191,21 +191,3 @@ ipc panel open audio >/dev/null; sleep 0.4
 expect "menu: opening another panel closes the dock menu" like "$(mst)" 'closed|*'
 ipc panel close >/dev/null; sleep 0.2
 ipc harness dockset autohide off >/dev/null
-
-# Optional 9-dot App Grid button on Obuntu dock: visible by default, tracks appsButton, opens AppGrid
-ab_on="$(ipc harness dockappsbtn | tr -d '"')"
-expect "dock app grid button is enabled and visible by default: $ab_on" like "$ab_on" 'on|visible|*'
-tiles_on="$(echo "$ab_on" | cut -d'|' -f3)"
-apps_on="$(echo "$ab_on" | cut -d'|' -f4)"
-ipc harness dockset appsButton false >/dev/null; sleep 0.2
-ab_off="$(ipc harness dockappsbtn | tr -d '"')"
-expect "dock app grid button hides when appsButton is false: $ab_off" like "$ab_off" 'off|hidden|*'
-tiles_off="$(echo "$ab_off" | cut -d'|' -f3)"
-apps_off="$(echo "$ab_off" | cut -d'|' -f4)"
-expect "hiding app grid button drops tile count by 1 without affecting app slots ($tiles_off == $tiles_on - 1, $apps_off == $apps_on)" [ "$tiles_off" -eq $((tiles_on - 1)) ] && [ "$apps_off" -eq "$apps_on" ]
-ipc harness dockset appsButton true >/dev/null; sleep 0.2
-expect "dock app grid button reappears when appsButton is true" like "$(ipc harness dockappsbtn | tr -d '"')" 'on|visible|*'
-ipc harness dockclickapps >/dev/null; sleep 0.4
-expect "clicking dock app grid button opens AppGrid" like "$(ipc appgrid state | tr -d '"')" 'true|*'
-ipc harness dockclickapps >/dev/null; sleep 0.3
-expect "clicking dock app grid button again toggles AppGrid closed" like "$(ipc appgrid state | tr -d '"')" 'false|*'

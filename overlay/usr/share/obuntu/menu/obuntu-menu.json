@@ -1255,25 +1255,6 @@
           ]
         },
         {
-          "id": "dock_apps_button",
-          "icon": "󰕰",
-          "label": "Dock app grid button",
-          "keywords": "all apps grid 9-dot dots launcher button dock",
-          "state": "obuntu-dock get apps_button",
-          "choices": [
-            {
-              "value": "on",
-              "label": "On",
-              "cmd": "obuntu-dock set apps-button on"
-            },
-            {
-              "value": "off",
-              "label": "Off",
-              "cmd": "obuntu-dock set apps-button off"
-            }
-          ]
-        },
-        {
           "id": "bar_toggle",
           "icon": "󰘖",
           "label": "Top bar",

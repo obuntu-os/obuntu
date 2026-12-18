@@ -7,37 +7,15 @@ import QtQuick.Layouts
 import qs.controls
 import qs.theme
 
-// All apps: an icon grid of every installed app, with search, categories, one-click app
-// management actions and the same options menu as Super+Space (right-click a tile, or the
-// Menu key / Shift+F10 on the picked one).
-// Open it from Super+Space > Apps, Super+Alt+Space, the dock's 9-dot button, or `obuntu-menu grid`.
+// All apps: an icon grid of every installed app, with search, categories and the same options menu as
+// Super+Space (right-click a tile, or the Menu key / Shift+F10 on the picked one).
+// Open it from Super+Space > Apps > All apps, or `obuntu-menu grid`.
 //   Arrows move, Enter opens, Menu / Shift+F10 options, Tab / Shift+Tab next / previous category,
 //   typing searches, Esc closes (the options menu first).
 PanelWindow {
     id: grid
     required property var theme
     property var actions: null          // LauncherActions (shared with Super+Space)
-    property bool hasMenuHost: false
-    signal openMenuRequested(string menuId)
-
-    readonly property var quickActions: [
-        { id: "get",     icon: "󰏓", label: "Get apps",     menu: "apps.get",     cmd: "obuntu-menu apps.get" },
-        { id: "remove",  icon: "󰆴", label: "Remove apps",  menu: "apps.remove",  cmd: "obuntu-menu apps.remove" },
-        { id: "default", icon: "󰘔", label: "Default apps", menu: "",             cmd: "obuntu-default-apps" },
-        { id: "windows", icon: "󰖳", label: "Windows",      menu: "apps.windows", cmd: "obuntu-menu apps.windows" },
-        { id: "android", icon: "󰀲", label: "Android",      menu: "apps.android", cmd: "obuntu-menu apps.android" },
-        { id: "more",    icon: "󰇘", label: "More…",        menu: "apps.menu",    cmd: "obuntu-menu apps.menu" }
-    ]
-
-    function runQuickAction(qa) {
-        if (!qa) return;
-        grid.open = false;
-        if (qa.menu && grid.hasMenuHost) {
-            grid.openMenuRequested(qa.menu);
-        } else if (qa.cmd) {
-            Quickshell.execDetached(["bash", "-lc", qa.cmd]);
-        }
-    }
 
     property bool open: false
     property string query: ""
@@ -83,13 +61,6 @@ PanelWindow {
         function ctxkey(name: string): void { grid.fakeKey(name); }
         function clicktile(button: string, label: string): string { return grid.clickTile(button, label) ? "ok" : "no tile"; }
         function clickelsewhere(button: string): void { grid.pointerAt(button, Qt.point(grid.cardW - 30, 30), -1); }
-        function quickactions(): string { return grid.quickActions.map(q => q.id + ":" + q.label).join(";"); }
-        function runquick(id: string): string {
-            const qa = grid.quickActions.find(q => q.id === id || q.label === id);
-            if (!qa) return "no action";
-            grid.runQuickAction(qa);
-            return "ok";
-        }
         function state(): string { return grid.open + "|" + grid.category + "|" + grid.query + "|" + grid.sel; }
     }
 
@@ -448,64 +419,6 @@ PanelWindow {
                     color: grid.theme.muted
                     font.family: Theme.font; font.pixelSize: Theme.textLg
                 }
-            }
-
-            // Quick app-management actions (1 click away without losing the icon grid)
-            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: grid.theme.border }
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: false
-                Layout.preferredHeight: 38
-                Layout.leftMargin: 14
-                Layout.rightMargin: 14
-                spacing: 6
-                Repeater {
-                    model: grid.quickActions
-                    delegate: Rectangle {
-                        id: qaPill
-                        required property var modelData
-                        readonly property bool hovered: qaMa.containsMouse && !appMenu.visible
-                        implicitWidth: qaRow.implicitWidth + 16
-                        implicitHeight: Theme.chipH
-                        radius: Theme.radiusSm
-                        color: hovered ? Theme.alpha(grid.theme.accent, Theme.selectedAlpha) : grid.theme.surface
-                        border.width: 1
-                        border.color: hovered ? grid.theme.accent : grid.theme.border
-                        Behavior on color { ColorAnimation { duration: Theme.fast } }
-                        Behavior on border.color { ColorAnimation { duration: Theme.fast } }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: modelData.label
-                        Accessible.onPressAction: grid.runQuickAction(modelData)
-                        Row {
-                            id: qaRow
-                            anchors.centerIn: parent
-                            spacing: 5
-                            Text {
-                                text: modelData.icon
-                                color: qaPill.hovered ? grid.theme.accent : grid.theme.muted
-                                font.family: Theme.mono
-                                font.pixelSize: Theme.textSm
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Text {
-                                text: modelData.label
-                                color: qaPill.hovered ? grid.theme.fg : grid.theme.muted
-                                font.family: Theme.font
-                                font.pixelSize: Theme.textSm
-                                font.weight: Font.DemiBold
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                        }
-                        MouseArea {
-                            id: qaMa
-                            anchors.fill: parent
-                            hoverEnabled: !appMenu.visible
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: grid.runQuickAction(modelData)
-                        }
-                    }
-                }
-                Item { Layout.fillWidth: true }
             }
 
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: grid.theme.border }

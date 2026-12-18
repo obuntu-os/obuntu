@@ -10,7 +10,7 @@ import qs.controls
 import qs.theme
 
 // Razor-thin obsidian bottom command dock (36px, sharp 4px radius, monochrome glyphs, 2px active bar)
-// Includes an optional monochrome 3x3 All apps launcher button (toggleable via `obuntu-dock set apps-button on|off`).
+// Zero Ubuntu candy-coloured tiles or GNOME 9-dot grid.
 // Hide/show live via `obuntu-toggle dock` (Appearance -> Dock Toggle).
 // Custom pins live in ~/.config/obuntu/dock.json ([{name, glyph, hint, cmd, appIds}]).
 // Running apps that aren't pinned follow after a hairline, with their own icons.
@@ -25,7 +25,6 @@ import qs.theme
 PanelWindow {
     id: dock
     required property var theme
-    property var gridOverlay: null
     property bool hiddenByUser: false
 
     // Size and auto-hide: ~/.config/obuntu/dock-settings.json (Appearance panel / obuntu-dock)
@@ -34,15 +33,6 @@ PanelWindow {
     property bool hovering: false
     property string previews: "on"            // on | off (off = titles only in the popover)
     property string dockStyle: "obuntu"       // obuntu | spacedock (hides built-in dock when spacedock is active)
-    property bool appsButton: true            // optional monochrome 3x3 All apps grid button
-    property bool _appGridWasOpen: false
-    readonly property Item appGridButton: appGridBtn
-    function toggleAppGrid() {
-        dock.closeMenu();
-        dock.pvClose();
-        if (dock.gridOverlay) dock.gridOverlay.toggle();
-        else Quickshell.execDetached(["obuntu-menu", "grid"]);
-    }
     readonly property real k: dsize === "large" ? 1.55 : dsize === "medium" ? 1.25 : 1.0
     readonly property bool busyDesk: {
         const ws = Hyprland.focusedWorkspace;
@@ -173,14 +163,10 @@ PanelWindow {
                 dock.autohide = j.autohide || "off";
                 dock.previews = j.previews === "off" ? "off" : "on";
                 dock.dockStyle = j.style === "spacedock" ? "spacedock" : "obuntu";
-                dock.appsButton = j.apps_button !== "off";
             } catch (e) {}
             dock.settingsLoaded = true;
         }
-        onLoadFailed: {
-            dock.appsButton = true;
-            dock.settingsLoaded = true;
-        }
+        onLoadFailed: dock.settingsLoaded = true
     }
     color: "transparent"
     WlrLayershell.namespace: "obuntu-dock"
@@ -616,11 +602,7 @@ PanelWindow {
             z: 100
             anchors.fill: parent
             acceptedButtons: Qt.AllButtons
-            onPressed: mouse => {
-                dock._appGridWasOpen = !!(dock.gridOverlay && dock.gridOverlay.open);
-                FocusGuard.barPressed(dock);
-                mouse.accepted = false;
-            }
+            onPressed: mouse => { FocusGuard.barPressed(dock); mouse.accepted = false; }
         }
         height: 36
         scale: dock.k
@@ -714,90 +696,6 @@ PanelWindow {
                             id: menuTip
                             anchors.centerIn: parent
                             text: "Go...  Super+Space"
-                            color: dock.theme.fg
-                            font.family: Theme.mono
-                            font.pixelSize: 11
-                        }
-                    }
-                }
-            }
-
-            // Optional monochrome 3x3 All apps grid launcher (toggleable in Dock & top bar)
-            Item {
-                id: appGridBtn
-                readonly property bool _dockTile: true
-                visible: dock.appsButton
-                implicitWidth: 34
-                implicitHeight: 30
-                readonly property real radius: 4
-                activeFocusOnTab: dock.kbActive
-                Keys.onPressed: ev => dock.tileKey(ev, appGridBtn, null, () => dock.toggleAppGrid())
-                Accessible.role: Accessible.Button
-                Accessible.name: "All apps"
-                Accessible.description: "Super+Alt+Space"
-                Accessible.onPressAction: dock.toggleAppGrid()
-                FocusRing { gap: 0 }
-
-                Rectangle {
-                    anchors.fill: parent
-                    radius: 4
-                    color: appGridMouse.containsMouse ? dock.theme.surface : "transparent"
-                    scale: appGridMouse.containsMouse ? 1.12 : 1.0
-                    Behavior on scale { NumberAnimation { duration: Theme.fast; easing.type: Easing.OutBack } }
-                    Behavior on color { ColorAnimation { duration: Theme.fast } }
-
-                    Grid {
-                        anchors.centerIn: parent
-                        columns: 3
-                        spacing: 3
-                        Repeater {
-                            model: 9
-                            Rectangle {
-                                width: 3
-                                height: 3
-                                radius: 1
-                                color: appGridMouse.containsMouse ? dock.theme.cyan : dock.theme.fg
-                                opacity: appGridMouse.containsMouse ? 1.0 : 0.85
-                                Behavior on color { ColorAnimation { duration: Theme.fast } }
-                            }
-                        }
-                    }
-                }
-
-                MouseArea {
-                    id: appGridMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        if (dock._appGridWasOpen) {
-                            dock._appGridWasOpen = false;
-                            dock.closeMenu();
-                            dock.pvClose();
-                            return;
-                        }
-                        dock.toggleAppGrid();
-                    }
-                }
-
-                PopupWindow {
-                    anchor.item: appGridBtn
-                    anchor.rect.x: appGridBtn.width / 2 - implicitWidth / 2
-                    anchor.rect.y: -implicitHeight - 6
-                    implicitWidth: appGridTip.implicitWidth + 14
-                    implicitHeight: appGridTip.implicitHeight + 8
-                    visible: appGridBtn.visible && (appGridMouse.containsMouse || (appGridBtn.activeFocus && dock.kbActive))
-                    color: "transparent"
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 2
-                        color: dock.theme.bg
-                        border.width: 1
-                        border.color: dock.theme.border
-                        Text {
-                            id: appGridTip
-                            anchors.centerIn: parent
-                            text: "All apps"
                             color: dock.theme.fg
                             font.family: Theme.mono
                             font.pixelSize: 11

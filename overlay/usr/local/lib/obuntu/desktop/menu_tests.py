@@ -285,32 +285,36 @@ class MenuTests(unittest.TestCase):
     def test_all_apps_grid_rows_do_not_stretch_and_assign_shortcut_sticks_in_capture(self):
         qs = SHARE / "quickshell"
         grid = (qs / "overlays" / "AppGrid.qml").read_text()
-        # header, quick-action bar and footer RowLayouts must not take the free height
-        # (a nested layout fills by default), or the tile grid is squeezed to a clipped strip
-        self.assertGreaterEqual(grid.count("Layout.fillHeight: false"), 3)
+        # header and footer RowLayouts must not take the free height (a nested layout fills by default),
+        # or the tile grid is squeezed to a clipped strip and tiles cannot be right-clicked
+        self.assertGreaterEqual(grid.count("Layout.fillHeight: false"), 2)
         self.assertIn("function layout(): string", grid)
-        self.assertIn("quickActions", grid)
         sp = (qs / "panels" / "ShortcutsPanel.qml").read_text()
         self.assertIn("assignSettle", sp)
         self.assertIn("pendingAssign", sp)
         self.assertIn("sp.startCapture();", sp.split("function assign(")[1].split("IpcHandler")[0])
 
-    def test_dock_app_grid_button_choice_pill_and_apps_grid_wiring(self):
-        it = next(i for i in self.menus["look.bars"]["items"] if i["id"] == "dock_apps_button")
-        self.assertEqual(it["label"], "Dock app grid button")
-        self.assertEqual(it["state"], "obuntu-dock get apps_button")
-        choices = {c["value"]: c for c in it["choices"]}
-        self.assertEqual(choices["on"]["cmd"], "obuntu-dock set apps-button on")
-        self.assertEqual(choices["off"]["cmd"], "obuntu-dock set apps-button off")
-
+    def test_apps_visual_grid_is_integrated_in_menu_overlay_and_dock_stays_clean(self):
+        # Obuntu Dock stays clean (logo + user pins only): no separate 9-dot App Grid button or toggle row
+        bar_ids = {i["id"] for i in self.menus["look.bars"]["items"]}
+        self.assertNotIn("dock_apps_button", bar_ids)
         qs = SHARE / "quickshell"
-        menu_qml = (qs / "overlays" / "MenuOverlay.qml").read_text()
-        self.assertIn("openAppGridRequested", menu_qml)
         dock_qml = (qs / "panels" / "Dock.qml").read_text()
-        self.assertIn("id: appGridBtn", dock_qml)
-        self.assertIn('j.apps_button !== "off"', dock_qml)
+        self.assertNotIn("appGridBtn", dock_qml)
+        self.assertNotIn("apps_button", dock_qml)
+
+        # Visual App Icon Grid lives inside MenuOverlay when currentMenuId === "apps" && trimmedQuery === ""
+        # so users can go back to root AND use full Unified Spotlight seamlessly without being locked in.
+        menu_qml = (qs / "overlays" / "MenuOverlay.qml").read_text()
+        self.assertNotIn("openAppGridRequested", menu_qml)
+        self.assertIn('readonly property bool appsGridActive: overlay.currentMenuId === "apps" && overlay.trimmedQuery === ""', menu_qml)
+        self.assertIn("property var menuHistory: []", menu_qml)
+        self.assertIn("id: appGridView", menu_qml)
+        self.assertIn("appQuickActions", menu_qml)
+        self.assertGreaterEqual(menu_qml.count("Layout.fillHeight: false"), 5)
         obuntu_menu = (SHARE.parents[1] / "local" / "bin" / "obuntu-menu").read_text()
-        self.assertIn('arg in ("grid", "apps")', obuntu_menu)
+        self.assertIn('if arg == "grid":', obuntu_menu)
+        self.assertIn('arg == "apps" or arg in load_menus()', obuntu_menu)
 
 
 if __name__ == "__main__":

@@ -355,11 +355,53 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "pointer: a plain left-click still opens the group" [ "$(ipc launcher state | tr -d '"')" = "true|setup.network|" ]
   ipc launcher close >/dev/null; sleep 0.3
 
-  # ----- All apps (icon grid + quick actions + Super+Space > Apps) -----
-  ipc launcher open root >/dev/null; sleep 0.5
-  ipc launcher clickrow left Apps >/dev/null; sleep 0.6
-  expect "Super+Space > Apps closes launcher and opens visual AppGrid" [ "$(ipc launcher state | tr -d '"' | cut -d'|' -f1)" = "false" ] && [ "$(ipc appgrid state | tr -d '"' | cut -d'|' -f1)" = "true" ]
-  expect "all apps: quick-action bar exposes Get/Remove/Default/Windows/Android/More" [ "$(ipc appgrid quickactions | tr -d '"')" = "get:Get apps;remove:Remove apps;default:Default apps;windows:Windows;android:Android;more:More…" ]
+  # ----- integrated visual App Icon Grid inside MenuOverlay (Apps + Back + Unified Spotlight) -----
+  ipc launcher open root >/dev/null; sleep 0.6
+  ipc launcher clickrow left Apps >/dev/null; sleep 0.5
+  expect "apps grid in MenuOverlay: clicking Apps stays inside MenuOverlay on apps" [ "$(ipc launcher state | tr -d '"')" = "true|apps|" ]
+  expect "apps grid in MenuOverlay: does not launch a separate AppGrid window" [ "$(ipc appgrid state | tr -d '"' | cut -d'|' -f1)" = "false" ]
+  expect "apps grid in MenuOverlay: appsGridActive is true with root in menuHistory" grep -q '^true|All|0|[1-9][0-9]*|root$' <<<"$(ipc launcher gridstate | tr -d '"')"
+  mchips="$(ipc launcher gridchips | tr -d '"')"
+  expect "apps grid in MenuOverlay: category chips start with All" [ "${mchips%%;*}" = All ]
+  expect "apps grid in MenuOverlay: lists installed app tiles" grep -q 'app|Zyxqb Win App|' <<<"$(ipc launcher gridtiles)"
+  expect "apps grid in MenuOverlay: quick actions strip exposes Get/Remove/Default/Windows/Android/More" [ "$(ipc launcher gridquickactions | tr -d '"')" = "get:Get apps;remove:Remove apps;default:Default apps;windows:Windows;android:Android;more:More…" ]
+  mlay="$(ipc launcher gridlayout | tr -d '"')"
+  expect "apps grid in MenuOverlay: GridView fills the card body (not clipped): $mlay" python3 -c 'import sys; g,c,n=map(int,sys.argv[1].split("|")); sys.exit(0 if g>=c*0.4 and n>0 else 1)' "$mlay"
+  # Right-click context menu on a tile right inside MenuOverlay
+  ipc launcher gridclicktile right Zyxqb >/dev/null; sleep 0.4
+  expect "apps grid in MenuOverlay: right-click on a tile opens AppContextMenu" [ "$(ctx)" = "menu|0|Open;Open in new window;Add to favourites;Pin to dock;App info;Uninstall…" ]
+  ck esc
+  expect "apps grid in MenuOverlay: Esc closes only AppContextMenu while keeping apps grid open" [ "$(ctx)" = "closed" ] && [ "$(ipc launcher state | tr -d '"')" = "true|apps|" ]
+  # Typing seamlessly switches to full Unified Spotlight (not locked to apps only!)
+  ipc launcher setquery "100 km in miles" >/dev/null; sleep 0.5
+  expect "apps grid in MenuOverlay: typing hides grid and activates Unified Spotlight" grep -q '^false|' <<<"$(ipc launcher gridstate | tr -d '"')"
+  expect "apps grid in MenuOverlay: unit conversion works while inside Apps" grep -q '^calc|62.14 mi|100 km = 62.14 mi' <<<"$(ipc launcher rows)"
+  ipc launcher setquery "camera" >/dev/null; sleep 0.6
+  expect "apps grid in MenuOverlay: settings with choice pills work while inside Apps" grep -q 'action|Camera|' <<<"$(ipc launcher rows)"
+  ipc launcher setquery "" >/dev/null; sleep 0.5
+  expect "apps grid in MenuOverlay: clearing search restores the visual App Icon Grid" grep -q '^true|' <<<"$(ipc launcher gridstate | tr -d '"')"
+  # Quick actions navigate inside MenuOverlay and goBack() returns smoothly to Apps
+  ipc launcher gridrunquick get >/dev/null; sleep 0.4
+  expect "apps grid in MenuOverlay: Get apps opens apps.get inside MenuOverlay" [ "$(ipc launcher state | tr -d '"')" = "true|apps.get|" ]
+  ck backspace
+  expect "apps grid in MenuOverlay: Backspace in apps.get returns smoothly to Apps grid" [ "$(ipc launcher state | tr -d '"')" = "true|apps|" ] && grep -q '^true|' <<<"$(ipc launcher gridstate | tr -d '"')"
+  ipc launcher gridrunquick more >/dev/null; sleep 0.4
+  expect "apps grid in MenuOverlay: More… opens apps.menu inside MenuOverlay" [ "$(ipc launcher state | tr -d '"')" = "true|apps.menu|" ]
+  ck esc
+  expect "apps grid in MenuOverlay: Esc in apps.menu returns to Apps grid" [ "$(ipc launcher state | tr -d '"')" = "true|apps|" ]
+  ck esc
+  expect "apps grid in MenuOverlay: Esc in Apps goes back to root menu first" [ "$(ipc launcher state | tr -d '"')" = "true|root|" ]
+  ck esc
+  expect "apps grid in MenuOverlay: second Esc on root closes MenuOverlay" grep -q '^false|' <<<"$(ipc launcher state | tr -d '"')"
+  # Left on tile 0 in Apps goes back to root even when opened directly via obuntu-menu apps
+  ipc launcher open apps >/dev/null; sleep 0.5
+  expect "apps grid in MenuOverlay: direct open apps shows visual grid" [ "$(ipc launcher state | tr -d '"')" = "true|apps|" ] && grep -q '^true|' <<<"$(ipc launcher gridstate | tr -d '"')"
+  ck left
+  expect "apps grid in MenuOverlay: Left on tile 0 goes back to root" [ "$(ipc launcher state | tr -d '"')" = "true|root|" ]
+  ipc launcher close >/dev/null; sleep 0.3
+
+  # ----- All apps (icon grid) -----
+  ipc appgrid open >/dev/null; sleep 0.8
   expect "all apps: the grid lists the installed apps" grep -q 'app|Zyxqb Win App' <<<"$(ipc appgrid rows)"
   chips="$(ipc appgrid chips | tr -d '"')"
   expect "all apps: category chips (All first)" [ "${chips%%;*}" = All ]
@@ -378,13 +420,7 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "all apps: right-click on a tile opens its options" [ "$(ipc appgrid ctx | tr -d '"' | cut -c1-5)" = "menu|" ]
   ipc appgrid clicktile left Zyxqb >/dev/null; sleep 0.4
   expect "all apps: a left-click elsewhere only dismisses (nothing launched, grid still open)" [ "$(ipc appgrid ctx | tr -d '"')" = "closed" ] && [ "$(ipc appgrid state | tr -d '"' | cut -c1-4)" = "true" ]
-  ipc appgrid runquick get >/dev/null; sleep 0.5
-  expect "all apps: Get apps quick action closes AppGrid and opens apps.get menu" [ "$(ipc appgrid state | tr -d '"' | cut -d'|' -f1)" = "false" ] && [ "$(ipc launcher state | tr -d '"')" = "true|apps.get|" ]
-  ipc launcher close >/dev/null; sleep 0.3
-  ipc appgrid open >/dev/null; sleep 0.6
-  ipc appgrid runquick more >/dev/null; sleep 0.5
-  expect "all apps: More… quick action opens apps.menu" [ "$(ipc appgrid state | tr -d '"' | cut -d'|' -f1)" = "false" ] && [ "$(ipc launcher state | tr -d '"')" = "true|apps.menu|" ]
-  ipc launcher close >/dev/null; sleep 0.3
+  ipc appgrid close >/dev/null; sleep 0.3
   ipc appgrid open >/dev/null; sleep 0.6
   ipc appgrid ctxkey down >/dev/null; ipc appgrid ctxkey menu >/dev/null; sleep 0.4
   expect "all apps: the Menu key opens options for the picked tile" [ "$(ipc appgrid ctx | tr -d '"' | cut -c1-5)" = "menu|" ]
