@@ -218,6 +218,53 @@ class SnapAndLiveSwitchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             wl.compute_snap_rect(area, "diagonal")
 
+    def test_active_titlebar_height_and_snap_rect_titlebar_inset(self):
+        cfg_dir = self.tmp / "tb-cfg"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        tb_json = cfg_dir / "titlebars.json"
+        tb_conf = cfg_dir / "titlebars.conf"
+
+        # Missing config -> 0
+        self.assertEqual(wl.active_titlebar_height({"floating": True, "class": "com.mitchellh.ghostty"}, tb_json), 0)
+
+        # JSON sizes: small=22, normal=26, large=32
+        for sz, expected in (("small", 22), ("normal", 26), ("large", 32)):
+            tb_json.write_text(json.dumps({"enabled": True, "mode": "floating", "size": sz}), encoding="utf-8")
+            self.assertEqual(wl.active_titlebar_height({"floating": True, "class": "com.mitchellh.ghostty"}, tb_json), expected)
+
+        # Mode=floating excludes tiled windows; grouped windows & no-titlebar classes always return 0
+        tb_json.write_text(json.dumps({"enabled": True, "mode": "floating", "size": "small"}), encoding="utf-8")
+        self.assertEqual(wl.active_titlebar_height({"floating": False, "class": "com.mitchellh.ghostty"}, tb_json), 0)
+        self.assertEqual(wl.active_titlebar_height({"floating": True, "grouped": ["0x1", "0x2"], "class": "com.mitchellh.ghostty"}, tb_json), 0)
+        self.assertEqual(wl.active_titlebar_height({"floating": True, "class": "dev.obuntu.float"}, tb_json), 0)
+
+        # Mode=all includes tiled; mode=off or enabled=false returns 0
+        tb_json.write_text(json.dumps({"enabled": True, "mode": "all", "size": "normal"}), encoding="utf-8")
+        self.assertEqual(wl.active_titlebar_height({"floating": False, "class": "com.mitchellh.ghostty"}, tb_json), 26)
+        tb_json.write_text(json.dumps({"enabled": True, "mode": "off", "size": "normal"}), encoding="utf-8")
+        self.assertEqual(wl.active_titlebar_height({"floating": True, "class": "com.mitchellh.ghostty"}, tb_json), 0)
+
+        # Fallback to titlebars.conf when titlebars.json is absent
+        tb_json.unlink()
+        tb_conf.write_text("plugin {\n  hyprbars {\n    enabled = true\n    bar_height = 22\n  }\n}\n# obuntu-no-titlebar-tiled\n", encoding="utf-8")
+        self.assertEqual(wl.active_titlebar_height({"floating": True, "class": "ladybird"}, tb_json), 22)
+        self.assertEqual(wl.active_titlebar_height({"floating": False, "class": "ladybird"}, tb_json), 0)
+
+        # Geometry math: eDP-1 (1920x1200, reserved=[0,24,0,48] -> usable=(0,24,1920,1128), gap=8, tb=22)
+        area = (0, 24, 1920, 1128)
+        lx, ly, lw, lh = wl.compute_snap_rect(area, "left", gap=8, titlebar_h=22)
+        # Visual outer top is ly - 22 = 32 (8px below 24px TopBar); visual bottom is ly + lh = 1144 (8px above dock)
+        self.assertEqual((lx, ly, lw, lh), (8, 54, 948, 1090))
+        self.assertEqual(ly - 22, 32)
+        self.assertEqual(ly + lh, 1144)
+
+        # Top-left and bottom-left quarters never collide (bottom-left's titlebar stays strictly below top-left's bottom + gap)
+        tlx, tly, tlw, tlh = wl.compute_snap_rect(area, "top-left", gap=8, titlebar_h=22)
+        blx, bly, blw, blh = wl.compute_snap_rect(area, "bottom-left", gap=8, titlebar_h=22)
+        self.assertEqual(tly - 22, 32)
+        self.assertEqual(bly - 22, tly + tlh + 8)
+        self.assertEqual(bly + blh, 1144)
+
     def test_obuntu_window_snap_dispatches(self):
         w = load_obuntu_window()
         calls = []

@@ -310,6 +310,7 @@ def snap(side: str, addr: str | None = None) -> int:
     if not c.get("floating"):
         disp("setfloating", f"address:{a}")
     area = monitor_area(c)
+    tb_h = wl.active_titlebar_height(dict(c, floating=True, grouped=[]))
     if raw_side == "restore":
         saved = wg.pop_snap_state(a)
         if (
@@ -321,19 +322,19 @@ def snap(side: str, addr: str | None = None) -> int:
         ):
             mx, my, mw, mh = area
             pw = max(240, min(int(saved["prev_size"][0]), mw))
-            ph = max(180, min(int(saved["prev_size"][1]), mh))
+            ph = max(180, min(int(saved["prev_size"][1]), max(180, mh - tb_h)))
             px = max(mx, min(mx + mw - pw, int(saved["prev_at"][0])))
-            py = max(my, min(my + mh - ph, int(saved["prev_at"][1])))
+            py = max(my + tb_h, min(my + mh - ph, int(saved["prev_at"][1])))
             place(a, px, py, pw, ph)
         else:
-            rx, ry, rw, rh = wl.compute_snap_rect(area, "center")
+            rx, ry, rw, rh = wl.compute_snap_rect(area, "center", titlebar_h=tb_h)
             place(a, rx, ry, rw, rh)
     elif target == "center":
         wg.pop_snap_state(a)
-        rx, ry, rw, rh = wl.compute_snap_rect(area, target)
+        rx, ry, rw, rh = wl.compute_snap_rect(area, target, titlebar_h=tb_h)
         place(a, rx, ry, rw, rh)
     else:
-        rx, ry, rw, rh = wl.compute_snap_rect(area, target)
+        rx, ry, rw, rh = wl.compute_snap_rect(area, target, titlebar_h=tb_h)
         prev_at = c.get("at")
         prev_size = c.get("size")
         if (
@@ -381,7 +382,8 @@ def maximize_window(addr: str | None = None) -> int:
         return 0
     if c.get("floating"):
         area = monitor_area(c)
-        max_rect = wl.compute_snap_rect(area, "maximize")
+        tb_h = wl.active_titlebar_height(c)
+        max_rect = wl.compute_snap_rect(area, "maximize", titlebar_h=tb_h)
         at = c.get("at")
         sz = c.get("size")
         saved = wg.load_snap_state().get(a)

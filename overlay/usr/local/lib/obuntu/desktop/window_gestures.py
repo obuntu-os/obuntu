@@ -874,6 +874,7 @@ class GestureController:
         self.post_snap_until: float = 0.0
         self.active_zone: str | None = None
         self.active_rect: tuple[int, int, int, int] | None = None
+        self.active_snap_rect: tuple[int, int, int, int] | None = None
         self.shake_fired_in_drag: bool = False
         self._monitors_cache: list[dict[str, Any]] = []
         self._monitors_ts: float = 0.0
@@ -920,6 +921,7 @@ class GestureController:
         self.last_cursor = None
         self.active_zone = None
         self.active_rect = None
+        self.active_snap_rect = None
         self.drag_start_at = None
         self.drag_start_size = None
         self.shake_fired_in_drag = False
@@ -1005,7 +1007,7 @@ class GestureController:
 
     def _finish_drag(self, addr: str) -> None:
         zone = self.active_zone
-        rect = self.active_rect
+        rect = self.active_snap_rect or self.active_rect
         pre_at = self.drag_start_at
         pre_size = self.drag_start_size
         shook = self.shake_fired_in_drag
@@ -1114,6 +1116,7 @@ class GestureController:
                     if self.active_zone is not None:
                         self.active_zone = None
                         self.active_rect = None
+                        self.active_snap_rect = None
                         self.overlay.hide()
                     ws_id = (win.get("workspace") or {}).get("id")
                     toggle_shake_minimize(
@@ -1136,15 +1139,19 @@ class GestureController:
                     win_rect=(at[0], at[1], size[0], size[1]),
                 )
                 if zone is not None:
-                    rect = wl.compute_snap_rect(usable, zone)
-                    if zone != self.active_zone or rect != self.active_rect:
+                    preview_rect = wl.compute_snap_rect(usable, zone)
+                    tb_h = wl.active_titlebar_height(win)
+                    snap_rect = wl.compute_snap_rect(usable, zone, titlebar_h=tb_h)
+                    if zone != self.active_zone or preview_rect != self.active_rect or snap_rect != self.active_snap_rect:
                         self.active_zone = zone
-                        self.active_rect = rect
-                        self.overlay.show(rect[0], rect[1], rect[2], rect[3], SNAP_LABELS.get(zone, zone))
+                        self.active_rect = preview_rect
+                        self.active_snap_rect = snap_rect
+                        self.overlay.show(preview_rect[0], preview_rect[1], preview_rect[2], preview_rect[3], SNAP_LABELS.get(zone, zone))
                 else:
                     if self.active_zone is not None:
                         self.active_zone = None
                         self.active_rect = None
+                        self.active_snap_rect = None
                         self.overlay.hide()
 
             return DRAG_POLL_S

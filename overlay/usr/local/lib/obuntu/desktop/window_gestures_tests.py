@@ -850,6 +850,101 @@ class ConfigAndUnixSocketTests(unittest.TestCase):
             [["qs", "-p", wg.SHELL_QML, "ipc", "call", "--", "snapPreview", "show", "-1912", "40", "948", "984", "Left Half"]],
         )
 
+    def test_controller_preview_covers_full_slot_while_drop_insets_for_hyprbars(self):
+        # Configure active small (22px) hyprbars titlebars in temp XDG_CONFIG_HOME
+        tb_dir = self.tmp / "config/obuntu"
+        tb_dir.mkdir(parents=True, exist_ok=True)
+        (tb_dir / "titlebars.json").write_text(
+            json.dumps({"enabled": True, "mode": "floating", "size": "small"}),
+            encoding="utf-8",
+        )
+        layout_p = tb_dir / "window-layout.conf"
+        wl.write_layout_conf("freedom", layout_p)
+
+        mons = [{
+            "id": 0, "focused": True, "x": 0, "y": 0, "width": 1920, "height": 1200,
+            "scale": 1.0, "reserved": [0, 24, 0, 48],
+        }]
+        state = {
+            "at": [400, 200],
+            "size": [1000, 680],
+            "cursor": {"x": 900, "y": 210},
+        }
+        batches: list[list[str]] = []
+        shown: list[tuple[int, int, int, int, str]] = []
+
+        class _FakeHypr:
+            def query(self, cmd: str):
+                if cmd == "monitors":
+                    return mons
+                if cmd == "cursorpos":
+                    return state["cursor"]
+                if cmd == "activewindow":
+                    return {
+                        "address": "0xaa",
+                        "class": "com.mitchellh.ghostty",
+                        "monitor": 0,
+                        "workspace": {"id": 1},
+                        "floating": True,
+                        "fullscreen": 0,
+                        "fullscreenClient": 0,
+                        "grouped": [],
+                        "at": list(state["at"]),
+                        "size": list(state["size"]),
+                    }
+                return None
+
+            def batch(self, cmds: list[str]):
+                batches.append(list(cmds))
+                return "ok"
+
+        class _FakeOverlay:
+            def show(self, x, y, w, h, label):
+                shown.append((x, y, w, h, label))
+
+            def hide(self):
+                pass
+
+        now = [100.0]
+        ctrl = wg.GestureController(
+            _FakeHypr(),
+            overlay=_FakeOverlay(),
+            notify_fn=None,
+            config_file=tb_dir / "window-gestures.json",
+            snap_state_file=self.tmp / "run/snap.json",
+            shake_state_file=self.tmp / "run/shake.json",
+            layout_conf_file=layout_p,
+            is_locked_fn=lambda: False,
+            clock_fn=lambda: now[0],
+        )
+
+        # Initial poll registers active window
+        ctrl.poll_once()
+        # Drag toward left edge
+        now[0] = 100.05
+        state["at"] = [10, 120]
+        state["cursor"] = {"x": 8, "y": 300}
+        ctrl.poll_once()
+
+        # Overlay preview occupies the FULL visual outer frame (y=32, h=1112)
+        self.assertEqual(shown[-1], (8, 32, 948, 1112, "Left Half"))
+
+        # Drop settles -> client placed at y=54, h=1090 so 22px hyprbars sits at y=32..54 below TopBar!
+        now[0] = 100.30
+        ctrl.poll_once()
+        self.assertTrue(batches, "expected snap batch on drop")
+        self.assertIn("dispatch resizewindowpixel exact 948 1090,address:0xaa", batches[-1])
+        self.assertIn("dispatch movewindowpixel exact 8 54,address:0xaa", batches[-1])
+
+    def test_migration_script_exists_and_updates_user_config_safely(self):
+        mig = SHARE / "migrations/20261218170000-freedom-snap-and-maximize.sh"
+        self.assertTrue(mig.is_file())
+        self.assertTrue(os.access(mig, os.X_OK), "migration script must be executable")
+        txt = mig.read_text(encoding="utf-8")
+        self.assertIn("obuntu-titlebars write", txt)
+        self.assertIn("obuntu-window-gestures.service", txt)
+        self.assertIn("obuntu-idle-lock start", txt)
+
 
 if __name__ == "__main__":
     unittest.main()
