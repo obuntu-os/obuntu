@@ -2324,8 +2324,8 @@ Scope {
                         visible: qp.tsBackend === "Running"
                         icon: "󰇚"; label: "Receive files"
                         detail: "~/Downloads/Taildrop"
-                        onClicked: qp.runTask("Receiving files", ["bash", "-c", "d=\"$HOME/Downloads/Taildrop\"; mkdir -p \"$d\"; tailscale file get --conflict=rename \"$d\" && ls -t \"$d\" | head -5 && xdg-open \"$d\""],
-                                              { doneHint: "Saved to Downloads/Taildrop." })
+                        onClicked: qp.runTask("Receiving files", ["obuntu-tailscale", "receive"],
+                                              { doneHint: "Files saved to Downloads/Taildrop; clipboard items copied to your Taildrop inbox." })
                     }
                     Sep {}
                     Btn {

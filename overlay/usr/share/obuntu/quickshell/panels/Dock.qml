@@ -1097,14 +1097,16 @@ PanelWindow {
         visible: false
         readonly property bool grabFocus: false
         readonly property bool over: menuHover.hovered
+        readonly property int menuWidth: 240
         readonly property int anchorX: {
-            dock.width; dock.k;
+            dock.k;
+            const dw = dock.implicitWidth;
             const sw = (dock.screen && dock.screen.width > 0) ? dock.screen.width : 1920;
-            const dockLeft = Math.round((sw - dock.implicitWidth) / 2);
+            const dockLeft = Math.round((sw - dw) / 2);
             const tileCenter = dock.menuAnchor
                 ? dock.menuAnchor.mapToItem(null, dock.menuAnchor.width / 2, 0).x
-                : dock.implicitWidth / 2;
-            return Math.max(8, Math.min(sw - implicitWidth - 8, Math.round(dockLeft + tileCenter - implicitWidth / 2)));
+                : dw / 2;
+            return Math.max(8, Math.min(sw - menuWidth - 8, Math.round(dockLeft + tileCenter - menuWidth / 2)));
         }
         anchors.bottom: true
         anchors.left: true
@@ -1115,7 +1117,7 @@ PanelWindow {
         WlrLayershell.exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "obuntu-dock-menu"
         WlrLayershell.keyboardFocus: (!dock.kbActive && menuDismiss.held) ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
-        implicitWidth: 240
+        implicitWidth: menuWidth
         implicitHeight: Math.max(36, menuCol.implicitHeight + 10)
         color: "transparent"
         readonly property var wins: { dock.stubWins; ToplevelManager.toplevels.values.length; return dock.menuApp ? dock.windowsOf(dock.menuApp.appIds) : []; }
