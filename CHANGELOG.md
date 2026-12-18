@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.5.0](https://github.com/obuntu-os/obuntu/compare/v1.4.0...v1.5.0) (2026-12-18)
+
+
+### Features
+
+* **window:** Freedom mode magnetic edge/corner snap (SnapOverlay) & Aero Shake ([659585e](https://github.com/obuntu-os/obuntu/commit/659585e73026066f4cb0a9708368aed0f662004c))
+
+
+### Bug Fixes
+
+* **capture:** native Quickshell CaptureOverlay region picker & zero accidental drag cancels ([c5a634a](https://github.com/obuntu-os/obuntu/commit/c5a634ac8875fe2b6bcc471b996ad6f6dee7896f))
+* **freedom:** eliminate maximize click-through, reserve hyprbars height on snap, and persist gestures service ([#149](https://github.com/obuntu-os/obuntu/issues/149)) ([a82f186](https://github.com/obuntu-os/obuntu/commit/a82f186c51759d431be211bc4df71d4c7b2b99a4))
+
 ## [1.4.0](https://github.com/obuntu-os/obuntu/compare/v1.3.0...v1.4.0) (2026-12-18)
 
 
