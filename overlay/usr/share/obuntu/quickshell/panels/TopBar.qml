@@ -716,21 +716,40 @@ PanelWindow {
 
             // Active AI / Local Model / Computer Pilot indicator
             // Left: Ask/@ Pilot (Super+A) · Right: AI Hub (Super+Ctrl+X) · Middle: Voice Pilot (Super+Alt+V)
-            Text {
+            Item {
+                id: aiStatusBtn
                 anchors.verticalCenter: parent.verticalCenter
                 readonly property bool busy: bar.aiLive || bar.aiCount > 0 || bar.pilotActive
-                text: busy
-                    ? ("✦ " + Math.max(1, bar.aiCount))
-                    : "✦"
-                color: busy ? bar.theme.cyan : bar.theme.muted
-                font.family: Theme.mono
-                font.pixelSize: Theme.textSm
-                font.bold: busy
+                implicitWidth: aiIndRow.implicitWidth
+                implicitHeight: 14
                 activeFocusOnTab: bar.kbActive
                 Keys.onPressed: ev => bar.itemKey(ev, it => Quickshell.execDetached(["obuntu-ai", "overlay"]), it => Quickshell.execDetached(["obuntu-ai", "panel"]))
                 Accessible.role: Accessible.Button
                 Accessible.name: "AI assistant" + (busy ? ", " + Math.max(1, bar.aiCount) + " active" : "")
                 FocusRing {}
+                Row {
+                    id: aiIndRow
+                    anchors.centerIn: parent
+                    spacing: 4
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.verticalCenterOffset: 1
+                        text: "✦"
+                        color: aiStatusBtn.busy ? bar.theme.cyan : bar.theme.muted
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textSm
+                        font.bold: aiStatusBtn.busy
+                    }
+                    Text {
+                        visible: aiStatusBtn.busy
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: String(Math.max(1, bar.aiCount))
+                        color: bar.theme.cyan
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textSm
+                        font.bold: true
+                    }
+                }
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
