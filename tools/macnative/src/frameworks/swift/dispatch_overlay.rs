@@ -735,6 +735,100 @@ fn enum_case(name: &str) -> Option<u32> {
     })
 }
 
+extern "C" fn body_dtime_uptime_ns(f: &mut abi::Frame) {
+    f.ret1(f.arg(0));
+}
+crate::swift_entry!(obuntu_dtime_uptime_ns, body_dtime_uptime_ns);
+
+extern "C" fn body_dspec_key_init(f: &mut abi::Frame) {
+    f.ret1(f.self_);
+}
+crate::swift_entry!(obuntu_dspec_key_init, body_dspec_key_init);
+
+static QUEUE_SPECIFIC: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(u64, u64), Vec<u8>>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+extern "C" fn body_dq_set_specific(f: &mut abi::Frame) {
+    let q = f.self_;
+    let key = f.arg(0);
+    let val_ptr = f.arg(1);
+    let val_md = f.arg(2);
+    let sz = if val_md >= 0x1000 { super::metadata::size_of(val_md).min(256) } else { 8 };
+    let mut g = QUEUE_SPECIFIC.lock().unwrap_or_else(|e| e.into_inner());
+    if val_ptr >= 0x1000 && sz > 0 {
+        let slice = unsafe { std::slice::from_raw_parts(val_ptr as *const u8, sz) };
+        g.insert((q, key), slice.to_vec());
+    } else {
+        g.remove(&(q, key));
+    }
+}
+crate::swift_entry!(obuntu_dq_set_specific, body_dq_set_specific);
+
+extern "C" fn body_dq_get_specific(f: &mut abi::Frame) {
+    let key = f.arg(0);
+    let val_md = f.arg(1);
+    let g = QUEUE_SPECIFIC.lock().unwrap_or_else(|e| e.into_inner());
+    let found = g.iter().find(|((_, k), _)| *k == key).map(|(_, v)| v.clone());
+    if f.indirect >= 0x1000 {
+        if let Some(bytes) = found {
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), f.indirect as *mut u8, bytes.len()) };
+            if val_md >= 0x1000 {
+                super::metadata::vwt_store_tag_sp(val_md, f.indirect, 0, 1);
+            }
+            return;
+        }
+        if val_md >= 0x1000 {
+            super::metadata::vwt_store_tag_sp(val_md, f.indirect, 1, 1);
+        }
+    }
+}
+crate::swift_entry!(obuntu_dq_get_specific, body_dq_get_specific);
+
+extern "C" fn body_dgroup_wait_timeout(f: &mut abi::Frame) {
+    let grp = f.self_;
+    let ns = f.arg(0);
+    let rc = if let Some(a) = crate::frameworks::dispatch::resolve("_dispatch_group_wait") {
+        let func: unsafe extern "C" fn(u64, u64) -> i64 = unsafe { std::mem::transmute(a) };
+        unsafe { func(grp, ns) }
+    } else {
+        0
+    };
+    f.ret1(if rc == 0 { 0 } else { 1 }); // DispatchTimeoutResult: 0=success, 1=timedOut
+}
+crate::swift_entry!(obuntu_dgroup_wait_timeout, body_dgroup_wait_timeout);
+
+extern "C" fn body_dq_sched_now(f: &mut abi::Frame) {
+    let now = crate::frameworks::mach::resolve("_mach_absolute_time")
+        .map(|a| {
+            let func: unsafe extern "C" fn() -> u64 = unsafe { std::mem::transmute(a) };
+            unsafe { func() }
+        })
+        .unwrap_or(0);
+    f.ret1(now);
+}
+crate::swift_entry!(obuntu_dq_sched_now, body_dq_sched_now);
+
+extern "C" fn body_dq_sched_min_tol(f: &mut abi::Frame) {
+    f.ret1(0);
+}
+crate::swift_entry!(obuntu_dq_sched_min_tol, body_dq_sched_min_tol);
+
+extern "C" fn body_dq_sched_run(f: &mut abi::Frame) {
+    let act_fn = f.arg(1);
+    let act_ctx = f.arg(2);
+    if act_fn >= 0x1000 {
+        let mut c = abi::SwiftCall { func: act_fn, self_: act_ctx, ..Default::default() };
+        abi::invoke(&mut c);
+    }
+    f.ret1(0);
+}
+crate::swift_entry!(obuntu_dq_sched_run, body_dq_sched_run);
+
+extern "C" fn body_dq_sched_after_noop(f: &mut abi::Frame) {
+    f.ret1(0);
+}
+crate::swift_entry!(obuntu_dq_sched_after_noop, body_dq_sched_after_noop);
+
 pub fn resolve(name: &str) -> Option<u64> {
     if !name.starts_with("_$s") || !(name.contains("ispatch") || name.starts_with("_$s2os") || name.contains("OS_os_log") || name.contains("os_signpost_type") || name.contains("os_log_type")) {
         return None;
@@ -800,6 +894,18 @@ pub fn resolve(name: &str) -> Option<u64> {
             crate::entry_addr!(obuntu_dq_stride_double)
         }
         "_$sSo17OS_dispatch_queueC8DispatchE17SchedulerTimeTypeVyAeC0dF0VcfC" => crate::entry_addr!(obuntu_dq_sched_time),
+        "_$s8Dispatch0A4TimeV17uptimeNanosecondsACs6UInt64V_tcfC" => crate::entry_addr!(obuntu_dtime_uptime_ns),
+        "_$s8Dispatch0A11SpecificKeyCACyxGycfc" => crate::entry_addr!(obuntu_dspec_key_init),
+        "_$sSo17OS_dispatch_queueC8DispatchE11setSpecific3key5valueyAC0dF3KeyCyxG_xSgtlF" => crate::entry_addr!(obuntu_dq_set_specific),
+        "_$sSo17OS_dispatch_queueC8DispatchE11getSpecific3keyxSgAC0dF3KeyCyxG_tlFZ" => crate::entry_addr!(obuntu_dq_get_specific),
+        "_$sSo17OS_dispatch_groupC8DispatchE4wait7timeoutAC0D13TimeoutResultOAC0D4TimeV_tF" => crate::entry_addr!(obuntu_dgroup_wait_timeout),
+        "_$sSo17OS_dispatch_queueC8DispatchE3nowAbCE17SchedulerTimeTypeVvg" => crate::entry_addr!(obuntu_dq_sched_now),
+        "_$sSo17OS_dispatch_queueC8DispatchE16minimumToleranceAbCE17SchedulerTimeTypeV6StrideVvg" => crate::entry_addr!(obuntu_dq_sched_min_tol),
+        "_$sSo17OS_dispatch_queueC8DispatchE8schedule7options_yAbCE16SchedulerOptionsVSg_yyctF" => crate::entry_addr!(obuntu_dq_sched_run),
+        "_$sSo17OS_dispatch_queueC8DispatchE8schedule5after9tolerance7options_yAbCE17SchedulerTimeTypeV_AI6StrideVAbCE0I7OptionsVSgyyctF"
+        | "_$sSo17OS_dispatch_queueC8DispatchE8schedule5after8interval9tolerance7options_7Combine11Cancellable_pAbCE17SchedulerTimeTypeV_AL6StrideVAnbCE0L7OptionsVSgyyctF" => {
+            crate::entry_addr!(obuntu_dq_sched_after_noop)
+        }
         "_$sSo33OS_dispatch_queue_serial_executorC8DispatchE23asUnownedSerialExecutorSceyF" => crate::entry_addr!(obuntu_dq_serial_exec),
         "_$sSo21OS_dispatch_semaphoreC8DispatchE6signalSiyF" => crate::entry_addr!(obuntu_dsem_signal),
         "_$sSo21OS_dispatch_semaphoreC8DispatchE4waityyF" => crate::entry_addr!(obuntu_dsem_wait),

@@ -295,10 +295,12 @@ pub fn ensure() {
         // 1. OS / Swift / Dispatch ObjC bridge classes
         for name in [
             "OS_dispatch_queue", "OS_dispatch_queue_serial", "OS_dispatch_source",
-            "OS_os_log", "SwiftNativeNSObject",
+            "SwiftNativeNSObject",
         ] {
             def(name, "NSObject");
         }
+        // OS_os_log carries subsystem/category pointers at +16/+24 (see swift::dispatch_overlay).
+        let _ = objc::define_class("OS_os_log", objc::class_by_name("NSObject"), 24);
 
         // 2. Foundation value / formatter / predicate / XML / file / URL / stream classes
         let c = def("NSFormatter", "NSObject");

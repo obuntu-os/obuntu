@@ -743,6 +743,19 @@ pub(crate) extern "C" fn mach_port_construct(t: u32, opts: *const u8, _ctx: u64,
     KERN_SUCCESS
 }
 
+pub(crate) extern "C" fn mach_port_destruct(_t: u32, name: u32, srdelta: i32, _guard: u64) -> i32 {
+    if super::ipc::is_ipc_name(name) {
+        if srdelta != 0 {
+            let r = super::ipc::mod_refs(name, super::ipc::MACH_PORT_RIGHT_SEND, srdelta);
+            if r != KERN_SUCCESS {
+                return r;
+            }
+        }
+        return super::ipc::mod_refs(name, super::ipc::MACH_PORT_RIGHT_RECEIVE, -1);
+    }
+    mach_port_deallocate(_t, name)
+}
+
 pub(crate) extern "C" fn mach_port_deallocate(_t: u32, name: u32) -> i32 {
     if super::ipc::is_ipc_name(name) {
         return super::ipc::deallocate(name);
@@ -1423,6 +1436,7 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_thread_swap_exception_ports" => fp(task_swap_exception_ports as *const ()),
         "_mach_port_allocate" => fp(mach_port_allocate as *const ()),
         "_mach_port_construct" => fp(mach_port_construct as *const ()),
+        "_mach_port_destruct" => fp(mach_port_destruct as *const ()),
         "_mach_port_deallocate" => fp(mach_port_deallocate as *const ()),
         "_mach_port_mod_refs" => fp(mach_port_mod_refs as *const ()),
         "_mach_port_insert_right" => fp(mach_port_insert_right as *const ()),
@@ -1570,5 +1584,19 @@ mod tests {
         assert_eq!(cnt as usize, eps.len());
         assert_eq!(ports[0], eps[0].port);
         assert_eq!(masks[0], eps[0].mask);
+    }
+
+    #[test]
+    fn mach_port_construct_and_destruct_respect_srdelta() {
+        let mut opts = [0u32; 6];
+        opts[0] = MPO_QLIMIT | MPO_INSERT_SEND_RIGHT;
+        opts[1] = 1;
+        let mut name = 0u32;
+        assert_eq!(mach_port_construct(TASK_SELF, opts.as_ptr() as *const u8, 0, &mut name), KERN_SUCCESS);
+        assert_ne!(name, 0);
+        // Destruct with srdelta = -1 removes both the send and receive rights cleanly.
+        assert_eq!(mach_port_destruct(TASK_SELF, name, -1, 0), KERN_SUCCESS);
+        // A second destruct must report invalid right (receive right is gone).
+        assert_ne!(mach_port_destruct(TASK_SELF, name, 0, 0), KERN_SUCCESS);
     }
 }

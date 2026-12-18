@@ -369,6 +369,98 @@ fn fill_kinfo_proc(pid: i32, oldp: *mut u8, oldlenp: *mut usize) -> i32 {
     0
 }
 
+/// Darwin `CTL_NET (4), PF_ROUTE (17), 0, AF, NET_RT_IFLIST (3) / NET_RT_IFLIST2 (6), ifindex`:
+/// emits Darwin `struct if_msghdr` (112 bytes) + `struct sockaddr_dl` records from `/sys/class/net/*`.
+fn fill_net_iflist(ifindex_filter: i32, oldp: *mut u8, oldlenp: *mut usize) -> i32 {
+    const RTM_VERSION: u8 = 5;
+    const RTM_IFINFO: u8 = 0x0e;
+    const RTA_IFP: i32 = 0x10;
+    const AF_LINK: u8 = 18;
+    const IFT_ETHER: u8 = 6;
+    const IFT_LOOP: u8 = 24;
+    const IF_MSGHDR_SIZE: usize = 112;
+
+    let mut blob = Vec::new();
+    let mut entries: Vec<(u16, String, Vec<u8>, bool)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir("/sys/class/net") {
+        for ent in rd.flatten() {
+            let name = ent.file_name().to_string_lossy().into_owned();
+            let dir = ent.path();
+            let idx = std::fs::read_to_string(dir.join("ifindex"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u16>().ok())
+                .unwrap_or(0);
+            if idx == 0 || (ifindex_filter > 0 && idx as i32 != ifindex_filter) {
+                continue;
+            }
+            let mac: Vec<u8> = std::fs::read_to_string(dir.join("address"))
+                .ok()
+                .map(|s| {
+                    s.trim()
+                        .split(':')
+                        .filter_map(|h| u8::from_str_radix(h, 16).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let is_lo = name == "lo";
+            entries.push((idx, name, mac, is_lo));
+        }
+    }
+    entries.sort_by_key(|(idx, ..)| *idx);
+
+    for (idx, name, mac, is_lo) in entries {
+        let nbytes = name.as_bytes();
+        let nlen = nbytes.len().min(255);
+        let alen = mac.len().min(64);
+        let sdl_raw = 8 + nlen + alen;
+        let sdl_len = ((sdl_raw + 3) & !3).max(20);
+        let msg_len = IF_MSGHDR_SIZE + sdl_len;
+        let mut rec = vec![0u8; msg_len];
+        // struct if_msghdr: ifm_msglen (u16@0), ifm_version (u8@2), ifm_type (u8@3),
+        // ifm_addrs (i32@4), ifm_flags (i32@8), ifm_index (u16@12), ifm_data.ifi_type (u8@16)
+        rec[0..2].copy_from_slice(&(msg_len as u16).to_le_bytes());
+        rec[2] = RTM_VERSION;
+        rec[3] = RTM_IFINFO;
+        rec[4..8].copy_from_slice(&RTA_IFP.to_le_bytes());
+        let flags: i32 = if is_lo { 0x8049 } else { 0x8863 }; // UP|RUNNING|...
+        rec[8..12].copy_from_slice(&flags.to_le_bytes());
+        rec[12..14].copy_from_slice(&idx.to_le_bytes());
+        rec[16] = if is_lo { IFT_LOOP } else { IFT_ETHER };
+        // struct sockaddr_dl at offset IF_MSGHDR_SIZE:
+        // sdl_len (u8@0), sdl_family (u8@1), sdl_index (u16@2), sdl_type (u8@4),
+        // sdl_nlen (u8@5), sdl_alen (u8@6), sdl_slen (u8@7), sdl_data (@8)
+        let sdl = &mut rec[IF_MSGHDR_SIZE..];
+        sdl[0] = sdl_len as u8;
+        sdl[1] = AF_LINK;
+        sdl[2..4].copy_from_slice(&idx.to_le_bytes());
+        sdl[4] = if is_lo { IFT_LOOP } else { IFT_ETHER };
+        sdl[5] = nlen as u8;
+        sdl[6] = alen as u8;
+        sdl[7] = 0;
+        sdl[8..8 + nlen].copy_from_slice(&nbytes[..nlen]);
+        sdl[8 + nlen..8 + nlen + alen].copy_from_slice(&mac[..alen]);
+        blob.extend_from_slice(&rec);
+    }
+
+    if !oldlenp.is_null() && oldp.is_null() {
+        unsafe { *oldlenp = blob.len() };
+        return 0;
+    }
+    if oldp.is_null() || oldlenp.is_null() {
+        return 0;
+    }
+    if unsafe { *oldlenp } < blob.len() {
+        unsafe { *oldlenp = blob.len() };
+        abi::set_mac_errno(abi::MAC_ENOMEM);
+        return -1;
+    }
+    if !blob.is_empty() {
+        unsafe { std::ptr::copy_nonoverlapping(blob.as_ptr(), oldp, blob.len()) };
+    }
+    unsafe { *oldlenp = blob.len() };
+    0
+}
+
 pub(crate) extern "C" fn sysctl(name: *const i32, namelen: u32, oldp: *mut u8, oldlenp: *mut usize, newp: *mut u8, newlen: usize) -> i32 {
     if !name.is_null() && namelen >= 3 {
         let n = unsafe { std::slice::from_raw_parts(name, namelen as usize) };
@@ -376,6 +468,44 @@ pub(crate) extern "C" fn sysctl(name: *const i32, namelen: u32, oldp: *mut u8, o
         if n[0] == 1 && n[1] == 14 && n[2] == 1 {
             let pid = n.get(3).copied().unwrap_or(0);
             return fill_kinfo_proc(pid, oldp, oldlenp);
+        }
+        // CTL_NET (4), PF_ROUTE (17), 0, af, op, [arg]
+        if n[0] == 4 && n[1] == 17 && namelen >= 5 {
+            match n[4] {
+                // NET_RT_IFLIST (3) | NET_RT_IFLIST2 (6)
+                3 | 6 => {
+                    let ifidx = n.get(5).copied().unwrap_or(0);
+                    return fill_net_iflist(ifidx, oldp, oldlenp);
+                }
+                // NET_RT_DUMP (1) | NET_RT_FLAGS (2) | NET_RT_DUMP2 (7): minimal Darwin rt_msghdr (92 bytes)
+                1 | 2 | 7 => {
+                    const RT_MSGHDR_LEN: usize = 92;
+                    if oldlenp.is_null() {
+                        abi::set_mac_errno(abi::MAC_EINVAL);
+                        return -1;
+                    }
+                    if oldp.is_null() {
+                        unsafe { *oldlenp = RT_MSGHDR_LEN };
+                        return 0;
+                    }
+                    let cap = unsafe { *oldlenp };
+                    if cap < RT_MSGHDR_LEN {
+                        unsafe { *oldlenp = RT_MSGHDR_LEN };
+                        abi::set_mac_errno(abi::MAC_ENOMEM);
+                        return -1;
+                    }
+                    let mut hdr = [0u8; RT_MSGHDR_LEN];
+                    hdr[0..2].copy_from_slice(&(RT_MSGHDR_LEN as u16).to_le_bytes()); // rtm_msglen
+                    hdr[2] = 5; // RTM_VERSION
+                    hdr[3] = 4; // RTM_GET
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(hdr.as_ptr(), oldp, RT_MSGHDR_LEN);
+                        *oldlenp = RT_MSGHDR_LEN;
+                    }
+                    return 0;
+                }
+                _ => {}
+            }
         }
     }
     match mib_name(name, namelen) {
@@ -436,6 +566,33 @@ mod tests {
         let p_pid = i32::from_le_bytes(buf[40..44].try_into().unwrap());
         assert_eq!(p_pid, pid);
         assert_eq!(p_flag & 0x800, 0, "P_TRACED should not be set");
+    }
+
+    #[test]
+    fn pf_route_iflist_and_flags_return_valid_darwin_headers() {
+        // NET_RT_IFLIST (3)
+        let mib_if = [4i32, 17, 0, 0, 3, 0];
+        let mut need = 0usize;
+        assert_eq!(sysctl(mib_if.as_ptr(), 6, std::ptr::null_mut(), &mut need, std::ptr::null_mut(), 0), 0);
+        assert!(need >= 112, "expected at least one if_msghdr, got {need}");
+        let mut buf = vec![0u8; need];
+        let mut len = buf.len();
+        assert_eq!(sysctl(mib_if.as_ptr(), 6, buf.as_mut_ptr(), &mut len, std::ptr::null_mut(), 0), 0);
+        assert_eq!(len, need);
+        assert_eq!(buf[2], 5, "RTM_VERSION");
+        assert_eq!(buf[3], 0x0e, "RTM_IFINFO");
+
+        // NET_RT_FLAGS (2)
+        let mib_fl = [4i32, 17, 0, 2, 2, 0];
+        let mut need_rt = 0usize;
+        assert_eq!(sysctl(mib_fl.as_ptr(), 6, std::ptr::null_mut(), &mut need_rt, std::ptr::null_mut(), 0), 0);
+        assert_eq!(need_rt, 92);
+        let mut rt = vec![0u8; need_rt];
+        let mut rt_len = rt.len();
+        assert_eq!(sysctl(mib_fl.as_ptr(), 6, rt.as_mut_ptr(), &mut rt_len, std::ptr::null_mut(), 0), 0);
+        assert_eq!(rt_len, 92);
+        assert_eq!(u16::from_le_bytes([rt[0], rt[1]]), 92);
+        assert_eq!(rt[2], 5);
     }
 }
 

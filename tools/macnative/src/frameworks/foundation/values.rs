@@ -149,6 +149,8 @@ fn reg_data() {
         .inst("writeToFile:options:error:", data_write_err as *const (), "B@:@Q^@")
         .inst("writeToURL:atomically:", data_write_url as *const (), "B@:@B")
         .inst("writeToURL:options:error:", data_write_url_err as *const (), "B@:@Q^@")
+        .inst("decompressedDataUsingAlgorithm:error:", data_decompressed as *const (), "@@:q^@")
+        .inst("compressedDataUsingAlgorithm:error:", data_compressed as *const (), "@@:q^@")
         .inst("copy", data_copy as *const (), "@@:")
         .inst("mutableCopy", data_mut_copy as *const (), "@@:");
     let _ = Class::new("NSMutableData", "NSData")
@@ -162,6 +164,8 @@ fn reg_data() {
         .inst("replaceBytesInRange:withBytes:length:", data_replace_range_len as *const (), "v@:{_NSRange=QQ}^vQ")
         .inst("replaceBytesInRange:withBytes:", data_replace_range as *const (), "v@:{_NSRange=QQ}^v")
         .inst("resetBytesInRange:", data_reset_range as *const (), "v@:{_NSRange=QQ}")
+        .inst("decompressUsingAlgorithm:error:", data_mut_decompress as *const (), "B@:q^@")
+        .inst("compressUsingAlgorithm:error:", data_mut_compress as *const (), "B@:q^@")
         .inst("mutableBytes", data_ptr as *const (), "^v@:");
 }
 
@@ -557,6 +561,54 @@ unsafe extern "C" fn data_init_url_err(this: u64, _: u64, url: u64, opts: u64, e
     let r = data_init_file_err(this, 0, s, opts, err);
     release_msg(s);
     r
+}
+unsafe extern "C" fn data_decompressed(this: u64, _: u64, alg: i64, err: *mut u64) -> u64 {
+    if !err.is_null() { *err = 0; }
+    let bytes = bridge::data_bytes(this as _).unwrap_or_default();
+    if let Some(out) = crate::frameworks::compression::decompress_nsdata(alg, &bytes) {
+        return autorelease(stamp(bridge::data_new(&out, false) as u64, class("NSData")));
+    }
+    if !err.is_null() {
+        *err = objc::msg_send(class("NSError"), "errorWithDomain:code:userInfo:", &[ns("NSCocoaErrorDomain"), 5377, 0]);
+    }
+    0
+}
+unsafe extern "C" fn data_compressed(this: u64, _: u64, alg: i64, err: *mut u64) -> u64 {
+    if !err.is_null() { *err = 0; }
+    let bytes = bridge::data_bytes(this as _).unwrap_or_default();
+    if let Some(out) = crate::frameworks::compression::compress_nsdata(alg, &bytes) {
+        return autorelease(stamp(bridge::data_new(&out, false) as u64, class("NSData")));
+    }
+    if !err.is_null() {
+        *err = objc::msg_send(class("NSError"), "errorWithDomain:code:userInfo:", &[ns("NSCocoaErrorDomain"), 5376, 0]);
+    }
+    0
+}
+unsafe extern "C" fn data_mut_decompress(this: u64, _: u64, alg: i64, err: *mut u64) -> u64 {
+    if !err.is_null() { *err = 0; }
+    let bytes = bridge::data_bytes(this as _).unwrap_or_default();
+    if let Some(out) = crate::frameworks::compression::decompress_nsdata(alg, &bytes) {
+        bridge::data_set_len(this as _, 0);
+        bridge::data_append(this as _, &out);
+        return 1;
+    }
+    if !err.is_null() {
+        *err = objc::msg_send(class("NSError"), "errorWithDomain:code:userInfo:", &[ns("NSCocoaErrorDomain"), 5377, 0]);
+    }
+    0
+}
+unsafe extern "C" fn data_mut_compress(this: u64, _: u64, alg: i64, err: *mut u64) -> u64 {
+    if !err.is_null() { *err = 0; }
+    let bytes = bridge::data_bytes(this as _).unwrap_or_default();
+    if let Some(out) = crate::frameworks::compression::compress_nsdata(alg, &bytes) {
+        bridge::data_set_len(this as _, 0);
+        bridge::data_append(this as _, &out);
+        return 1;
+    }
+    if !err.is_null() {
+        *err = objc::msg_send(class("NSError"), "errorWithDomain:code:userInfo:", &[ns("NSCocoaErrorDomain"), 5376, 0]);
+    }
+    0
 }
 unsafe extern "C" fn data_write_url(this: u64, _: u64, url: u64, atom: u8) -> u64 {
     let p = bridge::url_fs_path(url as _).unwrap_or_else(|| text(url));

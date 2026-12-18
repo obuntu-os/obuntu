@@ -289,6 +289,26 @@ fn decode_alg(alg: u32, src: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// Map Foundation `NSDataCompressionAlgorithm` (`0=LZFSE`, `1=LZ4`, `2=LZMA`, `3=ZLIB`)
+/// to `libcompression` algorithm IDs.
+fn nsdata_alg(alg: i64) -> Option<u32> {
+    match alg {
+        0 => Some(COMPRESSION_LZFSE),
+        1 => Some(COMPRESSION_LZ4),
+        2 => Some(COMPRESSION_LZMA),
+        3 => Some(COMPRESSION_ZLIB),
+        _ => None,
+    }
+}
+
+pub(crate) fn compress_nsdata(alg: i64, src: &[u8]) -> Option<Vec<u8>> {
+    encode_alg(nsdata_alg(alg)?, src)
+}
+
+pub(crate) fn decompress_nsdata(alg: i64, src: &[u8]) -> Option<Vec<u8>> {
+    decode_alg(nsdata_alg(alg)?, src)
+}
+
 unsafe extern "C" fn compression_encode_buffer(
     dst: *mut u8, dst_size: usize, src: *const u8, src_size: usize, _scratch: *mut c_void, alg: u32,
 ) -> usize {

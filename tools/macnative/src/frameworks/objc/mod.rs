@@ -2619,6 +2619,15 @@ pub fn define_class(name: &str, superclass: u64, extra_bytes: usize) -> u64 {
         let shell = g.data.get(&existing).map(|d| d.shell).unwrap_or(false);
         if shell {
             g.retarget(existing, superclass, extra_bytes);
+        } else if extra_bytes > 0 {
+            let sup = if superclass == 0 { g.nsobject } else { superclass };
+            let super_size = g.data.get(&sup).map(|d| d.instance_size).unwrap_or(8);
+            let needed = align8(super_size as usize + extra_bytes).max(super_size as usize) as u32;
+            if let Some(d) = g.data.get_mut(&existing) {
+                if d.instance_size < needed {
+                    d.instance_size = needed;
+                }
+            }
         }
         return existing;
     }

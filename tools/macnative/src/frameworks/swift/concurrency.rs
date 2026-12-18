@@ -3653,6 +3653,29 @@ extern "C" fn swift_task_deinit_on_executor(obj: u64, work: u64, _exec_id: u64, 
     }
 }
 
+extern "C" fn body_async_seq_first_where(f: &mut abi::Frame) {
+    // AsyncSequence.first(where:) -> Element? : write nil (no matching element) and resume
+    let out = f.arg(0);
+    let ctx = f.async_ctx;
+    if out >= 0x1000 {
+        // Optional<Element>.none fallback
+        wr64(out, 0);
+    }
+    if ctx >= 0x1000 {
+        let resume = rd64(ctx + 8);
+        if resume != 0 {
+            let mut c = abi::SwiftCall { func: resume, async_ctx: ctx, ..Default::default() };
+            abi::invoke(&mut c);
+        }
+    }
+}
+crate::swift_entry!(obuntu_async_seq_first_where, body_async_seq_first_where);
+
+fn async_seq_first_where_tu() -> u64 {
+    static TU: OnceLock<u64> = OnceLock::new();
+    *TU.get_or_init(|| make_async_fn_ptr(crate::entry_addr!(obuntu_async_seq_first_where), 64))
+}
+
 pub fn resolve(name: &str) -> Option<u64> {
     let hit = match name {
         // C/ABI runtime functions
@@ -3929,6 +3952,8 @@ pub fn resolve(name: &str) -> Option<u64> {
         | "_$ss9TaskLocalC13withValueImpl_9operation9isolation4file4lineqd__xn_qd__yYaKXEScA_pSgYiSSSutYaKlFTu" => {
             task_local_with_val_async_tu()
         }
+        "_$sScisE5first5where7ElementQzSgSbADYaKXE_tYaKF" => crate::entry_addr!(obuntu_async_seq_first_where),
+        "_$sScisE5first5where7ElementQzSgSbADYaKXE_tYaKFTu" => async_seq_first_where_tu(),
         // Clock async sleep entry points & async function pointers (*Tu)
         "_$ss15ContinuousClockV5sleep5until9toleranceyAB7InstantV_s8DurationVSgtYaKF" => {
             crate::entry_addr!(obuntu_continuous_clock_sleep)

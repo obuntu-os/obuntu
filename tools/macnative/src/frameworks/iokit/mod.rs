@@ -724,8 +724,42 @@ unsafe extern "C" fn iops_copy_list(blob: CFTypeRef) -> CFTypeRef {
 unsafe extern "C" fn iops_get_desc(_blob: CFTypeRef, ps: CFTypeRef) -> CFTypeRef {
     ps
 }
-unsafe extern "C" fn iops_notify_source(_cb: *const u8, _ctx: *mut u8) -> CFTypeRef {
-    std::ptr::null()
+fn make_cf_noop_runloop_source(ctx_ptr: *mut u8) -> CFTypeRef {
+    #[repr(C)]
+    struct CfRlSourceCtx {
+        version: i64,
+        info: *mut u8,
+        retain: u64,
+        release: u64,
+        copy_desc: u64,
+        equal: u64,
+        hash: u64,
+        schedule: u64,
+        cancel: u64,
+        perform: u64,
+    }
+    let Some(addr) = crate::frameworks::corefoundation::resolve("_CFRunLoopSourceCreate") else {
+        return std::ptr::null();
+    };
+    let create: unsafe extern "C" fn(CFTypeRef, i64, *const CfRlSourceCtx) -> CFTypeRef =
+        unsafe { std::mem::transmute(addr) };
+    let ctx = CfRlSourceCtx {
+        version: 0,
+        info: ctx_ptr,
+        retain: 0,
+        release: 0,
+        copy_desc: 0,
+        equal: 0,
+        hash: 0,
+        schedule: 0,
+        cancel: 0,
+        perform: 0,
+    };
+    unsafe { create(std::ptr::null(), 0, &ctx) }
+}
+
+unsafe extern "C" fn iops_notify_source(_cb: *const u8, ctx: *mut u8) -> CFTypeRef {
+    make_cf_noop_runloop_source(ctx)
 }
 
 unsafe extern "C" fn io_note_create(_master: u32) -> CFTypeRef {
@@ -734,8 +768,8 @@ unsafe extern "C" fn io_note_create(_master: u32) -> CFTypeRef {
 unsafe extern "C" fn io_note_destroy(port: CFTypeRef) {
     cf::drop_cf(port);
 }
-unsafe extern "C" fn io_note_runloop(_port: CFTypeRef) -> CFTypeRef {
-    std::ptr::null()
+unsafe extern "C" fn io_note_runloop(port: CFTypeRef) -> CFTypeRef {
+    make_cf_noop_runloop_source(port as *mut u8)
 }
 unsafe extern "C" fn io_note_set_queue(_port: CFTypeRef, _queue: *mut u8) {}
 unsafe extern "C" fn io_service_add_interest(_port: CFTypeRef, _svc: u32, _typ: *const i8, _cb: *const u8, _ctx: *mut u8, out: *mut u32) -> i32 {
@@ -1965,5 +1999,12 @@ mod tests {
         }
         cf::drop_cf(set);
         cf::drop_cf(mgr);
+    }
+
+    #[test]
+    fn iops_notification_source_is_non_null_runloop_source() {
+        let src = unsafe { iops_notify_source(std::ptr::null(), std::ptr::null_mut()) };
+        assert!(!src.is_null(), "IOPSNotificationCreateRunLoopSource must return a valid CFRunLoopSourceRef");
+        cf::drop_cf(src);
     }
 }

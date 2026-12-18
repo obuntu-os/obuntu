@@ -50,8 +50,10 @@ extern "C" fn body_const_i64<const V: i64>(f: &mut abi::Frame) {
 crate::swift_entry!(obuntu_fex_cocoa_user_cancelled, body_const_i64::<3072>);
 crate::swift_entry!(obuntu_fex_cocoa_file_no_such, body_const_i64::<4>);
 crate::swift_entry!(obuntu_fex_cocoa_file_read_no_such, body_const_i64::<260>);
+crate::swift_entry!(obuntu_fex_cocoa_file_read_invalid_name, body_const_i64::<258>);
 crate::swift_entry!(obuntu_fex_cocoa_file_write_exists, body_const_i64::<516>);
 crate::swift_entry!(obuntu_fex_cocoa_file_read_corrupt, body_const_i64::<259>);
+crate::swift_entry!(obuntu_fex_cocoa_coder_invalid_value, body_const_i64::<4866>);
 crate::swift_entry!(obuntu_fex_cocoa_handoff_failed, body_const_i64::<4608>);
 
 crate::swift_entry!(obuntu_fex_url_cancelled, body_const_i64::<-999>);
@@ -1125,9 +1127,8 @@ fn fex_async_void_tu() -> u64 {
 }
 
 extern "C" fn body_fex_zero(f: &mut abi::Frame) {
-    if f.indirect >= 0x1000 {
-        unsafe { std::ptr::write_bytes(f.indirect as *mut u8, 0, 32) };
-    }
+    // Never blindly write to f.indirect: on ARM64 x8 is a caller-saved scratch register
+    // for functions that return directly in registers (writing to it crashes or corrupts state).
     f.ret2(0, 0);
 }
 crate::swift_entry!(obuntu_fex_zero, body_fex_zero);
@@ -1170,19 +1171,571 @@ crate::swift_entry!(obuntu_fex_modify_self, body_fex_modify_self);
 
 // ---------------------------------------------------------------- Resolver (all 304 Foundation + 131 ObjC-Bridge)
 
+extern "C" fn body_data_dealloc_free(f: &mut abi::Frame) {
+    let ptr = f.arg(0);
+    if ptr >= 0x1000 {
+        extern "C" { fn free(p: *mut std::ffi::c_void); }
+        unsafe { free(ptr as *mut std::ffi::c_void); }
+    }
+}
+crate::swift_entry!(obuntu_data_dealloc_free, body_data_dealloc_free);
+
+extern "C" fn body_data_dealloc_unmap(f: &mut abi::Frame) {
+    let ptr = f.arg(0);
+    let len = f.arg(1) as usize;
+    if ptr >= 0x1000 && len > 0 && (ptr & 0xfff) == 0 {
+        extern "C" { fn munmap(addr: *mut std::ffi::c_void, len: usize) -> i32; }
+        unsafe { munmap(ptr as *mut std::ffi::c_void, len); }
+    }
+}
+crate::swift_entry!(obuntu_data_dealloc_unmap, body_data_dealloc_unmap);
+
+extern "C" fn body_data_dealloc_noop(_f: &mut abi::Frame) {}
+crate::swift_entry!(obuntu_data_dealloc_noop, body_data_dealloc_noop);
+
+static DEALLOC_TAG_VM: u32 = 0;
+static DEALLOC_TAG_UNMAP: u32 = 1;
+static DEALLOC_TAG_FREE: u32 = 2;
+static DEALLOC_TAG_NONE: u32 = 3;
+static DEALLOC_TAG_CUSTOM: u32 = 4;
+
+/// `Foundation.Data.Deallocator._deallocator.getter : (UnsafeMutableRawPointer, Int) -> ()`
+/// Uses `meta_synth`'s 32-byte resilient enum layout where `synth_enum_inject_tag` stores
+/// the case tag (`DEALLOC_TAG_*`) at `[self_ + 28]`.
+extern "C" fn body_data_deallocator_get(f: &mut abi::Frame) {
+    let tag = if f.self_ >= 0x1000 {
+        unsafe { *((f.self_ + 28) as *const u32) }
+    } else {
+        DEALLOC_TAG_NONE
+    };
+    if tag == DEALLOC_TAG_CUSTOM && f.self_ >= 0x1000 {
+        let w0 = unsafe { *(f.self_ as *const u64) };
+        let w1 = unsafe { *((f.self_ + 8) as *const u64) };
+        if w0 >= 0x1000 {
+            if w1 >= 0x1000 {
+                let _ = super::heap::swift_retain(w1);
+            }
+            f.ret2(w0, w1);
+            return;
+        }
+    }
+    let func = match tag {
+        0 | 1 => crate::entry_addr!(obuntu_data_dealloc_unmap),
+        2 => crate::entry_addr!(obuntu_data_dealloc_free),
+        _ => crate::entry_addr!(obuntu_data_dealloc_noop),
+    };
+    f.ret2(func, 0);
+}
+crate::swift_entry!(obuntu_data_deallocator_get, body_data_deallocator_get);
+
+/// `Data._Representation.subscript(Range<Int>) -> Data._Representation`
+extern "C" fn body_data_repr_subrange(f: &mut abi::Frame) {
+    let lo = f.arg(0) as usize;
+    let hi = f.arg(1) as usize;
+    let bytes = super::overlays::data_words_to_vec(f.arg(2), f.arg(3));
+    let start = lo.min(bytes.len());
+    let end = hi.min(bytes.len()).max(start);
+    let (w0, w1) = super::overlays::data_from_bytes(&bytes[start..end]);
+    f.ret2(w0, w1);
+}
+crate::swift_entry!(obuntu_data_repr_subrange, body_data_repr_subrange);
+
+/// `Data._Representation.subscript(Int) -> UInt8`
+extern "C" fn body_data_repr_byte_at(f: &mut abi::Frame) {
+    let idx = f.arg(0) as usize;
+    let bytes = super::overlays::data_words_to_vec(f.arg(1), f.arg(2));
+    f.ret1(bytes.get(idx).copied().unwrap_or(0) as u64);
+}
+crate::swift_entry!(obuntu_data_repr_byte_at, body_data_repr_byte_at);
+
+/// `Data._Representation.init(_ buffer: UnsafeRawBufferPointer)`
+extern "C" fn body_data_repr_init_buf(f: &mut abi::Frame) {
+    let ptr = f.arg(0);
+    let len = f.arg(1) as usize;
+    let slice = if ptr >= 0x1000 && len > 0 && len < (512 << 20) {
+        unsafe { std::slice::from_raw_parts(ptr as *const u8, len) }
+    } else {
+        &[]
+    };
+    let (w0, w1) = super::overlays::data_from_bytes(slice);
+    f.ret2(w0, w1);
+}
+crate::swift_entry!(obuntu_data_repr_init_buf, body_data_repr_init_buf);
+
+/// Mutating helper: replace `(w0, w1)` at `f.self_` with new bytes, releasing old representation.
+fn data_repr_store(self_ptr: u64, bytes: &[u8]) {
+    if self_ptr < 0x1000 { return; }
+    let old0 = abi::rd64(self_ptr);
+    let old1 = abi::rd64(self_ptr + 8);
+    let (n0, n1) = super::overlays::data_from_bytes(bytes);
+    abi::wr64(self_ptr, n0);
+    abi::wr64(self_ptr + 8, n1);
+    super::overlays::data_release_words(old0, old1);
+}
+
+extern "C" fn body_data_repr_append(f: &mut abi::Frame) {
+    if f.self_ < 0x1000 { return; }
+    let mut bytes = super::overlays::data_words_to_vec(abi::rd64(f.self_), abi::rd64(f.self_ + 8));
+    let ptr = f.arg(0);
+    let len = f.arg(1) as usize;
+    if ptr >= 0x1000 && len > 0 && len < (512 << 20) {
+        bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(ptr as *const u8, len) });
+    }
+    data_repr_store(f.self_, &bytes);
+}
+crate::swift_entry!(obuntu_data_repr_append, body_data_repr_append);
+
+extern "C" fn body_data_repr_set_count(f: &mut abi::Frame) {
+    if f.self_ < 0x1000 { return; }
+    let mut bytes = super::overlays::data_words_to_vec(abi::rd64(f.self_), abi::rd64(f.self_ + 8));
+    let new_len = (f.arg(0) as usize).min(512 << 20);
+    bytes.resize(new_len, 0);
+    data_repr_store(f.self_, &bytes);
+}
+crate::swift_entry!(obuntu_data_repr_set_count, body_data_repr_set_count);
+
+extern "C" fn body_data_repr_replace(f: &mut abi::Frame) {
+    if f.self_ < 0x1000 { return; }
+    let mut bytes = super::overlays::data_words_to_vec(abi::rd64(f.self_), abi::rd64(f.self_ + 8));
+    let lo = (f.arg(0) as usize).min(bytes.len());
+    let hi = (f.arg(1) as usize).min(bytes.len()).max(lo);
+    let ptr = f.arg(2);
+    let len = f.arg(3) as usize;
+    let repl = if ptr >= 0x1000 && len > 0 && len < (512 << 20) {
+        unsafe { std::slice::from_raw_parts(ptr as *const u8, len) }
+    } else {
+        &[]
+    };
+    bytes.splice(lo..hi, repl.iter().copied());
+    data_repr_store(f.self_, &bytes);
+}
+crate::swift_entry!(obuntu_data_repr_replace, body_data_repr_replace);
+
+extern "C" fn body_data_repr_reset(f: &mut abi::Frame) {
+    if f.self_ < 0x1000 { return; }
+    let mut bytes = super::overlays::data_words_to_vec(abi::rd64(f.self_), abi::rd64(f.self_ + 8));
+    let lo = (f.arg(0) as usize).min(bytes.len());
+    let hi = (f.arg(1) as usize).min(bytes.len()).max(lo);
+    for b in &mut bytes[lo..hi] { *b = 0; }
+    data_repr_store(f.self_, &bytes);
+}
+crate::swift_entry!(obuntu_data_repr_reset, body_data_repr_reset);
+
+extern "C" fn body_data_repr_with_mut_bytes(f: &mut abi::Frame) {
+    if f.self_ < 0x1000 { return; }
+    let mut bytes = super::overlays::data_words_to_vec(abi::rd64(f.self_), abi::rd64(f.self_ + 8));
+    let body_fn = f.arg(0);
+    let body_ctx = f.arg(1);
+    if body_fn != 0 {
+        let ptr = if bytes.is_empty() { 0 } else { bytes.as_mut_ptr() as u64 };
+        let mut c = abi::SwiftCall {
+            func: body_fn,
+            self_: body_ctx,
+            indirect: f.indirect,
+            ..Default::default()
+        };
+        c.gpr[0] = ptr;
+        c.gpr[1] = bytes.len() as u64;
+        abi::invoke(&mut c);
+        f.error = c.error;
+        f.ret = c.ret;
+        f.fret = c.fret;
+    }
+    data_repr_store(f.self_, &bytes);
+}
+crate::swift_entry!(obuntu_data_repr_with_mut_bytes, body_data_repr_with_mut_bytes);
+
+/// `Data._copyContents(initializing: UnsafeMutableBufferPointer<UInt8>) -> (Data.Iterator, Int)`
+/// Swift ABI: arg(0) = &out_iterator (indirect tuple elem 0), arg(1) = dst_ptr,
+/// arg(2) = dst_count, arg(3) = self.w0, arg(4) = self.w1; returns copied count in x0/rax.
+extern "C" fn body_data_copy_contents(f: &mut abi::Frame) {
+    let out_iter = f.arg(0);
+    let dst_ptr = f.arg(1);
+    let dst_count = f.arg(2) as usize;
+    let w0 = f.arg(3);
+    let w1 = f.arg(4);
+    let bytes = super::overlays::data_words_to_vec(w0, w1);
+    let n = bytes.len().min(dst_count);
+    if dst_ptr >= 0x1000 && n > 0 {
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst_ptr as *mut u8, n) };
+    }
+    if out_iter >= 0x1000 {
+        // Initialize Data.Iterator { _data: (w0, w1), _idx: n, _endIdx: bytes.len() }
+        super::overlays::data_retain_words(w0, w1);
+        abi::wr64(out_iter, w0);
+        abi::wr64(out_iter + 8, w1);
+        abi::wr64(out_iter + 16, n as u64);
+        abi::wr64(out_iter + 24, bytes.len() as u64);
+    }
+    f.ret1(n as u64);
+}
+crate::swift_entry!(obuntu_data_copy_contents, body_data_copy_contents);
+
+/// `Data.Iterator.init(_ data: Data, at position: Int)`
+extern "C" fn body_data_iter_init(f: &mut abi::Frame) {
+    let w0 = f.arg(0);
+    let w1 = f.arg(1);
+    let pos = f.arg(2);
+    let len = super::overlays::data_words_to_vec(w0, w1).len() as u64;
+    if f.indirect >= 0x1000 {
+        super::overlays::data_retain_words(w0, w1);
+        abi::wr64(f.indirect, w0);
+        abi::wr64(f.indirect + 8, w1);
+        abi::wr64(f.indirect + 16, pos);
+        abi::wr64(f.indirect + 24, len);
+    }
+}
+crate::swift_entry!(obuntu_data_iter_init, body_data_iter_init);
+
+/// `Data.Iterator.next() -> UInt8?`
+extern "C" fn body_data_iter_next(f: &mut abi::Frame) {
+    if f.self_ < 0x1000 {
+        f.ret1(0x100); // Optional<UInt8>.none (high byte = 1)
+        return;
+    }
+    let w0 = abi::rd64(f.self_);
+    let w1 = abi::rd64(f.self_ + 8);
+    let idx = abi::rd64(f.self_ + 16) as usize;
+    let bytes = super::overlays::data_words_to_vec(w0, w1);
+    if idx < bytes.len() {
+        abi::wr64(f.self_ + 16, (idx + 1) as u64);
+        f.ret1(bytes[idx] as u64); // Optional<UInt8>.some(b) -> (0 << 8) | b
+    } else {
+        f.ret1(0x100); // Optional<UInt8>.none
+    }
+}
+crate::swift_entry!(obuntu_data_iter_next, body_data_iter_next);
+
+extern "C" fn body_url_error_domain(f: &mut abi::Frame) {
+    let (w0, w1) = stdlib::rust_to_string("NSURLErrorDomain");
+    f.ret2(w0, w1);
+}
+crate::swift_entry!(obuntu_fex_url_error_domain, body_url_error_domain);
+
+extern "C" fn body_data_description(f: &mut abi::Frame) {
+    let bytes = super::overlays::data_words_to_vec(f.arg(0), f.arg(1));
+    let (w0, w1) = stdlib::rust_to_string(&format!("{} bytes", bytes.len()));
+    f.ret2(w0, w1);
+}
+crate::swift_entry!(obuntu_fex_data_desc, body_data_description);
+
+extern "C" fn body_data_cond_bridge(f: &mut abi::Frame) {
+    let ns = f.arg(0);
+    let out = f.arg(1);
+    if ns != 0 && out >= 0x1000 {
+        let (w0, w1) = super::overlays::opt_data_from_ns(ns);
+        wr64(out, w0);
+        wr64(out + 8, w1);
+        f.ret1(1);
+    } else {
+        f.ret1(0);
+    }
+}
+crate::swift_entry!(obuntu_fex_data_cond_bridge, body_data_cond_bridge);
+
+extern "C" fn body_double_cond_bridge(f: &mut abi::Frame) {
+    let num = f.arg(0);
+    let out = f.arg(1);
+    if num != 0 && out >= 0x1000 {
+        let sel = objc::selector("doubleValue");
+        let cls = objc::object_get_class(num);
+        let imp = objc::lookup_imp_and_types(cls, sel).0;
+        let d: f64 = if imp != 0 {
+            let func: unsafe extern "C" fn(u64, u64) -> f64 = unsafe { std::mem::transmute(imp as usize) };
+            unsafe { func(num, sel) }
+        } else {
+            0.0
+        };
+        wr64(out, d.to_bits());
+        abi::wr8(out + 8, 0);
+        f.ret1(1);
+    } else {
+        f.ret1(0);
+    }
+}
+crate::swift_entry!(obuntu_fex_double_cond_bridge, body_double_cond_bridge);
+
+extern "C" fn body_u32_bridge_nsnum(f: &mut abi::Frame) {
+    let v = f.arg(0) & 0xffff_ffff;
+    let cls = objc::class_by_name("NSNumber");
+    let n = unsafe { objc::msg_send(cls, "numberWithUnsignedInt:", &[v]) };
+    f.ret1(n);
+}
+crate::swift_entry!(obuntu_fex_u32_bridge_nsnum, body_u32_bridge_nsnum);
+
+extern "C" fn body_affine_identity(f: &mut abi::Frame) {
+    if f.indirect >= 0x1000 {
+        let m: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        for (i, v) in m.iter().enumerate() { wr64(f.indirect + (i * 8) as u64, v.to_bits()); }
+    }
+}
+crate::swift_entry!(obuntu_fex_affine_id, body_affine_identity);
+
+extern "C" fn body_affine_translate_init(f: &mut abi::Frame) {
+    if f.indirect >= 0x1000 {
+        let m: [f64; 6] = [1.0, 0.0, 0.0, 1.0, f64::from_bits(f.xmm[0]), f64::from_bits(f.xmm[1])];
+        for (i, v) in m.iter().enumerate() { wr64(f.indirect + (i * 8) as u64, v.to_bits()); }
+    }
+}
+crate::swift_entry!(obuntu_fex_affine_trans_init, body_affine_translate_init);
+
+extern "C" fn body_affine_scale_init(f: &mut abi::Frame) {
+    if f.indirect >= 0x1000 {
+        let m: [f64; 6] = [f64::from_bits(f.xmm[0]), 0.0, 0.0, f64::from_bits(f.xmm[1]), 0.0, 0.0];
+        for (i, v) in m.iter().enumerate() { wr64(f.indirect + (i * 8) as u64, v.to_bits()); }
+    }
+}
+crate::swift_entry!(obuntu_fex_affine_scale_init, body_affine_scale_init);
+
+extern "C" fn body_affine_scale_mut(f: &mut abi::Frame) {
+    if f.self_ >= 0x1000 {
+        let s = f64::from_bits(f.xmm[0]);
+        for i in 0..4 {
+            let v = f64::from_bits(rd64(f.self_ + i * 8)) * s;
+            wr64(f.self_ + i * 8, v.to_bits());
+        }
+    }
+}
+crate::swift_entry!(obuntu_fex_affine_scale_mut, body_affine_scale_mut);
+
+extern "C" fn body_affine_translate_mut(f: &mut abi::Frame) {
+    if f.self_ >= 0x1000 {
+        let tx = f64::from_bits(f.xmm[0]);
+        let ty = f64::from_bits(f.xmm[1]);
+        let m11 = f64::from_bits(rd64(f.self_));
+        let m12 = f64::from_bits(rd64(f.self_ + 8));
+        let m21 = f64::from_bits(rd64(f.self_ + 16));
+        let m22 = f64::from_bits(rd64(f.self_ + 24));
+        let ox = f64::from_bits(rd64(f.self_ + 32));
+        let oy = f64::from_bits(rd64(f.self_ + 40));
+        wr64(f.self_ + 32, (ox + m11 * tx + m21 * ty).to_bits());
+        wr64(f.self_ + 40, (oy + m12 * tx + m22 * ty).to_bits());
+    }
+}
+crate::swift_entry!(obuntu_fex_affine_trans_mut, body_affine_translate_mut);
+
+extern "C" fn body_affine_rotate_mut(f: &mut abi::Frame) {
+    if f.self_ >= 0x1000 {
+        let rad = f64::from_bits(f.xmm[0]).to_radians();
+        let (s, c) = rad.sin_cos();
+        let m11 = f64::from_bits(rd64(f.self_));
+        let m12 = f64::from_bits(rd64(f.self_ + 8));
+        let m21 = f64::from_bits(rd64(f.self_ + 16));
+        let m22 = f64::from_bits(rd64(f.self_ + 24));
+        wr64(f.self_, (c * m11 + s * m21).to_bits());
+        wr64(f.self_ + 8, (c * m12 + s * m22).to_bits());
+        wr64(f.self_ + 16, (-s * m11 + c * m21).to_bits());
+        wr64(f.self_ + 24, (-s * m12 + c * m22).to_bits());
+    }
+}
+crate::swift_entry!(obuntu_fex_affine_rot_mut, body_affine_rotate_mut);
+
+extern "C" fn body_affine_append_mut(f: &mut abi::Frame) {
+    let o = f.arg(0);
+    if f.self_ >= 0x1000 && o >= 0x1000 {
+        let a = |i: u64| f64::from_bits(rd64(f.self_ + i * 8));
+        let b = |i: u64| f64::from_bits(rd64(o + i * 8));
+        let (a11, a12, a21, a22, atx, aty) = (a(0), a(1), a(2), a(3), a(4), a(5));
+        let (b11, b12, b21, b22, btx, bty) = (b(0), b(1), b(2), b(3), b(4), b(5));
+        wr64(f.self_, (a11 * b11 + a12 * b21).to_bits());
+        wr64(f.self_ + 8, (a11 * b12 + a12 * b22).to_bits());
+        wr64(f.self_ + 16, (a21 * b11 + a22 * b21).to_bits());
+        wr64(f.self_ + 24, (a21 * b12 + a22 * b22).to_bits());
+        wr64(f.self_ + 32, (atx * b11 + aty * b21 + btx).to_bits());
+        wr64(f.self_ + 40, (atx * b12 + aty * b22 + bty).to_bits());
+    }
+}
+crate::swift_entry!(obuntu_fex_affine_append_mut, body_affine_append_mut);
+
+extern "C" fn body_indexset_eq(f: &mut abi::Frame) {
+    let a = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { 0 };
+    let b = if f.arg(1) >= 0x1000 { rd64(f.arg(1)) } else { 0 };
+    let eq = if a == b { 1 } else if a != 0 && b != 0 { (unsafe { objc::msg_send(a, "isEqual:", &[b]) } != 0) as u64 } else { 0 };
+    f.ret1(eq);
+}
+crate::swift_entry!(obuntu_fex_indexset_eq, body_indexset_eq);
+
+extern "C" fn body_indexpath_desc(f: &mut abi::Frame) {
+    let (w0, w1) = stdlib::rust_to_string("IndexPath");
+    f.ret2(w0, w1);
+}
+crate::swift_entry!(obuntu_fex_indexpath_desc, body_indexpath_desc);
+
+extern "C" fn body_indexpath_lt(f: &mut abi::Frame) {
+    let a = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { 0 };
+    let b = if f.arg(1) >= 0x1000 { rd64(f.arg(1)) } else { 0 };
+    f.ret1((a < b) as u64);
+}
+crate::swift_entry!(obuntu_fex_indexpath_lt, body_indexpath_lt);
+
+extern "C" fn body_indexpath_ge(f: &mut abi::Frame) {
+    let a = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { 0 };
+    let b = if f.arg(1) >= 0x1000 { rd64(f.arg(1)) } else { 0 };
+    f.ret1((a >= b) as u64);
+}
+crate::swift_entry!(obuntu_fex_indexpath_ge, body_indexpath_ge);
+
+extern "C" fn body_charset_from_ns(f: &mut abi::Frame) {
+    let ns = f.arg(0);
+    if f.indirect >= 0x1000 {
+        let obj = if ns != 0 { super::interop::objc_retain(ns) } else { 0 };
+        wr64(f.indirect, obj);
+    }
+}
+crate::swift_entry!(obuntu_fex_charset_from_ns, body_charset_from_ns);
+
+extern "C" fn body_str_hash(f: &mut abi::Frame) {
+    let (w0, w1) = if f.self_ >= 0x1000 { (rd64(f.self_), rd64(f.self_ + 8)) } else { (f.arg(0), f.arg(1)) };
+    let s = stdlib::string_to_rust(w0, w1);
+    let mut h: u64 = 14695981039346656037;
+    for b in s.as_bytes() { h ^= *b as u64; h = h.wrapping_mul(1099511628211); }
+    f.ret1(h);
+}
+crate::swift_entry!(obuntu_fex_str_hash, body_str_hash);
+
+extern "C" fn body_ns_appending_format(f: &mut abi::Frame) {
+    let this = f.self_;
+    let fmt = f.arg(0);
+    if this != 0 && fmt != 0 {
+        let r = unsafe { objc::msg_send(this, "stringByAppendingString:", &[fmt]) };
+        f.ret1(r);
+    } else {
+        f.ret1(this);
+    }
+}
+crate::swift_entry!(obuntu_fex_ns_appending_format, body_ns_appending_format);
+
+extern "C" fn body_sched_now(f: &mut abi::Frame) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() - 978307200.0)
+        .unwrap_or(0.0);
+    f.fret[0] = secs.to_bits();
+    f.ret1(secs.to_bits());
+}
+crate::swift_entry!(obuntu_fex_sched_now, body_sched_now);
+
+extern "C" fn body_sched_run_action(f: &mut abi::Frame) {
+    // Run Combine Scheduler closure (scan for fn_ptr, ctx)
+    let (act_fn, act_ctx) = (f.arg(1), f.arg(2));
+    if act_fn >= 0x1000 {
+        let mut c = abi::SwiftCall { func: act_fn, self_: act_ctx, ..Default::default() };
+        abi::invoke(&mut c);
+    }
+    f.ret1(0);
+}
+crate::swift_entry!(obuntu_fex_sched_run, body_sched_run_action);
+
+extern "C" fn body_coro_noop_resume(f: &mut abi::Frame) {
+    let _ = f;
+}
+crate::swift_entry!(obuntu_fex_coro_resume, body_coro_noop_resume);
+
+extern "C" fn body_coro_modify_zero(f: &mut abi::Frame) {
+    static BUF: [u64; 4] = [0; 4];
+    f.ret2(crate::entry_addr!(obuntu_fex_coro_resume), BUF.as_ptr() as u64);
+}
+crate::swift_entry!(obuntu_fex_coro_modify_zero, body_coro_modify_zero);
+
 pub fn resolve(name: &str) -> Option<u64> {
     let hit = match name {
+        "_$s10Foundation4DataV11DeallocatorO13virtualMemoryyA2EmFWC" => &DEALLOC_TAG_VM as *const u32 as u64,
+        "_$s10Foundation4DataV11DeallocatorO5unmapyA2EmFWC" => &DEALLOC_TAG_UNMAP as *const u32 as u64,
+        "_$s10Foundation4DataV11DeallocatorO4freeyA2EmFWC" => &DEALLOC_TAG_FREE as *const u32 as u64,
+        "_$s10Foundation4DataV11DeallocatorO4noneyA2EmFWC" => &DEALLOC_TAG_NONE as *const u32 as u64,
+        "_$s10Foundation4DataV11DeallocatorO6customyAEySv_SitccAEmFWC" => &DEALLOC_TAG_CUSTOM as *const u32 as u64,
+        "_$s10Foundation4DataV11DeallocatorO12_deallocatoryySv_Sitcvg" => {
+            crate::entry_addr!(obuntu_data_deallocator_get)
+        }
+        "_$s10Foundation4DataV15_RepresentationOyACSnySiGcig" => crate::entry_addr!(obuntu_data_repr_subrange),
+        "_$s10Foundation4DataV15_RepresentationOys5UInt8VSicig" => crate::entry_addr!(obuntu_data_repr_byte_at),
+        "_$s10Foundation4DataV15_RepresentationOyAESWcfC" => crate::entry_addr!(obuntu_data_repr_init_buf),
+        "_$s10Foundation4DataV15_RepresentationO6append10contentsOfySW_tF" => crate::entry_addr!(obuntu_data_repr_append),
+        "_$s10Foundation4DataV15_RepresentationO5countSivs" => crate::entry_addr!(obuntu_data_repr_set_count),
+        "_$s10Foundation4DataV15_RepresentationO15replaceSubrange_4with5countySnySiG_SVSgSitF" => {
+            crate::entry_addr!(obuntu_data_repr_replace)
+        }
+        "_$s10Foundation4DataV15_RepresentationO10resetBytes2inySnySiG_tF" => crate::entry_addr!(obuntu_data_repr_reset),
+        "_$s10Foundation4DataV15_RepresentationO22withUnsafeMutableBytesyxxSwKXEKlF" => {
+            crate::entry_addr!(obuntu_data_repr_with_mut_bytes)
+        }
+        "_$s10Foundation4DataV13_copyContents12initializingAC8IteratorV_SitSrys5UInt8VG_tF" => {
+            crate::entry_addr!(obuntu_data_copy_contents)
+        }
+        "_$s10Foundation4DataV8IteratorV_2atAeC_SitcfC" => crate::entry_addr!(obuntu_data_iter_init),
+        "_$s10Foundation4DataV8IteratorV4nexts5UInt8VSgyF" => crate::entry_addr!(obuntu_data_iter_next),
         // ---- CocoaError / URLError / POSIXError / MachError / Bridged Errors ----
         "_$s10Foundation10CocoaErrorV4CodeV13userCancelledAEvgZ" => crate::entry_addr!(obuntu_fex_cocoa_user_cancelled),
         "_$s10Foundation10CocoaErrorV14fileNoSuchFileAC4CodeVvgZ"
         | "_$s10Foundation10CocoaErrorV4CodeV14fileNoSuchFileAEvgZ" => crate::entry_addr!(obuntu_fex_cocoa_file_no_such),
-        "_$s10Foundation10CocoaErrorV18fileReadNoSuchFileAC4CodeVvgZ" => crate::entry_addr!(obuntu_fex_cocoa_file_read_no_such),
-        "_$s10Foundation10CocoaErrorV19fileWriteFileExistsAC4CodeVvgZ" => crate::entry_addr!(obuntu_fex_cocoa_file_write_exists),
+        "_$s10Foundation10CocoaErrorV18fileReadNoSuchFileAC4CodeVvgZ"
+        | "_$s10Foundation10CocoaErrorV4CodeV18fileReadNoSuchFileAEvgZ" => crate::entry_addr!(obuntu_fex_cocoa_file_read_no_such),
+        "_$s10Foundation10CocoaErrorV4CodeV23fileReadInvalidFileNameAEvgZ" => crate::entry_addr!(obuntu_fex_cocoa_file_read_invalid_name),
+        "_$s10Foundation10CocoaErrorV19fileWriteFileExistsAC4CodeVvgZ"
+        | "_$s10Foundation10CocoaErrorV4CodeV19fileWriteFileExistsAEvgZ" => crate::entry_addr!(obuntu_fex_cocoa_file_write_exists),
         "_$s10Foundation10CocoaErrorV4CodeV19fileReadCorruptFileAEvgZ" => crate::entry_addr!(obuntu_fex_cocoa_file_read_corrupt),
+        "_$s10Foundation10CocoaErrorV4CodeV17coderInvalidValueAEvgZ" => crate::entry_addr!(obuntu_fex_cocoa_coder_invalid_value),
         "_$s10Foundation10CocoaErrorV4CodeV25userActivityHandoffFailedAEvgZ" => crate::entry_addr!(obuntu_fex_cocoa_handoff_failed),
         "_$s10Foundation10CocoaErrorV5error_8userInfo3urls0C0_pAC4CodeV_SDys11AnyHashableVypGSgAA3URLVSgtFZ" => crate::entry_addr!(obuntu_fex_cocoa_make_err),
+        "_$s10Foundation8URLErrorV11errorDomainSSvgZ" => crate::entry_addr!(obuntu_fex_url_error_domain),
         "_$s10Foundation8URLErrorV9cancelledAC4CodeVvgZ" => crate::entry_addr!(obuntu_fex_url_cancelled),
-        "_$s10Foundation8URLErrorV4CodeV6badURLAEvgZ" => crate::entry_addr!(obuntu_fex_url_bad_url),
+        "_$s10Foundation8URLErrorV6badURLAC4CodeVvgZ"
+        | "_$s10Foundation8URLErrorV4CodeV6badURLAEvgZ" => crate::entry_addr!(obuntu_fex_url_bad_url),
+        "_$s10Foundation4DataV10LargeSliceV6append10contentsOfySW_tF"
+        | "_$s10Foundation4DataV11InlineSliceV6append10contentsOfySW_tF" => crate::entry_addr!(obuntu_data_repr_append),
+        "_$s10Foundation4DataV11descriptionSSvg" => crate::entry_addr!(obuntu_fex_data_desc),
+        "_$s10Foundation4DataV34_conditionallyBridgeFromObjectiveC_6resultSbSo6NSDataC_ACSgztFZ" => crate::entry_addr!(obuntu_fex_data_cond_bridge),
+        "_$sSd10FoundationE34_conditionallyBridgeFromObjectiveC_6resultSbSo8NSNumberC_SdSgztFZ" => crate::entry_addr!(obuntu_fex_double_cond_bridge),
+        "_$ss6UInt32V10FoundationE19_bridgeToObjectiveCSo8NSNumberCyF" => crate::entry_addr!(obuntu_fex_u32_bridge_nsnum),
+        "_$s10Foundation15AffineTransformVACycfC"
+        | "_$s10Foundation15AffineTransformV8identityACvgZ" => crate::entry_addr!(obuntu_fex_affine_id),
+        "_$s10Foundation15AffineTransformV14translationByX3byYAC12CoreGraphics7CGFloatV_AHtcfC" => crate::entry_addr!(obuntu_fex_affine_trans_init),
+        "_$s10Foundation15AffineTransformV8scaleByX3byYAC12CoreGraphics7CGFloatV_AHtcfC" => crate::entry_addr!(obuntu_fex_affine_scale_init),
+        "_$s10Foundation15AffineTransformV5scaleyy12CoreGraphics7CGFloatVF" => crate::entry_addr!(obuntu_fex_affine_scale_mut),
+        "_$s10Foundation15AffineTransformV9translate1x1yy12CoreGraphics7CGFloatV_AItF" => crate::entry_addr!(obuntu_fex_affine_trans_mut),
+        "_$s10Foundation15AffineTransformV6rotate9byDegreesy12CoreGraphics7CGFloatV_tF" => crate::entry_addr!(obuntu_fex_affine_rot_mut),
+        "_$s10Foundation15AffineTransformV6appendyyACF" => crate::entry_addr!(obuntu_fex_affine_append_mut),
+        "_$s10Foundation8IndexSetV2eeoiySbAC_ACtFZ" => crate::entry_addr!(obuntu_fex_indexset_eq),
+        "_$s10Foundation9IndexPathV16debugDescriptionSSvg" => crate::entry_addr!(obuntu_fex_indexpath_desc),
+        "_$s10Foundation9IndexPathV1loiySbAC_ACtFZ" => crate::entry_addr!(obuntu_fex_indexpath_lt),
+        "_$s10Foundation9IndexPathV2geoiySbAC_ACtFZ" => crate::entry_addr!(obuntu_fex_indexpath_ge),
+        "_$s10Foundation12CharacterSetV36_unconditionallyBridgeFromObjectiveCyACSo011NSCharacterC0CSgFZ" => crate::entry_addr!(obuntu_fex_charset_from_ns),
+        "_$sSy10FoundationE4hashSivg" => crate::entry_addr!(obuntu_fex_str_hash),
+        "_$sSo8NSStringC10FoundationE15appendingFormatyA2B_s7CVarArg_pdtF" => crate::entry_addr!(obuntu_fex_ns_appending_format),
+        "_$s10Foundation10URLRequestV8httpBodyAA4DataVSgvM"
+        | "_$s10Foundation11JSONEncoderC16outputFormattingAC06OutputD0VvMTj" => crate::entry_addr!(obuntu_fex_coro_modify_zero),
+        "_$sSo16NSOperationQueueC10FoundationE3nowAbCE17SchedulerTimeTypeVvg"
+        | "_$sSo9NSRunLoopC10FoundationE3nowAbCE17SchedulerTimeTypeVvg" => crate::entry_addr!(obuntu_fex_sched_now),
+        "_$sSo16NSOperationQueueC10FoundationE8schedule7options_yAbCE16SchedulerOptionsVSg_yyctF"
+        | "_$sSo9NSRunLoopC10FoundationE8schedule7options_yAbCE16SchedulerOptionsVSg_yyctF" => crate::entry_addr!(obuntu_fex_sched_run),
+        "_$s10Foundation13ParseStrategyPA2A4DateV18ISO8601FormatStyleVRszrlE7iso8601AGvgZ"
+        | "_$s10Foundation4DateV18ISO8601FormatStyleV13timeSeparatoryA2E04TimeG0OF"
+        | "_$s10Foundation8IndexSetV9rangeViewAC05RangeE0Vvg"
+        | "_$s10Foundation9IndexPathV4hash4intoys6HasherVz_tF"
+        | "_$s10Foundation12CharacterSetV6insertySb8inserted_s7UnicodeO6ScalarV17memberAfterInserttAIF"
+        | "_$s10Foundation17URLResourceValuesV17contentAccessDateAA0F0VSgvg"
+        | "_$s10Foundation27_KeyValueCodingAndObservingPAAE010willChangeC03forys0B4PathCyxqd__Gn_tlF"
+        | "_$s10Foundation27_KeyValueCodingAndObservingPAAE09didChangeC03forys0B4PathCyxqd__Gn_tlF"
+        | "_$sSD10FoundationE26_forceBridgeFromObjectiveC_6resultySo12NSDictionaryC_SDyxq_GSgztFZ"
+        | "_$sSa10FoundationE26_forceBridgeFromObjectiveC_6resultySo7NSArrayC_SayxGSgztFZ"
+        | "_$sSh10FoundationE34_conditionallyBridgeFromObjectiveC_6resultSbSo5NSSetC_ShyxGSgztFZ"
+        | "_$sSo12NSDictionaryC10FoundationE12makeIteratorAbCE0D0CyF"
+        | "_$sSo12NSDictionaryC10FoundationE8IteratorC4nextyp3key_yp5valuetSgyF"
+        | "_$sSo12NSExpressionC10FoundationE10forKeyPathABs0dE0Cyxq_G_tcr0_lufC"
+        | "_$sSo5NSSetC10FoundationE12arrayLiteralABypd_tcfC"
+        | "_$sSo9NSScannerC10FoundationE18scanUpToCharacters4fromSSSgAC12CharacterSetV_tF"
+        | "_$sSM10FoundationSkRzrlE4sort5usingyqd___tAA14SortComparatorRd__8ComparedQyd__7ElementSTRtzlF"
+        | "_$sSy10FoundationE19enumerateSubstrings2in7options_yqd___So26NSStringEnumerationOptionsVySSSg_SnySS5IndexVGAJSbztctSXRd__AI5BoundRtd__lF"
+        | "_$sSo16NSOperationQueueC10FoundationE16minimumToleranceAbCE17SchedulerTimeTypeV6StrideVvg"
+        | "_$sSo16NSOperationQueueC10FoundationE17SchedulerTimeTypeVyAeC4DateVcfC"
+        | "_$sSo16NSOperationQueueC10FoundationE8schedule5after8interval9tolerance7options_7Combine11Cancellable_pAbCE17SchedulerTimeTypeV_AL6StrideVAnbCE0K7OptionsVSgyyctF"
+        | "_$sSo16NSOperationQueueC10FoundationE8schedule5after9tolerance7options_yAbCE17SchedulerTimeTypeV_AI6StrideVAbCE0H7OptionsVSgyyctF"
+        | "_$sSo9NSRunLoopC10FoundationE16minimumToleranceAbCE17SchedulerTimeTypeV6StrideVvg"
+        | "_$sSo9NSRunLoopC10FoundationE17SchedulerTimeTypeVyAeC4DateVcfC"
+        | "_$sSo9NSRunLoopC10FoundationE8schedule5after8interval9tolerance7options_7Combine11Cancellable_pAbCE17SchedulerTimeTypeV_AL6StrideVAnbCE0K7OptionsVSgyyctF"
+        | "_$sSo9NSRunLoopC10FoundationE8schedule5after9tolerance7options_yAbCE17SchedulerTimeTypeV_AI6StrideVAbCE0H7OptionsVSgyyctF" => {
+            crate::entry_addr!(obuntu_fex_zero)
+        }
         "_$s10Foundation8URLErrorV4CodeV8timedOutAEvgZ" => crate::entry_addr!(obuntu_fex_url_timed_out),
         "_$s10Foundation8URLErrorV4CodeV14unsupportedURLAEvgZ" => crate::entry_addr!(obuntu_fex_url_unsupported),
         "_$s10Foundation8URLErrorV4CodeV14cannotFindHostAEvgZ" => crate::entry_addr!(obuntu_fex_url_cannot_find_host),
@@ -1540,22 +2093,10 @@ pub fn resolve(name: &str) -> Option<u64> {
         | "_$s10Foundation3URLV22UniformTypeIdentifiersE22appendingPathExtension3forAcD6UTTypeV_tF"
         | "_$s10Foundation3URLV_8strategyAC10ParseInputQz_xtKcAA0D8StrategyRzAC0D6OutputRtzlufC"
         | "_$s10Foundation4DataV10LargeSliceV21ensureUniqueReferenceyyF"
-        | "_$s10Foundation4DataV11DeallocatorO12_deallocatoryySv_Sitcvg"
         | "_$s10Foundation4DataV11InlineSliceV21ensureUniqueReferenceyyF"
-        | "_$s10Foundation4DataV13_copyContents12initializingAC8IteratorV_SitSrys5UInt8VG_tF"
-        | "_$s10Foundation4DataV15_RepresentationO10resetBytes2inySnySiG_tF"
-        | "_$s10Foundation4DataV15_RepresentationO15replaceSubrange_4with5countySnySiG_SVSgSitF"
         | "_$s10Foundation4DataV15_RepresentationO15reserveCapacityyySiF"
-        | "_$s10Foundation4DataV15_RepresentationO22withUnsafeMutableBytesyxxSwKXEKlF"
-        | "_$s10Foundation4DataV15_RepresentationO5countSivs"
-        | "_$s10Foundation4DataV15_RepresentationO6append10contentsOfySW_tF"
-        | "_$s10Foundation4DataV15_RepresentationOyACSnySiGcig"
-        | "_$s10Foundation4DataV15_RepresentationOyAESWcfC"
-        | "_$s10Foundation4DataV15_RepresentationOys5UInt8VSicig"
         | "_$s10Foundation4DataV4fromACs7Decoder_p_tKcfC"
         | "_$s10Foundation4DataV6encode2toys7Encoder_p_tKF"
-        | "_$s10Foundation4DataV8IteratorV4nexts5UInt8VSgyF"
-        | "_$s10Foundation4DataV8IteratorV_2atAeC_SitcfC"
         | "_$s10Foundation4DateV12FormatStringV0D13InterpolationV06appendE03dayyAC0C5StyleV6SymbolV3DayV_tF"
         | "_$s10Foundation4DateV12FormatStringV0D13InterpolationV06appendE04houryAC0C5StyleV6SymbolV12VerbatimHourV_tF"
         | "_$s10Foundation4DateV12FormatStringV0D13InterpolationV06appendE04yearyAC0C5StyleV6SymbolV4YearV_tF"

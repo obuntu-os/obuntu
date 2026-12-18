@@ -13,9 +13,11 @@ pub fn register() {
     reg_session();
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Parts {
     scheme: String,
+    user: String,
+    password: String,
     host: String,
     port: i64,
     path: String,
@@ -48,6 +50,8 @@ fn reg_url() {
         .inst("relativePath", url_path as *const (), "@@:")
         .inst("path", url_path as *const (), "@@:")
         .inst("scheme", url_scheme as *const (), "@@:")
+        .inst("user", url_user as *const (), "@@:")
+        .inst("password", url_password as *const (), "@@:")
         .inst("host", url_host as *const (), "@@:")
         .inst("port", url_port as *const (), "@@:")
         .inst("query", url_query as *const (), "@@:")
@@ -82,6 +86,8 @@ fn reg_url() {
         .inst("string", comp_string as *const (), "@@:")
         .inst("URL", comp_url as *const (), "@@:")
         .inst("scheme", comp_scheme as *const (), "@@:")
+        .inst("user", comp_user as *const (), "@@:")
+        .inst("password", comp_password as *const (), "@@:")
         .inst("host", comp_host as *const (), "@@:")
         .inst("path", comp_path as *const (), "@@:")
         .inst("query", comp_query as *const (), "@@:")
@@ -90,8 +96,12 @@ fn reg_url() {
         .inst("setScheme:", comp_set_scheme as *const (), "v@:@")
         .inst("setHost:", comp_set_host as *const (), "v@:@")
         .inst("setPort:", comp_set_port as *const (), "v@:@")
-        .inst("setUser:", comp_set_noop as *const (), "v@:@")
-        .inst("setPassword:", comp_set_noop as *const (), "v@:@")
+        .inst("setUser:", comp_set_user as *const (), "v@:@")
+        .inst("setPassword:", comp_set_password as *const (), "v@:@")
+        .inst("percentEncodedUser", comp_user as *const (), "@@:")
+        .inst("setPercentEncodedUser:", comp_set_user as *const (), "v@:@")
+        .inst("percentEncodedPassword", comp_password as *const (), "@@:")
+        .inst("setPercentEncodedPassword:", comp_set_password as *const (), "v@:@")
         .inst("setPath:", comp_set_path as *const (), "v@:@")
         .inst("setQuery:", comp_set_query as *const (), "v@:@")
         .inst("setFragment:", comp_set_frag as *const (), "v@:@")
@@ -217,6 +227,10 @@ fn reg_session() {
         .inst("dataTaskWithURL:completionHandler:", sess_url as *const (), "@@:@@")
         .inst("dataTaskWithURL:", sess_url_only as *const (), "@@:@")
         .inst("uploadTaskWithRequest:fromData:completionHandler:", sess_upload as *const (), "@@:@@@")
+        .inst("uploadTaskWithRequest:fromData:", sess_upload_data_only as *const (), "@@:@@")
+        .inst("uploadTaskWithRequest:fromFile:completionHandler:", sess_upload_file as *const (), "@@:@@@")
+        .inst("uploadTaskWithRequest:fromFile:", sess_upload_file_only as *const (), "@@:@@")
+        .inst("uploadTaskWithStreamedRequest:", sess_upload_streamed as *const (), "@@:@")
         .inst("downloadTaskWithURL:completionHandler:", sess_dl_url as *const (), "@@:@@")
         .inst("downloadTaskWithURL:", sess_dl_url_only as *const (), "@@:@")
         .inst("downloadTaskWithRequest:completionHandler:", sess_dl_req as *const (), "@@:@@")
@@ -535,6 +549,8 @@ unsafe extern "C" fn url_path(this: u64, _: u64) -> u64 {
     ns(&p)
 }
 unsafe extern "C" fn url_scheme(this: u64, _: u64) -> u64 { owned_copy(bridge::url_copy_scheme(this as _)) }
+unsafe extern "C" fn url_user(this: u64, _: u64) -> u64 { owned_copy(bridge::url_copy_user(this as _)) }
+unsafe extern "C" fn url_password(this: u64, _: u64) -> u64 { owned_copy(bridge::url_copy_password(this as _)) }
 unsafe extern "C" fn url_host(this: u64, _: u64) -> u64 { owned_copy(bridge::url_copy_host(this as _)) }
 unsafe extern "C" fn url_port(this: u64, _: u64) -> u64 {
     let p = bridge::url_port(this as _);
@@ -765,6 +781,15 @@ fn parse_parts(s: &str) -> Parts {
         (rest.to_string(), String::new())
     };
     if scheme == "file" { hostport.clear(); }
+    let (user, password, hostport) = if let Some((userinfo, hp)) = hostport.rsplit_once('@') {
+        if let Some((u, p)) = userinfo.split_once(':') {
+            (u.to_string(), p.to_string(), hp.to_string())
+        } else {
+            (userinfo.to_string(), String::new(), hp.to_string())
+        }
+    } else {
+        (String::new(), String::new(), hostport)
+    };
     let (host, port) = if let Some((h, p)) = hostport.rsplit_once(':') {
         (h.to_string(), p.parse().unwrap_or(-1))
     } else {
@@ -772,7 +797,7 @@ fn parse_parts(s: &str) -> Parts {
     };
     let (path, qf) = if let Some(i) = pathq.find('?') { (pathq[..i].to_string(), pathq[i + 1..].to_string()) } else { (pathq, String::new()) };
     let (query, fragment) = if let Some(i) = qf.find('#') { (qf[..i].to_string(), qf[i + 1..].to_string()) } else { (qf, String::new()) };
-    Parts { scheme, host, port, path, query, fragment }
+    Parts { scheme, user, password, host, port, path, query, fragment }
 }
 fn join_parts(p: &Parts) -> String {
     let mut s = String::new();
@@ -781,6 +806,14 @@ fn join_parts(p: &Parts) -> String {
         s.push_str("://");
     }
     if !p.host.is_empty() {
+        if !p.user.is_empty() {
+            s.push_str(&p.user);
+            if !p.password.is_empty() {
+                s.push(':');
+                s.push_str(&p.password);
+            }
+            s.push('@');
+        }
         s.push_str(&p.host);
         if p.port >= 0 { s.push(':'); s.push_str(&p.port.to_string()); }
         if !p.path.is_empty() && !p.path.starts_with('/') {
@@ -822,7 +855,7 @@ unsafe extern "C" fn comp_copy_zone(this: u64, s: u64, _z: u64) -> u64 {
     comp_copy(this, s)
 }
 fn parts_of(this: u64) -> Parts {
-    PARTS.lock().unwrap_or_else(|e| e.into_inner()).get(&this).cloned().unwrap_or(Parts { scheme: String::new(), host: String::new(), port: -1, path: String::new(), query: String::new(), fragment: String::new() })
+    PARTS.lock().unwrap_or_else(|e| e.into_inner()).get(&this).cloned().unwrap_or(Parts { port: -1, ..Default::default() })
 }
 unsafe extern "C" fn comp_string(this: u64, _: u64) -> u64 { ns(&join_parts(&parts_of(this))) }
 unsafe extern "C" fn comp_url(this: u64, _: u64) -> u64 {
@@ -838,6 +871,8 @@ unsafe extern "C" fn comp_url_rel(this: u64, _: u64, base: u64) -> u64 {
     autorelease(u as u64)
 }
 unsafe extern "C" fn comp_scheme(this: u64, _: u64) -> u64 { let p = parts_of(this); if p.scheme.is_empty() { 0 } else { ns(&p.scheme) } }
+unsafe extern "C" fn comp_user(this: u64, _: u64) -> u64 { let p = parts_of(this); if p.user.is_empty() { 0 } else { ns(&p.user) } }
+unsafe extern "C" fn comp_password(this: u64, _: u64) -> u64 { let p = parts_of(this); if p.password.is_empty() { 0 } else { ns(&p.password) } }
 unsafe extern "C" fn comp_host(this: u64, _: u64) -> u64 { let p = parts_of(this); if p.host.is_empty() { 0 } else { ns(&p.host) } }
 unsafe extern "C" fn comp_path(this: u64, _: u64) -> u64 { ns(&parts_of(this).path) }
 unsafe extern "C" fn comp_query(this: u64, _: u64) -> u64 { let p = parts_of(this); if p.query.is_empty() { 0 } else { ns(&p.query) } }
@@ -848,10 +883,12 @@ unsafe extern "C" fn comp_port(this: u64, _: u64) -> u64 {
 }
 fn edit(this: u64, f: impl FnOnce(&mut Parts)) {
     let mut g = PARTS.lock().unwrap_or_else(|e| e.into_inner());
-    let e = g.entry(this).or_insert(Parts { scheme: String::new(), host: String::new(), port: -1, path: String::new(), query: String::new(), fragment: String::new() });
+    let e = g.entry(this).or_insert(Parts { port: -1, ..Default::default() });
     f(e);
 }
 unsafe extern "C" fn comp_set_scheme(this: u64, _: u64, v: u64) { edit(this, |p| p.scheme = text(v)); }
+unsafe extern "C" fn comp_set_user(this: u64, _: u64, v: u64) { edit(this, |p| p.user = text(v)); }
+unsafe extern "C" fn comp_set_password(this: u64, _: u64, v: u64) { edit(this, |p| p.password = text(v)); }
 unsafe extern "C" fn comp_set_host(this: u64, _: u64, v: u64) { edit(this, |p| p.host = text(v)); }
 unsafe extern "C" fn comp_set_path(this: u64, _: u64, v: u64) { edit(this, |p| p.path = text(v)); }
 unsafe extern "C" fn comp_set_query(this: u64, _: u64, v: u64) { edit(this, |p| p.query = text(v)); }
@@ -1315,6 +1352,30 @@ unsafe extern "C" fn sess_upload(this: u64, _: u64, req: u64, data: u64, block: 
     }
     autorelease(task)
 }
+unsafe extern "C" fn sess_upload_data_only(this: u64, cmd: u64, req: u64, data: u64) -> u64 {
+    sess_upload(this, cmd, req, data, 0)
+}
+unsafe extern "C" fn sess_upload_file(this: u64, _: u64, req: u64, file_url: u64, block: u64) -> u64 {
+    let task = task_from_req_kind(this, req, block, false, true);
+    if file_url != 0 {
+        let path = bridge::url_fs_path(file_url as _).unwrap_or_else(|| {
+            let s = text(file_url);
+            s.strip_prefix("file://").unwrap_or(&s).to_string()
+        });
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Some(t) = TASKS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&task) {
+                t.body = bytes;
+            }
+        }
+    }
+    autorelease(task)
+}
+unsafe extern "C" fn sess_upload_file_only(this: u64, cmd: u64, req: u64, file_url: u64) -> u64 {
+    sess_upload_file(this, cmd, req, file_url, 0)
+}
+unsafe extern "C" fn sess_upload_streamed(this: u64, _: u64, req: u64) -> u64 {
+    autorelease(task_from_req_kind(this, req, 0, false, true))
+}
 unsafe extern "C" fn cfg_default(_c: u64, _: u64) -> u64 {
     let obj = objc::msg_send(class("NSURLSessionConfiguration"), "new", &[]);
     CFGS.lock().unwrap_or_else(|e| e.into_inner()).insert(obj, CfgState::default());
@@ -1707,11 +1768,13 @@ unsafe extern "C" fn task_state(this: u64, _: u64) -> u64 {
     TASKS.lock().unwrap_or_else(|e| e.into_inner()).get(&this).map(|t| t.state as u64).unwrap_or(0)
 }
 unsafe extern "C" fn task_error(this: u64, _: u64) -> u64 {
-    TASKS.lock().unwrap_or_else(|e| e.into_inner()).get(&this).map(|t| t.error).unwrap_or(0)
+    let e = TASKS.lock().unwrap_or_else(|e| e.into_inner()).get(&this).map(|t| t.error).unwrap_or(0);
+    if e != 0 { autorelease(objc::retain_object(e)) } else { 0 }
 }
 unsafe extern "C" fn task_id(this: u64, _: u64) -> u64 { this & 0xffff_ffff }
 unsafe extern "C" fn task_desc(this: u64, _: u64) -> u64 {
-    TASKS.lock().unwrap_or_else(|e| e.into_inner()).get(&this).map(|t| t.desc).unwrap_or(0)
+    let d = TASKS.lock().unwrap_or_else(|e| e.into_inner()).get(&this).map(|t| t.desc).unwrap_or(0);
+    if d != 0 { autorelease(bridge::retain(d as _) as u64) } else { 0 }
 }
 unsafe extern "C" fn task_set_desc(this: u64, _: u64, d: u64) {
     if d != 0 { bridge::retain(d as _); }
@@ -1727,10 +1790,12 @@ unsafe extern "C" fn task_set_prio(this: u64, _: u64, p: f32) {
     if let Some(t) = TASKS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&this) { t.prio = p; }
 }
 unsafe extern "C" fn task_req(this: u64, _: u64) -> u64 {
-    TASKS.lock().unwrap_or_else(|e| e.into_inner()).get(&this).map(|t| t.req).unwrap_or(0)
+    let r = TASKS.lock().unwrap_or_else(|e| e.into_inner()).get(&this).map(|t| t.req).unwrap_or(0);
+    if r != 0 { autorelease(objc::retain_object(r)) } else { 0 }
 }
 unsafe extern "C" fn task_resp(this: u64, _: u64) -> u64 {
-    TASKS.lock().unwrap_or_else(|e| e.into_inner()).get(&this).map(|t| t.resp).unwrap_or(0)
+    let r = TASKS.lock().unwrap_or_else(|e| e.into_inner()).get(&this).map(|t| t.resp).unwrap_or(0);
+    if r != 0 { autorelease(objc::retain_object(r)) } else { 0 }
 }
 unsafe extern "C" fn task_resume(this: u64, _: u64) {
     let task = TASKS.lock().unwrap_or_else(|e| e.into_inner()).get(&this).cloned();
@@ -1742,11 +1807,21 @@ unsafe extern "C" fn task_resume(this: u64, _: u64) {
         crate::frameworks::tsd::ensure();
         let pool = crate::frameworks::objc::pool_push_token();
         let (data, resp, err) = perform(&task);
-        if let Some(t) = TASKS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&id) {
-            t.state = 3;
-            t.error = err;
-            t.resp = resp;
-        }
+        let (old_err, old_resp) = {
+            let mut g = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(t) = g.get_mut(&id) {
+                t.state = 3;
+                if err != 0 { objc::retain_object(err); }
+                if resp != 0 { objc::retain_object(resp); }
+                let oe = std::mem::replace(&mut t.error, err);
+                let or = std::mem::replace(&mut t.resp, resp);
+                (oe, or)
+            } else {
+                (0, 0)
+            }
+        };
+        if old_err != 0 { release_msg(old_err); }
+        if old_resp != 0 { release_msg(old_resp); }
         if task.block != 0 {
             if task.is_download {
                 let loc = if data != 0 && err == 0 {
@@ -1801,6 +1876,7 @@ unsafe extern "C" fn task_resume(this: u64, _: u64) {
         }
         if data != 0 { release_msg(data); }
         if resp != 0 { release_msg(resp); }
+        if err != 0 { release_msg(err); }
         crate::frameworks::objc::pool_pop_token(pool);
         objc::release_object(id);
     });
@@ -2374,7 +2450,10 @@ fn ws_worker_inner(task_id: u64, sess: u64, url_str: String, headers: Vec<(Strin
         ws_fail_all(task_id, sess, &st, -1001, "curl_easy_init failed");
         return;
     }
-    unsafe { curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1i64); }
+    unsafe {
+        curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1i64);
+        curl_easy_setopt(h, CURLOPT_CA_CACHE_TIMEOUT, 0i64);
+    }
     let Ok(c_url) = CString::new(url_str.clone()) else {
         unsafe { curl_easy_cleanup(h) };
         ws_fail_all(task_id, sess, &st, -1000, "invalid websocket URL");
@@ -2400,7 +2479,10 @@ fn ws_worker_inner(task_id: u64, sess: u64, url_str: String, headers: Vec<(Strin
     if !list.is_null() {
         unsafe { curl_easy_setopt(h, CURLOPT_HTTPHEADER, list) };
     }
-    let rc = unsafe { curl_easy_perform(h) };
+    let rc = {
+        let _tls_guard = CURL_TLS_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { curl_easy_perform(h) }
+    };
     if !list.is_null() {
         unsafe { curl_slist_free_all(list) };
     }

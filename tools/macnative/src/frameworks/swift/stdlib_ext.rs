@@ -1190,10 +1190,208 @@ crate::swift_entry!(obuntu_stx_decoding_err_corrupt, body_decoding_err_corrupt);
 
 // ---------------------------------------------------------------- Generic Collection / Sequence / Dictionary / Set / Lazy
 
-extern "C" fn body_generic_zero(f: &mut abi::Frame) {
-    if f.indirect >= 0x1000 {
-        unsafe { std::ptr::write_bytes(f.indirect as *mut u8, 0, 32) };
+// ---- Additional stdlib implementations (Array, OptionSet, Range, Hash, Random, Coroutine) ----
+
+extern "C" fn body_stx_coro_noop(_f: &mut abi::Frame) {}
+crate::swift_entry!(obuntu_stx_coro_noop, body_stx_coro_noop);
+
+/// `Array.subscript.modify` (`_$sSayxSiciM`): coroutine yielding `&mut arr[idx]`.
+extern "C" fn body_array_sub_modify(f: &mut abi::Frame) {
+    // arg(0) = coro buffer, arg(1) = index, arg(2) = element metadata, f.self_ = &mut Array storage ptr
+    let idx = f.arg(1) as usize;
+    let elem_md = f.arg(2);
+    let storage = if f.self_ >= 0x1000 { rd64(f.self_) } else { 0 };
+    let stride = if elem_md >= 0x1000 { super::metadata::stride_of(elem_md).max(1) } else { 8 };
+    let elem_ptr = if storage >= 0x1000 { storage + 32 + (idx * stride) as u64 } else { 0 };
+    f.ret2(crate::entry_addr!(obuntu_stx_coro_noop), elem_ptr);
+}
+crate::swift_entry!(obuntu_stx_array_sub_modify, body_array_sub_modify);
+
+extern "C" fn body_array_capacity(f: &mut abi::Frame) {
+    let storage = if f.self_ >= 0x1000 { rd64(f.self_) } else { f.arg(0) };
+    let cap = if storage >= 0x1000 { (rd64(storage + 24) >> 1) as u64 } else { 0 };
+    f.ret1(cap);
+}
+crate::swift_entry!(obuntu_stx_array_cap, body_array_capacity);
+
+extern "C" fn body_is_known_unique(f: &mut abi::Frame) {
+    let ptr_ref = f.arg(0);
+    let obj = if ptr_ref >= 0x1000 { rd64(ptr_ref) } else { 0 };
+    let uniq = if obj >= 0x1000 { super::heap::swift_retainCount(obj) <= 1 } else { false };
+    f.ret1(uniq as u64);
+}
+crate::swift_entry!(obuntu_stx_is_unique, body_is_known_unique);
+
+extern "C" fn body_range_is_empty(f: &mut abi::Frame) {
+    let lo = if f.self_ >= 0x1000 { rd64(f.self_) as i64 } else { f.arg(0) as i64 };
+    let hi = if f.self_ >= 0x1000 { rd64(f.self_ + 8) as i64 } else { f.arg(1) as i64 };
+    f.ret1((lo >= hi) as u64);
+}
+crate::swift_entry!(obuntu_stx_range_is_empty, body_range_is_empty);
+
+extern "C" fn body_optionset_empty(f: &mut abi::Frame) {
+    if f.indirect >= 0x1000 { wr64(f.indirect, 0); }
+    f.ret1(0);
+}
+crate::swift_entry!(obuntu_stx_optset_empty, body_optionset_empty);
+
+extern "C" fn body_optionset_union(f: &mut abi::Frame) {
+    let a = if f.self_ >= 0x1000 { rd64(f.self_) } else { f.arg(0) };
+    let b = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { f.arg(1) };
+    let r = a | b;
+    if f.indirect >= 0x1000 { wr64(f.indirect, r); }
+    f.ret1(r);
+}
+crate::swift_entry!(obuntu_stx_optset_union, body_optionset_union);
+
+extern "C" fn body_optionset_inter(f: &mut abi::Frame) {
+    let a = if f.self_ >= 0x1000 { rd64(f.self_) } else { f.arg(0) };
+    let b = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { f.arg(1) };
+    let r = a & b;
+    if f.indirect >= 0x1000 { wr64(f.indirect, r); }
+    f.ret1(r);
+}
+crate::swift_entry!(obuntu_stx_optset_inter, body_optionset_inter);
+
+extern "C" fn body_optionset_symdiff(f: &mut abi::Frame) {
+    let a = if f.self_ >= 0x1000 { rd64(f.self_) } else { f.arg(0) };
+    let b = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { f.arg(1) };
+    let r = a ^ b;
+    if f.indirect >= 0x1000 { wr64(f.indirect, r); }
+    f.ret1(r);
+}
+crate::swift_entry!(obuntu_stx_optset_symdiff, body_optionset_symdiff);
+
+extern "C" fn body_optionset_form_union(f: &mut abi::Frame) {
+    if f.self_ >= 0x1000 {
+        let a = rd64(f.self_);
+        let b = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { f.arg(0) };
+        wr64(f.self_, a | b);
     }
+}
+crate::swift_entry!(obuntu_stx_optset_form_union, body_optionset_form_union);
+
+extern "C" fn body_optionset_form_inter(f: &mut abi::Frame) {
+    if f.self_ >= 0x1000 {
+        let a = rd64(f.self_);
+        let b = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { f.arg(0) };
+        wr64(f.self_, a & b);
+    }
+}
+crate::swift_entry!(obuntu_stx_optset_form_inter, body_optionset_form_inter);
+
+extern "C" fn body_optionset_form_symdiff(f: &mut abi::Frame) {
+    if f.self_ >= 0x1000 {
+        let a = rd64(f.self_);
+        let b = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { f.arg(0) };
+        wr64(f.self_, a ^ b);
+    }
+}
+crate::swift_entry!(obuntu_stx_optset_form_symdiff, body_optionset_form_symdiff);
+
+extern "C" fn body_setalg_is_subset(f: &mut abi::Frame) {
+    let a = if f.self_ >= 0x1000 { rd64(f.self_) } else { 0 };
+    let b = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { f.arg(0) };
+    f.ret1(((a & b) == a) as u64);
+}
+crate::swift_entry!(obuntu_stx_setalg_subset, body_setalg_is_subset);
+
+extern "C" fn body_setalg_is_superset(f: &mut abi::Frame) {
+    let a = if f.self_ >= 0x1000 { rd64(f.self_) } else { 0 };
+    let b = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { f.arg(0) };
+    f.ret1(((a & b) == b) as u64);
+}
+crate::swift_entry!(obuntu_stx_setalg_superset, body_setalg_is_superset);
+
+extern "C" fn body_setalg_is_disjoint(f: &mut abi::Frame) {
+    let a = if f.self_ >= 0x1000 { rd64(f.self_) } else { 0 };
+    let b = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { f.arg(0) };
+    f.ret1(((a & b) == 0) as u64);
+}
+crate::swift_entry!(obuntu_stx_setalg_disjoint, body_setalg_is_disjoint);
+
+extern "C" fn body_setalg_subtract(f: &mut abi::Frame) {
+    if f.self_ >= 0x1000 {
+        let a = rd64(f.self_);
+        let b = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { f.arg(0) };
+        wr64(f.self_, a & !b);
+    }
+}
+crate::swift_entry!(obuntu_stx_setalg_subtract, body_setalg_subtract);
+
+extern "C" fn body_setalg_subtracting(f: &mut abi::Frame) {
+    let a = if f.self_ >= 0x1000 { rd64(f.self_) } else { 0 };
+    let b = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { f.arg(0) };
+    let r = a & !b;
+    if f.indirect >= 0x1000 { wr64(f.indirect, r); }
+    f.ret1(r);
+}
+crate::swift_entry!(obuntu_stx_setalg_subtracting, body_setalg_subtracting);
+
+extern "C" fn body_rng_next(f: &mut abi::Frame) {
+    static STATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+    let v = STATE.fetch_add(0x9e37_79b9_7f4a_7c15, std::sync::atomic::Ordering::Relaxed);
+    let mut z = v;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    f.ret1(z);
+}
+crate::swift_entry!(obuntu_stx_rng_next, body_rng_next);
+
+extern "C" fn body_ptr_debug_desc(f: &mut abi::Frame) {
+    let p = if f.self_ >= 0x1000 { rd64(f.self_) } else { f.arg(0) };
+    let (w0, w1) = stdlib::rust_to_string(&format!("0x{p:016x}"));
+    f.ret2(w0, w1);
+}
+crate::swift_entry!(obuntu_stx_ptr_desc, body_ptr_debug_desc);
+
+extern "C" fn body_hash_val(f: &mut abi::Frame) {
+    let v = if f.self_ >= 0x1000 { rd64(f.self_) } else { f.arg(0) };
+    f.ret1(v.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+}
+crate::swift_entry!(obuntu_stx_hash_val, body_hash_val);
+
+extern "C" fn body_tuple_lt(f: &mut abi::Frame) {
+    let a = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) as i64 } else { f.arg(0) as i64 };
+    let b = if f.arg(1) >= 0x1000 { rd64(f.arg(1)) as i64 } else { f.arg(1) as i64 };
+    f.ret1((a < b) as u64);
+}
+crate::swift_entry!(obuntu_stx_tuple_lt, body_tuple_lt);
+
+extern "C" fn body_ubp_iter_next(f: &mut abi::Frame) {
+    if f.self_ >= 0x1000 {
+        let cur = rd64(f.self_);
+        let end = rd64(f.self_ + 8);
+        let elem_md = f.arg(0);
+        let stride = if elem_md >= 0x1000 { super::metadata::stride_of(elem_md).max(1) } else { 8 };
+        if cur >= 0x1000 && cur < end {
+            wr64(f.self_, cur + stride as u64);
+            if f.indirect >= 0x1000 {
+                unsafe { std::ptr::copy_nonoverlapping(cur as *const u8, f.indirect as *mut u8, stride) };
+                if elem_md >= 0x1000 { super::metadata::vwt_store_tag_sp(elem_md, f.indirect, 0, 1); }
+            }
+            return;
+        }
+        if f.indirect >= 0x1000 && elem_md >= 0x1000 {
+            super::metadata::vwt_store_tag_sp(elem_md, f.indirect, 1, 1);
+        }
+    }
+}
+crate::swift_entry!(obuntu_stx_ubp_iter_next, body_ubp_iter_next);
+
+extern "C" fn body_umbp_make_iter(f: &mut abi::Frame) {
+    let ptr = f.arg(0);
+    let cnt = f.arg(1) as usize;
+    let elem_md = f.arg(2);
+    let stride = if elem_md >= 0x1000 { super::metadata::stride_of(elem_md).max(1) } else { 8 };
+    let end = if ptr >= 0x1000 { ptr + (cnt * stride) as u64 } else { 0 };
+    f.ret2(ptr, end);
+}
+crate::swift_entry!(obuntu_stx_umbp_make_iter, body_umbp_make_iter);
+
+extern "C" fn body_generic_zero(f: &mut abi::Frame) {
+    // Never blindly write to f.indirect: x8 is a scratch register for direct-returning calls.
     f.ret2(0, 0);
 }
 crate::swift_entry!(obuntu_stx_zero, body_generic_zero);
@@ -1474,8 +1672,11 @@ pub fn resolve(name: &str) -> Option<u64> {
         | "_$ss22KeyedDecodingContainerV6decode_6forKeyS2im_xtKF"
         | "_$ss22KeyedDecodingContainerV6decode_6forKeyS2um_xtKF"
         | "_$ss22KeyedDecodingContainerV6decode_6forKeyqd__qd__m_xtKSeRd__lF"
+        | "_$ss22KeyedDecodingContainerV6decode_6forKeys5Int32VAFm_xtKF"
         | "_$ss22KeyedDecodingContainerV6decode_6forKeys5Int64VAFm_xtKF"
         | "_$ss22KeyedDecodingContainerV6decode_6forKeys6UInt64VAFm_xtKF"
+        | "_$ss22KeyedDecodingContainerV013nestedUnkeyedC06forKeys0ebC0_px_tKF"
+        | "_$sSYsSeRzSu8RawValueSYRtzrlE4fromxs7Decoder_p_tKcfC"
         | "_$ss30KeyedDecodingContainerProtocolPsE6decode_6forKeys6Int128VAFm_0G0QztKF"
         | "_$ss30KeyedDecodingContainerProtocolPsE6decode_6forKeys7UInt128VAFm_0G0QztKF"
         | "_$ss24UnkeyedDecodingContainerPsE6decodeys6Int128VAEmKF"
@@ -1489,6 +1690,8 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$sSS6encode2toys7Encoder_p_tKF"
         | "_$sSYsSERzSS8RawValueSYRtzrlE6encode2toys7Encoder_p_tKF"
         | "_$sSYsSERzSi8RawValueSYRtzrlE6encode2toys7Encoder_p_tKF"
+        | "_$sSYsSERzSu8RawValueSYRtzrlE6encode2toys7Encoder_p_tKF"
+        | "_$ss22KeyedEncodingContainerV013nestedUnkeyedC06forKeys0ebC0_px_tF"
         | "_$sSasSERzlE6encode2toys7Encoder_p_tKF"
         | "_$sShsSERzrlE6encode2toys7Encoder_p_tKF"
         | "_$sSqsSERzlE6encode2toys7Encoder_p_tKF"
@@ -1628,7 +1831,84 @@ pub fn resolve(name: &str) -> Option<u64> {
         | "_$ss20LazySequenceProtocolPsE6filterys0a6FilterB0Vy8ElementsQzGSb7ElementQzcF"
         | "_$ss22_writeBackMutableSlice_6bounds5sliceyxz_Sny5IndexQzGq_tSMRzSlR_7ElementQy_AGRtzADQy_AERSr0_lF"
         | "_$ss29_AnyRandomAccessCollectionBoxC11_startIndex03endG0AByxGs01_agE0_p_sAF_ptcfc"
-        | "_$ss3zipys12Zip2SequenceVyxq_Gx_q_tSTRzSTR_r0_lF"
+        | "_$ss3zipys12Zip2SequenceVyxq_Gx_q_tSTRzSTR_r0_lF" => crate::entry_addr!(obuntu_stx_zero),
+        // Real implementations for audited missing stdlib symbols
+        "_$sSayxSiciM" => crate::entry_addr!(obuntu_stx_array_sub_modify),
+        "_$ss15ContiguousArrayV8capacitySivg" => crate::entry_addr!(obuntu_stx_array_cap),
+        "_$ss25isKnownUniquelyReferencedySbxSgzRlzClF" => crate::entry_addr!(obuntu_stx_is_unique),
+        "_$sSn7isEmptySbvg" => crate::entry_addr!(obuntu_stx_range_is_empty),
+        "_$ss9OptionSetPss17FixedWidthInteger8RawValueRpzrlExycfC" => crate::entry_addr!(obuntu_stx_optset_empty),
+        "_$ss9OptionSetPsE5unionyxxF" => crate::entry_addr!(obuntu_stx_optset_union),
+        "_$ss9OptionSetPsE12intersectionyxxF" => crate::entry_addr!(obuntu_stx_optset_inter),
+        "_$ss9OptionSetPsE19symmetricDifferenceyxxF" => crate::entry_addr!(obuntu_stx_optset_symdiff),
+        "_$ss9OptionSetPss17FixedWidthInteger8RawValueRpzrlE9formUnionyyxF" => crate::entry_addr!(obuntu_stx_optset_form_union),
+        "_$ss9OptionSetPss17FixedWidthInteger8RawValueRpzrlE16formIntersectionyyxF" => crate::entry_addr!(obuntu_stx_optset_form_inter),
+        "_$ss9OptionSetPss17FixedWidthInteger8RawValueRpzrlE23formSymmetricDifferenceyyxF" => crate::entry_addr!(obuntu_stx_optset_form_symdiff),
+        "_$ss10SetAlgebraPsE8isSubset2ofSbx_tF" => crate::entry_addr!(obuntu_stx_setalg_subset),
+        "_$ss10SetAlgebraPsE10isSuperset2ofSbx_tF" => crate::entry_addr!(obuntu_stx_setalg_superset),
+        "_$ss10SetAlgebraPsE10isDisjoint4withSbx_tF" => crate::entry_addr!(obuntu_stx_setalg_disjoint),
+        "_$ss10SetAlgebraPsE8subtractyyxF" => crate::entry_addr!(obuntu_stx_setalg_subtract),
+        "_$ss10SetAlgebraPsE11subtractingyxxF" => crate::entry_addr!(obuntu_stx_setalg_subtracting),
+        "_$sSGsE4nextqd__ys17FixedWidthIntegerRd__SURd__lF" => crate::entry_addr!(obuntu_stx_rng_next),
+        "_$ss8_PointerPsE16debugDescriptionSSvg"
+        | "_$ss13OpaquePointerV16debugDescriptionSSvg" => crate::entry_addr!(obuntu_stx_ptr_desc),
+        "_$ss11AnyHashableV9hashValueSivg"
+        | "_$sSqsSHRzlE9hashValueSivg" => crate::entry_addr!(obuntu_stx_hash_val),
+        "_$ss1loiySbx_q_t_x_q_ttSLRzSLR_r0_lF" => crate::entry_addr!(obuntu_stx_tuple_lt),
+        "_$sSR8IteratorV4nextxSgyF" => crate::entry_addr!(obuntu_stx_ubp_iter_next),
+        "_$sSr12makeIteratorSR0B0Vyx_GyF" => crate::entry_addr!(obuntu_stx_umbp_make_iter),
+        "_$sSKsE5index_8offsetBy07limitedC05IndexQzSgAE_SiAEtF"
+        | "_$sSKsE6suffixy11SubSequenceQzSiF"
+        | "_$sSKsE8reverseds18ReversedCollectionVyxGyF"
+        | "_$sSS17UnicodeScalarViewV15replaceSubrange_4withySnySS5IndexVG_xtSlRzs0A0O0B0V7ElementRtzlF"
+        | "_$sSS5write2toyxz_ts16TextOutputStreamRzlF"
+        | "_$sSS6insert10contentsOf2atyx_SS5IndexVtSlRzSJ7ElementRtzlF"
+        | "_$sSS8UTF8ViewV13_foreignIndex_8offsetBy07limitedF0SS0D0VSgAG_SiAGtF"
+        | "_$ss16TextOutputStreamPsE11_writeASCIIyySRys5UInt8VGF"
+        | "_$ss16TextOutputStreamPsE5_lockyyF"
+        | "_$ss16TextOutputStreamPsE7_unlockyyF"
+        | "_$sSBss17FixedWidthInteger14RawSignificandRpzrlE6random2in5usingxSnyxG_qd__ztSGRd__lFZ"
+        | "_$sSTsE22_copyToContiguousArrays0cD0Vy7ElementQzGyF"
+        | "_$sSa6insert_2atyxn_SitF"
+        | "_$sSlsE22_copyToContiguousArrays0cD0Vy7ElementQzGyF"
+        | "_$sSlsE9formIndex_8offsetByy0B0Qzz_SitF"
+        | "_$sSnsSHRzrlE4hash4intoys6HasherVz_tF"
+        | "_$ss13repeatElement_5counts8RepeatedVyxGx_SitlF"
+        | "_$ss15FlattenSequenceV12makeIteratorAB0D0Vyx_GyF"
+        | "_$ss15FlattenSequenceV8IteratorV4next7Element_AFQZSgyF"
+        | "_$ss16IteratorSequenceVyAByxGxcfC"
+        | "_$ss17_NativeDictionaryVAByxq_GycfC"
+        | "_$ss20LazySequenceProtocolPs8ElementsQzRszrlE8elementsxvg"
+        | "_$sSTsE6prefixys14PrefixSequenceVyxGSiF"
+        | "_$sSTsE9dropFirstys04DropB8SequenceVyxGSiF"
+        | "_$sSays10ArraySliceVyxGSnySiGcig"
+        | "_$sSlsE6prefix4upTo11SubSequenceQz5IndexQz_tF"
+        | "_$sSlsE6suffix4from11SubSequenceQz5IndexQz_tF"
+        | "_$sSmsE1poiyxx_qd__tSTRd__7ElementQyd__ABRtzlFZ"
+        | "_$ss14UnfoldSequenceV4nextxSgyF"
+        | "_$ss18EnumeratedSequenceV12makeIteratorAB0D0Vyx_GyF"
+        | "_$ss18EnumeratedSequenceV8IteratorV4nextSi6offset_7ElementQz7elementtSgyF"
+        | "_$ss20LazySequenceProtocolPsE7flatMapys0aB0Vys07FlattenB0Vys0aeB0Vy8ElementsQzqd__GGGqd__7ElementQzcSTRd__lF"
+        | "_$ss4SIMDPsE11descriptionSSvg"
+        | "_$ss8sequence5first4nexts14UnfoldSequenceVyxxSg_SbtGx_AFxctlF"
+        | "_$ss8sequence5state4nexts14UnfoldSequenceVyxq_Gq__xSgq_zctr0_lF"
+        | "_$sSD10startIndexSD0B0Vyxq__Gvg"
+        | "_$sSD5index5afterSD5IndexVyxq__GAE_tF"
+        | "_$sSD8endIndexSD0B0Vyxq__Gvg"
+        | "_$sSDyx3key_q_5valuetSD5IndexVyxq__Gcig"
+        | "_$ss6MirrorV_8children12displayStyle22ancestorRepresentationABx_q_AB07DisplayD0OSgAB08AncestorF0OtcSlR_SSSg5label_yp5valuet7ElementRt_r0_lufC"
+        | "_$sSh5unionyShyxGqd__n7ElementQyd__RszSTRd__lF"
+        | "_$ss5print_9separator10terminator2toyypd_S2Sxzts16TextOutputStreamRzlF"
+        | "_$ss10_HashTableV14occupiedBucket5afterAB0D0VAF_tF"
+        | "_$ss17__CocoaDictionaryV10startIndexAB0D0Vvg"
+        | "_$ss17__CocoaDictionaryV5IndexV2eeoiySbAD_ADtFZ"
+        | "_$ss17__CocoaDictionaryV5IndexV3ages5Int32Vvg"
+        | "_$ss17__CocoaDictionaryV5IndexV3keyyXlvg"
+        | "_$ss17__CocoaDictionaryV5value2atyXlAB5IndexV_tF"
+        | "_$ss17__CocoaDictionaryV7isEqual2toSbAB_tF"
+        | "_$ss17__CocoaDictionaryV8endIndexAB0D0Vvg"
+        | "_$ss18LazyFilterSequenceV12makeIteratorAB0E0Vyx_GyF"
+        | "_$ss18LazyFilterSequenceV8IteratorV4next7ElementQzSgyF"
         | "_$ss5SliceV9formIndex5aftery0C0Qzz_tF" => crate::entry_addr!(obuntu_stx_zero),
 
         _ => return None,

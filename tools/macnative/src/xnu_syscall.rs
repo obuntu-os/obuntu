@@ -564,7 +564,7 @@ fn dispatch_mach_trap(nr: u32, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: 
         // 24: _kernelrpc_mach_port_construct_trap(target, options, context, name_ptr)
         24 => mach::mach_port_construct(a0 as u32, a1 as *const u8, a2, a3 as *mut u32),
         // 25: _kernelrpc_mach_port_destruct_trap(target, name, srdelta, guard)
-        25 => mach::mach_port_deallocate(a0 as u32, a1 as u32),
+        25 => mach::mach_port_destruct(a0 as u32, a1 as u32, a2 as i32, a3),
         // 26: mach_reply_port()
         26 => return ipc::allocate(ipc::MACH_PORT_RIGHT_RECEIVE).unwrap_or(0) as i64,
         // 27: thread_self_trap()

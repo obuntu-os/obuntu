@@ -364,6 +364,12 @@ pub fn url_copy_scheme(p: CFTypeRef) -> CFTypeRef {
 pub fn url_copy_host(p: CFTypeRef) -> CFTypeRef {
     unsafe { url::cf_url_copy_host(p) }
 }
+pub fn url_copy_user(p: CFTypeRef) -> CFTypeRef {
+    unsafe { url::cf_url_copy_user(p) }
+}
+pub fn url_copy_password(p: CFTypeRef) -> CFTypeRef {
+    unsafe { url::cf_url_copy_password(p) }
+}
 pub fn url_copy_path(p: CFTypeRef) -> CFTypeRef {
     unsafe { url::cf_url_copy_path(p) }
 }

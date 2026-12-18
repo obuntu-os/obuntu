@@ -113,8 +113,12 @@ pub fn register() {
         .inst("writeToFile:atomically:encoding:error:", str_write_file as *const (), "B@:@BQ^@")
         .inst("initWithContentsOfURL:encoding:error:", str_init_url as *const (), "@@:@Q^@")
         .inst("initWithContentsOfFile:encoding:error:", str_init_file as *const (), "@@:@Q^@")
+        .inst("initWithContentsOfURL:usedEncoding:error:", str_init_url_used as *const (), "@@:@^Q^@")
+        .inst("initWithContentsOfFile:usedEncoding:error:", str_init_file_used as *const (), "@@:@^Q^@")
         .meta("stringWithContentsOfURL:encoding:error:", str_with_url as *const (), "@@:@Q^@")
-        .meta("stringWithContentsOfFile:encoding:error:", str_with_file as *const (), "@@:@Q^@");
+        .meta("stringWithContentsOfFile:encoding:error:", str_with_file as *const (), "@@:@Q^@")
+        .meta("stringWithContentsOfURL:usedEncoding:error:", str_with_url_used as *const (), "@@:@^Q^@")
+        .meta("stringWithContentsOfFile:usedEncoding:error:", str_with_file_used as *const (), "@@:@^Q^@");
     let _ = s;
     let m = Class::new("NSMutableString", "NSString")
         .meta("alloc", str_alloc as *const (), "@@:")
@@ -886,22 +890,64 @@ unsafe extern "C" fn str_write_url(this: u64, _: u64, url: u64, atomic: u64, _en
 unsafe extern "C" fn str_write_file(this: u64, _: u64, path: u64, atomic: u64, _enc: u64, err: *mut u64) -> u64 {
     write_string_to_path(&text(this), &text(path), atomic != 0, err)
 }
-unsafe extern "C" fn str_init_file(_this: u64, _: u64, path: u64, _enc: u64, err: *mut u64) -> u64 {
-    match std::fs::read_to_string(&text(path)) {
-        Ok(s) => bridge::str_new(&s, false) as u64,
+fn read_string_from_path(path: &str, used_enc: *mut u64, err: *mut u64) -> Option<String> {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            if let Ok(s) = String::from_utf8(bytes.clone()) {
+                if !used_enc.is_null() {
+                    unsafe { *used_enc = 4 }; // NSUTF8StringEncoding
+                }
+                return Some(s);
+            }
+            if bytes.len() >= 2 && bytes.len() % 2 == 0 {
+                if bytes[0] == 0xFF && bytes[1] == 0xFE {
+                    let u16s: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                    if !used_enc.is_null() {
+                        unsafe { *used_enc = 10 }; // NSUTF16StringEncoding
+                    }
+                    return Some(String::from_utf16_lossy(&u16s));
+                }
+                if bytes[0] == 0xFE && bytes[1] == 0xFF {
+                    let u16s: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                    if !used_enc.is_null() {
+                        unsafe { *used_enc = 10 }; // NSUTF16StringEncoding
+                    }
+                    return Some(String::from_utf16_lossy(&u16s));
+                }
+            }
+            if !used_enc.is_null() {
+                unsafe { *used_enc = 5 }; // NSISOLatin1StringEncoding
+            }
+            Some(bytes.into_iter().map(|b| b as char).collect())
+        }
         Err(e) => {
             set_err(err, e.raw_os_error().unwrap_or(2) as i64, &e.to_string());
-            0
+            None
         }
     }
 }
-unsafe extern "C" fn str_init_url(_this: u64, _: u64, url: u64, _enc: u64, err: *mut u64) -> u64 {
-    match std::fs::read_to_string(&url_path(url)) {
-        Ok(s) => bridge::str_new(&s, false) as u64,
-        Err(e) => {
-            set_err(err, e.raw_os_error().unwrap_or(2) as i64, &e.to_string());
-            0
-        }
+unsafe extern "C" fn str_init_file(this: u64, _: u64, path: u64, _enc: u64, err: *mut u64) -> u64 {
+    match read_string_from_path(&text(path), std::ptr::null_mut(), err) {
+        Some(s) => adopt(this, &s),
+        None => 0,
+    }
+}
+unsafe extern "C" fn str_init_url(this: u64, _: u64, url: u64, _enc: u64, err: *mut u64) -> u64 {
+    match read_string_from_path(&url_path(url), std::ptr::null_mut(), err) {
+        Some(s) => adopt(this, &s),
+        None => 0,
+    }
+}
+unsafe extern "C" fn str_init_file_used(this: u64, _: u64, path: u64, used_enc: *mut u64, err: *mut u64) -> u64 {
+    match read_string_from_path(&text(path), used_enc, err) {
+        Some(s) => adopt(this, &s),
+        None => 0,
+    }
+}
+unsafe extern "C" fn str_init_url_used(this: u64, _: u64, url: u64, used_enc: *mut u64, err: *mut u64) -> u64 {
+    match read_string_from_path(&url_path(url), used_enc, err) {
+        Some(s) => adopt(this, &s),
+        None => 0,
     }
 }
 unsafe extern "C" fn str_with_file(cls: u64, _: u64, path: u64, enc: u64, err: *mut u64) -> u64 {
@@ -914,6 +960,22 @@ unsafe extern "C" fn str_with_file(cls: u64, _: u64, path: u64, enc: u64, err: *
 }
 unsafe extern "C" fn str_with_url(cls: u64, _: u64, url: u64, enc: u64, err: *mut u64) -> u64 {
     let r = str_init_url(0, 0, url, enc, err);
+    if r == 0 {
+        return 0;
+    }
+    let r = autorelease(r);
+    if mutable_class(cls) { str_of_class(cls, &text(r)) } else { r }
+}
+unsafe extern "C" fn str_with_file_used(cls: u64, _: u64, path: u64, used_enc: *mut u64, err: *mut u64) -> u64 {
+    let r = str_init_file_used(0, 0, path, used_enc, err);
+    if r == 0 {
+        return 0;
+    }
+    let r = autorelease(r);
+    if mutable_class(cls) { str_of_class(cls, &text(r)) } else { r }
+}
+unsafe extern "C" fn str_with_url_used(cls: u64, _: u64, url: u64, used_enc: *mut u64, err: *mut u64) -> u64 {
+    let r = str_init_url_used(0, 0, url, used_enc, err);
     if r == 0 {
         return 0;
     }

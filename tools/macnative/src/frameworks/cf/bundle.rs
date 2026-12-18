@@ -56,15 +56,45 @@ pub(crate) fn content_dir(root: &Path) -> PathBuf {
     root.to_path_buf()
 }
 pub(crate) fn resources_dir(root: &Path) -> PathBuf {
-    content_dir(root).join("Resources")
+    let c = content_dir(root);
+    let r = c.join("Resources");
+    if r.is_dir() || c.ends_with("Contents") || root.join("Versions/Current").is_dir() {
+        r
+    } else {
+        // Shallow/flat bundles (e.g. SwiftPM `Foo_Foo.bundle`) store resources directly at root.
+        c
+    }
 }
 fn info_plist_path(root: &Path) -> PathBuf {
     let c = content_dir(root);
-    if c.ends_with("Contents") { c.join("Info.plist") } else { c.join("Resources/Info.plist") }
+    if c.ends_with("Contents") {
+        c.join("Info.plist")
+    } else if c.join("Resources/Info.plist").is_file() {
+        c.join("Resources/Info.plist")
+    } else if c.join("Info.plist").is_file() {
+        c.join("Info.plist")
+    } else {
+        c.join("Resources/Info.plist")
+    }
 }
 fn exe_dir(root: &Path) -> PathBuf {
     let c = content_dir(root);
     if c.ends_with("Contents") { c.join("MacOS") } else { c }
+}
+
+/// Derive the enclosing `.framework`, `.bundle`, `.plugin`, `.xpc`, or `.app` bundle
+/// directory for a loaded Mach-O binary path.
+pub(crate) fn bundle_root_from_image(img: &Path) -> PathBuf {
+    let mut cur = img.parent();
+    while let Some(dir) = cur {
+        if let Some(ext) = dir.extension().and_then(|e| e.to_str()) {
+            if matches!(ext, "framework" | "bundle" | "app" | "appex" | "xpc" | "plugin" | "kext") {
+                return dir.to_path_buf();
+            }
+        }
+        cur = dir.parent();
+    }
+    bundle_root_from_exe(img)
 }
 
 fn bundle_root_from_exe(exe: &Path) -> PathBuf {
@@ -183,11 +213,8 @@ fn resource_file(root: &Path, name: &str, typ: Option<&str>, sub: Option<&str>) 
         _ => name.to_string(),
     };
     let mut cands = Vec::new();
-    if let Some(sub) = sub {
-        cands.push(resources.join(sub).join(&file));
-    } else {
-        cands.push(resources.join(&file));
-        if let Ok(rd) = std::fs::read_dir(&resources) {
+    let collect_lprojs = |base: &Path, out: &mut Vec<PathBuf>| {
+        if let Ok(rd) = std::fs::read_dir(base) {
             let mut lproj = Vec::new();
             for e in rd.flatten() {
                 let p = e.path();
@@ -197,12 +224,50 @@ fn resource_file(root: &Path, name: &str, typ: Option<&str>, sub: Option<&str>) 
             }
             lproj.sort_by_key(|p| {
                 let n = p.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                if n.starts_with("en") { 0 } else { 1 }
+                if n == "en.lproj" || n == "English.lproj" {
+                    0
+                } else if n.starts_with("en") {
+                    1
+                } else if n == "Base.lproj" {
+                    2
+                } else {
+                    3
+                }
             });
-            cands.extend(lproj);
+            out.extend(lproj);
+        }
+    };
+    if let Some(sub) = sub {
+        let sub = sub.trim_start_matches('/');
+        if sub.is_empty() {
+            cands.push(resources.join(&file));
+            collect_lprojs(&resources, &mut cands);
+        } else {
+            let sub_dir = resources.join(sub);
+            cands.push(sub_dir.join(&file));
+            collect_lprojs(&sub_dir, &mut cands);
+            // Also check `<loc>.lproj/<sub>/<file>` (macOS localized subdirectory convention).
+            if let Ok(rd) = std::fs::read_dir(&resources) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.extension().is_some_and(|x| x == "lproj") {
+                        cands.push(p.join(sub).join(&file));
+                    }
+                }
+            }
+            if resources != root {
+                cands.push(root.join(sub).join(&file));
+            }
+        }
+    } else {
+        cands.push(resources.join(&file));
+        collect_lprojs(&resources, &mut cands);
+        if resources != root {
+            cands.push(root.join(&file));
         }
     }
-    cands.into_iter().find(|p| p.is_file())
+    // Use `.exists()` rather than `.is_file()` because nested `.bundle` / `.lproj` resources are directories.
+    cands.into_iter().find(|p| p.exists())
 }
 
 fn bundle_key(text: &'static str) -> u64 {
@@ -281,6 +346,11 @@ pub(super) unsafe extern "C" fn cf_bundle_get_main_bundle() -> CFTypeRef {
 pub(super) unsafe extern "C" fn cf_bundle_create(_a: CFTypeRef, url: CFTypeRef) -> CFTypeRef {
     let Some(path) = super::url::fs_path(url) else { return std::ptr::null() };
     let root = PathBuf::from(path);
+    // On macOS CFBundleCreate / -[NSBundle initWithURL:] returns NULL if the bundle directory
+    // does not exist; SwiftPM's Bundle.module relies on nil to advance through candidate paths.
+    if !root.is_dir() {
+        return std::ptr::null();
+    }
     let exe = exe_dir(&root);
     make_bundle(root, &exe)
 }
@@ -290,7 +360,24 @@ pub(super) unsafe extern "C" fn cf_bundle_get_with_identifier(id: CFTypeRef) -> 
     if obj(main).and_then(|o| super::string::to_string(o.identifier)).as_deref() == Some(want.as_str()) {
         return main;
     }
-    BY_ID.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| k == &want).map(|(_, p)| *p as CFTypeRef).unwrap_or(std::ptr::null())
+    if let Some(p) = BY_ID.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| k == &want).map(|(_, p)| *p) {
+        return p as CFTypeRef;
+    }
+    // Check loaded frameworks/bundles lazily so CFBundleGetBundleWithIdentifier finds embedded frameworks.
+    for img in crate::loader::loaded_image_paths() {
+        let root = bundle_root_from_image(Path::new(&img));
+        if root.is_dir() {
+            let (info, ident) = load_info(&root);
+            let matches = super::string::to_string(ident).as_deref() == Some(want.as_str());
+            release(info);
+            if !ident.is_null() { release(ident); }
+            if matches {
+                let exe = exe_dir(&root);
+                return make_bundle(root, &exe);
+            }
+        }
+    }
+    std::ptr::null()
 }
 pub(super) unsafe extern "C" fn cf_bundle_copy_bundle_url(b: CFTypeRef) -> CFTypeRef {
     obj(b).map(|o| file_url(&o.root)).unwrap_or(std::ptr::null())
@@ -594,6 +681,18 @@ mod layout_tests {
         let app = base.join("Bar.app");
         std::fs::create_dir_all(app.join("Contents/Resources")).unwrap();
         assert_eq!(resources_dir(&app), app.join("Contents/Resources"));
+        // Flat SwiftPM .bundle directory
+        let flat = base.join("Assets_Assets.bundle");
+        std::fs::create_dir_all(flat.join("CompressedStrings")).unwrap();
+        std::fs::write(flat.join("CompressedStrings/en.json.lzfse"), b"lzfse").unwrap();
+        assert_eq!(resources_dir(&flat), flat);
+        assert!(resource_file(&flat, "en.json", Some("lzfse"), Some("CompressedStrings")).is_some());
+        // CFBundleCreate must return NULL for a non-existent path
+        let missing_s = super::super::string::from_str(&base.join("DoesNotExist.bundle").display().to_string());
+        let missing_u = unsafe { super::super::url::cf_url_create_with_fs_path(std::ptr::null(), missing_s, 0, 1) };
+        assert!(unsafe { cf_bundle_create(std::ptr::null(), missing_u) }.is_null());
+        super::super::release(missing_u);
+        super::super::release(missing_s);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

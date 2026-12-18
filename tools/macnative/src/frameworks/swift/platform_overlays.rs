@@ -613,12 +613,298 @@ crate::swift_entry!(obuntu_av_prop_natural_size, body_av_prop_const::<1>);
 crate::swift_entry!(obuntu_av_prop_pref_xform, body_av_prop_const::<2>);
 crate::swift_entry!(obuntu_av_prop_duration, body_av_prop_const::<3>);
 
+extern "C" fn body_darwin_s_ifmt(f: &mut abi::Frame) { f.ret1(0o170000); }
+crate::swift_entry!(obuntu_darwin_s_ifmt, body_darwin_s_ifmt);
+extern "C" fn body_darwin_s_ifdir(f: &mut abi::Frame) { f.ret1(0o040000); }
+crate::swift_entry!(obuntu_darwin_s_ifdir, body_darwin_s_ifdir);
+extern "C" fn body_darwin_s_iflnk(f: &mut abi::Frame) { f.ret1(0o120000); }
+crate::swift_entry!(obuntu_darwin_s_iflnk, body_darwin_s_iflnk);
+extern "C" fn body_darwin_s_ifreg(f: &mut abi::Frame) { f.ret1(0o100000); }
+crate::swift_entry!(obuntu_darwin_s_ifreg, body_darwin_s_ifreg);
+extern "C" fn body_darwin_tiocgwinsz(f: &mut abi::Frame) { f.ret1(0x4008_7468); }
+crate::swift_entry!(obuntu_darwin_tiocgwinsz, body_darwin_tiocgwinsz);
+extern "C" fn body_darwin_ioctl(f: &mut abi::Frame) {
+    let fd = f.arg(0) as i32;
+    let req = f.arg(1);
+    let ptr = f.arg(2) as *mut std::ffi::c_void;
+    let linux_req: u64 = if req == 0x4008_7468 { 0x5413 } else { req }; // TIOCGWINSZ Darwin -> Linux
+    extern "C" { fn ioctl(fd: i32, request: u64, ...) -> i32; }
+    let rc = unsafe { ioctl(fd, linux_req, ptr) };
+    f.ret1(rc as i64 as u64);
+}
+crate::swift_entry!(obuntu_darwin_ioctl, body_darwin_ioctl);
+
+// ---- UTType extensions ----
+extern "C" fn body_ut_eq(f: &mut abi::Frame) {
+    let a = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { 0 };
+    let b = if f.arg(1) >= 0x1000 { rd64(f.arg(1)) } else { 0 };
+    let eq = if a == b {
+        1
+    } else if a != 0 && b != 0 {
+        (unsafe { objc::msg_send(a, "isEqual:", &[b]) } != 0) as u64
+    } else {
+        0
+    };
+    f.ret1(eq);
+}
+crate::swift_entry!(obuntu_ut_eq, body_ut_eq);
+
+extern "C" fn body_ut_is_dynamic(f: &mut abi::Frame) {
+    let o = if f.self_ >= 0x1000 { rd64(f.self_) } else { 0 };
+    let dyn_ = if o != 0 { (unsafe { objc::msg_send(o, "isDynamic", &[]) } != 0) as u64 } else { 0 };
+    f.ret1(dyn_);
+}
+crate::swift_entry!(obuntu_ut_is_dynamic, body_ut_is_dynamic);
+
+// ---- CoreGraphics / QuartzCore / Accelerate Swift Overlays ----
+extern "C" fn body_cgctx_clip_using(f: &mut abi::Frame) {
+    let ctx = f.self_;
+    let rule = f.arg(0); // 0 = winding, 1 = evenOdd
+    let sym = if rule == 1 { "_CGContextEOClip" } else { "_CGContextClip" };
+    if let Some(a) = crate::frameworks::coregraphics::resolve(sym) {
+        let func: unsafe extern "C" fn(u64) = unsafe { std::mem::transmute(a) };
+        unsafe { func(ctx) };
+    }
+}
+crate::swift_entry!(obuntu_cgctx_clip_using, body_cgctx_clip_using);
+
+extern "C" fn body_cgctx_stroke_segments(f: &mut abi::Frame) {
+    let ctx = f.self_;
+    let arr = f.arg(0);
+    if arr >= 0x1000 {
+        let count = rd64(arr + 16) as usize;
+        let ptr = arr + 32;
+        if count > 0 {
+            if let Some(a) = crate::frameworks::coregraphics::resolve("_CGContextStrokeLineSegments") {
+                let func: unsafe extern "C" fn(u64, u64, usize) = unsafe { std::mem::transmute(a) };
+                unsafe { func(ctx, ptr, count) };
+            }
+        }
+    }
+}
+crate::swift_entry!(obuntu_cgctx_stroke_segments, body_cgctx_stroke_segments);
+
+extern "C" fn body_cgpath_add_path(f: &mut abi::Frame) {
+    let dst = f.self_;
+    let src = f.arg(0);
+    if dst != 0 && src != 0 {
+        if let Some(a) = crate::frameworks::coregraphics::resolve("_CGPathAddPath") {
+            let func: unsafe extern "C" fn(u64, u64, u64) = unsafe { std::mem::transmute(a) };
+            unsafe { func(dst, 0, src) };
+        }
+    }
+}
+crate::swift_entry!(obuntu_cgpath_add_path, body_cgpath_add_path);
+
+extern "C" fn body_cgpath_add_quad(f: &mut abi::Frame) {
+    let dst = f.self_;
+    let x = f64::from_bits(f.xmm[0]);
+    let y = f64::from_bits(f.xmm[1]);
+    let cx = f64::from_bits(f.xmm[2]);
+    let cy = f64::from_bits(f.xmm[3]);
+    if dst != 0 {
+        if let Some(a) = crate::frameworks::coregraphics::resolve("_CGPathAddQuadCurveToPoint") {
+            let func: unsafe extern "C" fn(u64, u64, f64, f64, f64, f64) = unsafe { std::mem::transmute(a) };
+            unsafe { func(dst, 0, cx, cy, x, y) };
+        }
+    }
+}
+crate::swift_entry!(obuntu_cgpath_add_quad, body_cgpath_add_quad);
+
+extern "C" fn body_cgpath_add_ellipse(f: &mut abi::Frame) {
+    let dst = f.self_;
+    #[repr(C)]
+    struct Rect { x: f64, y: f64, w: f64, h: f64 }
+    let r = Rect { x: f64::from_bits(f.xmm[0]), y: f64::from_bits(f.xmm[1]), w: f64::from_bits(f.xmm[2]), h: f64::from_bits(f.xmm[3]) };
+    if dst != 0 {
+        if let Some(a) = crate::frameworks::coregraphics::resolve("_CGPathAddEllipseInRect") {
+            let func: unsafe extern "C" fn(u64, u64, Rect) = unsafe { std::mem::transmute(a) };
+            unsafe { func(dst, 0, r) };
+        }
+    }
+}
+crate::swift_entry!(obuntu_cgpath_add_ellipse, body_cgpath_add_ellipse);
+
+extern "C" fn body_cgpath_add_arc(f: &mut abi::Frame) {
+    let dst = f.self_;
+    let cx = f64::from_bits(f.xmm[0]);
+    let cy = f64::from_bits(f.xmm[1]);
+    let r = f64::from_bits(f.xmm[2]);
+    let s = f64::from_bits(f.xmm[3]);
+    let e = f64::from_bits(f.xmm[4]);
+    let cw = (f.arg(0) & 1) as u8;
+    if dst != 0 {
+        if let Some(a) = crate::frameworks::coregraphics::resolve("_CGPathAddArc") {
+            let func: unsafe extern "C" fn(u64, u64, f64, f64, f64, f64, f64, u8) = unsafe { std::mem::transmute(a) };
+            unsafe { func(dst, 0, cx, cy, r, s, e, cw) };
+        }
+    }
+}
+crate::swift_entry!(obuntu_cgpath_add_arc, body_cgpath_add_arc);
+
+extern "C" fn body_cgpath_add_arc_tan(f: &mut abi::Frame) {
+    let dst = f.self_;
+    let x1 = f64::from_bits(f.xmm[0]);
+    let y1 = f64::from_bits(f.xmm[1]);
+    let x2 = f64::from_bits(f.xmm[2]);
+    let y2 = f64::from_bits(f.xmm[3]);
+    let r = f64::from_bits(f.xmm[4]);
+    if dst != 0 {
+        if let Some(a) = crate::frameworks::coregraphics::resolve("_CGPathAddArcToPoint") {
+            let func: unsafe extern "C" fn(u64, u64, f64, f64, f64, f64, f64) = unsafe { std::mem::transmute(a) };
+            unsafe { func(dst, 0, x1, y1, x2, y2, r) };
+        }
+    }
+}
+crate::swift_entry!(obuntu_cgpath_add_arc_tan, body_cgpath_add_arc_tan);
+
+extern "C" fn body_cgpath_contains(f: &mut abi::Frame) {
+    let path = f.self_;
+    #[repr(C)]
+    struct Pt { x: f64, y: f64 }
+    let pt = Pt { x: f64::from_bits(f.xmm[0]), y: f64::from_bits(f.xmm[1]) };
+    let eo = (f.arg(0) == 1) as u8;
+    let mut hit = 0u64;
+    if path != 0 {
+        if let Some(a) = crate::frameworks::coregraphics::resolve("_CGPathContainsPoint") {
+            let func: unsafe extern "C" fn(u64, u64, Pt, u8) -> u8 = unsafe { std::mem::transmute(a) };
+            hit = unsafe { func(path, 0, pt, eo) } as u64;
+        }
+    }
+    f.ret1(hit);
+}
+crate::swift_entry!(obuntu_cgpath_contains, body_cgpath_contains);
+
+extern "C" fn body_cgpath_copy_ret(f: &mut abi::Frame) {
+    let path = f.self_;
+    let out = if path != 0 {
+        if let Some(a) = crate::frameworks::coregraphics::resolve("_CGPathCreateCopy") {
+            let func: unsafe extern "C" fn(u64) -> u64 = unsafe { std::mem::transmute(a) };
+            unsafe { func(path) }
+        } else {
+            path
+        }
+    } else {
+        0
+    };
+    f.ret1(out);
+}
+crate::swift_entry!(obuntu_cgpath_copy_ret, body_cgpath_copy_ret);
+
+extern "C" fn body_cgfillrule_init(f: &mut abi::Frame) {
+    let raw = f.arg(0);
+    if raw <= 1 { f.ret2(raw, 0); } else { f.ret2(0, 1); }
+}
+crate::swift_entry!(obuntu_cgfillrule_init, body_cgfillrule_init);
+
+extern "C" fn body_cgfillrule_raw(f: &mut abi::Frame) { f.ret1(f.arg(0) & 1); }
+crate::swift_entry!(obuntu_cgfillrule_raw, body_cgfillrule_raw);
+
+extern "C" fn body_cgaffine_eq(f: &mut abi::Frame) {
+    let a = f.arg(0);
+    let b = f.arg(1);
+    let eq = if a >= 0x1000 && b >= 0x1000 {
+        unsafe { std::slice::from_raw_parts(a as *const f64, 6) == std::slice::from_raw_parts(b as *const f64, 6) }
+    } else {
+        a == b
+    };
+    f.ret1(eq as u64);
+}
+crate::swift_entry!(obuntu_cgaffine_eq, body_cgaffine_eq);
+
+extern "C" fn body_cgrect_debug_desc(f: &mut abi::Frame) {
+    let s = format!(
+        "({}, {}, {}, {})",
+        f64::from_bits(f.xmm[0]),
+        f64::from_bits(f.xmm[1]),
+        f64::from_bits(f.xmm[2]),
+        f64::from_bits(f.xmm[3])
+    );
+    let (w0, w1) = stdlib::rust_to_string(&s);
+    f.ret2(w0, w1);
+}
+crate::swift_entry!(obuntu_cgrect_debug_desc, body_cgrect_debug_desc);
+
+extern "C" fn body_cgrect_bridge_nsvalue(f: &mut abi::Frame) {
+    let bytes: [f64; 4] = [
+        f64::from_bits(f.xmm[0]),
+        f64::from_bits(f.xmm[1]),
+        f64::from_bits(f.xmm[2]),
+        f64::from_bits(f.xmm[3]),
+    ];
+    let cls = objc::class_by_name("NSValue");
+    let v = unsafe { objc::msg_send(cls, "valueWithBytes:objCType:", &[bytes.as_ptr() as u64, c"{CGRect={CGPoint=dd}{CGSize=dd}}".as_ptr() as u64]) };
+    f.ret1(v);
+}
+crate::swift_entry!(obuntu_cgrect_bridge_nsvalue, body_cgrect_bridge_nsvalue);
+
+extern "C" fn body_catransform3d_bridge_nsvalue(f: &mut abi::Frame) {
+    let ptr = if f.self_ >= 0x1000 { f.self_ } else { f.arg(0) };
+    let cls = objc::class_by_name("NSValue");
+    let v = if ptr >= 0x1000 {
+        unsafe { objc::msg_send(cls, "valueWithBytes:objCType:", &[ptr, c"{CATransform3D=dddddddddddddddd}".as_ptr() as u64]) }
+    } else {
+        0
+    };
+    f.ret1(v);
+}
+crate::swift_entry!(obuntu_catransform3d_bridge_nsvalue, body_catransform3d_bridge_nsvalue);
+
+extern "C" fn body_cgfloat_exactly_nsnum(f: &mut abi::Frame) {
+    let num = f.arg(0);
+    if num == 0 {
+        f.ret1(1); // Optional<CGFloat>.none
+        return;
+    }
+    let sel = objc::selector("doubleValue");
+    let cls = objc::object_get_class(num);
+    let imp = objc::lookup_imp_and_types(cls, sel).0;
+    let d: f64 = if imp != 0 {
+        let func: unsafe extern "C" fn(u64, u64) -> f64 = unsafe { std::mem::transmute(imp as usize) };
+        unsafe { func(num, sel) }
+    } else {
+        0.0
+    };
+    f.fret[0] = d.to_bits();
+    f.ret1(0); // some
+}
+crate::swift_entry!(obuntu_cgfloat_exactly_nsnum, body_cgfloat_exactly_nsnum);
+
+extern "C" fn body_vimage_free(f: &mut abi::Frame) {
+    if f.self_ >= 0x1000 {
+        let data = rd64(f.self_);
+        if data >= 0x1000 {
+            extern "C" { fn free(p: *mut std::ffi::c_void); }
+            unsafe { free(data as *mut std::ffi::c_void); }
+            wr64(f.self_, 0);
+        }
+    }
+}
+crate::swift_entry!(obuntu_vimage_free, body_vimage_free);
+
+extern "C" fn body_vimage_opt_no_alloc(f: &mut abi::Frame) { f.ret1(512); } // kvImageNoAllocate = 512
+crate::swift_entry!(obuntu_vimage_opt_no_alloc, body_vimage_opt_no_alloc);
+
+extern "C" fn body_vimage_err_init(f: &mut abi::Frame) { f.ret1(f.arg(0)); }
+crate::swift_entry!(obuntu_vimage_err_init, body_vimage_err_init);
+
+extern "C" fn body_vimage_cgfmt_init(f: &mut abi::Frame) {
+    if f.indirect >= 0x1000 {
+        wr32(f.indirect, f.arg(0) as u32);      // bitsPerComponent
+        wr32(f.indirect + 4, f.arg(1) as u32);  // bitsPerPixel
+        wr64(f.indirect + 8, f.arg(2));         // colorSpace
+        wr32(f.indirect + 16, f.arg(3) as u32); // bitmapInfo
+        wr32(f.indirect + 20, 0);               // version
+        wr64(f.indirect + 24, 0);               // decode
+        wr32(f.indirect + 32, f.arg(4) as u32); // renderingIntent
+    }
+    f.ret1(0); // non-nil
+}
+crate::swift_entry!(obuntu_vimage_cgfmt_init, body_vimage_cgfmt_init);
+
 // ================================================================ Symbols / WidgetKit / CoreTransferable
 
 extern "C" fn body_zero_ret(f: &mut abi::Frame) {
-    if f.indirect >= 0x1000 {
-        unsafe { std::ptr::write_bytes(f.indirect as *mut u8, 0, 32) };
-    }
     f.ret2(0, 0);
 }
 crate::swift_entry!(obuntu_plat_zero_ret, body_zero_ret);
@@ -1473,8 +1759,10 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$s22UniformTypeIdentifiers6UTTypeV18audiovisualContentACvgZ" => crate::entry_addr!(obuntu_ut_av_content),
         "_$s22UniformTypeIdentifiers6UTTypeV5movieACvgZ" => crate::entry_addr!(obuntu_ut_movie),
         "_$s22UniformTypeIdentifiers6UTTypeV5audioACvgZ" => crate::entry_addr!(obuntu_ut_audio),
+        "_$s22UniformTypeIdentifiers6UTTypeV2eeoiySbAC_ACtFZ" => crate::entry_addr!(obuntu_ut_eq),
+        "_$s22UniformTypeIdentifiers6UTTypeV9isDynamicSbvg" => crate::entry_addr!(obuntu_ut_is_dynamic),
 
-        // ---- Darwin (7) ----
+        // ---- Darwin ----
         "_$s6Darwin5errnos5Int32Vvg" => crate::entry_addr!(obuntu_darwin_errno),
         "_$s6Darwin4openys5Int32VSPys4Int8VG_ADtF" => crate::entry_addr!(obuntu_darwin_open),
         "_$s6Darwin5fcntlys5Int32VAD_A2DtF" => crate::entry_addr!(obuntu_darwin_fcntl),
@@ -1482,6 +1770,47 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$s6Darwin7SIG_IGNyys5Int32VXCvg" => crate::entry_addr!(obuntu_darwin_sig_ign),
         "_$s6Darwin14POSIXErrorCodeO8rawValueACSgs5Int32V_tcfC" => crate::entry_addr!(obuntu_darwin_posix_init_raw),
         "_$s6Darwin14POSIXErrorCodeO8rawValues5Int32Vvg" => crate::entry_addr!(obuntu_darwin_posix_raw),
+        "_$s6Darwin6S_IFMTs6UInt16Vvg" => crate::entry_addr!(obuntu_darwin_s_ifmt),
+        "_$s6Darwin7S_IFDIRs6UInt16Vvg" => crate::entry_addr!(obuntu_darwin_s_ifdir),
+        "_$s6Darwin7S_IFLNKs6UInt16Vvg" => crate::entry_addr!(obuntu_darwin_s_iflnk),
+        "_$s6Darwin7S_IFREGs6UInt16Vvg" => crate::entry_addr!(obuntu_darwin_s_ifreg),
+        "_$s6Darwin10TIOCGWINSZSuvg" => crate::entry_addr!(obuntu_darwin_tiocgwinsz),
+        "_$s6Darwin5ioctlys5Int32VAD_SuSvtF" => crate::entry_addr!(obuntu_darwin_ioctl),
+
+        // ---- CoreGraphics / QuartzCore / Accelerate (vImage) ----
+        "_$sSo12CGContextRefa12CoreGraphicsE4clip5usingyAC14CGPathFillRuleO_tF" => crate::entry_addr!(obuntu_cgctx_clip_using),
+        "_$sSo12CGContextRefa12CoreGraphicsE18strokeLineSegments7betweenySaySo7CGPointVG_tF" => crate::entry_addr!(obuntu_cgctx_stroke_segments),
+        "_$sSo16CGMutablePathRefa12CoreGraphicsE03addB0_9transformySo06CGPathC0a_So17CGAffineTransformVtF" => crate::entry_addr!(obuntu_cgpath_add_path),
+        "_$sSo16CGMutablePathRefa12CoreGraphicsE12addQuadCurve2to7control9transformySo7CGPointV_AISo17CGAffineTransformVtF" => crate::entry_addr!(obuntu_cgpath_add_quad),
+        "_$sSo16CGMutablePathRefa12CoreGraphicsE10addEllipse2in9transformySo6CGRectV_So17CGAffineTransformVtF" => crate::entry_addr!(obuntu_cgpath_add_ellipse),
+        "_$sSo16CGMutablePathRefa12CoreGraphicsE6addArc6center6radius10startAngle03endK09clockwise9transformySo7CGPointV_AC7CGFloatVA2NSbSo17CGAffineTransformVtF" => crate::entry_addr!(obuntu_cgpath_add_arc),
+        "_$sSo16CGMutablePathRefa12CoreGraphicsE6addArc11tangent1End08tangent2I06radius9transformySo7CGPointV_AjC7CGFloatVSo17CGAffineTransformVtF" => crate::entry_addr!(obuntu_cgpath_add_arc_tan),
+        "_$sSo9CGPathRefa12CoreGraphicsE8contains_5using9transformSbSo7CGPointV_AC0A8FillRuleOSo17CGAffineTransformVtF" => crate::entry_addr!(obuntu_cgpath_contains),
+        "_$sSo9CGPathRefa12CoreGraphicsE10intersects_5usingSbAB_AC0A8FillRuleOtF" => crate::entry_addr!(obuntu_plat_zero_ret),
+        "_$sSo9CGPathRefa12CoreGraphicsE12intersection_5usingA2B_AC0A8FillRuleOtF"
+        | "_$sSo9CGPathRefa12CoreGraphicsE4copy16dashingWithPhase7lengths9transformAbC7CGFloatV_SayAIGSo17CGAffineTransformVtF"
+        | "_$sSo9CGPathRefa12CoreGraphicsE4copy17strokingWithWidth7lineCap0I4Join10miterLimit9transformAbC7CGFloatV_So06CGLineJ0VSo0pK0VAKSo17CGAffineTransformVtF" => {
+            crate::entry_addr!(obuntu_cgpath_copy_ret)
+        }
+        "_$s12CoreGraphics14CGPathFillRuleO8rawValueACSgSi_tcfC" => crate::entry_addr!(obuntu_cgfillrule_init),
+        "_$s12CoreGraphics14CGPathFillRuleO8rawValueSivg" => crate::entry_addr!(obuntu_cgfillrule_raw),
+        "_$sSo17CGAffineTransformV12CoreGraphicsE2eeoiySbAB_ABtFZ" => crate::entry_addr!(obuntu_cgaffine_eq),
+        "_$sSo6CGRectV12CoreGraphicsE16debugDescriptionSSvg" => crate::entry_addr!(obuntu_cgrect_debug_desc),
+        "_$sSo6CGRectV10FoundationE19_bridgeToObjectiveCSo7NSValueCyF" => crate::entry_addr!(obuntu_cgrect_bridge_nsvalue),
+        "_$sSo6CGRectV6AppKitE5frame9withWidth5usingy12CoreGraphics7CGFloatV_So22NSCompositingOperationVtF" => crate::entry_addr!(obuntu_plat_zero_ret),
+        "_$sSo13CATransform3DV10QuartzCoreE19_bridgeToObjectiveCSo7NSValueCyF" => crate::entry_addr!(obuntu_catransform3d_bridge_nsvalue),
+        "_$s12CoreGraphics7CGFloatV10FoundationE7exactlyACSgSo8NSNumberCh_tcfC" => crate::entry_addr!(obuntu_cgfloat_exactly_nsnum),
+        "_$s10Accelerate6vImageO7OptionsV7noFlagsAEvgZ" => crate::entry_addr!(obuntu_plat_zero_ret),
+        "_$s10Accelerate6vImageO7OptionsV10noAllocateAEvgZ" => crate::entry_addr!(obuntu_vimage_opt_no_alloc),
+        "_$s10Accelerate6vImageO5ErrorO01vbC0AESi_tcfC" => crate::entry_addr!(obuntu_vimage_err_init),
+        "_$sSo20vImage_CGImageFormatV10AccelerateE16bitsPerComponent0eF5Pixel10colorSpace10bitmapInfo15renderingIntentABSgSi_SiSo07CGColorJ3RefaSo08CGBitmapL0VSo0o9RenderingN0VtcfC" => {
+            crate::entry_addr!(obuntu_vimage_cgfmt_init)
+        }
+        "_$sSo13vImage_BufferV10AccelerateE4freeyyF" => crate::entry_addr!(obuntu_vimage_free),
+        "_$sSo13vImage_BufferV10AccelerateE02cgA06format5flagsABSo10CGImageRefa_So01va1_G6FormatVAC01vA0O7OptionsVtKcfC"
+        | "_$sSo13vImage_BufferV10AccelerateE13createCGImage6format5flagsSo0E3RefaSo01va1_E6FormatV_AC01vA0O7OptionsVtKF" => {
+            crate::entry_addr!(obuntu_plat_zero_ret)
+        }
 
         // ---- Network (7) ----
         "_$s7Network12NWParametersC3tcpACvgZ" => crate::entry_addr!(obuntu_nw_params_tcp),

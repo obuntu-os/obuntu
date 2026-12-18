@@ -2061,6 +2061,10 @@ fn url_str_getter(f: &mut abi::Frame, sel: &str, optional: bool) {
 
 extern "C" fn body_url_scheme(f: &mut abi::Frame) { url_str_getter(f, "scheme", true); }
 crate::swift_entry!(obuntu_fnd_url_scheme, body_url_scheme);
+extern "C" fn body_url_user(f: &mut abi::Frame) { url_str_getter(f, "user", true); }
+crate::swift_entry!(obuntu_fnd_url_user, body_url_user);
+extern "C" fn body_url_password(f: &mut abi::Frame) { url_str_getter(f, "password", true); }
+crate::swift_entry!(obuntu_fnd_url_password, body_url_password);
 extern "C" fn body_url_host(f: &mut abi::Frame) { url_str_getter(f, "host", true); }
 crate::swift_entry!(obuntu_fnd_url_host, body_url_host);
 extern "C" fn body_url_query(f: &mut abi::Frame) { url_str_getter(f, "query", true); }
@@ -2705,16 +2709,21 @@ extern "C" fn body_urlreq_body_set(f: &mut abi::Frame) {
 crate::swift_entry!(obuntu_fnd_urlreq_body_set, body_urlreq_body_set);
 
 // Data methods (Darwin Swift 5 16-byte Data._Representation or legacy { nsdata, 0 })
+// Non-mutating Data methods pass self by value in (arg(val_arg_idx), arg(val_arg_idx+1));
+// NEVER dereference f.self_ first because on ARM64 x20 is callee-saved caller state (e.g. a small string).
 fn data_self_bytes(f: &abi::Frame, val_arg_idx: usize) -> Vec<u8> {
-    if f.self_ >= 0x10000 && f.self_ < 0x0000_7fff_ffff_0000 {
+    let (w0, w1) = (f.arg(val_arg_idx), f.arg(val_arg_idx + 1));
+    if w0 != 0 || w1 != 0 {
+        return super::overlays::data_words_to_vec(w0, w1);
+    }
+    if f.self_ >= 0x10000 && f.self_ < 0x0000_7fff_ffff_0000 && (f.self_ & 7) == 0 {
         if crate::frameworks::corefoundation::cf::type_id(f.self_ as *const std::ffi::c_void)
             == crate::frameworks::corefoundation::cf::TYPE_DATA as usize
         {
             return super::overlays::data_words_to_vec(f.self_, 0);
         }
-        return super::overlays::data_words_to_vec(rd64(f.self_), rd64(f.self_ + 8));
     }
-    super::overlays::data_words_to_vec(f.arg(val_arg_idx), f.arg(val_arg_idx + 1))
+    Vec::new()
 }
 
 extern "C" fn body_data_count(f: &mut abi::Frame) {
@@ -4477,9 +4486,8 @@ pub fn resolve(name: &str) -> Option<u64> {
             crate::entry_addr!(obuntu_fnd_url_query)
         }
         "_$s10Foundation3URLV8fragmentSSSgvg" => crate::entry_addr!(obuntu_fnd_url_fragment),
-        "_$s10Foundation3URLV4userSSSgvg" | "_$s10Foundation3URLV8passwordSSSgvg" => {
-            crate::entry_addr!(obuntu_fnd_url_nil_opt_str)
-        }
+        "_$s10Foundation3URLV4userSSSgvg" => crate::entry_addr!(obuntu_fnd_url_user),
+        "_$s10Foundation3URLV8passwordSSSgvg" => crate::entry_addr!(obuntu_fnd_url_password),
         "_$s10Foundation3URLV4portSiSgvg" => crate::entry_addr!(obuntu_fnd_url_port),
         "_$s10Foundation3URLV17lastPathComponentSSvg" => crate::entry_addr!(obuntu_fnd_url_last_comp),
         "_$s10Foundation3URLV13pathExtensionSSvg" => crate::entry_addr!(obuntu_fnd_url_path_ext),
@@ -4560,9 +4568,8 @@ pub fn resolve(name: &str) -> Option<u64> {
         }
         "_$s10Foundation13URLComponentsV4portSiSgvg" => crate::entry_addr!(obuntu_fnd_url_port),
         "_$s10Foundation13URLComponentsV4portSiSgvs" => crate::entry_addr!(obuntu_fnd_urlc_set_port),
-        "_$s10Foundation13URLComponentsV4userSSSgvg" | "_$s10Foundation13URLComponentsV8passwordSSSgvg" => {
-            crate::entry_addr!(obuntu_fnd_url_nil_opt_str)
-        }
+        "_$s10Foundation13URLComponentsV4userSSSgvg" => crate::entry_addr!(obuntu_fnd_url_user),
+        "_$s10Foundation13URLComponentsV8passwordSSSgvg" => crate::entry_addr!(obuntu_fnd_url_password),
         "_$s10Foundation13URLComponentsV4userSSSgvs" => crate::entry_addr!(obuntu_fnd_urlc_set_user),
         "_$s10Foundation13URLComponentsV8passwordSSSgvs" => crate::entry_addr!(obuntu_fnd_urlc_set_pass),
         "_$s10Foundation13URLComponentsV10queryItemsSayAA12URLQueryItemVGSgvg"

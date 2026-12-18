@@ -2358,6 +2358,44 @@ extern "C" fn body_obs_with_mutation(f: &mut abi::Frame) {
 }
 crate::swift_entry!(obuntu_obs_with_mutation, body_obs_with_mutation);
 
+extern "C" fn body_anycancellable_init_cancellable(f: &mut abi::Frame) {
+    let md = md_any_cancellable();
+    let obj = if f.self_ >= 0x1000 && f.self_ != md {
+        f.self_
+    } else {
+        heap::swift_allocObject(md, 48, 7)
+    };
+    wr64(obj + 16, 0);
+    wr64(obj + 24, 0);
+    f.ret1(obj);
+}
+crate::swift_entry!(obuntu_anycancellable_init_c, body_anycancellable_init_cancellable);
+
+extern "C" fn body_demand_none(f: &mut abi::Frame) {
+    f.ret1(0);
+}
+crate::swift_entry!(obuntu_demand_none, body_demand_none);
+
+extern "C" fn body_demand_eq(f: &mut abi::Frame) {
+    f.ret1((f.arg(0) == f.arg(1)) as u64);
+}
+crate::swift_entry!(obuntu_demand_eq, body_demand_eq);
+
+extern "C" fn body_any_sub_base_recv(f: &mut abi::Frame) {
+    f.ret1(0);
+}
+crate::swift_entry!(obuntu_any_sub_base_recv, body_any_sub_base_recv);
+
+extern "C" fn body_combine_sched_run(f: &mut abi::Frame) {
+    let act_fn = f.arg(0);
+    let act_ctx = f.arg(1);
+    if act_fn >= 0x1000 {
+        let mut c = abi::SwiftCall { func: act_fn, self_: act_ctx, ..Default::default() };
+        abi::invoke(&mut c);
+    }
+}
+crate::swift_entry!(obuntu_combine_sched_run, body_combine_sched_run);
+
 pub fn resolve(name: &str) -> Option<u64> {
     let hit = match name {
         // Foundation's Combine integration
@@ -2633,6 +2671,19 @@ pub fn resolve(name: &str) -> Option<u64> {
             crate::entry_addr!(obuntu_combine_scheduler_schedule)
         }
         "_$sSo17OS_dispatch_queueC7Combine9Scheduler8DispatchMc" => stdlib::make_conformance_desc(proto_scheduler(), 0, &[]),
+        "_$s7Combine14AnyCancellableCyACxcAA0C0RzlufC"
+        | "_$s7Combine14AnyCancellableCyACxcAA0C0Rzlufc" => crate::entry_addr!(obuntu_anycancellable_init_c),
+        "_$s7Combine06CustomA21IdentifierConvertiblePAARlzCrlE07combineC0AA0aC0Vvg" => crate::entry_addr!(obuntu_combine_id),
+        "_$s7Combine11SubscribersO6DemandV4noneAEvgZ" => crate::entry_addr!(obuntu_demand_none),
+        "_$s7Combine11SubscribersO6DemandV2eeoiySbAE_AEtFZ" => crate::entry_addr!(obuntu_demand_eq),
+        "_$s7Combine17AnySubscriberBaseC7receive10completionyAA11SubscribersO10CompletionOy_q_G_tFTj"
+        | "_$s7Combine17AnySubscriberBaseC7receive12subscriptionyAA12Subscription_p_tFTj"
+        | "_$s7Combine17AnySubscriberBaseC7receiveyAA11SubscribersO6DemandVxFTj" => crate::entry_addr!(obuntu_any_sub_base_recv),
+        "_$s7Combine9SchedulerPAAE8scheduleyyyycF" => crate::entry_addr!(obuntu_combine_sched_run),
+        "_$s7Combine9PublisherPAAE5merge4with_AA10PublishersO6Merge3Vy_xqd__qd_0_Gqd___qd_0_tAaBRd__AaBRd_0_7FailureQyd__AKRtz6OutputQyd__ANRtzAKQyd_0_ALRSANQyd_0_AORSr0_lF" => {
+            crate::entry_addr!(obuntu_combine_multi_struct)
+        }
+
         // Observation
         "_$s11Observation10ObservableMp" => proto_observable(),
         "_$s11Observation10ObservableTL" => desc::protocol_requirements_base(proto_observable()),

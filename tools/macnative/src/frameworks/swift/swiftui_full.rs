@@ -475,9 +475,6 @@ extern "C" fn body_modify_self(f: &mut abi::Frame) {
 crate::swift_entry!(obuntu_suif_modify_self, body_modify_self);
 
 extern "C" fn body_zero(f: &mut abi::Frame) {
-    if f.indirect >= 0x1000 {
-        unsafe { std::ptr::write_bytes(f.indirect as *mut u8, 0, 32) };
-    }
     f.ret2(0, 0);
 }
 crate::swift_entry!(obuntu_suif_zero, body_zero);

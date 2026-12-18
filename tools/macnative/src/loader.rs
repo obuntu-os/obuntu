@@ -1276,6 +1276,32 @@ pub fn describe_mac_only(addr: u64) -> String {
     format!("{addr:#x}")
 }
 
+/// Return the full path of the loaded Mach-O image containing `addr`, if any.
+pub fn image_path_for_addr(addr: u64) -> Option<String> {
+    if addr == 0 {
+        return None;
+    }
+    if let Ok(imgs) = IMAGES.try_read() {
+        for l in imgs.iter() {
+            for s in l.img.m.segments.iter().filter(|s| s.vmsize > 0 && s.name != "__PAGEZERO") {
+                let lo = s.vmaddr.wrapping_add(l.img.slide);
+                if addr >= lo && addr < lo.saturating_add(s.vmsize) {
+                    return Some(l.img.path.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Return paths of all currently loaded Mach-O images (executable + frameworks/dylibs).
+pub fn loaded_image_paths() -> Vec<String> {
+    if let Ok(imgs) = IMAGES.try_read() {
+        return imgs.iter().map(|l| l.img.path.clone()).collect();
+    }
+    Vec::new()
+}
+
 /// "image+offset" for an address inside a loaded Mac image (for crash reports).
 pub fn describe(addr: u64) -> String {
     if let Ok(imgs) = IMAGES.try_read() {

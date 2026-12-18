@@ -1515,7 +1515,24 @@ unsafe extern "C" fn set_enum_blk_opts(this: u64, _cmd: u64, _opts: u64, block: 
 
 unsafe fn read_plist_path(path: &str, mutable: bool) -> u64 {
     let real = rewrite_mac_path(path);
-    let Ok(bytes) = std::fs::read(&real) else { return 0 };
+    let Ok(bytes) = std::fs::read(&real) else {
+        // Baseline macOS Dock plist when queried directly via NSDictionary dictionaryWithContentsOfFile:.
+        if path.ends_with("/com.apple.dock.plist") {
+            let d = bridge::dict_new(mutable);
+            let k_apps = bridge::str_new("persistent-apps", false);
+            let v_apps = bridge::arr_new(&[], false);
+            bridge::dict_set(d, k_apps, v_apps);
+            bridge::release(k_apps);
+            bridge::release(v_apps);
+            let k_oth = bridge::str_new("persistent-others", false);
+            let v_oth = bridge::arr_new(&[], false);
+            bridge::dict_set(d, k_oth, v_oth);
+            bridge::release(k_oth);
+            bridge::release(v_oth);
+            return d as u64;
+        }
+        return 0;
+    };
     let data = bridge::data_new(&bytes, false);
     let pl = bridge::plist_read(data, mutable);
     bridge::release(data);

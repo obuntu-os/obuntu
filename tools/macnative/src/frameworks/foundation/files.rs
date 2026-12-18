@@ -78,9 +78,9 @@ fn reg_bundle() {
         .meta("bundleWithIdentifier:", bundle_id_m as *const (), "@@:@")
         .meta("bundleWithPath:", bundle_path as *const (), "@@:@")
         .meta("bundleWithURL:", bundle_path as *const (), "@@:@")
-        .meta("bundleForClass:", bundle_main as *const (), "@@:#")
+        .meta("bundleForClass:", bundle_for_class as *const (), "@@:#")
         .meta("allBundles", bundle_all as *const (), "@@:")
-        .meta("allFrameworks", bundle_all as *const (), "@@:")
+        .meta("allFrameworks", bundle_all_frameworks as *const (), "@@:")
         .meta("preferredLocalizationsFromArray:", bundle_pref_from as *const (), "@@:@")
         .meta("preferredLocalizationsFromArray:forPreferences:", bundle_pref_from_for as *const (), "@@:@@")
         .inst("initWithPath:", bundle_init_path as *const (), "@@:@")
@@ -890,8 +890,45 @@ unsafe extern "C" fn bundle_id_m(_c: u64, _: u64, id: u64) -> u64 {
     let b = bridge::bundle_with_id(id as _);
     if b.is_null() { 0 } else { stamp(b as u64, class("NSBundle")) }
 }
+fn bundle_for_root_cached(root: &std::path::Path) -> u64 {
+    static BY_ROOT: LazyLock<Mutex<std::collections::HashMap<std::path::PathBuf, u64>>> =
+        LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+    if let Some(&b) = BY_ROOT.lock().unwrap_or_else(|e| e.into_inner()).get(root) {
+        return b;
+    }
+    if !root.is_dir() {
+        return 0;
+    }
+    let s = bridge::str_new(&root.display().to_string(), false);
+    let url = bridge::url_from_path(s, true);
+    bridge::release(s);
+    let b = bridge::bundle_create(url);
+    bridge::release(url);
+    if b.is_null() {
+        return 0;
+    }
+    let obj = stamp(b as u64, class("NSBundle"));
+    BY_ROOT.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf(), obj);
+    obj
+}
+unsafe extern "C" fn bundle_for_class(_c: u64, _: u64, cls: u64) -> u64 {
+    if cls != 0 {
+        if let Some(img) = crate::loader::image_path_for_addr(cls) {
+            let root = crate::frameworks::corefoundation::cf::bundle::bundle_root_from_image(std::path::Path::new(&img));
+            let b = bundle_for_root_cached(&root);
+            if b != 0 {
+                return b;
+            }
+        }
+    }
+    bundle_main(0, 0)
+}
 fn bundle_from(path: u64) -> u64 {
-    let s = bridge::str_new(&path_of(path), false);
+    let p = path_of(path);
+    if p.is_empty() {
+        return 0;
+    }
+    let s = bridge::str_new(&p, false);
     let url = bridge::url_from_path(s, true);
     bridge::release(s);
     let b = bridge::bundle_create(url);
@@ -954,11 +991,40 @@ unsafe extern "C" fn bundle_receipt_url(this: u64, _: u64) -> u64 {
     autorelease(u as u64)
 }
 unsafe extern "C" fn bundle_all(_c: u64, _: u64) -> u64 {
+    let mut out: Vec<bridge::Obj> = Vec::new();
     let m = bundle_main(0, 0);
-    if m == 0 {
-        return autorelease(bridge::arr_new(&[], false) as u64);
+    if m != 0 {
+        out.push(m as bridge::Obj);
     }
-    autorelease(bridge::arr_new(&[m as bridge::Obj], false) as u64)
+    for img in crate::loader::loaded_image_paths() {
+        let root = crate::frameworks::corefoundation::cf::bundle::bundle_root_from_image(std::path::Path::new(&img));
+        if root.extension().and_then(|e| e.to_str()) == Some("bundle") {
+            let b = bundle_for_root_cached(&root);
+            if b != 0 && !out.contains(&(b as bridge::Obj)) {
+                out.push(b as bridge::Obj);
+            }
+        }
+    }
+    autorelease(bridge::arr_new(&out, false) as u64)
+}
+unsafe extern "C" fn bundle_all_frameworks(_c: u64, _: u64) -> u64 {
+    let mut out: Vec<bridge::Obj> = Vec::new();
+    for img in crate::loader::loaded_image_paths() {
+        let root = crate::frameworks::corefoundation::cf::bundle::bundle_root_from_image(std::path::Path::new(&img));
+        if root.extension().and_then(|e| e.to_str()) == Some("framework") {
+            let b = bundle_for_root_cached(&root);
+            if b != 0 && !out.contains(&(b as bridge::Obj)) {
+                out.push(b as bridge::Obj);
+            }
+        }
+    }
+    if out.is_empty() {
+        let m = bundle_main(0, 0);
+        if m != 0 {
+            out.push(m as bridge::Obj);
+        }
+    }
+    autorelease(bridge::arr_new(&out, false) as u64)
 }
 fn scan_bundle_lprojs(this: u64) -> Vec<String> {
     let res = unsafe { text(bundle_res_path(this, 0)) };
@@ -1110,7 +1176,116 @@ unsafe extern "C" fn bundle_shared_support_url(this: u64, _: u64) -> u64 {
     bridge::release(s);
     autorelease(u as u64)
 }
-unsafe extern "C" fn bundle_loc_str(_this: u64, _: u64, key: u64, val: u64, _table: u64) -> u64 {
+fn parse_strings_table(bytes: &[u8]) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    // 1. Try CFPropertyList (handles binary bplist00 and XML .strings files).
+    let d = bridge::data_new(bytes, false);
+    let pl = bridge::plist_read(d, false);
+    bridge::release(d);
+    if !pl.is_null() {
+        for (k, v) in bridge::dict_pairs(pl) {
+            if let (Some(ks), Some(vs)) = (bridge::str_text(k), bridge::str_text(v)) {
+                map.insert(ks, vs);
+            }
+        }
+        bridge::release(pl);
+        if !map.is_empty() {
+            return map;
+        }
+    }
+    // 2. Fallback: classic OpenStep UTF-8 or UTF-16 `.strings` `"key" = "value";`.
+    let text = if bytes.starts_with(&[0xFF, 0xFE]) {
+        let u16s: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&u16s)
+    } else if bytes.starts_with(&[0xFE, 0xFF]) {
+        let u16s: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&u16s)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    let parse_quoted = |i: &mut usize| -> Option<String> {
+        while *i < chars.len() {
+            if chars[*i] == '/' && *i + 1 < chars.len() && chars[*i + 1] == '*' {
+                *i += 2;
+                while *i + 1 < chars.len() && !(chars[*i] == '*' && chars[*i + 1] == '/') { *i += 1; }
+                *i = (*i + 2).min(chars.len());
+            } else if chars[*i] == '/' && *i + 1 < chars.len() && chars[*i + 1] == '/' {
+                while *i < chars.len() && chars[*i] != '\n' { *i += 1; }
+            } else if chars[*i] == '"' {
+                *i += 1;
+                let mut out = String::new();
+                while *i < chars.len() && chars[*i] != '"' {
+                    if chars[*i] == '\\' && *i + 1 < chars.len() {
+                        *i += 1;
+                        match chars[*i] {
+                            'n' => out.push('\n'),
+                            'r' => out.push('\r'),
+                            't' => out.push('\t'),
+                            c => out.push(c),
+                        }
+                    } else {
+                        out.push(chars[*i]);
+                    }
+                    *i += 1;
+                }
+                if *i < chars.len() { *i += 1; }
+                return Some(out);
+            } else {
+                *i += 1;
+            }
+        }
+        None
+    };
+    while let Some(k) = parse_quoted(&mut i) {
+        while i < chars.len() && chars[i] != '=' && chars[i] != '"' { i += 1; }
+        if i < chars.len() && chars[i] == '=' {
+            i += 1;
+            if let Some(v) = parse_quoted(&mut i) {
+                map.insert(k, v);
+            }
+        }
+    }
+    map
+}
+unsafe extern "C" fn bundle_loc_str(this: u64, _: u64, key: u64, val: u64, table: u64) -> u64 {
+    let k = text(key);
+    if !k.is_empty() && this != 0 {
+        let tbl = if table != 0 {
+            let t = text(table);
+            if t.is_empty() { "Localizable".to_string() } else { t }
+        } else {
+            "Localizable".to_string()
+        };
+        let root = text(bundle_path_s(this, 0));
+        if !root.is_empty() {
+            static TABLES: LazyLock<Mutex<std::collections::HashMap<(String, String), std::collections::HashMap<String, String>>>> =
+                LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+            let cache_key = (root.clone(), tbl.clone());
+            let mut g = TABLES.lock().unwrap_or_else(|e| e.into_inner());
+            let map = g.entry(cache_key).or_insert_with(|| {
+                let res = crate::frameworks::corefoundation::cf::bundle::resources_dir(std::path::Path::new(&root));
+                let pref = sys_lang_pref();
+                let cands = [
+                    res.join(format!("{pref}.lproj")).join(format!("{tbl}.strings")),
+                    res.join("en.lproj").join(format!("{tbl}.strings")),
+                    res.join("English.lproj").join(format!("{tbl}.strings")),
+                    res.join("Base.lproj").join(format!("{tbl}.strings")),
+                    res.join(format!("{tbl}.strings")),
+                ];
+                for p in cands {
+                    if let Ok(bytes) = std::fs::read(&p) {
+                        return parse_strings_table(&bytes);
+                    }
+                }
+                std::collections::HashMap::new()
+            });
+            if let Some(found) = map.get(&k) {
+                return ns(found);
+            }
+        }
+    }
     if val != 0 && !text(val).is_empty() { val } else { key }
 }
 unsafe extern "C" fn bundle_load(_this: u64, _: u64) -> u64 { 1 }
@@ -1651,8 +1826,54 @@ unsafe extern "C" fn def_register(_t: u64, _: u64, dict: u64) {
 }
 unsafe extern "C" fn def_pers_domain(_t: u64, _: u64, name: u64) -> u64 {
     let s = text(name);
-    let g = SUITE_STORES.lock().unwrap_or_else(|e| e.into_inner());
-    g.get(&s).copied().map(|d| autorelease(bridge::retain(d as _) as u64)).unwrap_or(0)
+    if s.is_empty() {
+        return 0;
+    }
+    if let Some(d) = SUITE_STORES.lock().unwrap_or_else(|e| e.into_inner()).get(&s).copied() {
+        return autorelease(bridge::retain(d as _) as u64);
+    }
+    // Check ~/Library/Preferences/<domain>.plist if present on disk.
+    let plist_path = rewrite_mac_path(&format!("{}/Library/Preferences/{s}.plist", home_dir().display()));
+    if let Ok(bytes) = std::fs::read(&plist_path) {
+        let data = bridge::data_new(&bytes, false);
+        let pl = bridge::plist_read(data, true);
+        bridge::release(data);
+        if !pl.is_null() && crate::frameworks::corefoundation::cf::type_id(pl) == crate::frameworks::corefoundation::cf::TYPE_DICTIONARY as usize {
+            SUITE_STORES.lock().unwrap_or_else(|e| e.into_inner()).insert(s, pl as u64);
+            return autorelease(bridge::retain(pl) as u64);
+        }
+        if !pl.is_null() {
+            bridge::release(pl);
+        }
+    }
+    // Provide baseline macOS Dock preferences dictionary so Chromium/AppKit dock queries
+    // receive a valid NSDictionary instead of nil.
+    if s == "com.apple.dock" {
+        let d = bridge::dict_new(true);
+        let k_apps = bridge::str_new("persistent-apps", false);
+        let v_apps = bridge::arr_new(&[], false);
+        bridge::dict_set(d, k_apps, v_apps);
+        bridge::release(k_apps);
+        bridge::release(v_apps);
+        let k_oth = bridge::str_new("persistent-others", false);
+        let v_oth = bridge::arr_new(&[], false);
+        bridge::dict_set(d, k_oth, v_oth);
+        bridge::release(k_oth);
+        bridge::release(v_oth);
+        let k_sz = bridge::str_new("tilesize", false);
+        let v_sz = bridge::num_i64(48);
+        bridge::dict_set(d, k_sz, v_sz);
+        bridge::release(k_sz);
+        bridge::release(v_sz);
+        let k_or = bridge::str_new("orientation", false);
+        let v_or = bridge::str_new("bottom", false);
+        bridge::dict_set(d, k_or, v_or);
+        bridge::release(k_or);
+        bridge::release(v_or);
+        SUITE_STORES.lock().unwrap_or_else(|e| e.into_inner()).insert(s, d as u64);
+        return autorelease(bridge::retain(d) as u64);
+    }
+    0
 }
 unsafe extern "C" fn def_set_pers_domain(_t: u64, _: u64, dict: u64, name: u64) {
     let s = text(name);

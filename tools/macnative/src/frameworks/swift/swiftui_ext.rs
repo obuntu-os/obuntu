@@ -2031,7 +2031,10 @@ pub fn resolve(name: &str) -> Option<u64> {
         | "_$s7SwiftUI14EnvironmentKeyPAAE12_valuesEqualySb5ValueQz_AFtFZ"
         | "_$s7SwiftUI14EnvironmentKeyPAASQ5ValueRpzrlE12_valuesEqualySbAE_AEtFZ"
         | "_$s7SwiftUI17EnvironmentValuesVy5ValueQzxmcAA0C3KeyRzluig"
-        | "_$s7SwiftUI17EnvironmentValuesVy5ValueQzxmcAA0C3KeyRzluis" => crate::entry_addr!(obuntu_sui_zero_init),
+        | "_$s7SwiftUI17EnvironmentValuesVy5ValueQzxmcAA0C3KeyRzluis"
+        | "_$s7SwiftUI4FontVyACSo9CTFontRefacfC"
+        | "_$sSM7SwiftUIE4move11fromOffsets8toOffsety10Foundation8IndexSetV_SitF"
+        | "_$sSm7SwiftUISMRzrlE6remove9atOffsetsy10Foundation8IndexSetV_tF" => crate::entry_addr!(obuntu_sui_zero_init),
         // ScaledMetric & equality helpers
         "_$s7SwiftUI12ScaledMetricV12wrappedValueACyxGx_tcfC"
         | "_$s7SwiftUI12ScaledMetricV12wrappedValue10relativeToACyxGx_AA4FontV9TextStyleOtcfC" => {

@@ -6,6 +6,8 @@ use super::{alloc_obj, hash_bytes, header, release, retain, CFTypeRef, TYPE_URL}
 struct Parts {
     absolute: String,
     scheme: String,
+    user: String,
+    password: String,
     host: String,
     port: Option<u16>,
     path: String,
@@ -70,20 +72,28 @@ fn parse(input: &str, base: Option<&Parts>) -> Parts {
     } else {
         (String::new(), input)
     };
-    let (host, port, path) = if let Some(rest) = rest.strip_prefix("//") {
+    let (user, password, host, port, path) = if let Some(rest) = rest.strip_prefix("//") {
         let (auth, path) = match rest.find('/') {
             Some(i) => (rest[..i].to_string(), rest[i..].to_string()),
             None => (rest.to_string(), String::new()),
         };
-        let auth = auth.rsplit('@').next().unwrap_or(&auth).to_string();
-        let (host, port) = split_host_port(&auth);
-        (host, port, if path.is_empty() { "/".into() } else { path })
+        let (user, password, hostport) = if let Some((userinfo, hp)) = auth.rsplit_once('@') {
+            if let Some((u, p)) = userinfo.split_once(':') {
+                (u.to_string(), p.to_string(), hp.to_string())
+            } else {
+                (userinfo.to_string(), String::new(), hp.to_string())
+            }
+        } else {
+            (String::new(), String::new(), auth)
+        };
+        let (host, port) = split_host_port(&hostport);
+        (user, password, host, port, if path.is_empty() { "/".into() } else { path })
     } else {
-        (String::new(), None, rest)
+        (String::new(), String::new(), String::new(), None, rest)
     };
     let path = if path.is_empty() { "/".into() } else { path };
-    let absolute = build(&scheme, &host, port, &path, &query, &fragment);
-    Parts { absolute, scheme, host, port, path, query, fragment }
+    let absolute = build(&scheme, &user, &password, &host, port, &path, &query, &fragment);
+    Parts { absolute, scheme, user, password, host, port, path, query, fragment }
 }
 
 fn split_once_owned(s: &str, sep: char) -> (String, String) {
@@ -136,8 +146,8 @@ fn resolve_relative(rel: &str, query: String, fragment: String, base: &Parts) ->
         normalize_path(&joined)
     };
     let query = if query.is_empty() && !rel.contains('?') { base.query.clone() } else { query };
-    let absolute = build(&base.scheme, &base.host, base.port, &path, &query, &fragment);
-    Parts { absolute, scheme: base.scheme.clone(), host: base.host.clone(), port: base.port, path, query, fragment }
+    let absolute = build(&base.scheme, &base.user, &base.password, &base.host, base.port, &path, &query, &fragment);
+    Parts { absolute, scheme: base.scheme.clone(), user: base.user.clone(), password: base.password.clone(), host: base.host.clone(), port: base.port, path, query, fragment }
 }
 
 fn dir_of(path: &str) -> String {
@@ -174,7 +184,7 @@ fn normalize_path(path: &str) -> String {
     if out.is_empty() { "/".into() } else { out }
 }
 
-fn build(scheme: &str, host: &str, port: Option<u16>, path: &str, query: &str, fragment: &str) -> String {
+fn build(scheme: &str, user: &str, password: &str, host: &str, port: Option<u16>, path: &str, query: &str, fragment: &str) -> String {
     let mut s = String::new();
     if !scheme.is_empty() {
         s.push_str(scheme);
@@ -185,6 +195,14 @@ fn build(scheme: &str, host: &str, port: Option<u16>, path: &str, query: &str, f
         if scheme == "file" && host.is_empty() {
             // file:///path
         } else {
+            if !user.is_empty() {
+                s.push_str(user);
+                if !password.is_empty() {
+                    s.push(':');
+                    s.push_str(password);
+                }
+                s.push('@');
+            }
             s.push_str(host);
             if let Some(p) = port {
                 s.push(':');
@@ -221,7 +239,7 @@ fn from_fs(path: &str, is_dir: bool) -> Parts {
     }
     let encoded = percent_encode(&path);
     let absolute = format!("file://{encoded}");
-    Parts { absolute, scheme: "file".into(), host: String::new(), port: None, path: encoded, query: String::new(), fragment: String::new() }
+    Parts { absolute, scheme: "file".into(), user: String::new(), password: String::new(), host: String::new(), port: None, path: encoded, query: String::new(), fragment: String::new() }
 }
 
 fn make(parts: Parts) -> CFTypeRef {
@@ -322,6 +340,8 @@ pub(super) fn lookup(n: &str) -> Option<u64> {
         "CFURLCopyScheme" => Some(cf_url_copy_scheme as u64),
         "CFURLCopyFileSystemPath" => Some(cf_url_copy_fs_path as u64),
         "CFURLCopyHostName" => Some(cf_url_copy_host as u64),
+        "CFURLCopyUserName" => Some(cf_url_copy_user as u64),
+        "CFURLCopyPassword" => Some(cf_url_copy_password as u64),
         "CFURLCopyQueryString" => Some(cf_url_copy_query as u64),
         "CFURLCopyFragment" => Some(cf_url_copy_fragment as u64),
         "CFURLCopyLastPathComponent" => Some(cf_url_copy_last as u64),
@@ -580,6 +600,12 @@ pub(super) unsafe extern "C" fn cf_url_copy_scheme(url: CFTypeRef) -> CFTypeRef 
 pub(super) unsafe extern "C" fn cf_url_copy_host(url: CFTypeRef) -> CFTypeRef {
     obj(url).map(|o| copy_string(&o.parts.host)).unwrap_or(std::ptr::null())
 }
+pub(super) unsafe extern "C" fn cf_url_copy_user(url: CFTypeRef) -> CFTypeRef {
+    obj(url).map(|o| copy_string(&o.parts.user)).unwrap_or(std::ptr::null())
+}
+pub(super) unsafe extern "C" fn cf_url_copy_password(url: CFTypeRef) -> CFTypeRef {
+    obj(url).map(|o| copy_string(&o.parts.password)).unwrap_or(std::ptr::null())
+}
 pub(super) unsafe extern "C" fn cf_url_copy_query(url: CFTypeRef) -> CFTypeRef {
     obj(url).map(|o| copy_string(&o.parts.query)).unwrap_or(std::ptr::null())
 }
@@ -600,7 +626,7 @@ pub(super) unsafe extern "C" fn cf_url_delete_last(_a: CFTypeRef, url: CFTypeRef
     let path = percent_decode(&parts.path);
     let parent = dir_of(path.trim_end_matches('/'));
     parts.path = percent_encode(&parent);
-    parts.absolute = build(&parts.scheme, &parts.host, parts.port, &parts.path, &parts.query, &parts.fragment);
+    parts.absolute = build(&parts.scheme, &parts.user, &parts.password, &parts.host, parts.port, &parts.path, &parts.query, &parts.fragment);
     make(parts)
 }
 pub(super) unsafe extern "C" fn cf_url_append_component(_a: CFTypeRef, url: CFTypeRef, component: CFTypeRef, is_dir: u8) -> CFTypeRef {
@@ -615,7 +641,7 @@ pub(super) unsafe extern "C" fn cf_url_append_component(_a: CFTypeRef, url: CFTy
         path.push('/');
     }
     parts.path = percent_encode(&path);
-    parts.absolute = build(&parts.scheme, &parts.host, parts.port, &parts.path, &parts.query, &parts.fragment);
+    parts.absolute = build(&parts.scheme, &parts.user, &parts.password, &parts.host, parts.port, &parts.path, &parts.query, &parts.fragment);
     make(parts)
 }
 pub(super) unsafe extern "C" fn cf_url_append_extension(_a: CFTypeRef, url: CFTypeRef, ext: CFTypeRef) -> CFTypeRef {
@@ -635,7 +661,7 @@ pub(super) unsafe extern "C" fn cf_url_append_extension(_a: CFTypeRef, url: CFTy
         path.push('/');
     }
     parts.path = percent_encode(&path);
-    parts.absolute = build(&parts.scheme, &parts.host, parts.port, &parts.path, &parts.query, &parts.fragment);
+    parts.absolute = build(&parts.scheme, &parts.user, &parts.password, &parts.host, parts.port, &parts.path, &parts.query, &parts.fragment);
     make(parts)
 }
 pub(super) unsafe extern "C" fn cf_url_delete_extension(_a: CFTypeRef, url: CFTypeRef) -> CFTypeRef {
@@ -655,7 +681,7 @@ pub(super) unsafe extern "C" fn cf_url_delete_extension(_a: CFTypeRef, url: CFTy
         path.push('/');
     }
     parts.path = percent_encode(&path);
-    parts.absolute = build(&parts.scheme, &parts.host, parts.port, &parts.path, &parts.query, &parts.fragment);
+    parts.absolute = build(&parts.scheme, &parts.user, &parts.password, &parts.host, parts.port, &parts.path, &parts.query, &parts.fragment);
     make(parts)
 }
 pub(super) unsafe extern "C" fn cf_url_get_fs_rep(url: CFTypeRef, _resolve: u8, buf: *mut u8, max: i64) -> u8 {
@@ -777,5 +803,23 @@ mod tests {
         super::super::release(file);
         super::super::release(parent);
         super::super::release(http);
+    }
+
+    #[test]
+    fn url_parses_user_and_password_authority() {
+        let s = super::super::string::from_str("https://abc123:secret@o33249.ingest.us.sentry.io:443/4504301");
+        let u = unsafe { cf_url_create_with_string(std::ptr::null(), s, std::ptr::null()) };
+        super::super::release(s);
+        let user = unsafe { cf_url_copy_user(u) };
+        let pass = unsafe { cf_url_copy_password(u) };
+        let host = unsafe { cf_url_copy_host(u) };
+        assert_eq!(super::super::string::to_string(user).as_deref(), Some("abc123"));
+        assert_eq!(super::super::string::to_string(pass).as_deref(), Some("secret"));
+        assert_eq!(super::super::string::to_string(host).as_deref(), Some("o33249.ingest.us.sentry.io"));
+        assert_eq!(unsafe { cf_url_get_port(u) }, 443);
+        super::super::release(user);
+        super::super::release(pass);
+        super::super::release(host);
+        super::super::release(u);
     }
 }

@@ -114,8 +114,21 @@ pub fn is_native_object(obj: u64) -> bool {
     if crate::frameworks::dispatch::is_static_sentinel(obj) {
         return false;
     }
+    if crate::frameworks::corefoundation::cf::type_id(obj as _) != 0 {
+        return false;
+    }
     let md = rd64(obj);
     if md < 0x10000 || md >= 0x0000_8000_0000_0000 || (md & 7) != 0 {
+        return false;
+    }
+    if md == super::errors::native_nserror_class() || md == swift_object_class() {
+        return true;
+    }
+    let md_is_objc = objc::class_is_registered(md);
+    if !md_is_objc
+        && crate::loader::segment_prot(md).is_none()
+        && !super::arena::contains(md)
+    {
         return false;
     }
     let k = rd64(md);
@@ -127,9 +140,6 @@ pub fn is_native_object(obj: u64) -> bool {
             | metadata::K_TASK
             | metadata::K_JOB
     ) {
-        return true;
-    }
-    if md == super::errors::native_nserror_class() || md == swift_object_class() {
         return true;
     }
     metadata::class_uses_swift_refcounting(md)
