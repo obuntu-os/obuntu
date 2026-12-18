@@ -23,7 +23,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from typing import Any
+from typing import Any, Callable
 
 # ---- Constants ----
 
@@ -399,19 +399,15 @@ def _build_aad(header_core: dict[str, Any]) -> bytes:
     return OBPQ_MAGIC + struct.pack("!H", OBPQ_VERSION) + canonical
 
 
-def encrypt_file(
+def encrypt_bytes(
     pub_path: str | pathlib.Path,
-    in_path: str | pathlib.Path,
-    out_path: str | pathlib.Path | None = None,
-) -> dict[str, Any]:
+    plaintext: bytes,
+    *,
+    purpose: str | None = None,
+) -> tuple[bytes, dict[str, Any]]:
     pub = pathlib.Path(pub_path)
-    src = pathlib.Path(in_path)
-    dst = pathlib.Path(out_path) if out_path else pathlib.Path(f"{src}.obpq")
-
     if not pub.is_file():
         raise CryptoError(f"Public key not found: {pub}")
-    if not src.is_file():
-        raise CryptoError(f"Input file not found: {src}")
 
     alg = _detect_key_algorithm(pub, pubin=True)
     if alg not in KEM_ALGORITHMS:
@@ -445,7 +441,7 @@ def encrypt_file(
     info = f"obuntu-pqc-v{OBPQ_VERSION}|{alg}|AES-256-GCM".encode("utf-8")
     aead_key = hkdf_sha3_256(shared_secret, salt, info, AES_KEY_LEN)
 
-    header_core = {
+    header_core: dict[str, Any] = {
         "alg": alg,
         "cipher": "AES-256-GCM",
         "kdf": "HKDF-SHA3-256",
@@ -454,8 +450,9 @@ def encrypt_file(
         "salt": base64.b64encode(salt).decode("ascii"),
         "v": OBPQ_VERSION,
     }
+    if purpose:
+        header_core["purpose"] = purpose
     aad = _build_aad(header_core)
-    plaintext = src.read_bytes()
     ciphertext, tag = aes256_gcm_encrypt(aead_key, nonce, plaintext, aad)
 
     full_header = dict(header_core)
@@ -468,38 +465,28 @@ def encrypt_file(
         + header_bytes
         + ciphertext
     )
-    _atomic_write_bytes(dst, envelope, 0o644)
-    return {
+    meta: dict[str, Any] = {
         "alg": alg,
         "cipher": "AES-256-GCM",
         "kdf": "HKDF-SHA3-256",
-        "input": str(src),
-        "output": str(dst),
         "plaintext_bytes": len(plaintext),
         "envelope_bytes": len(envelope),
     }
+    if purpose:
+        meta["purpose"] = purpose
+    return envelope, meta
 
 
-def decrypt_file(
+def decrypt_bytes(
     key_path: str | pathlib.Path,
-    in_path: str | pathlib.Path,
-    out_path: str | pathlib.Path | None = None,
-) -> dict[str, Any]:
+    raw: bytes,
+    *,
+    expected_purpose: str | None = None,
+) -> tuple[bytes, dict[str, Any]]:
     priv = pathlib.Path(key_path)
-    src = pathlib.Path(in_path)
-    if out_path:
-        dst = pathlib.Path(out_path)
-    elif str(src).endswith(".obpq"):
-        dst = pathlib.Path(str(src)[:-5])
-    else:
-        dst = pathlib.Path(f"{src}.dec")
-
     if not priv.is_file():
         raise CryptoError(f"Private key not found: {priv}")
-    if not src.is_file():
-        raise CryptoError(f"Encrypted input not found: {src}")
 
-    raw = src.read_bytes()
     if len(raw) < 10 or raw[:4] != OBPQ_MAGIC:
         raise CryptoError("Invalid .obpq envelope: bad magic header")
     version, header_len = struct.unpack("!HI", raw[4:10])
@@ -520,6 +507,10 @@ def decrypt_file(
             raise CryptoError(f"Unsupported KEM algorithm in envelope: {alg!r}")
         if header.get("cipher") != "AES-256-GCM" or header.get("kdf") != "HKDF-SHA3-256":
             raise CryptoError("Unsupported cipher or KDF in envelope")
+        if expected_purpose is not None and header.get("purpose") != expected_purpose:
+            raise CryptoError(
+                f"Envelope purpose mismatch: expected {expected_purpose!r}, got {header.get('purpose')!r}"
+            )
         kem_ct = base64.b64decode(header["kem_ct"], validate=True)
         nonce = base64.b64decode(header["nonce"], validate=True)
         salt = base64.b64decode(header["salt"], validate=True)
@@ -557,14 +548,304 @@ def decrypt_file(
     header_core = {k: v for k, v in header.items() if k != "tag"}
     aad = _build_aad(header_core)
 
-    # Verify GCM tag BEFORE writing any output (fail-closed)
+    # Verify GCM tag BEFORE returning plaintext (fail-closed)
     plaintext = aes256_gcm_decrypt(aead_key, nonce, ciphertext, aad, tag)
-    _atomic_write_bytes(dst, plaintext, 0o600)
-    return {
+    meta: dict[str, Any] = {
         "alg": alg,
+        "plaintext_bytes": len(plaintext),
+    }
+    if "purpose" in header:
+        meta["purpose"] = header["purpose"]
+    return plaintext, meta
+
+
+def encrypt_file(
+    pub_path: str | pathlib.Path,
+    in_path: str | pathlib.Path,
+    out_path: str | pathlib.Path | None = None,
+) -> dict[str, Any]:
+    src = pathlib.Path(in_path)
+    dst = pathlib.Path(out_path) if out_path else pathlib.Path(f"{src}.obpq")
+    if not src.is_file():
+        raise CryptoError(f"Input file not found: {src}")
+
+    envelope, meta = encrypt_bytes(pub_path, src.read_bytes())
+    _atomic_write_bytes(dst, envelope, 0o644)
+    return {
+        **meta,
         "input": str(src),
         "output": str(dst),
-        "plaintext_bytes": len(plaintext),
+    }
+
+
+def decrypt_file(
+    key_path: str | pathlib.Path,
+    in_path: str | pathlib.Path,
+    out_path: str | pathlib.Path | None = None,
+) -> dict[str, Any]:
+    src = pathlib.Path(in_path)
+    if out_path:
+        dst = pathlib.Path(out_path)
+    elif str(src).endswith(".obpq"):
+        dst = pathlib.Path(str(src)[:-5])
+    else:
+        dst = pathlib.Path(f"{src}.dec")
+
+    if not src.is_file():
+        raise CryptoError(f"Encrypted input not found: {src}")
+
+    plaintext, meta = decrypt_bytes(key_path, src.read_bytes())
+    _atomic_write_bytes(dst, plaintext, 0o600)
+    return {
+        **meta,
+        "input": str(src),
+        "output": str(dst),
+    }
+
+
+# ---- Post-Quantum WireGuard PSK, ML-KEM Exchange & Rosenpass Templates ----
+
+WG_KEY_LEN = 32
+
+
+def is_valid_wg_key(key_b64: str) -> bool:
+    """Validate an exact 32-byte base64 WireGuard key/PSK (44 chars)."""
+    s = key_b64.strip()
+    if len(s) != 44:
+        return False
+    try:
+        return len(base64.b64decode(s, validate=True)) == WG_KEY_LEN
+    except Exception:
+        return False
+
+
+def generate_wg_psk() -> str:
+    """Generate a cryptographically strong 256-bit WireGuard PresharedKey (44-char base64)."""
+    return base64.b64encode(os.urandom(WG_KEY_LEN)).decode("ascii")
+
+
+def wg_psk_fingerprint(psk_b64: str) -> str:
+    """Non-secret SHA-256 fingerprint (16 hex chars) for out-of-band PSK confirmation."""
+    raw = base64.b64decode(psk_b64.strip(), validate=True)
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _resolve_wg_peer_pub(peer_spec: str) -> str:
+    candidate = peer_spec.strip()
+    if is_valid_wg_key(candidate):
+        return candidate
+    p = pathlib.Path(candidate)
+    if p.is_file():
+        val = p.read_text(encoding="utf-8").strip()
+        if is_valid_wg_key(val):
+            return val
+    raise CryptoError(
+        "Invalid WireGuard peer public key: expected a 44-character base64 key or path to a file containing one."
+    )
+
+
+def render_rosenpass_template(
+    *,
+    peer_pub: str | None = None,
+    device: str = "wg0",
+    endpoint: str = "vpn.example.com:9999",
+    listen: str = "0.0.0.0:9999",
+) -> str:
+    """Render a valid Rosenpass TOML config snippet + hardened systemd unit (as TOML comments)."""
+    peer_line = f'peer = "{peer_pub}"\n' if peer_pub else '# peer = "<WIREGUARD_PEER_PUBLIC_KEY>"\n'
+    device_line = f'device = "{device}"\n' if peer_pub else f'# device = "{device}"\n'
+    return (
+        "# Obuntu Post-Quantum WireGuard PSK Rotator (Rosenpass)\n"
+        "# Hybrid Classic McEliece + Kyber/ML-KEM continuous PSK rotation for WireGuard.\n"
+        "# Optional tool — zero extra default packages required on Obuntu.\n"
+        "# Quick start:\n"
+        "#   1. Install rosenpass (upstream release or distro package)\n"
+        "#   2. Generate Rosenpass keys: rosenpass gen-keys /etc/rosenpass/config.toml\n"
+        "#   3. Exchange /etc/rosenpass/pqpk with your peer and update endpoint/peer below\n"
+        "#   4. Install the systemd unit (commented at the bottom) to /etc/systemd/system/rosenpass.service\n"
+        "#   5. sudo systemctl enable --now rosenpass.service\n"
+        "\n"
+        'public_key = "/etc/rosenpass/pqpk"\n'
+        'secret_key = "/etc/rosenpass/pqsk"\n'
+        f'listen = ["{listen}"]\n'
+        'verbosity = "Verbose"\n'
+        "\n"
+        "[[peers]]\n"
+        'public_key = "/etc/rosenpass/peer-pqpk"\n'
+        f'endpoint = "{endpoint}"\n'
+        'key_out = "/run/rosenpass/wg0.psk"\n'
+        f"{device_line}"
+        f"{peer_line}"
+        "\n"
+        "# --- Optional systemd unit (/etc/systemd/system/rosenpass.service) ---\n"
+        "# [Unit]\n"
+        "# Description=Rosenpass Post-Quantum WireGuard PSK Rotator\n"
+        "# After=network-online.target\n"
+        "# Wants=network-online.target\n"
+        "#\n"
+        "# [Service]\n"
+        "# Type=simple\n"
+        "# ExecStart=/usr/local/bin/rosenpass exchange-config /etc/rosenpass/config.toml\n"
+        "# Restart=on-failure\n"
+        "# RestartSec=5\n"
+        "# RuntimeDirectory=rosenpass\n"
+        "# RuntimeDirectoryMode=0700\n"
+        "# NoNewPrivileges=yes\n"
+        "# ProtectSystem=strict\n"
+        "# ProtectHome=yes\n"
+        "# PrivateTmp=yes\n"
+        "# ReadOnlyPaths=/etc/rosenpass\n"
+        "# CapabilityBoundingSet=CAP_NET_ADMIN\n"
+        "# AmbientCapabilities=CAP_NET_ADMIN\n"
+        "#\n"
+        "# [Install]\n"
+        "# WantedBy=multi-user.target\n"
+    )
+
+
+def render_wg_peer_config(
+    peer_pub: str,
+    *,
+    psk: str | None = None,
+    psk_file: str | None = None,
+) -> str:
+    """Render a WireGuard [Peer] config snippet with post-quantum 256-bit PresharedKey."""
+    lines = [
+        "[Peer]",
+        f"PublicKey = {peer_pub}",
+    ]
+    if psk_file:
+        lines.append(f"# PresharedKey stored securely (mode 0600) at: {psk_file}")
+        lines.append(f"# Apply live with: sudo wg set wg0 peer {peer_pub} preshared-key {psk_file}")
+        lines.append(f"# Or via NetworkManager: obuntu-vpn pqc-psk <connection> --psk-file {psk_file}")
+    elif psk:
+        lines.append(f"PresharedKey = {psk}")
+    return "\n".join(lines) + "\n"
+
+
+def wg_psk_generate(
+    *,
+    out_path: str | pathlib.Path | None = None,
+    peer_config: str | None = None,
+    rotator_template: bool = False,
+) -> dict[str, Any]:
+    """Generate a 256-bit WireGuard PSK, optional [Peer] config, or Rosenpass TOML template."""
+    peer_pub = _resolve_wg_peer_pub(peer_config) if peer_config else None
+
+    if rotator_template:
+        tpl = render_rosenpass_template(peer_pub=peer_pub)
+        out_str: str | None = None
+        if out_path is not None:
+            dst = pathlib.Path(out_path)
+            _atomic_write_bytes(dst, tpl.encode("utf-8"), 0o600)
+            out_str = str(dst)
+        return {
+            "kind": "rosenpass_template",
+            "template": tpl,
+            "output": out_str,
+            "peer_public_key": peer_pub,
+        }
+
+    psk = generate_wg_psk()
+    fp = wg_psk_fingerprint(psk)
+    out_str = None
+    if out_path is not None:
+        dst = pathlib.Path(out_path)
+        _atomic_write_bytes(dst, f"{psk}\n".encode("ascii"), 0o600)
+        out_str = str(dst)
+
+    snippet = (
+        render_wg_peer_config(peer_pub, psk=None if out_str else psk, psk_file=out_str)
+        if peer_pub
+        else None
+    )
+    return {
+        "kind": "wg_psk",
+        "psk": psk,
+        "psk_bits": 256,
+        "pq_symmetric_bits": 128,
+        "psk_fingerprint": fp,
+        "output": out_str,
+        "peer_public_key": peer_pub,
+        "peer_config": snippet,
+    }
+
+
+def wg_exchange_wrap(
+    pub_path: str | pathlib.Path,
+    out_path: str | pathlib.Path,
+    *,
+    psk_out: str | pathlib.Path | None = None,
+    psk_in: str | pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Generate (or load) a 256-bit WireGuard PSK and wrap it in an ML-KEM .obpq envelope."""
+    if psk_in is not None:
+        src_psk = pathlib.Path(psk_in)
+        if not src_psk.is_file():
+            raise CryptoError(f"PSK input file not found: {src_psk}")
+        psk = src_psk.read_text(encoding="utf-8").strip()
+        if not is_valid_wg_key(psk):
+            raise CryptoError(f"Invalid 32-byte base64 WireGuard PSK in {src_psk}")
+    else:
+        psk = generate_wg_psk()
+
+    payload = f"{psk}\n".encode("ascii")
+    envelope, meta = encrypt_bytes(pub_path, payload, purpose="wireguard-psk")
+
+    dst = pathlib.Path(out_path)
+    _atomic_write_bytes(dst, envelope, 0o644)
+
+    psk_out_str: str | None = None
+    if psk_out is not None:
+        psk_dst = pathlib.Path(psk_out)
+        _atomic_write_bytes(psk_dst, payload, 0o600)
+        psk_out_str = str(psk_dst)
+
+    return {
+        "alg": meta["alg"],
+        "cipher": meta["cipher"],
+        "kdf": meta["kdf"],
+        "purpose": "wireguard-psk",
+        "envelope": str(dst),
+        "envelope_bytes": len(envelope),
+        "psk_out": psk_out_str,
+        "psk_bits": 256,
+        "pq_symmetric_bits": 128,
+        "psk_fingerprint": wg_psk_fingerprint(psk),
+        "psk": psk,
+    }
+
+
+def wg_exchange_unwrap(
+    key_path: str | pathlib.Path,
+    in_path: str | pathlib.Path,
+    out_path: str | pathlib.Path,
+) -> dict[str, Any]:
+    """Unwrap an ML-KEM .obpq WireGuard PSK envelope directly into a 0600 key file (fail-closed)."""
+    src = pathlib.Path(in_path)
+    if not src.is_file():
+        raise CryptoError(f"Envelope file not found: {src}")
+
+    plaintext, meta = decrypt_bytes(key_path, src.read_bytes(), expected_purpose="wireguard-psk")
+    try:
+        psk = plaintext.decode("ascii").strip()
+    except UnicodeDecodeError as exc:
+        raise CryptoError("Unwrapped payload is not a valid ASCII WireGuard PSK") from exc
+
+    if not is_valid_wg_key(psk):
+        raise CryptoError("Unwrapped payload is not a valid 32-byte base64 WireGuard PSK")
+
+    dst = pathlib.Path(out_path)
+    _atomic_write_bytes(dst, f"{psk}\n".encode("ascii"), 0o600)
+    return {
+        "alg": meta["alg"],
+        "purpose": "wireguard-psk",
+        "input": str(src),
+        "output": str(dst),
+        "mode": "0600",
+        "psk_bits": 256,
+        "pq_symmetric_bits": 128,
+        "psk_fingerprint": wg_psk_fingerprint(psk),
     }
 
 
@@ -909,9 +1190,131 @@ def _audit_ssh(
     }
 
 
-def _audit_disk() -> dict[str, Any]:
+def parse_cryptsetup_status(output: str) -> dict[str, Any]:
+    """Parse `cryptsetup status <name>` stdout into structured cipher/keysize/device metadata."""
+    info: dict[str, Any] = {
+        "luks_type": None,
+        "cipher": None,
+        "keysize_bits": None,
+        "device": None,
+        "sector_size": None,
+    }
+    m_t = re.search(r"^\s*type:\s*(\S+)", output, re.M)
+    if m_t:
+        info["luks_type"] = m_t.group(1).strip()
+    m_c = re.search(r"^\s*cipher:\s*(\S+)", output, re.M)
+    if m_c:
+        info["cipher"] = m_c.group(1).strip()
+    m_k = re.search(r"^\s*keysize:\s*(\d+)\b", output, re.M)
+    if m_k:
+        info["keysize_bits"] = int(m_k.group(1))
+    m_d = re.search(r"^\s*device:\s*(\S+)", output, re.M)
+    if m_d:
+        info["device"] = m_d.group(1).strip()
+    m_s = re.search(r"^\s*sector\s+size:\s*(\d+)\b", output, re.M)
+    if m_s:
+        info["sector_size"] = int(m_s.group(1))
+    return info
+
+
+def parse_cryptsetup_luks_dump(output: str) -> dict[str, Any]:
+    """Parse `cryptsetup luksDump <device>` stdout (LUKS2 and LUKS1)."""
+    info: dict[str, Any] = {
+        "luks_version": None,
+        "cipher": None,
+        "keysize_bits": None,
+        "pbkdf": None,
+        "hash": None,
+    }
+    m_v = re.search(r"^\s*Version:\s*(\d+)", output, re.M)
+    if m_v:
+        info["luks_version"] = f"LUKS{m_v.group(1)}"
+
+    # LUKS2 Data segments `cipher: aes-xts-plain64` (preferred) or Keyslot `Cipher:`
+    m_c = re.search(r"^\s*cipher:\s*(\S+)", output, re.M)
+    if not m_c:
+        m_c = re.search(r"^\s*Cipher:\s*(\S+)", output, re.M)
+    if m_c:
+        info["cipher"] = m_c.group(1).strip()
+    else:
+        # LUKS1 fallback: `Cipher name: aes` + `Cipher mode: xts-plain64`
+        m_cn = re.search(r"^\s*Cipher name:\s*(\S+)", output, re.M)
+        m_cm = re.search(r"^\s*Cipher mode:\s*(\S+)", output, re.M)
+        if m_cn and m_cm:
+            info["cipher"] = f"{m_cn.group(1).strip()}-{m_cm.group(1).strip()}"
+
+    # LUKS2 Keyslots `Key: 512 bits` / `Cipher key: 512 bits`, or LUKS1 `MK bits: 512`
+    for pat in (
+        r"^\s*Key:\s*(\d+)\s*bits\b",
+        r"^\s*Cipher key:\s*(\d+)\s*bits\b",
+        r"^\s*MK bits:\s*(\d+)\b",
+    ):
+        m_k = re.search(pat, output, re.M)
+        if m_k:
+            info["keysize_bits"] = int(m_k.group(1))
+            break
+
+    # Keyslot PBKDF (e.g., `PBKDF: argon2id`)
+    pbkdfs = [m.group(1).strip().lower() for m in re.finditer(r"^\s*PBKDF:\s*(\S+)", output, re.M)]
+    if pbkdfs:
+        info["pbkdf"] = "argon2id" if "argon2id" in pbkdfs else pbkdfs[0]
+
+    # Header / digest hash (`Hash: sha512` / `Hash spec: sha256`)
+    m_h = re.search(r"^\s*Hash(?:\s+spec)?:\s*(\S+)", output, re.M)
+    if m_h:
+        info["hash"] = m_h.group(1).strip().lower()
+    return info
+
+
+def compute_pq_symmetric_bits(cipher: str | None, keysize_bits: int | None) -> int | None:
+    """Compute effective post-quantum symmetric strength (Grover's algorithm halves key strength).
+
+    In XTS mode (e.g., aes-xts-plain64), the key is split into two equal keys (AES key + tweak key),
+    so effective classical symmetric strength is keysize_bits // 2 and PQ strength is keysize_bits // 4
+    (512-bit XTS => 256-bit AES => 128-bit post-quantum security; 256-bit XTS => 64-bit PQ).
+    """
+    if keysize_bits is None or keysize_bits <= 0:
+        return None
+    if cipher and "xts" in cipher.lower():
+        return keysize_bits // 4
+    return keysize_bits // 2
+
+
+def evaluate_luks_volume(
+    *,
+    luks_version: str,
+    cipher: str | None,
+    keysize_bits: int | None,
+    pbkdf: str | None = None,
+) -> tuple[int | None, bool]:
+    """Return (pq_symmetric_bits, pq_ready) for a single LUKS volume."""
+    pq_bits = compute_pq_symmetric_bits(cipher, keysize_bits)
+    pbkdf_ok = True if pbkdf is None else (pbkdf.lower() == "argon2id")
+    pq_ready = bool(
+        luks_version == "LUKS2"
+        and pq_bits is not None
+        and pq_bits >= 128
+        and pbkdf_ok
+    )
+    return pq_bits, pq_ready
+
+
+def _audit_disk(
+    *,
+    sys_block: pathlib.Path = pathlib.Path("/sys/block"),
+    runner: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
+    cryptsetup_bin: str | None = None,
+    lsblk_bin: str | None = None,
+    allow_unprivileged_cryptsetup: bool = False,
+) -> dict[str, Any]:
+    run_fn = runner or _run
+    cs_bin = cryptsetup_bin if cryptsetup_bin is not None else shutil.which("cryptsetup")
+    lb_bin = lsblk_bin if lsblk_bin is not None else shutil.which("lsblk")
+    can_cryptsetup = bool(cs_bin) and (
+        runner is not None or allow_unprivileged_cryptsetup or os.geteuid() == 0
+    )
+
     mappings: list[dict[str, Any]] = []
-    sys_block = pathlib.Path("/sys/block")
     if sys_block.is_dir():
         for dm in sorted(sys_block.glob("dm-*")):
             uuid_file = dm / "dm" / "uuid"
@@ -928,29 +1331,77 @@ def _audit_disk() -> dict[str, Any]:
                 dm_name = dm.name
             parts = uuid_val.split("-")
             luks_ver = parts[1] if len(parts) > 1 else "CRYPT"
+
+            cipher: str | None = None
+            keysize_bits: int | None = None
+            pbkdf: str | None = None
+            luks_hash: str | None = None
+            backing_dev: str | None = None
+
+            # Discover underlying slave device from sysfs as a fallback for luksDump
+            slaves_dir = dm / "slaves"
+            if slaves_dir.is_dir():
+                try:
+                    slaves = sorted(p.name for p in slaves_dir.iterdir())
+                    if slaves:
+                        backing_dev = f"/dev/{slaves[0]}"
+                except OSError:
+                    pass
+
+            if can_cryptsetup and cs_bin:
+                cr = run_fn([cs_bin, "status", dm_name])
+                if cr.returncode == 0:
+                    st = parse_cryptsetup_status(cr.stdout)
+                    if st["luks_type"]:
+                        luks_ver = st["luks_type"]
+                    if st["cipher"]:
+                        cipher = st["cipher"]
+                    if st["keysize_bits"] is not None:
+                        keysize_bits = st["keysize_bits"]
+                    if st["device"]:
+                        backing_dev = st["device"]
+
+                if backing_dev:
+                    dr = run_fn([cs_bin, "luksDump", backing_dev])
+                    if dr.returncode == 0:
+                        dump = parse_cryptsetup_luks_dump(dr.stdout)
+                        if dump["luks_version"]:
+                            luks_ver = dump["luks_version"]
+                        if cipher is None and dump["cipher"]:
+                            cipher = dump["cipher"]
+                        if keysize_bits is None and dump["keysize_bits"] is not None:
+                            keysize_bits = dump["keysize_bits"]
+                        if dump["pbkdf"]:
+                            pbkdf = dump["pbkdf"]
+                        if dump["hash"]:
+                            luks_hash = dump["hash"]
+
+            pq_bits, pq_ready = evaluate_luks_volume(
+                luks_version=luks_ver,
+                cipher=cipher,
+                keysize_bits=keysize_bits,
+                pbkdf=pbkdf,
+            )
             entry: dict[str, Any] = {
                 "device": dm.name,
                 "name": dm_name,
                 "uuid": uuid_val,
                 "luks_version": luks_ver,
-                "cipher": None,
-                "key_bits": None,
+                "backing_device": backing_dev,
+                "cipher": cipher,
+                "keysize_bits": keysize_bits,
+                "key_bits": keysize_bits,
+                "pbkdf": pbkdf,
+                "hash": luks_hash,
+                "pq_symmetric_bits": pq_bits,
+                "pq_ready": pq_ready,
             }
-            if os.geteuid() == 0 and shutil.which("cryptsetup"):
-                cr = _run(["cryptsetup", "status", dm_name])
-                if cr.returncode == 0:
-                    m_c = re.search(r"^\s*cipher:\s*(\S+)", cr.stdout, re.M)
-                    m_k = re.search(r"^\s*keysize:\s*(\d+)", cr.stdout, re.M)
-                    if m_c:
-                        entry["cipher"] = m_c.group(1)
-                    if m_k:
-                        entry["key_bits"] = int(m_k.group(1))
             mappings.append(entry)
 
     # Also detect unmapped or underlying crypto_LUKS partitions via lsblk (unprivileged)
     luks_partitions: list[str] = []
-    if shutil.which("lsblk"):
-        lr = _run(["lsblk", "-pnro", "NAME,FSTYPE"])
+    if lb_bin:
+        lr = run_fn([lb_bin, "-pnro", "NAME,FSTYPE"])
         if lr.returncode == 0:
             for line in lr.stdout.splitlines():
                 cols = line.split()
@@ -958,14 +1409,27 @@ def _audit_disk() -> dict[str, Any]:
                     luks_partitions.append(cols[0])
 
     luks2_active = any(m["luks_version"] == "LUKS2" for m in mappings)
-    grover_ok = luks2_active and all(
-        (m["key_bits"] is None or m["key_bits"] >= 512) for m in mappings
+    inspected = [m for m in mappings if m["keysize_bits"] is not None]
+    all_verified_pq = bool(mappings) and all(m["pq_ready"] for m in mappings)
+    grover_ok = luks2_active and (
+        all(m["pq_ready"] for m in inspected) if inspected else True
     )
-    if luks2_active:
+    if luks2_active and all_verified_pq:
+        ciphers = sorted({f"{m['cipher'] or 'LUKS2'} ({m['keysize_bits']}-bit -> {m['pq_symmetric_bits']}-bit PQ)" for m in mappings})
         note = (
-            "LUKS2 full-disk encryption active. Standard Ubuntu 26.04 LUKS2 uses "
-            "AES-256-XTS (512-bit key) + Argon2id, providing 128-bit post-quantum "
-            "symmetric resistance against Grover's algorithm."
+            "LUKS2 full-disk encryption verified post-quantum Grover-resistant: "
+            + ", ".join(ciphers)
+            + "."
+        )
+    elif luks2_active and inspected and not grover_ok:
+        note = (
+            "LUKS2 mapping detected with <128-bit post-quantum symmetric strength "
+            "(upgrade to aes-xts-plain64 512-bit key + argon2id for 128-bit Grover resistance)."
+        )
+    elif luks2_active:
+        note = (
+            "LUKS2 full-disk encryption active (run as root for cryptsetup cipher/keysize/PBKDF inspection). "
+            "Standard Ubuntu 26.04 LUKS2 uses AES-256-XTS (512-bit key) + Argon2id (128-bit PQ symmetric)."
         )
     elif luks_partitions:
         note = "LUKS partition detected but not currently mapped via dm-crypt."
@@ -976,6 +1440,7 @@ def _audit_disk() -> dict[str, Any]:
         "luks2_active": luks2_active,
         "mappings": mappings,
         "luks_partitions": luks_partitions,
+        "pq_ready": all_verified_pq,
         "grover_resistant_ready": grover_ok,
         "note": note,
     }
@@ -1076,11 +1541,68 @@ def _audit_kernel(
     }
 
 
-def _audit_vpn() -> dict[str, Any]:
-    ts_installed = bool(shutil.which("tailscale"))
-    wg_installed = bool(shutil.which("wg"))
+def _split_nmcli_terse(line: str) -> list[str]:
+    out: list[str] = []
+    cur = ""
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and i + 1 < len(line):
+            cur += line[i + 1]
+            i += 2
+            continue
+        if c == ":":
+            out.append(cur)
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    out.append(cur)
+    return out
+
+
+def _nmcli_show_has_wg_psk(text: str) -> bool:
+    """Detect whether `nmcli [-s] connection show` output indicates a WireGuard preshared-key."""
+    for line in text.splitlines():
+        m = re.search(r"preshared-key\s*[:=]\s*(\S+)", line, re.I)
+        if not m:
+            continue
+        val = m.group(1).strip().strip(",;\"'")
+        if not val or val.lower() in ("(none)", "none", "--", "unset", "null"):
+            continue
+        if val == "<hidden>" or is_valid_wg_key(val):
+            return True
+    return False
+
+
+def _audit_vpn(
+    *,
+    sys_net: pathlib.Path = pathlib.Path("/sys/class/net"),
+    runner: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+) -> dict[str, Any]:
+    run_fn = runner or _run
+    ts_installed = bool(which("tailscale"))
+    wg_bin = which("wg")
+    wg_installed = bool(wg_bin)
+    rosenpass_installed = bool(which("rosenpass"))
+
+    rosenpass_active = False
+    systemctl_bin = which("systemctl")
+    if systemctl_bin:
+        r_rp = run_fn([systemctl_bin, "is-active", "rosenpass"])
+        if r_rp.returncode == 0 and r_rp.stdout.strip() == "active":
+            rosenpass_active = True
+        else:
+            r_list = run_fn(
+                [systemctl_bin, "list-units", "--type=service", "--state=active", "--no-legend", "rosenpass*"]
+            )
+            if r_list.returncode == 0 and any(
+                ln.strip().startswith("rosenpass") for ln in r_list.stdout.splitlines()
+            ):
+                rosenpass_active = True
+
     wg_ifaces: list[str] = []
-    sys_net = pathlib.Path("/sys/class/net")
     if sys_net.is_dir():
         for iface in sorted(sys_net.iterdir()):
             uevent = iface / "uevent"
@@ -1089,16 +1611,101 @@ def _audit_vpn() -> dict[str, Any]:
                     wg_ifaces.append(iface.name)
             except OSError:
                 pass
+
+    wg_psk_ifaces: list[str] = []
+    wg_queried_ifaces: set[str] = set()
+    if wg_bin and wg_ifaces and (runner is not None or os.geteuid() == 0):
+        for iface_name in wg_ifaces:
+            r_psk = run_fn([wg_bin, "show", iface_name, "preshared-keys"])
+            if r_psk.returncode == 0:
+                wg_queried_ifaces.add(iface_name)
+                peers = [ln.split() for ln in r_psk.stdout.splitlines() if len(ln.split()) >= 2]
+                if peers and all(cols[1] != "(none)" for cols in peers):
+                    wg_psk_ifaces.append(iface_name)
+
+    wg_profiles: list[dict[str, Any]] = []
+    nmcli_bin = which("nmcli")
+    if nmcli_bin:
+        r_nm = run_fn([nmcli_bin, "-t", "-f", "NAME,UUID,TYPE,STATE", "connection", "show"])
+        if r_nm.returncode == 0:
+            for ln in r_nm.stdout.splitlines():
+                cols = _split_nmcli_terse(ln)
+                if len(cols) < 4 or cols[2] != "wireguard":
+                    continue
+                name, c_uuid, state = cols[0], cols[1], cols[3]
+                active = state == "activated"
+                r_show = run_fn([nmcli_bin, "-s", "connection", "show", "uuid", c_uuid])
+                if r_show.returncode != 0:
+                    r_show = run_fn([nmcli_bin, "connection", "show", "uuid", c_uuid])
+                has_psk = r_show.returncode == 0 and _nmcli_show_has_wg_psk(r_show.stdout)
+                wg_profiles.append({
+                    "name": name,
+                    "uuid": c_uuid,
+                    "active": active,
+                    "state": state or "off",
+                    "has_psk": has_psk,
+                })
+
+    active_profiles = [p for p in wg_profiles if p["active"]]
+    if rosenpass_active:
+        pqc_status = "pq-hybrid-rosenpass"
+        recommendation = (
+            "Rosenpass post-quantum hybrid PSK rotation is active for WireGuard "
+            "(Classic McEliece + ML-KEM/Kyber)."
+        )
+    elif wg_ifaces or active_profiles:
+        active_checks: list[bool] = []
+        if wg_queried_ifaces:
+            for iface_name in wg_ifaces:
+                active_checks.append(iface_name in wg_psk_ifaces)
+        elif active_profiles:
+            active_checks = [bool(p["has_psk"]) for p in active_profiles]
+            untracked = max(0, len(wg_ifaces) - len(active_profiles))
+            active_checks.extend([False] * untracked)
+        else:
+            active_checks = [False] * len(wg_ifaces)
+
+        if active_checks and all(active_checks):
+            pqc_status = "pq-psk"
+            recommendation = (
+                "Active WireGuard tunnel(s) use a 256-bit PresharedKey (128-bit PQ symmetric). "
+                "Rotate PSKs via `obuntu-crypto wg-exchange` / `obuntu-vpn pqc-psk` or automate "
+                "continuous hybrid rotation with Rosenpass (`obuntu-crypto wg-psk --rotator-template`)."
+            )
+        elif any(active_checks):
+            pqc_status = "partial"
+            recommendation = (
+                "Some active WireGuard tunnel(s) lack a PresharedKey. Apply a 256-bit PSK via "
+                "`obuntu-crypto wg-exchange` + `obuntu-vpn pqc-psk <name>`, or pair with Rosenpass "
+                "for hybrid post-quantum PSK rotation."
+            )
+        else:
+            pqc_status = "classical"
+            recommendation = (
+                "Active WireGuard tunnel(s) use classical Curve25519 key exchange without a PSK. "
+                "Generate and exchange a 256-bit PSK with `obuntu-crypto wg-exchange` + "
+                "`obuntu-vpn pqc-psk <name>`, or pair with Rosenpass for hybrid post-quantum PSK rotation."
+            )
+    else:
+        pqc_status = "classical"
+        recommendation = (
+            "WireGuard and Tailscale use classical Curve25519 key exchange. "
+            "For post-quantum tunnel confidentiality, exchange a 256-bit WireGuard PSK via "
+            "`obuntu-crypto wg-exchange` and apply with `obuntu-vpn pqc-psk <name>`, "
+            "or pair with Rosenpass (`obuntu-crypto wg-psk --rotator-template`) for hybrid post-quantum PSK rotation."
+        )
+
     return {
         "tailscale_installed": ts_installed,
         "wireguard_installed": wg_installed,
+        "rosenpass_installed": rosenpass_installed,
+        "rosenpass_active": rosenpass_active,
         "wireguard_active_ifaces": wg_ifaces,
-        "pqc_status": "classical",
-        "recommendation": (
-            "WireGuard and Tailscale use classical Curve25519 key exchange. "
-            "For post-quantum tunnel confidentiality, configure WireGuard pre-shared keys (PSK) "
-            "with periodic rotation or pair with Rosenpass for hybrid post-quantum PSK exchange."
-        ),
+        "wireguard_psk_ifaces": wg_psk_ifaces,
+        "wireguard_profiles": wg_profiles,
+        "pqc_status": pqc_status,
+        "pq_ready": pqc_status in ("pq-hybrid-rosenpass", "pq-psk"),
+        "recommendation": recommendation,
     }
 
 
@@ -1159,7 +1766,15 @@ def format_audit_report(report: dict[str, Any]) -> str:
         f"  Policies:       client={'yes' if ssh['client_policy_present'] else 'no'}, server={'yes' if ssh['server_policy_present'] else 'no'}",
         "",
         "[3] Disk Encryption (LUKS2)",
-        f"  LUKS2 active:   {'yes' if disk['luks2_active'] else 'no'} ({len(disk['mappings'])} mapping(s))",
+        f"  LUKS2 active:   {'yes' if disk['luks2_active'] else 'no'} ({len(disk['mappings'])} mapping(s), pq_ready={'yes' if disk.get('pq_ready') else 'no'})",
+        *[
+            f"    - {m['name']} ({m['luks_version']}): cipher={m.get('cipher') or 'unknown'}, "
+            f"keysize={m.get('keysize_bits') or 'unknown'} bits, "
+            f"pbkdf={m.get('pbkdf') or 'unknown'}, "
+            f"pq_bits={m.get('pq_symmetric_bits') or 'unknown'}, "
+            f"pq_ready={'yes' if m.get('pq_ready') else 'no'}"
+            for m in disk["mappings"]
+        ],
         f"  Note:           {disk['note']}",
         "",
         "[4] Kernel Hardening",
@@ -1178,8 +1793,10 @@ def format_audit_report(report: dict[str, Any]) -> str:
     lines.extend([
         "",
         "[5] VPN / Mesh",
+        f"  PQC Status:     {vpn['pqc_status']} (pq_ready={'yes' if vpn.get('pq_ready') else 'no'})",
         f"  Tailscale:      {'installed' if vpn['tailscale_installed'] else 'not installed'}",
-        f"  WireGuard:      {'installed' if vpn['wireguard_installed'] else 'not installed'} (active ifaces: {', '.join(vpn['wireguard_active_ifaces']) or 'none'})",
+        f"  WireGuard:      {'installed' if vpn['wireguard_installed'] else 'not installed'} (active ifaces: {', '.join(vpn['wireguard_active_ifaces']) or 'none'}; PSK ifaces: {', '.join(vpn.get('wireguard_psk_ifaces') or []) or 'none'})",
+        f"  Rosenpass:      {'active' if vpn.get('rosenpass_active') else ('installed (inactive)' if vpn.get('rosenpass_installed') else 'not installed')}",
         f"  PQC note:       {vpn['recommendation']}",
     ])
     return "\n".join(lines)
@@ -1237,6 +1854,50 @@ def build_parser(prog: str = "obuntu-crypto") -> argparse.ArgumentParser:
     km = sub.add_parser("kernel-mode", help="Set Kernel 7.0 hardening mode (balanced or strict) (root)")
     km.add_argument("mode", choices=("balanced", "strict"))
     km.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    wgp = sub.add_parser(
+        "wg-psk",
+        help="Generate a 256-bit post-quantum WireGuard PresharedKey or Rosenpass TOML template",
+    )
+    wgp.add_argument("-o", "--out", default=None, help="Write PSK or template to file (mode 0600)")
+    wgp.add_argument(
+        "--peer-config",
+        default=None,
+        metavar="PEER_PUB",
+        help="WireGuard peer public key (44-char base64 or file) to render a [Peer] snippet or populate Rosenpass peer",
+    )
+    wgp.add_argument(
+        "--rotator-template",
+        action="store_true",
+        help="Output a ready-to-use Rosenpass TOML config & systemd unit template for continuous PQ PSK rotation",
+    )
+    wgp.add_argument("--json", action="store_true", help="Emit JSON metadata output (redacts PSK when --out is used)")
+
+    wge = sub.add_parser(
+        "wg-exchange",
+        help="Exchange a 256-bit WireGuard PresharedKey between Obuntu peers using ML-KEM-768 (.obpq)",
+    )
+    wge_sub = wge.add_subparsers(dest="wg_exchange_cmd", required=True)
+
+    wge_wrap = wge_sub.add_parser(
+        "wrap",
+        help="Generate (or load) a 256-bit WireGuard PSK and wrap it in an ML-KEM .obpq envelope for a peer",
+    )
+    wge_wrap.add_argument("--pub", required=True, help="Recipient peer ML-KEM public key (.pub)")
+    wge_wrap.add_argument("-o", "--out", required=True, help="Output .obpq envelope path (mode 0644)")
+    wge_wrap.add_argument("--psk-out", default=None, help="Save local copy of the WireGuard PSK (mode 0600)")
+    wge_wrap.add_argument("--psk-in", default=None, help="Wrap an existing 32-byte base64 WireGuard PSK file instead of generating one")
+    wge_wrap.add_argument("--json", action="store_true", help="Emit JSON output (never includes raw PSK)")
+
+    wge_unwrap = wge_sub.add_parser(
+        "unwrap",
+        help="Unwrap an ML-KEM .obpq WireGuard PSK envelope directly into a 0600 key file (fail-closed)",
+    )
+    wge_unwrap.add_argument("--key", required=True, help="Local ML-KEM private key (.key)")
+    wge_unwrap.add_argument("--in", dest="in_opt", default=None, help="Input .obpq envelope file")
+    wge_unwrap.add_argument("infile", nargs="?", default=None, help="Input .obpq envelope file (positional)")
+    wge_unwrap.add_argument("-o", "--out", required=True, help="Output WireGuard PSK file (mode 0600)")
+    wge_unwrap.add_argument("--json", action="store_true", help="Emit JSON output (never includes raw PSK)")
 
     return p
 
@@ -1297,6 +1958,71 @@ def main(argv: list[str] | None = None, prog: str = "obuntu-crypto") -> int:
             else:
                 print(f"Obuntu Kernel 7.0 hardening mode set to '{res['mode']}'. Reboot to apply boot-time flags.")
             return 0
+        if args.cmd == "wg-psk":
+            res = wg_psk_generate(
+                out_path=args.out,
+                peer_config=args.peer_config,
+                rotator_template=args.rotator_template,
+            )
+            if args.rotator_template:
+                if args.json:
+                    print(json.dumps(res, indent=2))
+                elif res["output"]:
+                    print(f"Rosenpass post-quantum WireGuard rotator template written to {res['output']} (mode 0600)")
+                else:
+                    print(res["template"], end="")
+                return 0
+            if args.json:
+                out_doc = {k: v for k, v in res.items() if k != "psk"}
+                if not res["output"]:
+                    out_doc["psk"] = res["psk"]
+                print(json.dumps(out_doc, indent=2))
+            elif res["output"]:
+                print(
+                    f"Generated 256-bit WireGuard PSK (128-bit PQ symmetric, fp={res['psk_fingerprint']}): "
+                    f"{res['output']} (mode 0600)"
+                )
+                if res["peer_config"]:
+                    print()
+                    print(res["peer_config"], end="")
+            elif res["peer_config"]:
+                print(res["peer_config"], end="")
+            else:
+                print(res["psk"])
+            return 0
+        if args.cmd == "wg-exchange":
+            if args.wg_exchange_cmd == "wrap":
+                res = wg_exchange_wrap(
+                    args.pub,
+                    args.out,
+                    psk_out=args.psk_out,
+                    psk_in=args.psk_in,
+                )
+                safe_res = {k: v for k, v in res.items() if k != "psk"}
+                if args.json:
+                    print(json.dumps(safe_res, indent=2))
+                else:
+                    msg = (
+                        f"Wrapped 256-bit WireGuard PSK ({res['alg']} + {res['cipher']}, "
+                        f"fp={res['psk_fingerprint']}): {res['envelope']} ({res['envelope_bytes']} bytes)"
+                    )
+                    if res["psk_out"]:
+                        msg += f"\nLocal PSK saved: {res['psk_out']} (mode 0600)"
+                    print(msg)
+                return 0
+            if args.wg_exchange_cmd == "unwrap":
+                in_file = args.in_opt or args.infile
+                if not in_file:
+                    raise CryptoError("Missing input .obpq envelope path (pass --in FILE or positional FILE)")
+                res = wg_exchange_unwrap(args.key, in_file, args.out)
+                if args.json:
+                    print(json.dumps(res, indent=2))
+                else:
+                    print(
+                        f"Unwrapped & verified 256-bit WireGuard PSK ({res['alg']}, "
+                        f"fp={res['psk_fingerprint']}): {res['output']} (mode 0600)"
+                    )
+                return 0
     except CryptoError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

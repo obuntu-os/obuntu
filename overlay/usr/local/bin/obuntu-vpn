@@ -21,6 +21,10 @@ adding and using them needs no admin password.
         [--psk-file F] [--keepalive S] [--dry-run]
   obuntu-vpn add-openconnect --name N --protocol P --gateway G [--user U] [--sso] [--dry-run]
   obuntu-vpn add-l2tp|add-ikev2|add-pptp --name N --gateway G --user U [--psk-file F] [--dry-run]
+  obuntu-vpn pqc-psk NAME [--psk-file F] [--peer PUB] [--out F] [--dry-run] [--json]
+        apply or rotate a 256-bit WireGuard PresharedKey (128-bit PQ symmetric)
+  obuntu-vpn pqc-status [--json]
+        report whether WireGuard profiles have a PresharedKey or Rosenpass configured
 
 For the top-bar Network panel (one JSON line out, answers as JSON on stdin, never a
 window; exit 0 done, 3 needs an answer, 1 failed with a plain-words reason):
@@ -40,6 +44,7 @@ over D-Bus or in a 0600 file in $XDG_RUNTIME_DIR that is deleted right away.
 """
 import argparse
 import base64
+import hashlib
 import ipaddress
 import json
 import os
@@ -467,6 +472,244 @@ def wg_genkey() -> str:
         r = subprocess.run(["openssl", "genpkey", "-algorithm", "X25519", "-outform", "DER"], capture_output=True, check=True)
         raw = r.stdout[-32:]
     return base64.b64encode(raw).decode()
+
+
+def wg_genpsk() -> str:
+    """Generate a cryptographically strong 256-bit WireGuard PresharedKey (44-char base64)."""
+    return base64.b64encode(os.urandom(32)).decode("ascii")
+
+
+def wg_psk_fingerprint(psk: str) -> str:
+    """Non-secret 16-hex-char SHA-256 fingerprint of a WireGuard PSK."""
+    raw = base64.b64decode(psk.strip(), validate=True)
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _atomic_write_secret(path: str, content: str) -> None:
+    dest = pathlib.Path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".obuntu-vpn-psk-", dir=str(dest.parent))
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, dest)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _rosenpass_active() -> bool:
+    if not shutil.which("systemctl"):
+        return False
+    r = run(["systemctl", "is-active", "rosenpass"])
+    if r.returncode == 0 and r.stdout.strip() == "active":
+        return True
+    r2 = run(["systemctl", "list-units", "--type=service", "--state=active", "--no-legend", "rosenpass*"])
+    return r2.returncode == 0 and any(ln.strip().startswith("rosenpass") for ln in r2.stdout.splitlines())
+
+
+def _parse_nmcli_wg_psk(text: str) -> tuple[int, int]:
+    """Parse `nmcli [-s] connection show` output for WireGuard peer & PSK counts."""
+    peer_pub_matches = re.findall(r"(?:public-key|wireguard-peer\.)\s*[:=]?\s*([A-Za-z0-9+/]{43}=)", text)
+    psk_hits = 0
+    for line in text.splitlines():
+        m = re.search(r"preshared-key\s*[:=]\s*(\S+)", line, re.I)
+        if not m:
+            continue
+        val = m.group(1).strip().strip(",;\"'")
+        if not val or val.lower() in ("(none)", "none", "--", "unset", "null"):
+            continue
+        if val == "<hidden>" or wg_valid_key(val):
+            psk_hits += 1
+    peers_total = max(len(set(peer_pub_matches)), psk_hits)
+    return peers_total, psk_hits
+
+
+def wg_profile_psk_info(v: dict) -> dict:
+    """Inspect a NetworkManager WireGuard profile for PresharedKey configuration (never exposes the key)."""
+    s = nm_settings(v["uuid"])
+    sec = nm_secrets(v["uuid"], "wireguard")
+    peers = list(s.get("wireguard", {}).get("peers", []) or []) if s else []
+    sec_peers = list(sec.get("peers", []) or []) if isinstance(sec, dict) else []
+    sec_by_pub = {str(p.get("public-key", "")): p for p in sec_peers if isinstance(p, dict)}
+
+    peers_total = 0
+    peers_with_psk = 0
+    if peers:
+        peers_total = len(peers)
+        for p in peers:
+            pub = str(p.get("public-key", ""))
+            psk_val = str(p.get("preshared-key", "") or sec_by_pub.get(pub, {}).get("preshared-key", "")).strip()
+            if psk_val and psk_val not in ("(none)", "--") and (psk_val == "<hidden>" or wg_valid_key(psk_val)):
+                peers_with_psk += 1
+    else:
+        r = run(["nmcli", "-s", "connection", "show", "uuid", v["uuid"]])
+        if r.returncode != 0:
+            r = run(["nmcli", "connection", "show", "uuid", v["uuid"]])
+        if r.returncode == 0:
+            peers_total, peers_with_psk = _parse_nmcli_wg_psk(r.stdout)
+
+    has_psk = peers_with_psk > 0 and (peers_total == 0 or peers_with_psk >= peers_total)
+    return {
+        "name": v["name"],
+        "uuid": v["uuid"],
+        "active": bool(v["active"]),
+        "state": v["state"],
+        "peers_total": peers_total,
+        "peers_with_psk": peers_with_psk,
+        "has_psk": has_psk,
+        "pq_status": "pq-psk" if has_psk else ("partial" if peers_with_psk > 0 else "classical"),
+    }
+
+
+def wg_pqc_status() -> dict:
+    """Report post-quantum WireGuard PSK / Rosenpass readiness across NetworkManager profiles."""
+    wg_vpns = [v for v in list_vpns(detail=True) if v.get("type") == "wireguard"]
+    profiles = [wg_profile_psk_info(v) for v in wg_vpns]
+    active = [p for p in profiles if p["active"]]
+    active_with_psk = sum(1 for p in active if p["has_psk"])
+    total_with_psk = sum(1 for p in profiles if p["has_psk"])
+    rp_installed = bool(shutil.which("rosenpass"))
+    rp_active = _rosenpass_active()
+
+    if rp_active:
+        pqc_status = "pq-hybrid-rosenpass"
+    elif active:
+        if active_with_psk == len(active):
+            pqc_status = "pq-psk"
+        elif active_with_psk > 0:
+            pqc_status = "partial"
+        else:
+            pqc_status = "classical"
+    elif profiles and total_with_psk == len(profiles):
+        pqc_status = "pq-psk-configured"
+    else:
+        pqc_status = "classical"
+
+    return {
+        "wireguard_profiles": profiles,
+        "total_wireguard": len(profiles),
+        "active_wireguard": len(active),
+        "active_with_psk": active_with_psk,
+        "total_with_psk": total_with_psk,
+        "rosenpass_installed": rp_installed,
+        "rosenpass_active": rp_active,
+        "pqc_status": pqc_status,
+        "pq_ready": pqc_status in ("pq-hybrid-rosenpass", "pq-psk", "pq-psk-configured"),
+    }
+
+
+def update_wg_psk(uuid: str, psk: str, peer_pub: str = "") -> dict:
+    """Apply/rotate a 256-bit WireGuard PresharedKey over NetworkManager D-Bus (never in argv)."""
+    dbus, _ = bus()
+    c = nm_conn(uuid)
+    s = c.GetSettings()
+    wg = s.get("wireguard")
+    if wg is None:
+        raise ValueError("This connection has no WireGuard settings.")
+    sec = nm_secrets(uuid, "wireguard")
+    if "private-key" not in wg and isinstance(sec, dict) and sec.get("private-key"):
+        wg["private-key"] = dbus.String(str(sec["private-key"]))
+    peers = list(wg.get("peers", []) or [])
+    if not peers:
+        raise ValueError("This WireGuard profile has no peers configured.")
+    sec_peers = {str(p.get("public-key", "")): p for p in (sec.get("peers", []) or []) if isinstance(p, dict)}
+    updated_pubs = []
+    new_peers = []
+    for p in peers:
+        pd = dict(p)
+        pub = str(pd.get("public-key", ""))
+        if not peer_pub or pub == peer_pub:
+            pd["preshared-key"] = dbus.String(psk)
+            pd["preshared-key-flags"] = dbus.UInt32(0)
+            updated_pubs.append(pub)
+        elif "preshared-key" not in pd and pub in sec_peers and sec_peers[pub].get("preshared-key"):
+            pd["preshared-key"] = dbus.String(str(sec_peers[pub]["preshared-key"]))
+        new_peers.append(dbus.Dictionary(pd, signature="sv"))
+    if not updated_pubs:
+        raise ValueError(f"No WireGuard peer matching public key '{peer_pub}' was found on this profile.")
+    wg["peers"] = dbus.Array(new_peers, signature="a{sv}")
+    c.Update2(s, dbus.UInt32(0x1), dbus.Dictionary({}, signature="sv"))
+    return {"peers_updated": len(updated_pubs), "peer_keys": updated_pubs}
+
+
+def wg_pqc_psk(
+    name: str,
+    *,
+    psk_file: str | None = None,
+    peer_pub: str = "",
+    out_file: str | None = None,
+    dry_run: bool = False,
+) -> dict:
+    """Apply or rotate a 256-bit WireGuard PresharedKey on a NetworkManager WireGuard profile."""
+    v = find_vpn(name)
+    if not v:
+        raise ValueError(f"There's no VPN called '{name}'.")
+    if v.get("type") != "wireguard":
+        raise ValueError(f"'{v['name']}' is {kind_label(v)}, not a WireGuard connection.")
+
+    peer_pub = (peer_pub or "").strip()
+    if peer_pub and not wg_valid_key(peer_pub):
+        raise ValueError("The peer public key should be 44 characters of base64 (ending in '=').")
+
+    if psk_file:
+        psk = read_secret_file(psk_file)
+        if not wg_valid_key(psk):
+            raise ValueError("The preshared key should be 44 characters of base64 (32 bytes).")
+        psk_source = "file"
+    else:
+        psk = wg_genpsk()
+        psk_source = "generated"
+
+    fp = wg_psk_fingerprint(psk)
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "name": v["name"],
+            "uuid": v["uuid"],
+            "action": "apply_preshared_key",
+            "peer_target": peer_pub or "all",
+            "psk_source": psk_source,
+            "psk_bits": 256,
+            "pq_symmetric_bits": 128,
+            "psk_fingerprint": fp,
+            "preshared_key": "<hidden>",
+            "reapply_active": bool(v["active"]),
+            "out_file": out_file,
+        }
+
+    upd = update_wg_psk(v["uuid"], psk, peer_pub=peer_pub)
+    if out_file:
+        _atomic_write_secret(out_file, f"{psk}\n")
+    reapplied = False
+    if v["active"]:
+        r = run(["nmcli", "connection", "up", "uuid", v["uuid"]], stdin=subprocess.DEVNULL)
+        reapplied = r.returncode == 0
+    return {
+        "ok": True,
+        "dry_run": False,
+        "name": v["name"],
+        "uuid": v["uuid"],
+        "action": "apply_preshared_key",
+        "peer_target": peer_pub or "all",
+        "peers_updated": upd.get("peers_updated", 0),
+        "psk_source": psk_source,
+        "psk_bits": 256,
+        "pq_symmetric_bits": 128,
+        "psk_fingerprint": fp,
+        "preshared_key": "<hidden>",
+        "reapply_active": bool(v["active"]),
+        "reapplied": reapplied,
+        "out_file": out_file,
+    }
 
 
 def iface_for(name: str) -> str:
@@ -1706,6 +1949,15 @@ def main() -> int:
         p.add_argument("--user", required=True); p.add_argument("--dry-run", action="store_true")
         if k == "l2tp":
             p.add_argument("--psk-file", required=True, help="file holding the pre-shared key ('-' = stdin)")
+    p = sub.add_parser("pqc-status", help="Report WireGuard PresharedKey / Rosenpass post-quantum status")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("pqc-psk", help="Apply or rotate a 256-bit WireGuard PresharedKey on an existing profile")
+    p.add_argument("name", help="Existing WireGuard connection name or UUID")
+    p.add_argument("--psk-file", default=None, help="Read 32-byte base64 WireGuard PSK from file ('-' = stdin); generates one if omitted")
+    p.add_argument("--peer", default="", help="Optional peer public key to update (default: all peers)")
+    p.add_argument("-o", "--out", default=None, help="Save applied PSK to a 0600 file for peer exchange")
+    p.add_argument("--dry-run", action="store_true", help="Preview changes without modifying NetworkManager")
+    p.add_argument("--json", action="store_true", help="Emit JSON output (never prints raw PSK)")
     a = ap.parse_args()
     c = a.cmd or "menu"
     global PANEL_IN
@@ -1847,6 +2099,49 @@ def main() -> int:
             if not a.dry_run and not plugin_installed(k):
                 sys.exit(f"Install {' '.join(KINDS[k][1])} first.")
             return emit(s, a.dry_run)
+        elif c == "pqc-status":
+            st = wg_pqc_status()
+            if a.json:
+                print(json.dumps(st, indent=2))
+            else:
+                print(f"Post-Quantum VPN status: {st['pqc_status']} (pq_ready={'yes' if st['pq_ready'] else 'no'})")
+                print(f"Rosenpass: {'active' if st['rosenpass_active'] else ('installed (inactive)' if st['rosenpass_installed'] else 'not installed')}")
+                if not st["wireguard_profiles"]:
+                    print("No WireGuard profiles configured.")
+                else:
+                    for p in st["wireguard_profiles"]:
+                        dot = "●" if p["active"] else "○"
+                        psk_label = (
+                            f"256-bit PSK ({p['peers_with_psk']}/{p['peers_total'] or p['peers_with_psk']} peers, 128-bit PQ)"
+                            if p["has_psk"]
+                            else "no PSK (classical Curve25519)"
+                        )
+                        print(f"  {dot} {p['name']:<28} {p['state']:<12} {psk_label}")
+            return 0
+        elif c == "pqc-psk":
+            try:
+                res = wg_pqc_psk(
+                    a.name,
+                    psk_file=a.psk_file,
+                    peer_pub=a.peer,
+                    out_file=a.out,
+                    dry_run=a.dry_run,
+                )
+            except ValueError as e:
+                print(f"obuntu-vpn: {e}", file=sys.stderr)
+                return 1
+            if a.json or a.dry_run:
+                print(json.dumps(res, indent=2))
+            else:
+                print(
+                    f"Applied 256-bit WireGuard PSK to '{res['name']}' "
+                    f"(fp={res['psk_fingerprint']}, peers={res.get('peers_updated', 0)}, 128-bit PQ symmetric)"
+                )
+                if res.get("out_file"):
+                    print(f"Saved PSK to {res['out_file']} (mode 0600)")
+                if res.get("reapply_active"):
+                    print("Active connection re-applied." if res.get("reapplied") else "Reconnect the VPN to activate the rotated PSK.")
+            return 0
     except NoShell:
         print("The Obuntu desktop shell isn't running, so the VPN form can't be shown. "
               "Use the command-line options instead (obuntu-vpn --help).", file=sys.stderr)
