@@ -1,8 +1,14 @@
 """Tests for power/cooling.py: profile mapping, PPD coordination, firmware attribute detection on a
 fake sysfs, the root half and the daemon. No real sysfs, no pkexec, no powerprofilesctl."""
 import json
+import os
 import pathlib
+import signal
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
 
 from power import cooling as c
@@ -271,6 +277,98 @@ class Daemon(unittest.TestCase):
         c.apply_root(f.env, "performance")
         self.assertEqual(c.cpu_perf_pct(f.env), 100)
         f.close()
+
+    def test_daemon_exits_promptly_on_stop_event(self):
+        f = Fake(platform="balanced", ppd="balanced")
+        w(f.root, c.INTEL_MAX_PERF, "80")
+        c.save_state(f.env, {"mode": "cool"})
+        stop_event = threading.Event()
+        t = threading.Thread(
+            target=c.daemon,
+            kwargs={"env": f.env, "interval": 30.0, "stop": stop_event.is_set, "stop_event": stop_event},
+        )
+        t.start()
+        try:
+            deadline = time.monotonic() + 2.0
+            while f.plat() != "cool" and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(f.plat(), "cool")
+            time.sleep(0.02)
+            t0 = time.monotonic()
+            stop_event.set()
+            t.join(timeout=1.0)
+            elapsed = time.monotonic() - t0
+            self.assertFalse(t.is_alive())
+            self.assertLess(elapsed, 0.5)
+            self.assertEqual(c.cpu_perf_pct(f.env), 100)
+        finally:
+            stop_event.set()
+            t.join(timeout=1.0)
+            f.close()
+
+    def test_daemon_exits_promptly_on_stop_callable_without_event(self):
+        f = Fake(platform="balanced", ppd="balanced")
+        c.save_state(f.env, {"mode": "cool"})
+        done = False
+        t = threading.Thread(target=c.daemon, kwargs={"env": f.env, "interval": 30.0, "stop": lambda: done})
+        t.start()
+        try:
+            deadline = time.monotonic() + 2.0
+            while f.plat() != "cool" and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(f.plat(), "cool")
+            t0 = time.monotonic()
+            done = True
+            t.join(timeout=1.0)
+            elapsed = time.monotonic() - t0
+            self.assertFalse(t.is_alive())
+            self.assertLess(elapsed, 0.5)
+        finally:
+            done = True
+            t.join(timeout=1.0)
+            f.close()
+
+    def test_obuntu_cooling_daemon_exits_cleanly_on_sigterm(self):
+        cli = pathlib.Path(__file__).resolve().parents[3] / "bin/obuntu-cooling"
+        env = dict(os.environ, OBUNTU_COOLING_INTERVAL="30", PATH="")
+        proc = subprocess.Popen(
+            [sys.executable, str(cli), "daemon"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        try:
+            sigterm_bit = 1 << (signal.SIGTERM - 1)
+            deadline = time.monotonic() + 3.0
+            caught = False
+            while time.monotonic() < deadline and proc.poll() is None:
+                try:
+                    for line in pathlib.Path(f"/proc/{proc.pid}/status").read_text().splitlines():
+                        if line.startswith("SigCgt:"):
+                            caught = bool(int(line.split()[1], 16) & sigterm_bit)
+                            break
+                except OSError:
+                    break
+                if caught:
+                    break
+                time.sleep(0.01)
+            self.assertTrue(caught, "obuntu-cooling daemon did not register SIGTERM handler in time")
+            time.sleep(0.05)
+            t0 = time.monotonic()
+            proc.terminate()
+            rc = proc.wait(timeout=2.0)
+            elapsed = time.monotonic() - t0
+            self.assertEqual(rc, 0)
+            self.assertLess(elapsed, 1.0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
 
 
 if __name__ == "__main__":

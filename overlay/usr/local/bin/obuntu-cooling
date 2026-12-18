@@ -18,6 +18,7 @@ import pathlib
 import signal
 import subprocess
 import sys
+import threading
 
 for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
     if (_lib / "power/cooling.py").is_file() and str(_lib) not in sys.path:
@@ -94,9 +95,14 @@ def main(argv: list[str]) -> int:
         print(json.dumps(c.apply_root(c.Env(), rest[0])))
         return 0
     if cmd == "daemon":
-        done = []
-        signal.signal(signal.SIGTERM, lambda *_: done.append(1))
-        c.daemon(stop=lambda: bool(done), interval=float(os.environ.get("OBUNTU_COOLING_INTERVAL", "15")))
+        stop_event = threading.Event()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: stop_event.set())
+        c.daemon(
+            stop=stop_event.is_set,
+            stop_event=stop_event,
+            interval=float(os.environ.get("OBUNTU_COOLING_INTERVAL", "15")),
+        )
         return 0
     print(__doc__)
     return 0 if cmd in ("-h", "--help", "help") else 2

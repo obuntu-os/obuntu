@@ -26,6 +26,7 @@ import json
 import os
 import pathlib
 import subprocess
+import threading
 import time
 
 PLATFORM = "/sys/firmware/acpi/platform_profile"
@@ -396,12 +397,31 @@ def reconcile(env: Env) -> str:
     return thermal_step(env, mode)
 
 
-def daemon(env: Env | None = None, interval: float = 10.0, stop=lambda: False) -> None:
+def daemon(
+    env: Env | None = None,
+    interval: float = 10.0,
+    stop=lambda: False,
+    stop_event: threading.Event | None = None,
+) -> None:
     env = env or Env()
+
+    def _stopped() -> bool:
+        return bool(stop()) or (stop_event is not None and stop_event.is_set())
+
     try:
-        while not stop():
+        while not _stopped():
             reconcile(env)
-            time.sleep(interval)
+            wait_s = max(0.0, interval)
+            if stop_event is not None:
+                if stop_event.wait(wait_s):
+                    break
+            else:
+                deadline = time.monotonic() + wait_s
+                while not _stopped():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(0.2, remaining))
     finally:
         if cpu_perf_pct(env) not in (None, 100):
             _write(env.path(INTEL_MAX_PERF), "100")
