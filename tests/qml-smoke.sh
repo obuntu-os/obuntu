@@ -313,6 +313,23 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "calculator row: Copy result" [ "$(ctx)" = "menu|0|Copy result" ]
   ck enter
   expect "calculator row: Copy result copies the value" grep -qx 4 <<<"$(calls wl-copy)"
+  # Spotlight instant answers: unit conversion, world time, URL detection, automatic file search, compact bar mode
+  ipc launcher search "100 km to mi" >/dev/null; sleep 0.5
+  expect "spotlight: unit conversion row appears at top" grep -q '^calc|62.14 mi|100 km = 62.14 mi' <<<"$(ipc launcher rows)"
+  ipc launcher search "time in tokyo" >/dev/null; sleep 0.5
+  expect "spotlight: world time row shows JST and Tokyo" grep -q '^calc|[0-9][0-9]:[0-9][0-9] JST|Tokyo (Asia/Tokyo)' <<<"$(ipc launcher rows)"
+  ipc launcher search "obuntu.dev/docs" >/dev/null; sleep 0.5
+  expect "spotlight: bare domain shows Open in browser row" grep -q '^url|Open in browser: obuntu.dev/docs|https://obuntu.dev/docs' <<<"$(ipc launcher rows)"
+  ipc launcher search "zyxq-notes" >/dev/null; sleep 0.9
+  expect "spotlight: automatic file search finds home files without / prefix" grep -q 'file|zyxq-notes.txt' <<<"$(ipc launcher rows)"
+  mkdir -p "$T/home/.config/obuntu"
+  printf '{"compact": true}\n' > "$T/home/.config/obuntu/launcher.json"
+  ipc launcher open root >/dev/null; sleep 0.6
+  expect "spotlight: compact mode opens collapsed on root" [ "$(ipc launcher compact | tr -d '"')" = "true|false|true" ]
+  ck down
+  expect "spotlight: pressing Down in compact mode expands the grouped menu" [ "$(ipc launcher compact | tr -d '"')" = "true|true|false" ]
+  rm -f "$T/home/.config/obuntu/launcher.json"
+  ipc launcher open root >/dev/null; sleep 0.5
   ipc launcher search "zyxqe thing" >/dev/null; sleep 0.6; ipc launcher contextnow ai "" >/dev/null; sleep 0.4
   expect "Ask AI row: Ask AI, Copy text" [ "$(ctx)" = "menu|0|Ask AI;Copy text" ]
   ck esc

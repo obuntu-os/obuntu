@@ -101,12 +101,61 @@ def navigate(start_id: str = "root"):
 USAGE = """usage: obuntu-menu [MENU-ID | apps | grid | themes | emoji | about]
        obuntu-menu search TEXT     open the launcher with TEXT in the search box
        obuntu-menu grid            open All apps: the icon grid with search and categories
+       obuntu-menu style [status|full|compact]
+                                   read or set launcher style (full menu vs compact Spotlight bar)
        obuntu-menu --dump          list every menu id with its title and item count
        obuntu-menu MENU-ID --dmenu use Fuzzel/fzf instead of the Obuntu launcher
 
 Opens the Obuntu menu (Super+Space): nine job groups, then their actions.
 With no MENU-ID it opens the top level. Old ids (setup, trigger.capture, ...) still work.
 The launcher is also scriptable: qs -p /usr/share/obuntu/quickshell/shell.qml ipc call launcher open MENU-ID"""
+
+
+def launcher_config_path() -> pathlib.Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = pathlib.Path(xdg) if xdg else (pathlib.Path.home() / ".config")
+    return base / "obuntu" / "launcher.json"
+
+
+def load_launcher_config() -> dict:
+    p = launcher_config_path()
+    try:
+        data = json.loads(p.read_text())
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"compact": False}
+
+
+def save_launcher_config(data: dict) -> None:
+    p = launcher_config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(p)
+
+
+def handle_style(args: list[str]) -> int:
+    sub = args[0].strip().lower() if args else "status"
+    cfg = load_launcher_config()
+    if sub == "status":
+        print("compact" if bool(cfg.get("compact")) else "full")
+        return 0
+    if sub == "full":
+        cfg["compact"] = False
+        save_launcher_config(cfg)
+        return 0
+    if sub == "compact":
+        cfg["compact"] = True
+        save_launcher_config(cfg)
+        return 0
+    if sub == "toggle":
+        cfg["compact"] = not bool(cfg.get("compact"))
+        save_launcher_config(cfg)
+        return 0
+    print(f"obuntu-menu: style must be status|full|compact|toggle, got {sub!r}", file=sys.stderr)
+    return 2
 
 
 def is_session_locked() -> bool:
@@ -136,6 +185,8 @@ def main():
         for mid, node in menus.items():
             print(f"[{mid}] {node.get('title')} ({len(node.get('items', []))} items)")
         return
+    if arg == "style":
+        sys.exit(handle_style(sys.argv[2:]))
 
     if is_session_locked():
         return
