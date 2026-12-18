@@ -89,6 +89,37 @@ class SecretDetectionAndRedactionTests(unittest.TestCase):
     def test_safe_text_has_no_secret_matches(self):
         self.assertEqual(cs.scan_secrets("localhost 127.0.0.1 and normal notes"), [])
 
+    def test_luhn_payment_card_detection_and_redaction(self):
+        # Valid Luhn payment cards (Visa 16, spaced, hyphenated, Amex 15)
+        for valid in (
+            "Card: 4111 1111 1111 1111",
+            "Pay 4242-4242-4242-4242 now",
+            "Amex 378282246310005",
+            "Mastercard 5500 0000 0000 0004",
+        ):
+            labels = cs.scan_secrets(valid)
+            self.assertIn("Payment card", labels, f"expected valid card in {valid!r}")
+            redacted, count = cs.redact_text(valid)
+            self.assertEqual(count, 1)
+            self.assertIn("[REDACTED_CARD]", redacted)
+            self.assertNotIn("4111", redacted)
+            self.assertNotIn("4242", redacted)
+            self.assertNotIn("378282246310005", redacted)
+            self.assertNotIn("5500", redacted)
+
+        # Invalid 16-digit numbers, repeated zeroes, and timestamps must NOT trigger false positives
+        for invalid in (
+            "Order ID 4111 1111 1111 1112",
+            "Ref 1234567812345678",
+            "Zeroes 0000 0000 0000 0000",
+            "Timestamp 2026-12-18 05-32-01",
+            "Hex 4111111111111111deadbeef",
+        ):
+            self.assertNotIn("Payment card", cs.scan_secrets(invalid), f"false positive on {invalid!r}")
+            redacted, count = cs.redact_text(invalid)
+            self.assertEqual(count, 0)
+            self.assertEqual(redacted, invalid)
+
 
 class TaildropTargetsAndSendTests(unittest.TestCase):
     def setUp(self):
@@ -264,11 +295,12 @@ class ReceiveAndInboxTests(unittest.TestCase):
         self.assertEqual(len(res["files"]), 1)
         self.assertTrue((self.dl_dir / "Taildrop" / reg_name).is_file())
 
-        inbox = self.dl_dir / "Taildrop Clipboard"
+        inbox = self.rt_dir / "inbox"
         self.assertEqual(stat.S_IMODE(inbox.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE((inbox / ob_name).stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE((inbox / om_name).stat().st_mode), 0o600)
         self.assertEqual((inbox / om_name).read_bytes(), png_bytes)
+        self.assertFalse((self.dl_dir / "Taildrop Clipboard").exists(), "RAM-only inbox must not write to disk by default")
 
         # Inbox listing includes both cross-OS items
         items = cs.list_inbox(cfg)
@@ -293,9 +325,13 @@ class ReceiveAndInboxTests(unittest.TestCase):
             """,
         )
         cfg = cs.ClipboardConfig(
-            wl_copy_bin=fake_wl_copy, runtime_dir=self.rt_dir, downloads_dir=self.dl_dir, no_notify=True
+            wl_copy_bin=fake_wl_copy,
+            runtime_dir=self.rt_dir,
+            downloads_dir=self.dl_dir,
+            no_notify=True,
+            spawn_reaper=False,
         )
-        inbox = cs.ensure_private_dir(self.dl_dir / "Taildrop Clipboard")
+        inbox = cs.ensure_private_dir(cfg.inbox_dir())
         img_name = f"omarchy-clipboard-{uuid.uuid4()}.webp"
         webp_bytes = b"RIFF\x12\x00\x00\x00WEBPexactbytes\x00\xff"
         (inbox / img_name).write_bytes(webp_bytes)
@@ -314,7 +350,7 @@ class ReceiveAndInboxTests(unittest.TestCase):
 
     def test_wipe_inbox_clears_inbox_and_ram_dirs(self):
         cfg = cs.ClipboardConfig(runtime_dir=self.rt_dir, downloads_dir=self.dl_dir, no_notify=True)
-        inbox = cs.ensure_private_dir(self.dl_dir / "Taildrop Clipboard")
+        inbox = cs.ensure_private_dir(cfg.inbox_dir())
         f1 = inbox / f"obuntu-clipboard-{uuid.uuid4()}.txt"
         f1.write_text("sensitive", encoding="utf-8")
         previews = cs.ensure_private_dir(self.rt_dir / "previews")
@@ -327,6 +363,94 @@ class ReceiveAndInboxTests(unittest.TestCase):
         self.assertEqual(list(inbox.iterdir()), [])
         self.assertFalse(previews.exists())
         self.assertFalse((self.rt_dir / "qr.png").exists())
+
+    def test_ram_only_inbox_by_default_and_never_leaks_secrets_in_notification_or_preview(self):
+        xdg_rt = self.root / "xdg-rt"
+        xdg_rt.mkdir()
+        xdg_cfg = self.root / "xdg-cfg"
+        xdg_cfg.mkdir()
+
+        captured_notify = self.root / "notify-args.json"
+        captured_wl_copy = self.root / "wl-copy-data.bin"
+        fake_notify = _write_exec(
+            self.bin_dir / "notify-send",
+            f"""\
+            #!/usr/bin/env python3
+            import json, sys
+            open({str(captured_notify)!r}, "w").write(json.dumps(sys.argv[1:]))
+            sys.stdout.write("copy\\n")
+            """,
+        )
+        fake_wl_copy = _write_exec(
+            self.bin_dir / "wl-copy",
+            f"""\
+            #!/usr/bin/env python3
+            import sys
+            open({str(captured_wl_copy)!r}, "wb").write(sys.stdin.buffer.read())
+            """,
+        )
+        env = {
+            "HOME": str(self.root),
+            "XDG_RUNTIME_DIR": str(xdg_rt),
+            "XDG_CONFIG_HOME": str(xdg_cfg),
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        }
+        cfg = cs.ClipboardConfig(
+            wl_copy_bin=fake_wl_copy,
+            notify_send_bin=fake_notify,
+            downloads_dir=self.dl_dir,
+            env=env,
+            no_notify=True,
+            spawn_reaper=False,
+        )
+
+        # Default inbox lives strictly in RAM ($XDG_RUNTIME_DIR/obuntu-clipboard/inbox)
+        self.assertEqual(cfg.inbox_dir(), xdg_rt / "obuntu-clipboard" / "inbox")
+
+        secret_token = "ghp_secretTokenValue1234567890ABCDEF"
+        secret_name = f"obuntu-clipboard-{uuid.uuid4()}.txt"
+        (self.staging / secret_name).write_bytes(f"API key: {secret_token}\n".encode("utf-8"))
+
+        recv = cs.receive_staged(cfg)
+        self.assertTrue(recv["ok"])
+        self.assertEqual(len(recv["clipboard"]), 1)
+        self.assertTrue(recv["clipboard"][0]["has_secrets"])
+        self.assertIn("GitHub token", recv["clipboard"][0]["secret_categories"])
+
+        ram_inbox = xdg_rt / "obuntu-clipboard" / "inbox"
+        self.assertEqual(stat.S_IMODE(ram_inbox.stat().st_mode), 0o700)
+        self.assertTrue((ram_inbox / secret_name).is_file())
+        self.assertFalse((self.dl_dir / "Taildrop Clipboard").exists())
+
+        # Inbox listing must mask the secret preview
+        listed = cs.list_inbox(cfg)
+        self.assertEqual(len(listed), 1)
+        self.assertTrue(listed[0]["has_secrets"])
+        self.assertNotIn(secret_token, listed[0]["preview"])
+        self.assertEqual(listed[0]["preview"], cs.SENSITIVE_TAILDROP_NOTICE)
+
+        # Notification waiter must NOT leak secret in toast body, and clicking "copy" puts exact bytes + records TTL
+        rc = cs.notify_wait_inbox_item(cfg, secret_name, "txt")
+        self.assertEqual(rc, 0)
+        notify_argv = json.loads(captured_notify.read_text())
+        self.assertNotIn(secret_token, " ".join(notify_argv))
+        self.assertIn(cs.SENSITIVE_TAILDROP_NOTICE, notify_argv)
+        self.assertEqual(captured_wl_copy.read_bytes(), f"API key: {secret_token}\n".encode("utf-8"))
+        self.assertFalse((ram_inbox / secret_name).exists())
+
+        # Ephemeral ledger recorded 45s TTL without storing raw secret
+        ledger_path = xdg_rt / "obuntu-clipboard" / "ephemeral.json"
+        self.assertTrue(ledger_path.is_file())
+        ledger_text = ledger_path.read_text(encoding="utf-8")
+        self.assertNotIn(secret_token, ledger_text)
+        ledger = json.loads(ledger_text)
+        self.assertIn(cs.LIVE_CLIPBOARD_KEY, ledger)
+
+        # Opt-in clipboard-keep-history switches inbox_dir to ~/Downloads/Taildrop Clipboard
+        opt_in = xdg_cfg / "obuntu" / "clipboard-keep-history"
+        opt_in.parent.mkdir(parents=True, exist_ok=True)
+        opt_in.write_text("", encoding="utf-8")
+        self.assertEqual(cfg.inbox_dir(), self.dl_dir / "Taildrop Clipboard")
 
 
 class CliphistOperationsTests(unittest.TestCase):
@@ -410,6 +534,284 @@ class CliphistOperationsTests(unittest.TestCase):
         self.assertEqual(out_p.read_bytes(), self.png_bytes)
         self.assertEqual(stat.S_IMODE(out_p.stat().st_mode), 0o600)
         self.assertLessEqual(len(list(previews_dir.iterdir())), cs.MAX_PREVIEW_FILES)
+
+
+class EphemeralTtlOcrAndPasswordManagerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.bin_dir = self.root / "bin"
+        self.bin_dir.mkdir()
+        self.rt_dir = self.root / "runtime"
+        self.dl_dir = self.root / "Downloads"
+        self.dl_dir.mkdir()
+        self.db_path = self.root / "cliphist_db.json"
+        self.db_path.write_text(json.dumps({"next_id": 1, "items": []}), encoding="utf-8")
+        self.live_path = self.root / "live_clipboard.bin"
+        self.live_types_path = self.root / "live_types.txt"
+        self.live_hint_path = self.root / "live_hint.txt"
+        self.wl_copy_calls = self.root / "wl_copy_calls.json"
+        self.wl_copy_calls.write_text("[]", encoding="utf-8")
+
+        self.fake_cliphist = _write_exec(
+            self.bin_dir / "cliphist",
+            f"""\
+            #!/usr/bin/env python3
+            import base64, json, sys
+            args = sys.argv[1:]
+            cmd = args[-1]
+            db_path = {str(self.db_path)!r}
+            db = json.loads(open(db_path).read())
+            if cmd == "store":
+                raw = sys.stdin.buffer.read()
+                eid = str(db["next_id"])
+                db["next_id"] += 1
+                is_png = raw.startswith(b"\\x89PNG\\r\\n\\x1a\\n")
+                summary = "[[ binary data 12 KiB png 400x200 ]]" if is_png else raw.decode("utf-8", "replace").splitlines()[0][:100]
+                db["items"].insert(0, {{"id": eid, "b64": base64.b64encode(raw).decode("ascii"), "summary": summary}})
+                open(db_path, "w").write(json.dumps(db))
+            elif cmd == "list":
+                for it in db["items"]:
+                    sys.stdout.write(f"{{it['id']}}\\t{{it['summary']}}\\n")
+            elif cmd == "decode":
+                eid = sys.stdin.read().split("\\t", 1)[0].strip()
+                for it in db["items"]:
+                    if it["id"] == eid:
+                        sys.stdout.buffer.write(base64.b64decode(it["b64"]))
+                        sys.exit(0)
+                sys.exit(1)
+            elif cmd == "delete":
+                eid = sys.stdin.read().split("\\t", 1)[0].strip()
+                db["items"] = [it for it in db["items"] if it["id"] != eid]
+                open(db_path, "w").write(json.dumps(db))
+            """,
+        )
+
+        self.fake_wl_paste = _write_exec(
+            self.bin_dir / "wl-paste",
+            f"""\
+            #!/usr/bin/env python3
+            import os, sys
+            args = sys.argv[1:]
+            types_path = {str(self.live_types_path)!r}
+            hint_path = {str(self.live_hint_path)!r}
+            live_path = {str(self.live_path)!r}
+            if "--list-types" in args:
+                if os.path.exists(types_path):
+                    sys.stdout.write(open(types_path).read())
+                else:
+                    sys.stdout.write("text/plain\\n")
+                sys.exit(0)
+            if "--type" in args:
+                idx = args.index("--type")
+                mime = args[idx + 1] if idx + 1 < len(args) else ""
+                if mime == "x-kde-passwordManagerHint":
+                    if os.path.exists(hint_path):
+                        sys.stdout.write(open(hint_path).read())
+                        sys.exit(0)
+                    sys.exit(1)
+            if os.path.exists(live_path):
+                sys.stdout.buffer.write(open(live_path, "rb").read())
+                sys.exit(0)
+            sys.exit(1)
+            """,
+        )
+
+        self.fake_wl_copy = _write_exec(
+            self.bin_dir / "wl-copy",
+            f"""\
+            #!/usr/bin/env python3
+            import json, os, sys
+            calls_path = {str(self.wl_copy_calls)!r}
+            live_path = {str(self.live_path)!r}
+            calls = json.loads(open(calls_path).read())
+            calls.append(sys.argv[1:])
+            open(calls_path, "w").write(json.dumps(calls))
+            if "--clear" in sys.argv[1:] and os.path.exists(live_path):
+                os.unlink(live_path)
+            """,
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _cfg(self, **kwargs) -> cs.ClipboardConfig:
+        base = dict(
+            cliphist_bin=self.fake_cliphist,
+            wl_copy_bin=self.fake_wl_copy,
+            wl_paste_bin=self.fake_wl_paste,
+            runtime_dir=self.rt_dir,
+            downloads_dir=self.dl_dir,
+            no_notify=True,
+            spawn_reaper=False,
+        )
+        base.update(kwargs)
+        return cs.ClipboardConfig(**base)
+
+    def test_scan_image_secrets_ocr_and_watch_store_image_flagging(self):
+        fake_tess = _write_exec(
+            self.bin_dir / "tesseract",
+            """\
+            #!/usr/bin/env python3
+            import sys
+            data = sys.stdin.buffer.read()
+            if not data.startswith(b"\\x89PNG"):
+                sys.exit(1)
+            sys.stdout.write("Key sk-ant-abcdefghijklmnop1234567890 NINO AB123456C email bob@example.com\\n")
+            """,
+        )
+        cfg = self._cfg(tesseract_bin=fake_tess, sensitive_ttl_sec=45, ocr_scan_images=True)
+        png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake-screenshot"
+
+        # Direct scan_image_secrets returns categories without echoing secret values
+        cats = cs.scan_image_secrets(png_bytes, cfg)
+        self.assertIn("Anthropic key", cats)
+        self.assertIn("UK NINO", cats)
+        self.assertIn("Email address", cats)
+        self.assertNotIn("sk-ant-", " ".join(cats))
+        self.assertNotIn("bob@example.com", " ".join(cats))
+
+        # watch-store stores image, flags source="ocr" in ephemeral.json, and masks list --json
+        now = time.time()
+        res = cs.watch_store(cfg, "image", png_bytes, now=now)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["stored"])
+        self.assertTrue(res["sensitive"])
+        self.assertEqual(res["source"], "ocr")
+        eid = res["id"]
+
+        ledger = json.loads((self.rt_dir / "ephemeral.json").read_text(encoding="utf-8"))
+        self.assertIn(eid, ledger)
+        self.assertEqual(ledger[eid]["source"], "ocr")
+        self.assertIn("Anthropic key", ledger[eid]["categories"])
+
+        entries = cs.list_history(cfg)
+        self.assertEqual(len(entries), 1)
+        self.assertTrue(entries[0]["has_secrets"])
+        self.assertEqual(entries[0]["secret_source"], "ocr")
+        self.assertIn("Sensitive image (OCR:", entries[0]["summary"])
+        self.assertIsNotNone(entries[0]["expires_in_sec"])
+        self.assertGreater(entries[0]["expires_in_sec"], 0)
+
+        # Preview exposes OCR secret metadata for the QML Privacy Shield
+        prev = cs.preview_entry(cfg, eid)
+        self.assertTrue(prev["has_secrets"])
+        self.assertEqual(prev["secret_source"], "ocr")
+        self.assertIn("Anthropic key", prev["secret_matches"])
+
+        # Missing tesseract degrades gracefully to []
+        missing_cfg = self._cfg(tesseract_bin=str(self.bin_dir / "no-such-tesseract"))
+        self.assertEqual(cs.scan_image_secrets(png_bytes, missing_cfg), [])
+
+    def test_watch_store_ttl_masking_and_prune_with_live_clipboard_hash_check(self):
+        cfg = self._cfg(sensitive_ttl_sec=45)
+        secret_text = b"deploy token ghp_abcdefghij0123456789ABCDEFGH"
+        self.live_path.write_bytes(secret_text)
+        self.live_types_path.write_text("text/plain\n", encoding="utf-8")
+
+        t0 = time.time()
+        res = cs.watch_store(cfg, "text", secret_text, now=t0)
+        self.assertTrue(res["stored"])
+        self.assertTrue(res["sensitive"])
+        eid = res["id"]
+
+        # ephemeral.json is 0600 and NEVER stores raw secret text
+        ledger_path = self.rt_dir / "ephemeral.json"
+        self.assertEqual(stat.S_IMODE(ledger_path.stat().st_mode), 0o600)
+        ledger_raw = ledger_path.read_text(encoding="utf-8")
+        self.assertNotIn("ghp_abcdefghij", ledger_raw)
+        ledger = json.loads(ledger_raw)
+        self.assertIn(eid, ledger)
+        self.assertEqual(ledger[eid]["source"], "text")
+
+        # list_history masks summary and reports expires_in_sec
+        listed = cs.list_history(cfg)
+        self.assertEqual(len(listed), 1)
+        self.assertTrue(listed[0]["has_secrets"])
+        self.assertEqual(listed[0]["secret_categories"], ["GitHub token"])
+        self.assertEqual(listed[0]["secret_source"], "text")
+        self.assertEqual(listed[0]["summary"], "Sensitive text (GitHub token) · hidden")
+        self.assertNotIn("ghp_abcdefghij", listed[0]["summary"])
+        self.assertIsNotNone(listed[0]["expires_in_sec"])
+
+        # Create a cached preview file for this entry to verify prune removes it
+        previews_dir = cs.ensure_private_dir(self.rt_dir / "previews")
+        cached_preview = previews_dir / f"{eid}.png"
+        cached_preview.write_bytes(b"preview-data")
+
+        # Before expiry, prune leaves everything intact
+        early = cs.prune_expired(cfg, now=t0 + 10)
+        self.assertEqual(early["pruned_entries"], [])
+        self.assertFalse(early["cleared_live_clipboard"])
+        self.assertTrue(cached_preview.exists())
+
+        # After expiry, prune deletes from cliphist, removes preview, AND clears matching live clipboard
+        expired = cs.prune_expired(cfg, now=t0 + 46)
+        self.assertEqual(expired["pruned_entries"], [eid])
+        self.assertTrue(expired["cleared_live_clipboard"])
+        self.assertEqual(cs.list_history(cfg), [])
+        self.assertFalse(cached_preview.exists())
+        calls = json.loads(self.wl_copy_calls.read_text())
+        self.assertIn(["--clear"], calls)
+
+        # Now store another secret, then overwrite live clipboard with something else before expiry:
+        # prune must delete history entry but NOT clear the user's new live clipboard!
+        self.wl_copy_calls.write_text("[]", encoding="utf-8")
+        secret2 = b"stripe rk_live_1234567890abcdef1234"
+        res2 = cs.watch_store(cfg, "text", secret2, now=t0 + 100)
+        self.live_path.write_bytes(b"harmless user note")
+        pruned2 = cs.prune_expired(cfg, now=t0 + 150)
+        self.assertEqual(pruned2["pruned_entries"], [res2["id"]])
+        self.assertFalse(pruned2["cleared_live_clipboard"])
+        self.assertEqual(json.loads(self.wl_copy_calls.read_text()), [])
+        self.assertEqual(self.live_path.read_bytes(), b"harmless user note")
+
+        # Expired unclaimed Taildrop inbox files are also pruned
+        inbox = cs.ensure_private_dir(cfg.inbox_dir())
+        old_inbox = inbox / f"obuntu-clipboard-{uuid.uuid4()}.txt"
+        old_inbox.write_text("stale taildrop", encoding="utf-8")
+        os.utime(old_inbox, (t0 - 400, t0 - 400))
+        p_inbox = cs.prune_expired(cfg, now=t0)
+        self.assertEqual(p_inbox["pruned_inbox"], 1)
+        self.assertFalse(old_inbox.exists())
+
+    def test_sensitive_ttl_zero_skips_cliphist_completely(self):
+        xdg_cfg = self.root / "cfg-zero"
+        (xdg_cfg / "obuntu").mkdir(parents=True)
+        (xdg_cfg / "obuntu" / "clipboard.json").write_text(
+            json.dumps({"sensitive_ttl_sec": 0, "ocr_scan_images": True}),
+            encoding="utf-8",
+        )
+        env = {"HOME": str(self.root), "XDG_CONFIG_HOME": str(xdg_cfg), "PATH": os.environ.get("PATH", "")}
+        cfg = self._cfg(env=env)
+        self.assertEqual(cfg.get_sensitive_ttl_sec(), 0)
+
+        secret = b"AKIAIOSFODNN7EXAMPLE"
+        self.live_path.write_bytes(secret)
+        t0 = time.time()
+        res = cs.watch_store(cfg, "text", secret, now=t0)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["stored"])
+        self.assertTrue(res["sensitive"])
+        self.assertEqual(res["ttl_sec"], 0)
+        # Never stored in cliphist
+        self.assertEqual(cs.list_history(cfg), [])
+        # Live clipboard still gets cleared after 45s if hash still matches
+        pruned = cs.prune_expired(cfg, now=t0 + 46)
+        self.assertTrue(pruned["cleared_live_clipboard"])
+
+    def test_password_manager_hint_skips_storing_completely(self):
+        cfg = self._cfg(sensitive_ttl_sec=45)
+        self.live_types_path.write_text("text/plain\nx-kde-passwordManagerHint\n", encoding="utf-8")
+        self.live_hint_path.write_text("secret", encoding="utf-8")
+
+        res = cs.watch_store(cfg, "text", b"SuperSecretVaultPassword!123")
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["stored"])
+        self.assertTrue(res["skipped"])
+        self.assertEqual(res["reason"], "password_manager")
+        self.assertEqual(cs.list_history(cfg), [])
+        self.assertFalse((self.rt_dir / "ephemeral.json").exists())
 
 
 if __name__ == "__main__":

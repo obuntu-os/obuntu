@@ -9,9 +9,9 @@ import qs.theme
 
 // Native Obuntu Clipboard History & Safe Taildrop Sharing Overlay (Super+Ctrl+V / `obuntu-clipboard pick`).
 // - RAM-only cliphist history with literal text preview (Text.PlainText) and image thumbnails
-// - Automatic local CE+ secret/PII detection with one-click redaction before Taildrop send
-// - Inline Taildrop peer picker drawer (online peers first, offline labeled)
-// - Incoming Taildrop clipboard recovery banner when unclaimed payloads sit in ~/Downloads/Taildrop Clipboard
+// - Automatic local CE+ secret/PII detection (text + offline OCR) with 45s auto-expiry & Privacy Shield
+// - Inline Taildrop peer picker drawer (online peers first, offline labeled, explicit guard on sensitive items)
+// - RAM-only incoming Taildrop clipboard recovery banner (masked when sensitive)
 PanelWindow {
     id: overlay
 
@@ -25,6 +25,8 @@ PanelWindow {
     property var currentPreview: null
     property bool previewLoading: false
     property string requestedPreviewId: ""
+    property bool previewRevealed: false
+    property int ttlElapsedSec: 0
 
     // Sub-views inside the right pane
     property bool peerDrawerOpen: false
@@ -33,6 +35,7 @@ PanelWindow {
     property string peersError: ""
     property int peerIndex: 0
     property bool redactBeforeSend: true
+    property bool imageSendConfirmed: false
     property bool sendBusy: false
 
     property bool qrMode: false
@@ -61,7 +64,48 @@ PanelWindow {
     readonly property bool selectedIsText: !!overlay.selectedEntry && overlay.selectedEntry.kind === "text"
     readonly property var secretMatches: (overlay.currentPreview && overlay.currentPreview.id === overlay.selectedId && overlay.currentPreview.secret_matches)
         ? overlay.currentPreview.secret_matches : []
-    readonly property bool hasDetectedSecrets: overlay.secretMatches.length > 0 || (!!overlay.selectedEntry && !!overlay.selectedEntry.has_secrets)
+    readonly property var detectedCategories: {
+        const out = [];
+        const addAll = arr => {
+            if (!Array.isArray(arr)) return;
+            for (let i = 0; i < arr.length; i++) {
+                const v = String(arr[i] || "");
+                if (v && out.indexOf(v) < 0) out.push(v);
+            }
+        };
+        addAll(overlay.secretMatches);
+        if (overlay.selectedEntry) addAll(overlay.selectedEntry.secret_categories);
+        return out;
+    }
+    readonly property bool hasDetectedSecrets: overlay.detectedCategories.length > 0
+        || (!!overlay.selectedEntry && !!overlay.selectedEntry.has_secrets)
+        || (!!overlay.currentPreview && overlay.currentPreview.id === overlay.selectedId && !!overlay.currentPreview.has_secrets)
+    readonly property string selectedSecretSource: {
+        if (overlay.currentPreview && overlay.currentPreview.id === overlay.selectedId && overlay.currentPreview.secret_source)
+            return String(overlay.currentPreview.secret_source);
+        if (overlay.selectedEntry && overlay.selectedEntry.secret_source)
+            return String(overlay.selectedEntry.secret_source);
+        return "";
+    }
+    readonly property int selectedRemainingTtl: {
+        const r = overlay.remainingTtl(overlay.selectedEntry);
+        if (r >= 0) return r;
+        if (overlay.currentPreview && overlay.currentPreview.id === overlay.selectedId
+            && overlay.currentPreview.expires_in_sec !== null && overlay.currentPreview.expires_in_sec !== undefined) {
+            return Math.max(0, Number(overlay.currentPreview.expires_in_sec) - overlay.ttlElapsedSec);
+        }
+        return -1;
+    }
+    readonly property bool hasExpiringEntries: {
+        for (let i = 0; i < overlay.entries.length; i++) {
+            const e = overlay.entries[i];
+            if (e && e.expires_in_sec !== null && e.expires_in_sec !== undefined) return true;
+        }
+        return false;
+    }
+    readonly property bool previewShielded: overlay.hasDetectedSecrets && !overlay.previewRevealed
+    readonly property bool selectedIsSensitiveImage: !overlay.selectedIsText && overlay.hasDetectedSecrets
+    readonly property bool peerButtonsEnabled: !overlay.sendBusy && (!overlay.selectedIsSensitiveImage || overlay.imageSendConfirmed)
 
     visible: overlay.open
     anchors { top: true; bottom: true; left: true; right: true }
@@ -72,25 +116,35 @@ PanelWindow {
     WlrLayershell.keyboardFocus: dismiss.focusMode
 
     // ---------- Public API (called by shell.qml IpcHandler) ----------
+    function remainingTtl(entry) {
+        if (!entry || entry.expires_in_sec === null || entry.expires_in_sec === undefined) return -1;
+        return Math.max(0, Number(entry.expires_in_sec) - overlay.ttlElapsedSec);
+    }
+
     function show() {
         if (FocusGuard.locked) return;
         if (dismiss.justClosed(overlay.screen)) return;
         overlay.query = "";
         overlay.selectedIndex = 0;
         overlay.currentPreview = null;
+        overlay.previewRevealed = false;
+        overlay.ttlElapsedSec = 0;
         overlay.peerDrawerOpen = false;
+        overlay.imageSendConfirmed = false;
         overlay.qrMode = false;
         overlay.qrPath = "";
         overlay.qrError = "";
         overlay.statusMessage = "";
         overlay.open = true;
-        overlay.refreshAll();
+        overlay.pruneAndRefresh();
         focusTimer.restart();
     }
 
     function close() {
         overlay.open = false;
+        overlay.previewRevealed = false;
         overlay.peerDrawerOpen = false;
+        overlay.imageSendConfirmed = false;
         overlay.qrMode = false;
         overlay.statusMessage = "";
     }
@@ -111,6 +165,12 @@ PanelWindow {
         if (b < 1024) return b + " B";
         if (b < 1048576) return (b / 1024).toFixed(1) + " KiB";
         return (b / 1048576).toFixed(1) + " MiB";
+    }
+
+    function pruneAndRefresh() {
+        if (pruneProc.running) pruneProc.running = false;
+        pruneProc.command = ["obuntu-clipboard", "prune", "--json"];
+        pruneProc.running = true;
     }
 
     function refreshAll() {
@@ -194,6 +254,7 @@ PanelWindow {
         overlay.qrMode = false;
         overlay.peerDrawerOpen = true;
         overlay.redactBeforeSend = overlay.hasDetectedSecrets;
+        overlay.imageSendConfirmed = false;
         overlay.peerIndex = 0;
         overlay.peersLoading = true;
         overlay.peersError = "";
@@ -203,12 +264,14 @@ PanelWindow {
     }
 
     function sendToPeer(peerObj) {
-        if (!peerObj || !peerObj.address || !overlay.selectedId || overlay.sendBusy) return;
+        if (!peerObj || !peerObj.address || !overlay.selectedId || !overlay.peerButtonsEnabled) return;
         overlay.sendBusy = true;
         const cmd = ["obuntu-clipboard", "send", "--id", overlay.selectedId, "--peer", String(peerObj.address), "--json"];
         if (overlay.selectedIsText && overlay.hasDetectedSecrets) {
             if (overlay.redactBeforeSend) cmd.push("--redact");
             else cmd.push("--allow-secrets");
+        } else if (overlay.selectedIsSensitiveImage && overlay.imageSendConfirmed) {
+            cmd.push("--allow-secrets");
         }
         sendProc.peerName = String(peerObj.name || peerObj.address);
         sendProc.command = cmd;
@@ -263,7 +326,7 @@ PanelWindow {
         if (isReturn && cleanMods === Qt.ControlModifier) {
             if (overlay.peerDrawerOpen) {
                 const p = overlay.peers[overlay.peerIndex];
-                if (p && p.online) overlay.sendToPeer(p);
+                if (p && p.online && overlay.peerButtonsEnabled) overlay.sendToPeer(p);
             } else {
                 overlay.openPeerDrawer();
             }
@@ -273,7 +336,7 @@ PanelWindow {
         if (isReturn && cleanMods === Qt.NoModifier) {
             if (overlay.peerDrawerOpen) {
                 const p = overlay.peers[overlay.peerIndex];
-                if (p && p.online) overlay.sendToPeer(p);
+                if (p && p.online && overlay.peerButtonsEnabled) overlay.sendToPeer(p);
             } else {
                 overlay.copySelected();
             }
@@ -304,9 +367,12 @@ PanelWindow {
 
     onQueryChanged: {
         overlay.selectedIndex = 0;
+        overlay.previewRevealed = false;
         overlay.schedulePreview();
     }
     onSelectedIdChanged: {
+        overlay.previewRevealed = false;
+        overlay.imageSendConfirmed = false;
         overlay.qrMode = false;
         overlay.peerDrawerOpen = false;
         overlay.schedulePreview();
@@ -316,6 +382,29 @@ PanelWindow {
     Timer { id: focusTimer; interval: 40; onTriggered: if (overlay.open) searchField.input.forceActiveFocus() }
     Timer { id: previewDebounce; interval: 45; onTriggered: overlay.runPreviewNow() }
     Timer { id: statusTimer; interval: 2800; onTriggered: overlay.statusMessage = "" }
+    Timer {
+        id: ttlTimer
+        interval: 1000
+        repeat: true
+        running: overlay.open && overlay.hasExpiringEntries
+        onTriggered: {
+            overlay.ttlElapsedSec += 1;
+            for (let i = 0; i < overlay.entries.length; i++) {
+                const e = overlay.entries[i];
+                if (e && e.expires_in_sec !== null && e.expires_in_sec !== undefined) {
+                    if (Number(e.expires_in_sec) - overlay.ttlElapsedSec <= 0) {
+                        overlay.pruneAndRefresh();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    Process {
+        id: pruneProc
+        onExited: if (overlay.open) overlay.refreshAll()
+    }
 
     Process {
         id: listProc
@@ -324,6 +413,7 @@ PanelWindow {
                 try {
                     const parsed = JSON.parse(this.text || "[]");
                     if (Array.isArray(parsed)) {
+                        overlay.ttlElapsedSec = 0;
                         overlay.entries = parsed;
                         if (overlay.selectedIndex >= overlay.filteredEntries.length)
                             overlay.selectedIndex = Math.max(0, overlay.filteredEntries.length - 1);
@@ -701,7 +791,9 @@ PanelWindow {
                             border.color: Theme.alpha(Theme.c.accent, 0.45)
 
                             Accessible.role: Accessible.ListItem
-                            Accessible.name: String(modelData.summary || "")
+                            Accessible.name: modelData.has_secrets
+                                ? String(modelData.summary || "Sensitive clipboard entry")
+                                : String(modelData.summary || "")
 
                             RowLayout {
                                 anchors.fill: parent
@@ -722,10 +814,32 @@ PanelWindow {
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
                                     maximumLineCount: 1
-                                    color: Theme.c.fg
+                                    color: modelData.has_secrets ? Theme.yellowText : Theme.c.fg
                                     font.family: Theme.font
                                     font.pixelSize: Theme.textMd
                                     font.weight: isSelected ? Font.Medium : Font.Normal
+                                }
+
+                                // Live TTL countdown chip for expiring sensitive items
+                                Rectangle {
+                                    readonly property int remSec: overlay.remainingTtl(modelData)
+                                    visible: !!modelData.has_secrets && remSec > 0
+                                    implicitWidth: ttlRowLabel.implicitWidth + Theme.space2
+                                    implicitHeight: 20
+                                    radius: Theme.radiusXs
+                                    color: Theme.alpha(Theme.c.yellow, 0.16)
+                                    border.width: 1
+                                    border.color: Theme.alpha(Theme.c.yellow, 0.4)
+                                    Text {
+                                        id: ttlRowLabel
+                                        anchors.centerIn: parent
+                                        text: parent.remSec + "s"
+                                        textFormat: Text.PlainText
+                                        color: Theme.yellowText
+                                        font.family: Theme.mono
+                                        font.pixelSize: Theme.textXs
+                                        font.weight: Font.DemiBold
+                                    }
                                 }
 
                                 // Subtle amber lock badge when secret/PII detected
@@ -817,7 +931,7 @@ PanelWindow {
                             }
                         }
 
-                        // CE+ secret guard toggle above peer list when secrets detected
+                        // CE+ secret guard toggle above peer list when sensitive text detected
                         Rectangle {
                             visible: overlay.selectedIsText && overlay.hasDetectedSecrets
                             Layout.fillWidth: true
@@ -855,8 +969,8 @@ PanelWindow {
                                         }
                                         Text {
                                             Layout.fillWidth: true
-                                            text: overlay.secretMatches.length > 0
-                                                ? ("Detected: " + overlay.secretMatches.join(", "))
+                                            text: overlay.detectedCategories.length > 0
+                                                ? ("Detected: " + overlay.detectedCategories.join(", "))
                                                 : "Sensitive data detected in this entry"
                                             textFormat: Text.PlainText
                                             elide: Text.ElideRight
@@ -869,6 +983,68 @@ PanelWindow {
                                         checked: overlay.redactBeforeSend
                                         label: "Redact secrets before sending"
                                         onToggled: overlay.redactBeforeSend = !overlay.redactBeforeSend
+                                    }
+                                }
+                            }
+                        }
+
+                        // CE+ explicit confirmation guard when OCR flagged secrets inside an image
+                        Rectangle {
+                            visible: overlay.selectedIsSensitiveImage
+                            Layout.fillWidth: true
+                            implicitHeight: imageGuardCol.implicitHeight + Theme.space2 * 2
+                            radius: Theme.radiusMd
+                            color: Theme.alpha(Theme.c.yellow, 0.14)
+                            border.width: 1
+                            border.color: Theme.alpha(Theme.c.yellow, 0.45)
+
+                            ColumnLayout {
+                                id: imageGuardCol
+                                anchors.fill: parent
+                                anchors.margins: Theme.space2
+                                spacing: Theme.space1
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.space2
+                                    Text {
+                                        text: "󰌾"
+                                        color: Theme.yellowText
+                                        font.family: Theme.mono
+                                        font.pixelSize: Theme.iconSm
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.WordWrap
+                                        text: "OCR detected " + (overlay.detectedCategories.length > 0 ? overlay.detectedCategories.join(", ") : "sensitive data") + " inside this image"
+                                        textFormat: Text.PlainText
+                                        color: Theme.yellowText
+                                        font.family: Theme.font
+                                        font.pixelSize: Theme.textSm
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.space2
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: "I understand — send image anyway"
+                                        textFormat: Text.PlainText
+                                        color: Theme.c.fg
+                                        font.family: Theme.font
+                                        font.pixelSize: Theme.textSm
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: overlay.imageSendConfirmed = !overlay.imageSendConfirmed
+                                        }
+                                    }
+                                    ObToggle {
+                                        checked: overlay.imageSendConfirmed
+                                        label: "I understand — send image anyway"
+                                        onToggled: overlay.imageSendConfirmed = !overlay.imageSendConfirmed
                                     }
                                 }
                             }
@@ -906,17 +1082,18 @@ PanelWindow {
                                 required property var modelData
                                 required property int index
                                 readonly property bool isOnline: !!modelData.online
+                                readonly property bool canSend: isOnline && overlay.peerButtonsEnabled
                                 readonly property bool isCur: index === overlay.peerIndex
 
                                 width: peerList.width
                                 height: Theme.rowH + Theme.space1
                                 radius: Theme.radiusSm
-                                opacity: isOnline ? 1.0 : Theme.disabledOpacity
-                                color: isCur && isOnline ? Theme.alpha(Theme.c.accent, Theme.selectedAlpha)
-                                     : peerMa.containsMouse && isOnline ? Theme.alpha(Theme.c.fg, Theme.hoverAlpha)
+                                opacity: canSend ? 1.0 : Theme.disabledOpacity
+                                color: isCur && canSend ? Theme.alpha(Theme.c.accent, Theme.selectedAlpha)
+                                     : peerMa.containsMouse && canSend ? Theme.alpha(Theme.c.fg, Theme.hoverAlpha)
                                      : Theme.c.bg
                                 border.width: 1
-                                border.color: isCur && isOnline ? Theme.c.accent : Theme.c.border
+                                border.color: isCur && canSend ? Theme.c.accent : Theme.c.border
 
                                 RowLayout {
                                     anchors.fill: parent
@@ -964,9 +1141,9 @@ PanelWindow {
                                 MouseArea {
                                     id: peerMa
                                     anchors.fill: parent
-                                    enabled: isOnline && !overlay.sendBusy
+                                    enabled: canSend
                                     hoverEnabled: true
-                                    cursorShape: isOnline ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    cursorShape: canSend ? Qt.PointingHandCursor : Qt.ArrowCursor
                                     onClicked: {
                                         overlay.peerIndex = index;
                                         overlay.sendToPeer(modelData);
@@ -1036,9 +1213,9 @@ PanelWindow {
                         anchors.margins: Theme.space3
                         spacing: Theme.space2
 
-                        // Amber secret warning strip on preview
+                        // Amber secret warning strip on revealed preview
                         Rectangle {
-                            visible: overlay.secretMatches.length > 0
+                            visible: overlay.hasDetectedSecrets && !overlay.previewShielded
                             Layout.fillWidth: true
                             implicitHeight: warnRow.implicitHeight + Theme.space1 * 2
                             radius: Theme.radiusSm
@@ -1060,7 +1237,15 @@ PanelWindow {
                                 }
                                 Text {
                                     Layout.fillWidth: true
-                                    text: "Contains sensitive data: " + overlay.secretMatches.join(", ")
+                                    text: {
+                                        const cats = overlay.detectedCategories.length > 0
+                                            ? overlay.detectedCategories.join(", ")
+                                            : "sensitive data";
+                                        const ttl = overlay.selectedRemainingTtl;
+                                        return ttl > 0
+                                            ? ("Contains sensitive data: " + cats + " · auto-clears in " + ttl + "s")
+                                            : ("Contains sensitive data: " + cats);
+                                    }
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
                                     color: Theme.yellowText
@@ -1070,9 +1255,75 @@ PanelWindow {
                             }
                         }
 
-                        // Text preview (GUARANTEED Text.PlainText — never interprets HTML!)
+                        // CE+ Privacy Shield (hides sensitive text & OCR-flagged images until Reveal once)
+                        Rectangle {
+                            visible: !!overlay.currentPreview && overlay.previewShielded
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            radius: Theme.radiusMd
+                            color: Theme.alpha(Theme.c.yellow, 0.08)
+                            border.width: 1
+                            border.color: Theme.alpha(Theme.c.yellow, 0.35)
+
+                            ColumnLayout {
+                                anchors.centerIn: parent
+                                width: Math.min(parent.width - Theme.space4 * 2, 340)
+                                spacing: Theme.space2
+
+                                Text {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: "󰌾"
+                                    color: Theme.yellowText
+                                    font.family: Theme.mono
+                                    font.pixelSize: Theme.iconLg
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    wrapMode: Text.WordWrap
+                                    text: {
+                                        const cats = overlay.detectedCategories.length > 0
+                                            ? overlay.detectedCategories.join(", ")
+                                            : "sensitive data";
+                                        const ttl = overlay.selectedRemainingTtl;
+                                        return ttl > 0
+                                            ? ("Protected — " + cats + " detected · auto-clears in " + ttl + "s")
+                                            : ("Protected — " + cats + " detected");
+                                    }
+                                    textFormat: Text.PlainText
+                                    color: Theme.c.fg
+                                    font.family: Theme.font
+                                    font.pixelSize: Theme.textMd
+                                    font.weight: Font.DemiBold
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    wrapMode: Text.WordWrap
+                                    text: overlay.selectedSecretSource === "ocr"
+                                        ? "Local offline OCR detected sensitive text inside this image. Hidden by default (CE+)."
+                                        : "Hidden by default to protect against shoulder-surfing and screen capture (CE+)."
+                                    textFormat: Text.PlainText
+                                    color: Theme.c.muted
+                                    font.family: Theme.font
+                                    font.pixelSize: Theme.textSm
+                                }
+
+                                ObButton {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: "Reveal once"
+                                    icon: "󰈈"
+                                    kind: "secondary"
+                                    onClicked: overlay.previewRevealed = true
+                                }
+                            }
+                        }
+
+                        // Text preview (GUARANTEED Text.PlainText — never interprets HTML! Empty while shielded!)
                         Flickable {
-                            visible: !!overlay.currentPreview && overlay.currentPreview.kind === "text"
+                            visible: !!overlay.currentPreview && overlay.currentPreview.kind === "text" && !overlay.previewShielded
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             contentWidth: width
@@ -1083,7 +1334,7 @@ PanelWindow {
                             Text {
                                 id: previewText
                                 width: parent.width
-                                text: (overlay.currentPreview && overlay.currentPreview.kind === "text")
+                                text: (!overlay.previewShielded && overlay.currentPreview && overlay.currentPreview.kind === "text")
                                     ? String(overlay.currentPreview.text || "") : ""
                                 textFormat: Text.PlainText
                                 wrapMode: Text.WrapAnywhere
@@ -1093,9 +1344,9 @@ PanelWindow {
                             }
                         }
 
-                        // Image thumbnail preview
+                        // Image thumbnail preview (unloaded while shielded)
                         Item {
-                            visible: !!overlay.currentPreview && overlay.currentPreview.kind === "image"
+                            visible: !!overlay.currentPreview && overlay.currentPreview.kind === "image" && !overlay.previewShielded
                             Layout.fillWidth: true
                             Layout.fillHeight: true
 
@@ -1104,7 +1355,7 @@ PanelWindow {
                                 fillMode: Image.PreserveAspectFit
                                 cache: false
                                 asynchronous: true
-                                source: (overlay.currentPreview && overlay.currentPreview.kind === "image" && overlay.currentPreview.path)
+                                source: (!overlay.previewShielded && overlay.currentPreview && overlay.currentPreview.kind === "image" && overlay.currentPreview.path)
                                     ? ("file://" + overlay.currentPreview.path) : ""
                             }
                         }

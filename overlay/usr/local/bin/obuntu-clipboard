@@ -125,7 +125,7 @@ case "$cmd" in
       wl-paste --no-newline --type text | python3 "$CLIPBOARD_SHARE_PY" send --text "$@" "${extra_args[@]}"
     fi
     ;;
-  list|preview|copy|delete|redact-entry|qr|targets|inbox|put|dismiss|receive|wipe-inbox)
+  list|preview|copy|delete|redact-entry|qr|targets|inbox|put|dismiss|receive|wipe-inbox|watch-store|prune)
     exec python3 "$CLIPBOARD_SHARE_PY" "$cmd" "$@"
     ;;
   redact)
@@ -171,6 +171,6 @@ case "$cmd" in
     obuntu_notify "Clipboard Wiped" "All clipboard history cleared (CE+)"
     ;;
   *)
-    echo "Usage: obuntu-clipboard {pick|list|preview|copy|delete|redact [--stdin]|redact-entry|qr|targets|send|inbox|put|dismiss|wipe}"
+    echo "Usage: obuntu-clipboard {pick|list|preview|copy|delete|redact [--stdin]|redact-entry|qr|targets|send|inbox|put|dismiss|prune|wipe}"
     ;;
 esac
