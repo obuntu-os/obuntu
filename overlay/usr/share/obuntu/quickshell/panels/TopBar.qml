@@ -6,6 +6,7 @@ import QtQuick
 import QtQuick.Layouts
 import qs.controls
 import qs.theme
+import "BatteryHelper.js" as BatteryHelper
 
 // Razor-thin 24px flush edge-to-edge Obuntu top bar
 // Zero pill boxes, pure monochrome Nerd Font glyphs, silent-until-needed status dots
@@ -131,6 +132,9 @@ PanelWindow {
     property string netText: ""
     property string volText: ""
     property string batText: ""
+    property int batPct: -1
+    property string batStatus: ""
+    property int batWarnTier: 100
     property bool dictateActive: false
     // Obuntu Voice hands-free listening ($XDG_RUNTIME_DIR/obuntu/voice-listen.json, lib/obuntu/voice/listen.py)
     property var voiceListen: ({ on: false, listening: false, paused: "" })
@@ -189,12 +193,65 @@ PanelWindow {
     readonly property int ramPct: bar.live.mem !== undefined ? bar.live.mem
         : Math.round((bar.monState.memory && bar.monState.memory.used_pct) || 0)
 
+    function updateBattery(pctVal, statusVal) {
+        const raw = (pctVal === undefined || pctVal === null) ? "" : String(pctVal).trim();
+        const parsed = /^\d+$/.test(raw) ? parseInt(raw, 10) : -1;
+        bar.batPct = (parsed >= 0 && parsed <= 100) ? parsed : -1;
+        bar.batStatus = (statusVal === undefined || statusVal === null) ? "" : String(statusVal).trim();
+        bar.batText = bar.batPct >= 0 ? (bar.batPct + "%") : "";
+        const w = BatteryHelper.nextWarning(bar.batPct, bar.batStatus, bar.batWarnTier);
+        bar.batWarnTier = w.newLastTier;
+        if (w.tier > 0) {
+            Quickshell.execDetached([
+                "notify-send",
+                "-a", "Obuntu",
+                "-i", "battery-caution",
+                "-u", w.urgency,
+                "-h", "string:x-canonical-private-synchronous:obuntu-battery-low",
+                w.title,
+                w.body
+            ]);
+        }
+        return w;
+    }
+
+    function batteryDebugState() {
+        return {
+            pct: bar.batPct,
+            status: bar.batStatus,
+            state: batChip.state,
+            fillWidth: batChip.fillWidth,
+            warnTier: bar.batWarnTier
+        };
+    }
+
     Timer {
         interval: 5000
         running: bar.visible
         repeat: true
         triggeredOnStart: true
-        onTriggered: statusProc.running = true
+        onTriggered: if (!statusProc.running) statusProc.running = true
+    }
+
+    // Keep low-battery monitoring alive when the top bar is hidden (zero extra daemons)
+    Timer {
+        id: batHiddenTimer
+        interval: 15000
+        running: !bar.visible
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: if (!batMonitorProc.running) batMonitorProc.running = true
+    }
+
+    Process {
+        id: batMonitorProc
+        command: ["bash", "-lc", "bat=$(cat /sys/class/power_supply/BAT*/capacity 2>/dev/null | head -n1); bat_st=$(cat /sys/class/power_supply/BAT*/status 2>/dev/null | head -n1); printf '%s|%s' \"${bat:-}\" \"${bat_st:-}\""]
+        stdout: SplitParser {
+            onRead: data => {
+                const parts = data.trim().split("|");
+                bar.updateBattery(parts[0] || "", parts.length > 1 ? parts[1] : "");
+            }
+        }
     }
 
     Process {
@@ -204,12 +261,13 @@ PanelWindow {
             vol=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk '{if($3==\"[MUTED]\") print \"MUTE\"; else printf \"%d%%\", $2*100}');
             net=$(nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | awk -F: '$1==\"yes\"{print $2; exit}'); [ -z \"$net\" ] && nmcli -t -f TYPE,STATE dev 2>/dev/null | grep -q '^ethernet:connected' && net=Wired;
             bat=$(cat /sys/class/power_supply/BAT*/capacity 2>/dev/null | head -n1);
+            bat_st=$(cat /sys/class/power_supply/BAT*/status 2>/dev/null | head -n1);
             dic=$( (test -f /tmp/obuntu-dictate.pid || test -f /tmp/obuntu-dictate-capture.pid || grep -qs 'state.: .listening' \"${XDG_RUNTIME_DIR:-/tmp}/obuntu/dictate-hud.json\") && echo 1 || echo 0);
             ail=$(test -f /tmp/obuntu-ai-active.json && echo 1 || echo 0);
             awk_lbl=$(cat /tmp/obuntu-awake.active 2>/dev/null | head -n1);
             ts=; command -v tailscale >/dev/null 2>&1 && { ts=$(timeout 2 tailscale status --json --peers=false 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null); ts=${ts:-Stopped}; };
             vpn=$(nmcli -t -f TYPE,STATE connection show --active 2>/dev/null | grep -cE '^(vpn|wireguard):activated');
-            printf '%s|%s|%s|%s|%s|%s|%s|%s' \"${vol:-}\" \"${net:-}\" \"${bat:-}\" \"$dic\" \"$ail\" \"${awk_lbl:-}\" \"${ts:-}\" \"${vpn:-0}\"
+            printf '%s|%s|%s|%s|%s|%s|%s|%s|%s' \"${vol:-}\" \"${net:-}\" \"${bat:-}\" \"$dic\" \"$ail\" \"${awk_lbl:-}\" \"${ts:-}\" \"${vpn:-0}\" \"${bat_st:-}\"
         "]
         stdout: SplitParser {
             onRead: data => {
@@ -217,7 +275,7 @@ PanelWindow {
                 if (parts.length >= 6) {
                     bar.volText = parts[0];
                     bar.netText = parts[1];
-                    bar.batText = parts[2] ? (parts[2] + "%") : "";
+                    bar.updateBattery(parts[2], parts.length > 8 ? parts[8] : "");
                     bar.dictateActive = parts[3] === "1";
                     bar.aiLive = parts[4] === "1";
                     bar.awakeLabel = parts[5] || "";
@@ -579,50 +637,17 @@ PanelWindow {
 
         Item { Layout.fillWidth: true }
 
-        // CENTRE: Bare crisp clock (+ optional muted world clock)
-        Text {
-            visible: bar.worldText !== ""
-            text: bar.worldLabel + " " + bar.worldText
-            color: bar.theme.muted
-            font.family: Theme.mono
-            font.pixelSize: Theme.textSm
-            activeFocusOnTab: bar.kbActive
-            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
-            Accessible.role: Accessible.Button
-            Accessible.name: "World clock, " + bar.worldLabel + " " + bar.worldText
-            FocusRing {}
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
-            }
-        }
-        Text {
-            text: bar.clockText
-            color: bar.theme.fg
-            font.family: Theme.mono
-            font.pixelSize: Theme.textSm
-            font.bold: true
-            activeFocusOnTab: bar.kbActive
-            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
-            Accessible.role: Accessible.Button
-            Accessible.name: "Clock and calendar, " + bar.clockText
-            FocusRing {}
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
-            }
-        }
-
-        Item { Layout.fillWidth: true }
-
         // RIGHT: Minimal monochrome glyphs + silent-until-needed AI & System alert dots
         Row {
+            id: rightRow
             spacing: 12
+            height: 24
+            Layout.preferredHeight: 24
+            Layout.alignment: Qt.AlignVCenter
 
             // Keep-Awake indicator (left-click: menu/pick app, right-click: manual stay-awake toggle)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 text: bar.awakeLabel !== "" ? ("󰅶 " + bar.awakeLabel) : "󰅶"
                 color: bar.awakeLabel !== "" ? bar.theme.accent : bar.theme.muted
                 font.family: Theme.mono
@@ -692,6 +717,7 @@ PanelWindow {
             // Active AI / Local Model / Computer Pilot indicator
             // Left: Ask/@ Pilot (Super+A) · Right: AI Hub (Super+Ctrl+X) · Middle: Voice Pilot (Super+Alt+V)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 readonly property bool busy: bar.aiLive || bar.aiCount > 0 || bar.pilotActive
                 text: busy
                     ? ("✦ " + Math.max(1, bar.aiCount))
@@ -719,6 +745,7 @@ PanelWindow {
 
             // Silent-until-needed Trivy CVE alert (only visible when Critical or High CVEs found)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 visible: bar.trivyCritHigh > 0
                 text: "󰒃 " + bar.trivyCritHigh + " CVE"
                 color: ((bar.trivyState && bar.trivyState.critical) || 0) > 0 ? Theme.redText : Theme.yellowText
@@ -743,6 +770,7 @@ PanelWindow {
 
             // Silent-until-needed Security / System Alert dot (click -> AI Triage / Security)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 visible: bar.hasAlert
                 text: (bar.diagState.pending_security || 0) > 0
                     ? ("● " + bar.diagState.pending_security + " sec")
@@ -765,6 +793,7 @@ PanelWindow {
 
             // CPU + GPU + memory (muted normally, red when CPU/memory >= 85%) -> Performance panel
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 readonly property bool hot: bar.ramPct >= 85 || bar.cpuPct >= 85
                 // CPU always; GPU whenever one is awake; memory only joins in when it's getting full
                 text: "󰻠 " + bar.cpuPct + "%" + (bar.gpuPct >= 0 ? "  󰢮 " + bar.gpuPct + "%" : "")
@@ -787,6 +816,7 @@ PanelWindow {
 
             // Audio
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 visible: bar.volText !== ""
                 text: (bar.volText === "MUTE" ? "󰖁 " : "󰕾 ") + bar.volText
                 color: bar.volText === "MUTE" ? bar.theme.muted : bar.theme.fg
@@ -811,6 +841,7 @@ PanelWindow {
             // Success: a 4-second toast. Failure: stays red until someone looks.
             Item {
                 id: taskChip
+                anchors.verticalCenter: parent.verticalCenter
                 readonly property var c: bar.panel ? bar.panel.chip : ({ show: false })
                 readonly property bool show: !!c.show
                 visible: show
@@ -878,6 +909,7 @@ PanelWindow {
             // VPN is up. Opens the Network panel (Wi-Fi | VPN | Tailscale | Wired).
             Item {
                 id: netChip
+                anchors.verticalCenter: parent.verticalCenter
                 readonly property bool wired: bar.netText === "Wired"
                 implicitWidth: netRow.implicitWidth
                 implicitHeight: 16
@@ -920,6 +952,7 @@ PanelWindow {
 
             // Tailscale (only once installed; lit while connected)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 visible: bar.tsState !== ""
                 text: "󰖂"
                 color: bar.tsState === "Running" ? bar.theme.accent : bar.theme.muted
@@ -939,6 +972,7 @@ PanelWindow {
 
             // Bluetooth
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 text: "󰂯"
                 color: bar.theme.muted
                 font.family: Theme.mono
@@ -957,6 +991,7 @@ PanelWindow {
 
             // Notification history (bell; slashed while Do not disturb is on)
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 visible: bar.cfg.notifications !== false && bar.notifyPanel !== null
                 text: (bar.notifyPanel && bar.notifyPanel.dnd) ? "󰂛" : "󰂚"
                 color: bellMa.containsMouse ? bar.theme.fg : bar.theme.muted
@@ -980,20 +1015,88 @@ PanelWindow {
                 }
             }
 
-            // Battery (only on laptops; percentage optional)
-            Text {
-                visible: bar.batText !== ""
-                text: bar.cfg.battery_pct === false ? "󰁹" : ("󰁹 " + bar.batText)
-                color: bar.theme.fg
-                font.family: Theme.mono
-                font.pixelSize: Theme.textSm
-                activeFocusOnTab: bar.kbActive
+            // Battery (only on laptops; horizontal vector shell whose fill shrinks with level)
+            Item {
+                id: batChip
+                visible: bar.batPct >= 0
+                implicitWidth: batRow.implicitWidth
+                implicitHeight: Math.max(16, batRow.implicitHeight)
+                anchors.verticalCenter: parent.verticalCenter
+                readonly property string state: BatteryHelper.levelState(bar.batPct, bar.batStatus)
+                readonly property color iconColor: state === "critical" ? bar.theme.red
+                    : (state === "low" ? bar.theme.yellow
+                    : (state === "charging" ? bar.theme.green : bar.theme.fg))
+                readonly property color textColor: state === "critical" ? Theme.redText
+                    : (state === "low" ? Theme.yellowText
+                    : (state === "charging" ? Theme.greenText : bar.theme.fg))
+                readonly property int fillWidth: Math.max(bar.batPct > 0 ? 1 : 0, Math.round(14 * BatteryHelper.fillRatio(bar.batPct)))
+                activeFocusOnTab: bar.kbActive && visible
                 Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("power", "obuntu-setup power", it), null)
                 Accessible.role: Accessible.Button
-                Accessible.name: "Battery " + bar.batText
+                Accessible.name: "Battery " + bar.batPct + "%"
+                    + (state === "charging" ? ", charging"
+                    : (state === "critical" ? ", critical"
+                    : (state === "low" ? ", low" : "")))
                 FocusRing {}
+                Row {
+                    id: batRow
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 1
+                        Rectangle {
+                            id: batShell
+                            width: 18
+                            height: 10
+                            radius: 2
+                            border.width: 1
+                            border.color: batChip.iconColor
+                            color: "transparent"
+                            anchors.verticalCenter: parent.verticalCenter
+                            Rectangle {
+                                id: batFill
+                                anchors.left: parent.left
+                                anchors.leftMargin: 2
+                                anchors.top: parent.top
+                                anchors.topMargin: 2
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 2
+                                width: batChip.fillWidth
+                                radius: 1
+                                color: batChip.iconColor
+                            }
+                        }
+                        Rectangle {
+                            id: batNub
+                            width: 2
+                            height: 4
+                            radius: 1
+                            color: batChip.iconColor
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+                    Text {
+                        visible: batChip.state === "charging"
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "󱐋"
+                        color: batChip.textColor
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textXs
+                    }
+                    Text {
+                        visible: bar.cfg.battery_pct !== false
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: bar.batPct + "%"
+                        color: batChip.textColor
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.textSm
+                        font.bold: batChip.state === "critical"
+                    }
+                }
                 MouseArea {
                     anchors.fill: parent
+                    anchors.margins: -3
                     cursorShape: Qt.PointingHandCursor
                     onClicked: bar.openPanel("power", "obuntu-setup power", parent)
                 }
@@ -1001,6 +1104,7 @@ PanelWindow {
 
             // Power glyph
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 text: "󰐥"
                 color: pwrMa.containsMouse ? Theme.redText : bar.theme.muted
                 font.family: Theme.mono
@@ -1017,6 +1121,52 @@ PanelWindow {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: bar.openPanel("session", "obuntu-menu system", parent)
                 }
+            }
+        }
+    }
+
+    // CENTRE: True screen-centered crisp clock (+ optional muted world clock)
+    Row {
+        id: centerClock
+        visible: bar.shown
+        anchors.centerIn: parent
+        height: 24
+        spacing: 8
+        z: 1
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            visible: bar.worldText !== ""
+            text: bar.worldLabel + " " + bar.worldText
+            color: bar.theme.muted
+            font.family: Theme.mono
+            font.pixelSize: Theme.textSm
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "World clock, " + bar.worldLabel + " " + bar.worldText
+            FocusRing {}
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
+            }
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: bar.clockText
+            color: bar.theme.fg
+            font.family: Theme.mono
+            font.pixelSize: Theme.textSm
+            font.bold: true
+            activeFocusOnTab: bar.kbActive
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.openPanel("calendar", "obuntu-quick-actions", it), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: "Clock and calendar, " + bar.clockText
+            FocusRing {}
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.openPanel("calendar", "obuntu-quick-actions", parent)
             }
         }
     }
