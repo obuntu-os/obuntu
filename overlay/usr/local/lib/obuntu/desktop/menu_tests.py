@@ -285,14 +285,32 @@ class MenuTests(unittest.TestCase):
     def test_all_apps_grid_rows_do_not_stretch_and_assign_shortcut_sticks_in_capture(self):
         qs = SHARE / "quickshell"
         grid = (qs / "overlays" / "AppGrid.qml").read_text()
-        # header and footer RowLayouts must not take the free height (a nested layout fills by default),
-        # or the tile grid is squeezed to a clipped strip and tiles cannot be right-clicked
-        self.assertGreaterEqual(grid.count("Layout.fillHeight: false"), 2)
+        # header, quick-action bar and footer RowLayouts must not take the free height
+        # (a nested layout fills by default), or the tile grid is squeezed to a clipped strip
+        self.assertGreaterEqual(grid.count("Layout.fillHeight: false"), 3)
         self.assertIn("function layout(): string", grid)
+        self.assertIn("quickActions", grid)
         sp = (qs / "panels" / "ShortcutsPanel.qml").read_text()
         self.assertIn("assignSettle", sp)
         self.assertIn("pendingAssign", sp)
         self.assertIn("sp.startCapture();", sp.split("function assign(")[1].split("IpcHandler")[0])
+
+    def test_dock_app_grid_button_choice_pill_and_apps_grid_wiring(self):
+        it = next(i for i in self.menus["look.bars"]["items"] if i["id"] == "dock_apps_button")
+        self.assertEqual(it["label"], "Dock app grid button")
+        self.assertEqual(it["state"], "obuntu-dock get apps_button")
+        choices = {c["value"]: c for c in it["choices"]}
+        self.assertEqual(choices["on"]["cmd"], "obuntu-dock set apps-button on")
+        self.assertEqual(choices["off"]["cmd"], "obuntu-dock set apps-button off")
+
+        qs = SHARE / "quickshell"
+        menu_qml = (qs / "overlays" / "MenuOverlay.qml").read_text()
+        self.assertIn("openAppGridRequested", menu_qml)
+        dock_qml = (qs / "panels" / "Dock.qml").read_text()
+        self.assertIn("id: appGridBtn", dock_qml)
+        self.assertIn('j.apps_button !== "off"', dock_qml)
+        obuntu_menu = (SHARE.parents[1] / "local" / "bin" / "obuntu-menu").read_text()
+        self.assertIn('arg in ("grid", "apps")', obuntu_menu)
 
 
 if __name__ == "__main__":

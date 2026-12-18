@@ -82,6 +82,7 @@ class SpacedockManagerTests(unittest.TestCase):
             "XDG_STATE_HOME": str(self.td / "state"),
             "XDG_RUNTIME_DIR": str(self.td / "run"),
             "WAYLAND_DISPLAY": "wayland-test-sd",
+            "OBUNTU_SPACEDOCK_DIR": str(self.td / "data/obuntu/spacedock/upstream"),
             "OBUNTU_SPACEDOCK_HOST": str(SPACEDOCK_HOST),
             "OBUNTU_SPACEDOCK_BRIDGE_BIN": str(BRIDGE_BIN),
             "OBUNTU_SPACEDOCK_OMARCHY": str(OVERLAY / "usr/share/obuntu/quickshell/spacedock/omarchy"),
@@ -349,6 +350,55 @@ class SpacedockManagerTests(unittest.TestCase):
             env_l = {**self.env, "PATH": f"{fake_bin}:{self.env['PATH']}", "FAKE_LAYOUT": layout_in}
             res = subprocess.run([str(bridge), "1"], env=env_l, capture_output=True, text=True, check=True)
             self.assertEqual(res.stdout.strip(), expected, f"layout={layout_in}")
+
+    def test_seed_readable_defaults_and_preserve_user_overrides(self):
+        cfg_path = sd.spacedock_config_path(self.env)
+        self.assertFalse(cfg_path.exists())
+
+        # Fresh install seeds high-contrast opaque defaults (>=94% opacity, bar bg, border on)
+        src = make_fake_upstream(self.td)
+        res = sd.install(source=str(src), env=self.env)
+        self.assertTrue(res["ok"])
+        self.assertTrue(cfg_path.is_file())
+        seeded = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(seeded["opacity"], 94)
+        self.assertEqual(seeded["background"], "bar")
+        self.assertTrue(seeded["border"])
+        self.assertEqual(cfg_path.stat().st_mode & 0o077, 0)
+        self.assertEqual(cfg_path.parent.stat().st_mode & 0o022, 0)
+
+        # Existing config with only pins gets missing contrast keys without losing pins
+        cfg_path.write_text(json.dumps({"pins": {"shelf": ["zen"]}}) + "\n", encoding="utf-8")
+        out2 = sd.seed_readable_defaults(self.env)
+        self.assertTrue(out2["ok"])
+        self.assertTrue(out2["changed"])
+        merged = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(merged["pins"], {"shelf": ["zen"]})
+        self.assertEqual(merged["opacity"], 94)
+        self.assertTrue(merged["border"])
+
+        # Explicit user opacity/background/border overrides are never clobbered
+        cfg_path.write_text(json.dumps({"opacity": 72, "background": "black", "border": False}) + "\n", encoding="utf-8")
+        out3 = sd.seed_readable_defaults(self.env)
+        self.assertTrue(out3["ok"])
+        self.assertFalse(out3["changed"])
+        kept = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(kept, {"opacity": 72, "background": "black", "border": False})
+
+    def test_commons_color_enforces_wcag_contrast_and_obuntu_dock_remains_default(self):
+        color_qml = (OVERLAY / "usr/share/obuntu/quickshell/spacedock/Commons/Color.qml").read_text(encoding="utf-8")
+        self.assertIn("_luminance", color_qml)
+        self.assertIn("_contrast", color_qml)
+        self.assertIn("_readableTone", color_qml)
+        self.assertIn("5.5", color_qml)
+        host_qml = SPACEDOCK_HOST.read_text(encoding="utf-8")
+        self.assertIn("Commons.Color", host_qml)
+
+        # Obuntu dock stays visible by default (style=obuntu, autohide=off, apps_button=on)
+        dcfg = sd.read_dock_settings(self.env)
+        self.assertEqual(dcfg["style"], "obuntu")
+        self.assertEqual(dcfg["autohide"], "off")
+        self.assertEqual(dcfg["apps_button"], "on")
 
 
 if __name__ == "__main__":

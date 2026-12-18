@@ -32,6 +32,16 @@ PINNED_REF = "v0.13.2"
 PINNED_SHA256 = "94854ed83187fa873ba9efcff9eec6ddb2fdde95a7bb33e00e7dd90cc060d738"
 REQUIRED_FILES = ("Spacedock.qml", "manifest.json", "DockWindow.qml", "Model.js")
 
+# High-contrast readable defaults seeded into ~/.config/omarchy/spacedock.json
+# when the user has not explicitly configured those keys. Upstream defaults to
+# 36% opacity without a border, which washes out into unreadable grey over
+# bright web pages.
+DEFAULT_SPACEDOCK_PREFS = {
+    "background": "bar",
+    "opacity": 94,
+    "border": True,
+}
+
 
 def _home(env: dict[str, str]) -> pathlib.Path:
     return pathlib.Path(env.get("HOME", str(pathlib.Path.home())))
@@ -127,7 +137,7 @@ def dock_settings_path(env: dict[str, str] | None = None) -> pathlib.Path:
 
 
 def read_dock_settings(env: dict[str, str] | None = None) -> dict:
-    defaults = {"size": "small", "autohide": "off", "previews": "on", "style": "obuntu"}
+    defaults = {"size": "small", "autohide": "off", "previews": "on", "style": "obuntu", "apps_button": "on"}
     p = dock_settings_path(env)
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
@@ -136,6 +146,65 @@ def read_dock_settings(env: dict[str, str] | None = None) -> dict:
     except Exception:
         pass
     return defaults
+
+
+def spacedock_config_path(env: dict[str, str] | None = None) -> pathlib.Path:
+    e = os.environ if env is None else env
+    return _home(e) / ".config/omarchy/spacedock.json"
+
+
+def seed_readable_defaults(env: dict[str, str] | None = None) -> dict:
+    """Seed high-contrast SpaceDock defaults without overriding user choices.
+
+    Upstream priard/spacedock reads ~/.config/omarchy/spacedock.json via
+    scripts/state.py (which requires the directory not be group/world-writable
+    and regular files owned by the current user). When opacity/background/border
+    are unset, seed solid-feel readable defaults (94% bar background + border)
+    so workspace numbers and icons remain legible over white windows.
+    """
+    cfg_path = spacedock_config_path(env)
+    cfg_dir = cfg_path.parent
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        st = cfg_dir.stat()
+        if st.st_mode & 0o022:
+            cfg_dir.chmod(st.st_mode & ~0o022)
+    except OSError:
+        pass
+
+    data: dict = {}
+    if cfg_path.exists():
+        try:
+            loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if not isinstance(loaded, dict):
+                return {"ok": False, "changed": False, "path": str(cfg_path)}
+            data = loaded
+        except Exception:
+            return {"ok": False, "changed": False, "path": str(cfg_path)}
+
+    changed = False
+    for k, v in DEFAULT_SPACEDOCK_PREFS.items():
+        if k not in data:
+            data[k] = v
+            changed = True
+
+    if changed:
+        tmp = cfg_path.with_name(".spacedock-seed.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(data, indent=2) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+        except Exception:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
+        os.replace(tmp, cfg_path)
+
+    return {"ok": True, "changed": changed, "path": str(cfg_path), "config": data}
 
 
 def write_dock_style(style: str, env: dict[str, str] | None = None) -> dict:
@@ -299,6 +368,7 @@ def install(
     ok_existing, ver_existing = validate_tree(target)
     if ok_existing and not force:
         sync_wallpaper_link(e)
+        seed_readable_defaults(e)
         return {"ok": True, "already_installed": True, "version": ver_existing, "path": str(target)}
 
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -363,6 +433,7 @@ def install(
             shutil.rmtree(backup, ignore_errors=True)
 
     sync_wallpaper_link(e)
+    seed_readable_defaults(e)
     res = {"ok": True, "already_installed": False, "version": info, "ref": effective_ref, "path": str(target)}
     if verified_sha256:
         res["sha256"] = verified_sha256
@@ -515,6 +586,7 @@ def start(env: dict[str, str] | None = None, auto_install: bool = False) -> dict
         return {"ok": False, "error": "quickshell is not installed"}
 
     sync_wallpaper_link(e)
+    seed_readable_defaults(e)
     stop(e)
 
     launch_env = build_launch_env(e)

@@ -355,8 +355,11 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "pointer: a plain left-click still opens the group" [ "$(ipc launcher state | tr -d '"')" = "true|setup.network|" ]
   ipc launcher close >/dev/null; sleep 0.3
 
-  # ----- All apps (icon grid) -----
-  ipc appgrid open >/dev/null; sleep 0.8
+  # ----- All apps (icon grid + quick actions + Super+Space > Apps) -----
+  ipc launcher open root >/dev/null; sleep 0.5
+  ipc launcher clickrow left Apps >/dev/null; sleep 0.6
+  expect "Super+Space > Apps closes launcher and opens visual AppGrid" [ "$(ipc launcher state | tr -d '"' | cut -d'|' -f1)" = "false" ] && [ "$(ipc appgrid state | tr -d '"' | cut -d'|' -f1)" = "true" ]
+  expect "all apps: quick-action bar exposes Get/Remove/Default/Windows/Android/More" [ "$(ipc appgrid quickactions | tr -d '"')" = "get:Get apps;remove:Remove apps;default:Default apps;windows:Windows;android:Android;more:More…" ]
   expect "all apps: the grid lists the installed apps" grep -q 'app|Zyxqb Win App' <<<"$(ipc appgrid rows)"
   chips="$(ipc appgrid chips | tr -d '"')"
   expect "all apps: category chips (All first)" [ "${chips%%;*}" = All ]
@@ -375,7 +378,13 @@ if [[ -z "${custom_steps:-}" ]]; then
   expect "all apps: right-click on a tile opens its options" [ "$(ipc appgrid ctx | tr -d '"' | cut -c1-5)" = "menu|" ]
   ipc appgrid clicktile left Zyxqb >/dev/null; sleep 0.4
   expect "all apps: a left-click elsewhere only dismisses (nothing launched, grid still open)" [ "$(ipc appgrid ctx | tr -d '"')" = "closed" ] && [ "$(ipc appgrid state | tr -d '"' | cut -c1-4)" = "true" ]
-  ipc appgrid close >/dev/null; sleep 0.3
+  ipc appgrid runquick get >/dev/null; sleep 0.5
+  expect "all apps: Get apps quick action closes AppGrid and opens apps.get menu" [ "$(ipc appgrid state | tr -d '"' | cut -d'|' -f1)" = "false" ] && [ "$(ipc launcher state | tr -d '"')" = "true|apps.get|" ]
+  ipc launcher close >/dev/null; sleep 0.3
+  ipc appgrid open >/dev/null; sleep 0.6
+  ipc appgrid runquick more >/dev/null; sleep 0.5
+  expect "all apps: More… quick action opens apps.menu" [ "$(ipc appgrid state | tr -d '"' | cut -d'|' -f1)" = "false" ] && [ "$(ipc launcher state | tr -d '"')" = "true|apps.menu|" ]
+  ipc launcher close >/dev/null; sleep 0.3
   ipc appgrid open >/dev/null; sleep 0.6
   ipc appgrid ctxkey down >/dev/null; ipc appgrid ctxkey menu >/dev/null; sleep 0.4
   expect "all apps: the Menu key opens options for the picked tile" [ "$(ipc appgrid ctx | tr -d '"' | cut -c1-5)" = "menu|" ]

@@ -231,6 +231,7 @@ ShellRoot {
             required property var modelData
             screen: modelData
             theme: root.theme
+            gridOverlay: appGrid
         }
     }
 
@@ -242,11 +243,19 @@ ShellRoot {
         id: menuOverlay
         theme: root.theme
         actions: launcherActions
+        hasAppGrid: true
         onAskAiRequested: query => aiOverlay.openWithQuery(query)
+        onOpenAppGridRequested: appGrid.show()
     }
 
-    // All apps: icon grid with search and categories (Super+Space > Apps > All apps, `obuntu-menu grid`)
-    AppGrid { id: appGrid; theme: root.theme; actions: launcherActions }
+    // All apps: icon grid with search, categories & app-management actions (Super+Space > Apps, Super+Alt+Space, dock 9-dot, `obuntu-menu grid`)
+    AppGrid {
+        id: appGrid
+        theme: root.theme
+        actions: launcherActions
+        hasMenuHost: true
+        onOpenMenuRequested: id => menuOverlay.show(id)
+    }
 
     // User plugins: ~/.config/quickshell/obuntu/plugins/<name>/shell.qml (from `obuntu-scaffold plugin`).
     // Scanned once per shell start (obuntu-shell-launcher reloads); `touch <plugin>/disabled` skips one.

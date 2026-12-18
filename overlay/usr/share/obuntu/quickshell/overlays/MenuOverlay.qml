@@ -19,7 +19,9 @@ PanelWindow {
     id: overlay
     required property var theme
     property var actions: null          // LauncherActions: favourites, pins, copy, shortcuts, uninstall (shared with the All apps screen)
+    property bool hasAppGrid: false
     signal askAiRequested(string query)
+    signal openAppGridRequested()
 
     property bool open: false
     property string currentMenuId: "root"
@@ -873,7 +875,12 @@ PanelWindow {
             return;
         case "action": {
             const it = r.item;
-            if (it.id === "apps") { overlay.currentMenuId = "apps"; overlay.query = ""; return; }
+            if (it.id === "apps" || it.id === "apps_grid") {
+                overlay.open = false;
+                if (overlay.hasAppGrid) overlay.openAppGridRequested();
+                else Quickshell.execDetached(["obuntu-menu", "grid"]);
+                return;
+            }
             if (it.submenu && overlay.menuData[it.submenu]) { overlay.currentMenuId = it.submenu; overlay.query = ""; return; }
             if (Array.isArray(it.choices) && it.choices.length > 0) {
                 if (overlay.selectedChoiceIndex >= 0 && overlay.selectedChoiceIndex < it.choices.length) {

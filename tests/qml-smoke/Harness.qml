@@ -83,6 +83,12 @@ Scope {
         }
         function dockslot(n: int): void { const d = h.dock0(); if (d) d.slot(n); }
         function dockset(key: string, value: string): void { const d = h.dock0(); if (d) d[key] = (value === "true" ? true : value === "false" ? false : value); }
+        function dockappsbtn(): string {
+            const d = h.dock0();
+            if (!d || !d.appGridButton) return "nodock";
+            return [d.appsButton ? "on" : "off", d.appGridButton.visible ? "visible" : "hidden", d.tiles().length, d.appTiles().length].join("|");
+        }
+        function dockclickapps(): bool { const d = h.dock0(); if (!d) return false; d.toggleAppGrid(); return true; }
         function dockanchorx(): int { const d = h.dock0(); return (d && d.previewPopup) ? d.previewPopup.anchorX : -9999; }
         // Dock right-click context menu (panels/Dock.qml): open, keys, outside dismiss, state
         function dockmenu(name: string): bool { const d = h.dock0(), t = d ? d.tileNamed(name) : null; if (t) d.openMenu(t.modelData, t.tileRect); return !!t; }

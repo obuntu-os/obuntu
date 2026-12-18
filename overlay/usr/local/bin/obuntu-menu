@@ -200,8 +200,9 @@ def main():
                         " ".join(sys.argv[2:])], check=False)
         return
 
-    # obuntu-menu grid: the All apps icon grid (falls back to the app list without the shell)
-    if arg == "grid":
+    # obuntu-menu grid / obuntu-menu apps (Super+Alt+Space): open the visual All apps icon grid
+    # (falls back to the text app list / fuzzel if the Quickshell shell is unavailable or --dmenu is passed)
+    if arg in ("grid", "apps") and "--dmenu" not in sys.argv:
         if os.environ.get("WAYLAND_DISPLAY") and shutil.which("qs") \
            and subprocess.run(["qs", "-p", "/usr/share/obuntu/quickshell/shell.qml", "ipc", "call", "appgrid", "toggle"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0:
