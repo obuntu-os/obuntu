@@ -28,8 +28,22 @@ floors=(
   "$SYSTEMD_DIR/system/user@.service.d/95-obuntu-low-memory.conf"
   "$SYSTEMD_DIR/user/session.slice.d/95-obuntu-low-memory.conf"
 )
+HIGH_MEM_APP_CONF="$USER_RUNTIME_DIR/app.slice.d/10-obuntu-high-memory.conf"
 HIGH_MEM_CONF="$USER_RUNTIME_DIR/app-graphical.slice.d/10-obuntu-high-memory.conf"
 WATERMARK_CONF="$SYSCTL_DIR/99-obuntu-watermark.conf"
+
+assert_no_high_mem() {
+  [[ ! -e "$HIGH_MEM_APP_CONF" && ! -e "$HIGH_MEM_CONF" ]]
+}
+
+assert_high_mem() {
+  local want_max="$1" f
+  for f in "$HIGH_MEM_APP_CONF" "$HIGH_MEM_CONF"; do
+    grep -Fqx '[Slice]' "$f"
+    grep -Fqx "MemoryMax=${want_max}" "$f"
+    grep -Fqx 'MemorySwapMax=8192M' "$f"
+  done
+}
 
 # 1) 8 GiB machine: gets full-RAM zstd zram + discard=pages + swappiness=100 AND 12.5% memory floors
 printf 'MemTotal:        8000000 kB\n' > "$MEMINFO"
@@ -38,7 +52,8 @@ grep -Fqx 'zram-size = ram' "$ZRAM_DIR/95-obuntu-memory.conf"
 grep -Fqx 'compression-algorithm = zstd' "$ZRAM_DIR/95-obuntu-memory.conf"
 grep -Fqx 'options = discard=pages' "$ZRAM_DIR/95-obuntu-memory.conf"
 grep -Fqx 'vm.swappiness = 100' "$SYSCTL_DIR/99-obuntu-memory-ram.conf"
-[[ ! -e "$WATERMARK_CONF" && ! -e "$HIGH_MEM_CONF" ]]
+[[ ! -e "$WATERMARK_CONF" ]]
+assert_no_high_mem
 grep -Fqx '[Slice]' "${floors[0]}"
 grep -Fqx '[Slice]' "${floors[1]}"
 grep -Fqx '[Service]' "${floors[2]}"
@@ -52,7 +67,8 @@ grep -Fqx 'zram-size = ram' "$ZRAM_DIR/95-obuntu-memory.conf"
 grep -Fqx 'compression-algorithm = zstd' "$ZRAM_DIR/95-obuntu-memory.conf"
 grep -Fqx 'options = discard=pages' "$ZRAM_DIR/95-obuntu-memory.conf"
 grep -Fqx 'vm.swappiness = 100' "$SYSCTL_DIR/99-obuntu-memory-ram.conf"
-[[ ! -e "$WATERMARK_CONF" && ! -e "$HIGH_MEM_CONF" ]]
+[[ ! -e "$WATERMARK_CONF" ]]
+assert_no_high_mem
 for f in "${floors[@]}"; do [[ ! -e "$f" ]]; done
 
 # 3) Exact low/zram boundaries: 9 GiB (9437184 KiB) and 17 GiB (17825792 KiB)
@@ -72,7 +88,7 @@ printf 'MemTotal:       17825793 kB\n' > "$MEMINFO"
 run_profile
 [[ ! -e "${floors[0]}" && ! -e "$ZRAM_DIR/95-obuntu-memory.conf" && ! -e "$SYSCTL_DIR/99-obuntu-memory-ram.conf" ]]
 grep -Fqx 'vm.watermark_scale_factor = 50' "$WATERMARK_CONF"
-[[ ! -e "$HIGH_MEM_CONF" ]]
+assert_no_high_mem
 
 # 4) 32 GiB workstation: removes <=16 GiB overrides, sets watermark_scale_factor=50, no high-memory cap
 printf 'MemTotal:       32000000 kB\n' > "$MEMINFO"
@@ -80,41 +96,50 @@ run_profile
 [[ ! -e "$ZRAM_DIR/95-obuntu-memory.conf" && ! -e "$SYSCTL_DIR/99-obuntu-memory-ram.conf" ]]
 for f in "${floors[@]}"; do [[ ! -e "$f" ]]; done
 grep -Fqx 'vm.watermark_scale_factor = 50' "$WATERMARK_CONF"
-[[ ! -e "$HIGH_MEM_CONF" ]]
+assert_no_high_mem
 
-# 5) 56 GiB high-memory boundary (58720256 KiB): activates app-graphical.slice cap + watermark=25
+# 5) 56 GiB high-memory boundary (58720256 KiB): activates app.slice + app-graphical.slice caps + watermark=25
 printf 'MemTotal:       58720255 kB\n' > "$MEMINFO"
 run_profile
 grep -Fqx 'vm.watermark_scale_factor = 25' "$WATERMARK_CONF"
-[[ ! -e "$HIGH_MEM_CONF" ]]
+assert_no_high_mem
 
 printf 'MemTotal:       58720256 kB\n' > "$MEMINFO"
 run_profile
 grep -Fqx 'vm.watermark_scale_factor = 25' "$WATERMARK_CONF"
-grep -Fqx '[Slice]' "$HIGH_MEM_CONF"
-grep -Fqx 'MemoryMax=46080M' "$HIGH_MEM_CONF"
-grep -Fqx 'MemorySwapMax=8192M' "$HIGH_MEM_CONF"
+assert_high_mem 46080M
 
-# 6) 64 GiB workstation: watermark_scale_factor=25 + app-graphical.slice MemoryMax/MemorySwapMax
+# 6) 64 GiB workstation: watermark_scale_factor=25 + app.slice & app-graphical.slice MemoryMax/MemorySwapMax
 printf 'MemTotal:       67108864 kB\n' > "$MEMINFO"
 run_profile
 grep -Fqx 'vm.watermark_scale_factor = 25' "$WATERMARK_CONF"
-grep -Fqx '[Slice]' "$HIGH_MEM_CONF"
-grep -Fqx 'MemoryMax=54272M' "$HIGH_MEM_CONF"
-grep -Fqx 'MemorySwapMax=8192M' "$HIGH_MEM_CONF"
+assert_high_mem 54272M
 
-# 7) 128 GiB workstation: watermark_scale_factor=10 + scaled app-graphical.slice MemoryMax
+# 7) 128 GiB & 188 GiB workstations: watermark_scale_factor=10 + scaled MemoryMax on both app slices
 printf 'MemTotal:      134217728 kB\n' > "$MEMINFO"
 run_profile
 grep -Fqx 'vm.watermark_scale_factor = 10' "$WATERMARK_CONF"
-grep -Fqx '[Slice]' "$HIGH_MEM_CONF"
-grep -Fqx 'MemoryMax=119808M' "$HIGH_MEM_CONF"
-grep -Fqx 'MemorySwapMax=8192M' "$HIGH_MEM_CONF"
+assert_high_mem 119808M
 
-# Verify downgrading back to 16 GiB cleans up both watermark and high-memory drop-ins
+printf 'MemTotal:      197132288 kB\n' > "$MEMINFO"
+run_profile
+grep -Fqx 'vm.watermark_scale_factor = 10' "$WATERMARK_CONF"
+assert_high_mem 181248M
+
+# Verify downgrading back to 32 GiB and 16 GiB cleans up both app.slice and app-graphical.slice drop-ins
+printf 'MemTotal:       32000000 kB\n' > "$MEMINFO"
+run_profile
+grep -Fqx 'vm.watermark_scale_factor = 50' "$WATERMARK_CONF"
+assert_no_high_mem
+
+printf 'MemTotal:       67108864 kB\n' > "$MEMINFO"
+run_profile
+assert_high_mem 54272M
+
 printf 'MemTotal:       16000000 kB\n' > "$MEMINFO"
 run_profile
-[[ ! -e "$WATERMARK_CONF" && ! -e "$HIGH_MEM_CONF" ]]
+[[ ! -e "$WATERMARK_CONF" ]]
+assert_no_high_mem
 
 # 8) ZRAM safety & base config checks
 if grep -q 'systemctl restart systemd-zram-setup@zram0' "$ROOT/overlay/usr/local/bin/obuntu-power"; then
@@ -242,6 +267,7 @@ if command -v systemd-analyze >/dev/null 2>&1; then
 
   cp -r "$ROOT/overlay/etc/systemd/user/session.slice.d" "$VER_DIR/usr/"
   cp -r "$ROOT/overlay/etc/systemd/user/app.slice.d" "$VER_DIR/usr/"
+  cp "$USER_RUNTIME_DIR/app.slice.d/10-obuntu-high-memory.conf" "$VER_DIR/usr/app.slice.d/"
   cp -r "$USER_RUNTIME_DIR/app-graphical.slice.d" "$VER_DIR/usr/"
   printf '[Unit]\nDescription=Session Slice\n[Slice]\n' > "$VER_DIR/usr/session.slice"
   printf '[Unit]\nDescription=App Slice\n[Slice]\n' > "$VER_DIR/usr/app.slice"

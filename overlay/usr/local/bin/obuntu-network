@@ -1322,7 +1322,14 @@ def wifi_connect(ssid: str, password: str, hidden: bool) -> int:
         sec = "psk" if password else "open"
     if DRY:
         if saved:
-            plan = {"update_saved": saved[0]["uuid"], "new_password": bool(password)}
+            plan = {
+                "update_saved": saved[0]["uuid"],
+                "new_password": bool(password),
+                "autoconnect": True,
+                "steps": [
+                    f"nmcli connection modify uuid {saved[0]['uuid']} connection.autoconnect yes",
+                ],
+            }
         else:
             plan = redact(wifi_settings(ssid, sec, password, hidden=hidden))
         print(json.dumps({"dry_run": True, "change": f"Join {ssid}", "device": dev, "security": sec, "plan": plan}, indent=2))
@@ -1358,6 +1365,11 @@ def wifi_connect(ssid: str, password: str, hidden: bool) -> int:
         return 1
     ok, reason = wait_active(str(ac), str(dev_path))
     if ok:
+        if saved:
+            argv = ["nmcli", "connection", "modify", "uuid", saved[0]["uuid"], "connection.autoconnect", "yes"]
+            r = run(argv)
+            if r.returncode != 0 and DENIED.search(r.stderr + r.stdout) and shutil.which("pkexec"):
+                run(["pkexec", *argv])
         print(f"Connected to {ssid}.")
         return 0
     if created:  # don't leave a profile with a wrong password behind
