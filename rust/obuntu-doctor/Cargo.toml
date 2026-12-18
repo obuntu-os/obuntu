@@ -1,7 +1,7 @@
 [package]
 name = "obuntu-doctor"
 description = "Obuntu Doctor: notices crashes and failed services, explains them with known fixes first, drafts a report you approve (native, ~2 MB idle)"
-version.workspace = true
+version = "0.1.1"
 edition.workspace = true
 license.workspace = true
 

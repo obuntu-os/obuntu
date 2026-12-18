@@ -16,9 +16,9 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::store::Store;
@@ -28,6 +28,11 @@ pub const DEFAULT_MIN_DELTA: i64 = 10;
 pub const DEFAULT_MIN_SECONDS: i64 = 1800;
 pub const WEBHOOK_TIMEOUT: u64 = 5;
 pub const MAX_META_KEYS: usize = 250;
+/// Maximum concurrent background worker threads for async hook delivery (keeps curl + helper tasks well below TasksMax).
+pub const MAX_HOOK_WORKERS: usize = 4;
+/// Maximum queued async hook batches waiting for a worker before excess events are dropped cleanly.
+pub const MAX_HOOK_QUEUE: usize = 32;
+const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// POST `body` with `headers` to `url`; Ok(http status) or Err(why).
 pub type Poster = Arc<dyn Fn(&str, &[(String, String)], &[u8]) -> Result<u16, String> + Send + Sync>;
@@ -286,8 +291,135 @@ impl Delivery {
     }
 }
 
+type HookJob = Box<dyn FnOnce() + Send + 'static>;
+
+struct PoolState {
+    queue: VecDeque<HookJob>,
+    workers: usize,
+    idle_workers: usize,
+    peak_workers: usize,
+    dropped: usize,
+}
+
+/// Bounded worker pool for async webhook/command delivery: caps concurrent threads and drops excess events cleanly
+/// if the queue is full instead of spawning unbounded threads and exhausting systemd `TasksMax`.
+pub(crate) struct HookPool {
+    max_workers: usize,
+    max_queue: usize,
+    idle_timeout: Duration,
+    state: Arc<(Mutex<PoolState>, Condvar)>,
+}
+
+impl HookPool {
+    pub(crate) fn new(max_workers: usize, max_queue: usize) -> HookPool {
+        HookPool {
+            max_workers: max_workers.max(1),
+            max_queue: max_queue.max(1),
+            idle_timeout: WORKER_IDLE_TIMEOUT,
+            state: Arc::new((
+                Mutex::new(PoolState {
+                    queue: VecDeque::new(),
+                    workers: 0,
+                    idle_workers: 0,
+                    peak_workers: 0,
+                    dropped: 0,
+                }),
+                Condvar::new(),
+            )),
+        }
+    }
+
+    pub(crate) fn enqueue(&self, job: HookJob) -> bool {
+        let should_spawn = {
+            let mut st = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+            if st.queue.len() >= self.max_queue {
+                st.dropped += 1;
+                return false;
+            }
+            st.queue.push_back(job);
+            if st.idle_workers == 0 && st.workers < self.max_workers {
+                st.workers += 1;
+                if st.workers > st.peak_workers {
+                    st.peak_workers = st.workers;
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if should_spawn {
+            let state = Arc::clone(&self.state);
+            let idle_timeout = self.idle_timeout;
+            let res = std::thread::Builder::new()
+                .name("obuntu-doctor-hooks".into())
+                .stack_size(256 * 1024)
+                .spawn(move || worker_loop(state, idle_timeout));
+            if let Err(err) = res {
+                let mut st = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                st.workers = st.workers.saturating_sub(1);
+                if st.workers == 0 {
+                    let _ = st.queue.pop_back();
+                    st.dropped += 1;
+                    log_err(&format!("obuntu-doctor hook: cannot start worker thread ({err}); dropping event"));
+                    return false;
+                }
+            }
+        }
+        self.state.1.notify_one();
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn peak_workers(&self) -> usize {
+        self.state.0.lock().unwrap_or_else(|e| e.into_inner()).peak_workers
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dropped(&self) -> usize {
+        self.state.0.lock().unwrap_or_else(|e| e.into_inner()).dropped
+    }
+}
+
+fn worker_loop(state: Arc<(Mutex<PoolState>, Condvar)>, idle_timeout: Duration) {
+    let (lock, cv) = &*state;
+    loop {
+        let job = {
+            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(job) = st.queue.pop_front() {
+                    break Some(job);
+                }
+                st.idle_workers += 1;
+                let (guard, wait_res) = cv.wait_timeout(st, idle_timeout).unwrap_or_else(|e| e.into_inner());
+                st = guard;
+                st.idle_workers = st.idle_workers.saturating_sub(1);
+                if let Some(job) = st.queue.pop_front() {
+                    break Some(job);
+                }
+                if wait_res.timed_out() {
+                    st.workers = st.workers.saturating_sub(1);
+                    break None;
+                }
+            }
+        };
+        let Some(job) = job else {
+            return;
+        };
+        job();
+    }
+}
+
+fn global_pool() -> &'static HookPool {
+    static POOL: OnceLock<HookPool> = OnceLock::new();
+    POOL.get_or_init(|| HookPool::new(MAX_HOOK_WORKERS, MAX_HOOK_QUEUE))
+}
+
 /// Evaluate configured hooks for one ingested problem and deliver non-blockingly.
 pub fn dispatch(problem: &Value, is_new: bool, store: &Store, now: Option<f64>, d: &Delivery) -> Vec<Value> {
+    dispatch_with_pool(problem, is_new, store, now, d, global_pool())
+}
+
+pub(crate) fn dispatch_with_pool(problem: &Value, is_new: bool, store: &Store, now: Option<f64>, d: &Delivery, pool: &HookPool) -> Vec<Value> {
     let cfg = load_hooks(&store.paths.hooks);
     let webhooks: Vec<Value> = cfg["webhooks"].as_array().cloned().unwrap_or_default();
     let commands: Vec<Value> = cfg["commands"].as_array().cloned().unwrap_or_default();
@@ -320,20 +452,41 @@ pub fn dispatch(problem: &Value, is_new: bool, store: &Store, now: Option<f64>, 
     }
 
     if d.async_mode {
-        let queued: Vec<Value> = planned_webhooks
+        let webhook_meta: Vec<(String, Value)> = planned_webhooks.iter().map(|(h, p)| (hook_name(h, gs(h, "url")), p["event"].clone())).collect();
+        let cmd_meta: Vec<(String, &'static str)> = planned_cmds
             .iter()
-            .map(|(h, p)| json!({"name": hook_name(h, gs(h, "url")), "event": p["event"], "queued": true}))
+            .filter_map(|(argv, ev)| argv.as_array().and_then(|a| a.first()).and_then(|s| s.as_str()).map(|c| (c.to_string(), *ev)))
             .collect();
-        if !planned_webhooks.is_empty() {
-            let poster = d.poster.clone();
-            let _ = std::thread::Builder::new().name("obuntu-doctor-hooks".into()).stack_size(256 * 1024).spawn(move || {
-                for (hook, payload) in planned_webhooks {
-                    deliver_webhook(&hook, &payload, &poster);
-                }
-            });
+        let poster = d.poster.clone();
+        let spawn = d.spawn.clone();
+        let problem_owned = problem.clone();
+        let enqueued = pool.enqueue(Box::new(move || {
+            for (hook, payload) in planned_webhooks {
+                deliver_webhook(&hook, &payload, &poster);
+            }
+            for (argv, event) in planned_cmds {
+                deliver_command(&argv, &problem_owned, event, &spawn);
+            }
+        }));
+        if !enqueued {
+            log_err("obuntu-doctor hook: async delivery queue full; dropping event");
         }
-        for (argv, event) in &planned_cmds {
-            deliver_command(argv, problem, event, &d.spawn);
+        let mut queued: Vec<Value> = webhook_meta
+            .into_iter()
+            .map(|(name, event)| {
+                if enqueued {
+                    json!({"name": name, "event": event, "queued": true})
+                } else {
+                    json!({"name": name, "event": event, "queued": false, "dropped": true})
+                }
+            })
+            .collect();
+        for (command, event) in cmd_meta {
+            if enqueued {
+                queued.push(json!({"command": command, "event": event, "queued": true}));
+            } else {
+                queued.push(json!({"command": command, "event": event, "queued": false, "dropped": true}));
+            }
         }
         return queued;
     }
