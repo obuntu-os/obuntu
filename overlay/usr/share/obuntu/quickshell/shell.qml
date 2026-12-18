@@ -302,12 +302,34 @@ ShellRoot {
     // Keyboard shortcuts: see, search and change them (Super+K / obuntu-hotkeys)
     ShortcutsPanel { id: shortcutsPanel }
 
+    // Native Exposé & Mission Control window overview (Super+E, Super+Alt+E, 4-finger swipe up, hot corners)
+    ExposeOverlay {
+        id: exposeOverlay
+        theme: root.theme
+    }
+
+    // macOS-style Hot Corners edge sensors (3x3 px invisible sensors for enabled corners only)
+    HotCornersOverlay {
+        id: hotCornersOverlay
+        expose: exposeOverlay
+    }
+
+    IpcHandler {
+        target: "expose"
+        function toggle(): void { exposeOverlay.toggle(); }
+        function all(): void { exposeOverlay.openMode("all"); }
+        function app(): void { exposeOverlay.openMode("app"); }
+        function close(): void { exposeOverlay.close(); }
+        function status(): string { return exposeOverlay.statusJson(); }
+        function reload(): void { exposeOverlay.reloadConfig(); }
+    }
+
     // Voices: learn several people's voices, who may do what (AI Hub > Voice > Manage voices)
     VoiceProfiles { id: voiceProfiles }
 
     // Obuntu's own UI described for agents (qs -p shell.qml ipc call ui describe; merged by computer/perception.py)
     UiDescribe {
-        roots: [barPanel, notifyCenter, quickPanel, menuOverlay, appGrid, formOverlay, sharePicker, dictateHud, osd, aiOverlay,
+        roots: [barPanel, notifyCenter, quickPanel, menuOverlay, appGrid, exposeOverlay, formOverlay, sharePicker, dictateHud, osd, aiOverlay,
                 aiHubOverlay, pilotPanel, shortcutsPanel, voiceProfiles]
         variantRoots: [bars, docks, desks]
     }
