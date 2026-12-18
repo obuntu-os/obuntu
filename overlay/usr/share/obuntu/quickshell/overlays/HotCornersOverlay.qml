@@ -39,7 +39,7 @@ Scope {
     function shouldSuppress(corner) {
         const action = hc.corners ? hc.corners[corner] : "off";
         if (!action || action === "off") return true;
-        if (FocusGuard.locked || FocusGuard.authOpen) return true;
+        if (FocusGuard.locked || FocusGuard.authOpen || FocusGuard.capturing) return true;
         if (hc.overlayOpen) return true;
         if (hc.disableInFullscreen && hc.activeWindowFullscreen()) return true;
         return false;
@@ -86,12 +86,14 @@ Scope {
         PanelWindow {
             id: sensor
             required property var modelData
+            readonly property var controller: hc
             readonly property string cornerName: modelData.corner
             readonly property bool isTop: cornerName === "topLeft" || cornerName === "topRight"
             readonly property bool isLeft: cornerName === "topLeft" || cornerName === "bottomLeft"
 
             screen: modelData.screen
-            visible: !FocusGuard.locked && !FocusGuard.authOpen && !hc.overlayOpen
+            visible: !FocusGuard.locked && !FocusGuard.authOpen && !FocusGuard.capturing && !hc.overlayOpen
+            onVisibleChanged: if (!visible) dwellTimer.stop()
             color: "transparent"
             anchors {
                 top: sensor.isTop
