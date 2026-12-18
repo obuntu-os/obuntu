@@ -418,7 +418,7 @@ def build_model_catalog_report(cfg: dict[str, Any] | None = None) -> dict[str, A
         if m.get("name")
     }
     has_ollama = bool(shutil.which("ollama"))
-    has_llama_server = bool(shutil.which("llama-server"))
+    has_llama_server = bool(local_models.find_llama_server()[0])
     has_waypilot = bool(waypilot_bin())
     ucfg = ap.load_user_providers()
     routes = ucfg.get("routes", {})
@@ -661,7 +661,8 @@ def serve_hf_gui_model(spec: str, *, port: int = 8080, dry_run: bool = False) ->
     if dry_run:
         return True, f"[dry-run] {' '.join(cmd)}"
 
-    if not shutil.which("llama-server"):
+    llama_bin, llama_env = local_models.find_llama_server()
+    if not llama_bin:
         if not hf_spec:
             return False, (
                 f"`llama-server` (llama.cpp) is not installed on PATH (your existing AI routes were left untouched).\n"
@@ -676,6 +677,10 @@ def serve_hf_gui_model(spec: str, *, port: int = 8080, dry_run: bool = False) ->
             f"  3. Or pull a native 1-click Ollama model right now:\n"
             f"     obuntu-computer models --pull qwen3-vl-8b"
         )
+    if cmd and cmd[0] == "llama-server":
+        cmd[0] = llama_bin
+    if "--image-min-tokens" not in cmd and "--mmproj" in cmd:
+        cmd.extend(["--image-min-tokens", "1024", "--parallel", "1"])
 
     # Configure local-openai provider to point at our loopback llama-server
     ucfg = ap.load_user_providers()
@@ -689,11 +694,13 @@ def serve_hf_gui_model(spec: str, *, port: int = 8080, dry_run: bool = False) ->
     routes["vision"] = "local-openai"
     ap.save_user_providers(ucfg)
 
-    print(f"Starting loopback llama-server for {label} (auto-downloads GGUF + mmproj)...", flush=True)
+    print(f"Starting loopback llama-server for {label} ({llama_bin})...", flush=True)
     print(f"Routed computer + grounder + vision -> local-openai (http://127.0.0.1:{int(port)}/v1)", flush=True)
     print("Press Ctrl+C to stop the server.\n", flush=True)
     try:
-        r = subprocess.run(cmd)
+        run_env = dict(os.environ)
+        run_env.update(llama_env)
+        r = subprocess.run(cmd, env=run_env)
         return (r.returncode == 0), f"llama-server exited with code {r.returncode}"
     except KeyboardInterrupt:
         print()

@@ -9,6 +9,10 @@ refused. The model plans one action per turn (jsonplan). Coordinate conventions 
 """
 from __future__ import annotations
 
+import base64
+import io
+import math
+import os
 import re
 from typing import Any
 
@@ -26,6 +30,59 @@ from .base import (
 
 _CLOUD_TAG = re.compile(r"(?:^|[-:/.])cloud(?:$|[:/.-])", re.I)
 IMAGE_PIXEL_FAMILIES = ("qwen2.5-vl", "qwen2.5vl", "ui-tars-1.5", "ui-tars-2", "uitars-1.5")
+_CASCADE_KINDS = frozenset({"click", "double_click", "triple_click", "right_click", "middle_click", "move"})
+_PT_RE = re.compile(r"\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)")
+_XY_RE = re.compile(r"['\"]?x['\"]?\s*[:=]\s*(-?\d+(?:\.\d+)?).*?['\"]?y['\"]?\s*[:=]\s*(-?\d+(?:\.\d+)?)", re.S)
+_ZOOM_PROMPT = (
+    "You are a GUI agent. Locate the exact click target inside this zoomed crop and answer "
+    "only with its click point as (x, y) in relative coordinates from 0 to 1000.\n"
+    "Instruction: {instr}"
+)
+
+
+def _crop_box_around(pt: tuple[float, float], w: int, h: int, crop_w: int, crop_h: int) -> tuple[int, int, int, int]:
+    cw, ch = min(w, crop_w), min(h, crop_h)
+    x0 = max(0, min(w - cw, int(round(pt[0] - cw / 2.0))))
+    y0 = max(0, min(h - ch, int(round(pt[1] - ch / 2.0))))
+    return x0, y0, x0 + cw, y0 + ch
+
+
+def _needs_tight_refinement(
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    crop_box: tuple[int, int, int, int],
+    w: int,
+    h: int,
+    agree_thresh: float = 0.03,
+    edge_margin: float = 0.15,
+) -> bool:
+    if math.hypot((p2[0] - p1[0]) / max(1, w), (p2[1] - p1[1]) / max(1, h)) > agree_thresh:
+        return True
+    cx0, cy0, cx1, cy1 = crop_box
+    cw, ch = max(1, cx1 - cx0), max(1, cy1 - cy0)
+    rx, ry = (p2[0] - cx0) / cw, (p2[1] - cy0) / ch
+    return (
+        (rx < edge_margin and cx0 > 0)
+        or (rx > 1.0 - edge_margin and cx1 < w)
+        or (ry < edge_margin and cy0 > 0)
+        or (ry > 1.0 - edge_margin and cy1 < h)
+    )
+
+
+def _parse_crop_point(text: str, crop_w: int, crop_h: int) -> tuple[float, float] | None:
+    m = _PT_RE.search(text or "") or _XY_RE.search(text or "")
+    if not m:
+        return None
+    x, y = float(m.group(1)), float(m.group(2))
+    if 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0:
+        return x * crop_w, y * crop_h
+    if 0.0 <= x <= 1000.0 and 0.0 <= y <= 1000.0:
+        return (x / 1000.0) * crop_w, (y / 1000.0) * crop_h
+    return None
+
+
+def _cascade_enabled() -> bool:
+    return os.environ.get("OBUNTU_GROUND_CASCADE", "on").strip().lower() not in ("0", "off", "no", "false")
 
 
 def coordinate_mode(model: str) -> str:
@@ -134,10 +191,85 @@ class LocalVisionPilot(PilotProvider):
             act = jsonplan.to_action(obj, obs, mode="pixels")
         return _single(act, f"{self.protocol}:{self.model}")
 
+    def _query_crop(self, url: str, crop_b64: str, instr: str) -> str:
+        prompt = _ZOOM_PROMPT.format(instr=instr)
+        if self.protocol == "ollama":
+            body: dict[str, Any] = {
+                "model": self.model, "stream": False,
+                "options": {"temperature": 0.0, "num_predict": 48},
+                "messages": [{"role": "user", "content": prompt, "images": [crop_b64]}],
+            }
+        else:
+            body = {
+                "model": self.model or "default", "temperature": 0.0, "max_tokens": 48,
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{crop_b64}"}},
+                    {"type": "text", "text": prompt},
+                ]}],
+            }
+        return self.reply_text(self.transport(url, body, {}, self.timeout))
+
+    def _refine_ground_cascade(self, url: str, session: Session, obs: Observation, res: StepResult) -> StepResult:
+        """3-stage GroundCascade: native-res 1024px zoom + selective 512px tight-crop refinement."""
+        if not _cascade_enabled() or not obs.screenshot_b64 or not res.actions:
+            return res
+        act = res.actions[0]
+        if act.kind not in _CASCADE_KINDS or act.x is None or act.y is None:
+            return res
+        try:
+            from PIL import Image  # type: ignore
+            im = Image.open(io.BytesIO(base64.b64decode(obs.screenshot_b64))).convert("RGB")
+        except Exception:
+            return res
+        w, h = im.size
+        crop_w, tight_w = 1024, 512
+        if max(w, h) < int(crop_w * 1.4):
+            return res
+
+        # Map logical desktop click -> image pixel space
+        g = obs.geometry
+        ix = (act.x - g.origin_x) * (w / max(1, g.width))
+        iy = (act.y - g.origin_y) * (h / max(1, g.height))
+        p1 = (max(0.0, min(float(w - 1), ix)), max(0.0, min(float(h - 1), iy)))
+        instr = (act.say or session.goal or "").strip()
+        if not instr:
+            return res
+
+        try:
+            cx0, cy0, cx1, cy1 = _crop_box_around(p1, w, h, crop_w, int(crop_w * 0.65))
+            buf = io.BytesIO()
+            im.crop((cx0, cy0, cx1, cy1)).save(buf, format="PNG")
+            pt2 = _parse_crop_point(
+                self._query_crop(url, base64.b64encode(buf.getvalue()).decode(), instr),
+                cx1 - cx0, cy1 - cy0,
+            )
+            if pt2 is None:
+                return res
+            p2 = (cx0 + pt2[0], cy0 + pt2[1])
+            best = p2
+            if _needs_tight_refinement(p1, p2, (cx0, cy0, cx1, cy1), w, h):
+                tx0, ty0, tx1, ty1 = _crop_box_around(p2, w, h, tight_w, int(tight_w * 0.65))
+                buf3 = io.BytesIO()
+                im.crop((tx0, ty0, tx1, ty1)).save(buf3, format="PNG")
+                pt3 = _parse_crop_point(
+                    self._query_crop(url, base64.b64encode(buf3.getvalue()).decode(), instr),
+                    tx1 - tx0, ty1 - ty0,
+                )
+                if pt3 is not None:
+                    best = (tx0 + pt3[0], ty0 + pt3[1])
+            act.x, act.y = g.clamp(
+                g.origin_x + best[0] * (g.width / max(1, w)),
+                g.origin_y + best[1] * (g.height / max(1, h)),
+            )
+        except Exception:
+            return res  # refinement is best-effort; never lose the Stage-1 action
+        return res
+
     def _step(self, session: Session, obs: Observation) -> StepResult:
         if not obs.has_image:
             raise ProviderUnavailable("Local vision model needs a screenshot.")
         url, body = self.build_request(session, obs)
         if not is_loopback_url(url):
             raise ProviderUnavailable("refusing to send a screenshot to a non-loopback address")
-        return self.parse_response(self.transport(url, body, {}, self.timeout), obs)
+        res = self.parse_response(self.transport(url, body, {}, self.timeout), obs)
+        return self._refine_ground_cascade(url, session, obs, res)
