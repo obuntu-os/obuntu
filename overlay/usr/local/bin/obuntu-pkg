@@ -1,12 +1,683 @@
 #!/usr/bin/env bash
 # Approved signed APT software catalogue (replaces Arch yay/AUR with CE+ controlled APT)
+# Supports multi-package batch install/remove and unprivileged apt-get -s pre-flight previews.
 set -euo pipefail
-source /usr/local/lib/obuntu/sh/common.sh
 
-CATALOGUE="/usr/share/obuntu/catalogue/approved-packages.json"
+_OBUNTU_COMMON="${OBUNTU_COMMON_SH:-/usr/local/lib/obuntu/sh/common.sh}"
+if [[ ! -r "$_OBUNTU_COMMON" ]]; then
+  _OBUNTU_COMMON="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/obuntu/sh/common.sh"
+fi
+# shellcheck source=/usr/local/lib/obuntu/sh/common.sh
+source "$_OBUNTU_COMMON"
+
+CATALOGUE="${OBUNTU_CATALOGUE:-/usr/share/obuntu/catalogue/approved-packages.json}"
+if [[ ! -r "$CATALOGUE" ]]; then
+  _repo_cat="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/share/obuntu/catalogue/approved-packages.json"
+  [[ -r "$_repo_cat" ]] && CATALOGUE="$_repo_cat"
+fi
+
+PKG_NAME_RE='^[a-z0-9][a-z0-9+.-]*$'
+# Same core-OS protection list as obuntu-remove-apps and obuntu-app: never removed by apt.
+PROTECT_RE='^(obuntu-.*|quickshell|waypilot-core|hyprland|hyprlock|hypridle|hyprpaper|greetd|tuigreet|foot|flea|thunar|network-manager|pipewire|wireplumber|bluez|ufw|apparmor|auditd|fail2ban|polkitd|linux-.*|systemd.*|sudo|apt|dpkg|libc6|python3|bash|grub.*|cryptsetup.*|lvm2|nvidia-.*|ubuntu-minimal|ubuntu-standard|mako-notifier|fuzzel|xdg-desktop-portal.*)$'
+USER_DATA_NOTE="Your personal files, settings, and project folders are kept."
+
+gui() {
+  [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0 2>/dev/null || true)" == /dev/tty[0-9]* ) ]]
+}
+
+pkg_profile() {
+  if [[ -n "${OBUNTU_PROFILE:-}" ]]; then
+    printf '%s\n' "$OBUNTU_PROFILE"
+  elif command -v obuntu-profile >/dev/null 2>&1; then
+    obuntu-profile
+  else
+    obuntu_profile
+  fi
+}
+
+root_prefix() {
+  if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+    echo ""
+  elif gui && command -v pkexec >/dev/null 2>&1; then
+    echo "pkexec"
+  elif command -v sudo >/dev/null 2>&1; then
+    echo "sudo"
+  elif command -v pkexec >/dev/null 2>&1; then
+    echo "pkexec"
+  else
+    echo "sudo"
+  fi
+}
+
+validate_pkg_name() {
+  local p="$1"
+  if [[ ! "$p" =~ $PKG_NAME_RE ]]; then
+    echo "Invalid package name: '${p}'" >&2
+    return 1
+  fi
+}
+
+dedupe_pkgs() {
+  local p seen=" "
+  for p in "$@"; do
+    if [[ "$seen" != *" ${p} "* ]]; then
+      seen+="${p} "
+      printf '%s\n' "$p"
+    fi
+  done
+}
 
 list_cat() {
-  jq -r '.packages[] | "\(.name)\t[\(.category)]\t\(.description)"' "$CATALOGUE"
+  python3 - "$CATALOGUE" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = json.load(f)
+for pkg in data.get("packages", []):
+    name = pkg.get("name", "")
+    cat = pkg.get("category", "")
+    desc = pkg.get("description", "")
+    print(f"{name}\t[{cat}]\t{desc}")
+PY
+}
+
+# Unprivileged pre-flight planner.
+# Usage: compute_plan <install|remove> <pkg1> [pkg2 ...]
+# Prints JSON to stdout. Exit codes: 0 = ok, 2 = Enterprise CE+ blocked, 1 = conflict / apt error.
+compute_plan() {
+  local action="$1"
+  shift
+  local profile
+  profile="$(pkg_profile)"
+  python3 - "$action" "$profile" "$CATALOGUE" "$PROTECT_RE" "$@" <<'PY'
+import json, os, re, subprocess, sys
+
+action = sys.argv[1]
+profile = sys.argv[2].strip()
+catalogue_path = sys.argv[3]
+protect_re = re.compile(sys.argv[4])
+requested = []
+for p in sys.argv[5:]:
+    if p not in requested:
+        requested.append(p)
+
+result = {
+    "action": action,
+    "requested": requested,
+    "install": [],
+    "dependencies": [],
+    "remove": [],
+    "protected_conflicts": [],
+    "enterprise_blocked": [],
+    "install_count": 0,
+    "dependency_count": 0,
+    "remove_count": 0,
+    "download_size": "",
+    "disk_space": "",
+    "summary": "",
+    "ok": False,
+    "error": "",
+}
+
+if action == "install" and profile == "enterprise":
+    try:
+        with open(catalogue_path, encoding="utf-8") as f:
+            cat_data = json.load(f)
+        approved = {
+            p.get("name", "")
+            for p in cat_data.get("packages", [])
+            if isinstance(p, dict) and p.get("name")
+        }
+    except Exception as exc:
+        result["enterprise_blocked"] = list(requested)
+        result["error"] = (
+            f"BLOCKED by Enterprise CE+ Policy: could not read approved software catalogue "
+            f"({catalogue_path}): {exc}"
+        )
+        print(json.dumps(result))
+        sys.exit(2)
+
+    blocked = [p for p in requested if p not in approved]
+    if blocked:
+        result["enterprise_blocked"] = blocked
+        joined = ", ".join(blocked)
+        result["error"] = (
+            f"BLOCKED by Enterprise CE+ Policy: {joined} not in approved software catalogue."
+        )
+        print(json.dumps(result))
+        sys.exit(2)
+
+env = dict(os.environ, LC_ALL="C")
+try:
+    proc = subprocess.run(
+        ["apt-get", "-s", action, *requested],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+except FileNotFoundError:
+    result["error"] = "apt-get is not installed."
+    print(json.dumps(result))
+    sys.exit(1)
+
+combined = "\n".join(part for part in (proc.stdout, proc.stderr) if part)
+if proc.returncode != 0:
+    lines = [ln.strip() for ln in combined.splitlines() if ln.strip()]
+    err_lines = [ln for ln in lines if ln.startswith("E:")]
+    excerpt = "\n".join(err_lines[-5:] if err_lines else lines[-5:])
+    result["error"] = excerpt or f"apt-get -s {action} failed with exit code {proc.returncode}."
+    print(json.dumps(result))
+    sys.exit(1)
+
+inst = []
+remv = []
+download_size = ""
+disk_space = ""
+summary = ""
+
+for raw in combined.splitlines():
+    ln = raw.strip()
+    if ln.startswith("Inst "):
+        parts = ln.split()
+        if len(parts) >= 2 and parts[1] not in inst:
+            inst.append(parts[1])
+    elif ln.startswith("Remv ") or ln.startswith("Purg "):
+        parts = ln.split()
+        if len(parts) >= 2 and parts[1] not in remv:
+            remv.append(parts[1])
+    elif not download_size:
+        m = re.match(r"^Need to get (.+?) of archives\.", ln)
+        if m:
+            download_size = m.group(1)
+    if not disk_space:
+        m = re.match(r"^After this operation,\s+(.+?)\.$", ln)
+        if m:
+            disk_space = m.group(1)
+    if not summary and re.match(r"^[0-9]+ upgraded,\s+[0-9]+ newly installed,", ln):
+        summary = ln
+
+req_set = set(requested)
+deps = [p for p in inst if p not in req_set and p.split(":", 1)[0] not in req_set]
+
+check_removals = list(remv)
+if action == "remove":
+    for p in requested:
+        if p not in check_removals:
+            check_removals.append(p)
+
+protected = []
+for p in check_removals:
+    base = p.split(":", 1)[0]
+    if protect_re.match(base) and p not in protected:
+        protected.append(p)
+
+result.update(
+    install=inst,
+    dependencies=deps,
+    remove=remv,
+    protected_conflicts=protected,
+    install_count=len(inst),
+    dependency_count=len(deps),
+    remove_count=len(remv),
+    download_size=download_size,
+    disk_space=disk_space,
+    summary=summary,
+)
+
+if protected:
+    result["ok"] = False
+    result["error"] = (
+        "Refusing: this operation would remove protected core package(s): "
+        + ", ".join(protected)
+    )
+    print(json.dumps(result))
+    sys.exit(1)
+
+result["ok"] = True
+print(json.dumps(result))
+sys.exit(0)
+PY
+}
+
+print_plan_human() {
+  local plan_json="$1"
+  local cmd_str="$2"
+  local dry="${3:-0}"
+  python3 - "$plan_json" "$cmd_str" "$dry" "$USER_DATA_NOTE" <<'PY'
+import json, sys
+
+plan = json.loads(sys.argv[1])
+cmd_str = sys.argv[2]
+dry = sys.argv[3] == "1"
+data_note = sys.argv[4]
+
+req = plan.get("requested", [])
+deps = plan.get("dependencies", [])
+remv = plan.get("remove", [])
+action = plan.get("action", "install")
+
+if action == "remove":
+    print(f"Requested ({len(req)}): {', '.join(req)}")
+    print(f"Packages to remove ({len(remv)}): {', '.join(remv) if remv else 'none'}")
+    print(data_note)
+else:
+    print(f"Requested ({len(req)}): {', '.join(req)}")
+    print(f"Dependencies to install ({len(deps)}): {', '.join(deps) if deps else 'none'}")
+    print(f"Conflicts / removals ({len(remv)}): {', '.join(remv) if remv else 'none'}")
+
+if plan.get("download_size"):
+    print(f"Download size: {plan['download_size']}")
+if plan.get("disk_space"):
+    print(f"Disk space: {plan['disk_space']}")
+if plan.get("summary"):
+    print(f"Summary: {plan['summary']}")
+
+print(f"Command: {cmd_str}")
+
+if not plan.get("ok"):
+    err = plan.get("error") or "Operation blocked."
+    if err.startswith("BLOCKED"):
+        print(err)
+    else:
+        print(f"BLOCKED: {err}")
+
+if dry:
+    print("(dry run: nothing changed)")
+PY
+}
+
+json_field() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+v = d.get(sys.argv[2], "")
+if isinstance(v, list):
+    print(", ".join(str(x) for x in v))
+elif isinstance(v, bool):
+    print("true" if v else "false")
+else:
+    print(v)
+PY
+}
+
+cmd_plan() {
+  local as_json=0 action="install" end_opts=0 a
+  local raw_pkgs=() pkgs=()
+  for a in "$@"; do
+    if (( ! end_opts )); then
+      case "$a" in
+        --json) as_json=1; continue ;;
+        --remove) action="remove"; continue ;;
+        --) end_opts=1; continue ;;
+        -*) echo "Unknown option: $a" >&2; return 1 ;;
+      esac
+    fi
+    validate_pkg_name "$a" || return 1
+    raw_pkgs+=("$a")
+  done
+  if (( ${#raw_pkgs[@]} == 0 )); then
+    echo "Package name required" >&2
+    return 1
+  fi
+  mapfile -t pkgs < <(dedupe_pkgs "${raw_pkgs[@]}")
+
+  local plan_json rc=0
+  plan_json="$(compute_plan "$action" "${pkgs[@]}")" || rc=$?
+  if (( as_json )); then
+    printf '%s\n' "$plan_json"
+    return "$rc"
+  fi
+
+  local prefix cmd_str
+  prefix="$(root_prefix)"
+  if [[ "$action" == "remove" ]]; then
+    cmd_str="${prefix:+${prefix} }apt-get remove -y ${pkgs[*]}"
+  else
+    cmd_str="${prefix:+${prefix} }apt-get update && apt-get install -y ${pkgs[*]}"
+  fi
+  print_plan_human "$plan_json" "$cmd_str" 0
+  return "$rc"
+}
+
+cmd_install() {
+  local dry=0 yes=0 end_opts=0 a
+  local raw_pkgs=() pkgs=()
+  for a in "$@"; do
+    if (( ! end_opts )); then
+      case "$a" in
+        --dry-run) dry=1; continue ;;
+        --yes|-y) yes=1; continue ;;
+        --) end_opts=1; continue ;;
+        -*) echo "Unknown option: $a" >&2; return 1 ;;
+      esac
+    fi
+    validate_pkg_name "$a" || return 1
+    raw_pkgs+=("$a")
+  done
+  if (( ${#raw_pkgs[@]} == 0 )); then
+    echo "Package name required" >&2
+    return 1
+  fi
+  mapfile -t pkgs < <(dedupe_pkgs "${raw_pkgs[@]}")
+
+  local plan_json rc=0
+  plan_json="$(compute_plan install "${pkgs[@]}")" || rc=$?
+
+  local prefix cmd_display
+  prefix="$(root_prefix)"
+  cmd_display="${prefix:+${prefix} }apt-get update && apt-get install -y ${pkgs[*]}"
+
+  if (( dry )); then
+    print_plan_human "$plan_json" "$cmd_display" 1
+    return "$rc"
+  fi
+
+  if (( rc != 0 )); then
+    local err
+    err="$(json_field "$plan_json" error)"
+    echo "$err" >&2
+    if (( rc == 2 )); then
+      echo "See ${CATALOGUE}" >&2
+    fi
+    return "$rc"
+  fi
+
+  local rem_count rem_list dep_count
+  rem_count="$(json_field "$plan_json" remove_count)"
+  rem_list="$(json_field "$plan_json" remove)"
+  dep_count="$(json_field "$plan_json" dependency_count)"
+
+  if (( rem_count > 0 && ! yes )) && [[ -t 0 ]]; then
+    echo "WARNING: Installing ${pkgs[*]} will also remove/replace: ${rem_list}"
+    printf 'Proceed? [y/N] '
+    local ans=""
+    read -r ans || return 0
+    [[ "$ans" == [yY]* ]] || return 0
+  fi
+
+  echo "Installing ${#pkgs[@]} package(s): ${pkgs[*]} (+ ${dep_count} dependencies, ${rem_count} removals)"
+  if [[ -z "$prefix" ]]; then
+    env DEBIAN_FRONTEND=noninteractive sh -c 'apt-get update && apt-get install -y "$@"' _ "${pkgs[@]}"
+  else
+    "$prefix" env DEBIAN_FRONTEND=noninteractive sh -c 'apt-get update && apt-get install -y "$@"' _ "${pkgs[@]}"
+  fi
+}
+
+cmd_remove() {
+  local dry=0 yes=0 end_opts=0 a
+  local raw_pkgs=() pkgs=()
+  for a in "$@"; do
+    if (( ! end_opts )); then
+      case "$a" in
+        --dry-run) dry=1; continue ;;
+        --yes|-y) yes=1; continue ;;
+        --) end_opts=1; continue ;;
+        -*) echo "Unknown option: $a" >&2; return 1 ;;
+      esac
+    fi
+    validate_pkg_name "$a" || return 1
+    raw_pkgs+=("$a")
+  done
+  if (( ${#raw_pkgs[@]} == 0 )); then
+    echo "Package name required" >&2
+    return 1
+  fi
+  mapfile -t pkgs < <(dedupe_pkgs "${raw_pkgs[@]}")
+
+  local plan_json rc=0
+  plan_json="$(compute_plan remove "${pkgs[@]}")" || rc=$?
+
+  local prefix cmd_display
+  prefix="$(root_prefix)"
+  cmd_display="${prefix:+${prefix} }apt-get remove -y ${pkgs[*]}"
+
+  if (( dry )); then
+    print_plan_human "$plan_json" "$cmd_display" 1
+    return "$rc"
+  fi
+
+  if (( rc != 0 )); then
+    local err
+    err="$(json_field "$plan_json" error)"
+    echo "$err" >&2
+    return "$rc"
+  fi
+
+  echo "$USER_DATA_NOTE"
+  if [[ -z "$prefix" ]]; then
+    env DEBIAN_FRONTEND=noninteractive apt-get remove -y "${pkgs[@]}"
+  else
+    "$prefix" env DEBIAN_FRONTEND=noninteractive apt-get remove -y "${pkgs[@]}"
+  fi
+}
+
+cmd_interactive_install() {
+  local installed_raw
+  installed_raw="$(dpkg-query -W -f='${Package}\t${db:Status-Abbrev}\n' 2>/dev/null || true)"
+
+  local avail_json
+  avail_json="$(python3 - "$CATALOGUE" "$installed_raw" <<'PY'
+import json, sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = json.load(f)
+
+installed = set()
+for ln in sys.argv[2].splitlines():
+    ln = ln.strip()
+    if not ln:
+        continue
+    if "\t" in ln:
+        pkg, st = ln.split("\t", 1)
+        if st.strip().startswith("ii"):
+            installed.add(pkg.strip().split(":", 1)[0])
+    else:
+        installed.add(ln.split(":", 1)[0])
+
+avail = []
+already = []
+for pkg in data.get("packages", []):
+    name = pkg.get("name", "")
+    if not name:
+        continue
+    if name in installed:
+        already.append(name)
+    else:
+        avail.append(pkg)
+
+print(json.dumps({"available": avail, "already_installed": already}))
+PY
+)"
+
+  local avail_count
+  avail_count="$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])["available"]))' "$avail_json")"
+  if (( avail_count == 0 )); then
+    if gui; then
+      obuntu_info "Install packages" "All packages in the approved catalogue are already installed." || true
+    else
+      echo "All packages in the approved catalogue are already installed."
+    fi
+    return 0
+  fi
+
+  local selected=()
+  local used_form=0
+
+  if gui && command -v obuntu-form >/dev/null 2>&1; then
+    local spec out form_rc=0
+    spec="$(python3 - "$avail_json" <<'PY'
+import json, sys
+
+d = json.loads(sys.argv[1])
+avail = d["available"]
+already = d["already_installed"]
+info = "Tick one or more packages to install in a single APT transaction."
+if already:
+    info += f" ({len(already)} catalogue package(s) already installed.)"
+fields = [{"id": "_info", "type": "info", "value": info}]
+for pkg in avail:
+    f = {
+        "id": pkg["name"],
+        "type": "toggle",
+        "label": f"{pkg['name']}  [{pkg.get('category', '')}]",
+        "value": False,
+    }
+    if pkg.get("description"):
+        f["help"] = pkg["description"]
+    fields.append(f)
+print(json.dumps({
+    "title": "Install packages",
+    "icon": "󰏖",
+    "ok": "Review & Install",
+    "fields": fields,
+}))
+PY
+)"
+    out="$(obuntu-form "$spec")" || form_rc=$?
+    if (( form_rc == 0 )); then
+      used_form=1
+      mapfile -t selected < <(python3 - "$avail_json" "$out" <<'PY'
+import json, sys
+avail = [p["name"] for p in json.loads(sys.argv[1])["available"]]
+vals = json.loads(sys.argv[2]).get("values", {})
+for name in avail:
+    if vals.get(name) is True:
+        print(name)
+PY
+)
+    elif (( form_rc == 1 )); then
+      return 0
+    fi
+  fi
+
+  if (( ! used_form )); then
+    local rows sel
+    rows="$(python3 - "$avail_json" <<'PY'
+import json, sys
+for pkg in json.loads(sys.argv[1])["available"]:
+    print(f"{pkg['name']}\t[{pkg.get('category', '')}]\t{pkg.get('description', '')}")
+PY
+)"
+    if gui && command -v fuzzel >/dev/null 2>&1; then
+      sel="$(printf '%s\n' "$rows" | fuzzel --dmenu --prompt="Install (Approved APT) ❯ " --width=70 --lines=16)" || return 0
+    elif command -v fzf >/dev/null 2>&1; then
+      sel="$(printf '%s\n' "$rows" | fzf -m --prompt="Install (Tab to select multiple) ❯ ")" || return 0
+    elif [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v fuzzel >/dev/null 2>&1; then
+      sel="$(printf '%s\n' "$rows" | fuzzel --dmenu --prompt="Install (Approved APT) ❯ " --width=70 --lines=16)" || return 0
+    else
+      echo "No interactive picker available (need obuntu-form, fzf, or fuzzel)." >&2
+      return 1
+    fi
+    mapfile -t selected < <(awk '{if ($1 != "") print $1}' <<<"$sel")
+  fi
+
+  if (( ${#selected[@]} == 0 )); then
+    return 0
+  fi
+
+  local p
+  for p in "${selected[@]}"; do
+    validate_pkg_name "$p" || return 1
+  done
+  mapfile -t selected < <(dedupe_pkgs "${selected[@]}")
+
+  local plan_json plan_rc=0
+  plan_json="$(compute_plan install "${selected[@]}")" || plan_rc=$?
+
+  if (( plan_rc != 0 )); then
+    local reason
+    reason="$(json_field "$plan_json" error)"
+    if gui; then
+      obuntu_info "Cannot install" "$reason" || echo "$reason" >&2
+    else
+      echo "$reason" >&2
+    fi
+    return "$plan_rc"
+  fi
+
+  local confirm_title confirm_body
+  confirm_title="$(python3 - "$plan_json" <<'PY'
+import json, sys
+n = len(json.loads(sys.argv[1]).get("requested", []))
+print(f"Install {n} app?" if n == 1 else f"Install {n} apps?")
+PY
+)"
+  confirm_body="$(python3 - "$plan_json" <<'PY'
+import json, sys
+p = json.loads(sys.argv[1])
+req = p.get("requested", [])
+deps = p.get("dependencies", [])
+remv = p.get("remove", [])
+dep_w = "dependency" if len(deps) == 1 else "dependencies"
+rem_w = "removal" if len(remv) == 1 else "removals"
+lines = [
+    ", ".join(req),
+    f"+ {len(deps)} {dep_w}, {len(remv)} {rem_w}",
+]
+size_parts = []
+if p.get("download_size"):
+    size_parts.append(f"download {p['download_size']}")
+if p.get("disk_space"):
+    size_parts.append(p["disk_space"])
+if size_parts:
+    lines.append(" • ".join(size_parts))
+if remv:
+    lines.append("WARNING — will also remove/replace: " + ", ".join(remv))
+print("\n".join(lines))
+PY
+)"
+
+  if gui; then
+    local c_rc=0
+    obuntu_confirm "$confirm_title" "$confirm_body" "Install" || c_rc=$?
+    [[ $c_rc -eq 0 || $c_rc -eq 2 ]] || return 0
+  else
+    printf '%s\n%s\nProceed? [y/N] ' "$confirm_title" "$confirm_body"
+    local ans=""
+    read -r ans || return 0
+    [[ "$ans" == [yY]* ]] || return 0
+  fi
+
+  local task_title
+  if (( ${#selected[@]} == 1 )); then
+    task_title="Installing ${selected[0]}"
+  else
+    task_title="Installing ${#selected[@]} packages"
+  fi
+  exec obuntu-task "$task_title" "obuntu-pkg install --yes ${selected[*]}"
+}
+
+cmd_interactive_remove() {
+  local sel
+  if gui && command -v fuzzel >/dev/null 2>&1; then
+    sel="$(dpkg-query -W -f='${Package}\n' | fuzzel --dmenu --prompt="Remove Package ❯ " --width=60 --lines=16)" || return 0
+  elif command -v fzf >/dev/null 2>&1; then
+    sel="$(dpkg-query -W -f='${Package}\n' | fzf --prompt="Remove Package ❯ ")" || return 0
+  else
+    echo "No interactive picker available (need fuzzel or fzf)." >&2
+    return 1
+  fi
+  [[ -n "$sel" ]] || return 0
+  validate_pkg_name "$sel" || return 1
+
+  local plan_json plan_rc=0
+  plan_json="$(compute_plan remove "$sel")" || plan_rc=$?
+  if (( plan_rc != 0 )); then
+    local reason
+    reason="$(json_field "$plan_json" error)"
+    if gui; then
+      obuntu_info "Not removed" "$reason" || echo "$reason" >&2
+    else
+      echo "$reason" >&2
+    fi
+    return "$plan_rc"
+  fi
+
+  if gui; then
+    local rc=0
+    obuntu_confirm "Remove ${sel}?" "This uninstalls the ${sel} package. ${USER_DATA_NOTE} You can reinstall it later." "Remove" || rc=$?
+    [[ $rc -eq 0 || $rc -eq 2 ]] || return 0
+  fi
+  exec obuntu-task "Removing ${sel}" "obuntu-pkg remove --yes '${sel}'"
 }
 
 cmd="${1:-list}"
@@ -17,39 +688,28 @@ case "$cmd" in
     list_cat | awk -F'\t' '{printf "%-22s %-16s %s\n", $1, $2, $3}'
     ;;
   search)
-    list_cat | grep -i "${1:-}" | awk -F'\t' '{printf "%-22s %-16s %s\n", $1, $2, $3}'
+    list_cat | { grep -i -- "${1:-}" || true; } | awk -F'\t' '{printf "%-22s %-16s %s\n", $1, $2, $3}'
+    ;;
+  plan)
+    cmd_plan "$@"
     ;;
   install)
-    pkg="${1:?Package name required}"
-    if [[ "$(obuntu_profile)" == "enterprise" ]]; then
-      if ! jq -e --arg p "$pkg" '.packages[] | select(.name == $p)' "$CATALOGUE" >/dev/null; then
-        echo "BLOCKED by Enterprise CE+ Policy: '$pkg' is not in the approved software catalogue." >&2
-        echo "See /usr/share/obuntu/catalogue/approved-packages.json" >&2
-        exit 2
-      fi
-    fi
-    sudo apt-get update && sudo apt-get install -y "$pkg"
+    cmd_install "$@"
     ;;
   remove)
-    pkg="${1:?Package name required}"
-    sudo apt-get remove -y "$pkg"
+    cmd_remove "$@"
     ;;
   interactive-install)
-    sel="$(list_cat | ( [[ -n "${WAYLAND_DISPLAY:-}" ]] && fuzzel --dmenu --prompt="Install (Approved APT) ❯ " --width=70 --lines=16 || fzf ))" || exit 0
-    pkg="$(awk '{print $1}' <<<"$sel")"
-    [[ -n "$pkg" ]] || exit 0
-    exec obuntu-task "Installing ${pkg}" "obuntu-pkg install '${pkg}'"
+    cmd_interactive_install "$@"
     ;;
   interactive-remove)
-    sel="$(dpkg-query -W -f='${Package}\n' | ( [[ -n "${WAYLAND_DISPLAY:-}" ]] && fuzzel --dmenu --prompt="Remove Package ❯ " --width=60 --lines=16 || fzf ))" || exit 0
-    [[ -n "$sel" ]] || exit 0
-    if [[ -n "${WAYLAND_DISPLAY:-}" && ( ! -t 0 || "$(readlink /proc/self/fd/0)" == /dev/tty[0-9]* ) ]]; then
-      rc=0; obuntu_confirm "Remove ${sel}?" "This uninstalls the ${sel} package. You can reinstall it later." "Remove" || rc=$?
-      [[ $rc -eq 0 || $rc -eq 2 ]] || exit 0
-    fi
-    exec obuntu-task "Removing ${sel}" "obuntu-pkg remove '${sel}'"
+    cmd_interactive_remove "$@"
+    ;;
+  -h|--help|help)
+    echo "Usage: obuntu-pkg {list|search <q>|plan [--json] <pkg...>|install [--dry-run] [--yes] <pkg...>|remove [--dry-run] [--yes] <pkg...>|interactive-install|interactive-remove}"
     ;;
   *)
-    echo "Usage: obuntu-pkg {list|search <q>|install <pkg>|remove <pkg>|interactive-install|interactive-remove}"
+    echo "Usage: obuntu-pkg {list|search <q>|plan [--json] <pkg...>|install [--dry-run] [--yes] <pkg...>|remove [--dry-run] [--yes] <pkg...>|interactive-install|interactive-remove}" >&2
+    exit 2
     ;;
 esac
