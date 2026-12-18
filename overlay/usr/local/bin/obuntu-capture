@@ -1,28 +1,34 @@
 #!/usr/bin/env bash
 # Obuntu Capture, Screen Recording (with or without desktop audio), Colour Picker, Local OCR & QR Scanner
 #
-#   obuntu-capture region [--edit]   pick a region (window outlines are hinted; a bare click
-#                                    takes the window or screen under the pointer) over a
-#                                    frozen screen, save + copy, notification with Open / Edit
-#   obuntu-capture window [--edit]   the active window       obuntu-capture monitor [--edit]
-#   obuntu-capture edit [file]       open a capture (default: the newest) in the editor
-#   obuntu-capture record* | color | ocr | qr | purge   (see the usage line at the bottom)
+#   obuntu-capture region [--edit] [--save]   pick a region over a frozen screen; copies to
+#                                             clipboard in RAM by default (add --save or set
+#                                             SAVE_FILES=1 to also save PNGs to Pictures)
+#   obuntu-capture window [--edit] [--save]   the active window
+#   obuntu-capture monitor [--edit] [--save]  the focused monitor
+#   obuntu-capture edit [file]                open a capture (default: newest RAM or saved) in the editor
+#   obuntu-capture save-mode [status|clipboard|save]  get/set default screenshot storage mode
+#   obuntu-capture record* | color | ocr | qr | purge  (see the usage line at the bottom)
 #
 # Settings (optional) in ~/.config/obuntu/capture.conf, shell syntax:
+#   SAVE_FILES=0    0 = RAM/clipboard-only (default, nothing written to Pictures); 1 = save PNGs to Pictures
 #   FREEZE=1        freeze the screen while you pick a region (hyprpicker); 0 = live
-#   ACTIONS=1       Open / Edit buttons on the "captured" notification; 0 = plain notification
+#   ACTIONS=1       action buttons on the "captured" notification; 0 = plain notification
 #   EDITOR=auto     auto (satty, else swappy) | satty | swappy | none
 #   AUTO_EDIT=0     1 = always open the editor straight after a region screenshot
 # Every run, cancel and failure is logged to the journal: journalctl --user -t obuntu-capture
 set -euo pipefail
-source /usr/local/lib/obuntu/sh/common.sh
+_COMMON="${OBUNTU_COMMON_SH:-/usr/local/lib/obuntu/sh/common.sh}"
+[[ -f "$_COMMON" ]] || _COMMON="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/obuntu/sh/common.sh"
+# shellcheck disable=SC1090
+source "$_COMMON"
 
 CAP_DIR="${XDG_PICTURES_DIR:-$HOME/Pictures}/Obuntu-Captures"
 REC_PID="/tmp/obuntu-recorder.pid"
 RT="${XDG_RUNTIME_DIR:-/tmp}"
-mkdir -p "$CAP_DIR"
+RAM_CAP_DIR="${RT}/obuntu-capture"
 
-FREEZE=1; ACTIONS=1; EDITOR=auto; AUTO_EDIT=0
+SAVE_FILES=0; FREEZE=1; ACTIONS=1; EDITOR=auto; AUTO_EDIT=0
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/capture.conf"
 # shellcheck disable=SC1090
 [[ -f "$CONF" ]] && source "$CONF" 2>/dev/null || true
@@ -30,7 +36,40 @@ CONF="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/capture.conf"
 ts="$(date +%Y%m%d-%H%M%S)"
 mode="${1:-region}"
 want_edit=0
-for a in "$@"; do [[ "$a" == "--edit" ]] && want_edit=1; done
+want_save=0
+want_yes=0
+for a in "$@"; do
+  case "$a" in
+    --edit) want_edit=1 ;;
+    --save) want_save=1 ;;
+    --yes|-y) want_yes=1 ;;
+  esac
+done
+
+saving_enabled() { (( want_save )) || [[ "${SAVE_FILES:-0}" == 1 ]]; }
+
+ensure_ram_dir() {
+  ( umask 077; mkdir -p "$RAM_CAP_DIR" )
+  chmod 700 "$RAM_CAP_DIR" 2>/dev/null || true
+}
+
+set_save_mode_conf() {
+  local val="$1" dir tmp
+  dir="$(dirname "$CONF")"
+  mkdir -p "$dir"
+  tmp="$(mktemp "${CONF}.XXXXXX")"
+  if [[ -f "$CONF" ]]; then
+    awk -v v="$val" '
+      BEGIN { done = 0 }
+      /^[[:space:]]*SAVE_FILES=/ { print "SAVE_FILES=" v; done = 1; next }
+      { print }
+      END { if (!done) print "SAVE_FILES=" v }
+    ' "$CONF" > "$tmp"
+  else
+    printf 'SAVE_FILES=%s\n' "$val" > "$tmp"
+  fi
+  mv "$tmp" "$CONF"
+}
 
 log() { logger -t obuntu-capture -p "user.${2:-info}" -- "$1" 2>/dev/null || true; }
 fail() {   # fail "<what went wrong, for people>" [detail for the journal]
@@ -152,9 +191,19 @@ shoot() {
   local file="$1"; shift
   need grim grim
   local err
-  if ! err="$(grim "$@" "$file" 2>&1)" || [[ ! -s "$file" ]]; then
-    freeze_stop; rm -f "$file"
-    fail "Couldn't capture the screen (grim). Details are in the journal: journalctl --user -t obuntu-capture" "$err"
+  if [[ "$file" == "$RAM_CAP_DIR/"* ]]; then
+    ensure_ram_dir
+    if ! err="$(umask 077; grim "$@" "$file" 2>&1)" || [[ ! -s "$file" ]]; then
+      freeze_stop; rm -f "$file"
+      fail "Couldn't capture the screen (grim). Details are in the journal: journalctl --user -t obuntu-capture" "$err"
+    fi
+    chmod 600 "$file" 2>/dev/null || true
+  else
+    mkdir -p "$(dirname "$file")"
+    if ! err="$(grim "$@" "$file" 2>&1)" || [[ ! -s "$file" ]]; then
+      freeze_stop; rm -f "$file"
+      fail "Couldn't capture the screen (grim). Details are in the journal: journalctl --user -t obuntu-capture" "$err"
+    fi
   fi
   freeze_stop
 }
@@ -188,26 +237,81 @@ edit_file() {
     open_file "$f"
   fi
 }
+edit_ram_file() {
+  local f="$1" c
+  c="$(edit_cmd "$f")"
+  if [[ -z "$c" && "${EDITOR}" != none ]]; then
+    local rc=0
+    obuntu-need swappy swappy "Editing screenshots" --then "$(printf 'obuntu-capture edit %q' "$f")" || rc=$?
+    [[ $rc -eq 0 ]] && c="$(edit_cmd "$f")"
+    [[ $rc -eq 3 ]] && return 0
+  fi
+  if [[ -n "$c" ]]; then
+    log "edit-ram ${f##*/}"
+    setsid -f bash -c "$c; [[ -s \"\$1\" ]] && command -v wl-copy >/dev/null 2>&1 && wl-copy --type image/png < \"\$1\" 2>/dev/null || true; rm -f \"\$1\"" _ "$f" >/dev/null 2>&1 </dev/null
+  else
+    setsid -f bash -c 'if command -v imv >/dev/null 2>&1; then imv "$1"; else xdg-open "$1"; fi; rm -f "$1"' _ "$f" >/dev/null 2>&1 </dev/null
+  fi
+}
 open_file() {
   local f="$1"
   if command -v imv >/dev/null 2>&1; then setsid -f imv "$f" >/dev/null 2>&1 </dev/null
   else setsid -f xdg-open "$f" >/dev/null 2>&1 </dev/null; fi
 }
 
-# Saved: copy, then tell the person, with Open / Edit on the notification (click = Open).
+# Copy to clipboard, then notify (RAM-only by default; save-to-disk only when SAVE_FILES=1 or --save).
 finish() {
-  local file="$1" title="$2"
+  local file="$1" title_saved="$2" title_copied="$3"
   if command -v wl-copy >/dev/null 2>&1; then
     wl-copy --type image/png < "$file" 2>/dev/null || log "copy to clipboard failed" warning
   fi
+
+  if ! saving_enabled; then
+    log "copied (ram-only) ${file}"
+    if (( want_edit )) || [[ "$AUTO_EDIT" == 1 && "$mode" == region ]]; then
+      obuntu_notify "$title_copied" "Copied to clipboard (not saved to disk)"
+      edit_ram_file "$file"
+      return 0
+    fi
+    if [[ "$ACTIONS" != 1 || -z "${WAYLAND_DISPLAY:-}" ]] || ! command -v notify-send >/dev/null 2>&1; then
+      obuntu_notify "$title_copied" "Copied to clipboard (not saved to disk)"
+      rm -f "$file"
+      return 0
+    fi
+    # Waits (in the background) up to 120s for a click on Save / Edit, then removes the RAM file.
+    (
+      act="$(timeout 120 notify-send -a Obuntu -i "$file" -h "string:image-path:${file}" \
+        -A "save=Save to Pictures" -A "edit=Edit" --wait \
+        "$title_copied" "Copied to clipboard (not saved to disk)" 2>/dev/null || true)"
+      case "$act" in
+        save)
+          mkdir -p "$CAP_DIR"
+          dest="${CAP_DIR}/$(basename "$file")"
+          if cp -f "$file" "$dest" 2>/dev/null; then
+            obuntu_notify "Screenshot Saved" "Saved to Pictures/Obuntu-Captures/$(basename "$file")"
+          fi
+          rm -f "$file"
+          ;;
+        edit)
+          edit_ram_file "$file"
+          ;;
+        *)
+          rm -f "$file"
+          ;;
+      esac
+    ) >/dev/null 2>&1 </dev/null &
+    disown 2>/dev/null || true
+    return 0
+  fi
+
   log "saved ${file}"
   if (( want_edit )) || [[ "$AUTO_EDIT" == 1 && "$mode" == region ]]; then
-    obuntu_notify "$title" "Saved & copied: $(basename "$file")"
+    obuntu_notify "$title_saved" "Saved & copied: $(basename "$file")"
     edit_file "$file"
     return 0
   fi
   if [[ "$ACTIONS" != 1 || -z "${WAYLAND_DISPLAY:-}" ]] || ! command -v notify-send >/dev/null 2>&1; then
-    obuntu_notify "$title" "Saved & copied: $(basename "$file")"
+    obuntu_notify "$title_saved" "Saved & copied: $(basename "$file")"
     return 0
   fi
   # Waits (in the background) for a click on the notification: at most 10 minutes, so
@@ -215,7 +319,7 @@ finish() {
   (
     act="$(timeout 600 notify-send -a Obuntu -i "$file" -h "string:image-path:${file}" \
       -A "default=Open" -A "edit=Edit" -A "folder=Show in folder" --wait \
-      "$title" "Saved & copied: $(basename "$file")" 2>/dev/null || true)"
+      "$title_saved" "Saved & copied: $(basename "$file")" 2>/dev/null || true)"
     case "$act" in
       default) open_file "$file" ;;
       edit)    edit_file "$file" ;;
@@ -225,34 +329,72 @@ finish() {
   disown 2>/dev/null || true
 }
 
+capture_path() {
+  local name="$1"
+  if saving_enabled; then
+    printf '%s/%s\n' "$CAP_DIR" "$name"
+  else
+    printf '%s/%s\n' "$RAM_CAP_DIR" "$name"
+  fi
+}
+
 case "$mode" in
   region)
     settle
     pick --freeze; geom="$PICKED"
-    file="${CAP_DIR}/shot-${ts}.png"
+    file="$(capture_path "shot-${ts}.png")"
     shoot "$file" -g "$geom"
-    finish "$file" "Screenshot Captured"
+    finish "$file" "Screenshot Captured" "Screenshot Copied"
     ;;
   monitor)
     settle
-    file="${CAP_DIR}/monitor-${ts}.png"
+    file="$(capture_path "monitor-${ts}.png")"
     mon="$(hyprctl monitors -j 2>/dev/null | jq -r '.[] | select(.focused) | .name' | head -1)"
     if [[ -n "$mon" ]]; then shoot "$file" -o "$mon"; else shoot "$file"; fi
-    finish "$file" "Monitor Captured"
+    finish "$file" "Monitor Captured" "Monitor Copied"
     ;;
   window)
     settle
     geom="$(hyprctl activewindow -j 2>/dev/null | jq -r 'select(.at != null) | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"')"
     [[ -n "$geom" ]] || fail "There's no active window to capture."
-    file="${CAP_DIR}/window-${ts}.png"
+    file="$(capture_path "window-${ts}.png")"
     shoot "$file" -g "$geom"
-    finish "$file" "Window Captured"
+    finish "$file" "Window Captured" "Window Copied"
     ;;
   edit)
     f="${2:-}"
-    [[ -n "$f" ]] || f="$(ls -t "$CAP_DIR"/*.png 2>/dev/null | head -1 || true)"
+    if [[ -z "$f" ]]; then
+      f="$(ls -t "$RAM_CAP_DIR"/*.png 2>/dev/null | head -1 || true)"
+      [[ -n "$f" ]] || f="$(ls -t "$CAP_DIR"/*.png 2>/dev/null | head -1 || true)"
+    fi
     [[ -n "$f" && -f "$f" ]] || fail "No screenshot to edit yet."
-    edit_file "$f"
+    if [[ "$f" == "$RAM_CAP_DIR/"* ]]; then
+      edit_ram_file "$f"
+    else
+      edit_file "$f"
+    fi
+    ;;
+  save-mode)
+    sub="${2:-status}"
+    case "$sub" in
+      status)
+        if [[ "${SAVE_FILES:-0}" == 1 ]]; then echo "save"; else echo "clipboard"; fi
+        ;;
+      clipboard)
+        set_save_mode_conf 0
+        log "save-mode set to clipboard"
+        echo "clipboard"
+        ;;
+      save)
+        set_save_mode_conf 1
+        log "save-mode set to save"
+        echo "save"
+        ;;
+      *)
+        echo "Usage: obuntu-capture save-mode [status|clipboard|save]" >&2
+        exit 2
+        ;;
+    esac
     ;;
   record|record-no-audio|record-mic|record-webcam)
     # obuntu-capture record-mic      region + desktop audio and microphone mixed (pactl), or
@@ -335,6 +477,7 @@ case "$mode" in
       [[ "$mode" == record-webcam ]] && echo "webcam: mpv av://v4l2:/dev/video0 (bottom-right, pinned)"
       exit 0
     fi
+    mkdir -p "$CAP_DIR"
     nohup wf-recorder "${enc[@]}" "${args[@]}" >/tmp/obuntu-rec.log 2>&1 &
     echo $! > "$REC_PID"
     if (( ${#enc[@]} )); then
@@ -385,7 +528,8 @@ case "$mode" in
     ;;
   ocr)
     pick --freeze; geom="$PICKED"
-    tmp="$(mktemp /tmp/obuntu-ocr-XXXXXX.png)"
+    ensure_ram_dir
+    tmp="$(umask 077; mktemp "${RAM_CAP_DIR}/obuntu-ocr-XXXXXX.png")"
     shoot "$tmp" -g "$geom"
     text="$(tesseract "$tmp" stdout -l eng --psm 6 2>/dev/null || true)"
     rm -f "$tmp"
@@ -394,7 +538,8 @@ case "$mode" in
     ;;
   qr)
     pick --freeze; geom="$PICKED"
-    tmp="$(mktemp /tmp/obuntu-qr-XXXXXX.png)"
+    ensure_ram_dir
+    tmp="$(umask 077; mktemp "${RAM_CAP_DIR}/obuntu-qr-XXXXXX.png")"
     shoot "$tmp" -g "$geom"
     # pyzbar + Pillow (no ImageMagick dependency); zbarimg only if pyzbar is missing
     if python3 -c 'import pyzbar.pyzbar, PIL' 2>/dev/null; then
@@ -411,11 +556,14 @@ case "$mode" in
     fi
     ;;
   purge)
-    obuntu_confirm "Delete all captures?" "Every screenshot and recording in ${CAP_DIR} will be deleted. This can't be undone." "Delete" || exit 0
-    rm -rf "${CAP_DIR:?}/"*
-    obuntu_notify "Captures Purged" "Cleared ${CAP_DIR} (CE+ hygiene)"
+    if (( ! want_yes )); then
+      obuntu_confirm "Delete all captures?" "Every temporary RAM capture and saved file in ${CAP_DIR} will be deleted. This can't be undone." "Delete" || exit 0
+    fi
+    [[ -d "$RAM_CAP_DIR" ]] && find "$RAM_CAP_DIR" -mindepth 1 -delete 2>/dev/null || true
+    [[ -d "$CAP_DIR" ]] && find "$CAP_DIR" -mindepth 1 -delete 2>/dev/null || true
+    obuntu_notify "Captures Purged" "Cleared RAM captures and ${CAP_DIR} (CE+ hygiene)"
     ;;
   *)
-    echo "Usage: obuntu-capture {region|monitor|window [--edit]|edit [file]|record|record-no-audio|record-mic|record-webcam|color|ocr|qr|purge}"
+    echo "Usage: obuntu-capture {region|monitor|window [--edit] [--save]|edit [file]|save-mode [status|clipboard|save]|record|record-no-audio|record-mic|record-webcam|color|ocr|qr|purge}"
     ;;
 esac
