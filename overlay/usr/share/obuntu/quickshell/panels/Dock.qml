@@ -1017,34 +1017,10 @@ PanelWindow {
         }
     }
 
-    // The menu's keys (Up/Down/Enter/Esc): a 1 px transparent layer active only while a
-    // mouse-opened menu is up (same OnDemand pattern as pvKeyWin so Hyprland 0.53 never
-    // dismisses the popup or steals pointer clicks from the menu or dock).
-    Scope {
-        PanelWindow {
-            id: menuKeyWin
-            screen: dock.screen
-            visible: menu.visible && !dock.kbActive && !FocusGuard.locked
-            color: "transparent"
-            anchors.bottom: true
-            anchors.left: true
-            implicitWidth: 1
-            implicitHeight: 1
-            exclusiveZone: 0
-            WlrLayershell.layer: WlrLayer.Top
-            WlrLayershell.exclusionMode: ExclusionMode.Ignore
-            WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
-            WlrLayershell.namespace: "obuntu-dock-menu-keys"
-            Item {
-                focus: true
-                Keys.onPressed: ev => { if (dock.menuKey(ev)) ev.accepted = true; }
-            }
-        }
-    }
     // The menu closes on a click outside the menu/dock, Esc, another panel opening,
-    // auth prompt or screen lock. Uses HyprlandFocusGrab (with menu.grabFocus: false)
-    // instead of an xdg_popup grab, which Hyprland 0.53 immediately dismisses when
-    // anchored to a WlrKeyboardFocus.None layer surface.
+    // auth prompt or screen lock. Implemented as a PanelWindow (WlrLayer.Overlay)
+    // rather than an xdg PopupWindow so Hyprland 0.53 neither dismisses xdg_popup grabs
+    // on WlrKeyboardFocus.None docks nor blocks pointer clicks under HyprlandFocusGrab.
     Component.onDestruction: FocusGuard.removePassWindow(dock)
     PopupDismiss {
         id: menuDismiss
@@ -1054,7 +1030,7 @@ PanelWindow {
         backdrop: false
         grab: !dock.kbActive
         closeOnFocusChange: false
-        windows: [menu, dock, menuKeyWin]
+        windows: [menu, dock]
         onDismissed: dock.closeMenu()
     }
     // Window previews: a hover popover holds nothing; the picker (opened by a click) holds
@@ -1111,26 +1087,36 @@ PanelWindow {
         function onScreenLocked() { if (dock.kbActive) dock.kbRelease(); if (dock.pvOpen) dock.pvClose(); if (dock.menuOpen || menuReopen.running) dock.closeMenu(); }   // the lock screen always gets the keyboard
     }
 
-    // Right-click menu: the app's windows, New window, Pin/Unpin, Close
-    PopupWindow {
+    // Right-click menu: the app's windows, New window, Pin/Unpin, Close.
+    // Layer-shell PanelWindow (not xdg PopupWindow) so HyprlandFocusGrab lets pointer
+    // clicks reach every item while still closing cleanly on outside clicks & Esc.
+    Scope {
+    PanelWindow {
         id: menu
+        screen: dock.screen
         visible: false
-        grabFocus: false
+        readonly property bool grabFocus: false
         readonly property bool over: menuHover.hovered
         readonly property int anchorX: {
             dock.width; dock.k;
-            return dock.menuAnchor
-                ? Math.round(dock.menuAnchor.mapToItem(null, dock.menuAnchor.width / 2, 0).x - implicitWidth / 2)
-                : 0;
+            const sw = (dock.screen && dock.screen.width > 0) ? dock.screen.width : 1920;
+            const dockLeft = Math.round((sw - dock.implicitWidth) / 2);
+            const tileCenter = dock.menuAnchor
+                ? dock.menuAnchor.mapToItem(null, dock.menuAnchor.width / 2, 0).x
+                : dock.implicitWidth / 2;
+            return Math.max(8, Math.min(sw - implicitWidth - 8, Math.round(dockLeft + tileCenter - implicitWidth / 2)));
         }
-        anchor.window: dock
-        anchor.rect.x: anchorX
-        anchor.rect.y: -implicitHeight - 6
-        anchor.adjustment: PopupAdjustment.SlideX
+        anchors.bottom: true
+        anchors.left: true
+        margins.left: anchorX
+        margins.bottom: (dock.autohide === "off" ? 6 : 0) + Math.ceil(36 * dock.k) + 6
+        exclusiveZone: 0
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.namespace: "obuntu-dock-menu"
+        WlrLayershell.keyboardFocus: (!dock.kbActive && menuDismiss.held) ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         implicitWidth: 240
         implicitHeight: Math.max(36, menuCol.implicitHeight + 10)
-        onAnchorXChanged: if (visible && anchor.updateAnchor) anchor.updateAnchor()
-        onImplicitHeightChanged: if (visible && anchor.updateAnchor) anchor.updateAnchor()
         color: "transparent"
         readonly property var wins: { dock.stubWins; ToplevelManager.toplevels.values.length; return dock.menuApp ? dock.windowsOf(dock.menuApp.appIds) : []; }
         property int kbIndex: -1            // keyboard-highlighted item
@@ -1207,6 +1193,7 @@ PanelWindow {
                 }
             }
         }
+    }
     }
 
     component MenuItem: Item {

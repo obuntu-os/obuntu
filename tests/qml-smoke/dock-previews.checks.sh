@@ -137,7 +137,7 @@ expect "menu: closed initially and autohide dock is hidden without hover" like "
 ipc harness dockmenu Monitor >/dev/null; sleep 0.25
 ipc harness dockset hovering false >/dev/null
 expect "menu: pinned app opens with grabFocus=false and keeps autohide dock shown" like "$(mst)" 'open|Monitor|nograb|shown|*|*+ Open;- Unpin from dock'
-expect "menu: mouse-opened menu activates OnDemand key-catcher" has_kb "obuntu-dock-menu-keys"
+expect "menu: mouse-opened menu activates OnDemand key-catcher" has_kb "obuntu-dock-menu"
 mh_pin="$(mst | cut -d'|' -f5)"
 expect "menu: pinned app menu has laid-out implicitHeight ($mh_pin > 50)" [ "$mh_pin" -gt 50 ]
 mx_mon="$(ipc harness dockmenuanchorx | tr -d '"')"
@@ -162,7 +162,7 @@ expect "menu: switching to unpinned app moves anchor right ($mx_unpin > $mx_file
 ipc harness dockmenu "Zyxqb Win App" >/dev/null; sleep 0.2
 ipc harness dockset hovering false >/dev/null
 expect "menu: right-clicking the same icon toggles it closed" like "$(mst)" 'closed|*|nograb|hidden|*'
-expect "menu: closing releases key-catcher" no_kb "obuntu-dock-menu-keys"
+expect "menu: closing releases key-catcher" no_kb "obuntu-dock-menu"
 
 # Keyboard navigation and Escape dismiss
 ipc harness dockmenu Files >/dev/null; sleep 0.25
@@ -174,7 +174,7 @@ expect "menu: Up wraps to the last item" like "$(mst)" 'open|Files|nograb|shown|
 ipc harness dockmenukey Esc >/dev/null; sleep 0.2
 ipc harness dockset hovering false >/dev/null
 expect "menu: Escape closes the menu" like "$(mst)" 'closed|*|nograb|hidden|*'
-expect "menu: Escape releases key-catcher" no_kb "obuntu-dock-menu-keys"
+expect "menu: Escape releases key-catcher" no_kb "obuntu-dock-menu"
 
 # Outside dismiss via PopupDismiss (requires grab: true in mouse mode)
 ipc harness dockmenu Files >/dev/null; sleep 0.25
@@ -183,7 +183,7 @@ expect "menu: reopened for outside-dismiss test" like "$(mst)" 'open|Files|nogra
 ipc harness dockmenudismiss >/dev/null; sleep 0.2
 ipc harness dockset hovering false >/dev/null
 expect "menu: outside dismiss closes the menu" like "$(mst)" 'closed|*|nograb|hidden|*'
-expect "menu: outside dismiss releases key-catcher" no_kb "obuntu-dock-menu-keys"
+expect "menu: outside dismiss releases key-catcher" no_kb "obuntu-dock-menu"
 
 # Opening another exclusive panel closes the dock menu
 ipc harness dockmenu Files >/dev/null; sleep 0.25
