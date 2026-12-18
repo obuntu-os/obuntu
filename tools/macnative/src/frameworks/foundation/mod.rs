@@ -11,7 +11,7 @@ mod indexset;
 mod xpc_ns;
 mod runtime;
 mod string;
-mod support;
+pub(crate) mod support;
 mod text;
 mod url;
 mod values;

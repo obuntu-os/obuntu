@@ -242,8 +242,24 @@ fn msg_flags(fd: i32, f: i32) -> i32 {
     l
 }
 
+#[inline]
+unsafe fn maybe_sys_plist_cstr(p: *const c_char) -> Option<std::ffi::CString> {
+    if p.is_null() || *p != b'/' as c_char {
+        return None;
+    }
+    let s = std::ffi::CStr::from_ptr(p).to_bytes();
+    if s == b"/System/Library/CoreServices/SystemVersion.plist"
+        || s == b"/System/Library/CoreServices/ServerVersion.plist"
+    {
+        return std::ffi::CString::new(crate::frameworks::foundation::support::ensure_system_version_plist()).ok();
+    }
+    None
+}
+
 pub(crate) extern "C" fn w_open(p: *const c_char, flags: i32, mode: u32) -> i32 {
-    let fd = unsafe { sys_openat(-100, p, abi::mac_open_to_linux(flags), mode) };
+    let redir = unsafe { maybe_sys_plist_cstr(p) };
+    let actual = redir.as_ref().map(|c| c.as_ptr()).unwrap_or(p);
+    let fd = unsafe { sys_openat(-100, actual, abi::mac_open_to_linux(flags), mode) };
     if fd < 0 {
         abi::capture_errno();
         return -1;
@@ -5306,10 +5322,12 @@ extern "C" fn w_nl_langinfo(item: i32) -> *const c_char {
 }
 
 extern "C" fn w_fopen(path: *const c_char, mode: *const c_char) -> *mut c_void {
+    let redir = unsafe { maybe_sys_plist_cstr(path) };
+    let actual = redir.as_ref().map(|c| c.as_ptr()).unwrap_or(path);
     let f: extern "C" fn(*const c_char, *const c_char) -> *mut c_void = unsafe {
         std::mem::transmute(abi::dlsym_c("fopen"))
     };
-    let p = f(path, mode);
+    let p = f(actual, mode);
     if p.is_null() {
         abi::capture_errno();
     }

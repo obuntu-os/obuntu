@@ -966,6 +966,99 @@ unsafe extern "C" fn cr_init_block(this: u64, _: u64, s: NSSize, flipped: u8, bl
 }
 
 /// Uncompressed baseline TIFF (RGBA, straight alpha marked as unassociated).
+pub(crate) fn encode_tiff(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+    tiff(w, h, rgba)
+}
+
+pub(crate) fn image_to_png_bytes(img: u64) -> Option<Vec<u8>> {
+    let rep = best_rep(img, 2.0);
+    if rep == 0 {
+        return None;
+    }
+    let r = rs(rep)?;
+    let straight = unpremultiply(&r.data);
+    cgimage::encode_png(r.pw as u32, r.ph as u32, &straight)
+}
+
+unsafe extern "C" fn c_image_types(_: u64, _: u64) -> u64 {
+    let v: Vec<u64> = [
+        "public.png",
+        "public.tiff",
+        "public.jpeg",
+        "com.microsoft.bmp",
+        "com.compuserve.gif",
+        "org.webmproject.webp",
+        "public.heic",
+        "com.adobe.pdf",
+        "public.svg-image",
+    ]
+    .iter()
+    .map(|t| ns(t))
+    .collect();
+    array_of(&v)
+}
+
+unsafe extern "C" fn c_can_init_with_pb(_: u64, _: u64, pb: u64) -> u64 {
+    if pb == 0 {
+        return 0;
+    }
+    let wanted = c_image_types(0, 0);
+    let avail = unsafe { objc::msg_send(pb, "availableTypeFromArray:", &[wanted]) };
+    yes(avail != 0)
+}
+
+unsafe extern "C" fn i_init_with_pb(this: u64, _: u64, pb: u64) -> u64 {
+    if pb == 0 {
+        release_obj(this);
+        return 0;
+    }
+    for ty in ["public.png", "public.tiff", "public.jpeg", "com.microsoft.bmp"] {
+        let d = unsafe { objc::msg_send(pb, "dataForType:", &[ns(ty)]) };
+        if d != 0 {
+            let bytes = bridge::data_bytes(d as _).unwrap_or_default();
+            if !bytes.is_empty() {
+                let reps = reps_from_bytes(&bytes);
+                if !reps.is_empty() {
+                    return image_with_reps(this, reps);
+                }
+            }
+        }
+    }
+    release_obj(this);
+    0
+}
+
+unsafe extern "C" fn c_readable_pb_types(_: u64, _: u64, _pb: u64) -> u64 {
+    c_image_types(0, 0)
+}
+
+unsafe extern "C" fn c_reading_pb_opts(_: u64, _: u64, _ty: u64, _pb: u64) -> u64 {
+    1 // NSPasteboardReadingAsData
+}
+
+unsafe extern "C" fn i_writable_pb_types(_: u64, _: u64, _pb: u64) -> u64 {
+    let v = [ns("public.png"), ns("public.tiff")];
+    array_of(&v)
+}
+
+unsafe extern "C" fn i_pb_plist_for_type(this: u64, _: u64, ty: u64) -> u64 {
+    let u = super::pasteboard::uti(&text(ty));
+    if u == "public.png" {
+        if let Some(b) = image_to_png_bytes(this) {
+            return objc::push_autorelease(bridge::data_new(&b, false) as u64);
+        }
+    }
+    unsafe { i_tiff(this, 0) }
+}
+
+unsafe extern "C" fn i_init_pb_plist(this: u64, _: u64, plist: u64, _ty: u64) -> u64 {
+    if plist == 0 {
+        release_obj(this);
+        return 0;
+    }
+    unsafe { i_init_data(this, 0, plist) }
+}
+
 fn tiff(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     let data_off = 8u32;
     let n = rgba.len() as u32;
@@ -1057,6 +1150,11 @@ pub fn register() {
         .meta("imageWithSize:flipped:drawingHandler:", c_with_size_handler as *const (), "@@:{CGSize=dd}B@?")
         .meta("imageWithSystemSymbolName:accessibilityDescription:", c_system_symbol as *const (), "@@:@@")
         .meta("imageWithSystemSymbolName:variableValue:accessibilityDescription:", c_system_symbol_var as *const (), "@@:@d@")
+        .meta("imageTypes", c_image_types as *const (), "@@:")
+        .meta("imageUnfilteredTypes", c_image_types as *const (), "@@:")
+        .meta("canInitWithPasteboard:", c_can_init_with_pb as *const (), "B@:@")
+        .meta("readableTypesForPasteboard:", c_readable_pb_types as *const (), "@@:@")
+        .meta("readingOptionsForType:pasteboard:", c_reading_pb_opts as *const (), "Q@:@@")
         .inst("imageWithSymbolConfiguration:", i_with_symbol_cfg as *const (), "@@:@")
         .inst("init", i_init as *const (), "@@:")
         .inst("initWithSize:", i_init_size as *const (), "@@:{CGSize=dd}")
@@ -1065,6 +1163,10 @@ pub fn register() {
         .inst("initWithContentsOfURL:", i_init_url as *const (), "@@:@")
         .inst("initByReferencingURL:", i_init_url as *const (), "@@:@")
         .inst("initWithData:", i_init_data as *const (), "@@:@")
+        .inst("initWithPasteboard:", i_init_with_pb as *const (), "@@:@")
+        .inst("initWithPasteboardPropertyList:ofType:", i_init_pb_plist as *const (), "@@:@@")
+        .inst("writableTypesForPasteboard:", i_writable_pb_types as *const (), "@@:@")
+        .inst("pasteboardPropertyListForType:", i_pb_plist_for_type as *const (), "@@:@")
         .inst("initWithCGImage:size:", i_init_cg as *const (), "@@:^v{CGSize=dd}")
         .inst("size", i_size as *const (), "{CGSize=dd}@:")
         .inst("setSize:", i_set_size as *const (), "v@:{CGSize=dd}")

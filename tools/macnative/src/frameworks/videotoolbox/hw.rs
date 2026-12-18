@@ -123,7 +123,29 @@ fn probe_vaapi(c: &mut Caps) {
         return;
     }
     let mut best: Option<(usize, String, [bool; 4], [bool; 4])> = None;
-    let mut nodes: Vec<String> = std::fs::read_dir("/dev/dri").map(|d| d.flatten().map(|e| e.path().display().to_string()).filter(|p| p.contains("renderD")).collect()).unwrap_or_default();
+    let req_drv = std::env::var("LIBVA_DRIVER_NAME").unwrap_or_default();
+    let skip_nvidia = matches!(req_drv.as_str(), "iHD" | "i965" | "radeonsi");
+    let mut nodes: Vec<String> = std::fs::read_dir("/dev/dri")
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.path().display().to_string())
+                .filter(|p| {
+                    if !p.contains("renderD") {
+                        return false;
+                    }
+                    if skip_nvidia {
+                        if let Some(name) = std::path::Path::new(p).file_name().and_then(|s| s.to_str()) {
+                            let uevent = std::fs::read_to_string(format!("/sys/class/drm/{name}/device/uevent")).unwrap_or_default();
+                            if uevent.lines().any(|l| l == "DRIVER=nvidia") {
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     nodes.sort();
     for node in nodes {
         let Ok(cpath) = CString::new(node.clone()) else { continue };

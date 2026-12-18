@@ -272,6 +272,7 @@ unsafe extern "C" fn sc_store_source(_a: CFTypeRef, _store: CFTypeRef, _order: i
     bridge::rl_source_noop()
 }
 unsafe extern "C" fn sc_store_keys(_store: CFTypeRef, _keys: CFTypeRef, _patterns: CFTypeRef) -> u8 { 1 }
+unsafe extern "C" fn sc_store_set_dq(_store: CFTypeRef, _q: *mut c_void) -> u8 { 1 }
 unsafe extern "C" fn sc_computer_name(_a: CFTypeRef, _enc: *mut u32) -> CFTypeRef {
     let name = std::fs::read_to_string("/etc/hostname").unwrap_or_else(|_| "obuntu".into());
     cf_str(name.trim())
@@ -1018,6 +1019,7 @@ pub fn resolve(name: &str) -> Option<u64> {
         "SCDynamicStoreCreate" => fp(sc_store_create as *const ()),
         "SCDynamicStoreCreateRunLoopSource" => fp(sc_store_source as *const ()),
         "SCDynamicStoreSetNotificationKeys" => fp(sc_store_keys as *const ()),
+        "SCDynamicStoreSetDispatchQueue" => fp(sc_store_set_dq as *const ()),
         "SCDynamicStoreCopyComputerName" => fp(sc_computer_name as *const ()),
         "SCDynamicStoreCopyProxies" => fp(sc_proxies as *const ()),
         "SCDynamicStoreCopyValue" => fp(sc_copy_value as *const ()),

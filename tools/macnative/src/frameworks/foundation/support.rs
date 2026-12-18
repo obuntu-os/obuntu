@@ -292,6 +292,33 @@ pub fn directory_path(which: u64) -> std::path::PathBuf {
     }
 }
 
+pub fn ensure_system_version_plist() -> String {
+    use std::sync::OnceLock;
+    static PATH: OnceLock<String> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("obuntu-mac");
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("SystemVersion.plist");
+        if !p.exists() {
+            let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\">\n<dict>\n\
+\t<key>ProductBuildVersion</key>\n\t<string>24E248</string>\n\
+\t<key>ProductCopyright</key>\n\t<string>1983-2025 Apple Inc.</string>\n\
+\t<key>ProductName</key>\n\t<string>macOS</string>\n\
+\t<key>ProductUserVisibleVersion</key>\n\t<string>15.4</string>\n\
+\t<key>ProductVersion</key>\n\t<string>15.4</string>\n\
+</dict>\n</plist>\n";
+            let _ = std::fs::write(&p, xml);
+        }
+        p.display().to_string()
+    })
+    .clone()
+}
+
 /// Rewrite `~/Library/Application Support` and the other well-known Mac folders
 /// onto the Obuntu XDG roots for this bundle.
 pub fn rewrite_mac_path(path: &str) -> String {
@@ -304,6 +331,11 @@ pub fn rewrite_mac_path(path: &str) -> String {
     } else {
         path.to_string()
     };
+    if expanded == "/System/Library/CoreServices/SystemVersion.plist"
+        || expanded == "/System/Library/CoreServices/ServerVersion.plist"
+    {
+        return ensure_system_version_plist();
+    }
     let home = home_dir().display().to_string();
     let pairs = [
         (format!("{home}/Library/Application Support"), mac_support().display().to_string()),

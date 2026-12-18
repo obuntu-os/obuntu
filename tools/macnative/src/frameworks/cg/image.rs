@@ -374,10 +374,189 @@ pub fn decode_encoded(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>, &'static str)>
     if bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff {
         return decode_jpeg(bytes).map(|(w, h, p)| (w, h, p, "public.jpeg"));
     }
+    if bytes.len() >= 4 && (bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*")) {
+        return decode_tiff(bytes).map(|(w, h, p)| (w, h, p, "public.tiff"));
+    }
     if bytes.len() >= 2 && bytes[0] == b'B' && bytes[1] == b'M' {
         return decode_bmp(bytes).map(|(w, h, p)| (w, h, p, "com.microsoft.bmp"));
     }
     None
+}
+
+/// Minimal Baseline TIFF decoder (little/big endian, uncompressed/PackBits/Deflate,
+/// 8-bit grayscale/RGB/RGBA, single or multi-strip).
+fn decode_tiff(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if b.len() < 8 {
+        return None;
+    }
+    let le = if &b[0..4] == b"II*\0" {
+        true
+    } else if &b[0..4] == b"MM\0*" {
+        false
+    } else {
+        return None;
+    };
+    let r16 = |o: usize| -> Option<u16> {
+        let s = b.get(o..o + 2)?;
+        Some(if le { u16::from_le_bytes([s[0], s[1]]) } else { u16::from_be_bytes([s[0], s[1]]) })
+    };
+    let r32 = |o: usize| -> Option<u32> {
+        let s = b.get(o..o + 4)?;
+        Some(if le {
+            u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+        } else {
+            u32::from_be_bytes([s[0], s[1], s[2], s[3]])
+        })
+    };
+    let read_vals = |ty: u16, count: u32, val_off: usize| -> Vec<u32> {
+        let mut out = Vec::with_capacity(count.min(4096) as usize);
+        let elem_sz = match ty {
+            1 | 2 | 6 | 7 => 1usize,
+            3 | 8 => 2usize,
+            4 | 9 => 4usize,
+            _ => return out,
+        };
+        let total = elem_sz.saturating_mul(count as usize);
+        let base = if total <= 4 {
+            val_off
+        } else {
+            match r32(val_off) {
+                Some(off) => off as usize,
+                None => return out,
+            }
+        };
+        for i in 0..(count.min(4096) as usize) {
+            let p = base + i * elem_sz;
+            let v = match elem_sz {
+                1 => b.get(p).copied().map(|x| x as u32),
+                2 => r16(p).map(|x| x as u32),
+                4 => r32(p),
+                _ => None,
+            };
+            if let Some(v) = v {
+                out.push(v);
+            }
+        }
+        out
+    };
+
+    let ifd = r32(4)? as usize;
+    let n_entries = r16(ifd)? as usize;
+    let mut w = 0u32;
+    let mut h = 0u32;
+    let mut comp = 1u32;
+    let mut photo = 2u32;
+    let mut spp = 3u32;
+    let mut offsets: Vec<u32> = Vec::new();
+    let mut counts: Vec<u32> = Vec::new();
+    let mut bps_ok = true;
+    for i in 0..n_entries {
+        let e = ifd + 2 + i * 12;
+        if e + 12 > b.len() {
+            break;
+        }
+        let tag = r16(e)?;
+        let ty = r16(e + 2)?;
+        let count = r32(e + 4)?;
+        let vals = read_vals(ty, count, e + 8);
+        match tag {
+            256 => w = vals.first().copied().unwrap_or(0),
+            257 => h = vals.first().copied().unwrap_or(0),
+            258 => {
+                if vals.iter().any(|&v| v != 8) {
+                    bps_ok = false;
+                }
+            }
+            259 => comp = vals.first().copied().unwrap_or(1),
+            262 => photo = vals.first().copied().unwrap_or(2),
+            273 => offsets = vals,
+            277 => spp = vals.first().copied().unwrap_or(3),
+            279 => counts = vals,
+            _ => {}
+        }
+    }
+    if !bps_ok || w == 0 || h == 0 || w > 16000 || h > 16000 || offsets.is_empty() {
+        return None;
+    }
+    if !matches!(spp, 1 | 2 | 3 | 4) {
+        return None;
+    }
+    let expected = (w as usize).checked_mul(h as usize)?.checked_mul(spp as usize)?;
+    let mut raw = Vec::with_capacity(expected);
+    for (idx, &off) in offsets.iter().enumerate() {
+        let off = off as usize;
+        let cnt = counts.get(idx).copied().unwrap_or_else(|| (b.len().saturating_sub(off)) as u32) as usize;
+        let strip = b.get(off..off.saturating_add(cnt).min(b.len()))?;
+        match comp {
+            1 => raw.extend_from_slice(strip),
+            32773 => {
+                // PackBits RLE
+                let mut i = 0;
+                while i < strip.len() {
+                    let n = strip[i] as i8;
+                    i += 1;
+                    if n >= 0 {
+                        let k = (n as usize) + 1;
+                        let end = (i + k).min(strip.len());
+                        raw.extend_from_slice(&strip[i..end]);
+                        i = end;
+                    } else if n != -128 && i < strip.len() {
+                        let k = ((-n) as usize) + 1;
+                        let val = strip[i];
+                        i += 1;
+                        raw.resize(raw.len() + k, val);
+                    }
+                }
+            }
+            8 | 32946 => {
+                // Deflate / zlib via frameworks::compression (dlopen libz)
+                if let Some(dec) = crate::frameworks::compression::decompress_nsdata(3, strip) {
+                    raw.extend_from_slice(&dec);
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    if raw.len() < expected {
+        return None;
+    }
+    let npix = (w as usize) * (h as usize);
+    let mut rgba = vec![255u8; npix * 4];
+    match spp {
+        4 => rgba.copy_from_slice(&raw[..npix * 4]),
+        3 => {
+            for i in 0..npix {
+                rgba[i * 4] = raw[i * 3];
+                rgba[i * 4 + 1] = raw[i * 3 + 1];
+                rgba[i * 4 + 2] = raw[i * 3 + 2];
+                rgba[i * 4 + 3] = 255;
+            }
+        }
+        2 => {
+            let inv = photo == 0;
+            for i in 0..npix {
+                let g = if inv { 255 - raw[i * 2] } else { raw[i * 2] };
+                rgba[i * 4] = g;
+                rgba[i * 4 + 1] = g;
+                rgba[i * 4 + 2] = g;
+                rgba[i * 4 + 3] = raw[i * 2 + 1];
+            }
+        }
+        1 => {
+            let inv = photo == 0;
+            for i in 0..npix {
+                let g = if inv { 255 - raw[i] } else { raw[i] };
+                rgba[i * 4] = g;
+                rgba[i * 4 + 1] = g;
+                rgba[i * 4 + 2] = g;
+                rgba[i * 4 + 3] = 255;
+            }
+        }
+        _ => return None,
+    }
+    Some((w, h, rgba))
 }
 
 fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {

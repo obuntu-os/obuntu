@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 struct Item {
     /// Ordered (type, bytes) pairs; property lists are stored serialised (binary plist).
     data: Vec<(String, Vec<u8>)>,
+    /// Lazy data providers registered via `-[NSPasteboardItem setDataProvider:forTypes:]`.
+    providers: Vec<(u64, Vec<String>)>,
 }
 
 #[derive(Default)]
@@ -98,14 +100,40 @@ fn is_general(obj: u64) -> bool {
     with_board(obj, |b| b.name == GENERAL).unwrap_or(false)
 }
 
+fn image_convert_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (w, h, rgba, _) = crate::frameworks::coregraphics::cg::image::decode_encoded(bytes)?;
+    crate::frameworks::coregraphics::cg::image::encode_png(w, h, &rgba)
+}
+
+fn image_convert_to_tiff(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (w, h, rgba, _) = crate::frameworks::coregraphics::cg::image::decode_encoded(bytes)?;
+    Some(super::image::encode_tiff(w, h, &rgba))
+}
+
 /// Publish the general pasteboard's first item to the Wayland clipboard.
 fn publish(obj: u64) {
     if !is_general(obj) {
         return;
     }
-    let item = with_board(obj, |b| b.items.first().cloned()).flatten().unwrap_or_default();
+    let mut item = with_board(obj, |b| b.items.first().cloned()).flatten().unwrap_or_default();
+    // Ensure Wayland/Linux peers always receive image/png even if a macOS app wrote only TIFF/JPEG.
+    if !item.data.iter().any(|(t, _)| t == "public.png") {
+        let src = item
+            .data
+            .iter()
+            .find(|(t, b)| (t == "public.tiff" || t == "public.jpeg") && !b.is_empty())
+            .map(|(_, b)| b.clone());
+        if let Some(raw) = src {
+            if let Some(png) = image_convert_to_png(&raw) {
+                item.data.push(("public.png".into(), png));
+            }
+        }
+    }
     let mut mimes: Vec<String> = Vec::new();
-    for (t, _) in &item.data {
+    for (t, b) in &item.data {
+        if b.is_empty() {
+            continue;
+        }
         for m in uti_to_mime(t) {
             if !mimes.iter().any(|x| x == m) {
                 mimes.push(m.to_string());
@@ -176,13 +204,64 @@ fn refresh_from_system(obj: u64) {
         return;
     }
     with_board(obj, |b| {
-        let same = b.items.len() == 1 && b.items[0].data == item.data;
-        if !same {
+        // Don't clobber rich multi-UTI local items if wl-paste simply echoes back the exact
+        // bytes we already hold for every imported UTI (e.g. after wl-copy).
+        let already_superset = !b.items.is_empty()
+            && item.data.iter().all(|(u, bytes)| {
+                b.items[0].data.iter().any(|(bu, bb)| bu == u && bb == bytes)
+                    || (u == "public.png"
+                        && b.items[0].data.iter().any(|(bu, bb)| {
+                            bu == "public.tiff" && image_convert_to_png(bb).as_deref() == Some(bytes.as_slice())
+                        }))
+            });
+        if !already_superset {
             b.items = vec![item];
             b.change += 1;
             b.owner = 0;
         }
     });
+}
+
+fn get_bytes_from_item(it: &Item, u: &str) -> Option<Vec<u8>> {
+    if let Some((_, d)) = it.data.iter().find(|(t, _)| t == u) {
+        if !d.is_empty() {
+            return Some(d.clone());
+        }
+    }
+    // Transparent PNG <-> TIFF conversion so Wayland PNG screenshots satisfy macOS TIFF
+    // queries and macOS TIFF images satisfy PNG queries.
+    if u == "public.tiff" {
+        for alt in ["public.png", "public.jpeg"] {
+            if let Some((_, d)) = it.data.iter().find(|(t, b)| t == alt && !b.is_empty()) {
+                if let Some(t) = image_convert_to_tiff(d) {
+                    return Some(t);
+                }
+            }
+        }
+    } else if u == "public.png" {
+        for alt in ["public.tiff", "public.jpeg"] {
+            if let Some((_, d)) = it.data.iter().find(|(t, b)| t == alt && !b.is_empty()) {
+                if let Some(p) = image_convert_to_png(d) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    it.data.iter().find(|(t, _)| t == u).map(|(_, d)| d.clone())
+}
+
+fn types_from_item(it: &Item) -> Vec<String> {
+    let mut out: Vec<String> = it.data.iter().map(|(t, _)| t.clone()).collect();
+    let has_png = out.iter().any(|t| t == "public.png");
+    let has_tiff = out.iter().any(|t| t == "public.tiff");
+    let has_jpeg = out.iter().any(|t| t == "public.jpeg");
+    if (has_png || has_jpeg) && !has_tiff {
+        out.push("public.tiff".into());
+    }
+    if (has_tiff || has_jpeg) && !has_png {
+        out.push("public.png".into());
+    }
+    out
 }
 
 fn set_bytes(obj: u64, ty: &str, bytes: Vec<u8>) -> bool {
@@ -207,12 +286,12 @@ fn set_bytes(obj: u64, ty: &str, bytes: Vec<u8>) -> bool {
 fn get_bytes(obj: u64, ty: &str) -> Option<Vec<u8>> {
     refresh_from_system(obj);
     let u = uti(ty);
-    with_board(obj, |b| b.items.first().and_then(|i| i.data.iter().find(|(t, _)| *t == u).map(|(_, d)| d.clone()))).flatten()
+    with_board(obj, |b| b.items.first().and_then(|i| get_bytes_from_item(i, &u))).flatten()
 }
 
 fn types_of(obj: u64) -> Vec<String> {
     refresh_from_system(obj);
-    with_board(obj, |b| b.items.first().map(|i| i.data.iter().map(|(t, _)| t.clone()).collect()).unwrap_or_default()).unwrap_or_default()
+    with_board(obj, |b| b.items.first().map(types_from_item).unwrap_or_default()).unwrap_or_default()
 }
 
 unsafe extern "C" fn pb_general(_: u64, _: u64) -> u64 { board_named(GENERAL) }
@@ -238,11 +317,52 @@ unsafe extern "C" fn pb_clear(this: u64, _: u64) -> i64 {
     })
     .unwrap_or(0)
 }
+unsafe extern "C" fn pb_prepare_new(this: u64, sel: u64, _opts: u64) -> i64 {
+    unsafe { pb_clear(this, sel) }
+}
+unsafe extern "C" fn pb_can_read_item_types(this: u64, _: u64, types: u64) -> u64 {
+    if types == 0 {
+        return 0;
+    }
+    let have = types_of(this);
+    let n = unsafe { objc::msg_send(types, "count", &[]) };
+    for i in 0..n {
+        let t = uti(&text(unsafe { objc::msg_send(types, "objectAtIndex:", &[i]) }));
+        if have.contains(&t) {
+            return 1;
+        }
+        // Broad UTI conformance (e.g. public.image matches public.png/tiff/jpeg, public.text matches plain-text/html/rtf).
+        if t == "public.image" && have.iter().any(|h| matches!(h.as_str(), "public.png" | "public.tiff" | "public.jpeg" | "public.svg-image" | "com.microsoft.bmp")) {
+            return 1;
+        }
+        if (t == "public.text" || t == "public.plain-text") && have.iter().any(|h| matches!(h.as_str(), "public.utf8-plain-text" | "public.utf16-plain-text" | "public.plain-text" | "public.html" | "public.rtf")) {
+            return 1;
+        }
+    }
+    0
+}
+unsafe extern "C" fn pb_index_of_item(_this: u64, _: u64, _item: u64) -> u64 { 0 }
+unsafe extern "C" fn pb_access_behavior(_this: u64, _: u64) -> i64 { 2 } // NSPasteboardAccessBehaviorAlwaysAllow
+unsafe extern "C" fn pb_write_file_contents(this: u64, _: u64, path: u64) -> u64 {
+    match std::fs::read(text(path)) {
+        Ok(b) => yes(set_bytes(this, "public.data", b)),
+        Err(_) => 0,
+    }
+}
+unsafe extern "C" fn pb_read_file_contents(this: u64, _: u64, ty: u64, path: u64) -> u64 {
+    let p = text(path);
+    if let Some(b) = get_bytes(this, &text(ty)) {
+        if std::fs::write(&p, b).is_ok() {
+            return ns(&p);
+        }
+    }
+    0
+}
 unsafe extern "C" fn pb_declare(this: u64, _: u64, types: u64, owner: u64) -> i64 {
     let n = unsafe { objc::msg_send(types, "count", &[]) };
     let list: Vec<String> = (0..n).map(|i| uti(&text(unsafe { objc::msg_send(types, "objectAtIndex:", &[i]) }))).collect();
     with_board(this, |b| {
-        b.items = vec![Item { data: list.into_iter().map(|t| (t, Vec::new())).collect() }];
+        b.items = vec![Item { data: list.into_iter().map(|t| (t, Vec::new())).collect(), providers: Vec::new() }];
         b.change += 1;
         b.owner = owner;
         b.change
@@ -322,6 +442,22 @@ unsafe extern "C" fn pb_write(this: u64, _: u64, objs: u64) -> u64 {
     for i in 0..n {
         let o = unsafe { objc::msg_send(objs, "objectAtIndex:", &[i]) };
         if is_kind(o, "NSPasteboardItem") {
+            // Materialize any lazy NSPasteboardItemDataProvider types right now so both
+            // local reads and Wayland clipboard offers receive real bytes.
+            let providers = st_get::<Item>(o).map(|it| it.providers.clone()).unwrap_or_default();
+            for (prov, types) in providers {
+                if prov != 0 && (unsafe { objc::msg_send(prov, "respondsToSelector:", &[objc::selector("pasteboard:item:provideDataForType:")]) } & 0xff) != 0 {
+                    for t in types {
+                        let already = st_get::<Item>(o)
+                            .and_then(|it| it.data.iter().find(|(k, _)| *k == t))
+                            .map(|(_, b)| !b.is_empty())
+                            .unwrap_or(false);
+                        if !already {
+                            unsafe { objc::msg_send(prov, "pasteboard:item:provideDataForType:", &[this, o, ns(&t)]) };
+                        }
+                    }
+                }
+            }
             let item = st_get::<Item>(o).cloned().unwrap_or_default();
             with_board(this, |b| b.items.push(item));
             ok = true;
@@ -332,9 +468,42 @@ unsafe extern "C" fn pb_write(this: u64, _: u64, objs: u64) -> u64 {
         } else if is_kind(o, "NSString") {
             ok |= set_bytes(this, "public.utf8-plain-text", text(o).into_bytes());
         } else if is_kind(o, "NSImage") {
+            if let Some(png) = super::image::image_to_png_bytes(o) {
+                ok |= set_bytes(this, "public.png", png);
+            }
             let tiff = unsafe { objc::msg_send(o, "TIFFRepresentation", &[]) };
             if tiff != 0 {
                 ok |= set_bytes(this, "public.tiff", bridge::data_bytes(tiff as _).unwrap_or_default());
+            }
+        } else if (unsafe { objc::msg_send(o, "respondsToSelector:", &[objc::selector("writableTypesForPasteboard:")]) } & 0xff) != 0 {
+            let wtypes = unsafe { objc::msg_send(o, "writableTypesForPasteboard:", &[this]) };
+            let wc = if wtypes != 0 { unsafe { objc::msg_send(wtypes, "count", &[]) } } else { 0 };
+            let mut item = Item::default();
+            for j in 0..wc {
+                let ty_obj = unsafe { objc::msg_send(wtypes, "objectAtIndex:", &[j]) };
+                let u = uti(&text(ty_obj));
+                if (unsafe { objc::msg_send(o, "respondsToSelector:", &[objc::selector("pasteboardPropertyListForType:")]) } & 0xff) != 0 {
+                    let v = unsafe { objc::msg_send(o, "pasteboardPropertyListForType:", &[ty_obj]) };
+                    if v != 0 {
+                        let bytes = if is_kind(v, "NSData") {
+                            bridge::data_bytes(v as _).unwrap_or_default()
+                        } else if is_kind(v, "NSString") {
+                            text(v).into_bytes()
+                        } else {
+                            let d = bridge::plist_write(v as _, 200);
+                            let b = bridge::data_bytes(d).unwrap_or_default();
+                            bridge::release(d);
+                            b
+                        };
+                        if !bytes.is_empty() {
+                            item.data.push((u, bytes));
+                            ok = true;
+                        }
+                    }
+                }
+            }
+            if !item.data.is_empty() {
+                with_board(this, |b| b.items.push(item));
             }
         }
     }
@@ -435,8 +604,30 @@ fn item(obj: u64) -> Option<&'static mut Item> {
     st_of::<Item>(obj, "NSPasteboardItem")
 }
 unsafe extern "C" fn it_types(this: u64, _: u64) -> u64 {
-    let v: Vec<u64> = item(this).map(|i| i.data.iter().map(|(t, _)| ns(t)).collect()).unwrap_or_default();
+    let v: Vec<u64> = item(this).map(|i| types_from_item(i).into_iter().map(|t| ns(&t)).collect()).unwrap_or_default();
     array_of(&v)
+}
+unsafe extern "C" fn it_set_provider(this: u64, _: u64, provider: u64, types: u64) -> u64 {
+    if provider == 0 || types == 0 {
+        return 0;
+    }
+    let n = unsafe { objc::msg_send(types, "count", &[]) };
+    let mut list = Vec::new();
+    for i in 0..n {
+        let t = uti(&text(unsafe { objc::msg_send(types, "objectAtIndex:", &[i]) }));
+        if !t.is_empty() {
+            list.push(t);
+        }
+    }
+    let Some(it) = item(this) else { return 0 };
+    for t in &list {
+        if !it.data.iter().any(|(k, _)| k == t) {
+            it.data.push((t.clone(), Vec::new()));
+        }
+    }
+    objc::retain_object(provider);
+    it.providers.push((provider, list));
+    1
 }
 fn it_set(this: u64, ty: &str, bytes: Vec<u8>) -> bool {
     let u = uti(ty);
@@ -450,7 +641,7 @@ fn it_set(this: u64, ty: &str, bytes: Vec<u8>) -> bool {
 }
 fn it_get(this: u64, ty: &str) -> Option<Vec<u8>> {
     let u = uti(ty);
-    item(this).and_then(|i| i.data.iter().find(|(t, _)| *t == u).map(|(_, d)| d.clone()))
+    item(this).and_then(|i| get_bytes_from_item(i, &u))
 }
 unsafe extern "C" fn it_set_string(this: u64, _: u64, s: u64, ty: u64) -> u64 { yes(it_set(this, &text(ty), text(s).into_bytes())) }
 unsafe extern "C" fn it_set_data(this: u64, _: u64, d: u64, ty: u64) -> u64 { yes(it_set(this, &text(ty), bridge::data_bytes(d as _).unwrap_or_default())) }
@@ -484,7 +675,7 @@ unsafe extern "C" fn it_plist(this: u64, _: u64, ty: u64) -> u64 {
     }
 }
 unsafe extern "C" fn it_avail(this: u64, _: u64, wanted: u64) -> u64 {
-    let have: Vec<String> = item(this).map(|i| i.data.iter().map(|(t, _)| t.clone()).collect()).unwrap_or_default();
+    let have: Vec<String> = item(this).map(|i| types_from_item(i)).unwrap_or_default();
     let n = unsafe { objc::msg_send(wanted, "count", &[]) };
     for i in 0..n {
         let t = unsafe { objc::msg_send(wanted, "objectAtIndex:", &[i]) };
@@ -503,6 +694,7 @@ pub fn register() {
         .inst("name", pb_name as *const (), "@@:")
         .inst("changeCount", pb_change as *const (), "q@:")
         .inst("clearContents", pb_clear as *const (), "q@:")
+        .inst("prepareForNewContentsWithOptions:", pb_prepare_new as *const (), "q@:Q")
         .inst("declareTypes:owner:", pb_declare as *const (), "q@:@@")
         .inst("addTypes:owner:", pb_add_types as *const (), "q@:@@")
         .inst("types", pb_types as *const (), "@@:")
@@ -516,11 +708,17 @@ pub fn register() {
         .inst("writeObjects:", pb_write as *const (), "B@:@")
         .inst("readObjectsForClasses:options:", pb_read as *const (), "@@:@@")
         .inst("canReadObjectForClasses:options:", pb_can_read as *const (), "B@:@@")
+        .inst("canReadItemWithDataConformingToTypes:", pb_can_read_item_types as *const (), "B@:@")
+        .inst("indexOfPasteboardItem:", pb_index_of_item as *const (), "Q@:@")
+        .inst("accessBehavior", pb_access_behavior as *const (), "q@:")
+        .inst("writeFileContents:", pb_write_file_contents as *const (), "B@:@")
+        .inst("readFileContentsType:toFile:", pb_read_file_contents as *const (), "@@:@@")
         .inst("pasteboardItems", pb_items as *const (), "@@:")
         .inst("releaseGlobally", pb_release_global as *const (), "v@:");
     let _ = root("NSPasteboardItem")
         .inst("init", init_self as *const (), "@@:")
         .inst("types", it_types as *const (), "@@:")
+        .inst("setDataProvider:forTypes:", it_set_provider as *const (), "B@:@@")
         .inst("setString:forType:", it_set_string as *const (), "B@:@@")
         .inst("setData:forType:", it_set_data as *const (), "B@:@@")
         .inst("setPropertyList:forType:", it_set_plist as *const (), "B@:@@")
@@ -528,6 +726,45 @@ pub fn register() {
         .inst("dataForType:", it_data as *const (), "@@:@")
         .inst("propertyListForType:", it_plist as *const (), "@@:@")
         .inst("availableTypeFromArray:", it_avail as *const (), "@@:@");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasteboard_prepare_and_png_tiff_roundtrip() {
+        crate::frameworks::foundation::ensure();
+        crate::frameworks::appkit::ensure();
+        let pb = unsafe { objc::msg_send(class("NSPasteboard"), "pasteboardWithUniqueName", &[]) };
+        let c1 = unsafe { objc::msg_send(pb, "prepareForNewContentsWithOptions:", &[0]) } as i64;
+        assert!(c1 >= 1);
+
+        // Encode a small 2x2 RGBA PNG and write it via NSPasteboardItem -> writeObjects:
+        let rgba = [255u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];
+        let png = crate::frameworks::coregraphics::cg::image::encode_png(2, 2, &rgba).unwrap();
+        let item = unsafe { objc::msg_send(class("NSPasteboardItem"), "new", &[]) };
+        let d = bridge::data_new(&png, false);
+        assert_eq!(unsafe { objc::msg_send(item, "setData:forType:", &[d as u64, ns("public.png")]) }, 1);
+        bridge::release(d);
+        let arr = array_of(&[item]);
+        assert_eq!(unsafe { objc::msg_send(pb, "writeObjects:", &[arr]) }, 1);
+
+        // Reading TIFF must transparently convert PNG -> TIFF, and NSImage initWithPasteboard: must succeed!
+        let tiff_data = unsafe { objc::msg_send(pb, "dataForType:", &[ns("public.tiff")]) };
+        assert_ne!(tiff_data, 0);
+        let tiff_bytes = bridge::data_bytes(tiff_data as _).unwrap();
+        assert!(tiff_bytes.starts_with(b"II*\0"));
+        let (w, h, dec, ty) = crate::frameworks::coregraphics::cg::image::decode_encoded(&tiff_bytes).unwrap();
+        assert_eq!((w, h, ty), (2, 2, "public.tiff"));
+        assert_eq!(dec[0..4], [255, 0, 0, 255]);
+
+        assert_eq!(unsafe { objc::msg_send(class("NSImage"), "canInitWithPasteboard:", &[pb]) }, 1);
+        let img = unsafe { objc::msg_send(class("NSImage"), "alloc", &[]) };
+        let img = unsafe { objc::msg_send(img, "initWithPasteboard:", &[pb]) };
+        assert_ne!(img, 0);
+        assert_eq!(unsafe { objc::msg_send(pb, "canReadItemWithDataConformingToTypes:", &[array_of(&[ns("public.image")])]) }, 1);
+    }
 }
 
 /// Test hook: raw bytes on a named pasteboard.
