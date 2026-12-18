@@ -3899,7 +3899,7 @@ dependencies = [
 
 [[package]]
 name = "obuntu-doctor"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fancy-regex",
  "hmac",

@@ -6,9 +6,11 @@ use serde_json::ser::Formatter;
 use serde_json::Value;
 use std::ffi::{CStr, CString};
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub type Runner<'a> = &'a dyn Fn(&[&str]) -> String;
@@ -365,19 +367,249 @@ pub struct Ran {
     pub stderr: String,
 }
 
-fn drain(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::Builder::new()
-        .stack_size(128 * 1024)
-        .spawn(move || {
-            let mut b = Vec::new();
-            let _ = r.read_to_end(&mut b);
-            b
-        })
-        .expect("spawn reader")
+pub(crate) type ThreadSpawner<'a> = &'a dyn Fn(&str, usize, Box<dyn FnOnce() + Send + 'static>) -> io::Result<std::thread::JoinHandle<()>>;
+
+fn default_thread_spawner(name: &str, stack_size: usize, f: Box<dyn FnOnce() + Send + 'static>) -> io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new().name(name.into()).stack_size(stack_size).spawn(f)
+}
+
+fn set_nonblocking(fd: libc::c_int) {
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags >= 0 {
+            let _ = libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+}
+
+struct InlineStdin {
+    pipe: ChildStdin,
+    data: Vec<u8>,
+    pos: usize,
+}
+
+enum StdinIo {
+    None,
+    Threaded(std::thread::JoinHandle<()>),
+    Inline(Option<InlineStdin>),
+}
+
+enum PipeIo<R> {
+    None,
+    Threaded(std::thread::JoinHandle<()>, Arc<Mutex<Vec<u8>>>),
+    Inline(Option<R>, Vec<u8>),
+}
+
+fn try_spawn_stdin(input: Option<&str>, pipe: Option<ChildStdin>, spawner: ThreadSpawner<'_>) -> StdinIo {
+    let (Some(text), Some(stdin)) = (input, pipe) else {
+        return StdinIo::None;
+    };
+    let data = text.as_bytes().to_vec();
+    if data.is_empty() {
+        drop(stdin);
+        return StdinIo::None;
+    }
+    let slot = Arc::new(Mutex::new(Some((stdin, data))));
+    let slot_bg = Arc::clone(&slot);
+    match spawner(
+        "obuntu-doctor-in",
+        64 * 1024,
+        Box::new(move || {
+            if let Some((mut writer, bytes)) = slot_bg.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = writer.write_all(&bytes);
+            }
+        }),
+    ) {
+        Ok(handle) => StdinIo::Threaded(handle),
+        Err(_) => {
+            let recovered = slot.lock().unwrap_or_else(|e| e.into_inner()).take().map(|(pipe, data)| InlineStdin { pipe, data, pos: 0 });
+            StdinIo::Inline(recovered)
+        }
+    }
+}
+
+fn try_spawn_reader<R: Read + Send + 'static>(pipe: Option<R>, spawner: ThreadSpawner<'_>) -> PipeIo<R> {
+    let Some(r) = pipe else {
+        return PipeIo::None;
+    };
+    let slot = Arc::new(Mutex::new(Some(r)));
+    let slot_bg = Arc::clone(&slot);
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let buf_bg = Arc::clone(&buf);
+    match spawner(
+        "obuntu-doctor-io",
+        128 * 1024,
+        Box::new(move || {
+            let mut local = Vec::new();
+            if let Some(mut reader) = slot_bg.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = reader.read_to_end(&mut local);
+            }
+            *buf_bg.lock().unwrap_or_else(|e| e.into_inner()) = local;
+        }),
+    ) {
+        Ok(handle) => PipeIo::Threaded(handle, buf),
+        Err(_) => {
+            let recovered = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            PipeIo::Inline(recovered, Vec::new())
+        }
+    }
+}
+
+fn drain_nonblocking<R: Read>(pipe: &mut Option<R>, buf: &mut Vec<u8>) {
+    let mut tmp = [0u8; 8192];
+    loop {
+        let Some(r) = pipe.as_mut() else {
+            return;
+        };
+        match r.read(&mut tmp) {
+            Ok(0) => {
+                *pipe = None;
+                return;
+            }
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
+            Err(_) => {
+                *pipe = None;
+                return;
+            }
+        }
+    }
+}
+
+fn push_nonblocking_stdin(slot: &mut Option<InlineStdin>) {
+    loop {
+        let Some(st) = slot.as_mut() else {
+            return;
+        };
+        if st.pos >= st.data.len() {
+            *slot = None;
+            return;
+        }
+        match st.pipe.write(&st.data[st.pos..]) {
+            Ok(0) => {
+                *slot = None;
+                return;
+            }
+            Ok(n) => {
+                st.pos += n;
+                if st.pos >= st.data.len() {
+                    *slot = None;
+                    return;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
+            Err(_) => {
+                *slot = None;
+                return;
+            }
+        }
+    }
+}
+
+fn poll_inline(stdin_io: &mut StdinIo, out_io: &mut PipeIo<ChildStdout>, err_io: &mut PipeIo<ChildStderr>, wait_ms: i32) -> bool {
+    let mut fds = [
+        libc::pollfd { fd: -1, events: 0, revents: 0 },
+        libc::pollfd { fd: -1, events: 0, revents: 0 },
+        libc::pollfd { fd: -1, events: 0, revents: 0 },
+    ];
+    let mut count = 0usize;
+    let mut idx_in = None;
+    let mut idx_out = None;
+    let mut idx_err = None;
+
+    if let StdinIo::Inline(Some(ref s)) = stdin_io {
+        idx_in = Some(count);
+        fds[count] = libc::pollfd { fd: s.pipe.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+        count += 1;
+    }
+    if let PipeIo::Inline(Some(ref r), _) = out_io {
+        idx_out = Some(count);
+        fds[count] = libc::pollfd { fd: r.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        count += 1;
+    }
+    if let PipeIo::Inline(Some(ref r), _) = err_io {
+        idx_err = Some(count);
+        fds[count] = libc::pollfd { fd: r.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        count += 1;
+    }
+    if count == 0 {
+        return false;
+    }
+    let rc = unsafe { libc::poll(fds.as_mut_ptr(), count as libc::nfds_t, wait_ms) };
+    if rc > 0 {
+        if let Some(i) = idx_in {
+            if fds[i].revents & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                if let StdinIo::Inline(ref mut s) = stdin_io {
+                    push_nonblocking_stdin(s);
+                }
+            }
+        }
+        if let Some(i) = idx_out {
+            if fds[i].revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                if let PipeIo::Inline(ref mut r, ref mut buf) = out_io {
+                    drain_nonblocking(r, buf);
+                }
+            }
+        }
+        if let Some(i) = idx_err {
+            if fds[i].revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                if let PipeIo::Inline(ref mut r, ref mut buf) = err_io {
+                    drain_nonblocking(r, buf);
+                }
+            }
+        }
+    }
+    true
+}
+
+fn join_all(stdin_io: StdinIo, out_io: PipeIo<ChildStdout>, err_io: PipeIo<ChildStderr>) -> (Vec<u8>, Vec<u8>) {
+    match stdin_io {
+        StdinIo::Threaded(h) => {
+            let _ = h.join();
+        }
+        StdinIo::Inline(s) => drop(s),
+        StdinIo::None => {}
+    }
+    let stdout = match out_io {
+        PipeIo::Threaded(h, buf) => {
+            let _ = h.join();
+            std::mem::take(&mut *buf.lock().unwrap_or_else(|e| e.into_inner()))
+        }
+        PipeIo::Inline(mut r, mut buf) => {
+            drain_nonblocking(&mut r, &mut buf);
+            buf
+        }
+        PipeIo::None => Vec::new(),
+    };
+    let stderr = match err_io {
+        PipeIo::Threaded(h, buf) => {
+            let _ = h.join();
+            std::mem::take(&mut *buf.lock().unwrap_or_else(|e| e.into_inner()))
+        }
+        PipeIo::Inline(mut r, mut buf) => {
+            drain_nonblocking(&mut r, &mut buf);
+            buf
+        }
+        PipeIo::None => Vec::new(),
+    };
+    (stdout, stderr)
 }
 
 /// Run a program to completion (stdin from `input`, or closed), killing it after `timeout`.
 pub fn run_full(argv: &[&str], timeout: Duration, input: Option<&str>, cwd: Option<&Path>, env: &[(String, String)]) -> Result<Ran, RunErr> {
+    run_full_with_spawner(argv, timeout, input, cwd, env, &default_thread_spawner)
+}
+
+pub(crate) fn run_full_with_spawner(
+    argv: &[&str],
+    timeout: Duration,
+    input: Option<&str>,
+    cwd: Option<&Path>,
+    env: &[(String, String)],
+    spawner: ThreadSpawner<'_>,
+) -> Result<Ran, RunErr> {
     let Some((prog, rest)) = argv.split_first() else {
         return Err(RunErr::NotFound);
     };
@@ -394,37 +626,51 @@ pub fn run_full(argv: &[&str], timeout: Duration, input: Option<&str>, cwd: Opti
         io::ErrorKind::NotFound => RunErr::NotFound,
         _ => RunErr::Other(e.to_string()),
     })?;
-    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-        let data = text.as_bytes().to_vec();
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&data);
-        });
+    let mut stdin_io = try_spawn_stdin(input, child.stdin.take(), spawner);
+    let mut out_io = try_spawn_reader(child.stdout.take(), spawner);
+    let mut err_io = try_spawn_reader(child.stderr.take(), spawner);
+    if let StdinIo::Inline(Some(ref s)) = stdin_io {
+        set_nonblocking(s.pipe.as_raw_fd());
     }
-    let out = drain(child.stdout.take().expect("piped"));
-    let err = drain(child.stderr.take().expect("piped"));
+    if let PipeIo::Inline(Some(ref r), _) = out_io {
+        set_nonblocking(r.as_raw_fd());
+    }
+    if let PipeIo::Inline(Some(ref r), _) = err_io {
+        set_nonblocking(r.as_raw_fd());
+    }
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) => {
-                if start.elapsed() >= timeout {
+                let elapsed = start.elapsed();
+                if elapsed >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = out.join();
-                    let _ = err.join();
+                    let _ = join_all(stdin_io, out_io, err_io);
                     return Err(RunErr::Timeout);
                 }
-                std::thread::sleep(Duration::from_millis(2));
+                let rem_ms = timeout.saturating_sub(elapsed).as_millis().min(5) as i32;
+                let wait_ms = rem_ms.max(1);
+                if !poll_inline(&mut stdin_io, &mut out_io, &mut err_io, wait_ms) {
+                    std::thread::sleep(Duration::from_millis(wait_ms.min(2) as u64));
+                }
             }
-            Err(e) => return Err(RunErr::Other(e.to_string())),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = join_all(stdin_io, out_io, err_io);
+                return Err(RunErr::Other(e.to_string()));
+            }
         }
     };
+    let (stdout, stderr) = join_all(stdin_io, out_io, err_io);
     use std::os::unix::process::ExitStatusExt;
     let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
     Ok(Ran {
         code,
-        stdout: String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned(),
-        stderr: String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned(),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
     })
 }
 
@@ -437,7 +683,43 @@ pub fn sys_run_t(argv: &[&str], secs: u64) -> String {
     run_full(argv, Duration::from_secs(secs), None, None, &[]).map(|r| r.stdout).unwrap_or_default()
 }
 
-/// Spawn a detached program (own session, no stdio) and reap it from a tiny thread.
+struct DetachedReaper {
+    children: Mutex<Vec<Child>>,
+    cv: Condvar,
+    started: AtomicBool,
+}
+
+fn detached_reaper() -> &'static DetachedReaper {
+    static REAPER: OnceLock<DetachedReaper> = OnceLock::new();
+    REAPER.get_or_init(|| DetachedReaper {
+        children: Mutex::new(Vec::new()),
+        cv: Condvar::new(),
+        started: AtomicBool::new(false),
+    })
+}
+
+fn ensure_reaper_thread(reaper: &'static DetachedReaper) {
+    if reaper.started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("obuntu-doctor-reaper".into()).stack_size(64 * 1024).spawn(move || {
+        let mut list = reaper.children.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            list.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+            if list.is_empty() {
+                list = reaper.cv.wait(list).unwrap_or_else(|e| e.into_inner());
+            } else {
+                let (guard, _) = reaper.cv.wait_timeout(list, Duration::from_millis(250)).unwrap_or_else(|e| e.into_inner());
+                list = guard;
+            }
+        }
+    });
+    if spawned.is_err() {
+        reaper.started.store(false, Ordering::Release);
+    }
+}
+
+/// Spawn a detached program (own session, no stdio) and reap it from a single shared background thread.
 pub fn spawn_detached(argv: &[String], env: &[(String, String)]) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
     let (prog, rest) = argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty command"))?;
@@ -452,9 +734,14 @@ pub fn spawn_detached(argv: &[String], env: &[(String, String)]) -> io::Result<(
             Ok(())
         });
     }
-    let mut child = cmd.spawn()?;
-    std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
-        let _ = child.wait();
-    })?;
+    let child = cmd.spawn()?;
+    let reaper = detached_reaper();
+    {
+        let mut list = reaper.children.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+        list.push(child);
+    }
+    ensure_reaper_thread(reaper);
+    reaper.cv.notify_one();
     Ok(())
 }

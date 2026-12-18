@@ -118,14 +118,16 @@ dpkg-deb -I "/out/obuntu-s1_${PKG_VER}_${ARCH}.deb"
 D=/pkg-doctor
 mkdir -p $D/usr/bin $D/usr/share/doc/obuntu-doctor $D/DEBIAN
 install -m 0755 target/release/obuntu-doctor $D/usr/bin/obuntu-doctor
-./target/release/obuntu-doctor --version
+DOCTOR_VER="$(./target/release/obuntu-doctor --version)"
+echo "${DOCTOR_VER}"
+DOCTOR_PKG_VER="${DOCTOR_VER##* }-1obuntu1~26.04"
 printf 'obuntu-doctor: notices crashes and failed services, explains them (known fixes first, local AI second) and drafts a report you approve.\nSource: https://github.com/obuntu-os/obuntu (rust/obuntu-doctor). MIT.\n' \
   > $D/usr/share/doc/obuntu-doctor/copyright
 printf 'Source: obuntu-doctor\n\nPackage: obuntu-doctor\nArchitecture: any\n' > /tmp/shlibs/debian/control
 DOCLIBS="$(cd /tmp/shlibs && dpkg-shlibdeps -O $D/usr/bin/obuntu-doctor | sed 's/^shlibs:Depends=//')"
 cat > $D/DEBIAN/control <<EOF
 Package: obuntu-doctor
-Version: ${PKG_VER}
+Version: ${DOCTOR_PKG_VER}
 Section: utils
 Priority: optional
 Architecture: ${ARCH}
@@ -139,8 +141,8 @@ Description: Obuntu Doctor: notices crashes and failed services, explains them (
  program: about 2 MB of memory while idle and no Python in the background.
  Optional zero-PII push webhooks are off until you add one.
 EOF
-dpkg-deb --root-owner-group --build $D "/out/obuntu-doctor_${PKG_VER}_${ARCH}.deb"
-dpkg-deb -I "/out/obuntu-doctor_${PKG_VER}_${ARCH}.deb"
+dpkg-deb --root-owner-group --build $D "/out/obuntu-doctor_${DOCTOR_PKG_VER}_${ARCH}.deb"
+dpkg-deb -I "/out/obuntu-doctor_${DOCTOR_PKG_VER}_${ARCH}.deb"
 SCRIPT
 
 CMD ["sh", "-c", "rm -f /export/obuntu-ai-studio_*_$(dpkg --print-architecture).deb /export/obuntu-s1_*_$(dpkg --print-architecture).deb /export/obuntu-doctor_*_$(dpkg --print-architecture).deb && cp -v /out/*.deb /export/"]

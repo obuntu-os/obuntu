@@ -2189,3 +2189,239 @@ fn transient_t3code_scopes_and_timeout_variants_stay_quiet_without_hooks() {
     assert!(h.f.popup_titles().iter().any(|t| t.contains("obuntu-mac")));
     assert!(h.f.popup_titles().iter().any(|t| t.contains("finalrd")));
 }
+
+#[test]
+fn async_hook_burst_stays_bounded_and_never_blocks_or_panics() {
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Condvar;
+    use std::thread::ThreadId;
+    use std::time::Instant;
+
+    let h = Hk { f: Fx::new() };
+    h.write_hooks(json!({
+        "webhooks": [{"name": "burst", "url": "https://example.invalid/burst"}],
+        "commands": [["/usr/bin/true", "--burst"]],
+    }));
+
+    // 1. Burst of 60 events against an isolated bounded pool with a gated slow poster:
+    //    verifies caller never blocks, thread count is strictly <= MAX_HOOK_WORKERS, and excess drops cleanly.
+    let pool = hooks::HookPool::new(hooks::MAX_HOOK_WORKERS, 16);
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_concurrent = Arc::new(AtomicUsize::new(0));
+    let delivered = Arc::new(AtomicUsize::new(0));
+    let threads: Arc<Mutex<HashSet<ThreadId>>> = Arc::new(Mutex::new(HashSet::new()));
+    let spawned: Spawned = Default::default();
+
+    let gate_p = Arc::clone(&gate);
+    let active_p = Arc::clone(&active);
+    let max_p = Arc::clone(&max_concurrent);
+    let delivered_p = Arc::clone(&delivered);
+    let threads_p = Arc::clone(&threads);
+    let poster: Poster = Arc::new(move |_url: &str, _h: &[(String, String)], _b: &[u8]| {
+        threads_p.lock().unwrap().insert(std::thread::current().id());
+        let cur = active_p.fetch_add(1, Ordering::SeqCst) + 1;
+        max_p.fetch_max(cur, Ordering::SeqCst);
+        let (lock, cv) = &*gate_p;
+        let mut open = lock.lock().unwrap();
+        while !*open {
+            let (g, _) = cv.wait_timeout(open, Duration::from_secs(5)).unwrap();
+            open = g;
+        }
+        drop(open);
+        delivered_p.fetch_add(1, Ordering::SeqCst);
+        active_p.fetch_sub(1, Ordering::SeqCst);
+        Ok(200)
+    });
+    let d = Delivery { poster, spawn: fake_spawn(&spawned), async_mode: true };
+
+    let start = Instant::now();
+    let mut queued_events = 0usize;
+    let mut dropped_events = 0usize;
+    for i in 0..60 {
+        let prob = json!({"id": format!("burst-{i:03}"), "kind": "crash", "count": 1, "origin": {"origin": "obuntu"}});
+        let res = hooks::dispatch_with_pool(&prob, true, &h.f.store, Some(1000.0 + i as f64), &d, &pool);
+        assert_eq!(res.len(), 2);
+        if res[0]["queued"] == json!(true) {
+            queued_events += 1;
+        } else {
+            assert_eq!(res[0]["dropped"], json!(true));
+            dropped_events += 1;
+        }
+    }
+    // Caller returned without waiting on the blocked poster.
+    assert!(start.elapsed() < Duration::from_secs(2), "dispatch burst blocked caller: {:?}", start.elapsed());
+    assert!(queued_events >= 1 && queued_events <= 16 + hooks::MAX_HOOK_WORKERS);
+    assert!(dropped_events > 0 && pool.dropped() == dropped_events);
+
+    // Release the gate and wait for all queued deliveries to complete.
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let wait_start = Instant::now();
+    while delivered.load(Ordering::SeqCst) < queued_events && wait_start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(delivered.load(Ordering::SeqCst), queued_events);
+    assert_eq!(spawned.lock().unwrap().len(), queued_events);
+    assert!(max_concurrent.load(Ordering::SeqCst) <= hooks::MAX_HOOK_WORKERS);
+    assert!(threads.lock().unwrap().len() <= hooks::MAX_HOOK_WORKERS);
+    assert!(pool.peak_workers() <= hooks::MAX_HOOK_WORKERS);
+
+    // 2. End-to-end burst of 55 fast events through the global hooks::dispatch pool.
+    let h2 = Hk { f: Fx::new() };
+    h2.write_hooks(json!({"webhooks": [{"name": "fast", "url": "https://example.invalid/fast"}], "commands": []}));
+    let fast_active = Arc::new(AtomicUsize::new(0));
+    let fast_max = Arc::new(AtomicUsize::new(0));
+    let fast_done = Arc::new(AtomicUsize::new(0));
+    let fast_threads: Arc<Mutex<HashSet<ThreadId>>> = Arc::new(Mutex::new(HashSet::new()));
+    let fa = Arc::clone(&fast_active);
+    let fm = Arc::clone(&fast_max);
+    let fd = Arc::clone(&fast_done);
+    let ft = Arc::clone(&fast_threads);
+    let fast_poster: Poster = Arc::new(move |_url: &str, _h: &[(String, String)], _b: &[u8]| {
+        ft.lock().unwrap().insert(std::thread::current().id());
+        let cur = fa.fetch_add(1, Ordering::SeqCst) + 1;
+        fm.fetch_max(cur, Ordering::SeqCst);
+        fd.fetch_add(1, Ordering::SeqCst);
+        fa.fetch_sub(1, Ordering::SeqCst);
+        Ok(200)
+    });
+    let fast_d = Delivery { poster: fast_poster, spawn: hooks::default_spawn(), async_mode: true };
+    let mut fast_queued = 0usize;
+    for i in 0..55 {
+        let prob = json!({"id": format!("fast-{i:03}"), "kind": "crash", "count": 1, "origin": {"origin": "obuntu"}});
+        let res = hooks::dispatch(&prob, true, &h2.f.store, Some(2000.0 + i as f64), &fast_d);
+        if res.first().and_then(|v| v["queued"].as_bool()).unwrap_or(false) {
+            fast_queued += 1;
+        }
+    }
+    let wait_fast = Instant::now();
+    while fast_done.load(Ordering::SeqCst) < fast_queued && wait_fast.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(fast_queued > 0);
+    assert_eq!(fast_done.load(Ordering::SeqCst), fast_queued);
+    assert!(fast_max.load(Ordering::SeqCst) <= hooks::MAX_HOOK_WORKERS);
+    assert!(fast_threads.lock().unwrap().len() <= hooks::MAX_HOOK_WORKERS);
+}
+
+#[test]
+fn run_full_pipe_readers_join_cleanly_on_timeout() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ActiveGuard(Arc<AtomicUsize>);
+    impl Drop for ActiveGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    let spawned = Arc::new(AtomicUsize::new(0));
+    let active = Arc::new(AtomicUsize::new(0));
+    let spawned_c = Arc::clone(&spawned);
+    let active_c = Arc::clone(&active);
+    let counting_spawner = move |name: &str, stack_size: usize, f: Box<dyn FnOnce() + Send + 'static>| {
+        spawned_c.fetch_add(1, Ordering::SeqCst);
+        active_c.fetch_add(1, Ordering::SeqCst);
+        let active_bg = Arc::clone(&active_c);
+        std::thread::Builder::new().name(name.into()).stack_size(stack_size).spawn(move || {
+            let _guard = ActiveGuard(active_bg);
+            f();
+        })
+    };
+
+    let res = util::run_full_with_spawner(
+        &["sh", "-c", "echo hi; exec sleep 10"],
+        Duration::from_millis(80),
+        Some("stdin-data\n"),
+        None,
+        &[],
+        &counting_spawner,
+    );
+    assert!(matches!(res, Err(util::RunErr::Timeout)));
+    assert!(spawned.load(Ordering::SeqCst) >= 2);
+    // Every spawned reader/writer thread must already be joined before run_full returns.
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn run_full_never_panics_on_thread_spawn_failure() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let always_would_block = |_name: &str, _stack: usize, _f: Box<dyn FnOnce() + Send + 'static>| -> std::io::Result<std::thread::JoinHandle<()>> {
+        Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+    };
+
+    // 1. Stdin + stdout + stderr all work inline with zero helper threads.
+    let ran = util::run_full_with_spawner(
+        &["sh", "-c", "cat; echo err-line >&2"],
+        Duration::from_secs(5),
+        Some("hello-inline\n"),
+        None,
+        &[],
+        &always_would_block,
+    )
+    .expect("inline fallback should succeed");
+    assert_eq!(ran.code, 0);
+    assert_eq!(ran.stdout, "hello-inline\n");
+    assert_eq!(ran.stderr, "err-line\n");
+
+    // 2. Large (>64KB pipe buffer) simultaneous stdout + stderr does not deadlock when thread spawn fails.
+    let big = util::run_full_with_spawner(
+        &["python3", "-c", "import sys; sys.stdout.write('A'*131072); sys.stderr.write('B'*131072)"],
+        Duration::from_secs(5),
+        None,
+        None,
+        &[],
+        &always_would_block,
+    )
+    .expect("large inline pipe output should succeed without deadlock");
+    assert_eq!(big.code, 0);
+    assert_eq!(big.stdout.len(), 131072);
+    assert_eq!(big.stderr.len(), 131072);
+
+    // 3. Timeout still fires cleanly when thread spawn fails.
+    let timed = util::run_full_with_spawner(&["sleep", "10"], Duration::from_millis(80), None, None, &[], &always_would_block);
+    assert!(matches!(timed, Err(util::RunErr::Timeout)));
+
+    // 4. Partial spawn failure: 1st thread spawns, subsequent spawns fail with WouldBlock; spawned thread is still joined.
+    struct ActiveGuard(Arc<AtomicUsize>);
+    impl Drop for ActiveGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let active = Arc::new(AtomicUsize::new(0));
+    let attempts_c = Arc::clone(&attempts);
+    let active_c = Arc::clone(&active);
+    let partial_spawner = move |name: &str, stack: usize, f: Box<dyn FnOnce() + Send + 'static>| {
+        if attempts_c.fetch_add(1, Ordering::SeqCst) == 0 {
+            active_c.fetch_add(1, Ordering::SeqCst);
+            let active_bg = Arc::clone(&active_c);
+            std::thread::Builder::new().name(name.into()).stack_size(stack).spawn(move || {
+                let _guard = ActiveGuard(active_bg);
+                f();
+            })
+        } else {
+            Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+        }
+    };
+    let mixed = util::run_full_with_spawner(
+        &["sh", "-c", "cat; echo mixed-err >&2"],
+        Duration::from_secs(5),
+        Some("mixed-in\n"),
+        None,
+        &[],
+        &partial_spawner,
+    )
+    .expect("partial spawn failure should succeed");
+    assert_eq!(mixed.code, 0);
+    assert_eq!(mixed.stdout, "mixed-in\n");
+    assert_eq!(mixed.stderr, "mixed-err\n");
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+}
