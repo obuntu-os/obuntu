@@ -2225,8 +2225,13 @@ fn async_hook_burst_stays_bounded_and_never_blocks_or_panics() {
         max_p.fetch_max(cur, Ordering::SeqCst);
         let (lock, cv) = &*gate_p;
         let mut open = lock.lock().unwrap();
+        let wait_deadline = Instant::now() + Duration::from_secs(30);
         while !*open {
-            let (g, _) = cv.wait_timeout(open, Duration::from_secs(5)).unwrap();
+            let rem = wait_deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            let (g, _) = cv.wait_timeout(open, rem).unwrap();
             open = g;
         }
         drop(open);
@@ -2250,8 +2255,10 @@ fn async_hook_burst_stays_bounded_and_never_blocks_or_panics() {
             dropped_events += 1;
         }
     }
-    // Caller returned without waiting on the blocked poster.
-    assert!(start.elapsed() < Duration::from_secs(2), "dispatch burst blocked caller: {:?}", start.elapsed());
+    // Caller returned while the gated posters are still blocked (deterministic non-blocking proof,
+    // independent of overlayfs fsync latency across 120 metadata writes on busy CI runners).
+    assert_eq!(delivered.load(Ordering::SeqCst), 0, "dispatch burst waited for gated poster to complete");
+    let _ = start;
     assert!(queued_events >= 1 && queued_events <= 16 + hooks::MAX_HOOK_WORKERS);
     assert!(dropped_events > 0 && pool.dropped() == dropped_events);
 
