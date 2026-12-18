@@ -570,7 +570,28 @@ Scope {
                 return false;
             }
 
-            Item {
+            Shortcut {
+                sequence: "Escape"
+                enabled: win.visible
+                onActivated: cap.cancel("esc")
+            }
+            Shortcut {
+                sequence: "F"
+                enabled: win.visible
+                onActivated: win.captureFullMonitor()
+            }
+            Shortcut {
+                sequence: "Return"
+                enabled: win.visible
+                onActivated: win.handleKey(Qt.Key_Return)
+            }
+            Shortcut {
+                sequence: "Space"
+                enabled: win.visible
+                onActivated: win.handleKey(Qt.Key_Space)
+            }
+
+            FocusScope {
                 id: keyCatcher
                 anchors.fill: parent
                 focus: win.visible
