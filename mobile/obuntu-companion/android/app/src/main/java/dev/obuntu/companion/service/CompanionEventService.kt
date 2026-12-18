@@ -1,5 +1,6 @@
 package dev.obuntu.companion.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,11 +8,13 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import dev.obuntu.companion.R
 import dev.obuntu.companion.crypto.ObuntuCrypto
 import dev.obuntu.companion.model.CompanionCard
@@ -213,6 +216,11 @@ class CompanionEventService : Service() {
     }
 
     private fun updateStatusNotification(text: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
         runCatching {
             NotificationManagerCompat.from(this).notify(NOTIF_ID_FOREGROUND, buildStatusNotification(text))
         }
@@ -269,6 +277,11 @@ class CompanionEventService : Service() {
             builder.addAction(0, denyLabel, actionPendingIntent(host.deviceId, card, "deny", 101))
         }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
         runCatching {
             NotificationManagerCompat.from(this).notify(NOTIF_ID_PROMPT, builder.build())
         }

@@ -2,6 +2,8 @@ package dev.obuntu.companion
 
 import dev.obuntu.companion.crypto.ObuntuCrypto
 import dev.obuntu.companion.model.QrPairingPayload
+import dev.obuntu.companion.model.SseEvent
+import dev.obuntu.companion.net.CompanionApi
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -124,5 +126,49 @@ class ObuntuCryptoTest {
         assertEquals(exp.getString("k"), nativeQr.identityFingerprint)
         assertEquals(exp.getString("pin_b64u"), nativeQr.spkiPinB64u)
         assertFalse(ObuntuCrypto.verify(ByteArray(65), ByteArray(4), ByteArray(64)))
+    }
+
+    @Test
+    fun verifiesPairingPasswordAndSseFrames() {
+        val v = loadVectors()
+        val idPub = ObuntuCrypto.unb64u(v.getJSONObject("keys").getJSONObject("identity").getString("public_raw_b64u"))
+        val encKey = v.getJSONObject("keys").getJSONObject("enc")
+        val encPriv = ObuntuCrypto.privateKeyFromScalar(encKey.getString("private_scalar_hex"))
+        val encPub = ObuntuCrypto.unb64u(encKey.getString("public_raw_b64u"))
+
+        val pair = v.getJSONObject("pairing")
+        val pairBind = ObuntuCrypto.pairBind(pair.getString("token"), pair.getString("nonce"))
+        assertEquals(pair.getString("pair_bind"), pairBind)
+        val ephPriv = ObuntuCrypto.privateKeyFromScalar(pair.getString("ephemeral_private_scalar_hex"))
+        val ephPub = ObuntuCrypto.pubFromRaw(ObuntuCrypto.unb64u(pair.getString("ephemeral_public_raw_b64u")))
+        val blob = ObuntuCrypto.encryptPasswordWithParams(
+            encPubRaw = encPub,
+            plaintextUtf8 = pair.getString("password_utf8").toByteArray(StandardCharsets.UTF_8),
+            aad = pairBind,
+            ephemeralKeyPair = KeyPair(ephPub, ephPriv),
+            iv12 = hexToBytes(pair.getString("iv_hex"))
+        )
+        assertEquals(pair.getString("pw_blob_b64u"), ObuntuCrypto.b64u(blob))
+        assertArrayEquals(
+            pair.getString("password_utf8").toByteArray(StandardCharsets.UTF_8),
+            ObuntuCrypto.decryptPassword(encPriv, blob, pairBind)
+        )
+
+        val sse = v.getJSONObject("sse")
+        val handshakeMsg = ObuntuCrypto.responseMessage(
+            sse.getString("handshake_nonce"),
+            200,
+            "text/event-stream".toByteArray(StandardCharsets.UTF_8)
+        )
+        assertEquals(sse.getString("handshake_message_utf8"), String(handshakeMsg, StandardCharsets.UTF_8))
+        assertTrue(ObuntuCrypto.verify(idPub, handshakeMsg, ObuntuCrypto.unb64u(sse.getString("handshake_sig_b64u"))))
+
+        val frames = sse.getJSONObject("frames")
+        val cardFrame = frames.getString("card")
+        val cardData = cardFrame.lineSequence().first { it.startsWith("data:") }.substring(5).trim()
+        val parsedCard = CompanionApi.parseSseFrame("card", cardData) as? SseEvent.Card
+        assertNotNull(parsedCard)
+        assertEquals("system-auth", parsedCard!!.card.kind)
+        assertEquals("pkexec", parsedCard.card.program)
     }
 }

@@ -82,7 +82,7 @@ struct PromptsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(card.displayTitle)
                 .font(.title3.weight(.bold))
-                .foregroundStyle(card.isOsPrompt ? .yellow : .primary)
+                .foregroundStyle(card.isOsPrompt ? Color.yellow : Color.primary)
 
             Text(card.summary)
                 .font(.body)

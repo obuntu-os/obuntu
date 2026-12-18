@@ -22,8 +22,7 @@ targets:
         CFBundleDisplayName: Obuntu Companion
         CFBundleShortVersionString: "1.0.0"
         CFBundleVersion: "1"
-        UILaunchScreen:
-          UIColorName: ""
+        UILaunchScreen: {}
         NSFaceIDUsageDescription: "Verify your identity with Face ID or Touch ID before approving root password, sudo, or USB device prompts on your Obuntu computer."
         NSCameraUsageDescription: "Scan the one-time pairing QR code shown on your Obuntu computer."
         NSLocalNetworkUsageDescription: "Connect directly to your paired Obuntu computer on your local network or Tailscale mesh."
@@ -32,10 +31,16 @@ targets:
             CFBundleURLSchemes:
               - obp1
         ITSAppUsesNonExemptEncryption: false
+    scheme:
+      testTargets:
+        - ObuntuCompanionTests
   ObuntuCompanionTests:
     type: bundle.unit-test
     platform: iOS
     deploymentTarget: "16.0"
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
     sources:
       - path: Tests/ObuntuCompanionTests
     dependencies:

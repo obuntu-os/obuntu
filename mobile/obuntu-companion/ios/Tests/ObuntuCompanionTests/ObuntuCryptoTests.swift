@@ -1,7 +1,11 @@
 import CryptoKit
 import Foundation
 import XCTest
+#if canImport(ObuntuCompanionCore)
 @testable import ObuntuCompanionCore
+#else
+@testable import ObuntuCompanion
+#endif
 
 final class ObuntuCryptoTests: XCTestCase {
     private func loadVectors() throws -> [String: Any] {
@@ -102,5 +106,57 @@ final class ObuntuCryptoTests: XCTestCase {
         XCTAssertEqual(nativeQr.token, exp["token"] as? String)
         XCTAssertEqual(nativeQr.identityFingerprint, exp["k"] as? String)
         XCTAssertEqual(nativeQr.spkiPinB64u, exp["pin_b64u"] as? String)
+    }
+
+    func testPairingPasswordAndSseFrames() throws {
+        let v = try loadVectors()
+        let keys = try XCTUnwrap(v["keys"] as? [String: Any])
+        let idKey = try XCTUnwrap(keys["identity"] as? [String: Any])
+        let encKey = try XCTUnwrap(keys["enc"] as? [String: Any])
+        let idPub = try XCTUnwrap(ObuntuCrypto.unb64u(idKey["public_raw_b64u"] as! String))
+        let encPub = try XCTUnwrap(ObuntuCrypto.unb64u(encKey["public_raw_b64u"] as! String))
+        let encPriv = try P256.KeyAgreement.PrivateKey(rawRepresentation: hexToData(encKey["private_scalar_hex"] as! String))
+
+        let pair = try XCTUnwrap(v["pairing"] as? [String: Any])
+        let pairBind = ObuntuCrypto.pairBind(token: pair["token"] as! String, nonce: pair["nonce"] as! String)
+        XCTAssertEqual(pairBind, pair["pair_bind"] as? String)
+        let ephPriv = try P256.KeyAgreement.PrivateKey(rawRepresentation: hexToData(pair["ephemeral_private_scalar_hex"] as! String))
+        let nonce = try AES.GCM.Nonce(data: hexToData(pair["iv_hex"] as! String))
+        let blob = try ObuntuCrypto.encryptPasswordWithParams(
+            encPubRaw: encPub,
+            plaintext: Data((pair["password_utf8"] as! String).utf8),
+            aad: pairBind,
+            ephemeralKey: ephPriv,
+            nonce: nonce
+        )
+        XCTAssertEqual(ObuntuCrypto.b64u(blob), pair["pw_blob_b64u"] as? String)
+        XCTAssertEqual(
+            ObuntuCrypto.decryptPassword(encPrivateKey: encPriv, blob: blob, aad: pairBind),
+            Data((pair["password_utf8"] as! String).utf8)
+        )
+
+        let sse = try XCTUnwrap(v["sse"] as? [String: Any])
+        let handshakeMsg = ObuntuCrypto.responseMessage(
+            nonce: sse["handshake_nonce"] as! String,
+            status: 200,
+            body: Data("text/event-stream".utf8)
+        )
+        XCTAssertEqual(String(data: handshakeMsg, encoding: .utf8), sse["handshake_message_utf8"] as? String)
+        XCTAssertTrue(ObuntuCrypto.verify(
+            pubRaw: idPub,
+            message: handshakeMsg,
+            rawSig64: try XCTUnwrap(ObuntuCrypto.unb64u(sse["handshake_sig_b64u"] as! String))
+        ))
+
+        let frames = try XCTUnwrap(sse["frames"] as? [String: String])
+        let cardFrame = try XCTUnwrap(frames["card"])
+        let cardDataLine = try XCTUnwrap(cardFrame.split(separator: "\n").first { $0.hasPrefix("data:") })
+        let cardJson = String(cardDataLine.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+        guard case .card(let parsedCard)? = CompanionClient.parseSseFrame(eventType: "card", jsonText: cardJson) else {
+            XCTFail("Expected parsed SSE card event")
+            return
+        }
+        XCTAssertEqual(parsedCard.kind, "system-auth")
+        XCTAssertEqual(parsedCard.program, "pkexec")
     }
 }

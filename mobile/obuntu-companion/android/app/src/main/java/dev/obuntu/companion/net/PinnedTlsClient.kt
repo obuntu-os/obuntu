@@ -70,7 +70,7 @@ object PinnedTlsClient {
                 systemTrustManager.acceptedIssuers
         }
 
-        val sslContext = SSLContext.getInstance("TLSv1.3").apply {
+        val sslContext = SSLContext.getInstance("TLS").apply {
             init(null, arrayOf(trustManager), SecureRandom())
         }
 

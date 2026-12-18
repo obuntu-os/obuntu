@@ -101,3 +101,28 @@ open ObuntuCompanion.xcodeproj
 1. Select the **ObuntuCompanion** target → **Signing & Capabilities** → choose your Apple Development Team.
 2. Connect your iPhone or iPad and press **Run (`⌘R`)** to install.
 3. On Obuntu, open **Super+Space → Connect → Phone companion → Pair a phone** and scan/paste the pairing QR code.
+
+---
+
+## CI Builds & GitHub Release Artifacts
+
+The GitHub Actions workflow [`.github/workflows/build-phone-companion.yml`](../../.github/workflows/build-phone-companion.yml) automatically builds, tests, and packages both native companion apps on pushes to `master`, pull requests touching `mobile/obuntu-companion/**`, version tags (`v*`), and manual `workflow_dispatch` runs:
+
+- **Android (`obuntu-companion-android`)**:
+  - Runs JVM cryptographic test-vector unit tests (`:app:testDebugUnitTest`) and builds `:app:assembleDebug` + `:app:assembleRelease`.
+  - Produces `Obuntu-Companion-debug.apk`, `Obuntu-Companion-release-unsigned.apk` (or signed `Obuntu-Companion-release.apk` when signing secrets are configured), and `SHA256SUMS`.
+- **iOS (`obuntu-companion-ios`)**:
+  - Runs SwiftPM cryptographic test-vector unit tests (`swift test`), generates `ObuntuCompanion.xcodeproj` via XcodeGen, compiles an unsigned Release `iphoneos` bundle, and packages `Obuntu-Companion-iOS-unsigned.ipa` (for re-signing with your Apple Development Team via Xcode / AltStore / SideStore) plus `SHA256SUMS`.
+- **Tagged Releases (`v*`)**:
+  - Automatically attaches the Android APKs, unsigned iOS IPA, and combined `SHA256SUMS-phone-companion` to the corresponding GitHub Release.
+
+### Optional Android Release Signing Secrets
+
+Release signing is safely skipped on pull requests and when secrets are unset. To publish a signed `Obuntu-Companion-release.apk` on `master` pushes and `v*` releases, configure these repository secrets in GitHub Actions:
+
+| Secret | Description |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | Base64-encoded PKCS#12 / JKS release keystore (`base64 -w0 release.keystore`) |
+| `ANDROID_KEYSTORE_PASSWORD` | Keystore password |
+| `ANDROID_KEY_ALIAS` | Signing key alias inside the keystore |
+| `ANDROID_KEY_PASSWORD` | Password for the signing key alias |
