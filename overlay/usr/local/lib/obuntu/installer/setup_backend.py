@@ -37,7 +37,7 @@ THEME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 VALID_PROFILES = ("bare", "standard", "developer", "ai", "custom")
 VALID_APP_SETS = ("bare", "standard")
 VALID_LAYOUTS = ("freedom", "stacked", "tiling", "master")
-VALID_FILE_MANAGERS = ("flea", "thunar")
+VALID_FILE_MANAGERS = ("flea", "thunar", "none")
 VALID_BROWSERS = ("zen", "ladybird", "brave", "firefox", "chromium", "chrome", "none")
 VALID_DOCK_STYLES = ("obuntu", "spacedock", "autohide", "hidden")
 VALID_BAR_STYLES = ("default", "minimal", "autohide", "hidden")
@@ -196,7 +196,7 @@ FILE_MANAGERS_META = [
     {
         "id": "flea",
         "title": "Flea",
-        "badge": "Default",
+        "badge": "Recommended",
         "icon": "󰉋",
         "summary": "Fast native Rust/GPUI file manager with Quick Look, SMB/SFTP, and Tailscale places.",
     },
@@ -206,6 +206,13 @@ FILE_MANAGERS_META = [
         "badge": "Classic",
         "icon": "󰝰",
         "summary": "Lightweight classic GTK file manager with thumbnail and archive plugins.",
+    },
+    {
+        "id": "none",
+        "title": "None (terminal only)",
+        "badge": "Smallest",
+        "icon": "󰆍",
+        "summary": "Skip installing a graphical file manager for the smallest footprint; install one anytime later.",
     },
 ]
 

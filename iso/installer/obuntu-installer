@@ -179,7 +179,7 @@ if app_set:
     if browser not in ("zen", "ladybird", "firefox", "chromium", "brave", "chrome", "none"):
         sys.exit("obuntu-installer: bad browser " + browser)
     files = env("OBI_FILES", "flea").strip() or "flea"
-    if files not in ("flea", "thunar"):
+    if files not in ("flea", "thunar", "none"):
         sys.exit("obuntu-installer: bad file manager " + files)
     allowed_addons = (
         "ai", "ai-app", "office", "dev", "media", "gaming",
@@ -305,7 +305,7 @@ if app_set not in ("bare", "standard"):
     sys.exit("obuntu-installer: bad app_set " + app_set)
 
 files = str(data.get("file_manager") or "flea").strip().lower()
-if files not in ("flea", "thunar"):
+if files not in ("flea", "thunar", "none"):
     sys.exit("obuntu-installer: bad file_manager " + files)
 
 browser = str(data.get("browser") or "zen").strip().lower()
@@ -1040,11 +1040,13 @@ step_apps() {
   if [[ "${c}" == Standard* ]]; then OBI_APP_SET="standard"; else OBI_APP_SET="bare"; fi
 
   c="$(choose "File manager" \
-    "Flea (fast native Rust/GPUI, Quick Look, SMB/SFTP & Tailscale — default)" \
-    "Thunar (classic lightweight GTK file manager)")" || return 1
+    "Flea (Recommended — fast native Rust/GPUI, Quick Look, SMB/SFTP & Tailscale)" \
+    "Thunar (classic lightweight GTK file manager)" \
+    "None (terminal only — smallest footprint)")" || return 1
   case "${c}" in
     Thunar*) OBI_FILES="thunar" ;;
-    *) OBI_FILES="flea" ;;
+    None*)   OBI_FILES="none" ;;
+    *)       OBI_FILES="flea" ;;
   esac
 
   c="$(choose "Dock" \

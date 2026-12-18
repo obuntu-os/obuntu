@@ -859,6 +859,30 @@ class SetupGuiCliAndLauncherTests(unittest.TestCase):
             self.assertEqual(skel_dock["previews"], "on")
             self.assertTrue((skel_dir / ".local/state/obuntu/apps-setup-asked").is_file())
 
+    def test_optional_file_manager_none_and_flea_recommended(self):
+        state = json.loads(subprocess.check_output([sys.executable, str(SETUP_GUI_BIN), "--state"], text=True))
+        fms = {f["id"]: f for f in state["file_managers"]}
+        self.assertEqual(set(fms.keys()), {"flea", "thunar", "none"})
+        self.assertEqual(fms["flea"]["badge"], "Recommended")
+
+        # Emit JSON with --files none and dry-run through obuntu-apps-setup
+        emitted = json.loads(
+            subprocess.check_output(
+                [sys.executable, str(SETUP_GUI_BIN), "--emit-json", "--profile", "bare", "--files", "none"],
+                text=True,
+            )
+        )
+        self.assertEqual(emitted["file_manager"], "none")
+        res = subprocess.run(
+            ["bash", str(APPS_SETUP), "system", "--set", "bare", "--files", "none", "--browser", "none", "--dry-run"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("File manager: none", res.stdout)
+        self.assertNotIn("Installing file manager: Flea", res.stdout)
+        self.assertNotIn("Installing file manager: Thunar", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

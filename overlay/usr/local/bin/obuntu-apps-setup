@@ -39,7 +39,7 @@ DRY="${OBUNTU_APPS_DRY_RUN:-0}"
 SELF="/usr/local/bin/obuntu-apps-setup"
 
 SETS="bare standard"
-FILE_MANAGERS="flea thunar"
+FILE_MANAGERS="flea thunar none"
 BROWSERS="zen ladybird firefox chromium brave chrome none"
 WINDOW_LAYOUTS="freedom stacked tiling master"
 DOCK_STYLES="obuntu spacedock autohide hidden"
@@ -426,8 +426,11 @@ install_system() {
   local ok=0
   # Ghostty is the terminal in every set (foot stays as a hidden helper for Obuntu's tools).
   apt_install ghostty || ok=1
-  # File manager: Flea (default) or Thunar. Swapping removes the other cleanly once the chosen one installs.
-  if [[ "$C_FILES" == thunar ]]; then
+  # File manager: Flea (recommended), Thunar, or none (terminal only — smallest footprint).
+  if [[ "$C_FILES" == none ]]; then
+    say "File manager: none (terminal only — smallest footprint)."
+    apt_purge_if_installed obuntu-flea thunar thunar-archive-plugin tumbler || true
+  elif [[ "$C_FILES" == thunar ]]; then
     say "Installing file manager: Thunar..."
     local fm_pkgs=(thunar tumbler)
     [[ "$C_SET" == standard ]] && fm_pkgs+=(thunar-archive-plugin)
@@ -655,8 +658,9 @@ fields = [
      "value": "Bare: Hyprland, the Obuntu shell, your file manager, the Ghostty terminal, settings, Wi-Fi, sound, Bluetooth "
               "and security updates. No extra apps.\nStandard adds mpv (video), imv (images), Zathura (PDF) and an archive manager."},
     {"id": "files", "type": "choice", "label": "File manager", "value": cur_files, "options": [
-        {"value": "flea", "label": "Flea", "hint": "Fast native Rust/GPUI, Quick Look, SMB/SFTP & Tailscale (Obuntu's pick)"},
-        {"value": "thunar", "label": "Thunar", "hint": "Classic lightweight GTK file manager"}]},
+        {"value": "flea", "label": "Flea (Recommended)", "hint": "Fast native Rust/GPUI, Quick Look, SMB/SFTP & Tailscale"},
+        {"value": "thunar", "label": "Thunar", "hint": "Classic lightweight GTK file manager"},
+        {"value": "none", "label": "None (terminal only)", "hint": "Smallest footprint — no graphical file manager"}]},
     {"id": "browser", "type": "choice", "label": "Default web browser", "value": cur_browser, "options": [
         {"value": "zen", "label": "Zen", "hint": "Firefox-based, privacy-first (Obuntu's pick)"},
         {"value": "ladybird", "label": "Ladybird", "hint": "Independent new engine, from Ladybird's APT repository (alpha)"},
