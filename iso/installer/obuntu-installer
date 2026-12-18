@@ -124,6 +124,11 @@ if fs_choice == "btrfs":
     ]
     root_vol = "rootpart"
     if env("OBI_ENCRYPT") == "1":
+        # Keep strictly to valid Subiquity DM_Crypt / Curtin CURTIN-DMCRYPT schema keys
+        # (additionalProperties: false rejects cipher/keysize/hash/pbkdf). Ubuntu 26.04
+        # cryptsetup natively formats LUKS2 with aes-xts-plain64, 512-bit XTS key
+        # (128-bit Grover-resistant PQ symmetric strength), and argon2id PBKDF, verified
+        # in late-commands.
         acts.append({"type": "dm_crypt", "id": "rootcrypt", "volume": "rootpart", "dm_name": "dm_crypt-0",
                      "key": env("OBI_LUKS_PASSWORD"), "preserve": False})
         root_vol = "rootcrypt"

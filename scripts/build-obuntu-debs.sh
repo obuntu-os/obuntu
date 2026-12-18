@@ -111,6 +111,7 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-crypto",
         "usr/local/lib/obuntu/security/pqc_crypto.py",
         "usr/local/lib/obuntu/security/pqc_crypto_tests.py",
+        "usr/local/lib/obuntu/security/pqc_vpn_luks_tests.py",
     }
     if rel in core_exact:
         return "obuntu-core"
