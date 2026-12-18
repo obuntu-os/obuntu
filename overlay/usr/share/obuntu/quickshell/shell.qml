@@ -4,6 +4,7 @@ import Quickshell.Io
 import Quickshell.Hyprland
 import QtQuick
 import qs.theme
+import qs.controls
 import qs.panels
 import qs.overlays
 
@@ -324,12 +325,23 @@ ShellRoot {
         function reload(): void { exposeOverlay.reloadConfig(); }
     }
 
+    // Native Clipboard History & Safe Taildrop Sharing Overlay (Super+Ctrl+V / `obuntu-clipboard pick`)
+    ClipboardOverlay { id: clipboardOverlay }
+
+    IpcHandler {
+        target: "clipboard"
+        function toggle(): void { if (!FocusGuard.locked) clipboardOverlay.toggle(); }
+        function open(): void { if (!FocusGuard.locked) clipboardOverlay.show(); }
+        function close(): void { clipboardOverlay.close(); }
+        function isOpen(): bool { return clipboardOverlay.open; }
+    }
+
     // Voices: learn several people's voices, who may do what (AI Hub > Voice > Manage voices)
     VoiceProfiles { id: voiceProfiles }
 
     // Obuntu's own UI described for agents (qs -p shell.qml ipc call ui describe; merged by computer/perception.py)
     UiDescribe {
-        roots: [barPanel, notifyCenter, quickPanel, menuOverlay, appGrid, exposeOverlay, formOverlay, sharePicker, dictateHud, osd, aiOverlay,
+        roots: [barPanel, notifyCenter, quickPanel, menuOverlay, appGrid, exposeOverlay, clipboardOverlay, formOverlay, sharePicker, dictateHud, osd, aiOverlay,
                 aiHubOverlay, pilotPanel, shortcutsPanel, voiceProfiles]
         variantRoots: [bars, docks, desks]
     }
