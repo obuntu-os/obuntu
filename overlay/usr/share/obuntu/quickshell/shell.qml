@@ -336,6 +336,21 @@ ShellRoot {
         function isOpen(): bool { return clipboardOverlay.open; }
     }
 
+    // Native Screenshot Region Picker Overlay (Print / Super+Shift+S / `obuntu-capture`)
+    CaptureOverlay {
+        id: captureOverlay
+        theme: root.theme
+    }
+
+    IpcHandler {
+        target: "capturePicker"
+        function isReady(): bool { return captureOverlay.ready; }
+        function open(reqPath: string): bool { return captureOverlay.openRequest(reqPath); }
+        function cancel(): void { captureOverlay.cancel("ipc"); }
+        function isOpen(): bool { return captureOverlay.open; }
+        function status(): string { return captureOverlay.statusJson(); }
+    }
+
     // Voices: learn several people's voices, who may do what (AI Hub > Voice > Manage voices)
     VoiceProfiles { id: voiceProfiles }
 

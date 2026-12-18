@@ -18,6 +18,14 @@ Scope {
     }
     function picker() { return HarnessReg.wins.find(w => w && w.stubName === "obuntu-share-picker") || null; }
     function exposeObj() { return HarnessReg.wins.find(w => w && w.stubName === "obuntu-expose") || null; }
+    function captureObj() {
+        const w = HarnessReg.wins.find(w => w && w.stubName === "obuntu-capture-picker");
+        return w && w.controller ? w.controller : null;
+    }
+    function hotCornerObj() {
+        const w = HarnessReg.wins.find(w => w && w.stubName && w.stubName.indexOf("obuntu-hotcorner-") === 0);
+        return w && w.controller ? w.controller : null;
+    }
     IpcHandler {
         target: "harness"
         // Obuntu Exposé & Mission Control (overlays/ExposeOverlay.qml + HotCornersOverlay.qml)
@@ -28,6 +36,32 @@ Scope {
         function exposecorners(): string {
             return HarnessReg.wins.filter(w => w && w.stubName && w.stubName.indexOf("obuntu-hotcorner-") === 0)
                 .map(w => w.stubName).sort().join(",");
+        }
+        function hotcornervis(): string {
+            return HarnessReg.wins.filter(w => w && w.visible && w.stubName && w.stubName.indexOf("obuntu-hotcorner-") === 0)
+                .map(w => w.stubName).sort().join(",");
+        }
+        function hotcornersuppress(corner: string): bool {
+            const hc = h.hotCornerObj();
+            return hc ? hc.shouldSuppress(corner) : false;
+        }
+        // Native screenshot region picker (overlays/CaptureOverlay.qml)
+        function captureptr(action: string, x: real, y: real, button: string): bool {
+            const c = h.captureObj();
+            return c ? c.simulatePointer(action, x, y, button) : false;
+        }
+        function capturedrag(x0: real, y0: real, x1: real, y1: real, button: string): bool {
+            const c = h.captureObj();
+            return c ? c.simulateDrag(x0, y0, x1, y1, button) : false;
+        }
+        function capturekey(name: string): bool {
+            const c = h.captureObj();
+            return c ? c.simulateKey(name) : false;
+        }
+        function capturefull(): bool {
+            const c = h.captureObj();
+            const w = c ? c.activeWindow() : null;
+            return w ? w.captureFullMonitor() : false;
         }
         // Screen-share picker (overlays/SharePicker.qml): its state, keys and clicks
         // open|tab|selection|remember|who|ready ; the request itself comes through the real `sharepicker ask` IPC

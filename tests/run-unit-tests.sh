@@ -73,7 +73,7 @@ run "test-setup-gui.py" python3 "$ROOT/tests/test-setup-gui.py"
 run "test-hypridle-sources.sh" bash "$ROOT/tests/test-hypridle-sources.sh"
 
 # Shell tests that use stand-in programs only
-for t in test-launch-terminal.sh test-connect-remote.sh test-scaffold.sh test-shell-cli.sh test-greeter-directory-user.sh test-model-fetch-turn.sh test-notify-ask-ai.sh test-mako-ask-ai.sh test-clipboard-redact.sh test-memory-profile.sh test-flea-integration.sh; do
+for t in test-launch-terminal.sh test-connect-remote.sh test-scaffold.sh test-shell-cli.sh test-greeter-directory-user.sh test-model-fetch-turn.sh test-notify-ask-ai.sh test-mako-ask-ai.sh test-clipboard-redact.sh test-memory-profile.sh test-flea-integration.sh test-capture.sh; do
   [[ -f "$ROOT/tests/$t" ]] && run "$t" bash "$ROOT/tests/$t"
 done
 
@@ -91,6 +91,7 @@ run "qml-smoke-problems" bash "$ROOT/tests/qml-smoke-problems.sh"
 run "qml-smoke-enterprise" bash "$ROOT/tests/qml-smoke-enterprise.sh"
 run "qml-smoke-dock-previews" bash "$ROOT/tests/qml-smoke-dock-previews.sh"
 run "qml-smoke-expose" bash "$ROOT/tests/qml-smoke-expose.sh"
+run "qml-smoke-capture" bash "$ROOT/tests/qml-smoke-capture.sh"
 run "qml-smoke-share-picker" bash "$ROOT/tests/qml-smoke-share-picker.sh"
 run "qml-smoke-lock" bash "$ROOT/tests/qml-smoke-lock.sh"
 run "qml-smoke-installer" bash "$ROOT/tests/qml-smoke-installer.sh"
