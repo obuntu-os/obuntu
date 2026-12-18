@@ -69,11 +69,13 @@ PanelWindow {
     property string controlOwner: ""   // pilot | user | <tool>: who is in control right now
     property string hudOwner: "pilot"  // who writes the HUD: "pilot" or an outside agent ("mcp")
     property string hudOwnerLabel: ""
+    property bool mouseFree: false     // Co-Pilot mode: casual mouse movement does not pause the agent
     property int hudPid: 0
     property real hudTs: 0
     property var backendInfo: null     // {id,label,model,privacy}
 
     readonly property bool isVisible: status !== "idle" && (active || status === "done" || status === "aborted")
+    readonly property string ownerName: (hud.hudOwner && hud.hudOwner !== "pilot") ? (hud.hudOwnerLabel || "An AI agent") : "Pilot"
     readonly property bool targetOnThisScreen: {
         if (!hud.targetBox) return false;
         const sx = hud.screen ? hud.screen.x : 0;
@@ -84,11 +86,12 @@ PanelWindow {
         const ty2 = ty1 + hud.targetBox.h;
         return tx2 > 0 && tx1 < hud.width && ty2 > 0 && ty1 < hud.height;
     }
-    // Monochrome by default; colour only says "needs you" (amber) or "stopped" (red).
+    // Unmistakable state colour: amber = confirm/paused, red = stopped, cyan = external MCP agent, accent = Pilot.
     readonly property color accentColor: {
         if (status === "confirm" || status === "paused") return Theme.c.yellow;
         if (status === "aborted") return Theme.c.red;
-        return Theme.c.fg;
+        if (hud.hudOwner && hud.hudOwner !== "pilot") return Theme.c.cyan;
+        return Theme.c.accent;
     }
     readonly property bool showPill: hud.isPrimary && !hud.panelOpen && !hud.showHandoff
     // "Something needs you" card: until the person says "I'll handle it" (then it steps aside to the pill)
@@ -96,21 +99,19 @@ PanelWindow {
                                         && !!hud.handoff && !hud.handoff.accepted && !hud.confirmObj
     readonly property bool yourTurn: hud.pausedReason === "handoff" || hud.pausedReason === "takeover" || hud.pausedReason === "user"
     readonly property string statusWord: {
-        if (status === "confirm") return "Needs your OK";
+        if (status === "confirm") return hud.ownerName + " needs your OK";
         if (status === "paused") {
             if (pausedReason === "locked") return "Paused";          // the screen is locked: it resumes by itself after unlock
-            if (controlOwner !== "" && controlOwner !== "user" && controlOwner !== "pilot") return "Waiting";
+            if (hud.hudOwner === "pilot" && controlOwner !== "" && controlOwner !== "user" && controlOwner !== "pilot") return "Waiting";
             if (pausedReason === "handoff" && hud.handoff && !hud.handoff.accepted) return "Needs you";
-            if (pausedReason === "handoff" || pausedReason === "takeover" || pausedReason === "user" || controlOwner === "user") return "You're in control";
             if (pausedReason === "needs_foreground") return "Needs the foreground";
             if (pausedReason === "question") return "Question";
-            return "Paused";
+            return "Paused — You have control";
         }
         if (status === "guide") return "Guide";
         if (status === "done") return "Done";
         if (status === "aborted") return "Stopped";
-        if (hud.hudOwner && hud.hudOwner !== "pilot") return (hud.hudOwnerLabel || "An AI agent") + " is using the computer";
-        return "Pilot is in control";
+        return hud.ownerName + " is driving";
     }
     readonly property string privacyGlyph: {
         const p = hud.backendInfo && hud.backendInfo.privacy ? hud.backendInfo.privacy : "";
@@ -197,6 +198,7 @@ PanelWindow {
                 hud.controlOwner = s.control || "";
                 hud.hudOwner = s.owner || "pilot";
                 hud.hudOwnerLabel = s.owner_label || "";
+                hud.mouseFree = !!s.mouse_free;
                 hud.hudPid = s.pid || 0;
                 hud.hudTs = s.ts || 0;
                 hud.backendInfo = s.backend || null;
@@ -214,6 +216,7 @@ PanelWindow {
             hud.active = false;
             hud.capturing = false;
             hud.status = "idle";
+            hud.mouseFree = false;
             hud.confirmObj = null;
         }
     }
@@ -248,6 +251,7 @@ PanelWindow {
     function goIdle() {
         hud.active = false;
         hud.status = "idle";
+        hud.mouseFree = false;
         hud.confirmObj = null;
         Quickshell.execDetached(["obuntu-computer", "clear-stale-card"]);
     }
@@ -323,13 +327,24 @@ PanelWindow {
         opacity: hud.capturing ? 0.0 : 1.0
         Accessible.ignored: true
 
-        // 1. Thin static edge (static to avoid GPU churn and dHash noise during captures)
+        // 1. Unmistakable static active border + sleek top-edge bar (static: zero GPU churn, hidden during captures)
         Rectangle {
             anchors.fill: parent
             color: "transparent"
             border.color: hud.accentColor
-            border.width: 2
-            opacity: hud.status === "active" || hud.status === "guide" ? 0.35 : (hud.yourTurn ? 0.3 : 0.7)
+            border.width: 3
+            opacity: hud.status === "guide" ? 0.55 : 0.82
+        }
+        Rectangle {
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.topMargin: 3
+            anchors.leftMargin: 3
+            anchors.rightMargin: 3
+            height: 2
+            color: hud.accentColor
+            opacity: hud.status === "guide" ? 0.45 : 0.72
         }
 
         // 2. Target outline + label, clamped to this monitor
@@ -349,9 +364,9 @@ PanelWindow {
             Rectangle {
                 anchors.fill: parent
                 radius: Theme.radiusSm
-                color: Theme.alpha(hud.accentColor, 0.08)
+                color: Theme.alpha(hud.accentColor, 0.12)
                 border.color: hud.accentColor
-                border.width: 1
+                border.width: 2
             }
 
             TextMetrics {
@@ -365,7 +380,7 @@ PanelWindow {
                 visible: hud.targetLabel.length > 0
                 radius: 9
                 color: Theme.c.bg
-                border.color: Theme.c.border
+                border.color: hud.accentColor
                 border.width: 1
                 width: Math.min(Math.max(80, hud.width - 16), Math.ceil(tgtMetrics.width) + 18)
                 height: 18
@@ -396,11 +411,11 @@ PanelWindow {
             radius: Theme.radiusLg
             color: "transparent"
             border.color: hud.accentColor
-            border.width: 1
+            border.width: 2
             opacity: 0.9
         }
 
-        // 4. Status pill (parks at the bottom when the target sits under it)
+        // 4. Prominent top-center agent control banner (parks at the bottom when the target sits under it)
         Rectangle {
             id: controlPill
             visible: hud.showPill
@@ -414,34 +429,50 @@ PanelWindow {
                 const ty2 = ty1 + hud.targetBox.h;
                 const px1 = (hud.width - width) / 2 - 14;
                 const px2 = px1 + width + 28;
-                return ty2 > 24 && ty1 < 86 && tx2 > px1 && tx1 < px2;
+                return ty2 > 24 && ty1 < 90 && tx2 > px1 && tx1 < px2;
             }
             anchors.horizontalCenter: parent.horizontalCenter
             y: parkedBottom ? Math.max(32, parent.height - height - 52) : 32
             Behavior on y { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
             radius: height / 2
             color: Theme.c.bg
-            border.color: Theme.c.border
-            border.width: 1
-            implicitWidth: Math.min(parent.width - 40, pillRow.implicitWidth + 20)
-            implicitHeight: 36
+            border.color: hud.accentColor
+            border.width: 2
+            implicitWidth: Math.min(parent.width - 40, pillRow.implicitWidth + 24)
+            implicitHeight: 40
+
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 2
+                radius: Math.max(0, parent.radius - 2)
+                color: Theme.alpha(hud.accentColor, 0.12)
+            }
 
             RowLayout {
                 id: pillRow
                 anchors.centerIn: parent
                 spacing: 10
 
-                Rectangle {
-                    width: 7; height: 7; radius: 3.5
-                    color: hud.status === "active" || hud.status === "guide" ? Theme.c.fg : hud.accentColor
+                Item {
+                    width: 12; height: 12
                     Layout.alignment: Qt.AlignVCenter
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 12; height: 12; radius: height / 2
+                        color: Theme.alpha(hud.accentColor, 0.30)
+                    }
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 8; height: 8; radius: height / 2
+                        color: hud.accentColor
+                    }
                 }
                 Text {
                     text: hud.statusWord
                     color: Theme.c.fg
                     font.family: Theme.font
                     font.pixelSize: Theme.textMd
-                    font.weight: Font.DemiBold
+                    font.weight: Font.Bold
                 }
                 Text {
                     visible: hud.privacyGlyph !== ""
@@ -451,12 +482,32 @@ PanelWindow {
                     font.pixelSize: Theme.text
                 }
                 Text {
+                    visible: (hud.caption || "") !== "" || hud.status === "active"
                     text: hud.caption || "Working"
                     color: Theme.c.fg
                     font.family: Theme.font
                     font.pixelSize: Theme.textMd
                     elide: Text.ElideRight
-                    Layout.maximumWidth: 380
+                    Layout.maximumWidth: 360
+                }
+                Rectangle {
+                    visible: hud.active && hud.status === "active" && hud.mouseFree && hud.hudOwner !== "pilot"
+                    radius: height / 2
+                    implicitHeight: Theme.chipH - 2
+                    implicitWidth: coPilotTxt.implicitWidth + Theme.space3
+                    color: Theme.alpha(hud.accentColor, 0.16)
+                    border.color: Theme.alpha(hud.accentColor, 0.42)
+                    border.width: 1
+                    Layout.alignment: Qt.AlignVCenter
+                    Text {
+                        id: coPilotTxt
+                        anchors.centerIn: parent
+                        text: "Mouse free · Esc×2 stop"
+                        color: Theme.c.fg
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textXs
+                        font.weight: Font.Medium
+                    }
                 }
                 Text {
                     visible: hud.stepNum > 0 && hud.maxSteps > 0
@@ -476,19 +527,41 @@ PanelWindow {
                     visible: hud.active && hud.status !== "confirm" && hud.pausedReason !== "needs_foreground" && hud.pausedReason !== "question" && hud.pausedReason !== "locked"
                     implicitHeight: 26
                     kind: hud.status === "paused" ? "primary" : "secondary"
-                    text: hud.status === "paused" ? "Hand back" : "Take over"
+                    text: hud.status === "paused" ? "Resume" : "Pause"
                     description: hud.status === "paused"
-                                 ? "Pilot takes a fresh look and carries on where it left off (Enter or Super+Alt+Enter)"
-                                 : "You take control. Pilot touches nothing until you hand back (Super+Alt+Enter)"
+                                 ? "Hand control back to the agent (Enter or Super+Alt+Enter)"
+                                 : "Pause the agent so you have control until you click Resume (Super+Alt+Enter)"
                     onClicked: hud.togglePause()
                 }
-                ObButton {
+                Rectangle {
+                    id: stopPillBtn
                     visible: hud.active
                     implicitHeight: 26
-                    kind: "ghost"
-                    text: "Stop"
-                    description: "Stops the task. Esc Esc works anywhere."
-                    onClicked: hud.emergencyStop()
+                    implicitWidth: stopPillTxt.implicitWidth + 20
+                    radius: height / 2
+                    color: stopPillMa.pressed ? Theme.alpha(Theme.c.red, 0.40)
+                         : stopPillMa.containsMouse ? Theme.alpha(Theme.c.red, 0.26)
+                         : Theme.alpha(Theme.c.red, 0.10)
+                    border.color: Theme.alpha(Theme.c.red, stopPillMa.containsMouse ? 0.78 : 0.42)
+                    border.width: 1
+                    Behavior on color { ColorAnimation { duration: Theme.fast } }
+                    Accessible.ignored: true
+                    Text {
+                        id: stopPillTxt
+                        anchors.centerIn: parent
+                        text: "Stop"
+                        color: Theme.c.fg
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textMd
+                        font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                        id: stopPillMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: hud.emergencyStop()
+                    }
                 }
             }
         }

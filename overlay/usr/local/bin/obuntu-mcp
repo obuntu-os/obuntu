@@ -460,6 +460,47 @@ def run_ro(cmd: list[str], timeout: int = 8) -> str:
 
 READ_ONLY_TOOLS = {"computer_observe", "computer_extract_text", "computer_locate_visual", "computer_annotate"}
 
+_FRIENDLY_WIN_NAMES = {
+    "foot": "Terminal",
+    "ghostty": "Terminal",
+    "kitty": "Terminal",
+    "alacritty": "Terminal",
+    "wezterm": "Terminal",
+    "org.wezfurlong.wezterm": "Terminal",
+    "com.mitchellh.ghostty": "Terminal",
+    "brave-browser": "Brave",
+    "google-chrome": "Chrome",
+    "chromium": "Chromium",
+    "firefox": "Firefox",
+    "zen": "Zen",
+    "ladybird": "Ladybird",
+    "org.ladybird.ladybird": "Ladybird",
+    "org.gnome.nautilus": "Files",
+    "nautilus": "Files",
+    "thunar": "Files",
+    "code": "VS Code",
+    "code-oss": "VS Code",
+}
+
+
+def _win_display_name(win: dict | None) -> str:
+    """Short, human-readable app/window label for HUD captions (e.g. 'Ladybird', 'Terminal')."""
+    if not isinstance(win, dict):
+        return ""
+    wclass = str(win.get("class") or "").strip()
+    if wclass:
+        low = wclass.lower()
+        if low in _FRIENDLY_WIN_NAMES:
+            return _FRIENDLY_WIN_NAMES[low]
+        tail = wclass.rsplit(".", 1)[-1].strip()
+        if tail.lower() in _FRIENDLY_WIN_NAMES:
+            return _FRIENDLY_WIN_NAMES[tail.lower()]
+        cleaned = tail.replace("_", " ").replace("-", " ").strip()
+        if cleaned:
+            return cleaned.title()[:32] if cleaned.islower() else cleaned[:32]
+    title = str(win.get("title") or "").strip()
+    return title[:32] if title else ""
+
 
 class ComputerSession:
     """Lazy-initialized on-demand computer session (0 MB RAM until a computer_* tool is actually called)."""
@@ -475,7 +516,7 @@ class ComputerSession:
         self._client_cache: dict | None = None
         self._kb_target = None   # what the last click/type aimed at (keyboard_focus() terms)
 
-    def _init(self, mouse_takeover: bool = True):
+    def _init(self, mouse_takeover: bool = False):
         if self._hud is None:
             from computer.actuator import WaylandActuator
             from computer.hud import HudController, clear_control_flags
@@ -486,13 +527,20 @@ class ComputerSession:
             # An outside agent, not Obuntu's Pilot: its own pill label, and the pill goes idle 25 s
             # after its last action (or when this process exits) instead of staying "in control".
             self._hud = HudController(model_label="mcp-agent", owner="mcp", owner_label=self.client()["name"],
-                                      idle_after_s=25.0, on_idle=self._release_control)
+                                      idle_after_s=25.0, on_idle=self._release_control,
+                                      mouse_free=not mouse_takeover)
             self._hud.extra["control"] = "mcp"
             from computer.trainrec import SessionRecorder
             self._trec = SessionRecorder("mcp")   # opt-in, Obuntu's own UI only (computer/trainrec.py)
             self._monitor = HumanOverrideMonitor(enable_mouse_takeover=mouse_takeover, soft_takeover=True)
             self._monitor.start()
             self._act = WaylandActuator(monitor=self._monitor)
+        else:
+            self._hud.mouse_free = not mouse_takeover
+            if self._monitor is not None:
+                self._monitor.enable_mouse_takeover = mouse_takeover
+                if not mouse_takeover:
+                    self._monitor.take_takeover()
 
     def _clear_last_state(self):
         if self._last_state is not None:
@@ -702,7 +750,7 @@ class ComputerSession:
         return json.dumps(res, ensure_ascii=False)
 
     def call(self, name: str, args: dict) -> str:
-        from computer import ABORT_FLAG_PATH
+        from computer import ABORT_FLAG_PATH, PAUSE_FLAG_PATH
         from computer.agent import locate_visual_with_grounder
         from computer.browser_cdp import (
             activate_tab,
@@ -752,14 +800,6 @@ class ComputerSession:
             self.close()
             return f"ABORTED ({reason}). Ask the user before resuming."
 
-        # A person's mouse move is not an abort: read-only calls carry on, an action call pauses once with a
-        # calm note (the next call continues, with the pointer re-baselined).
-        if self._monitor is not None:
-            moved = self._monitor.take_takeover()
-            if isinstance(moved, int) and moved and name not in READ_ONLY_TOOLS and name != "computer_request_access":
-                return (f"Paused: the person moved the mouse ({moved}px). Nothing was done. Tell them and ask whether to "
-                        "continue; calling again continues.")
-
         # The lock screen hides everything and takes every key: computer control is paused until the owner
         # unlocks. Nothing is run (never type into the lock screen); the agent is told, and carries on later.
         if name.startswith("computer_"):
@@ -774,15 +814,49 @@ class ComputerSession:
                 log_audit(name, {"paused": "screen locked"})
                 return "PAUSED: " + lockstate.refusal()
 
-        self._init(mouse_takeover=bool(cpol.get("mouse_takeover", True)))
-        assert self._hud is not None and self._act is not None
-        redact_pii = bool(ai_cfg.get("redact_pii", True))
-
         is_mutating = (
             name in {"computer_click", "computer_hover", "computer_drag", "computer_type", "computer_key", "computer_scroll", "computer_open_app", "computer_open_url", "computer_focus_window", "computer_recipe", "obuntu_set", "computer_type_secret"}
             or (name == "computer_browser" and str(args.get("action", "")) not in ("status", "tabs"))
             or (name == "computer_macro" and str(args.get("action", "")) in ("play", "save_last"))
         )
+
+        # Explicit user Pause (HUD Pause button / Super+Alt+Enter -> PAUSE_FLAG_PATH):
+        # calmly pause mutating calls while allowing read-only inspection calls to continue.
+        if self._monitor is not None:
+            _p = self._monitor.is_paused()
+            paused_now = _p if isinstance(_p, bool) else PAUSE_FLAG_PATH.exists()
+        else:
+            paused_now = PAUSE_FLAG_PATH.exists()
+        if paused_now and is_mutating:
+            if self._hud is not None:
+                try:
+                    _pr = self._monitor.pause_reason() if self._monitor is not None else "user"
+                    self._hud.extra["paused_reason"] = (_pr if isinstance(_pr, str) and _pr else "user")
+                    self._hud.update(status="paused", caption="Paused — click Resume when ready")
+                except Exception:
+                    pass
+            return "Paused by the user. Wait for them to click 'Resume' on the HUD (or ask before continuing)."
+
+        # Default MCP Co-Pilot mode (mcp_mouse_takeover = false): casual mouse movement NEVER pauses
+        # or refuses calls. When explicitly opted in (mcp_mouse_takeover = true), honor soft mouse-yank
+        # pause with the deliberate threshold while letting read-only calls carry on.
+        mcp_mouse_takeover = bool(cpol.get("mcp_mouse_takeover", False))
+        if self._monitor is not None:
+            if not mcp_mouse_takeover:
+                self._monitor.enable_mouse_takeover = False
+                self._monitor.take_takeover()
+            else:
+                self._monitor.enable_mouse_takeover = True
+                moved = self._monitor.take_takeover()
+                if isinstance(moved, int) and moved and name not in READ_ONLY_TOOLS and name != "computer_request_access":
+                    return (f"Paused: the person moved the mouse ({moved}px). Nothing was done. Tell them and ask whether to "
+                            "continue; calling again continues.")
+
+        self._init(mouse_takeover=mcp_mouse_takeover)
+        assert self._hud is not None and self._act is not None
+        if not paused_now and isinstance(getattr(self._hud, "extra", None), dict):
+            self._hud.extra.pop("paused_reason", None)
+        redact_pii = bool(ai_cfg.get("redact_pii", True))
 
         # Consent is per scope (computer/grants.py): asked once up front, remembered only if the person says so.
         from computer import grants as _grants
@@ -921,8 +995,17 @@ class ComputerSession:
             blocked = check_safety("click", args, target_el=el, active_win=live_win)
             if blocked:
                 return blocked
-            cap = str(args.get("caption") or f"Clicking {lbl}")
-            self._hud.update(status="active", caption=cap, target_rect=rect, target_label=lbl, ripple=(cx, cy))
+            verb = (
+                "Triple-clicking" if args.get("triple")
+                else ("Double-clicking" if args.get("double")
+                      else ("Right-clicking" if args.get("right")
+                            else ("Middle-clicking" if args.get("middle") else "Clicking")))
+            )
+            app_name = _win_display_name(live_win)
+            tgt_disp = f'"{lbl}"' if lbl else tgt
+            default_cap = f"{verb} {tgt_disp}" + (f" in {app_name}" if app_name else "")
+            cap = str(args.get("caption") or default_cap)
+            self._hud.update(status="active", caption=cap, target_rect=rect, target_label=lbl or app_name, ripple=(cx, cy))
             btn = "right" if args.get("right") else ("middle" if args.get("middle") else "left")
             ok, msg = self._act.click_element(
                 cx,
@@ -951,9 +1034,12 @@ class ComputerSession:
             if not res:
                 return f"Element '{tgt}' not found for hover."
             cx, cy, rect, lbl, _ = res
-            self._hud.update(status="active", caption=str(args.get("caption") or f"Hovering {lbl}"), target_rect=rect, target_label=lbl)
+            live_win = live_active_window()
+            app_name = _win_display_name(live_win)
+            default_cap = f'Hovering "{lbl}"' + (f" in {app_name}" if app_name else "")
+            self._hud.update(status="active", caption=str(args.get("caption") or default_cap), target_rect=rect, target_label=lbl or app_name)
             ok, msg = self._act.hover(cx, cy)
-            log_computer_audit("hover", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_active_window().get("title", ""))
+            log_computer_audit("hover", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
             self._clear_last_state()
             return msg
 
@@ -980,7 +1066,9 @@ class ComputerSession:
             )
             if blocked:
                 return blocked
-            self._hud.update(status="active", caption=str(args.get("caption") or f"Dragging {r1[3]} -> {r2[3]}"), target_rect=r2[2], target_label=r2[3], ripple=(r1[0], r1[1]))
+            app_name = _win_display_name(live_win)
+            default_cap = f"Dragging {r1[3]} -> {r2[3]}" + (f" in {app_name}" if app_name else "")
+            self._hud.update(status="active", caption=str(args.get("caption") or default_cap), target_rect=r2[2], target_label=r2[3], ripple=(r1[0], r1[1]))
             ok, msg = self._act.drag(
                 r1[0], r1[1], r2[0], r2[1],
                 button=str(args.get("button", "left")),
@@ -1014,14 +1102,20 @@ class ComputerSession:
                 refusal = keyboard_refusal(self._kb_target, keyboard_focus(active=live_win))
                 if refusal:
                     return refusal
-            cap = str(args.get("caption") or f"Typing into {tgt or 'focused field'}")
+            app_name = _win_display_name(live_win)
             target_pos = None
             if res:
                 cx, cy, rect, lbl, _ = res
                 target_pos = (cx, cy)
+                default_cap = f'Typing into "{lbl}"' + (f" in {app_name}" if app_name else "")
+                cap = str(args.get("caption") or default_cap)
                 self._hud.update(status="active", caption=cap, target_rect=rect, target_label=lbl, ripple=(cx, cy))
             else:
-                self._hud.update(status="active", caption=cap)
+                default_cap = f"Typing in {app_name}" if app_name else "Typing in focused field"
+                cap = str(args.get("caption") or default_cap)
+                el_rect = getattr(el, "rect", None) if el is not None else None
+                el_lbl = (getattr(el, "name", "") or app_name) if el is not None else app_name
+                self._hud.update(status="active", caption=cap, target_rect=el_rect, target_label=el_lbl)
             expected_addr = str((st.active_window if res else live_win).get("address", ""))
             ok, msg = self._act.type_into_element(
                 str(args.get("text", "")),
@@ -1062,7 +1156,10 @@ class ComputerSession:
             blocked = check_safety("key", args, active_win=live_win)
             if blocked:
                 return blocked
-            self._hud.update(status="active", caption=str(args.get("caption") or f"Pressing {args.get('combo')}"))
+            app_name = _win_display_name(live_win)
+            combo_str = str(args.get("combo", ""))
+            default_cap = f"Pressing {combo_str}" + (f" in {app_name}" if app_name else "")
+            self._hud.update(status="active", caption=str(args.get("caption") or default_cap), target_label=app_name)
             refusal = keyboard_refusal(self._kb_target, keyboard_focus(active=live_win), str(args.get("combo", "")))
             if refusal:
                 log_computer_audit("key", args, source="obuntu-mcp", status="refused-focus", window=live_win.get("title", ""))
@@ -1073,13 +1170,22 @@ class ComputerSession:
             return msg
 
         if name == "computer_scroll":
+            live_win = live_active_window()
+            app_name = _win_display_name(live_win)
+            direction = str(args.get("direction", "down"))
             pos = None
+            rect = None
+            lbl = ""
             if args.get("target"):
                 res = resolve_target(args["target"], st)
                 if res:
                     pos = (res[0], res[1])
-            ok, msg = self._act.scroll(str(args.get("direction", "down")), int(args.get("amount", 4)), pos=pos)
-            log_computer_audit("scroll", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_active_window().get("title", ""))
+                    rect = res[2]
+                    lbl = res[3]
+            default_cap = f"Scrolling {direction}" + (f' on "{lbl}"' if lbl else "") + (f" in {app_name}" if app_name else "")
+            self._hud.update(status="active", caption=default_cap, target_rect=rect, target_label=lbl or app_name)
+            ok, msg = self._act.scroll(direction, int(args.get("amount", 4)), pos=pos)
+            log_computer_audit("scroll", args, source="obuntu-mcp", status="ok" if ok else "err", window=live_win.get("title", ""))
             self._clear_last_state()
             return msg
 

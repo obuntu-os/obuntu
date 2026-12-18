@@ -640,12 +640,26 @@ class TakeoverThresholdTests(unittest.TestCase):
 
     def test_brief_flick_is_ignored_but_deliberate_move_counts(self):
         m = HumanOverrideMonitor(pause_on_takeover=True)
+        self.assertEqual(m.threshold_px, 180.0)
+        self.assertEqual(m.sustain_polls, 5)
+        exp = (500, 500)
+        # 85 px casual nudge over many polls must never trigger takeover
+        for i in range(10):
+            self.assertEqual(m._judge_movement((585, 500), exp, 1.0 + i * 0.04), 0)
+        # Brief flick >= 180 px that returns before sustain_polls resets cleanly
+        self.assertEqual(m._judge_movement((700, 500), exp, 2.0), 0)
+        self.assertEqual(m._judge_movement((500, 500), exp, 2.04), 0)   # flick back: reset
+        # Deliberate sustained >= 180 px move across 5 consecutive polls triggers takeover
+        for i in range(4):
+            self.assertEqual(m._judge_movement((700 + i * 10, 520), exp, 2.08 + i * 0.04), 0)
+        self.assertGreaterEqual(m._judge_movement((740, 520), exp, 2.24), 180)
+
+    def test_explicit_threshold_constructor_remains_compatible(self):
+        m = HumanOverrideMonitor(threshold_px=40.0, sustain_polls=3, pause_on_takeover=True)
         exp = (500, 500)
         self.assertEqual(m._judge_movement((560, 500), exp, 1.0), 0)
-        self.assertEqual(m._judge_movement((500, 500), exp, 1.04), 0)   # flick back: reset
-        self.assertEqual(m._judge_movement((600, 500), exp, 1.08), 0)
-        self.assertEqual(m._judge_movement((640, 500), exp, 1.12), 0)
-        self.assertGreaterEqual(m._judge_movement((700, 520), exp, 1.16), 40)
+        self.assertEqual(m._judge_movement((570, 500), exp, 1.04), 0)
+        self.assertGreaterEqual(m._judge_movement((580, 500), exp, 1.08), 40)
 
 
 
@@ -788,7 +802,7 @@ class FalseTakeoverTests(unittest.TestCase):
         m._follow_until = 0
         m._ai_moving_until = 0
         later = time.monotonic() + 3
-        got = [m._poll(later + i * 0.04, (900, 640)) for i in range(4)]
+        got = [m._poll(later + i * 0.04, (980, 640)) for i in range(6)]
         self.assertTrue(any(got))      # but a deliberate move afterwards is a real take-over
 
     def test_pause_requested_on_real_takeover_hands_control_to_the_person(self):

@@ -1,5 +1,5 @@
 """
-Safety Classifier, Direct-Socket Physical Mouse Takeover (25 Hz, deliberate >= 40 px moves),
+Safety Classifier, Direct-Socket Physical Mouse Takeover (25 Hz, deliberate >= 180 px moves),
 Per-Session AT-SPI2 Toggle, and Redacted Audit Trail for Obuntu Computer Control.
 
 Zero `input` group / zero `/dev/input/event*` access required!
@@ -374,13 +374,13 @@ class HumanOverrideMonitor:
     Zero-fork, zero-privilege session watcher (0 MB idle RAM):
       1. Watches 0700 $XDG_RUNTIME_DIR/obuntu/computer/abort (HUD Stop, Super+Shift+Esc, Esc Esc)
       2. Polls Hyprland `j/cursorpos` over direct UNIX socket at ~25 Hz; a deliberate move
-         (>= 40 px, held ~120 ms) yields control; small nudges are ignored and re-baselined.
+         (>= 180 px, held ~200 ms) yields control; small nudges are ignored and re-baselined.
       3. Suspends mouse-takeover during pointer-only Confirmation dialogs & Pause states, and
          re-syncs cursor baseline cleanly before resuming!
     """
 
-    def __init__(self, *, enable_mouse_takeover: bool = True, threshold_px: float = 40.0,
-                 pause_on_takeover: bool = False, sustain_polls: int = 3, settle_s: float = 0.6,
+    def __init__(self, *, enable_mouse_takeover: bool = True, threshold_px: float = 180.0,
+                 pause_on_takeover: bool = False, sustain_polls: int = 5, settle_s: float = 0.6,
                  soft_takeover: bool = False):
         self.enable_mouse_takeover = enable_mouse_takeover
         # soft_takeover (MCP): a deliberate mouse move does not kill the session. It is remembered
@@ -392,7 +392,7 @@ class HumanOverrideMonitor:
         # removing the pause flag ("Hand back") resumes with a fresh look at the screen.
         self.pause_on_takeover = pause_on_takeover
         # A take-over needs DELIBERATE movement: >= threshold_px away from where Pilot left the
-        # pointer on `sustain_polls` consecutive polls (~120 ms). Small nudges that come to rest
+        # pointer on `sustain_polls` consecutive polls (~200 ms). Small nudges that come to rest
         # for `settle_s` become the new baseline, so they never add up to a take-over.
         self.threshold_px = threshold_px
         self.sustain_polls = max(1, int(sustain_polls))
@@ -439,6 +439,8 @@ class HumanOverrideMonitor:
         """Pixels of a person's mouse move noted since the last call (0 = none); clears it and re-baselines."""
         with self._lock:
             px, self._takeover_px = self._takeover_px, 0
+        if not self.enable_mouse_takeover:
+            return 0
         if px:
             self.sync_cursor_baseline()
             self.follow_cursor_for(1.0)

@@ -1293,9 +1293,11 @@ def _execute_background(act: PilotAction, state: ScreenState, dry_run: bool,
 
 def handback() -> bool:
     """The person hands control back: Pilot takes a fresh look and carries on with its plan."""
+    from . import hud as _hud
     existed = PAUSE_FLAG_PATH.exists()
     control.hand_back()
     PAUSE_FLAG_PATH.unlink(missing_ok=True)
+    _hud.sync_external_pause(False)
     return existed
 
 
@@ -1386,10 +1388,12 @@ def accept_handoff() -> bool:
 
 
 def pause(reason: str = "user") -> None:
+    from . import hud as _hud
     get_runtime_dir()
     control.yield_to_user("You took over" if reason == "takeover" else "Paused")
     PAUSE_FLAG_PATH.write_text(json.dumps({"ts": time.time(), "reason": reason}) + "\n")
     os.chmod(PAUSE_FLAG_PATH, 0o600)
+    _hud.sync_external_pause(True, reason)
 
 
 def reply(text: str, task_id: str = "") -> None:

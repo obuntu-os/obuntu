@@ -200,7 +200,36 @@ def hud_is_stale(st: dict[str, Any] | None, now: float | None = None) -> bool:
 def _idle_state(confirm: dict[str, Any] | None = None) -> dict[str, Any]:
     return {"ts": time.time(), "active": False, "status": "idle", "capturing": False, "model": "", "caption": "",
             "step": 0, "max_steps": 0, "target": None, "target_label": "", "ripple": None, "confirm": confirm,
-            "pid": None, "owner": None}
+            "pid": None, "owner": None, "mouse_free": False}
+
+
+def sync_external_pause(paused: bool, reason: str = "user") -> bool:
+    """Reflect explicit HUD Pause / Resume immediately for non-Pilot (MCP) HUD owners."""
+    st = _read_hud()
+    if not st or not st.get("active") or st.get("owner", "pilot") == "pilot":
+        return False
+    if not _pid_alive(st.get("pid")):
+        return False
+    if st.get("confirm"):
+        return False
+    if paused:
+        st["status"] = "paused"
+        st["paused_reason"] = reason or "user"
+        st["control"] = "user"
+        st["caption"] = "Paused — click Resume when ready"
+    else:
+        if st.get("status") != "paused":
+            return False
+        st["status"] = "active"
+        st["paused_reason"] = ""
+        st["control"] = st.get("owner") or "mcp"
+        st["caption"] = "Resumed"
+    st["ts"] = time.time()
+    try:
+        _atomic_write(HUD_STATE_PATH, st)
+        return True
+    except Exception:
+        return False
 
 
 def clear_stale_hud() -> bool:
@@ -219,7 +248,7 @@ def clear_stale_hud() -> bool:
 class HudController:
     def __init__(self, model_label: str = "local", mode: str = "active", *, owner: str = "pilot",
                  owner_label: str = "", idle_after_s: float | None = None,
-                 on_idle: Any = None):
+                 on_idle: Any = None, mouse_free: bool = False):
         self.model_label = model_label
         self.mode = mode  # active | guide
         # Who the pill names: "pilot" (Obuntu's Pilot) or an outside agent ("mcp": "An AI agent").
@@ -228,6 +257,8 @@ class HudController:
         # Agents without a task loop (MCP): the HUD goes idle this long after their last action.
         self.idle_after_s = idle_after_s
         self.on_idle = on_idle
+        # True when running in Co-Pilot mode (casual mouse movement does not pause the agent).
+        self.mouse_free = bool(mouse_free)
         self._seq = 0
         self._idle_timer: threading.Timer | None = None
         self._atexit = False
@@ -252,9 +283,12 @@ class HudController:
         capturing: bool = False,
         confirm: dict[str, Any] | None = None,
         model_label: str | None = None,
+        mouse_free: bool | None = None,
     ) -> None:
         if model_label:
             self.model_label = model_label
+        if mouse_free is not None:
+            self.mouse_free = bool(mouse_free)
         self.active = status in ("active", "guide", "paused", "confirm")
         if self.active and not self._atexit:
             atexit.register(self._exit_clear)     # the pill never outlives this process
@@ -297,6 +331,7 @@ class HudController:
             "pid": os.getpid(),
             "owner": self.owner,
             "owner_label": self.owner_label,
+            "mouse_free": self.mouse_free,
             **self.extra,
         }
         with self._lock:
@@ -338,6 +373,8 @@ class HudController:
     def _idle_fire(self, seq: int) -> None:
         if seq != self._seq or not self.active:
             return                                   # something happened since: not idle
+        if PAUSE_FLAG_PATH.exists():
+            return                                   # keep the paused banner visible until Resume / Stop
         self.clear()
         if self.on_idle is not None:
             try:

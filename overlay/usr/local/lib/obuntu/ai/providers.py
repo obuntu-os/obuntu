@@ -444,6 +444,7 @@ def load_full_policy() -> dict[str, Any]:
         "enabled": True,
         "require_confirmation": True,
         "mouse_takeover": True,
+        "mcp_mouse_takeover": False,
         "allow_cloud_screenshots": False,
         "cloud_screenshot_block_apps": [],
         "allow_clipboard_read": False,

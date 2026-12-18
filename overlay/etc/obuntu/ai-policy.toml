@@ -30,8 +30,11 @@ log_audit_trail = true
 enabled = true
 # Require explicit human approval overlay before sensitive actions (passwords, delete, send, sudo, pay)
 require_confirmation = true
-# Instant physical mouse movement override (yields control immediately when user moves the mouse)
+# Deliberate physical mouse movement override for Pilot (yields control when user yanks the mouse)
 mouse_takeover = true
+# Co-Pilot mode for external MCP agents: false lets you move your mouse freely while an agent works
+# (use HUD Pause / Super+Alt+Enter to pause, or Esc Esc to stop). true enables deliberate mouse-yank pause.
+mcp_mouse_takeover = false
 # Keep raw desktop screenshots local unless explicitly opted in (semantic text + OCR still work!)
 allow_cloud_screenshots = false
 # Even when cloud screenshots are allowed, Pilot NEVER sends one while Microsoft Teams, a chat or
