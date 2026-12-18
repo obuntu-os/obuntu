@@ -109,6 +109,32 @@ extern "C" fn body_color_init_ns(f: &mut abi::Frame) {
 crate::swift_entry!(obuntu_sui_col_init_ns, body_color_init_ns);
 
 extern "C" fn body_color_init_named(f: &mut abi::Frame) {
+    let a0 = f.arg(0);
+    let a1 = f.arg(1);
+    let a2 = f.arg(2);
+    let is_small = ((a1 >> 60) & 0xf) == 0xe && ((a1 >> 56) & 0xf) <= 15;
+    let is_large = (a0 & 0x0000_ffff_ffff_ffff) <= 65536
+        && (a1 & 0x00ff_ffff_ffff_ffff) >= 0x10000
+        && (a1 & 0x00ff_ffff_ffff_ffff) < 0x0000_7fff_ffff_0000;
+    let (name, bundle) = if is_small || is_large {
+        (stdlib::string_to_rust(a0, a1), if is_canon_ptr(a2, 7) { a2 } else { 0 })
+    } else if is_canon_ptr(a0, 7) {
+        // DeveloperToolsSupport.ColorResource passed by address: { name: String (16B), bundle: Bundle (8B) }
+        let w0 = rd64(a0);
+        let w1 = rd64(a0 + 8);
+        let b = rd64(a0 + 16);
+        let n = if w0 != 0 || w1 != 0 { stdlib::string_to_rust(w0, w1) } else { String::new() };
+        (n, if is_canon_ptr(b, 7) { b } else { 0 })
+    } else {
+        (String::new(), 0)
+    };
+    if !name.is_empty() {
+        let dark = crate::frameworks::appkit::appearance::is_dark();
+        if let Some((r, g, b, a)) = crate::frameworks::appkit::car::load_car_color_in_bundle(&name, bundle, dark) {
+            f.ret1(make_cgcolor(r, g, b, a));
+            return;
+        }
+    }
     // Asset-catalog named colors default to transparent when unresolved so native dark-mode
     // window chrome isn't washed out by an opaque light placeholder.
     f.ret1(make_cgcolor(0.0, 0.0, 0.0, 0.0));
@@ -384,18 +410,115 @@ extern "C" fn body_font_weight_mod(f: &mut abi::Frame) {
 }
 crate::swift_entry!(obuntu_sui_font_weight_mod, body_font_weight_mod);
 
-// LocalizedStringKey(stringLiteral: String) -> passes through String (w0, w1) directly
+// LocalizedStringKey(stringLiteral: String) -> @frozen 4-word struct (w0, w1, hasFormatting=0, args=0)
 extern "C" fn body_lsk_literal(f: &mut abi::Frame) {
-    f.ret2(f.arg(0), f.arg(1));
+    f.ret = [f.arg(0), f.arg(1), 0, 0];
 }
 crate::swift_entry!(obuntu_sui_lsk_literal, body_lsk_literal);
 
+// ---------------------------------------------------------------- Gradient storage (Gradient / LinearGradient / RadialGradient)
+
+fn gradient_store() -> &'static Mutex<HashMap<u64, Vec<(f64, f64, f64, f64, f64)>>> {
+    static M: OnceLock<Mutex<HashMap<u64, Vec<(f64, f64, f64, f64, f64)>>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn gradient_stops_of(box_obj: u64) -> Option<Vec<(f64, f64, f64, f64, f64)>> {
+    if !is_canon_ptr(box_obj, 7) {
+        return None;
+    }
+    gradient_store().lock().unwrap().get(&box_obj).cloned()
+}
+
+// Gradient.Stop.init(color: Color, location: CGFloat) -> @frozen (rax=color, xmm0=location)
+extern "C" fn body_gradient_stop_init(f: &mut abi::Frame) {
+    f.ret1(f.arg(0));
+    f.fret[0] = f.xmm[0];
+}
+crate::swift_entry!(obuntu_sui_grad_stop_init, body_gradient_stop_init);
+
+// Gradient.init(stops: [Gradient.Stop]) -> 8B Gradient handle
+extern "C" fn body_gradient_stops_init(f: &mut abi::Frame) {
+    let arr = f.arg(0);
+    let mut stops = Vec::new();
+    if is_canon_ptr(arr, 7) {
+        let count = (rd64(arr + 16) as usize).min(64);
+        let elems = arr + 32;
+        for i in 0..count {
+            let p = elems + (i as u64) * 16;
+            let cg = rd64(p);
+            let loc = f64::from_bits(rd64(p + 8));
+            let (r, g, b, a) = cgcolor_to_rgba(cg).unwrap_or((1.0, 1.0, 1.0, 0.0));
+            let loc = if loc.is_finite() { loc.clamp(0.0, 1.0) } else { i as f64 / count.max(1) as f64 };
+            stops.push((r, g, b, a, loc));
+        }
+    }
+    let h = alloc_immortal_box(0);
+    gradient_store().lock().unwrap().insert(h, stops);
+    f.ret1(h);
+}
+crate::swift_entry!(obuntu_sui_grad_stops_init, body_gradient_stops_init);
+
+// Gradient.init(colors: [Color]) -> 8B Gradient handle
+extern "C" fn body_gradient_colors_init(f: &mut abi::Frame) {
+    let arr = f.arg(0);
+    let mut stops = Vec::new();
+    if is_canon_ptr(arr, 7) {
+        let count = (rd64(arr + 16) as usize).min(64);
+        let elems = arr + 32;
+        for i in 0..count {
+            let cg = rd64(elems + (i as u64) * 8);
+            let (r, g, b, a) = cgcolor_to_rgba(cg).unwrap_or((1.0, 1.0, 1.0, 0.0));
+            let loc = if count <= 1 { 0.0 } else { i as f64 / (count - 1) as f64 };
+            stops.push((r, g, b, a, loc));
+        }
+    }
+    let h = alloc_immortal_box(0);
+    gradient_store().lock().unwrap().insert(h, stops);
+    f.ret1(h);
+}
+crate::swift_entry!(obuntu_sui_grad_colors_init, body_gradient_colors_init);
+
 // ---------------------------------------------------------------- Text, Image, Button, Label, Inputs
+
+fn looks_like_swift_string(w0: u64, w1: u64) -> bool {
+    let small = ((w1 >> 60) & 0xf) == 0xe && ((w1 >> 56) & 0xf) <= 15;
+    let hi0 = (w0 >> 60) & 0xf;
+    let large = (hi0 == 0xf || hi0 == 0xd || hi0 == 0x8 || hi0 == 0x0)
+        && (w0 & 0x0000_ffff_ffff_ffff) > 0
+        && (w0 & 0x0000_ffff_ffff_ffff) <= 65536
+        && (w1 & 0x00ff_ffff_ffff_ffff) >= 0x10000
+        && (w1 & 0x00ff_ffff_ffff_ffff) < 0x0000_7f00_0000_0000;
+    small || large
+}
+
+fn extract_text_self(f: &abi::Frame, preferred: usize) -> (u64, u64, u64, u64) {
+    let candidates = match preferred {
+        0 => [0usize, 1, 2],
+        1 => [1usize, 0, 2],
+        _ => [preferred, 1, 0],
+    };
+    for &idx in &candidates {
+        if looks_like_swift_string(f.arg(idx), f.arg(idx + 1)) {
+            return (f.arg(idx), f.arg(idx + 1), f.arg(idx + 2), f.arg(idx + 3));
+        }
+    }
+    if is_canon_ptr(f.self_, 7) && looks_like_swift_string(rd64(f.self_), rd64(f.self_ + 8)) {
+        return (rd64(f.self_), rd64(f.self_ + 8), rd64(f.self_ + 16), rd64(f.self_ + 24));
+    }
+    (f.arg(preferred), f.arg(preferred + 1), f.arg(preferred + 2), f.arg(preferred + 3))
+}
 
 // Text.init(_ key: LocalizedStringKey, tableName: String?, bundle: Bundle?, comment: StaticString?)
 // Direct 4-register return: (w0, w1, tag=0, mods=0)
 extern "C" fn body_text_lsk(f: &mut abi::Frame) {
-    let key = stdlib::string_to_rust(f.arg(0), f.arg(1));
+    let key = if looks_like_swift_string(f.arg(0), f.arg(1)) {
+        stdlib::string_to_rust(f.arg(0), f.arg(1))
+    } else if is_canon_ptr(f.arg(0), 7) && looks_like_swift_string(rd64(f.arg(0)), rd64(f.arg(0) + 8)) {
+        stdlib::string_to_rust(rd64(f.arg(0)), rd64(f.arg(0) + 8))
+    } else {
+        String::new()
+    };
     let (w0, w1) = stdlib::rust_to_string(&key);
     f.ret = [w0, w1, 0, 0];
 }
@@ -403,37 +526,49 @@ crate::swift_entry!(obuntu_sui_text_lsk, body_text_lsk);
 
 // Text.init(_ attributedContent: AttributedString) -> direct 4-register return
 extern "C" fn body_text_attr(f: &mut abi::Frame) {
-    let (w0, w1) = stdlib::rust_to_string("");
+    let mut s = super::foundation_ext::read_attr_str(f.arg(0));
+    if s.is_empty() && looks_like_swift_string(f.arg(0), f.arg(1)) {
+        s = stdlib::string_to_rust(f.arg(0), f.arg(1));
+    }
+    let (w0, w1) = stdlib::rust_to_string(&s);
     f.ret = [w0, w1, 0, 0];
 }
 crate::swift_entry!(obuntu_sui_text_attr, body_text_attr);
 
-// Text.font(_:) -> arg0=font_box, arg1..5=self(w0,w1,tag,mods), returns direct 4-reg Text
+// Text.init(_ image: Image) -> direct 4-register return
+extern "C" fn body_text_img(f: &mut abi::Frame) {
+    let (w0, w1) = stdlib::rust_to_string("");
+    f.ret = [w0, w1, 0, 0];
+}
+crate::swift_entry!(obuntu_sui_text_img, body_text_img);
+
+// Text.font(_:) -> arg0=font_box, self(w0,w1,tag,mods), returns direct 4-reg Text
 extern "C" fn body_text_font(f: &mut abi::Frame) {
-    let (w0, w1, tag) = (f.arg(1), f.arg(2), f.arg(3));
+    let (w0, w1, tag, old_mods) = extract_text_self(f, 1);
     stdlib::string_retain(w0, w1);
     let spec = font_spec_of(f.arg(0));
-    let (old_sz, old_col) = text_style_of(f.arg(4));
+    let (old_sz, old_col) = text_style_of(old_mods);
     let new_sz = if (spec & 0xffff) != 0 { (spec & 0xffff) as f64 / 10.0 } else { old_sz };
     let st = make_text_style(TextStyle { font_size: new_sz, color_rgba: old_col });
     f.ret = [w0, w1, tag, st];
 }
 crate::swift_entry!(obuntu_sui_text_font, body_text_font);
 
-// Text.foregroundColor(_:) -> arg0=cgcolor, arg1..5=self(w0,w1,tag,mods)
+// Text.foregroundColor(_:) -> arg0=cgcolor, self(w0,w1,tag,mods)
 extern "C" fn body_text_fg_color(f: &mut abi::Frame) {
-    let (w0, w1, tag) = (f.arg(1), f.arg(2), f.arg(3));
+    let (w0, w1, tag, old_mods) = extract_text_self(f, 1);
     stdlib::string_retain(w0, w1);
-    let (old_sz, old_col) = text_style_of(f.arg(4));
+    let (old_sz, old_col) = text_style_of(old_mods);
     let new_col = cgcolor_to_rgba(f.arg(0)).or(old_col);
     let st = make_text_style(TextStyle { font_size: old_sz, color_rgba: new_col });
     f.ret = [w0, w1, tag, st];
 }
 crate::swift_entry!(obuntu_sui_text_fg_color, body_text_fg_color);
 
-// Text.fontWeight / foregroundStyle (1-arg modifiers on direct 4-reg Text)
+// Text.fontWeight / strikethrough / underline (non-generic modifiers on direct 4-reg Text;
+// Font.Weight? may pass value in xmm0 with 0 GPRs before self, placing self at arg(0..4)).
 extern "C" fn body_text_mod_1arg(f: &mut abi::Frame) {
-    let (w0, w1, tag, mods) = (f.arg(1), f.arg(2), f.arg(3), f.arg(4));
+    let (w0, w1, tag, mods) = extract_text_self(f, 0);
     stdlib::string_retain(w0, w1);
     if is_canon_ptr(mods, 7) {
         heap::swift_retain(mods);
@@ -441,6 +576,30 @@ extern "C" fn body_text_mod_1arg(f: &mut abi::Frame) {
     f.ret = [w0, w1, tag, mods];
 }
 crate::swift_entry!(obuntu_sui_text_passthrough, body_text_mod_1arg);
+
+// Text.foregroundStyle<S: ShapeStyle>(_ style: S) -> Text
+extern "C" fn body_text_fg_style(f: &mut abi::Frame) {
+    let (w0, w1, tag, mods) = extract_text_self(f, 1);
+    stdlib::string_retain(w0, w1);
+    let style_ptr = f.arg(0);
+    let style_cg = if is_canon_ptr(style_ptr, 7) {
+        let cand = rd64(style_ptr);
+        if cgcolor_to_rgba(cand).is_some() { cand } else if cgcolor_to_rgba(style_ptr).is_some() { style_ptr } else { 0 }
+    } else {
+        0
+    };
+    let out_mods = if let Some(rgba) = cgcolor_to_rgba(style_cg) {
+        let (old_sz, _) = text_style_of(mods);
+        make_text_style(TextStyle { font_size: old_sz, color_rgba: Some(rgba) })
+    } else {
+        if is_canon_ptr(mods, 7) {
+            heap::swift_retain(mods);
+        }
+        mods
+    };
+    f.ret = [w0, w1, tag, out_mods];
+}
+crate::swift_entry!(obuntu_sui_text_fg_style, body_text_fg_style);
 
 // Text.monospacedDigit / bold (0-arg modifiers on direct 4-reg Text)
 extern "C" fn body_text_mod_0arg(f: &mut abi::Frame) {
@@ -553,7 +712,7 @@ fn extract_node_title(node: &UiNode) -> String {
         },
         UiNode::VStack { children, .. }
         | UiNode::HStack { children, .. }
-        | UiNode::ZStack { children } => {
+        | UiNode::ZStack { children, .. } => {
             for c in children {
                 let s = extract_node_title(c);
                 if !s.is_empty() {
@@ -567,6 +726,28 @@ fn extract_node_title(node: &UiNode) -> String {
         | UiNode::Background { child, .. }
         | UiNode::Scroll { child } => extract_node_title(child),
         _ => String::new(),
+    }
+}
+
+fn extract_node_image(node: &UiNode) -> Option<String> {
+    match node {
+        UiNode::Image(name) if !name.is_empty() => Some(name.clone()),
+        UiNode::Button { image_name: Some(name), .. } if !name.is_empty() => Some(name.clone()),
+        UiNode::VStack { children, .. }
+        | UiNode::HStack { children, .. }
+        | UiNode::ZStack { children, .. } => {
+            for c in children {
+                if let Some(img) = extract_node_image(c) {
+                    return Some(img);
+                }
+            }
+            None
+        }
+        UiNode::Padded { child, .. }
+        | UiNode::Framed { child, .. }
+        | UiNode::Background { child, .. }
+        | UiNode::Scroll { child } => extract_node_image(child),
+        _ => None,
     }
 }
 
@@ -592,6 +773,63 @@ fn eval_view_closure(cl_fn: u64, cl_ctx: u64, result_ty: u64) -> UiNode {
     node
 }
 
+fn extract_node_text(node: &UiNode) -> String {
+    match node {
+        UiNode::Text { content, .. } if !content.is_empty() => content.clone(),
+        UiNode::Button { title, .. } if !title.is_empty() => title.clone(),
+        UiNode::VStack { children, .. }
+        | UiNode::HStack { children, .. }
+        | UiNode::ZStack { children, .. } => {
+            for c in children {
+                let s = extract_node_text(c);
+                if !s.is_empty() {
+                    return s;
+                }
+            }
+            String::new()
+        }
+        UiNode::Padded { child, .. }
+        | UiNode::Framed { child, .. }
+        | UiNode::Background { child, .. }
+        | UiNode::Scroll { child } => extract_node_text(child),
+        _ => String::new(),
+    }
+}
+
+fn extract_node_frame_hint(node: &UiNode) -> (Option<f64>, Option<f64>) {
+    match node {
+        UiNode::Framed { width, height, child } => {
+            let (cw, ch) = extract_node_frame_hint(child);
+            (width.or(cw), height.or(ch))
+        }
+        UiNode::Padded { child, .. }
+        | UiNode::Background { child, .. }
+        | UiNode::Scroll { child } => extract_node_frame_hint(child),
+        UiNode::HStack { children, .. } => {
+            if children.iter().any(|c| matches!(c, UiNode::Spacer)) {
+                return (Some(f64::INFINITY), None);
+            }
+            for c in children {
+                let h = extract_node_frame_hint(c);
+                if h.0.is_some() || h.1.is_some() {
+                    return h;
+                }
+            }
+            (None, None)
+        }
+        UiNode::VStack { children, .. } | UiNode::ZStack { children, .. } => {
+            for c in children {
+                let h = extract_node_frame_hint(c);
+                if h.0.is_some() || h.1.is_some() {
+                    return h;
+                }
+            }
+            (None, None)
+        }
+        _ => (None, None),
+    }
+}
+
 // Button.init(action: () -> Void, label: () -> Label)
 // arg0=act_fn, arg1=act_ctx, arg2=lbl_fn, arg3=lbl_ctx, arg4=Label_md, arg5=Label:View wt
 extern "C" fn body_button_action_label(f: &mut abi::Frame) {
@@ -601,9 +839,25 @@ extern "C" fn body_button_action_label(f: &mut abi::Frame) {
     let lbl_ctx = f.arg(3);
     let lbl_md = f.arg(4);
     let label_node = eval_view_closure(lbl_fn, lbl_ctx, lbl_md);
-    let title = extract_node_title(&label_node);
+    let text = extract_node_text(&label_node);
+    let image_name = extract_node_image(&label_node);
+    let (hint_w, hint_h) = extract_node_frame_hint(&label_node);
     let action_id = register_button_action(act_fn, act_ctx);
-    let id = store_ui_node(UiNode::Button { title: if title.is_empty() { "Button".into() } else { title }, action_id });
+    let title_final = if !text.is_empty() {
+        text
+    } else if image_name.is_some() {
+        String::new()
+    } else {
+        let fallback = extract_node_title(&label_node);
+        if !fallback.is_empty() { fallback } else { "Button".into() }
+    };
+    let btn = UiNode::Button { title: title_final, image_name, action_id };
+    let node = if hint_w.is_some() || hint_h.is_some() {
+        UiNode::Framed { width: hint_w, height: hint_h, child: Box::new(btn) }
+    } else {
+        btn
+    };
+    let id = store_ui_node(node);
     if f.indirect >= 0x1000 {
         wr64(f.indirect, id);
     }
@@ -625,7 +879,7 @@ extern "C" fn body_button_title_action(f: &mut abi::Frame) {
         String::new()
     };
     let action_id = register_button_action(act_fn, act_ctx);
-    let id = store_ui_node(UiNode::Button { title, action_id });
+    let id = store_ui_node(UiNode::Button { title, image_name: None, action_id });
     if f.indirect >= 0x1000 {
         wr64(f.indirect, id);
     }
@@ -647,7 +901,7 @@ extern "C" fn body_button_title_role_action(f: &mut abi::Frame) {
         String::new()
     };
     let action_id = register_button_action(act_fn, act_ctx);
-    let id = store_ui_node(UiNode::Button { title, action_id });
+    let id = store_ui_node(UiNode::Button { title, image_name: None, action_id });
     if f.indirect >= 0x1000 {
         wr64(f.indirect, id);
     }
@@ -655,10 +909,33 @@ extern "C" fn body_button_title_role_action(f: &mut abi::Frame) {
 }
 crate::swift_entry!(obuntu_sui_button_title_role_action, body_button_title_role_action);
 
-// TextField(_ titleKey: LocalizedStringKey, text: Binding<String>, ...)
+// TextField(_ titleKey: LocalizedStringKey, text: Binding<String>, prompt: Text?)
 extern "C" fn body_textfield_init<const SECURE: bool>(f: &mut abi::Frame) {
-    let placeholder = stdlib::string_to_rust(f.arg(0), f.arg(1));
-    let binding_id = f.arg(2);
+    let mut placeholder = if looks_like_swift_string(f.arg(0), f.arg(1)) {
+        stdlib::string_to_rust(f.arg(0), f.arg(1))
+    } else {
+        String::new()
+    };
+    let mut binding_id = f.arg(2);
+    let mut bind_idx = 2usize;
+    for i in 2..10 {
+        if swiftui::is_valid_binding(f.arg(i)) {
+            binding_id = f.arg(i);
+            bind_idx = i;
+            break;
+        }
+    }
+    if placeholder.is_empty() {
+        for j in (bind_idx + 1)..14 {
+            if looks_like_swift_string(f.arg(j), f.arg(j + 1)) {
+                let cand = stdlib::string_to_rust(f.arg(j), f.arg(j + 1));
+                if !cand.is_empty() {
+                    placeholder = cand;
+                    break;
+                }
+            }
+        }
+    }
     let id = store_ui_node(UiNode::TextField { placeholder, binding_id, secure: SECURE });
     if f.indirect >= 0x1000 {
         wr64(f.indirect, id);
@@ -693,6 +970,7 @@ extern "C" fn body_label_system_image(f: &mut abi::Frame) {
     let title = if title_ptr >= 0x1000 { string_ext::string_protocol(title_ptr, s_md).unwrap_or_default() } else { String::new() };
     let node = UiNode::HStack {
         spacing: 6.0,
+        alignment: 1,
         children: vec![
             UiNode::Image(img),
             UiNode::Text { content: title, font_size: 13.0, color_rgba: None },
@@ -1103,7 +1381,13 @@ extern "C" fn body_view_flex_frame(f: &mut abi::Frame) {
     let pick = |idx: usize| -> Option<f64> {
         if (f.arg(idx) & 1) == 0 {
             let v = f64::from_bits(f.xmm[idx]);
-            if v.is_finite() && v > 0.0 && v < 8000.0 { Some(v) } else { None }
+            if v.is_infinite() && v.is_sign_positive() {
+                Some(f64::INFINITY)
+            } else if v.is_finite() && v > 0.0 && v < 8000.0 {
+                Some(v)
+            } else {
+                None
+            }
         } else {
             None
         }
@@ -1326,13 +1610,17 @@ extern "C" fn body_shape_view_init(f: &mut abi::Frame) {
 }
 crate::swift_entry!(obuntu_sui_shape_view_init, body_shape_view_init);
 
-// LinearGradient / RadialGradient / AngularGradient -> ColorFill fallback
+// LinearGradient / RadialGradient / AngularGradient -> write 40-byte @frozen layout to indirect
 extern "C" fn body_gradient_view_init(f: &mut abi::Frame) {
-    let id = store_ui_node(UiNode::ColorFill(0.16, 0.16, 0.2, 1.0));
+    let grad = f.arg(0);
     if f.indirect >= 0x1000 {
-        wr64(f.indirect, id);
+        wr64(f.indirect, grad);
+        wr64(f.indirect + 8, f.xmm[0]);
+        wr64(f.indirect + 16, f.xmm[1]);
+        wr64(f.indirect + 24, f.xmm[2]);
+        wr64(f.indirect + 32, f.xmm[3]);
     }
-    f.ret1(id);
+    f.ret1(grad);
 }
 crate::swift_entry!(obuntu_sui_gradient_view, body_gradient_view_init);
 
@@ -1341,12 +1629,13 @@ extern "C" fn body_geometry_reader_init(f: &mut abi::Frame) {
     let cl_fn = f.arg(0);
     let cl_ctx = f.arg(1);
     let content_md = f.arg(2);
+    let (hw, hh) = swiftui::current_host_size();
     let node = if cl_fn >= 0x1000 && content_md >= 0x1000 {
         let sz = metadata::size_of(content_md).max(16);
         let am = metadata::align_mask_of(content_md).max(7);
         let buf = heap::swift_slowAlloc(sz, am);
         unsafe { std::ptr::write_bytes(buf as *mut u8, 0, sz) };
-        let proxy: [f64; 4] = [0.0, 0.0, 720.0, 440.0];
+        let proxy: [f64; 4] = [0.0, 0.0, hw, hh];
         let mut sc = abi::SwiftCall {
             func: cl_fn,
             self_: cl_ctx,
@@ -1370,21 +1659,23 @@ extern "C" fn body_geometry_reader_init(f: &mut abi::Frame) {
 }
 crate::swift_entry!(obuntu_sui_geom_reader, body_geometry_reader_init);
 
-// GeometryProxy.size -> CGSize(720, 440)
+// GeometryProxy.size -> CGSize(current_host_size)
 extern "C" fn body_geom_size(f: &mut abi::Frame) {
-    f.fret[0] = 720.0f64.to_bits();
-    f.fret[1] = 440.0f64.to_bits();
+    let (hw, hh) = swiftui::current_host_size();
+    f.fret[0] = hw.to_bits();
+    f.fret[1] = hh.to_bits();
 }
 crate::swift_entry!(obuntu_sui_geom_size, body_geom_size);
 
-// GeometryProxy.frame(in:) -> CGRect(0, 0, 720, 440)
+// GeometryProxy.frame(in:) -> CGRect(0, 0, current_host_size)
 extern "C" fn body_geom_frame(f: &mut abi::Frame) {
-    f.fret = [0.0f64.to_bits(), 0.0f64.to_bits(), 720.0f64.to_bits(), 440.0f64.to_bits()];
+    let (hw, hh) = swiftui::current_host_size();
+    f.fret = [0.0f64.to_bits(), 0.0f64.to_bits(), hw.to_bits(), hh.to_bits()];
     if f.indirect >= 0x1000 {
         wr64(f.indirect, 0);
         wr64(f.indirect + 8, 0);
-        wr64(f.indirect + 16, 720.0f64.to_bits());
-        wr64(f.indirect + 24, 440.0f64.to_bits());
+        wr64(f.indirect + 16, hw.to_bits());
+        wr64(f.indirect + 24, hh.to_bits());
     }
 }
 crate::swift_entry!(obuntu_sui_geom_frame, body_geom_frame);
@@ -1399,7 +1690,7 @@ extern "C" fn body_pair_content_label(f: &mut abi::Frame) {
     let c_md = f.arg(5);
     let lbl = eval_view_closure(l_fn, l_ctx, l_md);
     let cnt = eval_view_closure(c_fn, c_ctx, c_md);
-    let id = store_ui_node(UiNode::HStack { spacing: 8.0, children: vec![lbl, cnt] });
+    let id = store_ui_node(UiNode::HStack { spacing: 8.0, alignment: 1, children: vec![lbl, cnt] });
     if f.indirect >= 0x1000 {
         wr64(f.indirect, id);
     }
@@ -1507,7 +1798,7 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$s7SwiftUI5ColorV4hash4intoys6HasherVz_tF" => crate::entry_addr!(obuntu_sui_zero_init),
         "_$s7SwiftUI5ImageV11antialiasedyACSbF" => crate::entry_addr!(obuntu_sui_image_passthrough),
         "_$s7SwiftUI5ImageV10decorative6bundleACSS_So8NSBundleCSgtcfC" => crate::entry_addr!(obuntu_sui_image_named),
-        "_$s7SwiftUI4TextVyAcA5ImageVcfC" => crate::entry_addr!(obuntu_sui_text_attr),
+        "_$s7SwiftUI4TextVyAcA5ImageVcfC" => crate::entry_addr!(obuntu_sui_text_img),
         "_$s7SwiftUI4TextV13strikethrough_5colorACSb_AA5ColorVSgtF"
         | "_$s7SwiftUI4TextV9underline_5colorACSb_AA5ColorVSgtF" => crate::entry_addr!(obuntu_sui_text_passthrough),
         "_$s7SwiftUI4FontV6weightyA2C6WeightVF" => crate::entry_addr!(obuntu_sui_font_weight_mod),
@@ -1517,15 +1808,16 @@ pub fn resolve(name: &str) -> Option<u64> {
             crate::entry_addr!(obuntu_sui_c2)
         }
         // LocalizedStringKey & Text
-        "_$s7SwiftUI18LocalizedStringKeyV13stringLiteralACSS_tcfC" => crate::entry_addr!(obuntu_sui_lsk_literal),
+        "_$s7SwiftUI18LocalizedStringKeyV13stringLiteralACSS_tcfC"
+        | "_$s7SwiftUI18LocalizedStringKeyVyACSScfC" => crate::entry_addr!(obuntu_sui_lsk_literal),
         "_$s7SwiftUI4TextV_9tableName6bundle7commentAcA18LocalizedStringKeyV_SSSgSo8NSBundleCSgs06StaticI0VSgtcfC" => {
             crate::entry_addr!(obuntu_sui_text_lsk)
         }
         "_$s7SwiftUI4TextVyAC10Foundation16AttributedStringVcfC" => crate::entry_addr!(obuntu_sui_text_attr),
         "_$s7SwiftUI4TextV4fontyAcA4FontVSgF" => crate::entry_addr!(obuntu_sui_text_font),
         "_$s7SwiftUI4TextV15foregroundColoryAcA0E0VSgF" => crate::entry_addr!(obuntu_sui_text_fg_color),
-        "_$s7SwiftUI4TextV10fontWeightyAcA4FontV0E0VSgF"
-        | "_$s7SwiftUI4TextV15foregroundStyleyACxAA05ShapeE0RzlF" => crate::entry_addr!(obuntu_sui_text_passthrough),
+        "_$s7SwiftUI4TextV10fontWeightyAcA4FontV0E0VSgF" => crate::entry_addr!(obuntu_sui_text_passthrough),
+        "_$s7SwiftUI4TextV15foregroundStyleyACxAA05ShapeE0RzlF" => crate::entry_addr!(obuntu_sui_text_fg_style),
         "_$s7SwiftUI4TextV15monospacedDigitACyF"
         | "_$s7SwiftUI4TextV4boldyACyF" => crate::entry_addr!(obuntu_sui_text_mod0),
         // Image
@@ -1649,6 +1941,11 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$s7SwiftUI10_ShapeViewV5shape5style9fillStyleACyxq_Gx_q_AA04FillH0VtcfC" => {
             crate::entry_addr!(obuntu_sui_shape_view_init)
         }
+        "_$s7SwiftUI8GradientV4StopV5color8locationAeA5ColorV_12CoreGraphics7CGFloatVtcfC" => {
+            crate::entry_addr!(obuntu_sui_grad_stop_init)
+        }
+        "_$s7SwiftUI8GradientV5stopsACSayAC4StopVG_tcfC" => crate::entry_addr!(obuntu_sui_grad_stops_init),
+        "_$s7SwiftUI8GradientV6colorsACSayAA5ColorVG_tcfC" => crate::entry_addr!(obuntu_sui_grad_colors_init),
         "_$s7SwiftUI14LinearGradientV8gradient10startPoint03endG0AcA0D0V_AA04UnitG0VAJtcfC"
         | "_$s7SwiftUI14RadialGradientV8gradient6center11startRadius03endH0AcA0D0V_AA9UnitPointV12CoreGraphics7CGFloatVANtcfC"
         | "_$s7SwiftUI15AngularGradientV8gradient6center5angleAcA0D0V_AA9UnitPointVAA5AngleVtcfC" => {
@@ -1680,9 +1977,6 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$s7SwiftUI23SafeAreaPaddingModifierV5edges6insetsAcA4EdgeO3SetV_AA0I6InsetsVSgtcfC"
         | "_$s7SwiftUI12ListItemTintV5fixedyAcA5ColorVFZ"
         | "_$s7SwiftUI8AnyShapeVyACxcAA0D0RzlufC"
-        | "_$s7SwiftUI8GradientV4StopV5color8locationAeA5ColorV_12CoreGraphics7CGFloatVtcfC"
-        | "_$s7SwiftUI8GradientV5stopsACSayAC4StopVG_tcfC"
-        | "_$s7SwiftUI8GradientV6colorsACSayAA5ColorVG_tcfC"
         | "_$s7SwiftUI11StrokeStyleV9lineWidth0E3Cap0E4Join10miterLimit4dash0K5PhaseAC12CoreGraphics7CGFloatV_So06CGLineG0VSo0pH0VALSayALGALtcfC"
         | "_$s7SwiftUI10TapGestureV5countACSi_tcfC"
         | "_$s7SwiftUI11DragGestureV15minimumDistance15coordinateSpaceAC12CoreGraphics7CGFloatV_xtcAA010CoordinateH8ProtocolRzlufC"

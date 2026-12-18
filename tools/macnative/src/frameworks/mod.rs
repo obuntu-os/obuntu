@@ -7,6 +7,7 @@ pub mod xpc;
 pub mod cfnetwork;
 pub mod cg_ext;
 pub mod compression;
+pub mod lzfse;
 pub mod corefoundation;
 pub mod coregraphics;
 pub mod coretext;

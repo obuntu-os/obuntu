@@ -352,6 +352,11 @@ fn data<'a>(kp: u64) -> &'a KeyPath {
     unsafe { &*(rd64(kp + OBJ_DATA) as *const KeyPath) }
 }
 
+/// `Root` of a `KeyPath<Root, Value>` object.
+pub fn root_metadata(kp: u64) -> u64 {
+    data(kp).root
+}
+
 /// `Value` of a `KeyPath<Root, Value>` object.
 pub fn value_metadata(kp: u64) -> u64 {
     data(kp).value

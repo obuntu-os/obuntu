@@ -315,7 +315,7 @@ fn alloc_attr_str(s: String) -> u64 {
     h
 }
 
-fn read_attr_str(v: u64) -> String {
+pub(crate) fn read_attr_str(v: u64) -> String {
     let map = attr_strings().lock().unwrap();
     if let Some(s) = map.get(&v) {
         return s.clone();

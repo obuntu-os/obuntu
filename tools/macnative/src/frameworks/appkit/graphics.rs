@@ -524,8 +524,13 @@ unsafe extern "C" fn c_pattern(_: u64, _: u64, img: u64) -> u64 {
     }
     objc::push_autorelease(c)
 }
-unsafe extern "C" fn c_named(_: u64, _: u64, name: u64) -> u64 {
+unsafe extern "C" fn c_named_in_bundle(name: u64, bundle: u64) -> u64 {
     let n = text(name);
+    if !n.is_empty() {
+        if let Some((r, g, b, a)) = super::car::load_car_color_in_bundle(&n, bundle, super::appearance::is_dark()) {
+            return make_auto(r, g, b, a);
+        }
+    }
     let sel = format!("{n}Color");
     for (s, f) in SYSTEM_SELECTORS {
         if *s == sel || *s == n {
@@ -553,7 +558,12 @@ unsafe extern "C" fn c_named(_: u64, _: u64, name: u64) -> u64 {
     }
     system_color("controlAccentColor")
 }
-unsafe extern "C" fn c_named_bundle(c: u64, s: u64, name: u64, _bundle: u64) -> u64 { unsafe { c_named(c, s, name) } }
+unsafe extern "C" fn c_named(_: u64, _: u64, name: u64) -> u64 {
+    unsafe { c_named_in_bundle(name, 0) }
+}
+unsafe extern "C" fn c_named_bundle(_: u64, _: u64, name: u64, bundle: u64) -> u64 {
+    unsafe { c_named_in_bundle(name, bundle) }
+}
 unsafe extern "C" fn c_dynamic(_: u64, _: u64, _name: u64, provider: u64) -> u64 {
     // Ask the provider for the current appearance once.
     let app = super::appearance::app_effective();

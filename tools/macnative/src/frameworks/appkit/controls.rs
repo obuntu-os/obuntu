@@ -1815,8 +1815,12 @@ unsafe extern "C" fn btn_draw(this: u64, _: u64, _dirty: NSRect) {
     let dark = appearance::is_dark();
     let pal = graphics::palette();
     let is_default = keq == "\r" || keq == "\n";
+    // Standard AppKit push buttons cap their bezel height even if an AutoLayout/NIB frame is taller.
+    let draw_h = if bordered && b.size.height > 36.0 { 28.0 } else { b.size.height };
+    let draw_y = b.origin.y + (b.size.height - draw_h) * 0.5;
+    let mut default_fill_lum = 0.0f64;
     if bordered {
-        let r = rect(b.origin.x + 0.5, b.origin.y + 1.0, (b.size.width - 1.0).max(2.0), (b.size.height - 2.0).max(2.0));
+        let r = rect(b.origin.x + 0.5, draw_y + 1.0, (b.size.width - 1.0).max(2.0), (draw_h - 2.0).max(2.0));
         let fill = if is_default && enabled {
             if hl { [pal.accent[0] * 0.85, pal.accent[1] * 0.85, pal.accent[2] * 0.85, 1.0] } else { pal.accent }
         } else if hl {
@@ -1826,6 +1830,7 @@ unsafe extern "C" fn btn_draw(this: u64, _: u64, _dirty: NSRect) {
         } else {
             [1.0, 1.0, 1.0, 0.96]
         };
+        default_fill_lum = 0.2126 * fill[0] + 0.7152 * fill[1] + 0.0722 * fill[2];
         let border = if is_default && enabled {
             ([1.0, 1.0, 1.0, 0.18], 1.0)
         } else if dark {
@@ -1833,33 +1838,47 @@ unsafe extern "C" fn btn_draw(this: u64, _: u64, _dirty: NSRect) {
         } else {
             ([0.0, 0.0, 0.0, 0.15], 1.0)
         };
-        draw_rounded_box(r, 5.5, Some(fill), Some(border));
+        draw_rounded_box(r, 6.0, Some(fill), Some(border));
     }
 
     let mut content_x = b.origin.x + if bordered { 8.0 } else { 2.0 };
     let mut content_w = (b.size.width - if bordered { 16.0 } else { 4.0 }).max(0.0);
     if img != 0 {
         let isz = unsafe { get_s(img, "size") };
-        let ih = isz.height.clamp(12.0, (b.size.height - 4.0).max(12.0));
+        let max_ih = (draw_h - 8.0).clamp(12.0, 20.0);
+        let ih = if isz.height > 0.0 { isz.height.clamp(12.0, max_ih) } else { max_ih };
         let iw = if isz.height > 0.0 { (isz.width * ih / isz.height).min(b.size.width) } else { ih };
-        let iy = b.origin.y + (b.size.height - ih) * 0.5;
-        let ix = if title.is_empty() { b.origin.x + (b.size.width - iw) * 0.5 } else { content_x };
+        let iy = draw_y + (draw_h - ih) * 0.5;
+        let ix = if title.is_empty() {
+            b.origin.x + (b.size.width - iw) * 0.5
+        } else if bordered {
+            let tw = super::text::measure_text(&title, font, None).width.min((content_w - iw - 6.0).max(0.0));
+            let total = iw + 6.0 + tw;
+            (b.origin.x + (b.size.width - total) * 0.5).max(content_x)
+        } else {
+            content_x
+        };
         unsafe { send_r(img, "drawInRect:", rect(ix, iy, iw, ih)) };
         if !title.is_empty() {
-            content_x += iw + 5.0;
-            content_w = (content_w - iw - 5.0).max(0.0);
+            let right = b.origin.x + b.size.width - if bordered { 8.0 } else { 2.0 };
+            content_x = ix + iw + 6.0;
+            content_w = (right - content_x).max(0.0);
         }
     }
     if !title.is_empty() && content_w > 0.0 {
         let col = if is_default && bordered && enabled {
-            unsafe { objc::msg_send(class("NSColor"), "whiteColor", &[]) }
+            if default_fill_lum > 0.55 {
+                unsafe { objc::msg_send(class("NSColor"), "blackColor", &[]) }
+            } else {
+                unsafe { objc::msg_send(class("NSColor"), "whiteColor", &[]) }
+            }
         } else if !enabled {
             unsafe { objc::msg_send(class("NSColor"), "disabledControlTextColor", &[]) }
         } else {
             unsafe { objc::msg_send(class("NSColor"), "labelColor", &[]) }
         };
         let align = if bordered && img == 0 { 2 } else { 0 };
-        super::text::draw_text_aligned(&title, rect(content_x, b.origin.y, content_w, b.size.height), font, col, align, true, true);
+        super::text::draw_text_aligned(&title, rect(content_x, draw_y, content_w, draw_h), font, col, align, true, true);
     }
 }
 

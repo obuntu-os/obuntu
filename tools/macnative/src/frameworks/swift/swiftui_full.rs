@@ -372,8 +372,39 @@ extern "C" fn body_open_url(f: &mut abi::Frame) {
 crate::swift_entry!(obuntu_suif_open_url, body_open_url);
 
 extern "C" fn body_make_textfield(f: &mut abi::Frame) {
-    let placeholder = stdlib::string_to_rust(f.arg(0), f.arg(1));
-    let h = swiftui::store_ui_node(swiftui::UiNode::TextField { placeholder, binding_id: 0, secure: false });
+    let is_swift_str = |w0: u64, w1: u64| -> bool {
+        let small = ((w1 >> 60) & 0xf) == 0xe && ((w1 >> 56) & 0xf) <= 15;
+        let large = (w0 & 0x0000_ffff_ffff_ffff) <= 65536
+            && (w1 & 0x00ff_ffff_ffff_ffff) >= 0x10000
+            && (w1 & 0x00ff_ffff_ffff_ffff) < 0x0000_7fff_ffff_0000;
+        small || large
+    };
+    let mut placeholder = if is_swift_str(f.arg(0), f.arg(1)) {
+        stdlib::string_to_rust(f.arg(0), f.arg(1))
+    } else if f.arg(0) >= 0x1000 && (f.arg(0) & 7) == 0 {
+        let w0 = rd64(f.arg(0));
+        let w1 = rd64(f.arg(0) + 8);
+        if is_swift_str(w0, w1) {
+            stdlib::string_to_rust(w0, w1)
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+    let mut binding_id = 0u64;
+    for i in 1..6 {
+        let cand = f.arg(i);
+        if swiftui::is_valid_binding(cand) {
+            binding_id = cand;
+            // Check following args for an optional prompt: Text?
+            if placeholder.is_empty() && i + 2 < 6 && is_swift_str(f.arg(i + 1), f.arg(i + 2)) {
+                placeholder = stdlib::string_to_rust(f.arg(i + 1), f.arg(i + 2));
+            }
+            break;
+        }
+    }
+    let h = swiftui::store_ui_node(swiftui::UiNode::TextField { placeholder, binding_id, secure: false });
     if f.indirect >= 0x1000 { wr64(f.indirect, h); }
     f.ret1(h);
 }
@@ -863,7 +894,6 @@ pub fn resolve(name: &str) -> Option<u64> {
         | "_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV13appendLiteralyySSF"
         | "_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV15literalCapacity18interpolationCountAESi_SitcfC"
         | "_$s7SwiftUI18LocalizedStringKeyV19stringInterpolationA2C0dG0V_tcfC"
-        | "_$s7SwiftUI18LocalizedStringKeyVyACSScfC"
         | "_$s7SwiftUI18PresentationDetentV2eeoiySbAC_ACtFZ"
         | "_$s7SwiftUI18PresentationDetentV5largeACvgZ"
         | "_$s7SwiftUI18PresentationDetentV6customyACxmAA06CustomcD0RzlFZ"

@@ -271,6 +271,29 @@ fn known_generic_arity(stem: &str) -> Option<u16> {
         "_$s7SwiftUI11WindowGroupV" => 1,
         "_$s7SwiftUI6WindowV" => 1,
         "_$s7SwiftUI8SettingsV" => 1,
+        "_$s7SwiftUI10AsyncImageV" => 1,
+        "_$s7SwiftUI14LabeledContentV" => 2,
+        "_$s7SwiftUI15DisclosureGroupV" => 2,
+        "_$s7SwiftUI6PickerV" => 3,
+        "_$s7SwiftUI7StepperV" => 1,
+        "_$s7SwiftUI6CanvasV" => 1,
+        "_$s7SwiftUI4GridV" => 1,
+        "_$s7SwiftUI7GridRowV" => 1,
+        "_$s7SwiftUI9LazyVGridV" => 1,
+        "_$s7SwiftUI8BindableV" => 1,
+        "_$s7SwiftUI13_EndedGestureV" => 1,
+        "_$s7SwiftUI15_ChangedGestureV" => 1,
+        "_$s7SwiftUI13_StrokedShapeV" => 1,
+        "_$s7SwiftUI15StrokeShapeViewV" => 3,
+        "_$s7SwiftUI21StrokeBorderShapeViewV" => 3,
+        "_$s7SwiftUI18_OpacityShapeStyleV" => 1,
+        "_$s7SwiftUI18_AnimationModifierV" => 1,
+        "_$s7SwiftUI21_ContentShapeModifierV" => 1,
+        "_$s7SwiftUI21_TraitWritingModifierV" => 1,
+        "_$s7SwiftUI24_TagTraitWritingModifierV" => 1,
+        "_$s7SwiftUI21_ViewModifier_ContentV" => 1,
+        "_$s7SwiftUI22PlaceholderContentViewV" => 1,
+        "_$s7SwiftUI32_EnvironmentKeyTransformModifierV" => 1,
         // Stdlib / Concurrency
         "_$ss7KeyPathC" => 2,
         "_$ss15WritableKeyPathC" => 2,
@@ -385,6 +408,85 @@ fn resilient_struct_vwt() -> u64 {
     *V.get_or_init(|| metadata::make_vwt(metadata::pod_spec(64, 7)))
 }
 
+/// Exact Darwin x86_64 `@frozen` struct `(size, align_mask)` for Apple framework
+/// value types that guest binaries compile inline on the stack. Giving these the
+/// 64-byte resilient fallback inflates composite `ModifiedContent` / `_ShapeView`
+/// layouts and overflows caller stack frames during `initializeWithCopy`.
+fn known_frozen_struct_layout(stem: &str) -> Option<(usize, usize)> {
+    let layout = match stem {
+        // Zero-sized @frozen SwiftUI shapes, styles, markers, and trait keys
+        "_$s7SwiftUI6CircleV"
+        | "_$s7SwiftUI9RectangleV"
+        | "_$s7SwiftUI7EllipseV"
+        | "_$s7SwiftUI19EmptyAnimatableDataV"
+        | "_$s7SwiftUI15ForegroundStyleV"
+        | "_$s7SwiftUI18_ColorInvertEffectV"
+        | "_$s7SwiftUI23_CompositingGroupEffectV"
+        | "_$s7SwiftUI16PlainButtonStyleV"
+        | "_$s7SwiftUI19BorderedButtonStyleV"
+        | "_$s7SwiftUI21BorderlessButtonStyleV"
+        | "_$s7SwiftUI19PlainTextFieldStyleV"
+        | "_$s7SwiftUI16GroupedFormStyleV"
+        | "_$s7SwiftUI16SidebarListStyleV"
+        | "_$s7SwiftUI15MenuPickerStyleV"
+        | "_$s7SwiftUI25CircularProgressViewStyleV"
+        | "_$s7SwiftUI20LocalCoordinateSpaceV"
+        | "_$s7SwiftUI21GlobalCoordinateSpaceV"
+        | "_$s7SwiftUI24EnabledTextSelectabilityV"
+        | "_$s7SwiftUI14ZIndexTraitKeyV"
+        | "_$s7SwiftUI16TagValueTraitKeyV"
+        | "_$s7SwiftUI20ListItemTintTraitKeyV" => (0, 0),
+        // 1-byte @frozen SwiftUI structs
+        "_$s7SwiftUI7CapsuleV"
+        | "_$s7SwiftUI16_BlendModeEffectV"
+        | "_$s7SwiftUI25_AllowsHitTestingModifierV"
+        | "_$s7SwiftUI23_SafeAreaIgnoringLayoutV" => (1, 0),
+        // 2-byte @frozen SwiftUI structs
+        "_$s7SwiftUI9FillStyleV" => (2, 0),
+        // 4-byte @frozen SwiftUI structs
+        "_$s7SwiftUI21PinnedScrollableViewsV" => (4, 3),
+        // 8-byte @frozen SwiftUI structs
+        "_$s7SwiftUI14_OpacityEffectV"
+        | "_$s7SwiftUI15_ContrastEffectV"
+        | "_$s7SwiftUI8GradientV"
+        | "_$s7SwiftUI5AngleV"
+        | "_$s7SwiftUI8MaterialV" => (8, 7),
+        // 9-byte (stride 16) @frozen SwiftUI structs: (CGFloat, Bool)
+        "_$s7SwiftUI11_BlurEffectV" => (9, 7),
+        // 10-byte (stride 16) @frozen SwiftUI structs: (CGFloat?, ContentMode)
+        "_$s7SwiftUI18_AspectRatioLayoutV" => (10, 7),
+        // 16-byte @frozen SwiftUI structs
+        "_$s7SwiftUI13_OffsetEffectV"
+        | "_$s7SwiftUI15_PositionLayoutV"
+        | "_$s7SwiftUI9UnitPointV"
+        | "_$s7SwiftUI9AlignmentV"
+        | "_$s7SwiftUI8GradientV4StopV" => (16, 7),
+        // 24-byte @frozen SwiftUI structs
+        "_$s7SwiftUI15_RotationEffectV" => (24, 7),
+        // 32-byte @frozen SwiftUI structs
+        "_$s7SwiftUI12_ScaleEffectV"
+        | "_$s7SwiftUI13_ShadowEffectV"
+        | "_$s7SwiftUI25_AppearanceActionModifierV"
+        | "_$s7SwiftUI10EdgeInsetsV"
+        | "_$s7SwiftUI16RoundedRectangleV6_InsetV" => (32, 7),
+        // 40-byte @frozen SwiftUI gradients
+        "_$s7SwiftUI14LinearGradientV"
+        | "_$s7SwiftUI14RadialGradientV"
+        | "_$s7SwiftUI15AngularGradientV" => (40, 7),
+        _ => return None,
+    };
+    Some(layout)
+}
+
+fn pod_vwt_cached(size: usize, align_mask: usize) -> u64 {
+    static CACHE: OnceLock<Mutex<HashMap<(usize, usize), u64>>> = OnceLock::new();
+    let m = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = m.lock().unwrap();
+    *guard
+        .entry((size, align_mask))
+        .or_insert_with(|| metadata::make_vwt(metadata::pod_spec(size, align_mask)))
+}
+
 extern "C" fn synth_enum_get_tag(val: u64, _md: u64) -> u32 {
     if val != 0 { super::abi::rd32(val + 28) } else { 0 }
 }
@@ -395,6 +497,51 @@ extern "C" fn synth_enum_inject_tag(val: u64, tag: u32, _md: u64) {
     if val != 0 {
         wr32(val + 28, tag);
     }
+}
+
+extern "C" fn small_enum_get_tag(val: u64, _md: u64) -> u32 {
+    if val != 0 { super::abi::rd8(val) as u32 } else { 0 }
+}
+
+extern "C" fn small_enum_inject_tag(val: u64, tag: u32, _md: u64) {
+    if val != 0 {
+        wr8(val, tag as u8);
+    }
+}
+
+fn small_enum_vwt() -> u64 {
+    static V: OnceLock<u64> = OnceLock::new();
+    *V.get_or_init(|| {
+        let v = arena::alloc(metadata::ENUM_VWT_SIZE, 16);
+        let mut spec = metadata::pod_spec(1, 0);
+        spec.flags_extra |= metadata::F_HAS_ENUM_WITNESSES;
+        metadata::write_vwt(v, spec);
+        wr64(v + metadata::VW_GET_ENUM_TAG, small_enum_get_tag as *const () as u64);
+        wr64(v + metadata::VW_PROJECT_ENUM, synth_enum_project as *const () as u64);
+        wr64(v + metadata::VW_INJECT_ENUM, small_enum_inject_tag as *const () as u64);
+        v
+    })
+}
+
+/// 1-byte `@frozen` / C-like Apple framework enums (no associated payloads).
+fn is_known_small_enum(stem: &str) -> bool {
+    matches!(
+        stem,
+        "_$s7SwiftUI13TextAlignmentO"
+            | "_$s7SwiftUI11ColorSchemeO"
+            | "_$s7SwiftUI11ControlSizeO"
+            | "_$s7SwiftUI9BlendModeO"
+            | "_$s7SwiftUI18RoundedCornerStyleO"
+            | "_$s7SwiftUI18ColorRenderingModeO"
+            | "_$s7SwiftUI4FontV6DesignO"
+            | "_$s7SwiftUI4TextV14TruncationModeO"
+            | "_$s7SwiftUI5ColorV13RGBColorSpaceO"
+            | "_$s7SwiftUI5ImageV12ResizingModeO"
+            | "_$s7SwiftUI5ImageV13InterpolationO"
+            | "_$s7SwiftUI5ImageV21TemplateRenderingModeO"
+            | "_$s7SwiftUI13DropOperationO"
+            | "_$s7SwiftUI8KeyPressV6ResultO"
+    )
 }
 
 fn resilient_enum_vwt() -> u64 {
@@ -495,7 +642,13 @@ fn get_or_create_type(stem: &str, kind_ch: u8) -> &'static SynthTypeEntry {
         wr64(md + 64, d);
         (d, md, full, vwt)
     } else {
-        let vwt = if is_enum { resilient_enum_vwt() } else { resilient_struct_vwt() };
+        let vwt = if is_enum {
+            if is_known_small_enum(stem) { small_enum_vwt() } else { resilient_enum_vwt() }
+        } else if let Some((sz, am)) = known_frozen_struct_layout(stem) {
+            pod_vwt_cached(sz, am)
+        } else {
+            resilient_struct_vwt()
+        };
         let k = if is_enum { metadata::K_ENUM } else { metadata::K_STRUCT };
         if num_params > 0 {
             let d = stdlib::make_generic_value_desc(&mod_name, &ty_name, is_enum, num_params, vwt, 0);

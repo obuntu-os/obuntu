@@ -9,7 +9,7 @@
 
 mod access;
 mod app;
-mod appearance;
+pub mod appearance;
 mod backend;
 pub(crate) mod car;
 mod controls;

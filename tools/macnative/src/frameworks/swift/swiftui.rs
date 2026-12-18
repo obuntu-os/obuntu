@@ -30,6 +30,28 @@ use std::sync::{Mutex, OnceLock};
 // ---------------------------------------------------------------- SwiftUI View Tree -> AppKit Hosting Engine
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum FillSpec {
+    Solid {
+        rgba: (f64, f64, f64, f64),
+        corner_radius: f64,
+        circle: bool,
+        blur_radius: f64,
+    },
+    RadialGradient {
+        stops: Vec<(f64, f64, f64, f64, f64)>,
+        center: (f64, f64),
+        start_r: f64,
+        end_r: f64,
+        circle: bool,
+    },
+    LinearGradient {
+        stops: Vec<(f64, f64, f64, f64, f64)>,
+        start: (f64, f64),
+        end: (f64, f64),
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum UiNode {
     Empty,
     Text {
@@ -38,10 +60,17 @@ pub enum UiNode {
         color_rgba: Option<(f64, f64, f64, f64)>,
     },
     ColorFill(f64, f64, f64, f64),
+    ShapeFill(FillSpec),
+    Offset {
+        dx: f64,
+        dy: f64,
+        child: Box<UiNode>,
+    },
     Image(String),
     ImageObj(u64),
     Button {
         title: String,
+        image_name: Option<String>,
         action_id: u64,
     },
     TextField {
@@ -62,13 +91,17 @@ pub enum UiNode {
     Spacer,
     VStack {
         spacing: f64,
+        alignment: u8,
         children: Vec<UiNode>,
     },
     HStack {
         spacing: f64,
+        alignment: u8,
         children: Vec<UiNode>,
     },
     ZStack {
+        align_h: u8,
+        align_v: u8,
         children: Vec<UiNode>,
     },
     Padded {
@@ -132,6 +165,145 @@ fn button_actions() -> &'static Mutex<HashMap<u64, (u64, u64)>> {
 fn button_target_map() -> &'static Mutex<HashMap<u64, u64>> {
     static M: OnceLock<Mutex<HashMap<u64, u64>>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn fill_view_specs() -> &'static Mutex<HashMap<u64, FillSpec>> {
+    static M: OnceLock<Mutex<HashMap<u64, FillSpec>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+extern "C" fn sui_fill_draw_rect(this: u64, _sel: u64, _dirty: coregraphics::cg::geom::CGRect) {
+    let Some(spec) = fill_view_specs().lock().unwrap().get(&this).cloned() else { return };
+    let ctx = crate::frameworks::appkit::graphics::current_cg();
+    if ctx.is_null() {
+        return;
+    }
+    let b = crate::frameworks::appkit::view::bounds(this);
+    let r = coregraphics::cg::geom::CGRect {
+        origin: coregraphics::cg::geom::CGPoint { x: 0.0, y: 0.0 },
+        size: coregraphics::cg::geom::CGSize { width: b.size.width, height: b.size.height },
+    };
+    if r.size.width <= 0.0 || r.size.height <= 0.0 {
+        return;
+    }
+    unsafe {
+        use coregraphics::cg::geom::CGPoint;
+        use coregraphics::cg::{color, context, path};
+        context::CGContextSaveGState(ctx);
+        match spec {
+            FillSpec::Solid { rgba: (cr, cg, cb, ca), corner_radius, circle, blur_radius } => {
+                if ca > 0.001 {
+                    if circle && blur_radius > 2.0 {
+                        let cx = r.size.width * 0.5;
+                        let cy = r.size.height * 0.5;
+                        let max_r = (r.size.width.min(r.size.height) * 0.5).max(1.0);
+                        let space = color::CGColorSpaceCreateDeviceRGB();
+                        let comps: [f64; 16] = [
+                            cr, cg, cb, ca,
+                            cr, cg, cb, ca * 0.6,
+                            cr, cg, cb, ca * 0.2,
+                            cr, cg, cb, 0.0,
+                        ];
+                        let locs: [f64; 4] = [0.0, 0.42, 0.72, 1.0];
+                        let grad = context::CGGradientCreateWithColorComponents(space, comps.as_ptr(), locs.as_ptr(), 4);
+                        if !grad.is_null() {
+                            let pt = CGPoint { x: cx, y: cy };
+                            context::CGContextDrawRadialGradient(ctx, grad, pt, 0.0, pt, max_r, 0);
+                            context::CGGradientRelease(grad);
+                        }
+                        if !space.is_null() {
+                            crate::frameworks::corefoundation::cf::release(space);
+                        }
+                    } else {
+                        context::CGContextSetRGBFillColor(ctx, cr, cg, cb, ca);
+                        if circle {
+                            context::CGContextFillEllipseInRect(ctx, r);
+                        } else if corner_radius > 0.5 {
+                            let rad = corner_radius.min(r.size.width * 0.5).min(r.size.height * 0.5);
+                            let p = path::CGPathCreateWithRoundedRect(r, rad, rad, std::ptr::null());
+                            if !p.is_null() {
+                                context::CGContextAddPath(ctx, p);
+                                context::CGContextFillPath(ctx);
+                                crate::frameworks::corefoundation::cf::release(p);
+                            }
+                        } else {
+                            context::CGContextFillRect(ctx, r);
+                        }
+                    }
+                }
+            }
+            FillSpec::RadialGradient { stops, center, start_r, end_r, circle } => {
+                if !stops.is_empty() {
+                    if circle {
+                        let p = path::CGPathCreateWithEllipseInRect(r, std::ptr::null());
+                        if !p.is_null() {
+                            context::CGContextAddPath(ctx, p);
+                            context::CGContextClip(ctx);
+                            crate::frameworks::corefoundation::cf::release(p);
+                        }
+                    }
+                    let mut comps = Vec::with_capacity(stops.len() * 4);
+                    let mut locs = Vec::with_capacity(stops.len());
+                    for &(sr, sg, sb, sa, loc) in &stops {
+                        comps.extend_from_slice(&[sr, sg, sb, sa]);
+                        locs.push(loc);
+                    }
+                    let space = color::CGColorSpaceCreateDeviceRGB();
+                    let grad = context::CGGradientCreateWithColorComponents(space, comps.as_ptr(), locs.as_ptr(), stops.len());
+                    if !grad.is_null() {
+                        let pt = CGPoint {
+                            x: center.0 * r.size.width,
+                            y: center.1 * r.size.height,
+                        };
+                        let sr = if start_r.is_finite() && start_r >= 0.0 { start_r } else { 0.0 };
+                        let er = if end_r.is_finite() && end_r > sr { end_r } else { r.size.width.max(r.size.height) * 0.5 };
+                        context::CGContextDrawRadialGradient(ctx, grad, pt, sr, pt, er, 0);
+                        context::CGGradientRelease(grad);
+                    }
+                    if !space.is_null() {
+                        crate::frameworks::corefoundation::cf::release(space);
+                    }
+                }
+            }
+            FillSpec::LinearGradient { stops, start, end } => {
+                if !stops.is_empty() {
+                    let mut comps = Vec::with_capacity(stops.len() * 4);
+                    let mut locs = Vec::with_capacity(stops.len());
+                    for &(sr, sg, sb, sa, loc) in &stops {
+                        comps.extend_from_slice(&[sr, sg, sb, sa]);
+                        locs.push(loc);
+                    }
+                    let space = color::CGColorSpaceCreateDeviceRGB();
+                    let grad = context::CGGradientCreateWithColorComponents(space, comps.as_ptr(), locs.as_ptr(), stops.len());
+                    if !grad.is_null() {
+                        let p0 = CGPoint { x: start.0 * r.size.width, y: start.1 * r.size.height };
+                        let p1 = CGPoint { x: end.0 * r.size.width, y: end.1 * r.size.height };
+                        context::CGContextDrawLinearGradient(ctx, grad, p0, p1, 3);
+                        context::CGGradientRelease(grad);
+                    }
+                    if !space.is_null() {
+                        crate::frameworks::corefoundation::cf::release(space);
+                    }
+                }
+            }
+        }
+        context::CGContextRestoreGState(ctx);
+    }
+}
+
+fn make_fill_view(parent_view: u64, spec: FillSpec, x: f64, y: f64, w: f64, h: f64) -> u64 {
+    let cls = objc::class_by_name("ObuntuSwiftUIFillView");
+    let use_cls = if cls != 0 { cls } else { objc::class_by_name("NSView") };
+    if use_cls == 0 {
+        return 0;
+    }
+    let v = unsafe { objc::msg_send(objc::msg_send(use_cls, "alloc", &[]), "init", &[]) };
+    if v != 0 {
+        fill_view_specs().lock().unwrap().insert(v, spec);
+        set_view_frame(v, Rect { x, y, w, h });
+        unsafe { objc::msg_send(parent_view, "addSubview:", &[v]) };
+    }
+    v
 }
 
 extern "C" fn sui_button_clicked(_this: u64, _sel: u64, sender: u64) {
@@ -202,6 +374,11 @@ fn host_states() -> &'static Mutex<HashMap<u64, HostState>> {
 
 thread_local! {
     static ACTIVE_HOST: Cell<u64> = const { Cell::new(0) };
+    static CURRENT_HOST_SIZE: Cell<(f64, f64)> = const { Cell::new((720.0, 440.0)) };
+}
+
+pub(crate) fn current_host_size() -> (f64, f64) {
+    CURRENT_HOST_SIZE.with(|c| c.get())
 }
 
 fn fired_lifecycle() -> &'static Mutex<HashSet<(u64, u64)>> {
@@ -314,10 +491,12 @@ pub fn recompute_all_hosts() {
             continue;
         }
         let prev_host = ACTIVE_HOST.with(|c| c.replace(host_obj));
+        let prev_size = CURRENT_HOST_SIZE.with(|c| c.replace((w, h)));
         let node = super::combine::with_observation_tracking(
             || evaluate_view(content_ty, buf, 0),
             || schedule_recompute_all(),
         );
+        CURRENT_HOST_SIZE.with(|c| c.set(prev_size));
         ACTIVE_HOST.with(|c| c.set(prev_host));
         if node != prev_root {
             let subs = crate::frameworks::appkit::view::subviews(hv);
@@ -358,20 +537,50 @@ pub fn measure_node(node: &UiNode, avail_w: f64, avail_h: f64) -> (f64, f64) {
                 return (0.0, 0.0);
             }
             let sz = if *font_size > 0.0 { *font_size } else { 13.0 };
-            let lines: Vec<&str> = content.lines().collect();
-            let n_lines = lines.len().max(1);
-            let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1);
-            let est_w = (max_chars as f64 * sz * 0.62 + 8.0).min(avail_w.max(40.0));
-            (est_w, n_lines as f64 * sz * 1.35 + 4.0)
+            let cap_w = avail_w.max(40.0);
+            let mut n_lines = 0usize;
+            let mut max_w = 0.0f64;
+            for line in content.lines() {
+                let lw = line.chars().count() as f64 * sz * 0.60 + 8.0;
+                let wrapped = (lw / cap_w).ceil().max(1.0) as usize;
+                n_lines += wrapped;
+                max_w = max_w.max(lw.min(cap_w));
+            }
+            if n_lines == 0 {
+                n_lines = 1;
+            }
+            (max_w, n_lines as f64 * sz * 1.35 + 4.0)
         }
-        UiNode::ColorFill(_, _, _, _) => (avail_w.max(10.0), avail_h.max(10.0)),
-        UiNode::Image(_) | UiNode::ImageObj(_) => (48.0, 48.0),
-        UiNode::Button { title, .. } => ((title.chars().count() as f64 * 8.5 + 32.0).max(88.0), 32.0),
+        UiNode::ColorFill(_, _, _, _) | UiNode::ShapeFill(_) => (avail_w.max(1.0), avail_h.max(1.0)),
+        UiNode::Offset { child, .. } => measure_node(child, avail_w, avail_h),
+        UiNode::Image(name) => {
+            if !name.is_empty() {
+                if let Some((iw, ih)) = lookup_image_point_size(name) {
+                    return (iw.min(avail_w.max(16.0)), ih.min(avail_h.max(16.0)));
+                }
+            }
+            (24.0, 24.0)
+        }
+        UiNode::ImageObj(img) => {
+            if *img != 0 {
+                let sz = nsimage_point_size(*img);
+                if sz.0 > 0.0 && sz.1 > 0.0 {
+                    return (sz.0.min(avail_w.max(16.0)), sz.1.min(avail_h.max(16.0)));
+                }
+            }
+            (24.0, 24.0)
+        }
+        UiNode::Button { title, image_name, .. } => {
+            let icon_w = if image_name.is_some() { 22.0 } else { 0.0 };
+            let text_w = if title.is_empty() { 0.0 } else { title.chars().count() as f64 * 8.0 + 28.0 };
+            let w = (text_w + icon_w).max(if title.is_empty() { 32.0 } else { 88.0 });
+            (w.min(avail_w.max(32.0)), 32.0)
+        }
         UiNode::TextField { .. } => (avail_w.min(280.0).max(160.0), 30.0),
         UiNode::Toggle { label, .. } => ((label.chars().count() as f64 * 7.5 + 32.0).max(80.0), 24.0),
         UiNode::Progress { .. } => (24.0, 24.0),
         UiNode::Scroll { child } => measure_node(child, avail_w, avail_h),
-        UiNode::VStack { spacing, children } => {
+        UiNode::VStack { spacing, children, .. } => {
             let mut w = 0.0f64;
             let mut h = 0.0f64;
             let mut count = 0usize;
@@ -386,7 +595,7 @@ pub fn measure_node(node: &UiNode, avail_w: f64, avail_h: f64) -> (f64, f64) {
             }
             (w, h)
         }
-        UiNode::HStack { spacing, children } => {
+        UiNode::HStack { spacing, children, .. } => {
             let mut w = 0.0f64;
             let mut h = 0.0f64;
             let mut count = 0usize;
@@ -394,14 +603,24 @@ pub fn measure_node(node: &UiNode, avail_w: f64, avail_h: f64) -> (f64, f64) {
                 if matches!(c, UiNode::Empty) {
                     continue;
                 }
-                let (cw, ch) = measure_node(c, avail_w, avail_h);
+                let (cw, ch) = if matches!(c, UiNode::ShapeFill(..) | UiNode::ColorFill(..)) {
+                    (0.0, 1.0)
+                } else if let UiNode::Framed { width: None, height: Some(fh), child } = c {
+                    if matches!(child.as_ref(), UiNode::ShapeFill(..) | UiNode::ColorFill(..)) {
+                        (0.0, *fh)
+                    } else {
+                        measure_node(c, avail_w, avail_h)
+                    }
+                } else {
+                    measure_node(c, avail_w, avail_h)
+                };
                 w += cw + if count > 0 { *spacing } else { 0.0 };
                 h = h.max(ch);
                 count += 1;
             }
             (w, h)
         }
-        UiNode::ZStack { children } => {
+        UiNode::ZStack { children, .. } => {
             let mut w = 0.0f64;
             let mut h = 0.0f64;
             for c in children {
@@ -416,8 +635,20 @@ pub fn measure_node(node: &UiNode, avail_w: f64, avail_h: f64) -> (f64, f64) {
             (cw + leading + trailing, ch + top + bottom)
         }
         UiNode::Framed { width, height, child } => {
-            let (cw, ch) = measure_node(child, width.unwrap_or(avail_w), height.unwrap_or(avail_h));
-            (width.unwrap_or(cw), height.unwrap_or(ch))
+            let req_w = width.map(|v| if v.is_infinite() { avail_w } else { v }).unwrap_or(avail_w);
+            let req_h = height.map(|v| if v.is_infinite() { avail_h } else { v }).unwrap_or(avail_h);
+            let (cw, ch) = measure_node(child, req_w, req_h);
+            let out_w = match *width {
+                Some(v) if v.is_infinite() => avail_w,
+                Some(v) => v,
+                None => cw,
+            };
+            let out_h = match *height {
+                Some(v) if v.is_infinite() => avail_h,
+                Some(v) => v,
+                None => ch,
+            };
+            (out_w, out_h)
         }
         UiNode::Background { child, .. } => measure_node(child, avail_w, avail_h),
         UiNode::Divider => (avail_w.max(1.0), 1.0),
@@ -430,14 +661,62 @@ fn node_is_flexible(node: &UiNode) -> bool {
         UiNode::VStack { .. }
         | UiNode::HStack { .. }
         | UiNode::ColorFill(..)
+        | UiNode::ShapeFill(..)
         | UiNode::Scroll { .. }
         | UiNode::NativeView(_) => true,
-        UiNode::ZStack { children } => children.iter().any(node_is_flexible),
+        UiNode::ZStack { children, .. } => children.iter().any(node_is_flexible),
         UiNode::Padded { child, .. }
         | UiNode::Framed { child, .. }
-        | UiNode::Background { child, .. } => node_is_flexible(child),
+        | UiNode::Background { child, .. }
+        | UiNode::Offset { child, .. } => node_is_flexible(child),
         _ => false,
     }
+}
+
+fn nsimage_point_size(img: u64) -> (f64, f64) {
+    if img == 0 {
+        return (0.0, 0.0);
+    }
+    let sel = objc::selector("size");
+    let imp = objc::find_method_imp(img, sel);
+    if imp == 0 {
+        return (0.0, 0.0);
+    }
+    #[repr(C)]
+    struct Sz { w: f64, h: f64 }
+    let f: extern "C" fn(u64, u64) -> Sz = unsafe { std::mem::transmute(imp) };
+    let sz = f(img, sel);
+    if sz.w.is_finite() && sz.h.is_finite() && sz.w > 0.0 && sz.h > 0.0 {
+        (sz.w, sz.h)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+fn load_named_nsimage(name: &str) -> u64 {
+    if name.is_empty() {
+        return 0;
+    }
+    let img_cls = objc::class_by_name("NSImage");
+    if img_cls == 0 {
+        return 0;
+    }
+    let ns = bridge::str_new(name, false) as u64;
+    let mut img = unsafe { objc::msg_send(img_cls, "imageNamed:", &[ns]) };
+    if img == 0 {
+        img = unsafe { objc::msg_send(img_cls, "imageWithSystemSymbolName:accessibilityDescription:", &[ns, 0]) };
+    }
+    super::interop::objc_release(ns);
+    img
+}
+
+fn lookup_image_point_size(name: &str) -> Option<(f64, f64)> {
+    let img = load_named_nsimage(name);
+    if img == 0 {
+        return None;
+    }
+    let (w, h) = nsimage_point_size(img);
+    if w > 0.0 && h > 0.0 { Some((w, h)) } else { None }
 }
 
 fn node_has_visible_content(node: &UiNode) -> bool {
@@ -446,10 +725,13 @@ fn node_has_visible_content(node: &UiNode) -> bool {
         UiNode::Text { content, .. } => !content.is_empty(),
         UiNode::VStack { children, .. }
         | UiNode::HStack { children, .. }
-        | UiNode::ZStack { children } => children.iter().any(node_has_visible_content),
+        | UiNode::ZStack { children, .. } => children.iter().any(node_has_visible_content),
+        UiNode::ColorFill(_, _, _, a) => *a > 0.005,
+        UiNode::ShapeFill(FillSpec::Solid { rgba, .. }) => rgba.3 > 0.005,
         UiNode::Padded { child, .. }
         | UiNode::Framed { child, .. }
         | UiNode::Background { child, .. }
+        | UiNode::Offset { child, .. }
         | UiNode::Scroll { child } => node_has_visible_content(child),
         _ => true,
     }
@@ -536,13 +818,19 @@ pub fn materialize_into_nsview(parent_view: u64, node: &UiNode, x: f64, y: f64, 
             }
             lbl
         }
-        UiNode::Button { title, action_id } => {
+        UiNode::Button { title, image_name, action_id } => {
             let ns_str = bridge::str_new(title, false) as u64;
             let cls = objc::class_by_name("NSButton");
             let btn = if cls != 0 {
                 let alloc = unsafe { objc::msg_send(cls, "alloc", &[]) };
                 let inst = unsafe { objc::msg_send(alloc, "init", &[]) };
                 unsafe { objc::msg_send(inst, "setTitle:", &[ns_str]) };
+                if let Some(name) = image_name {
+                    let img = load_named_nsimage(name);
+                    if img != 0 {
+                        unsafe { objc::msg_send(inst, "setImage:", &[img]) };
+                    }
+                }
                 inst
             } else {
                 let vcls = objc::class_by_name("NSView");
@@ -638,19 +926,27 @@ pub fn materialize_into_nsview(parent_view: u64, node: &UiNode, x: f64, y: f64, 
         }
         UiNode::Scroll { child } => materialize_into_nsview(parent_view, child, x, y, w, h),
         UiNode::ColorFill(r, g, b, a) => {
-            let cls = objc::class_by_name("NSView");
-            let v = unsafe { objc::msg_send(objc::msg_send(cls, "alloc", &[]), "init", &[]) };
-            if v != 0 {
-                set_view_frame(v, Rect { x, y, w, h });
-                unsafe { objc::msg_send(v, "setWantsLayer:", &[1]) };
-                let layer = unsafe { objc::msg_send(v, "layer", &[]) };
-                if layer != 0 {
-                    let cg_col = unsafe { coregraphics::cg::color::CGColorCreateGenericRGB(*r, *g, *b, *a) } as u64;
-                    unsafe { objc::msg_send(layer, "setBackgroundColor:", &[cg_col]) };
-                }
-                unsafe { objc::msg_send(parent_view, "addSubview:", &[v]) };
+            if *a <= 0.005 {
+                return 0;
             }
-            v
+            make_fill_view(
+                parent_view,
+                FillSpec::Solid { rgba: (*r, *g, *b, *a), corner_radius: 0.0, circle: false, blur_radius: 0.0 },
+                x,
+                y,
+                w,
+                h,
+            )
+        }
+        UiNode::ShapeFill(spec) => {
+            let pad = match spec {
+                FillSpec::Solid { circle: true, blur_radius, .. } if *blur_radius > 2.0 => *blur_radius * 0.5,
+                _ => 0.0,
+            };
+            make_fill_view(parent_view, spec.clone(), x - pad, y - pad, w + pad * 2.0, h + pad * 2.0)
+        }
+        UiNode::Offset { dx, dy, child } => {
+            materialize_into_nsview(parent_view, child, x + dx, y + dy, w, h)
         }
         UiNode::Image(name) => {
             let cls = objc::class_by_name("NSImageView");
@@ -697,7 +993,7 @@ pub fn materialize_into_nsview(parent_view: u64, node: &UiNode, x: f64, y: f64, 
             }
             iv
         }
-        UiNode::VStack { spacing, children } => {
+        UiNode::VStack { spacing, alignment, children } => {
             let active: Vec<&UiNode> = children.iter().filter(|c| !matches!(c, UiNode::Empty)).collect();
             if active.is_empty() {
                 return parent_view;
@@ -727,30 +1023,48 @@ pub fn materialize_into_nsview(parent_view: u64, node: &UiNode, x: f64, y: f64, 
                     cy += spacer_h + *spacing;
                     continue;
                 }
-                let child_w = if matches!(c, UiNode::HStack { .. } | UiNode::VStack { .. } | UiNode::ZStack { .. } | UiNode::Padded { .. } | UiNode::Background { .. }) {
+                let child_w = if matches!(c, UiNode::HStack { .. } | UiNode::VStack { .. } | UiNode::ZStack { .. } | UiNode::Padded { .. } | UiNode::Background { .. })
+                    || matches!(c, UiNode::Framed { width: Some(fw), .. } if fw.is_infinite())
+                {
                     w
                 } else {
                     cw
                 };
-                let cx = x + ((w - child_w) * 0.5).max(0.0);
+                let cx = match *alignment {
+                    0 => x,
+                    2 => x + (w - child_w).max(0.0),
+                    _ => x + ((w - child_w) * 0.5).max(0.0),
+                };
                 let child_h = if ch > 0.0 { ch.min((y + h - cy).max(ch)) } else { 0.0 };
                 materialize_into_nsview(parent_view, c, cx, cy, child_w, child_h);
                 cy += ch + *spacing;
             }
             parent_view
         }
-        UiNode::HStack { spacing, children } => {
+        UiNode::HStack { spacing, alignment, children } => {
             let active: Vec<&UiNode> = children.iter().filter(|c| !matches!(c, UiNode::Empty)).collect();
             if active.is_empty() {
                 return parent_view;
             }
+            let is_flex_fill = |c: &UiNode| -> bool {
+                matches!(c, UiNode::ShapeFill(..) | UiNode::ColorFill(..))
+                    || matches!(c, UiNode::Framed { width: None, height: Some(_), child } if matches!(child.as_ref(), UiNode::ShapeFill(..) | UiNode::ColorFill(..)))
+            };
             let mut n_spacers = 0usize;
             let mut fixed_w = 0.0f64;
             let mut sizes = Vec::with_capacity(active.len());
             for c in &active {
-                if is_flex_spacer(c, false) {
+                if is_flex_spacer(c, false) || is_flex_fill(c) {
                     n_spacers += 1;
-                    sizes.push((0.0, 0.0));
+                    let (_, ch) = if is_flex_fill(c) {
+                        match c {
+                            UiNode::Framed { height: Some(fh), .. } => (0.0, *fh),
+                            _ => (0.0, 1.0),
+                        }
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    sizes.push((0.0, ch));
                 } else {
                     let (cw, ch) = measure_node(c, w, h);
                     fixed_w += cw;
@@ -769,14 +1083,19 @@ pub fn materialize_into_nsview(parent_view: u64, node: &UiNode, x: f64, y: f64, 
                     cx += spacer_w + *spacing;
                     continue;
                 }
+                let eff_w = if is_flex_fill(c) { spacer_w } else { cw };
                 let child_h = if ch > 0.0 { ch } else { h };
-                let cy = y + ((h - child_h) * 0.5).max(0.0);
-                materialize_into_nsview(parent_view, c, cx, cy, cw, child_h);
-                cx += cw + *spacing;
+                let cy = match *alignment {
+                    0 => y,
+                    2 => y + (h - child_h).max(0.0),
+                    _ => y + ((h - child_h) * 0.5).max(0.0),
+                };
+                materialize_into_nsview(parent_view, c, cx, cy, eff_w, child_h);
+                cx += eff_w + *spacing;
             }
             parent_view
         }
-        UiNode::ZStack { children } => {
+        UiNode::ZStack { align_h, align_v, children } => {
             let has_flex_stack = children.iter().any(|c| {
                 matches!(c, UiNode::VStack { .. } | UiNode::HStack { .. })
                     || matches!(c, UiNode::Padded { child, .. } | UiNode::Framed { child, .. } if matches!(child.as_ref(), UiNode::VStack { .. } | UiNode::HStack { .. }))
@@ -788,17 +1107,18 @@ pub fn materialize_into_nsview(parent_view: u64, node: &UiNode, x: f64, y: f64, 
                 if node_is_flexible(c) {
                     materialize_into_nsview(parent_view, c, x, y, w, h);
                 } else {
-                    // Leaf controls inside a ZStack / overlay keep their own measured size
-                    // rather than stretching across the entire window.
-                    // Top-leading overlays (like a back button over a VStack) stay inset at (16,16);
-                    // standalone ZStack leaves (like centered splash/logo icons) center in the ZStack.
                     let (cw, ch) = measure_node(c, w, h);
                     let cw = cw.min(w);
                     let ch = ch.min(h);
-                    let (cx, cy) = if has_flex_stack && matches!(c, UiNode::Button { .. }) {
-                        (x + 16.0, y + 16.0)
-                    } else {
-                        (x + ((w - cw) * 0.5).max(0.0), y + ((h - ch) * 0.5).max(0.0))
+                    let cx = match *align_h {
+                        0 => x + if has_flex_stack && matches!(c, UiNode::Button { .. }) { 16.0 } else { 0.0 },
+                        2 => x + (w - cw).max(0.0),
+                        _ => if has_flex_stack && matches!(c, UiNode::Button { .. }) { x + 16.0 } else { x + ((w - cw) * 0.5).max(0.0) },
+                    };
+                    let cy = match *align_v {
+                        0 => y + if has_flex_stack && matches!(c, UiNode::Button { .. }) { 16.0 } else { 0.0 },
+                        2 => y + (h - ch).max(0.0),
+                        _ => if has_flex_stack && matches!(c, UiNode::Button { .. }) { y + 16.0 } else { y + ((h - ch) * 0.5).max(0.0) },
                     };
                     materialize_into_nsview(parent_view, c, cx, cy, cw, ch);
                 }
@@ -816,8 +1136,16 @@ pub fn materialize_into_nsview(parent_view: u64, node: &UiNode, x: f64, y: f64, 
             )
         }
         UiNode::Framed { width, height, child } => {
-            let fw = width.unwrap_or(w).min(w);
-            let fh = height.unwrap_or(h).min(h);
+            let fw = match width {
+                Some(v) if v.is_infinite() => w,
+                Some(v) => v.min(w),
+                None => w,
+            };
+            let fh = match height {
+                Some(v) if v.is_infinite() => h,
+                Some(v) => v.min(h),
+                None => h,
+            };
             let fx = x + ((w - fw) * 0.5).max(0.0);
             let fy = y + ((h - fh) * 0.5).max(0.0);
             materialize_into_nsview(parent_view, child, fx, fy, fw, fh)
@@ -826,20 +1154,17 @@ pub fn materialize_into_nsview(parent_view: u64, node: &UiNode, x: f64, y: f64, 
             if !node_has_visible_content(child) {
                 return 0;
             }
-            // Paint background as a sibling behind children in the flipped parent_view coordinate space.
+            // Paint background directly via ObuntuSwiftUIFillView in exact view-tree z-order
+            // so it stays BEHIND all child views (NSTextField, NSButton, NSImageView).
             if rgba.3 > 0.01 {
-                let bg = materialize_into_nsview(parent_view, &UiNode::ColorFill(rgba.0, rgba.1, rgba.2, rgba.3), x, y, w, h);
-                if bg != 0 && *corner_radius > 0.0 {
-                    let layer = unsafe { objc::msg_send(bg, "layer", &[]) };
-                    if layer != 0 {
-                        let sel = objc::selector("setCornerRadius:");
-                        let imp = objc::find_method_imp(layer, sel);
-                        if imp != 0 {
-                            let f: extern "C" fn(u64, u64, f64) = unsafe { std::mem::transmute(imp) };
-                            f(layer, sel, *corner_radius);
-                        }
-                    }
-                }
+                make_fill_view(
+                    parent_view,
+                    FillSpec::Solid { rgba: *rgba, corner_radius: *corner_radius, circle: false, blur_radius: 0.0 },
+                    x,
+                    y,
+                    w,
+                    h,
+                );
             }
             materialize_into_nsview(parent_view, child, x, y, w, h)
         }
@@ -876,6 +1201,9 @@ pub fn ensure() {
             objc::add_method(hv, "isFlipped", hv_is_flipped as usize as u64, "B@:", false);
             objc::add_method(hv, "setFrameSize:", hv_set_frame_size as usize as u64, "v@:{CGSize=dd}", false);
             objc::alias_class_name("_TtC7SwiftUI13NSHostingView", hv);
+            let fv = objc::define_class("ObuntuSwiftUIFillView", ns_view, 8);
+            objc::add_method(fv, "isFlipped", hv_is_flipped as usize as u64, "B@:", false);
+            objc::add_method(fv, "drawRect:", sui_fill_draw_rect as usize as u64, "v@:{CGRect={CGPoint=dd}{CGSize=dd}}", false);
         }
         let ns_obj = objc::class_by_name("NSObject");
         if ns_obj != 0 {
@@ -1075,7 +1403,7 @@ extern "C" fn comp_conditional_content(md: u64, _ctx: u64, _pat: u64) -> generic
 }
 
 extern "C" fn comp_bg_style_mod(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
-    init_struct_fields(md, 32, &[rd64(md + 16), metadata::builtins().i8])
+    init_struct_fields(md, 32, &[rd64(md + 16), stdlib::md_int8()])
 }
 
 extern "C" fn comp_fg_style_mod(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
@@ -1108,12 +1436,17 @@ fn t_rounded_rectangle() -> (u64, u64) {
     })
 }
 
+fn t_fill_style() -> (u64, u64) {
+    static T: OnceLock<(u64, u64)> = OnceLock::new();
+    *T.get_or_init(|| stdlib::make_value_type("SwiftUI", "FillStyle", false, metadata::make_vwt(metadata::pod_spec(2, 0))))
+}
+
 extern "C" fn comp_shape_view(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
     // _ShapeView<Shape, Style>: 4 key args (Shape, Style, Shape:Shape, Style:ShapeStyle)
     // field offsets at +48 (+0x30 = Shape, +0x34 = Style, +0x38 = FillStyle(2B))
     let shape = rd64(md + 16);
     let style = rd64(md + 24);
-    init_struct_fields(md, 48, &[shape, style, metadata::builtins().i16])
+    init_struct_fields(md, 48, &[shape, style, t_fill_style().1])
 }
 
 pub(crate) fn desc_shape_view() -> u64 {
@@ -1128,7 +1461,7 @@ extern "C" fn comp_insettable_bg_shape_mod(md: u64, _ctx: u64, _pat: u64) -> gen
     // field offsets at +48 (+0x30 = Shape, +0x34 = Style, +0x38 = FillStyle(2B))
     let shape = rd64(md + 24);
     let style = rd64(md + 16);
-    init_struct_fields(md, 48, &[shape, style, metadata::builtins().i16])
+    init_struct_fields(md, 48, &[shape, style, t_fill_style().1])
 }
 
 pub(crate) fn desc_insettable_bg_shape_mod() -> u64 {
@@ -1183,7 +1516,7 @@ pub(crate) fn desc_clip_effect() -> u64 {
 
 extern "C" fn comp_state(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
     // Darwin SwiftUI.State<Value> layout: { _value: Value, _location: AnyLocation<Value>? }
-    init_struct_fields(md, 24, &[rd64(md + 16), metadata::builtins().native])
+    init_struct_fields(md, 24, &[rd64(md + 16), stdlib::md_int()])
 }
 
 pub(crate) fn desc_state() -> u64 {
@@ -1237,7 +1570,8 @@ pub(crate) fn desc_label() -> u64 {
 }
 pub(crate) fn desc_geometry_reader() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
-    *D.get_or_init(|| stdlib::make_generic_value_desc("SwiftUI", "GeometryReader", false, 1, metadata::builtins().i64, 0))
+    // GeometryReader<Content> stores closure (fn_ptr, ctx) = 16 bytes when inlined by Swift.
+    *D.get_or_init(|| stdlib::make_generic_value_desc("SwiftUI", "GeometryReader", false, 1, metadata::make_vwt(metadata::pod_spec(16, 7)), 0))
 }
 pub(crate) fn desc_form() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
@@ -1268,9 +1602,13 @@ pub(crate) fn desc_zstack() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
     *D.get_or_init(|| stdlib::make_generic_struct_desc("SwiftUI", "ZStack", 1, 2, comp_stack::<2> as usize as u64))
 }
+extern "C" fn comp_env_key_mod(md: u64, _ctx: u64, _pat: u64) -> generic::MetadataDependency {
+    // Darwin SwiftUI._EnvironmentKeyWritingModifier<Value> layout: { keyPath: WritableKeyPath (8B), value: Value }
+    init_struct_fields(md, 24, &[stdlib::md_int(), rd64(md + 16)])
+}
 fn desc_env_key_mod() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
-    *D.get_or_init(|| stdlib::make_generic_value_desc("SwiftUI", "_EnvironmentKeyWritingModifier", false, 1, metadata::make_vwt(metadata::pod_spec(24, 7)), 0))
+    *D.get_or_init(|| stdlib::make_generic_struct_desc("SwiftUI", "_EnvironmentKeyWritingModifier", 1, 2, comp_env_key_mod as usize as u64))
 }
 fn desc_variadic_tree() -> u64 {
     static D: OnceLock<u64> = OnceLock::new();
@@ -1531,12 +1869,49 @@ pub fn evaluate_view(ty: u64, val_ptr: u64, depth: usize) -> UiNode {
             && (w1 & 0x00ff_ffff_ffff_ffff) < 0x0000_7fff_ffff_0000;
         let s = if tag == 0 && (is_small || is_large) {
             stdlib::string_to_rust(w0, w1)
+        } else if w0 >= 0x1000 {
+            super::foundation_ext::read_attr_str(w0)
         } else {
             String::new()
         };
         let style_obj = rd64(val_ptr + 24);
         let (font_size, color_rgba) = super::swiftui_ext::text_style_of(style_obj);
         return UiNode::Text { content: s, font_size, color_rgba };
+    }
+    if d == desc_geometry_reader() {
+        let w0 = rd64(val_ptr);
+        if let Some(node) = load_ui_node(w0) {
+            return node;
+        }
+        let cl_fn = w0;
+        let cl_ctx = rd64(val_ptr + 8);
+        let content_ty = rd64(ty + 16);
+        if cl_fn >= 0x1000 && content_ty >= 0x1000 {
+            let (hw, hh) = current_host_size();
+            let sz = metadata::size_of(content_ty).max(16);
+            let am = metadata::align_mask_of(content_ty).max(7);
+            let buf = heap::swift_slowAlloc(sz + 64, am);
+            unsafe { std::ptr::write_bytes(buf as *mut u8, 0, sz + 64) };
+            let proxy: [f64; 4] = [0.0, 0.0, hw, hh];
+            let mut sc = abi::SwiftCall {
+                func: cl_fn,
+                self_: cl_ctx,
+                indirect: buf,
+                gpr: [proxy.as_ptr() as u64, 0, 0, 0, 0, 0],
+                ..Default::default()
+            };
+            abi::invoke(&mut sc);
+            if rd64(buf) == 0 && sc.ret[0] != 0 && sz <= 32 {
+                for i in 0..(sz / 8).min(4) {
+                    wr64(buf + (i * 8) as u64, sc.ret[i]);
+                }
+            }
+            let n = evaluate_view(content_ty, buf, depth + 1);
+            metadata::vwt_destroy(content_ty, buf);
+            heap::swift_slowDealloc(buf, sz + 64, am);
+            return n;
+        }
+        return UiNode::Empty;
     }
     if d == t_color().0 {
         let cg = rd64(val_ptr);
@@ -1555,8 +1930,97 @@ pub fn evaluate_view(ty: u64, val_ptr: u64, depth: usize) -> UiNode {
         }
         return UiNode::Image(String::new());
     }
+    if d == desc_shape_view() {
+        let shape_ty = rd64(ty + 16);
+        let style_ty = rd64(ty + 24);
+        let style_off = abi::rd32(ty + 52) as u64;
+        let shape_name = generic::type_name(shape_ty, false);
+        let style_name = generic::type_name(style_ty, false);
+        let is_circle = shape_name.contains("Circle") || shape_name.contains("Ellipse");
+        let corner_radius = if shape_name.contains("RoundedRectangle") {
+            let r = f64::from_bits(rd64(val_ptr));
+            if r.is_finite() && r > 0.0 && r < 200.0 { r } else { 8.0 }
+        } else {
+            0.0
+        };
+        let sp = val_ptr + style_off;
+        if style_ty == t_color().1 {
+            let cg = rd64(sp);
+            if let Some(rgba) = super::swiftui_ext::cgcolor_to_rgba(cg) {
+                return UiNode::ShapeFill(FillSpec::Solid { rgba, corner_radius, circle: is_circle, blur_radius: 0.0 });
+            }
+        } else if style_name.contains("RadialGradient") {
+            let grad_box = rd64(sp);
+            if let Some(stops) = super::swiftui_ext::gradient_stops_of(grad_box) {
+                let cx = f64::from_bits(rd64(sp + 8));
+                let cy = f64::from_bits(rd64(sp + 16));
+                let sr = f64::from_bits(rd64(sp + 24));
+                let er = f64::from_bits(rd64(sp + 32));
+                return UiNode::ShapeFill(FillSpec::RadialGradient {
+                    stops,
+                    center: (if cx.is_finite() { cx } else { 0.5 }, if cy.is_finite() { cy } else { 0.5 }),
+                    start_r: sr,
+                    end_r: er,
+                    circle: is_circle,
+                });
+            }
+        } else if style_name.contains("LinearGradient") {
+            let grad_box = rd64(sp);
+            if let Some(stops) = super::swiftui_ext::gradient_stops_of(grad_box) {
+                let sx = f64::from_bits(rd64(sp + 8));
+                let sy = f64::from_bits(rd64(sp + 16));
+                let ex = f64::from_bits(rd64(sp + 24));
+                let ey = f64::from_bits(rd64(sp + 32));
+                return UiNode::ShapeFill(FillSpec::LinearGradient {
+                    stops,
+                    start: (if sx.is_finite() { sx } else { 0.5 }, if sy.is_finite() { sy } else { 0.0 }),
+                    end: (if ex.is_finite() { ex } else { 0.5 }, if ey.is_finite() { ey } else { 1.0 }),
+                });
+            }
+        } else if style_name.contains("HierarchicalShapeStyle") || style_name.contains("ForegroundStyle") {
+            return UiNode::ShapeFill(FillSpec::Solid {
+                rgba: (1.0, 1.0, 1.0, 0.14),
+                corner_radius,
+                circle: is_circle,
+                blur_radius: 0.0,
+            });
+        }
+        return UiNode::Empty;
+    }
     if d == desc_progress_view() {
         return UiNode::Progress { value: None };
+    }
+    {
+        let tname = generic::type_name(ty, false);
+        if tname == "RadialGradient" {
+            let grad_box = rd64(val_ptr);
+            if let Some(stops) = super::swiftui_ext::gradient_stops_of(grad_box) {
+                let cx = f64::from_bits(rd64(val_ptr + 8));
+                let cy = f64::from_bits(rd64(val_ptr + 16));
+                let sr = f64::from_bits(rd64(val_ptr + 24));
+                let er = f64::from_bits(rd64(val_ptr + 32));
+                return UiNode::ShapeFill(FillSpec::RadialGradient {
+                    stops,
+                    center: (if cx.is_finite() { cx } else { 0.5 }, if cy.is_finite() { cy } else { 0.5 }),
+                    start_r: sr,
+                    end_r: er,
+                    circle: false,
+                });
+            }
+        } else if tname == "LinearGradient" {
+            let grad_box = rd64(val_ptr);
+            if let Some(stops) = super::swiftui_ext::gradient_stops_of(grad_box) {
+                let sx = f64::from_bits(rd64(val_ptr + 8));
+                let sy = f64::from_bits(rd64(val_ptr + 16));
+                let ex = f64::from_bits(rd64(val_ptr + 24));
+                let ey = f64::from_bits(rd64(val_ptr + 32));
+                return UiNode::ShapeFill(FillSpec::LinearGradient {
+                    stops,
+                    start: (if sx.is_finite() { sx } else { 0.5 }, if sy.is_finite() { sy } else { 0.0 }),
+                    end: (if ex.is_finite() { ex } else { 0.5 }, if ey.is_finite() { ey } else { 1.0 }),
+                });
+            }
+        }
     }
     if d == desc_tuple_view() {
         let tuple_ty = rd64(ty + 16);
@@ -1567,7 +2031,7 @@ pub fn evaluate_view(ty: u64, val_ptr: u64, depth: usize) -> UiNode {
                 let (et, off) = metadata::tuple_elt(tuple_ty, i);
                 children.push(evaluate_view(et, val_ptr + off as u64, depth + 1));
             }
-            return UiNode::VStack { spacing: 4.0, children };
+            return UiNode::VStack { spacing: 4.0, alignment: 1, children };
         }
         return UiNode::Empty;
     }
@@ -1581,11 +2045,35 @@ pub fn evaluate_view(ty: u64, val_ptr: u64, depth: usize) -> UiNode {
             other => vec![other],
         };
         return if d == desc_vstack() {
-            UiNode::VStack { spacing: 8.0, children }
+            let align = rd64(val_ptr);
+            let alignment = if align <= 2 { align as u8 } else { 1 };
+            let raw_sp = f64::from_bits(rd64(val_ptr + 8));
+            let sp_none = rd64(val_ptr + 16) & 1;
+            let spacing = if sp_none == 0 && raw_sp.is_finite() && raw_sp >= 0.0 && raw_sp < 200.0 && (raw_sp == 0.0 || raw_sp >= 0.5) {
+                raw_sp
+            } else {
+                8.0
+            };
+            UiNode::VStack { spacing, alignment, children }
         } else if d == desc_hstack() {
-            UiNode::HStack { spacing: 8.0, children }
+            let align = rd64(val_ptr);
+            let alignment = if align <= 2 { align as u8 } else { 1 };
+            let raw_sp = f64::from_bits(rd64(val_ptr + 8));
+            let sp_none = rd64(val_ptr + 16) & 1;
+            let spacing = if sp_none == 0 && raw_sp.is_finite() && raw_sp >= 0.0 && raw_sp < 200.0 && (raw_sp == 0.0 || raw_sp >= 0.5) {
+                raw_sp
+            } else {
+                8.0
+            };
+            UiNode::HStack { spacing, alignment, children }
         } else {
-            UiNode::ZStack { children }
+            let ah = rd64(val_ptr);
+            let av = rd64(val_ptr + 8);
+            UiNode::ZStack {
+                align_h: if ah <= 2 { ah as u8 } else { 1 },
+                align_v: if av <= 2 { av as u8 } else { 1 },
+                children,
+            }
         };
     }
     if d == desc_variadic_tree() {
@@ -1599,12 +2087,22 @@ pub fn evaluate_view(ty: u64, val_ptr: u64, depth: usize) -> UiNode {
             other => vec![other],
         };
         let rname = generic::type_name(root_ty, false);
-        return if rname.contains("HStack") {
-            UiNode::HStack { spacing: 8.0, children }
-        } else if rname.contains("ZStack") {
-            UiNode::ZStack { children }
+        let a0 = rd64(val_ptr);
+        let align = if a0 <= 2 { a0 as u8 } else { 1 };
+        let raw_sp = f64::from_bits(rd64(val_ptr + 8));
+        let sp_none = rd64(val_ptr + 16) & 1;
+        let spacing = if sp_none == 0 && raw_sp.is_finite() && raw_sp >= 0.0 && raw_sp < 200.0 && (raw_sp == 0.0 || raw_sp >= 0.5) {
+            raw_sp
         } else {
-            UiNode::VStack { spacing: 8.0, children }
+            8.0
+        };
+        return if rname.contains("HStack") {
+            UiNode::HStack { spacing, alignment: align, children }
+        } else if rname.contains("ZStack") {
+            let av = rd64(val_ptr + 8);
+            UiNode::ZStack { align_h: align, align_v: if av <= 2 { av as u8 } else { 1 }, children }
+        } else {
+            UiNode::VStack { spacing, alignment: align, children }
         };
     }
     if d == desc_modified_content() {
@@ -1631,6 +2129,29 @@ pub fn evaluate_view(ty: u64, val_ptr: u64, depth: usize) -> UiNode {
             }
             return UiNode::Framed { width: w, height: h, child: Box::new(child) };
         }
+        if mod_ty == t_flex_frame().1 {
+            let mp = val_ptr + mod_off;
+            let pick_flex = |off: u64| -> Option<f64> {
+                if (rd64(mp + off + 8) & 1) == 0 {
+                    let v = f64::from_bits(rd64(mp + off));
+                    if v.is_infinite() && v.is_sign_positive() {
+                        Some(f64::INFINITY)
+                    } else if v.is_finite() && v > 0.5 && v < 10000.0 {
+                        Some(v)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            // Stored as [minW, minW_none, idealW, idealW_none, maxW, maxW_none, ...]
+            let w = pick_flex(32).or_else(|| pick_flex(16)).or_else(|| pick_flex(0));
+            if w.is_some() {
+                return UiNode::Framed { width: w, height: None, child: Box::new(child) };
+            }
+            return child;
+        }
         if mod_ty == t_padding_layout().1 {
             let mp = val_ptr + mod_off;
             let edges = rd64(mp) & 0xf;
@@ -1638,7 +2159,7 @@ pub fn evaluate_view(ty: u64, val_ptr: u64, depth: usize) -> UiNode {
             let leading = f64::from_bits(rd64(mp + 16));
             let bottom = f64::from_bits(rd64(mp + 24));
             let trailing = f64::from_bits(rd64(mp + 32));
-            let d = |v: f64| if v.is_finite() && v > 0.0 && v < 400.0 { v } else { 12.0 };
+            let d = |v: f64| if v.is_finite() && (v == 0.0 || (v >= 0.5 && v < 400.0)) { v } else { 12.0 };
             return UiNode::Padded {
                 top: if edges & 1 != 0 { d(top) } else { 0.0 },
                 leading: if edges & 2 != 0 { d(leading) } else { 0.0 },
@@ -1650,13 +2171,27 @@ pub fn evaluate_view(ty: u64, val_ptr: u64, depth: usize) -> UiNode {
         let mod_d = generic::descriptor_of(mod_ty);
         if mod_d == desc_overlay_modifier() {
             let overlay_ty = rd64(mod_ty + 16);
+            let align_off = abi::rd32(mod_ty + 36) as u64;
+            let ah = rd64(val_ptr + mod_off + align_off);
+            let av = rd64(val_ptr + mod_off + align_off + 8);
             let overlay = evaluate_view(overlay_ty, val_ptr + mod_off, depth + 1);
-            return UiNode::ZStack { children: vec![child, overlay] };
+            return UiNode::ZStack {
+                align_h: if ah <= 2 { ah as u8 } else { 1 },
+                align_v: if av <= 2 { av as u8 } else { 1 },
+                children: vec![child, overlay],
+            };
         }
         if mod_d == desc_background_modifier() {
             let bg_ty = rd64(mod_ty + 16);
+            let align_off = abi::rd32(mod_ty + 36) as u64;
+            let ah = rd64(val_ptr + mod_off + align_off);
+            let av = rd64(val_ptr + mod_off + align_off + 8);
             let bg = evaluate_view(bg_ty, val_ptr + mod_off, depth + 1);
-            return UiNode::ZStack { children: vec![bg, child] };
+            return UiNode::ZStack {
+                align_h: if ah <= 2 { ah as u8 } else { 1 },
+                align_v: if av <= 2 { av as u8 } else { 1 },
+                children: vec![bg, child],
+            };
         }
         if mod_d == desc_bg_style_mod() {
             let cg = rd64(val_ptr + mod_off);
@@ -1692,6 +2227,44 @@ pub fn evaluate_view(ty: u64, val_ptr: u64, depth: usize) -> UiNode {
             let alpha = f64::from_bits(rd64(val_ptr + mod_off));
             if alpha.is_finite() && alpha <= 0.01 {
                 return UiNode::Empty;
+            }
+        }
+        if mname.ends_with("_OffsetEffect") {
+            let mp = val_ptr + mod_off;
+            let dx = f64::from_bits(rd64(mp));
+            let dy = f64::from_bits(rd64(mp + 8));
+            if dx.is_finite() && dy.is_finite() && dx.abs() < 4000.0 && dy.abs() < 4000.0 && (dx.abs() > 0.5 || dy.abs() > 0.5) {
+                // Only visually offset shape/gradient/image overlays (preserving layout flow for text/controls)
+                fn contains_shape_or_image(n: &UiNode) -> bool {
+                    match n {
+                        UiNode::ShapeFill(_) | UiNode::ColorFill(..) | UiNode::Image(_) | UiNode::ImageObj(_) => true,
+                        UiNode::Framed { child, .. } | UiNode::Offset { child, .. } | UiNode::Padded { child, .. } => contains_shape_or_image(child),
+                        _ => false,
+                    }
+                }
+                if contains_shape_or_image(&child) {
+                    return UiNode::Offset { dx, dy, child: Box::new(child) };
+                }
+            }
+        }
+        if mname.ends_with("_BlurEffect") {
+            let radius = f64::from_bits(rd64(val_ptr + mod_off));
+            if radius.is_finite() && radius > 1.0 && radius < 1000.0 {
+                fn apply_blur(n: UiNode, r: f64) -> UiNode {
+                    match n {
+                        UiNode::ShapeFill(FillSpec::Solid { rgba, corner_radius, circle, .. }) => {
+                            UiNode::ShapeFill(FillSpec::Solid { rgba, corner_radius, circle, blur_radius: r })
+                        }
+                        UiNode::Framed { width, height, child } => {
+                            UiNode::Framed { width, height, child: Box::new(apply_blur(*child, r)) }
+                        }
+                        UiNode::Offset { dx, dy, child } => {
+                            UiNode::Offset { dx, dy, child: Box::new(apply_blur(*child, r)) }
+                        }
+                        other => other,
+                    }
+                }
+                return apply_blur(child, radius);
             }
         }
         return child;
@@ -1786,10 +2359,12 @@ fn materialize_stored_root(host_obj: u64, hv: u64, w: f64, h: f64) {
     }
     HAS_ACTIVE_HOSTS.store(true, Ordering::Release);
     let prev_host = ACTIVE_HOST.with(|c| c.replace(host_obj));
+    let prev_size = CURRENT_HOST_SIZE.with(|c| c.replace((w, h)));
     let node = super::combine::with_observation_tracking(
         || evaluate_view(content_ty, buf, 0),
         || schedule_recompute_all(),
     );
+    CURRENT_HOST_SIZE.with(|c| c.set(prev_size));
     ACTIVE_HOST.with(|c| c.set(prev_host));
     materialize_into_nsview(hv, &node, 0.0, 0.0, w, h);
     if std::env::var_os("OBUNTU_MAC_DEBUG").is_some() {
@@ -1951,6 +2526,10 @@ fn next_binding_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+pub(crate) fn is_valid_binding(id: u64) -> bool {
+    id != 0 && binding_store().lock().unwrap().contains_key(&id)
+}
+
 pub(crate) fn make_box_binding(buf: u64, val_ty: u64) -> u64 {
     let id = next_binding_id();
     binding_store().lock().unwrap().insert(id, BindingImpl::MutableBox { buf, val_ty });
@@ -2043,6 +2622,60 @@ fn binding_set_from(id: u64, new_val: u64) {
     schedule_recompute_all();
 }
 
+fn is_instance_of_class(ptr: u64, target_cls: u64) -> bool {
+    if ptr < 0x10000 || ptr >= 0x0000_8000_0000_0000 || (ptr & 7) != 0 {
+        return false;
+    }
+    if target_cls < 0x10000 || target_cls >= 0x0000_8000_0000_0000 || (target_cls & 7) != 0 {
+        return false;
+    }
+    let mut cls = rd64(ptr);
+    for _ in 0..24 {
+        if cls == target_cls {
+            return true;
+        }
+        if cls < 0x10000 || cls >= 0x0000_8000_0000_0000 || (cls & 7) != 0 {
+            return false;
+        }
+        if !metadata::is_class_kind(cls) {
+            return false;
+        }
+        let sup = metadata::class_superclass(cls);
+        if sup == 0 || sup == cls {
+            return false;
+        }
+        cls = sup;
+    }
+    false
+}
+
+/// Extract the `ObservableObject` instance from `ObservedObject<Value>` (`@frozen { _seed, _value }`),
+/// which on x86_64 is passed by value in `(arg0, arg1)` with `Value` metadata in `arg2`,
+/// or indirectly via `r13 = &self` (where `_value` is at `+8`).
+fn observed_object_from_frame(f: &abi::Frame) -> u64 {
+    let val_md = f.arg(2);
+    if is_instance_of_class(f.arg(1), val_md) {
+        return f.arg(1);
+    }
+    if f.self_ >= 0x10000 && f.self_ < 0x0000_8000_0000_0000 && (f.self_ & 7) == 0 {
+        let v8 = rd64(f.self_ + 8);
+        if is_instance_of_class(v8, val_md) {
+            return v8;
+        }
+        let v0 = rd64(f.self_);
+        if is_instance_of_class(v0, val_md) {
+            return v0;
+        }
+        if v8 >= 0x10000 {
+            return v8;
+        }
+        if v0 >= 0x10000 {
+            return v0;
+        }
+    }
+    f.arg(1)
+}
+
 // ObservedObject.init(wrappedValue: Value) -> Darwin 16-byte struct { _seed: Int, _value: Value }
 extern "C" fn body_obs_init(f: &mut abi::Frame) {
     let obj = f.arg(0);
@@ -2050,14 +2683,9 @@ extern "C" fn body_obs_init(f: &mut abi::Frame) {
 }
 crate::swift_entry!(obuntu_sui_obs_init, body_obs_init);
 
-// ObservedObject.wrappedValue.getter -> Value is at +8 (self by value in rdi/rsi or &self in r13)
+// ObservedObject.wrappedValue.getter -> Value
 extern "C" fn body_obs_wrapped_get(f: &mut abi::Frame) {
-    let obj = if f.self_ >= 0x1000 {
-        let v = rd64(f.self_ + 8);
-        if v >= 0x1000 { v } else { rd64(f.self_) }
-    } else {
-        f.arg(1)
-    };
+    let obj = observed_object_from_frame(f);
     if obj >= 0x1000 {
         heap::swift_retain(obj);
     }
@@ -2067,18 +2695,27 @@ crate::swift_entry!(obuntu_sui_obs_wrapped_get, body_obs_wrapped_get);
 
 // ObservedObject.projectedValue.getter -> ObservedObject.Wrapper(root: Value)
 extern "C" fn body_obs_projected_get(f: &mut abi::Frame) {
-    let obj = if f.self_ >= 0x1000 {
-        let v = rd64(f.self_ + 8);
-        if v >= 0x1000 { v } else { rd64(f.self_) }
-    } else {
-        f.arg(1)
-    };
+    let obj = observed_object_from_frame(f);
     if obj >= 0x1000 {
         heap::swift_retain(obj);
     }
     f.ret1(obj);
 }
 crate::swift_entry!(obuntu_sui_obs_projected_get, body_obs_projected_get);
+
+// StateObject.wrappedValue.getter / StateObject.projectedValue.getter (resilient &self in r13)
+extern "C" fn body_state_object_get(f: &mut abi::Frame) {
+    let obj = if f.self_ >= 0x10000 && f.self_ < 0x0000_8000_0000_0000 {
+        rd64(f.self_)
+    } else {
+        0
+    };
+    if obj >= 0x1000 {
+        heap::swift_retain(obj);
+    }
+    f.ret1(obj);
+}
+crate::swift_entry!(obuntu_sui_state_object_get, body_state_object_get);
 
 // StateObject.init(wrappedValue: @autoclosure () -> Value)
 // arg0 = thunk_fn, arg1 = thunk_ctx, arg2 = Value md, arg3 = ObservableObject wt, indirect = &out
@@ -2141,12 +2778,24 @@ extern "C" fn body_bindable_projected_get(f: &mut abi::Frame) {
 }
 crate::swift_entry!(obuntu_sui_bindable_projected_get, body_bindable_projected_get);
 
-// Bindable.subscript(dynamicMember: ReferenceWritableKeyPath<Value, Subject>) -> Binding<Subject>
-// x8 = &out (&Binding<Subject>), x0 = keypath (guaranteed), x1 = Value md, x2 = Subject md, x20 = &self
+// ObservedObject.Wrapper / Bindable subscript(dynamicMember: ReferenceWritableKeyPath<Value, Subject>) -> Binding<Subject>
+// ObservedObject.Wrapper is @frozen 1-word (self passed by value in r13 = obj);
+// Bindable is resilient (&self passed indirectly in r13 = &obj).
 extern "C" fn body_bindable_dynamic_member(f: &mut abi::Frame) {
     let kp = f.arg(0);
+    let root_md = if kp >= 0x1000 { keypath::root_metadata(kp) } else { f.arg(1) };
     let subj_ty = if f.arg(2) >= 0x1000 { f.arg(2) } else if kp >= 0x1000 { keypath::value_metadata(kp) } else { 0 };
-    let obj = if f.self_ >= 0x1000 { rd64(f.self_) } else { 0 };
+    let obj = if is_instance_of_class(f.self_, root_md) {
+        f.self_
+    } else if f.self_ >= 0x10000 && f.self_ < 0x0000_8000_0000_0000 && is_instance_of_class(rd64(f.self_), root_md) {
+        rd64(f.self_)
+    } else if is_instance_of_class(f.arg(1), root_md) {
+        f.arg(1)
+    } else if f.self_ >= 0x10000 && f.self_ < 0x0000_8000_0000_0000 {
+        rd64(f.self_)
+    } else {
+        0
+    };
     if obj >= 0x1000 {
         heap::swift_retain(obj);
     }
@@ -2341,13 +2990,17 @@ extern "C" fn body_frame_layout_init(f: &mut abi::Frame) {
 crate::swift_entry!(obuntu_sui_frame_layout_init, body_frame_layout_init);
 
 // _FlexFrameLayout(minWidth:idealWidth:maxWidth:minHeight:idealHeight:maxHeight:alignment:)
+// Darwin ABI passes Optional<CGFloat> as (bits: u64, is_none: u8) in GPR pairs:
+// arg0..1=minW, arg2..3=idealW, arg4..5=maxW
 extern "C" fn body_flex_frame_init(f: &mut abi::Frame) {
     if f.indirect >= 0x1000 {
         unsafe { std::ptr::write_bytes(f.indirect as *mut u8, 0, 64) };
-        wr64(f.indirect, f.xmm[0]);
-        wr64(f.indirect + 8, f.xmm[1]);
-        wr64(f.indirect + 16, f.xmm[2]);
-        wr64(f.indirect + 24, f.xmm[3]);
+        wr64(f.indirect, f.arg(0));
+        wr64(f.indirect + 8, f.arg(1) & 1);
+        wr64(f.indirect + 16, f.arg(2));
+        wr64(f.indirect + 24, f.arg(3) & 1);
+        wr64(f.indirect + 32, f.arg(4));
+        wr64(f.indirect + 40, f.arg(5) & 1);
     }
 }
 crate::swift_entry!(obuntu_sui_flex_frame_init, body_flex_frame_init);
@@ -2357,10 +3010,18 @@ extern "C" fn body_padding_layout_init(f: &mut abi::Frame) {
     if f.indirect >= 0x1000 {
         unsafe { std::ptr::write_bytes(f.indirect as *mut u8, 0, 40) };
         wr64(f.indirect, f.arg(0));
-        wr64(f.indirect + 8, f.xmm[0]);
-        wr64(f.indirect + 16, f.xmm[1]);
-        wr64(f.indirect + 24, f.xmm[2]);
-        wr64(f.indirect + 32, f.xmm[3]);
+        if (f.arg(1) & 1) != 0 {
+            let def = 16.0f64.to_bits();
+            wr64(f.indirect + 8, def);
+            wr64(f.indirect + 16, def);
+            wr64(f.indirect + 24, def);
+            wr64(f.indirect + 32, def);
+        } else {
+            wr64(f.indirect + 8, f.xmm[0]);
+            wr64(f.indirect + 16, f.xmm[1]);
+            wr64(f.indirect + 24, f.xmm[2]);
+            wr64(f.indirect + 32, f.xmm[3]);
+        }
     }
 }
 crate::swift_entry!(obuntu_sui_padding_layout_init, body_padding_layout_init);
@@ -2528,6 +3189,7 @@ extern "C" fn ma_gen1<const ID: u8>(req: u64, a0: u64) -> metadata::MetadataResp
         11 => desc_toggle(),
         12 => desc_textfield(),
         13 => desc_securefield(),
+        14 => desc_env_key_mod(),
         _ => return metadata::MetadataResponse { value: 0, state: metadata::STATE_COMPLETE },
     };
     let args = [a0];
@@ -2713,6 +3375,7 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$s7SwiftUI6ZStackVMn" => desc_zstack(),
         "_$s7SwiftUI6ZStackVMa" => ma_gen1::<3> as *const () as u64,
         "_$s7SwiftUI30_EnvironmentKeyWritingModifierVMn" => desc_env_key_mod(),
+        "_$s7SwiftUI30_EnvironmentKeyWritingModifierVMa" => ma_gen1::<14> as *const () as u64,
         "_$s7SwiftUI13_VariadicViewO4TreeVMn" => desc_variadic_tree(),
         "_$s7SwiftUI13_VariadicViewO4TreeVMa" => ma_gen3::<0> as *const () as u64,
         "_$s7SwiftUI12ProgressViewVMn" => desc_progress_view(),
@@ -2733,9 +3396,9 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$s7SwiftUI11StateObjectVMa" => ma_state_object as *const () as u64,
         "_$s7SwiftUI11StateObjectV12wrappedValueACyxGxyXA_tcfC" => crate::entry_addr!(obuntu_sui_state_object_init_auto),
         "_$s7SwiftUI11StateObjectV12wrappedValueACyxGx_tcfC" => crate::entry_addr!(obuntu_sui_bindable_init),
-        "_$s7SwiftUI11StateObjectV12wrappedValuexvg" => crate::entry_addr!(obuntu_sui_obs_wrapped_get),
+        "_$s7SwiftUI11StateObjectV12wrappedValuexvg" => crate::entry_addr!(obuntu_sui_state_object_get),
         "_$s7SwiftUI11StateObjectV14projectedValueAA08ObservedD0V7WrapperVyx_Gvg" => {
-            crate::entry_addr!(obuntu_sui_bindable_projected_get)
+            crate::entry_addr!(obuntu_sui_state_object_get)
         }
         // Bindable & Binding
         "_$s7SwiftUI8BindableVMn" => desc_bindable(),
@@ -2969,17 +3632,20 @@ mod tests {
         // VStack with Spacer distributes free space rather than pushing subsequent children off-screen,
         // and leaf controls inside ZStack keep their measured bounds instead of stretching to 800x600.
         let tree = UiNode::ZStack {
+            align_h: 0,
+            align_v: 0,
             children: vec![
                 UiNode::VStack {
                     spacing: 8.0,
+                    alignment: 1,
                     children: vec![
                         UiNode::Spacer,
                         UiNode::Text { content: "Designers,\nwelcome home.".into(), font_size: 28.0, color_rgba: None },
-                        UiNode::Button { title: "Continue".into(), action_id: 0 },
+                        UiNode::Button { title: "Continue".into(), image_name: None, action_id: 0 },
                         UiNode::Spacer,
                     ],
                 },
-                UiNode::Button { title: "←".into(), action_id: 0 },
+                UiNode::Button { title: "←".into(), image_name: None, action_id: 0 },
             ],
         };
         let hv = create_hosting_view(tree, 714.0, 412.0);

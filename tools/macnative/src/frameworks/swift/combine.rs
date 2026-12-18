@@ -2392,7 +2392,8 @@ pub fn resolve(name: &str) -> Option<u64> {
         "_$s7Combine9PublishedVMa" => ma_published as *const () as u64,
         "_$s7Combine9PublishedVMn" => desc_published(),
         "_$s7Combine9PublishedV9PublisherVyx_GAadAMc" => stdlib::make_conformance_desc(proto_publisher(), desc_published_pub(), &[]),
-        "_$s7Combine9PublishedV12initialValueACyxGx_tcfC" => crate::entry_addr!(obuntu_combine_published_init),
+        "_$s7Combine9PublishedV12initialValueACyxGx_tcfC"
+        | "_$s7Combine9PublishedV12wrappedValueACyxGx_tcfC" => crate::entry_addr!(obuntu_combine_published_init),
         "_$s7Combine9PublishedV14projectedValueAC9PublisherVyx_Gvg" => crate::entry_addr!(obuntu_combine_published_proj_get),
         "_$s7Combine9PublishedV14projectedValueAC9PublisherVyx_Gvs" => crate::entry_addr!(obuntu_combine_published_proj_set),
         "_$s7Combine9PublishedV18_enclosingInstance7wrapped7storagexqd___s24ReferenceWritableKeyPathCyqd__xGAHyqd__ACyxGGtcRld__CluigZ" => {

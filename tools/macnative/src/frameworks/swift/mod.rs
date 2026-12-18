@@ -668,9 +668,10 @@ mod tests {
         assert_ne!(cg_path, 0);
         let tree = swiftui::UiNode::VStack {
             spacing: 8.0,
+            alignment: 1,
             children: vec![
                 swiftui::UiNode::Text { content: "Hello Obuntu".into(), font_size: 14.0, color_rgba: None },
-                swiftui::UiNode::Button { title: "OK".into(), action_id: 1 },
+                swiftui::UiNode::Button { title: "OK".into(), image_name: None, action_id: 1 },
             ],
         };
         let hv = swiftui::create_hosting_view(tree, 200.0, 100.0);

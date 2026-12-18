@@ -1345,6 +1345,7 @@ crate::swift_entry!(obuntu_charts_conformance, body_charts_conformance);
 extern "C" fn body_charts_chart_init(f: &mut abi::Frame) {
     let node = swiftui::store_ui_node(swiftui::UiNode::VStack {
         spacing: 4.0,
+        alignment: 1,
         children: vec![swiftui::UiNode::Text { content: "Chart".into(), font_size: 12.0, color_rgba: None }],
     });
     if f.indirect >= 0x1000 {

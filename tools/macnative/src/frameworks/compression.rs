@@ -282,7 +282,9 @@ fn decode_alg(alg: u32, src: &[u8]) -> Option<Vec<u8>> {
                 lz4_decode_raw(src)
             }
         }
-        COMPRESSION_LZFSE => zlib_decompress(src, false).or_else(|| zlib_decompress(src, true)),
+        COMPRESSION_LZFSE => crate::frameworks::lzfse::decompress(src)
+            .or_else(|| zlib_decompress(src, false))
+            .or_else(|| zlib_decompress(src, true)),
         _ => zlib_decompress(src, true).or_else(|| zlib_decompress(src, false)),
     }
 }

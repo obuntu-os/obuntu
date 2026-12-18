@@ -372,9 +372,24 @@ unsafe extern "C" fn c_named(_: u64, _: u64, name: u64) -> u64 {
     if n == "NSApplicationIcon" {
         return app_icon();
     }
-    let Some(d) = bundle_image_file(&n) else { return 0 };
+    let reps = if let Some(d) = bundle_image_file(&n) {
+        reps_from_bytes(&d)
+    } else {
+        let dir = text(unsafe { objc::msg_send(objc::msg_send(class("NSBundle"), "mainBundle", &[]), "resourcePath", &[]) });
+        let dark = super::appearance::is_dark();
+        let base = n.trim_end_matches(".png").trim_end_matches(".icns").trim_end_matches(".tiff");
+        let car_res = std::path::Path::new(&dir).parent().and_then(|p| p.to_str()).and_then(|contents| {
+            super::car::load_car_rgba(contents, &n, dark)
+                .or_else(|| if base != n { super::car::load_car_rgba(contents, base, dark) } else { None })
+        });
+        if let Some((w, h, pw, ph, rgba)) = car_res {
+            vec![new_rep(w as i64, h as i64, rgba, size(pw, ph))]
+        } else {
+            return 0;
+        }
+    };
     let img = unsafe { objc::msg_send(class("NSImage"), "alloc", &[]) };
-    let img = image_with_reps(img, reps_from_bytes(&d));
+    let img = image_with_reps(img, reps);
     if img != 0 {
         if let Some(s) = is(img) {
             s.name = Some(n.clone());
