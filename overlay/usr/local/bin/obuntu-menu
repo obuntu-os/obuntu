@@ -44,8 +44,11 @@ def pick_line(prompt: str, lines: list[str]) -> str | None:
     return r.stdout.strip()
 
 
-def run_action(action: str):
-    subprocess.Popen(["bash", "-lc", action])
+def run_action(action: str, terminal: bool = False):
+    if terminal and shutil.which("obuntu-launch"):
+        subprocess.Popen(["obuntu-launch", "terminal", "--float", "--", "bash", "-lc", action])
+    else:
+        subprocess.Popen(["bash", "-lc", action])
 
 
 def navigate(start_id: str = "root"):
@@ -67,6 +70,16 @@ def navigate(start_id: str = "root"):
             row_map[back_lbl] = {"submenu": parent}
 
         for it in items:
+            if it.get("choices"):
+                icon = it.get("icon", "•")
+                for ch in it["choices"]:
+                    cmd = ch.get("cmd", "")
+                    if not cmd:
+                        continue
+                    lbl = f"{icon}  {it['label']} — {ch['label']}"
+                    display_rows.append(lbl)
+                    row_map[lbl] = {"action": cmd, "terminal": bool(ch.get("terminal"))}
+                continue
             suffix = "  ›" if "submenu" in it else (f"  ({it['hint']})" if it.get("hint") else "")
             lbl = f"{it.get('icon', '•')}  {it['label']}{suffix}"
             display_rows.append(lbl)
@@ -81,7 +94,7 @@ def navigate(start_id: str = "root"):
         if "submenu" in chosen:
             current = chosen["submenu"]
         elif "action" in chosen:
-            run_action(chosen["action"])
+            run_action(chosen["action"], terminal=bool(chosen.get("terminal")))
             return
 
 

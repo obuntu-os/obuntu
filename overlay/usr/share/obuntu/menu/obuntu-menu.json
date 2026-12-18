@@ -833,16 +833,23 @@
           "action": "obuntu-android gui apps"
         },
         {
-          "id": "and_start",
-          "icon": "󰐊",
-          "label": "Start Android runtime",
-          "action": "obuntu-android gui start"
-        },
-        {
-          "id": "and_stop",
-          "icon": "󰓛",
-          "label": "Stop Android runtime",
-          "action": "obuntu-android gui stop"
+          "id": "and_runtime",
+          "icon": "󰀲",
+          "label": "Android runtime (Waydroid)",
+          "keywords": "start stop waydroid session",
+          "state": "obuntu-android state",
+          "choices": [
+            {
+              "value": "running",
+              "label": "Start",
+              "cmd": "obuntu-android gui start"
+            },
+            {
+              "value": "stopped",
+              "label": "Stop",
+              "cmd": "obuntu-android gui stop"
+            }
+          ]
         },
         {
           "id": "and_doctor",
@@ -1035,22 +1042,23 @@
           "action": "obuntu-speedtest network"
         },
         {
-          "id": "wifi_ps_off",
+          "id": "wifi_powersave",
           "icon": "󰖩",
-          "label": "Wi-Fi power saving: off (steadier)",
-          "action": "obuntu-task 'Wi-Fi power saving off' 'obuntu-wifi powersave off'"
-        },
-        {
-          "id": "wifi_ps_on",
-          "icon": "󰖩",
-          "label": "Wi-Fi power saving: on (saves battery)",
-          "action": "obuntu-task 'Wi-Fi power saving on' 'obuntu-wifi powersave on'"
-        },
-        {
-          "id": "wifi_ps_stat",
-          "icon": "󰖩",
-          "label": "Wi-Fi power saving: show status",
-          "action": "obuntu-task --show 'Wi-Fi power saving' 'obuntu-wifi powersave status'"
+          "label": "Wi-Fi power saving",
+          "keywords": "wifi powersave battery steadier",
+          "state": "obuntu-wifi powersave state",
+          "choices": [
+            {
+              "value": "off",
+              "label": "Off",
+              "cmd": "obuntu-task 'Wi-Fi power saving off' 'obuntu-wifi powersave off'"
+            },
+            {
+              "value": "on",
+              "label": "On",
+              "cmd": "obuntu-task 'Wi-Fi power saving on' 'obuntu-wifi powersave on'"
+            }
+          ]
         },
         {
           "id": "svc_ts",
@@ -1085,9 +1093,21 @@
         {
           "id": "mode_toggle",
           "icon": "󰔎",
-          "label": "Switch dark / light",
-          "action": "obuntu-theme-set --mode toggle",
-          "state": "jq -r '.appearance // \"dark\"' \"${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/current/shell.json\" 2>/dev/null || echo dark"
+          "label": "Appearance",
+          "keywords": "dark light theme mode switch",
+          "state": "jq -r '.appearance // \"dark\"' \"${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/current/shell.json\" 2>/dev/null || echo dark",
+          "choices": [
+            {
+              "value": "dark",
+              "label": "Dark",
+              "cmd": "obuntu-theme-set --mode dark"
+            },
+            {
+              "value": "light",
+              "label": "Light",
+              "cmd": "obuntu-theme-set --mode light"
+            }
+          ]
         },
         {
           "id": "theme",
@@ -1187,39 +1207,83 @@
       "parent": "appearance",
       "items": [
         {
-          "id": "dock_autohide",
+          "id": "dock",
           "icon": "󰘔",
-          "label": "Auto-hide the dock",
-          "action": "obuntu-dock set autohide toggle",
-          "state": "jq -r '.autohide // \"off\"' \"${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock-settings.json\" 2>/dev/null || echo off"
-        },
-        {
-          "id": "dock_previews",
-          "icon": "󰍹",
-          "label": "Window previews on the dock (hover a running app)",
-          "action": "obuntu-dock set previews toggle",
-          "state": "jq -r '.previews // \"on\"' \"${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock-settings.json\" 2>/dev/null || echo on"
+          "label": "Dock",
+          "keywords": "auto-hide autohide smart show hide dock visibility",
+          "state": "obuntu-dock visibility status",
+          "choices": [
+            {
+              "value": "always",
+              "label": "Always",
+              "cmd": "obuntu-dock visibility always"
+            },
+            {
+              "value": "autohide",
+              "label": "Auto-hide",
+              "cmd": "obuntu-dock visibility autohide"
+            },
+            {
+              "value": "smart",
+              "label": "Smart",
+              "cmd": "obuntu-dock visibility smart"
+            },
+            {
+              "value": "off",
+              "label": "Hidden",
+              "cmd": "obuntu-dock visibility off"
+            }
+          ]
         },
         {
           "id": "dock_spacedock",
           "icon": "󰘔",
-          "label": "Spacedock workspace dock (priard/spacedock)",
-          "action": "obuntu-dock set style toggle",
-          "state": "jq -r 'if .style == \"spacedock\" then \"on\" else \"off\" end' \"${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock-settings.json\" 2>/dev/null || echo off"
+          "label": "Dock style",
+          "keywords": "spacedock priard workspace dock",
+          "state": "obuntu-dock get style",
+          "choices": [
+            {
+              "value": "obuntu",
+              "label": "Obuntu",
+              "cmd": "obuntu-dock set style obuntu"
+            },
+            {
+              "value": "spacedock",
+              "label": "SpaceDock",
+              "cmd": "obuntu-dock set style spacedock"
+            }
+          ]
         },
         {
-          "id": "spacedock_settings",
-          "icon": "󰒓",
-          "label": "Spacedock settings (workspaces, folders, appearance)",
-          "action": "obuntu-spacedock settings",
-          "when": "[ \"$(jq -r '.style // \"obuntu\"' \"${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock-settings.json\" 2>/dev/null)\" = spacedock ]"
-        },
-        {
-          "id": "bar_autohide",
+          "id": "bar_toggle",
           "icon": "󰘖",
-          "label": "Auto-hide the top bar",
-          "action": "obuntu-bar set autohide toggle",
-          "state": "jq -r '.autohide // false' \"${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/bar.json\" 2>/dev/null || echo off"
+          "label": "Top bar",
+          "keywords": "auto-hide autohide show hide topbar",
+          "state": "obuntu-bar visibility status",
+          "choices": [
+            {
+              "value": "always",
+              "label": "Always",
+              "cmd": "obuntu-bar visibility always"
+            },
+            {
+              "value": "autohide",
+              "label": "Auto-hide",
+              "cmd": "obuntu-bar visibility autohide"
+            },
+            {
+              "value": "off",
+              "label": "Hidden",
+              "cmd": "obuntu-bar visibility off"
+            }
+          ]
+        },
+        {
+          "id": "dock_previews",
+          "icon": "󰍹",
+          "label": "Window previews on the dock",
+          "action": "obuntu-dock set previews toggle",
+          "state": "obuntu-dock get previews"
         },
         {
           "id": "topbar",
@@ -1228,16 +1292,11 @@
           "action": "obuntu-bar settings"
         },
         {
-          "id": "bar_toggle",
-          "icon": "󰘖",
-          "label": "Show / hide the top bar",
-          "action": "obuntu-bar toggle"
-        },
-        {
-          "id": "dock",
-          "icon": "󰘔",
-          "label": "Show / hide the dock",
-          "action": "obuntu-toggle dock"
+          "id": "spacedock_settings",
+          "icon": "󰒓",
+          "label": "SpaceDock settings (workspaces, folders, look)",
+          "action": "obuntu-spacedock settings",
+          "when": "[ \"$(jq -r '.style // \"obuntu\"' \"${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock-settings.json\" 2>/dev/null)\" = spacedock ]"
         }
       ]
     },
@@ -1246,9 +1305,38 @@
       "parent": "appearance",
       "items": [
         {
-          "id": "window_layout",
+          "id": "window_layout_mode",
           "icon": "󰙀",
           "label": "Window layout",
+          "keywords": "freedom stacked tiling master floating tabbed split panes",
+          "state": "obuntu-window layout status",
+          "choices": [
+            {
+              "value": "freedom",
+              "label": "Freedom",
+              "cmd": "obuntu-window layout freedom"
+            },
+            {
+              "value": "stacked",
+              "label": "Stacked",
+              "cmd": "obuntu-window layout stacked"
+            },
+            {
+              "value": "tiling",
+              "label": "Tiling",
+              "cmd": "obuntu-window layout tiling"
+            },
+            {
+              "value": "master",
+              "label": "Master",
+              "cmd": "obuntu-window layout master"
+            }
+          ]
+        },
+        {
+          "id": "window_layout",
+          "icon": "󰘟",
+          "label": "Window snapping & layout actions",
           "submenu": "look.windows.layout"
         },
         {
@@ -1302,37 +1390,9 @@
       ]
     },
     "look.windows.layout": {
-      "title": "Window layout",
+      "title": "Window snapping & layout",
       "parent": "look.windows",
       "items": [
-        {
-          "id": "layout_freedom",
-          "icon": "󰖲",
-          "label": "Freedom (floating overlays)",
-          "action": "obuntu-window layout freedom",
-          "state": "obuntu-window layout status | grep -qx freedom && echo on || echo off"
-        },
-        {
-          "id": "layout_stacked",
-          "icon": "󰓩",
-          "label": "Stacked (tabbed windows)",
-          "action": "obuntu-window layout stacked",
-          "state": "obuntu-window layout status | grep -qx stacked && echo on || echo off"
-        },
-        {
-          "id": "layout_tiling",
-          "icon": "󰕮",
-          "label": "Tiling (split panes)",
-          "action": "obuntu-window layout tiling",
-          "state": "obuntu-window layout status | grep -qx tiling && echo on || echo off"
-        },
-        {
-          "id": "layout_master",
-          "icon": "󰕰",
-          "label": "Master (main pane + stack)",
-          "action": "obuntu-window layout master",
-          "state": "obuntu-window layout status | grep -qx master && echo on || echo off"
-        },
         {
           "id": "layout",
           "icon": "󰙀",
@@ -1391,16 +1451,26 @@
         {
           "id": "notif_dnd",
           "icon": "󰂛",
-          "label": "Do not disturb",
-          "action": "obuntu-notify-ctl dnd toggle",
-          "state": "obuntu-notify-ctl dnd status"
-        },
-        {
-          "id": "dnd",
-          "icon": "󰂛",
-          "label": "Presentation mode (silence everything)",
-          "action": "obuntu-toggle presentation",
-          "hint": "Super+Ctrl+Alt+P"
+          "label": "Quiet mode",
+          "keywords": "do not disturb dnd presentation silence notifications",
+          "state": "obuntu-notify-ctl quiet status",
+          "choices": [
+            {
+              "value": "normal",
+              "label": "Off",
+              "cmd": "obuntu-notify-ctl quiet normal"
+            },
+            {
+              "value": "dnd",
+              "label": "Do not disturb",
+              "cmd": "obuntu-notify-ctl quiet dnd"
+            },
+            {
+              "value": "presentation",
+              "label": "Presentation",
+              "cmd": "obuntu-notify-ctl quiet presentation"
+            }
+          ]
         },
         {
           "id": "notif_history",
@@ -1679,32 +1749,32 @@
       "parent": "root",
       "items": [
         {
-          "id": "shot_region",
+          "id": "screenshot",
           "icon": "󰩭",
-          "label": "Screenshot of an area",
-          "action": "obuntu-capture region",
-          "hint": "PrtSc"
-        },
-        {
-          "id": "shot_mon",
-          "icon": "󰍹",
-          "label": "Screenshot of the screen",
-          "action": "obuntu-capture monitor",
-          "hint": "Shift+PrtSc"
-        },
-        {
-          "id": "shot_win",
-          "icon": "󰖯",
-          "label": "Screenshot of a window",
-          "action": "obuntu-capture window",
-          "hint": "Ctrl+PrtSc"
-        },
-        {
-          "id": "shot_edit",
-          "icon": "󰏫",
-          "label": "Screenshot an area, then edit it",
-          "action": "obuntu-capture region --edit",
-          "hint": "Super+Shift+PrtSc"
+          "label": "Screenshot",
+          "keywords": "snip capture area screen monitor window annotate edit",
+          "choices": [
+            {
+              "value": "area",
+              "label": "Area",
+              "cmd": "obuntu-capture region"
+            },
+            {
+              "value": "screen",
+              "label": "Screen",
+              "cmd": "obuntu-capture monitor"
+            },
+            {
+              "value": "window",
+              "label": "Window",
+              "cmd": "obuntu-capture window"
+            },
+            {
+              "value": "annotate",
+              "label": "Annotate",
+              "cmd": "obuntu-capture region --edit"
+            }
+          ]
         },
         {
           "id": "shot_last",
@@ -1713,31 +1783,32 @@
           "action": "obuntu-capture edit"
         },
         {
-          "id": "rec_toggle",
+          "id": "record_screen",
           "icon": "󰑋",
-          "label": "Record the screen (with sound)",
-          "action": "obuntu-capture record",
-          "hint": "Alt+PrtSc"
-        },
-        {
-          "id": "rec_noaud",
-          "icon": "󰑋",
-          "label": "Record the screen (no sound)",
-          "action": "obuntu-capture record-no-audio"
-        },
-        {
-          "id": "rec_mic",
-          "icon": "󰑋",
-          "label": "Record the screen (with microphone)",
-          "action": "obuntu-capture record-mic",
-          "hint": "Shift+Alt+PrtSc"
-        },
-        {
-          "id": "rec_webcam",
-          "icon": "󰄀",
-          "label": "Record the screen and webcam",
-          "action": "obuntu-capture record-webcam",
-          "hint": "Ctrl+Alt+PrtSc"
+          "label": "Record screen",
+          "keywords": "screen recording video sound system audio microphone webcam",
+          "choices": [
+            {
+              "value": "audio",
+              "label": "Audio",
+              "cmd": "obuntu-capture record"
+            },
+            {
+              "value": "no_audio",
+              "label": "No audio",
+              "cmd": "obuntu-capture record-no-audio"
+            },
+            {
+              "value": "mic",
+              "label": "With mic",
+              "cmd": "obuntu-capture record-mic"
+            },
+            {
+              "value": "webcam",
+              "label": "+ Webcam",
+              "cmd": "obuntu-capture record-webcam"
+            }
+          ]
         },
         {
           "id": "ocr",
@@ -1868,9 +1939,21 @@
         {
           "id": "window_focus",
           "icon": "󰆿",
-          "label": "Window focus: click to focus / follow the mouse",
-          "action": "obuntu-input focus toggle",
-          "state": "obuntu-input focus status"
+          "label": "Window focus",
+          "keywords": "click to focus follow the mouse hover pointer",
+          "state": "obuntu-input focus status",
+          "choices": [
+            {
+              "value": "click",
+              "label": "Click",
+              "cmd": "obuntu-input focus click"
+            },
+            {
+              "value": "mouse",
+              "label": "Follow mouse",
+              "cmd": "obuntu-input focus mouse"
+            }
+          ]
         },
         {
           "id": "touchpad",
@@ -1908,65 +1991,82 @@
           "action": "obuntu-awake menu"
         },
         {
-          "id": "perf_hyper",
+          "id": "perf_mode",
           "icon": "⚡",
-          "label": "Performance mode: fastest",
-          "action": "obuntu-task 'Hyper performance mode' 'obuntu-power mode hyper'"
+          "label": "Performance mode",
+          "keywords": "hyper fastest balanced quiet save battery cpu profile",
+          "state": "obuntu-power mode status",
+          "choices": [
+            {
+              "value": "quiet",
+              "label": "Quiet",
+              "cmd": "obuntu-task 'Quiet mode' 'obuntu-power mode quiet'"
+            },
+            {
+              "value": "balanced",
+              "label": "Balanced",
+              "cmd": "obuntu-task 'Balanced mode' 'obuntu-power mode balanced'"
+            },
+            {
+              "value": "hyper",
+              "label": "Performance",
+              "cmd": "obuntu-task 'Hyper performance mode' 'obuntu-power mode hyper'"
+            }
+          ]
         },
         {
-          "id": "perf_bal",
-          "icon": "◈",
-          "label": "Performance mode: balanced (default)",
-          "action": "obuntu-task 'Balanced mode' 'obuntu-power mode balanced'"
-        },
-        {
-          "id": "perf_quiet",
-          "icon": "󰌪",
-          "label": "Performance mode: quiet / save battery",
-          "action": "obuntu-task 'Quiet mode' 'obuntu-power mode quiet'"
-        },
-        {
-          "id": "perf_bat80",
+          "id": "perf_battery_limit",
           "icon": "󰁹",
-          "label": "Charge the battery to 80% (lasts longer)",
-          "action": "obuntu-task 'Battery charge limit: 80%' 'obuntu-power threshold 80'"
+          "label": "Battery charge limit",
+          "keywords": "charge threshold cap battery 80 90 100 travel",
+          "state": "obuntu-power threshold status",
+          "choices": [
+            {
+              "value": "80",
+              "label": "80%",
+              "cmd": "obuntu-task 'Battery charge limit: 80%' 'obuntu-power threshold 80'"
+            },
+            {
+              "value": "90",
+              "label": "90%",
+              "cmd": "obuntu-task 'Battery charge limit: 90%' 'obuntu-power threshold 90'"
+            },
+            {
+              "value": "100",
+              "label": "100%",
+              "cmd": "obuntu-task 'Battery charge limit: 100%' 'obuntu-power threshold 100'"
+            }
+          ]
         },
         {
-          "id": "perf_bat90",
-          "icon": "󰁹",
-          "label": "Charge the battery to 90% (default)",
-          "action": "obuntu-task 'Battery charge limit: 90%' 'obuntu-power threshold 90'"
-        },
-        {
-          "id": "perf_bat100",
-          "icon": "󰁹",
-          "label": "Charge the battery to 100% (travel)",
-          "action": "obuntu-task 'Battery charge limit: 100%' 'obuntu-power threshold 100'"
+          "id": "hibernation",
+          "icon": "󰒲",
+          "label": "Hibernation",
+          "keywords": "hibernate suspend to disk",
+          "choices": [
+            {
+              "value": "setup",
+              "label": "Set up",
+              "cmd": "obuntu-hibernate setup"
+            },
+            {
+              "value": "status",
+              "label": "Status",
+              "cmd": "obuntu-task --show 'Hibernation' 'obuntu-hibernate status'"
+            },
+            {
+              "value": "remove",
+              "label": "Turn off",
+              "cmd": "obuntu-hibernate remove",
+              "danger": true
+            }
+          ]
         },
         {
           "id": "perf_status",
           "icon": "󰋼",
           "label": "Show power & performance status",
           "action": "obuntu-task --show 'Power & performance' 'obuntu-power status'"
-        },
-        {
-          "id": "hibernate_setup",
-          "icon": "󰒲",
-          "label": "Set up hibernation",
-          "action": "obuntu-hibernate setup"
-        },
-        {
-          "id": "hibernate_stat",
-          "icon": "󰒲",
-          "label": "Hibernation status",
-          "action": "obuntu-task --show 'Hibernation' 'obuntu-hibernate status'"
-        },
-        {
-          "id": "hibernate_off",
-          "icon": "󰒲",
-          "label": "Turn hibernation off",
-          "action": "obuntu-hibernate remove",
-          "danger": true
         }
       ]
     },
@@ -2074,15 +2174,25 @@
           "id": "camera",
           "icon": "󰄀",
           "label": "Camera",
-          "action": "obuntu-privacy camera toggle",
-          "state": "obuntu-privacy camera status | cut -d' ' -f1"
-        },
-        {
-          "id": "camera_keep",
-          "icon": "󰗟",
-          "label": "Keep the camera off after a restart",
-          "action": "obuntu-privacy camera keep-toggle",
-          "state": "obuntu-privacy camera status --json | grep -q '\"kept_off\":true' && echo On || echo Off"
+          "keywords": "keep off keep camera off after restart webcam",
+          "state": "obuntu-privacy camera mode",
+          "choices": [
+            {
+              "value": "on",
+              "label": "On",
+              "cmd": "obuntu-privacy camera on"
+            },
+            {
+              "value": "off",
+              "label": "Off now",
+              "cmd": "obuntu-privacy camera off"
+            },
+            {
+              "value": "kept_off",
+              "label": "Always off",
+              "cmd": "obuntu-privacy camera off --keep"
+            }
+          ]
         },
         {
           "id": "clip_wipe",
@@ -2791,22 +2901,28 @@
       "parent": "help.advanced",
       "items": [
         {
-          "id": "perf_z_lz4",
+          "id": "perf_zram",
           "icon": "󰍛",
-          "label": "Memory compression: fastest (LZ4)",
-          "action": "obuntu-task 'Memory compression: fast' 'obuntu-power zram lz4'"
-        },
-        {
-          "id": "perf_z_zstd",
-          "icon": "󰍛",
-          "label": "Memory compression: most room (ZSTD)",
-          "action": "obuntu-task 'Memory compression: most memory' 'obuntu-power zram zstd'"
-        },
-        {
-          "id": "perf_z_off",
-          "icon": "󰍛",
-          "label": "Memory compression: off",
-          "action": "obuntu-task 'Memory compression: off' 'obuntu-power zram off'"
+          "label": "Memory compression (ZRAM)",
+          "keywords": "zram zstd lz4 swap ram compression",
+          "state": "obuntu-power zram status",
+          "choices": [
+            {
+              "value": "zstd",
+              "label": "ZSTD",
+              "cmd": "obuntu-task 'Memory compression: most memory' 'obuntu-power zram zstd'"
+            },
+            {
+              "value": "lz4",
+              "label": "LZ4",
+              "cmd": "obuntu-task 'Memory compression: fast' 'obuntu-power zram lz4'"
+            },
+            {
+              "value": "off",
+              "label": "Off",
+              "cmd": "obuntu-task 'Memory compression: off' 'obuntu-power zram off'"
+            }
+          ]
         }
       ]
     }

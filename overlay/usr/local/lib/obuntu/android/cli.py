@@ -115,6 +115,15 @@ def pick_apk_file() -> str | None:
 
 # --------------------------------------------------------------------------- status & doctor
 
+def cmd_state() -> int:
+    if not shutil.which("waydroid") or core._service_state() != "active":
+        out("stopped")
+        return 0
+    st = core._query_waydroid_status()
+    out("running" if st.get("session") == "RUNNING" else "stopped")
+    return 0
+
+
 def cmd_status(as_json: bool) -> int:
     st = core.collect_status()
     if as_json:
@@ -718,6 +727,8 @@ def main(argv: list[str]) -> int:
             return 0
         if cmd == "status":
             return cmd_status(as_json)
+        if cmd == "state":
+            return cmd_state()
         if cmd == "doctor":
             return cmd_doctor(as_json)
         if cmd == "setup":

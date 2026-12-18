@@ -96,6 +96,15 @@ def items(data):
             yield mid, it
 
 
+def item_commands(it):
+    """Yield every executable command on an item (either top-level action or choices[].cmd)."""
+    if it.get("action"):
+        yield it["action"]
+    for ch in it.get("choices") or []:
+        if ch.get("cmd"):
+            yield ch["cmd"]
+
+
 def bindings() -> dict:
     """'Super+Ctrl+N' -> the command it runs."""
     out = {}
@@ -138,7 +147,9 @@ class MenuTests(unittest.TestCase):
             if "submenu" in it:
                 self.assertIn(it["submenu"], self.menus, (mid, it["id"]))
             else:
-                self.assertTrue(it.get("action"), (mid, it["id"]))
+                has_action = bool(it.get("action"))
+                has_choices = isinstance(it.get("choices"), list) and len(it["choices"]) > 0
+                self.assertTrue(has_action or has_choices, (mid, it["id"]))
         for mid, m in self.menus.items():
             if mid != "root":
                 self.assertIn(m.get("parent"), self.menus, mid)
@@ -146,17 +157,64 @@ class MenuTests(unittest.TestCase):
     def test_no_duplicate_actions(self):
         seen = {}
         for mid, it in items(self.data):
-            a = it.get("action")
-            if not a or a in SHARED_ACTIONS:
-                continue
-            self.assertNotIn(a, seen, f"{a!r} in both {seen.get(a)} and {mid}")
-            seen[a] = mid
+            for a in item_commands(it):
+                if not a or a in SHARED_ACTIONS:
+                    continue
+                self.assertNotIn(a, seen, f"{a!r} in both {seen.get(a)} and {mid}")
+                seen[a] = mid
+
+    def test_choices_are_valid_and_commands_exist(self):
+        import shlex
+        bin_dir = SHARE.parents[1] / "local" / "bin"
+        rust_dir = SHARE.parents[3] / "rust"
+        sys_cmds = {"hyprctl", "hyprlock", "systemctl", "xdg-open", "jq", "pgrep", "[", "/usr/local/lib/obuntu/sh/init-user.sh"}
+        choice_items = 0
+        for mid, it in items(self.data):
+            if "choices" in it:
+                choice_items += 1
+                choices = it["choices"]
+                self.assertIsInstance(choices, list, (mid, it["id"]))
+                self.assertGreaterEqual(len(choices), 2, (mid, it["id"]))
+                seen_vals = set()
+                seen_lbls = set()
+                for ch in choices:
+                    val = str(ch.get("value", "")).strip().lower()
+                    lbl = str(ch.get("label", "")).strip()
+                    cmd = str(ch.get("cmd", "")).strip()
+                    self.assertTrue(val, f"{mid}:{it['id']} choice missing value")
+                    self.assertTrue(lbl, f"{mid}:{it['id']} choice missing label")
+                    self.assertTrue(cmd, f"{mid}:{it['id']} choice {val} missing cmd")
+                    self.assertNotIn(val, seen_vals, f"{mid}:{it['id']} duplicate choice value {val!r}")
+                    self.assertNotIn(lbl.lower(), seen_lbls, f"{mid}:{it['id']} duplicate choice label {lbl!r}")
+                    seen_vals.add(val)
+                    seen_lbls.add(lbl.lower())
+            for cmd in item_commands(it):
+                toks = shlex.split(cmd)
+                self.assertTrue(toks, (mid, it["id"]))
+                exe = toks[0]
+                if exe == "obuntu-task":
+                    inner = shlex.split(toks[-1])
+                    self.assertTrue(inner, (mid, it["id"], cmd))
+                    exe = inner[0]
+                self.assertTrue((bin_dir / exe).is_file() or (rust_dir / exe).is_dir() or exe in sys_cmds,
+                                f"{mid}:{it['id']} unknown command {exe!r} in {cmd!r}")
+        self.assertGreaterEqual(choice_items, 10)
 
     def test_every_old_action_is_still_reachable(self):
-        acts = {it.get("action", "") for _, it in items(self.data)}
+        acts = {cmd for _, it in items(self.data) for cmd in item_commands(it)}
         joined = "\n".join(acts)
         # Deliberate replacements (the old action still works from the command line)
-        replaced = {"obuntu-setup edit-foot": "obuntu-setup edit-terminal"}   # Ghostty is the terminal
+        replaced = {
+            "obuntu-setup edit-foot": "obuntu-setup edit-terminal",   # Ghostty is the terminal
+            "obuntu-theme-set --mode toggle": "obuntu-theme-set --mode dark",
+            "obuntu-toggle dock": "obuntu-dock visibility off",
+            "obuntu-dock set autohide toggle": "obuntu-dock visibility autohide",
+            "obuntu-bar toggle": "obuntu-bar visibility off",
+            "obuntu-bar set autohide toggle": "obuntu-bar visibility autohide",
+            "obuntu-toggle presentation": "obuntu-notify-ctl quiet presentation",
+            "obuntu-notify-ctl dnd toggle": "obuntu-notify-ctl quiet dnd",
+            "obuntu-privacy camera toggle": "obuntu-privacy camera off",
+        }
         for a in [x for line in BEFORE.strip().splitlines() for x in line.split("|")]:
             a = replaced.get(a, a)
             self.assertIn(a, acts | ({a} if a in joined else set()), a)
@@ -190,7 +248,8 @@ class MenuTests(unittest.TestCase):
 
     def test_toggles_show_state(self):
         with_state = {it["id"] for _, it in items(self.data) if it.get("state")}
-        for must in ("dock_autohide", "bar_autohide", "nightlight", "notif_dnd", "touchpad", "camera", "screensaver"):
+        for must in ("dock", "bar_toggle", "nightlight", "notif_dnd", "touchpad", "camera", "screensaver",
+                     "window_layout_mode", "window_focus", "perf_mode", "perf_zram", "wifi_powersave"):
             self.assertIn(must, with_state)
 
     def test_secure_boot_is_under_privacy(self):

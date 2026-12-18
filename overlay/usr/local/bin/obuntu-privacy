@@ -570,22 +570,46 @@ cmd_camera() {
         echo "off"
       fi
       ;;
+    mode)
+      if cam_on; then
+        echo "on"
+      elif [[ -e "$CAM_KEEP" ]]; then
+        echo "kept_off"
+      else
+        echo "off"
+      fi
+      ;;
     off|disable|block)
-      if ! cam_on && { [[ "${2:-}" != --keep ]] || [[ -e "$CAM_KEEP" ]]; }; then cam_say "The camera is already off." low; return 0; fi
+      local keep=0; [[ "${2:-}" == --keep ]] && keep=1
+      if ! cam_on; then
+        if (( keep )) && [[ -e "$CAM_KEEP" ]]; then
+          cam_say "The camera is already kept off." low; return 0
+        elif (( ! keep )) && [[ ! -e "$CAM_KEEP" ]]; then
+          cam_say "The camera is already off." low; return 0
+        elif (( ! keep )) && [[ -e "$CAM_KEEP" ]]; then
+          as_root rm -f "$CAM_KEEP" 2>/dev/null
+          if [[ ! -e "$CAM_KEEP" ]]; then
+            cam_say "Camera stays off for now, and will turn back on after a restart."
+            return 0
+          else
+            cam_say "Couldn't change camera restart setting (cancelled)." critical
+            return 1
+          fi
+        fi
+      fi
       users="$(cam_users)"
       if [[ -n "$users" ]]; then
         cam_say "The camera is in use by ${users}. Close it first, then turn the camera off." critical
         return 1
       fi
       devs="$(cam_usb_devs)"
-      local keep=0; [[ "${2:-}" == --keep ]] && keep=1
       # One root step: remember the USB devices and de-authorise them; lock any other camera's
       # device files; with --keep also arm the boot-time rule
       as_root sh -c '
         printf "%s\n" "$1" > "$2"
         for d in $1; do echo 0 > "$d/authorized"; done
         for v in /dev/video* /dev/media*; do [ -e "$v" ] && chmod 0000 "$v"; done
-        if [ "$4" = 1 ]; then mkdir -p "$(dirname "$3")"; echo "camera kept off by the owner" > "$3"; fi
+        if [ "$4" = 1 ]; then mkdir -p "$(dirname "$3")"; echo "camera kept off by the owner" > "$3"; else rm -f "$3"; fi
       ' _ "$devs" "$CAM_STATE" "$CAM_KEEP" "$keep" 2>/dev/null
       sleep 0.5
       if ! cam_on; then

@@ -140,20 +140,30 @@ PY
     fi
     ;;
   presentation|dnd)
-    if [[ -f "${STATE_DIR}/presentation" ]]; then
-      rm -f "${STATE_DIR}/presentation"
-      makoctl mode -r do-not-disturb 2>/dev/null || true
-      if ! pgrep -x hypridle >/dev/null 2>&1; then
-        nohup obuntu-idle-lock start >/dev/null 2>&1 &
+    want="${2:-toggle}"
+    if [[ "$want" == "status" ]]; then
+      [[ -f "${STATE_DIR}/presentation" ]] && echo on || echo off
+      exit 0
+    fi
+    if [[ "$want" == "off" || ( "$want" == "toggle" && -f "${STATE_DIR}/presentation" ) ]]; then
+      if [[ -f "${STATE_DIR}/presentation" ]]; then
+        rm -f "${STATE_DIR}/presentation"
+        makoctl mode -r do-not-disturb 2>/dev/null || true
+        if ! pgrep -x hypridle >/dev/null 2>&1; then
+          nohup obuntu-idle-lock start >/dev/null 2>&1 &
+        fi
+        obuntu_notify "Presentation / DND" "Disabled (CE+ screen lock & notifications restored)"
       fi
-      obuntu_notify "Presentation / DND" "Disabled (CE+ screen lock & notifications restored)"
-    else
+    elif [[ "$want" == "on" || "$want" == "toggle" ]]; then
       touch "${STATE_DIR}/presentation"
       makoctl mode -a do-not-disturb 2>/dev/null || true
       obuntu_notify "Presentation / DND" "Enabled (notifications silenced; CE+ idle lock remains active in Enterprise profile)"
       if [[ "$(obuntu_profile)" != "enterprise" ]] && ! obuntu-idle-lock managed >/dev/null 2>&1; then
         pkill -x hypridle 2>/dev/null || true
       fi
+    else
+      echo "Usage: obuntu-toggle presentation [on|off|toggle|status]" >&2
+      exit 2
     fi
     ;;
   animations)

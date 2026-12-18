@@ -23,6 +23,7 @@ PanelWindow {
     property string currentMenuId: "root"
     property string query: ""
     property int selectedIndex: 0
+    property int selectedChoiceIndex: -1
     property bool kbSel: false          // selection last moved by the keyboard: draw the focus ring
     property var menuData: ({})
     property var fileResults: []
@@ -57,6 +58,7 @@ PanelWindow {
         query = "";
         fileResults = [];
         selectedIndex = 0;
+        selectedChoiceIndex = -1;
         kbSel = false;
         lastMouse = Qt.point(-1, -1);
         open = true;
@@ -68,6 +70,7 @@ PanelWindow {
     // Toggles carry "state": "<command printing on/off>": shown on the right of the row
     // ("On" / "Off" / "Dark"...), read each time the menu opens.
     property var states: ({})
+    property var rawStates: ({})
     function stateText(raw) {
         const v = String(raw || "").trim().toLowerCase();
         if (!v) return "";
@@ -91,11 +94,28 @@ PanelWindow {
         property var cmds: []
         stdout: StdioCollector {
             onStreamFinished: {
-                const out = {}, lines = this.text.split("\n");
-                stateCheck.cmds.forEach((c, i) => { const v = lines[i] || "?"; if (v !== "?") out[c] = overlay.stateText(v); });
+                const out = {}, rawOut = {}, lines = this.text.split("\n");
+                stateCheck.cmds.forEach((c, i) => {
+                    const v = String(lines[i] || "?").trim();
+                    if (v && v !== "?") {
+                        rawOut[c] = v.toLowerCase();
+                        out[c] = overlay.stateText(v);
+                    }
+                });
+                overlay.rawStates = rawOut;
                 overlay.states = out;
             }
         }
+    }
+    Timer {
+        id: stateRefreshTimer
+        interval: 350
+        onTriggered: if (overlay.open) overlay.checkStates()
+    }
+    Timer {
+        id: stateRefreshFollowup
+        interval: 1200
+        onTriggered: if (overlay.open) overlay.checkStates()
     }
 
     // Items with "when": "<command>" show only while that command succeeds
@@ -127,7 +147,7 @@ PanelWindow {
     IpcHandler {
         target: "launcher"
         function open(menu: string): void { overlay.show(menu || "root"); }
-        function search(text: string): void { overlay.show("root"); overlay.query = text; }
+        function search(text: string): void { overlay.show("root"); overlay.query = text; searchInput.cursorPosition = searchInput.text.length; }
         function close(): void { overlay.open = false; }
         // For tests and scripts: the options menu (right-click / Menu key / Shift+F10) on the
         // first app row of a search; what it shows; and a key sent to it as to the search box
@@ -149,6 +169,24 @@ PanelWindow {
         function ctxkey(name: string): void { overlay.fakeKey(name); }
         // For tests and scripts: the visible rows as "kind|label|sub" lines
         function rows(): string { return overlay.results.map(r => r.kind + "|" + (r.label || "") + "|" + (r.sub || "")).join("\n"); }
+        // For tests: inspect or click choice pills on a row
+        function choices(): string {
+            const r = overlay.results[overlay.selectedIndex];
+            if (!r || !r.choices) return "";
+            const raw = r.item && r.item.state ? String((overlay.rawStates && overlay.rawStates[r.item.state]) || overlay.states[r.item.state] || "").trim().toLowerCase() : "";
+            return "active=" + raw + "|sel=" + overlay.selectedChoiceIndex + "|" + r.choices.map(c => (c.value || "") + ":" + (c.label || "")).join(";");
+        }
+        function clickchoice(rowLabel: string, choiceLabel: string): string {
+            const i = overlay.results.findIndex(r => r.kind === "action" && r.choices && (r.label || "").indexOf(rowLabel) >= 0);
+            if (i < 0) return "no row";
+            const r = overlay.results[i];
+            const ci = r.choices.findIndex(c => (c.label || "") === choiceLabel || (c.value || "") === choiceLabel);
+            if (ci < 0) return "no choice";
+            overlay.selectedIndex = i;
+            overlay.selectedChoiceIndex = ci;
+            overlay.runChoice(r.item, r.choices[ci]);
+            return "ok";
+        }
     }
 
     // ---------- data ----------
@@ -234,7 +272,8 @@ PanelWindow {
             for (const it of (m.items || [])) {
                 if (!overlay.shown(it)) continue;
                 if (it.submenu) walk(it.submenu, trail.concat([it.label]));
-                else if (it.action || it.id === "apps") out.push(Object.assign({ path: trail.join(" › "), menu: id }, it));
+                else if (it.action || (Array.isArray(it.choices) && it.choices.length > 0) || it.id === "apps")
+                    out.push(Object.assign({ path: trail.join(" › "), menu: id }, it));
             }
         };
         walk("root", []);
@@ -281,6 +320,7 @@ PanelWindow {
     function isDestructiveAction(it) {
         if (!it) return false;
         if (it.menu === "apps.remove" || it.danger === true) return true;
+        if (Array.isArray(it.choices) && it.choices.length > 0 && it.choices.every(ch => ch && ch.danger === true)) return true;
         return /^(remove|uninstall|delete|wipe|reset|purge)\b/i.test(String(it.label || "").trim());
     }
     function hasDestructiveIntent(ql) {
@@ -291,8 +331,9 @@ PanelWindow {
         return { kind: "app", app: a, label: a.name, sub: a.genericName || a.comment || "", image: iconFor(a.icon), icon: "󰣆" };
     }
     function actionRow(it) {
+        const choices = Array.isArray(it.choices) && it.choices.length > 0 ? it.choices : null;
         return { kind: "action", item: it, label: it.label, sub: it.path || "", icon: it.icon || "•", chevron: !!it.submenu,
-                 hint: it.hint || "", state: it.state ? (overlay.states[it.state] || "") : "" };
+                 hint: it.hint || "", choices: choices };
     }
 
     // Any menu item (a group, a setting, a toggle) by id, the way search shows it
@@ -382,7 +423,32 @@ PanelWindow {
         const allowDestructive = inRemoveMenu || hasDestructiveIntent(ql);
         const actHits = overlay.allActions
             .filter(it => allowDestructive || !isDestructiveAction(it))
-            .map(it => ({ it, d: isDestructiveAction(it) ? 1 : 0, s: Math.max(score(it.label, ql, true), score(it.path, ql) * 0.4) }))
+            .map(it => {
+                let s = Math.max(score(it.label, ql, true), score(it.path, ql) * 0.4);
+                const kwStr = it.keywords ? (Array.isArray(it.keywords) ? it.keywords.join(" ") : String(it.keywords)) : "";
+                if (kwStr) s = Math.max(s, score(kwStr, ql) * 0.75);
+                let choiceText = "";
+                if (Array.isArray(it.choices)) {
+                    for (const ch of it.choices) {
+                        if (!ch || (!allowDestructive && ch.danger === true)) continue;
+                        if (ch.label) {
+                            s = Math.max(s, score(ch.label, ql, true) * 0.85);
+                            choiceText += " " + ch.label;
+                        }
+                        if (ch.keywords) {
+                            const ckw = Array.isArray(ch.keywords) ? ch.keywords.join(" ") : String(ch.keywords);
+                            s = Math.max(s, score(ckw, ql) * 0.75);
+                            choiceText += " " + ckw;
+                        }
+                    }
+                }
+                if (s === 0 && ql.indexOf(" ") > 0) {
+                    const toks = ql.split(/\s+/).filter(w => w.length > 0);
+                    const hay = [it.label || "", kwStr, choiceText, it.path || ""].join(" ");
+                    if (toks.length > 1 && toks.every(tok => score(hay, tok) >= 40)) s = 45;
+                }
+                return { it, d: isDestructiveAction(it) ? 1 : 0, s };
+            })
             .filter(x => x.s > 0)
             .sort((x, y) => (x.d - y.d) || (y.s - x.s))
             .map(x => x.it);
@@ -433,7 +499,8 @@ PanelWindow {
         }
         list.positionViewAtIndex(overlay.selectedIndex, ListView.Contain);
     }
-    onResultsChanged: selectedIndex = firstSelectable()
+    onSelectedIndexChanged: selectedChoiceIndex = -1
+    onResultsChanged: { selectedIndex = firstSelectable(); selectedChoiceIndex = -1; }
 
     // ---------- actions ----------
     // Pin apps to the dock from search (button on the row, or Ctrl+P)
@@ -506,6 +573,46 @@ PanelWindow {
         if (button === "right") { const i = overlay.rowIndexAt(pt); if (i >= 0) overlay.openContext(overlay.results[i], pt, false); }
     }
     // Keys in the search box. The menu is modal while it is up; Menu / Shift+F10 open it for the picked row.
+    function currentChoices() {
+        const r = overlay.results[overlay.selectedIndex];
+        return (r && r.kind === "action" && Array.isArray(r.choices) && r.choices.length > 0) ? r.choices : null;
+    }
+    function horizKey(ev) {
+        if (appMenu.handleKey(ev)) { ev.accepted = true; return true; }
+        const choices = overlay.currentChoices();
+        const k = ev.key;
+        if (k === Qt.Key_Right) {
+            if (choices && (overlay.query.length === 0 || overlay.kbSel || overlay.selectedChoiceIndex >= 0 || searchInput.cursorPosition >= searchInput.text.length)) {
+                overlay.kbSel = true;
+                if (overlay.selectedChoiceIndex < 0) overlay.selectedChoiceIndex = 0;
+                else if (overlay.selectedChoiceIndex < choices.length - 1) overlay.selectedChoiceIndex += 1;
+                ev.accepted = true;
+                return true;
+            }
+            return false;
+        }
+        if (k === Qt.Key_Left) {
+            if (choices && overlay.selectedChoiceIndex > 0) {
+                overlay.kbSel = true;
+                overlay.selectedChoiceIndex -= 1;
+                ev.accepted = true;
+                return true;
+            }
+            if (choices && overlay.selectedChoiceIndex === 0) {
+                overlay.kbSel = true;
+                overlay.selectedChoiceIndex = -1;
+                ev.accepted = true;
+                return true;
+            }
+            if (overlay.query.length === 0) {
+                overlay.goBack();
+                ev.accepted = true;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
     function searchKey(ev) {
         if (appMenu.handleKey(ev)) { ev.accepted = true; return true; }
         if (Theme.isMenuKey(ev)) { ev.accepted = true; overlay.openContextForSelected(); return true; }
@@ -524,6 +631,7 @@ PanelWindow {
         const keys = { down: Qt.Key_Down, up: Qt.Key_Up, left: Qt.Key_Left, right: Qt.Key_Right, enter: Qt.Key_Return, esc: Qt.Key_Escape, menu: Qt.Key_Menu, home: Qt.Key_Home, end: Qt.Key_End };
         const ev = { key: keys[name] || 0, modifiers: 0, isAutoRepeat: false, accepted: false };
         if ([Qt.Key_Down, Qt.Key_Up, Qt.Key_Return].indexOf(ev.key) >= 0) overlay.navKey(ev);   // the same route as the real keys
+        else if (ev.key === Qt.Key_Left || ev.key === Qt.Key_Right) overlay.horizKey(ev);
         else searchKey(ev);
     }
     function uninstallApp(app) {
@@ -544,6 +652,27 @@ PanelWindow {
         else if (id === "winapp") { overlay.open = false; if (a) a.openWithWindows(r.filepath); }
     }
     onOpenChanged: if (!open) appMenu.close()
+
+    function runChoice(it, ch) {
+        if (!it || !ch || !ch.cmd) return;
+        const shouldClose = ch.close !== undefined ? !!ch.close : !it.state;
+        if (it.state && !shouldClose && ch.value !== undefined) {
+            const v = String(ch.value).trim().toLowerCase();
+            const nextRaw = Object.assign({}, overlay.rawStates);
+            nextRaw[it.state] = v;
+            overlay.rawStates = nextRaw;
+            const nextStates = Object.assign({}, overlay.states);
+            nextStates[it.state] = ch.label || overlay.stateText(v);
+            overlay.states = nextStates;
+        }
+        if (shouldClose) overlay.open = false;
+        if (ch.terminal) Quickshell.execDetached(["obuntu-launch", "terminal", "--float", "--", "bash", "-lc", ch.cmd]);
+        else Quickshell.execDetached(["bash", "-lc", ch.cmd]);
+        if (!shouldClose && it.state) {
+            stateRefreshTimer.restart();
+            stateRefreshFollowup.restart();
+        }
+    }
 
     function activate(r) {
         if (!r) return;
@@ -573,6 +702,22 @@ PanelWindow {
             const it = r.item;
             if (it.id === "apps") { overlay.currentMenuId = "apps"; overlay.query = ""; return; }
             if (it.submenu && overlay.menuData[it.submenu]) { overlay.currentMenuId = it.submenu; overlay.query = ""; return; }
+            if (Array.isArray(it.choices) && it.choices.length > 0) {
+                if (overlay.selectedChoiceIndex >= 0 && overlay.selectedChoiceIndex < it.choices.length) {
+                    overlay.runChoice(it, it.choices[overlay.selectedChoiceIndex]);
+                    return;
+                }
+                const safe = it.choices.filter(ch => ch && ch.danger !== true);
+                if (!safe.length) return;
+                if (it.state) {
+                    const cur = String((overlay.rawStates && overlay.rawStates[it.state]) || overlay.states[it.state] || "").trim().toLowerCase();
+                    const idx = safe.findIndex(ch => String(ch.value || "").trim().toLowerCase() === cur);
+                    overlay.runChoice(it, safe[(idx + 1) % safe.length]);
+                } else {
+                    overlay.runChoice(it, safe[0]);
+                }
+                return;
+            }
             if (it.action) { overlay.open = false; Quickshell.execDetached(["bash", "-lc", it.action]); }
             return;
         }
@@ -685,7 +830,7 @@ PanelWindow {
                         anchors.fill: parent
                         verticalAlignment: TextInput.AlignVCenter
                         text: overlay.query
-                        onTextChanged: overlay.query = text
+                        onTextChanged: { overlay.query = text; overlay.selectedChoiceIndex = -1; }
                         color: overlay.theme.fg
                         selectionColor: overlay.theme.accent
                         font.family: Theme.font; font.pixelSize: 17
@@ -699,6 +844,8 @@ PanelWindow {
                         // so these go through navKey: the options menu, when up, gets them first
                         Keys.onUpPressed: event => overlay.navKey(event)
                         Keys.onDownPressed: event => overlay.navKey(event)
+                        Keys.onLeftPressed: event => overlay.horizKey(event)
+                        Keys.onRightPressed: event => overlay.horizKey(event)
                         Keys.onTabPressed: event => overlay.navKey(event)
                         Keys.onBacktabPressed: event => overlay.navKey(event)
                         Keys.onReturnPressed: event => overlay.navKey(event)
@@ -745,22 +892,34 @@ PanelWindow {
                 Accessible.name: "Results"
 
                 delegate: Item {
+                    id: rowItem
                     required property var modelData
                     required property int index
                     readonly property bool isHeader: modelData.kind === "header"
                     readonly property bool sel: index === overlay.selectedIndex
+                    readonly property bool hasChoices: !!modelData.choices && modelData.choices.length > 0
+                    readonly property string stateCmd: (modelData.item && modelData.item.state) ? modelData.item.state : ""
+                    readonly property string rowStateRaw: stateCmd ? String((overlay.rawStates && overlay.rawStates[stateCmd]) || overlay.states[stateCmd] || "").trim().toLowerCase() : ""
+                    readonly property string rowState: {
+                        if (!stateCmd) return "";
+                        if (hasChoices && rowStateRaw) {
+                            const hit = modelData.choices.find(ch => String(ch.value || "").trim().toLowerCase() === rowStateRaw);
+                            if (hit && hit.label) return hit.label;
+                        }
+                        return overlay.states[stateCmd] || "";
+                    }
                     // A toggle's current state ("On" / "Off"), for UiDescribe: the row's "state" control field
-                    readonly property string uiState: modelData.state || ""
+                    readonly property string uiState: rowState
                     width: ListView.view.width
                     height: isHeader ? 28 : (modelData.sub ? 46 : 38)
                     Accessible.role: isHeader ? Accessible.Heading : Accessible.ListItem
                     Accessible.name: modelData.label || ""
-                    Accessible.description: [modelData.state ? "currently " + modelData.state : "", modelData.hint ? "shortcut " + modelData.hint : "", modelData.sub || ""].filter(x => x).join(", ")
+                    Accessible.description: [rowState ? "currently " + rowState : "", modelData.hint ? "shortcut " + modelData.hint : "", modelData.sub || ""].filter(x => x).join(", ")
                     Accessible.selected: sel
                     Accessible.onPressAction: if (!isHeader) overlay.activate(modelData)
 
                     Text {
-                        visible: parent.isHeader
+                        visible: rowItem.isHeader
                         anchors.left: parent.left; anchors.leftMargin: 12
                         anchors.bottom: parent.bottom; anchors.bottomMargin: 5
                         text: modelData.label
@@ -768,17 +927,31 @@ PanelWindow {
                         font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.DemiBold
                     }
                     Rectangle {
-                        visible: !parent.isHeader
+                        visible: !rowItem.isHeader
                         anchors.fill: parent
                         radius: Theme.radius
-                        color: parent.sel ? Qt.rgba(Qt.color(overlay.theme.accent).r, Qt.color(overlay.theme.accent).g, Qt.color(overlay.theme.accent).b, 0.16)
+                        color: rowItem.sel ? Theme.alpha(overlay.theme.accent, 0.16)
                              : (rowMa.containsMouse && !appMenu.visible ? overlay.theme.surface : "transparent")
-                        // Keyboard focus ring on the picked row (only after arrow keys, never for the mouse)
-                        border.width: parent.sel && overlay.kbSel ? Theme.focusWidth : 0
+                        // Keyboard focus ring on the picked row (only after arrow keys, never for the mouse;
+                        // when a choice pill itself holds focus, let the pill draw the focus ring)
+                        border.width: rowItem.sel && overlay.kbSel && !(rowItem.hasChoices && overlay.selectedChoiceIndex >= 0) ? Theme.focusWidth : 0
                         border.color: Theme.focusRing
                     }
+                    MouseArea {
+                        id: rowMa
+                        anchors.fill: parent
+                        enabled: !rowItem.isHeader
+                        hoverEnabled: !appMenu.visible
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        cursorShape: Qt.PointingHandCursor
+                        // Only a real mouse move picks the row: rows scrolling under a resting
+                        // pointer must not steal the keyboard selection
+                        onPositionChanged: m => overlay.hoverPick(rowMa, m, index)
+                        // While the options menu is up its catcher gets the clicks, so this only sees real ones
+                        onClicked: m => overlay.pointerAt(m.button === Qt.RightButton ? "right" : "left", rowMa.mapToItem(card, m.x, m.y), index)
+                    }
                     RowLayout {
-                        visible: !parent.isHeader
+                        visible: !rowItem.isHeader
                         anchors.fill: parent
                         anchors.leftMargin: 12
                         anchors.rightMargin: 12
@@ -800,19 +973,20 @@ PanelWindow {
                                 anchors.centerIn: parent
                                 visible: !img.visible
                                 text: modelData.icon || "•"
-                                color: parent.parent.parent.sel ? overlay.theme.accent : overlay.theme.fg
+                                color: rowItem.sel ? overlay.theme.accent : overlay.theme.fg
                                 font.family: Theme.mono; font.pixelSize: 17
                             }
                         }
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 96
                             spacing: 1
                             Text {
                                 Layout.fillWidth: true
                                 text: modelData.label || ""
                                 color: overlay.theme.fg
                                 font.family: Theme.font; font.pixelSize: 14
-                                font.weight: parent.parent.parent.sel ? Font.DemiBold : Font.Normal
+                                font.weight: rowItem.sel ? Font.DemiBold : Font.Normal
                                 elide: Text.ElideRight
                             }
                             Text {
@@ -824,41 +998,108 @@ PanelWindow {
                                 elide: Text.ElideRight
                             }
                         }
+                        // Inline segmented choice pills for grouped multi-option rows
+                        Rectangle {
+                            visible: rowItem.hasChoices
+                            Layout.alignment: Qt.AlignVCenter
+                            Layout.maximumWidth: Math.max(180, rowItem.width * 0.62)
+                            implicitWidth: Math.min(choiceRow.implicitWidth + 6, Layout.maximumWidth)
+                            implicitHeight: Theme.chipH + 4
+                            radius: Theme.radiusMd
+                            color: overlay.theme.surface
+                            border.width: 1
+                            border.color: overlay.theme.border
+                            clip: true
+                            Row {
+                                id: choiceRow
+                                anchors.centerIn: parent
+                                spacing: 2
+                                Repeater {
+                                    model: rowItem.hasChoices ? modelData.choices : []
+                                    delegate: Rectangle {
+                                        id: pill
+                                        required property var modelData
+                                        required property int index
+                                        readonly property bool isStateBacked: rowItem.stateCmd !== ""
+                                        readonly property bool isActive: isStateBacked && rowItem.rowStateRaw !== ""
+                                                                         && String(modelData.value || "").trim().toLowerCase() === rowItem.rowStateRaw
+                                        readonly property bool isDanger: modelData.danger === true
+                                        readonly property bool kbFocused: rowItem.sel && overlay.kbSel && overlay.selectedChoiceIndex === index
+                                        readonly property bool hovered: pillMa.containsMouse && !appMenu.visible
+                                        implicitWidth: pillLbl.implicitWidth + 16
+                                        implicitHeight: Theme.chipH
+                                        radius: Theme.radiusSm
+                                        color: isActive ? overlay.theme.accent
+                                             : (isDanger && (hovered || kbFocused)) ? Theme.alpha(overlay.theme.red, 0.22)
+                                             : hovered ? Theme.alpha(overlay.theme.fg, Theme.hoverAlpha)
+                                             : kbFocused ? Theme.alpha(overlay.theme.accent, Theme.selectedAlpha)
+                                             : "transparent"
+                                        border.width: kbFocused ? Theme.focusWidth : 0
+                                        border.color: isDanger ? overlay.theme.red : Theme.focusRing
+                                        Accessible.role: isStateBacked ? Accessible.RadioButton : Accessible.Button
+                                        Accessible.name: modelData.label || ""
+                                        Accessible.checked: isActive
+                                        Accessible.onPressAction: overlay.runChoice(rowItem.modelData.item, modelData)
+                                        Text {
+                                            id: pillLbl
+                                            anchors.centerIn: parent
+                                            text: modelData.label || ""
+                                            color: pill.isActive ? Theme.onAccent
+                                                 : (pill.isDanger && (pill.hovered || pill.kbFocused)) ? Theme.redText
+                                                 : pill.isDanger ? overlay.theme.muted
+                                                 : (pill.hovered || pill.kbFocused || !pill.isStateBacked) ? overlay.theme.fg
+                                                 : overlay.theme.muted
+                                            font.family: Theme.font
+                                            font.pixelSize: Theme.textMd
+                                            font.weight: pill.isActive ? Font.DemiBold : Font.Normal
+                                        }
+                                        MouseArea {
+                                            id: pillMa
+                                            anchors.fill: parent
+                                            hoverEnabled: !appMenu.visible
+                                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                            cursorShape: Qt.PointingHandCursor
+                                            onPositionChanged: m => overlay.hoverPick(pillMa, m, rowItem.index)
+                                            onClicked: m => {
+                                                if (appMenu.visible) {
+                                                    overlay.menuCatch(m.button === Qt.RightButton ? "right" : "left", pillMa.mapToItem(card, m.x, m.y));
+                                                    return;
+                                                }
+                                                if (m.button === Qt.RightButton) {
+                                                    overlay.pointerAt("right", pillMa.mapToItem(card, m.x, m.y), rowItem.index);
+                                                } else {
+                                                    overlay.kbSel = false;
+                                                    overlay.selectedIndex = rowItem.index;
+                                                    overlay.runChoice(rowItem.modelData.item, pill.modelData);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         // A toggle's current state, then the keyboard shortcut, right-aligned
                         Rectangle {
-                            visible: !!modelData.state
+                            visible: !!rowItem.rowState && !rowItem.hasChoices
                             implicitWidth: stT.implicitWidth + 14; implicitHeight: 18; radius: 9
-                            readonly property bool on: modelData.state === "On"
-                            color: on ? Qt.rgba(Qt.color(overlay.theme.accent).r, Qt.color(overlay.theme.accent).g, Qt.color(overlay.theme.accent).b, 0.2) : "transparent"
+                            readonly property bool on: rowItem.rowState === "On"
+                            color: on ? Theme.alpha(overlay.theme.accent, 0.2) : "transparent"
                             border.width: 1
                             border.color: on ? overlay.theme.accent : overlay.theme.border
-                            Text { id: stT; anchors.centerIn: parent; text: modelData.state || ""; color: parent.on ? overlay.theme.fg : overlay.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; font.weight: Font.DemiBold }
+                            Text { id: stT; anchors.centerIn: parent; text: rowItem.rowState; color: parent.on ? overlay.theme.fg : overlay.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; font.weight: Font.DemiBold }
                         }
                         Text {
-                            visible: !!modelData.hint
+                            visible: !!modelData.hint && !rowItem.hasChoices
                             text: modelData.hint || ""
                             color: overlay.theme.muted
                             font.family: Theme.mono; font.pixelSize: Theme.textSm
                         }
                         Text {
-                            visible: !!modelData.chevron || modelData.kind === "app" && parent.parent.sel
+                            visible: !!modelData.chevron || modelData.kind === "app" && rowItem.sel
                             text: modelData.chevron ? "󰅂" : "↵"
                             color: overlay.theme.muted
-                            font.family: modelData.chevron ? "JetBrains Mono" : "Inter"; font.pixelSize: Theme.text
+                            font.family: modelData.chevron ? Theme.mono : Theme.font; font.pixelSize: Theme.text
                         }
-                    }
-                    MouseArea {
-                        id: rowMa
-                        anchors.fill: parent
-                        enabled: !parent.isHeader
-                        hoverEnabled: !appMenu.visible
-                        acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        cursorShape: Qt.PointingHandCursor
-                        // Only a real mouse move picks the row: rows scrolling under a resting
-                        // pointer must not steal the keyboard selection
-                        onPositionChanged: m => overlay.hoverPick(rowMa, m, index)
-                        // While the options menu is up its catcher gets the clicks, so this only sees real ones
-                        onClicked: m => overlay.pointerAt(m.button === Qt.RightButton ? "right" : "left", rowMa.mapToItem(card, m.x, m.y), index)
                     }
                     // Pin / unpin this app in the dock
                     Rectangle {

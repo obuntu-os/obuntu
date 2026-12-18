@@ -12,3 +12,6 @@ if a[:1] == ["history"]:
         {"id": 6, "app": "Obuntu", "summary": "Zyxqa saved a file", "body": "", "urgency": 1, "on_screen": False}]))
 elif a[:1] == ["dnd"]:
     print("off")
+elif a[:1] == ["quiet"]:
+    if len(a) < 2 or a[1] == "status":
+        print("normal")

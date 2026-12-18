@@ -170,17 +170,30 @@ if [[ -z "${custom_steps:-}" ]]; then
   ipc launcher search "zyxqa" >/dev/null; sleep 0.5
   expect "launcher search finds the app by name" grep -q 'app|Zyxqa Recent App' <<<"$(ipc launcher rows)"
   ipc launcher search "window focus" >/dev/null; sleep 0.5
-  expect "launcher finds the window focus setting" grep -q 'action|Window focus: click to focus / follow the mouse' <<<"$(ipc launcher rows)"
-  # a launcher toggle's current state reaches the UI description (agents read it there)
+  expect "launcher finds the window focus setting" grep -q 'action|Window focus|' <<<"$(ipc launcher rows)"
+  # a grouped choice row renders its segmented pills, reflects live state, and switches cleanly (both click and keyboard)
   ipc launcher search "camera" >/dev/null; sleep 1.2
-  expect "ui describe gives the Camera toggle its state" [ "$(ui_state "Camera")" = "On" ]
-  expect "ui describe gives the keep-off toggle its state" [ "$(ui_state "Keep the camera off after a restart")" = "Off" ]
+  expect "ui describe gives the Camera choice row its live state" [ "$(ui_state "Camera")" = "On" ]
+  expect "ui describe exposes Camera choice pills as radio buttons" bash -c 'ipc_json="$0"; grep -q "\"role\":\"radio button\",\"name\":\"Always off\"" <<<"$ipc_json"' "$(ipc ui describe)"
+  expect "launcher exposes Camera segmented pills with active=on" [ "$(ipc launcher choices | tr -d '"')" = "active=on|sel=-1|on:On;off:Off now;kept_off:Always off" ]
+  expect "clicking Always off pill runs camera off --keep and stays open" [ "$(ipc launcher clickchoice Camera "Always off" | tr -d '"')" = "ok" ]
+  sleep 0.6
+  expect "launcher stays open after switching state-backed choice pill" grep -q '^true|' <<<"$(ipc launcher state | tr -d '"')"
+  expect "Camera pill state switches live to kept_off (Always off)" [ "$(ui_state "Camera")" = "Always off" ]
+  expect "clicking Always off ran obuntu-privacy camera off --keep" grep -q '^camera off --keep$' "$T/home/calls-obuntu-privacy.log"
+  # keyboard Left/Right/Enter across choice pills: reset back to On via Right + Enter
+  ipc launcher search "camera" >/dev/null; sleep 0.6
+  ipc launcher ctxkey right >/dev/null; sleep 0.2
+  expect "Right focuses the first choice pill (sel=0)" grep -q '|sel=0|' <<<"$(ipc launcher choices | tr -d '"')"
+  ipc launcher ctxkey enter >/dev/null; sleep 0.6
+  expect "Enter on focused On pill switches Camera back to On" [ "$(ui_state "Camera")" = "On" ]
   ipc launcher search "zyxqas" >/dev/null; sleep 0.5
   expect "launcher search tolerates plurals (zyxqas finds Zyxqa Recent App)" grep -q 'app|Zyxqa Recent App' <<<"$(ipc launcher rows)"
   ipc launcher search "tailscale" >/dev/null; sleep 0.5
   expect "launcher search hides destructive actions without destructive intent" no_rows "Remove Tailscale"
   ipc launcher search "hibernate" >/dev/null; sleep 0.5
   expect "launcher search hides Turn hibernation off without destructive intent" no_rows "Turn hibernation off"
+  expect "launcher search finds grouped Hibernation row" grep -q 'action|Hibernation|' <<<"$(ipc launcher rows)"
   ipc launcher search "remove tailscale" >/dev/null; sleep 0.5
   expect "launcher search surfaces Remove Tailscale on explicit remove intent" grep -q 'action|Remove Tailscale' <<<"$(ipc launcher rows)"
   ipc launcher close >/dev/null; sleep 0.3

@@ -1036,6 +1036,15 @@ def actions() -> list[dict]:
         for mid, node in (menu.get("menus") or {}).items():
             title = re.sub(r"\.\.\.$|…$", "", node.get("title", mid))
             for it in node.get("items", []):
+                if it.get("choices"):
+                    for ch in it["choices"]:
+                        act = ch.get("cmd", "")
+                        if not act or act in seen or "\n" in act:
+                            continue
+                        seen.add(act)
+                        out.append({"label": f"{it.get('label', '')}: {ch.get('label', act)}", "dispatcher": "exec", "arg": act,
+                                    "category": "Your shortcuts", "group": f"Menu: {title}"})
+                    continue
                 act = it.get("action", "")
                 if not act or act in seen or "\n" in act:
                     continue
