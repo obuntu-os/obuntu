@@ -91,6 +91,10 @@ EOF
     if [[ ${#gl_debs[@]} -eq 0 ]]; then
       echo "WARNING: no obuntu-gliff_*.deb in /debs; the optional Gliff remote desktop will not be in this repo" >&2
     fi
+    mac_debs=(/debs/obuntu-mac_*.deb)   # optional Mac app compatibility (amd64 only)
+    if [[ ${#mac_debs[@]} -eq 0 ]]; then
+      echo "WARNING: no obuntu-mac_*.deb in /debs; optional Mac app compatibility will not be in this repo" >&2
+    fi
     s1_debs=(/debs/obuntu-s1_*.deb)
     if [[ ${#s1_debs[@]} -eq 0 ]]; then
       echo "WARNING: no obuntu-s1_*.deb in /debs; the on-device command model runner will not be in this repo" >&2

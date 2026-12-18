@@ -335,6 +335,7 @@
         {"id": "inst_pkg",    "icon": "󰏗", "label": "Package (Approved APT)", "action": "obuntu-pkg interactive-install"},
         {"id": "inst_appimg", "icon": "󰣆", "label": "AppImage (Quick Add + Icon)", "action": "obuntu-appimage pick-add"},
         {"id": "inst_deb",    "icon": "󰏓", "label": ".deb File (Downloaded Package)", "action": "obuntu-deb-install"},
+        {"id": "inst_mac",    "icon": "󰀵", "label": "Mac App Compatibility (Experimental)", "action": "obuntu-install-item mac-apps"},
         {"id": "inst_ai",     "icon": "󰚩", "label": "AI",                     "submenu": "install.ai"},
         {"id": "inst_cli",    "icon": "󰆍", "label": "CLI",                    "submenu": "install.cli"},
         {"id": "inst_svc",    "icon": "󰆦", "label": "Service",                "submenu": "install.service"},
@@ -463,7 +464,12 @@
         {"id": "dropbox", "icon": "󰇣", "label": "Dropbox (Flathub)", "action": "obuntu-install-item dropbox"},
         {"id": "bitwarden", "icon": "󰞀", "label": "Bitwarden (Flathub)", "action": "obuntu-install-item bitwarden"},
         {"id": "notion", "icon": "󰈙", "label": "Notion (Web App)", "action": "obuntu-install-item notion"},
-        {"id": "owhisp_app", "icon": "󰍬", "label": "OpenWhispr (Voice Dictation)", "action": "obuntu-install-item openwhispr"}
+        {"id": "owhisp_app", "icon": "󰍬", "label": "OpenWhispr (Voice Dictation)", "action": "obuntu-install-item openwhispr"},
+        {"id": "mac_spotify", "icon": "󰓇", "label": "Spotify (Mac App, Experimental)", "action": "obuntu-install-item mac-spotify"},
+        {"id": "mac_teams",   "icon": "󰊻", "label": "Microsoft Teams (Mac App, Experimental)", "action": "obuntu-install-item mac-teams"},
+        {"id": "mac_blender", "icon": "󰂫", "label": "Blender (Mac App, Experimental)", "action": "obuntu-install-item mac-blender"},
+        {"id": "mac_sketch",  "icon": "󰏘", "label": "Sketch (Mac App, Experimental)", "action": "obuntu-install-item mac-sketch"},
+        {"id": "mac_chatgpt", "icon": "󰚩", "label": "ChatGPT / OpenAI Desktop (Mac App, Experimental)", "action": "obuntu-install-item mac-chatgpt"}
       ]
     },
     "system.restart": {
@@ -498,6 +504,12 @@
       "parent": "root",
       "items": [
         {"id": "rem_pkg",     "icon": "󰆴", "label": "Package (APT Remove)",  "action": "obuntu-pkg interactive-remove"},
+        {"id": "rem_mac",     "icon": "󰀵", "label": "Mac App Compatibility",  "action": "obuntu-install-item mac-apps-remove"},
+        {"id": "rem_mac_spotify", "icon": "󰓇", "label": "Spotify (Mac App)", "action": "obuntu-install-item mac-spotify-remove"},
+        {"id": "rem_mac_teams",   "icon": "󰊻", "label": "Microsoft Teams (Mac App)", "action": "obuntu-install-item mac-teams-remove"},
+        {"id": "rem_mac_blender", "icon": "󰂫", "label": "Blender (Mac App)", "action": "obuntu-install-item mac-blender-remove"},
+        {"id": "rem_mac_sketch",  "icon": "󰏘", "label": "Sketch (Mac App)", "action": "obuntu-install-item mac-sketch-remove"},
+        {"id": "rem_mac_chatgpt", "icon": "󰚩", "label": "ChatGPT / OpenAI Desktop (Mac App)", "action": "obuntu-install-item mac-chatgpt-remove"},
         {"id": "rem_appimg",  "icon": "󰣆", "label": "AppImage",              "action": "obuntu-appimage pick-remove"},
         {"id": "rem_ts",      "icon": "󰖂", "label": "Tailscale",             "action": "obuntu-tailscale remove"},
         {"id": "rem_wa",      "icon": "󰀻", "label": "Web App",               "action": "obuntu-webapp remove"},

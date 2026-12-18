@@ -1,0 +1,43 @@
+# syntax=docker/dockerfile:1
+# obuntu-mac: Obuntu's own native macOS app runtime (optional, x86_64 only).
+# Pure Rust, no third-party crates. Build context: tools/macnative.
+FROM ubuntu:26.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ARG OBUNTU_MAC_VERSION=0.1.0
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates cargo rustc dpkg-dev libquickjs \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src/macnative
+COPY . .
+ENV SOURCE_DATE_EPOCH=1765843200 RUSTFLAGS="--remap-path-prefix=/src/macnative=."
+RUN cargo build --release --locked --offline && cargo test --release --locked --offline
+RUN ./target/release/obuntu-mac 2>&1 | grep -q usage
+
+RUN <<'SCRIPT'
+set -eux
+PKG_VER="${OBUNTU_MAC_VERSION}-1obuntu1~26.04"
+ARCH="$(dpkg --print-architecture)"
+P=/pkg
+D=$P/usr/share/doc/obuntu-mac
+mkdir -p $P/usr/bin $D $P/DEBIAN /out
+install -m 0755 target/release/obuntu-mac $P/usr/bin/obuntu-mac
+install -m 0644 README.md $D/README.md
+cat > $P/DEBIAN/control <<EOF
+Package: obuntu-mac
+Version: ${PKG_VER}
+Architecture: ${ARCH}
+Maintainer: Obuntu <noreply@obuntu.dev>
+Depends: libc6, libc++1, libc++abi1, libsqlite3-0, xdg-utils
+Section: otherosfs
+Priority: optional
+Description: Obuntu Mac app compatibility (Experimental)
+ Runs macOS apps natively on Obuntu: no virtual machine and no Wine. The Mac
+ program's own Intel (x86_64) code runs directly on the CPU, and Obuntu supplies
+ its own implementation of the macOS libraries it uses. Optional; add or remove
+ it from Obuntu's Install menu at any time.
+EOF
+dpkg-deb --root-owner-group --build $P "/out/obuntu-mac_${PKG_VER}_${ARCH}.deb"
+SCRIPT
+
+CMD ["sh", "-c", "cp /out/*.deb /export/"]

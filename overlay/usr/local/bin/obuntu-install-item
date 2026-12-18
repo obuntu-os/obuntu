@@ -320,6 +320,31 @@ install_action() {
     geforce-now)  no_gaming_in_enterprise; webapp_item geforce-now ;;
     xbox-cloud)   no_gaming_in_enterprise; webapp_item xbox-cloud ;;
     minecraft)    no_gaming_in_enterprise; flatpak_app com.mojang.Minecraft ;;
+    mac-apps|obuntu-mac)
+      if [[ "$(uname -m)" != x86_64 ]]; then
+        echo "Mac app compatibility runs Intel Mac code directly on the CPU, so it needs an Intel/AMD (x86_64) PC." >&2
+        exit 2
+      fi
+      echo "Adding Mac app compatibility (Experimental): Mac apps run natively, no virtual machine and no Wine."
+      obuntu-pkg install obuntu-mac
+      echo "Done. Remove it any time from Remove › Mac App Compatibility."
+      ;;
+    mac-apps-remove)
+      obuntu-pkg remove obuntu-mac
+      echo "Mac app compatibility removed. Add it back any time from Install › Mac App Compatibility."
+      ;;
+    mac-spotify|mac-teams|mac-blender|mac-sketch|mac-chatgpt)
+      # Supported Mac apps (Experimental): official vendor download, unpacked by obuntu-mac,
+      # added to Apps per desktop user. Pulls in Mac app compatibility first if needed.
+      if ! command -v obuntu-mac >/dev/null 2>&1; then
+        "$0" mac-apps
+      fi
+      as_desktop_user "obuntu-mac-app install ${item#mac-}"
+      ;;
+    mac-spotify-remove|mac-teams-remove|mac-blender-remove|mac-sketch-remove|mac-chatgpt-remove)
+      app="${item#mac-}"; app="${app%-remove}"
+      as_desktop_user "obuntu-mac-app remove ${app}"
+      ;;
     steam|lutris)
       if [[ "$(obuntu_profile)" == "enterprise" ]]; then
         echo "BLOCKED by Enterprise CE+ Policy: Gaming packages are disabled in Enterprise profile." >&2
