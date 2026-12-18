@@ -168,9 +168,9 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF#refs/tags/}"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" \
+          if ! gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "${GITHUB_REPOSITORY}" \
               --title "Obuntu 26.04.1 LTS (${TAG})" \
               --notes "Obuntu Native Phone Companion apps (Android APK & unsigned iOS IPA)."
           fi
-          gh release upload "$TAG" dist-release/* --clobber
+          gh release upload "$TAG" dist-release/* --repo "${GITHUB_REPOSITORY}" --clobber
