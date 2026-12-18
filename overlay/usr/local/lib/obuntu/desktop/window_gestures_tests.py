@@ -611,7 +611,7 @@ class ConfigAndUnixSocketTests(unittest.TestCase):
         self.assertIn("interval: 4000", snap_qml)
 
         # Ensure SnapOverlayClient passes `--` before target/function so CLI11 never
-        # misparses `show` as `qs ipc show` or negative monitor X coordinates as flags.
+        # misparses `show` as the built-in subcommand or negative monitor X coordinates as flags.
         ran: list[list[str]] = []
         client = wg.SnapOverlayClient()
         orig_which = wg.shutil.which
