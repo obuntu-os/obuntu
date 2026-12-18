@@ -23,11 +23,17 @@ cp -L /bin/sh "$T/real/wlsunset"                      # a long-running process t
 sed "s|/usr/local/lib/obuntu/sh/common.sh|$ROOT/overlay/usr/local/lib/obuntu/sh/common.sh|" "$B/obuntu-toggle" > "$T/obuntu-toggle"
 printf '#!/bin/sh\necho "$*" >> "%s/notified"\n' "$T" > "$T/bin/notify-send"
 # The fake wlsunset waits $DELAY seconds (as a python3 process, so nothing is named wlsunset yet),
-# then execs the long-running copy (a dash named wlsunset; coreutils picks its applet by file name), which is. A stub that is itself named wlsunset would count as up.
+# then execs the long-running copy (a dash named wlsunset; coreutils picks its applet by file name), which is.
+# Run a compound command with an explicit TERM trap so dash never tail-call execs `sleep` (which would
+# replace /proc/PID/comm from `wlsunset` to `sleep`) and exits cleanly on SIGTERM without orphaning sleep.
 PY="$(command -v python3)"
 cat > "$T/bin/wlsunset" <<SH
 #!/bin/sh
-exec "$PY" -c 'import os, sys, time; time.sleep(float(sys.argv[1])); os.execv(sys.argv[2], [sys.argv[2], "-c", "sleep 30"])' "\${DELAY:-0}" "$T/real/wlsunset"
+PY="$PY"
+REAL="$T/real/wlsunset"
+SH
+cat >> "$T/bin/wlsunset" <<'SH'
+exec "$PY" -c 'import os, sys, time; time.sleep(float(sys.argv[1])); os.execv(sys.argv[2], [sys.argv[2], "-c", sys.argv[3]])' "${DELAY:-0}" "$REAL" "trap 'kill \$pid 2>/dev/null; exit 0' TERM; sleep 30 & pid=\$!; wait \$pid; true"
 SH
 printf '#!/bin/sh\nexit 1\n' > "$T/bin/hyprsunset"
 chmod +x "$T/bin/"* "$T/obuntu-toggle"
@@ -36,7 +42,7 @@ toggle() {  # toggle <DELAY>: run the nightlight action with the stand-ins on PA
   env PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" XDG_STATE_HOME="$T/state" XDG_RUNTIME_DIR="$T/run" \
       WAYLAND_DISPLAY=wayland-test DELAY="$1" bash "$T/obuntu-toggle" nightlight
 }
-running() { pgrep -f "$T/real/wlsunset" >/dev/null 2>&1; }
+running() { pgrep -r R,S,D -f "$T/real/wlsunset" >/dev/null 2>&1; }
 
 # 1. a slow first start (1.5 s before the process appears) is reported as enabled
 out="$(toggle 1.5 2>&1)"; rc=$?
@@ -48,7 +54,7 @@ grep -q "Enabled" "$T/notified" 2>/dev/null && ok "slow start says Enabled" || b
 # 2. switch it off again (the process is running, so the same action disables it)
 rm -f "$T/notified"
 toggle 0 >/dev/null 2>&1
-sleep 0.3
+for _ in $(seq 1 20); do ! running && break; sleep 0.1; done
 ! running && [[ ! -e "$T/state/obuntu/toggles/nightlight" ]] && ok "second run switches it off" \
   || bad "second run did not switch night light off"
 

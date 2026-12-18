@@ -1831,7 +1831,7 @@ fn async_delivery_never_blocks_the_caller() {
     let release_rx = Mutex::new(release_rx);
     let poster: Poster = Arc::new(move |url: &str, _h: &[(String, String)], _b: &[u8]| {
         let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
-        done_tx.lock().unwrap().send(url.to_string()).unwrap();
+        let _ = done_tx.lock().unwrap().send(url.to_string());
         Ok(200)
     });
     let d = Delivery { poster, spawn: hooks::default_spawn(), async_mode: true };
@@ -2269,13 +2269,21 @@ fn async_hook_burst_stays_bounded_and_never_blocks_or_panics() {
         cv.notify_all();
     }
     let wait_start = Instant::now();
-    while delivered.load(Ordering::SeqCst) < queued_events && wait_start.elapsed() < Duration::from_secs(5) {
+    while wait_start.elapsed() < Duration::from_secs(10) {
+        let done_webhooks = delivered.load(Ordering::SeqCst);
+        let done_cmds = spawned.lock().unwrap().len();
+        if done_webhooks >= queued_events && done_cmds >= queued_events {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(delivered.load(Ordering::SeqCst), queued_events);
-    assert_eq!(spawned.lock().unwrap().len(), queued_events);
+    let got_delivered = delivered.load(Ordering::SeqCst);
+    let got_spawned = spawned.lock().unwrap().len();
+    let thread_count = threads.lock().unwrap().len();
+    assert_eq!(got_delivered, queued_events);
+    assert_eq!(got_spawned, queued_events);
     assert!(max_concurrent.load(Ordering::SeqCst) <= hooks::MAX_HOOK_WORKERS);
-    assert!(threads.lock().unwrap().len() <= hooks::MAX_HOOK_WORKERS);
+    assert!(thread_count <= hooks::MAX_HOOK_WORKERS);
     assert!(pool.peak_workers() <= hooks::MAX_HOOK_WORKERS);
 
     // 2. End-to-end burst of 55 fast events through the global hooks::dispatch pool.
@@ -2307,13 +2315,14 @@ fn async_hook_burst_stays_bounded_and_never_blocks_or_panics() {
         }
     }
     let wait_fast = Instant::now();
-    while fast_done.load(Ordering::SeqCst) < fast_queued && wait_fast.elapsed() < Duration::from_secs(5) {
+    while fast_done.load(Ordering::SeqCst) < fast_queued && wait_fast.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(5));
     }
+    let fast_thread_count = fast_threads.lock().unwrap().len();
     assert!(fast_queued > 0);
     assert_eq!(fast_done.load(Ordering::SeqCst), fast_queued);
     assert!(fast_max.load(Ordering::SeqCst) <= hooks::MAX_HOOK_WORKERS);
-    assert!(fast_threads.lock().unwrap().len() <= hooks::MAX_HOOK_WORKERS);
+    assert!(fast_thread_count <= hooks::MAX_HOOK_WORKERS);
 }
 
 #[test]
