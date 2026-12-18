@@ -1133,43 +1133,139 @@ pub fn resolve(name: &str) -> Option<u64> {
         "kCLErrorDomain" => constant_str("kCLErrorDomain"),
         "AXPrefersNonBlinkingTextInsertionIndicator" => fp(ax_prefers_non_blinking as *const ()),
         "AXAnimatedImagesEnabled" => fp(ax_animated_images as *const ()),
-        // UniformTypeIdentifiers standard UTType globals
+        // UniformTypeIdentifiers standard UTType globals (real UTType objects, never NSString)
         "UTTypeItem" => uttype_const("public.item"),
         "UTTypeContent" => uttype_const("public.content"),
+        "UTTypeCompositeContent" => uttype_const("public.composite-content"),
+        "UTTypeDiskImage" => uttype_const("public.disk-image"),
         "UTTypeData" => uttype_const("public.data"),
+        "UTTypeDirectory" => uttype_const("public.directory"),
+        "UTTypeResolvable" => uttype_const("com.apple.resolvable"),
+        "UTTypeSymbolicLink" => uttype_const("public.symlink"),
+        "UTTypeExecutable" => uttype_const("public.executable"),
+        "UTTypeMountPoint" => uttype_const("com.apple.mount-point"),
+        "UTTypeAliasFile" => uttype_const("com.apple.alias-file"),
+        "UTTypeURLBookmarkData" => uttype_const("com.apple.bookmark"),
+        "UTTypeURL" => uttype_const("public.url"),
+        "UTTypeFileURL" => uttype_const("public.file-url"),
         "UTTypeText" => uttype_const("public.text"),
         "UTTypePlainText" => uttype_const("public.plain-text"),
         "UTTypeUTF8PlainText" => uttype_const("public.utf8-plain-text"),
+        "UTTypeUTF16ExternalPlainText" => uttype_const("public.utf16-external-plain-text"),
+        "UTTypeUTF16PlainText" => uttype_const("public.utf16-plain-text"),
+        "UTTypeDelimitedText" => uttype_const("public.delimited-values-text"),
+        "UTTypeCommaSeparatedText" => uttype_const("public.comma-separated-values-text"),
+        "UTTypeTabSeparatedText" => uttype_const("public.tab-separated-values-text"),
+        "UTTypeUTF8TabSeparatedText" => uttype_const("public.utf8-tab-separated-values-text"),
+        "UTTypeRTF" => uttype_const("public.rtf"),
         "UTTypeHTML" => uttype_const("public.html"),
         "UTTypeXML" => uttype_const("public.xml"),
+        "UTTypeYAML" => uttype_const("public.yaml"),
+        "UTTypeSourceCode" => uttype_const("public.source-code"),
+        "UTTypeAssemblyLanguageSource" => uttype_const("public.assembly-source"),
+        "UTTypeCSource" => uttype_const("public.c-source"),
+        "UTTypeObjectiveCSource" => uttype_const("public.objective-c-source"),
+        "UTTypeSwiftSource" => uttype_const("public.swift-source"),
+        "UTTypeCPlusPlusSource" => uttype_const("public.c-plus-plus-source"),
+        "UTTypeObjectiveCPlusPlusSource" => uttype_const("public.objective-c-plus-plus-source"),
+        "UTTypeCHeader" => uttype_const("public.c-header"),
+        "UTTypeCPlusPlusHeader" => uttype_const("public.c-plus-plus-header"),
+        "UTTypeScript" => uttype_const("public.script"),
+        "UTTypeAppleScript" => uttype_const("com.apple.applescript.text"),
+        "UTTypeOSAScript" => uttype_const("com.apple.applescript.script"),
+        "UTTypeOSAScriptBundle" => uttype_const("com.apple.applescript.script-bundle"),
+        "UTTypeJavaScript" => uttype_const("com.netscape.javascript-source"),
+        "UTTypeShellScript" => uttype_const("public.shell-script"),
+        "UTTypePerlScript" => uttype_const("public.perl-script"),
+        "UTTypePythonScript" => uttype_const("public.python-script"),
+        "UTTypeRubyScript" => uttype_const("public.ruby-script"),
+        "UTTypePHPScript" => uttype_const("public.php-script"),
         "UTTypeJSON" => uttype_const("public.json"),
-        "UTTypeImage" => uttype_const("public.image"),
-        "UTTypePNG" => uttype_const("public.png"),
-        "UTTypeJPEG" => uttype_const("public.jpeg"),
-        "UTTypeGIF" => uttype_const("com.compuserve.gif"),
-        "UTTypeWebP" => uttype_const("org.webmproject.webp"),
-        "UTTypeSVG" => uttype_const("public.svg-image"),
+        "UTTypePropertyList" => uttype_const("com.apple.property-list"),
+        "UTTypeXMLPropertyList" => uttype_const("com.apple.xml-property-list"),
+        "UTTypeBinaryPropertyList" => uttype_const("com.apple.binary-property-list"),
         "UTTypePDF" => uttype_const("com.adobe.pdf"),
-        "UTTypeAudio" => uttype_const("public.audio"),
-        "UTTypeMP3" => uttype_const("public.mp3"),
-        "UTTypeMPEG4Audio" => uttype_const("public.mpeg-4-audio"),
+        "UTTypeRTFD" => uttype_const("com.apple.rtfd"),
+        "UTTypeFlatRTFD" => uttype_const("com.apple.flat-rtfd"),
+        "UTTypeWebArchive" => uttype_const("com.apple.webarchive"),
+        "UTTypeImage" => uttype_const("public.image"),
+        "UTTypeJPEG" => uttype_const("public.jpeg"),
+        "UTTypeTIFF" => uttype_const("public.tiff"),
+        "UTTypeGIF" => uttype_const("com.compuserve.gif"),
+        "UTTypePNG" => uttype_const("public.png"),
+        "UTTypeICNS" => uttype_const("com.apple.icns"),
+        "UTTypeBMP" => uttype_const("com.microsoft.bmp"),
+        "UTTypeICO" => uttype_const("com.microsoft.ico"),
+        "UTTypeRAWImage" => uttype_const("public.camera-raw-image"),
+        "UTTypeSVG" => uttype_const("public.svg-image"),
+        "UTTypeLivePhoto" => uttype_const("com.apple.live-photo"),
+        "UTTypeHEIF" => uttype_const("public.heif"),
+        "UTTypeHEIC" => uttype_const("public.heic"),
+        "UTTypeWebP" => uttype_const("org.webmproject.webp"),
+        "UTType3DContent" => uttype_const("public.3d-content"),
+        "UTTypeUSD" => uttype_const("com.pixar.universal-scene-description"),
+        "UTTypeUSDZ" => uttype_const("com.pixar.universal-scene-description-mobile"),
+        "UTTypeRealityFile" => uttype_const("com.apple.reality"),
+        "UTTypeSceneKitScene" => uttype_const("com.apple.scenekit.scene"),
+        "UTTypeARReferenceObject" => uttype_const("com.apple.arobject"),
+        "UTTypeAudiovisualContent" => uttype_const("public.audiovisual-content"),
         "UTTypeMovie" => uttype_const("public.movie"),
+        "UTTypeVideo" => uttype_const("public.video"),
+        "UTTypeAudio" => uttype_const("public.audio"),
+        "UTTypeQuickTimeMovie" => uttype_const("com.apple.quicktime-movie"),
+        "UTTypeMPEG" => uttype_const("public.mpeg"),
+        "UTTypeMPEG2Video" => uttype_const("public.mpeg-2-video"),
+        "UTTypeMPEG2TransportStream" => uttype_const("public.mpeg-2-transport-stream"),
+        "UTTypeMP3" => uttype_const("public.mp3"),
         "UTTypeMPEG4Movie" => uttype_const("public.mpeg-4"),
-        "UTTypeURL" => uttype_const("public.url"),
-        "UTTypeFileURL" => uttype_const("public.file-url"),
+        "UTTypeMPEG4Audio" => uttype_const("public.mpeg-4-audio"),
+        "UTTypeAppleProtectedMPEG4Audio" => uttype_const("com.apple.protected-mpeg-4-audio"),
+        "UTTypeAppleProtectedMPEG4Video" => uttype_const("com.apple.protected-mpeg-4-video"),
+        "UTTypeAVI" => uttype_const("public.avi"),
+        "UTTypeAIFF" => uttype_const("public.aiff-audio"),
+        "UTTypeWAV" => uttype_const("com.microsoft.waveform-audio"),
+        "UTTypeMIDI" => uttype_const("public.midi-audio"),
+        "UTTypePlaylist" => uttype_const("public.playlist"),
+        "UTTypeM3UPlaylist" => uttype_const("public.m3u-playlist"),
         "UTTypeFolder" => uttype_const("public.folder"),
-        "UTTypeDirectory" => uttype_const("public.directory"),
+        "UTTypeVolume" => uttype_const("public.volume"),
         "UTTypePackage" => uttype_const("com.apple.package"),
         "UTTypeBundle" => uttype_const("com.apple.bundle"),
+        "UTTypePluginBundle" => uttype_const("com.apple.plugin"),
+        "UTTypeSpotlightImporter" => uttype_const("com.apple.metadata-importer"),
+        "UTTypeQuickLookGenerator" => uttype_const("com.apple.quicklook-generator"),
+        "UTTypeXPCService" => uttype_const("com.apple.xpc-service"),
+        "UTTypeFramework" => uttype_const("com.apple.framework"),
         "UTTypeApplication" => uttype_const("com.apple.application"),
         "UTTypeApplicationBundle" => uttype_const("com.apple.application-bundle"),
+        "UTTypeApplicationExtension" => uttype_const("com.apple.application-and-system-extension"),
         "UTTypeUnixExecutable" => uttype_const("public.unix-executable"),
+        "UTTypeEXE" => uttype_const("com.microsoft.windows-executable"),
+        "UTTypeSystemPreferencesPane" => uttype_const("com.apple.systempreference.prefpane"),
         "UTTypeArchive" => uttype_const("public.archive"),
-        "UTTypeZIP" => uttype_const("public.zip-archive"),
         "UTTypeGZIP" => uttype_const("org.gnu.gnu-zip-archive"),
+        "UTTypeBZ2" => uttype_const("public.bzip2-archive"),
+        "UTTypeZIP" => uttype_const("public.zip-archive"),
+        "UTTypeAppleArchive" => uttype_const("com.apple.archive"),
+        "UTTypeSpreadsheet" => uttype_const("public.spreadsheet"),
+        "UTTypePresentation" => uttype_const("public.presentation"),
+        "UTTypeDatabase" => uttype_const("public.database"),
+        "UTTypeMessage" => uttype_const("public.message"),
+        "UTTypeContact" => uttype_const("public.contact"),
+        "UTTypeVCard" => uttype_const("public.vcard"),
+        "UTTypeToDoItem" => uttype_const("public.to-do-item"),
+        "UTTypeCalendarEvent" => uttype_const("public.calendar-event"),
+        "UTTypeEmailMessage" => uttype_const("public.email-message"),
+        "UTTypeInternetLocation" => uttype_const("com.apple.internet-location"),
+        "UTTypeInternetShortcut" => uttype_const("com.apple.web-internet-location"),
         "UTTypeFont" => uttype_const("public.font"),
-        "UTTypeRTF" => uttype_const("public.rtf"),
-        "UTTypeSourceCode" => uttype_const("public.source-code"),
+        "UTTypeBookmark" => uttype_const("public.bookmark"),
+        "UTTypePKCS12" => uttype_const("com.rsa.pkcs-12"),
+        "UTTypeX509Certificate" => uttype_const("public.x509-certificate"),
+        "UTTypeEPUB" => uttype_const("org.idpf.epub-container"),
+        "UTTypeLog" => uttype_const("public.log"),
+        "UTTypeMakefile" => uttype_const("public.make-source"),
+        "UTTypeTARArchive" => uttype_const("public.tar-archive"),
         "UTTagClassFilenameExtension" => constant_str("public.filename-extension"),
         "UTTagClassMIMEType" => constant_str("public.mime-type"),
         // ServiceManagement (XDG autostart backed)
@@ -1852,6 +1948,8 @@ fn uttype_for_id(uti: &str) -> u64 {
     let cls = super::objc::class_by_name("UTType");
     let o = unsafe { super::objc::msg_send(cls, "alloc", &[]) };
     let o = unsafe { super::objc::msg_send(o, "init", &[]) };
+    // Keep cached UTType singletons immortal even if guest code over-releases.
+    let _ = unsafe { super::objc::msg_send(o, "retain", &[]) };
     UTTYPE_IDS.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap_or_else(|e| e.into_inner()).insert(o, uti.to_string());
     cache.insert(uti.to_string(), o);
     o
@@ -1890,6 +1988,10 @@ fn uti_from_mime(mime: &str) -> String {
         "image/webp" => "org.webmproject.webp".into(),
         "image/svg+xml" => "public.svg-image".into(),
         "image/tiff" => "public.tiff".into(),
+        "image/bmp" | "image/x-ms-bmp" => "com.microsoft.bmp".into(),
+        "image/heic" => "public.heic".into(),
+        "image/heif" => "public.heif".into(),
+        "image/x-icon" | "image/vnd.microsoft.icon" => "com.microsoft.ico".into(),
         "audio/mpeg" => "public.mp3".into(),
         "audio/mp4" => "public.mpeg-4-audio".into(),
         "audio/ogg" => "org.xiph.ogg-audio".into(),
@@ -1917,6 +2019,12 @@ fn uti_from_ext(ext: &str) -> String {
         "gif" => "com.compuserve.gif".into(),
         "webp" => "org.webmproject.webp".into(),
         "svg" => "public.svg-image".into(),
+        "tif" | "tiff" => "public.tiff".into(),
+        "bmp" => "com.microsoft.bmp".into(),
+        "heic" => "public.heic".into(),
+        "heif" => "public.heif".into(),
+        "ico" => "com.microsoft.ico".into(),
+        "icns" => "com.apple.icns".into(),
         "mp3" => "public.mp3".into(),
         "m4a" => "public.mpeg-4-audio".into(),
         "wav" => "com.microsoft.waveform-audio".into(),
@@ -1951,6 +2059,12 @@ fn ext_from_uti(uti: &str) -> Option<&'static str> {
         "com.compuserve.gif" => "gif",
         "org.webmproject.webp" => "webp",
         "public.svg-image" => "svg",
+        "public.tiff" => "tiff",
+        "com.microsoft.bmp" => "bmp",
+        "public.heic" => "heic",
+        "public.heif" => "heif",
+        "com.microsoft.ico" => "ico",
+        "com.apple.icns" => "icns",
         "public.mp3" => "mp3",
         "public.mpeg-4-audio" => "m4a",
         "com.microsoft.waveform-audio" => "wav",
@@ -1974,13 +2088,16 @@ fn register_uttype() {
     let cls = super::objc::define_class("UTType", 0, 0);
     super::objc::add_method(cls, "typeWithIdentifier:", ut_with_id as u64, "@@:@", true);
     super::objc::add_method(cls, "exportedTypeWithIdentifier:", ut_with_id as u64, "@@:@", true);
+    super::objc::add_method(cls, "exportedTypeWithIdentifier:conformingToType:", ut_with_id_conf as u64, "@@:@@", true);
     super::objc::add_method(cls, "importedTypeWithIdentifier:", ut_with_id as u64, "@@:@", true);
+    super::objc::add_method(cls, "importedTypeWithIdentifier:conformingToType:", ut_with_id_conf as u64, "@@:@@", true);
     super::objc::add_method(cls, "typeWithFilenameExtension:", ut_with_ext as u64, "@@:@", true);
     super::objc::add_method(cls, "typeWithFilenameExtension:conformingToType:", ut_with_ext_conf as u64, "@@:@@", true);
     super::objc::add_method(cls, "typeWithMIMEType:", ut_with_mime as u64, "@@:@", true);
     super::objc::add_method(cls, "typeWithMIMEType:conformingToType:", ut_with_mime_conf as u64, "@@:@@", true);
     super::objc::add_method(cls, "typeWithTag:tagClass:conformingToType:", ut_with_tag as u64, "@@:@@@", true);
     super::objc::add_method(cls, "typesWithTag:tagClass:conformingToType:", ut_types_with_tag as u64, "@@:@@@", true);
+    super::objc::add_method(cls, "supportsSecureCoding", ut_yes as u64, "B@:", true);
     super::objc::add_method(cls, "identifier", ut_id as u64, "@@:", false);
     super::objc::add_method(cls, "preferredFilenameExtension", ut_pref_ext as u64, "@@:", false);
     super::objc::add_method(cls, "preferredMIMEType", ut_pref_mime as u64, "@@:", false);
@@ -1989,9 +2106,16 @@ fn register_uttype() {
     super::objc::add_method(cls, "isPublic", ut_is_pub as u64, "B@:", false);
     super::objc::add_method(cls, "conformsToType:", uttype_conforms as u64, "B@:@", false);
     super::objc::add_method(cls, "isSubtypeOfType:", uttype_conforms as u64, "B@:@", false);
+    super::objc::add_method(cls, "isSupertypeOfType:", uttype_is_supertype as u64, "B@:@", false);
     super::objc::add_method(cls, "isEqual:", ut_is_equal as u64, "B@:@", false);
+    super::objc::add_method(cls, "hash", ut_hash as u64, "Q@:", false);
     super::objc::add_method(cls, "description", ut_id as u64, "@@:", false);
+    super::objc::add_method(cls, "debugDescription", ut_id as u64, "@@:", false);
     super::objc::add_method(cls, "localizedDescription", ut_id as u64, "@@:", false);
+    super::objc::add_method(cls, "version", ut_nil as u64, "@@:", false);
+    super::objc::add_method(cls, "referenceURL", ut_nil as u64, "@@:", false);
+    super::objc::add_method(cls, "tags", ut_tags as u64, "@@:", false);
+    super::objc::add_method(cls, "supertypes", ut_supertypes as u64, "@@:", false);
     super::objc::add_method(cls, "copyWithZone:", ut_copy as u64, "@@:^v", false);
 }
 
@@ -2007,6 +2131,56 @@ fn ut_get_id(this: u64) -> String {
 unsafe extern "C" fn ut_with_id(_: u64, _: u64, id: u64) -> u64 {
     let s = text_of(id as _);
     if s.is_empty() { 0 } else { uttype_for_id(&s) }
+}
+unsafe extern "C" fn ut_with_id_conf(cls: u64, sel: u64, id: u64, _conf: u64) -> u64 {
+    ut_with_id(cls, sel, id)
+}
+unsafe extern "C" fn ut_yes(_: u64, _: u64) -> u8 { 1 }
+unsafe extern "C" fn ut_nil(_: u64, _: u64) -> u64 { 0 }
+unsafe extern "C" fn ut_hash(this: u64, _: u64) -> u64 {
+    let id = ut_get_id(this);
+    let mut h: u64 = 14695981039346656037;
+    for b in id.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    h
+}
+unsafe extern "C" fn uttype_is_supertype(this: u64, sel: u64, other: u64) -> u8 {
+    if other == 0 { return 0; }
+    uttype_conforms(other, sel, this)
+}
+unsafe extern "C" fn ut_tags(this: u64, _: u64) -> u64 {
+    let id = ut_get_id(this);
+    let dict = super::objc::msg_send(super::objc::class_by_name("NSMutableDictionary"), "dictionary", &[]);
+    let arr_cls = super::objc::class_by_name("NSArray");
+    if let Some(ext) = ext_from_uti(&id) {
+        let s = un_str(ext);
+        let a = super::objc::msg_send(arr_cls, "arrayWithObjects:count:", &[&s as *const u64 as u64, 1]);
+        super::objc::msg_send(dict, "setObject:forKey:", &[a, un_str("public.filename-extension")]);
+    }
+    if let Some(mime) = mime_from_uti(&id) {
+        let s = un_str(&mime);
+        let a = super::objc::msg_send(arr_cls, "arrayWithObjects:count:", &[&s as *const u64 as u64, 1]);
+        super::objc::msg_send(dict, "setObject:forKey:", &[a, un_str("public.mime-type")]);
+    }
+    dict
+}
+unsafe extern "C" fn ut_supertypes(this: u64, _: u64) -> u64 {
+    let id = ut_get_id(this);
+    let mut supers: Vec<u64> = Vec::new();
+    if id != "public.item" { supers.push(uttype_for_id("public.item")); }
+    if id != "public.content" && id != "public.item" { supers.push(uttype_for_id("public.content")); }
+    if id != "public.data" && id != "public.item" { supers.push(uttype_for_id("public.data")); }
+    if id.contains("image") || matches!(id.as_str(), "public.png" | "public.jpeg" | "public.tiff" | "com.compuserve.gif" | "com.microsoft.bmp" | "org.webmproject.webp" | "public.heic" | "public.heif") {
+        if id != "public.image" { supers.push(uttype_for_id("public.image")); }
+    }
+    let set_cls = super::objc::class_by_name("NSSet");
+    if supers.is_empty() {
+        super::objc::msg_send(set_cls, "set", &[])
+    } else {
+        super::objc::msg_send(set_cls, "setWithObjects:count:", &[supers.as_ptr() as u64, supers.len() as u64])
+    }
 }
 unsafe extern "C" fn ut_with_ext(_: u64, _: u64, ext: u64) -> u64 {
     let s = text_of(ext as _);
@@ -2070,7 +2244,19 @@ unsafe extern "C" fn uttype_conforms(this: u64, _: u64, other: u64) -> u8 {
     if b == "public.text" && (a.contains("text") || a == "public.html" || a == "public.json" || a == "public.xml" || a == "public.rtf") {
         return 1;
     }
-    if b == "public.image" && (a == "public.png" || a == "public.jpeg" || a.contains("gif") || a.contains("webp") || a.contains("svg") || a == "public.tiff") {
+    if b == "public.image"
+        && (a == "public.png"
+            || a == "public.jpeg"
+            || a == "public.tiff"
+            || a == "com.microsoft.bmp"
+            || a == "com.microsoft.ico"
+            || a == "com.apple.icns"
+            || a == "public.heic"
+            || a == "public.heif"
+            || a.contains("gif")
+            || a.contains("webp")
+            || a.contains("svg"))
+    {
         return 1;
     }
     if b == "public.audio" && (a == "public.mp3" || a.contains("audio")) {
@@ -2408,4 +2594,37 @@ mod tests {
         cf::release(ext);
     }
 
+    #[test]
+    fn uttype_globals_are_real_uttype_objects() {
+        // Ensure UTType* globals resolve through the top-level framework resolver as real
+        // UTType instances responding to -identifier (never shadowed by NSString cells).
+        let cases = [
+            ("_UTTypeSVG", "public.svg-image"),
+            ("_UTTypePNG", "public.png"),
+            ("_UTTypeJPEG", "public.jpeg"),
+            ("_UTTypeTIFF", "public.tiff"),
+            ("_UTTypeBMP", "com.microsoft.bmp"),
+            ("_UTTypeImage", "public.image"),
+            ("_UTTypeHTML", "public.html"),
+            ("_UTTypePDF", "com.adobe.pdf"),
+            ("_UTTypeMovie", "public.movie"),
+            ("_UTTypeAudio", "public.audio"),
+            ("_UTTypeUTF8PlainText", "public.utf8-plain-text"),
+            ("_UTTypeContent", "public.content"),
+            ("_UTTypeInternetLocation", "com.apple.internet-location"),
+            ("_UTTypeInternetShortcut", "com.apple.web-internet-location"),
+        ];
+        for (sym, expected_id) in cases {
+            let cell = crate::frameworks::resolve(sym).unwrap_or_else(|| panic!("missing {sym}")) as *const u64;
+            let obj = unsafe { *cell };
+            assert_ne!(obj, 0, "{sym} resolved to nil");
+            assert_eq!(
+                super::super::objc::class_name_of_object(obj),
+                "UTType",
+                "{sym} must be a UTType instance, not NSString"
+            );
+            let id_ns = unsafe { super::super::objc::msg_send(obj, "identifier", &[]) };
+            assert_eq!(text_of(id_ns as _), expected_id, "{sym}.identifier mismatch");
+        }
+    }
 }

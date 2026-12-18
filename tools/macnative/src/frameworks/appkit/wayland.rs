@@ -2149,13 +2149,16 @@ unsafe extern "C" fn src_cancelled(_: P, src: P) {
 pub fn set_selection(mimes: &[String], data: Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>) -> bool {
     let Some(l) = lib() else { return false };
     let Some((ddm, dd, serial)) = with(|s| (s.ddm, s.seat.data_device, s.seat.last_serial)) else { return false };
-    if ddm.is_null() || dd.is_null() {
+    // Wayland rejects wl_data_device.set_selection without a valid input serial (e.g.
+    // headless helper processes like Chromium/WebView2 browser subprocesses); return
+    // false so backend.rs falls back to wl-copy via data-control protocol.
+    if ddm.is_null() || dd.is_null() || serial == 0 {
         return false;
     }
     let src = unsafe { req(ddm, 0, l.data_source_if, &mut [an()]) };
     listen(src, &SOURCE_L as *const _ as *const c_void);
     let mut all: Vec<String> = mimes.to_vec();
-    all.push("application/x-obuntu-mac-owner".into());
+    all.push(format!("application/x-obuntu-mac-owner-{}", std::process::id()));
     for m in &all {
         let c = CString::new(m.as_str()).unwrap_or_default();
         unsafe { req(src, 0, std::ptr::null(), &mut [Arg { s: c.as_ptr() }]) };

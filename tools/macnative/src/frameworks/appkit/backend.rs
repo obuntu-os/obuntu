@@ -212,24 +212,87 @@ pub fn set_cursor(shape: &str) {
     }
 }
 
-/// Text on the system clipboard (Wayland data device), if the backend has one.
+/// Text/data on the system clipboard (Wayland data device, with `wl-copy`/`wl-paste`
+/// data-control fallback for helper processes that do not hold Wayland keyboard focus,
+/// such as Chromium/WebView2 browser subprocesses).
 pub fn clipboard_offer(mimes: &[String], data: std::sync::Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>) -> bool {
-    if MODE.load(Ordering::SeqCst) == 2 {
-        return super::wayland::set_selection(mimes, data);
+    if MODE.load(Ordering::SeqCst) == 2 && super::wayland::set_selection(mimes, data.clone()) {
+        return true;
     }
-    false
+    if !wayland_wanted() {
+        return false;
+    }
+    // Pick the primary MIME type (prefer UTF-8 text, then HTML, then PNG, then first available)
+    // and publish via `wl-copy` so other Wayland apps and peer processes can paste it.
+    let best = mimes
+        .iter()
+        .find(|m| m.as_str() == "text/plain;charset=utf-8")
+        .or_else(|| mimes.iter().find(|m| m.as_str() == "text/plain"))
+        .or_else(|| mimes.iter().find(|m| m.as_str() == "image/png"))
+        .or_else(|| mimes.first());
+    let Some(mime) = best else { return false };
+    let Some(bytes) = data(mime) else { return false };
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new("wl-copy")
+        .arg("--type")
+        .arg(mime)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(&bytes);
+    }
+    child.wait().map(|s| s.success()).unwrap_or(false)
 }
 pub fn clipboard_types() -> Option<Vec<String>> {
     if MODE.load(Ordering::SeqCst) == 2 {
-        return super::wayland::selection_types();
+        if let Some(t) = super::wayland::selection_types() {
+            if !t.is_empty() {
+                return Some(t);
+            }
+        }
     }
-    None
+    if !wayland_wanted() {
+        return None;
+    }
+    let out = std::process::Command::new("wl-paste")
+        .arg("--list-types")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let types: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if types.is_empty() { None } else { Some(types) }
 }
 pub fn clipboard_read(mime: &str) -> Option<Vec<u8>> {
     if MODE.load(Ordering::SeqCst) == 2 {
-        return super::wayland::selection_read(mime);
+        if let Some(bytes) = super::wayland::selection_read(mime) {
+            return Some(bytes);
+        }
     }
-    None
+    if !wayland_wanted() {
+        return None;
+    }
+    let out = std::process::Command::new("wl-paste")
+        .args(["--no-newline", "--type", mime])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if out.status.success() { Some(out.stdout) } else { None }
 }
 
 // ---------------------------------------------------------------------------

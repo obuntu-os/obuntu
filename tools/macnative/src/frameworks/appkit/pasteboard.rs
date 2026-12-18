@@ -73,6 +73,7 @@ fn uti_to_mime(u: &str) -> Vec<&'static str> {
         "public.png" => vec!["image/png"],
         "public.tiff" => vec!["image/tiff"],
         "public.jpeg" => vec!["image/jpeg"],
+        "public.svg-image" => vec!["image/svg+xml"],
         "com.adobe.pdf" => vec!["application/pdf"],
         "public.url" | "public.file-url" | "NSFilenamesPboardType" => vec!["text/uri-list"],
         _ => vec![],
@@ -86,6 +87,7 @@ fn mime_to_uti(m: &str) -> Option<&'static str> {
         "image/png" => "public.png",
         "image/tiff" => "public.tiff",
         "image/jpeg" => "public.jpeg",
+        "image/svg+xml" => "public.svg-image",
         "application/pdf" => "com.adobe.pdf",
         "text/uri-list" => "public.file-url",
         _ => return None,
@@ -141,9 +143,23 @@ fn refresh_from_system(obj: u64) {
     if !is_general(obj) {
         return;
     }
+    // Debounce rapid back-to-back queries during a single paste operation (e.g. Chromium
+    // probing types, availableTypeFromArray:, items, and data within 1-2ms).
+    static LAST_SYNC: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    {
+        let mut g = LAST_SYNC.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        if let Some(prev) = *g {
+            if now.duration_since(prev) < std::time::Duration::from_millis(25) {
+                return;
+            }
+        }
+        *g = Some(now);
+    }
     let Some(types) = super::backend::clipboard_types() else { return };
-    // Our own offer: nothing to import.
-    if types.iter().any(|t| t == "application/x-obuntu-mac-owner") {
+    // Our own process's offer: nothing to import (other obuntu-mac PIDs ARE imported).
+    let own_tag = format!("application/x-obuntu-mac-owner-{}", std::process::id());
+    if types.iter().any(|t| t == &own_tag) {
         return;
     }
     let mut item = Item::default();

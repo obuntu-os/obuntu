@@ -265,7 +265,6 @@ pub fn resolve(name: &str) -> Option<u64> {
         "NSURLVolumeIdentifierKey" => return Some(cell("NSURLVolumeIdentifierKey")),
         "NSValueBinding" => return Some(cell("value")),
         "PDFAnnotationSubtypeText" => return Some(cell("Text")),
-        "UTTypeTIFF" => return Some(cell("public.tiff")),
         "kCATruncationEnd" => return Some(cell("end")),
         _ => return None,
     };

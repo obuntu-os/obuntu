@@ -886,10 +886,6 @@ pub fn lookup(n: &str) -> Option<u64> {
         "CGImageDestinationFinalize" => CGImageDestinationFinalize as u64,
         "CGImageDestinationGetTypeID" => CGImageDestinationGetTypeID as u64,
         "CGDataConsumerCreateWithCFData" => CGDataConsumerCreateWithCFData as u64,
-        "UTTypeMovie" => {
-            static C: AtomicU64 = AtomicU64::new(0);
-            const_str(&C, "public.movie")
-        }
         "kCGImagePropertyGIFDictionary" => {
             static C: AtomicU64 = AtomicU64::new(0);
             const_str(&C, "kCGImagePropertyGIFDictionary")
@@ -905,10 +901,6 @@ pub fn lookup(n: &str) -> Option<u64> {
         "kCGImageSourceShouldCache" => {
             static C: AtomicU64 = AtomicU64::new(0);
             const_str(&C, "kCGImageSourceShouldCache")
-        }
-        "UTTypePDF" => {
-            static C: AtomicU64 = AtomicU64::new(0);
-            const_str(&C, "com.adobe.pdf")
         }
         "kCGImageDestinationLossyCompressionQuality" => {
             static C: AtomicU64 = AtomicU64::new(0);
@@ -958,57 +950,13 @@ pub fn lookup(n: &str) -> Option<u64> {
             static C: AtomicU64 = AtomicU64::new(0);
             const_str(&C, "kCGImageSourceTypeIdentifierHint")
         }
-        "UTTypePNG" => {
-            static C: AtomicU64 = AtomicU64::new(0);
-            const_str(&C, "public.png")
-        }
         "kUTTypePNG" => {
             static C: AtomicU64 = AtomicU64::new(0);
             const_str(&C, "public.png")
         }
-        "UTTypeJPEG" => {
-            static C: AtomicU64 = AtomicU64::new(0);
-            const_str(&C, "public.jpeg")
-        }
         "kUTTypeJPEG" => {
             static C: AtomicU64 = AtomicU64::new(0);
             const_str(&C, "public.jpeg")
-        }
-        "UTTypeBMP" => {
-            static C: AtomicU64 = AtomicU64::new(0);
-            const_str(&C, "com.microsoft.bmp")
-        }
-        "UTTypeImage" => {
-            static C: AtomicU64 = AtomicU64::new(0);
-            const_str(&C, "public.image")
-        }
-        "UTTypeSVG" => {
-            static C: AtomicU64 = AtomicU64::new(0);
-            const_str(&C, "public.svg-image")
-        }
-        "UTTypeHTML" => {
-            static C: AtomicU64 = AtomicU64::new(0);
-            const_str(&C, "public.html")
-        }
-        "UTTypeAudio" => {
-            static C: AtomicU64 = AtomicU64::new(0);
-            const_str(&C, "public.audio")
-        }
-        "UTTypeUTF8PlainText" => {
-            static C: AtomicU64 = AtomicU64::new(0);
-            const_str(&C, "public.utf8-plain-text")
-        }
-        "UTTypeContent" => {
-            static C: AtomicU64 = AtomicU64::new(0);
-            const_str(&C, "public.content")
-        }
-        "UTTypeInternetLocation" => {
-            static C: AtomicU64 = AtomicU64::new(0);
-            const_str(&C, "com.apple.internet-location")
-        }
-        "UTTypeInternetShortcut" => {
-            static C: AtomicU64 = AtomicU64::new(0);
-            const_str(&C, "com.apple.web-internet-location")
         }
         _ => return None,
     })
