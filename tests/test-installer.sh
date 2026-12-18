@@ -509,7 +509,12 @@ grep -q 'SET=standard' "${WORK}/autoinstall.yaml" \
   && grep -q 'setup-choices.json' "${WORK}/autoinstall.yaml" \
   && pass "--apply-json writes declarative layout, theme, phone & android modules to autoinstall" \
   || fail "--apply-json missing expected fields in autoinstall"
-out_phone="$(bash "${APPS}" system --set bare --files flea --browser none --addons phone --dry-run 2>&1)"
+cat > "${MOCKBIN}/dpkg-query" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "${MOCKBIN}/dpkg-query"
+out_phone="$(PATH="${MOCKBIN}:/usr/bin:/bin" bash "${APPS}" system --set bare --files flea --browser none --addons phone --dry-run 2>&1)"
 grep -q 'Installing add-on: phone' <<<"${out_phone}" && grep -q 'obuntu-phone' <<<"${out_phone}" \
   && pass "obuntu-apps-setup installs optional obuntu-phone only when opted in" || fail "phone add-on plan: ${out_phone}"
 
@@ -563,5 +568,34 @@ out_sd_usr="$(XDG_DATA_HOME="${WORK}/data" XDG_STATE_HOME="${WORK}/state-sd" XDG
 grep -q '\[dry-run\] obuntu-dock set style spacedock' <<<"${out_sd_usr}" \
   && grep -q '\[dry-run\] obuntu-dock set previews on' <<<"${out_sd_usr}" \
   && pass "obuntu-apps-setup user-steps enables SpaceDock + live window previews" || fail "SpaceDock user-steps plan: ${out_sd_usr}"
+
+echo "--- Live ISO graphical boot (cage offline-only, GRUB, launch.sh, pre-seed) ---"
+sh -n "${ROOT_DIR}/iso/installer/launch.sh" && pass "iso/installer/launch.sh parses" || fail "launch.sh syntax"
+bash -n "${ROOT_DIR}/iso/installer/obuntu-installer-gui" && pass "iso/installer/obuntu-installer-gui parses" || fail "obuntu-installer-gui syntax"
+bash "${PROV}" --print-packages amd64 all live-gui | grep -qx 'cage' \
+  && bash "${PROV}" --print-packages amd64 all all | grep -qx 'cage' \
+  && ! bash "${PROV}" --print-packages amd64 all core | grep -qx 'cage' \
+  && pass "cage is bundled ONLY in ISO offline pool (live-gui), never in target core" \
+  || fail "cage tier mismatch in --print-packages"
+for p in quickshell qt6-wayland python3; do
+  bash "${PROV}" --print-packages amd64 all core | grep -qx "$p" \
+    || fail "ISO offline pool missing ${p}"
+done
+pass "quickshell, qt6-wayland & python3 present for offline live ISO GUI"
+grep -q 'Install Obuntu (Graphical Setup — Ubuntu 26.04.1 LTS + Hyprland + LUKS2 + CE+)' "${ROOT_DIR}/iso/grub/grub.cfg" \
+  && grep -q 'obuntu.installer=tui' "${ROOT_DIR}/iso/grub/grub.cfg" \
+  && grep -q 'obuntu.installer=classic' "${ROOT_DIR}/iso/grub/grub.cfg" \
+  && pass "iso/grub/grub.cfg has Graphical default, TUI, and Classic entries" \
+  || fail "iso/grub/grub.cfg missing expected entries"
+mkdir -p "${WORK}/preseed-home" "${WORK}/preseed-skel"
+printf 'SET=bare\nFILES=flea\nBROWSER=none\nADDONS=\nASKED=installer\nWINDOW_LAYOUT=stacked\nTHEME=obuntu-spacedock-dark\nDOCK_STYLE=spacedock\nBAR_STYLE=minimal\n' > "${OBUNTU_SETUP_CHOICES}"
+out_preseed="$(OBUNTU_PRESEED_HOMES="${WORK}/preseed-home" OBUNTU_SKEL_DIR="${WORK}/preseed-skel" \
+  bash "${APPS}" install-system --dry-run 2>&1)"
+grep -q 'pre-seed .*: window-layout=stacked' <<<"${out_preseed}" \
+  && grep -q 'pre-seed .*: dock-style=spacedock (previews=on)' <<<"${out_preseed}" \
+  && grep -q 'pre-seed .*: bar-style=minimal' <<<"${out_preseed}" \
+  && grep -q 'pre-seed .*: theme=obuntu-spacedock-dark' <<<"${out_preseed}" \
+  && grep -q 'pre-seed .*: apps-setup-asked' <<<"${out_preseed}" \
+  && pass "install-system plans user & skel pre-seeding for first boot" || fail "pre-seed plan: ${out_preseed}"
 
 echo "=== GUIDED INSTALLER TESTS PASSED ==="

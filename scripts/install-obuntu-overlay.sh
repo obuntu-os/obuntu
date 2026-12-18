@@ -19,25 +19,28 @@ apt_update() {
   return 1
 }
 
-# Packages the provisioner installs, in three tiers:
-#  - core:   the "Bare" set: everything needed to boot into a working Obuntu desktop (drivers,
-#            network, audio, Hyprland, greeter, Quickshell, obuntu-*, Thunar, Ghostty, security
-#            baseline) plus what Obuntu's own tools call (tesseract, foot...).
-#            This is all that's installed unless more is chosen.
-#  - extras: NOT installed by default. The "Standard" set, the Developer add-on and the optional
-#            antivirus add-on, bundled on the ISO so they install offline when chosen. Must equal
-#            "obuntu-apps-setup packages standard dev malware-full" (tests/test-installer.sh checks it).
+# Packages the provisioner installs, in four tiers:
+#  - core:     the "Bare" set: everything needed to boot into a working Obuntu desktop (drivers,
+#              network, audio, Hyprland, greeter, Quickshell, obuntu-*, Thunar, Ghostty, security
+#              baseline) plus what Obuntu's own tools call (tesseract, foot...).
+#              This is all that's installed unless more is chosen.
+#  - extras:   NOT installed by default. The "Standard" set, the Developer add-on and the optional
+#              antivirus add-on, bundled on the ISO so they install offline when chosen. Must equal
+#              "obuntu-apps-setup packages standard dev malware-full thunar" (tests/test-installer.sh checks it).
 #  - ondemand: NOT installed by any set. Bundled in the offline pool only, because an Obuntu
-#            tool installs it on first use (wf-recorder: obuntu-capture record*). Keeps the
-#            whole FFmpeg stack out of Bare.
+#              tool installs it on first use (wf-recorder: obuntu-capture record*). Keeps the
+#              whole FFmpeg stack out of Bare.
+#  - live-gui: NOT installed into the target /target OS. Bundled ONLY in /cdrom/obuntu-offline so
+#              the live ISO can launch the Wayland graphical setup wizard (cage + quickshell +
+#              qt6-wayland) offline with zero bloat on the installed target OS.
 # What else gets installed (Standard, add-ons, the browser) comes from /etc/obuntu/setup-choices,
 # written by the guided installer, and is installed by obuntu-apps-setup install-system.
-# scripts/build-offline-pool.sh bundles core + extras + ondemand on the ISO (via --print-packages), so the
-# install works with no internet. Anything that still can't be installed is queued and installed
-# automatically on the first boot that has internet; the install itself never halts.
+# scripts/build-offline-pool.sh bundles core + extras + ondemand + live-gui on the ISO (via
+# --print-packages), so the install works with no internet. Anything that still can't be installed
+# is queued and installed automatically on the first boot that has internet; the install itself never halts.
 obuntu_package_list() {
   local arch="${1:-$(dpkg --print-architecture 2>/dev/null || uname -m)}" cpu_vendor="${2:-}" tier="${3:-all}"
-  local -a core=() extras=() ondemand=(wf-recorder)
+  local -a core=() extras=() ondemand=(wf-recorder) live_gui=(cage)
   case "${arch}" in
     amd64|x86_64)
       case "${cpu_vendor}" in
@@ -93,12 +96,13 @@ obuntu_package_list() {
     core) printf '%s\n' "${core[@]}" ;;
     extras) printf '%s\n' "${extras[@]}" ;;
     ondemand) printf '%s\n' "${ondemand[@]}" ;;
-    *) printf '%s\n' "${core[@]}" "${extras[@]}" "${ondemand[@]}" ;;
+    live-gui) printf '%s\n' "${live_gui[@]}" ;;
+    *) printf '%s\n' "${core[@]}" "${extras[@]}" "${ondemand[@]}" "${live_gui[@]}" ;;
   esac
 }
 
 if [[ "${1:-}" == "--print-packages" ]]; then
-  # Usage: install-obuntu-overlay.sh --print-packages <arch> [intel|amd|all] [core|extras|ondemand|all]
+  # Usage: install-obuntu-overlay.sh --print-packages <arch> [intel|amd|all] [core|extras|ondemand|live-gui|all]
   obuntu_package_list "${2:-}" "${3:-all}" "${4:-all}"
   exit 0
 fi

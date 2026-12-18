@@ -348,7 +348,7 @@ def default_themes_dir() -> pathlib.Path:
 
 
 def default_installer_path() -> pathlib.Path:
-    env_path = os.environ.get("OBUNTU_INSTALLER_BIN")
+    env_path = os.environ.get("OBUNTU_INSTALLER_BIN") or os.environ.get("OBUNTU_TUI_INSTALLER")
     if env_path:
         return pathlib.Path(env_path)
     for cand in (
@@ -496,6 +496,20 @@ def list_disks() -> list[dict[str, str]]:
     except Exception:
         pass
     return disks
+
+
+def detect_wifi_ifaces() -> list[str]:
+    fake = os.environ.get("OBUNTU_INSTALLER_FAKE_WIFI", "").strip()
+    if fake:
+        return [] if fake.lower() == "none" else [x.strip() for x in fake.split(",") if x.strip()]
+    net = pathlib.Path("/sys/class/net")
+    if not net.is_dir():
+        return []
+    out: list[str] = []
+    for d in sorted(net.iterdir()):
+        if (d / "wireless").is_dir() or (d / "phy80211").exists():
+            out.append(d.name)
+    return out
 
 
 def profile_defaults(profile: str) -> dict[str, Any]:
@@ -775,6 +789,8 @@ def summarize_choices(choices: dict[str, Any], mode: str = "customize") -> list[
             {"label": "Account", "value": f"{inst.get('username') or '(unset)'}@{inst.get('hostname') or 'obuntu'}"},
             {"label": "Region", "value": f"Keyboard: {inst.get('keyboard', 'gb')} • Timezone: {inst.get('timezone', 'geoip')}"},
         ])
+        if inst.get("wifi_ssid"):
+            rows.append({"label": "Wi-Fi", "value": str(inst.get("wifi_ssid"))})
     return rows
 
 
@@ -806,6 +822,9 @@ def detect_current_state(mode: str = "customize") -> dict[str, Any]:
     disks = list_disks()
     if disks and not merged["install"]["disk"]:
         merged["install"]["disk"] = disks[0]["path"]
+    wifi_ifaces = detect_wifi_ifaces()
+    if wifi_ifaces and not merged["install"]["wifi_iface"]:
+        merged["install"]["wifi_iface"] = wifi_ifaces[0]
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -823,6 +842,7 @@ def detect_current_state(mode: str = "customize") -> dict[str, Any]:
         "modules_meta": MODULES_META,
         "themes": load_themes(),
         "disks": disks,
+        "wifi_ifaces": wifi_ifaces,
         "keyboards": KEYBOARDS_META,
         "timezones": COMMON_TIMEZONES,
     }
@@ -869,6 +889,14 @@ def apply_choices(
             if dry_run:
                 cmd.append("--dry-run")
             r = subprocess.run(cmd, capture_output=True, text=True)
+            done_marker = os.environ.get("OBUNTU_INSTALLER_DONE_MARKER", "").strip()
+            if r.returncode == 0 and not dry_run and done_marker:
+                try:
+                    mp = pathlib.Path(done_marker)
+                    mp.parent.mkdir(parents=True, exist_ok=True)
+                    mp.write_text("ok\n", encoding="utf-8")
+                except OSError:
+                    pass
             return {
                 "ok": r.returncode == 0,
                 "action": "apply_install",

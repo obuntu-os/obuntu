@@ -60,6 +60,8 @@ ipc setup setInstallField hostname obuntu-lab >/dev/null
 ipc setup setInstallField password secretpass >/dev/null
 ipc setup setInstallField keyboard gb >/dev/null
 ipc setup setInstallField timezone Europe/London >/dev/null
+ipc setup setInstallField wifi_iface wlan0 >/dev/null
+ipc setup setInstallField wifi_ssid ObuntuLab >/dev/null
 ipc setup step 5 >/dev/null; sleep 0.4
 expect "step 5 in install mode is Review & Install" [ "$(ST | jget stepId)" = "review" ]
 
@@ -67,6 +69,7 @@ inst_choices="$(CH)"
 expect "install choicesJson emits install.disk" [ "$(jget install.disk <<<"$inst_choices")" = "/dev/fakedisk0" ]
 expect "install choicesJson emits install.filesystem=btrfs" [ "$(jget install.filesystem <<<"$inst_choices")" = "btrfs" ]
 expect "install choicesJson emits install.username=ada" [ "$(jget install.username <<<"$inst_choices")" = "ada" ]
+expect "install choicesJson emits install.wifi_ssid=ObuntuLab" [ "$(jget install.wifi_ssid <<<"$inst_choices")" = "ObuntuLab" ]
 
 # 6. Accessibility tree check via UiDescribe
 uid="$(ipc ui describe)"

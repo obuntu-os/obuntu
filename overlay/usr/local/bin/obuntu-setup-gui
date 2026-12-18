@@ -100,12 +100,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--winapp", action="store_true", help="Enable optional Windows Apps in --emit-json")
     p.add_argument("--antivirus", default="", choices=("", "off", "light", "full"), help="Antivirus mode for --emit-json")
     p.add_argument("--installer-bin", default="", help="Path to iso/installer/obuntu-installer (testing)")
+    p.add_argument("--classic", action="store_true", help="Record classic-installer choice (ISO install mode) and exit")
     return p
 
 
 def main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
     mode = "install" if args.install else "customize"
+
+    if args.classic:
+        marker = os.environ.get("OBUNTU_INSTALLER_CLASSIC_MARKER", "").strip()
+        if marker:
+            mp = pathlib.Path(marker)
+            mp.parent.mkdir(parents=True, exist_ok=True)
+            mp.write_text("classic\n", encoding="utf-8")
+        return 0
 
     if args.state:
         state = sb.detect_current_state(mode=mode)
