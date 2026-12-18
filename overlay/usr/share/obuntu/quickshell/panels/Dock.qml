@@ -40,7 +40,7 @@ PanelWindow {
         Hyprland.toplevels.values.length;
         return Hyprland.toplevels.values.some(t => t.workspace && t.workspace.id === ws.id);
     }
-    readonly property bool shown: autohide === "off" || hovering || menu.visible || pvOpen || pvReopen.running || pvPop.over || kbActive
+    readonly property bool shown: autohide === "off" || hovering || menu.visible || menuReopen.running || menu.over || pvOpen || pvReopen.running || pvPop.over || kbActive
                                   || (autohide === "smart" && !busyDesk)
 
     // ---- Keyboard access ----------------------------------------------
@@ -58,7 +58,7 @@ PanelWindow {
         kbFocusTimer.restart();
     }
     function kbRelease() {
-        menu.visible = false;
+        dock.closeMenu();
         // Qt keeps the last focused tile focused: without this its ring and tooltip
         // came back on the next right-click (the menu activates the dock window).
         // Focus first: activeFocusOnTab can't turn off while a tile has the focus.
@@ -84,30 +84,41 @@ PanelWindow {
         else i = (i + step + t.length) % t.length;
         t[i].forceActiveFocus(Qt.TabFocusReason);
     }
+    function menuKey(ev) {
+        if (!menu.visible) return false;
+        const k = ev.key;
+        const items = dock.menuItems();
+        if (k === Qt.Key_Down || k === Qt.Key_Tab) {
+            if (items.length) dock.menuSel((menu.kbIndex + 1) % items.length);
+        } else if (k === Qt.Key_Up || k === Qt.Key_Backtab) {
+            if (items.length) dock.menuSel(menu.kbIndex <= 0 ? items.length - 1 : menu.kbIndex - 1);
+        } else if (k === Qt.Key_Home) {
+            if (items.length) dock.menuSel(0);
+        } else if (k === Qt.Key_End) {
+            if (items.length) dock.menuSel(items.length - 1);
+        } else if (Theme.isActivate(ev)) {
+            const it = items[menu.kbIndex];
+            if (it) { it.picked(); if (!dock.menuOpen && dock.kbActive) dock.kbRelease(); }
+        } else if (k === Qt.Key_Escape || k === Qt.Key_Left || k === Qt.Key_Right) {
+            dock.closeMenu();
+        } else {
+            return false;
+        }
+        return true;
+    }
     // Shared key handling for every dock tile. `app` is null for the menu button.
     function tileKey(ev, tile, app, activate) {
         kbIdle.restart();
         const k = ev.key;
         if (dock.pvOpen && dock.pvPicker && pvPop.key(ev)) { ev.accepted = true; return; }
-        if (menu.visible) {
-            const items = dock.menuItems();
-            if (k === Qt.Key_Down || k === Qt.Key_Tab) dock.menuSel((menu.kbIndex + 1) % Math.max(1, items.length));
-            else if (k === Qt.Key_Up || k === Qt.Key_Backtab) dock.menuSel((menu.kbIndex - 1 + items.length) % Math.max(1, items.length));
-            else if (k === Qt.Key_Home) dock.menuSel(0);
-            else if (k === Qt.Key_End) dock.menuSel(items.length - 1);
-            else if (Theme.isActivate(ev)) { const it = items[menu.kbIndex]; if (it) { it.picked(); if (!menu.visible) dock.kbRelease(); } }
-            else if (k === Qt.Key_Escape || k === Qt.Key_Left || k === Qt.Key_Right) menu.visible = false;
-            else return;
-            ev.accepted = true;
-            return;
-        }
+        if (dock.menuKey(ev)) { ev.accepted = true; return; }
         if (Theme.isActivate(ev)) { activate(); if (!dock.pvOpen) dock.kbRelease(); }
         else if (k === Qt.Key_Right) dock.moveTile(tile, 1);
         else if (k === Qt.Key_Left) dock.moveTile(tile, -1);
         else if (k === Qt.Key_Home) dock.moveTile(tile, "first");
         else if (k === Qt.Key_End) dock.moveTile(tile, "last");
         else if (k === Qt.Key_Escape && dock.pvOpen) dock.pvClose();
-        else if (app && (Theme.isMenuKey(ev) || k === Qt.Key_Up)) { dock.openMenu(app, tile.tileRect); menu.kbIndex = -1; menuSelTimer.restart(); }
+        else if (app && (Theme.isMenuKey(ev) || k === Qt.Key_Up)) { dock.openMenu(app, tile.tileRect); menu.kbIndex = -1; }
         else if (k === Qt.Key_Escape) dock.kbRelease();
         else return;
         ev.accepted = true;
@@ -446,7 +457,7 @@ PanelWindow {
     Timer { id: pvReopen; interval: 40; onTriggered: dock.pvOpen = true }   // grab / anchor changes remap cleanly while hidden
     function pvShow(app, item, picker) {
         pvHoverTimer.stop(); pvGrace.stop(); pvReopen.stop();
-        if (menu.visible) menu.visible = false;
+        if (dock.menuOpen || menuReopen.running || menu.visible) dock.closeMenu();
         const was = dock.pvOpen, mode = dock.pvPicker, prevAnchor = dock.pvAnchor;
         if (picker && !(was && mode)) dock.pvFocused = dock.allWindows().find(w => w.activated) || null;
         dock.pvApp = app; dock.pvAnchor = item; dock.pvLast = null;
@@ -468,7 +479,7 @@ PanelWindow {
     }
     function pvPicked() { dock.pvClose(); if (dock.kbActive) dock.kbRelease(); }
     function pvHover(app, item) {                 // the pointer is on an app's tile
-        if (dock.kbActive || menu.visible) return;
+        if (dock.kbActive || menu.visible || menuReopen.running) return;
         if (!dock.windowsOf(app.appIds).length) {
             pvHoverTimer.stop();
             dock.pvPending = null;
@@ -490,6 +501,7 @@ PanelWindow {
     // Click or Enter on an app: one window focuses it; several open the picker, and a
     // second click (picker open, or just closed by this very click) cycles the windows
     function tileClick(app, item) {
+        dock.closeMenu();
         const n = dock.windowsOf(app.appIds).length;
         const l = dock.pvLast;
         const again = (dock.pvOpen && dock.pvPicker && dock.pvApp && dock.pvApp.name === app.name)
@@ -500,6 +512,7 @@ PanelWindow {
     }
     // Middle click: a new window (the app's own "New window" action, else just run it)
     function newWindow(app) {
+        dock.closeMenu();
         dock.pvClose();
         const e = app.entry || (app.entryId ? DesktopEntries.byId(app.entryId) : null) || dock.entryFor((app.appIds || [])[0]);
         const acts = e && e.actions ? e.actions : [];
@@ -516,7 +529,7 @@ PanelWindow {
     function appTiles() { return dock.tiles().filter(t => t.modelData); }
     function tileNamed(name) { return dock.appTiles().find(t => t.modelData.name === name) || null; }
     // Super+Alt+number: focus the nth app in the dock, again for its next window
-    function slot(n) { const t = dock.appTiles()[n - 1]; if (t) { dock.pvClose(); dock.focusOrLaunch(t.modelData); } }
+    function slot(n) { const t = dock.appTiles()[n - 1]; if (t) { dock.closeMenu(); dock.pvClose(); dock.focusOrLaunch(t.modelData); } }
 
     Process { id: pinWriter }
     function savePins(list) {
@@ -534,12 +547,37 @@ PanelWindow {
     // One shared right-click menu
     property var menuApp: null
     property Item menuAnchor: null
+    property bool menuOpen: false
+    readonly property var contextMenu: menu
+    Timer {
+        id: menuReopen
+        interval: 20
+        onTriggered: {
+            if (dock.menuApp && !FocusGuard.locked && !FocusGuard.authOpen) dock.menuOpen = true;
+        }
+    }
     function openMenu(app, item) {
         dock.pvClose();
-        if (menu.visible && dock.menuApp && dock.menuApp.name === app.name) { menu.visible = false; return; }
+        if ((dock.menuOpen || menuReopen.running) && dock.menuApp && dock.menuApp.name === app.name) {
+            dock.closeMenu();
+            return;
+        }
+        menuReopen.restart();
+        dock.menuOpen = false;
         dock.menuApp = app;
         dock.menuAnchor = item;
-        menu.visible = true;
+    }
+    function closeMenu() {
+        menuReopen.stop();
+        menuSelTimer.stop();
+        dock.menuOpen = false;
+        if (menu.visible) menu.visible = false;
+        if (dock.hovering && !edge.containsMouse && !dockHover.hovered && !pvPop.over && !menu.over) hideDelay.restart();
+    }
+    function menuGone() {
+        if (!dock.menuOpen) return;
+        dock.menuOpen = false;
+        if (dock.hovering && !edge.containsMouse && !dockHover.hovered && !pvPop.over && !menu.over) hideDelay.restart();
     }
 
     // Everything is laid out at the base (Small) size and scaled, so Medium and
@@ -637,7 +675,7 @@ PanelWindow {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: Quickshell.execDetached(["obuntu-menu"])
+                    onClicked: { dock.closeMenu(); Quickshell.execDetached(["obuntu-menu"]); }
                 }
 
                 PopupWindow {
@@ -787,7 +825,7 @@ PanelWindow {
                         anchor.rect.y: -implicitHeight - 6
                         implicitWidth: label.implicitWidth + 14
                         implicitHeight: label.implicitHeight + 8
-                        visible: (mouse.containsMouse || (slot.activeFocus && dock.kbActive)) && !menu.visible
+                        visible: (mouse.containsMouse || (slot.activeFocus && dock.kbActive)) && !menu.visible && !menuReopen.running
                                  && !((dock.pvOpen || pvReopen.running) && dock.pvApp && dock.pvApp.name === slot.modelData.name)
                         color: "transparent"
                         Rectangle {
@@ -919,7 +957,7 @@ PanelWindow {
                         anchor.rect.y: -implicitHeight - 6
                         implicitWidth: runLabel.implicitWidth + 14
                         implicitHeight: runLabel.implicitHeight + 8
-                        visible: (runMouse.containsMouse || (run.activeFocus && dock.kbActive)) && !menu.visible
+                        visible: (runMouse.containsMouse || (run.activeFocus && dock.kbActive)) && !menu.visible && !menuReopen.running
                                  && !((dock.pvOpen || pvReopen.running) && dock.pvApp && dock.pvApp.name === run.modelData.name)
                         color: "transparent"
                         Rectangle {
@@ -955,7 +993,7 @@ PanelWindow {
     Timer {
         id: hideDelay
         interval: 1000
-        onTriggered: dock.hovering = edge.containsMouse || dockHover.hovered || pvPop.over
+        onTriggered: dock.hovering = edge.containsMouse || dockHover.hovered || pvPop.over || menu.over
     }
     Connections {
         target: edge
@@ -971,13 +1009,42 @@ PanelWindow {
             else hideDelay.restart();
         }
     }
+    Connections {
+        target: menu
+        function onOverChanged() {
+            if (menu.over) { hideDelay.stop(); dock.hovering = true; }
+            else hideDelay.restart();
+        }
+    }
 
-    // The menu closes on a click on an app window, the bar or another monitor (the dock
-    // itself is allowed, so right-clicking the same icon still toggles), Esc, another
-    // panel opening and focus / workspace changes. The menu holds the xdg popup grab
-    // (an outside click closes it), never a Hyprland focus grab: that blocked the
-    // pointer from the popup, so its items could not be clicked. In keyboard mode
-    // keys stay with the dock, so no grab at all then.
+    // The menu's keys (Up/Down/Enter/Esc): a 1 px transparent layer active only while a
+    // mouse-opened menu is up (same OnDemand pattern as pvKeyWin so Hyprland 0.53 never
+    // dismisses the popup or steals pointer clicks from the menu or dock).
+    Scope {
+        PanelWindow {
+            id: menuKeyWin
+            screen: dock.screen
+            visible: menu.visible && !dock.kbActive && !FocusGuard.locked
+            color: "transparent"
+            anchors.bottom: true
+            anchors.left: true
+            implicitWidth: 1
+            implicitHeight: 1
+            exclusiveZone: 0
+            WlrLayershell.layer: WlrLayer.Top
+            WlrLayershell.exclusionMode: ExclusionMode.Ignore
+            WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
+            WlrLayershell.namespace: "obuntu-dock-menu-keys"
+            Item {
+                focus: true
+                Keys.onPressed: ev => { if (dock.menuKey(ev)) ev.accepted = true; }
+            }
+        }
+    }
+    // The menu closes on a click outside the menu/dock, Esc, another panel opening,
+    // auth prompt or screen lock. Uses HyprlandFocusGrab (with menu.grabFocus: false)
+    // instead of an xdg_popup grab, which Hyprland 0.53 immediately dismisses when
+    // anchored to a WlrKeyboardFocus.None layer surface.
     Component.onDestruction: FocusGuard.removePassWindow(dock)
     PopupDismiss {
         id: menuDismiss
@@ -985,9 +1052,10 @@ PanelWindow {
         active: menu.visible
         screen: dock.screen
         backdrop: false
-        grab: false
-        windows: [menu, dock]
-        onDismissed: menu.visible = false
+        grab: !dock.kbActive
+        closeOnFocusChange: false
+        windows: [menu, dock, menuKeyWin]
+        onDismissed: dock.closeMenu()
     }
     // Window previews: a hover popover holds nothing; the picker (opened by a click) holds
     // the keyboard, so it closes like the menu does: outside click, Esc, another panel
@@ -1038,26 +1106,47 @@ PanelWindow {
     // Keyboard mode lets go when a password prompt opens or focus moves to an app
     Connections {
         target: FocusGuard
-        function onAuthOpenChanged() { if (FocusGuard.authOpen && dock.kbActive) dock.kbRelease(); }
+        function onAuthOpenChanged() { if (FocusGuard.authOpen) { if (dock.kbActive) dock.kbRelease(); if (dock.menuOpen || menuReopen.running) dock.closeMenu(); } }
         function onFocusEpochChanged() { if (dock.kbActive) dock.kbRelease(); }
-        function onScreenLocked() { if (dock.kbActive) dock.kbRelease(); if (dock.pvOpen) dock.pvClose(); }   // the lock screen always gets the keyboard
+        function onScreenLocked() { if (dock.kbActive) dock.kbRelease(); if (dock.pvOpen) dock.pvClose(); if (dock.menuOpen || menuReopen.running) dock.closeMenu(); }   // the lock screen always gets the keyboard
     }
 
     // Right-click menu: the app's windows, New window, Pin/Unpin, Close
     PopupWindow {
         id: menu
         visible: false
-        grabFocus: !dock.kbActive
-        anchor.item: dock.menuAnchor
-        anchor.rect.x: dock.menuAnchor ? dock.menuAnchor.width / 2 - implicitWidth / 2 : 0
+        grabFocus: false
+        readonly property bool over: menuHover.hovered
+        readonly property int anchorX: {
+            dock.width; dock.k;
+            return dock.menuAnchor
+                ? Math.round(dock.menuAnchor.mapToItem(null, dock.menuAnchor.width / 2, 0).x - implicitWidth / 2)
+                : 0;
+        }
+        anchor.window: dock
+        anchor.rect.x: anchorX
         anchor.rect.y: -implicitHeight - 6
+        anchor.adjustment: PopupAdjustment.SlideX
         implicitWidth: 240
-        implicitHeight: menuCol.implicitHeight + 10
+        implicitHeight: Math.max(36, menuCol.implicitHeight + 10)
+        onAnchorXChanged: if (visible && anchor.updateAnchor) anchor.updateAnchor()
+        onImplicitHeightChanged: if (visible && anchor.updateAnchor) anchor.updateAnchor()
         color: "transparent"
-        readonly property var wins: { ToplevelManager.toplevels.values.length; return dock.menuApp ? dock.windowsOf(dock.menuApp.appIds) : []; }
-        property int kbIndex: -1            // keyboard-highlighted item (keys stay with the dock window)
-        onVisibleChanged: { if (visible) menuTimer.restart(); else dock.menuSel(-1); }
-        Timer { id: menuTimer; interval: 5000; onTriggered: if (!menuHover.containsMouse && !dock.kbActive) menu.visible = false }
+        readonly property var wins: { dock.stubWins; ToplevelManager.toplevels.values.length; return dock.menuApp ? dock.windowsOf(dock.menuApp.appIds) : []; }
+        property int kbIndex: -1            // keyboard-highlighted item
+        Connections {
+            target: dock
+            function onMenuOpenChanged() { menu.visible = dock.menuOpen; }
+        }
+        onVisibleChanged: {
+            if (visible) {
+                if (dock.kbActive) menuSelTimer.restart();
+            } else {
+                menuSelTimer.stop();
+                dock.menuSel(-1);
+                dock.menuGone();
+            }
+        }
 
         Rectangle {
             anchors.fill: parent
@@ -1065,10 +1154,9 @@ PanelWindow {
             color: dock.theme.bg
             border.width: 1
             border.color: dock.theme.border
-            MouseArea { id: menuHover; anchors.fill: parent; hoverEnabled: true; onExited: menuTimer.restart() }
-            // A mouse-opened menu holds the keyboard (xdg grab): Up/Down/Enter/Esc
+            HoverHandler { id: menuHover }
             focus: true
-            Keys.onPressed: ev => { if (!dock.kbActive) dock.tileKey(ev, null, null, null); }
+            Keys.onPressed: ev => { if (!dock.kbActive && dock.menuKey(ev)) ev.accepted = true; }
 
             ColumnLayout {
                 id: menuCol
@@ -1081,34 +1169,41 @@ PanelWindow {
                     model: menu.wins
                     delegate: MenuItem {
                         required property var modelData
-                        readonly property bool mini: { Hyprland.toplevels.values.length; return dock.isMinimised(modelData); }
+                        readonly property bool mini: { Hyprland.toplevels.values.length; dock.stubWins; return dock.isMinimised(modelData); }
                         text: (modelData.activated ? "● " : mini ? "○ " : "  ") + (modelData.title || (dock.menuApp ? dock.menuApp.name : ""))
-                        onPicked: { if (mini) dock.restore(modelData); else modelData.activate(); menu.visible = false; }
+                        onPicked: {
+                            const w = modelData, wasMini = mini;
+                            dock.closeMenu();
+                            if (wasMini) dock.restore(w);
+                            else if (w.stub) w.activate();
+                            else { dock.pvActWin = w; pvActTimer.restart(); }
+                        }
                     }
                 }
                 Rectangle { visible: menu.wins.length > 0; Layout.fillWidth: true; implicitHeight: 1; color: dock.theme.border; Layout.topMargin: 3; Layout.bottomMargin: 3 }
                 MenuItem {
                     text: menu.wins.length ? "+ New window" : "+ Open"
-                    onPicked: { dock.launch(dock.menuApp); menu.visible = false; }
+                    onPicked: { const a = dock.menuApp; dock.closeMenu(); if (a) dock.launch(a); }
                 }
                 MenuItem {
-                    readonly property bool allMin: { Hyprland.toplevels.values.length; return dock.menuApp ? dock.allMinimised(dock.menuApp) : false; }
+                    readonly property bool allMin: { Hyprland.toplevels.values.length; dock.stubWins; return dock.menuApp ? dock.allMinimised(dock.menuApp) : false; }
                     visible: menu.wins.length > 0
                     text: allMin ? "↑ Restore" : "↓ Minimise" + (menu.wins.length > 1 ? " all" : "")
                     onPicked: {
-                        menu.wins.forEach(w => allMin ? dock.restore(w) : dock.minimise(w));
-                        menu.visible = false;
+                        const ws = menu.wins.slice(), doRestore = allMin;
+                        dock.closeMenu();
+                        ws.forEach(w => doRestore ? dock.restore(w) : dock.minimise(w));
                     }
                 }
                 MenuItem {
                     text: dock.menuApp && dock.isPinned(dock.menuApp) ? "- Unpin from dock" : "+ Pin to dock"
-                    onPicked: { dock.togglePin(dock.menuApp); menu.visible = false; }
+                    onPicked: { const a = dock.menuApp; dock.closeMenu(); if (a) dock.togglePin(a); }
                 }
                 MenuItem {
                     visible: menu.wins.length > 0
                     danger: true
                     text: menu.wins.length > 1 ? "× Close all " + menu.wins.length + " windows" : "× Close"
-                    onPicked: { menu.wins.slice().forEach(w => w.close()); menu.visible = false; }
+                    onPicked: { const ws = menu.wins.slice(); dock.closeMenu(); ws.forEach(w => w.close()); }
                 }
             }
         }

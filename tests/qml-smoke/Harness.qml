@@ -72,8 +72,24 @@ Scope {
             return d.previewPopup.key({ key: k, modifiers: 0, text: "" });
         }
         function dockslot(n: int): void { const d = h.dock0(); if (d) d.slot(n); }
-        function dockset(key: string, value: string): void { const d = h.dock0(); if (d) d[key] = value; }
+        function dockset(key: string, value: string): void { const d = h.dock0(); if (d) d[key] = (value === "true" ? true : value === "false" ? false : value); }
         function dockanchorx(): int { const d = h.dock0(); return (d && d.previewPopup) ? d.previewPopup.anchorX : -9999; }
+        // Dock right-click context menu (panels/Dock.qml): open, keys, outside dismiss, state
+        function dockmenu(name: string): bool { const d = h.dock0(), t = d ? d.tileNamed(name) : null; if (t) d.openMenu(t.modelData, t.tileRect); return !!t; }
+        function dockmenukey(name: string): bool {
+            const d = h.dock0(); if (!d) return false;
+            const k = { Left: Qt.Key_Left, Right: Qt.Key_Right, Up: Qt.Key_Up, Down: Qt.Key_Down, Enter: Qt.Key_Return, Esc: Qt.Key_Escape, Home: Qt.Key_Home, End: Qt.Key_End, Tab: Qt.Key_Tab }[name];
+            return d.menuKey({ key: k, modifiers: 0, text: "" });
+        }
+        function dockmenudismiss(): void { FocusGuard.barPressed(null); }
+        function dockmenuanchorx(): int { const d = h.dock0(); return (d && d.contextMenu) ? d.contextMenu.anchorX : -9999; }
+        // open|app|grabFocus|shown|height|kbIndex|items (semicolon-separated labels)
+        function dockmenustate(): string {
+            const d = h.dock0(); if (!d || !d.contextMenu) return "nodock";
+            const m = d.contextMenu;
+            const items = d.menuItems().map(it => it.text);
+            return [m.visible ? "open" : "closed", d.menuApp ? d.menuApp.name : "-", m.grabFocus ? "grab" : "nograb", d.shown ? "shown" : "hidden", Math.round(m.implicitHeight), m.kbIndex, items.join(";")].join("|");
+        }
         // open|picker|app|selected|cards (title, flags: * focused, ~ minimised, # blurred)|thumbnails|log
         function dockstate(): string {
             const d = h.dock0(); if (!d) return "nodock";
