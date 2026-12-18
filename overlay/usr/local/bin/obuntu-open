@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""obuntu-open — smart file & URL opener with terminal support and app recommendations."""
+
+import pathlib
+import sys
+
+LIB = pathlib.Path(__file__).resolve().parents[1] / "lib/obuntu"
+if not (LIB / "desktop/open_file.py").is_file():
+    LIB = pathlib.Path("/usr/local/lib/obuntu")
+sys.path.insert(0, str(LIB))
+
+from desktop.open_file import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())

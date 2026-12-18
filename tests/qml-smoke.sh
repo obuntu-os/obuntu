@@ -296,10 +296,13 @@ if [[ -z "${custom_steps:-}" ]]; then
   ipc launcher search "zyxq-notes" >/dev/null; ipc launcher search "/ zyxq-notes" >/dev/null; sleep 1.5
   expect "file result: found by the file search" grep -q 'file|zyxq-notes.txt' <<<"$(ipc launcher rows)"
   ipc launcher contextnow file zyxq >/dev/null; sleep 0.5
-  expect "file result: Open, Open containing folder, Copy path" [ "$(ctx)" = "menu|0|Open;Open containing folder;Copy path" ]
-  ck down; ck down; ck enter
+  expect "file result: Open, Open with…, Open containing folder, Copy path" [ "$(ctx)" = "menu|0|Open;Open with…;Open containing folder;Copy path" ]
+  ck down; ck down; ck down; ck enter
   expect "file result: Copy path copies the full path" grep -q "$T/home/zyxq-notes.txt" <<<"$(calls wl-copy)"
   ipc launcher contextnow file zyxq >/dev/null; sleep 0.5; ck down; ck enter; sleep 0.3
+  expect "file result: Open with… invokes obuntu-open --choose" grep -qx -- "--choose $T/home/zyxq-notes.txt" <<<"$(calls obuntu-open)"
+  ipc launcher search "/ zyxq-notes" >/dev/null; sleep 1.5
+  ipc launcher contextnow file zyxq >/dev/null; sleep 0.5; ck down; ck down; ck enter; sleep 0.3
   expect "file result: Open containing folder opens the folder" grep -qx "$T/home" <<<"$(calls xdg-open)"
   ipc launcher contextrow root "zyxqd" app Zyxqd >/dev/null; sleep 0.9
   expect "web app: Open, Add to favourites, Pin to dock, Remove web app…" [ "$(ctx)" = "menu|0|Open;Add to favourites;Pin to dock;Remove web app…" ]

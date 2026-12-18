@@ -982,6 +982,7 @@ PanelWindow {
             if (a) a.copy(r.kind === "file" ? r.filepath : r.kind === "calc" ? r.value : r.kind === "url" ? r.url : r.kind === "window" ? r.label : r.kind === "action" ? a.commandOf(r) : overlay.trimmedQuery);
         }
         else if (id === "folder") { overlay.open = false; if (a) a.openFolder(r.filepath); }
+        else if (id === "openwith") { overlay.open = false; Quickshell.execDetached(["obuntu-open", "--choose", r.filepath]); }
         else if (id === "winapp") { overlay.open = false; if (a) a.openWithWindows(r.filepath); }
     }
     onOpenChanged: if (!open) appMenu.close()
@@ -1054,7 +1055,7 @@ PanelWindow {
             return;
         case "file":
             overlay.open = false;
-            Quickshell.execDetached(["xdg-open", r.filepath]);
+            Quickshell.execDetached(["obuntu-open", r.filepath]);
             return;
         case "action": {
             const it = r.item;
