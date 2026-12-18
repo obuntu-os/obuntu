@@ -1,7 +1,7 @@
 {
   "_comment": "Single source of truth for Obuntu feature status. Edit this file, then run `make feature-status` (or `python3 scripts/gen-feature-status.py`) to refresh README.md, docs/ARCHITECTURE-AND-FEATURES.md, site/status/index.html and every status badge on the site. Status values: tested (verified end to end on real hardware: needs tested_on, hardware and verified), experimental (shipped but not yet tested end to end; the default), not-available (advertised before but not in this release: needs reason).",
   "release": "26.04.1",
-  "updated": "2026-12-17",
+  "updated": "2026-12-18",
   "hardware": {
     "precision-7680": "Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realtek ALC289 audio, LUKS2 + LVM + ext4)",
     "obuntu-vm": "Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obuntu installed from the release ISO, demo data only; tools/vm)"
@@ -1671,9 +1671,9 @@
       "description": "Super+Alt+P opens a side panel: type a task, pick Do it / Guide me / In the background and which AI to use (with what leaves the computer), watch each step with local thumbnails, take over and hand back, answer Pilot's questions, re-run recent tasks. Approvals stay click-only on screen. Also a form-based macro recorder.",
       "area": "AI",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, qs ipc pilot open displayed the obuntu-pilot-panel layer and Esc closed it cleanly."
+      "tested_on": "2026-12-18",
+      "hardware": "precision-7680",
+      "verified": "Verified live on Dell Precision 7680 (PR #132) with the redesigned accessible Pilot panel, alongside test VM verification of qs ipc pilot open displaying the obuntu-pilot-panel layer and closing cleanly on Esc."
     },
     {
       "id": "pilot-background-tasks",
@@ -2334,6 +2334,86 @@
       "tested_on": "2026-12-17",
       "hardware": "obuntu-vm",
       "verified": "In the test VM (onekey_e2e 23/23), one-key voice typed plain words into text boxes, respected forced type/edit phrases, blocked password boxes, routed clear commands and ambiguous requests to Pilot, and handled 'no, do it' / 'no, type it' cleanly."
+    },
+    {
+      "id": "unified-spotlight",
+      "name": "Unified Spotlight launcher (Super+Space)",
+      "description": "Unified Super+Space Spotlight with grouped inline choice pills, inline visual Apps grid, offline unit and time-zone conversions, URL detection, live open-window switching, and automatic $HOME file search.",
+      "area": "Desktop",
+      "status": "tested",
+      "tested_on": "2026-12-18",
+      "hardware": "precision-7680",
+      "verified": "Verified live on Dell Precision 7680 (PRs #114, #117, #122) alongside unit and QML smoke tests covering grouped choice pills, inline visual Apps grid, offline conversions, URL detection, open-window switching, and automatic $HOME file search."
+    },
+    {
+      "id": "obuntu-expose",
+      "name": "Obuntu Exposé & Mission Control (Super+E)",
+      "description": "Native Wayland window overview and workspace switcher (Super+E, 4-finger swipe up, or Hot Corners) with live ScreencopyView thumbnails, CE+ sensitive-window privacy blur, top workspace strip with drag-to-move, and Space Quick Look.",
+      "area": "Desktop",
+      "status": "tested",
+      "tested_on": "2026-12-18",
+      "hardware": "precision-7680",
+      "verified": "Verified live on Dell Precision 7680 (PR #115) alongside unit and QML smoke tests covering live ScreencopyView previews, CE+ privacy blur, workspace strip drag-to-move, Space Quick Look, 4-finger swipe up, and Hot Corners."
+    },
+    {
+      "id": "clipboard-overlay-privacy",
+      "name": "Clipboard overlay with OCR privacy shield & Taildrop",
+      "description": "Native Quickshell clipboard overlay (Super+Ctrl+V) with local offline Tesseract OCR secret/PII and Luhn card detection, 45-second ephemeral TTL auto-purge, Privacy Shield masking, and RAM-only Taildrop clipboard sharing.",
+      "area": "Security",
+      "status": "tested",
+      "tested_on": "2026-12-18",
+      "hardware": "precision-7680",
+      "verified": "Verified live on Dell Precision 7680 (PR #125) alongside unit and QML smoke tests covering offline Tesseract OCR secret/Luhn detection, 45s ephemeral TTL auto-purge, Privacy Shield masking, and RAM-only Taildrop clipboard sharing."
+    },
+    {
+      "id": "smart-file-opener",
+      "name": "Smart file & URL opener (obuntu-open)",
+      "description": "Smart file and URL handler (obuntu-open) launching Terminal=true desktop handlers visibly in Ghostty and offering native Quickshell (Recommended) app installs for unhandled file types.",
+      "area": "Apps",
+      "status": "tested",
+      "tested_on": "2026-12-18",
+      "hardware": "precision-7680",
+      "verified": "Verified live on Dell Precision 7680 (PR #126) alongside unit tests covering Terminal=true launch in Ghostty and native Quickshell (Recommended) app install prompts for unhandled types."
+    },
+    {
+      "id": "real-memory-ai-headroom",
+      "name": "Real memory accounting & 3-tier AI model headroom",
+      "description": "Accurate RAM and swap accounting (obuntu-mem, obuntu-llm memory) separating kswapd watermarks, ZRAM compression savings, cgroup buckets, and D3cold hybrid-GPU battery safety to compute 3-tier local AI model headroom.",
+      "area": "System",
+      "status": "tested",
+      "tested_on": "2026-12-18",
+      "hardware": "precision-7680",
+      "verified": "Verified live on Dell Precision 7680 (PR #124) alongside unit tests covering obuntu-mem, obuntu-llm memory, kswapd watermark separation, ZRAM savings, cgroup buckets, and D3cold battery safety."
+    },
+    {
+      "id": "ram-only-screenshots",
+      "name": "RAM-only screenshots by default",
+      "description": "obuntu-capture keeps screenshots in RAM and the clipboard by default, writing zero PNG files to disk unless Save to Pictures is explicitly chosen.",
+      "area": "Security",
+      "status": "tested",
+      "tested_on": "2026-12-18",
+      "hardware": "precision-7680",
+      "verified": "Verified live on Dell Precision 7680 (PR #127) alongside unit tests confirming zero PNGs are written to disk by default until Save to Pictures is explicitly chosen."
+    },
+    {
+      "id": "pqc-and-kernel7",
+      "name": "Post-Quantum Cryptography & Kernel 7.0 hardening",
+      "description": "Post-Quantum Cryptography baseline (OpenSSL 3.5 hybrid ML-KEM TLS 1.3, OpenSSH 10.2 ML-KEM, obuntu-crypto ML-KEM-768/ML-DSA-65/SLH-DSA + ML-KEM WireGuard PSK exchange, LUKS2 512-bit XTS PQ audit) paired with Kernel 7.0 hardening (crashkernel=0 RAM reclaim and iommu.strict=0).",
+      "area": "Security",
+      "status": "tested",
+      "tested_on": "2026-12-18",
+      "hardware": "precision-7680",
+      "verified": "Verified live on Dell Precision 7680 (PRs #128, #130, #131) alongside unit tests covering OpenSSL 3.5 ML-KEM TLS 1.3, OpenSSH 10.2 ML-KEM, obuntu-crypto ML-KEM-768/ML-DSA-65/SLH-DSA, ML-KEM WireGuard PSK exchange, LUKS2 512-bit XTS audit, crashkernel=0, and iommu.strict=0."
+    },
+    {
+      "id": "copilot-mcp-hud",
+      "name": "Co-Pilot mouse-free MCP mode & active HUD",
+      "description": "Co-Pilot mouse-free MCP mode (mcp_mouse_takeover = false) keeps your physical cursor free during semantic actions, with an active '<Agent> is driving' HUD overlay, explicit Pause/Resume and Stop controls, and a deliberate Pilot mouse-yank override threshold.",
+      "area": "AI",
+      "status": "tested",
+      "tested_on": "2026-12-18",
+      "hardware": "precision-7680",
+      "verified": "Verified live on Dell Precision 7680 (PR #135) alongside unit tests and obuntu-mcp --self-test --computer (9 read-only + 22 gated computer-control tools) covering Co-Pilot mouse-free MCP mode, Pause/Resume HUD, and deliberate mouse-yank override."
     }
   ]
 }

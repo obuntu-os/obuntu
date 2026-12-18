@@ -94,6 +94,7 @@
       <div><dt>Identity</dt><dd>Active Directory · Samba AD · FreeIPA · LDAPS <span>· OIDC · SCIM 2.0</span></dd></div>
       <div><dt>Policy</dt><dd>12 TOML sections <span>· minisign Ed25519 · serial, expiry and rollback guard</span></dd></div>
       <div><dt>Device trust</dt><dd>Ed25519 device key <span>· optional TPM 2.0 attestation</span></dd></div>
+      <div><dt>Cryptography</dt><dd>Hybrid ML-KEM TLS 1.3 &amp; SSH <span>· LUKS2 512-bit XTS PQ audit · <code>obuntu-crypto</code></span> <span class="fs-badge fs-tested fs-hidden" data-feature="pqc-and-kernel7" hidden></span></dd></div>
       <div><dt>Rollout</dt><dd><code>canary</code> → <code>pilot</code> → <code>standard</code> <span>· custom rings · health-gated</span></dd></div>
       <div><dt>Evidence</dt><dd>Cyber Essentials Plus archives <span>for your assessor · signed · retention-locked</span></dd></div>
       <div><dt>Status</dt><dd><span class="fs-badge fs-vm" data-feature="enterprise-center" title="Tested 2026-12-17 in Obuntu test VM (real hardware test pending)">VM tested</span> <a href="../status/">Feature status</a></dd></div>
@@ -932,7 +933,7 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
         <h3>Posture booleans &amp; release versions</h3>
         <ul class="specs">
           <li><strong>OS &amp; ring</strong><span>Ubuntu 26.04 / Obuntu package version, architecture, assigned update ring and active policy serial.</span></li>
-          <li><strong>Hardening flags</strong><span>Boolean pass/fail for LUKS2 disk encryption, Secure Boot, UFW firewall, AppArmor, automatic updates and idle screen lock.</span></li>
+          <li><strong>Hardening flags</strong><span>Boolean pass/fail for LUKS2 512-bit XTS disk encryption, Secure Boot, UFW firewall, AppArmor, automatic updates and idle screen lock.</span></li>
           <li><strong>Vulnerability counts</strong><span>Aggregate fixable CVE counts and pending remote action receipts (lock / wipe status).</span></li>
         </ul>
       </article>
