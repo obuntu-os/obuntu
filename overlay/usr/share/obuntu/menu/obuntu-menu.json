@@ -1279,6 +1279,25 @@
           ]
         },
         {
+          "id": "launcher_style",
+          "icon": "󰍉",
+          "label": "Launcher style",
+          "keywords": "spotlight bar compact full menu super space launcher",
+          "state": "obuntu-menu style status",
+          "choices": [
+            {
+              "value": "full",
+              "label": "Full menu",
+              "cmd": "obuntu-menu style full"
+            },
+            {
+              "value": "compact",
+              "label": "Spotlight bar",
+              "cmd": "obuntu-menu style compact"
+            }
+          ]
+        },
+        {
           "id": "dock_previews",
           "icon": "󰍹",
           "label": "Window previews on the dock",

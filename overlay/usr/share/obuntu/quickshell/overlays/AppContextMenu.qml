@@ -70,6 +70,12 @@ Rectangle {
             out.push({ id: "copy", label: "Copy path", glyph: "󰆏" });
         } else if (k === "calc") {
             out.push({ id: "copy", label: "Copy result", glyph: "󰆏" });
+        } else if (k === "window") {
+            out.push({ id: "open", label: "Focus window", glyph: "󰖯" });
+            out.push({ id: "copy", label: "Copy title", glyph: "󰆏" });
+        } else if (k === "url") {
+            out.push({ id: "open", label: "Open in browser", glyph: "󰖟" });
+            out.push({ id: "copy", label: "Copy URL", glyph: "󰆏" });
         } else if (k === "ai") {
             out.push({ id: "open", label: "Ask AI", glyph: "✦" });
             out.push({ id: "copy", label: "Copy text", glyph: "󰆏" });

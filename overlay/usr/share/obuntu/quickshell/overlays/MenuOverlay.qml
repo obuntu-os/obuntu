@@ -6,11 +6,13 @@ import QtQuick
 import QtQuick.Layouts
 import qs.controls
 import qs.theme
+import "SpotlightHelpers.js" as Spot
 
-// Obuntu launcher & command menu (Super+Space, Super+Alt+Space for apps).
-// One search box at the top searches everything at once: installed apps,
-// every setting/action in every submenu, maths, files and the AI. Inside a
-// submenu the search filters that submenu first, then shows matches elsewhere.
+// Obuntu Unified Spotlight + Grouped Command Palette (Super+Space, Super+Alt+Space for apps).
+// One search box at the top searches everything at once: installed apps, open
+// windows, every setting/action in every submenu, files, maths, unit conversions,
+// world time, URLs and the AI. Inside a submenu the search filters that submenu
+// first, then shows matches elsewhere.
 // Prefixes still work:  ? ask AI   ! AI shell command   @ computer pilot
 //                       = calculator   / files in ~
 PanelWindow {
@@ -27,6 +29,16 @@ PanelWindow {
     property bool kbSel: false          // selection last moved by the keyboard: draw the focus ring
     property var menuData: ({})
     property var fileResults: []
+    property var autoFileResults: []
+    property string autoFileQuery: ""
+    property string fileSearchKind: ""
+    property string fileSearchTerm: ""
+    property int fileSearchSeq: 0
+    property var openWindows: []
+    property string lastResultKey: ""
+    readonly property string launcherConfigPath: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/obuntu/launcher.json"
+    property bool compactMode: false
+    property bool browseExpanded: false
     readonly property var recent: overlay.actions ? overlay.actions.recent : ({})     // desktop entry id -> { n: launches, t: last launch ms }
     property var lastTriggerTs: null
     property bool triggerPrimed: false
@@ -34,6 +46,8 @@ PanelWindow {
     readonly property string trimmedQuery: query.trim()
     readonly property bool aiPrefixActive: /^[?!@]/.test(trimmedQuery)
     readonly property bool filePrefixActive: trimmedQuery.startsWith("/")
+    readonly property bool specialPrefixActive: /^[?!@=/]/.test(trimmedQuery)
+    readonly property bool compactCollapsed: compactMode && !browseExpanded && trimmedQuery.length === 0 && currentMenuId === "root"
     readonly property var results: buildResults()
 
     visible: open
@@ -54,17 +68,66 @@ PanelWindow {
         // items would never show up. A menu id the old data lacks opens once loaded.
         pendingMenuId = (menuId === "apps" || menuData[menuId]) ? "" : (menuId || "");
         menuFile.reload();
+        launcherConfigFile.reload();
         currentMenuId = (menuId === "apps" || menuData[menuId]) ? menuId : "root";
         query = "";
         fileResults = [];
+        autoFileResults = [];
+        autoFileQuery = "";
+        browseExpanded = false;
+        lastResultKey = "";
         selectedIndex = 0;
         selectedChoiceIndex = -1;
         kbSel = false;
         lastMouse = Qt.point(-1, -1);
         open = true;
         searchInput.forceActiveFocus();
+        snapshotWindows();
         checkConditions();
         checkStates();
+    }
+
+    // One-shot live Hyprland window snapshot when the launcher opens (zero polling)
+    function snapshotWindows() {
+        if (windowSnapshotProc.running) return;
+        windowSnapshotProc.command = ["sh", "-c", "command -v hyprctl >/dev/null 2>&1 && hyprctl -j clients 2>/dev/null || echo '[]'"];
+        windowSnapshotProc.running = true;
+    }
+    Process {
+        id: windowSnapshotProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const raw = JSON.parse(this.text || "[]");
+                    if (!Array.isArray(raw)) { overlay.openWindows = []; return; }
+                    const out = [];
+                    for (let i = 0; i < raw.length; i++) {
+                        const c = raw[i];
+                        if (!c || !c.address || c.mapped === false) continue;
+                        const cls = String(c["class"] || "");
+                        if (cls === "org.quickshell" || cls === "obuntu-launcher") continue;
+                        const ws = c.workspace || {};
+                        const wsName = String(ws.name || "");
+                        const wsId = Number(ws.id || 0);
+                        const minimized = wsName.indexOf("special:minimized") === 0;
+                        out.push({
+                            address: String(c.address),
+                            title: String(c.title || ""),
+                            cls: cls,
+                            initialTitle: String(c.initialTitle || ""),
+                            wsId: wsId,
+                            wsName: wsName,
+                            minimized: minimized,
+                            focusHistoryID: typeof c.focusHistoryID === "number" ? c.focusHistoryID : 999
+                        });
+                    }
+                    out.sort((a, b) => a.focusHistoryID - b.focusHistoryID);
+                    overlay.openWindows = out;
+                } catch (e) {
+                    overlay.openWindows = [];
+                }
+            }
+        }
     }
 
     // Toggles carry "state": "<command printing on/off>": shown on the right of the row
@@ -160,6 +223,7 @@ PanelWindow {
         // The same on the rows already showing (after a file search, say): the first row of that kind
         function contextnow(kind: string, label: string): void { overlay.ctxKind = kind; overlay.ctxLabel = label; ctxTimer.restart(); }
         function state(): string { return overlay.open + "|" + overlay.currentMenuId + "|" + overlay.query; }
+        function compact(): string { return overlay.compactMode + "|" + overlay.browseExpanded + "|" + overlay.compactCollapsed; }
         function sel(): string { return String(overlay.selectedIndex); }
         // The favourites as stored, and a click as the real pointer would send it: "<button>|<row label>" on the row with that label
         function favs(): string { return overlay.actions ? overlay.actions.favs.join(";") : ""; }
@@ -215,6 +279,24 @@ PanelWindow {
         }
     }
     property string menuRaw: ""
+
+    // Optional Spotlight launcher preferences (~/.config/obuntu/launcher.json)
+    FileView {
+        id: launcherConfigFile
+        path: overlay.launcherConfigPath
+        printErrors: false   // optional file: a missing one is normal, not log spam
+        watchChanges: true
+        onFileChanged: reload()
+        onLoadFailed: overlay.compactMode = false
+        onLoaded: {
+            try {
+                const cfg = JSON.parse(text());
+                overlay.compactMode = !!(cfg && cfg.compact === true);
+            } catch (e) {
+                overlay.compactMode = false;
+            }
+        }
+    }
 
     // obuntu-menu writes {"menu": "<id>"} here to open/toggle us
     FileView {
@@ -330,6 +412,35 @@ PanelWindow {
     function appRow(a) {
         return { kind: "app", app: a, label: a.name, sub: a.genericName || a.comment || "", image: iconFor(a.icon), icon: "󰣆" };
     }
+    function iconForWindow(w) {
+        if (!w) return "";
+        const cls = (w.cls || "").toLowerCase();
+        const initT = (w.initialTitle || "").toLowerCase();
+        if (cls || initT) {
+            const hit = overlay.apps.find(a => {
+                const id = String(a.id || "").toLowerCase();
+                const sc = String(a.startupClass || "").toLowerCase();
+                const nm = String(a.name || "").toLowerCase();
+                return (cls && (sc === cls || id === cls || id.endsWith("." + cls) || nm === cls))
+                    || (initT && nm === initT);
+            });
+            if (hit && hit.icon) return iconFor(hit.icon);
+        }
+        return cls ? iconFor(cls) : "";
+    }
+    function matchWindow(w, q) {
+        return Math.max(score(w.title, q, true),
+                        score(w.cls, q, true) * 0.9,
+                        score(w.initialTitle, q, true) * 0.85);
+    }
+    function windowRow(w) {
+        const title = w.title || w.initialTitle || w.cls || "Window";
+        const sub = (w.cls && w.cls.toLowerCase() !== title.toLowerCase()) ? w.cls
+                  : (w.initialTitle && w.initialTitle !== title ? w.initialTitle : "");
+        const badge = w.minimized ? "Minimized" : (w.wsId > 0 ? "WS " + w.wsId : (w.wsName || ""));
+        return { kind: "window", win: w, label: title, sub: sub, badge: badge, minimized: w.minimized,
+                 image: iconForWindow(w), icon: "󰖯" };
+    }
     function actionRow(it) {
         const choices = Array.isArray(it.choices) && it.choices.length > 0 ? it.choices : null;
         return { kind: "action", item: it, label: it.label, sub: it.path || "", icon: it.icon || "•", chevron: !!it.submenu,
@@ -411,14 +522,32 @@ PanelWindow {
         }
 
         // ----- searching -----
+        const spot = (typeof Spot !== "undefined") ? Spot : null;
         const calc = safeCalc(q);
         if (calc) rows.push({ kind: "calc", icon: "󰃬", value: calc, label: calc, sub: q + "  ·  Enter copies" });
+
+        const conv = (!calc && spot) ? spot.convertUnit(q) : null;
+        if (conv) rows.push({ kind: "calc", icon: "󰑡", value: conv.value, label: conv.value, sub: conv.summary + "  ·  Enter copies" });
+
+        const wt = (!calc && !conv && spot) ? spot.worldTime(q) : null;
+        if (wt) rows.push({ kind: "calc", icon: "󰥔", value: wt.value, label: wt.value, sub: wt.summary + "  ·  Enter copies" });
+
+        const urlHit = (!calc && !conv && !wt && spot) ? spot.detectUrl(q) : null;
+        if (urlHit) rows.push({ kind: "url", icon: "󰖟", url: urlHit.url, label: "Open in browser: " + urlHit.display, sub: urlHit.url + "  ·  Enter opens" });
 
         // Only apps that match; how often you use one only breaks ties (adding it before
         // the filter let every recently used app match every query)
         const appHits = overlay.apps.map(a => ({ a, m: matchApp(a, ql) }))
             .filter(x => x.m > 0).map(x => ({ a: x.a, s: x.m + Math.min(10, appScore(x.a) * 2) }))
             .sort((x, y) => y.s - x.s).map(x => x.a);
+        const winHits = (overlay.openWindows || [])
+            .map(w => ({ w, s: matchWindow(w, ql) }))
+            .filter(x => x.s > 0)
+            .sort((x, y) => (y.s - x.s) || (x.w.focusHistoryID - y.w.focusHistoryID))
+            .slice(0, 4)
+            .map(x => x.w);
+        const autoFiles = (overlay.autoFileQuery === q && Array.isArray(overlay.autoFileResults) && overlay.autoFileResults.length > 0)
+            ? overlay.autoFileResults.slice(0, 5) : [];
         const inRemoveMenu = overlay.currentMenuId === "apps.remove";
         const allowDestructive = inRemoveMenu || hasDestructiveIntent(ql);
         const actHits = overlay.allActions
@@ -460,10 +589,14 @@ PanelWindow {
             if (here.length) { header("In " + (node.title || "this menu")); here.slice(0, 8).forEach(it => rows.push(actionRow(it))); }
             const others = actHits.filter(it => here.indexOf(it) < 0);
             if (appHits.length) { header("Apps"); appHits.slice(0, 5).forEach(a => rows.push(appRow(a))); }
+            if (winHits.length) { header("Open windows"); winHits.forEach(w => rows.push(windowRow(w))); }
             if (others.length) { header("Elsewhere"); others.slice(0, 6).forEach(it => rows.push(actionRow(it))); }
+            if (autoFiles.length) { header("Files"); autoFiles.forEach(f => rows.push(f)); }
         } else {
             if (appHits.length) { header("Apps"); appHits.slice(0, inApps ? 30 : 6).forEach(a => rows.push(appRow(a))); }
+            if (winHits.length) { header("Open windows"); winHits.forEach(w => rows.push(windowRow(w))); }
             if (actHits.length) { header("Settings & actions"); actHits.slice(0, inApps ? 4 : 8).forEach(it => rows.push(actionRow(it))); }
+            if (autoFiles.length) { header("Files"); autoFiles.forEach(f => rows.push(f)); }
         }
         rows.push({ kind: "ai", icon: "✦", label: "Ask AI: " + q, sub: "Or start with ? to go straight to AI" });
         rows.push({ kind: "files", icon: "󰈞", label: "Search files for “" + q + "”" });
@@ -500,7 +633,14 @@ PanelWindow {
         list.positionViewAtIndex(overlay.selectedIndex, ListView.Contain);
     }
     onSelectedIndexChanged: selectedChoiceIndex = -1
-    onResultsChanged: { selectedIndex = firstSelectable(); selectedChoiceIndex = -1; }
+    onResultsChanged: {
+        const key = currentMenuId + "\0" + trimmedQuery + "\0" + (compactCollapsed ? "1" : "0");
+        if (key !== lastResultKey || !selectable(selectedIndex)) {
+            lastResultKey = key;
+            selectedIndex = firstSelectable();
+            selectedChoiceIndex = -1;
+        }
+    }
 
     // ---------- actions ----------
     // Pin apps to the dock from search (button on the row, or Ctrl+P)
@@ -510,7 +650,7 @@ PanelWindow {
     // ---------- options menu (right-click, Menu key, Shift+F10): every row has one ----------
     property string ctxKind: "app"       // for the test hooks: which kind of row ctxTimer opens
     property string ctxLabel: ""
-    function menuKind(r) { return !!r && ["app", "action", "file", "calc", "ai", "files"].indexOf(r.kind) >= 0; }
+    function menuKind(r) { return !!r && ["app", "action", "file", "calc", "ai", "files", "window", "url"].indexOf(r.kind) >= 0; }
     function openContext(r, pt, keyboard) {
         if (!overlay.menuKind(r)) return;
         const i = overlay.results.indexOf(r);
@@ -623,6 +763,14 @@ PanelWindow {
         ev.accepted = true;
         if (appMenu.handleKey(ev)) return;
         const k = ev.key;
+        if (overlay.compactCollapsed) {
+            if (k === Qt.Key_Down || k === Qt.Key_Tab) {
+                overlay.browseExpanded = true;
+                overlay.kbSel = true;
+                overlay.selectedIndex = overlay.firstSelectable();
+            }
+            return;
+        }
         if (k === Qt.Key_Down || k === Qt.Key_Tab) overlay.move(1);
         else if (k === Qt.Key_Up || k === Qt.Key_Backtab) overlay.move(-1);
         else overlay.activate(overlay.results[overlay.selectedIndex]);
@@ -646,7 +794,7 @@ PanelWindow {
         else if (id === "pin") overlay.togglePin(r);
         else if (id === "shortcut") { if (a) { overlay.open = false; a.assignShortcut(r); } }
         else if (id === "copy") {
-            if (a) a.copy(r.kind === "file" ? r.filepath : r.kind === "calc" ? r.value : r.kind === "action" ? a.commandOf(r) : overlay.trimmedQuery);
+            if (a) a.copy(r.kind === "file" ? r.filepath : r.kind === "calc" ? r.value : r.kind === "url" ? r.url : r.kind === "window" ? r.label : r.kind === "action" ? a.commandOf(r) : overlay.trimmedQuery);
         }
         else if (id === "folder") { overlay.open = false; if (a) a.openFolder(r.filepath); }
         else if (id === "winapp") { overlay.open = false; if (a) a.openWithWindows(r.filepath); }
@@ -691,6 +839,31 @@ PanelWindow {
             Quickshell.execDetached(["wl-copy", r.value]);
             overlay.open = false;
             return;
+        case "url":
+            if (!r.url) return;
+            overlay.open = false;
+            Quickshell.execDetached(["xdg-open", r.url]);
+            return;
+        case "window": {
+            const w = r.win;
+            if (!w || !w.address || !/^0x[0-9a-f]+$/i.test(w.address)) return;
+            overlay.open = false;
+            if (w.minimized) {
+                const ws = (Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.id > 0)
+                    ? String(Hyprland.focusedWorkspace.id) : "+0";
+                Quickshell.execDetached(["sh", "-c",
+                    'hyprctl dispatch movetoworkspace "$1,address:$2" >/dev/null 2>&1; ' +
+                    'hyprctl dispatch focuswindow "address:$2" >/dev/null 2>&1; ' +
+                    'hyprctl dispatch alterzorder "top,address:$2" >/dev/null 2>&1',
+                    "_", ws, w.address]);
+            } else {
+                Quickshell.execDetached(["sh", "-c",
+                    'hyprctl dispatch focuswindow "address:$1" >/dev/null 2>&1; ' +
+                    'hyprctl dispatch alterzorder "top,address:$1" >/dev/null 2>&1',
+                    "_", w.address]);
+            }
+            return;
+        }
         case "files":
             overlay.query = "/ " + overlay.trimmedQuery;
             return;
@@ -733,31 +906,88 @@ PanelWindow {
     readonly property string placeTitle: currentMenuId === "apps" ? "Apps"
         : currentMenuId === "root" ? "" : ((menuData[currentMenuId] || {}).title || "").replace(/\.\.\.$|…$/, "")
 
-    // ---------- file search (only while typing "/ term") ----------
+    // ---------- file search (explicit "/ term" and automatic Spotlight search for 3+ chars) ----------
     // (reads the query itself: a pasted "/ term" must not race the filePrefixActive binding)
-    onTrimmedQueryChanged: if (trimmedQuery.startsWith("/")) fileSearchDebounce.restart()
+    onTrimmedQueryChanged: {
+        const q = trimmedQuery;
+        if (q.startsWith("/")) {
+            autoFileSearchDebounce.stop();
+            autoFileResults = [];
+            autoFileQuery = "";
+            fileSearchDebounce.restart();
+        } else if (q.length >= 3 && !/^[?!@=]/.test(q)) {
+            fileSearchDebounce.stop();
+            fileResults = [];
+            autoFileSearchDebounce.restart();
+        } else {
+            fileSearchDebounce.stop();
+            autoFileSearchDebounce.stop();
+            fileResults = [];
+            autoFileResults = [];
+            autoFileQuery = "";
+        }
+    }
     Timer {
         id: fileSearchDebounce
         interval: 150
         onTriggered: {
             const term = overlay.trimmedQuery.slice(1).trim();
             if (term.length < 2) { overlay.fileResults = []; return; }
+            if (fileSearchProc.running) fileSearchProc.running = false;
+            const seq = ++overlay.fileSearchSeq;
+            overlay.fileSearchKind = "explicit";
+            overlay.fileSearchTerm = term;
+            fileSearchProc.seq = seq;
             fileSearchProc.command = ["bash", "-c",
                 "if command -v fdfind >/dev/null; then fdfind --max-depth 6 --max-results 12 --ignore-case -- \"$1\" \"$HOME\"; " +
                 "else find \"$HOME\" -maxdepth 4 -iname \"*$1*\" 2>/dev/null | head -n 12; fi", "_", term];
             fileSearchProc.running = true;
         }
     }
+    Timer {
+        id: autoFileSearchDebounce
+        interval: 180
+        onTriggered: {
+            const term = overlay.trimmedQuery;
+            if (term.length < 3 || /^[?!@=/]/.test(term)) {
+                overlay.autoFileResults = [];
+                overlay.autoFileQuery = "";
+                return;
+            }
+            if (fileSearchProc.running) fileSearchProc.running = false;
+            const seq = ++overlay.fileSearchSeq;
+            overlay.fileSearchKind = "auto";
+            overlay.fileSearchTerm = term;
+            fileSearchProc.seq = seq;
+            fileSearchProc.command = ["bash", "-c",
+                "if command -v fdfind >/dev/null; then " +
+                "fdfind --max-depth 5 --max-results 5 --ignore-case --exclude .git --exclude node_modules --exclude target -- \"$1\" \"$HOME\"; " +
+                "else find \"$HOME\" -maxdepth 4 \\( ! -path \"$HOME\" \\( -name '.*' -o -name node_modules -o -name target \\) -prune \\) -o \\( ! -path \"$HOME\" -iname \"*$1*\" -print \\) 2>/dev/null | head -n 5; fi",
+                "_", term];
+            fileSearchProc.running = true;
+        }
+    }
     Process {
         id: fileSearchProc
+        property int seq: 0
         stdout: StdioCollector {
             onStreamFinished: {
+                if (fileSearchProc.seq !== overlay.fileSearchSeq) return;
                 const home = Quickshell.env("HOME") || "";
-                overlay.fileResults = this.text.trim().split("\n").filter(s => s).map(p => {
+                const rows = this.text.trim().split("\n").filter(s => s).map(p => {
                     const name = p.replace(/\/$/, "").split("/").pop();
                     const dir = p.slice(0, p.length - name.length).replace(home, "~");
                     return { kind: "file", icon: p.endsWith("/") ? "󰉋" : "󰈙", label: name, sub: dir, filepath: p };
                 });
+                if (overlay.fileSearchKind === "explicit") {
+                    if (overlay.trimmedQuery.startsWith("/") && overlay.trimmedQuery.slice(1).trim() === overlay.fileSearchTerm)
+                        overlay.fileResults = rows;
+                } else if (overlay.fileSearchKind === "auto") {
+                    if (!overlay.specialPrefixActive && overlay.trimmedQuery === overlay.fileSearchTerm) {
+                        overlay.autoFileResults = rows.slice(0, 5);
+                        overlay.autoFileQuery = overlay.fileSearchTerm;
+                    }
+                }
             }
         }
     }
@@ -780,13 +1010,16 @@ PanelWindow {
     Rectangle {
         id: card
         width: Math.min(640, overlay.width - 40)
-        height: 60 + 1 + Math.min(overlay.height * 0.62, Math.max(40, list.contentHeight)) + 16 + 1 + 34
+        height: overlay.compactCollapsed
+            ? (60 + 1 + 36)
+            : (60 + 1 + Math.min(overlay.height * 0.62, Math.max(40, list.contentHeight)) + 16 + 1 + 34)
         anchors.horizontalCenter: parent.horizontalCenter
         y: Math.round(overlay.height * 0.16)
         radius: 16
         color: overlay.theme.bg
         border.color: overlay.aiPrefixActive ? overlay.theme.cyan : overlay.theme.border
         border.width: 1
+        Behavior on height { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
         MouseArea { anchors.fill: parent }
 
         ColumnLayout {
@@ -869,7 +1102,7 @@ PanelWindow {
                         anchors.verticalCenter: parent.verticalCenter
                         visible: overlay.query.length === 0
                         text: overlay.currentMenuId === "apps" ? "Search apps…"
-                            : overlay.currentMenuId === "root" ? "Search apps, settings, files…" : "Search " + overlay.placeTitle.toLowerCase() + " and everything else…"
+                            : overlay.currentMenuId === "root" ? "Search apps, windows, files, settings…" : "Search " + overlay.placeTitle.toLowerCase() + " and everything else…"
                         color: overlay.theme.muted
                         font.family: Theme.font; font.pixelSize: 17
                     }
@@ -877,8 +1110,54 @@ PanelWindow {
             }
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: overlay.theme.border }
 
+            // Compact Spotlight bar hint (shown only when compact mode is active & root is collapsed)
+            RowLayout {
+                visible: overlay.compactCollapsed
+                Layout.fillWidth: true
+                Layout.fillHeight: false
+                Layout.preferredHeight: 36
+                Layout.leftMargin: 18
+                Layout.rightMargin: 14
+                spacing: 8
+                Text {
+                    Layout.fillWidth: true
+                    text: "Type to search apps, windows, files, settings, math & units"
+                    color: overlay.theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textSm
+                    elide: Text.ElideRight
+                }
+                Rectangle {
+                    implicitWidth: browseLbl.implicitWidth + 16
+                    implicitHeight: Theme.chipH
+                    radius: Theme.radiusSm
+                    color: browseMa.containsMouse ? overlay.theme.surface : "transparent"
+                    border.width: 1
+                    border.color: overlay.theme.border
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Browse menu"
+                    Accessible.onPressAction: { overlay.browseExpanded = true; overlay.kbSel = false; }
+                    Text {
+                        id: browseLbl
+                        anchors.centerIn: parent
+                        text: "↓ Browse menu"
+                        color: browseMa.containsMouse ? overlay.theme.fg : overlay.theme.muted
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textSm
+                    }
+                    MouseArea {
+                        id: browseMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: { overlay.browseExpanded = true; overlay.kbSel = false; }
+                    }
+                }
+            }
+
             ListView {
                 id: list
+                visible: !overlay.compactCollapsed
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.margins: 8
@@ -1078,6 +1357,21 @@ PanelWindow {
                                 }
                             }
                         }
+                        // Workspace badge for already-open windows ("WS 2" or "Minimized")
+                        Rectangle {
+                            visible: modelData.kind === "window" && !!modelData.badge
+                            implicitWidth: wsBadgeT.implicitWidth + 14; implicitHeight: 18; radius: Theme.radiusXs
+                            color: modelData.minimized ? "transparent" : Theme.alpha(overlay.theme.accent, 0.14)
+                            border.width: 1
+                            border.color: modelData.minimized ? overlay.theme.border : Theme.alpha(overlay.theme.accent, 0.4)
+                            Text {
+                                id: wsBadgeT
+                                anchors.centerIn: parent
+                                text: modelData.badge || ""
+                                color: modelData.minimized ? overlay.theme.muted : overlay.theme.fg
+                                font.family: Theme.mono; font.pixelSize: Theme.textXs; font.weight: Font.DemiBold
+                            }
+                        }
                         // A toggle's current state, then the keyboard shortcut, right-aligned
                         Rectangle {
                             visible: !!rowItem.rowState && !rowItem.hasChoices
@@ -1127,8 +1421,9 @@ PanelWindow {
             }
 
             // Footer hints
-            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: overlay.theme.border }
+            Rectangle { visible: !overlay.compactCollapsed; Layout.fillWidth: true; implicitHeight: 1; color: overlay.theme.border }
             RowLayout {
+                visible: !overlay.compactCollapsed
                 Layout.fillWidth: true
                 Layout.fillHeight: false
                 Layout.preferredHeight: 34
