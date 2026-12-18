@@ -39,7 +39,7 @@ DRY="${OBUNTU_APPS_DRY_RUN:-0}"
 SELF="/usr/local/bin/obuntu-apps-setup"
 
 SETS="bare standard"
-FILE_MANAGERS="flea thunar"
+FILE_MANAGERS="flea thunar none"
 BROWSERS="zen ladybird firefox chromium brave chrome none"
 WINDOW_LAYOUTS="freedom stacked tiling master"
 DOCK_STYLES="obuntu spacedock autohide hidden"
@@ -288,15 +288,149 @@ install_browser() {
   esac
 }
 
+# Pre-seed desktop preferences (window layout, dock style + previews, bar style, theme,
+# and first-login marker) into newly created users' home directories AND /etc/skel during
+# ISO late-commands so the very first boot lands directly on the user's finished desktop.
+preseed_one_home() {   # preseed_one_home home_dir is_skel [user] [uid] [gid]
+  local home="$1" is_skel="${2:-0}" user="${3:-}" uid="${4:-}" gid="${5:-}"
+  [[ -n "$home" && -d "$home" ]] || return 0
+  if [[ -z "$C_WINDOW_LAYOUT" && -z "$C_DOCK_STYLE" && -z "$C_BAR_STYLE" && -z "$C_THEME" && "$C_ASKED" != "installer" ]]; then
+    return 0
+  fi
+  local cfg="${home}/.config" st="${home}/.local/state/obuntu"
+  if [[ "$DRY" == 1 ]]; then
+    [[ -n "$C_WINDOW_LAYOUT" ]] && say "[dry-run] pre-seed ${home}: window-layout=${C_WINDOW_LAYOUT}"
+    [[ -n "$C_DOCK_STYLE" ]] && say "[dry-run] pre-seed ${home}: dock-style=${C_DOCK_STYLE}$([[ "$C_DOCK_STYLE" == spacedock ]] && printf ' (previews=on)')"
+    [[ -n "$C_BAR_STYLE" ]] && say "[dry-run] pre-seed ${home}: bar-style=${C_BAR_STYLE}"
+    [[ "$is_skel" == "0" && -n "$C_THEME" ]] && say "[dry-run] pre-seed ${home}: theme=${C_THEME}"
+    [[ "$C_ASKED" == "installer" ]] && say "[dry-run] pre-seed ${home}: apps-setup-asked"
+    return 0
+  fi
+
+  mkdir -p "${cfg}/obuntu" "${st}"
+
+  if [[ -n "$C_WINDOW_LAYOUT" && "$(cat "$st/apps-layout-done" 2>/dev/null)" != "$C_WINDOW_LAYOUT" ]]; then
+    printf '%s\n' "$C_WINDOW_LAYOUT" > "${cfg}/obuntu/window-layout"
+    if command -v obuntu-window >/dev/null 2>&1; then
+      HOME="$home" XDG_CONFIG_HOME="$cfg" obuntu-window layout "$C_WINDOW_LAYOUT" --no-reload --quiet >/dev/null 2>&1 || true
+    fi
+    printf '%s\n' "$C_WINDOW_LAYOUT" > "$st/apps-layout-done"
+  fi
+
+  if [[ -n "$C_DOCK_STYLE" && "$(cat "$st/apps-dock-done" 2>/dev/null)" != "$C_DOCK_STYLE" ]]; then
+    if command -v obuntu-dock >/dev/null 2>&1; then
+      case "$C_DOCK_STYLE" in
+        obuntu)
+          HOME="$home" XDG_CONFIG_HOME="$cfg" OBUNTU_DOCK_NO_SPAWN=1 obuntu-dock set style obuntu >/dev/null 2>&1 || true
+          HOME="$home" XDG_CONFIG_HOME="$cfg" OBUNTU_DOCK_NO_SPAWN=1 obuntu-dock set autohide off >/dev/null 2>&1 || true
+          ;;
+        spacedock)
+          HOME="$home" XDG_CONFIG_HOME="$cfg" OBUNTU_DOCK_NO_SPAWN=1 obuntu-dock set style spacedock >/dev/null 2>&1 || true
+          HOME="$home" XDG_CONFIG_HOME="$cfg" OBUNTU_DOCK_NO_SPAWN=1 obuntu-dock set autohide off >/dev/null 2>&1 || true
+          HOME="$home" XDG_CONFIG_HOME="$cfg" OBUNTU_DOCK_NO_SPAWN=1 obuntu-dock set previews on >/dev/null 2>&1 || true
+          ;;
+        autohide)
+          HOME="$home" XDG_CONFIG_HOME="$cfg" OBUNTU_DOCK_NO_SPAWN=1 obuntu-dock set style obuntu >/dev/null 2>&1 || true
+          HOME="$home" XDG_CONFIG_HOME="$cfg" OBUNTU_DOCK_NO_SPAWN=1 obuntu-dock set autohide smart >/dev/null 2>&1 || true
+          ;;
+        hidden)
+          HOME="$home" XDG_CONFIG_HOME="$cfg" OBUNTU_DOCK_NO_SPAWN=1 obuntu-dock set style obuntu >/dev/null 2>&1 || true
+          HOME="$home" XDG_CONFIG_HOME="$cfg" OBUNTU_DOCK_NO_SPAWN=1 obuntu-dock set autohide on >/dev/null 2>&1 || true
+          ;;
+      esac
+      printf '%s\n' "$C_DOCK_STYLE" > "$st/apps-dock-done"
+    fi
+  fi
+
+  if [[ -n "$C_BAR_STYLE" && "$(cat "$st/apps-bar-done" 2>/dev/null)" != "$C_BAR_STYLE" ]]; then
+    if command -v obuntu-bar >/dev/null 2>&1; then
+      case "$C_BAR_STYLE" in
+        default)
+          HOME="$home" XDG_CONFIG_HOME="$cfg" obuntu-bar set visible true >/dev/null 2>&1 || true
+          HOME="$home" XDG_CONFIG_HOME="$cfg" obuntu-bar set autohide false >/dev/null 2>&1 || true
+          ;;
+        minimal)
+          HOME="$home" XDG_CONFIG_HOME="$cfg" obuntu-bar set visible true >/dev/null 2>&1 || true
+          HOME="$home" XDG_CONFIG_HOME="$cfg" obuntu-bar set date short >/dev/null 2>&1 || true
+          HOME="$home" XDG_CONFIG_HOME="$cfg" obuntu-bar set battery_pct false >/dev/null 2>&1 || true
+          ;;
+        autohide)
+          HOME="$home" XDG_CONFIG_HOME="$cfg" obuntu-bar set visible true >/dev/null 2>&1 || true
+          HOME="$home" XDG_CONFIG_HOME="$cfg" obuntu-bar set autohide true >/dev/null 2>&1 || true
+          ;;
+        hidden)
+          HOME="$home" XDG_CONFIG_HOME="$cfg" obuntu-bar set visible false >/dev/null 2>&1 || true
+          ;;
+      esac
+      printf '%s\n' "$C_BAR_STYLE" > "$st/apps-bar-done"
+    fi
+  fi
+
+  if [[ "$is_skel" == "0" && -n "$C_THEME" && "$(cat "$st/apps-theme-done" 2>/dev/null)" != "$C_THEME" ]]; then
+    if command -v obuntu-theme-set >/dev/null 2>&1; then
+      if [[ $EUID -eq 0 && -n "$user" ]] && command -v runuser >/dev/null 2>&1 && id -u "$user" >/dev/null 2>&1; then
+        chown -R "${uid}:${gid}" "${home}/.config" "${home}/.local" 2>/dev/null || true
+        runuser -u "$user" -- env -u WAYLAND_DISPLAY HOME="$home" XDG_CONFIG_HOME="$cfg" XDG_STATE_HOME="${home}/.local/state" \
+          obuntu-theme-set --no-reload "$C_THEME" >/dev/null 2>&1 || true
+      else
+        env -u WAYLAND_DISPLAY HOME="$home" XDG_CONFIG_HOME="$cfg" XDG_STATE_HOME="${home}/.local/state" \
+          obuntu-theme-set --no-reload "$C_THEME" >/dev/null 2>&1 || true
+      fi
+      printf '%s\n' "$C_THEME" > "$st/apps-theme-done"
+    fi
+  fi
+
+  if [[ "$C_ASKED" == "installer" ]]; then
+    touch "$st/apps-setup-asked"
+  fi
+
+  if [[ "$is_skel" == "0" && $EUID -eq 0 && -n "$uid" && -n "$gid" ]]; then
+    chown -R "${uid}:${gid}" "${home}/.config" "${home}/.local" 2>/dev/null || true
+  fi
+}
+
+preseed_desktop_choices() {
+  if [[ -z "$C_WINDOW_LAYOUT" && -z "$C_DOCK_STYLE" && -z "$C_BAR_STYLE" && -z "$C_THEME" && "$C_ASKED" != "installer" ]]; then
+    return 0
+  fi
+  local skel="${OBUNTU_SKEL_DIR:-/etc/skel}"
+  local passwd_file="${OBUNTU_PASSWD_FILE:-/etc/passwd}"
+  if [[ -n "${OBUNTU_PRESEED_HOMES:-}" ]]; then
+    local h
+    IFS=':' read -r -a _homes <<<"${OBUNTU_PRESEED_HOMES}"
+    for h in "${_homes[@]}"; do
+      [[ -n "$h" ]] && preseed_one_home "$h" 0 "" "" ""
+    done
+  elif [[ -r "$passwd_file" ]]; then
+    local uname _pw uid gid _gecos uhome _shell
+    while IFS=':' read -r uname _pw uid gid _gecos uhome _shell; do
+      [[ "$uid" =~ ^[0-9]+$ ]] || continue
+      if (( uid >= 1000 && uid < 65534 )) && [[ -d "$uhome" && "$uhome" == /home/* ]]; then
+        preseed_one_home "$uhome" 0 "$uname" "$uid" "$gid"
+      fi
+    done < "$passwd_file"
+  fi
+  if [[ -d "$skel" ]]; then
+    preseed_one_home "$skel" 1 "" "" ""
+  fi
+}
+
 install_system() {
-  if [[ $EUID -ne 0 && "$DRY" != 1 ]]; then echo "install-system needs root." >&2; return 1; fi
+  if [[ $EUID -ne 0 && "$DRY" != 1 ]]; then
+    if [[ "${OBUNTU_TEST_ALLOW_NONROOT:-0}" != "1" || "$CHOICES" == "/etc/obuntu/setup-choices" ]]; then
+      echo "install-system needs root." >&2; return 1
+    fi
+  fi
   load_choices || say "No choices saved in ${CHOICES}: using Bare + Flea + Zen."
   say "Obuntu apps: set=${C_SET} files=${C_FILES} browser=${C_BROWSER} add-ons=${C_ADDONS:-none}"
   local ok=0
   # Ghostty is the terminal in every set (foot stays as a hidden helper for Obuntu's tools).
   apt_install ghostty || ok=1
-  # File manager: Flea (default) or Thunar. Swapping removes the other cleanly once the chosen one installs.
-  if [[ "$C_FILES" == thunar ]]; then
+  # File manager: Flea (recommended), Thunar, or none (terminal only — smallest footprint).
+  if [[ "$C_FILES" == none ]]; then
+    say "File manager: none (terminal only — smallest footprint)."
+    apt_purge_if_installed obuntu-flea thunar thunar-archive-plugin tumbler || true
+  elif [[ "$C_FILES" == thunar ]]; then
     say "Installing file manager: Thunar..."
     local fm_pkgs=(thunar tumbler)
     [[ "$C_SET" == standard ]] && fm_pkgs+=(thunar-archive-plugin)
@@ -372,6 +506,7 @@ install_system() {
   if [[ -n "$bdid" || -n "$fdid" ]]; then
     set_system_defaults "$bdid" "$fdid"
   fi
+  preseed_desktop_choices
   if [[ "$DRY" != 1 ]]; then
     if (( ok )); then mkdir -p "$(dirname "$INCOMPLETE")" && touch "$INCOMPLETE"; else rm -f "$INCOMPLETE"; fi
   fi
@@ -464,15 +599,20 @@ user_steps() {
         say "[dry-run] obuntu-dock set previews on"
       fi
     elif command -v obuntu-dock >/dev/null 2>&1; then
+      local no_spawn=0
+      [[ -z "${WAYLAND_DISPLAY:-}" ]] && no_spawn=1
       case "$C_DOCK_STYLE" in
-        obuntu) obuntu-dock set style obuntu >/dev/null 2>&1 || true; obuntu-dock set autohide off >/dev/null 2>&1 || true ;;
-        spacedock)
-          obuntu-dock set style spacedock >/dev/null 2>&1 || true
-          obuntu-dock set autohide off >/dev/null 2>&1 || true
-          obuntu-dock set previews on >/dev/null 2>&1 || true
+        obuntu)
+          OBUNTU_DOCK_NO_SPAWN="$no_spawn" obuntu-dock set style obuntu >/dev/null 2>&1 || true
+          OBUNTU_DOCK_NO_SPAWN="$no_spawn" obuntu-dock set autohide off >/dev/null 2>&1 || true
           ;;
-        autohide) obuntu-dock set autohide smart >/dev/null 2>&1 || true ;;
-        hidden) obuntu-dock set autohide on >/dev/null 2>&1 || true ;;
+        spacedock)
+          OBUNTU_DOCK_NO_SPAWN="$no_spawn" obuntu-dock set style spacedock >/dev/null 2>&1 || true
+          OBUNTU_DOCK_NO_SPAWN="$no_spawn" obuntu-dock set autohide off >/dev/null 2>&1 || true
+          OBUNTU_DOCK_NO_SPAWN="$no_spawn" obuntu-dock set previews on >/dev/null 2>&1 || true
+          ;;
+        autohide) OBUNTU_DOCK_NO_SPAWN="$no_spawn" obuntu-dock set autohide smart >/dev/null 2>&1 || true ;;
+        hidden) OBUNTU_DOCK_NO_SPAWN="$no_spawn" obuntu-dock set autohide on >/dev/null 2>&1 || true ;;
       esac
       printf '%s\n' "$C_DOCK_STYLE" > "$st/apps-dock-done"
     fi
@@ -518,8 +658,9 @@ fields = [
      "value": "Bare: Hyprland, the Obuntu shell, your file manager, the Ghostty terminal, settings, Wi-Fi, sound, Bluetooth "
               "and security updates. No extra apps.\nStandard adds mpv (video), imv (images), Zathura (PDF) and an archive manager."},
     {"id": "files", "type": "choice", "label": "File manager", "value": cur_files, "options": [
-        {"value": "flea", "label": "Flea", "hint": "Fast native Rust/GPUI, Quick Look, SMB/SFTP & Tailscale (Obuntu's pick)"},
-        {"value": "thunar", "label": "Thunar", "hint": "Classic lightweight GTK file manager"}]},
+        {"value": "flea", "label": "Flea (Recommended)", "hint": "Fast native Rust/GPUI, Quick Look, SMB/SFTP & Tailscale"},
+        {"value": "thunar", "label": "Thunar", "hint": "Classic lightweight GTK file manager"},
+        {"value": "none", "label": "None (terminal only)", "hint": "Smallest footprint — no graphical file manager"}]},
     {"id": "browser", "type": "choice", "label": "Default web browser", "value": cur_browser, "options": [
         {"value": "zen", "label": "Zen", "hint": "Firefox-based, privacy-first (Obuntu's pick)"},
         {"value": "ladybird", "label": "Ladybird", "hint": "Independent new engine, from Ladybird's APT repository (alpha)"},

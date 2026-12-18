@@ -1,36 +1,216 @@
 #!/usr/bin/env bash
 # ISO live-session graphical installer launcher hook.
 #
-# Launches Obuntu's native Qt6/Quickshell graphical setup wizard (`obuntu-setup-gui --install`)
-# whenever a Wayland compositor is active ($WAYLAND_DISPLAY is set) and both `obuntu-setup-gui`
-# and `qs` are available. Transparently falls back to the TUI installer (`obuntu-installer`) on
-# TTY, serial console, or headless sessions (or when obuntu.installer=tui is on the kernel cmdline).
+# Launches Obuntu's native Qt6/Quickshell graphical setup wizard (`obuntu-setup-gui --install`):
+#   1. If a Wayland compositor is already active ($WAYLAND_DISPLAY is set), runs
+#      `obuntu-setup-gui --install` directly.
+#   2. Inside the live ISO (no $WAYLAND_DISPLAY yet, DRM/KMS GPU at /dev/dri/card*),
+#      stages `obuntu-setup-gui` + Quickshell QML + themes into RAM, installs
+#      `cage quickshell qt6-wayland` into the live RAM overlay strictly offline from
+#      `/cdrom/obuntu-offline` + `/cdrom/obuntu-repo` (never touching `/etc/apt`), and
+#      launches `cage -s -- obuntu-setup-gui --install` directly on the active VT.
+#   3. If graphics cannot start, `cage` fails, or the wizard exits without writing a
+#      completion or classic-installer marker (or when `obuntu.installer=tui` is set),
+#      transparently falls back to the TUI installer (`obuntu-installer`).
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+RUN_DIR="${OBUNTU_RUN_DIR:-/run/obuntu-installer}"
+STAGE_DIR="${RUN_DIR}/stage"
+CMDLINE_FILE="${OBUNTU_CMDLINE_FILE:-/proc/cmdline}"
+DRI_DIR="${OBUNTU_DRI_DIR:-/dev/dri}"
 TUI_INSTALLER="${OBUNTU_TUI_INSTALLER:-${SELF_DIR}/obuntu-installer}"
-GUI_BIN="${OBUNTU_SETUP_GUI_BIN:-$(command -v obuntu-setup-gui 2>/dev/null || true)}"
+DONE_MARKER="${OBUNTU_INSTALLER_DONE_MARKER:-${RUN_DIR}/gui-done}"
+CLASSIC_MARKER="${OBUNTU_INSTALLER_CLASSIC_MARKER:-${RUN_DIR}/gui-classic}"
+FALLBACK_RC=75
 
+ISO_ROOT="${OBUNTU_ISO_ROOT:-}"
+if [[ -z "${ISO_ROOT}" ]]; then
+  if [[ -d /cdrom/obuntu-overlay || -d /cdrom/obuntu-offline ]]; then
+    ISO_ROOT=/cdrom
+  elif [[ -d /run/live/medium/obuntu-overlay || -d /run/live/medium/obuntu-offline ]]; then
+    ISO_ROOT=/run/live/medium
+  else
+    ISO_ROOT=/cdrom
+  fi
+fi
+
+if grep -qw 'obuntu.installer=classic' "${CMDLINE_FILE}" 2>/dev/null; then
+  exit 0
+fi
+
+fallback_to_tui() {
+  if [[ "${OBUNTU_LAUNCH_DELEGATE_FALLBACK:-0}" == "1" ]]; then
+    exit "${FALLBACK_RC}"
+  fi
+  exec /bin/bash "${TUI_INSTALLER}" "$@"
+}
+
+FORCE_TUI=0
+if grep -qw 'obuntu.installer=tui' "${CMDLINE_FILE}" 2>/dev/null || [[ "${OBUNTU_INSTALLER_FORCE_TUI:-0}" == "1" ]]; then
+  FORCE_TUI=1
+fi
+if [[ "${FORCE_TUI}" == "1" ]]; then
+  fallback_to_tui "$@"
+fi
+
+has_drm_device() {
+  local c
+  for c in "${DRI_DIR}"/card*; do
+    [[ -e "${c}" ]] && return 0
+  done
+  return 1
+}
+
+stage_overlay_assets() {
+  local src="${ISO_ROOT}/obuntu-overlay"
+  [[ -d "${src}" ]] || return 0
+  mkdir -p "${STAGE_DIR}/usr/local/bin" "${STAGE_DIR}/usr/local/lib/obuntu" "${STAGE_DIR}/usr/share/obuntu"
+  if [[ -f "${src}/usr/local/bin/obuntu-setup-gui" && ! -x "${STAGE_DIR}/usr/local/bin/obuntu-setup-gui" ]]; then
+    cp -a "${src}/usr/local/bin/obuntu-setup-gui" "${STAGE_DIR}/usr/local/bin/obuntu-setup-gui"
+    chmod u+x "${STAGE_DIR}/usr/local/bin/obuntu-setup-gui" 2>/dev/null || true
+  fi
+  if [[ -d "${src}/usr/local/lib/obuntu/installer" && ! -d "${STAGE_DIR}/usr/local/lib/obuntu/installer" ]]; then
+    cp -a "${src}/usr/local/lib/obuntu/installer" "${STAGE_DIR}/usr/local/lib/obuntu/installer"
+  fi
+  if [[ -d "${src}/usr/share/obuntu/quickshell" && ! -d "${STAGE_DIR}/usr/share/obuntu/quickshell" ]]; then
+    cp -a "${src}/usr/share/obuntu/quickshell" "${STAGE_DIR}/usr/share/obuntu/quickshell"
+  fi
+  if [[ -d "${src}/usr/share/obuntu/themes" && ! -d "${STAGE_DIR}/usr/share/obuntu/themes" ]]; then
+    cp -a "${src}/usr/share/obuntu/themes" "${STAGE_DIR}/usr/share/obuntu/themes"
+  fi
+}
+
+install_live_gui_offline() {
+  local offline_dir="${ISO_ROOT}/obuntu-offline"
+  local repo_dir="${ISO_ROOT}/obuntu-repo"
+  local keyring="${repo_dir}/obuntu-archive-keyring.gpg"
+  local log_file="${RUN_DIR}/gui-bootstrap.log"
+  local apt_tmp="${RUN_DIR}/apt"
+
+  [[ -f "${offline_dir}/dists/resolute/InRelease" && -f "${repo_dir}/dists/resolute/InRelease" ]] || return 1
+  command -v apt-get >/dev/null 2>&1 || return 1
+
+  mkdir -p "${apt_tmp}/sources.list.d" "${apt_tmp}/preferences.d" \
+    "${apt_tmp}/lists/partial" "${apt_tmp}/archives/partial"
+  : > "${apt_tmp}/sources.list"
+  : > "${apt_tmp}/preferences"
+
+  local signed_line=""
+  if [[ -f "${keyring}" ]]; then
+    signed_line="Signed-By: ${keyring}"
+  else
+    signed_line="Trusted: yes"
+  fi
+
+  cat > "${apt_tmp}/sources.list.d/obuntu-live-gui.sources" <<EOF
+Types: deb
+URIs: file:${repo_dir}
+Suites: resolute
+Components: main
+${signed_line}
+
+Types: deb
+URIs: file:${offline_dir}
+Suites: resolute
+Components: main
+${signed_line}
+EOF
+
+  local -a apt_cmd=(
+    apt-get -q
+    -o "Dir::Etc::sourcelist=${apt_tmp}/sources.list"
+    -o "Dir::Etc::sourceparts=${apt_tmp}/sources.list.d"
+    -o "Dir::Etc::preferences=${apt_tmp}/preferences"
+    -o "Dir::Etc::preferencesparts=${apt_tmp}/preferences.d"
+    -o "Dir::State::lists=${apt_tmp}/lists"
+    -o "Dir::Cache::archives=${apt_tmp}/archives"
+    -o Acquire::Retries=0
+    -o APT::Sandbox::User=root
+  )
+
+  {
+    echo "[obuntu-installer-gui] Bootstrapping Wayland GUI runtime strictly offline from ${ISO_ROOT}..."
+    DEBIAN_FRONTEND=noninteractive "${apt_cmd[@]}" update || return 1
+    DEBIAN_FRONTEND=noninteractive "${apt_cmd[@]}" install -y --no-install-recommends \
+      cage quickshell qt6-wayland || return 1
+    # Crisp UI fonts (also cached in /cdrom/obuntu-offline); best-effort so mock/minimal repos still work.
+    DEBIAN_FRONTEND=noninteractive "${apt_cmd[@]}" install -y --no-install-recommends \
+      fonts-inter fonts-jetbrains-mono || true
+  } >>"${log_file}" 2>&1
+}
+
+stage_overlay_assets
+
+# Resolve staged or installed obuntu-setup-gui + Python/QML/theme paths.
+GUI_BIN="${OBUNTU_SETUP_GUI_BIN:-}"
 if [[ -z "${GUI_BIN}" ]]; then
-  for cand in /usr/local/bin/obuntu-setup-gui "${SELF_DIR}/../../overlay/usr/local/bin/obuntu-setup-gui"; do
-    if [[ -x "${cand}" ]]; then
+  for cand in \
+    "${STAGE_DIR}/usr/local/bin/obuntu-setup-gui" \
+    "$(command -v obuntu-setup-gui 2>/dev/null || true)" \
+    /usr/local/bin/obuntu-setup-gui \
+    "${SELF_DIR}/../../overlay/usr/local/bin/obuntu-setup-gui"; do
+    if [[ -n "${cand}" && -x "${cand}" ]]; then
       GUI_BIN="${cand}"
       break
     fi
   done
 fi
 
-if grep -qw 'obuntu.installer=classic' /proc/cmdline 2>/dev/null; then
+if [[ -d "${STAGE_DIR}/usr/local/lib/obuntu/installer" ]]; then
+  export PYTHONPATH="${STAGE_DIR}/usr/local/lib/obuntu${PYTHONPATH:+:${PYTHONPATH}}"
+fi
+if [[ -z "${OBUNTU_SETUP_QML:-}" && -f "${STAGE_DIR}/usr/share/obuntu/quickshell/setup-gui.qml" ]]; then
+  export OBUNTU_SETUP_QML="${STAGE_DIR}/usr/share/obuntu/quickshell/setup-gui.qml"
+fi
+if [[ -z "${OBUNTU_THEMES_DIR:-}" && -d "${STAGE_DIR}/usr/share/obuntu/themes" ]]; then
+  export OBUNTU_THEMES_DIR="${STAGE_DIR}/usr/share/obuntu/themes"
+fi
+
+export OBUNTU_TUI_INSTALLER="${TUI_INSTALLER}"
+export OBUNTU_INSTALLER_BIN="${TUI_INSTALLER}"
+export OBUNTU_INSTALLER_DONE_MARKER="${DONE_MARKER}"
+export OBUNTU_INSTALLER_CLASSIC_MARKER="${CLASSIC_MARKER}"
+
+# Already inside an active Wayland compositor: run the graphical wizard directly.
+if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+  if [[ -n "${GUI_BIN}" && -x "${GUI_BIN}" ]] && command -v qs >/dev/null 2>&1; then
+    exec "${GUI_BIN}" --install "$@"
+  fi
+  fallback_to_tui "$@"
+fi
+
+# Live ISO VT8 mode: requires DRM/KMS GPU, staged GUI binary, cage, and Quickshell.
+if ! has_drm_device || [[ -z "${GUI_BIN}" || ! -x "${GUI_BIN}" ]]; then
+  fallback_to_tui "$@"
+fi
+
+if ! command -v cage >/dev/null 2>&1 || ! command -v qs >/dev/null 2>&1; then
+  install_live_gui_offline || true
+fi
+
+if ! command -v cage >/dev/null 2>&1 || ! command -v qs >/dev/null 2>&1; then
+  fallback_to_tui "$@"
+fi
+
+XDG_DIR="${RUN_DIR}/xdg"
+mkdir -p "${XDG_DIR}"
+chmod 0700 "${XDG_DIR}"
+rm -f "${DONE_MARKER}" "${CLASSIC_MARKER}"
+
+export XDG_RUNTIME_DIR="${XDG_DIR}"
+export QT_QPA_PLATFORM="wayland"
+export WLR_LIBINPUT_NO_DEVICES="${WLR_LIBINPUT_NO_DEVICES:-1}"
+export WLR_RENDERER_ALLOW_SOFTWARE="${WLR_RENDERER_ALLOW_SOFTWARE:-1}"
+
+cage_rc=0
+cage -s -- "${GUI_BIN}" --install "$@" || cage_rc=$?
+
+if [[ -f "${CLASSIC_MARKER}" ]]; then
+  exit 0
+fi
+if [[ "${cage_rc}" -eq 0 && -f "${DONE_MARKER}" ]]; then
   exit 0
 fi
 
-FORCE_TUI=0
-if grep -qw 'obuntu.installer=tui' /proc/cmdline 2>/dev/null || [[ "${OBUNTU_INSTALLER_FORCE_TUI:-0}" == "1" ]]; then
-  FORCE_TUI=1
-fi
-
-if [[ "${FORCE_TUI}" == "0" && -n "${WAYLAND_DISPLAY:-}" && -n "${GUI_BIN}" && -x "${GUI_BIN}" ]] && command -v qs >/dev/null 2>&1; then
-  exec "${GUI_BIN}" --install "$@"
-fi
-
-exec /bin/bash "${TUI_INSTALLER}" "$@"
+fallback_to_tui "$@"

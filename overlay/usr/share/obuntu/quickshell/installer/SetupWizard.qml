@@ -55,12 +55,16 @@ FloatingWindow {
     property string keyboardCode: "gb"
     property string keyboardVariant: ""
     property string timezone: "Europe/London"
+    property string wifiIface: ""
+    property string wifiSsid: ""
+    property string wifiPassword: ""
     property string eraseConfirm: ""
 
     // Backend metadata (populated on startup by `obuntu-setup-gui --state`)
     property var installedMap: ({})
     property var themesList: []
     property var disksList: []
+    property var wifiIfacesList: []
     property var keyboardsList: [
         { code: "gb", variant: "", name: "English (UK)" },
         { code: "us", variant: "", name: "English (US)" },
@@ -356,7 +360,10 @@ FloatingWindow {
                 password: wiz.password,
                 keyboard: wiz.keyboardCode,
                 keyboard_variant: wiz.keyboardVariant,
-                timezone: wiz.timezone
+                timezone: wiz.timezone,
+                wifi_iface: wiz.wifiIface.trim(),
+                wifi_ssid: wiz.wifiSsid.trim(),
+                wifi_password: wiz.wifiPassword
             };
         }
         return obj;
@@ -426,6 +433,7 @@ FloatingWindow {
                     if (!d || typeof d !== "object") return;
                     if (Array.isArray(d.themes) && d.themes.length > 0) wiz.themesList = d.themes;
                     if (Array.isArray(d.disks)) wiz.disksList = d.disks;
+                    if (Array.isArray(d.wifi_ifaces)) wiz.wifiIfacesList = d.wifi_ifaces;
                     if (Array.isArray(d.keyboards) && d.keyboards.length > 0) wiz.keyboardsList = d.keyboards;
                     if (Array.isArray(d.timezones) && d.timezones.length > 0) wiz.timezonesList = d.timezones;
                     if (d.installed && typeof d.installed === "object") wiz.installedMap = d.installed;
@@ -458,9 +466,11 @@ FloatingWindow {
                             if (c.install.keyboard) wiz.keyboardCode = c.install.keyboard;
                             if (c.install.timezone) wiz.timezone = c.install.timezone;
                             if (c.install.hostname) wiz.hostname = c.install.hostname;
+                            if (c.install.wifi_iface && !wiz.wifiIface) wiz.wifiIface = c.install.wifi_iface;
                         }
                     }
                     if (!wiz.diskPath && wiz.disksList.length > 0) wiz.diskPath = wiz.disksList[0].path;
+                    if (!wiz.wifiIface && wiz.wifiIfacesList.length > 0) wiz.wifiIface = wiz.wifiIfacesList[0];
                 } catch (e) {}
             }
         }
@@ -492,7 +502,10 @@ FloatingWindow {
                     } else if (parsed.action === "dry_run_customize") {
                         wiz.statusText = "Dry-run plan ready (" + (parsed.commands ? parsed.commands.length : 0) + " commands).";
                     } else if (wiz.mode === "install") {
-                        wiz.statusText = "Install plan written cleanly. Subiquity can now proceed.";
+                        wiz.statusText = "Install plan written cleanly. Starting Obuntu installation…";
+                        if (parsed.action === "apply_install" && !wiz.dryRun && wiz.outputPath === "") {
+                            autoCloseTimer.start();
+                        }
                     } else {
                         wiz.statusText = "Obuntu customization applied.";
                     }
@@ -509,6 +522,24 @@ FloatingWindow {
                 ? "Completed."
                 : ((applyErr.text || raw || "Apply failed.").trim());
         }
+    }
+
+    Timer {
+        id: autoCloseTimer
+        interval: 1200
+        repeat: false
+        onTriggered: wiz.open = false
+    }
+
+    Process {
+        id: classicProc
+        onExited: wiz.open = false
+    }
+
+    function chooseClassicInstaller() {
+        if (wiz.busy) return;
+        classicProc.command = [wiz.backendBin, "--classic"];
+        classicProc.running = true;
     }
 
     // ---- main layout ----
@@ -1170,6 +1201,28 @@ FloatingWindow {
                                     }
                                 }
                             }
+
+                            ObSection { text: "Wi-Fi (optional — leave blank for Ethernet or offline install)" }
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: Theme.space3
+                                rowSpacing: Theme.space2
+
+                                ObField {
+                                    placeholder: "Wi-Fi network name (SSID)"
+                                    accessibleName: "Wi-Fi network SSID"
+                                    text: wiz.wifiSsid
+                                    onTextChanged: wiz.wifiSsid = text
+                                }
+                                ObField {
+                                    placeholder: "Wi-Fi password (optional)"
+                                    accessibleName: "Wi-Fi password"
+                                    password: true
+                                    text: wiz.wifiPassword
+                                    onTextChanged: wiz.wifiPassword = text
+                                }
+                            }
                         }
 
                         // ==========================================
@@ -1213,6 +1266,9 @@ FloatingWindow {
                                                 rows.push({ k: "Storage", v: (wiz.filesystem === "btrfs" ? "Btrfs + Snapper" : "ext4 on LVM") + " • " + (wiz.encryptDisk ? "LUKS2 encrypted" : "Unencrypted") });
                                                 rows.push({ k: "Account", v: (wiz.username || "(unset)") + "@" + (wiz.hostname || "obuntu") });
                                                 rows.push({ k: "Region", v: "Keyboard: " + wiz.keyboardCode + "  •  Timezone: " + wiz.timezone });
+                                                if (wiz.wifiSsid.trim() !== "") {
+                                                    rows.push({ k: "Wi-Fi", v: wiz.wifiSsid.trim() + (wiz.wifiIface ? " (" + wiz.wifiIface + ")" : "") });
+                                                }
                                             }
                                             return rows;
                                         }
@@ -1326,6 +1382,14 @@ FloatingWindow {
                             }
                         }
 
+                        ObButton {
+                            visible: wiz.mode === "install" && wiz.stepIndex === 0
+                            text: "Classic installer"
+                            kind: "ghost"
+                            enabled_: !wiz.busy
+                            onClicked: wiz.chooseClassicInstaller()
+                        }
+
                         Item { Layout.fillWidth: true }
 
                         Text {
@@ -1388,6 +1452,9 @@ FloatingWindow {
             else if (key === "password") { wiz.password = val; wiz.passwordConfirm = val; }
             else if (key === "keyboard") wiz.keyboardCode = val;
             else if (key === "timezone") wiz.timezone = val;
+            else if (key === "wifi_iface") wiz.wifiIface = val;
+            else if (key === "wifi_ssid") wiz.wifiSsid = val;
+            else if (key === "wifi_password") wiz.wifiPassword = val;
         }
         function setEraseConfirm(v: string): void { wiz.eraseConfirm = v; }
         function choicesJson(): string { return JSON.stringify(wiz.buildChoicesObject()); }
