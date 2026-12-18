@@ -10,6 +10,7 @@
 #
 # Settings (~/.config/obuntu/titlebars.json):
 #   enabled      true|false
+#   mode         floating|all|off             floating-only (default), all windows, or off
 #   size         small|normal|large           bar height 22 / 26 / 32
 #   title        left|center|off              window title position
 #   buttons      close,minimise,maximise,float  any order/subset, "" for none
@@ -24,8 +25,10 @@
 # source line can never break the config.
 set -euo pipefail
 
-PLUGIN=""
-for p in /usr/lib/*/hyprland/plugins/libhyprbars.so; do [[ -f "$p" ]] && PLUGIN="$p"; done
+PLUGIN="${OBUNTU_TITLEBARS_PLUGIN:-}"
+if [[ -z "$PLUGIN" ]]; then
+  for p in /usr/lib/*/hyprland/plugins/libhyprbars.so; do [[ -f "$p" ]] && PLUGIN="$p"; done
+fi
 CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu"
 OUT="$CFG_DIR/titlebars.conf"
 SETTINGS="$CFG_DIR/titlebars.json"
@@ -38,11 +41,35 @@ settings_json() {
   py <<'PY'
 import json, sys
 path = sys.argv[1]
-d = {"enabled": True, "size": "normal", "title": "left", "buttons": "close,minimise,maximise", "style": "dots", "side": "right", "alt_drag": False, "close": "app"}
+d = {
+    "enabled": True,
+    "mode": "floating",
+    "size": "normal",
+    "title": "left",
+    "buttons": "close,minimise,maximise",
+    "style": "dots",
+    "side": "right",
+    "alt_drag": False,
+    "close": "app",
+}
+saved = {}
 try:
-    d.update({k: v for k, v in json.load(open(path)).items() if k in d})
+    raw = json.load(open(path))
+    if isinstance(raw, dict):
+        saved = raw
+        d.update({k: v for k, v in raw.items() if k in d})
 except Exception:
     pass
+if d.get("mode") not in ("floating", "all", "off"):
+    d["mode"] = "floating" if d.get("enabled", True) else "off"
+if "mode" not in saved:
+    d["mode"] = "floating" if d.get("enabled", True) else "off"
+elif d["mode"] == "off":
+    d["enabled"] = False
+elif "enabled" not in saved:
+    d["enabled"] = True
+elif not d["enabled"]:
+    d["mode"] = "off"
 print(json.dumps(d))
 PY
 }
@@ -53,6 +80,7 @@ set_key() {
   local key="$1" val="$2"
   case "$key" in
     enabled|alt_drag) [[ "$val" =~ ^(true|false|on|off)$ ]] || { echo "$key: true|false" >&2; exit 2; } ;;
+    mode)    [[ "$val" =~ ^(floating|all|off)$ ]] || { echo "mode: floating|all|off" >&2; exit 2; } ;;
     size)    [[ "$val" =~ ^(small|normal|large)$ ]] || { echo "size: small|normal|large" >&2; exit 2; } ;;
     title)   [[ "$val" =~ ^(left|center|off)$ ]] || { echo "title: left|center|off" >&2; exit 2; } ;;
     style)   [[ "$val" =~ ^(icons|dots)$ ]] || { echo "style: icons|dots" >&2; exit 2; } ;;
@@ -65,7 +93,20 @@ set_key() {
   settings_json | python3 -c '
 import json, sys, os
 d = json.load(sys.stdin); k, v, path = sys.argv[1], sys.argv[2], sys.argv[3]
-d[k] = (v in ("true", "on")) if k in ("enabled", "alt_drag") else v
+if k == "enabled":
+    en = v in ("true", "on")
+    d["enabled"] = en
+    if not en:
+        d["mode"] = "off"
+    elif d.get("mode") == "off":
+        d["mode"] = "floating"
+elif k == "mode":
+    d["mode"] = v
+    d["enabled"] = (v != "off")
+elif k == "alt_drag":
+    d["alt_drag"] = v in ("true", "on")
+else:
+    d[k] = v
 tmp = path + ".tmp"; open(tmp, "w").write(json.dumps(d, indent=2) + "\n"); os.replace(tmp, path)' "$key" "$val" "$SETTINGS"
 }
 
@@ -84,27 +125,68 @@ write() {
     python3 - "$THEME" "$PLUGIN" "$(settings_json)" > "$tmp" <<'PY'
 import json, sys
 theme_path, plugin, s = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
-c = {"bg": "0b0e14", "fg": "edf2f7", "muted": "8b98ad", "red": "f43f5e", "accent": "3b6dff", "yellow": "f59e0b", "green": "c8f560"}
+c = {
+    "bg": "0b0e14",
+    "surface": "141a24",
+    "fg": "edf2f7",
+    "muted": "8b98ad",
+    "red": "f43f5e",
+    "accent": "3b6dff",
+    "accent2": "c8f560",
+    "cyan": "22d3ee",
+    "yellow": "f59e0b",
+    "green": "c8f560",
+}
+loaded = set()
 try:
     for k, v in json.load(open(theme_path)).get("colors", {}).items():
         v = str(v).lstrip("#")
-        if len(v) == 6: c[k] = v
+        if len(v) == 6:
+            c[k] = v
+            loaded.add(k)
 except Exception:
     pass
+if "bg" in loaded and "surface" not in loaded:
+    c["surface"] = c["bg"]
+
+def hex_rgb(h):
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+def rgb_dist(a, b):
+    r1, g1, b1 = hex_rgb(a)
+    r2, g2, b2 = hex_rgb(b)
+    return ((r1 - r2) ** 2 + (g1 - g2) ** 2 + (b1 - b2) ** 2) ** 0.5
+
+def pick_float_colour(palette):
+    used = [palette["red"], palette["yellow"], palette["green"]]
+    for cand in (
+        palette.get("accent"),
+        palette.get("cyan"),
+        palette.get("accent2"),
+        "38bdf8",
+        "3b82f6",
+        "60a5fa",
+        palette.get("fg"),
+    ):
+        if cand and min(rgb_dist(cand, u) for u in used) >= 105:
+            return cand
+    return "38bdf8"
+
+c["float_btn"] = pick_float_colour(c)
 rgb = lambda k: f"rgb({c[k]})"
 drag = ("\n# Alt+drag moves, Alt+right-drag resizes (alt_drag)\n"
         "bindm = ALT, mouse:272, movewindow\nbindm = ALT, mouse:273, resizewindow\n") if s.get("alt_drag") else ""
-if not s["enabled"]:
+if not s["enabled"] or s.get("mode") == "off":
     print("# Window title bars are off (obuntu-titlebars on, or Appearance > Window title bars)" + "\n" + drag)
     sys.exit()
 height = {"small": 22, "normal": 26, "large": 32}[s["size"]]
 btn = {"small": 16, "normal": 18, "large": 22}[s["size"]]
 dot = {"small": 10, "normal": 11, "large": 13}[s["size"]]
-# macOS order and colours: close red, minimise yellow, maximise green; float blue
+# macOS order and colours: close red, minimise yellow, maximise green; float distinct blue/cyan/accent
 actions = {"close": ("󰅖", "red", "obuntu-window close"),
            "minimise": ("󰖰", "yellow", "obuntu-window minimise"),
            "maximise": ("󰊓", "green", "hyprctl dispatch fullscreen 1"),
-           "float": ("󰖲", "accent", "hyprctl dispatch togglefloating")}
+           "float": ("󰖲", "float_btn", "hyprctl dispatch togglefloating")}
 order = [b for b in s["buttons"].split(",") if b in actions]
 # hyprbars lays buttons out from the outer edge inwards; keep the listed order
 # reading left-to-right on screen
@@ -116,7 +198,32 @@ for b in order:
     if s["style"] == "dots":
         lines.append(f"        hyprbars-button = {rgb(colour)}, {dot}, , {cmd}")
     else:
-        lines.append(f"        hyprbars-button = {rgb('bg')}, {btn}, {icon}, {cmd}, {rgb('muted')}")
+        lines.append(f"        hyprbars-button = {rgb('surface')}, {btn}, {icon}, {cmd}, {rgb('fg')}")
+
+rules = """# Pop-ups, pickers and the launcher don't need a bar
+windowrule {
+    name = obuntu-no-titlebar
+    match:class = ^(obuntu-float|dev\\.obuntu\\.float|zenity|hyprland-share-picker|org\\.pulseaudio\\.pavucontrol|xdg-desktop-portal-gtk)$
+    hyprbars:no_bar = true
+}
+
+# Grouped (tabbed/stacked) windows already have Hyprland's groupbar
+windowrule {
+    name = obuntu-no-titlebar-grouped
+    match:group = true
+    hyprbars:no_bar = true
+}"""
+
+if s.get("mode", "floating") == "floating":
+    rules += """
+
+# Floating-only mode: keep tiled windows clean without extra header bars
+windowrule {
+    name = obuntu-no-titlebar-tiled
+    match:float = false
+    hyprbars:no_bar = true
+}"""
+
 print(f"""# Generated by obuntu-titlebars from titlebars.json and the current theme.
 # Change settings with `obuntu-titlebars set` or Appearance > Window title bars.
 plugin = {plugin}
@@ -125,8 +232,8 @@ plugin {{
     hyprbars {{
         enabled = true
         bar_height = {height}
-        bar_color = {rgb('bg')}
-        col.text = {rgb('muted')}
+        bar_color = {rgb('surface')}
+        col.text = {rgb('fg')}
         bar_text_font = Inter, Symbols Nerd Font Mono
         bar_text_size = {9 if s['size'] == 'small' else 10 if s['size'] == 'normal' else 11}
         bar_title_enabled = {'false' if s['title'] == 'off' else 'true'}
@@ -142,12 +249,7 @@ plugin {{
     }}
 }}
 
-# Pop-ups, pickers and the launcher don't need a bar
-windowrule {{
-    name = obuntu-no-titlebar
-    match:class = ^(obuntu-float|zenity|hyprland-share-picker|org.pulseaudio.pavucontrol|xdg-desktop-portal-gtk)$
-    hyprbars:no_bar = true
-}}""" + "\n" + drag)
+{rules}""" + "\n" + drag)
 PY
   fi
   mv "$tmp" "$OUT"
@@ -179,9 +281,12 @@ case "${1:-get}" in
   off)    set_key enabled false; apply ;;
   toggle) if [[ "$(get enabled)" == "true" ]]; then set_key enabled false; else set_key enabled true; fi; apply ;;
   set)    set_key "${2:?key}" "${3?value}"; apply
-          case "$2" in title|size) redraw ;; esac ;;
+          case "$2" in title|size|mode) redraw ;; esac ;;
   get)    shift || true; get "$@" ;;
   write)  write ;;
-  panel)  source /usr/local/lib/obuntu/sh/common.sh; obuntu_panel titlebars || get ;;
-  *)      sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  panel)  _c="${OBUNTU_COMMON_SH:-/usr/local/lib/obuntu/sh/common.sh}"
+          [[ -f "$_c" ]] || _c="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/obuntu/sh/common.sh"
+          # shellcheck disable=SC1090
+          source "$_c"; obuntu_panel titlebars || get ;;
+  *)      sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

@@ -2879,6 +2879,12 @@ Scope {
                         spacing: 4
                         visible: parent.on
                         opacity: parent.on ? 1 : 0.4
+                        Label { text: "Show on" }
+                        Choice {
+                            options: [{ value: "floating", label: "Floating" }, { value: "all", label: "All windows" }]
+                            value: qp.tb.mode === "all" ? "all" : "floating"
+                            onPicked: v => qp.tbSetKey("mode", v)
+                        }
                         Label { text: "Size" }
                         Choice {
                             options: [{ value: "small", label: "Small" }, { value: "normal", label: "Normal" }, { value: "large", label: "Large" }]
@@ -2916,7 +2922,7 @@ Scope {
                                     Row {
                                         anchors.centerIn: parent
                                         spacing: 6
-                                        Rectangle { width: 8; height: 8; radius: width / 2; anchors.verticalCenter: parent.verticalCenter; color: on ? qp.theme[modelData.c] : qp.theme.border }
+                                        Rectangle { width: 8; height: 8; radius: width / 2; anchors.verticalCenter: parent.verticalCenter; color: on ? (modelData.v === "float" && (qp.theme.accent === qp.theme.green || qp.theme.accent === qp.theme.red || qp.theme.accent === qp.theme.yellow) ? qp.theme.cyan : qp.theme[modelData.c]) : qp.theme.border }
                                         Text { text: modelData.l; color: on ? qp.theme.fg : qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textSm }
                                     }
                                     Hit { radius: Theme.radiusMd; name: modelData.l + " button"; role: Accessible.CheckBox; checkable: true; checked: on; onActivated: btnChips.col.setBtn(modelData.v, !on) }
