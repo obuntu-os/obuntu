@@ -1,8 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -f /usr/local/lib/obuntu/sh/common.sh ]]; then
   # shellcheck source=/dev/null
   source /usr/local/lib/obuntu/sh/common.sh
+elif [[ -f "${SCRIPT_DIR}/../lib/obuntu/sh/common.sh" ]]; then
+  # shellcheck source=/dev/null
+  source "${SCRIPT_DIR}/../lib/obuntu/sh/common.sh"
+fi
+
+CLIPBOARD_SHARE_PY="${OBUNTU_CLIPBOARD_SHARE_PY:-}"
+if [[ -z "$CLIPBOARD_SHARE_PY" ]]; then
+  if [[ -f "${SCRIPT_DIR}/../lib/obuntu/desktop/clipboard_share.py" ]]; then
+    CLIPBOARD_SHARE_PY="${SCRIPT_DIR}/../lib/obuntu/desktop/clipboard_share.py"
+  else
+    CLIPBOARD_SHARE_PY="/usr/local/lib/obuntu/desktop/clipboard_share.py"
+  fi
 fi
 
 # The on-disk cache dir, before obuntu_cliphist_env points XDG_CACHE_HOME at RAM:
@@ -12,47 +26,110 @@ DISK_CLIPHIST="${XDG_CACHE_HOME:-$HOME/.cache}/cliphist"
 command -v obuntu_cliphist_env >/dev/null 2>&1 && obuntu_cliphist_env
 
 redact_stream() {
-  python3 -c '
-import re, sys
-
-text = sys.stdin.buffer.read().decode("utf-8", "replace")
-count = 0
-
-rules = [
-    (r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----", "[REDACTED_PRIVATE_KEY]"),
-    (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "[REDACTED_AWS_KEY]"),
-    (r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b", "[REDACTED_GH_TOKEN]"),
-    (r"\bgithub_pat_[A-Za-z0-9_]{20,}\b", "[REDACTED_GH_PAT]"),
-    (r"\bsk-ant-[A-Za-z0-9\-_]{20,}\b", "[REDACTED_ANTHROPIC_KEY]"),
-    (r"\bsk-(?:proj-|live-|test-)?[A-Za-z0-9\-_]{20,}\b", "[REDACTED_API_KEY]"),
-    (r"\b(?:rk|pk)_live_[A-Za-z0-9]{16,}\b", "[REDACTED_STRIPE_KEY]"),
-    (r"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b", "[REDACTED_SLACK_TOKEN]"),
-    (r"\bAIza[0-9A-Za-z\-_]{35}\b", "[REDACTED_GOOGLE_KEY]"),
-    (r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", "[REDACTED_JWT]"),
-    (r"(?i)\b(Bearer\s+)[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\b", r"\1[REDACTED_JWT]"),
-    (r"\b((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|amqp)://[^:\s/@]+:)([^@\s/]+)(@)", r"\1[REDACTED_PASS]\3"),
-    (r"(?i)\b((?:api[_-]?key|secret(?:_key)?|access[_-]?token|auth[_-]?token|refresh[_-]?token|token|password|passwd|client[_-]?secret)\s*[:=]\s*[\"\x27]?)([^\s\"\x27,;]{6,})([\"\x27]?)", r"\1[REDACTED_SECRET]\3"),
-    (r"\b[A-CEGHJ-PR-TW-Z]{2}\s?\d{2}\s?\d{2}\s?\d{2}\s?[A-D]\b", "[REDACTED_UK_NINO]"),
-    (r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", "[REDACTED_EMAIL]"),
-    (r"\b(?!127\.0\.0\.1\b|0\.0\.0\.0\b)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b", "[REDACTED_IP]"),
-]
-
-for pat, repl in rules:
-    text, n = re.subn(pat, repl, text)
-    count += n
-
-sys.stdout.write(text)
-sys.stderr.write(f"{count}\n")
-'
+  python3 "$CLIPBOARD_SHARE_PY" redact-stdin
 }
 
-case "${1:-pick}" in
+pick_peer() {
+  local targets_json peer_lines choice
+  targets_json="$(python3 "$CLIPBOARD_SHARE_PY" targets --json)" || return 1
+  peer_lines="$(printf '%s' "$targets_json" | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+if not data.get("ok"):
+    sys.stderr.write((data.get("error") or "Tailscale unavailable") + "\n")
+    sys.exit(1)
+for p in data.get("peers") or []:
+    tag = "online" if p.get("online") else (p.get("status") or "offline")
+    print(f"{p[\"name\"]} ({p[\"address\"]}) [{tag}]\t{p[\"address\"]}")
+')" || return 1
+  if [[ -z "$peer_lines" ]]; then
+    echo "No Taildrop peers available." >&2
+    return 1
+  fi
+  if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
+    local spec
+    spec="$(printf '%s\n' "$peer_lines" | python3 -c '
+import json, sys
+opts = []
+for line in sys.stdin.read().splitlines():
+    if "\t" not in line: continue
+    label, val = line.split("\t", 1)
+    opts.append({"value": val, "label": label})
+print(json.dumps({"title": "Send clipboard via Taildrop", "ok": "Send", "fields": [{"id": "peer", "type": "choice", "options": opts}]}))
+')"
+    choice="$(obuntu-form --get peer "$spec")" && [[ -n "$choice" ]] && { printf '%s\n' "$choice"; return 0; }
+  fi
+  if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v fuzzel >/dev/null 2>&1; then
+    choice="$(printf '%s\n' "$peer_lines" | cut -f1 | fuzzel --dmenu --prompt="Taildrop peer ❯ " --width=56 --lines=12)" || return 1
+  elif command -v fzf >/dev/null 2>&1; then
+    choice="$(printf '%s\n' "$peer_lines" | cut -f1 | fzf --prompt="Taildrop peer > " --height=50% --reverse)" || return 1
+  else
+    echo "Specify --peer <address_or_name>." >&2
+    return 1
+  fi
+  printf '%s\n' "$peer_lines" | awk -F'\t' -v c="$choice" '$1 == c { print $2; exit }'
+}
+
+cmd="${1:-pick}"
+shift || true
+
+case "$cmd" in
   pick)
+    # CE+ lock-screen guard: never open clipboard history over hyprlock
+    if pgrep -x hyprlock >/dev/null 2>&1; then
+      exit 0
+    fi
+    if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v qs >/dev/null 2>&1; then
+      cfg="/usr/share/obuntu/quickshell/shell.qml"
+      user_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/obuntu/shell.qml"
+      [[ -f "$user_cfg" ]] && cfg="$user_cfg"
+      if qs -p "$cfg" ipc call clipboard toggle >/dev/null 2>&1; then
+        exit 0
+      fi
+    fi
     sel="$(cliphist list | fuzzel --dmenu --prompt="Clipboard ❯ " --width=64 --lines=15)" || exit 0
     printf '%s' "$sel" | cliphist decode | wl-copy
     ;;
+  send)
+    has_peer=0
+    has_source=0
+    for arg in "$@"; do
+      case "$arg" in
+        --peer|--peer=*) has_peer=1 ;;
+        --id|--id=*|--text|--image) has_source=1 ;;
+      esac
+    done
+    extra_args=()
+    if (( ! has_peer )); then
+      peer="$(pick_peer)" || exit 0
+      extra_args+=(--peer "$peer")
+    fi
+    if (( has_source )); then
+      exec python3 "$CLIPBOARD_SHARE_PY" send "$@" "${extra_args[@]}"
+    fi
+    # No explicit source flag: send current Wayland clipboard
+    if ! command -v wl-paste >/dev/null 2>&1; then
+      echo "wl-clipboard is required (or pass --id / --text / --image)." >&2
+      exit 1
+    fi
+    types="$(wl-paste --list-types 2>/dev/null || true)"
+    img_mime="$(printf '%s\n' "$types" | grep -m1 -E '^image/(png|jpeg|webp|gif|bmp|tiff)$' || true)"
+    if [[ -n "$img_mime" ]]; then
+      stage_base="${XDG_RUNTIME_DIR:-/dev/shm}/obuntu-clipboard/send"
+      mkdir -p "$stage_base" && chmod 700 "$stage_base"
+      tmp_img="$(umask 077 && mktemp "${stage_base}/current-XXXXXX")"
+      trap 'rm -f "$tmp_img"' EXIT
+      wl-paste --type "$img_mime" > "$tmp_img"
+      python3 "$CLIPBOARD_SHARE_PY" send --image "$img_mime" "$tmp_img" "$@" "${extra_args[@]}"
+    else
+      wl-paste --no-newline --type text | python3 "$CLIPBOARD_SHARE_PY" send --text "$@" "${extra_args[@]}"
+    fi
+    ;;
+  list|preview|copy|delete|redact-entry|qr|targets|inbox|put|dismiss|receive|wipe-inbox)
+    exec python3 "$CLIPBOARD_SHARE_PY" "$cmd" "$@"
+    ;;
   redact)
-    if [[ "${2:-}" == "--stdin" ]]; then
+    if [[ "${1:-}" == "--stdin" ]]; then
       redact_stream 2>/dev/null
       exit 0
     fi
@@ -60,8 +137,9 @@ case "${1:-pick}" in
       echo "wl-clipboard is required (or pass --stdin)." >&2
       exit 1
     fi
-    tmp_out="$(mktemp /tmp/obuntu-clip-out-XXXXXX)"
-    tmp_cnt="$(mktemp /tmp/obuntu-clip-cnt-XXXXXX)"
+    tmp_base="${XDG_RUNTIME_DIR:-/tmp}"
+    tmp_out="$(umask 077 && mktemp "${tmp_base}/obuntu-clip-out-XXXXXX")"
+    tmp_cnt="$(umask 077 && mktemp "${tmp_base}/obuntu-clip-cnt-XXXXXX")"
     trap 'rm -f "$tmp_out" "$tmp_cnt"' EXIT
     # Never replace the clipboard unless redaction really ran on text and found
     # something: an image, an empty clipboard or an error leaves it untouched.
@@ -88,9 +166,11 @@ case "${1:-pick}" in
     rm -rf "${XDG_RUNTIME_DIR:-/tmp}/obuntu-clipboard/cliphist"
     # Also any history kept on disk (old installs, or the keep-history opt-in)
     rm -rf -- "${DISK_CLIPHIST}"
+    # Clear unclaimed Taildrop Clipboard inbox items & RAM preview/send dirs
+    python3 "$CLIPBOARD_SHARE_PY" wipe-inbox >/dev/null 2>&1 || true
     obuntu_notify "Clipboard Wiped" "All clipboard history cleared (CE+)"
     ;;
   *)
-    echo "Usage: obuntu-clipboard {pick|redact [--stdin]|wipe}"
+    echo "Usage: obuntu-clipboard {pick|list|preview|copy|delete|redact [--stdin]|redact-entry|qr|targets|send|inbox|put|dismiss|wipe}"
     ;;
 esac
