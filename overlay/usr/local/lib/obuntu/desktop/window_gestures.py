@@ -768,8 +768,8 @@ def toggle_shake_minimize(
         and c.get("mapped", True)
         and not c.get("hidden", False)
         and not c.get("pinned", False)
-        and not c.get("fullscreen", 0)
-        and not c.get("fullscreenClient", 0)
+        and int(c.get("fullscreen") or 0) != 2
+        and int(c.get("fullscreenClient") or 0) != 2
         and (c.get("workspace") or {}).get("id") == ws_id
     ]
     if not others:
