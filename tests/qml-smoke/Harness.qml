@@ -17,8 +17,18 @@ Scope {
         return null;
     }
     function picker() { return HarnessReg.wins.find(w => w && w.stubName === "obuntu-share-picker") || null; }
+    function exposeObj() { return HarnessReg.wins.find(w => w && w.stubName === "obuntu-expose") || null; }
     IpcHandler {
         target: "harness"
+        // Obuntu Exposé & Mission Control (overlays/ExposeOverlay.qml + HotCornersOverlay.qml)
+        function exposewins(json: string): bool { const e = h.exposeObj(); if (!e) return false; e.stubSet(json); return true; }
+        function exposekey(name: string): bool { const e = h.exposeObj(); return e ? e.fakeKey(name) : false; }
+        function exposesearch(text: string): bool { const e = h.exposeObj(); if (!e) return false; e.query = text; return true; }
+        function exposedrop(addr: string, wsId: int): bool { const e = h.exposeObj(); return e ? e.dropWindow(addr, wsId) : false; }
+        function exposecorners(): string {
+            return HarnessReg.wins.filter(w => w && w.stubName && w.stubName.indexOf("obuntu-hotcorner-") === 0)
+                .map(w => w.stubName).sort().join(",");
+        }
         // Screen-share picker (overlays/SharePicker.qml): its state, keys and clicks
         // open|tab|selection|remember|who|ready ; the request itself comes through the real `sharepicker ask` IPC
         function sharestate(): string { const p = h.picker(); return p ? p.stateText() : "none"; }
