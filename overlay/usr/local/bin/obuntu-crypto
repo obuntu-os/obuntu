@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""obuntu-crypto: Native Post-Quantum Cryptography (ML-KEM / ML-DSA / SLH-DSA) & Kernel 7.0 audit CLI."""
+import pathlib
+import sys
+
+_LOCAL_SEC = pathlib.Path(__file__).resolve().parents[1] / "lib/obuntu/security"
+_SYS_SEC = pathlib.Path("/usr/local/lib/obuntu/security")
+_SEC_DIR = _LOCAL_SEC if (_LOCAL_SEC / "pqc_crypto.py").is_file() else _SYS_SEC
+if str(_SEC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SEC_DIR))
+
+import pqc_crypto  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(pqc_crypto.main(prog="obuntu-crypto"))

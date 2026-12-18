@@ -1,0 +1,19 @@
+# Obuntu Post-Quantum Cryptography (PQC) OpenSSL 3.5+ Policy
+# Compatible with Ubuntu 26.04 LTS OpenSSL 3.5.5 default provider (NIST FIPS 203/204/205).
+# Works both standalone (OPENSSL_CONF=/etc/ssl/obuntu-pqc.cnf) and included via
+# /etc/ssl/openssl.conf.d/99-obuntu-pqc.cnf or `.include /etc/ssl/obuntu-pqc.cnf`.
+
+[default]
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = obuntu_ssl_sect
+
+[obuntu_ssl_sect]
+system_default = obuntu_system_default_sect
+
+[obuntu_system_default_sect]
+MinProtocol = TLSv1.2
+Groups = *X25519MLKEM768:*X25519:SecP256r1MLKEM768:SecP384r1MLKEM1024:P-256:P-384
+Ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256
+CipherString = DEFAULT:@SECLEVEL=2

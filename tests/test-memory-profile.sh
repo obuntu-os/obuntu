@@ -205,7 +205,9 @@ for line in \
   'kernel.yama.ptrace_scope = 1' \
   'kernel.unprivileged_bpf_disabled = 1' \
   'net.core.bpf_jit_harden = 2' \
-  'kernel.perf_event_paranoid = 2' \
+  'kernel.perf_event_paranoid = 3' \
+  'kernel.kexec_load_disabled = 1' \
+  'kernel.sysrq = 0' \
   '-dev.tty.ldisc_autoload = 0' \
   'net.ipv4.tcp_rfc1337 = 1' \
   '-vm.mmap_rnd_bits = 32' \

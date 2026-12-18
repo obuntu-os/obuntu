@@ -87,6 +87,7 @@ Scope {
         netStatus = "";
         if (section === "audio") audioPortsProc.running = true;
         if (section === "network") { radioProc.running = true; savedProc.running = true; wifiProc.running = true; }
+        if (section === "security") pqcProc.running = true;
         if (section === "power") { brightProc.running = true; kbdProc.running = true; qp.coolError = ""; qp.coolRefresh(); }
         if (section === "perf") { perfConfirm = ""; perfProc.running = true; }
         if (section === "calendar") calOffset = 0;
@@ -912,6 +913,27 @@ Scope {
             qp.taskFinished(qp.taskTitle, code);
             tsProc.running = true;
             voiceProc.running = true;
+        }
+    }
+
+    // ---------- Post-Quantum Cryptography & Kernel 7.0 status ----------
+    property var pqcState: ({})
+    property string pqcSummary: "TLS ML-KEM · SSH ML-KEM · Kernel 7.0"
+    property string pqcMode: "balanced"
+    Process {
+        id: pqcProc
+        command: ["obuntu-security", "pqc", "status", "--json"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const raw = this.text.trim();
+                if (!raw) return;
+                try {
+                    const d = JSON.parse(raw);
+                    qp.pqcState = d;
+                    if (d.summary) qp.pqcSummary = d.summary;
+                    if (d.mode && d.mode.pqc) qp.pqcMode = d.mode.pqc;
+                } catch (e) {}
+            }
         }
     }
 
@@ -2729,6 +2751,44 @@ Scope {
                         sublabel: parent.avText
                         chevron: true
                         onClicked: qp.section = "malware"
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: pqcCol.implicitHeight + 2 * Theme.space2
+                        radius: Theme.radiusMd
+                        color: qp.theme.surface
+                        border.width: 1
+                        border.color: qp.theme.border
+                        ColumnLayout {
+                            id: pqcCol
+                            anchors.fill: parent
+                            anchors.margins: Theme.space2
+                            spacing: Theme.space2
+                            ObRow {
+                                icon: "󰌾"
+                                label: "Post-Quantum & Kernel"
+                                sublabel: qp.pqcSummary
+                                detail: "Report"
+                                onClicked: qp.runTask("PQC & Kernel report", ["obuntu-security", "pqc", "status"],
+                                                      { doneHint: "Audit complete." })
+                            }
+                            Choice {
+                                label: "Post-Quantum & Kernel hardening mode"
+                                value: qp.pqcMode
+                                options: [
+                                    { value: "balanced", label: "Balanced" },
+                                    { value: "strict", label: "Strict" }
+                                ]
+                                onPicked: v => {
+                                    if (v === qp.pqcMode) return;
+                                    qp.runTask(
+                                        "Switching PQC & Kernel to " + v,
+                                        ["bash", "-lc", "obuntu-security pqc " + v + " && obuntu-security kernel " + v],
+                                        { doneHint: "PQC & Kernel mode set to " + v + ".", after: () => { pqcProc.running = true; } }
+                                    );
+                                }
+                            }
+                        }
                     }
                     Label { visible: parent.failing.length > 0; text: "Needs attention" }
                     Repeater {

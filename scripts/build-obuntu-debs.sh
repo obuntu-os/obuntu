@@ -101,6 +101,20 @@ def classify(rel: str) -> str | None:
     if rel in phone_exact or rel.startswith(phone_prefixes):
         return "obuntu-phone"
 
+    # --- obuntu-core explicit overrides (PQC crypto & Kernel 7.0 hardening shipped in core) ---
+    core_exact = {
+        "etc/ssl/obuntu-pqc.cnf",
+        "etc/ssh/ssh_config.d/99-obuntu-pqc.conf",
+        "etc/ssh/sshd_config.d/99-obuntu-pqc.conf",
+        "etc/modprobe.d/99-obuntu-hardening.conf",
+        "etc/default/grub.d/99-obuntu-hardening.cfg",
+        "usr/local/bin/obuntu-crypto",
+        "usr/local/lib/obuntu/security/pqc_crypto.py",
+        "usr/local/lib/obuntu/security/pqc_crypto_tests.py",
+    }
+    if rel in core_exact:
+        return "obuntu-core"
+
     # --- obuntu-ai ---
     ai_exact = {
         "etc/obuntu/ai-policy.toml",
