@@ -114,7 +114,8 @@ const overlay = {{
             seen[id] = true;
             for (const it of (m.items || [])) {{
                 if (it.submenu) walk(it.submenu, trail.concat([it.label]));
-                else if (it.action || it.id === "apps") out.push(Object.assign({{ path: trail.join(" › "), menu: id }}, it));
+                else if (it.action || (Array.isArray(it.choices) && it.choices.length > 0) || it.id === "apps")
+                    out.push(Object.assign({{ path: trail.join(" › "), menu: id }}, it));
             }}
         }};
         walk("root", []);
@@ -168,6 +169,23 @@ console.log(JSON.stringify(rows.map(r => ({{
         rows = self._run_qml_search("web", current_menu_id="apps.remove")
         labels = [r["label"] for r in rows if r["kind"] == "action"]
         self.assertIn("Remove a web app", labels)
+
+    def test_choice_labels_and_keywords_are_searchable(self):
+        expected = {
+            "always off": "Camera",
+            "keep off": "Camera",
+            "80%": "Battery charge limit",
+            "zstd": "Memory compression (ZRAM)",
+            "freedom": "Window layout",
+            "spacedock": "Dock style",
+            "presentation": "Quiet mode",
+            "follow mouse": "Window focus",
+            "webcam": "Record screen",
+        }
+        for q, want in expected.items():
+            rows = self._run_qml_search(q, current_menu_id="root")
+            labels = [r["label"] for r in rows if r["kind"] == "action"]
+            self.assertIn(want, labels, f"Query {q!r} did not find {want!r}; got {labels}")
 
 
 class ObuntuAppDataPreservationTests(unittest.TestCase):

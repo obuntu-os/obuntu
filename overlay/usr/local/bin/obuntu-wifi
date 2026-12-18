@@ -67,8 +67,16 @@ powersave() {
   local want="${1:-status}" dry="${2:-}"
   case "$want" in
     status) status; return 0 ;;
+    state)
+      case "$(global_value)" in
+        2) echo off ;;
+        3) echo on ;;
+        *) echo "?" ;;
+      esac
+      return 0
+      ;;
     on|off) ;;
-    *) echo "Usage: obuntu-wifi powersave on|off|status" >&2; exit 2 ;;
+    *) echo "Usage: obuntu-wifi powersave on|off|status|state" >&2; exit 2 ;;
   esac
   local c; c="$(wifi_con)"
   if [[ "$dry" == --dry-run ]]; then

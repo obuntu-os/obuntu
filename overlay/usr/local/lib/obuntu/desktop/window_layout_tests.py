@@ -427,10 +427,16 @@ class BindingsAndWindowRulesAuditTests(unittest.TestCase):
 
     def test_gui_menu_and_agent_api_expose_all_four_layouts(self):
         menu = json.loads((SHARE / "menu/obuntu-menu.json").read_text())
+        self.assertIn("look.windows", menu["menus"])
         self.assertIn("look.windows.layout", menu["menus"])
-        acts = {it.get("action") for it in menu["menus"]["look.windows.layout"]["items"]}
+        layout_item = next(it for it in menu["menus"]["look.windows"]["items"] if it.get("id") == "window_layout_mode")
+        self.assertEqual(layout_item.get("state"), "obuntu-window layout status")
+        choice_cmds = {ch.get("cmd") for ch in layout_item.get("choices", [])}
         for m in wl.LAYOUTS:
-            self.assertIn(f"obuntu-window layout {m}", acts)
+            self.assertIn(f"obuntu-window layout {m}", choice_cmds)
+        snap_acts = {it.get("action") for it in menu["menus"]["look.windows.layout"]["items"]}
+        self.assertIn("obuntu-toggle layout", snap_acts)
+        self.assertIn("obuntu-window snap left", snap_acts)
 
         desk = (SHARE / "quickshell/overlays/DesktopMenu.qml").read_text()
         qp = (SHARE / "quickshell/panels/QuickPanel.qml").read_text()

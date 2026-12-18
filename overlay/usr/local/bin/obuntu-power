@@ -222,12 +222,33 @@ show_menu() {
 case "${1:-status}" in
   status)    show_status ;;
   menu)      show_menu ;;
-  mode)      set_perf_mode "${2:-}" ;;
-  zram)      set_zram "${2:-}" ;;
+  mode)
+    if [[ "${2:-}" == "status" || "${2:-}" == "get" ]]; then
+      current_mode | tr '[:upper:]' '[:lower:]'
+    else
+      set_perf_mode "${2:-}"
+    fi
+    ;;
+  zram)
+    if [[ "${2:-}" == "status" || "${2:-}" == "get" ]]; then
+      z="$(current_zram | tr '[:upper:]' '[:lower:]')"
+      echo "${z:-off}"
+    else
+      set_zram "${2:-}"
+    fi
+    ;;
   set)       powerprofilesctl set "${2:?Profile required: power-saver|balanced|performance}" && echo "Power profile set to: $2" ;;
   cooling)   shift; exec obuntu-cooling "$@" ;;
   ai-work)   shift; exec obuntu-heavy level "$@" ;;
   threshold)
+    if [[ "${2:-}" == "status" || "${2:-}" == "get" ]]; then
+      cap=""
+      for f in /sys/class/power_supply/BAT*/charge_control_end_threshold; do
+        [[ -r "$f" ]] && { cap="$(tr -d '[:space:]' < "$f" 2>/dev/null || true)"; break; }
+      done
+      echo "${cap:-?}"
+      exit 0
+    fi
     pct="${2:?Percentage required (e.g. 80, 90, 100)}"
     applied=0
     for f in /sys/class/power_supply/BAT*/charge_control_end_threshold; do
@@ -241,6 +262,6 @@ case "${1:-status}" in
     [[ "$applied" -eq 1 ]] || echo "Battery charge threshold not supported by this hardware."
     ;;
   *)
-    echo "Usage: obuntu-power {status|menu|mode <hyper|balanced|quiet>|zram <lz4|zstd|off>|set <power-saver|balanced|performance>|threshold <80|90|100>|cooling status|set <cool|balanced|quiet|performance>|ai-work <light|normal|full>}"
+    echo "Usage: obuntu-power {status|menu|mode <hyper|balanced|quiet|status>|zram <lz4|zstd|off|status>|set <power-saver|balanced|performance>|threshold <80|90|100|status>|cooling status|set <cool|balanced|quiet|performance>|ai-work <light|normal|full>}"
     ;;
 esac

@@ -10,6 +10,8 @@
   obuntu-notify-ctl ask-ai [ID]          Ask AI about an error pop-up (mako's right-click on one): the newest
                                          error-like pop-up on screen, or ID. Shows what would be shared first.
   obuntu-notify-ctl dnd [on|off|toggle|status]   Do not disturb (hide pop-ups)
+  obuntu-notify-ctl quiet [normal|dnd|presentation|status]
+                                                 Switch quiet mode (normal / DND / presentation)
   obuntu-notify-ctl center               open/close the notification history panel
 
 History is kept in memory by mako (max-history in ~/.config/mako/config); "clear"
@@ -23,6 +25,8 @@ import sys
 
 RUNTIME = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "obuntu"
 CLEARED = RUNTIME / "notify-cleared"          # highest id hidden by "clear"
+STATE_HOME = pathlib.Path(os.environ.get("XDG_STATE_HOME") or (pathlib.Path.home() / ".local/state"))
+PRESENTATION_FLAG = STATE_HOME / "obuntu" / "toggles" / "presentation"
 DND_MODE = "do-not-disturb"
 
 
@@ -174,6 +178,30 @@ def main(argv: list[str]) -> int:
             return 2
         set_dnd(want)
         return 0
+    if cmd == "quiet":
+        sub = argv[1] if len(argv) > 1 else "status"
+        if sub == "status":
+            if PRESENTATION_FLAG.is_file():
+                print("presentation")
+            elif DND_MODE in modes():
+                print("dnd")
+            else:
+                print("normal")
+            return 0
+        if sub == "normal":
+            if PRESENTATION_FLAG.is_file():
+                run("obuntu-toggle", "presentation", "off")
+            set_dnd(False)
+            return 0
+        if sub == "dnd":
+            if PRESENTATION_FLAG.is_file():
+                run("obuntu-toggle", "presentation", "off")
+            set_dnd(True)
+            return 0
+        if sub == "presentation":
+            return run("obuntu-toggle", "presentation", "on").returncode
+        print("usage: obuntu-notify-ctl quiet status|normal|dnd|presentation", file=sys.stderr)
+        return 2
     if cmd in ("center", "panel", "toggle"):
         if not ipc("notifications", "toggle"):
             print("The Obuntu shell is not running.", file=sys.stderr)

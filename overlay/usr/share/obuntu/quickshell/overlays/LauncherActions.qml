@@ -85,7 +85,15 @@ Item {
     // ---------- the command behind a menu row ----------
     function commandOf(r) {
         if (!r) return "";
-        if (r.kind === "action" && r.item) return r.item.action || (r.item.submenu ? "obuntu-menu " + r.item.submenu : "");
+        if (r.kind === "action" && r.item) {
+            if (r.item.action) return r.item.action;
+            if (Array.isArray(r.item.choices) && r.item.choices.length > 0) {
+                const safe = r.item.choices.find(ch => ch && ch.cmd && ch.danger !== true) || r.item.choices[0];
+                if (safe && safe.cmd) return safe.cmd;
+            }
+            if (r.item.submenu) return "obuntu-menu " + r.item.submenu;
+            return "";
+        }
         if (r.kind === "app" && r.app) return r.app.id ? "gtk-launch " + r.app.id : "";
         return "";
     }

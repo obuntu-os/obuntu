@@ -36,15 +36,31 @@ inp touchscreen present && ok "touchscreen present" || bad "present fails with a
 [[ "$(inp touchscreen status)" == on ]] && ok "touchscreen status on" || bad "touchscreen status"
 [[ ! -e "$T/notified" ]] && ok "still no notification" || bad "notified: $(cat "$T/notified")"
 
-# Menu toggles read the file their setting is really kept in
+# Menu toggles & grouped choice rows read the right state helpers / files
 python3 - "$ROOT/overlay/usr/share/obuntu/menu/obuntu-menu.json" <<'PY' && ok "menu toggle states read the right files" || bad "menu toggle states"
 import json, sys
 items = {i.get("id"): i for m in json.load(open(sys.argv[1]))["menus"].values() for i in m.get("items", [])}
-assert "dock-settings.json" in items["dock_autohide"]["state"], items["dock_autohide"]["state"]
-assert "bar.json" in items["bar_autohide"]["state"]
+assert items["dock"]["state"] == "obuntu-dock visibility status", items["dock"]
+assert items["bar_toggle"]["state"] == "obuntu-bar visibility status", items["bar_toggle"]
+assert items["camera"]["state"] == "obuntu-privacy camera mode", items["camera"]
+assert items["notif_dnd"]["state"] == "obuntu-notify-ctl quiet status", items["notif_dnd"]
 for k in ("touchpad", "touchscreen"):
     assert items[k]["when"] == f"obuntu-input {k} present", items[k]
 PY
+# Dock & top bar visibility helpers read/write dock-settings.json, dock-hidden and bar.json
+V="$T/vis"; mkdir -p "$V/cfg"
+venv() { env XDG_CONFIG_HOME="$V/cfg" HOME="$V" "$@"; }
+[[ "$(venv python3 "$B/obuntu-dock" visibility status)" == always ]] \
+  && venv python3 "$B/obuntu-dock" visibility smart && [[ "$(venv python3 "$B/obuntu-dock" visibility status)" == smart ]] \
+  && venv python3 "$B/obuntu-dock" visibility off && [[ "$(venv python3 "$B/obuntu-dock" visibility status)" == off ]] \
+  && venv python3 "$B/obuntu-dock" visibility autohide && [[ "$(venv python3 "$B/obuntu-dock" visibility status)" == autohide ]] \
+  && [[ "$(venv python3 "$B/obuntu-dock" get style)" == obuntu ]] \
+  && ok "obuntu-dock visibility and get style helpers work" || bad "obuntu-dock visibility helper"
+[[ "$(venv python3 "$B/obuntu-bar" visibility status)" == always ]] \
+  && venv python3 "$B/obuntu-bar" visibility autohide && [[ "$(venv python3 "$B/obuntu-bar" visibility status)" == autohide ]] \
+  && venv python3 "$B/obuntu-bar" visibility off && [[ "$(venv python3 "$B/obuntu-bar" visibility status)" == off ]] \
+  && venv python3 "$B/obuntu-bar" visibility always && [[ "$(venv python3 "$B/obuntu-bar" visibility status)" == always ]] \
+  && ok "obuntu-bar visibility helper works" || bad "obuntu-bar visibility helper"
 # Mako configs copied before Do not disturb existed get its mode (and the history size)
 mig="$ROOT/overlay/usr/share/obuntu/migrations/20261216120000-mako-dnd-history.sh"
 mkdir -p "$T/xdg/mako"
