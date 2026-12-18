@@ -126,6 +126,52 @@ public struct CompanionCard: Codable, Identifiable, Equatable, Sendable {
     public let scopes: [CardScope]?
     public let details: [CardDetail]?
 
+    public init(
+        id: String,
+        kind: String,
+        seen: String,
+        summary: String,
+        reason: String? = nil,
+        agentReason: String? = nil,
+        client: String? = nil,
+        deadline: Double? = nil,
+        label: String? = nil,
+        secretKind: String? = nil,
+        actionId: String? = nil,
+        program: String? = nil,
+        account: String? = nil,
+        notice: String? = nil,
+        warn: String? = nil,
+        allowLabel: String? = nil,
+        denyLabel: String? = nil,
+        canRemember: Bool? = nil,
+        rememberNote: String? = nil,
+        scopes: [CardScope]? = nil,
+        details: [CardDetail]? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.seen = seen
+        self.summary = summary
+        self.reason = reason
+        self.agentReason = agentReason
+        self.client = client
+        self.deadline = deadline
+        self.label = label
+        self.secretKind = secretKind
+        self.actionId = actionId
+        self.program = program
+        self.account = account
+        self.notice = notice
+        self.warn = warn
+        self.allowLabel = allowLabel
+        self.denyLabel = denyLabel
+        self.canRemember = canRemember
+        self.rememberNote = rememberNote
+        self.scopes = scopes
+        self.details = details
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, kind, seen, summary, reason, client, deadline, label, program, account, notice, warn, scopes, details
         case agentReason = "agent_reason"

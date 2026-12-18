@@ -386,7 +386,7 @@ public final class CompanionClient: ObservableObject {
         }
     }
 
-    public static func parseSseFrame(eventType: String, jsonText: String) -> SseEvent? {
+    public nonisolated static func parseSseFrame(eventType: String, jsonText: String) -> SseEvent? {
         guard let data = jsonText.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
@@ -564,7 +564,7 @@ public final class CompanionClient: ObservableObject {
         let content = UNMutableNotificationContent()
         content.title = card.displayTitle
         content.body = card.summary
-        content.sound = .defaultCritical
+        content.sound = .default
         content.userInfo = ["card_id": card.id, "card_seen": card.seen, "card_kind": card.kind]
         if !card.isPasswordCard && card.kind != "access" && card.kind != "usb-auth" {
             content.categoryIdentifier = Self.promptCategoryId

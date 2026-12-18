@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -51,7 +52,7 @@ fun PairingScreen(
     var qrInput by remember(initialQrText) { mutableStateOf(initialQrText) }
     var parsedQr by remember(initialQrText) { mutableStateOf(QrPairingPayload.parse(initialQrText)) }
     var verifiedUser by remember { mutableStateOf<String?>(null) }
-    var deviceName by remember { mutableStateOf(android.os.Build.MODEL.take(32).ifBlank { "Android Phone" }) }
+    var deviceName by remember { mutableStateOf((android.os.Build.MODEL ?: "").take(32).ifBlank { "Android Phone" }) }
     var loginPassword by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -166,7 +167,7 @@ fun PairingScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 if (busy) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.height(18.dp))
+                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                 } else {
                     Text("Pair & Pin TLS Certificate")
                 }
