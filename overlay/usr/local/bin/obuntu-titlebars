@@ -185,7 +185,7 @@ dot = {"small": 10, "normal": 11, "large": 13}[s["size"]]
 # macOS order and colours: close red, minimise yellow, maximise green; float distinct blue/cyan/accent
 actions = {"close": ("󰅖", "red", "obuntu-window close"),
            "minimise": ("󰖰", "yellow", "obuntu-window minimise"),
-           "maximise": ("󰊓", "green", "hyprctl dispatch fullscreen 1"),
+           "maximise": ("󰊓", "green", "obuntu-window maximize"),
            "float": ("󰖲", "float_btn", "hyprctl dispatch togglefloating")}
 order = [b for b in s["buttons"].split(",") if b in actions]
 # hyprbars lays buttons out from the outer edge inwards; keep the listed order
@@ -244,7 +244,7 @@ plugin {{
         bar_part_of_window = true
         bar_precedence_over_border = true
         icon_on_hover = false
-        on_double_click = hyprctl dispatch fullscreen 1
+        on_double_click = obuntu-window maximize
 {chr(10).join(lines)}
     }}
 }}

@@ -36,7 +36,7 @@ except Exception:  # pragma: no cover - optional standalone import
 DEFAULT_CONFIG: dict[str, Any] = {
     "edge_snap": True,
     "shake_minimize": True,
-    "snap_threshold_px": 18,
+    "snap_threshold_px": 32,
     "corner_band_px": 140,
     "only_in_freedom": False,
 }
@@ -62,7 +62,9 @@ SHELL_QML = "/usr/share/obuntu/quickshell/shell.qml"
 IDLE_POLL_S = 0.150          # 150 ms when a floating window is focused
 DRAG_POLL_S = 0.030          # 30 ms while actively dragging
 LOCKED_POLL_S = 1.0          # 1 s while screen is locked
-DROP_SETTLE_S = 0.110        # 110 ms of stillness marks drag release
+DROP_SETTLE_S = 0.180        # 180 ms of stillness marks drag release
+CURSOR_RELEASE_PX = 3.0      # cursor moving >= 3 px while window is stationary proves release
+POST_SNAP_GRACE_S = 0.450    # 450 ms grace after snapping so release twitch never auto-unsnaps
 UNSNAP_DRAG_PX = 25.0        # drag > 25 px from snapped pos restores pre-snap size
 
 
@@ -292,16 +294,19 @@ def detect_snap_zone(
     cursor_x: float,
     cursor_y: float,
     mon_area: tuple[int, int, int, int],
-    threshold_px: int = 18,
+    threshold_px: int = 32,
     corner_band_px: int = 140,
     raw_area: tuple[int, int, int, int] | None = None,
+    win_rect: tuple[float, float, float, float] | None = None,
 ) -> str | None:
-    """Determine the magnetic Aero Snap zone for a cursor position on a monitor.
+    """Determine the magnetic Aero Snap zone for a cursor/window position on a monitor.
 
     `mon_area = (mx, my, mw, mh)` is the usable monitor area (after top bar & dock
     reserved insets). Optional `raw_area = (rx, ry, rw, rh)` gives the full outer
     monitor bounds so slamming the cursor all the way to y = 0 (over the top bar)
     or y = mon_h - 1 (over the dock) still triggers maximize / corner zones cleanly.
+    Optional `win_rect = (at_x, at_y, w, h)` also triggers edge/top snapping when a
+    wide dragged window's own edge is pushed past the monitor boundary.
     """
     mx, my, mw, mh = mon_area
     if mw <= 0 or mh <= 0:
@@ -327,6 +332,26 @@ def detect_snap_zone(
         near_right = near_right or (cx >= rx + rw - 1 - t)
         near_top = near_top or (cy <= ry + t)
         near_bottom = near_bottom or (cy >= ry + rh - 1 - t)
+
+    if win_rect is not None and len(win_rect) == 4:
+        wx, wy, ww, wh = (float(win_rect[0]), float(win_rect[1]), float(win_rect[2]), float(win_rect[3]))
+        if ww > 0 and wh > 0:
+            bx, _by, bw, _bh = raw_area if raw_area is not None else mon_area
+            win_left = wx <= bx - 8
+            win_right = (wx + ww) >= (bx + bw + 8)
+            if win_left and win_right:
+                left_over = bx - wx
+                right_over = (wx + ww) - (bx + bw)
+                if left_over > right_over:
+                    win_right = False
+                elif right_over > left_over:
+                    win_left = False
+                else:
+                    win_left = win_right = False
+            near_left = near_left or win_left
+            near_right = near_right or win_right
+            if wy <= my - 6:
+                near_top = True
 
     in_left_band = cx <= mx + cb
     in_right_band = cx >= mx + mw - 1 - cb
@@ -841,10 +866,12 @@ class GestureController:
         self.active_floating: bool = False
         self.last_at: tuple[int, int] | None = None
         self.last_size: tuple[int, int] | None = None
+        self.last_cursor: tuple[float, float] | None = None
         self.drag_start_at: tuple[int, int] | None = None
         self.drag_start_size: tuple[int, int] | None = None
         self.dragging: bool = False
         self.last_move_ts: float = 0.0
+        self.post_snap_until: float = 0.0
         self.active_zone: str | None = None
         self.active_rect: tuple[int, int, int, int] | None = None
         self.shake_fired_in_drag: bool = False
@@ -890,6 +917,7 @@ class GestureController:
         if self.active_zone is not None:
             self.overlay.hide()
         self.dragging = False
+        self.last_cursor = None
         self.active_zone = None
         self.active_rect = None
         self.drag_start_at = None
@@ -901,6 +929,7 @@ class GestureController:
             self.active_floating = False
             self.last_at = None
             self.last_size = None
+            self.post_snap_until = 0.0
 
     def handle_hypr_event(self, event_line: str) -> None:
         """Process one line from Hyprland's .socket2.sock."""
@@ -947,6 +976,8 @@ class GestureController:
         mon_area: tuple[int, int, int, int],
     ) -> tuple[tuple[int, int], tuple[int, int]] | None:
         """If dragging out of a snapped window (> 25 px), restore its pre-snap floating size."""
+        if self.clock_fn() < self.post_snap_until:
+            return None
         st = load_snap_state(self.snap_state_file)
         entry = st.get(addr)
         if not isinstance(entry, dict):
@@ -992,6 +1023,7 @@ class GestureController:
             ])
             self.last_at = (rx, ry)
             self.last_size = (rw, rh)
+            self.post_snap_until = self.clock_fn() + POST_SNAP_GRACE_S
 
     def poll_once(self) -> float | None:
         """Run one poll cycle. Returns the recommended select() timeout in seconds (or None to sleep)."""
@@ -1034,6 +1066,11 @@ class GestureController:
             self.last_size = size
             return IDLE_POLL_S
 
+        if not self.dragging and now < self.post_snap_until:
+            self.last_at = at
+            self.last_size = size
+            return IDLE_POLL_S
+
         # Detect active move (position changed while size stayed constant — ignores border resize)
         moved = (self.last_at is not None and at != self.last_at and self.last_size == size)
 
@@ -1053,8 +1090,10 @@ class GestureController:
             self.last_size = size
 
             cpos = self.hypr.query("cursorpos")
-            cx = float(cpos["x"]) if isinstance(cpos, dict) and "x" in cpos else float(at[0] + size[0] // 2)
-            cy = float(cpos["y"]) if isinstance(cpos, dict) and "y" in cpos else float(at[1])
+            has_cpos = isinstance(cpos, dict) and "x" in cpos and "y" in cpos
+            cx = float(cpos["x"]) if has_cpos else float(at[0] + size[0] // 2)
+            cy = float(cpos["y"]) if has_cpos else float(at[1])
+            self.last_cursor = (cx, cy) if has_cpos else None
 
             mons = self._get_monitors(now)
             usable, raw = monitor_areas_for_point(mons, cx, cy, win.get("monitor"))
@@ -1062,6 +1101,7 @@ class GestureController:
             # Pre-snap drag-out restore
             restored = self._maybe_restore_pre_snap(addr, at, size, (cx, cy), usable)
             if restored is not None:
+                at, size = restored
                 self.last_at, self.last_size = restored
                 self.drag_start_size = self.last_size
                 # Reset shake samples so synthetic restore jump never counts as a shake leg
@@ -1090,9 +1130,10 @@ class GestureController:
                     cx,
                     cy,
                     usable,
-                    threshold_px=int(self.config.get("snap_threshold_px", 18)),
-                    corner_band_px=int(self.config.get("corner_band_px", 140)),
+                    threshold_px=int(self.config.get("snap_threshold_px", DEFAULT_CONFIG["snap_threshold_px"])),
+                    corner_band_px=int(self.config.get("corner_band_px", DEFAULT_CONFIG["corner_band_px"])),
                     raw_area=raw,
+                    win_rect=(at[0], at[1], size[0], size[1]),
                 )
                 if zone is not None:
                     rect = wl.compute_snap_rect(usable, zone)
@@ -1116,8 +1157,16 @@ class GestureController:
             self.last_size = size
             return IDLE_POLL_S
 
-        # Position unchanged while dragging: check release settle window
+        # Position unchanged while dragging: detect immediate cursor-move release or settle window
         if self.dragging:
+            cpos = self.hypr.query("cursorpos")
+            if isinstance(cpos, dict) and "x" in cpos and "y" in cpos:
+                cur_cursor = (float(cpos["x"]), float(cpos["y"]))
+                if self.last_cursor is None:
+                    self.last_cursor = cur_cursor
+                elif math.hypot(cur_cursor[0] - self.last_cursor[0], cur_cursor[1] - self.last_cursor[1]) >= CURSOR_RELEASE_PX:
+                    self._finish_drag(addr)
+                    return IDLE_POLL_S
             if (now - self.last_move_ts) >= DROP_SETTLE_S:
                 self._finish_drag(addr)
                 return IDLE_POLL_S

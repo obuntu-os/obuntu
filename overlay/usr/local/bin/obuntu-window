@@ -6,6 +6,7 @@ Minimised windows live on the hidden special:minimized workspace.
                                      switch, cycle or inspect the persistent window layout
   obuntu-window snap <left|right|maximize|center|top-left|top-right|bottom-left|bottom-right|restore> [address]
                                      float & snap the active (or given) window cleanly
+  obuntu-window maximize [address]   toggle maximise cleanly (floating: full work-area without fullscreen 1; tiled: fullscreen 1)
   obuntu-window gestures [start|stop|status|set <key> <value>] [--json]
                                      manage Aero Snap & Aero Shake gesture daemon and settings
   obuntu-window shake [address] [--json] [--quiet]
@@ -28,6 +29,7 @@ made minimise look broken and put new windows inside it), it is closed first.
 """
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -297,7 +299,10 @@ def snap(side: str, addr: str | None = None) -> int:
     if not c or not c.get("address"):
         return 1
     a = c["address"]
-    if c.get("fullscreen"):
+    fs = int(c.get("fullscreen") or 0)
+    if fs == 1:
+        disp("fullscreen", "1")
+    elif fs:
         disp("fullscreen", "0")
     if c.get("grouped"):
         disp("focuswindow", f"address:{a}")
@@ -342,6 +347,88 @@ def snap(side: str, addr: str | None = None) -> int:
     disp("focuswindow", f"address:{a}")
     disp("alterzorder", f"top,address:{a}")
     return 0
+
+
+def _rect_matches(at, sz, rect, tol: int = 24) -> bool:
+    if not (
+        isinstance(at, (list, tuple))
+        and len(at) == 2
+        and isinstance(sz, (list, tuple))
+        and len(sz) == 2
+        and isinstance(rect, (list, tuple))
+        and len(rect) == 4
+    ):
+        return False
+    return (
+        abs(int(at[0]) - int(rect[0])) <= tol
+        and abs(int(at[1]) - int(rect[1])) <= tol
+        and abs(int(sz[0]) - int(rect[2])) <= tol
+        and abs(int(sz[1]) - int(rect[3])) <= tol
+    )
+
+
+def maximize_window(addr: str | None = None) -> int:
+    """Toggle window maximise cleanly without Hyprland floating fullscreen-1 click-through."""
+    c = client(addr)
+    if not c or not c.get("address"):
+        return 1
+    a = c["address"]
+    # Exit Hyprland maximize-fullscreen (fullscreen == 1) cleanly first
+    if int(c.get("fullscreen") or 0) == 1:
+        if addr:
+            disp("focuswindow", f"address:{a}")
+        disp("fullscreen", "1")
+        return 0
+    if c.get("floating"):
+        area = monitor_area(c)
+        max_rect = wl.compute_snap_rect(area, "maximize")
+        at = c.get("at")
+        sz = c.get("size")
+        saved = wg.load_snap_state().get(a)
+        saved_rect = (
+            saved.get("snapped_rect")
+            if isinstance(saved, dict) and saved.get("zone") == "maximize"
+            else None
+        )
+        is_maximized = _rect_matches(at, sz, max_rect, 24) or (
+            saved_rect is not None and _rect_matches(at, sz, saved_rect, 24)
+        )
+        if is_maximized:
+            return snap("restore", a)
+        if isinstance(saved, dict) and saved.get("zone") == "maximize":
+            # Window was moved/resized away from maximised geometry; record its current
+            # floating bounds as the new pre-maximise state instead of keeping stale coords.
+            wg.pop_snap_state(a)
+        return snap("maximize", a)
+    if addr:
+        disp("focuswindow", f"address:{a}")
+    disp("fullscreen", "1")
+    return 0
+
+
+GESTURES_SERVICE = "obuntu-window-gestures.service"
+
+
+def _can_use_systemd_user() -> bool:
+    if os.environ.get("OBUNTU_TESTING") == "1":
+        return False
+    if not shutil.which("systemctl"):
+        return False
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.exists(os.path.join(rt, "systemd", "private")) or os.path.exists(os.path.join(rt, "bus"))
+
+
+def _systemctl_user(*args: str):
+    try:
+        return subprocess.run(
+            ["systemctl", "--user", *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def shake_cmd(args: list[str]) -> int:
@@ -399,7 +486,18 @@ def gestures_cmd(args: list[str]) -> int:
     if sub == "start":
         if fg:
             return wg.run_daemon()
-        if wg.running_pid() is None:
+        started_via_systemd = False
+        if wg.running_pid() is None and _can_use_systemd_user():
+            r = _systemctl_user("start", GESTURES_SERVICE)
+            if (r is None or r.returncode != 0) and (
+                os.path.exists(f"/etc/systemd/user/{GESTURES_SERVICE}")
+                or os.path.exists(os.path.expanduser(f"~/.config/systemd/user/{GESTURES_SERVICE}"))
+            ):
+                _systemctl_user("daemon-reload")
+                r = _systemctl_user("start", GESTURES_SERVICE)
+            if r is not None and r.returncode == 0:
+                started_via_systemd = True
+        if wg.running_pid() is None and not started_via_systemd:
             env = os.environ.copy()
             lib_dir = _REPO_LIB if os.path.isdir(_REPO_LIB) else "/usr/local/lib/obuntu"
             prev_pp = env.get("PYTHONPATH", "")
@@ -412,17 +510,24 @@ def gestures_cmd(args: list[str]) -> int:
                 start_new_session=True,
                 env=env,
             )
-            if as_json:
-                for _ in range(10):
-                    if wg.running_pid() is not None:
-                        break
-                    time.sleep(0.05)
         if as_json:
+            for _ in range(10):
+                if wg.running_pid() is not None:
+                    break
+                time.sleep(0.05)
             print(json.dumps(wg.daemon_status(), indent=2))
         return 0
 
     if sub == "stop":
-        stopped = wg.stop_daemon()
+        stopped = False
+        if _can_use_systemd_user():
+            active = _systemctl_user("is-active", "--quiet", GESTURES_SERVICE)
+            if active is not None and active.returncode == 0:
+                r = _systemctl_user("stop", GESTURES_SERVICE)
+                if r is not None and r.returncode == 0:
+                    stopped = True
+        if wg.stop_daemon():
+            stopped = True
         if as_json:
             print(json.dumps({"stopped": stopped, **wg.daemon_status()}, indent=2))
         return 0
@@ -502,6 +607,8 @@ def main(a: list[str]) -> int:
             )
             return 2
         return snap(a[1], a[2] if len(a) > 2 else None)
+    elif cmd in ("maximize", "maximise"):
+        return maximize_window(a[1] if len(a) > 1 else None)
     elif cmd == "gestures":
         return gestures_cmd(a[1:])
     elif cmd == "shake":
