@@ -327,8 +327,81 @@ def status_payload(path: pathlib.Path | None = None) -> dict[str, Any]:
     }
 
 
-def compute_snap_rect(area: tuple[int, int, int, int], side: str, gap: int = 8) -> tuple[int, int, int, int]:
-    """Compute (x, y, w, h) for snapping a floating window inside usable monitor area."""
+TITLEBAR_HEIGHTS: dict[str, int] = {"small": 22, "normal": 26, "large": 32}
+NO_TITLEBAR_CLASS_RE = re.compile(
+    r"^(obuntu-float|dev\.obuntu\.float|zenity|hyprland-share-picker|"
+    r"org\.pulseaudio\.pavucontrol|xdg-desktop-portal-gtk)$"
+)
+
+
+def active_titlebar_height(
+    win: dict[str, Any] | None = None,
+    titlebars_path: pathlib.Path | None = None,
+) -> int:
+    """Return the active hyprbars height (px) rendered above a floating window's client rect.
+
+    Hyprland's `movewindowpixel` positions the client content area, while `hyprbars` draws its
+    title bar *above* `at[1]`. Returning the rendered bar height lets snapping and maximise reserve
+    room for the title bar so it never clips behind the top bar or overlaps another snapped tile.
+    """
+    if isinstance(win, dict):
+        if win.get("grouped"):
+            return 0
+        cls = str(win.get("class") or win.get("initialClass") or "")
+        if cls and NO_TITLEBAR_CLASS_RE.match(cls):
+            return 0
+
+    cfg_dir = titlebars_path.parent if titlebars_path else (config_home() / "obuntu")
+    conf_p = cfg_dir / "titlebars.conf"
+    json_p = titlebars_path or (cfg_dir / "titlebars.json")
+
+    enabled: bool | None = None
+    mode = "floating"
+    height = 0
+
+    if json_p.is_file():
+        try:
+            raw = json.loads(json_p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                enabled = bool(raw.get("enabled", True))
+                mode = str(raw.get("mode") or ("floating" if enabled else "off")).lower()
+                if mode == "off":
+                    enabled = False
+                height = TITLEBAR_HEIGHTS.get(str(raw.get("size") or "normal"), 26)
+        except (OSError, ValueError):
+            pass
+
+    if enabled is None and conf_p.is_file():
+        try:
+            txt = conf_p.read_text(encoding="utf-8", errors="replace")
+            if "enabled = true" in txt:
+                m = re.search(r"^\s*bar_height\s*=\s*(\d+)", txt, re.M)
+                height = int(m.group(1)) if m else 26
+                enabled = True
+                mode = "floating" if "obuntu-no-titlebar-tiled" in txt else "all"
+            else:
+                enabled = False
+        except OSError:
+            pass
+
+    if not enabled or height <= 0:
+        return 0
+    if isinstance(win, dict) and mode == "floating" and not win.get("floating", True):
+        return 0
+    return height
+
+
+def compute_snap_rect(
+    area: tuple[int, int, int, int],
+    side: str,
+    gap: int = 8,
+    titlebar_h: int = 0,
+) -> tuple[int, int, int, int]:
+    """Compute (x, y, w, h) for snapping a floating window inside usable monitor area.
+
+    When `titlebar_h > 0`, shifts the client top down by `titlebar_h` and reduces client height
+    by `titlebar_h` so the hyprbars title bar rendered above `y` stays strictly inside the slot.
+    """
     x, y, w, h = area
     mode = normalize_snap(side)
     g = max(0, int(gap))
@@ -336,30 +409,37 @@ def compute_snap_rect(area: tuple[int, int, int, int], side: str, gap: int = 8) 
     inner_h = max(160, h - 2 * g)
 
     if mode == "maximize":
-        return x + g, y + g, inner_w, inner_h
-
-    if mode == "center":
+        rx, ry, rw, rh = x + g, y + g, inner_w, inner_h
+    elif mode == "center":
         cw = max(min(480, inner_w), min(inner_w, int(round(w * 0.76))))
         ch = max(min(360, inner_h), min(inner_h, int(round(h * 0.78))))
-        return x + (w - cw) // 2, y + (h - ch) // 2, cw, ch
+        rx, ry, rw, rh = x + (w - cw) // 2, y + (h - ch) // 2, cw, ch
+    else:
+        half_w = max(160, (w - 3 * g) // 2)
+        right_w = max(160, inner_w - half_w - g)
+        half_h = max(120, (h - 3 * g) // 2)
+        bottom_h = max(120, inner_h - half_h - g)
 
-    half_w = max(160, (w - 3 * g) // 2)
-    right_w = max(160, inner_w - half_w - g)
-    half_h = max(120, (h - 3 * g) // 2)
-    bottom_h = max(120, inner_h - half_h - g)
+        if mode == "left":
+            rx, ry, rw, rh = x + g, y + g, half_w, inner_h
+        elif mode == "right":
+            rx, ry, rw, rh = x + g + half_w + g, y + g, right_w, inner_h
+        elif mode == "top-left":
+            rx, ry, rw, rh = x + g, y + g, half_w, half_h
+        elif mode == "top-right":
+            rx, ry, rw, rh = x + g + half_w + g, y + g, right_w, half_h
+        elif mode == "bottom-left":
+            rx, ry, rw, rh = x + g, y + g + half_h + g, half_w, bottom_h
+        else:
+            # bottom-right
+            rx, ry, rw, rh = x + g + half_w + g, y + g + half_h + g, right_w, bottom_h
 
-    if mode == "left":
-        return x + g, y + g, half_w, inner_h
-    if mode == "right":
-        return x + g + half_w + g, y + g, right_w, inner_h
-    if mode == "top-left":
-        return x + g, y + g, half_w, half_h
-    if mode == "top-right":
-        return x + g + half_w + g, y + g, right_w, half_h
-    if mode == "bottom-left":
-        return x + g, y + g + half_h + g, half_w, bottom_h
-    # bottom-right
-    return x + g + half_w + g, y + g + half_h + g, right_w, bottom_h
+    tb = max(0, int(titlebar_h))
+    if tb > 0:
+        tb = min(tb, max(0, rh - 120))
+        ry += tb
+        rh -= tb
+    return rx, ry, rw, rh
 
 
 def compute_cascade_rect(area: tuple[int, int, int, int], index: int, total: int, gap: int = 8) -> tuple[int, int, int, int]:

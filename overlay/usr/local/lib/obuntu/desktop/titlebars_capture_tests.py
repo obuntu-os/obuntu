@@ -129,6 +129,11 @@ class ObuntuTitlebarsTests(unittest.TestCase):
         self.assertIn("name = obuntu-no-titlebar-grouped", conf)
         self.assertIn("match:group = true", conf)
 
+        # Maximise dot and double-click use obuntu-window maximize (no floating fullscreen 1 click-through)
+        self.assertIn("on_double_click = obuntu-window maximize", conf)
+        self.assertIn("obuntu-window maximize", conf)
+        self.assertNotIn("fullscreen 1", conf)
+
         # CSD / popup classes suppressed
         self.assertIn("dev\\.obuntu\\.float", conf)
         self.assertIn("xdg-desktop-portal-gtk", conf)
@@ -151,7 +156,7 @@ class ObuntuTitlebarsTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         conf = (self.obuntu_cfg / "titlebars.conf").read_text()
 
-        max_m = re.search(r"hyprbars-button = rgb\(([0-9a-fA-F]{6})\).*fullscreen 1", conf)
+        max_m = re.search(r"hyprbars-button = rgb\(([0-9a-fA-F]{6})\).*obuntu-window maximize", conf)
         flt_m = re.search(r"hyprbars-button = rgb\(([0-9a-fA-F]{6})\).*togglefloating", conf)
         self.assertIsNotNone(max_m)
         self.assertIsNotNone(flt_m)

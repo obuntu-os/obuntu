@@ -99,18 +99,22 @@ class SnapZoneDetectionTests(unittest.TestCase):
         self.assertIsNone(wg.detect_snap_zone(960, 1030, area, raw_area=raw))  # bottom center is NOT a zone
         self.assertIsNone(wg.detect_snap_zone(960, 1079, area, raw_area=raw))  # bottom center over dock -> None
 
-        # Pure edges
+        # Pure edges (default threshold = 32 px)
         self.assertEqual(wg.detect_snap_zone(5, 500, area, raw_area=raw), "left")
-        self.assertEqual(wg.detect_snap_zone(18, 500, area, raw_area=raw), "left")
-        self.assertIsNone(wg.detect_snap_zone(19, 500, area, raw_area=raw))
+        self.assertEqual(wg.detect_snap_zone(32, 500, area, raw_area=raw), "left")
+        self.assertIsNone(wg.detect_snap_zone(33, 500, area, raw_area=raw))
 
         self.assertEqual(wg.detect_snap_zone(1915, 500, area, raw_area=raw), "right")
-        self.assertEqual(wg.detect_snap_zone(1901, 500, area, raw_area=raw), "right")
-        self.assertIsNone(wg.detect_snap_zone(1900, 500, area, raw_area=raw))
+        self.assertEqual(wg.detect_snap_zone(1887, 500, area, raw_area=raw), "right")
+        self.assertIsNone(wg.detect_snap_zone(1886, 500, area, raw_area=raw))
 
         self.assertEqual(wg.detect_snap_zone(960, 40, area, raw_area=raw), "maximize")
-        self.assertEqual(wg.detect_snap_zone(960, 50, area, raw_area=raw), "maximize")
-        self.assertIsNone(wg.detect_snap_zone(960, 51, area, raw_area=raw))
+        self.assertEqual(wg.detect_snap_zone(960, 64, area, raw_area=raw), "maximize")
+        self.assertIsNone(wg.detect_snap_zone(960, 65, area, raw_area=raw))
+
+        # Explicit custom threshold remains respected
+        self.assertEqual(wg.detect_snap_zone(18, 500, area, threshold_px=18, raw_area=raw), "left")
+        self.assertIsNone(wg.detect_snap_zone(19, 500, area, threshold_px=18, raw_area=raw))
 
         # Four corners (triggered along either adjacent edge within corner_band=140)
         self.assertEqual(wg.detect_snap_zone(5, 100, area, raw_area=raw), "top-left")
@@ -156,6 +160,57 @@ class SnapZoneDetectionTests(unittest.TestCase):
         self.assertIsNone(wg.detect_snap_zone(2880, 540, area, raw_area=raw))
         # Cursor on monitor 0 returns None for monitor 1's raw_area
         self.assertIsNone(wg.detect_snap_zone(5, 500, area, raw_area=raw))
+
+    def test_window_edge_push_snap_zones_and_backwards_compat(self):
+        area = (0, 32, 1920, 1000)
+        raw = (0, 0, 1920, 1080)
+
+        # Grabbing center of a wide window (1300x800) and pushing past left boundary (at_x <= -8)
+        self.assertEqual(
+            wg.detect_snap_zone(640, 500, area, raw_area=raw, win_rect=(-8, 120, 1300, 800)),
+            "left",
+        )
+        self.assertEqual(
+            wg.detect_snap_zone(640, 100, area, raw_area=raw, win_rect=(-12, 120, 1300, 800)),
+            "top-left",
+        )
+        self.assertEqual(
+            wg.detect_snap_zone(640, 950, area, raw_area=raw, win_rect=(-12, 120, 1300, 800)),
+            "bottom-left",
+        )
+        # Barely past (-7 > -8) does not false-fire when cursor is in center
+        self.assertIsNone(
+            wg.detect_snap_zone(640, 500, area, raw_area=raw, win_rect=(-7, 120, 1300, 800))
+        )
+
+        # Pushing wide window past right boundary (at_x + w >= 1928)
+        self.assertEqual(
+            wg.detect_snap_zone(1280, 500, area, raw_area=raw, win_rect=(628, 120, 1300, 800)),
+            "right",
+        )
+        self.assertEqual(
+            wg.detect_snap_zone(1280, 100, area, raw_area=raw, win_rect=(640, 120, 1300, 800)),
+            "top-right",
+        )
+        self.assertEqual(
+            wg.detect_snap_zone(1280, 950, area, raw_area=raw, win_rect=(640, 120, 1300, 800)),
+            "bottom-right",
+        )
+        self.assertIsNone(
+            wg.detect_snap_zone(1280, 500, area, raw_area=raw, win_rect=(627, 120, 1300, 800))
+        )
+
+        # Pushing window top past usable_y - 6 (26) -> maximize
+        self.assertEqual(
+            wg.detect_snap_zone(960, 400, area, raw_area=raw, win_rect=(310, 26, 1300, 800)),
+            "maximize",
+        )
+        self.assertIsNone(
+            wg.detect_snap_zone(960, 400, area, raw_area=raw, win_rect=(310, 27, 1300, 800))
+        )
+
+        # Backwards compatibility: win_rect=None matches cursor-only behaviour
+        self.assertIsNone(wg.detect_snap_zone(640, 500, area, raw_area=raw, win_rect=None))
 
 
 class ShakeDetectorTests(unittest.TestCase):
@@ -390,8 +445,13 @@ class PreSnapRestoreAndControllerTests(unittest.TestCase):
         ctrl.poll_once()
         self.assertEqual(len(overlay.events), 1)
 
-        # Release drag (no movement for >= 110ms) -> hides overlay, saves pre-snap state, executes batch snap
+        # Briefly pausing at the edge (120 ms < 180 ms DROP_SETTLE_S) with stationary cursor must NOT snap yet
         self.now += 0.12
+        self.assertEqual(ctrl.poll_once(), wg.DRAG_POLL_S)
+        self.assertEqual(len(hypr.batches), 0)
+
+        # Release drag (stationary for >= 180 ms total) -> hides overlay, saves pre-snap state, executes batch snap
+        self.now += 0.08
         self.assertEqual(ctrl.poll_once(), wg.IDLE_POLL_S)
         self.assertEqual(overlay.events[-1], ("hide",))
         self.assertEqual(len(hypr.batches), 1)
@@ -406,10 +466,18 @@ class PreSnapRestoreAndControllerTests(unittest.TestCase):
         self.assertEqual(snap_st["0xwin"]["prev_size"], [1100, 720])
         self.assertEqual(snap_st["0xwin"]["snapped_rect"], [8, 40, 948, 984])
 
-        # Now simulate Hyprland updated the window to its snapped geometry
+        # Slight release twitch within 0.45s post-snap grace period must NOT auto-unsnap
+        hypr.active["at"] = [60, 60]
+        hypr.active["size"] = [948, 984]
+        self.now += 0.20
+        ctrl.poll_once()
+        self.assertEqual(len(hypr.batches), 1)
+        self.assertIn("0xwin", wg.load_snap_state(self.snap_file))
+
+        # Now simulate Hyprland settled at snapped geometry and grace period elapsed (> 0.45s)
         hypr.active["at"] = [8, 40]
         hypr.active["size"] = [948, 984]
-        self.now += 0.2
+        self.now += 0.30
         ctrl.poll_once()
 
         # User drags > 25px away from snapped position -> restores pre-snap size (1100x720) centered under cursor
@@ -424,6 +492,55 @@ class PreSnapRestoreAndControllerTests(unittest.TestCase):
         # Centered horizontally under cursor x=700 -> 700 - 1100/2 = 150
         self.assertTrue(any("dispatch movewindowpixel exact 150 " in c for c in unsnap_cmds))
         self.assertNotIn("0xwin", wg.load_snap_state(self.snap_file))
+
+    def test_cursor_move_while_window_stationary_finishes_drag_immediately(self):
+        win = {
+            "address": "0xwin2",
+            "title": "Browser",
+            "class": "ladybird",
+            "monitor": 0,
+            "workspace": {"id": 1, "name": "1"},
+            "floating": True,
+            "fullscreen": 0,
+            "at": [300, 150],
+            "size": [1200, 760],
+        }
+        hypr = FakeHypr(active=win, cursor={"x": 900, "y": 200}, clients=[win])
+        overlay = FakeOverlay()
+        ctrl = wg.GestureController(
+            hypr,
+            overlay=overlay,
+            notify_fn=lambda *a: None,
+            config_file=self.cfg_file,
+            snap_state_file=self.snap_file,
+            shake_state_file=self.shake_file,
+            layout_conf_file=self.layout_file,
+            is_locked_fn=lambda: False,
+            clock_fn=self._clock,
+        )
+
+        # Register floating window
+        ctrl.poll_once()
+
+        # Drag wide window center past right edge -> triggers Right Half via win_rect
+        self.now += 0.03
+        hypr.active["at"] = [740, 150]
+        hypr.cursor = {"x": 1340, "y": 400}
+        self.assertEqual(ctrl.poll_once(), wg.DRAG_POLL_S)
+        self.assertEqual(overlay.events[-1][5], "Right Half")
+
+        # Tiny 2px cursor jitter while window stays still does NOT prematurely release
+        self.now += 0.03
+        hypr.cursor = {"x": 1342, "y": 400}
+        self.assertEqual(ctrl.poll_once(), wg.DRAG_POLL_S)
+        self.assertEqual(len(hypr.batches), 0)
+
+        # Cursor moves >= 3px from last drag cursor while window stays still -> instant snap!
+        self.now += 0.03
+        hypr.cursor = {"x": 1344, "y": 400}
+        self.assertEqual(ctrl.poll_once(), wg.IDLE_POLL_S)
+        self.assertEqual(len(hypr.batches), 1)
+        self.assertEqual(wg.load_snap_state(self.snap_file)["0xwin2"]["zone"], "right")
 
     def test_lock_screen_suppresses_gestures_and_hides_overlay(self):
         locked = [False]
@@ -596,9 +713,114 @@ class ConfigAndUnixSocketTests(unittest.TestCase):
         self.assertEqual(res["action"], "minimized")
         self.assertIn(("movetoworkspacesilent", "special:minimized,address:0xdef"), calls)
 
+    def test_obuntu_window_maximize_floating_tiled_and_fullscreen1(self):
+        w = load_obuntu_window()
+        calls: list[tuple] = []
+        mons = [{"id": 0, "focused": True, "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0, "reserved": [0, 32, 0, 48]}]
+        win = {
+            "address": "0xf1",
+            "title": "Ladybird",
+            "class": "ladybird",
+            "monitor": 0,
+            "workspace": {"id": 1, "name": "1"},
+            "floating": True,
+            "fullscreen": 0,
+            "grouped": [],
+            "at": [350, 180],
+            "size": [1000, 680],
+        }
+        w.hj = lambda what: win if what == "activewindow" else (mons if what == "monitors" else [win])
+        w.disp = lambda *a: calls.append(a)
+
+        # 1. Floating normal window -> snaps to full usable work-area (no fullscreen 1!)
+        self.assertEqual(w.main(["maximize"]), 0)
+        mx, my, mw, mh = wl.compute_snap_rect((0, 32, 1920, 1000), "maximize")
+        self.assertIn(("resizewindowpixel", f"exact {mw} {mh},address:0xf1"), calls)
+        self.assertIn(("movewindowpixel", f"exact {mx} {my},address:0xf1"), calls)
+        self.assertNotIn(("fullscreen", "1"), calls)
+        self.assertEqual(wg.load_snap_state()["0xf1"]["zone"], "maximize")
+
+        # 2. Floating maximised window (within 24px tolerance) -> alias `maximise` restores pre-maximise geometry
+        win["at"] = [mx + 4, my + 2]
+        win["size"] = [mw - 6, mh - 4]
+        calls.clear()
+        self.assertEqual(w.main(["maximise"]), 0)
+        self.assertIn(("resizewindowpixel", "exact 1000 680,address:0xf1"), calls)
+        self.assertIn(("movewindowpixel", "exact 350 180,address:0xf1"), calls)
+        self.assertNotIn("0xf1", wg.load_snap_state())
+
+        # 3. Window currently stuck in Hyprland fullscreen == 1 -> toggles out of fullscreen 1 first
+        win["fullscreen"] = 1
+        calls.clear()
+        self.assertEqual(w.main(["maximize"]), 0)
+        self.assertEqual(calls, [("fullscreen", "1")])
+
+        # 4. Tiled window -> keeps native Hyprland fullscreen 1
+        win["floating"] = False
+        win["fullscreen"] = 0
+        calls.clear()
+        self.assertEqual(w.main(["maximize"]), 0)
+        self.assertEqual(calls, [("fullscreen", "1")])
+
+    def test_gestures_cmd_systemd_start_stop_and_fallback(self):
+        w = load_obuntu_window()
+        sc_calls: list[tuple[str, ...]] = []
+        popen_calls: list[list[str]] = []
+
+        class _Res:
+            def __init__(self, rc: int):
+                self.returncode = rc
+
+        w._can_use_systemd_user = lambda: True
+        w._systemctl_user = lambda *a: (sc_calls.append(a), _Res(0))[1]
+        orig_popen = w.subprocess.Popen
+        try:
+            w.subprocess.Popen = lambda argv, **kw: popen_calls.append(list(argv))
+            # Start succeeds via systemd --user (no detached fallback Popen)
+            self.assertEqual(w.main(["gestures", "start"]), 0)
+            self.assertEqual(sc_calls, [("start", "obuntu-window-gestures.service")])
+            self.assertEqual(popen_calls, [])
+
+            # Stop stops active systemd --user unit cleanly
+            sc_calls.clear()
+            self.assertEqual(w.main(["gestures", "stop"]), 0)
+            self.assertIn(("is-active", "--quiet", "obuntu-window-gestures.service"), sc_calls)
+            self.assertIn(("stop", "obuntu-window-gestures.service"), sc_calls)
+
+            # Fallback to detached Popen when systemd start fails
+            sc_calls.clear()
+            w._systemctl_user = lambda *a: (sc_calls.append(a), _Res(1))[1]
+            self.assertEqual(w.main(["gestures", "start"]), 0)
+            self.assertEqual(len(popen_calls), 1)
+            self.assertIn("desktop.window_gestures", popen_calls[0])
+        finally:
+            w.subprocess.Popen = orig_popen
+
     def test_hyprland_autostart_and_quickshell_wiring(self):
         hypr_conf = (SHARE / "hypr/hyprland.conf").read_text(encoding="utf-8")
-        self.assertIn("exec-once = obuntu-window gestures start", hypr_conf)
+        self.assertIn(
+            "exec-once = systemctl --user start obuntu-window-gestures.service || obuntu-window gestures start",
+            hypr_conf,
+        )
+
+        bindings_conf = (SHARE / "hypr/bindings.conf").read_text(encoding="utf-8")
+        self.assertIn("bind = $mod ALT, F, exec, obuntu-window maximize", bindings_conf)
+
+        svc_path = ROOT / "overlay/etc/systemd/user/obuntu-window-gestures.service"
+        self.assertTrue(svc_path.is_file(), "expected obuntu-window-gestures.service unit file")
+        svc_txt = svc_path.read_text(encoding="utf-8")
+        for expected in (
+            "PartOf=graphical-session.target",
+            "After=graphical-session.target",
+            "Type=simple",
+            "ExecStart=/usr/local/bin/obuntu-window gestures start --foreground",
+            "Restart=on-failure",
+            "RestartSec=2",
+            "MemoryMax=48M",
+            "CPUQuota=10%",
+            "WantedBy=graphical-session.target",
+        ):
+            self.assertIn(expected, svc_txt)
 
         shell_qml = (SHARE / "quickshell/shell.qml").read_text(encoding="utf-8")
         self.assertIn("SnapOverlay", shell_qml)
@@ -627,6 +849,101 @@ class ConfigAndUnixSocketTests(unittest.TestCase):
             ran,
             [["qs", "-p", wg.SHELL_QML, "ipc", "call", "--", "snapPreview", "show", "-1912", "40", "948", "984", "Left Half"]],
         )
+
+    def test_controller_preview_covers_full_slot_while_drop_insets_for_hyprbars(self):
+        # Configure active small (22px) hyprbars titlebars in temp XDG_CONFIG_HOME
+        tb_dir = self.tmp / "config/obuntu"
+        tb_dir.mkdir(parents=True, exist_ok=True)
+        (tb_dir / "titlebars.json").write_text(
+            json.dumps({"enabled": True, "mode": "floating", "size": "small"}),
+            encoding="utf-8",
+        )
+        layout_p = tb_dir / "window-layout.conf"
+        wl.write_layout_conf("freedom", layout_p)
+
+        mons = [{
+            "id": 0, "focused": True, "x": 0, "y": 0, "width": 1920, "height": 1200,
+            "scale": 1.0, "reserved": [0, 24, 0, 48],
+        }]
+        state = {
+            "at": [400, 200],
+            "size": [1000, 680],
+            "cursor": {"x": 900, "y": 210},
+        }
+        batches: list[list[str]] = []
+        shown: list[tuple[int, int, int, int, str]] = []
+
+        class _FakeHypr:
+            def query(self, cmd: str):
+                if cmd == "monitors":
+                    return mons
+                if cmd == "cursorpos":
+                    return state["cursor"]
+                if cmd == "activewindow":
+                    return {
+                        "address": "0xaa",
+                        "class": "com.mitchellh.ghostty",
+                        "monitor": 0,
+                        "workspace": {"id": 1},
+                        "floating": True,
+                        "fullscreen": 0,
+                        "fullscreenClient": 0,
+                        "grouped": [],
+                        "at": list(state["at"]),
+                        "size": list(state["size"]),
+                    }
+                return None
+
+            def batch(self, cmds: list[str]):
+                batches.append(list(cmds))
+                return "ok"
+
+        class _FakeOverlay:
+            def show(self, x, y, w, h, label):
+                shown.append((x, y, w, h, label))
+
+            def hide(self):
+                pass
+
+        now = [100.0]
+        ctrl = wg.GestureController(
+            _FakeHypr(),
+            overlay=_FakeOverlay(),
+            notify_fn=None,
+            config_file=tb_dir / "window-gestures.json",
+            snap_state_file=self.tmp / "run/snap.json",
+            shake_state_file=self.tmp / "run/shake.json",
+            layout_conf_file=layout_p,
+            is_locked_fn=lambda: False,
+            clock_fn=lambda: now[0],
+        )
+
+        # Initial poll registers active window
+        ctrl.poll_once()
+        # Drag toward left edge
+        now[0] = 100.05
+        state["at"] = [10, 120]
+        state["cursor"] = {"x": 8, "y": 300}
+        ctrl.poll_once()
+
+        # Overlay preview occupies the FULL visual outer frame (y=32, h=1112)
+        self.assertEqual(shown[-1], (8, 32, 948, 1112, "Left Half"))
+
+        # Drop settles -> client placed at y=54, h=1090 so 22px hyprbars sits at y=32..54 below TopBar!
+        now[0] = 100.30
+        ctrl.poll_once()
+        self.assertTrue(batches, "expected snap batch on drop")
+        self.assertIn("dispatch resizewindowpixel exact 948 1090,address:0xaa", batches[-1])
+        self.assertIn("dispatch movewindowpixel exact 8 54,address:0xaa", batches[-1])
+
+    def test_migration_script_exists_and_updates_user_config_safely(self):
+        mig = SHARE / "migrations/20261218170000-freedom-snap-and-maximize.sh"
+        self.assertTrue(mig.is_file())
+        self.assertTrue(os.access(mig, os.X_OK), "migration script must be executable")
+        txt = mig.read_text(encoding="utf-8")
+        self.assertIn("obuntu-titlebars write", txt)
+        self.assertIn("obuntu-window-gestures.service", txt)
+        self.assertIn("obuntu-idle-lock start", txt)
 
 
 if __name__ == "__main__":

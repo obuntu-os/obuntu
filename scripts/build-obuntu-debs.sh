@@ -321,6 +321,7 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-dock",
         "usr/local/bin/obuntu-spacedock",
         "usr/local/bin/obuntu-window",
+        "etc/systemd/user/obuntu-window-gestures.service",
         "usr/local/bin/obuntu-expose",
         "etc/systemd/user/obuntu-tailscale-places.service",
         "etc/systemd/user/obuntu-tailscale-places.timer",
