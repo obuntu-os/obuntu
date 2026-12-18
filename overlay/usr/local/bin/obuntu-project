@@ -6,6 +6,7 @@ branch + dirty state + detected stack, and jumps straight into a persistent
 named tmux session in Foot/Ghostty (or launches your editor).
 """
 import argparse
+import json
 import os
 import pathlib
 import re
@@ -135,8 +136,54 @@ def open_repo(repo: dict, mode: str = "tmux"):
 
 def pick_repo(repos: list[dict]) -> dict | None:
     if not repos:
-        print("No git repositories found under ~/dev, ~/Projects, ~/code, or ~/src.")
+        msg = "No git repositories found under ~/dev, ~/Projects, ~/code, or ~/src."
+        if os.environ.get("WAYLAND_DISPLAY") and shutil.which("obuntu-form"):
+            r = subprocess.run(
+                ["obuntu-form", "--info", "Jump to project", msg],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if r.returncode != 2:
+                return None
+        print(msg)
         return None
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("obuntu-form"):
+        opts = []
+        for r in repos:
+            mark = "*" if r["dirty"] else ""
+            opts.append({
+                "value": r["path"],
+                "label": f"{r['name']}  [{r['branch']}{mark}]",
+                "hint": f"{r['stack']} · {r['rel']}",
+            })
+        spec = {
+            "title": "Jump to project",
+            "icon": "󰉋",
+            "ok": "Open",
+            "text": "Open a repository workspace.",
+            "fields": [
+                {
+                    "id": "repo",
+                    "type": "choice",
+                    "label": "Project",
+                    "value": opts[0]["value"],
+                    "options": opts,
+                }
+            ],
+        }
+        res = subprocess.run(
+            ["obuntu-form", "--get", "repo", json.dumps(spec)],
+            text=True,
+            capture_output=True,
+        )
+        if res.returncode == 0:
+            picked = res.stdout.strip()
+            for r in repos:
+                if r["path"] == picked:
+                    return r
+            return None
+        if res.returncode != 2:
+            return None
     lines = []
     for r in repos:
         mark = "*" if r["dirty"] else " "

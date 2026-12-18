@@ -182,6 +182,61 @@ show_menu() {
   mode="$(get_mode)"
   size="$(get_size)"
   cur="$(resolve_theme)"
+
+  if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v obuntu-form >/dev/null 2>&1; then
+    local spec out rc=0
+    spec="$(python3 - "$mode" "$size" "$cur" <<'PY'
+import json, sys
+mode, size, cur = sys.argv[1:4]
+modes = [
+    {"value": "auto", "label": "Auto Droplet (Default)", "hint": "Theme-synced built-in droplet"},
+    {"value": "drop", "label": "Obuntu Droplet", "hint": "Neon Teal to Cobalt"},
+    {"value": "drop-light", "label": "Obuntu Droplet Light", "hint": "Deep Teal to Navy"},
+    {"value": "bibata-auto", "label": "Auto Bibata", "hint": "On-demand: White dark / Black light"},
+    {"value": "white", "label": "White", "hint": "On-demand: White fill, obsidian outline"},
+    {"value": "black", "label": "Black", "hint": "On-demand: Black fill, white outline"},
+    {"value": "cobalt", "label": "Cobalt", "hint": "On-demand: Obuntu blue, white outline"},
+]
+sizes = [
+    {"value": "20", "label": "20px"},
+    {"value": "24", "label": "24px (Default)"},
+    {"value": "28", "label": "28px"},
+    {"value": "32", "label": "32px"},
+]
+if mode not in [m["value"] for m in modes]:
+    mode = "auto"
+if size not in [s["value"] for s in sizes]:
+    sizes.append({"value": size, "label": f"{size}px"})
+print(json.dumps({
+    "title": "Cursor",
+    "icon": "󰇀",
+    "ok": "Apply",
+    "text": f"Active: {cur} ({size}px)",
+    "fields": [
+        {"id": "mode", "type": "choice", "label": "Cursor theme", "value": mode, "options": modes},
+        {"id": "size", "type": "choice", "label": "Cursor size", "value": size, "options": sizes},
+    ],
+}))
+PY
+)"
+    out="$(obuntu-form "$spec")" || rc=$?
+    if (( rc == 0 )); then
+      local new_mode new_size q_mode q_size
+      new_mode="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("values",{}).get("mode",""))' "$out" 2>/dev/null || true)"
+      new_size="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("values",{}).get("size",""))' "$out" 2>/dev/null || true)"
+      case "$new_mode" in
+        auto|drop|drop-light|bibata-auto|white|black|cobalt) ;;
+        *) new_mode="$mode" ;;
+      esac
+      [[ "$new_size" =~ ^[0-9]+$ ]] || new_size="$size"
+      printf -v q_mode '%q' "$new_mode"
+      printf -v q_size '%q' "$new_size"
+      exec obuntu-task "Updating cursor" "obuntu-cursor set ${q_mode} && obuntu-cursor size ${q_size}"
+    elif (( rc != 2 )); then
+      return 0
+    fi
+  fi
+
   local items=(
     "󰖌  Auto Droplet — Theme-Synced (Default, built-in)"
     "󰖌  Obuntu Droplet (Neon Teal → Cobalt)"

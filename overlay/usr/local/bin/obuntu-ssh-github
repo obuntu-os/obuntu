@@ -31,23 +31,99 @@ need_gh() {
   fi
 }
 
-# Signed in with permission to manage SSH keys? If not, sign in (in a small window).
+# Run a GitHub CLI sign-in flow in Quickshell's native sign-in card on Wayland,
+# falling back to a floating terminal only when no Obuntu shell is running.
+run_gh_signin() {
+  local title="$1"; shift
+  if gui; then
+    local st cmd py_src q_py q_st runner
+    st="$(mktemp -u "${XDG_RUNTIME_DIR:-/tmp}/obuntu-gh-signin.XXXXXX")"
+    printf -v cmd '%q ' "$@"
+    read -r -d '' py_src <<'PY' || true
+import os, pty, re, select, subprocess, sys
+ansi_re = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+url_re = re.compile(r"https?://[^\s\"'<>\x00-\x1f]+")
+code_re = re.compile(r"\b([A-Z0-9]{4}-[A-Z0-9]{4})\b")
+master, slave = pty.openpty()
+p = subprocess.Popen(sys.argv[1:], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+os.close(slave)
+print("@@status Starting GitHub sign-in...", flush=True)
+sent_enter = False
+seen_url = False
+seen_code = False
+while True:
+    r, _, _ = select.select([master], [], [], 0.2)
+    if r:
+        try:
+            chunk = os.read(master, 4096).decode("utf-8", "replace")
+        except OSError:
+            break
+        if not chunk:
+            break
+        for line in chunk.splitlines():
+            clean = ansi_re.sub("", line).strip()
+            if not clean:
+                continue
+            m = code_re.search(clean)
+            if m and not seen_code:
+                seen_code = True
+                print(f"@@code {m.group(1)}", flush=True)
+                print("@@status Copy the code above and paste it on GitHub", flush=True)
+            u = url_re.search(clean)
+            if u and not seen_url:
+                seen_url = True
+                print(f"@@url {u.group(0)}", flush=True)
+            if "press enter" in clean.lower() and not sent_enter:
+                sent_enter = True
+                os.write(master, b"\r")
+            print(clean, flush=True)
+    elif p.poll() is not None:
+        break
+os.close(master)
+sys.exit(p.wait())
+PY
+    printf -v q_py '%q' "$py_src"
+    printf -v q_st '%q' "$st"
+    runner="touch ${q_st}.started; python3 -c ${q_py} ${cmd}; echo \$? > ${q_st}"
+    if obuntu_panel_signin "$title" "$runner"; then
+      local started=0 i wait_iters="${OBUNTU_SIGNIN_START_WAIT:-20}"
+      for (( i=0; i<wait_iters; i++ )); do
+        [[ -f "${st}.started" ]] && { started=1; break; }
+        sleep 0.25
+      done
+      if (( started )); then
+        for _ in $(seq 1 900); do [[ -f "$st" ]] && break; sleep 1; done
+        local rc; rc="$(cat "$st" 2>/dev/null || echo 1)"
+        rm -f "$st" "${st}.started"
+        return "$rc"
+      fi
+      rm -f "$st" "${st}.started"
+      return 0
+    fi
+    rm -f "$st" "${st}.started"
+  fi
+  local cmd
+  printf -v cmd '%q ' "$@"
+  obuntu_term_run "$title" bash -c "${cmd}"' || { echo; read -rp "Sign-in failed. Press Enter to close..."; }'
+}
+
+# Signed in with permission to manage SSH keys? If not, sign in via the panel (or terminal fallback).
 need_auth() {
   local st
   st="$(gh auth status --hostname github.com 2>&1 || true)"
   if [[ "$st" == *"Logged in"* ]]; then
     if [[ "$st" != *admin:public_key* && "$st" != *write:public_key* ]]; then
       (( DRY )) && { echo "would run: gh auth refresh -h github.com -s admin:public_key"; return 0; }
-      obuntu_term_run "GitHub sign-in" gh auth refresh --hostname github.com --scopes admin:public_key
+      run_gh_signin "GitHub sign-in" gh auth refresh --hostname github.com --scopes admin:public_key
     fi
     return 0
   fi
   if (( DRY )); then echo "would run: gh auth login --web --git-protocol ssh --scopes admin:public_key"; return 0; fi
   if gui; then
-    obuntu_confirm "Sign in to GitHub" "A small sign-in window will show a one-time code, and GitHub's page opens in your browser. Paste the code there." "Sign in" || exit 0
+    obuntu_confirm "Sign in to GitHub" "The sign-in panel will show a one-time code, and GitHub's page opens in your browser. Paste the code there." "Sign in" || exit 0
   fi
-  # --web: gh shows the code and opens the browser itself; the window just keeps gh alive
-  obuntu_term_run "GitHub sign-in" bash -c 'gh auth login --hostname github.com --web --git-protocol ssh --skip-ssh-key --scopes admin:public_key || { echo; read -rp "Sign-in failed. Press Enter to close..."; }'
+  # --web: gh shows the code and opens the browser itself; the panel keeps gh alive and surfaces the link & code
+  run_gh_signin "GitHub sign-in" gh auth login --hostname github.com --web --git-protocol ssh --skip-ssh-key --scopes admin:public_key
   gh auth status --hostname github.com >/dev/null 2>&1 || { say "GitHub" "Not signed in, nothing was changed."; exit 1; }
 }
 

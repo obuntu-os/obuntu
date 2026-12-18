@@ -106,7 +106,7 @@ print(json.dumps({"title":"Unlock disk with TPM","icon":"󰌾",
   (( rc == 2 )) && return 2
   (( rc == 0 )) || return 0
   case "$ans" in
-    enroll) obuntu-task "Turning on TPM unlock" "pkexec bash -c '
+    enroll) exec obuntu-task "Turning on TPM unlock" "pkexec bash -c '
       if ! systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+7 \"$luks_dev\"; then
         echo \"TPM 2.0 enrolment FAILED; crypttab and boot image left unchanged.\"; exit 1
       elif ! obuntu-security crypttab-tpm \"$luks_dev\"; then
@@ -117,7 +117,7 @@ print(json.dumps({"title":"Unlock disk with TPM","icon":"󰌾",
         echo \"TPM key slot added and crypttab updated, but rebuilding the boot image FAILED; run: sudo update-initramfs -u\"; exit 1
       fi'" ;;
     wipe) obuntu-form --confirm "Turn off TPM unlock?" "Only your passphrase will unlock ${luks_dev} from now on." "Turn off" || return 0
-      obuntu-task "Turning off TPM unlock" "pkexec systemd-cryptenroll --wipe-slot=tpm2 '$luks_dev' && echo 'TPM 2.0 key slot removed (passphrase unlock only).'" ;;
+      exec obuntu-task "Turning off TPM unlock" "pkexec systemd-cryptenroll --wipe-slot=tpm2 '$luks_dev' && echo 'TPM 2.0 key slot removed (passphrase unlock only).'" ;;
   esac
 }
 
@@ -126,7 +126,7 @@ if gui; then
     audit)    exec obuntu-task --show "Cyber Essentials Plus check" "obuntu-diag" ;;
     evidence) exec obuntu-task "Exporting compliance evidence" "obuntu-diag --evidence" ;;
     qualys)   exec obuntu-task --show "Qualys readiness" "obuntu-qualys-check --setup" ;;
-    firewall) obuntu_panel security || exec obuntu-task --show "Firewall" "pkexec ufw status verbose" ;;
+    firewall) obuntu_panel security && exit 0; exec obuntu-task --show "Firewall" "pkexec ufw status verbose" ;;
     fde)      exec obuntu-task --show "Disk encryption & Secure Boot" "$FDE_CMD" ;;
     tpm)      r=0; tpm_gui || r=$?; [[ $r -eq 2 ]] || exit 0 ;;
     ssh)      exec obuntu-task --show "SSH security" "$SSH_CMD" ;;
@@ -134,7 +134,8 @@ if gui; then
       r=0; obuntu-form --confirm "Use Docker without sudo?" "Adds you to the docker group so you can run Docker without a password. Rootless Podman is the safer choice for Cyber Essentials Plus (least privilege). You'll need to log out and back in afterwards." "Add me" || r=$?
       case $r in
         0) exec obuntu-task "Adding you to the docker group" "pkexec usermod -aG docker '$USER' && echo 'Done. Log out and back in to apply.'" ;;
-        1) exit 0 ;;
+        2) ;;
+        *) exit 0 ;;
       esac ;;
     apparmor) exec obuntu-task --show "AppArmor & audit logging" "pkexec aa-status 2>/dev/null | head -n 30 || true; echo; systemctl status auditd fail2ban --no-pager 2>/dev/null | head -n 30 || true" ;;
     sudo)     exec obuntu-task --show "Passwordless sudo check" "echo 'Checking /etc/sudoers* for NOPASSWD...'; pkexec grep -rn 'NOPASSWD' /etc/sudoers /etc/sudoers.d/ 2>/dev/null || echo 'PASS: passwordless sudo is off (CE+ compliant).'; echo; getent group sudo" ;;
@@ -144,7 +145,8 @@ if gui; then
       r=0; obuntu-form "$(python3 -c 'import json; print(json.dumps({"title":"Remove GNOME & XFCE?","icon":"󰆴","danger":True,"ok":"Remove","text":"Removes the old GNOME and XFCE desktops and their login screens. Obuntu (Hyprland) is not affected. This frees space and reduces attack surface."}))')" >/dev/null || r=$?
       case $r in
         0) exec obuntu-task "Removing GNOME & XFCE" "pkexec bash -c 'apt-get purge -y $PURGE_PKGS || true; apt-get autoremove --purge -y'" ;;
-        1) exit 0 ;;
+        2) ;;
+        *) exit 0 ;;
       esac ;;
   esac
 fi
