@@ -35,6 +35,7 @@ FloatingWindow {
     property var routes: ({})
     property var usage: ({ requests_24h: 0, requests_7d: 0, est_tokens_24h: 0, est_tokens_7d: 0, computer_actions_24h: 0, by_provider: ({}) })
     property var modelCatalog: ({ hardware: { gpu_name: "Detecting...", vram_gb: 0, ram_gb: 0, recommended_tier: "light" }, tools: { ollama: false, llama_server: false, waypilot_core: false }, routes: { computer: "auto", grounder: "auto" }, models: [] })
+    property var memHeadroom: null
 
     readonly property var filteredModels: {
         const list = (hub.modelCatalog && hub.modelCatalog.models) ? hub.modelCatalog.models : [];
@@ -111,6 +112,7 @@ FloatingWindow {
         hub.restartProc(voiceProc);
         hub.restartProc(limitsProc);
         if (hub.activeTab === "voice") hub.refreshVoice();
+        if (hub.activeTab === "models") hub.restartProc(memHeadroomProc);
     }
 
     // Keyboard: on open, focus the current tab so Tab / arrows work at once
@@ -584,6 +586,19 @@ FloatingWindow {
     }
 
     Process {
+        id: memHeadroomProc
+        command: ["obuntu-mem", "status", "--json"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const data = JSON.parse(this.text.trim());
+                    if (data && data.model_headroom) hub.memHeadroom = data.model_headroom;
+                } catch (e) {}
+            }
+        }
+    }
+
+    Process {
         id: useModelProc
         stdout: StdioCollector { id: useOut }
         stderr: StdioCollector { id: useErr }
@@ -823,7 +838,10 @@ FloatingWindow {
     property string vMicMsg: ""
     property int vMicRuns: 0
     property bool vEditHotkey: false
-    onActiveTabChanged: if (activeTab === "voice") hub.refreshVoice()
+    onActiveTabChanged: {
+        if (activeTab === "voice") hub.refreshVoice();
+        else if (activeTab === "models" && hub.open) hub.restartProc(memHeadroomProc);
+    }
 
     function refreshVoice() {
         hub.restartProc(voiceProc);
@@ -1545,6 +1563,22 @@ FloatingWindow {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                         text: {
+                            const hr = hub.memHeadroom;
+                            if (hr && hr.mode) {
+                                const parts = [hr.gpu_name || "CPU only"];
+                                if (hr.mode === "discrete") {
+                                    parts.push(hr.gpu_free_gib.toFixed(1) + "/" + Math.round(hr.gpu_total_gib) + " GB VRAM free" + (hr.gpu_asleep ? " (asleep)" : ""));
+                                    parts.push(hr.ram_avail_gib.toFixed(1) + " GB RAM avail");
+                                } else if (hr.mode === "unified") {
+                                    parts.push(hr.gpu_free_gib.toFixed(1) + "/" + Math.round(hr.gpu_total_gib) + " GB unified GPU");
+                                    parts.push(hr.ram_avail_gib.toFixed(1) + " GB RAM avail");
+                                } else {
+                                    parts.push(hr.ram_avail_gib.toFixed(1) + " GB RAM avail");
+                                }
+                                if (hr.fit_short) parts.push(hr.fit_short);
+                                if ((hr.running_count || 0) > 0) parts.push(hr.running_count + " loaded");
+                                return parts.join(" · ");
+                            }
                             const hw = hub.modelCatalog.hardware || {};
                             return (hw.gpu_name || "CPU only") + " · " + (hw.vram_gb || 0) + " GB VRAM · " + (hw.ram_gb || 0) + " GB RAM";
                         }

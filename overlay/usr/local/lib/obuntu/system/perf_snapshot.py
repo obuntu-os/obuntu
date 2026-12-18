@@ -309,7 +309,25 @@ def temp_c():
     return best
 
 
-def meminfo():
+def _load_mem_stats():
+    try:
+        from system import mem_stats
+        return mem_stats
+    except ImportError:
+        try:
+            import mem_stats
+            return mem_stats
+        except ImportError:
+            return None
+
+
+def meminfo(all_gpus=None, table=None):
+    ms = _load_mem_stats()
+    if ms is not None:
+        try:
+            return ms.quick_perf_mem(gpustat_gpus=all_gpus, proc_table=table)
+        except Exception:
+            pass
     m = {}
     with open("/proc/meminfo") as f:
         for line in f:
@@ -380,7 +398,7 @@ def main():
 
     print(json.dumps({
         "cpu": max(0, min(100, cpu)), "cpus": NCPU, "load": load, "uptime_s": up,
-        "temp_c": temp_c(), "mem": meminfo(), "gpus": _g, "gpu": gpu(_g),
+        "temp_c": temp_c(), "mem": meminfo(all_gpus=_g, table=table), "gpus": _g, "gpu": gpu(_g),
         "disk": {"pct": round(100 * du.used / du.total), "free_gb": round(du.free / 1e9, 1)},
         "apps": top,
     }), flush=True)

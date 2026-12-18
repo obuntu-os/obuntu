@@ -1,24 +1,70 @@
 #!/usr/bin/env bash
-# Obuntu Memory Footprint & ZRAM Inspector / Reclaimer
+# Obuntu Real Memory, Local Model Headroom & ZRAM Inspector / Reclaimer
 set -euo pipefail
 
-case "${1:-status}" in
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LIB_DIR="/usr/local/lib/obuntu"
+if [[ -f "${SCRIPT_DIR}/../lib/obuntu/system/mem_stats.py" ]]; then
+  LIB_DIR="${SCRIPT_DIR}/../lib/obuntu"
+fi
+
+run_hygiene() {
+  echo
+  echo "Footprint Hygiene"
+  dpkg-query -W -f='${Status}\n' gnome-shell 2>/dev/null | grep -q "install ok installed" \
+    && echo "  [WARN] gnome-shell installed" || echo "  [PASS] GNOME absent (0 MB overhead)"
+  dpkg-query -W -f='${Status}\n' xfce4-session 2>/dev/null | grep -q "install ok installed" \
+    && echo "  [WARN] xfce4-session installed" || echo "  [PASS] XFCE desktop absent (0 MB overhead)"
+  pgrep -x foot >/dev/null 2>&1 && echo "  [PASS] Foot server active (shared ~2-4 MB per terminal)" || true
+}
+
+run_status() {
+  local want_json=0
+  local want_hygiene=0
+  local py_args=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json)
+        want_json=1
+        py_args+=(--json)
+        shift
+        ;;
+      --wake-gpu)
+        py_args+=(--wake-gpu)
+        shift
+        ;;
+      --hygiene)
+        want_hygiene=1
+        shift
+        ;;
+      -h|--help)
+        echo "Usage: obuntu-mem [status [--json] [--wake-gpu] [--hygiene] | trim]"
+        return 0
+        ;;
+      *)
+        echo "Unknown option: $1" >&2
+        echo "Usage: obuntu-mem [status [--json] [--wake-gpu] [--hygiene] | trim]" >&2
+        return 2
+        ;;
+    esac
+  done
+
+  PYTHONPATH="${LIB_DIR}${PYTHONPATH:+:${PYTHONPATH}}" \
+    python3 -m system.mem_stats "${py_args[@]}"
+
+  if (( want_hygiene && !want_json )); then
+    run_hygiene
+  fi
+}
+
+cmd="${1:-status}"
+case "$cmd" in
   status)
-    echo "=== Obuntu Low-Memory Footprint Report ==="
-    free -h
-    echo
-    echo "--- ZRAM Compressed Memory ---"
-    zramctl 2>/dev/null || echo "ZRAM inactive (container or module not loaded)"
-    echo
-    echo "--- Top 12 Processes by Resident Memory (RSS) ---"
-    ps -eo pid,comm,rss --sort=-rss | head -n 13 | awk 'NR==1{printf "%-8s %-22s %s\n",$1,$2,"RSS"} NR>1{printf "%-8s %-22s %.1f MB\n",$1,$2,$3/1024}'
-    echo
-    echo "--- Footprint Hygiene ---"
-    dpkg-query -W -f='${Status}\n' gnome-shell 2>/dev/null | grep -q "install ok installed" \
-      && echo "  [WARN] gnome-shell installed" || echo "  [PASS] GNOME absent (0 MB overhead)"
-    dpkg-query -W -f='${Status}\n' xfce4-session 2>/dev/null | grep -q "install ok installed" \
-      && echo "  [WARN] xfce4-session installed" || echo "  [PASS] XFCE desktop absent (0 MB overhead)"
-    pgrep -x foot >/dev/null 2>&1 && echo "  [PASS] Foot server active (shared ~2-4 MB per terminal)" || true
+    shift || true
+    run_status "$@"
+    ;;
+  --json|--wake-gpu|--hygiene)
+    run_status "$@"
     ;;
   trim)
     # Needs root. Previously sudo ran with stderr hidden (an invisible password prompt)
@@ -39,7 +85,11 @@ case "${1:-status}" in
     free -h
     (( ok )) || exit 1
     ;;
+  -h|--help)
+    echo "Usage: obuntu-mem [status [--json] [--wake-gpu] [--hygiene] | trim]"
+    ;;
   *)
-    echo "Usage: obuntu-mem {status|trim}"
+    echo "Usage: obuntu-mem [status [--json] [--wake-gpu] [--hygiene] | trim]" >&2
+    exit 2
     ;;
 esac

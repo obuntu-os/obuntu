@@ -468,6 +468,15 @@ def cmd_disk_plan(args):
         print(f"  {c}")
 
 
+def cmd_memory(args):
+    from system import mem_stats
+    data = mem_stats.collect(wake_gpu=args.wake_gpu)
+    if args.json:
+        print(json.dumps(data, indent=2))
+    else:
+        print(mem_stats.format_report(data))
+
+
 def cmd_self_test(args):
     res = le.run_self_test(test_native=not args.no_native)
     if args.json:
@@ -580,6 +589,10 @@ def main():
     p_rw.add_argument("--no-cache", dest="cache", action="store_false", default=True)
     p_rw.add_argument("--dry-run", action="store_true")
 
+    p_mm = sub.add_parser("memory", help="Inspect real memory usage, kswapd reserve, ZRAM, and local model headroom")
+    p_mm.add_argument("--wake-gpu", action="store_true")
+    p_mm.add_argument("--json", action="store_true")
+
     p_st = sub.add_parser("self-test", help="Run offline self-test of profiles, GGUF parser, 4-tier splitter & native C++ headers")
     p_st.add_argument("--no-native", action="store_true")
     p_st.add_argument("--json", action="store_true")
@@ -610,6 +623,8 @@ def main():
         cmd_delegate_tune(args)
     elif cmd == "rpc-worker":
         cmd_rpc_worker(args)
+    elif cmd == "memory":
+        cmd_memory(args)
     elif cmd == "self-test":
         cmd_self_test(args)
 

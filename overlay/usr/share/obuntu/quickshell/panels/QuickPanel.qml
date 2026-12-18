@@ -2426,9 +2426,11 @@ Scope {
                             warn: (qp.perf.temp_c || 0) >= 90
                         }
                         Stat {
-                            readonly property var m: qp.perf.mem || {}
-                            label: "Memory"; value: m.pct || 0
-                            sub: m.total_mb ? ((m.used_mb / 1024).toFixed(1) + " of " + Math.round(m.total_mb / 1024) + " GB") : ""
+                            readonly property var m: qp.perf.mem || ({})
+                            readonly property real usedMb: m.real_used_mb !== undefined ? m.real_used_mb : (m.used_mb || 0)
+                            label: "Memory"
+                            value: m.real_pct !== undefined ? m.real_pct : (m.pct || 0)
+                            sub: m.total_mb ? ((usedMb / 1024).toFixed(1) + " of " + Math.round(m.total_mb / 1024) + " GB") : ""
                         }
                         // One tile per GPU (NVIDIA, AMD, Intel), discrete first
                         Repeater {
@@ -2444,6 +2446,64 @@ Scope {
                                     : ((g.temp_c ? g.temp_c + "°C · " : "")
                                        + (g.mem_total_mb ? (g.mem_used_mb / 1024).toFixed(1) + " of " + Math.round(g.mem_total_mb / 1024) + " GB"
                                           : g.freq_mhz ? g.freq_mhz + " MHz" : g.name))
+                            }
+                        }
+                    }
+                    // Compact Local AI headroom & kswapd reserve strip
+                    Rectangle {
+                        id: headroomStrip
+                        readonly property var m: qp.perf.mem || ({})
+                        readonly property var hr: m.model_headroom || null
+                        visible: !!hr && ((hr.ram_avail_gib || 0) > 0 || (hr.gpu_free_gib || 0) > 0)
+                        Layout.fillWidth: true
+                        implicitHeight: headroomCol.implicitHeight + Theme.space2 * 2
+                        radius: Theme.radiusMd
+                        color: qp.theme.surface
+                        ColumnLayout {
+                            id: headroomCol
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                            anchors.margins: Theme.space2
+                            spacing: 2
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.space2
+                                Text {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    text: {
+                                        const h = headroomStrip.hr;
+                                        if (!h) return "";
+                                        const head = h.mode === "discrete"
+                                            ? Number(h.gpu_free_gib || 0).toFixed(1) + " GB VRAM" + (h.gpu_asleep ? " (asleep)" : "") + " · " + Number(h.hybrid_gib || 0).toFixed(1) + " GB hybrid"
+                                            : h.mode === "unified"
+                                                ? Number(h.gpu_free_gib || 0).toFixed(1) + " GB unified GPU · " + Number(h.ram_avail_gib || 0).toFixed(1) + " GB RAM"
+                                                : Number(h.ram_avail_gib || 0).toFixed(1) + " GB RAM available";
+                                        return "Local AI headroom: " + head;
+                                    }
+                                    color: qp.theme.fg; font.family: Theme.font; font.pixelSize: Theme.textSm; font.weight: Font.Medium
+                                }
+                                Text {
+                                    visible: !!headroomStrip.hr && (headroomStrip.hr.running_count || 0) > 0
+                                    text: headroomStrip.hr ? (headroomStrip.hr.running_count + " loaded: " + (headroomStrip.hr.running_label || "")) : ""
+                                    color: qp.theme.accent; font.family: Theme.mono; font.pixelSize: Theme.textXs
+                                    elide: Text.ElideRight
+                                    Layout.maximumWidth: 180
+                                }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: {
+                                    const m = headroomStrip.m;
+                                    const h = headroomStrip.hr;
+                                    if (!h) return "";
+                                    const parts = [];
+                                    if (h.fit_summary) parts.push(h.fit_summary);
+                                    if ((m.reserve_mb || 0) >= 512)
+                                        parts.push((m.reserve_mb / 1024).toFixed(1) + " GB kswapd reserve");
+                                    return parts.join(" · ");
+                                }
+                                color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs
                             }
                         }
                     }
