@@ -70,6 +70,66 @@ if [[ "$act" == "confine" ]]; then
     *) echo "usage: obuntu-security confine status|enforce|complain" >&2; exit 2 ;;
   esac
 fi
+
+# Post-Quantum Cryptography (OpenSSL 3.5 + OpenSSH 10.2) & Kernel 7.0 Hardening
+if [[ "$act" == "pqc" ]]; then
+  shift
+  sub="${1:-status}"
+  shift || true
+  pqc_mod="/usr/local/lib/obuntu/security/pqc_crypto.py"
+  case "$sub" in
+    status)
+      exec /usr/bin/python3 "$pqc_mod" audit "$@"
+      ;;
+    apply)
+      if [[ "$(id -u)" -ne 0 ]]; then
+        if command -v pkexec >/dev/null 2>&1; then
+          exec pkexec /usr/bin/python3 "$pqc_mod" apply-policy "$@"
+        fi
+        exec sudo /usr/bin/python3 "$pqc_mod" apply-policy "$@"
+      fi
+      exec /usr/bin/python3 "$pqc_mod" apply-policy "$@"
+      ;;
+    balanced|strict)
+      if [[ "$(id -u)" -ne 0 ]]; then
+        if command -v pkexec >/dev/null 2>&1; then
+          exec pkexec /usr/bin/python3 "$pqc_mod" pqc-mode "$sub" "$@"
+        fi
+        exec sudo /usr/bin/python3 "$pqc_mod" pqc-mode "$sub" "$@"
+      fi
+      exec /usr/bin/python3 "$pqc_mod" pqc-mode "$sub" "$@"
+      ;;
+    *)
+      echo "usage: obuntu-security pqc status|apply|balanced|strict [--json]" >&2
+      exit 2
+      ;;
+  esac
+fi
+
+if [[ "$act" == "kernel" ]]; then
+  shift
+  sub="${1:-status}"
+  shift || true
+  pqc_mod="/usr/local/lib/obuntu/security/pqc_crypto.py"
+  case "$sub" in
+    status)
+      exec /usr/bin/python3 "$pqc_mod" audit "$@"
+      ;;
+    balanced|strict)
+      if [[ "$(id -u)" -ne 0 ]]; then
+        if command -v pkexec >/dev/null 2>&1; then
+          exec pkexec /usr/bin/python3 "$pqc_mod" kernel-mode "$sub" "$@"
+        fi
+        exec sudo /usr/bin/python3 "$pqc_mod" kernel-mode "$sub" "$@"
+      fi
+      exec /usr/bin/python3 "$pqc_mod" kernel-mode "$sub" "$@"
+      ;;
+    *)
+      echo "usage: obuntu-security kernel status|balanced|strict [--json]" >&2
+      exit 2
+      ;;
+  esac
+fi
 [[ "$act" == "menu" ]] && exec obuntu-menu setup.security
 
 # GUI when launched from the menu/panel (no terminal); the old terminal flow
